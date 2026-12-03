@@ -82,7 +82,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
    - User clicks **"INITIATE SWEEP"**.
    - `startIntrusion` updates `intrusionStore` to an active state, generating a unique `SCAN-[timestamp]` Session ID.
    - IPC payload `{"cmd": "start_intrusion", "scan_mode": "QUICK"}` is sent.
-2. **Backend Execution (`engine/scanner/lan.py`)**:
+2. **Backend Execution (`engine/scanner/lan.py`, with discovery in `engine/scanner/lan_discovery.py` and probes in `engine/scanner/lan_probe.py`)**:
    - **Phase 0 (Which subnet)**: `get_all_subnets()` promotes the subnet carrying the **default route** to primary; the rest are swept in background threads. Interface order alone used to decide this, which on a machine with VMware adapters gave the full sweep to an empty `192.168.198.0/24` while the operator's real network was scanned as an afterthought — reported as "swept the subnet, 0 hosts", true of the wrong subnet.
    - **Phase 1 (Host Discovery)**: Fires a UDP datagram at each address in the range (port 53) to force ARP resolution — not ICMP, which needs admin on Windows — then waits `ARP_SETTLE_SECONDS` (1.5 s) and reads the OS ARP table. Only addresses in that table are probed.
      - **The range is the CIDR, not an assumed /24.** `_udp_ping_sweep` enumerates the actual network. It previously took the first three octets and swept 1-254 regardless of prefix length, which sent datagrams *outside* a `/25` and covered 254 of 65,534 addresses on a `/16`.

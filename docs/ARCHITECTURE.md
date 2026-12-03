@@ -117,7 +117,11 @@ LOCKON-EWAC/
 │   ├── scanner/
 │   │   ├── wifi.py               # 802.11 WiFi scanning (PyWiFi + EMA)
 │   │   ├── oui.py                # OUI Vendor Lookup (35k+ manufacturers)
-│   │   ├── lan.py                # LAN Recon (ARP, Ports, TTL, MAC, CVE)
+│   │   ├── lan.py                # LAN sweep: run_scan, scan_host, what was and was not asked
+│   │   ├── lan_discovery.py      #   UDP sweep, ARP read, alive filter, SSDP/NetBIOS/mDNS
+│   │   ├── lan_host.py           #   addresses, MAC + vendor, TTL, the OS guess
+│   │   ├── lan_probe.py          #   TCP/UDP probes, banners + versions, SNMP
+│   │   ├── lan_credentials.py    #   the opt-in factory-login check
 │   │   ├── ssl_check.py          # TLS Certificate Deep Scan
 │   │   ├── traceroute.py         # Visual Hop-by-Hop Traceroute
 │   │   ├── vlan_detect.py        # 802.1Q VLAN Discovery
@@ -137,7 +141,7 @@ LOCKON-EWAC/
 │   │   └── reader.py             # NMEA GPS serial reader (HDOP)
 │   ├── ipc/
 │   │   └── handler.py            # IPC router + GPS pipeline + reconnect
-│   ├── tests/                    # 29 files, 569 tests; no third-party packages needed
+│   ├── tests/                    # 30 files, 576 tests; no third-party packages needed
 │   ├── capability.py             # What this hardware can actually do
 │   ├── cve_feed.py               # CVE snapshot: CPE-matched NVD pull, merged over the seed
 │   ├── build_stamp.py            # Which build this is: git describe, build time, dependency versions

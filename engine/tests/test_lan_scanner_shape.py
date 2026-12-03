@@ -1,0 +1,133 @@
+"""
+What `LANScanner` answers without a network, and the names it is reached by.
+
+    python engine/tests/test_lan_scanner_shape.py
+    python -m pytest engine/tests/test_lan_scanner_shape.py
+
+Why this exists.
+
+`scanner/lan.py` was 2,050 lines: host identity, port and service probes,
+SNMP, the factory-login check, discovery and the sweep itself, in one class.
+It was split by subject into mixins. These tests were written and passed
+against the single file first, so the split had something to answer to:
+
+- the pure decisions — the OS guess, the TTL hint, banner parsing, the OUI
+  lookup, the SNMP request bytes — give the same answers;
+- every method and class attribute the IPC handler, the tests and the sweep
+  reach is still on `LANScanner`, and every constant is still importable from
+  `scanner.lan`, where `ipc/handler.py` and the tests import it.
+
+No network: nothing here opens a socket.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from scanner import lan  # noqa: E402
+from scanner.lan import LANScanner  # noqa: E402
+
+
+def _scanner():
+    return LANScanner(None)
+
+
+def _ports(*numbers, **fields):
+    return [dict(port=n, **fields) for n in numbers]
+
+
+def test_the_os_guess_reads_banners_ports_vendor_and_ttl():
+    s = _scanner()
+    cases = [
+        ((_ports(22, banner="SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6"),), "Linux Server"),
+        ((_ports(135, 139, 445, 3389), None, "Windows"), "Windows"),
+        ((_ports(80, server_header="Microsoft-IIS/10.0"),), "Windows Server"),
+        ((_ports(80, 443), "Apple"), "macOS / iOS Device"),
+        ((_ports(53, 80), "TP-Link"), "Network Router"),
+        ((_ports(631, 9100),), "Network Printer"),
+        ((_ports(554), None, None, "cam-front"), "IP Camera / NVR"),
+        ((_ports(2375, banner="docker"),), "Docker Container"),
+        (([], "Hewlett-Packard"), "Network Printer"),
+        (([],), "Unknown"),
+    ]
+    for args, expected in cases:
+        assert s.determine_os(*args) == expected, (args, expected)
+
+
+def test_the_ttl_hint_is_a_coarse_family_and_nothing_without_a_ttl():
+    s = _scanner()
+    got = [s.ttl_to_os_hint(t) for t in (None, 64, 128, 255)]
+    assert got == [None, "Linux", "Windows", "Router"]
+
+
+def test_banners_parse_to_a_product_and_version():
+    s = _scanner()
+    cases = [
+        ((22, "SSH-2.0-OpenSSH_8.9p1 Ubuntu", ""), ("OpenSSH", "8.9p1")),
+        ((80, "", "Apache/2.4.49 (Unix)"), ("Apache", "2.4.49")),
+        ((80, "", "nginx/1.18.0"), ("nginx", "1.18.0")),
+        ((21, "220 ProFTPD 1.3.5 Server", ""), ("ProFTPD", "1.3.5")),
+        ((3306, "5.7.33-log", ""), ("MySQL", "5.7.33")),
+        ((25, "220 mail ESMTP Postfix", ""), ("Postfix", None)),
+        ((80, "", ""), (None, None)),
+    ]
+    for args, expected in cases:
+        assert s._parse_service_version(*args) == expected, (args, expected)
+
+
+def test_the_vendor_lookup_ignores_the_locally_administered_bit():
+    s = _scanner()
+    assert s._lookup_vendor("00:10:83:aa:bb:cc") == "Hewlett-Packard"
+    assert s._lookup_vendor("02:10:83:aa:bb:cc") == "Hewlett-Packard"
+    assert s._lookup_vendor("ff:ff:ff:00:00:00") is None
+
+
+def test_the_snmp_get_is_the_same_bytes():
+    request = _scanner()._build_snmp_get("public", [1, 3, 6, 1, 2, 1, 1, 1, 0])
+    assert request.hex() == (
+        "302602010004067075626c6963a019020101020100020100"
+        "300e300c06082b060102010101000500"
+    )
+
+
+def test_every_name_the_scanner_is_reached_by_is_still_on_it():
+    expected = {
+        "DEFAULT_CREDS", "SNMP_COMMUNITIES", "UDP_SERVICE_MAP",
+        "_build_snmp_get", "_default_route_subnet", "_emit_scan_diff",
+        "_emit_terminal", "_filter_alive_ips", "_get_all_local_ips",
+        "_get_local_mac_for_ip", "_lookup_vendor", "_note_sweep",
+        "_parse_service_version", "_parse_snmp_value", "_port_probe_pool",
+        "_quick_credential_check", "_read_arp_cache", "_reverse_dns",
+        "_run_is_current", "_run_scan", "_scan_single_subnet", "_scan_udp_port",
+        "_sweep_summary", "_test_snmp_communities", "_try_ftp_creds",
+        "_try_http_creds", "_try_ssh_creds", "_udp_ping_sweep",
+        "credential_check_enabled", "determine_os", "get_all_subnets",
+        "get_local_ip", "get_mac_and_vendor", "get_subnet", "probe_ttl",
+        "run_scan", "scan_host", "scan_port", "start", "start_advanced_intel",
+        "stop", "ttl_to_os_hint",
+    }
+    have = {n for n in dir(LANScanner) if not n.startswith("__")}
+    assert have == expected, (sorted(expected - have), sorted(have - expected))
+
+
+def test_the_constants_are_still_importable_from_scanner_lan():
+    for name in ("ARP_SETTLE_SECONDS", "MAX_PORT_PROBE_THREADS", "MAX_UDP_SWEEP_ADDRESSES",
+                 "OUI_DB", "STEALTH_TIMEOUT", "TARGET_PORTS"):
+        assert hasattr(lan, name), name
+    assert lan.MAX_UDP_SWEEP_ADDRESSES == 1024
+    assert lan.MAX_PORT_PROBE_THREADS == 128
+    assert sorted(lan.TARGET_PORTS) == [21, 22, 23, 80, 139, 443, 445, 3389, 8080]
+
+
+if __name__ == "__main__":
+    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
+    passed = 0
+    for name, fn in tests:
+        try:
+            fn()
+            passed += 1
+            print(f"PASS {name}")
+        except AssertionError as e:
+            print(f"FAIL {name}: {e}")
+    print(f"{passed}/{len(tests)} passed")
+    sys.exit(0 if passed == len(tests) else 1)
