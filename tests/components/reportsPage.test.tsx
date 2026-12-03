@@ -1,0 +1,229 @@
+/**
+ * The archive page: the list, the header, the summary, the table and the
+ * exports that are not the PDF.
+ *
+ *     npm run test:components
+ *
+ * Written against the single 1,775-line page before it was split into
+ * components, so the split had something to answer to. The PDF's blob lifetime
+ * and the import's provenance stamp have their own files
+ * (pdfBlobLifecycle.test.tsx, importProvenance.test.tsx).
+ *
+ * `ReportMap` is replaced: it runs MapLibre, which needs WebGL. What is checked
+ * is what the page hands it.
+ */
+import { describe, expect, test, beforeEach, vi } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+
+vi.mock('../../src/components/reports/ReportMap', () => ({
+  ReportMap: ({ report, focusBssid }: { report: { id: string }; focusBssid: string | null }) => (
+    <div data-testid="report-map">{`map:${report.id}:${focusBssid ?? 'none'}`}</div>
+  ),
+}));
+
+import { ReportsPage } from '../../src/pages/ReportsPage';
+import { useReportStore } from '../../src/stores/reportStore';
+import { whenSql, resetSqlStub, sqlCalls } from './stubs/plugin-sql';
+import { objectUrls } from './setup';
+
+const LAN = {
+  id: 'LAN-1',
+  type: 'INTRUSION' as const,
+  targetName: 'Branch Office LAN',
+  timestamp: '2026-09-20T09:00:00.000Z',
+  summary: { totalNodes: 3, criticalNodes: 0, totalAps: 0, vulnerableAps: 0 },
+  origin: 'LIVE',
+  rawData: {
+    hosts: [
+      { ip: '10.0.0.5', hostname: 'nas', os: 'Linux', open_ports: [{ port: 22 }, { port: 80 }, { port: 443 }, { port: 445 }], status: 'up' },
+      { ip: '10.0.0.9', hostname: 'printer', os: 'Network Printer', open_ports: [], status: 'up', snmp_communities: ['public'] },
+      { ip: '10.0.0.2', hostname: null, os: null, open_ports: [], status: 'up' },
+    ],
+    credentials: [],
+    serviceObservations: [],
+    sweepScopes: [],
+  },
+};
+
+const WIFI = {
+  id: 'WIFI-1',
+  type: 'WARDRIVING' as const,
+  targetName: 'North Bangkok drive',
+  timestamp: '2026-09-21T09:00:00.000Z',
+  summary: { totalNodes: 0, criticalNodes: 0, totalAps: 2, vulnerableAps: 1 },
+  origin: 'IMPORTED',
+  simulated: true,
+  rawData: {
+    accessPoints: [
+      { bssid: 'aa:bb:cc:00:00:01', ssid: 'CafeOpen', encryption: 'OPEN', rssi: -50, latitude: 13.9, longitude: 100.62, location_error_m: 40, location_method: 'gpr', location_confidence: 0.7 },
+      { bssid: 'aa:bb:cc:00:00:02', ssid: 'HomeNet', encryption: 'WPA2', rssi: -71 },
+    ],
+  },
+};
+
+function scriptSql() {
+  whenSql({ match: 'journal_mode', rows: [{ journal_mode: 'wal' }] });
+  whenSql({ match: 'COUNT(*)', rows: [{ n: 4 }] });
+  whenSql({ match: 'SELECT id FROM assessment_baselines', rows: [{ id: 7 }] });
+  whenSql({ match: 'assessment_baselines', rows: [] });
+  whenSql({ match: 'SELECT', rows: [] });
+  whenSql({ match: '', rows: [], result: { rowsAffected: 1 } });
+}
+
+let clipboard: string[];
+
+beforeEach(() => {
+  resetSqlStub();
+  scriptSql();
+  clipboard = [];
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (t: string) => { clipboard.push(t); } },
+  });
+  useReportStore.setState({ reports: [LAN as never, WIFI as never] });
+});
+
+async function openExportMenu() {
+  await userEvent.click(await screen.findByRole('button', { name: /EXPORT/i }));
+}
+
+describe('the list', () => {
+  test('selects the first archive, and a click selects another', async () => {
+    render(<ReportsPage />);
+    expect(await screen.findByText('SAVED ARCHIVES (2)')).toBeTruthy();
+    expect(screen.getByText('SOURCE: LIVE HARDWARE')).toBeTruthy();
+
+    await userEvent.click(document.querySelector('[data-report-row="WIFI-1"]')!);
+    expect(await screen.findByText('SOURCE: IMPORTED SIMULATOR ARCHIVE')).toBeTruthy();
+    expect(screen.getByText('SIMULATED DATA')).toBeTruthy();
+  });
+
+  test('multi-select names a mixed selection before the merge', async () => {
+    render(<ReportsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: /MULTI/ }));
+    expect(screen.queryByRole('button', { name: /IMPORT/ })).toBeNull();
+    await userEvent.click(document.querySelector('[data-report-row="LAN-1"]')!);
+    await userEvent.click(document.querySelector('[data-report-row="WIFI-1"]')!);
+    expect(await screen.findByText(/MIXED SELECTION: 1 of 2 operations are SIMULATED/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /MERGE TO PDF \(2\)/ })).toBeTruthy();
+  });
+
+  test('an archive that is not one is refused with a reason', async () => {
+    const { container } = render(<ReportsPage />);
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    await userEvent.upload(input, new File(['{"id":"x"}'], 'x.json', { type: 'application/json' }));
+    expect(await screen.findByText(/INVALID ARCHIVE/)).toBeTruthy();
+  });
+});
+
+describe('the header', () => {
+  test('rename on Enter, and Escape leaves the name alone', async () => {
+    render(<ReportsPage />);
+    await userEvent.click(await screen.findByTitle('Rename Report'));
+    const input = screen.getByDisplayValue('Branch Office LAN');
+    await userEvent.clear(input);
+    await userEvent.type(input, 'HQ LAN{Enter}');
+    await waitFor(() => expect(useReportStore.getState().reports.find(r => r.id === 'LAN-1')?.targetName).toBe('HQ LAN'));
+
+    await userEvent.click(screen.getByTitle('Rename Report'));
+    await userEvent.type(screen.getByDisplayValue('HQ LAN'), 'X{Escape}');
+    expect(useReportStore.getState().reports.find(r => r.id === 'LAN-1')?.targetName).toBe('HQ LAN');
+  });
+
+  test('purge removes the archive and selects the next', async () => {
+    render(<ReportsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'PURGE' }));
+    await waitFor(() => expect(useReportStore.getState().reports.map(r => r.id)).toEqual(['WIFI-1']));
+    expect(await screen.findByText('SOURCE: IMPORTED SIMULATOR ARCHIVE')).toBeTruthy();
+  });
+
+  test('the spatial exports are disabled for a LAN sweep, with the reason', async () => {
+    render(<ReportsPage />);
+    await openExportMenu();
+    const kmz = screen.getByRole('menuitem', { name: /KMZ/ }) as HTMLButtonElement;
+    expect(kmz.disabled).toBe(true);
+    expect(kmz.title).toBe('This archive is a LAN sweep and carries no coordinates.');
+  });
+
+  test('CSV is handed to the download handler and says so', async () => {
+    render(<ReportsPage />);
+    await openExportMenu();
+    await userEvent.click(screen.getByRole('menuitem', { name: /^CSV/ }));
+    expect(await screen.findByText(/CSV HANDED TO DOWNLOAD HANDLER: .*\.csv/)).toBeTruthy();
+    expect(objectUrls.created.length).toBeGreaterThan(0);
+  });
+
+  test('JSON goes to the clipboard, unmodified', async () => {
+    render(<ReportsPage />);
+    await openExportMenu();
+    await userEvent.click(screen.getByRole('menuitem', { name: /JSON TO CLIPBOARD/ }));
+    expect(await screen.findByText(/RAW JSON COPIED TO CLIPBOARD/)).toBeTruthy();
+    expect(JSON.parse(clipboard[0])).toEqual(LAN.rawData);
+  });
+
+  test('a baseline is recorded for this mission and not selected', async () => {
+    render(<ReportsPage />);
+    await openExportMenu();
+    await userEvent.click(screen.getByRole('menuitem', { name: /Record this as a baseline/ }));
+    expect(await screen.findByText(/BASELINE RECORDED — "Branch Office LAN — /)).toBeTruthy();
+    expect(sqlCalls.some(c => c.sql.includes('INSERT INTO assessment_baselines'))).toBe(true);
+    // 'No comparison' is still the choice.
+    expect(screen.getByRole('menuitem', { name: /No comparison/ }).getAttribute('aria-checked') ?? 'true').not.toBe('false');
+  });
+
+  test('the toast closes on its X', async () => {
+    render(<ReportsPage />);
+    await openExportMenu();
+    await userEvent.click(screen.getByRole('menuitem', { name: /JSON TO CLIPBOARD/ }));
+    const message = await screen.findByText(/RAW JSON COPIED TO CLIPBOARD/);
+    const toast = message.closest('div.fixed') as HTMLElement;
+    await userEvent.click(within(toast).getByRole('button'));
+    await waitFor(() => expect(screen.queryByText(/RAW JSON COPIED TO CLIPBOARD/)).toBeNull());
+  });
+});
+
+describe('the summary and the table', () => {
+  test('a LAN sweep counts nodes, lists hosts, and searches and sorts them', async () => {
+    render(<ReportsPage />);
+    expect(await screen.findByText('TOTAL NODES')).toBeTruthy();
+    expect(screen.getByText('LAN / Subnet')).toBeTruthy();
+    expect(screen.getByText('+1')).toBeTruthy();
+    expect(screen.getByText('SNMP DISCOVERED')).toBeTruthy();
+
+    const ips = () => [...document.querySelectorAll('tbody tr td:first-child')].map(td => td.textContent);
+    await userEvent.click(screen.getByText(/^IP ADDRESS/));
+    expect(ips()).toEqual(['10.0.0.9', '10.0.0.5', '10.0.0.2']);
+    await userEvent.click(screen.getByText(/^IP ADDRESS/));
+    expect(ips()).toEqual(['10.0.0.2', '10.0.0.5', '10.0.0.9']);
+
+    await userEvent.type(screen.getByPlaceholderText('Search targets...'), 'printer');
+    expect(ips()).toEqual(['10.0.0.9']);
+    await userEvent.type(screen.getByPlaceholderText('Search targets...'), 'zzz');
+    expect(screen.getByText('No targets matching your criteria.')).toBeTruthy();
+  });
+
+  test('a wireless row opens the map on that access point', async () => {
+    render(<ReportsPage />);
+    await userEvent.click(document.querySelector('[data-report-row="WIFI-1"]')!);
+    expect(await screen.findByText('TOTAL APs')).toBeTruthy();
+    expect(screen.getAllByText('not measured')).toHaveLength(2);
+    expect(screen.getByText('no fix')).toBeTruthy();
+
+    await userEvent.click(screen.getByText('HomeNet'));
+    expect(await screen.findByTestId('report-map')).toBeTruthy();
+    expect(screen.getByTestId('report-map').textContent).toBe('map:WIFI-1:aa:bb:cc:00:00:02');
+
+    await userEvent.click(screen.getByRole('button', { name: 'RAW JSON' }));
+    expect(screen.getByText(/"CafeOpen"/)).toBeTruthy();
+  });
+
+  test('the view stays where it was when another archive is selected', async () => {
+    render(<ReportsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'RAW JSON' }));
+    await userEvent.click(document.querySelector('[data-report-row="WIFI-1"]')!);
+    expect(await screen.findByText(/"CafeOpen"/)).toBeTruthy();
+  });
+});
+
+vi.setConfig({ testTimeout: 20000 });

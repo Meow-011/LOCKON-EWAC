@@ -473,16 +473,17 @@ scanner.
 > document is in `src/lib/report/archive.ts` — `apsOf`, `hostsOf`,
 > `smbEnumOf`, `assessReport`, `worstBySubject`, `formatMetres`,
 > `positionCaveats`, `wpsLabel` and about forty more, most of them pure and now
-> reachable from a test. The PDF builder itself is still `buildAndSavePDF`
-> inside the `ReportsPage` component, but it is now 2,689 lines rather than
-> 3,524: data preparation moved to `src/lib/report/assemble.ts`, the drawing
-> primitives to `src/lib/report/layout.ts`, and three of the longest sections
-> to `src/lib/report/sections/`. The characterization test that Phase 11 in
+> reachable from a test. The PDF builder is `buildAndSavePDF` in
+> `src/components/reports/useArchiveExports.ts`, beside the other exports; it
+> was inside the page, which was 3,524 lines at its largest. Data preparation
+> moved to `src/lib/report/assemble.ts`, the drawing primitives to
+> `src/lib/report/layout.ts`, every section to `src/lib/report/sections/`, and
+> the page itself is now a composition of `src/components/reports/`. The characterization test that Phase 11 in
 > [ENGINEERING_LOG.md](ENGINEERING_LOG.md) asked for first exists: `pdfdiff`
 > compares the text streams of two exported documents, and every extraction
 > was verified byte-identical against it before being kept.
 
-1. **Multi-Report Aggregation (`ReportsPage.tsx`)**: 
+1. **Multi-Report Aggregation (`src/components/reports/ArchiveList.tsx`)**: 
    - Users can multi-select any combination of Wardriving Missions and LAN Recon Sweeps using the global archive checklist.
    - The engine iterates through the `reportsArray` and seamlessly constructs a unified document containing all targeted intelligence.
 2. **Interactive Table of Contents**:

@@ -27,8 +27,8 @@ import { readFileSync, existsSync } from 'node:fs';
 /*
   Two files, because the export is in two halves.
 
-  `exports/kml.ts` writes the `<Icon><href>` into each style; `ReportsPage.tsx`
-  still owns the half that reads the image bytes and hands them to `kmz()`, since
+  `exports/kml.ts` writes the `<Icon><href>` into each style; `useArchiveExports.ts`
+  (split out of `ReportsPage.tsx`) owns the half that reads the image bytes and hands them to `kmz()`, since
   that part needs the bundler's asset URLs. The check is about those two halves
   agreeing, so it reads both and looks at them as one document -- naming only the
   page, as it used to, made it report that the styles had lost their pins on the
@@ -36,7 +36,7 @@ import { readFileSync, existsSync } from 'node:fs';
 */
 const SOURCES = [
   'src/lib/report/exports/kml.ts',
-  'src/pages/ReportsPage.tsx',
+  'src/components/reports/useArchiveExports.ts',
 ];
 const ASSET_DIR = 'src/assets/kml';
 const problems = [];
