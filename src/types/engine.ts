@@ -57,10 +57,21 @@ export type EngineCommand =
   | 'get_engine_log'
   | 'get_methodology';
 
+/**
+ * Where each access point's WPA3 / Personal-Enterprise / cipher came from.
+ *
+ * `wlanapi` reads the beacon's own security element and works whatever
+ * language Windows is set to; `netsh` is English-only; `none` means access
+ * points were seen and neither could describe them, so WPA3 reads as WPA2 and
+ * Personal/Enterprise is unknown. `null` until a real scan has run.
+ */
+export type SecurityDetailSource = 'wlanapi' | 'netsh' | 'none';
+
 export interface EngineStatus {
   scanning: boolean;
   gpsLocked: boolean;
   wifiReady: boolean;
+  securityDetail: SecurityDetailSource | null;
 }
 
 /**
@@ -75,6 +86,7 @@ export interface RawEngineStatus {
   scanning?: boolean;
   gps_locked?: boolean;
   wifi_ready?: boolean;
+  security_detail?: SecurityDetailSource | null;
 }
 
 export function mapEngineStatus(raw: RawEngineStatus): Partial<EngineStatus> {
@@ -82,6 +94,10 @@ export function mapEngineStatus(raw: RawEngineStatus): Partial<EngineStatus> {
   if (typeof raw.scanning === 'boolean') mapped.scanning = raw.scanning;
   if (typeof raw.gps_locked === 'boolean') mapped.gpsLocked = raw.gps_locked;
   if (typeof raw.wifi_ready === 'boolean') mapped.wifiReady = raw.wifi_ready;
+  if (raw.security_detail === null || raw.security_detail === 'wlanapi'
+      || raw.security_detail === 'netsh' || raw.security_detail === 'none') {
+    mapped.securityDetail = raw.security_detail;
+  }
   return mapped;
 }
 

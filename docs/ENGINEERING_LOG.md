@@ -253,6 +253,37 @@ draws no canvas.
   `DataRow.tsx`; a fixed indent had put them under the badge). Counts carry
   thousands separators and dates read `29 Nov 2026`.
 
+### Wardriving audit: what the report could not see
+
+- **Security detail no longer depends on the language Windows is set to.**
+  WPA3, Personal/Enterprise and the cipher came only from parsing `netsh wlan`,
+  whose labels are translated: on a Thai Windows the parse found nothing and
+  PyWiFi's answer stood, which calls WPA3 "WPA2". `engine/scanner/wlan_api.py`
+  reads the same scan cache through `WlanGetNetworkBssList` and decodes the
+  beacon's RSN element, which is numbers. It is tried first, netsh second. It is
+  also per BSSID where netsh is per SSID, and it names WPA3 transition mode. When
+  neither answers, `status` carries `security_detail: "none"` and the top bar
+  says SECURITY DETAIL UNAVAILABLE. Compared against netsh on the development
+  machine (English Windows, one network in range): identical, except that the
+  API named the transition mode netsh did not. Not yet run on a non-English
+  Windows.
+- **Personal and Enterprise are shown, not scored.** The rule set scores the
+  encryption family, so WPA2-Personal and WPA2-Enterprise were identical
+  everywhere. `src/lib/keyManagement.ts` reads `auth_type`; the target drawer,
+  the archive table and the PDF's Security column show it, and each wardrive's
+  telemetry page counts it, with how many could not be read. Whether a network
+  that belongs to the organisation should be on a shared passphrase is the
+  reader's call, as with every network the operator knows is theirs.
+- **The map says when the route cannot place access points.** The route was
+  assessed in Settings, which nobody has open while driving. `RouteAdvice` on
+  the survey map reads the last minute of fixes and how many positions so far
+  could be on either side of the road, and says STATIONARY or asks for a turn.
+  Silent when there is nothing to do.
+- **The same survey cannot be archived twice.** The ARCHIVE label came back
+  2.5 s after SAVED and a second press wrote an identical report; the
+  development database held two, two seconds apart. Same mission, same access
+  points, same route is now answered "already archived as ...".
+
 ### Known gaps, stated plainly
 
 - **The v2.0 installer has been compiled, not installed.** The sidecar, `tauri
@@ -260,8 +291,6 @@ draws no canvas.
   passes. Migration 020 has been applied to a real v1 database (29 missions,
   2,224 access points), and the reclaim brought the file from 134 MB to 125 MB.
   The installer itself has not been run over an installed v1.
-- **Nothing on the live screen says a survey is simulated.** The report marks it
-  on every page; the dashboard does not.
 - **Missions left ACTIVE by v1 stay ACTIVE.** Nothing closes them on start-up.
 - **The live map has not been profiled with thousands of access points.** The
   review flagged that every batch rebuilds every feature and uncertainty ring;

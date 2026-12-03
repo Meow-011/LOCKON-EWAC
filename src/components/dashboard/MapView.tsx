@@ -15,6 +15,7 @@ import { useUIStore } from '../../stores/uiStore';
 import { FeatureLedger } from '../../lib/map/featureDiff';
 import { spreadOffsets, spreadRadius } from '../../lib/map/spread';
 import { mapFilterCounts, passesMapFilter, type MapFilter } from '../../lib/map/mapFilter';
+import { RouteAdvice } from './RouteAdvice';
 
 // Jitter removed as per user request to show exact real locations
 
@@ -1206,6 +1207,9 @@ export function MapView() {
           )}
           <span className="text-xs text-tactical text-gray-300 tracking-wider">SURVEY MAP</span>
         </div>
+
+        {/* Whether the route is placing access points well, while it can still be acted on. */}
+        <RouteAdvice />
 
         {/* Fullscreen Toggle */}
         <button 

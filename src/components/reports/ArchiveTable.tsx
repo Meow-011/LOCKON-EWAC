@@ -11,6 +11,7 @@ import {
   positionCaveats, rogueVerdictOf, wpsObserved, type worstBySubject,
 } from '../../lib/report/archive';
 import type { ViewMode, SortConfig } from './ArchiveDataViews';
+import { KEY_MANAGEMENT_EXPLANATION, KEY_MANAGEMENT_SHORT, keyManagementOf } from '../../lib/keyManagement';
 
 /*
   Was a local table whose thresholds sat 10 dB above `ScanFeed`'s, so an access
@@ -130,6 +131,12 @@ export function ArchiveTable({ selectedReport, tableData, sortConfig, handleSort
                     <span className={`px-2 py-0.5 rounded text-[10px] ${SEVERITY_ORDER[sev.severity] >= SEVERITY_ORDER.HIGH ? 'bg-risk-critical/20 text-risk-critical' : 'bg-space-800 text-gray-400'}`}>
                       {ap.encryption}
                     </span>
+                    <div
+                      className="text-[9px] text-gray-500 mt-1"
+                      title={KEY_MANAGEMENT_EXPLANATION[keyManagementOf(ap)]}
+                    >
+                      {KEY_MANAGEMENT_SHORT[keyManagementOf(ap)]}
+                    </div>
                   </td>
                   <td className="p-3 text-center">
                     {wpsObserved(ap) ? (

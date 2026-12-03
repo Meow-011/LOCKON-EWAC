@@ -376,5 +376,9 @@ class IPCHandler(NetworkMixin, LanAuditMixin, HardwareMixin, SurveyMixin, GpsTra
                 "scanning": self.scanning,
                 "gps_locked": self.gps.has_fix() if not self.simulating else True,
                 "wifi_ready": self.wifi.has_interface() if not self.simulating else True,
+                # Where each access point's WPA3/Personal/Enterprise/cipher came
+                # from; "none" means neither source could read it. Not
+                # meaningful for the simulator, which writes its own.
+                "security_detail": None if self.simulating else getattr(self.wifi, "security_source", None),
             },
         )

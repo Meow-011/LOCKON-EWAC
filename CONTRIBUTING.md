@@ -39,9 +39,9 @@ stamp now, and Settings shows it, because of that.
 
 ```bash
 npx tsc --noEmit                   # must be 0
-npm test                           # 22 suites
+npm test                           # 24 suites
 npm run test:components            # 21 files, against the real components
-python engine/tests/run_all.py     # 31 files
+python engine/tests/run_all.py     # 32 files
 npm run build
 ```
 

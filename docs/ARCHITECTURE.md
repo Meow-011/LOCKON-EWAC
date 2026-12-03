@@ -95,6 +95,8 @@ LOCKON-EWAC/
 │       ├── localization.ts       # The AP position estimators
 │       ├── severityStyle.ts      # One colour per severity: screen and print
 │       ├── signalStyle.ts        # One set of RSSI bands (reception, never risk)
+│       ├── keyManagement.ts      # Personal / Enterprise / transition, from auth_type
+│       ├── routeAdvice.ts        # Live read: is the route placing access points?
 │       ├── numbers.ts            # Numeric reads that refuse to invent a measurement
 │       ├── cidr.ts               # Which range an address is in; not three octets of text
 │       ├── csv.ts                # RFC 4180 cells, neutralised against formula injection
@@ -137,7 +139,8 @@ LOCKON-EWAC/
 │   │   ├── web_exposure.py       # Files a web server should never serve, proven by body
 │   │   ├── wps_detect.py         # 802.11 Beacon WPS Extraction
 │   │   ├── gpr_engine.py         # Gaussian Process Regression (ML)
-│   │   ├── netsh_wlan.py         # Windows netsh parser: cipher, auth, BSS Load
+│   │   ├── netsh_wlan.py         # Windows netsh parser: cipher, auth, BSS Load (fallback)
+│   │   ├── wlan_api.py           # WLAN API + beacon RSN: security in any Windows language
 │   │   ├── net_context.py        # The one honest way to attach an IP to an AP
 │   │   ├── evil_twin.py          # Rogue-AP scoring (the only source of a verdict)
 │   │   ├── ap_track.py           # Shared sighting tracker (live scan and simulator)
@@ -151,7 +154,7 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop, GPR, WPS
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 31 files, 582 tests; no third-party packages needed
+│   ├── tests/                    # 32 files, 594 tests; no third-party packages needed
 │   ├── capability.py             # What this hardware can actually do
 │   ├── cve_feed.py               # CVE snapshot: CPE-matched NVD pull, merged over the seed
 │   ├── build_stamp.py            # Which build this is: git describe, build time, dependency versions
@@ -169,10 +172,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (20), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 22 frontend suites (612 tests)
+├── tests/                        # 24 frontend suites (622 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 21 files, 205 tests: vitest + jsdom against real components
+│   └── components/               # 21 files, 208 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

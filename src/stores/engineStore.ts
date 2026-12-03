@@ -2,7 +2,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { metresBetween, gpsStepFloorM } from '../lib/localization';
-import type { ComPort, EngineStatus, EngineCapabilities, CveInfo, SimulationScenario, NetContext, JoinState } from '../types/engine';
+import type { ComPort, EngineStatus, SecurityDetailSource, EngineCapabilities, CveInfo, SimulationScenario, NetContext, JoinState } from '../types/engine';
 
 /**
  * The sidecar's self-description, from its `ready` event.
@@ -40,6 +40,8 @@ export interface EngineState {
   scanning: boolean;
   gpsLocked: boolean;
   wifiReady: boolean;
+  /** See SecurityDetailSource. */
+  securityDetail: SecurityDetailSource | null;
   /*
     The raw fix, exactly as the receiver reported it.
 
@@ -168,6 +170,7 @@ const initialState = {
   scanning: false,
   gpsLocked: false,
   wifiReady: false,
+  securityDetail: null as SecurityDetailSource | null,
   latitude: null as number | null,
   longitude: null as number | null,
   heading: null as number | null,

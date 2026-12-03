@@ -30,6 +30,7 @@ import { useEngineStore } from '../../src/stores/engineStore';
 import { useMissionStore } from '../../src/stores/missionStore';
 import { engineIPC } from '../../src/lib/ipc';
 import { sqlCalls, resetSqlStub, whenSql } from './stubs/plugin-sql';
+import { useReportStore } from '../../src/stores/reportStore';
 
 /** Commands sent to the sidecar during one test. */
 let sent: { cmd: string; data?: unknown }[] = [];
@@ -228,6 +229,60 @@ describe('the simulation badge', () => {
     useEngineStore.setState(s => ({ config: { ...s.config, emulateHardware: false } }) as any);
     mount({ scanning: true }, { ...MISSION, is_simulated: 0 });
     expect(screen.queryByTestId('simulation-badge')).toBeNull();
+  });
+});
+
+describe('the security detail badge', () => {
+  /*
+    On a Windows not set to English, netsh's labels differ and it yields
+    nothing. The scan still lists access points, so without this nothing showed
+    that WPA3 was being reported as WPA2.
+  */
+  test('shown when neither source could describe the access points', () => {
+    useEngineStore.setState({ securityDetail: 'none' });
+    mount({ scanning: true }, { ...MISSION, is_simulated: 0 });
+    expect(screen.getByTestId('security-detail-badge').textContent).toBe('SECURITY DETAIL UNAVAILABLE');
+  });
+
+  test('absent when either source answered, or before a scan', () => {
+    for (const v of ['wlanapi', 'netsh', null] as const) {
+      useEngineStore.setState({ securityDetail: v });
+      const { unmount } = mount({ scanning: true }, { ...MISSION, is_simulated: 0 });
+      expect(screen.queryByTestId('security-detail-badge')).toBeNull();
+      unmount();
+    }
+    useEngineStore.setState({ securityDetail: null });
+  });
+});
+
+describe('the archive button', () => {
+  /*
+    The label returned to ARCHIVE 2.5 s after SAVED, and a second press wrote a
+    second identical report. Two were found in a real database, two seconds
+    apart; merged into one PDF they count every access point twice.
+  */
+  test('the same survey is not archived twice', async () => {
+    const AP = { bssid: 'AA:BB:CC:00:00:01', ssid: 'x', encryption: 'WPA2' };
+    useReportStore.setState({ reports: [{
+      id: 'WIFI-1', type: 'WIFI_WARDRIVE', targetName: 'FIELD SCAN 12:20:18', timestamp: 1,
+      summary: {}, rawData: { missionId: 'M1', accessPoints: [AP], pathCoords: [[100, 13]] },
+    }] } as any);
+    useMissionStore.setState({
+      activeMission: null, lastMissionId: 'M1', viewingMissionId: null, totalAPs: 1,
+      accessPoints: new Map([[AP.bssid, AP]]), pathCoords: [[100, 13]],
+    } as any);
+    const toasts: string[] = [];
+    const onToast = (e: Event) => toasts.push((e as CustomEvent).detail.message);
+    window.addEventListener('lockon:toast', onToast);
+    try {
+      render(<MemoryRouter><TopBar /></MemoryRouter>);
+      fireEvent.click(screen.getByRole('button', { name: /^Archive$/i }));
+      await vi.waitFor(() => expect(toasts.some(t => t.includes('Already archived as "FIELD SCAN 12:20:18"'))).toBe(true));
+      expect(useReportStore.getState().reports).toHaveLength(1);
+    } finally {
+      window.removeEventListener('lockon:toast', onToast);
+      useReportStore.setState({ reports: [] });
+    }
   });
 });
 

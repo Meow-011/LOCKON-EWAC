@@ -1,5 +1,6 @@
 import { motion, AnimatePresence } from 'framer-motion';
 import { encryptionBadgeTitle, encryptionTextClass } from '../../lib/severityStyle';
+import { KEY_MANAGEMENT_EXPLANATION, KEY_MANAGEMENT_SHORT, keyManagementOf } from '../../lib/keyManagement';
 import { signalBarClass } from '../../lib/signalStyle';
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -243,6 +244,17 @@ export function TargetDrawer() {
                 </div>
                 <p className="text-xs text-gray-400 leading-relaxed font-mono" data-testid="security-explanation">
                   {securityExplanation(ap.encryption)}
+                </p>
+                {/* How clients authenticate: scored the same, not the same finding. */}
+                <div className="flex items-center justify-between mt-3 mb-1">
+                  <span className="text-sm text-gray-300">Key Management</span>
+                  <span className="text-sm font-mono text-gray-200" data-testid="key-management">
+                    {KEY_MANAGEMENT_SHORT[keyManagementOf(ap)]}
+                  </span>
+                </div>
+                <p className="text-xs text-gray-400 leading-relaxed font-mono" data-testid="key-management-explanation">
+                  {KEY_MANAGEMENT_EXPLANATION[keyManagementOf(ap)]}
+                  {ap.auth_type ? ` (${ap.auth_type}${ap.cipher ? ` / ${ap.cipher}` : ''})` : ''}
                 </p>
               </div>
 

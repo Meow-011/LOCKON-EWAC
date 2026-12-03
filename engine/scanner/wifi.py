@@ -12,6 +12,7 @@ logger = logging.getLogger("ewac.wifi")
 from .oui import lookup_vendor
 from .ap_track import ApTracker
 from . import netsh_wlan
+from . import wlan_api
 
 
 def repair_ssid(ssid: str) -> str:
@@ -75,11 +76,19 @@ class WiFiScanner:
         # backend is reported instead of looking like a quiet spectrum.
         self.last_error = None
 
-        # Cache for the netsh enrichment. The call costs ~0.25 s, which is cheap
+        # Cache for the security enrichment. The call costs ~0.25 s, which is cheap
         # but not free at a 1.5 s scan interval, and the OS scan cache behind it
         # does not change faster than this anyway.
         self._netsh_cache = {}
         self._netsh_cached_at = 0.0
+
+        # Where WPA3/Personal/Enterprise/cipher came from on the last scan:
+        # "wlanapi", "netsh", or "none" when access points were seen and neither
+        # could describe them. None until a scan has run. Reported in `status`,
+        # because "none" otherwise looks exactly like a scan that worked -- the
+        # access points are there, only quieter about their security, and PyWiFi
+        # calls a WPA3 network WPA2.
+        self.security_source = None
 
         self.set_interface(target_iface_name)
 
@@ -125,16 +134,30 @@ class WiFiScanner:
     def _netsh_enrichment(self) -> dict:
         """Per-BSSID data PyWiFi does not provide, refreshed on a short TTL.
 
-        Never fatal: if netsh is missing, localized or slow, this returns what it
-        has (possibly nothing) and the scan falls back to PyWiFi's own values.
+        The WLAN API first: it reads the beacon's own security elements, so it
+        does not depend on the language Windows is set to. netsh is the
+        fallback, and it is English-only -- on a Thai or German Windows its
+        labels differ and it yields nothing.
+
+        Never fatal: if both are missing or empty, this returns nothing and the
+        scan falls back to PyWiFi's own values; `security_source` says so.
         """
         now = time.time()
         if now - self._netsh_cached_at < self.NETSH_TTL_SECONDS:
             return self._netsh_cache
-        try:
-            self._netsh_cache = netsh_wlan.scan_networks()
-        except Exception:
-            self._netsh_cache = {}
+        rows = {}
+        for source, read in (("wlanapi", wlan_api.scan_networks), ("netsh", netsh_wlan.scan_networks)):
+            try:
+                rows = read()
+            except Exception as e:  # noqa: BLE001 -- the next source is tried
+                logger.debug("%s enrichment failed: %s", source, e)
+                rows = {}
+            if rows:
+                self._enrichment_source = source
+                break
+        else:
+            self._enrichment_source = None
+        self._netsh_cache = rows
         self._netsh_cached_at = now
         return self._netsh_cache
 
@@ -165,6 +188,8 @@ class WiFiScanner:
             return []
 
         enrichment = self._netsh_enrichment()
+        if results:
+            self.security_source = getattr(self, "_enrichment_source", None) if enrichment else "none"
         parsed_results = []
         for profile in results:
             # Map PyWiFi AKM to Lockon Encryption display

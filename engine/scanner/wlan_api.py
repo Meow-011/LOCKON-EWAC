@@ -1,0 +1,315 @@
+"""LOCKON EWAC — per-BSSID security from the Windows WLAN API.
+
+Why this exists.
+
+The detail PyWiFi does not provide -- WPA3 rather than WPA2, Personal or
+Enterprise, the cipher, BSS Load -- came only from parsing `netsh wlan show
+networks mode=bssid`. That output is localized: on a Windows whose display
+language is not English the labels differ ("Authentication" is not what a Thai
+Windows prints), the parse finds nothing, and every access point falls back to
+PyWiFi's own answer. That answer calls a WPA3-Personal network "WPA2" and has
+no Personal/Enterprise or cipher at all -- and nothing said so.
+
+This reads the same scan cache through `wlanapi.dll` instead. The security
+comes from the access point's own beacon: the RSN element (or the older WPA
+vendor element) names the key-management and cipher suites as numbers, so
+nothing here depends on the language of the machine. It is also per BSSID,
+where netsh is per SSID -- two access points sharing a name with different
+security (the shape an evil twin takes) are no longer reported as one.
+
+Nothing here transmits. `WlanGetNetworkBssList` returns what the OS already
+heard. The row shape matches `netsh_wlan.scan_networks()`, which remains the
+fallback, and the vocabulary matches netsh's English strings so stored values
+mean the same thing whichever source wrote them.
+"""
+import ctypes
+import struct
+import sys
+from ctypes import wintypes
+
+from rf import freq_to_channel
+from scanner.netsh_wlan import normalize_bssid, security_family, _VULNERABLE
+
+# ── Information elements ────────────────────────────────────────────────────
+
+IE_SSID = 0
+IE_BSS_LOAD = 11
+IE_RSN = 48
+IE_VENDOR = 221
+
+#: 00-0F-AC key-management suites (IEEE 802.11-2020 Table 9-151).
+_RSN_AKM_ENTERPRISE = {1, 3, 5, 11, 12, 13, 22, 23}
+_RSN_AKM_PSK = {2, 4, 6}
+_RSN_AKM_SAE = {8, 9, 24, 25}
+_RSN_AKM_OWE = {18}
+_RSN_AKM_SUITE_B_192 = {12, 13}
+
+#: 00-0F-AC cipher suites, named as netsh names them.
+_CIPHERS = {1: "WEP", 2: "TKIP", 4: "CCMP", 5: "WEP", 8: "GCMP", 9: "GCMP-256", 10: "CCMP-256"}
+
+#: DOT11_PHY_TYPE, named as netsh's "Radio type".
+_PHY = {4: "802.11a", 5: "802.11b", 6: "802.11g", 7: "802.11n", 8: "802.11ac",
+        9: "802.11ad", 10: "802.11ax", 11: "802.11be"}
+
+_CAP_PRIVACY = 0x0010
+_WPA_OUI = b"\x00\x50\xf2"
+_RSN_OUI = b"\x00\x0f\xac"
+
+
+def iter_ies(blob: bytes):
+    """(id, body) for each information element; stops at the first truncated one."""
+    i = 0
+    while i + 2 <= len(blob):
+        eid, length = blob[i], blob[i + 1]
+        body = blob[i + 2:i + 2 + length]
+        if len(body) < length:
+            return
+        yield eid, body
+        i += 2 + length
+
+
+def _suites(body: bytes, offset: int):
+    """A suite list (count, then 4-byte suites) at `offset`: ([(oui, type)], next_offset)."""
+    if offset + 2 > len(body):
+        return [], offset
+    (count,) = struct.unpack_from("<H", body, offset)
+    offset += 2
+    out = []
+    for _ in range(count):
+        if offset + 4 > len(body):
+            break
+        out.append((body[offset:offset + 3], body[offset + 3]))
+        offset += 4
+    return out, offset
+
+
+def _parse_security_ie(body: bytes, start: int, oui: bytes):
+    """(akm_types, pairwise_cipher_types) from an RSN body, or a WPA body past its header."""
+    offset = start + 2   # version
+    offset += 4          # group cipher
+    pairwise, offset = _suites(body, offset)
+    akms, offset = _suites(body, offset)
+    return ({t for o, t in akms if o == oui}, [t for o, t in pairwise if o == oui])
+
+
+def security_from_ies(blob: bytes, capability: int):
+    """(auth_type, cipher) as netsh would print them, from a beacon's elements.
+
+    Returns (None, None) only when the elements say something this does not
+    recognise, so the caller keeps whatever it already had rather than storing
+    a guess.
+    """
+    rsn = wpa = None
+    for eid, body in iter_ies(blob):
+        if eid == IE_RSN and rsn is None:
+            rsn = body
+        elif eid == IE_VENDOR and body[:4] == _WPA_OUI + b"\x01" and wpa is None:
+            wpa = body
+
+    if rsn is not None:
+        akms, pairwise = _parse_security_ie(rsn, 0, _RSN_OUI)
+        cipher = _cipher_label(pairwise)
+        if akms & _RSN_AKM_SUITE_B_192:
+            return "WPA3-Enterprise 192-bit", cipher
+        if akms & _RSN_AKM_SAE:
+            # SAE beside PSK is transition mode: a WPA2 client is still accepted.
+            if akms & _RSN_AKM_PSK:
+                return "WPA3-Personal (WPA2 transition)", cipher
+            return "WPA3-Personal", cipher
+        if akms & _RSN_AKM_OWE:
+            return "OWE", cipher
+        if akms & _RSN_AKM_ENTERPRISE:
+            return "WPA2-Enterprise", cipher
+        if akms & _RSN_AKM_PSK:
+            return "WPA2-Personal", cipher
+        return None, None
+
+    if wpa is not None:
+        akms, pairwise = _parse_security_ie(wpa, 4, _WPA_OUI)
+        cipher = _cipher_label(pairwise)
+        if 1 in akms:
+            return "WPA-Enterprise", cipher
+        if 2 in akms:
+            return "WPA-Personal", cipher
+        return None, None
+
+    # No security element: WEP if the privacy bit is set, open otherwise.
+    # Windows prints WEP as "Open" + "WEP", and security_family reads it so.
+    if capability & _CAP_PRIVACY:
+        return "Open", "WEP"
+    return "Open", "None"
+
+
+def _cipher_label(types):
+    """netsh's name for the pairwise cipher; both, strongest first, when mixed."""
+    names = []
+    for t in types:
+        name = _CIPHERS.get(t)
+        if name and name not in names:
+            names.append(name)
+    if not names:
+        return None
+    order = ["GCMP-256", "CCMP-256", "GCMP", "CCMP", "TKIP", "WEP"]
+    names.sort(key=lambda n: order.index(n) if n in order else len(order))
+    return "+".join(names)
+
+
+def bss_load(blob: bytes):
+    """(stations, utilization_pct) from a BSS Load element, or (None, None)."""
+    for eid, body in iter_ies(blob):
+        if eid == IE_BSS_LOAD and len(body) >= 3:
+            stations, util = struct.unpack_from("<HB", body, 0)
+            return stations, round(util * 100 / 255)
+    return None, None
+
+
+def band_of(freq_khz: int):
+    mhz = (freq_khz or 0) / 1000
+    if not mhz:
+        return None
+    if mhz < 3000:
+        return "2.4 GHz"
+    if mhz < 5925:
+        return "5 GHz"
+    return "6 GHz"
+
+
+def row_from_bss(bssid_bytes: bytes, ssid_bytes: bytes, phy: int, freq_khz: int,
+                 capability: int, ies: bytes) -> dict:
+    """One `scan_networks()` row from the fields of a WLAN_BSS_ENTRY."""
+    auth, cipher = security_from_ies(ies, capability)
+    family = security_family(auth, cipher) if auth else None
+    stations, util = bss_load(ies)
+    return {
+        "ssid": ssid_bytes.decode("utf-8", errors="replace"),
+        "auth_type": auth,
+        "cipher": cipher,
+        "encryption": family,
+        "is_vulnerable": (family in _VULNERABLE) if family else None,
+        "radio_type": _PHY.get(phy),
+        "band": band_of(freq_khz),
+        "channel": freq_to_channel(freq_khz / 1000) if freq_khz else None,
+        "connected_stations": stations,
+        "channel_utilization_pct": util,
+        "source": "wlanapi",
+    }
+
+
+# ── wlanapi.dll ─────────────────────────────────────────────────────────────
+
+class GUID(ctypes.Structure):
+    _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
+                ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+
+class WLAN_INTERFACE_INFO(ctypes.Structure):
+    _fields_ = [("InterfaceGuid", GUID),
+                ("strInterfaceDescription", ctypes.c_wchar * 256),
+                ("isState", wintypes.DWORD)]
+
+
+class WLAN_INTERFACE_INFO_LIST(ctypes.Structure):
+    _fields_ = [("dwNumberOfItems", wintypes.DWORD), ("dwIndex", wintypes.DWORD),
+                ("InterfaceInfo", WLAN_INTERFACE_INFO * 1)]
+
+
+class DOT11_SSID(ctypes.Structure):
+    _fields_ = [("uSSIDLength", wintypes.ULONG), ("ucSSID", ctypes.c_ubyte * 32)]
+
+
+class WLAN_RATE_SET(ctypes.Structure):
+    _fields_ = [("uRateSetLength", wintypes.ULONG), ("usRateSet", wintypes.USHORT * 126)]
+
+
+class WLAN_BSS_ENTRY(ctypes.Structure):
+    _fields_ = [("dot11Ssid", DOT11_SSID),
+                ("uPhyId", wintypes.ULONG),
+                ("dot11Bssid", ctypes.c_ubyte * 6),
+                ("dot11BssType", ctypes.c_int),
+                ("dot11BssPhyType", ctypes.c_int),
+                ("lRssi", wintypes.LONG),
+                ("uLinkQuality", wintypes.ULONG),
+                ("bInRegDomain", wintypes.BOOLEAN),
+                ("usBeaconPeriod", wintypes.USHORT),
+                ("ullTimestamp", ctypes.c_ulonglong),
+                ("ullHostTimestamp", ctypes.c_ulonglong),
+                ("usCapabilityInformation", wintypes.USHORT),
+                ("ulChCenterFrequency", wintypes.ULONG),
+                ("wlanRateSet", WLAN_RATE_SET),
+                ("ulIeOffset", wintypes.ULONG),
+                ("ulIeSize", wintypes.ULONG)]
+
+
+class WLAN_BSS_LIST_HEADER(ctypes.Structure):
+    _fields_ = [("dwTotalSize", wintypes.DWORD), ("dwNumberOfItems", wintypes.DWORD)]
+
+
+_DOT11_BSS_TYPE_ANY = 3
+
+
+def _load():
+    if sys.platform != "win32":
+        return None
+    try:
+        return ctypes.WinDLL("wlanapi.dll")
+    except OSError:
+        return None
+
+
+def scan_networks() -> dict:
+    """Per-BSSID enrichment from the OS's scan cache, keyed like netsh's.
+
+    Empty when the API is unavailable (no WLAN service, no adapter, not
+    Windows), never partial: an entry is either read whole or skipped.
+    """
+    dll = _load()
+    if dll is None:
+        return {}
+    handle = wintypes.HANDLE()
+    negotiated = wintypes.DWORD()
+    if dll.WlanOpenHandle(2, None, ctypes.byref(negotiated), ctypes.byref(handle)) != 0:
+        return {}
+    networks = {}
+    iface_list = ctypes.POINTER(WLAN_INTERFACE_INFO_LIST)()
+    try:
+        if dll.WlanEnumInterfaces(handle, None, ctypes.byref(iface_list)) != 0:
+            return {}
+        try:
+            count = iface_list.contents.dwNumberOfItems
+            infos = ctypes.cast(ctypes.addressof(iface_list.contents.InterfaceInfo),
+                                ctypes.POINTER(WLAN_INTERFACE_INFO))
+            for i in range(count):
+                networks.update(_bss_rows(dll, handle, infos[i].InterfaceGuid))
+        finally:
+            dll.WlanFreeMemory(iface_list)
+    finally:
+        dll.WlanCloseHandle(handle, None)
+    return networks
+
+
+def _bss_rows(dll, handle, guid) -> dict:
+    rows = {}
+    bss_list = ctypes.c_void_p()
+    rc = dll.WlanGetNetworkBssList(handle, ctypes.byref(guid), None, _DOT11_BSS_TYPE_ANY,
+                                   False, None, ctypes.byref(bss_list))
+    if rc != 0 or not bss_list.value:
+        return rows
+    try:
+        header = WLAN_BSS_LIST_HEADER.from_address(bss_list.value)
+        first = bss_list.value + ctypes.sizeof(WLAN_BSS_LIST_HEADER)
+        # The entries are 8-byte aligned after the two DWORDs.
+        first += (-first) % ctypes.alignment(WLAN_BSS_ENTRY)
+        size = ctypes.sizeof(WLAN_BSS_ENTRY)
+        for i in range(header.dwNumberOfItems):
+            addr = first + i * size
+            e = WLAN_BSS_ENTRY.from_address(addr)
+            bssid = normalize_bssid(bytes(e.dot11Bssid).hex())
+            if not bssid:
+                continue
+            ssid = bytes(e.dot11Ssid.ucSSID[:min(e.dot11Ssid.uSSIDLength, 32)])
+            ies = ctypes.string_at(addr + e.ulIeOffset, e.ulIeSize) if e.ulIeSize else b""
+            rows[bssid] = row_from_bss(bytes(e.dot11Bssid), ssid, e.dot11BssPhyType,
+                                       e.ulChCenterFrequency, e.usCapabilityInformation, ies)
+    finally:
+        dll.WlanFreeMemory(bss_list)
+    return rows

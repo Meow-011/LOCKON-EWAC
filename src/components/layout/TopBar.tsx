@@ -37,6 +37,7 @@ export function TopBar() {
       : null;
   });
   const missionSimulated = !!activeMission?.is_simulated;
+  const securityDetail = useEngineStore(s => s.securityDetail);
   const elapsedSeconds = useMissionStore(s => s.elapsedSeconds);
   const totalAPs = useMissionStore(s => s.totalAPs);
   const incrementElapsed = useMissionStore(s => s.incrementElapsed);
@@ -90,6 +91,21 @@ export function TopBar() {
             className="px-2 py-0.5 rounded border border-risk-high/50 bg-risk-high/15 text-risk-high text-[10px] font-tactical tracking-widest"
           >
             {missionSimulated ? 'SIMULATED SURVEY' : 'SIMULATION ON'}
+          </span>
+        )}
+        {/*
+          Neither the WLAN API nor netsh could describe the access points'
+          security. The scan still works, so nothing else would look wrong: only
+          WPA3 is reported as WPA2 and Personal/Enterprise is missing, in the
+          table and in the report.
+        */}
+        {securityDetail === 'none' && !missionSimulated && (
+          <span
+            data-testid="security-detail-badge"
+            title="Windows did not describe the access points' security on this scan. WPA3 may be reported as WPA2, and Personal/Enterprise and the cipher are unknown. The report counts the access points affected."
+            className="px-2 py-0.5 rounded border border-risk-medium/50 bg-risk-medium/15 text-risk-medium text-[10px] font-tactical tracking-widest"
+          >
+            SECURITY DETAIL UNAVAILABLE
           </span>
         )}
         {activeMission ? (
@@ -197,9 +213,39 @@ export function TopBar() {
                   setArchiveState('saving');
 
                   const { accessPoints, highRiskCount, pathCoords } = useMissionStore.getState();
-                  const { addReport } = (await import('../../stores/reportStore')).useReportStore.getState();
+                  const { addReport, reports } = (await import('../../stores/reportStore')).useReportStore.getState();
 
                   const aps = Array.from(accessPoints.values());
+
+                  /*
+                    The same survey, archived twice. The label went back to
+                    ARCHIVE 2.5 s after SAVED, and a second press then wrote a
+                    second identical report -- two found in a real database,
+                    two seconds apart. Two copies of one survey in INTEL
+                    ARCHIVE invite merging them into one PDF, which counts
+                    every access point twice. Same mission, same access
+                    points, same route: it is already there, so say so.
+                  */
+                  const archiveMissionId = useMissionStore.getState().activeMission?.id
+                    ?? useMissionStore.getState().viewingMissionId
+                    ?? useMissionStore.getState().lastMissionId;
+                  const already = archiveMissionId
+                    ? reports.find(r => r.rawData?.missionId === archiveMissionId
+                        && Array.isArray(r.rawData?.accessPoints) && r.rawData.accessPoints.length === aps.length
+                        && (r.rawData?.pathCoords?.length ?? 0) === pathCoords.length)
+                    : undefined;
+                  if (already) {
+                    setArchiveState('saved');
+                    window.dispatchEvent(new CustomEvent('lockon:toast', {
+                      detail: { message: `Already archived as "${already.targetName}"; nothing has changed since.`, type: 'info' }
+                    }));
+                    if (archiveTimer.current) clearTimeout(archiveTimer.current);
+                    archiveTimer.current = setTimeout(() => {
+                      archiveTimer.current = null;
+                      setArchiveState('idle');
+                    }, 2500);
+                    return;
+                  }
                   const report = {
                     id: `WIFI-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
                     type: 'WIFI_WARDRIVE' as const,

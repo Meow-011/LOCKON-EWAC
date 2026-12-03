@@ -11,6 +11,7 @@ import { apsOf, ascii, hostsOf, isWirelessReport, summarisePositions } from '../
 import { defaultCredsOf, rogueVerdictOf, wpsObserved } from '../../apRisk';
 import { AMBIGUOUS_FLAG, apMirror, formatCoord, formatErrorRadius, formatLocationConfidence, formatMetres, isMirrorAmbiguous, locationMethodLabel, locationMethodNote } from '../../position';
 import { coordinatePair } from '../../numbers';
+import { KEY_MANAGEMENT_SHORT, keyManagementOf, keyManagementSentence } from '../../keyManagement';
 import { SEVERITY_ORDER, type Severity } from '../../riskEngine';
 import { SEVERITY_RGB } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
@@ -103,7 +104,10 @@ export function renderPerReportDetail(layout: PdfLayout, data: ReportData): void
               ascii(ap.bssid || 'unknown'),
               ascii(ap.ssid || '<Hidden>'),
               ascii(ap.vendor || 'Unknown'),
-              ascii(ap.encryption || 'Unknown'),
+              // The family, then how clients authenticate: Personal and
+              // Enterprise score the same and are not the same finding.
+              ascii(`${ap.encryption || 'Unknown'}
+${KEY_MANAGEMENT_SHORT[keyManagementOf(ap)]}`),
               `${ap.channel ?? '-'}${ap.band ? ` / ${ap.band}` : ''}`,
               ap.rssi === undefined || ap.rssi === null ? 'n/r' : `${ap.rssi} dBm`,
               // Spelled out rather than a dash. A dash in a column of measurements
@@ -242,10 +246,14 @@ export function renderPerReportDetail(layout: PdfLayout, data: ReportData): void
             telemetryY, { size: 7.5, color: [90, 90, 90], lead: 3.4 }
           );
           if (positioned < quality.total) {
-            paragraph(
+            telemetryY = paragraph(
               'An access point shown as "no fix" was observed without a usable GPS position. It was detected; it simply cannot be placed on a map, so its absence from any map export is a gap in positioning and not in detection.',
               telemetryY, { size: 7.5, color: [161, 98, 7], lead: 3.4 }
             );
+          }
+          const keySentence = keyManagementSentence(apsOf(r));
+          if (keySentence) {
+            paragraph(ascii(keySentence), telemetryY + 1, { size: 7.5, color: [90, 90, 90], lead: 3.4 });
           }
         }
       }

@@ -1,0 +1,176 @@
+"""Tests for the WLAN API reader's beacon parsing, and the scanner's fallback.
+
+    python engine/tests/test_wlan_api.py
+    python -m pytest engine/tests/test_wlan_api.py
+
+Needs no adapter and never calls wlanapi.dll: the information elements are
+built here byte by byte, as an access point would broadcast them.
+
+Why these exist.
+
+`netsh wlan` output is localized. On a Windows whose display language is not
+English its labels differ, the parse yields nothing, and every access point
+fell back to PyWiFi -- which calls WPA3 "WPA2" and has no Personal/Enterprise
+or cipher at all. The WLAN API reads the beacon's own RSN element, whose
+contents are numbers, so the answer cannot depend on the machine's language.
+These pin that the numbers become the same strings netsh would have printed,
+because those strings are what is stored and what the join flow and the
+report read.
+"""
+import os
+import struct
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from scanner import wlan_api  # noqa: E402
+
+OUI = b"\x00\x0f\xac"
+
+
+def _rsn(akms, pairwise=(4,), group=4):
+    body = struct.pack("<H", 1) + OUI + bytes([group])
+    body += struct.pack("<H", len(pairwise)) + b"".join(OUI + bytes([c]) for c in pairwise)
+    body += struct.pack("<H", len(akms)) + b"".join(OUI + bytes([a]) for a in akms)
+    body += b"\x00\x00"  # RSN capabilities
+    return bytes([48, len(body)]) + body
+
+
+def _wpa1(akms, pairwise=(2,)):
+    oui = b"\x00\x50\xf2"
+    body = oui + b"\x01" + struct.pack("<H", 1) + oui + b"\x02"
+    body += struct.pack("<H", len(pairwise)) + b"".join(oui + bytes([c]) for c in pairwise)
+    body += struct.pack("<H", len(akms)) + b"".join(oui + bytes([a]) for a in akms)
+    return bytes([221, len(body)]) + body
+
+
+def _ssid(name=b"Office"):
+    return bytes([0, len(name)]) + name
+
+
+def test_wpa2_personal_and_enterprise_are_told_apart():
+    assert wlan_api.security_from_ies(_ssid() + _rsn([2]), 0x11) == ("WPA2-Personal", "CCMP")
+    assert wlan_api.security_from_ies(_ssid() + _rsn([1]), 0x11) == ("WPA2-Enterprise", "CCMP")
+    assert wlan_api.security_from_ies(_rsn([5]), 0x11) == ("WPA2-Enterprise", "CCMP")
+
+
+def test_wpa3_is_not_reported_as_wpa2():
+    # PyWiFi's answer for this access point is "WPA2". The beacon says SAE.
+    assert wlan_api.security_from_ies(_rsn([8]), 0x11) == ("WPA3-Personal", "CCMP")
+
+
+def test_transition_mode_says_wpa2_is_still_accepted():
+    auth, cipher = wlan_api.security_from_ies(_rsn([2, 8]), 0x11)
+    assert auth == "WPA3-Personal (WPA2 transition)"
+    # Still the WPA3 family: the strongest it offers, as netsh resolves it.
+    assert wlan_api.security_family(auth, cipher) == "WPA3"
+
+
+def test_suite_b_and_owe():
+    assert wlan_api.security_from_ies(_rsn([12], pairwise=(9,)), 0x11) == ("WPA3-Enterprise 192-bit", "GCMP-256")
+    assert wlan_api.security_from_ies(_rsn([18]), 0x11)[0] == "OWE"
+
+
+def test_wpa1_and_mixed_ciphers():
+    assert wlan_api.security_from_ies(_wpa1([2]), 0x11) == ("WPA-Personal", "TKIP")
+    assert wlan_api.security_from_ies(_wpa1([1]), 0x11)[0] == "WPA-Enterprise"
+    # Strongest first, as netsh orders "CCMP" ahead of "TKIP".
+    assert wlan_api.security_from_ies(_rsn([2], pairwise=(2, 4)), 0x11) == ("WPA2-Personal", "CCMP+TKIP")
+    # RSN wins over a WPA1 element the same beacon also carries.
+    assert wlan_api.security_from_ies(_wpa1([2]) + _rsn([2]), 0x11)[0] == "WPA2-Personal"
+
+
+def test_open_and_wep_from_the_privacy_bit():
+    assert wlan_api.security_from_ies(_ssid(), 0x01) == ("Open", "None")
+    auth, cipher = wlan_api.security_from_ies(_ssid(), 0x11)
+    assert (auth, cipher) == ("Open", "WEP")
+    # Windows' own spelling of WEP, which security_family already reads as WEP.
+    assert wlan_api.security_family(auth, cipher) == "WEP"
+
+
+def test_an_unrecognised_suite_leaves_the_answer_unknown_not_guessed():
+    assert wlan_api.security_from_ies(_rsn([99]), 0x11) == (None, None)
+
+
+def test_a_truncated_element_stops_the_walk_without_raising():
+    blob = _rsn([2])
+    assert list(wlan_api.iter_ies(blob[:-3])) == []
+    # A truncated suite count inside the RSN body is read as far as it goes.
+    short = bytes([48, 8]) + struct.pack("<H", 1) + OUI + b"\x04" + b"\x05\x00"
+    assert wlan_api.security_from_ies(short, 0x11) == (None, None)
+
+
+def test_bss_load_is_none_when_not_advertised():
+    assert wlan_api.bss_load(_rsn([2])) == (None, None)
+    load = bytes([11, 5]) + struct.pack("<HBH", 7, 128, 0)
+    assert wlan_api.bss_load(_rsn([2]) + load) == (7, 50)
+
+
+def test_a_row_has_the_shape_netsh_rows_have():
+    from scanner import netsh_wlan  # noqa: F401 -- the shape it is compared with
+    row = wlan_api.row_from_bss(b"\x00\x00\x5e\x00\x53\x01", b"Office", 8, 5_180_000, 0x11, _rsn([1]))
+    assert set(row) == {"ssid", "auth_type", "cipher", "encryption", "is_vulnerable", "radio_type",
+                        "band", "channel", "connected_stations", "channel_utilization_pct", "source"}
+    assert row["encryption"] == "WPA2" and row["is_vulnerable"] is False
+    assert row["auth_type"] == "WPA2-Enterprise"
+    assert (row["band"], row["channel"], row["radio_type"]) == ("5 GHz", 36, "802.11ac")
+    assert wlan_api.row_from_bss(b"\x00" * 6, b"x", 7, 2_437_000, 0x01, b"")["is_vulnerable"] is True
+
+
+def test_the_entry_layout_matches_the_sdk():
+    # WLAN_BSS_ENTRY is 360 bytes on x64 Windows; a field out of place reads
+    # every later field from the wrong offset, including the IE blob.
+    import ctypes
+    if ctypes.sizeof(ctypes.c_void_p) == 8:
+        assert ctypes.sizeof(wlan_api.WLAN_BSS_ENTRY) == 360
+        assert wlan_api.WLAN_BSS_ENTRY.ulIeOffset.offset == 352
+
+
+
+def _scanner(api_rows, netsh_rows):
+    from scanner import wifi
+    s = object.__new__(wifi.WiFiScanner)
+    s._netsh_cache, s._netsh_cached_at, s.security_source = {}, 0.0, None
+    orig = (wifi.wlan_api.scan_networks, wifi.netsh_wlan.scan_networks)
+    wifi.wlan_api.scan_networks = api_rows
+    wifi.netsh_wlan.scan_networks = netsh_rows
+    try:
+        return s, s._netsh_enrichment()
+    finally:
+        wifi.wlan_api.scan_networks, wifi.netsh_wlan.scan_networks = orig
+
+
+def _boom():
+    raise OSError("wlanapi.dll")
+
+
+def test_the_scanner_prefers_the_api_and_falls_back_to_netsh():
+    try:
+        import pywifi  # noqa: F401
+    except ImportError:
+        return  # the scanner module needs PyWiFi to import
+    s, rows = _scanner(lambda: {"A": {"x": 1}}, lambda: {"B": {}})
+    assert rows == {"A": {"x": 1}} and s._enrichment_source == "wlanapi"
+    s, rows = _scanner(_boom, lambda: {"B": {}})
+    assert rows == {"B": {}} and s._enrichment_source == "netsh"
+    s, rows = _scanner(lambda: {}, lambda: {})
+    assert rows == {} and s._enrichment_source is None
+
+
+def _main():
+    tests = [(n, f) for n, f in sorted(globals().items())
+             if n.startswith("test_") and callable(f)]
+    failed = []
+    for name, fn in tests:
+        try:
+            fn(); print(f"  PASS  {name}")
+        except AssertionError as e:
+            failed.append(name); print(f"  FAIL  {name}: {e or 'assertion failed'}")
+        except Exception as e:
+            failed.append(name); print(f"  ERROR {name}: {type(e).__name__}: {e}")
+    print(f"\n{len(tests) - len(failed)}/{len(tests)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main())
