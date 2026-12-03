@@ -66,11 +66,11 @@ test('every glyph range the style can request is committed', () => {
   // Read from disk rather than listed here. A hand-written list was wrong on its
   // first attempt -- it named a stack the theme does not ask for and missed one
   // it does -- and a list a test has to be told about is not a check.
-  const fontstacks = readdirSync('public/basemap-glyphs');
+  const fontstacks = readdirSync('public/map/glyphs');
   assert.ok(fontstacks.length > 0, 'no glyphs are committed at all');
   for (const stack of fontstacks) {
     for (const range of GLYPH_RANGES) {
-      const file = `public/basemap-glyphs/${stack}/${range}.pbf`;
+      const file = `public/map/glyphs/${stack}/${range}.pbf`;
       assert.ok(existsSync(file), `${file} is missing`);
       // 16 bytes is below any real glyph block; an error page committed as one
       // would pass an existence check and render nothing.
@@ -80,7 +80,7 @@ test('every glyph range the style can request is committed', () => {
 });
 
 test('the glyph template is same-origin and matches where the files are', () => {
-  assert.equal(BASEMAP_GLYPHS, '/basemap-glyphs/{fontstack}/{range}.pbf');
+  assert.equal(BASEMAP_GLYPHS, '/map/glyphs/{fontstack}/{range}.pbf');
   const style = offlineBasemapStyle(15);
   assert.equal(style.glyphs, BASEMAP_GLYPHS);
 });
@@ -110,7 +110,7 @@ test('every font the layers ask for is a fontstack that was fetched', () => {
   assert.ok(names.size > 0, 'no font names were found, so this test proves nothing');
   for (const name of names) {
     assert.ok(
-      existsSync(`public/basemap-glyphs/${name}`),
+      existsSync(`public/map/glyphs/${name}`),
       `the style asks for "${name}" and no glyphs were fetched for it`
     );
   }

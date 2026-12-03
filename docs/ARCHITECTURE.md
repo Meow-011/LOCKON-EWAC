@@ -185,7 +185,14 @@ LOCKON-EWAC/
 │   ├── fetch-basemap-glyphs.mjs  # Map label glyphs; fontstacks read from the theme
 │   ├── make-kml-icons.py         # Draws the two placemark pins, so none are borrowed
 │   └── migrate-legacy-db.mjs     # Carries data forward from the older schema line
-└── public/                       # Static assets & logos
+└── public/                       # Served as-is at the web root
+    ├── brand/                    # The LOCKON logo (sidebar, About, favicon)
+    ├── icons/devices/            # Host-type icons on the LAN audit host list
+    ├── illustrations/            # Empty-state artwork
+    ├── map/glyphs/               # Offline basemap label glyphs (fetch-basemap-glyphs.mjs)
+    ├── map/style-previews/       # Map style thumbnails in Settings
+    ├── map/vehicles/             # Ego-vehicle markers; file names are stored in settings
+    └── report/                   # The PDF report's cover image
 ```
 
 ## GPS quality pipeline

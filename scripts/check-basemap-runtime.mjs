@@ -88,7 +88,7 @@ try {
   await new Promise(r => setTimeout(r, 25000));
 
   const tileRequests = requests.filter(u => /cartocdn|arcgisonline|amazonaws/.test(u));
-  const glyphRequests = requests.filter(u => u.includes('/basemap-glyphs/'));
+  const glyphRequests = requests.filter(u => u.includes('/map/glyphs/'));
   log(`${requests.length} request(s): ${tileRequests.length} to a blocked tile host, ${glyphRequests.length} for glyphs`);
 
   const said = logged.filter(l => l.includes('[basemap]'));
@@ -102,7 +102,7 @@ try {
   } else {
     log('PROVEN: the archive is readable through the host and the pmtiles protocol');
     if (glyphRequests.length > 0) {
-      const sample = decodeURIComponent(glyphRequests[0].split('/basemap-glyphs/')[1] ?? '');
+      const sample = decodeURIComponent(glyphRequests[0].split('/map/glyphs/')[1] ?? '');
       log(`PROVEN: labels rendered from the app's own glyphs (${sample})`);
     } else {
       log('NOT ESTABLISHED: no glyph was requested, so the archive covers no part of');

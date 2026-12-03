@@ -1313,7 +1313,7 @@ export function IntrusionPage() {
                   </div>
 
                   <div className="relative z-10 flex flex-col items-center">
-                    <img src="/awaiting.svg" alt="Awaiting Orders" className="w-36 h-36 opacity-50 mb-4" />
+                    <img src="/illustrations/awaiting.svg" alt="Awaiting Orders" className="w-36 h-36 opacity-50 mb-4" />
                     <h3 className="text-lg font-tactical text-gray-400 tracking-wider mb-2">AWAITING ORDERS</h3>
                     <p className="text-sm font-mono text-gray-600 max-w-md text-center">
                       Initiate subnet sweep to map out connected devices, identify open service ports, and evaluate potential intrusion vectors within the Local Area Network.
@@ -1369,7 +1369,7 @@ export function IntrusionPage() {
                               [/Firewall|pfSense|FortiGate/i, 'Firewall'],
                               [/IoT Device|IoT Smart/i, 'IoT'],
                               [/Router|Cisco|MikroTik/i, 'Router'],
-                              [/Smart Speaker|Sonos|Alexa/i, 'Specker'],
+                              [/Smart Speaker|Sonos|Alexa/i, 'Speaker'],
                               [/IoT|Smart Device/i, 'IoT'],
                               [/Storage|NAS|Synology|QNAP/i, 'NAS'],
                               [/Mobile Phone|Random MAC/i, 'Android'],
@@ -1380,8 +1380,8 @@ export function IntrusionPage() {
                             const match = iconMap.find(([re]) => re.test(os));
                             const icon = match ? match[1] : 'Unknown';
                             return icon === 'Unknown'
-                              ? <img src={`/intrusion_icons/Unknown.svg`} alt="Unknown" className={`${iconClass} opacity-70`} />
-                              : <img src={`/intrusion_icons/${icon}.svg`} alt={icon} className={iconClass} />;
+                              ? <img src={`/icons/devices/Unknown.svg`} alt="Unknown" className={`${iconClass} opacity-70`} />
+                              : <img src={`/icons/devices/${icon}.svg`} alt={icon} className={iconClass} />;
                           })()}
                         </div>
                         <div>
@@ -2574,7 +2574,7 @@ export function IntrusionPage() {
               <div className="flex-1 overflow-y-auto p-4 space-y-2 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-space-600 [&::-webkit-scrollbar-thumb]:rounded-full">
                 {sessions.length === 0 ? (
                   <div className="flex flex-col items-center justify-center h-full text-center p-6 opacity-50 hover:opacity-100 transition-opacity">
-                    <img src="/cat-archive-empty.svg" alt="Archive Empty" className="w-24 h-24 mb-4 opacity-80" />
+                    <img src="/illustrations/cat-archive-empty.svg" alt="Archive Empty" className="w-24 h-24 mb-4 opacity-80" />
                     <div className="text-gray-400 font-mono text-sm mb-2 uppercase tracking-widest">Archive Empty</div>
                     <div className="text-gray-500 font-mono text-[10px] mb-6 max-w-[200px] leading-relaxed">
                       No intrusion data available. Initiate a new network sweep to begin intelligence gathering.

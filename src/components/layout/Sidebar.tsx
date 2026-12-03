@@ -65,7 +65,7 @@ export function Sidebar() {
       <div className="flex items-center gap-3 px-4 h-16 border-b border-space-500/20">
         <div className="relative flex-shrink-0">
           <div className="w-8 h-8 flex items-center justify-center">
-            <img src="/LOCKON_logo.svg" alt="LOCKON Logo" className="w-full h-full object-contain" />
+            <img src="/brand/LOCKON_logo.svg" alt="LOCKON Logo" className="w-full h-full object-contain" />
           </div>
           {scanning && (
             <motion.div

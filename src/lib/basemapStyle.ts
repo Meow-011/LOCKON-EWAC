@@ -3,7 +3,7 @@
  *
  * Everything it names is inside the application: the tiles come from the
  * installed PMTiles archive through the `pmtiles://` protocol, and the label
- * glyphs from `public/basemap-glyphs/`, served same-origin and already allowed
+ * glyphs from `public/map/glyphs/`, served same-origin and already allowed
  * by `default-src 'self'`. No host appears anywhere in it, so a rig with no
  * network draws the same map as one with.
  *
@@ -35,9 +35,9 @@ export const BASEMAP_SOURCE = 'protomaps';
  * spell them; MapLibre percent-encodes `{fontstack}` when it builds the request,
  * so the files on disk keep the readable name.
  */
-export const BASEMAP_GLYPHS = '/basemap-glyphs/{fontstack}/{range}.pbf';
+export const BASEMAP_GLYPHS = '/map/glyphs/{fontstack}/{range}.pbf';
 
-/** Ranges shipped in `public/basemap-glyphs`, as `fetch-basemap-glyphs.mjs` writes them. */
+/** Ranges shipped in `public/map/glyphs`, as `fetch-basemap-glyphs.mjs` writes them. */
 export const GLYPH_RANGES = ['0-255', '256-511', '3584-3839', '8192-8447'] as const;
 
 export interface BasemapStyleOptions {

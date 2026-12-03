@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="public/LOCKON_logo.svg" alt="LOCKON EWAC Logo" width="250" />
+  <img src="public/brand/LOCKON_logo.svg" alt="LOCKON EWAC Logo" width="250" />
 
   <h1>LOCKON EWAC</h1>
 
@@ -54,7 +54,7 @@ screenshots predate v2.0, where that screen was still labelled INTRUSION.
 > **Lore & Origin:** The designation **EWAC** is heavily inspired by the highly-specialized "Reconnaissance Mobile Suits" of the *Mobile Suit Gundam* universe. Across various factions from the Earth Federation's **RGM-79EW EWAC GM** and **EWAC Jegan** to the Principality of Zeon's **MS-06E Zaku Reconnaissance Type**, these units operate in the shadows. Equipped with massive radomes and passive radar systems, they gather critical intelligence on enemy disposition without giving away their own positions. Much like its namesakes, LOCKON serves as a tactical data-gathering platform, sweeping the local area for unseen network signals and vulnerabilities before a strike.
 
 <div align="center">
-  <img src="public/Jegan_banner.gif" alt="Another JEGAN" />
+  <img src="img/for-readme/Jegan_banner.gif" alt="Another JEGAN" />
 </div>
 
 ## Key Capabilities

@@ -570,7 +570,7 @@ export function SettingsPage() {
         {/* About System Hero */}
         <div className="glass-card mb-6 p-8 flex flex-col md:flex-row items-center md:items-start gap-10 bg-gradient-to-r from-space-900/80 to-space-900/20 border-l-4 border-l-neon-500">
           <div className="flex-shrink-0 flex flex-col items-center group mt-2">
-            <img src="/LOCKON_logo.svg" alt="Lockon Mascot" className="w-32 h-32 object-contain group-hover:scale-105 transition-transform duration-500" />
+            <img src="/brand/LOCKON_logo.svg" alt="Lockon Mascot" className="w-32 h-32 object-contain group-hover:scale-105 transition-transform duration-500" />
             <div className="mt-4 bg-space-900/80 px-3 py-1 rounded-sm text-[10px] font-mono text-neon-400 border border-neon-500/30 tracking-widest">v{APP_VERSION}</div>
           </div>
 
@@ -1241,7 +1241,7 @@ export function SettingsPage() {
                 >
                   <div className="w-12 h-12 bg-space-950 rounded mb-3 border border-space-500/10 flex items-center justify-center p-2">
                     <img
-                      src={`/cars/${v.id}`}
+                      src={`/map/vehicles/${v.id}`}
                       alt={v.name}
                       onError={(e) => {
                         // Fallback placeholder logic
@@ -1313,7 +1313,7 @@ export function SettingsPage() {
               {/* Live Preview Pane */}
               <div className="mt-4 rounded border border-space-500/30 overflow-hidden bg-space-950 relative">
                 <img
-                  src={`/geo/${config.mapStyle === 'SATELLITE' ? 'obital_imagery.svg' : (config.enable3DBuildings ? 'dark_matter-3D.svg' : 'dark_matter.svg')}`}
+                  src={`/map/style-previews/${config.mapStyle === 'SATELLITE' ? 'orbital_imagery.svg' : (config.enable3DBuildings ? 'dark_matter-3D.svg' : 'dark_matter.svg')}`}
                   alt="Map Preview"
                   className="w-full h-auto object-contain transition-opacity duration-500"
                 />

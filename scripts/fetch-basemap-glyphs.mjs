@@ -35,7 +35,7 @@ import { writeFileSync, mkdirSync, existsSync, readdirSync, rmSync } from 'node:
 import layersFor from 'protomaps-themes-base';
 
 const BASE = 'https://protomaps.github.io/basemaps-assets/fonts';
-const OUT = 'public/basemap-glyphs';
+const OUT = 'public/map/glyphs';
 
 /*
   The fontstacks are read out of the theme, not listed here.

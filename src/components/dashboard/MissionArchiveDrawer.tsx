@@ -115,7 +115,7 @@ export function MissionArchiveDrawer() {
                 <div className="text-center py-8 text-gray-400 font-mono text-sm">LOADING SECURE ARCHIVES...</div>
               ) : missions.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-full py-16 text-center opacity-50 hover:opacity-100 transition-opacity">
-                  <img src="/cat-archive-empty-mission.svg" alt="Archive Empty" className="w-24 h-24 mb-4 opacity-80" />
+                  <img src="/illustrations/cat-archive-empty-mission.svg" alt="Archive Empty" className="w-24 h-24 mb-4 opacity-80" />
                   <div className="text-gray-400 font-tactical text-sm mb-2 tracking-widest uppercase">Archive Empty</div>
                   <div className="text-gray-500 font-mono text-[10px] mb-6 max-w-[200px] leading-relaxed">
                     No field missions recorded. Initiate a wardriving sweep to begin gathering RF intelligence.

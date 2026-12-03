@@ -1696,7 +1696,7 @@ export function ReportsPage() {
             </>
           ) : (
             <div className="h-full flex flex-col items-center justify-center p-10 text-center">
-              <img src="/cat-intel-archive.svg" alt="No Archive Selected" className="w-24 h-24 opacity-40 mb-6" />
+              <img src="/illustrations/cat-intel-archive.svg" alt="No Archive Selected" className="w-24 h-24 opacity-40 mb-6" />
               <h3 className="text-xl font-tactical text-gray-500 tracking-widest mb-2">NO ARCHIVE SELECTED</h3>
               <p className="text-sm font-mono text-gray-600 max-w-sm">Select a classified report from the index on the left to view detailed tactical telemetry and raw data dumps.</p>
             </div>

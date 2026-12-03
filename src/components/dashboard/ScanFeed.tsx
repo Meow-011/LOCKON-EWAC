@@ -304,7 +304,7 @@ export function ScanFeed() {
               </>
             ) : (
               <>
-                <img src="/cat-feed.svg" alt="System Idle" className="w-16 h-16 opacity-40 mb-4" />
+                <img src="/illustrations/cat-feed.svg" alt="System Idle" className="w-16 h-16 opacity-40 mb-4" />
                 <div className="text-sm text-gray-400 font-tactical tracking-wider">SYSTEM IDLE</div>
                 <div className="text-xs text-gray-600 mt-2 font-mono">Start mission to discover networks</div>
               </>

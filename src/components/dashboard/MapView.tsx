@@ -804,7 +804,7 @@ export function MapView() {
   useEffect(() => {
     if (egoVehicleNodeRef.current) {
       const bgUrl = egoVehicle.includes('.') ? egoVehicle : `${egoVehicle}.png`;
-      egoVehicleNodeRef.current.style.backgroundImage = `url('/cars/${bgUrl}')`;
+      egoVehicleNodeRef.current.style.backgroundImage = `url('/map/vehicles/${bgUrl}')`;
     }
   }, [egoVehicle]);
 

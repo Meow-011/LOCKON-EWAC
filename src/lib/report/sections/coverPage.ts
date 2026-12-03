@@ -39,7 +39,7 @@ export async function renderCoverPage(
       /*
         The cover is a supplied artwork with the document's own text drawn over it.
 
-        `public/lockon-ewac-report.jpg` is exactly A4 (1414x2000, 0.7071), so it is
+        `public/report/lockon-ewac-report.jpg` is exactly A4 (1414x2000, 0.7071), so it is
         placed edge to edge. Everything that varies per report — the title block and
         the identification panel — is drawn as real text on top rather than baked
         into the image. Three reasons: a reader can select and search it, it stays
@@ -86,7 +86,7 @@ export async function renderCoverPage(
           settle(canvas.toDataURL('image/jpeg', 0.92));
         };
         img.onerror = () => settle(null);
-        img.src = '/lockon-ewac-report.jpg';
+        img.src = '/report/lockon-ewac-report.jpg';
       });
 
       /** Where the identification panel sits, and whether the page under it is dark. */
