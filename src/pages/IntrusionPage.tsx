@@ -223,6 +223,7 @@ export function IntrusionPage() {
         vlanReport: insp.vlan.report,
         vlanError: insp.vlan.error,
         trace: insp.trace,
+        ...insp.archive,
       },
     });
 

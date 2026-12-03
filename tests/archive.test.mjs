@@ -60,6 +60,9 @@ import {
   rogueVerdictOf,
   serviceObservationsOf,
   smbEnumOf,
+  smbEnumsOf,
+  tlsInspectionsOf,
+  traceroutePathsOf,
   stableSelectionId,
   summarisePositions,
   sweepScopesOf,
@@ -836,4 +839,36 @@ test('an ambiguous access point with no mirror coordinates draws one dot and say
   assert.equal(f.points.length, 1);
   assert.equal(f.ambiguous, 1);
   assert.equal(f.mirrorsDrawn, 0, 'a twin was counted that was never drawn');
+});
+
+
+// ── Every inspected host, not only the last ────────────────────────────────
+
+test('an archive carrying lists is read whole; an older single field is a list of one', () => {
+  const lists = report({ type: 'INTRUSION', rawData: {
+    smbEnums: [{ target: 'a' }, { target: 'b' }], tlsInspections: [{ target: 'a', port: 443 }],
+    traceroutePaths: [{ target: 'a' }, { target: 'b' }],
+    smbEnum: { target: 'b' },
+  } });
+  assert.equal(smbEnumsOf(lists).length, 2);
+  assert.equal(tlsInspectionsOf(lists).length, 1);
+  assert.equal(traceroutePathsOf(lists).length, 2);
+  const old = report({ type: 'INTRUSION', rawData: { smbEnum: { target: 'x' }, tlsInspection: { target: 'x' } } });
+  assert.deepEqual(smbEnumsOf(old), [{ target: 'x' }]);
+  assert.deepEqual(tlsInspectionsOf(old), [{ target: 'x' }]);
+  assert.deepEqual(traceroutePathsOf(old), []);
+});
+
+test('SMBv1 on two hosts is two findings, and segmentation and sweep TLS reach the report once', () => {
+  const findings = assessReport(report({ type: 'INTRUSION', rawData: {
+    subnet: '10.0.0.0/24',
+    hosts: [{ ip: '10.0.0.5', open_ports: [], ssl_cert: { port: 443, expired: true } }],
+    smbEnums: [{ target: '10.0.0.7', smbv1_enabled: true }, { target: '10.0.0.8', smbv1_enabled: true }],
+    // The same certificate, inspected again on demand: one finding, not two.
+    tlsInspections: [{ target: '10.0.0.5', port: 443, expired: true }],
+    segmentation: { findings: [{ type: 'rogue_dhcp', inconclusive: false, detail: { servers: ['10.0.0.1', '10.0.0.9'] } }] },
+  } }));
+  assert.equal(findings.filter(f => f.title.startsWith('SMBv1')).length, 2);
+  assert.equal(findings.filter(f => f.title.startsWith('TLS certificate has expired')).length, 1);
+  assert.equal(findings.filter(f => f.subject_type === 'NETWORK' && f.subject_id === '10.0.0.0/24').length, 1);
 });

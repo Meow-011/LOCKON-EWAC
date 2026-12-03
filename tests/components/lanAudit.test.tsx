@@ -135,7 +135,8 @@ describe('the web exposure check', () => {
     await openHost(WEB);
     await openActions();
     await userEvent.click(screen.getByRole('button', { name: /CHECK WEB EXPOSURE — PORT 80/i }));
-    expect(sent).toContainEqual({ cmd: 'start_web_exposure', args: { target_ip: WEB, port: 80 } });
+    // No HTTPS seen on this host, so the missing-redirect check is not asked for.
+    expect(sent).toContainEqual({ cmd: 'start_web_exposure', args: { target_ip: WEB, port: 80, https_available: false } });
 
     emit('web_exposure_started', { target: WEB, port: 80 });
     expect(await screen.findByText(/CHECKING PORT 80/)).toBeTruthy();
@@ -145,7 +146,7 @@ describe('the web exposure check', () => {
       findings: [{ path: '/.git/HEAD', severity: 'HIGH', evidence: 'ref: refs/heads/main', remediation: 'Block it.' }],
     });
     const panel = screen.getByTestId('web-exposure-80');
-    expect(await within(panel).findByText(/1 EXPOSED FILE\(S\)/)).toBeTruthy();
+    expect(await within(panel).findByText(/1 FINDING\(S\)/)).toBeTruthy();
     expect(within(panel).getByText(/9\/12 PATHS ANSWERED/)).toBeTruthy();
     expect(within(panel).getByText('/.git/HEAD')).toBeTruthy();
     expect(within(panel).getByText(/Incomplete: absence of a finding/)).toBeTruthy();
@@ -199,6 +200,22 @@ describe('the route trace', () => {
   });
 });
 
+describe('the SMB enumeration', () => {
+  test('a share an anonymous session reached reads OPEN ACCESS', async () => {
+    /*
+      The panel compared with 'FULL', which the engine never sends; it sends
+      'OPEN' or 'DENIED'. Every share a null session got into read ACCESS DENIED.
+    */
+    renderPage();
+    await openHost(SMB);
+    await openActions();
+    await userEvent.click(screen.getByRole('button', { name: /SMB DEEP ENUMERATION/i }));
+    emit('smb_enum_completed', { target: SMB, shares: [{ name: 'Public', access: 'OPEN' }, { name: 'C$', access: 'DENIED' }] });
+    expect(await screen.findByText('OPEN ACCESS')).toBeTruthy();
+    expect(screen.getAllByText('ACCESS DENIED')).toHaveLength(1);
+  });
+});
+
 describe('the vulnerability scan', () => {
   test('sends the open ports, and an engine refusal is not shown as a clean result', async () => {
     renderPage();
@@ -244,6 +261,27 @@ describe('archiving', () => {
     expect(obs.find((o: any) => o.target === WEB && o.findings?.[0]?.vuln === 'Exposed admin panel')).toBeTruthy();
     expect(obs.find((o: any) => o.source === 'web_exposure' && o.port === 80 && o.complete === true)).toBeTruthy();
     expect(r.rawData.smbEnum.target).toBe(SMB);
+  });
+
+  test('every host inspected reaches the archive, not only the last', async () => {
+    /*
+      The drawer shows the latest SMB, TLS and trace result, and the archive
+      used to carry exactly that: inspect two hosts and the report raised the
+      second.
+    */
+    renderPage();
+    emit('smb_enum_completed', { target: SMB, smbv1_enabled: true, shares: [] });
+    emit('smb_enum_completed', { target: WEB, smbv1_enabled: true, shares: [] });
+    emit('deep_ssl_scan_completed', { target: SMB, port: 443, expired: true });
+    emit('deep_ssl_scan_completed', { target: WEB, port: 8443, expired: true });
+
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    const raw = stored[0].rawData;
+    expect(raw.smbEnums.map((x: any) => x.target).sort()).toEqual([SMB, WEB].sort());
+    expect(raw.tlsInspections.map((x: any) => `${x.target}:${x.port}`).sort()).toEqual([`${SMB}:443`, `${WEB}:8443`].sort());
+    // The single fields stay, for an older build reading this archive.
+    expect(raw.smbEnum.target).toBe(WEB);
   });
 
   test('a failed archive says nothing was stored', async () => {

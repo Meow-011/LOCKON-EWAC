@@ -284,6 +284,45 @@ draws no canvas.
   development database held two, two seconds apart. Same mission, same access
   points, same route is now answered "already archived as ...".
 
+### LAN audit: what was measured and never reached the report
+
+The archive is what the report is built from, so anything measured and left out
+of it is something the report cannot raise. Seven of those, closed:
+
+- **The DEEP sweep's TLS check.** `host.ssl_cert` is the same `deep_ssl_scan`
+  payload the on-demand inspection returns; it was drawn in the host drawer and
+  scored nowhere. `assessHost` now runs it through `tlsObservations`. The two
+  produce the same fingerprints for the same port, and `dedupeFindings` keeps
+  one, so an expired certificate inspected twice is still one finding.
+- **Three certificate checks with no rule.** `ssl_check.py` measured a SHA-1
+  signature, expiry inside 30 days and a start date in the future;
+  `tls_signature_sha1`, `tls_certificate_expiring` and
+  `tls_certificate_not_yet_valid` score them.
+- **Shares an anonymous session reached.** One finding per share with
+  `access: "OPEN"`: administrative shares CRITICAL, others HIGH, IPC$ MEDIUM.
+  DENIED is the right answer and raises nothing; `shares: null` (not answered)
+  raises nothing either. The drawer compared `access` with `'FULL'`, which the
+  engine never sends, so every open share was labelled ACCESS DENIED on screen.
+- **Rogue DHCP, and the flat-network inference.** `assessSegmentation` files
+  them against the swept range as NETWORK findings. Rogue DHCP is SUSPECTED
+  (relays and redundant pairs answer the same way); a flat network is LOW and
+  SUSPECTED, because it is read from address ranges and may be deliberate. The
+  rest of the segmentation check stays context.
+- **One SMB, TLS and traceroute result per archive.** The drawer keeps the
+  latest of each, and so did the archive. `useInspections` now keeps every
+  result of the sweep by subject, the archive carries `smbEnums`,
+  `tlsInspections` and `traceroutePaths`, and the single fields stay for older
+  builds. An older archive's single field reads as a list of one.
+- **UDP ports matched TCP rules by number.** `EXPOSED_UDP_RULES` covers UPnP
+  (1900), IKE (500) and NetBIOS name service (137). DNS, NTP and mDNS answering
+  inside a LAN is the network working and raises nothing; SNMP is judged by its
+  community strings, as before.
+- **Credentials in transit on plain HTTP.** The web exposure check reads the
+  root of a plain-HTTP service (and the one page it redirects to on the same
+  host): a password field there is `web_cleartext_login`, HIGH. A service that
+  answers without redirecting to HTTPS is `web_http_no_https_redirect`, LOW,
+  only when the sweep saw HTTPS open on the same host. Nothing is submitted.
+
 ### Known gaps, stated plainly
 
 - **The v2.0 installer has been compiled, not installed.** The sidecar, `tauri

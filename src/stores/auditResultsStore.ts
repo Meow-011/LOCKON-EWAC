@@ -30,9 +30,22 @@ export interface VulnByTarget {
   at: number;
 }
 
+/** A finished trace, for the archive. */
+export interface TracePath { target: string | null; hops: any[]; analysis: any[] }
+
 export interface AuditResults {
   webExposure: Record<string, WebExposureRun>;
   vulnByTarget: Record<string, VulnByTarget>;
+  /*
+    Every SMB, TLS and traceroute result of this sweep, keyed by subject.
+
+    The drawer shows one of each, the latest, and the archive used to carry
+    exactly that: inspect five hosts and the report raised the fifth. These
+    keep them all, like `vulnByTarget`, and are what goes into the archive.
+  */
+  smbByTarget: Record<string, any>;
+  tlsByTarget: Record<string, any>;
+  traceByTarget: Record<string, TracePath>;
   smb: { findings: any; owner?: string } | null;
   ssl: { report: any; error: string | null; owner?: string } | null;
   vuln: { findings: any[]; owner?: string } | null;
@@ -46,7 +59,7 @@ interface AuditResultsState extends AuditResults {
 }
 
 const EMPTY: AuditResults = {
-  webExposure: {}, vulnByTarget: {}, smb: null, ssl: null, vuln: null, traceroute: null, vlan: null,
+  webExposure: {}, vulnByTarget: {}, smbByTarget: {}, tlsByTarget: {}, traceByTarget: {}, smb: null, ssl: null, vuln: null, traceroute: null, vlan: null,
 };
 
 /** Web exposure runs that ended; one that was SCANNING died with the engine. */
@@ -67,6 +80,7 @@ export const useAuditResultsStore = create<AuditResultsState>()(
       partialize: (s) => ({
         webExposure: finishedWebExposure(s.webExposure),
         vulnByTarget: s.vulnByTarget,
+        smbByTarget: s.smbByTarget, tlsByTarget: s.tlsByTarget, traceByTarget: s.traceByTarget,
         smb: s.smb, ssl: s.ssl, vuln: s.vuln, traceroute: s.traceroute, vlan: s.vlan,
       }),
     },

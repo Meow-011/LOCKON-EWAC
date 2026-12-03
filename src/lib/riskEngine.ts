@@ -135,8 +135,22 @@ export const METHODOLOGY_ID = 'lockon-risk';
  *         list and the frontend read a single object, so they never reached
  *         the document; expect them to appear. Recovered credentials from the
  *         removed vault are no longer an input.
+ *  6. LAN results that were measured and never scored. Expect more findings;
+ *     none produced by version 5 changes its fingerprint or its score.
+ *
+ *       - The DEEP sweep's TLS check (`host.ssl_cert`) is scored like the
+ *         on-demand inspection, and the two dedupe by fingerprint.
+ *       - `tls_signature_sha1`, `tls_certificate_expiring` (under 30 days) and
+ *         `tls_certificate_not_yet_valid`.
+ *       - Shares an anonymous SMB session reached, one finding per share.
+ *       - Rogue DHCP (SUSPECTED) and the flat-network inference (LOW,
+ *         SUSPECTED), as NETWORK findings against the swept range.
+ *       - UDP ports by UDP rules (`EXPOSED_UDP_RULES`); a TCP rule no longer
+ *         matches a UDP port of the same number.
+ *       - `web_cleartext_login` and `web_http_no_https_redirect`.
+ *       - Every SMB, TLS and trace result of a sweep is archived, not the last.
  */
-export const METHODOLOGY_VERSION = 5;
+export const METHODOLOGY_VERSION = 6;
 
 /** Score -> level. Printed in the report so a severity label can be checked. */
 export const SEVERITY_BANDS: { min: number; level: Severity }[] = [
@@ -442,6 +456,8 @@ export function assessAccessPoint(ap: ApInput): Finding[] {
 
 export interface HostPort {
   port: number;
+  /** 'UDP' for the DEEP sweep's UDP probes; absent means TCP. */
+  protocol?: string;
   service?: string;
   banner?: string;
   cves?: {
@@ -470,6 +486,14 @@ export interface HostInput {
   /** Factory logins a DEEP sweep (opt-in) found accepted, one per service. */
   default_creds?: DefaultCredential[];
   snmp_communities?: unknown[];
+  /**
+   * The TLS inspection a DEEP sweep ran on the host's first HTTPS port: the
+   * same `deep_ssl_scan` payload the on-demand inspection returns. It was shown
+   * in the host drawer and raised nothing, so an expired certificate the sweep
+   * had already measured reached the report only if the operator ran the
+   * inspection again by hand.
+   */
+  ssl_cert?: Record<string, any> | null;
   simulated?: boolean;
 }
 
@@ -492,6 +516,23 @@ const EXPOSED_SERVICE_RULES: Record<number, { score: number; name: string; ratio
   6379: { score: 80, name: 'Redis', rationale: 'Redis historically defaults to no authentication, and an unauthenticated instance commonly permits arbitrary file write.', remediation: 'Enable requirepass, bind to localhost, and enable protected-mode.' },
   27017: { score: 75, name: 'MongoDB', rationale: 'MongoDB exposed without authentication permits full read/write access to every database.', remediation: 'Enable authentication and bind to the application subnet.' },
   9200: { score: 70, name: 'Elasticsearch', rationale: 'Elasticsearch exposed without authentication permits reading and deleting every index.', remediation: 'Enable security features and restrict network access.' },
+};
+
+/**
+ * UDP services whose answering is itself worth reporting on a LAN.
+ *
+ * Keyed separately from the TCP rules because a port number names a different
+ * service on each protocol, and the TCP table was matched on the number alone.
+ * The DEEP sweep also probes 53, 123 and 5353, which are absent on purpose:
+ * DNS, time and mDNS answering inside an office network is how it is supposed
+ * to work, and a finding for each would fill the table with the network
+ * functioning. 161 is absent because SNMP is judged by the community strings it
+ * accepts, which has its own rule below.
+ */
+const EXPOSED_UDP_RULES: Record<number, { score: number; name: string; rationale: string; remediation: string }> = {
+  1900: { score: 45, name: 'UPnP (SSDP)', rationale: 'The host answered an SSDP discovery. UPnP on a router or gateway lets any device on the network ask it to open inbound port forwards without authentication, and SSDP responders are a common reflection source.', remediation: 'Disable UPnP on gateways and on devices that do not need it; where it is needed, restrict it to the segment that uses it.' },
+  500: { score: 30, name: 'IKE (VPN)', rationale: 'The host answered on the IKE port, so it terminates IPsec VPNs. That is expected of a VPN gateway and unexpected of anything else; an IKE responder that accepts aggressive mode or pre-shared keys widens what can be attempted against it.', remediation: 'Confirm this host is meant to be a VPN endpoint. If it is, disable aggressive mode and prefer certificate authentication; if not, disable the service.' },
+  137: { score: 20, name: 'NetBIOS name service', rationale: 'The host answered a NetBIOS name query, disclosing its name and workgroup to anyone on the segment. NetBIOS name resolution is also what spoofing tools answer to intercept authentication.', remediation: 'Disable NetBIOS over TCP/IP where it is not needed, and LLMNR alongside it.' },
 };
 
 const CVE_SEVERITY_SCORE: Record<string, number> = {
@@ -560,8 +601,27 @@ export function assessHost(host: HostInput): Finding[] {
     }
   }
 
-  // 3. Exposed services.
+  // 3. Exposed services. TCP rules for TCP ports only: the table is keyed by
+  // number, and the same number is a different service over UDP.
   for (const port of host.open_ports || []) {
+    const udp = String(port.protocol ?? '').toUpperCase() === 'UDP';
+    if (udp) {
+      const urule = EXPOSED_UDP_RULES[port.port];
+      if (!urule) continue;
+      findings.push({
+        subject_type: 'HOST', subject_id: host.ip,
+        category: 'exposed_service',
+        title: `${urule.name} answering on UDP ${port.port} — ${label}`,
+        risk_score: urule.score, severity: scoreToSeverity(urule.score),
+        confidence: 'CONFIRMED',
+        rationale: `${urule.rationale} The host answered a probe during this assessment.`,
+        methodology: methodologyTag('exposed_service'),
+        remediation: urule.remediation,
+        fingerprint: fingerprint('HOST', host.ip, 'exposed_service', `udp/${port.port}`),
+        is_simulated: simulated,
+      });
+      continue;
+    }
     const rule = EXPOSED_SERVICE_RULES[port.port];
     if (!rule) continue;
     findings.push({
@@ -593,7 +653,31 @@ export function assessHost(host: HostInput): Finding[] {
     });
   }
 
+  // 5. The TLS inspection the DEEP sweep already ran, through the same rules as
+  // the on-demand one. Same fingerprints, so the two never count twice once
+  // `dedupeFindings` has run.
+  if (host.ssl_cert && typeof host.ssl_cert === 'object') {
+    findings.push(...assessServiceObservations(host.ip, tlsObservations(host.ssl_cert), { simulated }));
+  }
+
   return findings;
+}
+
+/**
+ * One finding per fingerprint, the first kept.
+ *
+ * A fingerprint is what makes a finding the same finding, and two sources can
+ * now measure the same thing: the DEEP sweep's TLS check and the on-demand TLS
+ * inspection of the same port. Counted twice, one expired certificate would be
+ * two rows and two in every headline figure.
+ */
+export function dedupeFindings(findings: Finding[]): Finding[] {
+  const seen = new Set<string>();
+  return findings.filter(f => {
+    if (seen.has(f.fingerprint)) return false;
+    seen.add(f.fingerprint);
+    return true;
+  });
 }
 
 // ── Service-level observations from the deep inspection modules ─────────────
@@ -810,6 +894,54 @@ const SERVICE_RULES: Record<string, {
     rationale: 'A request for this path returned a response rather than a 404, so something is served there. The content was not retrieved or examined, so this is a lead to follow rather than a finding in itself — an image directory and an unauthenticated admin console look identical from here.',
     remediation: 'Look at what the path actually serves. If it should not be reachable, block it at the web server.',
   },
+  tls_signature_sha1: {
+    score: 55, confidence: 'CONFIRMED',
+    title: 'TLS certificate signed with SHA-1',
+    rationale: 'The certificate signature uses SHA-1, which is not collision resistant: certificates with forged SHA-1 signatures have been produced in practice, and current browsers refuse them.',
+    remediation: 'Reissue the certificate with a SHA-256 signature.',
+  },
+  tls_certificate_expiring: {
+    score: 30, confidence: 'CONFIRMED',
+    title: 'TLS certificate expires within 30 days',
+    rationale: 'The certificate is still valid but expires within 30 days of this assessment. Nothing is wrong yet; it is reported because an expiry nobody planned for becomes an outage, and then a habit of clicking through warnings.',
+    remediation: 'Renew and deploy the certificate now, and put renewal on a timer rather than a calendar reminder.',
+  },
+  tls_certificate_not_yet_valid: {
+    score: 45, confidence: 'CONFIRMED',
+    title: 'TLS certificate is not valid yet',
+    rationale: 'The certificate start date is in the future, so clients that check it refuse the connection. Usually a certificate deployed ahead of its date, or a clock that is wrong on the server or on this machine.',
+    remediation: 'Check the server clock and the certificate dates; deploy a certificate that is valid now.',
+  },
+  smb_null_session_admin_share: {
+    score: 95, confidence: 'CONFIRMED',
+    title: 'Administrative share open to an anonymous session',
+    rationale: 'An anonymous (null) SMB session was allowed to connect to an administrative share, which exposes the drive or the Windows directory to anyone on the network with no credentials. The connection was opened and closed; no file was read.',
+    remediation: 'Disable anonymous access (RestrictAnonymous / RestrictNullSessAccess), remove the share from NullSessionShares, and investigate how the setting came to be.',
+  },
+  smb_null_session_share: {
+    score: 75, confidence: 'CONFIRMED',
+    title: 'File share open to an anonymous session',
+    rationale: 'An anonymous (null) SMB session was allowed to connect to this share, so anyone on the network can reach it without credentials. The connection was opened and closed; no file was listed or read.',
+    remediation: 'Require authentication for the share, or remove it if it is not in use. Review what it holds as if it had been read.',
+  },
+  smb_null_session_ipc: {
+    score: 40, confidence: 'CONFIRMED',
+    title: 'IPC$ reachable by an anonymous session',
+    rationale: 'An anonymous (null) SMB session was allowed to connect to IPC$. Depending on the host policy that can let an unauthenticated caller enumerate users, groups and shares.',
+    remediation: 'Set RestrictAnonymous and RestrictNullSessAccess, and confirm that anonymous enumeration of accounts and shares is refused.',
+  },
+  web_cleartext_login: {
+    score: 70, confidence: 'CONFIRMED',
+    title: 'Login form served over plain HTTP',
+    rationale: 'The page carries a password field and was served over unencrypted HTTP, so whatever is typed into it crosses the network in cleartext and can be read by anyone able to observe the path. The page was read; nothing was submitted.',
+    remediation: 'Serve the login over HTTPS only, and redirect plain HTTP to it.',
+  },
+  web_http_no_https_redirect: {
+    score: 20, confidence: 'CONFIRMED',
+    title: 'Plain HTTP not redirected to HTTPS',
+    rationale: 'This host serves HTTPS, but its plain-HTTP service answered without redirecting there, so a user who types the address without https:// stays on the unencrypted service.',
+    remediation: 'Redirect every plain-HTTP request to the HTTPS service, then enable HSTS on it.',
+  },
   http_missing_frame_options: {
     score: 20, confidence: 'CONFIRMED',
     title: 'No clickjacking protection sent',
@@ -973,6 +1105,27 @@ export function tlsObservations(payload: Record<string, any>): ServiceObservatio
     out.push({ code: 'tls_no_hsts', port });
   }
 
+  // The signature algorithm is a name when it was read and SHA-1, the OID when
+  // it was read and anything else, and null when it could not be read.
+  const sigName = typeof payload?.signature_algorithm === 'string' ? payload.signature_algorithm : '';
+  if (/sha-?1/i.test(sigName)) {
+    out.push({ code: 'tls_signature_sha1', port, description: [subject, `Signature: ${sigName}.`].filter(Boolean).join(' ') });
+  }
+  // Only for a certificate that is not already expired: that has its own rule.
+  const days = payload?.days_until_expiry;
+  if (payload?.expired === false && typeof days === 'number' && days >= 0 && days < 30) {
+    out.push({
+      code: 'tls_certificate_expiring', port,
+      description: [subject, `Expires in ${days} day(s)${typeof payload?.expires === 'string' ? `, on ${payload.expires}` : ''}.`].filter(Boolean).join(' '),
+    });
+  }
+  if (payload?.not_yet_valid === true) {
+    out.push({
+      code: 'tls_certificate_not_yet_valid', port,
+      description: [subject, typeof payload?.valid_from === 'string' ? `Valid from ${payload.valid_from}.` : undefined].filter(Boolean).join(' ') || undefined,
+    });
+  }
+
   return out;
 }
 
@@ -992,6 +1145,86 @@ export function smbObservations(payload: Record<string, any>): ServiceObservatio
       code: 'smb_signing', port: 445,
       description: detail ? `Host reported: ${detail}.` : undefined,
     });
+  }
+
+  /*
+    Shares an anonymous session reached. Only `access: 'OPEN'` is a finding:
+    DENIED means the share exists and the null session was refused, which is
+    the correct answer. `shares` is null when the question was not answered,
+    and that raises nothing -- the report names the check as inconclusive.
+    One finding per share, so two open shares are two things to close.
+  */
+  const shares = Array.isArray(payload?.shares) ? payload.shares : [];
+  for (const share of shares) {
+    if (share?.access !== 'OPEN' || typeof share?.name !== 'string') continue;
+    const name = share.name;
+    const upper = name.toUpperCase();
+    const code = upper === 'IPC$' ? 'smb_null_session_ipc'
+      : ['C$', 'D$', 'ADMIN$'].includes(upper) ? 'smb_null_session_admin_share'
+      : 'smb_null_session_share';
+    out.push({
+      code, port: typeof payload?.port === 'number' ? payload.port : 445, detail: name,
+      description: detail ? `Host reported: ${detail}.` : undefined,
+    });
+  }
+  return out;
+}
+
+/**
+ * Network segmentation results that are measurements, as findings.
+ *
+ * Most of the segmentation check is inferred from address ranges and stays
+ * context (see `segmentationOf`). Two parts are different:
+ *
+ *   * **Rogue DHCP** is measured: more than one server answered this machine's
+ *     own Discover. It is SUSPECTED, not CONFIRMED, because relays, redundant
+ *     pairs and virtualisation hosts produce the same answer, and the caveat
+ *     the engine attaches says so. An inconclusive probe raises nothing.
+ *   * **A flat network** is inferred -- three or more swept subnets in one /16
+ *     -- and may be a deliberate design. It is reported LOW and SUSPECTED, with
+ *     that said in the rationale, so it is on the list to look at and cannot
+ *     move a headline figure.
+ *
+ * Filed against the swept range, as a NETWORK subject, not against a host.
+ */
+export function assessSegmentation(
+  subject: string,
+  seg: Record<string, any> | null | undefined,
+  opts: { simulated?: boolean } = {},
+): Finding[] {
+  const out: Finding[] = [];
+  const id = String(subject ?? '').trim() || 'network';
+  const simulated = !!opts.simulated;
+  for (const f of Array.isArray(seg?.findings) ? seg!.findings : []) {
+    if (f?.type === 'rogue_dhcp' && f?.inconclusive === false) {
+      const servers: string[] = Array.isArray(f?.detail?.servers) ? f.detail.servers.map(String) : [];
+      if (servers.length < 2) continue;
+      out.push({
+        subject_type: 'NETWORK', subject_id: id,
+        category: 'segmentation',
+        title: `${servers.length} DHCP servers answered on one link — ${id}`,
+        risk_score: 60, severity: scoreToSeverity(60), confidence: 'SUSPECTED',
+        rationale: `One DHCP Discover from this machine was answered by ${servers.join(', ')}. A server nobody sanctioned can hand clients a gateway and DNS server of its choosing. ${String(f?.detail?.caveat ?? 'Relays and redundant pairs produce the same answer.')}`,
+        methodology: methodologyTag('segmentation/rogue_dhcp'),
+        remediation: 'Identify each address. Keep the sanctioned servers, remove any other, and enable DHCP snooping on the access switches so only trusted ports can answer.',
+        fingerprint: fingerprint('NETWORK', id, 'segmentation', `rogue_dhcp:${servers.slice().sort().join(',')}`),
+        is_simulated: simulated,
+      });
+    } else if (f?.type === 'flat_network') {
+      const range = String(f?.detail?.range ?? '');
+      const nets: string[] = Array.isArray(f?.detail?.subnets) ? f.detail.subnets.map(String) : [];
+      out.push({
+        subject_type: 'NETWORK', subject_id: id,
+        category: 'segmentation',
+        title: `${nets.length || 'Several'} swept subnets share one address block${range ? ` (${range}.x.x)` : ''} — ${id}`,
+        risk_score: 20, severity: scoreToSeverity(20), confidence: 'SUSPECTED',
+        rationale: `${nets.length ? `${nets.join(', ')} sit` : 'The swept subnets sit'} in one /16. That is consistent with a flat network in which segments are separated by addressing rather than by filtering, and also with a deliberate design; this check reads address ranges only and cannot tell them apart.`,
+        methodology: methodologyTag('segmentation/flat_network'),
+        remediation: 'Confirm against the switch and firewall configuration that traffic between these subnets is filtered, and that trunk ports carry only the VLANs they need.',
+        fingerprint: fingerprint('NETWORK', id, 'segmentation', `flat:${range}`),
+        is_simulated: simulated,
+      });
+    }
   }
   return out;
 }

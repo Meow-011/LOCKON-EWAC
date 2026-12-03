@@ -219,6 +219,61 @@ def test_completion_events_name_their_target():
     assert found and found[0]["target"] == "10.0.0.5", events
 
 
+# -- Credentials in transit on plain HTTP --------------------------------------
+
+LOGIN_PAGE = "<html><body><form method=post><input name=u><input type=password name=p></form></body></html>"
+
+
+def _redirect(location, code=302):
+    return urllib.error.HTTPError("x", code, "redirect", {"Location": location}, None)
+
+
+def _check_with(routes, https_available=None, port=80):
+    original = web_exposure._open
+    web_exposure._open = _serve(routes)
+    try:
+        return web_exposure.check("10.0.0.5", port, https_available=https_available)
+    finally:
+        web_exposure._open = original
+
+
+def _codes(result):
+    return sorted(f["code"] for f in result["findings"])
+
+
+def test_a_login_form_on_plain_http_is_a_finding():
+    r = _check_with({"/": LOGIN_PAGE})
+    assert _codes(r) == ["web_cleartext_login"], r["findings"]
+    assert r["findings"][0]["path"] == "/"
+
+
+def test_a_root_that_redirects_to_a_plain_http_login_is_followed_once():
+    r = _check_with({"/": _redirect("/login.cgi"), "/login.cgi": LOGIN_PAGE})
+    f = [x for x in r["findings"] if x["code"] == "web_cleartext_login"]
+    assert len(f) == 1 and f[0]["path"] == "/login.cgi"
+
+
+def test_a_redirect_to_https_is_neither_finding():
+    r = _check_with({"/": _redirect("https://10.0.0.5/")}, https_available=True)
+    assert _codes(r) == []
+
+
+def test_no_redirect_is_raised_only_when_the_host_serves_https():
+    page = "<html><body>Printer status</body></html>"
+    assert _codes(_check_with({"/": page}, https_available=True)) == ["web_http_no_https_redirect"]
+    # Unknown, or no HTTPS at all: a missing redirect adds nothing to "unencrypted".
+    assert _codes(_check_with({"/": page}, https_available=None)) == []
+    assert _codes(_check_with({"/": page}, https_available=False)) == []
+
+
+def test_an_https_service_is_not_checked_for_cleartext():
+    assert _codes(_check_with({"/": LOGIN_PAGE}, https_available=True, port=443)) == []
+
+
+def test_a_page_without_a_password_field_is_not_a_login():
+    assert _codes(_check_with({"/": "<input type=text name=q>"})) == []
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

@@ -88,7 +88,9 @@ class LanAuditMixin:
                 "message": "A target IP and a TCP port between 1 and 65535 are required.",
             })
             return
-        self.web_exposure.start(target_ip, port, None if is_https is None else bool(is_https))
+        https_available = data.get("https_available")
+        self.web_exposure.start(target_ip, port, None if is_https is None else bool(is_https),
+                                None if https_available is None else bool(https_available))
 
     def _handle_stop_web_exposure(self, data):
         self.web_exposure.stop(data.get("target_ip"))

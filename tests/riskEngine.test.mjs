@@ -42,6 +42,8 @@ import {
   tlsObservations,
   dirbusterObservations,
   hostOfUrl,
+  assessSegmentation,
+  dedupeFindings,
 } from '../.test-build/riskEngine.mjs';
 
 const ap = (over = {}) => ({ bssid: 'AA:BB:CC:DD:EE:FF', ...over });
@@ -1201,4 +1203,88 @@ test('a host with several TLS faults raises one finding per fault', () => {
   assert.equal(findings.length, 5);
   // Every one of them is attributed to the host the payload named.
   assert.ok(findings.every(f => f.subject_id === '10.0.0.8'));
+});
+
+
+// ── LAN results that reached the screen and not the report ──────────────────
+
+test('the TLS check a DEEP sweep ran on a host is scored like the on-demand one', () => {
+  const ssl_cert = { port: 443, expired: true, self_signed: false, cn: 'nas.local', expires: 'Jan 1 2026' };
+  const f = assessHost(host({ ssl_cert }));
+  const tls = f.filter(x => x.title.startsWith('TLS certificate has expired'));
+  assert.equal(tls.length, 1);
+  // Same fingerprint as the inspection of the same port, so the two dedupe.
+  const inspection = assessServiceObservations('10.0.0.5', tlsObservations(ssl_cert));
+  assert.equal(inspection[0].fingerprint, tls[0].fingerprint);
+  assert.equal(dedupeFindings([...f, ...inspection]).length, f.length);
+});
+
+test('SHA-1, expiring within 30 days and not-yet-valid each raise their own rule', () => {
+  const codes = (p) => tlsObservations(p).map(o => o.code);
+  assert.deepEqual(codes({ port: 443, signature_algorithm: 'sha1WithRSAEncryption' }), ['tls_signature_sha1']);
+  assert.deepEqual(codes({ port: 443, signature_algorithm: '1.2.840.113549.1.1.11' }), []);
+  assert.deepEqual(codes({ port: 443, expired: false, days_until_expiry: 12 }), ['tls_certificate_expiring']);
+  assert.deepEqual(codes({ port: 443, expired: false, days_until_expiry: 45 }), []);
+  // Expired has its own rule; it is not also "expiring".
+  assert.deepEqual(codes({ port: 443, expired: true, days_until_expiry: -3 }), ['tls_certificate_expired']);
+  assert.deepEqual(codes({ port: 443, not_yet_valid: true }), ['tls_certificate_not_yet_valid']);
+  const f = assessServiceObservations('10.0.0.5', tlsObservations({ port: 443, signature_algorithm: 'ecdsa-with-SHA1' }));
+  assert.equal(f[0].severity, 'MEDIUM');
+  assert.ok(!f[0].title.startsWith('Unassessed'));
+});
+
+test('a share an anonymous session reached is a finding, one per share; DENIED is not', () => {
+  const payload = { target: '10.0.0.7', shares: [
+    { name: 'IPC$', access: 'OPEN' }, { name: 'C$', access: 'OPEN' },
+    { name: 'Public', access: 'OPEN' }, { name: 'ADMIN$', access: 'DENIED' },
+  ] };
+  const codes = smbObservations(payload).map(o => o.code).sort();
+  assert.deepEqual(codes, ['smb_null_session_admin_share', 'smb_null_session_ipc', 'smb_null_session_share']);
+  const f = assessServiceObservations('10.0.0.7', smbObservations(payload));
+  assert.equal(new Set(f.map(x => x.fingerprint)).size, 3);
+  assert.equal(f.find(x => x.title.includes('Administrative')).severity, 'CRITICAL');
+  // Not answered is not "no shares".
+  assert.deepEqual(smbObservations({ target: 'x', shares: null }), []);
+});
+
+test('UDP ports are judged by UDP rules, and a TCP rule never fires on a UDP port', () => {
+  const f = assessHost(host({ open_ports: [
+    { port: 1900, protocol: 'UDP' }, { port: 500, protocol: 'UDP' },
+    { port: 53, protocol: 'UDP' }, { port: 445, protocol: 'UDP' },
+  ] }));
+  const titles = only(f, 'exposed_service').map(x => x.title).sort();
+  assert.equal(titles.length, 2, titles);
+  assert.ok(titles.some(t => t.startsWith('UPnP (SSDP) answering on UDP 1900')));
+  assert.ok(titles.some(t => t.startsWith('IKE (VPN) answering on UDP 500')));
+  // TCP 445 is still SMB, and its fingerprint is not the UDP one.
+  const tcp = only(assessHost(host({ open_ports: [{ port: 445 }] })), 'exposed_service');
+  assert.equal(tcp.length, 1);
+});
+
+test('rogue DHCP is a finding only when measured; a flat network is LOW and SUSPECTED', () => {
+  const seg = { findings: [
+    { type: 'rogue_dhcp', inconclusive: false, detail: { servers: ['10.0.0.1', '10.0.0.66'], caveat: 'Relays do this.' } },
+    { type: 'rogue_dhcp', inconclusive: true, detail: {} },
+    { type: 'flat_network', detail: { range: '10.0', subnets: ['10.0.1.0/24', '10.0.2.0/24', '10.0.3.0/24'] } },
+    { type: 'inter_vlan', detail: {} },
+  ] };
+  const f = assessSegmentation('10.0.1.0/24', seg);
+  assert.equal(f.length, 2);
+  const dhcp = f.find(x => x.title.includes('DHCP'));
+  assert.equal(dhcp.subject_type, 'NETWORK');
+  assert.equal(dhcp.confidence, 'SUSPECTED');
+  assert.match(dhcp.rationale, /Relays do this/);
+  const flat = f.find(x => x.title.includes('address block'));
+  assert.equal(flat.severity, 'LOW');
+  assert.equal(flat.confidence, 'SUSPECTED');
+  assert.deepEqual(assessSegmentation('x', null), []);
+});
+
+test('a login over plain HTTP and a missing HTTPS redirect are scored, not unassessed', () => {
+  const f = assessServiceObservations('10.0.0.9', [
+    { code: 'web_cleartext_login', port: 80, detail: '/login' },
+    { code: 'web_http_no_https_redirect', port: 80 },
+  ]);
+  assert.deepEqual(f.map(x => x.severity), ['HIGH', 'LOW']);
+  assert.ok(f.every(x => !x.title.startsWith('Unassessed')));
 });

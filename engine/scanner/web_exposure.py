@@ -384,14 +384,104 @@ def _fetch(url, context):
         return e.code, b""
 
 
+def _fetch_page(url, context):
+    """(status, Location header or None, body) for an answered request; raises for no answer."""
+    try:
+        with _open(url, TIMEOUT_S, context) as response:
+            headers = getattr(response, "headers", None) or {}
+            return response.getcode(), headers.get("Location"), response.read(READ_LIMIT) or b""
+    except urllib.error.HTTPError as e:
+        headers = getattr(e, "headers", None) or {}
+        return e.code, headers.get("Location"), b""
+
+
+#: A password field. The form is what a browser fills in and submits, so a page
+#: that carries one over plain HTTP sends whatever is typed into it in cleartext.
+_PASSWORD_FIELD = re.compile(r"<input\b[^>]*\btype\s*=\s*[\"']?password\b", re.I)
+
+
+def _cleartext_checks(base, ip, port, context, https_available):
+    """What the root of a plain-HTTP service says about credentials in transit.
+
+    Reads one page, and at most the one page it redirects to on the same plain
+    HTTP host. Nothing is submitted: a password field in the page is the
+    finding, because a browser posts whatever is typed into it in cleartext.
+
+    The missing-redirect finding is raised only when the caller says the host
+    also serves HTTPS. On a device with no HTTPS at all -- most printers -- the
+    finding is that the service is unencrypted, which a missing redirect does
+    not add to.
+    """
+    findings = []
+    try:
+        status, location, body = _fetch_page(f"{base}/", context)
+    except Exception:
+        return findings  # unanswered: the path checks below record it
+
+    page_path, page_body = "/", body if status == 200 else b""
+    redirects_to_https = False
+    if 300 <= status < 400 and location:
+        loc = location.strip()
+        if loc.lower().startswith("https://"):
+            redirects_to_https = True
+        elif loc.startswith("/") or loc.lower().startswith(f"http://{ip}"):
+            # One hop, on the same plain-HTTP host: a root that redirects to
+            # /login is still a login page served in cleartext.
+            target = loc if loc.startswith("/") else "/" + loc.split("/", 3)[3] if loc.count("/") >= 3 else "/"
+            try:
+                s2, _, b2 = _fetch_page(base + target, context)
+                if s2 == 200:
+                    page_path, page_body = target, b2
+            except Exception:
+                pass
+
+    if page_body and _PASSWORD_FIELD.search(page_body.decode("utf-8", errors="replace")):
+        findings.append({
+            "vuln": f"Login form served over plain HTTP: {page_path}",
+            "code": "web_cleartext_login",
+            "severity": "HIGH",
+            "port": int(port),
+            "path": page_path,
+            "detail": page_path,
+            "url": base + page_path,
+            "title": "Login form over plain HTTP",
+            "description": f"{base}{page_path} serves a page with a password field over unencrypted HTTP. "
+                           "Nothing was submitted; the page was read.",
+            "evidence": "A password input element in the page",
+            "remediation": "Serve the login over HTTPS only, and redirect plain HTTP to it.",
+            "cve": "CWE-319",
+        })
+
+    if https_available and not redirects_to_https and (status == 200 or 300 <= status < 400):
+        findings.append({
+            "vuln": "Plain HTTP not redirected to HTTPS",
+            "code": "web_http_no_https_redirect",
+            "severity": "LOW",
+            "port": int(port),
+            "path": "/",
+            "detail": None,
+            "url": base + "/",
+            "title": "Plain HTTP not redirected to HTTPS",
+            "description": f"{base}/ answered (status {status}) without redirecting to HTTPS, "
+                           "although this host also serves HTTPS.",
+            "evidence": f"HTTP {status} at the root, no redirect to https://",
+            "remediation": "Redirect every plain-HTTP request to the HTTPS service, then enable HSTS there.",
+            "cve": "CWE-319",
+        })
+    return findings
+
+
 def scheme_for(port, is_https=None):
     if is_https is None:
         is_https = int(port) in HTTPS_PORTS
     return "https" if is_https else "http"
 
 
-def check(ip, port, is_https=None, stop_event=None, on_finding=None):
+def check(ip, port, is_https=None, stop_event=None, on_finding=None, https_available=None):
     """Run every check against one web service. Synchronous.
+
+    `https_available` is whether the same host serves HTTPS, as the sweep saw
+    its ports. None (unknown) leaves the missing-redirect check out.
 
     Returns the findings plus the accounting a reader needs to judge an empty
     result: how many paths were asked, how many the server answered, and
@@ -420,6 +510,12 @@ def check(ip, port, is_https=None, stop_event=None, on_finding=None):
         result["caveat"] = (f"The server did not answer a baseline request ({result['last_error']}), "
                             "so none of the paths were tested.")
         return result
+
+    if scheme_for(port, is_https) == "http":
+        for finding in _cleartext_checks(base, ip, port, ctx, https_available):
+            result["findings"].append(finding)
+            if on_finding:
+                on_finding(finding)
 
     lock = threading.Lock()
 
@@ -502,7 +598,7 @@ class WebExposureScanner:
         self._lock = threading.Lock()
         self._runs = {}  # (ip, port) -> threading.Event
 
-    def start(self, target_ip, port, is_https=None):
+    def start(self, target_ip, port, is_https=None, https_available=None):
         key = (str(target_ip), int(port))
         with self._lock:
             if key in self._runs:
@@ -523,7 +619,8 @@ class WebExposureScanner:
                 })
                 result = check(target_ip, port, is_https, stop,
                                on_finding=lambda f: self.emit("web_exposure_finding",
-                                                              {"target": target_ip, **f}))
+                                                              {"target": target_ip, **f}),
+                               https_available=https_available)
                 self.emit("web_exposure_completed", {
                     **{k: v for k, v in result.items() if k != "findings"},
                     "findings": result["findings"],

@@ -161,12 +161,14 @@ export function toHostInput(host: any, reportSimulated: boolean): HostInput {
       .filter((p: any) => p && p.port !== undefined && p.port !== null)
       .map((p: any) => ({
         port: Number(p.port),
+        protocol: typeof p.protocol === 'string' ? p.protocol : undefined,
         service: p.service || undefined,
         banner: p.banner || undefined,
         cves: Array.isArray(p.cves) ? p.cves : [],
       })),
     default_creds: creds.length ? creds : undefined,
     snmp_communities: Array.isArray(host?.snmp_communities) ? host.snmp_communities : [],
+    ssl_cert: host?.ssl_cert && typeof host.ssl_cert === 'object' && !Array.isArray(host.ssl_cert) ? host.ssl_cert : undefined,
     simulated: !!host?.simulated || reportSimulated,
   };
 }

@@ -10,7 +10,7 @@
 import { assessHost, SEVERITY_ORDER } from '../riskEngine';
 import { toHostInput, worstOf } from './archive';
 import type { DiscoveredHost, SweepScope } from '../../stores/intrusionStore';
-import type { WebExposureRun, VulnByTarget } from '../../stores/auditResultsStore';
+import type { WebExposureRun, VulnByTarget, TracePath } from '../../stores/auditResultsStore';
 
 export interface SweepInspections {
   vulnByTarget: Record<string, VulnByTarget>;
@@ -20,6 +20,10 @@ export interface SweepInspections {
   vlanReport: any | null;
   vlanError: string | null;
   trace: { hops: any[]; analysis: any[]; target: string | null };
+  /** Every SMB, TLS and trace result of the sweep, keyed by subject. */
+  smbByTarget?: Record<string, any>;
+  tlsByTarget?: Record<string, any>;
+  traceByTarget?: Record<string, TracePath>;
 }
 
 export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, inspections, now = Date.now() }: {
@@ -86,6 +90,18 @@ export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, inspe
       // report that listed a failed attempt among its results would invite it
       // to be read as one.
       tlsInspection: i.tlsReport,
+      /*
+        Every host inspected, not only the last. The single fields above stay,
+        so an older build reading a new archive still finds one of each; the
+        report reads these lists when present. The latest result is folded in
+        in case it never reached the maps (a result restored from before them).
+      */
+      smbEnums: mergeLatest(i.smbByTarget, i.smbFindings, r => String(r?.target ?? '')),
+      tlsInspections: mergeLatest(i.tlsByTarget, i.tlsReport, r => `${r?.target ?? ''}:${r?.port ?? ''}`),
+      traceroutePaths: mergeLatest(
+        i.traceByTarget,
+        i.trace.analysis.length ? { target: i.trace.target, hops: i.trace.hops, analysis: i.trace.analysis } : null,
+        r => String(r?.target ?? '')),
       // Segmentation, frozen in as context. Not routed through the risk rule
       // set: everything here except gateway reachability is inferred from
       // address ranges, and a findings count is a figure management acts on.
@@ -101,6 +117,16 @@ export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, inspe
       sweepScopes,
     },
   };
+}
+
+/** The map's values, with `latest` added under its key when the map lacks it. */
+function mergeLatest<T>(byKey: Record<string, T> | undefined, latest: T | null | undefined, keyOf: (v: T) => string): T[] {
+  const out: Record<string, T> = { ...(byKey ?? {}) };
+  if (latest) {
+    const k = keyOf(latest);
+    if (!(k in out)) out[k] = latest;
+  }
+  return Object.values(out);
 }
 
 export function nodeReport(host: DiscoveredHost, targetSubnet: string | null, now = Date.now()) {

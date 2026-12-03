@@ -18,7 +18,7 @@
  * document is unchanged.
  */
 import autoTable from 'jspdf-autotable';
-import { ascii, dirbusterOf, isWirelessReport, smbEnumOf, segmentationOf, sweepScopesOf, tlsInspectionOf, traceroutePathOf } from '../archive';
+import { ascii, dirbusterOf, isWirelessReport, smbEnumsOf, segmentationOf, sweepScopesOf, tlsInspectionsOf, traceroutePathsOf } from '../archive';
 import { type Report as IntelReport } from '../../../stores/reportStore';
 import type { ReportData } from '../assemble';
 import type { PdfLayout } from '../layout';
@@ -220,11 +220,11 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
         finding, which is correct, but silence in the findings table would then
         read as a pass. This names them.
       */
-      const smbForReport = smbEnumOf(r);
+      for (const smbForReport of smbEnumsOf(r)) {
       const smbUnanswered: string[] = Array.isArray(smbForReport?.inconclusive)
-        ? smbForReport!.inconclusive.map((v: any) => String(v))
+        ? smbForReport.inconclusive.map((v: any) => String(v))
         : [];
-      if (smbForReport && smbUnanswered.length > 0) {
+      if (smbUnanswered.length > 0) {
         swY = callout(
           swY,
           'AN SMB CHECK COULD NOT ANSWER',
@@ -234,6 +234,7 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
           [254, 252, 232], [234, 179, 8], [161, 98, 7]
         );
         swY += 4;
+      }
       }
 
       /*
@@ -251,14 +252,14 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
         they are rendered as a pair rather than stringified -- `String(obj)`
         would have printed [object Object] into the report.
       */
-      const tlsForReport = tlsInspectionOf(r);
+      for (const tlsForReport of tlsInspectionsOf(r)) {
       const tlsUnanswered: string[] = Array.isArray(tlsForReport?.inconclusive)
-        ? tlsForReport!.inconclusive.map((v: any) =>
+        ? tlsForReport.inconclusive.map((v: any) =>
             v && typeof v === 'object'
               ? `${String(v.check ?? 'unnamed check')} (${String(v.reason ?? 'no reason given')})`
               : String(v))
         : [];
-      if (tlsForReport && tlsUnanswered.length > 0) {
+      if (tlsUnanswered.length > 0) {
         swY = callout(
           swY,
           'A TLS CHECK COULD NOT ANSWER',
@@ -269,6 +270,7 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
           [254, 252, 232], [234, 179, 8], [161, 98, 7]
         );
         swY += 4;
+      }
       }
     }
   }
@@ -289,9 +291,9 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
     with routing facts would make the report look worse without making the
     organisation any less safe.
   */
+  // Every traced path, one entry each: an archive now carries one per host traced.
   const pathReports = reportsArray
-    .map(r => ({ report: r, path: traceroutePathOf(r) }))
-    .filter((e): e is { report: IntelReport; path: NonNullable<ReturnType<typeof traceroutePathOf>> } => !!e.path);
+    .flatMap(r => traceroutePathsOf(r).map(path => ({ report: r, path })));
 
   if (pathReports.length > 0) {
     doc.addPage();
@@ -393,9 +395,10 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
     Kept out of the findings table for the reason the traceroute section gives,
     and one more: a flat network is a design choice an organisation may have made
     deliberately, and this check cannot tell a deliberate flat network from an
-    accidental one. The rogue-DHCP result is the exception that proves it -- that
-    one IS measured, two servers answering one discover, and it appears in the
-    findings list the engine builds rather than in this map.
+    accidental one. Two parts are now also raised as findings (`assessSegmentation`):
+    rogue DHCP, which IS measured -- two servers answering one Discover -- at
+    SUSPECTED, and the flat-network inference at LOW/SUSPECTED. They are still
+    printed here, with the map they belong to.
   */
   const segReports = reportsArray
     .map(r => ({ report: r, seg: segmentationOf(r) }))

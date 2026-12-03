@@ -21,6 +21,8 @@ import {
   assessAccessPoint,
   assessHost,
   assessServiceObservations,
+  assessSegmentation,
+  dedupeFindings,
   smbObservations,
   tlsObservations,
   dirbusterObservations,
@@ -343,14 +345,30 @@ export function serviceObservationsOf(report: IntelReport): any[] {
 /**
  * SMB enumeration result carried by an intrusion archive, if any.
  *
- * One host per archive: the enumeration is launched from a selected host, so
- * only the last one enumerated before the archive was written is present. The
- * payload names its own target, so a result is never attributed to whichever
- * host happened to be selected at archive time.
+ * The single-result field older archives carry. Kept for them; new archives
+ * carry every host enumerated, read with `smbEnumsOf`.
  */
 export function smbEnumOf(report: IntelReport): Record<string, any> | null {
   const raw = (report.rawData as any)?.smbEnum;
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+}
+
+/**
+ * Every result of one inspection kind an archive carries, one per subject.
+ *
+ * Archives held one SMB, one TLS and one traceroute result: the drawer kept
+ * the latest, so after inspecting five hosts the report raised findings for
+ * the fifth. New archives carry a list (`smbEnums`, `tlsInspections`,
+ * `traceroutePaths`); an older archive's single field is read as a list of one.
+ */
+function listOf(report: IntelReport, listKey: string, single: Record<string, any> | null): Record<string, any>[] {
+  const raw = (report.rawData as any)?.[listKey];
+  if (Array.isArray(raw)) return raw.filter(v => v && typeof v === 'object' && !Array.isArray(v));
+  return single ? [single] : [];
+}
+
+export function smbEnumsOf(report: IntelReport): Record<string, any>[] {
+  return listOf(report, 'smbEnums', smbEnumOf(report));
 }
 
 /**
@@ -382,6 +400,11 @@ export function segmentationOf(report: IntelReport): Record<string, any> | null 
 export function tlsInspectionOf(report: IntelReport): Record<string, any> | null {
   const raw = (report.rawData as any)?.tlsInspection;
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+}
+
+/** Every TLS inspection in the archive; see `smbEnumsOf`. */
+export function tlsInspectionsOf(report: IntelReport): Record<string, any>[] {
+  return listOf(report, 'tlsInspections', tlsInspectionOf(report));
 }
 
 /**
@@ -416,6 +439,11 @@ export function traceroutePathOf(report: IntelReport): { target?: string; hops?:
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
 }
 
+/** Every traced path in the archive; see `smbEnumsOf`. */
+export function traceroutePathsOf(report: IntelReport): { target?: string; hops?: any[]; analysis?: any[] }[] {
+  return listOf(report, 'traceroutePaths', traceroutePathOf(report));
+}
+
 /** Findings for one archive, from the single rule set. Pure; no database. */
 export function assessReport(report: IntelReport): Finding[] {
   const simulated = !!report.simulated;
@@ -435,10 +463,8 @@ export function assessReport(report: IntelReport): Finding[] {
     // SMB enumeration. Only `true`/`false` answers become findings — the engine
     // sends `null` for a check that could not complete, and a missing answer
     // must never read as "signing is required".
-    const smb = smbEnumOf(report);
-    const smbFindings = smb
-      ? assessServiceObservations(String(smb.target ?? ''), smbObservations(smb), { simulated })
-      : [];
+    const smbFindings = smbEnumsOf(report).flatMap(smb =>
+      assessServiceObservations(String(smb.target ?? ''), smbObservations(smb), { simulated }));
 
     // Directory enumeration, grouped by the host each hit's URL names.
     const hitsByHost = new Map<string, any[]>();
@@ -457,12 +483,17 @@ export function assessReport(report: IntelReport): Finding[] {
     // finding. `expired`, `self_signed` and `hsts.enabled` are all null when the
     // check could not establish an answer, and a null that read as "valid" would
     // certify a certificate nobody managed to parse.
-    const tls = tlsInspectionOf(report);
-    const tlsFindings = tls
-      ? assessServiceObservations(String(tls.target ?? ''), tlsObservations(tls), { simulated })
-      : [];
+    const tlsFindings = tlsInspectionsOf(report).flatMap(tls =>
+      assessServiceObservations(String(tls.target ?? ''), tlsObservations(tls), { simulated }));
 
-    return [...hostFindings, ...serviceFindings, ...smbFindings, ...dirbusterFindings, ...tlsFindings];
+    // The measured parts of the segmentation check: rogue DHCP, and the flat
+    // network inference at LOW/SUSPECTED. The rest stays context.
+    const segFindings = assessSegmentation(
+      String((report.rawData as any)?.subnet ?? report.targetName ?? ''), segmentationOf(report), { simulated });
+
+    // The DEEP sweep's TLS check and an on-demand inspection of the same port
+    // produce the same fingerprints; one finding each.
+    return dedupeFindings([...hostFindings, ...serviceFindings, ...smbFindings, ...dirbusterFindings, ...tlsFindings, ...segFindings]);
   }
   return apsOf(report).flatMap(ap => assessAccessPoint(toApInput(ap, simulated)));
 }

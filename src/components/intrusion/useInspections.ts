@@ -11,7 +11,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { engineIPC } from '../../lib/ipc';
 import type { DiscoveredHost } from '../../stores/intrusionStore';
-import { useAuditResultsStore, finishedWebExposure, type WebExposureRun, type VulnByTarget } from '../../stores/auditResultsStore';
+import { useAuditResultsStore, finishedWebExposure, type WebExposureRun, type VulnByTarget, type TracePath } from '../../stores/auditResultsStore';
 
 export type ResultKind = 'smb' | 'vuln' | 'traceroute' | 'ssl';
 export type Notify = (message: string, type?: 'success' | 'error' | 'info') => void;
@@ -100,6 +100,17 @@ export function useInspections(notify: Notify) {
    */
   const [vulnScanByTarget, setVulnScanByTarget] = useState<Record<string, VulnByTarget>>(() => saved.vulnByTarget ?? {});
 
+  /*
+    Every SMB, TLS and traceroute result this sweep, keyed by subject, for the
+    archive. The panels above show the latest of each; the archive carried only
+    that one, so a report written after inspecting five hosts raised the fifth.
+    A dismissed panel does not remove its result from here: dismissing is about
+    the screen, and the measurement was still taken.
+  */
+  const [smbByTarget, setSmbByTarget] = useState<Record<string, any>>(() => saved.smbByTarget ?? {});
+  const [tlsByTarget, setTlsByTarget] = useState<Record<string, any>>(() => saved.tlsByTarget ?? {});
+  const [traceByTarget, setTraceByTarget] = useState<Record<string, TracePath>>(() => saved.traceByTarget ?? {});
+
   const [tracerouteState, setTracerouteState] = useState<'IDLE' | 'TRACING' | 'DONE'>(() => saved.traceroute ? 'DONE' : 'IDLE');
   const [tracerouteHops, setTracerouteHops] = useState<any[]>(() => saved.traceroute?.hops ?? []);
   const [tracerouteAnalysis, setTracerouteAnalysis] = useState<any[]>(() => saved.traceroute?.analysis ?? []);
@@ -141,6 +152,7 @@ export function useInspections(notify: Notify) {
     useAuditResultsStore.getState().save({
       webExposure: finishedWebExposure(webExposure),
       vulnByTarget: vulnScanByTarget,
+      smbByTarget, tlsByTarget, traceByTarget,
       smb: smbEnumState === 'SUCCESS' && smbEnumFindings ? { findings: smbEnumFindings, owner: resultOwner.smb } : null,
       ssl: sslScanState === 'SUCCESS' && (sslScanReport || sslScanError)
         ? { report: sslScanReport, error: sslScanError, owner: resultOwner.ssl } : null,
@@ -151,7 +163,18 @@ export function useInspections(notify: Notify) {
     });
   }, [webExposure, vulnScanByTarget, smbEnumState, smbEnumFindings, sslScanState, sslScanReport, sslScanError,
       vulnScanState, vulnScanFindings, tracerouteState, tracerouteHops, tracerouteAnalysis, tracerouteTarget,
-      vlanState, vlanReport, vlanError, resultOwner]);
+      vlanState, vlanReport, vlanError, resultOwner, smbByTarget, tlsByTarget, traceByTarget]);
+
+  // A finished trace joins the sweep's set. The hops stream in before the
+  // completion event, so this reads them once the state says DONE.
+  useEffect(() => {
+    if (tracerouteState !== 'DONE' || !tracerouteTarget || tracerouteAnalysis.length === 0) return;
+    setTraceByTarget(prev => {
+      const cur = prev[tracerouteTarget];
+      if (cur && cur.hops === tracerouteHops && cur.analysis === tracerouteAnalysis) return prev;
+      return { ...prev, [tracerouteTarget]: { target: tracerouteTarget, hops: tracerouteHops, analysis: tracerouteAnalysis } };
+    });
+  }, [tracerouteState, tracerouteTarget, tracerouteHops, tracerouteAnalysis]);
 
   // The engine's answers.
   useEffect(() => {
@@ -215,6 +238,8 @@ export function useInspections(notify: Notify) {
       setSslScanError(null);
       setSslScanReport(d);
       setSslScanState('SUCCESS');
+      // Keyed by host and port: one host can serve TLS on several.
+      if (owner) setTlsByTarget(prev => ({ ...prev, [`${owner}:${d?.port ?? ''}`]: d }));
     });
     const unsubSslError = engineIPC.on('ssl_scan_error', (msg) => {
       const d = msg.data as any;
@@ -257,6 +282,7 @@ export function useInspections(notify: Notify) {
       // different host. See `resultOwner`.
       const owner = String(d?.target ?? '').trim();
       if (owner) setResultOwner(prev => ({ ...prev, smb: owner }));
+      if (owner) setSmbByTarget(prev => ({ ...prev, [owner]: d }));
       setSmbEnumFindings(d);
       setSmbEnumState('SUCCESS');
     });
@@ -344,6 +370,9 @@ export function useInspections(notify: Notify) {
     setVlanReport(null);
     setVulnScanFindings([]);
     setVulnScanByTarget({});
+    setSmbByTarget({});
+    setTlsByTarget({});
+    setTraceByTarget({});
     setWebExposure({});
     setTracerouteHops([]);
     setTracerouteAnalysis([]);
@@ -412,8 +441,13 @@ export function useInspections(notify: Notify) {
     engineIPC.send('start_traceroute', { target_ip: ip }).catch(console.error);
   };
 
-  const startWebExposure = (ip: string, port: number) => {
-    engineIPC.send('start_web_exposure', { target_ip: ip, port })
+  /*
+    `httpsAvailable`: whether the sweep saw HTTPS open on the same host. The
+    engine reports a plain-HTTP service that does not redirect only when it
+    does; on a device with no HTTPS at all a missing redirect adds nothing.
+  */
+  const startWebExposure = (ip: string, port: number, httpsAvailable?: boolean) => {
+    engineIPC.send('start_web_exposure', { target_ip: ip, port, https_available: httpsAvailable ?? null })
       .catch(err => notifyRef.current(`Could not start the web exposure check: ${err}`, 'error'));
   };
 
@@ -473,6 +507,8 @@ export function useInspections(notify: Notify) {
     dismissSmb: () => setSmbEnumState('IDLE'),
 
     vuln: { state: vulnScanState, findings: vulnScanFindings, byTarget: vulnScanByTarget },
+    /** Every SMB, TLS and trace result this sweep, for the archive. */
+    archive: { smbByTarget, tlsByTarget, traceByTarget },
     startVulnScan,
 
     trace: { state: tracerouteState, hops: tracerouteHops, analysis: tracerouteAnalysis, target: tracerouteTarget },
