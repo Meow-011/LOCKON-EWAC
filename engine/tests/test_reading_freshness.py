@@ -1,0 +1,184 @@
+"""A reading is published once, at the position it was heard.
+
+    python engine/tests/test_reading_freshness.py
+    python -m pytest engine/tests/test_reading_freshness.py
+
+Needs no adapter and no GPS: the scan results and the fixes are scripted.
+
+Why this exists.
+
+Windows keeps each access point's last beacon between scans and returns it,
+unchanged, every time it is asked -- same RSSI, older each time. The scan loop
+asked every cycle and stamped what came back with the fix it had just taken. On
+one driven survey half the logged readings repeated the previous one exactly,
+432 of them after the car had moved more than 5 m (median 17 m). Each repeat
+was a new sighting at a new position: positions were pulled along the direction
+of travel, and one measurement counted several times.
+
+The WLAN API states when each entry was last heard. These tests hold the two
+uses of that: a reading not heard again since the last cycle is not published
+again, and a reading is placed at the fix from when it was heard, or nowhere.
+"""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from scanner import wlan_api  # noqa: E402
+from ipc.handler import IPCHandler  # noqa: E402
+
+
+def test_a_filetime_becomes_unix_seconds_and_unset_is_none():
+    assert wlan_api.filetime_to_unix(0) is None
+    # 2026-01-01T00:00:00Z
+    assert abs(wlan_api.filetime_to_unix(134116992000000000) - 1767225600.0) < 1e-6
+
+
+# ── Not published twice ────────────────────────────────────────────────────
+
+class _Profile:
+    def __init__(self, bssid, signal):
+        self.bssid, self.ssid, self.signal, self.freq = bssid, "Office", signal, 2437000
+        self.akm, self.auth = [4], 0
+
+
+class _Iface:
+    def __init__(self, profiles):
+        self.profiles = profiles
+
+    def scan_results(self):
+        return self.profiles
+
+
+def _scanner(rows_by_cycle):
+    """A WiFiScanner with PyWiFi and the WLAN API replaced by scripts."""
+    try:
+        from scanner import wifi
+    except ImportError:
+        return None, None
+    s = object.__new__(wifi.WiFiScanner)
+    s.tracker = wifi.ApTracker()
+    s.last_error = None
+    s.running = True
+    s._netsh_cache, s._netsh_cached_at, s.security_source = {}, 0.0, None
+    s._heard_at, s.stale_skipped = {}, 0
+    cycles = iter(rows_by_cycle)
+    return s, (wifi, cycles)
+
+
+def _run(s, ctx, profiles):
+    wifi, cycles = ctx
+    rows = next(cycles)
+    s.iface = _Iface(profiles)
+    orig = wifi.wlan_api.scan_networks
+    wifi.wlan_api.scan_networks = lambda: rows
+    try:
+        return s.get_results()
+    finally:
+        wifi.wlan_api.scan_networks = orig
+
+
+def _row(heard_at):
+    return {"encryption": "WPA2", "is_vulnerable": False, "auth_type": "WPA2-Personal",
+            "cipher": "CCMP", "heard_at": heard_at}
+
+
+def test_a_reading_the_os_has_not_heard_again_is_not_published_again():
+    A, B = "00:00:5E:00:53:01", "00:00:5E:00:53:02"
+    s, ctx = _scanner([
+        {A: _row(100.0), B: _row(100.2)},
+        {A: _row(100.0), B: _row(101.9)},   # A read again; B re-heard
+        {A: _row(103.0), B: _row(101.9)},   # A re-heard; B read again
+    ])
+    if s is None:
+        return  # the scanner module needs PyWiFi to import
+    profiles = [_Profile(A + ":", -60), _Profile(B + ":", -70)]
+    first = _run(s, ctx, profiles)
+    assert len(first) == 2 and s.stale_skipped == 0
+    second = _run(s, ctx, profiles)
+    assert [r["bssid"].rstrip(":") for r in second] == [B] and s.stale_skipped == 1
+    assert second[0]["heard_at"] == 101.9
+    third = _run(s, ctx, profiles)
+    assert [r["bssid"].rstrip(":") for r in third] == [A]
+
+
+def test_without_a_receive_time_every_reading_is_published_as_before():
+    A = "00:00:5E:00:53:01"
+    row = {"encryption": "WPA2", "is_vulnerable": False}
+    s, ctx = _scanner([{A: dict(row)}, {A: dict(row)}])
+    if s is None:
+        return
+    assert len(_run(s, ctx, [_Profile(A, -60)])) == 1
+    assert len(_run(s, ctx, [_Profile(A, -60)])) == 1
+
+
+# ── Placed where it was heard ──────────────────────────────────────────────
+
+def _handler():
+    h = object.__new__(IPCHandler)
+    h.emitted = []
+    h.emit = lambda event, data=None: h.emitted.append((event, data))
+    h._ap_cache = {}
+    return h
+
+
+def test_a_reading_is_placed_between_the_fixes_either_side_of_when_it_was_heard():
+    h = _handler()
+    h._record_fix(13.0, 100.0, when=10.0)
+    h._record_fix(13.001, 100.0, when=11.0)
+    lat, lon = h._position_at(10.25)
+    assert abs(lat - 13.00025) < 1e-9 and lon == 100.0
+
+
+def test_a_reading_with_no_fix_near_it_gets_no_position_rather_than_a_wrong_one():
+    h = _handler()
+    h._record_fix(13.0, 100.0, when=10.0)
+    h._record_fix(13.1, 100.0, when=30.0)   # a gap: the fixes do not bracket it
+    assert h._position_at(20.0) is None
+    assert h._position_at(10.9) == (13.0, 100.0)  # one side, close enough
+    assert _handler()._position_at(5.0) is None
+
+
+def test_publish_stamps_a_late_reading_at_where_it_was_heard():
+    h = _handler()
+    now = time.time()
+    h._record_fix(13.000, 100.0, when=now - 4.0)
+    h._record_fix(13.001, 100.0, when=now - 3.0)
+    h._record_fix(13.004, 100.0, when=now)
+    old = {"bssid": "AA", "heard_at": now - 3.5}
+    fresh = {"bssid": "BB", "heard_at": now - 0.2}
+    unplaceable = {"bssid": "CC", "heard_at": now - 60}
+    legacy = {"bssid": "DD"}
+    h._publish_aps([old, fresh, unplaceable, legacy], 13.004, 100.0, simulated=False)
+    assert abs(old["latitude"] - 13.0005) < 1e-9
+    assert fresh["latitude"] == 13.004
+    assert unplaceable["latitude"] is None and unplaceable["longitude"] is None
+    assert legacy["latitude"] == 13.004
+    assert h.emitted[-1][0] == "aps_batch"
+
+
+def test_the_simulator_is_stamped_as_before():
+    h = _handler()
+    ap = {"bssid": "AA", "heard_at": time.time() - 60}
+    h._publish_aps([ap], 13.5, 100.5, simulated=True)
+    assert (ap["latitude"], ap["longitude"]) == (13.5, 100.5)
+
+
+def _main():
+    tests = [(n, f) for n, f in sorted(globals().items())
+             if n.startswith("test_") and callable(f)]
+    failed = []
+    for name, fn in tests:
+        try:
+            fn(); print(f"  PASS  {name}")
+        except AssertionError as e:
+            failed.append(name); print(f"  FAIL  {name}: {e or 'assertion failed'}")
+        except Exception as e:
+            failed.append(name); print(f"  ERROR {name}: {type(e).__name__}: {e}")
+    print(f"\n{len(tests) - len(failed)}/{len(tests)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main())

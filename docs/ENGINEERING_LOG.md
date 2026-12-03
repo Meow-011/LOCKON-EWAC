@@ -323,6 +323,35 @@ of it is something the report cannot raise. Seven of those, closed:
   answers without redirecting to HTTPS is `web_http_no_https_redirect`, LOW,
   only when the sweep saw HTTPS open on the same host. Nothing is submitted.
 
+### RF tuning: what the survey was actually measuring
+
+- **The same reading, published again at a new position.** Windows keeps each
+  access point's last beacon between scans and returns it unchanged, older each
+  time, whenever it is asked. The scan loop asked every cycle and stamped what
+  came back with the fix it had just taken. On one driven survey (814 m of
+  route) half the logged readings repeated the previous one exactly, 432 of
+  them after the car had moved more than 5 m (median 17 m): positions were
+  pulled along the direction of travel and one measurement counted several
+  times. The WLAN API gives each entry's receive time (`ullHostTimestamp`).
+  A reading whose time has not moved is now skipped, and a reading is placed
+  between the GPS fixes either side of when it was heard, or given no position
+  when no fix is within a few seconds. The WLAN API is read every cycle for
+  this; the netsh fallback has no receive time and behaves as before.
+- **GPR no longer overwrites positions.** DEEP GPR ANALYSIS saved its peak as
+  the access point's position, and reopening the mission kept it in preference
+  to the grid as "the most accurate estimate". It is the peak of a smoothed
+  signal field and lies on the route by construction. It is reported in one
+  toast per batch; a stored GPR position from an older version is recomputed.
+  The Settings note that said GPR was fitted on every archive is corrected.
+- **One location method, two folded away.** The grid leads; track position and
+  multilateration sit under "low-spec machine", with the measured cost (grid
+  under 1 ms per AP on a recent laptop, the others under 0.1 ms, and a live cap
+  of 60 ms of estimation per second). Saved settings on the old
+  `weighted_centroid` default move to the grid once (`migrateEngineConfig`).
+- **The scan interval says what it trades:** more readings against more probe
+  requests, not "aggressive / stealthy". The CURRENT ROUTE line in Settings is
+  gone; the map's route chip says the same thing live.
+
 ### Known gaps, stated plainly
 
 - **The v2.0 installer has been compiled, not installed.** The sidecar, `tauri

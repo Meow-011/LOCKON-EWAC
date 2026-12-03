@@ -83,7 +83,7 @@ export interface AccessPoint {
   channel_utilization_pct?: number | null;
   latitude?: number;
   longitude?: number;
-  /** Which estimator produced latitude/longitude — 'gpr' wins over recomputation. */
+  /** Which estimator produced latitude/longitude. 'gpr' only from older versions, and recomputed. */
   location_method?: 'gpr' | 'bayesian_grid' | 'trilateration' | 'weighted_centroid' | 'peak_rssi';
   /**
    * Display figure derived from location_error_m, not a probability. The

@@ -154,7 +154,7 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop, GPR, WPS
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 32 files, 600 tests; no third-party packages needed
+│   ├── tests/                    # 33 files, 607 tests; no third-party packages needed
 │   ├── capability.py             # What this hardware can actually do
 │   ├── cve_feed.py               # CVE snapshot: CPE-matched NVD pull, merged over the seed
 │   ├── build_stamp.py            # Which build this is: git describe, build time, dependency versions
@@ -172,10 +172,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (20), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 24 frontend suites (630 tests)
+├── tests/                        # 24 frontend suites (631 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 21 files, 210 tests: vitest + jsdom against real components
+│   └── components/               # 22 files, 218 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

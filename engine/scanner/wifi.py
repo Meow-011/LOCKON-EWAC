@@ -90,6 +90,14 @@ class WiFiScanner:
         # calls a WPA3 network WPA2.
         self.security_source = None
 
+        # When each access point's current reading was heard, by the OS's own
+        # receive timestamp (WLAN API only). A reading whose timestamp has not
+        # moved since the last cycle is the same reading read again, and is not
+        # published twice. See `get_results`.
+        self._heard_at = {}
+        #: Readings skipped on the last cycle because the OS had not re-heard them.
+        self.stale_skipped = 0
+
         self.set_interface(target_iface_name)
 
     def get_available_interfaces(self) -> list:
@@ -143,7 +151,12 @@ class WiFiScanner:
         scan falls back to PyWiFi's own values; `security_source` says so.
         """
         now = time.time()
-        if now - self._netsh_cached_at < self.NETSH_TTL_SECONDS:
+        # The cache is for netsh only (~0.25 s a call). The WLAN API is read
+        # every cycle: its receive timestamps are what tells a fresh reading
+        # from one read again, and a cached copy would make every reading look
+        # stale.
+        if (getattr(self, "_enrichment_source", None) == "netsh"
+                and now - self._netsh_cached_at < self.NETSH_TTL_SECONDS):
             return self._netsh_cache
         rows = {}
         for source, read in (("wlanapi", wlan_api.scan_networks), ("netsh", netsh_wlan.scan_networks)):
@@ -191,6 +204,7 @@ class WiFiScanner:
         if results:
             self.security_source = getattr(self, "_enrichment_source", None) if enrichment else "none"
         parsed_results = []
+        self.stale_skipped = 0
         for profile in results:
             # Map PyWiFi AKM to Lockon Encryption display
             encryption = "OPEN"
@@ -292,6 +306,23 @@ class WiFiScanner:
             # direct lookup silently matched nothing and every AP came back
             # unenriched.
             netsh_row = enrichment.get(netsh_wlan.normalize_bssid(bssid))
+
+            # The same reading, read again. Windows keeps each access point's
+            # last beacon between scans and returns it every time it is asked,
+            # unchanged: on a driven survey half the logged readings repeated
+            # the previous one exactly, many after the car had moved on. Each
+            # was published as a new sighting at the car's new position, which
+            # pulled positions along the direction of travel and counted one
+            # measurement several times. Skipped once the OS's own receive
+            # timestamp shows it has not been heard since.
+            heard_at = netsh_row.get("heard_at") if netsh_row else None
+            if heard_at is not None:
+                key = netsh_wlan.normalize_bssid(bssid)
+                if self._heard_at.get(key) == heard_at:
+                    self.stale_skipped += 1
+                    continue
+                self._heard_at[key] = heard_at
+
             extra = None
             if netsh_row:
                 if netsh_row.get("encryption"):
@@ -304,6 +335,7 @@ class WiFiScanner:
                     "radio_type": netsh_row.get("radio_type"),
                     "connected_stations": netsh_row.get("connected_stations"),
                     "channel_utilization_pct": netsh_row.get("channel_utilization_pct"),
+                    "heard_at": heard_at,
                 }
 
             ap_data = self.tracker.build(
@@ -331,3 +363,4 @@ class WiFiScanner:
     def clear_data(self):
         """Purge all discovered targets"""
         self.tracker.clear()
+        self._heard_at = {}

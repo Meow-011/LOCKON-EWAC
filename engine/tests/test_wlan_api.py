@@ -110,7 +110,8 @@ def test_a_row_has_the_shape_netsh_rows_have():
     from scanner import netsh_wlan  # noqa: F401 -- the shape it is compared with
     row = wlan_api.row_from_bss(b"\x00\x00\x5e\x00\x53\x01", b"Office", 8, 5_180_000, 0x11, _rsn([1]))
     assert set(row) == {"ssid", "auth_type", "cipher", "encryption", "is_vulnerable", "radio_type",
-                        "band", "channel", "connected_stations", "channel_utilization_pct", "source"}
+                        "band", "channel", "connected_stations", "channel_utilization_pct", "source",
+                        "heard_at", "rssi"}
     assert row["encryption"] == "WPA2" and row["is_vulnerable"] is False
     assert row["auth_type"] == "WPA2-Enterprise"
     assert (row["band"], row["channel"], row["radio_type"]) == ("5 GHz", 36, "802.11ac")

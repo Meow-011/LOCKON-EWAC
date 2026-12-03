@@ -1,9 +1,44 @@
 /** The radio model the localizer uses, and whether the route driven can resolve a side of the road. */
-import { useMemo } from 'react';
+import type { ReactNode } from 'react';
 import { useEngineStore, type EngineState } from '../../stores/engineStore';
-import { useMissionStore } from '../../stores/missionStore';
-import { assessGeometry } from '../../lib/localization';
 import { LocalizationPreview } from './LocalizationPreview';
+
+type LocationMethod = EngineState['config']['locationMethod'];
+
+/** One selectable estimator. */
+function MethodCard({ id, label, selected, onSelect, tone, border, dot, badge, children }: {
+  id: LocationMethod;
+  label: string;
+  selected: LocationMethod;
+  onSelect: (changes: Partial<EngineState['config']>) => void;
+  tone: string;
+  border: string;
+  dot: string;
+  badge?: string;
+  children: ReactNode;
+}) {
+  const on = selected === id;
+  return (
+    <button
+      type="button"
+      data-testid={`method-${id}`}
+      aria-pressed={on}
+      onClick={() => onSelect({ locationMethod: id })}
+      className={`w-full p-4 rounded border text-left transition-all relative overflow-hidden ${on
+        ? `bg-space-800 ${border}`
+        : 'bg-space-900 border-space-500/30 hover:border-space-500/50'}`}
+    >
+      {badge && (
+        <div className="absolute top-0 right-0 px-2 py-0.5 bg-signal-strong/20 text-[8px] font-tactical text-signal-strong border-b border-l border-signal-strong/50 rounded-bl tracking-wider">{badge}</div>
+      )}
+      <div className="flex items-center gap-2 mb-2">
+        <div className={`w-2 h-2 rounded-full ${on ? dot : 'bg-gray-600'}`} />
+        <span className={`text-xs font-tactical tracking-wider ${on ? tone : 'text-gray-400'}`}>{label}</span>
+      </div>
+      <p className="text-[10px] text-gray-500 font-mono leading-relaxed">{children}</p>
+    </button>
+  );
+}
 
 /**
  * Measured localization error by route shape.
@@ -26,18 +61,8 @@ export function RfTuningCard({ updateConfig }: {
   updateConfig: (changes: Partial<EngineState['config']>) => void;
 }) {
   const config = useEngineStore(s => s.config);
-  // Live survey geometry. The driven path is what determines whether the side of
-  // the road can be resolved at all, so the route itself is assessed rather than
-  // any one target's sightings — assessGeometry only reads positions. pathCoords
-  // is stored GeoJSON-style, [lon, lat].
-  const pathCoords = useMissionStore(s => s.pathCoords);
-  const routeGeometry = useMemo(
-    () =>
-      pathCoords.length < 3
-        ? null
-        : assessGeometry(pathCoords.map(([lon, lat]) => ({ lat, lon, rssi: 0 }))),
-    [pathCoords]
-  );
+  // The current route's own geometry is read out live on the map (RouteAdvice),
+  // where it can be acted on; it was duplicated here, a page away from the drive.
   return (
     <>
       {/* RF Tuning */}
@@ -49,7 +74,7 @@ export function RfTuningCard({ updateConfig }: {
 
         <div>
           <div className="flex justify-between items-end mb-2">
-            <label className="block text-xs text-neon-400 font-mono">SCAN INTERVAL LATENCY</label>
+            <label className="block text-xs text-neon-400 font-mono">SCAN INTERVAL</label>
             <span className="text-xs font-mono text-white bg-space-800 px-2 py-0.5 rounded border border-space-500/20">
               {config.scanInterval.toFixed(1)}s
             </span>
@@ -62,64 +87,63 @@ export function RfTuningCard({ updateConfig }: {
             className="w-full accent-neon-500 h-1.5 bg-space-800 rounded-lg appearance-none cursor-pointer"
           />
           <div className="flex justify-between text-[10px] text-gray-600 font-mono mt-1.5">
-            <span>More Aggressive (1s)</span>
-            <span>More Stealthy (10s)</span>
+            <span>1s: more readings, more probe requests</span>
+            <span>10s: fewer readings, quieter</span>
           </div>
+          {/*
+            What the number does. "More aggressive / more stealthy" said neither:
+            each cycle asks the adapter to scan, which sends probe requests on
+            every channel, and a reading the adapter has not re-heard since the
+            last cycle is now skipped rather than published again at the new
+            position. So a shorter interval buys only as many readings as the
+            adapter actually hears, and always costs probe traffic.
+          */}
+          <p className="text-[10px] text-gray-500 font-mono leading-relaxed mt-2">
+            How often the adapter is asked to scan. Each scan sends probe requests on every channel. A reading the adapter has not heard again since the last scan is skipped, not counted twice, so a shorter interval adds readings only as fast as the adapter can hear them.
+          </p>
         </div>
 
         {/* AP Location Method */}
         <div className="pt-5 border-t border-space-500/10">
           <label className="block text-xs text-neon-400 font-mono mb-3">AP LOCATION METHOD</label>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <button
-              onClick={() => updateConfig({ locationMethod: 'bayesian_grid' })}
-              className={`p-4 rounded border text-left transition-all relative overflow-hidden ${config.locationMethod === 'bayesian_grid'
-                ? 'bg-space-800 border-risk-high'
-                : 'bg-space-900 border-space-500/30 hover:border-space-500/50'
-                }`}
-            >
-              <div className="absolute top-0 right-0 px-2 py-0.5 bg-signal-strong/20 text-[8px] font-tactical text-signal-strong border-b border-l border-signal-strong/50 rounded-bl tracking-wider">RECOMMENDED</div>
-              <div className="flex items-center gap-2 mb-2">
-                <div className={`w-2 h-2 rounded-full ${config.locationMethod === 'bayesian_grid' ? 'bg-risk-high animate-pulse' : 'bg-gray-600'}`} />
-                <span className={`text-xs font-tactical tracking-wider ${config.locationMethod === 'bayesian_grid' ? 'text-risk-high' : 'text-gray-400'}`}>LIKELIHOOD GRID</span>
-              </div>
-              <p className="text-[10px] text-gray-500 font-mono leading-relaxed">
-                Searches a grid for the position that best explains every RSSI reading, so it can place a transmitter <span className="text-gray-300">off</span> the surveyed path. Most accurate of the three on every route measured, and the only one that still works from a single straight pass. Reports an error radius in metres, and flags a mirrored candidate when the route cannot rule one out.
-              </p>
-            </button>
+          {/*
+            One method, not a choice of three. The grid is the most accurate on
+            every route measured and the only one that reports a radius and a
+            mirrored candidate; offering the others side by side is how a
+            survey came to be run on the track-position baseline by mistake.
+            They are kept, folded away, for a machine too slow for the grid --
+            and the cost that would justify that is stated, not implied.
+          */}
+          <MethodCard
+            id="bayesian_grid" label="LIKELIHOOD GRID" selected={config.locationMethod}
+            onSelect={updateConfig} tone="text-risk-high" border="border-risk-high" dot="bg-risk-high animate-pulse"
+            badge="RECOMMENDED"
+          >
+            Searches a grid for the position that best explains every RSSI reading, so it can place a transmitter <span className="text-gray-300">off</span> the surveyed path. Most accurate on every route measured, and the only method that still works from a single straight pass. Reports an error radius in metres, and flags a mirrored candidate when the route cannot rule one out.
+          </MethodCard>
 
-            <button
-              onClick={() => updateConfig({ locationMethod: 'weighted_centroid' })}
-              className={`p-4 rounded border text-left transition-all ${config.locationMethod === 'weighted_centroid'
-                ? 'bg-space-800 border-signal-strong'
-                : 'bg-space-900 border-space-500/30 hover:border-space-500/50'
-                }`}
-            >
-              <div className="flex items-center gap-2 mb-2">
-                <div className={`w-2 h-2 rounded-full ${config.locationMethod === 'weighted_centroid' ? 'bg-signal-strong' : 'bg-gray-600'}`} />
-                <span className={`text-xs font-tactical tracking-wider ${config.locationMethod === 'weighted_centroid' ? 'text-signal-strong' : 'text-gray-400'}`}>TRACK POSITION</span>
-              </div>
-              <p className="text-[10px] text-gray-500 font-mono leading-relaxed">
-                Average of the sighting positions, weighted by <span className="text-gray-300">inverse modelled range</span>. The result is a blend of points you drove through, so it <span className="text-gray-300">cannot leave the path</span> — measured off-track displacement is 0 m. It states <span className="text-gray-300">no uncertainty radius and no second candidate</span>, so the map will say so for every access point while this is selected. Use it as a sanity baseline, not as a transmitter fix.
-              </p>
-            </button>
-
-            <button
-              onClick={() => updateConfig({ locationMethod: 'trilateration' })}
-              className={`p-4 rounded border text-left transition-all ${config.locationMethod === 'trilateration'
-                ? 'bg-space-800 border-[#ff00ff]'
-                : 'bg-space-900 border-space-500/30 hover:border-space-500/50'
-                }`}
-            >
-              <div className="flex items-center gap-2 mb-2">
-                <div className={`w-2 h-2 rounded-full ${config.locationMethod === 'trilateration' ? 'bg-[#ff00ff]' : 'bg-gray-600'}`} />
-                <span className={`text-xs font-tactical tracking-wider ${config.locationMethod === 'trilateration' ? 'text-[#ff00ff]' : 'text-gray-400'}`}>MULTILATERATION</span>
-              </div>
-              <p className="text-[10px] text-gray-500 font-mono leading-relaxed">
-                Least-squares fit of the ranges implied by the path loss model, solved to convergence. Can leave the path, but it is the hungriest option: it needs more sightings than the others and a route with real shape before it beats the grid. Reports an error radius, and on a straight pass <span className="text-gray-300">both candidate positions and the distance between them</span> — the radius is widened to reach the second one, so expect a large number there rather than a tight one.
-              </p>
-            </button>
-          </div>
+          <details className="mt-3 group" open={config.locationMethod !== 'bayesian_grid'}>
+            <summary className="cursor-pointer text-[10px] font-tactical tracking-wider text-gray-500 hover:text-gray-300 select-none">
+              LOW-SPEC MACHINE: CHEAPER METHODS
+            </summary>
+            <p className="text-[10px] text-gray-500 font-mono leading-relaxed mt-2 mb-3">
+              Measured on a recent laptop: under 1 ms per access point for the grid, under 0.1 ms for these. A live sweep caps position estimates at 60 ms of work per second, so on a slow machine the grid refreshes positions less often rather than stalling the map. Pick one of these only if opening a large archive is too slow. Both are less accurate, and the report will say so.
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <MethodCard
+                id="weighted_centroid" label="TRACK POSITION" selected={config.locationMethod}
+                onSelect={updateConfig} tone="text-signal-strong" border="border-signal-strong" dot="bg-signal-strong"
+              >
+                Average of the sighting positions, weighted by <span className="text-gray-300">inverse modelled range</span>. It <span className="text-gray-300">cannot leave the path</span> you drove, and states <span className="text-gray-300">no uncertainty radius and no second candidate</span>. A sanity baseline, not a transmitter fix.
+              </MethodCard>
+              <MethodCard
+                id="trilateration" label="MULTILATERATION" selected={config.locationMethod}
+                onSelect={updateConfig} tone="text-[#ff00ff]" border="border-[#ff00ff]" dot="bg-[#ff00ff]"
+              >
+                Least-squares fit of the ranges implied by the path loss model. Can leave the path, but needs more sightings than the grid and a route with real shape before it is close. On a straight pass it reports <span className="text-gray-300">both candidate positions</span> and a radius wide enough to reach the second.
+              </MethodCard>
+            </div>
+          </details>
 
           {/*
             The selected method, demonstrated rather than described. It runs
@@ -157,45 +181,17 @@ export function RfTuningCard({ updateConfig }: {
               ))}
             </div>
 
-            <p className="text-[10px] text-gray-500 font-mono leading-relaxed mb-3">
+            <p className="text-[10px] text-gray-500 font-mono leading-relaxed">
               <span className="text-gray-300 font-tactical tracking-wider mr-2">SO:</span>
               Turn a corner, run a parallel street, or loop the block. Any leg that leaves the line is worth more than another pass along it. Figures are from a simulated AP 40 m off a 300 m road, five noise seeds per route.
             </p>
-
-            {/* Live read on the current route, from the recorded GPS path. */}
-            <div className="pt-3 border-t border-space-500/10 flex gap-2 items-start">
-              <div className={`w-2 h-2 rounded-full shrink-0 mt-1 ${!routeGeometry ? 'bg-gray-600' : routeGeometry.mirrorAmbiguous ? 'bg-risk-high' : 'bg-signal-strong'}`} />
-              <p className="text-[10px] font-mono leading-relaxed">
-                <span className={`font-tactical tracking-wider mr-2 ${!routeGeometry ? 'text-gray-500' : routeGeometry.mirrorAmbiguous ? 'text-risk-high' : 'text-signal-strong'}`}>
-                  {/*
-                    Three states, not two. "Parked" and "drove in a straight
-                    line" are both ambiguous but need opposite advice, and the
-                    old two-state version showed a stationary rig's GPS
-                    scatter as CURRENT ROUTE: SHAPED — a near-circular blob
-                    scores a perfect cross/along ratio.
-                  */}
-                  {!routeGeometry
-                    ? 'CURRENT ROUTE: NO DATA'
-                    : routeGeometry.insufficientBaseline
-                      ? 'CURRENT ROUTE: STATIONARY'
-                      : routeGeometry.mirrorAmbiguous
-                        ? 'CURRENT ROUTE: STILL A LINE'
-                        : 'CURRENT ROUTE: SHAPED'}
-                </span>
-                <span className="text-gray-500">
-                  {!routeGeometry
-                    ? 'Not enough recorded GPS path yet to assess the survey geometry.'
-                    : routeGeometry.note}
-                </span>
-              </p>
-            </div>
           </div>
 
           <div className="mt-5 pt-4 border-t border-space-500/10 flex gap-3 items-start">
             <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-gray-500 shrink-0 mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><path d="M12 16v-4" /><path d="M12 8h.01" /></svg>
             <p className="text-[10px] text-gray-500 font-mono leading-relaxed">
               <span className="text-gray-300 font-tactical tracking-wider mr-2">ARCHIVE POST-PROCESSING:</span>
-              The method above runs live during a sweep on a capped set of sighting points. Archiving a mission re-runs it without that cap, and additionally fits a <strong className="text-gray-400 font-normal">Gaussian Process Regression</strong> surface over the recorded signal field. GPR smooths the measurements and returns the peak of that smoothed field — so its answer lies on or near the path you drove, by construction. Read it as a de-noised "where was the signal strongest", not as a transmitter fix. It now reports an error radius in metres alongside the position.
+              Opening an archived mission re-runs this method over every stored sighting, not the capped set used live. <span className="text-gray-300">DEEP GPR ANALYSIS</span> in the mission archive is separate and on demand: it smooths the signal field and reports where the signal peaked along the route. That point lies on the path by construction, so it is shown as a note and <span className="text-gray-300">never replaces</span> the position estimate.
             </p>
           </div>
         </div>

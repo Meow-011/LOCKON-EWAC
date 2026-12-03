@@ -194,6 +194,27 @@ const initialState = {
   config: defaultConfig,
 };
 
+/**
+ * Saved settings from before the location method was folded away.
+ *
+ * Version 0 is everything saved without a version. `weighted_centroid` was the
+ * default until it was found to be the weakest of the three, and sat beside the
+ * grid as an equal choice after that, so a saved one is far more likely to be
+ * that history than a decision -- one survey was run on it by mistake. It is
+ * moved to the grid once; anyone who wants it back picks it again, and from
+ * then on it is kept. Trilateration was never a default, so it was chosen, and
+ * is left alone.
+ */
+export const ENGINE_CONFIG_VERSION = 1;
+
+export function migrateEngineConfig(persisted: unknown, version: number): { config?: Partial<EngineConfig> } {
+  const state = (persisted ?? {}) as { config?: Partial<EngineConfig> };
+  if (version < 1 && state.config?.locationMethod === 'weighted_centroid') {
+    return { ...state, config: { ...state.config, locationMethod: 'bayesian_grid' } };
+  }
+  return state;
+}
+
 export const useEngineStore = create<EngineState>()(
   persist(
     (set) => ({
@@ -244,6 +265,8 @@ export const useEngineStore = create<EngineState>()(
     }),
     {
       name: 'lockon-engine-config',
+      version: ENGINE_CONFIG_VERSION,
+      migrate: (persisted, version) => migrateEngineConfig(persisted, version) as unknown as EngineState,
       partialize: (state) => ({ config: state.config }),
     }
   )

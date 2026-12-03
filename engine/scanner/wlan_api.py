@@ -52,6 +52,16 @@ _PHY = {4: "802.11a", 5: "802.11b", 6: "802.11g", 7: "802.11n", 8: "802.11ac",
         9: "802.11ad", 10: "802.11ax", 11: "802.11be"}
 
 _CAP_PRIVACY = 0x0010
+
+#: FILETIME of 1970-01-01, in 100 ns ticks since 1601.
+_FILETIME_UNIX_EPOCH = 116444736000000000
+
+
+def filetime_to_unix(ft: int):
+    """Seconds since 1970 for a FILETIME, or None for an unset one."""
+    if not ft or ft <= _FILETIME_UNIX_EPOCH:
+        return None
+    return (ft - _FILETIME_UNIX_EPOCH) / 1e7
 _WPA_OUI = b"\x00\x50\xf2"
 _RSN_OUI = b"\x00\x0f\xac"
 
@@ -175,8 +185,14 @@ def band_of(freq_khz: int):
 
 
 def row_from_bss(bssid_bytes: bytes, ssid_bytes: bytes, phy: int, freq_khz: int,
-                 capability: int, ies: bytes) -> dict:
-    """One `scan_networks()` row from the fields of a WLAN_BSS_ENTRY."""
+                 capability: int, ies: bytes, host_timestamp: int = 0, rssi=None) -> dict:
+    """One `scan_networks()` row from the fields of a WLAN_BSS_ENTRY.
+
+    `heard_at` is when this host last received the access point's beacon or
+    probe response, in Unix seconds. The OS keeps an entry between scans and
+    hands it back unchanged -- same RSSI, older every time -- so without this a
+    reading heard several seconds ago was stamped with where the car is now.
+    """
     auth, cipher = security_from_ies(ies, capability)
     family = security_family(auth, cipher) if auth else None
     stations, util = bss_load(ies)
@@ -191,6 +207,8 @@ def row_from_bss(bssid_bytes: bytes, ssid_bytes: bytes, phy: int, freq_khz: int,
         "channel": freq_to_channel(freq_khz / 1000) if freq_khz else None,
         "connected_stations": stations,
         "channel_utilization_pct": util,
+        "heard_at": filetime_to_unix(host_timestamp),
+        "rssi": rssi,
         "source": "wlanapi",
     }
 
@@ -309,7 +327,8 @@ def _bss_rows(dll, handle, guid) -> dict:
             ssid = bytes(e.dot11Ssid.ucSSID[:min(e.dot11Ssid.uSSIDLength, 32)])
             ies = ctypes.string_at(addr + e.ulIeOffset, e.ulIeSize) if e.ulIeSize else b""
             rows[bssid] = row_from_bss(bytes(e.dot11Bssid), ssid, e.dot11BssPhyType,
-                                       e.ulChCenterFrequency, e.usCapabilityInformation, ies)
+                                       e.ulChCenterFrequency, e.usCapabilityInformation, ies,
+                                       e.ullHostTimestamp, e.lRssi)
     finally:
         dll.WlanFreeMemory(bss_list)
     return rows

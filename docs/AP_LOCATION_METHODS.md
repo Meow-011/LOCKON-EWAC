@@ -478,6 +478,7 @@ Two defects caused the 225 m result, both now fixed:
 - ❌ **Cannot leave the driven path.** By construction. This is the important limitation.
 - ❌ **Overhead.** Seconds per AP; archive-time only.
 - 🎯 **Use Case in LOCKON:** a de-noised "where was the signal strongest" for archived missions, reported with its error radius so a reader can weigh it.
+- ⚠️ **Not saved over the estimate.** Earlier versions wrote the GPR peak into the access point's stored position, and reopening the mission kept it in preference to the grid. Since the peak cannot leave the path, that replaced a position that could sit off the road with one that cannot. It is now reported only, and a stored GPR position from an older version is recomputed from the sightings.
 
 ---
 

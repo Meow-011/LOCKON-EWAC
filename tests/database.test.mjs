@@ -547,15 +547,27 @@ test('rogue indicators come back as an array, not as JSON text', async () => {
   assert.deepEqual(data.aps[0].rogue_indicators, ['ssid twin', 'weaker encryption']);
 });
 
-test('a stored GPR fix is not overwritten by a cheaper estimate', async () => {
+test('a GPR position an older version stored is recomputed from the sightings', async () => {
+  /*
+    It used to be kept in preference to the estimate. GPR returns the peak of a
+    smoothed signal field, which lies on the route, not at the transmitter.
+  */
   const id = await createMission('M');
   await logAccessPoint(id, ap(), 13.70, 100.50);
   await logAccessPoint(id, ap({ rssi: -60 }), 13.71, 100.51);
   await saveApLocation('AA:BB:CC:DD:EE:01', 13.999, 100.999, 'gpr', 88);
 
   const data = await getMissionData(id);
-  assert.equal(data.aps[0].location_method, 'gpr');
-  assert.equal(data.aps[0].latitude, 13.999, 'the operator asked for this estimate explicitly');
+  assert.notEqual(data.aps[0].location_method, 'gpr');
+  assert.notEqual(data.aps[0].latitude, 13.999);
+});
+
+test('with no sightings to recompute from, a stored position is left alone', async () => {
+  const id = await createMission('M');
+  await logAccessPoint(id, ap(), null, null);
+  await saveApLocation('AA:BB:CC:DD:EE:01', 13.999, 100.999, 'gpr', 88);
+  const data = await getMissionData(id);
+  assert.equal(data.aps[0].latitude, 13.999);
 });
 
 test('missions list their access-point counts', async () => {

@@ -7,6 +7,7 @@ table there routes to these methods by name.
 """
 import math
 import time
+from collections import deque
 
 
 class GpsTrackMixin:
@@ -82,6 +83,7 @@ class GpsTrackMixin:
                          fix.get('latitude'), fix.get('longitude'), hdop
                      )
                      if valid_lat is not None:
+                         self._record_fix(valid_lat, valid_lon)
                          self.emit("gps_update", {
                              **fix,
                              "latitude": valid_lat,
@@ -89,6 +91,55 @@ class GpsTrackMixin:
                          })
              else:
                  time.sleep(0.1) # Small sleep to prevent CPU hogging if no data
+
+    #: Validated fixes kept, for placing a reading where it was heard. About two
+    #: minutes at one fix a second; readings older than a few seconds are not
+    #: placed at all, so this only has to outlast a slow scan cycle.
+    _FIX_HISTORY_LEN = 120
+    #: A reading is placed between two fixes no further apart than this, or at a
+    #: single fix no further than `_FIX_MATCH_S` from it. Otherwise it gets no
+    #: position: a sighting with none is honest, one placed at a fix from ten
+    #: seconds later is a fabricated coordinate.
+    _FIX_BRACKET_S = 3.0
+    _FIX_MATCH_S = 1.5
+
+    def _fix_history(self):
+        hist = getattr(self, "_fixes", None)
+        if hist is None:
+            hist = self._fixes = deque(maxlen=self._FIX_HISTORY_LEN)
+        return hist
+
+    def _record_fix(self, lat, lon, when=None):
+        """Keep a validated fix, with the wall-clock time it was taken."""
+        if lat is None or lon is None:
+            return
+        self._fix_history().append((time.time() if when is None else when, lat, lon))
+
+    def _position_at(self, when):
+        """Where the rig was at `when` (Unix seconds), or None if that is not known.
+
+        Interpolated between the fixes either side; the nearest fix when only one
+        side is close enough. Readings are heard before the fix the scan loop
+        takes, sometimes seconds before, so stamping them with that fix put them
+        ahead of where they were measured, in the direction of travel.
+        """
+        fixes = sorted(list(self._fix_history()))
+        if not fixes or when is None:
+            return None
+        before = after = None
+        for f in fixes:
+            if f[0] <= when:
+                before = f
+            elif after is None:
+                after = f
+        if before and after and after[0] - before[0] <= self._FIX_BRACKET_S:
+            span = after[0] - before[0]
+            k = 0.0 if span <= 0 else (when - before[0]) / span
+            return (before[1] + k * (after[1] - before[1]), before[2] + k * (after[2] - before[2]))
+        nearest = min((f for f in (before, after) if f), key=lambda f: abs(f[0] - when), default=None)
+        if nearest and abs(nearest[0] - when) <= self._FIX_MATCH_S:
+            return (nearest[1], nearest[2])
+        return None
 
     @staticmethod
     def _haversine(lat1, lon1, lat2, lon2) -> float:

@@ -6,7 +6,7 @@
  * documents the contract every handler here keeps.
  */
 import { engineIPC } from '../ipc';
-import { logGps, logAccessPoint, saveApLocation, recordWpsMeasurements } from '../wardrivingDB';
+import { logGps, logAccessPoint, recordWpsMeasurements } from '../wardrivingDB';
 import { metresBetween, gpsStepFloorM } from '../localization';
 import { isHighRiskAp } from '../apRisk';
 import { useEngineStore } from '../../stores/engineStore';
@@ -166,28 +166,39 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     }
   });
 
+  let gprBatchCount = 0;
+  let gprBatchTimer: ReturnType<typeof setTimeout> | null = null;
   const unsubGprResult = engineIPC.on('gpr_result', (msg: EngineMessage) => {
     const data = msg.data as {
       bssid: string; lat: number; lon: number; confidence: number; peak_rssi: number;
       error_radius_m?: number; nearest_measurement_m?: number; notes?: string[];
     };
 
-    // Persist through the DB layer. The inline UPDATE this replaced wrote to
-    // access_points.latitude/longitude, which did not exist until migration
-    // 008 — SQLite rejected every write and .catch(console.error) hid it, so
-    // no GPR result was ever saved. Failures are surfaced now.
-    saveApLocation(data.bssid, data.lat, data.lon, 'gpr', {
-      confidence: data.confidence,
-      errorRadiusM: data.error_radius_m ?? null,
-      notes: data.notes ?? [],
-    })
-      .then(() => showEngineToast(
-        `GPR: ${data.bssid} mapped, +/-${Math.round(data.error_radius_m ?? 0)} m (${data.confidence.toFixed(0)}%)`,
-        'success'))
-      .catch(err => {
-        console.error('[DB] saveApLocation error:', err);
-        showEngineToast(`GPR computed but could not be saved: ${err}`, 'error');
-      });
+    /*
+      Reported, not saved over the access point's position.
+
+      This wrote the GPR peak into access_points, and reopening the mission
+      then kept it in preference to the likelihood grid ("the most accurate
+      estimate the tool can produce"). It is not: GPR smooths the measured
+      signal field and returns its peak, which lies on or near the route
+      driven, by construction -- "where the signal was strongest", not where
+      the transmitter is. Saving it replaced a position that could sit off the
+      road, with its radius and mirror candidate, by one that cannot.
+    */
+    console.info(`[GPR] ${data.bssid}: signal peak ${data.peak_rssi} dBm at ${data.lat.toFixed(5)}, ${data.lon.toFixed(5)}`
+      + (typeof data.error_radius_m === 'number' ? ` (+/-${Math.round(data.error_radius_m)} m)` : ''));
+    // The archive button sends up to twenty at once: one line for the batch,
+    // not a toast per access point.
+    gprBatchCount += 1;
+    if (gprBatchTimer) clearTimeout(gprBatchTimer);
+    gprBatchTimer = setTimeout(() => {
+      showEngineToast(
+        `GPR: signal peak found for ${gprBatchCount} access point(s). These are where the signal was strongest along the route, `
+        + 'not transmitter positions, so the position estimates are unchanged.',
+        'info');
+      gprBatchCount = 0;
+      gprBatchTimer = null;
+    }, 1500);
   });
 
   const unsubGprError = engineIPC.on('gpr_error', (msg: EngineMessage) => {

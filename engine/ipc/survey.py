@@ -31,6 +31,8 @@ class SurveyMixin:
         # where it rejected every real fix, silently, for the rest of the process.
         with self._gps_state_lock:
             self._reset_gps_baseline()
+        # Fixes from a previous run must not place this run's readings.
+        self._fix_history().clear()
 
         mission_id = data.get("mission_id", "unknown")
         com_port = data.get("com_port", "COM3")
@@ -175,6 +177,7 @@ class SurveyMixin:
             
             # GPS QUALITY + OUTLIER DETECTION
             lat, lon = self._validate_gps(raw_lat, raw_lon, hdop)
+            self._record_fix(lat, lon)
             
             results = self.wifi.get_results()
 
@@ -213,11 +216,18 @@ class SurveyMixin:
         went through a different publish path would not rehearse the verdicts,
         the position stamping or the batch shape the report is built from.
         """
+        now = time.time()
         for ap in results:
-            # Always stamp validated GPS on every AP.
+            # Stamp the position the reading was heard at, when the OS says when
+            # that was (WLAN API). Otherwise the cycle's own fix, as before.
             # Frontend handles peak tracking to pin at closest approach.
-            ap['latitude'] = lat
-            ap['longitude'] = lon
+            heard_at = ap.get('heard_at')
+            if not simulated and heard_at is not None and abs(now - heard_at) > self._FIX_MATCH_S:
+                pos = self._position_at(heard_at)
+                ap['latitude'], ap['longitude'] = pos if pos else (None, None)
+            else:
+                ap['latitude'] = lat
+                ap['longitude'] = lon
             ap['simulated'] = simulated
 
         # Rogue-AP scoring runs in the engine over every AP seen so far,

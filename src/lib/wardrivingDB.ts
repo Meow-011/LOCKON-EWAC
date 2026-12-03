@@ -427,19 +427,11 @@ export async function getMissionData(missionId: string, locationMethod: 'bayesia
     }
     const history = historyMap.get(ap.bssid) || [];
 
-    // A stored GPR fix is the most expensive and most accurate estimate the tool
-    // can produce, and the operator asked for it explicitly. Recomputing a
-    // cheaper estimate over the top of it would throw that work away.
-    const hasStoredGpr = ap.location_method === 'gpr'
-      && ap.latitude != null && ap.longitude != null;
-    if (hasStoredGpr) {
-      const peak = history.length
-        ? history.reduce((max, obs) => (obs.rssi > max.rssi ? obs : max), history[0])
-        : null;
-      if (peak) ap.rssi = peak.rssi;
-      continue;
-    }
-
+    // A GPR position stored by an earlier version is recomputed like any
+    // other. It was kept in preference to the estimate as "the most accurate
+    // the tool can produce"; it is the peak of a smoothed signal field, which
+    // lies on the route driven, not at the transmitter. With no sightings to
+    // recompute from, the stored position is all there is and is left alone.
     if (history.length > 0) {
       // Find peak for UI display
       const peak = history.reduce((max, obs) => obs.rssi > max.rssi ? obs : max, history[0]);
