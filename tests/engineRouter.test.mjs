@@ -317,6 +317,54 @@ test('the returned cleanup detaches every handler', () => {
   assert.ok(!toasts.some(t => /should not be shown/.test(t.message)));
 });
 
+/**
+ * Every event the router answers, once each.
+ *
+ * Written before `registerEngineHandlers` was split into one registrar per
+ * subject, and passed against the single function first. A move that drops a
+ * subscription is silent -- the event simply stops being stored -- and one that
+ * registers it twice writes every access point twice. Counted on `engineIPC`'s
+ * own listener table, so it sees what was attached, not what the source says.
+ */
+const ROUTED_EVENTS = [
+  'ap_found', 'aps_batch', 'audit_profiles', 'capabilities', 'capabilities_error', 'cve_info',
+  'data_purged', 'disconnected', 'engine_error', 'error', 'forget_network_completed',
+  'gpr_error', 'gpr_result', 'gps_error', 'gps_update', 'interfaces_list',
+  'intrusion_complete', 'intrusion_diff', 'intrusion_error', 'intrusion_host_found',
+  'intrusion_progress', 'intrusion_scope', 'intrusion_subnets_found',
+  'join_network_completed', 'join_network_error', 'join_network_progress', 'net_context',
+  'pong', 'ready', 'reconnect_failed', 'reconnected', 'reconnecting', 'saved_profile_status',
+  'scan_error', 'scan_stopped', 'simulation_started', 'smb_enum_completed', 'spawn_failed',
+  'status', 'vuln_scan_completed', 'web_exposure_completed', 'wps_error', 'wps_scan_complete',
+];
+
+function listenerCounts() {
+  const counts = {};
+  for (const [event, handlers] of engineIPC.listeners) counts[event] = handlers.length;
+  return counts;
+}
+
+test('the router answers exactly these events, once each, and cleanup takes every one away', () => {
+  stopRouting();
+  stopRouting = null;
+  const bare = listenerCounts();
+  const stop = register(hooks);
+  const routed = listenerCounts();
+  const added = Object.keys(routed)
+    .filter(e => (routed[e] ?? 0) !== (bare[e] ?? 0))
+    .sort();
+  assert.deepEqual(added, [...ROUTED_EVENTS].sort());
+  for (const e of ROUTED_EVENTS) {
+    assert.equal((routed[e] ?? 0) - (bare[e] ?? 0), 1, `${e} is answered more than once`);
+  }
+  stop();
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(listenerCounts()).filter(([, n]) => n > 0)),
+    Object.fromEntries(Object.entries(bare).filter(([, n]) => n > 0)),
+  );
+  stopRouting = register(hooks);
+});
+
 test('registering twice and cleaning up both leaves no listener behind', () => {
   // The cleanup returned by one registration must not detach another's handlers,
   // and must fully detach its own. The ambient registration from `beforeEach` has

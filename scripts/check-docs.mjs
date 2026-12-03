@@ -358,7 +358,7 @@ if (treeDoc) {
   // and the text exports were split out; a tree entry under a directory this
   // does not know is reported as a missing file, which is the right failure but
   // a confusing message.
-  const roots = ['', 'src/', 'src/lib/', 'src/lib/map/', 'src/lib/report/',
+  const roots = ['', 'src/', 'src/lib/', 'src/lib/map/', 'src/lib/engineEvents/', 'src/lib/report/',
     'src/lib/report/sections/', 'src/lib/report/exports/', 'src/stores/', 'src/pages/', 'engine/',
     'engine/scanner/', 'engine/offensive/', 'engine/gps/', 'engine/ipc/', 'engine/tests/',
     'src-tauri/', 'scripts/', 'docs/', 'tests/', 'tests/entries/', 'tests/components/',

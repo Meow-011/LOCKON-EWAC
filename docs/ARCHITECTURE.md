@@ -75,10 +75,15 @@ LOCKON-EWAC/
 │   │   ├── reportStore.ts        # Intel reports (SQLite-synced)
 │   │   ├── passiveSigintStore.ts # Passive LAN discovery session state
 │   │   └── uiStore.ts            # UI preferences & visual settings
-│   ├── types/                    # TypeScript types (30 EngineCommands)
+│   ├── types/                    # TypeScript types (34 EngineCommands)
 │   └── lib/                      # IPC, engine routing, persistence, rules, report building
 │       ├── ipc.ts                # Engine IPC over the Rust host, with auto-reconnect
-│       ├── engineRouter.ts       # All 37 engine events -> stores (no React, no DOM)
+│       ├── engineRouter.ts       # All 44 engine events -> stores (no React, no DOM); connection events + poll
+│       ├── engineEvents/         #   the rest, one registrar per subject
+│       │   ├── context.ts        #   store aliases + the hooks routing cannot do itself
+│       │   ├── survey.ts         #   APs, GPS, GPR, WPS, survey stop/error/simulation
+│       │   ├── intrusion.ts      #   sweep progress/scope/hosts/diff + inspection results
+│       │   └── network.ts        #   net context, join/forget, audit profiles
 │       ├── database.ts           # SQLite helper (getDb, query, execute, executeTransaction)
 │       ├── wardrivingDB.ts       # Mission & AP persistence
 │       ├── intrusionDB.ts        # Scan session & host persistence
@@ -164,7 +169,7 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (20), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 22 frontend suites (611 tests)
+├── tests/                        # 22 frontend suites (612 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
 │   └── components/               # 21 files, 205 tests: vitest + jsdom against real components
