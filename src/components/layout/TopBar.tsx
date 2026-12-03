@@ -102,10 +102,26 @@ export function TopBar() {
         {securityDetail === 'none' && !missionSimulated && (
           <span
             data-testid="security-detail-badge"
-            title="Windows did not describe the access points' security on this scan. WPA3 may be reported as WPA2, and Personal/Enterprise and the cipher are unknown. The report counts the access points affected."
+            title="Windows did not describe the access points' security on this scan. WPA3 may be reported as WPA2, and Personal/Enterprise and the cipher are unknown. The report counts the access points affected. Positions are also less precise: without the time each reading was heard, a reading the adapter has not re-heard is counted again at the car's new position."
             className="px-2 py-0.5 rounded border border-risk-medium/50 bg-risk-medium/15 text-risk-medium text-[10px] font-tactical tracking-widest"
           >
             SECURITY DETAIL UNAVAILABLE
+          </span>
+        )}
+        {/*
+          netsh described the security, so the badge above is absent, but it
+          does not say when each reading was heard. Without that, a reading the
+          adapter has not re-heard is published again at the car's new
+          position, and positions drift along the direction of travel. The WLAN
+          API is what normally answers; this shows when it did not.
+        */}
+        {securityDetail === 'netsh' && !missionSimulated && (
+          <span
+            data-testid="reading-age-badge"
+            title="The WLAN API did not answer, so the time each reading was heard is unknown. A reading the adapter has not re-heard is counted again at the car's new position, which pulls positions along the direction of travel. Security details are unaffected."
+            className="px-2 py-0.5 rounded border border-risk-medium/50 bg-risk-medium/15 text-risk-medium text-[10px] font-tactical tracking-widest"
+          >
+            POSITIONS LESS PRECISE
           </span>
         )}
         {activeMission ? (

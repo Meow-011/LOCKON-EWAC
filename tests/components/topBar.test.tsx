@@ -255,6 +255,38 @@ describe('the security detail badge', () => {
   });
 });
 
+describe('the reading age badge', () => {
+  /*
+    With netsh answering instead of the WLAN API, security detail is present
+    but the time each reading was heard is not, so a reading the adapter has
+    not re-heard is counted again at the car's new position.
+  */
+  test('shown when netsh answered instead of the WLAN API', () => {
+    useEngineStore.setState({ securityDetail: 'netsh' });
+    mount({ scanning: true }, { ...MISSION, is_simulated: 0 });
+    expect(screen.getByTestId('reading-age-badge').textContent).toBe('POSITIONS LESS PRECISE');
+    useEngineStore.setState({ securityDetail: null });
+  });
+
+  test('absent with the WLAN API, in a simulated survey, and before a scan', () => {
+    for (const [v, sim] of [['wlanapi', 0], [null, 0], ['netsh', 1]] as const) {
+      useEngineStore.setState({ securityDetail: v });
+      const { unmount } = mount({ scanning: true }, { ...MISSION, is_simulated: sim });
+      expect(screen.queryByTestId('reading-age-badge')).toBeNull();
+      unmount();
+    }
+    useEngineStore.setState({ securityDetail: null });
+  });
+
+  test('with neither source, the security badge says positions suffer too', () => {
+    useEngineStore.setState({ securityDetail: 'none' });
+    mount({ scanning: true }, { ...MISSION, is_simulated: 0 });
+    expect(screen.getByTestId('security-detail-badge').getAttribute('title')).toContain('less precise');
+    expect(screen.queryByTestId('reading-age-badge')).toBeNull();
+    useEngineStore.setState({ securityDetail: null });
+  });
+});
+
 describe('the archive button', () => {
   /*
     The label returned to ARCHIVE 2.5 s after SAVED, and a second press wrote a

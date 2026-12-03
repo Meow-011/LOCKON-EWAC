@@ -19,6 +19,7 @@ export type EngineCommand =
   | 'ping'
   | 'start_scan'
   | 'stop_scan'
+  | 'set_scan_interval'
   | 'get_status'
   | 'get_interfaces'
   | 'purge_data'

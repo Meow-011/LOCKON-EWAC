@@ -17,7 +17,8 @@
 import { describe, expect, test, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 
-import { RfTuningCard } from '../../src/components/settings/RfTuningCard';
+import { RfTuningCard, RECOMMENDED_INTERVAL_S } from '../../src/components/settings/RfTuningCard';
+import { engineIPC } from '../../src/lib/ipc';
 import { useEngineStore, migrateEngineConfig } from '../../src/stores/engineStore';
 
 function setMethod(locationMethod: 'bayesian_grid' | 'weighted_centroid' | 'trilateration') {
@@ -72,6 +73,45 @@ describe('what the card claims', () => {
     setMethod('bayesian_grid');
     render(<RfTuningCard updateConfig={vi.fn()} />);
     expect(screen.queryByText(/CURRENT ROUTE/)).toBeNull();
+  });
+});
+
+describe('scan interval', () => {
+  function setInterval(scanInterval: number, scanning: boolean) {
+    useEngineStore.setState(s => ({ scanning, config: { ...s.config, scanInterval, locationMethod: 'bayesian_grid' } }));
+  }
+
+  test('a change reaches a running scan, not only the next one', () => {
+    setInterval(3, true);
+    const send = vi.spyOn(engineIPC, 'send').mockResolvedValue(undefined as never);
+    const update = vi.fn();
+    render(<RfTuningCard updateConfig={update} />);
+    fireEvent.change(screen.getByLabelText('Scan interval in seconds'), { target: { value: '2' } });
+    expect(update).toHaveBeenCalledWith({ scanInterval: 2 });
+    expect(send).toHaveBeenCalledWith('set_scan_interval', { scan_interval: 2 });
+    send.mockRestore();
+  });
+
+  test('with no scan running it is only saved', () => {
+    setInterval(3, false);
+    const send = vi.spyOn(engineIPC, 'send').mockResolvedValue(undefined as never);
+    render(<RfTuningCard updateConfig={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Scan interval in seconds'), { target: { value: '2' } });
+    expect(send).not.toHaveBeenCalled();
+    send.mockRestore();
+  });
+
+  test('the recommended range is marked, explained, and a value outside it says so', () => {
+    expect(RECOMMENDED_INTERVAL_S).toEqual([2, 3]);
+    setInterval(1, false);
+    const { unmount } = render(<RfTuningCard updateConfig={vi.fn()} />);
+    expect(screen.getByTestId('scan-interval-recommended')).toBeTruthy();
+    expect(screen.getByTestId('scan-interval-why').textContent).toContain('probe requests');
+    expect(screen.getByTestId('scan-interval-value').textContent).toContain('outside recommended');
+    unmount();
+    setInterval(2.5, false);
+    render(<RfTuningCard updateConfig={vi.fn()} />);
+    expect(screen.getByTestId('scan-interval-value').textContent).toBe('2.5s');
   });
 });
 

@@ -195,6 +195,7 @@ class IPCHandler(NetworkMixin, LanAuditMixin, HardwareMixin, SurveyMixin, GpsTra
             "ping": self._handle_ping,
             "start_scan": self._handle_start_scan,
             "stop_scan": self._handle_stop_scan,
+            "set_scan_interval": self._handle_set_scan_interval,
             "get_status": self._handle_status,
             "get_interfaces": self._handle_get_interfaces,
             "purge_data": self._handle_purge_data,

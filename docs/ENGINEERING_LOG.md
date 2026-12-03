@@ -351,6 +351,16 @@ of it is something the report cannot raise. Seven of those, closed:
 - **The scan interval says what it trades:** more readings against more probe
   requests, not "aggressive / stealthy". The CURRENT ROUTE line in Settings is
   gone; the map's route chip says the same thing live.
+- **Follow-ups from the second look.** The scan loop recorded the fix it read
+  with the time it read it, not when the fix was taken; `get_position` returns
+  a fix up to eight seconds old, so during a GPS dropout every reading was
+  placed at the last point before it. It is recorded at its own time now
+  (`_fix_time`). The interval reaches a running scan (`set_scan_interval`);
+  it used to be read only at start. The slider marks 2-3 s as recommended,
+  with the measurement behind it: 1 s ran 35 scans a minute against 16 at 3 s
+  for about 14% more readings, 2 s and 3 s gave the same, 5 s a fifth fewer.
+  When netsh answers instead of the WLAN API, reading ages are unknown and
+  the top bar says POSITIONS LESS PRECISE.
 
 ### Known gaps, stated plainly
 

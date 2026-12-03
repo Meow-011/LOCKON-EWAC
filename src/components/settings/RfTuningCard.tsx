@@ -2,6 +2,13 @@
 import type { ReactNode } from 'react';
 import { useEngineStore, type EngineState } from '../../stores/engineStore';
 import { LocalizationPreview } from './LocalizationPreview';
+import { engineIPC } from '../../lib/ipc';
+
+/** The slider's range, and the part of it worth using. */
+const INTERVAL_MIN_S = 1;
+const INTERVAL_MAX_S = 10;
+export const RECOMMENDED_INTERVAL_S: [number, number] = [2, 3];
+const pct = (s: number) => ((s - INTERVAL_MIN_S) / (INTERVAL_MAX_S - INTERVAL_MIN_S)) * 100;
 
 type LocationMethod = EngineState['config']['locationMethod'];
 
@@ -61,6 +68,18 @@ export function RfTuningCard({ updateConfig }: {
   updateConfig: (changes: Partial<EngineState['config']>) => void;
 }) {
   const config = useEngineStore(s => s.config);
+  const scanning = useEngineStore(s => s.scanning);
+
+  // Sent to a running scan as well as saved. The engine read the interval only
+  // at start, so a change mid-survey moved the number here and nothing else.
+  const setInterval = (scanInterval: number) => {
+    updateConfig({ scanInterval });
+    if (useEngineStore.getState().scanning) {
+      engineIPC.send('set_scan_interval', { scan_interval: scanInterval }).catch(console.error);
+    }
+  };
+  const [recLo, recHi] = RECOMMENDED_INTERVAL_S;
+  const inRecommended = config.scanInterval >= recLo && config.scanInterval <= recHi;
   // The current route's own geometry is read out live on the map (RouteAdvice),
   // where it can be acted on; it was duplicated here, a page away from the drive.
   return (
@@ -75,17 +94,37 @@ export function RfTuningCard({ updateConfig }: {
         <div>
           <div className="flex justify-between items-end mb-2">
             <label className="block text-xs text-neon-400 font-mono">SCAN INTERVAL</label>
-            <span className="text-xs font-mono text-white bg-space-800 px-2 py-0.5 rounded border border-space-500/20">
-              {config.scanInterval.toFixed(1)}s
+            <span
+              data-testid="scan-interval-value"
+              className={`text-xs font-mono px-2 py-0.5 rounded border ${inRecommended
+                ? 'text-white bg-space-800 border-space-500/20'
+                : 'text-risk-medium bg-risk-medium/10 border-risk-medium/40'}`}
+            >
+              {config.scanInterval.toFixed(1)}s{inRecommended ? '' : ' · outside recommended'}
             </span>
           </div>
-          <input
-            type="range"
-            min="1.0" max="10.0" step="0.5"
-            value={config.scanInterval}
-            onChange={(e) => updateConfig({ scanInterval: parseFloat(e.target.value) })}
-            className="w-full accent-neon-500 h-1.5 bg-space-800 rounded-lg appearance-none cursor-pointer"
-          />
+          <div className="relative">
+            {/* The track, then the recommended band over it, then the input on top. */}
+            <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-1.5 rounded-lg bg-space-800 pointer-events-none" />
+            <div
+              data-testid="scan-interval-recommended"
+              className="absolute top-1/2 -translate-y-1/2 h-3 rounded bg-signal-strong/25 border border-signal-strong/50 pointer-events-none"
+              style={{ left: `${pct(recLo)}%`, width: `${pct(recHi) - pct(recLo)}%` }}
+            />
+            <input
+              type="range"
+              aria-label="Scan interval in seconds"
+              min={INTERVAL_MIN_S} max={INTERVAL_MAX_S} step="0.5"
+              value={config.scanInterval}
+              onChange={(e) => setInterval(parseFloat(e.target.value))}
+              className="relative w-full accent-neon-500 h-1.5 bg-transparent rounded-lg appearance-none cursor-pointer"
+            />
+          </div>
+          <div className="relative h-3 text-[9px] font-tactical tracking-wider text-signal-strong">
+            <span className="absolute -translate-x-1/2 whitespace-nowrap" style={{ left: `${(pct(recLo) + pct(recHi)) / 2}%` }}>
+              RECOMMENDED {recLo}–{recHi}s
+            </span>
+          </div>
           <div className="flex justify-between text-[10px] text-gray-600 font-mono mt-1.5">
             <span>1s: more readings, more probe requests</span>
             <span>10s: fewer readings, quieter</span>
@@ -99,7 +138,27 @@ export function RfTuningCard({ updateConfig }: {
             adapter actually hears, and always costs probe traffic.
           */}
           <p className="text-[10px] text-gray-500 font-mono leading-relaxed mt-2">
-            How often the adapter is asked to scan. Each scan sends probe requests on every channel. A reading the adapter has not heard again since the last scan is skipped, not counted twice, so a shorter interval adds readings only as fast as the adapter can hear them.
+            How often the adapter is asked to scan. Each scan sends probe requests on every channel. A reading the adapter has not heard again since the last scan is skipped, not counted twice, so a shorter interval adds readings only as fast as the adapter can hear them.{' '}
+            {scanning ? 'A change applies to the scan now running.' : 'A change also applies to a scan already running.'}
+          </p>
+          {/*
+            Why 2-3 s, from a measurement rather than a feeling: 20 s at each
+            interval through the real scanner, on a laptop adapter, stationary,
+            14-19 access points in range.
+
+              interval   scans/min   new readings/s
+                 1 s        35           1.55
+                 2 s        22           1.32
+                 3 s        16           1.36
+                 5 s        10           1.08
+
+            Below 2 s the probe traffic more than doubles for a few percent more
+            readings; the adapter hears each access point only so often. Above
+            3 s the readings thin out.
+          */}
+          <p data-testid="scan-interval-why" className="text-[10px] text-gray-500 font-mono leading-relaxed mt-2">
+            <span className="text-signal-strong font-tactical tracking-wider mr-2">WHY {recLo}–{recHi}s:</span>
+            Measured on a laptop adapter: 1 s ran 35 scans a minute against 16 at 3 s, more than twice the probe requests, for about 14% more readings, because the adapter only hears each access point so often. 2 s and 3 s gave the same number of readings. At 5 s readings fell by about a fifth. Measured standing still with 14–19 access points in range; a busy street may shift this.
           </p>
         </div>
 

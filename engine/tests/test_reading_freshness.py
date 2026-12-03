@@ -165,6 +165,35 @@ def test_the_simulator_is_stamped_as_before():
     assert (ap["latitude"], ap["longitude"]) == (13.5, 100.5)
 
 
+def test_a_fix_is_recorded_at_when_it_was_taken_not_when_it_was_read():
+    """The scan loop reads the latest fix, which may be seconds old.
+
+    Recorded as "now", a fix from before a GPS dropout stood in for the whole
+    dropout, and every reading heard in it was placed at that one point.
+    """
+    from datetime import datetime, timedelta
+    h = _handler()
+    taken = datetime.now() - timedelta(seconds=6)
+    fix = {"latitude": 13.0, "longitude": 100.0, "timestamp": taken.isoformat()}
+    assert abs(h._fix_time(fix) - taken.timestamp()) < 1e-6
+    h._record_fix(13.0, 100.0, when=h._fix_time(fix))
+    now = time.time()
+    # A reading heard a moment ago, mid-dropout: the only fix is six seconds old.
+    assert h._position_at(now - 0.5) is None
+    assert h._fix_time({}) is None and h._fix_time({"timestamp": "garbage"}) is None
+
+
+def test_the_interval_of_a_running_scan_can_be_changed_and_stays_bounded():
+    h = _handler()
+    h.scan_interval = 3.0
+    h._handle_set_scan_interval({"scan_interval": 2.0})
+    assert h.scan_interval == 2.0
+    h._handle_set_scan_interval({"scan_interval": -1})
+    assert h.scan_interval == 0.5
+    h._handle_set_scan_interval({})
+    assert h.scan_interval == 0.5, "a missing value keeps the current one"
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

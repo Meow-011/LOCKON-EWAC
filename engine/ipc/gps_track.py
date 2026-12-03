@@ -8,6 +8,7 @@ table there routes to these methods by name.
 import math
 import time
 from collections import deque
+from datetime import datetime
 
 
 class GpsTrackMixin:
@@ -108,6 +109,20 @@ class GpsTrackMixin:
         if hist is None:
             hist = self._fixes = deque(maxlen=self._FIX_HISTORY_LEN)
         return hist
+
+    @staticmethod
+    def _fix_time(fix):
+        """When a fix from the reader was taken, in Unix seconds, or None.
+
+        The reader stamps each fix with local `datetime.now()` as it parses it.
+        """
+        raw = (fix or {}).get("timestamp")
+        if not raw:
+            return None
+        try:
+            return datetime.fromisoformat(str(raw)).timestamp()
+        except (TypeError, ValueError):
+            return None
 
     def _record_fix(self, lat, lon, when=None):
         """Keep a validated fix, with the wall-clock time it was taken."""

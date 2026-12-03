@@ -43,7 +43,8 @@ class SurveyMixin:
         # ValueError there and kills the loop; infinity or a very large one is a
         # scan that never ticks again and a Stop button with nothing to stop.
         self.scan_interval = self._bounded_float(data.get("scan_interval"), 3.0, 0.5, 300.0)
-        
+
+
         self.scanning = True
         self.simulating = use_simulator
 
@@ -177,7 +178,15 @@ class SurveyMixin:
             
             # GPS QUALITY + OUTLIER DETECTION
             lat, lon = self._validate_gps(raw_lat, raw_lon, hdop)
-            self._record_fix(lat, lon)
+            # At the time the fix was taken, not now. `get_position` returns the
+            # latest fix for up to eight seconds; recorded as "now" it placed
+            # every reading heard during a GPS dropout at the last point before
+            # it, where the rule is that such a reading gets no position. The
+            # GPS loop records the same fix too; a duplicate at its own time is
+            # harmless, one at a later time is not.
+            fix_time = self._fix_time(fix)
+            if fix_time is not None:
+                self._record_fix(lat, lon, when=fix_time)
             
             results = self.wifi.get_results()
 
@@ -208,6 +217,17 @@ class SurveyMixin:
                 self._publish_aps(results, lat, lon, simulated=False)
 
             time.sleep(0.5)
+
+    def _handle_set_scan_interval(self, data):
+        """Change the interval of a running scan.
+
+        It was read only from `start_scan`, so moving the slider in Settings
+        during a survey changed the number on screen and nothing else until the
+        scan was stopped and started again. The scan loop reads the attribute
+        on every cycle, so setting it is enough.
+        """
+        self.scan_interval = self._bounded_float(
+            (data or {}).get("scan_interval"), getattr(self, "scan_interval", 3.0), 0.5, 300.0)
 
     def _publish_aps(self, results, lat, lon, simulated):
         """Stamp position, score for rogue APs and emit one batch.
