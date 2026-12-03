@@ -389,9 +389,9 @@ async function main() {
     phase('tactical map');
     const gotMap = await session.evaluate(
       `(() => { const b = [...document.querySelectorAll('button')]`
-      + `.find(x => /TACTICAL MAP/i.test(x.textContent || '')); if (!b) return false; b.click(); return true; })()`);
+      + `.find(x => /SURVEY MAP|TACTICAL MAP/i.test(x.textContent || '')); if (!b) return false; b.click(); return true; })()`);
     if (gotMap) { log('map tab opened'); await sleep(20000); }
-    else log('no TACTICAL MAP tab found; skipping');
+    else log('no SURVEY MAP tab found; skipping');
 
     phase('pdf export');
     await click(session, 'the export menu',

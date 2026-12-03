@@ -207,6 +207,7 @@ class IPCHandler:
             "join_network": self._handle_join_network,
             "forget_network": self._handle_forget_network,
             "list_audit_profiles": self._handle_list_audit_profiles,
+            "check_saved_profile": self._handle_check_saved_profile,
             "get_methodology": self._handle_get_methodology,
         }
 
@@ -384,6 +385,31 @@ class IPCHandler:
             self.emit("audit_profiles", {"profiles": names})
 
         threading.Thread(target=run, daemon=True, name="list-audit-profiles").start()
+
+    def _handle_check_saved_profile(self, data):
+        """Whether Windows already remembers this network, so the join panel can
+        say before the operator types anything that no passphrase is needed.
+
+        Answers yes or no only. The stored passphrase is never read: a join
+        without one hands the saved profile to `netsh wlan connect`.
+        """
+        from scanner import wlan_join
+
+        data = data or {}
+        ssid = data.get("ssid")
+        if not isinstance(ssid, str) or not ssid or len(ssid.encode("utf-8")) > 32:
+            return self.emit("saved_profile_status", {"ssid": ssid if isinstance(ssid, str) else None, "saved": None})
+        interface = data.get("interface_name") if isinstance(data.get("interface_name"), str) else None
+
+        def run():
+            try:
+                saved = wlan_join.has_saved_profile(ssid, interface)
+            except Exception as e:  # noqa: BLE001 -- unknown, not "no"
+                logger.error("check_saved_profile failed: %s", type(e).__name__)
+                saved = None
+            self.emit("saved_profile_status", {"ssid": ssid, "saved": saved})
+
+        threading.Thread(target=run, daemon=True, name="check-saved-profile").start()
 
     def _handle_get_net_context(self, data):
         """Which network this machine is on, and whether an AP can carry an IP.

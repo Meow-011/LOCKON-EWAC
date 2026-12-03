@@ -1386,7 +1386,7 @@ export function ReportsPage() {
                 {/*
                   One box, one height, for all three views.
 
-                  DATA TABLE, TACTICAL MAP and RAW JSON each render with
+                  DATA TABLE, SURVEY MAP and RAW JSON each render with
                   `h-full` inside the pane below, so they are the same height by
                   construction and switching tabs cannot make the page jump.
                   What was wrong was the box: a 300px floor inside a scrolling
@@ -1407,7 +1407,7 @@ export function ReportsPage() {
                   <div className="flex justify-between items-end mb-2 h-10 shrink-0 border-space-500/50">
                     <div className="flex gap-2">
                       <button onClick={() => setViewMode('TABLE')} className={`px-4 py-1.5 text-xs font-tactical tracking-widest rounded-t-lg border-t border-l border-r transition-colors ${viewMode === 'TABLE' ? 'bg-[#0d1017] border-space-500/50 text-white' : 'bg-transparent border-transparent hover:bg-space-800 text-gray-500 hover:text-gray-300'}`}>DATA TABLE</button>
-                      <button onClick={() => setViewMode('MAP')} className={`px-4 py-1.5 text-xs font-tactical tracking-widest rounded-t-lg border-t border-l border-r transition-colors ${viewMode === 'MAP' ? 'bg-[#0d1017] border-space-500/50 text-white' : 'bg-transparent border-transparent hover:bg-space-800 text-gray-500 hover:text-gray-300'}`}>TACTICAL MAP</button>
+                      <button onClick={() => setViewMode('MAP')} className={`px-4 py-1.5 text-xs font-tactical tracking-widest rounded-t-lg border-t border-l border-r transition-colors ${viewMode === 'MAP' ? 'bg-[#0d1017] border-space-500/50 text-white' : 'bg-transparent border-transparent hover:bg-space-800 text-gray-500 hover:text-gray-300'}`}>SURVEY MAP</button>
                       <button onClick={() => setViewMode('JSON')} className={`px-4 py-1.5 text-xs font-tactical tracking-widest rounded-t-lg border-t border-l border-r transition-colors ${viewMode === 'JSON' ? 'bg-[#0d1017] border-space-500/50 text-white' : 'bg-transparent border-transparent hover:bg-space-800 text-gray-500 hover:text-gray-300'}`}>RAW JSON</button>
                     </div>
                     {viewMode === 'TABLE' && (

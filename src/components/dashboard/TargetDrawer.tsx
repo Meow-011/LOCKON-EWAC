@@ -9,7 +9,7 @@ import { useMissionStore } from '../../stores/missionStore';
 import { coordinatePair } from '../../lib/numbers';
 import { isHighRiskAp } from '../../lib/apRisk';
 import { apMirror, formatMetres, isMirrorAmbiguous } from '../../lib/position';
-import { joinPlan, startJoin, STAGE_TEXT } from '../../lib/joinNetwork';
+import { joinPlan, startJoin, checkSavedProfile, STAGE_TEXT } from '../../lib/joinNetwork';
 import type { AccessPoint } from '../../types/models';
 
 function getBearing(lat1: number, lon1: number, lat2: number, lon2: number) {
@@ -133,6 +133,19 @@ export function TargetDrawer() {
     setAuditAfterJoin(null);
   }, [selectedBssid]);
 
+  // Whether Windows already remembers this network, asked each time the panel
+  // opens (a profile may have been added or removed in Windows since). Only yes
+  // or no comes back; the stored passphrase is never read.
+  const savedHere = useEngineStore(s => (ap?.ssid ? s.savedProfiles[ap.ssid] : undefined));
+  const needsPassphrase = !!plan?.needsPassphrase;
+  useEffect(() => {
+    if (connectOpen && needsPassphrase && ap?.ssid && engineConnected) {
+      checkSavedProfile(ap.ssid).catch(() => { /* the panel keeps its generic hint */ });
+    }
+  }, [connectOpen, needsPassphrase, ap?.ssid, engineConnected]);
+  const usesSavedProfile = needsPassphrase && savedHere === true && !passphrase;
+  const passphraseMissing = needsPassphrase && savedHere === false && !passphrase;
+
   // Once the join has landed and this machine is on the network, go to the audit
   // -- unless Windows joined a different radio, or no address came, which the
   // operator should read first.
@@ -153,7 +166,7 @@ export function TargetDrawer() {
   }, [auditAfterJoin, ap, join.status, join.result, joinedHere, navigate, setSelectedBssid]);
 
   const submitJoin = async () => {
-    if (!ap || !plan || plan.refusal || joining) return;
+    if (!ap || !plan || plan.refusal || joining || passphraseMissing) return;
     const secret = passphrase;
     setPassphrase('');
     setAuditAfterJoin(ap.bssid);
@@ -189,7 +202,7 @@ export function TargetDrawer() {
             <div className="flex items-center justify-between p-4 border-b border-space-500/20 bg-space-800/50">
               <div className="flex items-center gap-3">
                 <div className={`w-2 h-2 rounded-full ${highRisk ? 'bg-risk-critical' : 'bg-risk-low'}`} />
-                <h2 className="text-lg font-bold text-white font-tactical tracking-wider">TARGET INTEL</h2>
+                <h2 className="text-lg font-bold text-white font-tactical tracking-wider">ACCESS POINT</h2>
               </div>
               <button
                 onClick={() => setSelectedBssid(null)}
@@ -405,7 +418,10 @@ export function TargetDrawer() {
                       {netContext?.connected && netContext.ssid
                         ? <>This machine will leave <span className="text-gray-200">{netContext.ssid}</span> and join <span className="text-gray-200">{ap.ssid}</span>.</>
                         : <>This machine will join <span className="text-gray-200">{ap.ssid}</span>.</>}
-                      {' '}A temporary Wi-Fi profile is added, set to connect manually. Remove it from LAN AUDIT when the audit is done.
+                      {' '}
+                      {usesSavedProfile
+                        ? <>Windows already has a saved profile for this network and connects with it. Nothing is added, and LOCKON never reads the stored passphrase.</>
+                        : <>A temporary Wi-Fi profile is added, set to connect manually. Remove it from LAN AUDIT when the audit is done.</>}
                     </p>
                     {plan.needsPassphrase && (
                       <div>
@@ -422,14 +438,20 @@ export function TargetDrawer() {
                           disabled={joining}
                           className="w-full bg-space-950 border border-space-500/30 text-white rounded px-2 py-1.5 text-xs font-mono focus:outline-none focus:border-neon-500/50"
                         />
-                        <p className="text-gray-600 mt-1">Leave it empty to use the profile Windows already has for this network.</p>
+                        <p data-testid="join-saved-hint" className={`mt-1 ${savedHere === true ? 'text-risk-low' : 'text-gray-600'}`}>
+                          {savedHere === true
+                            ? 'Saved in Windows: leave this empty to connect with it.'
+                            : savedHere === false
+                              ? 'Windows has no saved profile for this network, so the passphrase is needed.'
+                              : 'Leave it empty to use the profile Windows already has for this network, if it has one.'}
+                        </p>
                       </div>
                     )}
                     <div className="flex gap-2">
                       <button
                         data-testid="join-submit"
                         onClick={submitJoin}
-                        disabled={joining}
+                        disabled={joining || passphraseMissing}
                         className="flex-1 py-1.5 rounded border border-neon-500/50 bg-neon-500/10 text-neon-400 hover:bg-neon-500 hover:text-space-950 font-tactical tracking-wider disabled:opacity-50"
                       >
                         JOIN &amp; AUDIT

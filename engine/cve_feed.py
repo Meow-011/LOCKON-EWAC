@@ -161,17 +161,30 @@ def describe(seed_entry_count: int = 0, seed_generated_at: str = None) -> dict:
     empty = list((snap or {}).get("empty_products") or [])
     truncated = list((snap or {}).get("truncated_cpes") or [])
     unmapped = list((snap or {}).get("unmapped_products") or [])
+    truncation = [t for t in ((snap or {}).get("truncation") or []) if isinstance(t, dict)]
 
-    note = ("Curated subset covering the services this scanner fingerprints. "
+    note = (f"Limited to the {len(tracked_products())} products this scanner fingerprints. "
             "Absence of a CVE here is not evidence that a host is unaffected.")
     if empty or unmapped:
-        names = sorted(set(empty) | set(unmapped))
+        names = sorted({display_name(p) for p in set(empty) | set(unmapped)})
         note += (" This snapshot carries no entries for " + ", ".join(names)
                  + "; those services were not covered by the update and findings "
                    "for them rest on the built-in seed alone.")
-    if truncated:
-        note += (" The result set was capped for " + ", ".join(sorted(set(truncated)))
-                 + ", so coverage of those is partial.")
+    described = set()
+    for t in truncation:
+        cpe = t.get("cpe")
+        described.add(cpe)
+        name = display_name(_product_of_cpe(cpe) or cpe)
+        since = f" (records published before {t['oldest_loaded']} were not)" if t.get("oldest_loaded") else ""
+        note += (f" {name}: the newest {int(t.get('loaded') or 0):,} of "
+                 f"{int(t.get('total') or 0):,} NVD records were loaded{since}.")
+    # A snapshot written before `truncation` existed kept the oldest records and
+    # dropped the newest, and says only which CPE it cut. Say what that means,
+    # because an update fixes it.
+    legacy = sorted(display_name(_product_of_cpe(c) or c) for c in set(truncated) - described)
+    if legacy:
+        note += (" " + ", ".join(legacy) + ": this snapshot kept the oldest records and is "
+                 "missing the newest. Update to load the newest instead.")
 
     return {
         "origin": origin,
@@ -185,13 +198,14 @@ def describe(seed_entry_count: int = 0, seed_generated_at: str = None) -> dict:
         "stale_after_days": STALE_AFTER_DAYS,
         "empty_products": empty,
         "truncated_cpes": truncated,
+        "truncation": truncation,
         "unmapped_products": unmapped,
         "coverage_note": note,
     }
 
 
 def save_snapshot(matrix: dict, source: str, empty_products=None,
-                  truncated_cpes=None, unmapped_products=None) -> dict:
+                  truncated_cpes=None, unmapped_products=None, truncation=None) -> dict:
     """Persist a freshly fetched matrix and return its new description.
 
     The three optional lists are what the pull could *not* establish, and they
@@ -211,6 +225,9 @@ def save_snapshot(matrix: dict, source: str, empty_products=None,
         "product_count": len(matrix),
         "empty_products": sorted(empty_products or []),
         "truncated_cpes": sorted(truncated_cpes or []),
+        # Per CPE: how many records NVD had, how many were loaded (the newest),
+        # and the publication date the loaded ones reach back to.
+        "truncation": list(truncation or []),
         "unmapped_products": sorted(unmapped_products or []),
         "matrix": matrix,
     }
@@ -286,6 +303,84 @@ _CPE_PRODUCTS = {
 _MAX_PAGES_PER_CPE = 5
 
 _RESULTS_PER_PAGE = 200
+
+_NVD_BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+
+#: How the report and Settings name a product, where its key is not already the
+#: name people use. Anything absent is shown as its key.
+_DISPLAY_NAMES = {
+    "apache": "Apache httpd", "nginx": "nginx", "openssh": "OpenSSH", "openssl": "OpenSSL",
+    "samba": "Samba", "mysql": "MySQL", "postgresql": "PostgreSQL", "redis": "Redis",
+    "mongodb": "MongoDB", "elasticsearch": "Elasticsearch", "tomcat": "Apache Tomcat",
+    "jenkins": "Jenkins", "phpmyadmin": "phpMyAdmin", "microsoft-iis": "Microsoft IIS",
+    "iis": "Microsoft IIS", "dropbear": "Dropbear", "proftpd": "ProFTPD",
+}
+
+
+def display_name(product: str) -> str:
+    return _DISPLAY_NAMES.get(product, product)
+
+
+def _product_of_cpe(cpe: str):
+    for product, cpes in _CPE_PRODUCTS.items():
+        if cpe in cpes:
+            return product
+    return None
+
+
+def _fetch_cpe_items(get, cpe, before_request=lambda: None):
+    """Every NVD record for one CPE, or the newest of them when there are too many.
+
+    Returns `(items, cut)`. `cut` is None when everything was loaded, otherwise a
+    dict saying how much was left out and from when.
+
+    NVD returns a CPE's records oldest first. This used to read pages from the
+    start and stop at the cap, so what the cap dropped was the *newest* records:
+    the MySQL snapshot held 876 CVEs and none published after 2021, which left a
+    current 8.0 server with no findings from the four years that concern it. Now
+    the first page is read to learn the total, and when the total is over the cap
+    the pages are taken from the end instead, so what is dropped is the oldest --
+    the part least likely to describe a server still in service. That costs one
+    extra request, and only for a CPE that is over the cap.
+    """
+    import urllib.parse
+
+    def page_at(start):
+        before_request()
+        params = urllib.parse.urlencode({
+            "virtualMatchString": f"cpe:2.3:a:{cpe}",
+            "resultsPerPage": _RESULTS_PER_PAGE,
+            "startIndex": start,
+            "noRejected": "",
+        })
+        return get(f"{_NVD_BASE}?{params}")
+
+    first = page_at(0)
+    total = int(first.get("totalResults") or 0)
+    cap = _MAX_PAGES_PER_CPE * _RESULTS_PER_PAGE
+
+    if total <= cap:
+        items = list(first.get("vulnerabilities") or [])
+        start = _RESULTS_PER_PAGE
+    else:
+        items = []
+        start = total - cap
+    while start < total:
+        items.extend(page_at(start).get("vulnerabilities") or [])
+        start += _RESULTS_PER_PAGE
+
+    if total <= cap:
+        return items, None
+    published = sorted(
+        str((it.get("cve") or {}).get("published") or "")[:10]
+        for it in items if (it.get("cve") or {}).get("published")
+    )
+    return items, {
+        "cpe": cpe,
+        "total": total,
+        "loaded": len(items),
+        "oldest_loaded": published[0] if published else None,
+    }
 
 
 def _cpe_parts(criteria):
@@ -479,11 +574,9 @@ def fetch_from_nvd(emit=None, api_key: str = None, products=None) -> dict:
     seconds, so this is deliberately slow and sequential rather than parallel.
     """
     import time
-    import urllib.parse
     import urllib.request
 
     products = products or tracked_products()
-    base = "https://services.nvd.nist.gov/rest/json/cves/2.0"
     headers = {"User-Agent": "LOCKON-EWAC/0.1"}
     if api_key:
         headers["apiKey"] = api_key
@@ -492,9 +585,17 @@ def fetch_from_nvd(emit=None, api_key: str = None, products=None) -> dict:
     matrix = {}
     per_product = {}
     truncated = []
+    truncation = []
     unmapped = []
     total = len(products)
     requests_made = 0
+
+    def _pace():
+        # NVD's rate limit: a pause before every request but the first.
+        nonlocal requests_made
+        if requests_made:
+            time.sleep(pause)
+        requests_made += 1
 
     def _get(url):
         req = urllib.request.Request(url, headers=headers)
@@ -517,35 +618,20 @@ def fetch_from_nvd(emit=None, api_key: str = None, products=None) -> dict:
         wanted = {c.lower() for c in cpes}
 
         for cpe in cpes:
-            page = 0
-            while page < _MAX_PAGES_PER_CPE:
-                params = urllib.parse.urlencode({
-                    "virtualMatchString": f"cpe:2.3:a:{cpe}",
-                    "resultsPerPage": _RESULTS_PER_PAGE,
-                    "startIndex": page * _RESULTS_PER_PAGE,
-                    "noRejected": "",
-                })
-                if requests_made:
-                    time.sleep(pause)
-                try:
-                    data = _get(f"{base}?{params}")
-                except Exception as e:
-                    raise RuntimeError(f"NVD request failed for '{cpe}': {e}")
-                requests_made += 1
-
-                for item in data.get("vulnerabilities") or []:
-                    for key, entry in entries_from_cve(item, wanted):
-                        bucket = matrix.setdefault(product, {}).setdefault(key, [])
-                        if not any(e["cve"] == entry["cve"] for e in bucket):
-                            bucket.append(entry)
-                            per_product[product] = per_product.get(product, 0) + 1
-
-                total_results = int(data.get("totalResults") or 0)
-                page += 1
-                if page * _RESULTS_PER_PAGE >= total_results:
-                    break
-            else:
+            try:
+                items, cut = _fetch_cpe_items(_get, cpe, before_request=_pace)
+            except Exception as e:
+                raise RuntimeError(f"NVD request failed for '{cpe}': {e}")
+            if cut:
                 truncated.append(cpe)
+                truncation.append(cut)
+
+            for item in items:
+                for key, entry in entries_from_cve(item, wanted):
+                    bucket = matrix.setdefault(product, {}).setdefault(key, [])
+                    if not any(e["cve"] == entry["cve"] for e in bucket):
+                        bucket.append(entry)
+                        per_product[product] = per_product.get(product, 0) + 1
 
     if not matrix:
         raise RuntimeError(
@@ -558,4 +644,5 @@ def fetch_from_nvd(emit=None, api_key: str = None, products=None) -> dict:
         empty_products=empty,
         truncated_cpes=sorted(set(truncated)),
         unmapped_products=sorted(set(unmapped)),
+        truncation=truncation,
     )

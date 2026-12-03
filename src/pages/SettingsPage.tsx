@@ -9,8 +9,9 @@ import { saveBenchmark, getBenchmarks, deleteBenchmark, type BenchmarkResult } f
 import type { EngineMessage } from '../types/engine';
 import { LocalizationPreview } from '../components/settings/LocalizationPreview';
 import { getDataFootprint, purgeCollectedData, type PurgeResult } from '../lib/database';
-import { basemapStatus, basemapCoverage, registerBasemapProtocol, type BasemapStatus } from '../lib/basemap';
-import { describeBounds } from '../lib/basemapStyle';
+import { basemapStatus, basemapCoverage, registerBasemapProtocol, openBasemapFolder, type BasemapStatus } from '../lib/basemap';
+import { describeBounds, surveysCovered, basemapState } from '../lib/basemapStyle';
+import { getRecentSurveyCentres } from '../lib/wardrivingDB';
 import { DataRow, RowNote, RowCallout } from '../components/settings/DataRow';
 import * as maplibregl from 'maplibre-gl';
 import { assessGeometry } from '../lib/localization';
@@ -46,6 +47,14 @@ const PURGE_PHRASE = 'PURGE';
 
 const errText = (err: unknown): string =>
   err instanceof Error ? err.message : typeof err === 'string' ? err : JSON.stringify(err);
+
+/** A date as `29 Nov 2026`: one unambiguous form, not the machine's locale (`11/29/2026`). */
+function dayLabel(iso: string | null | undefined): string {
+  if (!iso) return 'unknown';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? 'unknown'
+    : d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+}
 
 export function SettingsPage() {
   // Narrow selectors: this page is large and the status poll writes engine state
@@ -102,6 +111,14 @@ export function SettingsPage() {
   */
   const [basemap, setBasemap] = useState<BasemapStatus | null>(null);
   const [basemapCoverageInfo, setBasemapCoverageInfo] = useState<{ minZoom: number; maxZoom: number; bounds: [number, number, number, number] } | null>(null);
+  // Where recent real surveys took place, to ask whether the archive covers them.
+  // null when they could not be read: then nothing is claimed either way.
+  const [surveyCentres, setSurveyCentres] = useState<{ id: string; name: string; lat: number; lon: number }[] | null>(null);
+  const [basemapFolderError, setBasemapFolderError] = useState<string | null>(null);
+  const basemapCover = basemapCoverageInfo && surveyCentres
+    ? surveysCovered(basemapCoverageInfo.bounds, surveyCentres) : null;
+  // No survey record (or none readable) is nothing to compare against: READY.
+  const basemapStateNow = basemapState(basemapCover ?? { covered: 0, total: 0 });
   const [basemapError, setBasemapError] = useState<string | null>(null);
 
   // Benchmark state
@@ -188,7 +205,7 @@ export function SettingsPage() {
       setCveUpdating(false);
       setCveUpdateProgress(null);
       const kept = d.retained?.generated_at
-        ? ` Still using data generated ${new Date(d.retained.generated_at).toLocaleDateString()}.`
+        ? ` Still using data generated ${dayLabel(d.retained.generated_at)}.`
         : '';
       setCveMessage(`Update failed: ${d.message}.${kept}`);
     });
@@ -427,6 +444,7 @@ export function SettingsPage() {
         try { maplibregl.addProtocol(name, handler as never); } catch { /* already registered */ }
       });
       setBasemapCoverageInfo(await basemapCoverage(archive));
+      setSurveyCentres(await getRecentSurveyCentres().catch(() => null));
     } catch (e) {
       setBasemap(null);
       setBasemapCoverageInfo(null);
@@ -784,7 +802,7 @@ export function SettingsPage() {
             tone={cveInfo?.stale ? 'warn' : cveInfo ? 'ok' : 'idle'}
             facts={!cveInfo ? (connected ? 'Reading provenance…' : 'Engine offline.') : (
               <>
-                {cveInfo.entry_count} entries · {
+                {cveInfo.entry_count.toLocaleString('en-US')} CVEs{cveInfo.product_count ? ` across ${cveInfo.product_count} products` : ''} · {
                   /*
                     Three origins, not two. A downloaded snapshot is merged *over*
                     the seed rather than replacing it, so `snapshot+seed` is the
@@ -795,7 +813,7 @@ export function SettingsPage() {
                     : cveInfo.origin === 'snapshot' ? 'downloaded snapshot'
                       : 'built-in seed'
                 }
-                <span className="text-gray-600"> · generated {cveInfo.generated_at ? new Date(cveInfo.generated_at).toLocaleDateString() : 'unknown'}</span>
+                <span className="text-gray-600"> · generated {dayLabel(cveInfo.generated_at)}</span>
               </>
             )}
             action={
@@ -831,9 +849,12 @@ export function SettingsPage() {
             name="Offline basemap"
             badge={basemapError ? 'UNREADABLE'
               : !basemap ? null
-                : basemap.installed ? `${((basemap.size_bytes ?? 0) / 1048576).toFixed(0)} MB`
-                  : 'NOT INSTALLED'}
-            tone={basemapError ? 'bad' : basemap?.installed ? (basemapCoverageInfo ? 'ok' : 'warn') : 'idle'}
+                : !basemap.installed ? 'NOT INSTALLED'
+                  : !basemapCoverageInfo ? 'UNREADABLE'
+                    : basemapStateNow}
+            tone={basemapError ? 'bad'
+              : !basemap?.installed ? 'idle'
+                : !basemapCoverageInfo || basemapStateNow !== 'READY' ? 'warn' : 'ok'}
             facts={basemapError ? basemapError : !basemap ? 'Reading…' : (() => {
               if (!basemap.installed) return 'no archive — the offline map is a flat grid';
               if (!basemapCoverageInfo) return 'present, but its header did not parse';
@@ -846,21 +867,44 @@ export function SettingsPage() {
               const box = describeBounds(basemapCoverageInfo.bounds);
               return (
                 <>
-                  z{basemapCoverageInfo.minZoom}–z{basemapCoverageInfo.maxZoom}
+                  {/* The size is a fact about the file, so it lives here, not in the badge. */}
+                  {Math.max(1, Math.round((basemap.size_bytes ?? 0) / 1048576)).toLocaleString('en-US')} MB · z{basemapCoverageInfo.minZoom}–z{basemapCoverageInfo.maxZoom}
                   {box.extent && <> · {box.extent}</>}
                   <span className="text-gray-600"> · {box.lon}, {box.lat}</span>
                 </>
               );
             })()}
             action={
-              <button
-                onClick={() => { void refreshBasemap(); }}
-                className="text-[10px] px-2 py-1 rounded bg-space-800 text-gray-300 hover:bg-space-700 border border-space-500/30 font-tactical uppercase"
-              >
-                Re-check
-              </button>
+              <>
+                <button
+                  data-testid="basemap-open-folder"
+                  onClick={() => {
+                    setBasemapFolderError(null);
+                    openBasemapFolder().catch(e => setBasemapFolderError(`The folder could not be opened: ${errText(e)}.`));
+                  }}
+                  title="Open the folder the archive goes in. Put a file named basemap.pmtiles there, then press Re-check."
+                  className="text-[10px] px-2 py-1 rounded bg-space-800 text-gray-300 hover:bg-space-700 border border-space-500/30 font-tactical uppercase"
+                >
+                  Open folder
+                </button>
+                <button
+                  onClick={() => { void refreshBasemap(); }}
+                  className="text-[10px] px-2 py-1 rounded bg-space-800 text-gray-300 hover:bg-space-700 border border-space-500/30 font-tactical uppercase"
+                >
+                  Re-check
+                </button>
+              </>
             }
           >
+            {basemapCoverageInfo && basemapStateNow !== 'READY' && basemapCover && (
+              <RowCallout tone="warn">
+                {basemapStateNow === 'OUT OF AREA'
+                  ? <>None of your last {basemapCover.total} surveys lies inside this archive. Offline, the map there will be a plain background with no roads or place names. </>
+                  : <>This archive covers {basemapCover.covered} of your last {basemapCover.total} surveys; offline, the others will have no roads or place names. </>}
+                Install an extract of the area you work in.
+              </RowCallout>
+            )}
+            {basemapFolderError && <RowCallout tone="bad">{basemapFolderError}</RowCallout>}
             {basemap && <RowNote title={basemap.path}><span className="break-all">{basemap.path}</span></RowNote>}
             {basemap?.installed && !basemapCoverageInfo && !basemapError && (
               <RowCallout tone="warn">
@@ -871,9 +915,9 @@ export function SettingsPage() {
             )}
             {basemap && !basemap.installed && (
               <RowNote>
-                Put a PMTiles v3 archive at the path above and press Re-check. An extract of the area you
-                work in is a few megabytes; the whole planet is tens of gigabytes. See docs/INSTALL.md for
-                how to produce one.
+                Press Open folder, put a PMTiles v3 archive there named basemap.pmtiles, and press Re-check.
+                An extract of the area you work in is a few megabytes; the whole planet is tens of
+                gigabytes. See docs/INSTALL.md for how to produce one.
               </RowNote>
             )}
             {basemap?.installed && basemapCoverageInfo && (
@@ -1225,7 +1269,7 @@ export function SettingsPage() {
           <div className="space-y-6">
             {/* Map Style */}
             <div>
-              <label className="block text-xs text-neon-400 font-mono mb-3">TACTICAL MAP STYLE</label>
+              <label className="block text-xs text-neon-400 font-mono mb-3">MAP STYLE</label>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <button
                   onClick={() => updateConfig({ mapStyle: 'DARK' })}

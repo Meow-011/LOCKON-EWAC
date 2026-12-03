@@ -87,11 +87,6 @@
   100% { opacity: 1; transform: translateY(0); }
 }
 
-@keyframes scanline {
-  0%   { transform: translateY(-100%); }
-  100% { transform: translateY(100vh); }
-}
-
 /* ====================================
    Base Styles
    ==================================== */
@@ -151,26 +146,6 @@ body {
   font-family: var(--font-tactical);
   text-transform: uppercase;
   letter-spacing: 0.1em;
-}
-
-/* ── Scan line overlay effect ──
-   Requires `overflow-hidden` on the element it is applied to. The sweep
-   translates by 100vh, which is the viewport height and not the element's,
-   so without clipping it travels straight out of its container and draws a
-   line across whatever happens to be underneath. That is what it did on the
-   Decryptor page, where the cards do not clip; it is used on the map, which
-   does. */
-.scanline-overlay::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: linear-gradient(90deg, transparent, var(--color-neon-500), transparent);
-  animation: scanline 4s linear infinite;
-  opacity: 0.15;
-  pointer-events: none;
 }
 
 /* ── MapLibre overrides ── */

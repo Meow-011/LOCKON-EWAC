@@ -847,6 +847,12 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     const names = (msg.data as { profiles?: unknown }).profiles;
     useEngineStore.setState({ auditProfiles: Array.isArray(names) ? names.filter((n): n is string => typeof n === 'string') : [] });
   });
+  const unsubSavedProfile = engineIPC.on('saved_profile_status', (msg: EngineMessage) => {
+    const d = msg.data as { ssid?: unknown; saved?: unknown };
+    if (typeof d.ssid !== 'string') return;
+    const saved = typeof d.saved === 'boolean' ? d.saved : null;
+    useEngineStore.setState(s => ({ savedProfiles: { ...s.savedProfiles, [d.ssid as string]: saved } }));
+  });
 
   const unsubCveInfo = engineIPC.on('cve_info', (msg: EngineMessage) => {
     const info = msg.data as any;
@@ -918,6 +924,7 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     unsubJoinError();
     unsubForget();
     unsubAuditProfiles();
+    unsubSavedProfile();
     unsubSimulation();
     unsubEngineError();
     // The sidecar is deliberately NOT shut down here. It is an app-lifetime

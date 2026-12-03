@@ -54,30 +54,35 @@ export function DataRow({
   /** Warnings, tallies and qualifications, under the row they belong to. */
   children?: ReactNode;
 }) {
+  /*
+    One grid for the row and the lines under it.
+
+    The notes were indented by a fixed `ml-44`, meant to reach the facts
+    column; it reached the badge column instead, because the name and the badge
+    were each `w-40` plus a gap. So every note started 176px left of the facts
+    it qualified. Sharing the grid's columns makes that alignment structural.
+    The badge column is also narrower: it held a ten-character badge in 160px.
+  */
   return (
-    <div className="py-3 border-t border-space-500/15 first:border-t-0">
-      <div className="flex items-start gap-4">
-        <div className="w-40 shrink-0 text-[11px] font-tactical tracking-wider text-gray-300 uppercase pt-0.5">
-          {name}
-        </div>
-        <div className="w-40 shrink-0">
-          {badge && (
-            <span className={`inline-block px-2 py-0.5 rounded text-[9px] font-tactical tracking-wider border ${BADGE[tone]}`}>
-              {badge}
-            </span>
-          )}
-        </div>
-        {/* `min-w-0` so a long path truncates here instead of pushing the action
-            button off the end of the card. */}
-        <div className="flex-1 min-w-0 text-[11px] font-mono text-gray-400 leading-relaxed">
-          {facts}
-        </div>
-        <div className="shrink-0">{action}</div>
+    <div className="py-3 border-t border-space-500/15 first:border-t-0 grid grid-cols-[10rem_7.5rem_minmax(0,1fr)_auto] gap-x-4 gap-y-2 items-start">
+      <div className="text-[11px] font-tactical tracking-wider text-gray-300 uppercase pt-0.5">
+        {name}
       </div>
+      <div>
+        {badge && (
+          <span data-testid="data-row-badge" className={`inline-block px-2 py-0.5 rounded text-[9px] font-tactical tracking-wider border whitespace-nowrap ${BADGE[tone]}`}>
+            {badge}
+          </span>
+        )}
+      </div>
+      {/* `minmax(0, 1fr)` so a long path wraps here instead of pushing the
+          action button off the end of the card. */}
+      <div className="text-[11px] font-mono text-gray-400 leading-relaxed">
+        {facts}
+      </div>
+      <div className="flex gap-2 justify-end">{action}</div>
       {children && (
-        // Indented to the facts column, so a warning reads as belonging to the
-        // row above it rather than to the card.
-        <div className="mt-2 ml-44 space-y-2">{children}</div>
+        <div data-testid="data-row-notes" className="col-start-3 space-y-2">{children}</div>
       )}
     </div>
   );

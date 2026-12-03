@@ -24,7 +24,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, statSync, readdirSync } from 'node:fs';
 
-import { offlineBasemapStyle, describeBounds, BASEMAP_GLYPHS, BASEMAP_SOURCE, GLYPH_RANGES } from '../.test-build/basemapStyle.mjs';
+import { offlineBasemapStyle, describeBounds, surveysCovered, basemapState, BASEMAP_GLYPHS, BASEMAP_SOURCE, GLYPH_RANGES } from '../.test-build/basemapStyle.mjs';
 
 test('no part of the style names a host', () => {
   /*
@@ -199,4 +199,32 @@ test('numbers that are not numbers say so', () => {
   const d = describeBounds([NaN, 43.7, 11.2, 43.7]);
   assert.equal(d.lon, 'not reported');
   assert.equal(d.extent, null);
+});
+
+// ── Does the archive cover where the surveys were? ─────────────────────────
+
+// The archive this was written against: Florence, on a machine that surveys Bangkok.
+const FLORENCE = [11.2215, 43.7452, 11.2886, 43.7890];
+const BANGKOK = { lat: 13.7563, lon: 100.5018 };
+const DUOMO = { lat: 43.7731, lon: 11.2560 };
+
+test('an archive of another city covers none of the surveys, and says OUT OF AREA', () => {
+  const cover = surveysCovered(FLORENCE, [BANGKOK, BANGKOK]);
+  assert.deepEqual(cover, { covered: 0, total: 2 });
+  assert.equal(basemapState(cover), 'OUT OF AREA');
+});
+
+test('an archive that holds some of the surveys is PARTIAL, all of them READY', () => {
+  assert.equal(basemapState(surveysCovered(FLORENCE, [BANGKOK, DUOMO])), 'PARTIAL');
+  assert.equal(basemapState(surveysCovered(FLORENCE, [DUOMO])), 'READY');
+});
+
+test('with no survey on record nothing is claimed either way', () => {
+  assert.equal(basemapState(surveysCovered(FLORENCE, [])), 'READY');
+});
+
+test('a point on the edge is inside, and unusable input covers nothing', () => {
+  assert.equal(surveysCovered(FLORENCE, [{ lat: 43.7452, lon: 11.2215 }]).covered, 1);
+  assert.deepEqual(surveysCovered(FLORENCE, [{ lat: NaN, lon: 11.25 }]), { covered: 0, total: 0 });
+  assert.deepEqual(surveysCovered([NaN, 0, 0, 0], [DUOMO]), { covered: 0, total: 1 });
 });

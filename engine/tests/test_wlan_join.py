@@ -51,8 +51,16 @@ class FakeNetsh:
             return self.codes["connect"], ""
         if verb == "delete":
             return self.codes["delete"], ""
-        if verb == "show":
+        if verb == "show" and args[3] == "profiles":
             return 0, self.profiles
+        if verb == "show" and args[3] == "profile":
+            # As real netsh: found -> 0, missing -> 1 with an English sentence
+            # that a localized Windows would word differently.
+            name = next(a for a in args if a.startswith("name="))[len("name="):]
+            listed = [ln.split(":", 1)[1].strip() for ln in self.profiles.splitlines() if ":" in ln]
+            if name in listed:
+                return 0, f"Profile {name} on interface Wi-Fi:"
+            return 1, f'Profile "{name}" is not found on the system.'
         return 0, ""
 
     def verbs(self):
@@ -213,6 +221,59 @@ def test_with_no_passphrase_and_no_saved_profile_it_asks_rather_than_guessing():
     result, _ = do_join(data, netsh, connected("Office-5G"))
     assert result["ok"] is False and "passphrase" in result["reason"]
     assert "connect" not in netsh.verbs()
+
+
+# netsh output as a non-English Windows prints it: the labels and headers are
+# translated, the layout is not. The wording here is illustrative; what matters
+# is that none of it is English.
+LOCALIZED = (
+    "\r\n"
+    "Profile auf Schnittstelle WLAN:\r\n"
+    "\r\n"
+    "Gruppenrichtlinienprofile (schreibgeschützt)\r\n"
+    "---------------------------------\r\n"
+    "    <Keine>\r\n"
+    "\r\n"
+    "Benutzerprofile\r\n"
+    "-------------\r\n"
+    "    Profil für alle Benutzer : Office-5G\r\n"
+    "    โปรไฟล์ผู้ใช้ทั้งหมด     : LOCKON-AUDIT-Cafe-0123abcd\r\n"
+    "    Profil für alle Benutzer : ฟุฟุฟ\r\n"
+)
+
+
+def test_a_saved_profile_is_found_whatever_language_windows_speaks():
+    """The check used to keep only lines whose label said "profile", so on a
+    Thai or German Windows it found nothing and asked for a passphrase the
+    machine already had. It now asks netsh by name and reads the exit code."""
+    netsh = FakeNetsh(profiles=LOCALIZED)
+    data = {k: v for k, v in REQ.items() if k != "passphrase"}
+    result, _ = do_join(data, netsh, connected("Office-5G"))
+    assert result["ok"] is True and result["profile_name"] == "Office-5G"
+    assert "add" not in netsh.verbs()
+
+
+def test_the_saved_profile_check_reads_the_exit_code_and_never_the_key():
+    netsh = FakeNetsh(profiles=LOCALIZED)
+    assert wlan_join.has_saved_profile("ฟุฟุฟ", run=netsh) is True
+    assert wlan_join.has_saved_profile("Nowhere", run=netsh) is False
+    for call in netsh.calls:
+        assert not any("key=" in a for a in call), "the stored passphrase is never requested"
+    # A refusal whose text happens to contain the name is still a refusal.
+    lying = lambda args, timeout=15: (1, "Office-5G")  # noqa: E731
+    assert wlan_join.has_saved_profile("Office-5G", run=lying) is False
+
+
+def test_the_profile_list_is_read_by_layout_not_by_its_english_words():
+    """`list_audit_profiles` uses this. On a localized Windows it returned
+    nothing, so a LOCKON-AUDIT- profile could never be removed from the app."""
+    names = wlan_join.saved_profiles(run=lambda args, timeout=15: (0, LOCALIZED))
+    assert names == ["Office-5G", "LOCKON-AUDIT-Cafe-0123abcd", "ฟุฟุฟ"]
+
+
+def test_a_profile_listed_once_per_adapter_is_named_once():
+    two = "    All User Profile : Office-5G\n" * 2 + "Profiles on interface Wi-Fi 2:\n"
+    assert wlan_join.saved_profiles(run=lambda args, timeout=15: (0, two)) == ["Office-5G"]
 
 
 # ── A failed attempt leaves nothing behind ───────────────────────────────────

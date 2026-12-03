@@ -664,6 +664,36 @@ def test_an_unexpected_failure_reports_its_type_not_its_message():
         wlan_join.join, netsh_wlan.connection_info = saved
 
 
+def test_the_saved_profile_check_answers_yes_no_or_unknown_and_nothing_more():
+    from scanner import wlan_join
+    saved = wlan_join.has_saved_profile
+    try:
+        asked = []
+        wlan_join.has_saved_profile = lambda ssid, interface=None: asked.append((ssid, interface)) or ssid == "Office"
+        for ssid, expected in (("Office", True), ("Cafe", False)):
+            h = _join_handler()
+            h.handle({"cmd": "check_saved_profile", "data": {"ssid": ssid, "interface_name": "Wi-Fi"}})
+            status = _wait_for(h, "saved_profile_status")
+            assert status == [{"ssid": ssid, "saved": expected}], h.emitted
+        assert asked == [("Office", "Wi-Fi"), ("Cafe", "Wi-Fi")]
+
+        # A name 802.11 cannot carry is not handed to netsh at all.
+        h = _join_handler()
+        h.handle({"cmd": "check_saved_profile", "data": {"ssid": "x" * 33}})
+        assert events(h, "saved_profile_status") == [{"ssid": "x" * 33, "saved": None}]
+        assert len(asked) == 2
+
+        # A check that broke is unknown, never "not saved".
+        def boom(ssid, interface=None):
+            raise OSError("netsh missing")
+        wlan_join.has_saved_profile = boom
+        h = _join_handler()
+        h.handle({"cmd": "check_saved_profile", "data": {"ssid": "Office"}})
+        assert _wait_for(h, "saved_profile_status") == [{"ssid": "Office", "saved": None}]
+    finally:
+        wlan_join.has_saved_profile = saved
+
+
 def test_forget_refuses_a_profile_this_tool_did_not_create():
     h = _join_handler()
     h.handle({"cmd": "forget_network", "data": {"profile_name": "HomeWifi"}})

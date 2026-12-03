@@ -41,6 +41,11 @@ export async function basemapStatus(): Promise<BasemapStatus> {
   return invoke<BasemapStatus>('basemap_status');
 }
 
+/** Open the folder the archive goes in. The host chooses the folder. */
+export async function openBasemapFolder(): Promise<void> {
+  await invoke('open_basemap_folder');
+}
+
 /** base64 -> bytes, without a fetch and therefore without a CSP question. */
 function decode(base64: string): ArrayBuffer {
   const binary = atob(base64);

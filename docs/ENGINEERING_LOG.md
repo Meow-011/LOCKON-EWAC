@@ -168,6 +168,16 @@ the test set makes the engine stop reading stdin.
   Thai SSID, read back as "Connect manually", then removed). Joining a real
   network was not exercised: it would have taken this machine off the
   network it was on.
+- **A network Windows already remembers needs no passphrase**, and the join
+  panel now says so when it opens (`check_saved_profile`). Only yes or no comes
+  back; the stored key is never read, because `netsh wlan connect` lets Windows
+  use it. The check used to keep `show profiles` lines whose label said
+  "profile", which on a Thai or German Windows is none: it asked for a
+  passphrase the machine had, and LAN AUDIT never offered a LOCKON-AUDIT-
+  profile for removal. It now asks netsh by name and reads the exit code, and
+  the list is read by layout. Checked against this machine's real netsh (51
+  profiles, a Thai one among them); a localized Windows was not available, so
+  that case rests on the faked output in `test_wlan_join.py`.
 - **Missions left ACTIVE are closed** (migration 021, `closeInterruptedMissions`).
   At the last recorded observation, never "now", with `end_reason =
   'INTERRUPTED'`, an archive tag and a coverage note. A column, not a status:
@@ -199,6 +209,49 @@ to another page and back. The sweep (`intrusionStore`) and the finished results
 not the app closing, where the History takes over. A check that was running is
 not kept, because the reload stopped it with the engine; a sweep that was
 running comes back marked as cut short.
+
+### The survey map
+
+- **Dots scale with the zoom** (`surveyLayers.ts`, so the Reports map too). A
+  flat 5 / 7 px stacked into one blot at city zoom and was smallest relative to
+  the map at street zoom.
+- **MAP FILTER prints a count per button**, from one predicate
+  (`src/lib/map/mapFilter.ts`) that the dots, the grouped unlocated radios and
+  the counts all read.
+- **The heatmap is one hue rising in lightness.** It was a rainbow ending in
+  red, where red already means a HIGH-risk radio and, on the app's own signal
+  scale, a weak one.
+- **The crosshair shows only while following the vehicle**; an empty map says
+  what puts something on it; the moving scan line is gone.
+- **Wording:** TACTICAL MAP is SURVEY MAP, TARGET INTEL is ACCESS POINT, and
+  "ACQUIRING SATELLITE UPLINK" is "WAITING FOR GPS FIX", which now also says
+  Wi-Fi is still being recorded.
+
+None of this was looked at in the running app; jsdom has no layout engine and
+draws no canvas.
+
+### Local Data in Settings
+
+- **The CVE update dropped the newest records.** NVD pages a CPE's records
+  oldest first, and the pull stopped after five pages, so the MySQL snapshot on
+  the development machine held 876 CVEs and none published after 2021: a
+  current 8.0 server would get no findings from the years that concern it.
+  `_fetch_cpe_items` (`engine/cve_feed.py`) reads the first page for the total
+  and, when it is over the cap, takes the pages from the end. The note says how
+  many of how many were loaded and from what date, and a snapshot written before
+  this says it is missing the newest, because an update fixes it. Exercised
+  against a fake NVD; a real pull has not been run since.
+- **The basemap badge is a state, not a file size.** The archive installed on
+  the development machine covers Florence while every survey on it was in
+  Bangkok, and the card showed a green "6 MB". It now compares the archive's
+  bounds with the track centres of the last ten real missions and says READY,
+  PARTIAL or OUT OF AREA.
+- **OPEN FOLDER** (`open_basemap_folder`, `src-tauri/src/basemap.rs`) opens the
+  folder the archive goes in. It takes no argument: the host picks the folder
+  and runs Explorer by its full path.
+- **The notes under each row line up with the facts** (a shared grid in
+  `DataRow.tsx`; a fixed indent had put them under the badge). Counts carry
+  thousands separators and dates read `29 Nov 2026`.
 
 ### Known gaps, stated plainly
 

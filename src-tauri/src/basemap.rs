@@ -66,6 +66,43 @@ pub fn basemap_status(app: tauri::AppHandle) -> Result<BasemapStatus, String> {
     }
 }
 
+/// Open the folder the archive goes in, so the operator can drop a file there.
+///
+/// Installing a basemap meant copying a file into a path under AppData by hand.
+/// This opens that folder in Explorer, creating it first if this is a fresh
+/// install. Like the two commands around it, it takes no argument: the folder
+/// comes from `basemap_path`, never from the renderer, and Explorer is run by its
+/// full path under `%SystemRoot%` rather than by a bare name.
+#[tauri::command(async)]
+pub fn open_basemap_folder(app: tauri::AppHandle) -> Result<(), String> {
+    let path = basemap_path(&app)?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| "the basemap folder could not be resolved".to_string())?;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("the basemap folder could not be created: {e}"))?;
+    #[cfg(windows)]
+    {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        let explorer = PathBuf::from(root).join("explorer.exe");
+        // Select the file when there is one, so it is the thing the operator sees.
+        let mut cmd = std::process::Command::new(explorer);
+        if path.is_file() {
+            cmd.arg(format!("/select,{}", path.display()));
+        } else {
+            cmd.arg(dir);
+        }
+        // Explorer's exit code means nothing (it is 1 on success), so only a
+        // failure to start it is an error.
+        cmd.spawn().map_err(|e| format!("Explorer could not be started: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Opening the folder is only supported on Windows.".to_string())
+    }
+}
+
 /// The largest single read this will serve.
 ///
 /// A PMTiles tile is a few kilobytes and its root index a few hundred; the

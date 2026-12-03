@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { MAP_DEFAULT_CENTER, MAP_DEFAULT_ZOOM, MAP_STYLES } from '../../lib/constants';
@@ -14,6 +14,7 @@ import { useMissionStore } from '../../stores/missionStore';
 import { useUIStore } from '../../stores/uiStore';
 import { FeatureLedger } from '../../lib/map/featureDiff';
 import { spreadOffsets, spreadRadius } from '../../lib/map/spread';
+import { mapFilterCounts, passesMapFilter, type MapFilter } from '../../lib/map/mapFilter';
 
 // Jitter removed as per user request to show exact real locations
 
@@ -267,6 +268,14 @@ function spreadGroupElement(g: { n: number; risk: number; aps: { bssid: string; 
   return root;
 }
 
+/** MAP FILTER buttons: what each keeps lives in `lib/map/mapFilter.ts`. */
+const FILTER_BUTTONS: { filter: MapFilter; label: string; on: string; idle: string }[] = [
+  { filter: 'ALL', label: 'ALL', on: 'bg-space-700 text-white', idle: 'hover:text-gray-200' },
+  { filter: 'HIGH_RISK', label: 'RISK', on: 'bg-risk-high/30 text-risk-high', idle: 'hover:text-risk-high' },
+  { filter: 'OPEN', label: 'OPEN', on: 'bg-risk-critical/30 text-risk-critical', idle: 'hover:text-risk-critical' },
+  { filter: 'EVIL_TWIN', label: 'EVIL TWIN', on: 'bg-neon-500/30 text-neon-400', idle: 'hover:text-neon-400' },
+];
+
 export function MapView() {
   const mapContainer = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -289,7 +298,7 @@ export function MapView() {
   const forceRemoteRef = useRef(false);
 
   const [autoFollow, setAutoFollow] = useState(true);
-  const [mapFilter, setMapFilter] = useState<'ALL' | 'HIGH_RISK' | 'OPEN' | 'EVIL_TWIN'>('ALL');
+  const [mapFilter, setMapFilter] = useState<MapFilter>('ALL');
   // SPREAD: unlocated access points as individual, clickable dots around the
   // spot they were heard from, instead of one counted marker per spot.
   const [spreadUnresolved, setSpreadUnresolved] = useState(false);
@@ -364,6 +373,7 @@ export function MapView() {
   const accessPoints = useMissionStore(s => s.accessPoints);
   const pathCoords = useMissionStore(s => s.pathCoords);
   const viewingMissionId = useMissionStore(s => s.viewingMissionId);
+  const filterCounts = useMemo(() => mapFilterCounts(accessPoints.values()), [accessPoints]);
   
   const selectedBssid = useUIStore(s => s.selectedBssid);
   const egoVehicle = useUIStore(s => s.egoVehicle);
@@ -943,9 +953,7 @@ export function MapView() {
           */
           const isHighRisk = isHighRiskAp(ap, !!ap.simulated);
           
-          if (mapFilter === 'HIGH_RISK' && !isHighRisk) show = false;
-          if (mapFilter === 'OPEN' && ap.encryption !== 'OPEN') show = false;
-          if (mapFilter === 'EVIL_TWIN' && !ap.is_evil_twin) show = false;
+          if (!passesMapFilter(mapFilter, ap, isHighRisk)) show = false;
 
           if (show) {
             plotted.push(ap);
@@ -1065,9 +1073,7 @@ export function MapView() {
         // The same rule as the plotted marks, so a grouped count and a dot
         // cannot disagree about which radios are the ones to look at.
         const isHighRisk = isHighRiskAp(ap, !!ap.simulated);
-        if (mapFilter === 'HIGH_RISK' && !isHighRisk) return;
-        if (mapFilter === 'OPEN' && ap.encryption !== 'OPEN') return;
-        if (mapFilter === 'EVIL_TWIN' && !ap.is_evil_twin) return;
+        if (!passesMapFilter(mapFilter, ap, isHighRisk)) return;
         const key = `${Math.round(lat / CELL_DEG)}:${Math.round(lon / CELL_DEG)}`;
         const g = groups.get(key);
         const entry = { bssid: ap.bssid, ssid: ap.ssid, isHighRisk };
@@ -1187,7 +1193,7 @@ export function MapView() {
   // HTML Marker logic has been removed. Using pure GeoJSON rendering for performance and exact location accuracy.
 
   return (
-    <div className="relative glass-card overflow-hidden h-full scanline-overlay bg-space-950">
+    <div className="relative glass-card overflow-hidden h-full bg-space-950">
       {/* Map Header */}
       <div className="absolute top-0 left-0 right-0 z-10 flex items-center justify-between px-4 pr-12 py-2 bg-gradient-to-b from-space-900/90 to-transparent pointer-events-none">
         <div className="flex items-center gap-2">
@@ -1198,7 +1204,7 @@ export function MapView() {
           ) : (
             <div className="w-1.5 h-1.5 rounded-full bg-gray-600" />
           )}
-          <span className="text-xs text-tactical text-gray-300 tracking-wider">TACTICAL MAP</span>
+          <span className="text-xs text-tactical text-gray-300 tracking-wider">SURVEY MAP</span>
         </div>
 
         {/* Fullscreen Toggle */}
@@ -1286,20 +1292,36 @@ export function MapView() {
              <circle cx="12" cy="12" r="10" strokeDasharray="16 16" />
              <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4" />
            </svg>
-           <div className="text-risk-high font-tactical tracking-widest text-lg animate-pulse">ACQUIRING SATELLITE UPLINK</div>
-           <div className="text-gray-400 font-mono text-xs mt-2">Searching for valid NMEA GPS stream...</div>
+           <div className="text-risk-high font-tactical tracking-widest text-lg animate-pulse">WAITING FOR GPS FIX</div>
+           <div className="text-gray-400 font-mono text-xs mt-2">Wi-Fi is still being recorded. Positions are added once the receiver has a fix.</div>
         </div>
       )}
 
-      {/* Crosshair overlay */}
-      <div className="absolute inset-0 pointer-events-none flex items-center justify-center z-10">
-        <div className="relative w-8 h-8">
-          <div className="absolute top-0 left-1/2 -translate-x-1/2 w-px h-2.5 bg-space-500/40" />
-          <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-px h-2.5 bg-space-500/40" />
-          <div className="absolute left-0 top-1/2 -translate-y-1/2 h-px w-2.5 bg-space-500/40" />
-          <div className="absolute right-0 top-1/2 -translate-y-1/2 h-px w-2.5 bg-space-500/40" />
+      {/* Crosshair: only while the map is following the vehicle, when the
+          centre of the map *is* the vehicle. Otherwise it marked an arbitrary
+          point and read as a target. */}
+      {autoFollow && gpsLocked && !viewingMissionId && (
+        <div data-testid="map-crosshair" className="absolute inset-0 pointer-events-none flex items-center justify-center z-10">
+          <div className="relative w-8 h-8">
+            <div className="absolute top-0 left-1/2 -translate-x-1/2 w-px h-2.5 bg-space-500/40" />
+            <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-px h-2.5 bg-space-500/40" />
+            <div className="absolute left-0 top-1/2 -translate-y-1/2 h-px w-2.5 bg-space-500/40" />
+            <div className="absolute right-0 top-1/2 -translate-y-1/2 h-px w-2.5 bg-space-500/40" />
+          </div>
         </div>
-      </div>
+      )}
+
+      {/* Nothing to show yet: say what puts something here. */}
+      {!scanning && !viewingMissionId && accessPoints.size === 0 && (
+        <div data-testid="map-empty" className="absolute inset-0 pointer-events-none flex items-center justify-center z-10">
+          <div className="px-4 py-3 rounded-lg bg-space-950/80 border border-space-500/30 backdrop-blur-sm text-center max-w-xs">
+            <div className="text-xs font-tactical tracking-widest text-gray-300">NO SURVEY ON THE MAP</div>
+            <div className="text-[11px] font-mono text-gray-500 mt-1 leading-relaxed">
+              Press Start Scan to begin one, or open a past survey from Mission Archive.
+            </div>
+          </div>
+        </div>
+      )}
 
       {/*
           Map Controls Container.
@@ -1340,30 +1362,22 @@ export function MapView() {
         <div className="flex flex-col items-end gap-1.5 pointer-events-auto">
           <div className="text-[10px] font-tactical text-gray-400 mb-1 mr-1 tracking-widest drop-shadow-md">MAP FILTER</div>
           <div className="flex bg-space-900/90 backdrop-blur-sm border border-space-500/30 rounded-lg p-1 shadow-lg w-max">
-            <button 
-              onClick={() => setMapFilter('ALL')} 
-              className={`px-3 py-1.5 text-[10px] font-tactical rounded transition-colors ${mapFilter === 'ALL' ? 'bg-space-700 text-white shadow-sm' : 'text-gray-400 hover:text-gray-200'}`}
-            >
-              ALL
-            </button>
-            <button 
-              onClick={() => setMapFilter('HIGH_RISK')} 
-              className={`px-3 py-1.5 text-[10px] font-tactical rounded transition-colors ${mapFilter === 'HIGH_RISK' ? 'bg-risk-high/30 text-risk-high shadow-sm' : 'text-gray-400 hover:text-risk-high'}`}
-            >
-              RISK
-            </button>
-            <button 
-              onClick={() => setMapFilter('OPEN')} 
-              className={`px-3 py-1.5 text-[10px] font-tactical rounded transition-colors ${mapFilter === 'OPEN' ? 'bg-risk-critical/30 text-risk-critical shadow-sm' : 'text-gray-400 hover:text-risk-critical'}`}
-            >
-              OPEN
-            </button>
-            <button 
-              onClick={() => setMapFilter('EVIL_TWIN')} 
-              className={`px-3 py-1.5 text-[10px] font-tactical rounded transition-colors ${mapFilter === 'EVIL_TWIN' ? 'bg-neon-500/30 text-neon-400 shadow-sm' : 'text-gray-400 hover:text-neon-400'}`}
-            >
-              EVIL TWIN
-            </button>
+            {FILTER_BUTTONS.map(({ filter, label, on, idle }) => (
+              <button
+                key={filter}
+                data-testid={`map-filter-${filter}`}
+                onClick={() => setMapFilter(filter)}
+                aria-pressed={mapFilter === filter}
+                title={`${filterCounts[filter]} access point(s) with a position on the map`}
+                className={`px-3 py-1.5 text-[10px] font-tactical rounded transition-colors flex items-center gap-1.5 ${mapFilter === filter ? `${on} shadow-sm` : `text-gray-400 ${idle}`}`}
+              >
+                {label}
+                {/* A zero is shown, dimmed: "none found" is the answer. */}
+                <span className={`font-mono tabular-nums ${filterCounts[filter] === 0 ? 'opacity-40' : 'opacity-80'}`}>
+                  {filterCounts[filter]}
+                </span>
+              </button>
+            ))}
             {/* Only when there is something to spread: radios heard from a
                 spot the receiver never moved far enough from to locate them. */}
             {unresolvedCount > 0 && (
@@ -1400,7 +1414,7 @@ export function MapView() {
                 ? 'bg-space-900 border-signal-strong text-signal-strong' 
                 : 'bg-space-900 border-space-500 text-gray-400 hover:text-white hover:border-gray-400'
             }`}
-            title={autoFollow ? "Lock-on Active" : "Re-center on Vehicle"}
+            title={autoFollow ? "Following the vehicle" : "Re-center on the vehicle"}
           >
             <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="12" cy="12" r="10" />

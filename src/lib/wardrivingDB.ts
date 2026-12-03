@@ -301,6 +301,26 @@ export async function getMissions(): Promise<Mission[]> {
   `);
 }
 
+/**
+ * Where the most recent real surveys took place: one point per mission, the mean
+ * of its GPS track. Used to ask whether the offline basemap covers the places
+ * the operator actually works. Simulated missions are left out -- the simulator
+ * puts its scenario wherever it likes -- and so are missions with no track.
+ */
+export async function getRecentSurveyCentres(limit = 10): Promise<{ id: string; name: string; lat: number; lon: number }[]> {
+  const db = await getDb();
+  const rows = await db.select<{ id: string; name: string; lat: number; lon: number }[]>(`
+    SELECT m.id AS id, m.name AS name, AVG(g.latitude) AS lat, AVG(g.longitude) AS lon
+    FROM missions m
+    JOIN gps_logs g ON g.mission_id = m.id
+    WHERE m.is_simulated = 0
+    GROUP BY m.id
+    ORDER BY m.start_time DESC
+    LIMIT $1
+  `, [limit]);
+  return rows.filter(r => Number.isFinite(r.lat) && Number.isFinite(r.lon));
+}
+
 export async function deleteMission(missionId: string): Promise<void> {
   /*
     `gps_logs`, `scan_logs` and `mission_coverage` all declare

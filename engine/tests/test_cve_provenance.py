@@ -315,7 +315,70 @@ def test_what_the_pull_could_not_establish_reaches_the_report():
         # The coverage note is what the PDF prints, so the gap has to be in it.
         assert "exim" in info["coverage_note"]
         assert "lighttpd" in info["coverage_note"]
-        assert "partial" in info["coverage_note"]
+        # A snapshot that names a cut CPE and nothing more predates newest-first
+        # paging, so it is missing the newest records -- and an update fixes that.
+        assert "Apache httpd" in info["coverage_note"]
+        assert "missing the newest" in info["coverage_note"]
+        assert "apache:http_server" not in info["coverage_note"], "named as people know it"
+
+
+def test_a_cut_is_described_by_what_was_loaded_and_from_when():
+    with no_snapshot():
+        matrix = {"mysql": {"8.0": [{"cve": "CVE-2024-1", "severity": "HIGH", "description": "x"}]}}
+        info = cve_feed.save_snapshot(
+            matrix, source="unit-test", truncated_cpes=["oracle:mysql"],
+            truncation=[{"cpe": "oracle:mysql", "total": 1912, "loaded": 1000,
+                         "oldest_loaded": "2018-04-19"}])
+        note = info["coverage_note"]
+        assert "MySQL: the newest 1,000 of 1,912 NVD records were loaded" in note
+        assert "before 2018-04-19" in note
+        assert "missing the newest" not in note
+
+
+class _FakeNvd:
+    """NVD for one CPE: `total` records, oldest first, as the real API pages them."""
+
+    def __init__(self, total):
+        self.total = total
+        self.starts = []
+
+    def __call__(self, url):
+        import urllib.parse
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        start, size = int(q["startIndex"][0]), int(q["resultsPerPage"][0])
+        self.starts.append(start)
+        stop = min(start + size, self.total)
+        return {"totalResults": self.total, "vulnerabilities": [
+            {"cve": {"id": f"CVE-{i}", "published": f"{2000 + i // 100:04d}-01-01T00:00:00"}}
+            for i in range(start, stop)]}
+
+
+def test_a_cpe_under_the_cap_is_read_whole_and_in_order():
+    nvd = _FakeNvd(450)
+    items, cut = cve_feed._fetch_cpe_items(nvd, "oracle:mysql")
+    assert cut is None
+    assert len(items) == 450 and nvd.starts == [0, 200, 400]
+
+
+def test_a_cpe_over_the_cap_keeps_the_newest_not_the_oldest():
+    """The cap used to drop the newest records: MySQL stopped at 2021."""
+    cap = cve_feed._MAX_PAGES_PER_CPE * cve_feed._RESULTS_PER_PAGE
+    nvd = _FakeNvd(cap + 912)
+    items, cut = cve_feed._fetch_cpe_items(nvd, "oracle:mysql")
+    ids = {it["cve"]["id"] for it in items}
+    assert len(items) == cap
+    assert f"CVE-{cap + 911}" in ids, "the newest record is kept"
+    assert "CVE-0" not in ids, "the oldest is what the cap drops"
+    assert cut == {"cpe": "oracle:mysql", "total": cap + 912, "loaded": cap,
+                   "oldest_loaded": "2009-01-01"}
+    # One page to learn the total, then the cap's worth from the end.
+    assert nvd.starts[0] == 0 and len(nvd.starts) == cve_feed._MAX_PAGES_PER_CPE + 1
+
+
+def test_every_request_is_paced():
+    calls = []
+    cve_feed._fetch_cpe_items(_FakeNvd(450), "oracle:mysql", before_request=lambda: calls.append(1))
+    assert len(calls) == 3
 
 
 def _main():

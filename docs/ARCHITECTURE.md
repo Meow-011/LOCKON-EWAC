@@ -137,7 +137,7 @@ LOCKON-EWAC/
 │   │   └── reader.py             # NMEA GPS serial reader (HDOP)
 │   ├── ipc/
 │   │   └── handler.py            # IPC router + GPS pipeline + reconnect
-│   ├── tests/                    # 29 files, 560 tests; no third-party packages needed
+│   ├── tests/                    # 29 files, 569 tests; no third-party packages needed
 │   ├── capability.py             # What this hardware can actually do
 │   ├── cve_feed.py               # CVE snapshot: CPE-matched NVD pull, merged over the seed
 │   ├── build_stamp.py            # Which build this is: git describe, build time, dependency versions
@@ -155,10 +155,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (20), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 22 frontend suites (605 tests)
+├── tests/                        # 22 frontend suites (611 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 16 files, 145 tests: vitest + jsdom against real components
+│   └── components/               # 18 files, 164 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

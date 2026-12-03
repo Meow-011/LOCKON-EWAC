@@ -38,6 +38,7 @@ import {
   getMissionData,
   getMissionRawLogs,
   deleteMission,
+  getRecentSurveyCentres,
   computeAndStoreCoverage,
   getCoverage,
   GAP_THRESHOLD_SECONDS,
@@ -196,6 +197,22 @@ test('a mission records whether it was simulated', async () => {
   assert.deepEqual(rows.map(r => [r.name, r.is_simulated]), [['REAL-1', 0], ['SIM-1', 1]]);
   assert.ok(real && sim && real !== sim);
   assert.equal(rows[0].status, 'ACTIVE');
+});
+
+test('a survey centre is the mean of its track; simulated and trackless missions are left out', async () => {
+  // Settings asks whether the offline basemap covers these, so a simulated
+  // scenario placed anywhere must not count as a place this rig surveys.
+  const bkk = await createMission('BKK', false);
+  await logGps(bkk, 13.70, 100.50, null, null);
+  await logGps(bkk, 13.80, 100.60, null, null);
+  const sim = await createMission('SIM', true);
+  await logGps(sim, 43.77, 11.25, null, null);
+  await createMission('NO-TRACK', false);
+
+  const centres = await getRecentSurveyCentres();
+  assert.equal(centres.length, 1);
+  assert.equal(centres[0].name, 'BKK');
+  assert.ok(Math.abs(centres[0].lat - 13.75) < 1e-9 && Math.abs(centres[0].lon - 100.55) < 1e-9);
 });
 
 test("datetime('now') is quoted so it survives a build with SQLITE_DQS=0", async () => {

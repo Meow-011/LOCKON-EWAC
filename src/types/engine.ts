@@ -51,6 +51,7 @@ export type EngineCommand =
   | 'join_network'
   | 'forget_network'
   | 'list_audit_profiles'
+  | 'check_saved_profile'
   | 'get_cve_info'
   | 'update_cve_db'
   | 'get_engine_log'
@@ -254,6 +255,8 @@ export interface CveInfo {
    */
   empty_products?: string[];
   truncated_cpes?: string[];
+  /** Per cut CPE: NVD's total, how many (the newest) were loaded, and how far back they reach. */
+  truncation?: { cpe: string; total: number; loaded: number; oldest_loaded: string | null }[];
   unmapped_products?: string[];
   coverage_note: string;
 }

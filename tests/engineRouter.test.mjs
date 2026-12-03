@@ -260,6 +260,19 @@ test('a host found during a sweep is keyed by address, so a re-sighting is one h
   assert.equal(hosts['10.0.0.5'].hostname, 'nas-renamed', 'the later sighting wins');
 });
 
+// ── Whether Windows remembers a network ─────────────────────────────────────
+
+test('a saved-profile answer is kept per SSID, and an unclear one stays unknown', () => {
+  useEngineStore.setState({ savedProfiles: {} });
+  emit('saved_profile_status', { ssid: 'Office-5G', saved: true });
+  emit('saved_profile_status', { ssid: 'ฟุฟุฟ', saved: false });
+  emit('saved_profile_status', { ssid: 'Cafe', saved: null });
+  emit('saved_profile_status', { ssid: 'Odd', saved: 'yes' });
+  emit('saved_profile_status', { saved: true });
+  assert.deepEqual(useEngineStore.getState().savedProfiles,
+    { 'Office-5G': true, 'ฟุฟุฟ': false, Cafe: null, Odd: null });
+});
+
 // ── Failures the operator has to be told about ──────────────────────────────
 
 test('an engine error is surfaced rather than swallowed', () => {

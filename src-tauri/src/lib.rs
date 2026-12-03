@@ -412,6 +412,7 @@ pub fn run() {
             get_system_vitals,
             basemap::basemap_status,
             basemap::read_basemap_range,
+            basemap::open_basemap_folder,
             db::db_transaction,
             engine::engine_start,
             engine::engine_send,

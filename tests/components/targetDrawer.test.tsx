@@ -185,6 +185,7 @@ describe('CONNECT & AUDIT', () => {
       connected: true,
       netContext: { connected: true, ssid: 'OFFICE-LAN', bssid: '11:22:33:44:55:66', interface: 'Wi-Fi' },
       join: { status: 'idle', ssid: null, stage: null, result: null, error: null },
+      savedProfiles: {},
     } as any);
   });
 
@@ -254,10 +255,78 @@ describe('CONNECT & AUDIT', () => {
     expect(screen.getByRole('button', { name: /^LAN AUDIT$/i })).toBeTruthy();
   });
 
+  /*
+    A network Windows already remembers. The panel asks the engine once it
+    opens and says so before anything is typed; the stored passphrase is never
+    requested, and an empty field joins with the saved profile.
+  */
+  const savedAnswer = (saved: boolean | null) => act(() => {
+    useEngineStore.setState(s => ({ savedProfiles: { ...s.savedProfiles, 'TEST-NET': saved } }) as any);
+  });
+
+  test('opening the panel asks whether Windows remembers the network', () => {
+    useEngineStore.setState({ savedProfiles: {} } as any);
+    mountRouted(AP({ encryption: 'WPA2' }));
+    expect(sent.some(c => c.cmd === 'check_saved_profile')).toBe(false);
+    fireEvent.click(screen.getByTestId('connect-audit'));
+    const asks = sent.filter(c => c.cmd === 'check_saved_profile');
+    expect(asks).toHaveLength(1);
+    expect(asks[0].data).toEqual({ ssid: 'TEST-NET', interface_name: 'Wi-Fi' });
+    // Until it answers, the hint promises nothing.
+    expect(screen.getByTestId('join-saved-hint').textContent).toMatch(/if it has one/);
+  });
+
+  test('a saved network joins with an empty field and nothing is added', async () => {
+    useEngineStore.setState({ savedProfiles: {} } as any);
+    mountRouted(AP({ encryption: 'WPA2' }));
+    fireEvent.click(screen.getByTestId('connect-audit'));
+    savedAnswer(true);
+    expect(screen.getByTestId('join-saved-hint').textContent).toMatch(/Saved in Windows/);
+    expect(screen.getByTestId('join-panel').textContent).toMatch(/Nothing is added/);
+    expect(screen.getByTestId('join-panel').textContent).not.toMatch(/temporary Wi-Fi profile is added/);
+
+    await act(async () => { fireEvent.click(screen.getByTestId('join-submit')); });
+    const joins = sent.filter(c => c.cmd === 'join_network');
+    expect(joins).toHaveLength(1);
+    expect(joins[0].data.passphrase).toBeNull();
+  });
+
+  test('typing a passphrase for a saved network says a temporary profile is added', () => {
+    useEngineStore.setState({ savedProfiles: { 'TEST-NET': true } } as any);
+    mountRouted(AP({ encryption: 'WPA2' }));
+    fireEvent.click(screen.getByTestId('connect-audit'));
+    fireEvent.change(screen.getByTestId('join-passphrase'), { target: { value: SECRET } });
+    expect(screen.getByTestId('join-panel').textContent).toMatch(/temporary Wi-Fi profile is added/);
+  });
+
+  test('a network Windows does not remember cannot be sent without a passphrase', async () => {
+    useEngineStore.setState({ savedProfiles: {} } as any);
+    mountRouted(AP({ encryption: 'WPA2' }));
+    fireEvent.click(screen.getByTestId('connect-audit'));
+    savedAnswer(false);
+    expect(screen.getByTestId('join-saved-hint').textContent).toMatch(/no saved profile/);
+    expect((screen.getByTestId('join-submit') as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { fireEvent.click(screen.getByTestId('join-submit')); });
+    expect(sent.some(c => c.cmd === 'join_network')).toBe(false);
+
+    fireEvent.change(screen.getByTestId('join-passphrase'), { target: { value: SECRET } });
+    expect((screen.getByTestId('join-submit') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  test('a check that could not tell blocks nothing', () => {
+    useEngineStore.setState({ savedProfiles: {} } as any);
+    mountRouted(AP({ encryption: 'WPA2' }));
+    fireEvent.click(screen.getByTestId('connect-audit'));
+    savedAnswer(null);
+    expect(screen.getByTestId('join-saved-hint').textContent).toMatch(/if it has one/);
+    expect((screen.getByTestId('join-submit') as HTMLButtonElement).disabled).toBe(false);
+  });
+
   test('an open network asks for no passphrase', () => {
     mountRouted(AP({ encryption: 'OPEN', auth_type: 'Open' }));
     fireEvent.click(screen.getByTestId('connect-audit'));
     expect(screen.queryByTestId('join-passphrase')).toBeNull();
+    expect(sent.some(c => c.cmd === 'check_saved_profile')).toBe(false);
   });
 
   test('networks this cannot join honestly are refused with the reason', () => {

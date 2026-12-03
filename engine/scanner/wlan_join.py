@@ -198,17 +198,40 @@ def _iface_args(interface):
 
 
 def saved_profiles(run=_run):
-    """Names of the Wi-Fi profiles Windows already holds."""
+    """Names of the Wi-Fi profiles Windows already holds.
+
+    Read from the shape of the output, not its words. netsh's labels are
+    localized, and this used to keep only lines whose label contained
+    "profile" -- which on a Thai or German Windows is no line at all, so the
+    LOCKON-AUDIT- profiles were never offered for removal. Each profile is an
+    indented `<label> : <name>` line; headers ("Profiles on interface Wi-Fi:")
+    are not indented. A machine with two adapters lists a profile once per
+    adapter, so names are de-duplicated.
+    """
     code, out = run([system_tool("netsh"), "wlan", "show", "profiles"])
     if code != 0:
         return []
     names = []
     for line in out.splitlines():
-        if ":" in line and "profile" in line.lower().split(":", 1)[0]:
-            value = line.split(":", 1)[1].strip()
-            if value:
-                names.append(value)
+        if not line[:1].isspace() or ":" not in line:
+            continue
+        label, value = (part.strip() for part in line.split(":", 1))
+        if label and value and value not in names:
+            names.append(value)
     return names
+
+
+def has_saved_profile(ssid: str, interface=None, run=_run) -> bool:
+    """Whether Windows already holds a profile for this network.
+
+    Asked by name and answered by the exit code alone (netsh exits 1 with
+    "Profile ... is not found on the system"), so no localized text is read.
+    Windows names a profile after its SSID. The passphrase stored in it is
+    never asked for: `netsh wlan connect` lets Windows use it directly.
+    """
+    code, _ = run([system_tool("netsh"), "wlan", "show", "profile", f"name={ssid}",
+                   *_iface_args(interface)])
+    return code == 0
 
 
 def _add_profile(xml: str, interface, run):
@@ -257,7 +280,7 @@ def join(data: dict, interface=None, progress=None, timeout=30.0,
     if passphrase is None and family != "OPEN":
         # Use the profile the operator already saved for this network, if any:
         # Windows names it after the SSID. Nothing is created or changed.
-        if ssid in saved_profiles(run):
+        if has_saved_profile(ssid, interface, run):
             name = ssid
         else:
             result["reason"] = "This network needs its passphrase (Windows has no saved profile for it)."

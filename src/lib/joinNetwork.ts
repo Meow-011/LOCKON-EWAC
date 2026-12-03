@@ -56,7 +56,8 @@ export function joinPlan(ap: { ssid?: string | null; encryption?: string | null;
 
 /** What the drawer prints while a join is in progress. */
 export const STAGE_TEXT: Record<string, string> = {
-  profile: 'Adding a temporary Wi-Fi profile…',
+  // Not "adding": with no passphrase the saved profile is used and nothing is added.
+  profile: 'Preparing the Wi-Fi profile…',
   connecting: 'Connecting…',
   address: 'Joined. Waiting for an address…',
 };
@@ -91,6 +92,18 @@ export async function startJoin(
     });
     throw err;
   }
+}
+
+/**
+ * Ask whether Windows already remembers this network. The answer lands in
+ * `engineStore.savedProfiles[ssid]`. Yes or no only: the stored passphrase is
+ * never read, because a join without one lets Windows use it directly.
+ */
+export function checkSavedProfile(ssid: string): Promise<void> {
+  return engineIPC.send('check_saved_profile', {
+    ssid,
+    interface_name: useEngineStore.getState().netContext?.interface ?? null,
+  });
 }
 
 /** Remove a temporary profile this tool created. Windows then rejoins its usual network. */

@@ -93,6 +93,18 @@ export function addApSource(map: maplibregl.Map): void {
  * thing registered on the live map and are inserted under the mirror layers on
  * the report's, and in both the dots must stay on top of their own rings.
  */
+/*
+  Dot size follows the zoom. It was a flat 5 / 7 px: at city zoom a few hundred
+  radios stacked into one blot, and at street zoom, where an operator is
+  deciding which building to walk to, the dots were at their smallest relative
+  to the map. The two sizes meet the old values at about zoom 14.5, and the
+  high-risk dot stays the larger at every zoom.
+*/
+const DOT_RADIUS_LOW: maplibregl.ExpressionSpecification =
+  ['interpolate', ['linear'], ['zoom'], 10, 2.5, 13, 4, 16, 6, 19, 9];
+const DOT_RADIUS_HIGH: maplibregl.ExpressionSpecification =
+  ['interpolate', ['linear'], ['zoom'], 10, 3.5, 13, 5.5, 16, 8, 19, 11];
+
 export function addApLayers(map: maplibregl.Map, { heatmap }: { heatmap: boolean }): void {
   if (!map.getLayer('aps-low-risk')) {
     map.addLayer({
@@ -102,7 +114,7 @@ export function addApLayers(map: maplibregl.Map, { heatmap }: { heatmap: boolean
       filter: ['!=', ['get', 'isHighRisk'], true],
       paint: {
         'circle-color': '#10b981',   // risk-low
-        'circle-radius': heatmap ? 2 : 5,
+        'circle-radius': heatmap ? 2 : DOT_RADIUS_LOW,
         'circle-opacity': heatmap ? 0.2 : 0.6,
         'circle-stroke-width': heatmap ? 0 : 1,
         'circle-stroke-color': '#064e3b',
@@ -117,7 +129,7 @@ export function addApLayers(map: maplibregl.Map, { heatmap }: { heatmap: boolean
       filter: ['==', ['get', 'isHighRisk'], true],
       paint: {
         'circle-color': '#ef4444',   // risk-critical
-        'circle-radius': heatmap ? 3 : 7,
+        'circle-radius': heatmap ? 3 : DOT_RADIUS_HIGH,
         'circle-opacity': heatmap ? 0.4 : 0.9,
         'circle-stroke-width': heatmap ? 0 : 1.5,
         'circle-stroke-color': '#7f1d1d',
@@ -155,7 +167,16 @@ export function addHeatmapLayer(map: maplibregl.Map, beforeId: string): void {
     paint: {
       'heatmap-weight': ['interpolate', ['linear'], ['get', 'rssi'], -100, 0, -40, 1],
       'heatmap-intensity': ['interpolate', ['linear'], ['zoom'], 11, 1, 15, 3],
-      'heatmap-color': ['interpolate', ['linear'], ['heatmap-density'], 0, 'rgba(0, 0, 255, 0)', 0.2, 'royalblue', 0.4, 'cyan', 0.6, 'lime', 0.8, 'yellow', 1, 'red'],
+      /*
+        One hue, rising in lightness. It was a rainbow ending in red, on a map
+        where red already means a HIGH-risk radio and the app's own signal scale
+        runs green (strong) to red (weak) -- so the strongest signal was painted
+        in the colour that means both "dangerous" and "weak". Brighter now means
+        only "more, and stronger". Slate rather than a brand colour, so the green
+        and red dots and the blue track keep their meaning on top of it.
+      */
+      'heatmap-color': ['interpolate', ['linear'], ['heatmap-density'],
+        0, 'rgba(148, 163, 184, 0)', 0.2, '#334155', 0.45, '#64748b', 0.7, '#cbd5e1', 1, '#f8fafc'],
       'heatmap-radius': ['interpolate', ['linear'], ['zoom'], 11, 15, 15, 30],
       'heatmap-opacity': 0.8,
     },

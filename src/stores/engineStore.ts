@@ -125,6 +125,12 @@ interface EngineState {
    * profile left by a session that ended mid-audit is still offered for removal.
    */
   auditProfiles: string[] | null;
+  /**
+   * Whether Windows already remembers a network, by SSID, as the engine last
+   * answered: true, false, or null when the check could not tell. A missing key
+   * means not asked yet. Never the stored passphrase, only whether one exists.
+   */
+  savedProfiles: Record<string, boolean | null>;
   config: EngineConfig;
 
   // Actions
@@ -181,6 +187,7 @@ const initialState = {
   netContext: null as NetContext | null,
   join: { status: 'idle', ssid: null, stage: null, result: null, error: null } as JoinState,
   auditProfiles: null as string[] | null,
+  savedProfiles: {} as Record<string, boolean | null>,
   config: defaultConfig,
 };
 

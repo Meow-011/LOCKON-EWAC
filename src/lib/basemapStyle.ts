@@ -144,3 +144,36 @@ export function describeBounds(bounds: [number, number, number, number]): {
     extent: widthKm > 0 && heightKm > 0 ? `about ${km(widthKm)} × ${km(heightKm)} km` : null,
   };
 }
+
+/**
+ * Whether the archive's bounds contain each survey point. Bounds are PMTiles'
+ * `[minLon, minLat, maxLon, maxLat]`; unreadable bounds cover nothing.
+ */
+export function surveysCovered(
+  bounds: [number, number, number, number],
+  points: { lat: number; lon: number }[],
+): { covered: number; total: number } {
+  const [minLon, minLat, maxLon, maxLat] = bounds;
+  const ok = bounds.every(n => typeof n === 'number' && Number.isFinite(n));
+  const usable = points.filter(p => Number.isFinite(p.lat) && Number.isFinite(p.lon));
+  if (!ok) return { covered: 0, total: usable.length };
+  const covered = usable.filter(p =>
+    p.lat >= minLat && p.lat <= maxLat && p.lon >= minLon && p.lon <= maxLon).length;
+  return { covered, total: usable.length };
+}
+
+/**
+ * The one-word state of the offline basemap, as Settings shows it.
+ *
+ * The badge used to print the file size in green, which read as "all good" for
+ * an archive of Florence on a machine whose every survey was in Bangkok. A size
+ * is a fact, not a state; the state is whether the archive covers the places
+ * this rig surveys. With no survey on record there is nothing to compare, so a
+ * readable archive is READY and says no more.
+ */
+export type BasemapState = 'READY' | 'PARTIAL' | 'OUT OF AREA';
+
+export function basemapState(cover: { covered: number; total: number }): BasemapState {
+  if (cover.total === 0 || cover.covered === cover.total) return 'READY';
+  return cover.covered === 0 ? 'OUT OF AREA' : 'PARTIAL';
+}

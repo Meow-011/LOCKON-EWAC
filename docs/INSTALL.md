@@ -357,8 +357,10 @@ whose schema the bundled style matches.
 pmtiles extract https://build.protomaps.com/20260101.pmtiles bangkok.pmtiles     --bbox=100.33,13.49,100.94,13.96 --maxzoom=14
 ```
 
-Then copy it to the path Settings shows, named exactly `basemap.pmtiles`, and
-press **Re-check**.
+Then press **Open folder** in Settings -> Local Data, copy the file there named
+exactly `basemap.pmtiles`, and press **Re-check**. The badge then says whether
+the archive covers your recent surveys: **READY**, **PARTIAL**, or **OUT OF
+AREA** when none of them lies inside it.
 
 ### What to expect
 
