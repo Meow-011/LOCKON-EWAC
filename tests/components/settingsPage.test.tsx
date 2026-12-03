@@ -1,0 +1,200 @@
+/**
+ * The Settings page's long-running work: the CVE update, the engine log, the
+ * hardware test, the antenna benchmark and the purge.
+ *
+ *     npm run test:components
+ *
+ * Written against the single 2,000-line page before it was split into cards,
+ * so the split had something to answer to. The cards already tested on their
+ * own (readiness, adapter, basemap, report, local data) are in
+ * settingsCards.test.tsx and localData.test.tsx.
+ */
+import { describe, expect, test, beforeEach, vi } from 'vitest';
+import { render, screen, waitFor, act } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+
+vi.mock('../../src/lib/basemap', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/lib/basemap')>()),
+  registerBasemapProtocol: () => ({}),
+  basemapCoverage: async () => ({ minZoom: 0, maxZoom: 14, bounds: [100.33, 13.49, 102.2, 15.0] }),
+}));
+
+import { SettingsPage } from '../../src/pages/SettingsPage';
+import { engineIPC } from '../../src/lib/ipc';
+import { useEngineStore } from '../../src/stores/engineStore';
+import { useUIStore } from '../../src/stores/uiStore';
+import { whenSql, resetSqlStub, sqlCalls } from './stubs/plugin-sql';
+import { whenInvoke } from './stubs/api-core';
+
+function emit(event: string, data: Record<string, unknown> = {}) {
+  const listeners = (engineIPC as unknown as {
+    listeners: Map<string, ((m: unknown) => void)[]>;
+  }).listeners;
+  for (const h of [...(listeners.get(event) ?? [])]) h({ event, data, ts: 'test' });
+}
+
+let sent: { cmd: string; args: any }[];
+
+function renderPage() {
+  whenSql({ match: 'journal_mode', rows: [{ journal_mode: 'wal' }] });
+  whenSql({ match: 'INSERT INTO antenna_benchmarks', result: { rowsAffected: 1, lastInsertId: 41 } });
+  whenSql({ match: 'COUNT(*)', rows: [{ n: 3 }] });
+  whenSql({ match: 'SELECT', rows: [] });
+  whenSql({ match: 'DELETE', result: { rowsAffected: 1 } });
+  whenSql({ match: 'PRAGMA', rows: [] });
+  whenSql({ match: 'VACUUM', result: { rowsAffected: 0 } });
+  whenSql({ match: '', result: { rowsAffected: 0 } });
+  whenInvoke('basemap_status', () => ({ installed: true, path: 'C:\\x\\basemap.pmtiles', size_bytes: 47_000_000 }));
+  whenInvoke('db_transaction', () => [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]);
+  (engineIPC as unknown as { send: unknown }).send = async (cmd: string, args?: unknown) => {
+    sent.push({ cmd, args });
+  };
+  return render(<SettingsPage />);
+}
+
+beforeEach(() => {
+  resetSqlStub();
+  sent = [];
+  useEngineStore.setState({
+    connected: true, cveInfo: null,
+    wifiInterfaces: ['Wi-Fi'], comPorts: [],
+    config: { ...useEngineStore.getState().config, interfaceName: 'Wi-Fi', comPort: 'COM3', baudRate: 9600 },
+  } as any);
+});
+
+describe('the CVE update', () => {
+  test('says where it is, and on success how much it loaded', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Update now/i }));
+    expect(sent.map(s => s.cmd)).toContain('update_cve_db');
+    expect(screen.getByRole('button', { name: /Updating…/i })).toBeTruthy();
+
+    act(() => emit('cve_update_started'));
+    expect(await screen.findByText('Contacting NVD…')).toBeTruthy();
+    act(() => emit('cve_update_progress', { product: 'mysql', current: 2, total: 21 }));
+    expect(await screen.findByText('Fetching mysql (2/21)…')).toBeTruthy();
+    act(() => emit('cve_update_complete', {
+      origin: 'snapshot+seed', source: 'NVD', generated_at: '2026-12-03T03:27:33+00:00', age_days: 0,
+      stale: false, entry_count: 34647, product_count: 21, coverage_note: 'Limited to the 21 products.',
+    }));
+    expect(await screen.findByText(/Updated: 34647 entries across 21 products/)).toBeTruthy();
+    expect(useEngineStore.getState().cveInfo?.entry_count).toBe(34647);
+  });
+
+  test('a failed update names the data still in force', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Update now/i }));
+    act(() => emit('cve_update_error', { message: 'NVD returned 503', retained: { generated_at: '2026-11-29T08:00:00+00:00' } }));
+    expect(await screen.findByText('Update failed: NVD returned 503. Still using data generated 29 Nov 2026.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Update now/i })).toBeTruthy();
+  });
+});
+
+describe('the engine log', () => {
+  test('is fetched on request and an error line reads as one', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Load log/i }));
+    expect(sent).toContainEqual({ cmd: 'get_engine_log', args: { lines: 300 } });
+    act(() => emit('engine_log', { path: 'C:\\logs\\engine.log', lines: ['INFO started', 'ERROR adapter vanished'] }));
+    expect(await screen.findByText('C:\\logs\\engine.log')).toBeTruthy();
+    expect(screen.getByText('ERROR adapter vanished').className).toMatch(/risk-critical/);
+  });
+});
+
+describe('the hardware test', () => {
+  test('sends the configured ports, streams its log, and an engine that dies says so', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /TEST HARDWARE/i }));
+    expect(sent).toContainEqual({ cmd: 'test_hardware', args: { com_port: 'COM3', baud_rate: 9600, interface_name: 'Wi-Fi' } });
+
+    act(() => emit('diagnostic_log', { message: 'GPS: no NMEA on COM3' }));
+    expect(await screen.findByText(/GPS: no NMEA on COM3/)).toBeTruthy();
+
+    act(() => emit('disconnected'));
+    expect(await screen.findByText(/ENGINE UPLINK LOST/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'DISMISS' }));
+    expect(screen.queryByText(/ENGINE UPLINK LOST/)).toBeNull();
+  });
+
+  test('a disconnect with nothing running is not reported as an abandoned run', async () => {
+    renderPage();
+    act(() => emit('disconnected'));
+    await new Promise(r => setTimeout(r, 20));
+    expect(screen.queryByText(/ENGINE UPLINK LOST/)).toBeNull();
+  });
+});
+
+describe('the antenna benchmark', () => {
+  test('a result is stored, with unknown channels counted apart from 6 GHz', async () => {
+    renderPage();
+    await userEvent.type(await screen.findByPlaceholderText(/Label \(e\.g\./), 'Stock antenna');
+    await userEvent.click(screen.getByRole('button', { name: /RUN BENCHMARK/i }));
+    expect(sent.find(s => s.cmd === 'run_benchmark')?.args).toEqual({ interface_name: 'Wi-Fi' });
+
+    act(() => emit('benchmark_progress', { aps_found: 7 }));
+    expect(await screen.findByText(/7 APs found/)).toBeTruthy();
+
+    act(() => emit('benchmark_result', {
+      interface: 'Wi-Fi', total_aps: 4, duration_ms: 12000,
+      rssi_values: [-45, -58, -67, -80], channels: [1, 36, null, 0],
+    }));
+    expect(await screen.findByText('Stock antenna')).toBeTruthy();
+
+    const insert = sqlCalls.find(c => c.sql.includes('INSERT INTO antenna_benchmarks'))!;
+    expect(insert).toBeTruthy();
+    // label, interface, total, 2g, 5g, 6g ...
+    expect(insert.args.slice(0, 6)).toEqual(['Stock antenna', 'Wi-Fi', 4, 1, 1, 0]);
+  });
+
+  test('a failure clears the run and says why', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /RUN BENCHMARK/i }));
+    act(() => emit('benchmark_error', { message: 'adapter busy' }));
+    expect(await screen.findByText('BENCHMARK FAILED — adapter busy')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /RUN BENCHMARK/i })).toBeTruthy();
+  });
+});
+
+describe('the purge', () => {
+  test('deletes only after the phrase is typed, then clears the engine too', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /REVIEW & PURGE/i }));
+    const input = await screen.findByPlaceholderText('PURGE');
+    // Enabled once the footprint has been read and the phrase typed, in any case.
+    const go = await screen.findByRole('button', { name: 'EXECUTE PURGE' }) as HTMLButtonElement;
+    expect(go.disabled).toBe(true);
+
+    await userEvent.type(input, 'purge');
+    await waitFor(() => expect(go.disabled).toBe(false));
+    await userEvent.click(go);
+    expect(await screen.findByText(/PURGE COMPLETE/)).toBeTruthy();
+    expect(sent.map(s => s.cmd)).toContain('purge_data');
+  });
+
+  test('cancel returns without deleting anything', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /REVIEW & PURGE/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /CANCEL/i }));
+    expect(screen.queryByPlaceholderText('PURGE')).toBeNull();
+    expect(sent.map(s => s.cmd)).not.toContain('purge_data');
+  });
+});
+
+describe('preferences', () => {
+  test('choosing a vehicle stores it and draws it from public/map/vehicles', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByText('HATCHBACK'));
+    expect(useUIStore.getState().egoVehicle).toBe('car3.svg');
+    expect(screen.getAllByRole('img').some(i => i.getAttribute('src') === '/map/vehicles/car3.svg')).toBe(true);
+  });
+
+  test('a config change says it is saving, then that it saved', async () => {
+    renderPage();
+    const name = await screen.findByTestId('operator-name');
+    await userEvent.type(name, 'A');
+    expect(await screen.findByText(/SAVING\.\.\./)).toBeTruthy();
+    expect(await screen.findByText(/CONFIG SAVED/, undefined, { timeout: 2000 })).toBeTruthy();
+  });
+});
+
+vi.setConfig({ testTimeout: 15000 });

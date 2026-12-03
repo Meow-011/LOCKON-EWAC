@@ -22,7 +22,7 @@
  * it. It says nothing about whether the icon is a good one, which is not
  * something a script can know.
  */
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 
 /*
   Settings only, and that is a finding rather than a shortcut.
@@ -39,12 +39,20 @@ import { readFileSync, existsSync } from 'node:fs';
   fourteen had an icon and eleven did not.
 */
 const PAGE = 'src/pages/SettingsPage.tsx';
+// The cards were split out of the page into their own files; the convention is
+// the same, so they are read with it. A check that read only the page after the
+// split would have counted zero headings and passed.
+const CARD_DIR = 'src/components/settings';
 
 const problems = [];
 let checked = 0;
 
-if (existsSync(PAGE)) {
-  const source = readFileSync(PAGE, 'utf8');
+const FILES = [PAGE, ...(existsSync(CARD_DIR)
+  ? readdirSync(CARD_DIR).filter(f => f.endsWith('Card.tsx')).map(f => `${CARD_DIR}/${f}`)
+  : [])];
+for (const FILE of FILES) {
+  if (!existsSync(FILE)) continue;
+  const source = readFileSync(FILE, 'utf8');
 
   for (const match of source.matchAll(/<h3[^>]*>([\s\S]*?)<\/h3>/g)) {
     const open = match[0].slice(0, match[0].indexOf('>') + 1);
@@ -61,7 +69,7 @@ if (existsSync(PAGE)) {
     checked++;
     if (!body.includes('<svg')) {
       const line = source.slice(0, match.index).split(String.fromCharCode(10)).length;
-      problems.push(`${PAGE}:${line} — "${text.slice(0, 40)}" has no icon`);
+      problems.push(`${FILE}:${line} — "${text.slice(0, 40)}" has no icon`);
     }
   }
 }

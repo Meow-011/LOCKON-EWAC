@@ -151,15 +151,15 @@ This playbook documents the internal architecture, data flow, and logic sequence
 **Objective:** Evaluate the performance, gain, and channel distribution of the attached Wi-Fi adapter/antenna.
 
 ### Flow Sequence
-1. **Trigger (`SettingsPage.tsx`)**:
-   - User clicks **"START BENCHMARK"**.
+1. **Trigger (`src/components/settings/BenchmarkCard.tsx`)**:
+   - User clicks **"RUN BENCHMARK"**.
    - IPC payload `{"cmd": "run_benchmark"}` is sent.
 2. **Backend Execution (`handler.py`)**:
    - Performs a Multi-Pass Sweep (e.g., 3 passes, 4 seconds each) across all 2.4GHz, 5GHz, and 6GHz channels to ensure it captures beacon frames from sleeping/hidden APs.
    - Heuristically determines the frequency/channel and retains only the *absolute highest RSSI* per BSSID seen across all passes.
 3. **Data Return**: 
    - Emits `benchmark_result` containing an array of RSSI values and channel distributions.
-4. **Visualization (`SettingsPage.tsx`)**: 
+4. **Visualization (`src/components/settings/BenchmarkCard.tsx`, bands counted in `useHardwareRuns.ts`)**: 
    - Frontend parses the data and renders the breakdown inline (no charting library is used; `recharts` is not a dependency):
      - **Signal Distribution (Histogram)**: Groups RSSI into buckets (e.g., -40dBm to -90dBm) to visualize overall antenna gain.
      - **Spectrum Density (Scatter Plot)**: Maps the density of networks across Wi-Fi channels to detect interference zones.

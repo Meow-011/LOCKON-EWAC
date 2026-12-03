@@ -35,7 +35,7 @@ interface EngineConfig {
   operatorName: string;
 }
 
-interface EngineState {
+export interface EngineState {
   connected: boolean;
   scanning: boolean;
   gpsLocked: boolean;
