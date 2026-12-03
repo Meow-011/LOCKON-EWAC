@@ -1,0 +1,291 @@
+"""
+The wardriving survey: starting and stopping it, the Wi-Fi loop and what it
+publishes (with the evil-twin verdicts), the GPR heatmap, and the WPS check.
+
+Part of `IPCHandler` (`ipc/handler.py`), split out by subject: the dispatch
+table there routes to these methods by name.
+"""
+import logging
+import threading
+import time
+
+from scanner import evil_twin
+
+logger = logging.getLogger('ewac.ipc')
+
+
+class SurveyMixin:
+    # _handle_status is defined below (after _gps_loop) with full GPS/WiFi status
+
+    def _handle_start_scan(self, data):
+        if self.scanning:
+            # Returning silently here made the Start button look broken whenever
+            # a scan thread had died but self.scanning was still True.
+            self.emit("scan_error", {"message": "A scan is already running. Stop it before starting another."})
+            return
+
+        # A new run is a new baseline.
+        #
+        # Nothing reset these between runs, so the reference position survived
+        # from one scan to the next and from the simulator into a live survey --
+        # where it rejected every real fix, silently, for the rest of the process.
+        with self._gps_state_lock:
+            self._reset_gps_baseline()
+
+        mission_id = data.get("mission_id", "unknown")
+        com_port = data.get("com_port", "COM3")
+        baud_rate = self._bounded_int(data.get("baud_rate"), 9600, 300, 921600)
+        use_simulator = data.get("simulate", False)
+        interface_name = data.get("interface_name", None)
+        # Straight into time.sleep() in the scan loop. A negative value raises
+        # ValueError there and kills the loop; infinity or a very large one is a
+        # scan that never ticks again and a Stop button with nothing to stop.
+        self.scan_interval = self._bounded_float(data.get("scan_interval"), 3.0, 0.5, 300.0)
+        
+        self.scanning = True
+        self.simulating = use_simulator
+
+        if not use_simulator:
+            # The operator is about to look at real access points; tell the UI
+            # straight away which one (if any) this machine is actually on.
+            self._handle_get_net_context({})
+
+        if self.simulating:
+            # A scenario, not a single mock AP: a rehearsal has to exercise
+            # localization, rogue scoring and coverage or it cannot show the
+            # operator what their own report will look like.
+            from scanner.simulator import Simulator
+            from scanner.ap_track import ApTracker
+            self.simulator = Simulator()
+            # Its own tracker, so a rehearsal never mixes trend state into the
+            # live scanner's.
+            self.sim_tracker = ApTracker()
+            self.emit("simulation_started", self.simulator.describe())
+
+        # Start Hardware
+        if not self.simulating:
+            # Note: PyWiFi MUST be initialized and started inside the background thread!
+            self.target_interface_name = interface_name
+            gps_ok, gps_message = self.gps.start(port=com_port, baudrate=baud_rate)
+            if not gps_ok:
+                # This used to fail silently: the exception was swallowed, the
+                # port stayed None, and the operator drove with the indicator on
+                # "NO FIX" — indistinguishable from a receiver still acquiring.
+                # Scanning continues, because Wi-Fi data without coordinates is
+                # still worth collecting, but say plainly what was lost.
+                self.emit("gps_error", {"message": gps_message, "port": com_port})
+                self.emit("diagnostic_log", {"message": f"[GPS ERROR] {gps_message}"})
+                logger.warning("GPS unavailable: %s", gps_message)
+            else:
+                logger.info("GPS: %s", gps_message)
+
+        self.emit("scan_started", {"mission_id": mission_id, "mode": "simulator" if use_simulator else "hardware"})
+
+        # Start background loop threads
+        self.wifi_thread = threading.Thread(target=self._wifi_loop, daemon=True)
+        self.gps_thread = threading.Thread(target=self._gps_loop, daemon=True)
+        self.wifi_thread.start()
+        self.gps_thread.start()
+
+    def _handle_stop_scan(self, data):
+        was_simulating = self.simulating
+        self.scanning = False
+        self.wifi.stop()
+        self.gps.stop()
+        
+        if self.wifi_thread:
+            self.wifi_thread.join(timeout=2)
+        if self.gps_thread:
+            self.gps_thread.join(timeout=2)
+
+        # A simulated survey never touches the live scanner's tracker, so
+        # counting that one reported 0 access points at the end of a rehearsal.
+        if was_simulating and self.sim_tracker is not None:
+            total = len(self.sim_tracker.discovered_aps)
+        else:
+            total = len(self.wifi.get_discovered_aps())
+
+        self.emit("scan_stopped", {"total_aps": total, "simulated": was_simulating})
+        self.simulator = None
+        self.sim_tracker = None
+
+    def _wifi_loop(self):
+        """Background loop for OS Wi-Fi Scans.
+
+        Wrapped so a single exception cannot silently kill scanning: the loop
+        used to die without a trace while self.scanning stayed True, which made
+        every later Start look like a dead button.
+        """
+        try:
+            self._wifi_loop_inner()
+        except Exception as e:
+            self.scanning = False
+            self.emit("scan_error", {"message": f"Wi-Fi scan loop stopped: {e}"})
+            self.emit("scan_stopped", {"total_aps": len(self.wifi.get_discovered_aps()), "aborted": True})
+
+    def _wifi_loop_inner(self):
+        if not self.simulating:
+            # FIX: Initialize PyWiFi inside the thread context to avoid Windows COM threading issues!
+            import pywifi
+            self.wifi.wifi = pywifi.PyWiFi()
+            self.wifi.set_interface(getattr(self, 'target_interface_name', None))
+            self.wifi.start()
+            
+        while self.scanning:
+            if self.simulating:
+                # The scenario drives both position and signal. Fixes go through
+                # _validate_gps like a real receiver's so the rehearsal exercises
+                # the same quality gate.
+                sim_fix = self.simulator.fix()
+                lat, lon = self._validate_gps(
+                    sim_fix["latitude"], sim_fix["longitude"], sim_fix["hdop"]
+                )
+                results = []
+                for raw in self.simulator.observe():
+                    # Built by the same tracker the live scanner uses, so trend —
+                    # which is what pins an AP on the map — behaves identically.
+                    results.append(self.sim_tracker.build(
+                        bssid=raw["bssid"],
+                        ssid=raw["ssid"],
+                        vendor=raw["vendor"],
+                        encryption=raw["encryption"],
+                        is_vulnerable=raw["is_vulnerable"],
+                        rssi=raw["rssi"],
+                        frequency=raw["frequency"],
+                    ))
+                if self.scanning and results:
+                    self._publish_aps(results, lat, lon, simulated=True)
+                time.sleep(getattr(self, 'scan_interval', 2.0))
+                continue
+
+            # Hardware Mode
+            if not self.wifi.has_interface():
+                self.emit("error", {"message": "No Wi-Fi interface found. Enable simulator."})
+                time.sleep(5)
+                continue
+
+            self.wifi.trigger_scan()
+            time.sleep(getattr(self, 'scan_interval', 1.5)) # 1.5s = ~16m at 40km/h (was 3s = ~33m)
+            
+            # Fetch GPS *AFTER* the scan so coordinates aren't behind the car!
+            fix = self.gps.get_position()
+            raw_lat = fix['latitude'] if fix else None
+            raw_lon = fix['longitude'] if fix else None
+            hdop = (fix.get('hdop') if fix else None)
+            
+            # GPS QUALITY + OUTLIER DETECTION
+            lat, lon = self._validate_gps(raw_lat, raw_lon, hdop)
+            
+            results = self.wifi.get_results()
+
+            # A scan that could not read the radio is not a scan that found
+            # nothing. Reported once per transition rather than every cycle, so
+            # a persistent driver fault does not bury the feed.
+            wifi_error = getattr(self.wifi, "last_error", None)
+            if wifi_error:
+                if getattr(self, "_wifi_error_reported", None) != wifi_error:
+                    self._wifi_error_reported = wifi_error
+                    self.emit("scan_error", {
+                        "message": (
+                            f"The wireless interface returned no scan results: {wifi_error}. "
+                            "This is a fault in the adapter or its driver, not an observation "
+                            "about the networks around you — nothing here means the spectrum is "
+                            "empty."
+                        ),
+                        "recoverable": True,
+                    })
+            elif getattr(self, "_wifi_error_reported", None):
+                self._wifi_error_reported = None
+                self.emit("scan_error", {
+                    "message": "The wireless interface is returning scan results again.",
+                    "recovered": True,
+                })
+
+            if self.scanning and results:
+                self._publish_aps(results, lat, lon, simulated=False)
+
+            time.sleep(0.5)
+
+    def _publish_aps(self, results, lat, lon, simulated):
+        """Stamp position, score for rogue APs and emit one batch.
+
+        Shared by the live scan and the simulator on purpose: a rehearsal that
+        went through a different publish path would not rehearse the verdicts,
+        the position stamping or the batch shape the report is built from.
+        """
+        for ap in results:
+            # Always stamp validated GPS on every AP.
+            # Frontend handles peak tracking to pin at closest approach.
+            ap['latitude'] = lat
+            ap['longitude'] = lon
+            ap['simulated'] = simulated
+
+        # Rogue-AP scoring runs in the engine over every AP seen so far,
+        # not just this batch: a twin is only visible relative to its
+        # peers, so a per-batch view would miss pairs split across scans.
+        for ap in results:
+            if ap.get('bssid'):
+                self._ap_cache[ap['bssid']] = ap
+        try:
+            verdicts = evil_twin.analyze(list(self._ap_cache.values()))
+            for ap in results:
+                verdict = verdicts.get(ap.get('bssid'))
+                if verdict:
+                    ap['is_evil_twin'] = verdict['is_evil_twin']
+                    ap['rogue_verdict'] = verdict['verdict']
+                    ap['rogue_score'] = verdict['score']
+                    ap['rogue_indicators'] = verdict['indicators']
+        except Exception as e:
+            # Analysis must never take the scan down with it.
+            self.emit("error", {"message": f"Rogue AP analysis failed: {e}"})
+
+        self.emit("aps_batch", {"aps": results, "total": len(results)})
+
+    def _handle_run_gpr(self, data):
+        """
+        Receives raw RSSI measurements from the frontend and runs GPR analysis.
+        data format:
+        {
+            "bssid": "00:11:...",
+            "measurements": [{"lat": 13.1, "lon": 100.1, "rssi": -55}, ...],
+            "grid_resolution": 100
+        }
+        """
+        bssid = data.get("bssid")
+        measurements = data.get("measurements", [])
+        # The search is O(n^2) in this number: the default is 10,000 cells and
+        # the ceiling is 160,000. 10,000 would have been a hundred million.
+        grid_res = self._bounded_int(data.get("grid_resolution"), 100, 10, 400)
+
+        if not bssid or not measurements:
+            self.emit("gpr_error", {"message": "Missing BSSID or measurements"})
+            return
+
+        import threading
+        def run():
+            from scanner.gpr_engine import calculate_gpr_location
+            try:
+                self.emit("diagnostic_log", {"message": f"[GPR] Initiating matrix for {bssid} with {len(measurements)} points..."})
+                result = calculate_gpr_location(measurements, grid_resolution=grid_res)
+                if result:
+                    self.emit("gpr_result", {"bssid": bssid, **result})
+                    self.emit("diagnostic_log", {"message": f"[GPR] Analysis complete for {bssid}. Peak RSSI: {result['peak_rssi']:.1f}"})
+                else:
+                    self.emit("gpr_error", {"bssid": bssid, "message": "GPR analysis failed or insufficient data"})
+            except Exception as e:
+                self.emit("gpr_error", {"bssid": bssid, "message": str(e)})
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _handle_scan_wps(self, data):
+        """Scan nearby beacons for WPS Information Elements."""
+        interface = data.get("interface")
+        # Also clamped inside the detector. Bounded here as well because this
+        # is where the untrusted value arrives, and the detector should not be
+        # the only thing standing between a message and a 10-hour sniff.
+        duration = self._bounded_int(data.get("duration"), 8, 1, 120)
+        self.wps_detector.scan(interface=interface, duration=duration)
+
+    def _handle_stop_wps(self, data):
+        """Stop an active WPS scan."""
+        self.wps_detector.stop()

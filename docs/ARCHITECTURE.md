@@ -41,7 +41,7 @@ LOCKON utilizes a **"Decoupled Triple-Stack Architecture"**:
 │  ├─ scanner/vuln_engine.py → Modular vulnerability scan│
 │  ├─ scanner/gpr_engine.py  → GPR Deep Analysis (scikit)│
 │  ├─ gps/reader.py       → NMEA 0183 + HDOP extraction  │
-│  └─ ipc/handler.py      → GPS validation + event emit  │
+│  └─ ipc/handler.py      → command router + event emit  │
 │       ├─ HDOP Quality Filter (>5.0 = reject)           │
 │       ├─ Haversine Speed Outlier (>200km/h = reject)   │
 │       └─ Auto-Reconnect (exponential backoff)          │
@@ -140,8 +140,13 @@ LOCKON-EWAC/
 │   ├── gps/
 │   │   └── reader.py             # NMEA GPS serial reader (HDOP)
 │   ├── ipc/
-│   │   └── handler.py            # IPC router + GPS pipeline + reconnect
-│   ├── tests/                    # 30 files, 576 tests; no third-party packages needed
+│   │   ├── handler.py            # IPC router: shared state, emit, validators, dispatch
+│   │   ├── network.py            #   join, forget, saved profiles, network context
+│   │   ├── lan_audit.py          #   the sweep and the inspections on what it found
+│   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
+│   │   ├── survey.py             #   wardriving survey, Wi-Fi loop, GPR, WPS
+│   │   └── gps_track.py          #   GPS loop + the check each fix passes
+│   ├── tests/                    # 31 files, 582 tests; no third-party packages needed
 │   ├── capability.py             # What this hardware can actually do
 │   ├── cve_feed.py               # CVE snapshot: CPE-matched NVD pull, merged over the seed
 │   ├── build_stamp.py            # Which build this is: git describe, build time, dependency versions

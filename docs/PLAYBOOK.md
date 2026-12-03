@@ -17,11 +17,11 @@ This playbook documents the internal architecture, data flow, and logic sequence
    - User clicks **"Start Scan"**.
    - `startMission` is called in `missionStore.ts` to initialize a new SQLite Mission record.
    - IPC payload `{"cmd": "start_scan"}` is sent via `engineIPC`.
-2. **Backend Execution (`engine/ipc/handler.py`)**:
-   - Python spawns two background daemon threads: `_wifi_loop` and `_gps_loop`.
+2. **Backend Execution (`engine/ipc/survey.py`)**:
+   - Python spawns two background daemon threads: `_wifi_loop` and `_gps_loop` (in `engine/ipc/gps_track.py`).
    - `engine/scanner/wifi.py` continuously triggers active/passive scans on the Wi-Fi adapter via `pywifi`.
    - `engine/gps/reader.py` continuously parses NMEA 0183 sentences from the Serial COM port (e.g., U-blox receiver), extracting lat, lon, altitude, HDOP, satellites, speed, and heading.
-3. **GPS Quality Pipeline (`reader.py`, then `handler.py → _validate_gps`)**:
+3. **GPS Quality Pipeline (`reader.py`, then `engine/ipc/gps_track.py` → `_validate_gps`)**:
    - Four stages, each of which exists because it was once missing and something wrong was drawn on the map:
      - **Stage 0: Fix validity** (`engine/gps/reader.py`) — GGA's `gps_qual` (0 = no fix) and RMC's `status` ('V' = void) are read. Nothing read them until v1.0.0, and both sentences still carry a latitude and a course when they are saying the position is unusable. A receiver that *loses* lock keeps emitting them and overwrote the last good fix each time, which is where a parked vehicle got both a moving track and a heading.
      - **Stage 1: HDOP Quality Filter** — Rejects readings with HDOP > 5.0 (poor satellite geometry). HDOP of 0 ("not reported") is accepted, which is why Stage 0 matters: a receiver with no fix often reports no HDOP either.
@@ -35,7 +35,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
    - **OUI Vendor Lookup** (`engine/scanner/oui.py`): The BSSID is matched against Scapy's built-in `manufdb`, providing offline lookup for over 35,000+ IEEE MAC manufacturer assignments. Capable of detecting Randomized MACs.
    - **Timestamps**: `first_seen` and `last_seen` ISO timestamps are tracked per AP.
 5. **Data Pipeline**:
-   - WiFi results (BSSID, SSID, RSSI, Encryption, Vendor, Trend, Timestamps) and validated GPS coordinates are merged in `handler.py`.
+   - WiFi results (BSSID, SSID, RSSI, Encryption, Vendor, Trend, Timestamps) and validated GPS coordinates are merged in `engine/ipc/survey.py` (`_publish_aps`).
    - Python emits the `aps_batch` event to the Tauri frontend over stdout/stdin.
 6. **Location Estimators (`src/lib/localization.ts`)**:
    - Three methods, selectable in Settings → RF Tuning. All are regression-tested against simulated ground truth in `tests/localization.test.mjs` (`npm test`) — read that file before changing any of the maths.
@@ -154,7 +154,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
 1. **Trigger (`src/components/settings/BenchmarkCard.tsx`)**:
    - User clicks **"RUN BENCHMARK"**.
    - IPC payload `{"cmd": "run_benchmark"}` is sent.
-2. **Backend Execution (`handler.py`)**:
+2. **Backend Execution (`engine/ipc/hardware.py`)**:
    - Performs a Multi-Pass Sweep (e.g., 3 passes, 4 seconds each) across all 2.4GHz, 5GHz, and 6GHz channels to ensure it captures beacon frames from sleeping/hidden APs.
    - Heuristically determines the frequency/channel and retains only the *absolute highest RSSI* per BSSID seen across all passes.
 3. **Data Return**: 
@@ -199,7 +199,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
    - The Python engine (`ewac-engine.exe`) is spawned by Rust as a sidecar process.
 2. **Standard I/O JSON Protocol**:
    - React sends commands via `engineIPC.send()`: e.g., `{"cmd": "start_scan"}`.
-   - Every command is typed via the `EngineCommand` union in `src/types/engine.ts` for compile-time safety. The union and the `handlers` dict in `handler.py` currently hold the same **58** keys. (Nine of those handlers have no caller in the UI — see the known-gaps list in [ENGINEERING_LOG.md](ENGINEERING_LOG.md#known-gaps-stated-plainly).)
+   - Every command is typed via the `EngineCommand` union in `src/types/engine.ts` for compile-time safety. The union and the `handlers` dict in `engine/ipc/handler.py` currently hold the same **34** keys, and every one has a caller in the UI; `engine/tests/test_handler_routing.py` holds which method each reaches.
    - Rust forwards this to Python's `stdin`.
    - Python processes the command and emits data back via `stdout`: e.g., `{"event": "aps_batch", "payload": [...]}`.
    - **Auto-Reconnect**: If the sidecar crashes, the IPC layer automatically retries with exponential backoff, emitting `reconnecting`/`reconnected`/`reconnect_failed` events.

@@ -1,0 +1,250 @@
+"""
+The GPS loop, and the check every fix passes before it becomes a position:
+speed against the last good fix, and when to stop trusting that reference.
+
+Part of `IPCHandler` (`ipc/handler.py`), split out by subject: the dispatch
+table there routes to these methods by name.
+"""
+import math
+import time
+
+
+class GpsTrackMixin:
+    def _gps_loop(self):
+        """Background loop for reading Serial Port (see _wifi_loop on wrapping)."""
+        try:
+            self._gps_loop_inner()
+        except Exception as e:
+            self.emit("gps_error", {"message": f"GPS loop stopped: {e}"})
+
+    def _gps_loop_inner(self):
+        while self.scanning:
+             if self.simulating:
+                 # The vehicle actually moves, so the GPS trail on the map is a
+                 # route rather than a single dot. A stationary trail cannot
+                 # rehearse coverage, and localization needs the baseline that
+                 # only movement provides.
+                 if self.simulator is None:
+                     time.sleep(0.5)
+                     continue
+                 sim_fix = self.simulator.fix()
+                 valid_lat, valid_lon = self._validate_gps(
+                     sim_fix["latitude"], sim_fix["longitude"], sim_fix["hdop"]
+                 )
+                 if valid_lat is not None:
+                     self.emit("gps_update", {
+                         **sim_fix,
+                         "latitude": valid_lat,
+                         "longitude": valid_lon,
+                         "simulated": True,
+                     })
+                 time.sleep(1)
+                 continue
+
+             # Hardware Mode
+             if not self.gps.is_connected():
+                 # Don't spam errors, just wait
+                 time.sleep(2)
+                 continue
+                 
+             # A receiver that stopped sending does not report an error — the
+             # serial handle stays open, so is_connected() above is still true.
+             # Say it once per transition rather than every loop, and say it
+             # plainly: a silent GPS is why a whole drive can end up pinned to
+             # one coordinate.
+             if self.gps.is_stale():
+                 if not getattr(self, "_gps_stale_reported", False):
+                     self._gps_stale_reported = True
+                     age = round(self.gps.fix_age_seconds(), 1)
+                     self.emit("gps_error", {
+                         "message": (
+                             f"No GPS fix for {age}s — the receiver has stopped sending. "
+                             "Access points found from now on will be recorded with no position "
+                             "rather than with the last known one."
+                         ),
+                         "stale": True,
+                         "fix_age_seconds": age,
+                     })
+             elif getattr(self, "_gps_stale_reported", False):
+                 self._gps_stale_reported = False
+                 self.emit("gps_error", {
+                     "message": "GPS fix recovered.",
+                     "stale": False,
+                     "recovered": True,
+                 })
+
+             if self.gps.update(): # Returns True if new NMEA was parsed
+                 fix = self.gps.get_position()
+                 if fix:
+                     # Apply quality + outlier detection to GPS trail too
+                     hdop = fix.get('hdop')
+                     valid_lat, valid_lon = self._validate_gps(
+                         fix.get('latitude'), fix.get('longitude'), hdop
+                     )
+                     if valid_lat is not None:
+                         self.emit("gps_update", {
+                             **fix,
+                             "latitude": valid_lat,
+                             "longitude": valid_lon,
+                         })
+             else:
+                 time.sleep(0.1) # Small sleep to prevent CPU hogging if no data
+
+    @staticmethod
+    def _haversine(lat1, lon1, lat2, lon2) -> float:
+        """Calculate distance in meters between two GPS coordinates."""
+        R = 6371000  # Earth radius in meters
+        phi1 = math.radians(lat1)
+        phi2 = math.radians(lat2)
+        dphi = math.radians(lat2 - lat1)
+        dlam = math.radians(lon2 - lon1)
+        
+        a = math.sin(dphi / 2) ** 2 + \
+            math.cos(phi1) * math.cos(phi2) * math.sin(dlam / 2) ** 2
+        return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+    #: Consecutive rejected fixes after which the stored reference is rebuilt
+    #: rather than trusted. At roughly one fix a second this is a few seconds of
+    #: refusals -- long enough that a single bad reading cannot move the baseline,
+    #: short enough that a survey is not lost to one stale reference.
+    _GPS_REJECTS_BEFORE_REBASELINE = 20
+
+    def _reset_gps_baseline(self, lat=None, lon=None, when=None):
+        """
+        Forget the stored reference position, optionally seeding a new one.
+
+        Called with no arguments at the start of every scan, because a new run is
+        a new baseline: the rig may have been driven to another city, or the
+        previous run may have been the simulator, whose origin is hard-coded to
+        Bangkok. Called with a fix from `_validate_gps` when a long run of
+        rejections has shown the stored reference to be the thing that is wrong.
+
+        Assumes the caller holds `_gps_state_lock`, or that no scan is running.
+        """
+        self._last_valid_lat = lat
+        self._last_valid_lon = lon
+        self._last_valid_time = when if lat is not None else None
+        self._gps_rejects = 0
+        self._gps_reject_reported = False
+
+    def _validate_gps(self, lat, lon, hdop=0):
+        """Validate GPS reading against quality and outlier detection.
+        
+        Returns (lat, lon) if valid, (None, None) if rejected.
+        Two-stage validation:
+          1. HDOP Quality: reject readings with HDOP > 5.0 (poor satellite geometry)
+          2. Speed Check: reject readings implying > 200 km/h movement
+
+        Called from two threads — the Wi-Fi scan loop and the GPS loop — so the
+        whole comparison runs under a lock. The three `_last_valid_*` fields are
+        one value, not three: reading a latitude from one fix against a longitude
+        and a timestamp from another produces a meaningless distance, and the
+        consequence is silent either way (a good fix discarded as a jump, so the
+        AP is recorded with no position, or a real jump waved through).
+        """
+        if lat is None or lon is None:
+            return None, None
+
+        # Stage 1: HDOP Quality Filter
+        # HDOP = Horizontal Dilution of Precision (lower = better)
+        #   <1: Ideal  |  1-2: Excellent  |  2-5: Good  |  >5: Reject
+        #
+        # None, and 0, both mean "not reported" — accept, because some receivers
+        # do not state it and refusing every fix from those would discard the whole
+        # survey. None is the honest absence: `gps/reader.py` writes `hdop` only in
+        # the GGA branch, and an RMC-only receiver used to leave the key missing,
+        # which the caller read as `.get('hdop', 0)` — a measured, ideal zero. So
+        # this gate could never fire for such a receiver, and the engine reported a
+        # quality it had never measured.
+        if hdop is not None and hdop > 5.0:
+            return None, None
+
+        now = time.time()
+
+        with self._gps_state_lock:
+            # First valid reading: accept and initialize tracking
+            if self._last_valid_lat is None:
+                self._last_valid_lat = lat
+                self._last_valid_lon = lon
+                self._last_valid_time = now
+                return lat, lon
+
+            # Stage 2: Speed-based Outlier Detection
+            time_diff = now - self._last_valid_time
+            if time_diff < 0.1:  # Avoid division by near-zero
+                return lat, lon  # Accept if timestamps are too close
+
+            distance = self._haversine(
+                self._last_valid_lat, self._last_valid_lon, lat, lon
+            )
+            implied_speed = distance / time_diff  # m/s
+
+            if implied_speed > self._max_speed_ms:
+                # GPS JUMP DETECTED. Reject the reading, but count the run.
+                #
+                # This used to be an unqualified `return None, None`, and the
+                # baseline was never refreshed or reset anywhere: the three fields
+                # were written in __init__ and here, and nothing in
+                # _handle_start_scan, _handle_stop_scan or _handle_purge_data
+                # touched them. So one wrong baseline voided positioning for the
+                # rest of the process.
+                #
+                # It was reachable from the UI in two clicks. The simulator's
+                # origin is hard-coded to Bangkok, so a rehearsal followed by a
+                # real scan anywhere else left the simulated coordinate as the
+                # baseline, and every true fix implied an impossible speed. The
+                # field version is a receiver's first post-cold-start fix landing
+                # at a stale almanac position.
+                #
+                # The operator saw nothing at all: no event was emitted here,
+                # _handle_status still reported gps_locked via has_fix(), and
+                # gps_update simply never fired, so a whole drive produced access
+                # points with latitude None and no explanation.
+                #
+                # A long run of rejections is now taken as evidence about the
+                # baseline rather than about the fixes. After
+                # _GPS_REJECTS_BEFORE_REBASELINE consecutive refusals the receiver
+                # is believed and the baseline is rebuilt from the current fix,
+                # which is also the honest reading: one reading disagreeing with
+                # the baseline is suspect, twenty consecutive ones mean the
+                # baseline is.
+                self._gps_rejects += 1
+
+                if not self._gps_reject_reported:
+                    self._gps_reject_reported = True
+                    self.emit("gps_error", {
+                        "message": (
+                            f"GPS fixes are being rejected as impossible jumps: this one implies "
+                            f"{implied_speed * 3.6:.0f} km/h from the last accepted position. "
+                            "Access points found now are recorded with no position. If the rig "
+                            "was moved, or a simulated survey ran before this one, the reference "
+                            "position is stale and will be rebuilt automatically."
+                        ),
+                        "implied_speed_kmh": round(implied_speed * 3.6, 1),
+                        "rejected_lat": lat,
+                        "rejected_lon": lon,
+                    })
+
+                if self._gps_rejects >= self._GPS_REJECTS_BEFORE_REBASELINE:
+                    self._reset_gps_baseline(lat, lon, now)
+                    self.emit("gps_error", {
+                        "message": (
+                            f"{self._gps_rejects} consecutive GPS fixes disagreed with the stored "
+                            "reference position, so the reference has been rebuilt from the "
+                            "current fix. Positions are being recorded again. Access points found "
+                            "while this was happening have no position and are reported as "
+                            "unresolved."
+                        ),
+                        "rebaselined": True,
+                    })
+                    return lat, lon
+
+                return None, None
+
+            # Valid reading: update tracking state
+            self._gps_rejects = 0
+            self._gps_reject_reported = False
+            self._last_valid_lat = lat
+            self._last_valid_lon = lon
+            self._last_valid_time = now
+            return lat, lon

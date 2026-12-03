@@ -1,0 +1,182 @@
+"""
+The LAN audit commands: the sweep, and the inspections run on what it found
+(vulnerability scan, SMB, web exposure, passive discovery, traceroute, VLAN,
+TLS).
+
+Part of `IPCHandler` (`ipc/handler.py`), split out by subject: the dispatch
+table there routes to these methods by name.
+"""
+import logging
+
+logger = logging.getLogger('ewac.ipc')
+
+
+class LanAuditMixin:
+    def _handle_start_intrusion(self, data):
+        """
+        Start a LAN sweep over the subnets the operator chose.
+
+        The subnet list is passed through rather than rediscovered, so the
+        operator's selection is what gets swept. `check_default_credentials`
+        opts a DEEP sweep into trying a short list of factory-default logins;
+        it is off unless the operator turns it on, because it is the one part
+        of a sweep that authenticates to somebody else's machine.
+        """
+        scan_mode = data.get("scan_mode", "QUICK")
+
+        subnets = data.get("subnets") or self.lan.get_all_subnets()
+        if not subnets:
+            self.emit("intrusion_error", {"message": "No local subnet detected — nothing to sweep."})
+            self.emit("intrusion_complete", {"aborted": True, "host_count": 0})
+            return
+
+        self.lan.start(
+            target_cidr=subnets[0],
+            extra_subnets=subnets[1:],
+            scan_mode=scan_mode,
+            # Strictly a JSON true: a string such as "false" must not opt in.
+            check_default_credentials=data.get("check_default_credentials") is True,
+        )
+
+    def _handle_stop_intrusion(self, data):
+        self.lan.stop()
+
+    def _handle_start_vuln_scan(self, data):
+        target_ip = data.get("target_ip")
+        open_ports = data.get("open_ports", [])
+        if not target_ip:
+            self.emit("vuln_scan_completed", {"target": None, "findings": [],
+                                              "error": "Missing target_ip"})
+            return
+        # The LAN scanner reports open ports as {"port": n, "service": s} dicts
+        # while the vuln engine compares against bare ints, so normalize here
+        # rather than letting every check silently fail to match.
+        self.vuln_engine.start_scan(target_ip, self._normalize_ports(open_ports))
+
+    @staticmethod
+    def _normalize_ports(open_ports):
+        normalized = []
+        for entry in open_ports or []:
+            if isinstance(entry, dict):
+                value = entry.get("port")
+            else:
+                value = entry
+            try:
+                normalized.append(int(value))
+            except (TypeError, ValueError):
+                continue
+        return normalized
+
+    def _handle_start_smb_enum(self, data):
+        target_ip = data.get("target_ip")
+        # A port outside 1..65535 raises OverflowError inside socket.connect,
+        # on a worker thread, where it becomes a scan that never reports.
+        port = self._bounded_int(data.get("port"), 445, 1, 65535)
+        if not target_ip:
+            self.emit("smb_enum_error", {"message": "Missing target_ip"})
+            return
+        self.smb_enum.start_enum(target_ip, port)
+
+    def _handle_start_web_exposure(self, data):
+        target_ip = data.get("target_ip")
+        # Validated, not clamped: the port is interpolated into the URLs requested.
+        port = self._port_or_none(data.get("port"))
+        is_https = data.get("is_https")
+        if not target_ip or not port:
+            self.emit("web_exposure_error", {
+                "target": target_ip,
+                "message": "A target IP and a TCP port between 1 and 65535 are required.",
+            })
+            return
+        self.web_exposure.start(target_ip, port, None if is_https is None else bool(is_https))
+
+    def _handle_stop_web_exposure(self, data):
+        self.web_exposure.stop(data.get("target_ip"))
+
+    def _handle_start_passive(self, data):
+        interface = data.get("interface")
+        duration = data.get("duration")  # None = unlimited
+        self.passive.start(interface=interface, duration=duration)
+
+    def _handle_stop_passive(self, data):
+        self.passive.stop()
+
+    def _handle_get_passive_summary(self, data):
+        summary = self.passive.get_summary()
+        # The live feed is rate limited per host, so it says how much it held
+        # back. Otherwise a quiet feed on a busy link reads as a quiet network.
+        self.emit("passive_summary", {
+            "hosts": summary,
+            "total": len(summary),
+            "feed": self.passive.get_feed_stats(),
+        })
+
+    def _handle_start_traceroute(self, data):
+        target_ip = data.get("target_ip")
+        # 30 hops is the platform default and 64 is the protocol's ceiling;
+        # beyond that the extra hops cannot exist, they only extend the timeout.
+        max_hops = self._bounded_int(data.get("max_hops"), 30, 1, 64)
+        timeout = self._bounded_int(data.get("timeout"), 2, 1, 10)
+        if not target_ip:
+            self.emit("traceroute_error", {"message": "Missing target_ip"})
+            return
+        # An argument that begins with '-' is read by tracert as an option, not
+        # as a destination. There is no shell here, so this is the residual
+        # injection surface and it is closed at the boundary.
+        if str(target_ip).startswith("-"):
+            self.emit("traceroute_error", {"message": "Invalid target_ip"})
+            return
+        self.traceroute.start_traceroute(target_ip, max_hops, timeout)
+
+    def _handle_stop_traceroute(self, data):
+        """Kill a running traceroute. It is a single blocking subprocess."""
+        self.traceroute.stop()
+
+    def _handle_start_vlan_detect(self, data):
+        subnets = data.get("subnets", [])
+        arp_cache = data.get("arp_cache")
+        if not subnets:
+            # Auto-detect subnets from LAN scanner
+            subnets = self.lan.get_all_subnets()
+        if not subnets:
+            self.emit("vlan_scan_completed", {
+                "subnets_analyzed": 0,
+                "vlan_map": [],
+                "findings": [{"type": "error", "severity": "INFO", "message": "No subnets detected"}]
+            })
+            return
+        # Use LAN scanner's ARP cache if available
+        if not arp_cache and hasattr(self.lan, 'arp_cache'):
+            arp_cache = self.lan.arp_cache
+        self.vlan_detector.start_detection(subnets, arp_cache)
+
+    def _handle_start_deep_ssl_scan(self, data):
+        target_ip = data.get("target_ip")
+        port = self._bounded_int(data.get("port"), 443, 1, 65535)
+        if not target_ip:
+            self.emit("ssl_scan_error", {"message": "Missing target_ip"})
+            return
+        import threading
+
+        def run():
+            # The thread body had no try/except at all. `deep_ssl_scan` parses
+            # certificate structures from a remote host, so a malformed
+            # issuer/subject RDN is enough to raise — and then
+            # `deep_ssl_scan_completed` never fires and the panel waits
+            # indefinitely with no error anywhere. Compare `_handle_run_gpr`,
+            # which was already guarded; this is the same shape.
+            try:
+                from scanner.ssl_check import deep_ssl_scan
+                result = deep_ssl_scan(target_ip, port)
+                self.emit("deep_ssl_scan_completed", {
+                    "target": target_ip, "port": port, **result
+                })
+            except Exception as e:
+                logger.exception("deep SSL scan failed for %s:%s", target_ip, port)
+                self.emit("ssl_scan_error", {
+                    "target": target_ip,
+                    "port": port,
+                    "message": f"The TLS inspection could not complete: {type(e).__name__}: {e}",
+                })
+
+        threading.Thread(target=run, daemon=True).start()
