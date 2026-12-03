@@ -12,3 +12,5 @@
  * stylesheet, for four helpers and one constant.
  */
 export * from '../../src/lib/mapUncertainty';
+export * from '../../src/lib/map/featureDiff';
+export * from '../../src/lib/map/spread';

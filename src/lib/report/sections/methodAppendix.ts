@@ -36,8 +36,8 @@ import type { PdfLayout } from '../layout';
 export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void {
   const { doc, tocEntries, fit, sectionHeading, paragraph, callout } = layout;
   const {
-    activeScope, allSimulated, anySimulated, appVersion, capabilities, cveData,
-    engineMethodology, engineVersion, evidenceRows, evilTwinMethod, gatedCommands, methodology,
+    allSimulated, anySimulated, appVersion, capabilities, cveData,
+    engineMethodology, engineVersion, evilTwinMethod, methodology,
     reportsArray, simulatedReports,
   } = data;
 
@@ -62,11 +62,6 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
       ['Engine version', ascii(engineVersion || 'engine not reachable at export time')],
       ['Engine platform', ascii(engineMethodology?.platform || 'not reported')],
       ['Risk rule set', `${methodology.id} version ${methodology.version}`],
-      // Named explicitly so a reader can see the boundary's shape rather than
-      // inferring it from the word "offensive".
-      ['Scope-gated commands', gatedCommands.length > 0
-        ? ascii(gatedCommands.join(', '))
-        : 'engine not reachable at export time; the gated set could not be read'],
       ['Rogue-AP rule set', evilTwinMethod?.name
         ? ascii(`${evilTwinMethod.name} version ${evilTwinMethod.version ?? '?'}`)
         : 'engine not reachable at export time; the rogue-AP verdicts above were read from the archived observations'],
@@ -426,6 +421,26 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
         ),
         [254, 252, 232], [234, 179, 8], [161, 98, 7]
       );
+    } else if (Array.isArray(caps.unconfirmed_features) && caps.unconfirmed_features.length > 0) {
+      /*
+        Not "every capability was available". A feature that could start but
+        whose precondition was never verified is a limitation of the same kind,
+        and the sentence below used to be printed above a paragraph saying
+        monitor mode was unknown.
+      */
+      const features = caps.features && typeof caps.features === 'object' ? caps.features : {};
+      appY = paragraph(
+        ascii(
+          'No 802.11 capability was blocked on this rig, but the following could run without their precondition being confirmed: '
+          + caps.unconfirmed_features.map((name: string) => {
+            const requires = features[name]?.requires;
+            return `${name}${requires ? ` (requires ${requires})` : ''}`;
+          }).join('; ')
+          + '. A result from these that found nothing is reported as inconclusive, not as a clean result.'
+        ),
+        appY, { size: 8.5, color: [161, 98, 7] }
+      );
+      appY += 3;
     } else {
       appY = paragraph(
         'Every 802.11 capability this build probes for was available on this rig, so no finding in this document is limited by adapter capability.',
@@ -436,7 +451,7 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
 
     if (monitorSupported === null || monitorSupported === undefined) {
       appY = paragraph(
-        ascii(`Monitor-mode support could not be determined on this platform${caps.monitor_mode?.reason ? ` (${caps.monitor_mode.reason})` : ''}, and is reported as unknown rather than guessed. Anything that depends on frame capture - handshake capture, PMKID capture, client association observation - may therefore have been silently unable to run.`),
+        ascii(`Monitor-mode support could not be determined on this platform${caps.monitor_mode?.reason ? ` (${caps.monitor_mode.reason})` : ''}, and is reported as unknown rather than guessed. The WPS scan is the one check here that depends on it: it reads beacon frames, and without monitor mode it is reported inconclusive rather than as an absence of WPS.`),
         appY, { size: 8.5, color: [161, 98, 7] }
       );
       appY += 3;
@@ -460,21 +475,13 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
 
   const notCovered: string[] = [
     ...methodology.limitations,
-    evidenceRows.length > 0
-      ? ascii(`No passphrase was cracked and no encrypted traffic was decrypted as part of producing this document; where a handshake or PMKID was captured, that is recorded as evidence and not as a compromise. The ${evidenceRows.length} artifact(s) behind that statement are listed with their SHA-256 digests in the evidence register.`)
-      : 'No passphrase was cracked and no encrypted traffic was decrypted as part of producing this document. No capture artifact is recorded against this installation either, so nothing in this document rests on one.',
+    'No passphrase was cracked, no traffic was intercepted and no network was disrupted to produce this document. This tool surveys and inspects; it does not attack.',
+    'The only authentication attempted is the default credential check, and only when it was switched on for a DEEP sweep: a short list of factory logins against SSH, FTP and HTTP Basic auth. A sweep run without it says nothing about default credentials.',
     'Wired infrastructure, cloud services, physical security, social engineering and application-layer testing were all out of scope.',
-    'Client devices were observed passively only. Probe requests indicate presence; they are not evidence of a connection, and a randomised MAC address is not a stable device identity.',
     'Anything outside the surveyed area and the observation window was not assessed. See the survey coverage section for the extent that was.',
     'Access points that were switched off, out of range, or not beaconing during the survey do not appear anywhere in this document.',
     'Severity here is a property of what is observable over the radio and the network. It does not account for the value of the asset behind an access point, nor for compensating controls that are invisible from outside.',
-    // The boundary's shape, stated plainly. A reader who assumes the scope
-    // gated everything would draw a stronger conclusion from the audit trail
-    // than it supports.
-    gatedCommands.length > 0
-      ? `The engagement scope is enforced on the commands that can disrupt a network, authenticate against it, or intercept its traffic — in this build: ${gatedCommands.join(', ')}. Reconnaissance and capture commands (port sweeps, service inspection, SMB and TLS enumeration, traceroute, directory enumeration, handshake and PMKID capture) are not gated, so the audit trail does not record an authorization decision for them. They still emit packets. Read the audit trail as evidence about the gated set, not as a complete log of everything the tool did.`
-      : 'The engine was not reachable at export time, so this document cannot state which commands the engagement scope was enforced on. Do not read the audit trail as covering every command until that is established.',
-    'Passive observation is not restricted by the engagement scope at all, and findings are not filtered by it. An access point belonging to a neighbouring tenant can therefore appear in this report. Nothing in this document marks a finding as in or out of scope; the authorized-target list above is what the scope covered, not a statement about which findings fall inside it.',
+    'Findings are not filtered by ownership. Wi-Fi observation is passive and sees every access point in range, so a neighbouring organisation’s access point can appear in this report; confirm which assets are yours before acting on a finding.',
   ];
   if (anySimulated) {
     notCovered.unshift(
@@ -482,9 +489,6 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
         ? 'Every operation in this report came from the hardware simulator. Nothing in it is field-verified and nothing in it evidences real exposure.'
         : `${simulatedReports.length} of the ${reportsArray.length} operations in this report came from the hardware simulator and are not field-verified.`
     );
-  }
-  if (!activeScope) {
-    notCovered.unshift('No engagement scope record existed at export time, so this document carries no authorization evidence of its own.');
   }
   for (const item of notCovered) {
     appY = paragraph(ascii(`- ${item}`), appY, { size: 8.5, color: [80, 80, 80] });

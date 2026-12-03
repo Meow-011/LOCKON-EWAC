@@ -73,7 +73,7 @@ async function openHost(ip: string) {
  * which is a confusing way to be told the right thing.
  */
 async function openModules() {
-  await userEvent.click(await screen.findByRole('button', { name: /OFFENSIVE MODULES & ACTIONS/i }));
+  await userEvent.click(await screen.findByRole('button', { name: /INSPECTION & ACTIONS/i }));
 }
 
 async function startTlsScan() {

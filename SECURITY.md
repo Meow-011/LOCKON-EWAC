@@ -43,13 +43,17 @@ and a confident wrong answer does more damage than a crash.
 
 ## What this tool is for
 
-LOCKON EWAC is for surveying networks **you own or have written authorisation to
-assess.** That is enforced, not merely requested: the engine refuses every gated
-command until an engagement scope is defined and active, and it records each
-refusal in an audit trail that the report prints.
+LOCKON EWAC is for surveying networks **you own or are permitted to assess** —
+typically an organisation auditing its own Wi-Fi and LAN. Since v2.0 it contains
+no attack capability: deauthentication, interception, brute force, spraying,
+handshake capture and cracking were removed from the engine, not hidden in the
+interface. What it still does actively is ordinary audit traffic — a port sweep,
+banner reads, TLS handshakes, requests for files a web server should not serve,
+and, only when the operator ticks it for a DEEP sweep, a short list of factory
+default logins.
 
-Using it against networks you have no authorisation for is likely a criminal
-offence in most jurisdictions, regardless of intent.
+Even that is unwelcome on a network that is not yours, and may be unlawful
+where you are.
 
 ## Known security posture
 
@@ -59,15 +63,18 @@ None of them is secret, and all are documented in more detail in
 
 | Area | Position |
 |---|---|
-| **Credential vault** | Secrets are encrypted at rest with AES-256-GCM, key derived from an operator passphrase via PBKDF2-SHA256 at 600,000 iterations. The key is held **in memory while the vault is unlocked**, so anything that can read this process's memory can read it. There is **no recovery** — a forgotten passphrase means the credentials are gone. |
-| **Renderer privileges** | The renderer holds `sql:allow-execute` and `shell:allow-spawn`. A Content-Security-Policy is set and covers exactly the origins the app uses; `npm run test:csp:release` exercises the shipped policy over the DevTools Protocol. There is no `dangerouslySetInnerHTML`, `innerHTML`, `eval` or `new Function` anywhere in `src/`. |
+| **Secrets** | v2.0 stores none. The credential vault and the tables it guarded are dropped by migration 020, and the free pages they occupied are reclaimed once (VACUUM plus a WAL checkpoint) so the old rows do not survive in the file. An accepted default login is recorded by account name and service; the web exposure check names an `.env`'s keys, never its values. |
+| **Renderer privileges** | The renderer holds `sql:allow-execute` and **no shell permission**. The engine is started, fed and stopped by the Rust host (`src-tauri/src/engine.rs`) with a fixed working directory, so the page cannot launch a process or choose what the engine runs with. A navigation guard keeps the window on the application, and the Content-Security-Policy covers exactly the origins the app uses, with `form-action 'none'` and `worker-src 'self'` (MapLibre v6 loads its worker as a same-origin file, so `blob:` is no longer allowed); `npm run test:csp:release` exercises the shipped policy over the DevTools Protocol. There is no `dangerouslySetInnerHTML`, `innerHTML`, `eval` or `new Function` anywhere in `src/`. |
+| **Joining a network** | CONNECT & AUDIT takes the network's passphrase from the operator. It is sent to the engine once, written into a Windows Wi-Fi profile through a file in a private temp directory that is deleted immediately, and then held by Windows (DPAPI-protected) under a `LOCKON-AUDIT-` profile set to connect manually. It is not stored by the app, logged, or echoed in any event or error -- an engine exception reports only its type, and a malformed input line has secret-looking values withheld before it is shown. FORGET deletes only profiles with that prefix. |
+| **Child processes** | The engine runs Windows tools (`netsh`, `arp`, `ipconfig`, `tracert`, `ping`) by their System32 path, never by bare name, and sets `NoDefaultCurrentDirectoryInExePath`, so a file planted in the working directory is not run in their place. |
 | **Installer signing** | The installer is **not signed**. SmartScreen will warn "Unknown publisher". The only fix is a code-signing certificate; the directives are staged in `installer/lockon-ewac.iss` ready to enable. |
 | **Attacker-controlled input** | SSIDs, hostnames and service banners are attacker-chosen strings and are rendered throughout. They are treated as data: `xmlEscape` for KML, RFC 4180 quoting plus formula-injection neutralisation for CSV. |
-| **Data at rest** | Survey database and vault: `%APPDATA%\com.lockon.ewac\ewac.db`. Logs, evidence, CVE snapshot and uploaded wordlists: `%LOCALAPPDATA%\LOCKON-EWAC\`. Nothing is sent anywhere — there is no telemetry and no cloud component. **An uninstall leaves all of it**, deliberately, and says so. |
+| **Data at rest** | Survey database: `%APPDATA%\com.lockon.ewac\ewac.db`. Logs and the CVE snapshot: `%LOCALAPPDATA%\LOCKON-EWAC\`. Nothing is sent anywhere — there is no telemetry and no cloud component. **An uninstall leaves all of it**, deliberately, and says so. |
 
 ## Supported versions
 
 | Version | Supported |
 |---|---|
-| 1.0.x | Yes |
+| 2.0.x | Yes |
+| 1.0.x | No — upgrade. It contains the removed offensive modules, and its renderer can spawn processes |
 | < 1.0 | No — upgrade |

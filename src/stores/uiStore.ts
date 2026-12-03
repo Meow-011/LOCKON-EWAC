@@ -20,7 +20,6 @@ interface UIState {
   selectedBssid: string | null;
   egoVehicle: string;
   showMissionArchive: boolean;
-  capturedPcapFile: string | null;
 
   // Actions
   toggleSidebar: () => void;
@@ -31,7 +30,6 @@ interface UIState {
   setSelectedBssid: (bssid: string | null) => void;
   setEgoVehicle: (vehicle: string) => void;
   setShowMissionArchive: (show: boolean) => void;
-  setCapturedPcapFile: (file: string | null) => void;
 }
 
 export const useUIStore = create<UIState>()(
@@ -43,7 +41,6 @@ export const useUIStore = create<UIState>()(
       selectedBssid: null,
       egoVehicle: 'car1.svg',
       showMissionArchive: false,
-      capturedPcapFile: null,
 
       toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
       toggleDashboardFocus: (panel) =>
@@ -53,7 +50,6 @@ export const useUIStore = create<UIState>()(
       setSelectedBssid: (bssid) => set({ selectedBssid: bssid }),
       setEgoVehicle: (vehicle) => set({ egoVehicle: vehicle }),
       setShowMissionArchive: (show) => set({ showMissionArchive: show }),
-      setCapturedPcapFile: (file) => set({ capturedPcapFile: file }),
     }),
     {
       name: 'lockon-uistore-storage',

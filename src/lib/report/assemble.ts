@@ -20,24 +20,14 @@
  * output: same 101 text streams, same 16,129 strings, page for page.
  *
  * **Every read here is allowed to fail without taking the export down.** A
- * report that cannot be produced because the audit table is locked is worse than
- * one that prints "the audit trail could not be read" — so each block records
+ * report that cannot be produced because the findings table is locked is worse
+ * than one that prints "the findings history could not be read" — so each block records
  * its own error string and the document states it. Do not turn these into
  * throws; the section that renders each one knows how to say "unavailable", and
  * silence would be the only unacceptable outcome.
  */
 import { type Report as IntelReport } from '../../stores/reportStore';
 import { useEngineStore } from '../../stores/engineStore';
-import { revealArchivedCredentials } from '../credentialDB';
-import {
-  getActiveScope,
-  getAuditCount,
-  getAuditLog,
-  getAuditLogForScope,
-  getAuditSummary,
-  type AuditRow,
-  type EngagementScopeWithTargets,
-} from '../scopeDB';
 import {
   assessAccessPoint,
   describeMethodology,
@@ -49,20 +39,13 @@ import {
 } from '../riskEngine';
 import {
   compareToBaseline,
-  getClientSummary,
-  getClientsForBssid,
-  getEvidence,
   getFindings,
-  type ClientRow,
-  type EvidenceRow,
   type RetestDelta,
 } from '../findingsDB';
 import { computeAndStoreCoverage, getCoverage, type CoverageRow } from '../coverageDB';
 import {
-  AUDIT_ROWS_IN_PDF,
   apsOf,
   assessReport,
-  credentialsOf,
   errText,
   fetchEngineMethodology,
   hostsOf,
@@ -76,7 +59,7 @@ import {
   type RogueIndicator,
 } from './archive';
 
-/** One rogue/evil-twin access point, with the clients seen on it. */
+/** One rogue/evil-twin access point. */
 export interface RogueEntry {
   report: IntelReport;
   ap: any;
@@ -86,7 +69,6 @@ export interface RogueEntry {
   indicators: RogueIndicator[];
   severity: Severity;
   confidence: Confidence | null;
-  clients: ClientRow[];
 }
 
 export interface WpsEntry {
@@ -123,70 +105,34 @@ export interface ReportData {
   allSimulated: boolean;
   isMixedProvenance: boolean;
 
-  // Authorization and the scope gate's trail
-  activeScope: EngagementScopeWithTargets | null;
-  scopeReadError: string | null;
-  auditRows: AuditRow[];
-  auditTotal: number;
-  auditAllowed: number;
-  auditBlocked: number;
-  auditGlobal: { allowed: number; blocked: number } | null;
-  auditReadError: string | null;
-  auditTruncated: boolean;
-
   // One rule set, one set of numbers
   assessed: { report: IntelReport; findings: Finding[]; summary: ReturnType<typeof summarise> }[];
   allFindings: Finding[];
   overall: ReturnType<typeof summarise>;
   totalAPs: number;
   totalNodes: number;
-  allCredentials: any[];
   worstFor: ReturnType<typeof worstBySubject>;
   findingStatus: Map<string, string>;
   findingsDbError: string | null;
 
-  // Rogue / WPS / clients
+  // Rogue / WPS
   rogueEntries: RogueEntry[];
   wpsEntries: WpsEntry[];
-  clientTotals: { total: number; randomized: number; associated: number; probe_only: number } | null;
-  clientReadError: string | null;
-
-  // Evidence register
-  evidenceRows: EvidenceRow[];
-  evidenceReadError: string | null;
 
   // Survey coverage
   coverageSections: CoverageSection[];
 
   // Method appendix
   methodology: ReturnType<typeof describeMethodology>;
-  /*
-    The engine's own answer to `get_methodology`, kept whole.
-
-    Two sections read fields off it that nothing else needs — the engine's
-    platform string, and `scope.gated_commands`, which is the authoritative list
-    of commands the gate actually covers. The report has to generate its claim
-    about refusals from that list rather than asserting a blanket one: the gated
-    set is deliberately narrower than "every command that emits a packet", and
-    the document used to overstate it.
-
-    `null` when the engine did not answer, which the sections say out loud.
-  */
+  /** The engine's own answer to `get_methodology`, or null when it did not answer. */
   engineMethodology: EngineMethodology | null;
-  /*
-    The commands the scope gate actually covers, as the engine reports them.
-
-    Read by two sections — the authorization record and the method appendix —
-    and they have to agree, because one states the claim and the other states
-    the basis for it. Empty when the engine did not answer, and both sections
-    say so rather than asserting a blanket refusal the gate does not make.
-  */
-  gatedCommands: string[];
   cveData: EngineMethodology['cve_data'] | null;
   capabilities: Record<string, any> | null;
   evilTwinMethod: NonNullable<EngineMethodology['evil_twin']> | null;
   appVersion: string | undefined;
   engineVersion: string | null;
+  /** Settings → Report: who prepared this assessment, or null when not set. */
+  preparedBy: string | null;
 
   // Retest
   retest: RetestDelta | null;
@@ -206,46 +152,6 @@ export async function assembleReportData(
   const allSimulated = anySimulated && fieldReports.length === 0;
   const isMixedProvenance = anySimulated && fieldReports.length > 0;
 
-  // ── Authorization record + scope-gate audit trail ──
-  let activeScope: EngagementScopeWithTargets | null = null;
-  let scopeReadError: string | null = null;
-  try {
-    activeScope = await getActiveScope();
-  } catch (err) {
-    scopeReadError = errText(err);
-  }
-
-  let auditRows: AuditRow[] = [];
-  let auditTotal = 0;
-  let auditAllowed = 0;
-  let auditBlocked = 0;
-  let auditGlobal: { allowed: number; blocked: number } | null = null;
-  let auditReadError: string | null = null;
-  try {
-    // Scope-specific when an authorization record exists, otherwise the most
-    // recent archive-wide events so an unscoped export still shows its trail.
-    const all = activeScope
-      ? await getAuditLogForScope(activeScope.id)
-      : await getAuditLog(5000);
-    auditTotal = all.length;
-    auditAllowed = all.filter(r => r.decision === 'ALLOWED').length;
-    auditBlocked = all.filter(r => r.decision === 'BLOCKED').length;
-    auditRows = [...all]
-      .sort((a, b) => (a.ts === b.ts ? b.id - a.id : (a.ts < b.ts ? 1 : -1)))
-      .slice(0, AUDIT_ROWS_IN_PDF);
-    auditGlobal = await getAuditSummary();
-    // Both fetches are capped, so the stated total comes from a COUNT() — a
-    // truncation notice that understates the true total is worse than none.
-    auditTotal = await getAuditCount(activeScope?.id);
-    if (!activeScope) {
-      auditAllowed = auditGlobal.allowed;
-      auditBlocked = auditGlobal.blocked;
-    }
-  } catch (err) {
-    auditReadError = errText(err);
-  }
-  const auditTruncated = auditTotal > auditRows.length;
-
   // ── One rule set, one set of numbers ──────────────────────────────────────
   //
   // Everything severity-shaped in this document is derived here and nowhere
@@ -255,7 +161,6 @@ export async function assembleReportData(
   // headline and printed as [LOW] in the table below it.
   let totalAPs = 0;
   let totalNodes = 0;
-  const allCredentials: any[] = [];
   /** Per-archive assessment, reused by every section below. */
   const assessed = reportsArray.map(r => {
     const findings = assessReport(r);
@@ -323,16 +228,8 @@ export async function assembleReportData(
         seenHostIps.add(id);
         totalNodes++;
       }
-      allCredentials.push(...credentialsOf(r));
     }
   });
-
-  // Snapshots carry secrets sealed, so they are decrypted here — once, at
-  // export, under the key the operator unlocked. An archive written before the
-  // vault existed carries cleartext and passes straight through.
-  const revealedCredentials = await revealArchivedCredentials(allCredentials);
-  allCredentials.length = 0;
-  allCredentials.push(...revealedCredentials);
 
   /**
    * Worst severity per subject id, for the per-row label in the telemetry
@@ -356,10 +253,9 @@ export async function assembleReportData(
     findingsDbError = errText(err);
   }
 
-  // ── Rogue / evil twin, WPS and their associated stations ─────────────────
+  // ── Rogue / evil twin and WPS ─────────────────────────────────────────────
   const rogueEntries: RogueEntry[] = [];
   const wpsEntries: WpsEntry[] = [];
-  let clientReadError: string | null = null;
 
   // One device, one row. Both of these tables state a count in prose — "N
   // access point(s) advertise WPS", "N access point(s) carry rogue-AP
@@ -388,20 +284,11 @@ export async function assembleReportData(
       const { verdict, indicators, heuristicOnly } = rogueVerdictOf(ap);
       if (!verdict || verdict === 'CLEAR') continue;
       const rogueFinding = findings.find(f => f.category === 'rogue_ap');
-      let clients: ClientRow[] = [];
-      try {
-        // Scoped to this archive's own mission. Unscoped, a re-survey of the same
-        // estate put a later engagement's stations into this one's report.
-        clients = await getClientsForBssid(String(ap.bssid ?? ''), missionIdOf(r));
-      } catch (err) {
-        clientReadError = errText(err);
-      }
       const entry: RogueEntry = {
         report: r, ap, verdict, indicators, heuristicOnly,
         score: typeof ap.rogue_score === 'number' ? ap.rogue_score : null,
         severity: rogueFinding?.severity ?? 'INFO',
         confidence: rogueFinding?.confidence ?? null,
-        clients,
       };
       const at = bssid ? rogueSeen.get(bssid) : undefined;
       if (at === undefined) {
@@ -415,49 +302,6 @@ export async function assembleReportData(
     }
   }
   rogueEntries.sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity]);
-
-  let clientTotals: { total: number; randomized: number; associated: number; probe_only: number } | null = null;
-  try {
-    clientTotals = await getClientSummary();
-  } catch (err) {
-    clientReadError = clientReadError ?? errText(err);
-  }
-
-  /*
-    The evidence register.
-
-    `evidence_files` was written on every capture and read by nothing:
-    `getEvidence`, `getEvidenceForBssid` and `markEvidenceVerified` had no
-    callers anywhere in `src/`, and the PDF had no evidence section at all —
-    no artifact filename, no SHA-256, no verification status. Meanwhile the
-    appendix asserted that "where a handshake or PMKID was captured, that is
-    recorded as evidence". The record existed in the database and was absent
-    from the document that made the claim, which is the same defect class as
-    every other one in this file: a true statement about the code that the
-    output did not support.
-
-    The digest is the point. `engine/evidence.py` hashes each artifact at the
-    moment it is written, and `test_evidence_and_cve.py` proves the digest and
-    the tamper detection are correct — so the only thing missing was printing
-    it where a recipient can use it.
-  */
-  let evidenceRows: EvidenceRow[] = [];
-  let evidenceReadError: string | null = null;
-  try {
-    /*
-      Scoped to the missions in this export.
-
-      `getEvidence` used to take only a limit and return every row in the table, and
-      the PDF prints the result under the heading EVIDENCE REGISTER, introduced as
-      "the artifacts behind its findings". So exporting engagement A's archive listed
-      B's and C's captures — filename, filesystem path, SSID, BSSID, SHA-256 — as
-      evidence for A.
-    */
-    const missionIds = reportsArray.map(missionIdOf).filter((id): id is string => !!id);
-    evidenceRows = await getEvidence(missionIds, 500);
-  } catch (err) {
-    evidenceReadError = errText(err);
-  }
 
   // ── Survey coverage, computed at export time and then frozen ─────────────
   const coverageSections: CoverageSection[] = [];
@@ -495,7 +339,6 @@ export async function assembleReportData(
   const cveData = engineMethodology?.cve_data ?? engineState.cveInfo ?? null;
   const capabilities = engineMethodology?.capabilities ?? engineState.capabilities ?? null;
   const evilTwinMethod = engineMethodology?.evil_twin ?? null;
-  const gatedCommands = engineMethodology?.scope?.gated_commands ?? [];
   const appVersion = (import.meta as any).env?.VITE_APP_VERSION as string | undefined;
   /*
     The engine identity recorded against an exported document.
@@ -517,6 +360,7 @@ export async function assembleReportData(
     : null;
   const engineVersion = engineMethodology?.engine_version ?? buildIdentity
     ?? engineState.engineVersion ?? null;
+  const preparedBy = engineState.config.operatorName?.trim() || null;
 
   // ── Retest delta against the selected baseline ──────────────────────────
   let retest: RetestDelta | null = baselineDelta;
@@ -533,14 +377,12 @@ export async function assembleReportData(
     reportsArray,
     isMulti,
     simulatedReports, fieldReports, anySimulated, allSimulated, isMixedProvenance,
-    activeScope, scopeReadError,
-    auditRows, auditTotal, auditAllowed, auditBlocked, auditGlobal, auditReadError, auditTruncated,
-    assessed, allFindings, overall, totalAPs, totalNodes, allCredentials,
+    assessed, allFindings, overall, totalAPs, totalNodes,
     worstFor, findingStatus, findingsDbError,
-    rogueEntries, wpsEntries, clientTotals, clientReadError,
-    evidenceRows, evidenceReadError,
+    rogueEntries, wpsEntries,
     coverageSections,
-    methodology, engineMethodology, gatedCommands, cveData, capabilities, evilTwinMethod, appVersion, engineVersion,
+    methodology, engineMethodology, cveData, capabilities, evilTwinMethod, appVersion, engineVersion,
+    preparedBy,
     retest, retestError,
   };
 }

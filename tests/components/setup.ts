@@ -10,9 +10,9 @@ import '@testing-library/dom';
 import { afterEach, beforeEach } from 'vitest';
 import { cleanup } from '@testing-library/react';
 import { resetSqlStub } from './stubs/plugin-sql';
-import { resetShellStub } from './stubs/plugin-shell';
-import { resetDialogStub } from './stubs/plugin-dialog';
 import { resetInvokeStub } from './stubs/api-core';
+import { useAuditResultsStore } from '../../src/stores/auditResultsStore';
+import { useIntrusionStore } from '../../src/stores/intrusionStore';
 
 // 1. `matchMedia`. The layout reads it for reduced-motion and for width breakpoints.
 if (!window.matchMedia) {
@@ -74,9 +74,15 @@ beforeEach(() => {
   objectUrls.created.length = 0;
   objectUrls.revoked.length = 0;
   resetSqlStub();
-  resetShellStub();
-  resetDialogStub();
   resetInvokeStub();
+  /*
+    The LAN audit now survives a reload through sessionStorage, which in jsdom
+    lasts the whole file: without this, one test's TLS result was restored into
+    the next test's page and hid the button it was looking for.
+  */
+  try { sessionStorage.clear(); } catch { /* unavailable */ }
+  useAuditResultsStore.getState().clear();
+  useIntrusionStore.setState({ interrupted: false });
 });
 
 afterEach(() => {

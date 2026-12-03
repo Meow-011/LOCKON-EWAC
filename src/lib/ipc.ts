@@ -1,11 +1,21 @@
-/** LOCKON EWAC — Engine IPC Wrapper (Tauri Sidecar) */
-import { Command } from '@tauri-apps/plugin-shell';
+/** LOCKON EWAC — Engine IPC (the Rust host owns the sidecar; see src-tauri/src/engine.rs) */
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import type { EngineMessage, EngineCommand } from '../types/engine';
 
 export type MessageHandler = (msg: EngineMessage) => void;
 
+interface LinePayload { session: string; line: string }
+interface TerminatedPayload { session: string; code: number | null }
+
 class EngineIPC {
-  private child: Awaited<ReturnType<typeof Command.prototype.spawn>> | null = null;
+  /**
+   * The run this page started. Every line from the host carries the session it
+   * belongs to, so output from an engine this page did not start -- one being
+   * replaced, or a late line from the last run -- is ignored.
+   */
+  private session: string | null = null;
+  private hostListening: Promise<void> | null = null;
   private listeners: Map<string, MessageHandler[]> = new Map();
   private _connected = false;
   private _reconnectAttempts = 0;
@@ -24,6 +34,9 @@ class EngineIPC {
   /** Set while disconnecting so a late reconnect cannot resurrect the child. */
   private _shuttingDown = false;
 
+  /** The previous `engine_send`, so the next one waits for it. Never rejects. */
+  private _sendChain: Promise<unknown> = Promise.resolve();
+
   get connected() { return this._connected; }
 
   async connect(): Promise<void> {
@@ -31,7 +44,7 @@ class EngineIPC {
     // has already decided to kill the child, but has not finished doing so,
     // still leaves `_connected` true for a moment; returning early there would
     // hand the caller a connection that is about to be destroyed.
-    if (this._connected && this.child && !this._shuttingDown) return;
+    if (this._connected && this.session && !this._shuttingDown) return;
 
     // Cancel any pending shutdown FIRST, before the in-flight check below.
     //
@@ -58,61 +71,67 @@ class EngineIPC {
     return this._connecting;
   }
 
+  /** Subscribe to the host's engine events once per page. */
+  private _listenToHost(): Promise<void> {
+    this.hostListening ??= (async () => {
+      await listen<LinePayload>('engine://stdout', (e) => {
+        if (e.payload.session !== this.session) return;
+        let message: EngineMessage;
+        try {
+          message = JSON.parse(e.payload.line) as EngineMessage;
+        } catch { return; /* ignore non-JSON lines */ }
+        // `ready` is what proves the engine healthy, so it -- not a successful
+        // spawn -- is what resets the backoff. See `_spawn`.
+        if (message?.event === 'ready') this._reconnectAttempts = 0;
+        this.dispatch(message);
+      });
+      await listen<LinePayload>('engine://stderr', (e) => {
+        if (e.payload.session !== this.session) return;
+        // Not everything on stderr is a failure: Python writes warnings there,
+        // and the engine logs its own WARNING records there to keep stdout,
+        // the IPC channel, clean. Classified rather than shouted.
+        const text = String(e.payload.line ?? '');
+        if (!text.trim()) return;
+        const looksFatal = /Traceback \(most recent call last\)|^\s*(CRITICAL|ERROR)\b|Error:|Exception\b/m.test(text);
+        const looksWarning = /\bWARNING\b|Warning:/m.test(text);
+        if (looksFatal) console.error('[Engine]', text);
+        else if (looksWarning) console.warn('[Engine]', text);
+        else console.debug('[Engine]', text);
+      });
+      await listen<TerminatedPayload>('engine://terminated', (e) => {
+        if (e.payload.session !== this.session) return;
+        this._connected = false;
+        this.session = null;
+        this.dispatch({ event: 'disconnected', data: {}, ts: new Date().toISOString() });
+        if (!this._shuttingDown) this._attemptReconnect();
+      });
+    })();
+    return this.hostListening;
+  }
+
   private async _spawn(): Promise<void> {
-    /*
-      The path here must match `externalBin` in `tauri.conf.json` exactly.
-
-      The sidecar is built one-directory rather than one-file — onefile unpacked
-      72 MB into %TEMP% on every launch and took ~20 s to answer, against ~2 s
-      now — so the executable lives in `binaries/ewac-engine/` beside its
-      `_internal/`. Tauri matches this string against the configured list, and a
-      mismatch fails at spawn with "sidecar not configured under
-      tauri.conf.json > bundle > externalBin", which the reconnect loop then
-      retries ten times before giving up.
-    */
-    const command = Command.sidecar('binaries/ewac-engine/ewac-engine');
-
-    command.stdout.on('data', (line: string) => {
-      try {
-        const msg: EngineMessage = JSON.parse(line);
-        this.dispatch(msg);
-      } catch { /* ignore non-JSON lines */ }
-    });
-
-    command.stderr.on('data', (line: string) => {
-      // Not everything on stderr is a failure. Python writes warnings there,
-      // and logging its own WARNING records there is deliberate — the engine
-      // keeps stdout clean because that is the IPC channel. Shouting
-      // "[Engine STDERR]" through console.error at a deprecation notice from a
-      // third-party library trains you to ignore the channel that also carries
-      // real tracebacks, so classify instead.
-      const text = String(line ?? '');
-      if (!text.trim()) return;
-
-      const looksFatal = /Traceback \(most recent call last\)|^\s*(CRITICAL|ERROR)\b|Error:|Exception\b/m.test(text);
-      const looksWarning = /\bWARNING\b|Warning:/m.test(text);
-
-      if (looksFatal) console.error('[Engine]', text);
-      else if (looksWarning) console.warn('[Engine]', text);
-      else console.debug('[Engine]', text);
-    });
-
-    command.on('close', () => {
-      this._connected = false;
-      this.child = null;
-      this.dispatch({ event: 'disconnected', data: {}, ts: new Date().toISOString() });
-      if (!this._shuttingDown) this._attemptReconnect();
-    });
-
-    const child = await command.spawn();
+    await this._listenToHost();
+    // Set before the start so the engine's first line (`ready`) is recognised:
+    // it can arrive before `invoke` resolves.
+    const session = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    this.session = session;
+    try {
+      await invoke('engine_start', { session });
+    } catch (err) {
+      if (this.session === session) this.session = null;
+      throw err;
+    }
     if (this._shuttingDown) {
-      // disconnect() was called while the spawn was in flight.
-      await child.kill().catch(() => {});
+      // disconnect() was called while the start was in flight.
+      await invoke('engine_stop').catch(() => {});
+      if (this.session === session) this.session = null;
       return;
     }
-    this.child = child;
     this._connected = true;
-    this._reconnectAttempts = 0; // Reset on successful connect
+    // The backoff is NOT reset here. A resolved start proves a process was
+    // created, not that it works: a damaged bundle starts, dies a second later,
+    // and with the reset here it was restarted every second for ever and the
+    // "giving up" message never came. The `ready` line resets it instead.
   }
 
   /**
@@ -173,9 +192,14 @@ class EngineIPC {
    * the signature took a bare string, so it protected nothing.
    */
   async send(cmd: EngineCommand, data?: Record<string, unknown>) {
-    if (!this.child) throw new Error('Engine not connected');
-    const message = JSON.stringify({ cmd, data: data ?? {} }) + '\n';
-    await this.child.write(message);
+    if (!this.session || !this._connected) throw new Error('Engine not connected');
+    const line = JSON.stringify({ cmd, data: data ?? {} });
+    // One at a time, in call order. Each `engine_send` is its own async task on
+    // the host, so two issued back to back could reach the engine reversed --
+    // and some callers depend on order (a summary taken before a stop).
+    const sent = this._sendChain.then(() => invoke('engine_send', { line }));
+    this._sendChain = sent.catch(() => {});
+    await sent;
   }
 
   on(event: string, handler: MessageHandler) {
@@ -284,14 +308,17 @@ class EngineIPC {
    */
   async disconnect() {
     this._shuttingDown = true;
+    // An explicit stop ends this lifecycle; the next connect gets a full set of
+    // retries rather than inheriting the count from a crash loop before it.
+    this._reconnectAttempts = 0;
 
     if (this._reconnectTimer) {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
     }
 
-    // Wait for an in-flight spawn so we kill the process it produced instead of
-    // leaving it orphaned.
+    // Wait for an in-flight start so the engine it produced is stopped rather
+    // than left running.
     if (this._connecting) {
       await this._connecting.catch(() => {});
     }
@@ -300,15 +327,14 @@ class EngineIPC {
     // something still wants the engine, and killing it now would strand them.
     if (!this._shuttingDown) return;
 
-    // Clear the state against *this* child, not whatever is in the field by the
-    // time the kill resolves. A connect() racing the kill installs a fresh child
-    // mid-await, and blanking the field unconditionally would throw that new,
-    // healthy connection away and leave the app offline with no way back.
-    const doomed = this.child;
+    // Cleared against *this* run, not whatever is current by the time the stop
+    // resolves: a connect() racing the stop installs a fresh session mid-await,
+    // and blanking it unconditionally would throw that healthy connection away.
+    const doomed = this.session;
     if (doomed) {
-      await doomed.kill().catch(err => console.error('[Engine IPC] Kill failed:', err));
-      if (this.child === doomed) {
-        this.child = null;
+      await invoke('engine_stop').catch(err => console.error('[Engine IPC] Stop failed:', err));
+      if (this.session === doomed) {
+        this.session = null;
         this._connected = false;
       }
     } else if (this._shuttingDown) {

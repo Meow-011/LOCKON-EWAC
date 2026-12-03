@@ -300,15 +300,27 @@ class _WebResponse:
 
 
 def _web_secrets(body):
-    """`check_web_secrets` against a server that answers every path with `body`."""
-    import urllib.request as _ur
-    original = _ur.urlopen
-    _ur.urlopen = lambda req, timeout=None, context=None: _WebResponse(body)
+    """`check_web_secrets` against a server that answers every real path with `body`.
+
+    The random baseline path gets a 404, so what is under test is each path's own
+    content validator rather than the catch-all baseline (which
+    `test_web_exposure.py` covers separately).
+    """
+    import urllib.error
+    from scanner import web_exposure
+
+    def fake_open(url, timeout, context):
+        if "/lockon-exposure-" in url:
+            raise urllib.error.HTTPError(url, 404, "not found", {}, None)
+        return _WebResponse(body)
+
+    original = web_exposure._open
+    web_exposure._open = fake_open
     try:
         engine = vuln_engine.VulnEngine(lambda *a, **k: None)
         return engine.check_web_secrets("10.0.0.5", 80)
     finally:
-        _ur.urlopen = original
+        web_exposure._open = original
 
 
 def test_an_spa_catch_all_is_not_an_exposed_wordpress_config():
@@ -338,6 +350,7 @@ def test_a_real_php_backup_is_still_reported():
 def test_a_real_json_config_is_still_reported():
     findings = _web_secrets('{"db": {"password": "hunter2"}}')
     assert any("config.json" in f["vuln"] for f in findings), findings
+    assert "hunter2" not in repr(findings), "a secret value reached the finding"
 
 
 def test_an_anonymous_ftp_login_survives_a_server_that_errors_on_quit():

@@ -18,14 +18,11 @@ everything non-ASCII is UTF-8. pywifi builds the string one byte at a time
 non-ASCII SSID is mangled: Thai, Chinese, Japanese, Cyrillic, and any Latin
 name carrying an accent.
 
-Three reasons that is worse than an ugly table:
+Two reasons that is worse than an ugly table:
 
   * the SSID is how the report names the network, so the document identifies
-    the wrong thing to whoever has to act on it;
-  * it goes into the CSV and the audit trail in that state; and
-  * an engagement scope can authorise an access point **by SSID**, so an
-    allowlist entry typed in Thai never matches the access point it was
-    written for — the gate refuses work that was authorised.
+    the wrong thing to whoever has to act on it; and
+  * it goes into the CSV and the map exports in that state.
 
 `wps_detect.py` reads the same field straight off the beacon with
 `decode('utf-8')` and gets it right, which is what settles the question of
@@ -151,37 +148,6 @@ def test_it_never_raises_on_anything_a_radio_could_produce():
         candidate = "".join("%c" % b for b in raw)
         result = repair_ssid(candidate)
         assert isinstance(result, str)
-
-
-# ── The consequence that is not cosmetic ────────────────────────────────────
-
-def test_a_scope_entry_in_thai_matches_the_repaired_name():
-    """The security-relevant half.
-
-    `ScopePolicy` can authorise an access point by SSID, and the operator types
-    that entry in the real script. Against the mangled name it never matches,
-    so an access point that *was* authorised is refused — and the audit trail
-    records a block that the engagement did not intend.
-    """
-    from policy import ScopePolicy
-
-    events = []
-    policy = ScopePolicy(lambda event, data=None: events.append((event, data)))
-    policy.load({
-        "scope_id": 1,
-        "engagement_name": "ACME",
-        "authorized_by": "CISO",
-        "operator": "nat",
-        "mode": "ALLOWLIST",
-        "valid_until": None,
-        "targets": [{"kind": "SSID", "value": "ฟุฟุฟ"}],
-    })
-
-    mangled = as_pywifi_sees_it("ฟุฟุฟ")
-    assert policy.authorize_ap("start_strike", "AA:BB:CC:DD:EE:01", ssid=mangled) is False, \
-        "the premise: the mangled name does not match the scope"
-    assert policy.authorize_ap("start_strike", "AA:BB:CC:DD:EE:01",
-                               ssid=repair_ssid(mangled)) is True
 
 
 def _main():

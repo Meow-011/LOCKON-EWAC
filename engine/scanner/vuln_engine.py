@@ -1,35 +1,15 @@
 import threading
-import time
 import socket
-import struct
 import logging
 import urllib.request
 import urllib.error
 from ftplib import FTP
 
+from scanner.web_exposure import WEB_PORTS
+
 #: Ports this engine actually has a check for. Anything else in a scan result
 #: is simply not examined, which the completion event now says out loud.
-_CHECKED_PORTS = {21, 22, 23, 80, 443, 445, 3306, 6379, 8000, 8080, 8443, 9090}
-
-
-#: Paths whose content is validated individually above. The HTML catch-all skips
-#: these, because one of them legitimately *is* an HTML page.
-_CONTENT_CHECKED_PATHS = frozenset((
-    "/.env", "/.git/config", "/docker-compose.yml", "/.htpasswd",
-    "/server-status", "/config.json", "/wp-config.php.bak",
-))
-
-
-def _looks_like_json(text):
-    """
-    Whether `text` plausibly begins a JSON document.
-
-    Deliberately shallow: the body is read 1 KB at a time, so a real config file is
-    usually truncated mid-structure and `json.loads` would reject it. All this has to
-    rule out is a server answering with its index page.
-    """
-    stripped = (text or "").lstrip()
-    return stripped.startswith("{") or stripped.startswith("[")
+_CHECKED_PORTS = {21, 22, 23, 445, 3306, 6379} | WEB_PORTS
 
 
 class VulnEngine:
@@ -66,7 +46,7 @@ class VulnEngine:
                 if res: findings.append(res)
             
             # Web Secrets Scanner + Header Leak
-            if port in [80, 443, 8000, 8080, 8443, 9090]:
+            if port in WEB_PORTS:
                 web_res = self.check_web_secrets(target_ip, port)
                 if web_res: findings.extend(web_res)
                 header_res = self.check_server_headers(target_ip, port)
@@ -370,7 +350,7 @@ class VulnEngine:
                     import re
                     if re.search(r'/\d+\.', server):
                         findings.append({
-                            "vuln": f"Server Version Disclosure",
+                            "vuln": "Server Version Disclosure",
                             "code": "http_server_version",
                             "severity": "LOW",
                             "port": port,
@@ -381,7 +361,7 @@ class VulnEngine:
                 powered_by = headers.get("X-Powered-By", "")
                 if powered_by:
                     findings.append({
-                        "vuln": f"X-Powered-By Header Leak",
+                        "vuln": "X-Powered-By Header Leak",
                         "code": "http_powered_by",
                         "severity": "LOW",
                         "port": port,
@@ -405,7 +385,7 @@ class VulnEngine:
                 import re
                 if re.search(r'/\d+\.', server):
                     findings.append({
-                        "vuln": f"Server Version Disclosure",
+                        "vuln": "Server Version Disclosure",
                         "code": "http_server_version",
                         "severity": "LOW",
                         "port": port,
@@ -418,84 +398,9 @@ class VulnEngine:
         return findings
 
     def check_web_secrets(self, ip, port):
-        """Check for common exposed web secrets (.env, .git)."""
-        findings = []
-        protocol = "https" if port in [443, 8443] else "http"
-        base_url = f"{protocol}://{ip}:{port}"
-        
-        secrets = [
-            ("/.env", "CRITICAL", "Exposed .env file containing environment variables and potentially API keys or database credentials."),
-            ("/.git/config", "HIGH", "Exposed .git directory allowing attackers to download the entire source code repository."),
-            ("/docker-compose.yml", "MEDIUM", "Exposed Docker configuration revealing internal architecture and service layouts."),
-            ("/config.json", "HIGH", "Exposed application configuration file."),
-            ("/.htpasswd", "CRITICAL", "Exposed Apache password file containing hashed credentials."),
-            ("/wp-config.php.bak", "CRITICAL", "Exposed WordPress configuration backup containing database credentials."),
-            ("/server-status", "MEDIUM", "Apache server-status page is publicly accessible, revealing active connections and request details."),
-        ]
-        
-        for path, severity, desc in secrets:
-            try:
-                import ssl
-                ctx = ssl.create_default_context()
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
-                
-                req = urllib.request.Request(f"{base_url}{path}", headers={'User-Agent': 'Mozilla/5.0'})
-                with urllib.request.urlopen(req, timeout=2, context=ctx) as response:
-                    if response.getcode() == 200:
-                        content = response.read(1024).decode('utf-8', errors='ignore')
-                        if path == "/.env" and ("=" not in content or "<html" in content.lower()):
-                            continue
-                        if path == "/.git/config" and "[core]" not in content:
-                            continue
-                        if path == "/docker-compose.yml" and "version:" not in content and "services:" not in content:
-                            continue
-                        if path == "/.htpasswd" and (":" not in content or "<html" in content.lower()):
-                            continue
-                        if path == "/server-status" and "Apache Server Status" not in content:
-                            continue
-                        # Every path needs a content check, not five of seven.
-                        #
-                        # `/config.json` (HIGH) and `/wp-config.php.bak` (CRITICAL)
-                        # had none, so any server that answers 200 with its index
-                        # page for an unknown path -- an nginx `try_files ...
-                        # /index.html`, an SPA catch-all, a custom 200 error page, a
-                        # captive portal -- produced "Exposed Web Secret:
-                        # /wp-config.php.bak ... containing database credentials" at
-                        # CRITICAL, for a file that does not exist. The content was
-                        # already read into `content` one line above; it simply was
-                        # not consulted for these two.
-                        if path == "/config.json" and not _looks_like_json(content):
-                            continue
-                        if path == "/wp-config.php.bak" and "<?php" not in content:
-                            continue
-                        # A catch-all for anything added later -- but only for paths
-                        # that have no positive check of their own.
-                        #
-                        # Written unconditionally, it killed `/server-status`: Apache's
-                        # mod_status page *is* an HTML document, so the specific check
-                        # above passed and this one then threw the finding away. A guard
-                        # that silences a real finding is worse than the gap it was
-                        # added to cover.
-                        if path not in _CONTENT_CHECKED_PATHS and (
-                            "<html" in content.lower()
-                            or "<!doctype html" in content.lower()
-                        ):
-                            continue
-                        findings.append({
-                            "vuln": f"Exposed Web Secret: {path}",
-                            "code": "http_exposed_secret",
-                            "severity": severity,
-                            "port": port,
-                            "description": desc,
-                            "cve": "CWE-200"
-                        })
-            except urllib.error.HTTPError:
-                pass  # Expected for non-existent paths
-            except Exception as e:
-                self.logger.debug("Web secret check failed for %s%s: %s", base_url, path, e)
-                
-        return findings
+        """Exposed files on one web service. See scanner/web_exposure.py."""
+        from scanner import web_exposure
+        return web_exposure.check(ip, port)["findings"]
 
     def start_scan(self, target_ip, open_ports):
         """Starts the scan in a background thread."""

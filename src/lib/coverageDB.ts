@@ -100,8 +100,8 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
   }
 
   // Duration from the mission record, falling back to the track's own span.
-  const mission = await db.select<{ start_time: string; end_time: string | null }[]>(
-    `SELECT start_time, end_time FROM missions WHERE id = $1`, [missionId]);
+  const mission = await db.select<{ start_time: string; end_time: string | null; end_reason: string | null }[]>(
+    `SELECT start_time, end_time, end_reason FROM missions WHERE id = $1`, [missionId]);
   let duration: number | null = null;
   if (mission.length) {
     const start = new Date(mission[0].start_time).getTime();
@@ -153,6 +153,9 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
   if (track.length === 0) notes.push('No GPS track was recorded for this mission; spatial coverage cannot be established.');
   if (gapCount > 0) notes.push(`${gapCount} GPS dropout(s) over ${GAP_THRESHOLD_SECONDS}s; the longest was ${maxGap}s. Distance across dropouts is excluded.`);
   if (!quality[0]?.avg_hdop) notes.push('No HDOP was recorded, so positional precision cannot be stated.');
+  if (mission[0]?.end_reason === 'INTERRUPTED') {
+    notes.push('This mission was never ended with END MISSION (the app was closed or restarted mid-survey). Its end, and so its duration, is taken from the last recorded observation.');
+  }
 
   await db.execute(
     `INSERT INTO mission_coverage (

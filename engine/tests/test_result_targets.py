@@ -17,14 +17,9 @@ happens to have selected at that moment. Both of these modules used to do that.
    export: the document says 10.0.0.9 runs SMBv1. That is a factual claim about
    the wrong machine, in a report someone is going to act on.
 
-2. **`dirbuster_completed` carried only a message.** The batched hits could not
-   be matched to the scan that produced them.
-
-The other half of the same fix lives in the frontend (`hostOfUrl`, and the path
-as a fingerprint discriminator rather than as the subject). These tests cover the
-engine side: the payload must be self-describing, and the completion event must
-say whether the wordlist was exhausted — because "no other paths respond" is a
-statement about the server only if the scan actually finished.
+The web exposure check carries `target` and `port` on every event for the same
+reason; `test_web_exposure.py` holds that. These tests cover SMB: the payload
+must be self-describing.
 
 No networking: the probes are stubbed and only the emitted payloads are read.
 """
@@ -34,7 +29,6 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scanner.smb_enum import SMBEnumerator  # noqa: E402
-from offensive.dirbuster import DirBuster  # noqa: E402
 
 
 class Recorder:
@@ -166,65 +160,6 @@ def test_smb_releases_the_host_after_the_run():
         e._active.add("10.0.0.7")
     e._run_enum("10.0.0.7", 445)
     assert "10.0.0.7" not in e._active, "a finished host must be enumerable again"
-
-
-# ── Directory enumeration ───────────────────────────────────────────────────
-
-def test_dirbuster_completion_names_its_target():
-    rec = Recorder()
-    d = DirBuster(rec)
-    d._base_url = "http://10.0.0.9:8080"
-    d._running = True
-    d._monitor()
-    p = rec.payload("dirbuster_completed")
-    assert p["target"] == "http://10.0.0.9:8080"
-
-
-def test_dirbuster_exhausted_wordlist_is_marked_complete():
-    rec = Recorder()
-    d = DirBuster(rec)
-    d._base_url = "http://10.0.0.9:8080"
-    d._running = True
-    # The server has to have answered something. `complete` used to be an
-    # unconditional True, so a host whose port was closed -- every request raising
-    # URLError into a bare `pass` -- reported the wordlist as exhausted with no
-    # findings, which is the one reading that licenses "these paths are not here".
-    d._answered = 120
-    d._monitor()
-    assert rec.payload("dirbuster_completed")["complete"] is True
-
-
-def test_dirbuster_halted_scan_is_not_marked_complete():
-    # "Nothing else responded" is a statement about the server only if the
-    # wordlist was exhausted. A scan the operator stopped proves nothing about
-    # the paths it never requested, and the report needs to be able to tell.
-    rec = Recorder()
-    d = DirBuster(rec)
-    d._base_url = "http://10.0.0.9:8080"
-    d.stop_attack()
-    p = rec.payload("dirbuster_completed")
-    assert p["complete"] is False
-    assert p["target"] == "http://10.0.0.9:8080"
-
-
-def test_dirbuster_completion_target_is_none_before_any_scan():
-    # Never a stale URL from a previous scan: None is honest, a wrong host is
-    # not, and the frontend already treats an unnamed target as "flush all".
-    rec = Recorder()
-    d = DirBuster(rec)
-    d.stop_attack()
-    assert rec.payload("dirbuster_completed")["target"] is None
-
-
-def test_dirbuster_monitor_stays_quiet_when_already_stopped():
-    # stop_attack() clears _running and emits the completion itself. The monitor
-    # thread must not emit a second one, or the frontend flushes twice.
-    rec = Recorder()
-    d = DirBuster(rec)
-    d._base_url = "http://10.0.0.9:8080"
-    d._running = False
-    d._monitor()
-    assert "dirbuster_completed" not in rec.names()
 
 
 def _main():

@@ -1,5 +1,4 @@
 """IPC message handler for Tauri sidecar communication"""
-import os
 import sys
 import json
 import time
@@ -11,55 +10,30 @@ from datetime import datetime
 logger = logging.getLogger("ewac.ipc")
 from scanner.wifi import WiFiScanner
 from scanner.lan import LANScanner
-from scanner.strike import StrikeModule
-from scanner.probe_monitor import ProbeMonitor
 from scanner.passive import PassiveAnalyzer
 from scanner.smb_enum import SMBEnumerator
 from scanner.vuln_engine import VulnEngine
 from scanner.traceroute import TracerouteEngine
 from scanner.vlan_detect import VLANDetector
 from scanner.wps_detect import WPSDetector
-from offensive.mitm import MitmEngine
-from offensive.capture import HandshakeCapture
-from offensive.bruteforce import BruteForcer
-from offensive.decryptor import DecryptorModule
-from offensive.dirbuster import DirBuster
-from offensive.sprayer import CredentialSprayer
-from offensive.hashcat_export import HashcatExporter
-from offensive.auto_attack import AutoAttackChain
+from scanner.web_exposure import WebExposureScanner
 from gps.reader import GPSReader
-from scanner.clients import ClientInventory
 from scanner import evil_twin
-from policy import ScopePolicy
 from rf import freq_to_channel
 
 class IPCHandler:
     def __init__(self):
         self.scanning = False
-        # The scope gate is constructed first: every offensive handler below
-        # consults it, and it must exist even if a scanner fails to initialize.
-        self.policy = ScopePolicy(self.emit)
         self.wifi = WiFiScanner()
         self.lan = LANScanner(self)
-        self.strike = StrikeModule(self)
-        self.probe_monitor = ProbeMonitor(self)
         self.passive = PassiveAnalyzer(self)
         self.smb_enum = SMBEnumerator(self.emit)
-        self.capture = HandshakeCapture(self)
-        self.bruteforce = BruteForcer(self)
-        self.sprayer = CredentialSprayer(self.emit, self.bruteforce)
-        self.decryptor = DecryptorModule(self)
-        self.dirbuster = DirBuster(self.emit)
+        self.web_exposure = WebExposureScanner(self.emit)
         self.vuln_engine = VulnEngine(self.emit)
-        self.mitm = MitmEngine(self.emit)
         self.traceroute = TracerouteEngine(self.emit)
         self.vlan_detector = VLANDetector(self.emit)
         self.wps_detector = WPSDetector(self.emit)
-        self.hashcat = HashcatExporter(self.emit)
-        self.auto_attack = AutoAttackChain(self.emit, self.wps_detector, self.capture, self.hashcat, self.policy)
         self.gps = GPSReader()
-        # Station inventory, so "who was connected to the rogue AP" is answerable.
-        self.clients = ClientInventory(self.emit)
 
         self.wifi_thread = None
         self.gps_thread = None
@@ -153,8 +127,8 @@ class IPCHandler:
         "do the normal thing" is right, but for a target it is not.
 
         It also has to reject a non-numeric string, not merely a number out of
-        range: `dirbuster` interpolates the port into a URL
-        (`f"{protocol}://{ip}:{port}"`), so a value like `80/..%2f` is a request
+        range: the web exposure check interpolates the port into a URL
+        (`f"{scheme}://{ip}:{port}"`), so a value like `80/..%2f` is a request
         path of the caller's choosing rather than a port at all.
         """
         try:
@@ -207,31 +181,12 @@ class IPCHandler:
             "purge_data": self._handle_purge_data,
             "start_intrusion": self._handle_start_intrusion,
             "stop_intrusion": self._handle_stop_intrusion,
-            "start_strike": self._handle_start_strike,
-            "stop_strike": self._handle_stop_strike,
-            "stop_all_strikes": self._handle_stop_all_strikes,
-            "start_capture": self._handle_start_capture,
-            "start_bruteforce": self._handle_start_bruteforce,
-            "stop_bruteforce": self._handle_stop_bruteforce,
-            "start_spray": self._handle_start_spray,
-            "stop_spray": self._handle_stop_spray,
-            "start_decrypt": self._handle_start_decrypt,
-            "stop_decrypt": self._handle_stop_decrypt,
-            "start_mitm": self._handle_start_mitm,
-            "stop_mitm": self._handle_stop_mitm,
-            "start_dirbuster": self._handle_start_dirbuster,
-            "stop_dirbuster": self._handle_stop_dirbuster,
             "start_smb_enum": self._handle_start_smb_enum,
+            "start_web_exposure": self._handle_start_web_exposure,
+            "stop_web_exposure": self._handle_stop_web_exposure,
             "start_vuln_scan": self._handle_start_vuln_scan,
-            "get_wordlists": self._handle_get_wordlists,
-            "upload_wordlist": self._handle_upload_wordlist,
-            "delete_wordlist": self._handle_delete_wordlist,
             "test_hardware": self._handle_test_hardware,
             "run_benchmark": self._handle_run_benchmark,
-            # Phase 6 Sprint D: Advanced WiFi Intelligence
-            "start_probe_monitor": self._handle_start_probe_monitor,
-            "stop_probe_monitor": self._handle_stop_probe_monitor,
-            "get_probe_summary": self._handle_get_probe_summary,
             "start_passive": self._handle_start_passive,
             "stop_passive": self._handle_stop_passive,
             "get_passive_summary": self._handle_get_passive_summary,
@@ -241,27 +196,17 @@ class IPCHandler:
             "start_vlan_detect": self._handle_start_vlan_detect,
             "start_deep_ssl_scan": self._handle_start_deep_ssl_scan,
             "run_gpr": self._handle_run_gpr,
-            # Phase 8: WiFi Attack Enhancement
             "scan_wps": self._handle_scan_wps,
             "stop_wps": self._handle_stop_wps,
-            "export_hashcat": self._handle_export_hashcat,
-            "check_hashcat": self._handle_check_hashcat,
-            "start_pmkid_capture": self._handle_start_pmkid_capture,
-            "stop_pmkid": self._handle_stop_pmkid,
-            # Phase 9: Auto-Attack & 5GHz
-            "set_auto_attack": self._handle_set_auto_attack,
-            "reset_auto_attack": self._handle_reset_auto_attack,
-            # Engagement scope & audit
-            "set_scope": self._handle_set_scope,
-            "get_scope": self._handle_get_scope,
-            # Hardware capability, CVE provenance, diagnostics, evidence
+            # Hardware capability, CVE provenance, diagnostics
             "check_capabilities": self._handle_check_capabilities,
             "get_cve_info": self._handle_get_cve_info,
             "update_cve_db": self._handle_update_cve_db,
             "get_engine_log": self._handle_get_engine_log,
-            "verify_evidence": self._handle_verify_evidence,
-            "get_client_summary": self._handle_get_client_summary,
             "get_net_context": self._handle_get_net_context,
+            "join_network": self._handle_join_network,
+            "forget_network": self._handle_forget_network,
+            "list_audit_profiles": self._handle_list_audit_profiles,
             "get_methodology": self._handle_get_methodology,
         }
 
@@ -278,15 +223,6 @@ class IPCHandler:
                 })
         else:
             self.emit("error", {"message": f"Unknown command: {cmd}"})
-
-    # ── Engagement scope ────────────────────────────────────────────────────
-
-    def _handle_set_scope(self, data):
-        """Load the active engagement scope sent by the frontend."""
-        self.policy.load(data)
-
-    def _handle_get_scope(self, data):
-        self.emit("scope_status", self.policy.describe())
 
     # ── Hardware capability, provenance, diagnostics ────────────────────────
 
@@ -357,60 +293,97 @@ class IPCHandler:
         # stdout in one write.
         self.emit("engine_log", logging_setup.tail(self._bounded_int(data.get("lines"), 200, 1, 5000)))
 
-    def _handle_verify_evidence(self, data):
+    def _handle_join_network(self, data):
+        """Join a Wi-Fi network so the LAN behind it can be audited.
+
+        See scanner/wlan_join.py. The passphrase in `data` is passed through once
+        and never emitted, logged or put in an error message.
         """
-        Re-hash a stored artifact so the operator can show it is unaltered.
+        from scanner import wlan_join, netsh_wlan
+        data = dict(data or {})
+        ssid = data.get("ssid") if isinstance(data.get("ssid"), str) else None
 
-        `path` is confined to the evidence directory. It used to be hashed
-        wherever it pointed, so an IPC message could have the engine read any
-        file it can reach — and the engine may be running elevated for capture.
-        Reading a file to hash it is less damaging than writing one, but it is
-        still a capability the sidecar's stdin should not confer, and the only
-        paths this command has any business verifying are the ones this tool
-        wrote.
+        def refuse(message):
+            self.emit("join_network_error", {"ssid": ssid, "message": message})
 
-        `id` is echoed back untouched so the caller can match a result to the
-        row it asked about: the frontend verifies a whole register and needs to
-        know which answer belongs to which artifact.
-        """
-        import evidence
-        path = data.get("path")
-        expected = data.get("sha256")
-        row_id = data.get("id")
-
-        if not path:
-            self.emit("evidence_verified", {
-                "id": row_id, "error": "No path supplied", "matches": False,
-            })
-            return
-
+        if getattr(self, "_joining", False):
+            return refuse("A join is already in progress.")
+        # Changing network under a running sweep or capture would mix two
+        # networks into one result.
+        if getattr(self.lan, "scanning", False):
+            return refuse("A LAN sweep is running. Stop it before changing network.")
+        if getattr(self.passive, "analyzing", False):
+            return refuse("Passive discovery is running. Stop it before changing network.")
+        if not data.get("family"):
+            data["family"] = wlan_join.family_of(data.get("encryption"), data.get("auth_type"))
         try:
-            root = os.path.realpath(evidence.evidence_dir())
-            target = os.path.realpath(str(path))
-            # commonpath rather than startswith: the string comparison passes
-            # for a sibling directory whose name merely begins with the same
-            # characters.
-            inside = os.path.commonpath([root, target]) == root
-        except (ValueError, OSError) as e:
-            self.emit("evidence_verified", {
-                "id": row_id, "path": path, "matches": False,
-                "error": f"Path could not be resolved: {e}",
+            wlan_join.validate(data)
+        except wlan_join.JoinError as e:
+            return refuse(str(e))
+
+        interface = data.get("interface_name") if isinstance(data.get("interface_name"), str) else None
+        self._joining = True
+
+        def run():
+            try:
+                before = netsh_wlan.connection_info() or {}
+                result = wlan_join.join(
+                    data, interface=interface,
+                    progress=lambda stage: self.emit("join_network_progress", {"ssid": ssid, "stage": stage}),
+                )
+                result["previous_ssid"] = before.get("ssid") if before.get("connected") else None
+                self.emit("join_network_completed", result)
+                from scanner import net_context
+                self.emit("net_context", net_context.describe())
+            except wlan_join.JoinError as e:
+                refuse(str(e))
+            except Exception as e:  # noqa: BLE001
+                # The type only: nothing raised here may carry the request.
+                logger.error("join_network failed: %s", type(e).__name__)
+                refuse(f"The join failed unexpectedly ({type(e).__name__}).")
+            finally:
+                data.pop("passphrase", None)
+                self._joining = False
+
+        threading.Thread(target=run, daemon=True, name="join-network").start()
+
+    def _handle_forget_network(self, data):
+        """Remove a temporary profile this tool created; Windows then rejoins
+        whichever saved network it prefers."""
+        from scanner import wlan_join
+
+        name = (data or {}).get("profile_name")
+        interface = (data or {}).get("interface_name")
+        interface = interface if isinstance(interface, str) else None
+
+        def run():
+            try:
+                ok = wlan_join.delete_profile(name, interface)
+            except wlan_join.JoinError as e:
+                self.emit("forget_network_completed", {"profile_name": name, "ok": False, "message": str(e)})
+                return
+            self.emit("forget_network_completed", {
+                "profile_name": name, "ok": ok,
+                "message": None if ok else "Windows did not remove the profile (netsh wlan delete profile failed).",
             })
-            return
+            from scanner import net_context
+            self.emit("net_context", net_context.describe())
 
-        if not inside:
-            self.emit("evidence_verified", {
-                "id": row_id, "path": path, "matches": False,
-                "error": "Refusing to hash a file outside the evidence directory.",
-            })
-            return
+        threading.Thread(target=run, daemon=True, name="forget-network").start()
 
-        result = evidence.verify(target, expected)
-        result["id"] = row_id
-        self.emit("evidence_verified", result)
+    def _handle_list_audit_profiles(self, data):
+        """The temporary profiles this tool has left in Windows.
 
-    def _handle_get_client_summary(self, data):
-        self.emit("client_summary", self.clients.summary())
+        Asked of Windows rather than remembered by the app, so a profile from a
+        session that crashed or was closed mid-audit is still offered for removal.
+        """
+        from scanner import wlan_join
+
+        def run():
+            names = [n for n in wlan_join.saved_profiles() if n.startswith(wlan_join.PROFILE_PREFIX)]
+            self.emit("audit_profiles", {"profiles": names})
+
+        threading.Thread(target=run, daemon=True, name="list-audit-profiles").start()
 
     def _handle_get_net_context(self, data):
         """Which network this machine is on, and whether an AP can carry an IP.
@@ -465,7 +438,6 @@ class IPCHandler:
             "platform": sys.platform,
             "cve_data": describe_source(),
             "evil_twin": evil_twin.describe_methodology(),
-            "scope": self.policy.describe(),
             "capabilities": capability.probe(),
         })
 
@@ -473,21 +445,11 @@ class IPCHandler:
         """
         Start a LAN sweep over the subnets the operator chose.
 
-        Two things used to go wrong here.
-
-        The subnet list was resolved and then discarded: `self.lan.start()` was
-        called with no arguments, so `LANScanner` rediscovered the list itself
-        and swept everything it found. The operator's selection in the UI had no
-        effect whatsoever, and `get_all_subnets()` ran twice per sweep — two
-        calls that could disagree if an adapter came up between them.
-
-        There was also a scope filter here whose result was thrown away in the
-        same statement. It is gone rather than repaired: `start_intrusion` is
-        deliberately not in `GATED_COMMANDS`. A port sweep aimed at the wrong
-        subnet inconveniences nobody, and gating it made the audit trail noisy
-        enough to bury the entries that matter. See the rationale in
-        `engine/policy.py`; the commands that can disrupt, authenticate or
-        intercept are still gated, and the report says which those are.
+        The subnet list is passed through rather than rediscovered, so the
+        operator's selection is what gets swept. `check_default_credentials`
+        opts a DEEP sweep into trying a short list of factory-default logins;
+        it is off unless the operator turns it on, because it is the one part
+        of a sweep that authenticates to somebody else's machine.
         """
         scan_mode = data.get("scan_mode", "QUICK")
 
@@ -501,161 +463,12 @@ class IPCHandler:
             target_cidr=subnets[0],
             extra_subnets=subnets[1:],
             scan_mode=scan_mode,
+            # Strictly a JSON true: a string such as "false" must not opt in.
+            check_default_credentials=data.get("check_default_credentials") is True,
         )
 
     def _handle_stop_intrusion(self, data):
         self.lan.stop()
-
-    def _handle_start_strike(self, data):
-        target_mac = data.get("target_mac")
-        gateway_bssid = data.get("gateway_bssid")
-        iface = data.get("interface")
-        # Frames per burst. 0 is a documented mode — continuous until stopped —
-        # so the floor is 0 rather than 1. The ceiling is the point: this is the
-        # most disruptive thing the tool does, and the loop bound arrived from
-        # the IPC channel unchecked, so `count` of ten million was a deauth
-        # flood that only killing the process would end.
-        count = self._bounded_int(data.get("count"), 100, 0, 10000)
-        if not target_mac or not gateway_bssid:
-            self.emit("strike_error", {"message": "Missing target_mac or gateway_bssid"})
-            return
-        # Both ends are targets: a deauth authorized for the client but not for
-        # the AP it is associated with is still out of scope.
-        if not self.policy.authorize("start_strike",
-                                     [("bssid", target_mac), ("bssid", gateway_bssid)]):
-            return
-        self.strike.start_strike(target_mac, gateway_bssid, iface=iface, count=count)
-
-    def _handle_stop_strike(self, data):
-        target_mac = data.get("target_mac")
-        if not target_mac:
-            self.emit("strike_error", {"message": "Missing target_mac"})
-            return
-        self.strike.stop_strike(target_mac)
-
-    def _handle_stop_all_strikes(self, data):
-        self.strike.stop_all()
-
-    def _ssid_for(self, bssid, data=None):
-        """The SSID this BSSID was last seen broadcasting.
-
-        Taken from the caller when it supplies one, otherwise from the scan
-        cache. It exists so an SSID entry in the engagement scope can authorize
-        an access point the operator identified by MAC — without it, scoping an
-        estate by its SSID authorized nothing at all for these commands.
-        """
-        if data:
-            supplied = (data.get("ssid") or "").strip()
-            if supplied:
-                return supplied
-        ap = self._ap_cache.get(bssid)
-        if not ap:
-            # The cache is keyed exactly as the scanner emits it; a caller may
-            # have normalized the separators away.
-            wanted = "".join(c for c in str(bssid).upper() if c in "0123456789ABCDEF")
-            for key, cached in self._ap_cache.items():
-                if "".join(c for c in str(key).upper() if c in "0123456789ABCDEF") == wanted:
-                    ap = cached
-                    break
-        return (ap or {}).get("ssid") or None
-
-    def _handle_start_capture(self, data):
-        bssid = data.get("bssid")
-        interface = data.get("interface")
-        if not bssid:
-            self.emit("capture_error", {"message": "Missing bssid"})
-            return
-        if not self.policy.authorize_ap("start_capture", bssid,
-                                        ssid=self._ssid_for(bssid, data)):
-            return
-        self.capture.start_capture(bssid, interface)
-
-    def _handle_start_bruteforce(self, data):
-        target_ip = data.get("target_ip")
-        port = self._port_or_none(data.get("port"))
-        service_type = data.get("service_type")
-        wordlist_name = data.get("wordlist_name", "default-passwords.txt")
-        target_user = data.get("target_user", "admin")
-        if not target_ip or not port:
-            self.emit("bruteforce_error", {
-                "message": "A target IP and a TCP port between 1 and 65535 are required."
-            })
-            return
-        if not self.policy.authorize("start_bruteforce", [("ip", target_ip)]):
-            return
-        self.bruteforce.start_attack(target_ip, port, service_type, wordlist_name, target_user)
-
-    def _handle_stop_bruteforce(self, data):
-        target_ip = data.get("target_ip")
-        port = data.get("port")
-        if target_ip and port:
-            self.bruteforce.stop_attack(target_ip, port)
-
-    def _handle_start_spray(self, data):
-        username = data.get("username")
-        password = data.get("password")
-        targets = data.get("targets", [])
-        if not username or not password or not targets:
-            self.emit("spray_error", {"message": "Missing username, password, or targets"})
-            return
-        # A list, explicitly. A bare string iterates as characters, and `t.get`
-        # on a character raises AttributeError from inside the scope check —
-        # which the dispatcher reports as "command failed" without saying why.
-        if not isinstance(targets, (list, tuple)):
-            self.emit("spray_error", {"message": "`targets` must be a list of host objects."})
-            return
-        # A spray fans out across many hosts, so every one of them has to clear
-        # the scope before the first packet goes out.
-        #
-        # Every entry is checked, including the ones the sprayer will later
-        # reject as malformed: an entry this code cannot read an IP out of must
-        # not be able to slip past the gate on its way to being discarded.
-        if not self.policy.authorize(
-                "start_spray",
-                [("ip", t.get("ip") if isinstance(t, dict) else None) for t in targets]):
-            return
-        self.sprayer.start_spray(username, password, targets)
-
-    def _handle_stop_spray(self, data):
-        self.sprayer.stop_spray()
-
-    def _handle_start_decrypt(self, data):
-        pcap_file = data.get("pcap_file")
-        wordlist_name = data.get("wordlist_name", "default-passwords.txt")
-        mangling = data.get("mangling")
-        if not pcap_file:
-            self.emit("decrypt_error", {"message": "No capture file selected"})
-            return
-        # Offline work against a file the operator already holds — no traffic is
-        # generated, so this is not scope-gated. The capture that produced the
-        # file was gated when it was taken.
-        self.decryptor.start_decrypt(pcap_file, wordlist_name, mangling)
-
-    def _handle_stop_decrypt(self, data):
-        # The decryptor emits decrypt_aborted itself once the cracking process
-        # has actually been killed; emitting it here too told the UI the run had
-        # stopped while hashcat was still running.
-        self.decryptor.stop_decrypt()
-
-    def _handle_start_mitm(self, data):
-        target_ip = data.get("target_ip")
-        gateway_ip = data.get("gateway_ip")
-        interface = data.get("interface")
-        save_pcap = data.get("save_pcap", False)
-        if not target_ip or not gateway_ip:
-            self.emit("mitm_error", {"message": "Missing target_ip or gateway_ip"})
-            return
-        if not self.policy.authorize("start_mitm",
-                                     [("ip", target_ip), ("ip", gateway_ip)]):
-            return
-        self.mitm.start_mitm(target_ip, gateway_ip, interface, save_pcap)
-
-    def _handle_stop_mitm(self, data):
-        target_ip = data.get("target_ip")
-        if target_ip:
-            self.mitm.stop_mitm(target_ip)
-        else:
-            self.mitm.stop_all()
 
     def _handle_start_vuln_scan(self, data):
         target_ip = data.get("target_ip")
@@ -663,8 +476,6 @@ class IPCHandler:
         if not target_ip:
             self.emit("vuln_scan_completed", {"target": None, "findings": [],
                                               "error": "Missing target_ip"})
-            return
-        if not self.policy.authorize("start_vuln_scan", [("ip", target_ip)]):
             return
         # The LAN scanner reports open ports as {"port": n, "service": s} dicts
         # while the vuln engine compares against bare ints, so normalize here
@@ -685,29 +496,6 @@ class IPCHandler:
                 continue
         return normalized
 
-    def _handle_start_dirbuster(self, data):
-        target_ip = data.get("target_ip")
-        # Validated, not clamped: this port is interpolated into the URL the
-        # scan requests, so anything that is not a port is a caller-chosen
-        # request path.
-        port = self._port_or_none(data.get("port"))
-        is_https = data.get("is_https", False)
-        wordlist_name = data.get("wordlist_name", "common-dirs.txt")
-        # One real OS thread each, so this is a process-wide resource bound and
-        # not a tuning knob to be trusted from a message.
-        threads = self._bounded_int(data.get("threads"), 10, 1, 64)
-        if not target_ip or not port:
-            self.emit("dirbuster_error", {
-                "message": "A target IP and a TCP port between 1 and 65535 are required."
-            })
-            return
-        if not self.policy.authorize("start_dirbuster", [("ip", target_ip)]):
-            return
-        self.dirbuster.start_attack(target_ip, port, is_https, wordlist_name, threads)
-
-    def _handle_stop_dirbuster(self, data):
-        self.dirbuster.stop_attack()
-
     def _handle_start_smb_enum(self, data):
         target_ip = data.get("target_ip")
         # A port outside 1..65535 raises OverflowError inside socket.connect,
@@ -716,25 +504,25 @@ class IPCHandler:
         if not target_ip:
             self.emit("smb_enum_error", {"message": "Missing target_ip"})
             return
-        if not self.policy.authorize("start_smb_enum", [("ip", target_ip)]):
-            return
         self.smb_enum.start_enum(target_ip, port)
 
-    # ── Phase 6 Sprint D: Advanced WiFi Intelligence ──
+    def _handle_start_web_exposure(self, data):
+        target_ip = data.get("target_ip")
+        # Validated, not clamped: the port is interpolated into the URLs requested.
+        port = self._port_or_none(data.get("port"))
+        is_https = data.get("is_https")
+        if not target_ip or not port:
+            self.emit("web_exposure_error", {
+                "target": target_ip,
+                "message": "A target IP and a TCP port between 1 and 65535 are required.",
+            })
+            return
+        self.web_exposure.start(target_ip, port, None if is_https is None else bool(is_https))
 
-    def _handle_start_probe_monitor(self, data):
-        interface = data.get("interface")
-        self.probe_monitor.start(interface=interface)
+    def _handle_stop_web_exposure(self, data):
+        self.web_exposure.stop(data.get("target_ip"))
 
-    def _handle_stop_probe_monitor(self, data):
-        self.probe_monitor.stop()
-
-    def _handle_get_probe_summary(self, data):
-        summary = self.probe_monitor.get_summary()
-        self.emit("probe_summary", {
-            "clients": summary,
-            "total": len(summary),
-        })
+    # ── Passive LAN discovery ──
 
     def _handle_start_passive(self, data):
         interface = data.get("interface")
@@ -753,115 +541,6 @@ class IPCHandler:
             "total": len(summary),
             "feed": self.passive.get_feed_stats(),
         })
-
-    def _get_wordlists_dir(self):
-        """Resolve the wordlists directory path (handles Tauri dev vs prod).
-
-        Delegates to the shared resolver so the handler, the bruteforcer, the
-        decryptor and DirBuster can never disagree about where the lists are —
-        they used to, which is how the UI ended up offering lists that the
-        attack modules could not open.
-        """
-        from wordlists_path import get_wordlists_dir
-        return get_wordlists_dir()
-
-    @staticmethod
-    def _safe_wordlist_name(filename):
-        """Reduce a client-supplied name to a bare filename.
-
-        Without this, a crafted `filename` containing `..\\` let a caller write
-        to or delete any path on disk through the wordlist commands.
-        """
-        import os
-        name = os.path.basename(str(filename or "").strip().replace("\\", "/"))
-        if not name or name in (".", ".."):
-            return None
-        return name
-
-    def _handle_get_wordlists(self, data):
-        """Every readable list, from the build and from this operator's uploads.
-
-        Reads two directories now. The bundled one is read-only on an installed
-        copy, so uploads live in a per-user directory — see
-        `wordlists_path.writable_wordlists_dir()`. Each entry says which it came
-        from, because the UI offers a delete and only one of them can be deleted.
-        """
-        from wordlists_path import list_wordlists, writable_wordlists_dir
-        lists = [{"name": w["name"], "size": w["size"], "origin": w["origin"]}
-                 for w in list_wordlists()]
-        # Always an object: emit() coerces a falsy payload to {}, so sending a
-        # bare list meant an empty wordlists folder arrived as {} and the UI's
-        # .map() threw.
-        self.emit("wordlists_list", {
-            "wordlists": lists,
-            "total": len(lists),
-            "upload_dir": writable_wordlists_dir(),
-        })
-
-    def _handle_upload_wordlist(self, data):
-        import os
-        filename = self._safe_wordlist_name(data.get("filename"))
-        content = data.get("content")
-        append = data.get("append", False)
-        is_final = data.get("is_final", True)
-
-        if not filename or content is None:
-            self.emit("error", {"message": "Filename or content missing"})
-            return
-        if not filename.endswith(".txt"):
-            self.emit("error", {"message": "Wordlists must be .txt files"})
-            return
-
-        # Never the bundled directory: on an installed copy it is under
-        # %ProgramFiles% and this write needs elevation, so the upload button did
-        # not work at all for an ordinary operator.
-        from wordlists_path import writable_wordlists_dir
-        wordlists_dir = writable_wordlists_dir()
-
-        filepath = os.path.join(wordlists_dir, filename)
-        try:
-            os.makedirs(wordlists_dir, exist_ok=True)
-            mode = 'a' if append else 'w'
-            with open(filepath, mode, encoding='utf-8', errors='replace') as f:
-                f.write(content)
-            if is_final:
-                self.emit("wordlist_saved", {"name": filename, "path": filepath})
-                self._handle_get_wordlists({})
-        except Exception as e:
-            self.emit("wordlist_error", {
-                "name": filename,
-                "message": f"Failed to save wordlist to {wordlists_dir}: {str(e)}",
-            })
-
-    def _handle_delete_wordlist(self, data):
-        import os
-        filename = self._safe_wordlist_name(data.get("filename"))
-        if not filename:
-            self.emit("wordlist_error", {"message": "No wordlist name given"})
-            return
-
-        # Only an uploaded list can be deleted. A bundled one is part of the
-        # installation: removing it would need elevation, and the operator would
-        # read the resulting permission error as a bug rather than as a refusal.
-        # Saying which it is costs one branch and answers the question.
-        from wordlists_path import writable_wordlists_dir, get_wordlists_dir
-        wordlists_dir = writable_wordlists_dir()
-        filepath = os.path.join(wordlists_dir, filename)
-        if not os.path.exists(filepath):
-            if os.path.exists(os.path.join(get_wordlists_dir(), filename)):
-                self.emit("wordlist_error", {
-                    "name": filename,
-                    "message": ("This list ships with the application and cannot be "
-                                "deleted. Only lists you uploaded can be removed."),
-                })
-            else:
-                self.emit("wordlist_error", {"name": filename, "message": "Wordlist not found"})
-            return
-        try:
-            os.remove(filepath)
-            self._handle_get_wordlists({})
-        except Exception as e:
-            self.emit("wordlist_error", {"name": filename, "message": f"Failed to delete wordlist: {str(e)}"})
 
     def _handle_get_interfaces(self, data):
         interfaces = []
@@ -888,8 +567,8 @@ class IPCHandler:
         interface_name = data.get("interface_name", None)
         
         def run_test():
-            self.emit("diagnostic_log", {"message": f"[SYSTEM] Initiating hardware diagnostic..."})
-            self.emit("diagnostic_log", {"message": f"----------------------------------------"})
+            self.emit("diagnostic_log", {"message": "[SYSTEM] Initiating hardware diagnostic..."})
+            self.emit("diagnostic_log", {"message": "----------------------------------------"})
             
             # 1. Test GPS
             #
@@ -915,12 +594,12 @@ class IPCHandler:
                         self.emit("diagnostic_log", {"message": f"[GPS RAW] {raw}"})
                         lines_read += 1
                 if lines_read == 0:
-                    self.emit("diagnostic_log", {"message": f"[GPS WARNING] Port is open but silent. The receiver may still be acquiring, or it has no sky view."})
+                    self.emit("diagnostic_log", {"message": "[GPS WARNING] Port is open but silent. The receiver may still be acquiring, or it has no sky view."})
             else:
                 self.emit("diagnostic_log", {"message": f"[GPS] Opening port {com_port} at {baud_rate} baud..."})
                 try:
                     with serial.Serial(com_port, baud_rate, timeout=1) as ser:
-                        self.emit("diagnostic_log", {"message": f"[GPS] Port opened successfully. Reading NMEA stream..."})
+                        self.emit("diagnostic_log", {"message": "[GPS] Port opened successfully. Reading NMEA stream..."})
                         lines_read = 0
                         for _ in range(8): # Read a few lines
                             line = ser.readline().decode('ascii', errors='ignore').strip()
@@ -934,13 +613,13 @@ class IPCHandler:
                     # the operator nothing they can act on.
                     self.emit("diagnostic_log", {"message": f"[GPS ERROR] {describe_serial_error(com_port, e)}"})
                     if self.scanning:
-                        self.emit("diagnostic_log", {"message": f"[GPS HINT] A scan is currently running. Stop it and test again."})
+                        self.emit("diagnostic_log", {"message": "[GPS HINT] A scan is currently running. Stop it and test again."})
                 
-            self.emit("diagnostic_log", {"message": f"----------------------------------------"})
+            self.emit("diagnostic_log", {"message": "----------------------------------------"})
             
             # 2. Test Wi-Fi
             import pywifi
-            self.emit("diagnostic_log", {"message": f"[WIFI] Initializing PyWiFi adapter..."})
+            self.emit("diagnostic_log", {"message": "[WIFI] Initializing PyWiFi adapter..."})
             try:
                 wifi = pywifi.PyWiFi()
                 interfaces = wifi.interfaces()
@@ -952,22 +631,30 @@ class IPCHandler:
                             if i.name() == interface_name:
                                 iface = i
                                 break
+                        if not iface:
+                            # It used to fall back silently and then print
+                            # "Selected interface: <the other one>", so a test of
+                            # an unplugged dongle passed on the built-in card.
+                            self.emit("diagnostic_log", {"message": (
+                                f"[WIFI WARNING] The selected adapter '{interface_name}' is not connected. "
+                                f"Testing '{interfaces[0].name()}' instead - choose it under Hardware "
+                                "Interfaces to use it for scanning.")})
                     if not iface:
                         iface = interfaces[0]
-                        
+
                     self.emit("diagnostic_log", {"message": f"[WIFI] Selected interface: {iface.name()}"})
-                    self.emit("diagnostic_log", {"message": f"[WIFI] Triggering active scan (3 seconds)..."})
+                    self.emit("diagnostic_log", {"message": "[WIFI] Triggering active scan (3 seconds)..."})
                     iface.scan()
                     time.sleep(3)
                     results = iface.scan_results()
                     self.emit("diagnostic_log", {"message": f"[WIFI SUCCESS] Discovered {len(results)} access points nearby."})
                 else:
-                    self.emit("diagnostic_log", {"message": f"[WIFI WARNING] No Wi-Fi interfaces found on this system."})
+                    self.emit("diagnostic_log", {"message": "[WIFI WARNING] No Wi-Fi interfaces found on this system."})
             except Exception as e:
                 self.emit("diagnostic_log", {"message": f"[WIFI ERROR] {str(e)}"})
                 
-            self.emit("diagnostic_log", {"message": f"----------------------------------------"})
-            self.emit("diagnostic_log", {"message": f"[SYSTEM] Diagnostic complete."})
+            self.emit("diagnostic_log", {"message": "----------------------------------------"})
+            self.emit("diagnostic_log", {"message": "[SYSTEM] Diagnostic complete."})
             self.emit("diagnostic_complete", {})
 
         threading.Thread(target=run_test, daemon=True).start()
@@ -990,6 +677,16 @@ class IPCHandler:
                             if i.name() == interface_name:
                                 iface = i
                                 break
+                        if not iface:
+                            # Refused, not substituted. A benchmark is filed under
+                            # the adapter it names; measuring the built-in card
+                            # because the dongle was unplugged, and filing it as
+                            # the dongle, is the comparison this exists to make,
+                            # made wrong.
+                            self.emit("benchmark_error", {"message": (
+                                f"The selected adapter '{interface_name}' is not connected, so it cannot be "
+                                "benchmarked. Plug it in, or choose an adapter that is.")})
+                            return
                     if not iface:
                         iface = interfaces[0]
 
@@ -1026,6 +723,8 @@ class IPCHandler:
 
                     duration_ms = int((time.time() - start_time) * 1000)
                     self.emit("benchmark_result", {
+                        # The adapter actually measured, so the record names it.
+                        "interface": iface.name(),
                         "rssi_values": rssi_values,
                         "channels": channels,
                         "total_aps": len(rssi_values),
@@ -1038,10 +737,24 @@ class IPCHandler:
 
         threading.Thread(target=run_benchmark, daemon=True).start()
 
+    def shutdown(self):
+        """Stop every long-running operation. Idempotent; never raises."""
+        for stop in (
+            lambda: self.scanning and self._handle_stop_scan({}),
+            self.lan.stop,
+            self.passive.stop,
+            self.traceroute.stop,
+            self.wps_detector.stop,
+            self.web_exposure.stop_all,
+        ):
+            try:
+                stop()
+            except Exception:
+                logger.debug("shutdown step failed", exc_info=True)
+
     def _handle_purge_data(self, data):
         self.wifi.clear_data()
         self._ap_cache = {}
-        self.clients.reset()
         self.emit("data_purged", {})
 
     def _handle_ping(self, data):
@@ -1279,13 +992,6 @@ class IPCHandler:
             self.emit("error", {"message": f"Rogue AP analysis failed: {e}"})
 
         self.emit("aps_batch", {"aps": results, "total": len(results)})
-
-        # Trigger auto-attack chain if enabled. Never on simulated APs: the
-        # chain puts real frames on the air, and the BSSIDs in a scenario
-        # belong to nobody — attacking them would be both pointless and the
-        # one way a rehearsal could reach outside itself.
-        if self.auto_attack.enabled and not simulated:
-            self.auto_attack.on_scan_complete(results)
 
     def _gps_loop_inner(self):
         while self.scanning:
@@ -1546,8 +1252,6 @@ class IPCHandler:
         if str(target_ip).startswith("-"):
             self.emit("traceroute_error", {"message": "Invalid target_ip"})
             return
-        if not self.policy.authorize("start_traceroute", [("ip", target_ip)]):
-            return
         self.traceroute.start_traceroute(target_ip, max_hops, timeout)
 
     def _handle_stop_traceroute(self, data):
@@ -1560,8 +1264,6 @@ class IPCHandler:
         if not subnets:
             # Auto-detect subnets from LAN scanner
             subnets = self.lan.get_all_subnets()
-        subnets = [s for s in subnets
-                   if self.policy.authorize("start_vlan_detect", [("cidr", s)])]
         if not subnets:
             self.emit("vlan_scan_completed", {
                 "subnets_analyzed": 0,
@@ -1579,8 +1281,6 @@ class IPCHandler:
         port = self._bounded_int(data.get("port"), 443, 1, 65535)
         if not target_ip:
             self.emit("ssl_scan_error", {"message": "Missing target_ip"})
-            return
-        if not self.policy.authorize("start_deep_ssl_scan", [("ip", target_ip)]):
             return
         import threading
 
@@ -1643,7 +1343,7 @@ class IPCHandler:
 
         threading.Thread(target=run, daemon=True).start()
 
-    # ── Phase 8: WiFi Attack Enhancement ────────────────────
+    # ── WPS (beacon inspection) ──
     def _handle_scan_wps(self, data):
         """Scan nearby beacons for WPS Information Elements."""
         interface = data.get("interface")
@@ -1657,70 +1357,3 @@ class IPCHandler:
         """Stop an active WPS scan."""
         self.wps_detector.stop()
 
-    def _handle_export_hashcat(self, data):
-        """
-        Export a PCAP file to Hashcat .hc22000 format.
-
-        `output_path` used to be passed through untouched and opened with mode
-        `'w'` — no extension check, no refusal to overwrite — so an IPC message
-        could truncate any file the engine can write, and the engine may be
-        running elevated for capture. The shipped UI never sends it, which is
-        why it went unnoticed; the sidecar's stdin is not a trusted channel just
-        because the bundled frontend happens to be well behaved.
-        """
-        pcap_path = data.get("pcap_path", "")
-        output_path = data.get("output_path")
-
-        if output_path is not None:
-            candidate = str(output_path)
-            # One extension, and no directory traversal. The default (derived
-            # from the capture's own path) is what the UI uses and is unaffected.
-            if not candidate.lower().endswith(".hc22000"):
-                self.emit("hashcat_export_error", {
-                    "message": "Refusing to write a hashcat export to a path that is not "
-                               "a .hc22000 file.",
-                    "output_path": candidate,
-                })
-                return
-            if os.path.exists(candidate):
-                self.emit("hashcat_export_error", {
-                    "message": "Refusing to overwrite an existing file. Remove it first or "
-                               "choose another name.",
-                    "output_path": candidate,
-                })
-                return
-
-        self.hashcat.export(pcap_path, output_path)
-
-    def _handle_check_hashcat(self, data):
-        """Check if hashcat is installed on the system."""
-        self.hashcat.check_hashcat()
-
-    def _handle_start_pmkid_capture(self, data):
-        """Start PMKID capture on a target BSSID."""
-        bssid = data.get("bssid", "")
-        interface = data.get("interface")
-        # Ten minutes is already a long wait for a PMKID; unbounded is a capture
-        # thread that holds the adapter until the app is killed.
-        timeout = self._bounded_int(data.get("timeout"), 30, 5, 600)
-        if not bssid:
-            self.emit("pmkid_error", {"message": "Missing bssid"})
-            return
-        if not self.policy.authorize_ap("start_pmkid_capture", bssid,
-                                        ssid=self._ssid_for(bssid, data)):
-            return
-        self.capture.start_pmkid_capture(bssid, interface=interface, timeout=timeout)
-
-    def _handle_stop_pmkid(self, data):
-        """Stop an active PMKID capture."""
-        self.capture.stop_pmkid()
-
-    # ── Phase 9: Auto-Attack Chain ──────────────────────────
-    def _handle_set_auto_attack(self, data):
-        """Enable or disable automatic attack chain."""
-        enabled = data.get("enabled", False)
-        self.auto_attack.set_enabled(enabled)
-
-    def _handle_reset_auto_attack(self, data):
-        """Reset attacked targets list."""
-        self.auto_attack.reset()

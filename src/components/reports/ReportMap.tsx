@@ -14,7 +14,7 @@
  * nothing to say to each other.
  */
 import { useEffect, useRef, useState } from 'react';
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 
 import { MAP_DEFAULT_CENTER, MAP_STYLES, isRemoteMapStyle } from '../../lib/constants';
 import { escapeHtml, HIDDEN_SSID_LABEL } from '../../lib/html';

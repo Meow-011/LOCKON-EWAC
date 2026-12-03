@@ -27,19 +27,14 @@ distributed. It also happens to suit the tool: copyleft means anyone who builds
 on a security auditing tool has to publish their changes, which is the right
 default for software whose output people rely on as evidence.
 
-## Known tension: `requests`
+## A tension that is gone: `requests`
 
-`requests` is **Apache-2.0**. The Free Software Foundation's position is that
-Apache-2.0 is *incompatible* with GPLv2 — its patent-termination clause is an
-additional restriction GPLv2 does not permit — although it is compatible with
-GPLv3. Since scapy pins this project to v2, that tension exists in the
-distributed binary.
-
-This predates the licence decision rather than being created by it, and it is
-recorded here rather than left unstated. `requests` is used in only a few
-places (`engine/scanner/vuln_engine.py`, `engine/offensive/dirbuster.py`); the
-clean resolution is to replace it with `urllib.request` from the standard
-library, which carries the PSF licence and no patent clause.
+Up to v1.x the engine bundled `requests`, which is **Apache-2.0**. The Free
+Software Foundation's position is that Apache-2.0 is incompatible with GPLv2, so
+that tension existed in the distributed binary and was recorded here. v2.0
+removed the module that needed it (the directory brute forcer); the remaining
+HTTP checks use `urllib.request` from the standard library, and `requests` is no
+longer a dependency.
 
 **This is not legal advice.** If this project is going to be distributed
 publicly, have the combination reviewed by someone qualified.
@@ -48,18 +43,20 @@ publicly, have the combination reviewed by someone qualified.
 
 | Package | Version | Licence |
 |---|---|---|
-| scapy | 2.7.0 | **GPL-2.0-only** — the reason for this project's licence |
-| paramiko | 5.0.0 | LGPL-2.1 |
-| requests | 2.34.2 | Apache-2.0 — see the tension above |
-| numpy | 2.5.3 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 |
+| scapy | 2.8.0 | **GPL-2.0-only** — the reason for this project's licence |
+| paramiko | 5.1.0 | LGPL-2.1 |
+| numpy | 2.5.5 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 |
 | scipy | 1.18.1 | BSD-3-Clause |
 | scikit-learn | 1.9.1 | BSD-3-Clause |
 | pyserial | 3.5 | BSD |
-| IPy | 1.1 | BSD |
-| pydantic | 2.13.5 | MIT |
+| IPy | 1.2 | BSD |
+| pydantic | 2.14.4 | MIT |
 | pywifi | 1.1.12 | MIT |
 | pynmea2 | 1.19.0 | MIT |
-| comtypes | 1.4.17 | MIT |
+| comtypes | 1.5.0 | MIT |
+
+Versions are the pins in `engine/requirements.lock.txt`, which is what a release
+is built from.
 
 `paramiko` is LGPL-2.1. Bundling it statically (which is what PyInstaller does)
 carries the LGPL's relinking obligation: recipients must be able to replace it
@@ -73,7 +70,9 @@ Declared in `src-tauri/Cargo.toml`; the full resolved tree with licences is in
 
 | Crate | Licence |
 |---|---|
-| tauri, tauri-plugin-{sql,shell,dialog,opener} | MIT OR Apache-2.0 |
+| tauri, tauri-plugin-{sql,shell,single-instance} | MIT OR Apache-2.0 |
+| sqlx | MIT OR Apache-2.0 |
+| tokio | MIT |
 | serde, serde_json | MIT OR Apache-2.0 |
 | sysinfo | MIT |
 | windows | MIT OR Apache-2.0 |
@@ -90,9 +89,6 @@ Declared in `package.json`, resolved in `package-lock.json`. The notable ones:
 | react-router-dom | MIT |
 | @tauri-apps/api | Apache-2.0 OR MIT |
 | @tauri-apps/plugin-sql | Apache-2.0 OR MIT |
-| @tauri-apps/plugin-shell | Apache-2.0 OR MIT |
-| @tauri-apps/plugin-dialog | Apache-2.0 OR MIT |
-| @tauri-apps/plugin-opener | Apache-2.0 OR MIT |
 | maplibre-gl | BSD-3-Clause |
 | pmtiles | BSD-3-Clause |
 | protomaps-themes-base | BSD-3-Clause |
@@ -133,57 +129,15 @@ software nobody is shipping.
 These are invoked if present and are never redistributed, so their licences do
 not affect this project's:
 
-* **hashcat** (MIT) — the decryptor drives it as an external process and refuses
-  to run without it rather than approximating a result.
-* **Npcap** — required for raw 802.11 capture. Proprietary, with its own
+* **Npcap** — required for passive discovery, VLAN detection and the WPS scan. Proprietary, with its own
   redistribution terms. Installed separately by the operator.
-* **Windows `netsh`, `arp`, `ping`, `tracert`** — operating-system components.
+* **Windows `netsh`, `arp`, `ipconfig`, `ping`, `route`, `tracert`, `sc`** — operating-system components, run by their System32 path.
 
 ## Bundled data
 
-`engine/wordlists/` holds eight credential, passphrase and directory lists. They
-are data, not code, and they ship with the installer because the rest of this
-design is built on the tool working with no network.
-
-**They are compiled lists, not copies of any one upstream.** That was measured
-rather than assumed: `common-dirs.txt` shares 333 of its 570 entries with
-the SecLists file *Discovery/Web-Content/common.txt* — 58% — and the rest, including the
-whole `.env.local` / `.env.prod` family, is not in that file at all. So no single
-upstream licence governs any of these files, and attributing one would be claiming
-a provenance they do not have.
-
-| File | Entries | What it is |
-|---|---|---|
-| `cirt-default-usernames.txt` | 828 | Vendor default account names. |
-| `common-dirs.txt` | 570 | Web paths for DIRBUSTER. 58% overlaps SecLists. |
-| `default-passwords.txt` | 1,334 | Vendor default passwords; the brute-force default. |
-| `mirai-botnet-credentials.txt` | 60 | The credential table published in the Mirai source. |
-| `rockyou-wpa-optimized.txt` | 2,086 | Most-frequent passwords, filtered to the WPA length range. |
-| `thai-common-passwords.txt` | 19,823 | Thai-locale passphrase candidates, all 8+ characters. |
-| `thai-mobile-numbers.txt` | 33,659 | Generated by this project — see below. |
-| `wpa-probable-top100k.txt` | 4,800 | Probable passphrases, all 8+ characters. |
-
-**Three things that can be said precisely.**
-
-* Where content overlaps **SecLists** (MIT, © 2018 Daniel Miessler), that licence
-  permits redistribution provided its notice travels with it. Credit is given here
-  for that reason, and the notice is reproduced in SecLists' own repository.
-* `thai-mobile-numbers.txt` is **this project's own**, and it is checkable: exactly
-  1,122 numbers per prefix, uniformly spaced across the whole 060–099 range, no
-  duplicates. No harvested list has that shape. It contains no real subscriber's
-  number other than by the coincidence of enumerating a number space.
-* `rockyou-wpa-optimized.txt` is a **frequency list** — the most common passwords
-  measured across the 2009 RockYou breach, headed by `password` and `12345678` —
-  not a dump of individual credentials. It identifies nobody.
-
-**What still cannot be said.** For the merged lists, no licence can be named per
-entry, because the merge was not recorded when it was made. What those entries are
-is factual — vendor defaults, common web paths, frequency rankings — rather than
-authored expression, and they are published here for authorized testing under the
-engagement gating the rest of this tool enforces. This paragraph is a record of
-what is known, not a legal determination; anyone redistributing this further should
-make their own.
-
-`npm run check:wordlists` fails if a file appears in `engine/wordlists/` without a
-row in the table above, so "documented per file" stays true rather than being true
-on the day it was written.
+v1.x shipped eight credential, passphrase and directory wordlists under
+`engine/wordlists/`, whose per-entry provenance could not be fully established.
+v2.0 ships none. The default credential check carries its own short list of
+factory logins in `engine/scanner/lan.py`, and the web exposure check its own
+list of about forty paths in `engine/scanner/web_exposure.py`; both are written
+by this project.

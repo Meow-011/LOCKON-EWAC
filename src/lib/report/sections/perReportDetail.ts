@@ -7,8 +7,8 @@
  * before and after to confirm the document says exactly what it said.
  */
 import autoTable from 'jspdf-autotable';
-import { apsOf, ascii, credentialsOf, hostsOf, isWirelessReport, summarisePositions } from '../archive';
-import { rogueVerdictOf, wpsObserved } from '../../apRisk';
+import { apsOf, ascii, hostsOf, isWirelessReport, summarisePositions } from '../archive';
+import { defaultCredsOf, rogueVerdictOf, wpsObserved } from '../../apRisk';
 import { AMBIGUOUS_FLAG, apMirror, formatCoord, formatErrorRadius, formatLocationConfidence, formatMetres, isMirrorAmbiguous, locationMethodLabel, locationMethodNote } from '../../position';
 import { coordinatePair } from '../../numbers';
 import { SEVERITY_ORDER, type Severity } from '../../riskEngine';
@@ -119,12 +119,11 @@ export function renderPerReportDetail(layout: PdfLayout, data: ReportData): void
         } else {
           head = [['IP Address', 'Hostname', 'OS / Signature', 'Open Ports', 'Notes', 'SEVERITY / CONF.']];
           severityColumn = 5;
-          const creds = credentialsOf(r);
           body = hostsOf(r).map((h: any) => {
             const ports = (h.open_ports || []).map((p: any) => p.port).join(', ');
             const notes: string[] = [];
             if ((h.snmp_communities || []).length > 0) notes.push('[SNMP EXPOSED]');
-            if (creds.some((c: any) => c && String(c.target_ip) === String(h.ip))) notes.push('[CREDENTIALS RECOVERED]');
+            if (defaultCredsOf(h).length > 0) notes.push('[DEFAULT LOGIN ACCEPTED]');
 
             const vulnPorts = (h.open_ports || []).filter((p: any) => p.cves && p.cves.length > 0);
             if (vulnPorts.length > 0) {

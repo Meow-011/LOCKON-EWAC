@@ -386,7 +386,7 @@ test('no finding ever ships without a rationale, a methodology tag and a fingerp
     ...assessAccessPoint(ap({ encryption: 'OPEN', wps_enabled: true, rogue_verdict: 'LIKELY' })),
     ...assessAccessPoint(ap({ encryption: 'MYSTERY-MODE' })),
     ...assessHost(host({
-      default_creds: { username: 'admin', password: 'admin' },
+      default_creds: [{ username: 'admin', password: 'admin', port: 22, service: 'SSH' }],
       snmp_communities: ['public'],
       open_ports: [{ port: 23, service: 'telnet', cves: [{ cve: 'CVE-2020-1', severity: 'HIGH' }] }],
     })),
@@ -442,17 +442,32 @@ test('an empty host produces no findings at all', () => {
   assert.deepEqual(assessHost(host({ open_ports: [] })), []);
 });
 
-test('a recovered credential is the one finding scored at the ceiling', () => {
-  const f = one(assessHost(host({ default_creds: { username: 'admin', password: 'admin' } })), 'credentials');
+test('an accepted factory login is the one finding scored at the ceiling', () => {
+  const f = one(assessHost(host({
+    default_creds: [{ username: 'admin', password: 'admin', port: 22, service: 'SSH' }],
+  })), 'credentials');
   assert.equal(f.risk_score, 100);
   assert.equal(f.severity, 'CRITICAL');
   assert.equal(f.confidence, 'CONFIRMED');
   assert.match(f.rationale, /demonstrated access, not a theoretical weakness/);
   assert.match(f.rationale, /admin/);
+  assert.match(f.title, /SSH \(port 22\)/);
+  assert.doesNotMatch(f.rationale + f.title, /admin\/admin|:admin/, 'the password itself is not repeated in the finding');
+});
+
+test('each service that accepted a factory login is its own finding', () => {
+  const findings = only(assessHost(host({
+    default_creds: [
+      { username: 'admin', password: 'admin', port: 22, service: 'SSH' },
+      { username: 'admin', password: '', port: 21, service: 'FTP' },
+    ],
+  })), 'credentials');
+  assert.equal(findings.length, 2);
+  assert.notEqual(findings[0].fingerprint, findings[1].fingerprint);
 });
 
 test('credentials with no username are not a finding', () => {
-  assert.equal(only(assessHost(host({ default_creds: { username: '' } })), 'credentials').length, 0);
+  assert.equal(only(assessHost(host({ default_creds: [{ username: '' }] })), 'credentials').length, 0);
 });
 
 test('a CVE from a banner is LIKELY and says it was not exploited', () => {
@@ -820,8 +835,8 @@ test('every published CVE severity score is the score the assessor uses', () => 
 test('the published credential and SNMP scores are the ones applied', () => {
   const m = describeMethodology();
   assert.equal(
-    one(assessHost(host({ default_creds: { username: 'root' } })), 'credentials').risk_score,
-    m.rules.credentials.recovered
+    one(assessHost(host({ default_creds: [{ username: 'root' }] })), 'credentials').risk_score,
+    m.rules.credentials.default_login_accepted
   );
   assert.equal(
     one(assessHost(host({ snmp_communities: ['public'] })), 'snmp').risk_score,

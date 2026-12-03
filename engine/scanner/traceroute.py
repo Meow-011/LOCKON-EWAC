@@ -5,12 +5,12 @@ identifying routers, firewalls, and NAT boundaries along the way.
 """
 
 import socket
-import struct
 import time
 import threading
 import platform
 import subprocess
 import re
+from winsys import system_tool
 
 
 _IPV4_LITERAL = re.compile(r'^\d{1,3}(?:\.\d{1,3}){3}$')
@@ -91,7 +91,7 @@ class TracerouteEngine:
 
         try:
             if platform.system().lower() == "windows":
-                cmd = ["tracert", "-d", "-w", str(timeout * 1000), "-h", str(max_hops), target_ip]
+                cmd = [system_tool("tracert"), "-d", "-w", str(timeout * 1000), "-h", str(max_hops), target_ip]
                 kwargs = {"creationflags": 0x08000000}
             else:
                 cmd = ["traceroute", "-n", "-w", str(timeout), "-m", str(max_hops), target_ip]

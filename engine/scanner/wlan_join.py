@@ -1,0 +1,320 @@
+"""
+Join a Wi-Fi network so the LAN behind it can be audited.
+
+A LAN audit sweeps the network this machine is joined to. Before this, the
+operator left the app, joined through Windows, and came back; the target drawer
+could only say "NOT CONNECTED". This joins from the drawer instead, and is
+deliberately narrow about it:
+
+  * **A temporary profile, never the operator's own.** Windows names a profile
+    after its SSID, so writing one under the SSID would overwrite whatever the
+    operator had saved. Profiles made here are named `LOCKON-AUDIT-...`, set to
+    connect manually (never automatically), and `forget` deletes only names with
+    that prefix.
+  * **The passphrase is handled once.** `netsh wlan add profile` only reads a
+    file, so the profile XML is written to a private temporary directory, handed
+    to netsh, and deleted in a `finally`. Windows then holds the key itself
+    (DPAPI-protected). It never appears in an event, a log line or an exception
+    message -- the handler echoes exceptions to the UI, so this module never
+    builds one from its input.
+  * **Joined by SSID, verified by BSSID.** Windows connects to a network, not to
+    a radio: with several access points sharing an SSID it picks one. The result
+    states which BSSID was actually joined and whether it is the one asked for,
+    because for a suspected evil twin that difference is the whole question.
+  * **Three security types.** OPEN, WPA2-Personal and WPA3-Personal. 802.1X
+    (Enterprise) needs credentials and certificate trust this cannot set up
+    honestly, and WEP / WPA1 are legacy; each is refused with the reason.
+"""
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from xml.sax.saxutils import escape
+
+from winsys import system_tool
+from scanner import netsh_wlan
+
+PROFILE_PREFIX = "LOCKON-AUDIT-"
+
+# family -> (authentication, encryption) in the WLAN profile schema.
+SUPPORTED = {
+    "OPEN": ("open", "none"),
+    "WPA2": ("WPA2PSK", "AES"),
+    "WPA3": ("WPA3SAE", "AES"),
+}
+
+_REFUSED = {
+    "WEP": "WEP is a legacy cipher; join it through Windows if this audit really needs it.",
+    "WPA": "WPA1 (TKIP) is legacy; join it through Windows if this audit really needs it.",
+    "ENTERPRISE": ("802.1X (Enterprise) networks need an account and certificate trust "
+                   "that this cannot set up honestly; join through Windows, then audit."),
+}
+
+_BSSID = re.compile(r"^[0-9A-F]{2}(:[0-9A-F]{2}){5}$")
+
+
+class JoinError(ValueError):
+    """A request this module refuses. The message is safe to show: it never
+    contains the passphrase."""
+
+
+def _no_window_kwargs():
+    if sys.platform == "win32":
+        return {"creationflags": 0x08000000}  # CREATE_NO_WINDOW
+    return {}
+
+
+def _run(args, timeout=15):
+    """Run netsh. Returns (returncode, stdout); never raises."""
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=timeout, **_no_window_kwargs())
+        return r.returncode, (r.stdout or "") + (r.stderr or "")
+    except Exception as e:  # noqa: BLE001 -- the caller reports a failed step
+        return -1, f"{type(e).__name__}"
+
+
+def family_of(encryption, auth_type=None):
+    """Map an access point's reported security onto a join family, or a refusal key."""
+    auth = (auth_type or "").lower()
+    if "enterprise" in auth or "802.1x" in auth:
+        return "ENTERPRISE"
+    enc = (encryption or "").upper()
+    if enc in ("OPEN", "NONE"):
+        return "OPEN"
+    if not enc:
+        # Unknown is not open: guessing OPEN would try a secured network bare.
+        return "UNKNOWN"
+    if enc.startswith("WPA3"):
+        return "WPA3"
+    if enc.startswith("WPA2"):
+        return "WPA2"
+    if enc.startswith("WPA"):
+        return "WPA"
+    if enc.startswith("WEP"):
+        return "WEP"
+    return enc
+
+
+def profile_name(ssid: str) -> str:
+    """A profile name that cannot collide with the operator's own.
+
+    Readable where the SSID allows, and always unique to the SSID's exact bytes.
+    """
+    raw = ssid.encode("utf-8")
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", ssid)[:32].strip("_") or "network"
+    return f"{PROFILE_PREFIX}{safe}-{hashlib.sha256(raw).hexdigest()[:8]}"
+
+
+def validate(data: dict):
+    """Check a join request. Returns (ssid, bssid, family, passphrase).
+
+    Raises JoinError with an operator-readable reason. Nothing raised here
+    includes the passphrase.
+    """
+    ssid = data.get("ssid")
+    if not isinstance(ssid, str) or not ssid:
+        raise JoinError("A network name is required; a hidden network cannot be joined from here.")
+    if len(ssid.encode("utf-8")) > 32:
+        raise JoinError("That network name is longer than 802.11 allows (32 bytes).")
+
+    bssid = data.get("bssid")
+    bssid = netsh_wlan.normalize_bssid(bssid) if isinstance(bssid, str) else None
+    if bssid and not _BSSID.match(bssid):
+        bssid = None
+
+    family = data.get("family")
+    if not isinstance(family, str):
+        raise JoinError("The network's security type is required.")
+    family = family.upper()
+    if family in _REFUSED:
+        raise JoinError(_REFUSED[family])
+    if family not in SUPPORTED:
+        raise JoinError(f"{family} networks cannot be joined from here; join through Windows, then audit.")
+
+    passphrase = data.get("passphrase")
+    if passphrase in ("", None):
+        passphrase = None
+    if family == "OPEN":
+        passphrase = None
+    elif passphrase is not None:
+        if not isinstance(passphrase, str):
+            raise JoinError("The passphrase must be text.")
+        is_hex_key = len(passphrase) == 64 and all(c in "0123456789abcdefABCDEF" for c in passphrase)
+        if not is_hex_key:
+            if not 8 <= len(passphrase) <= 63:
+                raise JoinError("A WPA passphrase is 8 to 63 characters.")
+            if any(not (0x20 <= ord(c) <= 0x7E) for c in passphrase):
+                raise JoinError("A WPA passphrase uses printable ASCII characters only.")
+        elif family == "WPA3":
+            raise JoinError("WPA3 networks take a passphrase, not a 64-digit hex key.")
+    return ssid, bssid, family, passphrase
+
+
+def build_profile_xml(name: str, ssid: str, family: str, passphrase=None) -> str:
+    """A WLAN profile for one network.
+
+    The SSID goes in as hex, which is exact for any bytes; the name element is
+    there for display only. `connectionMode` is manual, so Windows never joins
+    this network on its own later.
+    """
+    auth, enc = SUPPORTED[family]
+    ssid_hex = ssid.encode("utf-8").hex().upper()
+    if family == "OPEN":
+        shared = ""
+    else:
+        if passphrase is None:
+            raise JoinError("This network needs its passphrase.")
+        key_type = "networkKey" if len(passphrase) == 64 and family == "WPA2" else "passPhrase"
+        shared = (
+            "<sharedKey>"
+            f"<keyType>{key_type}</keyType>"
+            "<protected>false</protected>"
+            f"<keyMaterial>{escape(passphrase)}</keyMaterial>"
+            "</sharedKey>"
+        )
+    return (
+        '<?xml version="1.0"?>'
+        '<WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">'
+        f"<name>{escape(name)}</name>"
+        f"<SSIDConfig><SSID><hex>{ssid_hex}</hex><name>{escape(ssid)}</name></SSID></SSIDConfig>"
+        "<connectionType>ESS</connectionType>"
+        "<connectionMode>manual</connectionMode>"
+        "<MSM><security>"
+        f"<authEncryption><authentication>{auth}</authentication>"
+        f"<encryption>{enc}</encryption><useOneX>false</useOneX></authEncryption>"
+        f"{shared}"
+        "</security></MSM>"
+        "</WLANProfile>"
+    )
+
+
+def _iface_args(interface):
+    return [f"interface={interface}"] if interface else []
+
+
+def saved_profiles(run=_run):
+    """Names of the Wi-Fi profiles Windows already holds."""
+    code, out = run([system_tool("netsh"), "wlan", "show", "profiles"])
+    if code != 0:
+        return []
+    names = []
+    for line in out.splitlines():
+        if ":" in line and "profile" in line.lower().split(":", 1)[0]:
+            value = line.split(":", 1)[1].strip()
+            if value:
+                names.append(value)
+    return names
+
+
+def _add_profile(xml: str, interface, run):
+    """Hand the profile to netsh through a file that is deleted immediately."""
+    workdir = tempfile.mkdtemp(prefix="lockon-join-")
+    path = os.path.join(workdir, "profile.xml")
+    try:
+        # Owner-only where the platform honours it; the directory is private
+        # to this user under %TEMP% either way.
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(xml)
+        code, _ = run([system_tool("netsh"), "wlan", "add", "profile",
+                       f"filename={path}", "user=current", *_iface_args(interface)])
+        return code == 0
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def delete_profile(name: str, interface=None, run=_run) -> bool:
+    """Delete a profile this module created. Refuses any other name."""
+    if not isinstance(name, str) or not name.startswith(PROFILE_PREFIX):
+        raise JoinError("Only a profile this tool created (LOCKON-AUDIT-...) can be removed from here.")
+    code, _ = run([system_tool("netsh"), "wlan", "delete", "profile", f"name={name}",
+                   *_iface_args(interface)])
+    return code == 0
+
+
+def join(data: dict, interface=None, progress=None, timeout=30.0,
+         run=_run, connection=netsh_wlan.connection_info,
+         ipv4=netsh_wlan.adapter_ipv4, sleep=time.sleep, clock=time.monotonic) -> dict:
+    """Join the network in `data`. Returns a result dict; never includes the passphrase.
+
+    `progress(stage)` is called with "profile", "connecting", "address".
+    """
+    ssid, bssid, family, passphrase = validate(data)
+    say = progress or (lambda _stage: None)
+    result = {
+        "ok": False, "ssid": ssid, "family": family,
+        "bssid_requested": bssid, "bssid_joined": None, "bssid_matches": None,
+        "interface": interface, "ip": None,
+        "profile_name": None, "profile_created": False, "reason": None,
+    }
+
+    say("profile")
+    if passphrase is None and family != "OPEN":
+        # Use the profile the operator already saved for this network, if any:
+        # Windows names it after the SSID. Nothing is created or changed.
+        if ssid in saved_profiles(run):
+            name = ssid
+        else:
+            result["reason"] = "This network needs its passphrase (Windows has no saved profile for it)."
+            return result
+    else:
+        name = profile_name(ssid)
+        if not _add_profile(build_profile_xml(name, ssid, family, passphrase), interface, run):
+            result["reason"] = "Windows refused the network profile (netsh wlan add profile failed)."
+            return result
+        result["profile_created"] = True
+    result["profile_name"] = name
+
+    def give_up(reason):
+        result["reason"] = reason
+        if result["profile_created"]:
+            # A failed attempt leaves nothing behind.
+            try:
+                delete_profile(name, interface, run)
+            except JoinError:
+                pass
+            result["profile_created"] = False
+            result["profile_name"] = None
+        return result
+
+    say("connecting")
+    code, _ = run([system_tool("netsh"), "wlan", "connect", f"name={name}", *_iface_args(interface)])
+    if code != 0:
+        return give_up("Windows did not accept the connection request (netsh wlan connect failed).")
+
+    deadline = clock() + timeout
+    info = {}
+    while clock() < deadline:
+        info = connection() or {}
+        if info.get("connected") and info.get("ssid") == ssid:
+            break
+        sleep(1.0)
+    else:
+        return give_up("The connection did not complete in time. A wrong passphrase looks like this.")
+
+    joined = netsh_wlan.normalize_bssid(info.get("bssid") or "") or None
+    result["bssid_joined"] = joined
+    result["bssid_matches"] = (joined == bssid) if (bssid and joined) else None
+    result["interface"] = info.get("interface") or interface
+
+    say("address")
+    while clock() < deadline:
+        ip = ipv4(result["interface"])
+        if ip and not ip.startswith("169.254."):
+            result["ip"] = ip
+            break
+        sleep(1.0)
+    if not result["ip"]:
+        # Associated but no address: the network is joined, there is just
+        # nothing yet to sweep. Not undone -- the operator may want to wait.
+        result["ok"] = True
+        result["reason"] = "Joined, but no IPv4 address was assigned yet (DHCP has not answered)."
+        return result
+
+    result["ok"] = True
+    return result

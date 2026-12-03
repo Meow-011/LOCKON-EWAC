@@ -15,25 +15,23 @@ export interface TableOfContentsOptions {
   tocPageNum: number;
   /** The document's own identifier, which the filename is built from. */
   reportIdStr: string;
-  /** Whether this export carries secrets in the clear. */
-  discloseCredentials: boolean;
 }
 
 /**
  * Returns the filename the document will be saved under.
  *
  * Built here because it is assembled from the same parts as the contents page --
- * the identifier, the provenance and whether credentials are disclosed -- and it
+ * the identifier and the provenance -- and it
  * was a `const` in the enclosing closure read by the save, the evidence note and
  * the notification. Returning it keeps those three reading one value.
  */
 export function renderTableOfContents(
   layout: PdfLayout,
   data: ReportData,
-  { tocPageNum, reportIdStr, discloseCredentials }: TableOfContentsOptions,
+  { tocPageNum, reportIdStr }: TableOfContentsOptions,
 ): string {
   const { doc, tocEntries } = layout;
-  const { reportsArray, isMulti, allSimulated, isMixedProvenance, allCredentials } = data;
+  const { reportsArray, isMulti, allSimulated, isMixedProvenance } = data;
       // --- 15. POPULATE TOC PAGE ---
       doc.setPage(tocPageNum);
       // The contents page is portrait, but read it from the page rather than
@@ -91,7 +89,6 @@ export function renderTableOfContents(
       }
 
       const simTag = allSimulated ? 'SIMULATED_' : isMixedProvenance ? 'MIXED_' : '';
-      const credTag = discloseCredentials && allCredentials.length > 0 ? '_CLEARTEXT' : '';
       /*
         The filename is sanitised, because `recordExport` below stores this exact
         string as the archive's durable record of the delivered document.
@@ -120,8 +117,8 @@ export function renderTableOfContents(
         // which is true, rather than that coverage was complete, which the
         // method appendix explicitly denies. The filename is the first thing a
         // recipient reads and it travels further than the document does.
-        ? `LOCKON_${simTag}CONSOLIDATED_${reportIdStr}${credTag}`
-        : `LOCKON_${simTag}${reportsArray[0].targetName}_${reportsArray[0].id.substring(0, 6)}${credTag}`;
+        ? `LOCKON_${simTag}CONSOLIDATED_${reportIdStr}`
+        : `LOCKON_${simTag}${reportsArray[0].targetName}_${reportsArray[0].id.substring(0, 6)}`;
   const saveName = `${fileStem.replace(/[^A-Za-z0-9_-]+/g, '_')}.pdf`;
   return saveName;
 }

@@ -48,6 +48,9 @@ const NAMESPACE_URIS = new Set([
   'http://www.w3.org/2000/xmlns/',
   'http://www.opengis.net/kml/2.2',
   'http://www.google.com/kml/ext/2.2',
+  // The Windows WLAN profile schema, written into the temporary profile that
+  // CONNECT & AUDIT hands to netsh. An identifier netsh matches, never fetched.
+  'http://www.microsoft.com/networking/WLAN/profile/v1',
 ]);
 
 const SCHEME = 'http' + '://';

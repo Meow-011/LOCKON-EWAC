@@ -7,6 +7,8 @@ export interface Mission {
   start_time: string;
   end_time?: string;
   status: 'ACTIVE' | 'COMPLETED' | 'SYNCED';
+  /** How it ended (migration 021): END MISSION, or closed by the app at start-up. */
+  end_reason?: 'OPERATOR' | 'INTERRUPTED' | null;
   operator?: string;
   vehicle_id?: string;
   created_at: string;

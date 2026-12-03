@@ -1,7 +1,7 @@
 /** LOCKON EWAC — Application Constants */
 
 export const APP_NAME = 'LOCKON EWAC';
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '2.0.0';
 export const APP_DESCRIPTION = 'Early Warning and Control Suite';
 
 /** Database */
@@ -127,8 +127,7 @@ export const MAP_TERRAIN_TILES = [
 /** Navigation items */
 export const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: 'radar', path: '/' },
-  { id: 'intrusion', label: 'INTRUSION', icon: 'zap', path: '/intrusion' },
-  { id: 'decryptor', label: 'DECRYPTOR', icon: 'unlock', path: '/decryptor' },
+  { id: 'intrusion', label: 'LAN AUDIT', icon: 'zap', path: '/intrusion' },
   { id: 'reports', label: 'Reports', icon: 'file-text', path: '/reports' },
   { id: 'settings', label: 'Settings', icon: 'settings', path: '/settings' },
 ] as const;

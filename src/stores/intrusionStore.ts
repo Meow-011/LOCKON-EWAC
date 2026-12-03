@@ -1,4 +1,6 @@
 import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import { safeSessionStorage } from './sessionPersist';
 
 export interface DiscoveredHost {
   ip: string;
@@ -20,7 +22,13 @@ export interface DiscoveredHost {
   isGateway: boolean;
   ssl_cert?: any;
   snmp_communities?: any[];
-  default_creds?: { username: string; password?: string };
+  /**
+   * Factory logins accepted during an opt-in DEEP sweep, one per service. The
+   * engine sends a list; older archives may hold a single object, which is why
+   * readers go through `defaultCredsOf` rather than this field directly.
+   */
+  default_creds?: { username: string; password?: string; port?: number; service?: string }[]
+    | { username: string; password?: string };
 }
 
 /**
@@ -87,6 +95,12 @@ interface IntrusionState {
    */
   disappearedDevices: string[];
   hasScanned: boolean;
+  /**
+   * The sweep was still running when the page reloaded. A reload restarts the
+   * engine, which stops the sweep, so the hosts shown are what it had found by
+   * then -- the page says so instead of presenting them as a complete sweep.
+   */
+  interrupted: boolean;
 
   // Actions
   startIntrusion: (subnet?: string, scanMode?: string) => void;
@@ -100,8 +114,16 @@ interface IntrusionState {
   reset: () => void;
 }
 
-export const useIntrusionStore = create<IntrusionState>((set) => ({
+/*
+  Kept in sessionStorage, so a reload no longer empties the LAN audit. The hosts
+  were always written to SQLite as they were found, but the page started from an
+  empty store after a reload and the sweep could only be found again through the
+  History. Progress counters are not kept: they describe a run that a reload has
+  ended.
+*/
+export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
   isActive: false,
+  interrupted: false,
   progress: 0,
   scannedCount: 0,
   totalCount: 0,
@@ -126,11 +148,15 @@ export const useIntrusionStore = create<IntrusionState>((set) => ({
       // Coverage belongs to one run; a previous run's figures must never be
       // read as describing this one.
       sweepScopes: {},
+      // The NEW / gone markers describe one comparison; a new sweep starts a new one.
+      newDevices: [],
+      disappearedDevices: [],
       targetSubnet: subnet || state.targetSubnet,
       currentSessionId: `SCAN-${Date.now()}`,
       currentScanMode: scanMode || 'QUICK',
       hosts: shouldClear ? {} : state.hosts,
-      hasScanned: true
+      hasScanned: true,
+      interrupted: false,
     };
   }),
   stopIntrusion: () => set({ isActive: false }),
@@ -142,11 +168,17 @@ export const useIntrusionStore = create<IntrusionState>((set) => ({
     hosts: { ...state.hosts, [host.ip]: host } 
   })),
   setSubnets: (subnets) => set({ subnets }),
+  /*
+    Merged within a sweep (a multi-subnet sweep reports one diff per subnet), and
+    an empty list clears: that is how the router says "no comparison was
+    possible". Merging an empty list used to be a no-op, so a NEW badge from an
+    earlier sweep survived a failed comparison and every sweep after it.
+  */
   setNewDevices: (devices) => set((state) => ({
-    newDevices: [...new Set([...state.newDevices, ...devices])]
+    newDevices: devices.length ? [...new Set([...state.newDevices, ...devices])] : [],
   })),
   setDisappearedDevices: (devices) => set((state) => ({
-    disappearedDevices: [...new Set([...state.disappearedDevices, ...devices])]
+    disappearedDevices: devices.length ? [...new Set([...state.disappearedDevices, ...devices])] : [],
   })),
   reset: () => set({
     isActive: false,
@@ -161,6 +193,30 @@ export const useIntrusionStore = create<IntrusionState>((set) => ({
     subnets: [],
     newDevices: [],
     disappearedDevices: [],
-    hasScanned: false
+    hasScanned: false,
+    interrupted: false,
   })
+}), {
+  name: 'lockon-lan-audit',
+  storage: safeSessionStorage,
+  partialize: (s) => ({
+    hosts: s.hosts, sweepScopes: s.sweepScopes, targetSubnet: s.targetSubnet,
+    activeSsid: s.activeSsid, currentSessionId: s.currentSessionId,
+    currentScanMode: s.currentScanMode, subnets: s.subnets, newDevices: s.newDevices,
+    disappearedDevices: s.disappearedDevices, hasScanned: s.hasScanned,
+    // Kept only to tell, on the way back in, whether a sweep was cut short.
+    isActive: s.isActive, interrupted: s.interrupted,
+  }),
+  merge: (persisted, current) => {
+    const p = (persisted ?? {}) as Partial<IntrusionState>;
+    return {
+      ...current,
+      ...p,
+      isActive: false,
+      progress: 0,
+      scannedCount: 0,
+      totalCount: 0,
+      interrupted: !!p.isActive || !!p.interrupted,
+    };
+  },
 }));

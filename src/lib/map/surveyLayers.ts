@@ -38,7 +38,7 @@
  * which is how one of the two maps ended up with `if (!map.getSource(...))` on
  * every line and the other with none.
  */
-import type maplibregl from 'maplibre-gl';
+import type * as maplibregl from 'maplibre-gl';
 
 import { MAP_TERRAIN_TILES } from '../constants';
 

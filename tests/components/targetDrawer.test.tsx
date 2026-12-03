@@ -15,16 +15,16 @@
  * one it points at whichever of two equally good candidates the estimator
  * reported, and walking the wrong way is the entire cost of that ambiguity.
  *
- * Phase 30 found that the status dot, the warning paragraph and the **AUDIT
- * button** were gated on `ap.is_vulnerable` while the rest of the application
- * asked the rule set: the drawer refused to act on a radio the map was drawing in
- * red.
- *
- * Both fixes shipped with nothing checking them. This is that.
+ * Phase 30 found the status dot and the warning were gated on `ap.is_vulnerable`
+ * while the rest of the application asked the rule set. v2.0 also ties the LAN
+ * AUDIT button to the network this machine is actually joined to, and words the
+ * security explanation per encryption family rather than one alarming sentence
+ * for all of them.
  */
 import { describe, expect, test, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { render, screen, fireEvent, act } from '@testing-library/react';
+import { MemoryRouter, Routes, Route } from 'react-router-dom';
+import { engineIPC } from '../../src/lib/ipc';
 
 import { TargetDrawer } from '../../src/components/dashboard/TargetDrawer';
 import { useMissionStore } from '../../src/stores/missionStore';
@@ -52,7 +52,7 @@ function mount(ap: Record<string, unknown>, ego: { lat: number | null; lon: numb
   } as any);
   useUIStore.setState({ selectedBssid: BSSID } as any);
   /*
-    Inside a router, because the AUDIT control navigates to the intrusion page.
+    Inside a router, because the LAN AUDIT control navigates to the audit page.
     That is the one thing this drawer does besides describe a radio, and a test
     that stubbed `useNavigate` away would stop covering the button it is here for.
   */
@@ -120,37 +120,155 @@ describe('the DIRECTION dial', () => {
   });
 });
 
-describe('the AUDIT control', () => {
-  test('it is offered for a radio the rule set rates high, with no engine flag', () => {
-    /*
-      The defect, as it reached an operator: the map draws the WEP network in red,
-      the drawer shows a green dot and the button that would act on it is
-      disabled.
-    */
-    mount(AP({ encryption: 'WEP', is_vulnerable: false }));
+describe('the LAN AUDIT control', () => {
+  /*
+    A sweep covers the network this machine is joined to, not the radio in the
+    drawer. Offering LAN AUDIT for a radio the machine is not associated with
+    would audit some other network under this one's name.
+  */
+  const joinedTo = (ssid: string | null, bssid: string | null) =>
+    useEngineStore.setState({ netContext: { connected: !!ssid, ssid, bssid } } as any);
 
+  test('it is offered when this machine is joined to the radio', () => {
+    joinedTo('TEST-NET', BSSID);
+    mount(AP({ encryption: 'WPA3' }));
     const button = screen.getByRole('button', { name: /LAN AUDIT/i });
     expect((button as HTMLButtonElement).disabled).toBe(false);
   });
 
-  test('it is withheld for a radio the rule set does not, and says SECURE', () => {
-    /*
-      The label changes with the verdict, so this asserts both. A button reading
-      SECURE is a claim about the radio, and it was being made from a boolean the
-      engine happened to set rather than from the rule set that produces every
-      other severity in the document.
-    */
-    mount(AP({ encryption: 'WPA3' }));
-
-    const button = screen.getByRole('button', { name: /SECURE/i });
+  test('it is withheld, and says why, when the machine is on another network', () => {
+    // On another network the drawer offers to join this one instead -- except
+    // for a WEP network, which it refuses with the reason.
+    joinedTo('OFFICE-LAN', '11:22:33:44:55:66');
+    mount(AP({ encryption: 'WEP' }));
+    expect(screen.queryByRole('button', { name: /^LAN AUDIT$/i })).toBeNull();
+    const button = screen.getByTestId('connect-audit');
     expect((button as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.queryByText(/LAN AUDIT/)).toBeNull();
+    const hint = screen.getByTestId('audit-hint').textContent ?? '';
+    expect(hint).toMatch(/OFFICE-LAN/);
+    expect(hint).toMatch(/WEP is a legacy cipher/);
   });
 
-  test('a WEP radio is not labelled SECURE', () => {
-    // The inverse of the above, and the one that was actually wrong: the drawer
-    // called a WEP network secure because `is_vulnerable` had not been set.
+  test('a WEP radio is never called secure', () => {
+    joinedTo(null, null);
     mount(AP({ encryption: 'WEP', is_vulnerable: false }));
-    expect(screen.queryByText(/SECURE/)).toBeNull();
+    expect(screen.queryByText(/SECURE/)).toBeNull();
+    expect(screen.getByTestId('security-explanation').textContent).toMatch(/WEP is broken/);
+  });
+
+  test('an open network is not described as something to decrypt', () => {
+    joinedTo(null, null);
+    mount(AP({ encryption: 'OPEN' }));
+    const text = screen.getByTestId('security-explanation').textContent ?? '';
+    expect(text).toMatch(/No Wi-Fi encryption/);
+    expect(text).not.toMatch(/decrypt/i);
+  });
+});
+
+describe('CONNECT & AUDIT', () => {
+  /*
+    Joining from the drawer instead of through Windows. What has to hold: the
+    passphrase leaves this component exactly once and is not kept anywhere; a
+    join that landed goes on to the audit; a join that landed on a different
+    radio stops and says so, because for a suspected evil twin that difference
+    is the question.
+  */
+  const SECRET = 'correct horse battery';
+  let sent: { cmd: string; data?: any }[] = [];
+
+  beforeEach(() => {
+    sent = [];
+    (engineIPC as unknown as { send: unknown }).send = async (cmd: string, data?: unknown) => {
+      sent.push({ cmd, data });
+    };
+    useEngineStore.setState({
+      connected: true,
+      netContext: { connected: true, ssid: 'OFFICE-LAN', bssid: '11:22:33:44:55:66', interface: 'Wi-Fi' },
+      join: { status: 'idle', ssid: null, stage: null, result: null, error: null },
+    } as any);
+  });
+
+  function mountRouted(ap: Record<string, unknown>) {
+    useMissionStore.setState({ accessPoints: new Map([[BSSID, ap as any]]) } as any);
+    useUIStore.setState({ selectedBssid: BSSID } as any);
+    return render(
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route path="/" element={<TargetDrawer />} />
+          <Route path="/intrusion" element={<div>AUDIT PAGE</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  }
+
+  const landed = (over: Record<string, unknown> = {}) => act(() => {
+    useEngineStore.setState({
+      netContext: { connected: true, ssid: 'TEST-NET', bssid: BSSID, interface: 'Wi-Fi' },
+      join: {
+        status: 'done', ssid: 'TEST-NET', stage: null, error: null,
+        result: {
+          ok: true, ssid: 'TEST-NET', family: 'WPA2', bssid_requested: BSSID, bssid_joined: BSSID,
+          bssid_matches: true, interface: 'Wi-Fi', ip: '192.168.10.23',
+          profile_name: 'LOCKON-AUDIT-TEST-NET-1234abcd', profile_created: true, reason: null, ...over,
+        },
+      },
+    } as any);
+  });
+
+  test('the passphrase is sent once, cleared at once, and kept nowhere', async () => {
+    mountRouted(AP({ encryption: 'WPA2', auth_type: 'WPA2-Personal' }));
+    fireEvent.click(screen.getByTestId('connect-audit'));
+    expect(screen.getByTestId('join-panel').textContent).toMatch(/leave OFFICE-LAN and join TEST-NET/);
+
+    const input = screen.getByTestId('join-passphrase') as HTMLInputElement;
+    expect(input.type).toBe('password');
+    fireEvent.change(input, { target: { value: SECRET } });
+    await act(async () => { fireEvent.click(screen.getByTestId('join-submit')); });
+
+    const joins = sent.filter(c => c.cmd === 'join_network');
+    expect(joins).toHaveLength(1);
+    expect(joins[0].data).toMatchObject({ ssid: 'TEST-NET', bssid: BSSID, passphrase: SECRET, interface_name: 'Wi-Fi' });
+    expect((screen.getByTestId('join-passphrase') as HTMLInputElement).value).toBe('');
+    expect(JSON.stringify(useEngineStore.getState().join)).not.toContain(SECRET);
+    expect(JSON.stringify(useEngineStore.getState().config)).not.toContain(SECRET);
+  });
+
+  test('a join that landed on this radio goes straight on to the audit', async () => {
+    mountRouted(AP({ encryption: 'WPA2' }));
+    fireEvent.click(screen.getByTestId('connect-audit'));
+    fireEvent.change(screen.getByTestId('join-passphrase'), { target: { value: SECRET } });
+    await act(async () => { fireEvent.click(screen.getByTestId('join-submit')); });
+    landed();
+    expect(await screen.findByText('AUDIT PAGE')).toBeTruthy();
+  });
+
+  test('a join that landed on a different radio stops and says which', async () => {
+    mountRouted(AP({ encryption: 'WPA2' }));
+    fireEvent.click(screen.getByTestId('connect-audit'));
+    fireEvent.change(screen.getByTestId('join-passphrase'), { target: { value: SECRET } });
+    await act(async () => { fireEvent.click(screen.getByTestId('join-submit')); });
+    landed({ bssid_joined: 'AA:BB:CC:DD:EE:99', bssid_matches: false });
+    expect(screen.queryByText('AUDIT PAGE')).toBeNull();
+    expect(screen.getByTestId('join-notice').textContent).toMatch(/AA:BB:CC:DD:EE:99, not this radio/);
+    // The network is joined, so the audit is still offered -- by hand.
+    expect(screen.getByRole('button', { name: /^LAN AUDIT$/i })).toBeTruthy();
+  });
+
+  test('an open network asks for no passphrase', () => {
+    mountRouted(AP({ encryption: 'OPEN', auth_type: 'Open' }));
+    fireEvent.click(screen.getByTestId('connect-audit'));
+    expect(screen.queryByTestId('join-passphrase')).toBeNull();
+  });
+
+  test('networks this cannot join honestly are refused with the reason', () => {
+    for (const [ap, why] of [
+      [AP({ encryption: 'WPA2', auth_type: 'WPA2-Enterprise' }), /802\.1X/],
+      [AP({ ssid: '' }), /hidden network/],
+    ] as const) {
+      const { unmount } = mountRouted(ap as Record<string, unknown>);
+      expect((screen.getByTestId('connect-audit') as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.getByTestId('audit-hint').textContent).toMatch(why);
+      unmount();
+    }
   });
 });

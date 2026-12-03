@@ -54,6 +54,8 @@ export interface MapRecord {
   flown: any[];
   fitted: any[];
   removed: boolean;
+  /** How many `updateData` diffs were applied, across sources. */
+  diffs?: number;
 }
 
 export class FakeMap {
@@ -108,9 +110,35 @@ export class FakeMap {
     this.record.sources.set(id, def);
     return this;
   }
+  /*
+    One object per source, as MapLibre returns: the live map keeps a ledger per
+    source keyed on its identity, and a fresh object per call would send every
+    batch down the full-replacement path and leave the diff path untested.
+  */
+  private sourceHandles = new NativeMap<string, any>();
   getSource(id: string) {
     if (!this.record.sources.has(id)) return undefined;
-    return { setData: (d: any) => { this.record.data.set(id, d); } };
+    let handle = this.sourceHandles.get(id);
+    if (!handle) {
+      handle = {
+        setData: (d: any) => { this.record.data.set(id, d); return Promise.resolve(); },
+        /*
+          Applied the way MapLibre's worker applies it -- removes, then adds that
+          replace a feature with the same id -- so a test reading the recorded
+          data sees the state the map would draw, whichever path produced it.
+        */
+        updateData: (diff: any) => {
+          const current = this.record.data.get(id)?.features ?? [];
+          const gone = new Set([...(diff.remove ?? []), ...(diff.add ?? []).map((f: any) => f.id)]);
+          const features = diff.removeAll ? [] : current.filter((f: any) => !gone.has(f.id));
+          this.record.data.set(id, { type: 'FeatureCollection', features: [...features, ...(diff.add ?? [])] });
+          this.record.diffs = (this.record.diffs ?? 0) + 1;
+          return Promise.resolve();
+        },
+      };
+      this.sourceHandles.set(id, handle);
+    }
+    return handle;
   }
 
   addLayer(def: any, beforeId?: string) {

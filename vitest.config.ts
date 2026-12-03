@@ -19,7 +19,7 @@
  * severity and signal palettes, `escapeHtml`. A component test that stubs the rule set
  * proves the component calls something, which is the kind of test this project has
  * already been bitten by. What *is* stubbed is the Tauri boundary — the SQL plugin, the
- * shell plugin, the dialog — because those are the parts a browser cannot provide, and
+ * engine host's events — because those are the parts a browser cannot provide, and
  * the existing `tests/stubs/` already models them.
  */
 import { defineConfig } from 'vitest/config';
@@ -66,12 +66,8 @@ export default defineConfig({
         replacement: fileURLToPath(new URL('./tests/components/stubs/plugin-sql.ts', import.meta.url)),
       },
       {
-        find: '@tauri-apps/plugin-shell',
-        replacement: fileURLToPath(new URL('./tests/components/stubs/plugin-shell.ts', import.meta.url)),
-      },
-      {
-        find: '@tauri-apps/plugin-dialog',
-        replacement: fileURLToPath(new URL('./tests/components/stubs/plugin-dialog.ts', import.meta.url)),
+        find: '@tauri-apps/api/event',
+        replacement: fileURLToPath(new URL('./tests/components/stubs/api-event.ts', import.meta.url)),
       },
       {
         find: '@tauri-apps/api/core',

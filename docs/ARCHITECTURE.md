@@ -22,8 +22,8 @@ LOCKON utilizes a **"Decoupled Triple-Stack Architecture"**:
                           │ IPC (stdout/stdin JSON)
 ┌─────────────────────────┴──────────────────────────────┐
 │  Core (Tauri v2 / Rust)                                │
-│  Ultra-fast IPC bridge, Window management,             │
-│  SQLite plugin, Shell plugin for sidecar spawning      │
+│  Owns the engine process (engine.rs), SQLite plugin +  │
+│  transactions (db.rs), navigation guard, basemap.rs    │
 └─────────────────────────┬──────────────────────────────┘
                           │ Sidecar Process
 ┌─────────────────────────┴──────────────────────────────┐
@@ -36,15 +36,10 @@ LOCKON utilizes a **"Decoupled Triple-Stack Architecture"**:
 │  ├─ scanner/traceroute.py→ Visual Hop-by-Hop Trace     │
 │  ├─ scanner/vlan_detect.py→ 802.1Q VLAN Discovery      │
 │  ├─ scanner/cve_db.py   → Offline Threat Intelligence  │
-│  ├─ scanner/passive.py  → SIGINT Radar (ARP, Probes)   │
-│  ├─ scanner/probe_monitor.py → WiFi Probe Requests     │
-│  ├─ scanner/strike.py   → Deauth Jamming Module        │
-│  ├─ scanner/vuln_engine.py → Web Secrets & Exploits    │
+│  ├─ scanner/passive.py  → Passive LAN discovery        │
+│  ├─ scanner/web_exposure.py → Exposed .env, .git, dumps│
+│  ├─ scanner/vuln_engine.py → Modular vulnerability scan│
 │  ├─ scanner/gpr_engine.py  → GPR Deep Analysis (scikit)│
-│  ├─ offensive/          → Bruteforce, Sprayer, MITM    │
-│  │   ├─ capture.py      → WPA handshake interception   │
-│  │   ├─ decryptor.py    → Offline PCAP hash cracking   │
-│  │   └─ mitm.py         → ARP Spoofing & Sniffing      │
 │  ├─ gps/reader.py       → NMEA 0183 + HDOP extraction  │
 │  └─ ipc/handler.py      → GPS validation + event emit  │
 │       ├─ HDOP Quality Filter (>5.0 = reject)           │
@@ -55,7 +50,7 @@ LOCKON utilizes a **"Decoupled Triple-Stack Architecture"**:
 
 ## Project structure
 
-> 📖 **[View the Operational Playbook (PLAYBOOK.md)](PLAYBOOK.md)** for detailed technical workflows on how SCAN, INTRUSION, STRIKE, and ANTENNA BENCHMARK logic execute under the hood.
+> 📖 **[View the Operational Playbook (PLAYBOOK.md)](PLAYBOOK.md)** for detailed technical workflows on how SCAN, LAN AUDIT, the web exposure check and ANTENNA BENCHMARK execute under the hood.
 
 > 📡 **[View the AP Location Methods Encyclopedia (AP_LOCATION_METHODS.md)](AP_LOCATION_METHODS.md)** for a deep dive into the mathematical models behind our Wardriving GPS tracking (Centroid, FSPL, Bayesian, and Machine Learning GPR).
 
@@ -68,34 +63,28 @@ LOCKON-EWAC/
 │   ├── components/
 │   │   ├── layout/               # AppShell, Sidebar, TopBar
 │   │   ├── dashboard/            # MapView, ScanFeed, KpiGrid, Drawers
-│   │   ├── intrusion/            # VaultDrawer, PassiveSigintView
+│   │   ├── intrusion/            # PassiveSigintView, TlsCertificatePanel
 │   │   ├── reports/              # ExportMenu (grouped export actions)
 │   │   └── common/               # ConfirmModal (shared UI components)
 │   ├── hooks/                    # useKeyboardShortcuts
-│   ├── pages/                    # Dashboard, Intrusion, Decryptor, Reports, Settings
-│   ├── stores/                   # Zustand state (7 stores; 3 use persist middleware)
+│   ├── pages/                    # Dashboard, LAN Audit (IntrusionPage), Reports, Settings
+│   ├── stores/                   # Zustand state (6 stores; 2 use persist middleware)
 │   │   ├── engineStore.ts        # Engine config (persisted to localStorage)
 │   │   ├── missionStore.ts       # Wardriving APs & GPS trail
-│   │   ├── intrusionStore.ts     # LAN recon hosts & sessions
-│   │   ├── strikeStore.ts        # Active deauth operations
+│   │   ├── intrusionStore.ts     # LAN audit hosts & sessions
 │   │   ├── reportStore.ts        # Intel reports (SQLite-synced)
-│   │   ├── passiveSigintStore.ts # SIGINT session state
+│   │   ├── passiveSigintStore.ts # Passive LAN discovery session state
 │   │   └── uiStore.ts            # UI preferences & visual settings
-│   ├── types/                    # TypeScript types (59 EngineCommands)
+│   ├── types/                    # TypeScript types (30 EngineCommands)
 │   └── lib/                      # IPC, engine routing, persistence, rules, report building
-│       ├── ipc.ts                # Engine IPC with auto-reconnect
-│       ├── engineRouter.ts       # All 62 engine events -> stores (no React, no DOM)
-│       ├── scopeSync.ts          # Pushes the engagement scope to the engine
-│       ├── database.ts           # SQLite helper (getDb, query, execute)
+│       ├── ipc.ts                # Engine IPC over the Rust host, with auto-reconnect
+│       ├── engineRouter.ts       # All 37 engine events -> stores (no React, no DOM)
+│       ├── database.ts           # SQLite helper (getDb, query, execute, executeTransaction)
 │       ├── wardrivingDB.ts       # Mission & AP persistence
 │       ├── intrusionDB.ts        # Scan session & host persistence
-│       ├── credentialDB.ts       # Credential vault operations
-│       ├── vaultCrypto.ts        # AES-256-GCM, key from an operator passphrase
 │       ├── reportDB.ts           # Intel report CRUD + export stamping
-│       ├── findingsDB.ts         # Findings, evidence register, retest baselines
-│       ├── scopeDB.ts            # Engagement scope, targets and the audit trail
+│       ├── findingsDB.ts         # Findings and retest baselines
 │       ├── coverageDB.ts         # Survey coverage, frozen into the archive
-│       ├── crackingDB.ts         # Cracking history (sealed alongside the vault)
 │       ├── benchmarkDB.ts        # Antenna benchmark records
 │       ├── riskEngine.ts         # The one rule set behind every severity
 │       ├── localization.ts       # The AP position estimators
@@ -122,7 +111,7 @@ LOCKON-EWAC/
 │           ├── layout.ts         # Page furniture: fit, headings, paragraphs, callouts
 │           ├── surveyMap.ts      # The drive and its access points, rendered offscreen
 │           ├── kmz.ts            # A zip writer, so an exported map carries its own pins
-│           ├── sections/         # All 19 document sections, one module each
+│           ├── sections/         # All 14 document sections, one module each
 │           └── exports/          # CSV, KML, GeoJSON: archive in, document text out
 ├── engine/                       # Python Backend (Sidecar)
 │   ├── scanner/
@@ -134,50 +123,42 @@ LOCKON-EWAC/
 │   │   ├── vlan_detect.py        # 802.1Q VLAN Discovery
 │   │   ├── smb_enum.py           # NTLMSSP & EternalBlue checks
 │   │   ├── cve_db.py             # Offline CVE Intelligence Matrix
-│   │   ├── passive.py            # SIGINT Radar (ARP, DHCP, mDNS)
-│   │   ├── probe_monitor.py      # WiFi Probe Request Tracker
-│   │   ├── strike.py             # Active Countermeasures (Deauth)
+│   │   ├── passive.py            # Passive LAN discovery (ARP, DHCP, mDNS)
 │   │   ├── vuln_engine.py        # Modular Vulnerability Scanner
+│   │   ├── web_exposure.py       # Files a web server should never serve, proven by body
 │   │   ├── wps_detect.py         # 802.11 Beacon WPS Extraction
 │   │   ├── gpr_engine.py         # Gaussian Process Regression (ML)
 │   │   ├── netsh_wlan.py         # Windows netsh parser: cipher, auth, BSS Load
 │   │   ├── net_context.py        # The one honest way to attach an IP to an AP
 │   │   ├── evil_twin.py          # Rogue-AP scoring (the only source of a verdict)
-│   │   ├── clients.py            # Stations seen associated with an AP
 │   │   ├── ap_track.py           # Shared sighting tracker (live scan and simulator)
 │   │   └── simulator.py          # The rehearsal scenario, always flagged simulated
-│   ├── offensive/
-│   │   ├── auto_attack.py        # Autonomous Attack Orchestrator
-│   │   ├── bruteforce.py         # Network service cracking
-│   │   ├── capture.py            # WPA handshake & PMKID interception
-│   │   ├── decryptor.py          # Offline PCAP hash cracking
-│   │   ├── dirbuster.py          # Web directory enumeration
-│   │   ├── hashcat_export.py     # PMKID to .hc22000 converter
-│   │   └── mitm.py               # ARP Spoofing & DNS/HTTP Interception
 │   ├── gps/
 │   │   └── reader.py             # NMEA GPS serial reader (HDOP)
 │   ├── ipc/
 │   │   └── handler.py            # IPC router + GPS pipeline + reconnect
-│   ├── tests/                    # 32 files, 683 tests; no third-party packages needed
-│   ├── policy.py                 # The engagement scope gate (deny by default)
+│   ├── tests/                    # 29 files, 560 tests; no third-party packages needed
 │   ├── capability.py             # What this hardware can actually do
-│   ├── evidence.py               # Artifact hashing and tamper detection
 │   ├── cve_feed.py               # CVE snapshot: CPE-matched NVD pull, merged over the seed
-│   ├── build_stamp.py            # Which build this is: git describe, build time, frozen
+│   ├── build_stamp.py            # Which build this is: git describe, build time, dependency versions
 │   ├── logging_setup.py          # File logging; stdout stays the IPC channel
-│   └── wordlists_path.py         # Wordlist resolution, refuses to be walked out of
+│   ├── winsys.py                 # Windows tools by their System32 path, never by bare name
+│   ├── requirements.txt          # Direct dependencies
+│   └── requirements.lock.txt     # The exact versions a release is built from
 ├── src-tauri/                    # Rust / Tauri Core
 │   ├── binaries/                 # Compiled Python sidecar - rebuild after engine changes
 │   │   └── ewac-engine/          # One directory: the exe plus _internal/ (must stay siblings)
 │   ├── src/
-│   │   ├── lib.rs                # Plugins, migrations, commands
+│   │   ├── lib.rs                # Plugins, migrations, commands, navigation guard
+│   │   ├── engine.rs             # Starts, feeds and stops the engine; the renderer cannot spawn
+│   │   ├── db.rs                 # db_transaction: a batch of statements in one transaction
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
-│   ├── migrations/               # SQLite database schemas (19), pinned to LF by .gitattributes
+│   ├── migrations/               # SQLite database schemas (20), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 23 frontend suites (679 tests)
+├── tests/                        # 22 frontend suites (605 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
-│   ├── stubs/                    # Real SQLite and a fake sidecar, not mocks
-│   └── components/               # 20 files, 153 tests: vitest + jsdom against real components
+│   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
+│   └── components/               # 16 files, 145 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses
@@ -188,7 +169,6 @@ LOCKON-EWAC/
 │   ├── capture-previews.mjs      # The README screenshots, taken from the running app
 │   ├── check-docs.mjs            # Every mechanically checkable claim in the docs
 │   ├── check-ci-parity.mjs       # No source file is hidden from a fresh clone; $? survives -e
-│   ├── check-wordlists.mjs       # Every shipped list is documented; a WPA list holds WPA passphrases
 │   ├── check-report-margins.mjs  # Nothing in the report PDF is drawn off the page
 │   ├── check-severity-classes.mjs # Every severity/signal class has a rule in the built CSS
 │   ├── check-sidecar-resources.mjs # Starts the frozen engine; the bundle is what was built
@@ -204,8 +184,7 @@ LOCKON-EWAC/
 │   ├── refresh-fonts.mjs         # Re-fetches the self-hosted woff2 (needs a network)
 │   ├── fetch-basemap-glyphs.mjs  # Map label glyphs; fontstacks read from the theme
 │   ├── make-kml-icons.py         # Draws the two placemark pins, so none are borrowed
-│   ├── migrate-legacy-db.mjs     # Carries data forward from the older schema line
-│   └── sync-wordlists.mjs        # Keeps the sidecar's wordlists in step with engine/wordlists
+│   └── migrate-legacy-db.mjs     # Carries data forward from the older schema line
 └── public/                       # Static assets & logos
 ```
 

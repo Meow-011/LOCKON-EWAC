@@ -30,7 +30,7 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { migrationFiles } from './stubs/plugin-sql-sqlite.mjs';
-import { assembleReportData } from '../.test-build/db.mjs';
+import { assembleReportData, useEngineStore } from '../.test-build/db.mjs';
 
 beforeEach(() => migrationFiles.reset?.());
 
@@ -212,14 +212,15 @@ test('one radio advertising WPS in two archives is one WPS row', async () => {
 
 // ── Reads that are allowed to fail ──────────────────────────────────────────
 
-test('an export with no engagement scope still produces a document', async () => {
-  // The scope gate denies by default, but an export is not a gated action: a
-  // report that refuses to render because no engagement is active would be the
-  // gate leaking into the evidence path.
+test('an export with no operator name says so rather than inventing one', async () => {
+  // The cover prints PREPARED BY from Settings; unset must reach it as null so the
+  // page can say NOT RECORDED instead of leaving a blank that reads as a redaction.
+  useEngineStore.setState(s => ({ config: { ...s.config, operatorName: '   ' } }));
   const data = await assembleReportData([wifi([openAp('AA:BB:CC:DD:EE:01')])], NO_BASELINE);
-  assert.equal(data.activeScope, null);
-  assert.equal(data.scopeReadError, null);
-  assert.ok(Array.isArray(data.auditRows));
+  assert.equal(data.preparedBy, null);
+  useEngineStore.setState(s => ({ config: { ...s.config, operatorName: 'IT Security, ACME' } }));
+  const named = await assembleReportData([wifi([openAp('AA:BB:CC:DD:EE:01')])], NO_BASELINE);
+  assert.equal(named.preparedBy, 'IT Security, ACME');
 });
 
 test('an unreachable engine leaves the method appendix empty rather than guessed', async () => {

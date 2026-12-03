@@ -135,6 +135,15 @@ class FakeDatabase {
     this.raw.close();
     return true;
   }
+
+  /** Synchronous execute, for the transaction stub in `tauri-core.mjs`. */
+  runSync(sql, values) {
+    this.statementLog.push(sql);
+    const bindings = bindingsFor(sql, values);
+    const statement = this.raw.prepare(sql);
+    const result = bindings ? statement.run(bindings) : statement.run();
+    return Number(result.changes ?? 0);
+  }
 }
 
 let current = null;
@@ -143,6 +152,10 @@ let current = null;
 export function currentDatabase() {
   return current;
 }
+
+// Reachable from the `invoke` stub without importing this module, which may be
+// bundled as a separate copy.
+globalThis.__ewacSqliteCurrent = () => current;
 
 /**
  * Throw away the open database so the next `load()` builds a fresh one.

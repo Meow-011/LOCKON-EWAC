@@ -1,5 +1,5 @@
 /** LOCKON EWAC — Intrusion Database Access Layer */
-import { getDb, reclaimFreePages } from './database';
+import { getDb, reclaimFreePages, executeTransaction } from './database';
 
 /*
   One connection layer for the whole app.
@@ -63,7 +63,7 @@ export async function saveHost(
 ): Promise<number> {
   const conn = await getDB();
 
-  const result = await conn.execute(
+  const [hostSql, hostValues]: [string, unknown[]] = [
     /*
       `intrusion_hosts.risk_score`, `.risk_level` and `.last_status` are
       declared by migration 009 and are deliberately left unwritten.
@@ -87,20 +87,26 @@ export async function saveHost(
       SQLite cannot drop a column without rebuilding the table, so they stay.
     */
     'INSERT INTO intrusion_hosts (session_id, ip, hostname, os, mac, vendor, is_gateway) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-    [sessionId, host.ip, host.hostname, host.os, host.mac || null, host.vendor || null, host.isGateway ? 1 : 0]
+    [sessionId, host.ip, host.hostname, host.os, host.mac || null, host.vendor || null, host.isGateway ? 1 : 0],
+  ];
+  /*
+    The host and its ports in one transaction, so a host is never stored with
+    half its ports. Each port finds the host row just inserted by its own key,
+    because `last_insert_rowid()` moves with every port insert.
+  */
+  await executeTransaction([
+    { sql: hostSql, values: hostValues },
+    ...host.open_ports.map(p => ({
+      sql: `INSERT INTO intrusion_ports (host_id, port, service, banner)
+            SELECT MAX(id), $3, $4, $5 FROM intrusion_hosts WHERE session_id = $1 AND ip = $2`,
+      values: [sessionId, host.ip, p.port, p.service, p.banner || null],
+    })),
+  ]);
+  const rows = await conn.select<{ id: number }[]>(
+    'SELECT MAX(id) AS id FROM intrusion_hosts WHERE session_id = $1 AND ip = $2',
+    [sessionId, host.ip],
   );
-
-  const hostId = result.lastInsertId;
-
-  // Save ports
-  for (const p of host.open_ports) {
-    await conn.execute(
-      'INSERT INTO intrusion_ports (host_id, port, service, banner) VALUES ($1, $2, $3, $4)',
-      [hostId, p.port, p.service, p.banner || null]
-    );
-  }
-
-  return hostId as number;
+  return Number(rows[0]?.id);
 }
 
 // ─── Query Functions ───
@@ -140,15 +146,22 @@ export async function getSessionHosts(sessionId: string): Promise<HistoryHost[]>
     'SELECT * FROM intrusion_hosts WHERE session_id = $1 ORDER BY ip',
     [sessionId]
   );
-
-  // Fetch ports for each host
-  for (const host of hosts) {
-    host.ports = await conn.select(
-      'SELECT port, service, banner FROM intrusion_ports WHERE host_id = $1',
-      [host.id]
-    );
+  // One query for every port in the session, grouped here: this was one query
+  // per host, so opening a large sweep ran hundreds of round trips.
+  const ports = await conn.select<{ host_id: number; port: number; service: string; banner: string | null }[]>(
+    `SELECT p.host_id, p.port, p.service, p.banner
+       FROM intrusion_ports p JOIN intrusion_hosts h ON h.id = p.host_id
+      WHERE h.session_id = $1
+      ORDER BY p.host_id, p.port`,
+    [sessionId]
+  );
+  const byHost = new Map<number, { port: number; service: string; banner: string | null }[]>();
+  for (const { host_id, ...port } of ports) {
+    const list = byHost.get(host_id) ?? [];
+    list.push(port);
+    byHost.set(host_id, list);
   }
-
+  for (const host of hosts) host.ports = byHost.get(host.id) ?? [];
   return hosts;
 }
 
@@ -216,43 +229,33 @@ export async function getDeviceAddressChanges(mac: string): Promise<{ ip: string
  * deleting the sweep deletes the grounds for it.
  */
 export async function deleteSession(id: string) {
-  const conn = await getDB();
-  const hosts = await conn.select<{ id: number }[]>(
-    'SELECT id FROM intrusion_hosts WHERE session_id = $1', [id]);
-  for (const host of hosts) {
-    await conn.execute('DELETE FROM intrusion_ports WHERE host_id = $1', [host.id]);
-  }
-  await conn.execute('DELETE FROM intrusion_hosts WHERE session_id = $1', [id]);
-  await conn.execute('DELETE FROM findings WHERE session_id = $1', [id]);
-  await conn.execute('DELETE FROM assessment_baselines WHERE session_id = $1', [id]);
   /*
-    The two session-scoped tables that were left behind.
+    One transaction: a failure part-way must not leave half a sweep behind.
 
-    `credentials` and `evidence_files` carry `session_id` with no foreign key, so
-    nothing cascades to them, and every read filters by session — so deleting a sweep
-    hid them from the interface while leaving them in the file. Both hold the most
-    sensitive rows this application stores: recovered passwords, and the paths and
-    SHA-256 of captured handshakes. `purgeCollectedData` clears them, so only
-    per-sweep deletion was affected.
-
-    Pages are reclaimed afterwards, like `crackingDB.deleteCrackingRecord`: a deleted
-    credential leaves the index and not the file, and for a legacy `enc_version = 0`
-    row what stays behind is cleartext.
+    `evidence_files` carries `session_id` with no foreign key, so nothing
+    cascades to it; it is deleted explicitly, and the pages are reclaimed
+    afterwards because a deleted row leaves the index, not the file.
   */
-  await conn.execute('DELETE FROM credentials WHERE session_id = $1', [id]);
-  await conn.execute('DELETE FROM evidence_files WHERE session_id = $1', [id]);
-  await conn.execute('DELETE FROM scan_sessions WHERE id = $1', [id]);
+  await executeTransaction([
+    { sql: 'DELETE FROM intrusion_ports WHERE host_id IN (SELECT id FROM intrusion_hosts WHERE session_id = $1)', values: [id] },
+    { sql: 'DELETE FROM intrusion_hosts WHERE session_id = $1', values: [id] },
+    { sql: 'DELETE FROM findings WHERE session_id = $1', values: [id] },
+    { sql: 'DELETE FROM assessment_baselines WHERE session_id = $1', values: [id] },
+    { sql: 'DELETE FROM evidence_files WHERE session_id = $1', values: [id] },
+    { sql: 'DELETE FROM scan_sessions WHERE id = $1', values: [id] },
+  ]);
   await reclaimFreePages();
 }
 
 export async function deleteAllSessions() {
-  const conn = await getDB();
   // Ports before hosts before sessions, and the session-scoped findings with
   // them. `session_id IS NOT NULL` so a finding from a wardriving mission —
   // which has a mission_id and no session — is not caught by this.
-  await conn.execute('DELETE FROM intrusion_ports');
-  await conn.execute('DELETE FROM intrusion_hosts');
-  await conn.execute('DELETE FROM findings WHERE session_id IS NOT NULL');
-  await conn.execute('DELETE FROM assessment_baselines WHERE session_id IS NOT NULL');
-  await conn.execute('DELETE FROM scan_sessions');
+  await executeTransaction([
+    { sql: 'DELETE FROM intrusion_ports' },
+    { sql: 'DELETE FROM intrusion_hosts' },
+    { sql: 'DELETE FROM findings WHERE session_id IS NOT NULL' },
+    { sql: 'DELETE FROM assessment_baselines WHERE session_id IS NOT NULL' },
+    { sql: 'DELETE FROM scan_sessions' },
+  ]);
 }

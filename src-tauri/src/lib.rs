@@ -1,4 +1,6 @@
 mod basemap;
+mod db;
+mod engine;
 
 use tauri_plugin_sql::{Migration, MigrationKind};
 
@@ -35,22 +37,23 @@ fn show_fatal_error(message: &str) {
 
 /// Put this process in a job object so every descendant dies with it.
 ///
-/// `tauri-plugin-shell` kills the children it tracks on `RunEvent::Exit`, and
-/// the engine also exits on stdin EOF, so a clean window close already reaps
-/// the sidecar. Neither covers the cases that matter:
+/// The engine host asks the engine to shut down on `RunEvent::Exit` and kills it
+/// if it does not (src/engine.rs), and the engine also exits on stdin EOF, so a
+/// clean window close already reaps the sidecar. Neither covers the cases that
+/// matter:
 ///
 ///   * A hard kill — Task Manager's "End task", or a panic that aborts — never
 ///     reaches `RunEvent::Exit`.
 ///   * The engine's own children are not tracked by anything. The interpreter
-///     exits without unwinding its daemon threads, so a `hashcat` it launched
-///     can outlive the application indefinitely.
+///     exits without unwinding its daemon threads, so a `tracert` it launched
+///     can outlive the application.
 ///
 /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` makes the kernel terminate every
 /// process in the job once the last handle to it closes, which happens when
 /// this process dies for any reason. Assigning *this* process rather than the
 /// sidecar is deliberate: descendants inherit the job, so it covers the engine
-/// and anything the engine starts, without needing a pid the Rust side never
-/// sees (the sidecar is spawned from the frontend).
+/// and anything the engine starts, without tracking every pid the engine
+/// starts.
 ///
 /// The handle is leaked on purpose. Closing it would trigger the kill.
 ///
@@ -188,6 +191,32 @@ fn get_system_vitals(state: tauri::State<'_, SystemState>) -> Result<SystemVital
     })
 }
 
+/// Keep the window on the application.
+///
+/// No `on_navigation` handler was registered, so script in the page could send
+/// it anywhere (`location.href = 'https://…/?' + data`) — an exfiltration path
+/// the CSP's `connect-src` does not govern, from a renderer that can read the
+/// whole survey database. Only the app's own origins (and the dev server in a
+/// debug build) may be navigated to; blob: is the in-app PDF preview.
+fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("navigation-guard")
+        .on_navigation(|_webview, url| {
+            let host = url.host_str().unwrap_or("");
+            match url.scheme() {
+                "tauri" | "blob" | "about" => true,
+                "http" | "https" if host == "tauri.localhost" => true,
+                "http" if cfg!(debug_assertions)
+                    && (host == "localhost" || host == "127.0.0.1")
+                    && url.port() == Some(1420) => true,
+                _ => {
+                    eprintln!("[navigation-guard] refused {url}");
+                    false
+                }
+            }
+        })
+        .build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let migrations = vec![
@@ -305,6 +334,18 @@ pub fn run() {
             sql: include_str!("../migrations/019_one_active_engagement.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 20,
+            description: "remove_credential_recovery",
+            sql: include_str!("../migrations/020_remove_credential_recovery.sql"),
+            kind: MigrationKind::Up,
+        },
+        Migration {
+            version: 21,
+            description: "mission_end_reason",
+            sql: include_str!("../migrations/021_mission_end_reason.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     // Before anything is spawned, so the engine and whatever it starts are
@@ -366,18 +407,28 @@ pub fn run() {
             }
         }))
         .manage(SystemState(Mutex::new(sys)))
+        .manage(engine::EngineHost::default())
         .invoke_handler(tauri::generate_handler![
             get_system_vitals,
             basemap::basemap_status,
-            basemap::read_basemap_range
+            basemap::read_basemap_range,
+            db::db_transaction,
+            engine::engine_start,
+            engine::engine_send,
+            engine::engine_stop
         ])
         .plugin(
             tauri_plugin_sql::Builder::default()
                 .add_migrations("sqlite:ewac.db", migrations)
                 .build(),
         )
+        // Still registered: the host spawns the engine through it (src/engine.rs).
+        // The renderer holds no shell permission at all.
         .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_dialog::init())
+        .plugin(navigation_guard())
+        // `tauri_plugin_dialog` was registered here for the DECRYPTOR's capture-file
+        // picker. That page went in v2.0, and an unused plugin with `dialog:allow-open`
+        // is a file-system prompt any script in the webview could raise.
         // `tauri_plugin_opener` was registered here and used nowhere. Its default
         // permission set grants `allow-open-url`, so script in the webview could
         // launch the default browser at any http(s) URL -- an exfiltration channel the
@@ -416,5 +467,11 @@ pub fn run() {
         }
     };
 
-    app.run(|_app, _event| {});
+    app.run(|app, event| {
+        // Stop the engine cleanly on the way out, so its own shutdown runs
+        // (a tracert child, a capture thread) instead of the job object's kill.
+        if let tauri::RunEvent::Exit = event {
+            engine::shutdown_blocking(app);
+        }
+    });
 }

@@ -23,7 +23,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { engineIPC } from '../.test-build/ipc.mjs';
-import { resetShellStub, spawned, liveChildren } from './stubs/plugin-shell.mjs';
+import { resetShellStub, spawned, liveChildren, delaySends } from './stubs/engine-host.mjs';
 
 const tick = (ms = 0) => new Promise(r => setTimeout(r, ms));
 
@@ -263,4 +263,106 @@ test('a handler that unsubscribes during dispatch does not skip its neighbour', 
 
   assert.deepEqual(reached, ['first', 'second']);
   offB();
+});
+
+/*
+  ── The host owns the engine (src-tauri/src/engine.rs) ─────────────────────────
+
+  A reload used to leave the old engine running with nothing holding it while the
+  new page started a second. The host now replaces the running engine on start,
+  and tags every line with the session it belongs to.
+*/
+
+test('starting again replaces the engine rather than adding a second', async () => {
+  const ipc = await freshIPC();
+  await ipc.connect();
+  await ipc.disconnect();
+  await ipc.connect();
+  assert.equal(liveChildren().length, 1, 'two engines are running at once');
+});
+
+test('a line from an engine this page did not start is ignored', async () => {
+  const ipc = await freshIPC();
+  await ipc.connect();
+  const old = spawned[0];
+  await ipc.disconnect();
+  await ipc.connect();
+
+  const seen = [];
+  const off = ipc.on('ready', m => seen.push(m));
+  // The old run's session no longer matches; its output must not be dispatched.
+  old.alive = true;
+  old.command.stdout.emit('data', JSON.stringify({ event: 'ready', data: { from: 'old' }, ts: 't' }));
+  assert.equal(seen.length, 0, 'output from a replaced engine was delivered');
+  off();
+});
+
+test('a command reaches the host as one JSON line', async () => {
+  const ipc = await freshIPC();
+  await ipc.connect();
+  await ipc.send('ping', { n: 1 });
+  const line = liveChildren()[0].written.at(-1);
+  assert.deepEqual(JSON.parse(line), { cmd: 'ping', data: { n: 1 } });
+  assert.ok(!line.includes('\n'));
+});
+
+test('an engine that dies before it is ready backs off instead of restarting every second', async () => {
+  /*
+    The attempt counter was reset as soon as the start resolved, which proves only
+    that a process was created. A damaged bundle -- an ImportError in main.py, an
+    antivirus-quarantined file under _internal -- starts, dies a second later, and
+    was restarted every second for ever: the backoff never grew and the operator
+    never got the "giving up" message that exists for exactly that case.
+  */
+  const ipc = await freshIPC();
+  const delays = [];
+  const off = ipc.on('reconnecting', m => delays.push(m.data.delay));
+  try {
+    await ipc.connect();
+    spawned.at(-1).command.handlers.close();     // dies without saying `ready`
+    await tick(1150);                            // first retry fires after 1 s
+    assert.equal(spawned.length, 2, 'the first retry started a second engine');
+    spawned.at(-1).command.handlers.close();     // and that one dies too
+    await tick(20);
+    assert.deepEqual(delays, [1000, 2000], 'the second retry must wait longer than the first');
+  } finally {
+    off();
+    await ipc.disconnect().catch(() => {});
+  }
+});
+
+test('an engine that reached ready starts the backoff from the beginning again', async () => {
+  const ipc = await freshIPC();
+  const delays = [];
+  const off = ipc.on('reconnecting', m => delays.push(m.data.delay));
+  try {
+    await ipc.connect();
+    spawned.at(-1).command.handlers.close();
+    await tick(1150);
+    const engine = spawned.at(-1);
+    engine.command.stdout.emit('data', JSON.stringify({ event: 'ready', data: {}, ts: 't' }));
+    await tick(10);
+    engine.command.handlers.close();             // a crash after a healthy run
+    await tick(20);
+    assert.deepEqual(delays, [1000, 1000], 'a healthy run resets the backoff');
+  } finally {
+    off();
+    await ipc.disconnect().catch(() => {});
+  }
+});
+
+test('commands reach the engine in the order they were sent', async () => {
+  /*
+    `PassiveSigintView` sends `get_passive_summary` and then `stop_passive` so the
+    summary is taken before the capture stops. Each `engine_send` is its own async
+    task on the host, so two sent back to back could reach the engine reversed.
+  */
+  const ipc = await freshIPC();
+  await ipc.connect();
+  delaySends(30, 0);                             // the first send is the slow one
+  const a = ipc.send('get_passive_summary');
+  const b = ipc.send('stop_passive');
+  await Promise.all([a, b]);
+  const cmds = spawned.at(-1).written.map(l => JSON.parse(l).cmd);
+  assert.deepEqual(cmds, ['get_passive_summary', 'stop_passive']);
 });

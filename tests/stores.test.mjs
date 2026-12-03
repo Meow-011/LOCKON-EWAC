@@ -48,13 +48,23 @@ globalThis.localStorage = shim;
 // bare global, so both have to be present before the store module is imported.
 globalThis.window = globalThis.window ?? {};
 globalThis.window.localStorage = shim;
+// The LAN audit is kept in sessionStorage so a reload does not empty it.
+const session = new Map();
+globalThis.sessionStorage = {
+  getItem: k => (session.has(k) ? session.get(k) : null),
+  setItem: (k, v) => session.set(k, String(v)),
+  removeItem: k => session.delete(k),
+  clear: () => session.clear(),
+};
 
 const {
   getDb,
   usePassiveSigintStore,
   useReportStore,
-  useStrikeStore,
   useUIStore,
+  useIntrusionStore,
+  useAuditResultsStore,
+  finishedWebExposure,
 } = await import('../.test-build/db.mjs');
 
 const report = (over = {}) => ({
@@ -86,7 +96,6 @@ beforeEach(async () => {
 
   useReportStore.setState({ reports: [] });
   usePassiveSigintStore.getState().reset();
-  useStrikeStore.setState({ activeStrikes: {} });
   store.clear();
 });
 
@@ -224,83 +233,45 @@ test('the host list is capped, and keeps the newest', async () => {
   assert.equal(hosts[0].mac, 'AA:59', 'newest first');
 });
 
-test('the probe list is capped too, and keeps the newest', async () => {
-  const s = usePassiveSigintStore.getState();
-  for (let i = 0; i < 120; i++) {
-    s.addProbeRequest({ client_mac: `CC:${i}`, ssid: `net${i}`, timestamp: `t${i}` });
-  }
-  const probes = usePassiveSigintStore.getState().probeRequests;
-  assert.equal(probes.length, 100);
-  assert.equal(probes[0].client_mac, 'CC:119');
-});
-
 test('reset clears everything a session accumulated', async () => {
   const s = usePassiveSigintStore.getState();
   s.setActive(true);
   s.setStartTime(1234);
   s.addPassiveHost({ ip: '1', mac: 'a', hostname: null, source: 'ARP', timestamp: 't' });
-  s.addProbeRequest({ client_mac: 'c', ssid: 'n', timestamp: 't' });
   s.reset();
   assert.deepEqual(usePassiveSigintStore.getState(), {
     ...usePassiveSigintStore.getState(),
-    isActive: false, passiveHosts: [], probeRequests: [], startTime: null,
+    isActive: false, passiveHosts: [], startTime: null,
   });
   assert.equal(usePassiveSigintStore.getState().isActive, false);
   assert.equal(usePassiveSigintStore.getState().startTime, null);
 });
 
-// ── strikeStore: a record of frames this tool put on the air ─────────────────
+// ── intrusionStore: the NEW marker describes one comparison ─────────────────
 
-test('starting a strike records it as ACTIVE with nothing sent yet', () => {
-  useStrikeStore.getState().startStrike('AA:BB:CC:DD:EE:FF', 'GW:BSSID');
-  const s = useStrikeStore.getState().activeStrikes['AA:BB:CC:DD:EE:FF'];
-  assert.equal(s.status, 'ACTIVE');
-  assert.equal(s.packetsSent, 0, 'a count of frames must start at what was actually sent');
-  assert.equal(s.gatewayBSSID, 'GW:BSSID');
-  assert.ok(s.startedAt > 0);
+test('a new sweep clears the previous sweep markers', () => {
+  const st = () => useIntrusionStore.getState();
+  st().setNewDevices(['10.0.0.5']);
+  st().startIntrusion(undefined, 'QUICK');
+  assert.deepEqual(st().newDevices, [], 'a host stayed NEW for a sweep that never compared it');
 });
 
-test('an update for a target that never started does not invent a strike', () => {
-  /*
-    This store is the record of deauthentication frames this tool put on the air
-    against a third party's equipment. A phantom entry created by a stray
-    progress event would be a record of an action nobody took — in the one part
-    of the app whose contents are an admission.
-  */
-  useStrikeStore.getState().updateStrike('NEVER:STARTED', { packetsSent: 500 });
-  assert.deepEqual(useStrikeStore.getState().activeStrikes, {});
+test('a failed comparison clears the markers rather than leaving the old ones', () => {
+  const st = () => useIntrusionStore.getState();
+  st().setNewDevices(['10.0.0.5']);
+  st().setDisappearedDevices(['10.0.0.9']);
+  st().setNewDevices([]);
+  st().setDisappearedDevices([]);
+  assert.deepEqual(st().newDevices, []);
+  assert.deepEqual(st().disappearedDevices, []);
 });
 
-test('an update keeps the fields it does not mention', () => {
-  useStrikeStore.getState().startStrike('AA:BB', 'GW');
-  useStrikeStore.getState().updateStrike('AA:BB', { packetsSent: 42 });
-  const s = useStrikeStore.getState().activeStrikes['AA:BB'];
-  assert.equal(s.packetsSent, 42);
-  assert.equal(s.status, 'ACTIVE');
-  assert.equal(s.gatewayBSSID, 'GW');
-});
-
-test('stopping a strike marks it ceased and keeps the record', () => {
-  // Deleting it would erase the evidence that it happened. CEASED is a state, not
-  // an absence.
-  useStrikeStore.getState().startStrike('AA:BB', 'GW');
-  useStrikeStore.getState().updateStrike('AA:BB', { packetsSent: 120 });
-  useStrikeStore.getState().stopStrike('AA:BB');
-  const s = useStrikeStore.getState().activeStrikes['AA:BB'];
-  assert.equal(s.status, 'CEASED');
-  assert.equal(s.packetsSent, 120, 'the count of frames sent must survive the stop');
-});
-
-test('stopping a strike that was never started does nothing', () => {
-  useStrikeStore.getState().stopStrike('NEVER:STARTED');
-  assert.deepEqual(useStrikeStore.getState().activeStrikes, {});
-});
-
-test('clearing a strike removes only that target', () => {
-  useStrikeStore.getState().startStrike('AA:BB', 'GW');
-  useStrikeStore.getState().startStrike('CC:DD', 'GW');
-  useStrikeStore.getState().clearStrike('AA:BB');
-  assert.deepEqual(Object.keys(useStrikeStore.getState().activeStrikes), ['CC:DD']);
+test('two subnets in one sweep both keep their NEW hosts', () => {
+  const st = () => useIntrusionStore.getState();
+  st().startIntrusion(undefined, 'QUICK');
+  st().setNewDevices(['10.0.0.5']);
+  st().setNewDevices(['10.0.1.7']);
+  assert.deepEqual([...st().newDevices].sort(), ['10.0.0.5', '10.0.1.7']);
 });
 
 // ── uiStore ─────────────────────────────────────────────────────────────────
@@ -402,3 +373,72 @@ test('a rejected write leaves no half-marked record in the list', async () => {
   assert.equal(
     useReportStore.getState().reports.filter(r => r.id === 'DUP-IMP').length, 1);
 });
+
+// ── A reload does not empty the LAN audit ─────────────────────────────────────
+
+const HOST = { ip: '192.168.1.20', hostname: 'nas', os: 'Linux', mac: 'AA:BB:CC:00:11:22', vendor: 'Synology',
+  openPorts: [{ port: 445, service: 'smb' }], timestamp: 1, isGateway: false };
+
+test('the hosts of a finished sweep come back after a reload, as a finished sweep', async () => {
+  /*
+    The hosts were always written to SQLite, but the page started from an empty
+    store after a reload, so the sweep in front of the operator vanished.
+  */
+  session.clear();
+  useIntrusionStore.getState().reset();
+  useIntrusionStore.getState().startIntrusion('192.168.1.0/24', 'DEEP');
+  useIntrusionStore.getState().addHost(HOST);
+  useIntrusionStore.getState().stopIntrusion();
+
+  // A reload: the page starts empty, and storage still holds what was saved.
+  // (setState writes through, so the saved copy is put back the way a reload finds it.)
+  const kept = session.get('lockon-lan-audit');
+  useIntrusionStore.setState({ hosts: {}, hasScanned: false });
+  session.set('lockon-lan-audit', kept);
+  await useIntrusionStore.persist.rehydrate();
+  const s = useIntrusionStore.getState();
+  assert.deepEqual(Object.keys(s.hosts), ['192.168.1.20']);
+  assert.equal(s.currentScanMode, 'DEEP');
+  assert.equal(s.isActive, false);
+  assert.equal(s.interrupted, false, 'it finished, so it is not called cut short');
+});
+
+test('a sweep running at the reload comes back as cut short, not as running', async () => {
+  // A reload restarts the engine, which stops the sweep.
+  session.clear();
+  useIntrusionStore.getState().reset();
+  useIntrusionStore.getState().startIntrusion('192.168.1.0/24', 'QUICK');
+  useIntrusionStore.getState().addHost(HOST);
+  useIntrusionStore.getState().setProgress(40, 100, 254);
+
+  await useIntrusionStore.persist.rehydrate();
+  const s = useIntrusionStore.getState();
+  assert.equal(s.isActive, false);
+  assert.equal(s.interrupted, true);
+  assert.equal(s.progress, 0, 'progress described a run the reload ended');
+  assert.ok(s.hosts['192.168.1.20'], 'what it had found is kept');
+
+  useIntrusionStore.getState().startIntrusion('192.168.1.0/24', 'QUICK');
+  assert.equal(useIntrusionStore.getState().interrupted, false, 'a new sweep clears it');
+});
+
+test('inspection results are kept, except a check that was still running', async () => {
+  session.clear();
+  useAuditResultsStore.getState().clear();
+  useAuditResultsStore.getState().save({
+    webExposure: {
+      '192.168.1.20:80': { target: '192.168.1.20', port: 80, state: 'DONE', findings: [{ path: '/.env' }] },
+      '192.168.1.20:8080': { target: '192.168.1.20', port: 8080, state: 'SCANNING', findings: [] },
+    },
+    ssl: { report: { grade: 'B' }, error: null, owner: '192.168.1.20' },
+  });
+  const kept = session.get('lockon-audit-results');
+  useAuditResultsStore.setState({ webExposure: {}, ssl: null });   // what a reload starts from
+  session.set('lockon-audit-results', kept);
+  await useAuditResultsStore.persist.rehydrate();
+  const r = useAuditResultsStore.getState();
+  assert.deepEqual(Object.keys(r.webExposure), ['192.168.1.20:80'], 'the run that died with the engine is not kept');
+  assert.equal(r.ssl.owner, '192.168.1.20');
+  assert.deepEqual(Object.keys(finishedWebExposure({ a: { state: 'ERROR' }, b: { state: 'SCANNING' } })), ['a']);
+});
+

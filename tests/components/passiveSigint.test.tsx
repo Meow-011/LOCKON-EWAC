@@ -1,11 +1,11 @@
 /**
- * Passive SIGINT: the panel must not say it is recording when nothing is.
+ * Passive LAN discovery: the panel must not say it is recording when nothing is.
  *
  *     npm run test:components
  *
  * Why this exists.
  *
- * `toggleSigint` sent `start_passive` and `start_probe_monitor` with `.catch(console.error)`
+ * `toggleSigint` sent its start command with `.catch(console.error)`
  * and then ran `setActive(true)` unconditionally. `engineIPC.send` rejects when the
  * sidecar is not attached — `throw new Error('Engine not connected')` when `child` is
  * null, which is the state during the reconnect backoff — so the panel showed ACTIVE,
@@ -65,7 +65,7 @@ describe('the SIGINT control', () => {
     expect(screen.getByRole('button', { name: /INITIATE SIGINT/i })).toBeTruthy();
   });
 
-  test('goes ACTIVE when the engine accepts both commands', async () => {
+  test('goes ACTIVE when the engine accepts the command', async () => {
     engineAccepts();
     render(<PassiveSigintView />);
     await userEvent.click(screen.getByRole('button', { name: /INITIATE SIGINT/i }));
@@ -96,40 +96,15 @@ describe('the SIGINT control', () => {
     expect(message.textContent).toMatch(/Nothing is being recorded/i);
   });
 
-  test('a refusal of the second command does not leave it ACTIVE either', async () => {
-    /*
-      `start_passive` can be accepted and `start_probe_monitor` refused — they are two
-      writes to the same pipe, and the second can fail on its own. Both are awaited, so
-      either rejection keeps the panel idle.
-    */
-    let call = 0;
-    (engineIPC as unknown as { send: unknown }).send = async () => {
-      call += 1;
-      if (call === 2) throw new Error('stdin closed');
-    };
-    render(<PassiveSigintView />);
-    await userEvent.click(screen.getByRole('button', { name: /INITIATE SIGINT/i }));
-
-    expect(screen.queryByRole('button', { name: /CEASE MONITORING/i })).toBeNull();
-    expect(await screen.findByText(/Could not start passive capture/i)).toBeTruthy();
-  });
-
-  test('both engine commands are sent, with the selected interface', async () => {
+  test('the start command is sent with the selected interface', async () => {
     engineRecords();
     render(<PassiveSigintView />);
     await userEvent.click(screen.getByRole('button', { name: /INITIATE SIGINT/i }));
 
-    /*
-      The two start commands, in order, each carrying the interface.
-
-      This asserted `sent` equalled exactly those two names. That made it brittle
-      to any other command the panel might send — it broke the moment the
-      authoritative summaries began being polled — and, more to the point, it
-      never looked at the interface at all despite being named for it. The defect
-      it guards is the interface being omitted, so that is what it checks now.
-    */
-    const starts = sent.filter(c => c.cmd === 'start_passive' || c.cmd === 'start_probe_monitor');
-    expect(starts.map(c => c.cmd)).toEqual(['start_passive', 'start_probe_monitor']);
+    // The defect this guards is the interface being omitted while the header
+    // claims to show it, so the payload is what is checked, not only the name.
+    const starts = sent.filter(c => c.cmd.startsWith('start_'));
+    expect(starts.map(c => c.cmd)).toEqual(['start_passive']);
     for (const call of starts) {
       expect(call.data?.interface).toBe('Wi-Fi');
     }

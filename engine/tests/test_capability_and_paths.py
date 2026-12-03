@@ -1,4 +1,4 @@
-"""Tests for the capability probe and wordlist path resolution.
+"""Tests for the hardware capability probe.
 
     python engine/tests/test_capability_and_paths.py
     python -m pytest engine/tests/test_capability_and_paths.py
@@ -6,9 +6,9 @@
 Why this exists.
 
 **`capability.py`** is the module that decides what the operator is allowed to
-trust. Its own docstring names the failure it exists to prevent: a capture that
-finds no EAPOL because the adapter cannot enter monitor mode looks identical to
-"the target resisted the attack". Two properties therefore have to hold no matter
+trust. Its own docstring names the failure it exists to prevent: a capture on
+hardware that cannot see the traffic returns nothing, and nothing looks exactly
+like "there was nothing to see". Two properties therefore have to hold no matter
 what the hardware says, and only a test can hold them:
 
   * monitor mode is never reported as *supported*, because on Windows that
@@ -18,12 +18,7 @@ what the hardware says, and only a test can hold them:
     stopped — was told managed-mode scanning was available. A scan then returns
     an empty list, and an empty list reads as "no access points nearby".
 
-**`wordlists_path.py`** is the only thing standing between the UI's wordlist
-picker and the rest of the filesystem. `resolve_wordlist` is handed a name that
-came from a client; it must not be possible to walk out of the wordlists
-directory with it.
-
-Nothing here touches the network, and the filesystem is only read.
+Nothing here touches the network.
 """
 import os
 import sys
@@ -32,128 +27,6 @@ import types
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import capability  # noqa: E402
-import wordlists_path  # noqa: E402
-
-
-# ── Wordlist path resolution ────────────────────────────────────────────────
-
-def _resolved(name):
-    path = wordlists_path.resolve_wordlist(name)
-    return None if path is None else os.path.normpath(path)
-
-
-def _inside_wordlists(path):
-    """Containment against *every* directory a wordlist may live in.
-
-    There are two now — the bundled one that ships with the build and a per-user
-    one that uploads go to, because the bundled one is read-only on an installed
-    copy. The invariant this guards is unchanged: a crafted name must land in one
-    of them and nowhere else. Checking only the bundled directory would start
-    passing a name that escaped into the user directory's parent.
-    """
-    bases = {os.path.normcase(os.path.normpath(d))
-             for d in wordlists_path.wordlist_dirs()}
-    target = os.path.normcase(os.path.normpath(path))
-    return os.path.dirname(target) in bases
-
-
-def test_a_bare_name_resolves_inside_the_wordlists_directory():
-    path = _resolved("rockyou.txt")
-    assert path is not None
-    assert _inside_wordlists(path)
-    assert os.path.basename(path) == "rockyou.txt"
-
-
-def test_traversal_cannot_escape_the_wordlists_directory():
-    for name in (
-        "../../../../Windows/System32/config/SAM",
-        r"..\..\..\..\Windows\win.ini",
-        "../etc/passwd",
-        "subdir/../../secret.txt",
-        "....//....//secret.txt",
-    ):
-        path = _resolved(name)
-        assert path is not None, name
-        assert _inside_wordlists(path), f"{name} escaped to {path}"
-
-
-def test_an_absolute_path_is_reduced_to_its_file_name():
-    for name in (r"C:\Windows\win.ini", "/etc/passwd", r"\\server\share\list.txt"):
-        path = _resolved(name)
-        assert path is not None, name
-        assert _inside_wordlists(path), f"{name} escaped to {path}"
-
-
-def test_a_name_that_addresses_no_file_is_refused():
-    for name in (None, "", "   ", ".", "..", "./", "../", "/", "\\"):
-        assert wordlists_path.resolve_wordlist(name) is None, repr(name)
-
-
-def test_a_trailing_separator_does_not_produce_a_directory():
-    path = _resolved("common.txt/")
-    assert path is not None
-    assert os.path.basename(path) == "common.txt"
-
-
-def test_uploads_do_not_go_to_the_install_directory():
-    """The bundled directory is under %ProgramFiles% on an installed copy, so a
-    write there needs elevation — the upload button did nothing for an ordinary
-    operator. Uploads go to a per-user directory instead."""
-    upload = wordlists_path.writable_wordlists_dir()
-    bundled = wordlists_path.get_wordlists_dir()
-    assert os.path.isabs(upload)
-    assert os.path.normcase(upload) != os.path.normcase(bundled)
-
-
-def test_a_bundled_list_is_still_readable_after_the_split():
-    """Splitting the write target must not cost us the lists that ship."""
-    names = {w["name"] for w in wordlists_path.list_wordlists()}
-    assert "rockyou-wpa-optimized.txt" in names, sorted(names)
-    assert any(w["origin"] == "bundled" for w in wordlists_path.list_wordlists())
-
-
-def test_an_uploaded_list_takes_precedence_over_a_bundled_name():
-    """Uploading a file is an instruction; preferring the shipped copy ignores it."""
-    import tempfile
-    real = wordlists_path.writable_wordlists_dir
-    with tempfile.TemporaryDirectory() as d:
-        wordlists_path.writable_wordlists_dir = lambda: d
-        try:
-            clash = "rockyou-wpa-optimized.txt"
-            with open(os.path.join(d, clash), "w", encoding="utf-8") as f:
-                f.write("mine")
-            assert os.path.dirname(wordlists_path.resolve_wordlist(clash)) == d
-            listed = {w["name"]: w for w in wordlists_path.list_wordlists()}
-            assert listed[clash]["origin"] == "user"
-            # and it is listed once, not twice
-            names = [w["name"] for w in wordlists_path.list_wordlists()]
-            assert names.count(clash) == 1
-        finally:
-            wordlists_path.writable_wordlists_dir = real
-
-
-def test_a_name_that_exists_nowhere_still_reports_the_bundled_directory():
-    """Callers put this path in "wordlist not found at ..."; it should name the
-    directory an operator is most likely looking at."""
-    path = wordlists_path.resolve_wordlist("definitely-not-present-12345.txt")
-    assert os.path.dirname(path) == wordlists_path.get_wordlists_dir()
-
-
-def test_the_directory_is_reported_even_when_it_does_not_exist():
-    # Callers use the path in an error message ("wordlist not found at ..."), so
-    # returning None here would replace a useful message with a confusing one.
-    directory = wordlists_path.get_wordlists_dir()
-    assert isinstance(directory, str) and directory
-    assert os.path.isabs(directory)
-
-
-def test_every_caller_gets_the_same_directory():
-    # The whole reason this module exists: the UI's picker and the attack modules
-    # must not be able to disagree about where the files are.
-    assert wordlists_path.get_wordlists_dir() == wordlists_path.get_wordlists_dir()
-    a = _resolved("x.txt")
-    b = _resolved("x.txt")
-    assert a == b
 
 
 # ── Capability probe ────────────────────────────────────────────────────────
@@ -174,8 +47,7 @@ def test_monitor_mode_is_never_reported_as_supported():
 def test_the_capability_probe_reports_every_feature_it_gates():
     report = capability.probe()
     assert set(report["features"]) == {
-        "wifi_scan", "passive_sigint", "probe_monitor", "handshake_capture",
-        "pmkid_capture", "strike_deauth", "mitm",
+        "wifi_scan", "passive_sigint", "wps_scan",
     }, sorted(report["features"])
 
 
@@ -185,11 +57,129 @@ def test_unavailable_features_agrees_with_the_feature_table():
     assert sorted(report["unavailable_features"]) == derived
 
 
+def test_a_feature_whose_precondition_cannot_be_verified_is_not_counted_available():
+    """The WPS scan needs monitor mode, which Windows cannot confirm.
+
+    It stays startable (it reports itself inconclusive when no beacon arrives),
+    but it is listed as unconfirmed, so nothing upstream can sum the features
+    into "all available" -- which the Settings headline and the report's method
+    appendix both did on rigs where the scan could see nothing.
+    """
+    saved = (capability.check_scapy, capability.check_npcap, capability.check_raw_socket,
+             capability.check_monitor_mode, capability.check_wifi_scan)
+    try:
+        capability.check_scapy = lambda: {"available": True, "version": "test"}
+        capability.check_npcap = lambda: {"available": True}
+        capability.check_raw_socket = lambda interface=None: {"available": True}
+        capability.check_wifi_scan = lambda: {"ready": True}
+
+        capability.check_monitor_mode = lambda interface=None:{"supported": None, "determinable": False, "note": "n"}
+        report = capability.probe()
+        assert report["features"]["wps_scan"]["ready"] is True
+        assert report["features"]["wps_scan"]["confirmed"] is False
+        assert report["unconfirmed_features"] == ["wps_scan"]
+        assert report["unavailable_features"] == []
+        assert "could not be confirmed" in report["summary"]
+
+        capability.check_monitor_mode = lambda interface=None:{"supported": True, "determinable": True}
+        report = capability.probe()
+        assert report["features"]["wps_scan"]["confirmed"] is True
+        assert report["unconfirmed_features"] == []
+        assert report["summary"] == "Every feature this probe can check is available."
+    finally:
+        (capability.check_scapy, capability.check_npcap, capability.check_raw_socket,
+         capability.check_monitor_mode, capability.check_wifi_scan) = saved
+
+
+class _Ran:
+    def __init__(self, code, out):
+        self.returncode, self.stdout = code, out
+
+
+def _with_driver(modes_answer, fn):
+    """Run `fn` with Npcap, a raw socket and Wi-Fi scanning available, and the
+    adapter's driver answering `modes_answer` (None: it could not be asked)."""
+    saved = (capability.check_scapy, capability.check_npcap, capability.check_raw_socket,
+             capability.check_wifi_scan, capability.query_operation_modes)
+    try:
+        capability.check_scapy = lambda: {"available": True, "version": "test"}
+        capability.check_npcap = lambda: {"available": True}
+        capability.check_raw_socket = lambda interface=None: {"available": True, "probed_interface": interface}
+        capability.check_wifi_scan = lambda: {"ready": True}
+        capability.query_operation_modes = lambda interface, run=None: modes_answer
+        return fn()
+    finally:
+        (capability.check_scapy, capability.check_npcap, capability.check_raw_socket,
+         capability.check_wifi_scan, capability.query_operation_modes) = saved
+
+
+def test_a_driver_that_reports_managed_only_blocks_the_wps_scan():
+    """Every adapter used to be "cannot be confirmed", including built-in cards
+    whose drivers plainly report managed mode only -- so the WPS scan was offered
+    on hardware where it could only come back empty."""
+    def check():
+        monitor = capability.check_monitor_mode("Intel(R) Wi-Fi 7 BE200 320MHz")
+        assert monitor["supported"] is False and monitor["source"] == "driver"
+        assert monitor["modes"] == ["managed"] and "managed mode only" in monitor["reason"]
+        report = capability.probe("Intel(R) Wi-Fi 7 BE200 320MHz")
+        wps = report["features"]["wps_scan"]
+        assert wps["ready"] is False and "managed mode only" in wps["blocked_by"]
+        assert "wps_scan" in report["unavailable_features"]
+        assert report["features"]["passive_sigint"]["ready"] is True, "managed mode is enough for that one"
+    _with_driver(["managed"], check)
+
+
+def test_a_driver_that_reports_monitor_mode_makes_the_wps_scan_ready():
+    def check():
+        assert capability.check_monitor_mode("USB adapter")["supported"] is True
+        wps = capability.probe("USB adapter")["features"]["wps_scan"]
+        assert wps["ready"] is True and wps["confirmed"] is True
+    _with_driver(["managed", "monitor"], check)
+
+
+def test_a_driver_that_cannot_be_asked_leaves_the_wps_scan_unconfirmed():
+    def check():
+        monitor = capability.check_monitor_mode("Some adapter")
+        assert monitor["supported"] is None and monitor["determinable"] is False
+        report = capability.probe("Some adapter")
+        assert report["unconfirmed_features"] == ["wps_scan"]
+    _with_driver(None, check)
+
+
+def test_the_driver_query_reads_wlanhelper_and_treats_a_failure_as_unknown():
+    saved = (capability._wlan_helper_path, capability._adapter_guid)
+    calls = []
+    try:
+        capability._wlan_helper_path = lambda: "WlanHelper.exe"
+        capability._adapter_guid = lambda interface: "DA6F1DBB-0EE2-484D-B30E-730B54EA35E6"
+
+        def run(args, **_kw):
+            calls.append(args)
+            return _Ran(0, "managed, monitor\n")
+        assert capability.query_operation_modes("Wi-Fi", run=run) == ["managed", "monitor"]
+        # The GUID without braces, the one form WlanHelper accepts; read-only "modes".
+        assert calls[-1][1:] == ["DA6F1DBB-0EE2-484D-B30E-730B54EA35E6", "modes"]
+        assert capability.query_operation_modes("Wi-Fi", run=lambda a, **k: _Ran(127, "Failure")) is None
+        assert capability.query_operation_modes("Wi-Fi", run=lambda a, **k: _Ran(0, "")) is None
+
+        capability._adapter_guid = lambda interface: None       # scapy does not list it
+        assert capability.query_operation_modes("Gone", run=run) is None
+    finally:
+        capability._wlan_helper_path, capability._adapter_guid = saved
+
+
+def test_unconfirmed_and_unavailable_never_overlap():
+    report = capability.probe()
+    assert not set(report["unconfirmed_features"]) & set(report["unavailable_features"])
+    for name in report["unconfirmed_features"]:
+        assert report["features"][name]["ready"] and not report["features"][name]["confirmed"]
+
+
 def test_every_capture_feature_carries_the_null_result_warning():
     # A feature that can silently produce nothing must say so here, because this
-    # text is what stops an empty capture being read as evidence of security.
+    # text is what stops an empty result being read as a clean one.
     report = capability.probe()
-    for name in ("probe_monitor", "handshake_capture", "pmkid_capture", "strike_deauth", "wifi_scan"):
+    for name in ("wps_scan", "wifi_scan"):
         assert report["features"][name].get("caveat"), name
 
 
@@ -283,15 +273,10 @@ def test_the_probe_is_json_serialisable():
 """
 `check_raw_socket()` took no interface, so `conf.L2socket()` bound `conf.iface` --
 whatever carries the default route, typically the Ethernet port on a docked rig.
-Its verdict then drove `ready` for passive_sigint, probe_monitor,
-handshake_capture, pmkid_capture, strike_deauth and mitm, all of which sniff the
-operator-selected adapter instead (`offensive/capture.py` passes `iface=interface`).
-
-With the capture dongle unplugged, or bound to the wrong driver, while Npcap worked
-on Ethernet, the probe reported every one of those features `ready: true`. What that
-costs is written in this module's own caveats: "Without monitor mode a capture
-returns no EAPOL. That is NOT evidence the target is secure." The gate that exists
-to say so in advance was answering about a different adapter.
+Its verdict then drove `ready` for features that sniff the operator-selected
+adapter instead, so with the capture dongle unplugged while Npcap worked on Ethernet,
+the probe reported every one of them `ready: true` -- answering about a different
+adapter from the one the capture would use.
 """
 
 
@@ -340,6 +325,37 @@ def test_a_failure_on_the_chosen_adapter_is_not_ready():
     result, _, _default = _probe_with_fake_socket("NO-SUCH-ADAPTER")
     assert result["available"] is False
     assert result["error"]
+
+
+def test_an_unplugged_adapter_is_reported_as_not_connected():
+    """A saved USB adapter that is unplugged blocked every capture feature with
+    scapy's "Interface '...' not found !", which reads like a driver fault. The
+    fix the operator needs is to plug it in or pick another adapter."""
+    result, _, _default = _probe_with_fake_socket("NO-SUCH-ADAPTER")
+    assert result["missing"] is True
+    assert "NO-SUCH-ADAPTER" in result["error"] and "not connected" in result["error"]
+    assert "Hardware Interfaces" in result["hint"]
+
+
+def test_a_present_adapter_that_fails_is_not_called_unplugged():
+    # Only an adapter the system does not list is "not connected"; one it lists
+    # that still fails is a capture problem, and keeps the real error.
+    import scapy.all as scapy_all
+    present = next(iter(scapy_all.conf.ifaces.values()), None)
+    if present is None:
+        return  # a machine with no adapters at all has nothing to test here
+    original = _FakeL2Socket.__init__
+
+    def failing(self, iface=None):
+        raise OSError("failed to set hardware filter to promiscuous mode")
+    _FakeL2Socket.__init__ = failing
+    try:
+        result, _, _default = _probe_with_fake_socket(present.name)
+    finally:
+        _FakeL2Socket.__init__ = original
+    assert result["available"] is False
+    assert not result.get("missing")
+    assert "promiscuous" in result["error"]
 
 
 def test_the_result_names_the_adapter_it_is_about():

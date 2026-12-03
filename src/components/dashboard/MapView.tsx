@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { MAP_DEFAULT_CENTER, MAP_DEFAULT_ZOOM, MAP_STYLES } from '../../lib/constants';
 import { addApLayers, addApSource, addHeatmapLayer, addTerrain, addTrackLayers } from '../../lib/map/surveyLayers';
@@ -12,6 +12,8 @@ import { isHighRiskAp } from '../../lib/apRisk';
 import { useEngineStore } from '../../stores/engineStore';
 import { useMissionStore } from '../../stores/missionStore';
 import { useUIStore } from '../../stores/uiStore';
+import { FeatureLedger } from '../../lib/map/featureDiff';
+import { spreadOffsets, spreadRadius } from '../../lib/map/spread';
 
 // Jitter removed as per user request to show exact real locations
 
@@ -193,6 +195,78 @@ function MapKeyPanel({ onClose }: { onClose: () => void }) {
   );
 }
 
+/**
+ * One unlocated group, spread out: a dot per access point on rings around the
+ * spot it was heard from, each joined to the centre by a thin line.
+ *
+ * The offsets are pixels (see src/lib/map/spread.ts), so the ring keeps its size
+ * at every zoom and cannot be read as positions. The dots are dashed, like the
+ * grouped marker, because the position of each is still unknown. Only the dots
+ * take the pointer, so the map can still be dragged through the ring.
+ */
+function spreadGroupElement(g: { n: number; risk: number; aps: { bssid: string; ssid?: string | null; isHighRisk: boolean }[] }) {
+  const offsets = spreadOffsets(g.aps.length);
+  const half = Math.ceil(spreadRadius(g.aps.length)) + 10;
+  const size = half * 2;
+
+  const root = document.createElement('div');
+  root.dataset.testid = 'spread-group';
+  root.style.width = `${size}px`;
+  root.style.height = `${size}px`;
+  root.style.position = 'relative';
+  root.style.pointerEvents = 'none';
+
+  const svgNs = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNs, 'svg');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.style.position = 'absolute';
+  svg.style.inset = '0';
+  for (const o of offsets) {
+    const line = document.createElementNS(svgNs, 'line');
+    line.setAttribute('x1', String(half));
+    line.setAttribute('y1', String(half));
+    line.setAttribute('x2', String(half + o.x));
+    line.setAttribute('y2', String(half + o.y));
+    line.setAttribute('stroke', 'rgba(148,163,184,0.35)');
+    line.setAttribute('stroke-width', '1');
+    svg.appendChild(line);
+  }
+  root.appendChild(svg);
+
+  const centre = document.createElement('div');
+  centre.className = 'absolute rounded-full border border-dashed border-gray-400 text-[9px] font-tactical text-gray-300 flex items-center justify-center';
+  centre.style.width = '20px';
+  centre.style.height = '20px';
+  centre.style.left = `${half - 10}px`;
+  centre.style.top = `${half - 10}px`;
+  centre.style.background = 'rgba(2,6,23,0.75)';
+  centre.textContent = String(g.n);
+  root.appendChild(centre);
+
+  g.aps.forEach((ap, i) => {
+    const o = offsets[i];
+    const dot = document.createElement('div');
+    dot.dataset.bssid = ap.bssid;
+    dot.className = 'absolute rounded-full border-2 border-dashed cursor-pointer transition-transform hover:scale-125 '
+      + (ap.isHighRisk ? 'border-risk-critical bg-risk-critical/40' : 'border-gray-300 bg-space-700/80');
+    dot.style.width = '14px';
+    dot.style.height = '14px';
+    dot.style.left = `${half + o.x - 7}px`;
+    dot.style.top = `${half + o.y - 7}px`;
+    dot.style.pointerEvents = 'auto';
+    dot.title = `${ap.ssid || '(hidden network)'}  ${ap.bssid}${ap.isHighRisk ? '  -  high risk' : ''}\n`
+      + 'Position not determined: it was heard from this spot, and the ring only '
+      + 'arranges it so it can be clicked. Click for details.';
+    dot.addEventListener('click', (e) => {
+      e.stopPropagation();
+      useUIStore.getState().setSelectedBssid(ap.bssid);
+    });
+    root.appendChild(dot);
+  });
+  return root;
+}
+
 export function MapView() {
   const mapContainer = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -205,6 +279,9 @@ export function MapView() {
     would vanish in exactly the degraded conditions where it matters most.
   */
   const unresolvedMarkersRef = useRef<maplibregl.Marker[]>([]);
+  // What each source last received, so a batch sends only what changed.
+  const apLedgerRef = useRef(new FeatureLedger());
+  const ringLedgerRef = useRef(new FeatureLedger());
   const egoPulseRef = useRef<HTMLDivElement | null>(null);
   const egoVehicleNodeRef = useRef<HTMLDivElement | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
@@ -213,6 +290,10 @@ export function MapView() {
 
   const [autoFollow, setAutoFollow] = useState(true);
   const [mapFilter, setMapFilter] = useState<'ALL' | 'HIGH_RISK' | 'OPEN' | 'EVIL_TWIN'>('ALL');
+  // SPREAD: unlocated access points as individual, clickable dots around the
+  // spot they were heard from, instead of one counted marker per spot.
+  const [spreadUnresolved, setSpreadUnresolved] = useState(false);
+  const [unresolvedCount, setUnresolvedCount] = useState(0);
 
   /**
    * Bumped every time the GPS / AP sources + layers are (re)registered on the
@@ -869,6 +950,8 @@ export function MapView() {
           if (show) {
             plotted.push(ap);
             features.push({
+              // The id `updateData` diffs by; see `FeatureLedger`.
+              id: ap.bssid,
               type: 'Feature',
               properties: {
                 bssid: ap.bssid,
@@ -912,10 +995,25 @@ export function MapView() {
         }
       });
 
-      source.setData({
-        type: 'FeatureCollection',
-        features
-      });
+      applyPlan(source, apLedgerRef.current);
+      function applyPlan(target: maplibregl.GeoJSONSource, ledger: FeatureLedger, data = features) {
+        /*
+          Only what changed goes to the worker. Rebuilding is cheap; handing the
+          worker every ring of a 10,000-AP survey was 24 MB per batch. See
+          src/lib/map/featureDiff.ts.
+        */
+        const plan = ledger.plan(target, data);
+        if (plan.kind === 'full') {
+          void target.setData(plan.data);
+        } else if (plan.kind === 'diff') {
+          target.updateData(plan.diff).catch((err: unknown) => {
+            // A refused diff leaves the source in an unknown state: the next
+            // batch replaces it whole.
+            console.warn('[Map] incremental update refused; replacing the source next batch:', err);
+            ledger.reset();
+          });
+        }
+      }
 
       /*
         The rings and the second candidates, from the same columns the report
@@ -925,10 +1023,13 @@ export function MapView() {
       const uncertainty: UncertaintyFeatures = uncertaintyFeatures(plotted);
       const uncertaintySource = map.getSource('ap-uncertainty') as maplibregl.GeoJSONSource;
       if (uncertaintySource) {
-        uncertaintySource.setData({
-          type: 'FeatureCollection',
-          features: uncertainty.features
-        });
+        // A ring, a link and a mirror can all belong to one radio, so the id
+        // carries the kind.
+        const ringFeatures = uncertainty.features.map((f: any, i: number) => ({
+          ...f,
+          id: f.properties?.bssid ? `${f.properties.kind}:${f.properties.bssid}` : `${f.properties?.kind}:#${i}`,
+        }));
+        applyPlan(uncertaintySource, ringLedgerRef.current, ringFeatures);
       }
       setUncertaintyNote(uncertaintyCaveat(uncertainty));
     };
@@ -952,7 +1053,10 @@ export function MapView() {
       unresolvedMarkersRef.current = [];
 
       const CELL_DEG = 30 / 111320;
-      const groups = new Map<string, { lat: number; lon: number; n: number; risk: number }>();
+      const groups = new Map<string, {
+        lat: number; lon: number; n: number; risk: number;
+        aps: { bssid: string; ssid?: string | null; isHighRisk: boolean }[];
+      }>();
       accessPoints.forEach(ap => {
         if (ap.location_resolved !== false) return;
         const lat = Number(ap.latitude);
@@ -966,11 +1070,21 @@ export function MapView() {
         if (mapFilter === 'EVIL_TWIN' && !ap.is_evil_twin) return;
         const key = `${Math.round(lat / CELL_DEG)}:${Math.round(lon / CELL_DEG)}`;
         const g = groups.get(key);
-        if (g) { g.lat += lat; g.lon += lon; g.n += 1; g.risk += isHighRisk ? 1 : 0; }
-        else groups.set(key, { lat, lon, n: 1, risk: isHighRisk ? 1 : 0 });
+        const entry = { bssid: ap.bssid, ssid: ap.ssid, isHighRisk };
+        if (g) { g.lat += lat; g.lon += lon; g.n += 1; g.risk += isHighRisk ? 1 : 0; g.aps.push(entry); }
+        else groups.set(key, { lat, lon, n: 1, risk: isHighRisk ? 1 : 0, aps: [entry] });
       });
+      setUnresolvedCount([...groups.values()].reduce((sum, g) => sum + g.n, 0));
 
       for (const g of groups.values()) {
+        if (spreadUnresolved) {
+          unresolvedMarkersRef.current.push(
+            new maplibregl.Marker({ element: spreadGroupElement(g) })
+              .setLngLat([g.lon / g.n, g.lat / g.n])
+              .addTo(map)
+          );
+          continue;
+        }
         const el = document.createElement('div');
         el.className = 'flex items-center justify-center rounded-full border-2 border-dashed '
           + 'text-[10px] font-tactical pointer-events-auto cursor-help '
@@ -1007,7 +1121,7 @@ export function MapView() {
       for (const m of unresolvedMarkersRef.current) m.remove();
       unresolvedMarkersRef.current = [];
     };
-  }, [accessPoints, mapFilter, layersReady]);
+  }, [accessPoints, mapFilter, layersReady, spreadUnresolved]);
 
   // Handle Target Selection FlyTo
   useEffect(() => {
@@ -1250,6 +1364,24 @@ export function MapView() {
             >
               EVIL TWIN
             </button>
+            {/* Only when there is something to spread: radios heard from a
+                spot the receiver never moved far enough from to locate them. */}
+            {unresolvedCount > 0 && (
+              <>
+                <div className="w-px bg-space-500/40 mx-1 my-1" />
+                <button
+                  data-testid="spread-toggle"
+                  onClick={() => setSpreadUnresolved(v => !v)}
+                  aria-pressed={spreadUnresolved}
+                  title={spreadUnresolved
+                    ? 'Group the unlocated access points back into one counted marker per spot.'
+                    : `Spread the ${unresolvedCount} unlocated access point(s) into individual dots around the spot they were heard from, so each can be clicked. Their positions are still unknown: the ring is only an arrangement.`}
+                  className={`px-3 py-1.5 text-[10px] font-tactical rounded transition-colors ${spreadUnresolved ? 'bg-space-700 text-white shadow-sm' : 'text-gray-400 hover:text-gray-200'}`}
+                >
+                  {spreadUnresolved ? 'REGROUP' : 'SPREAD'}
+                </button>
+              </>
+            )}
           </div>
         </div>
 

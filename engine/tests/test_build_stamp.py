@@ -36,6 +36,7 @@ def test_the_stamp_reports_every_field_the_ui_reads():
     stamp = build_stamp.describe()
     assert set(stamp) == {
         "version", "frozen", "built_at", "git_describe", "python", "bundle_dir",
+        "dependencies",
     }, sorted(stamp)
 
 
@@ -145,7 +146,17 @@ def test_the_stamp_survives_the_ipc_channel():
     stamp = build_stamp.describe()
     assert json.loads(json.dumps(stamp)) == stamp
     for key, value in stamp.items():
+        if key == "dependencies":
+            assert all(v is None or isinstance(v, str) for v in value.values()), value
+            continue
         assert value is None or isinstance(value, (str, bool)), (key, type(value))
+
+
+def test_the_stamp_names_the_key_dependency_versions():
+    # A report's provenance names the software that produced it, and scapy's
+    # parsing or paramiko's handshake are part of that software.
+    deps = build_stamp.describe()["dependencies"]
+    assert {"scapy", "pywifi", "paramiko"} <= set(deps), deps
 
 
 def test_describing_the_build_never_raises():

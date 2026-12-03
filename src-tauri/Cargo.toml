@@ -1,6 +1,6 @@
 [package]
 name = "lockon-ewac"
-version = "1.0.0"
+version = "2.0.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -22,11 +22,12 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-sql = { version = "2.4.0", features = ["sqlite"] }
+# The same sqlx the SQL plugin uses, so `db_transaction` can run a batch inside
+# one transaction on the plugin's own pool (see src/db.rs).
+sqlx = { version = "0.8", default-features = false, features = ["sqlite", "json"] }
 tauri-plugin-shell = "2.3.5"
-# Needed so the operator can pick a capture file and the engine receives a real
-# filesystem path. A browser file input only exposes the basename, which the
-# sidecar cannot open.
-tauri-plugin-dialog = "2"
+# The engine host waits on its sidecar with a timeout (src/engine.rs).
+tokio = { version = "1", features = ["sync", "time"] }
 sysinfo = "0.33"
 tauri-plugin-single-instance = "2.5.0"
 
@@ -39,7 +40,7 @@ tauri-plugin-single-instance = "2.5.0"
 #  * **Take the sidecar down with the app.** `tauri-plugin-shell` reaps its own
 #    children on a clean exit, but a hard kill (Task Manager, a panic that
 #    aborts) never reaches that path, and the engine's *grandchildren* — a
-#    running hashcat, for instance — are never covered by it at all. A job
+#    running `tracert`, for instance — are never covered by it at all. A job
 #    object with KILL_ON_JOB_CLOSE is what makes the whole tree die with the
 #    app however the app died.
 [target.'cfg(windows)'.dependencies]

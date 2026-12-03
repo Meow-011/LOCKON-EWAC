@@ -15,7 +15,7 @@ import type { PdfLayout } from '../layout';
 
 export function renderRogueAssessment(layout: PdfLayout, data: ReportData): void {
   const { doc, tocEntries, fit, sectionHeading, paragraph, callout } = layout;
-  const { rogueEntries, clientTotals, clientReadError } = data;
+  const { rogueEntries } = data;
       // --- 8. ROGUE ACCESS POINT / EVIL TWIN ASSESSMENT ---
       doc.addPage();
       tocEntries.push({ title: 'ROGUE AP / EVIL TWIN ASSESSMENT', page: (doc as any).internal.getNumberOfPages() });
@@ -124,80 +124,19 @@ export function renderRogueAssessment(layout: PdfLayout, data: ReportData): void
             rogueY = (doc as any).lastAutoTable.finalY + 4;
           }
 
-          // Associated stations. "Probed" and "associated" are different claims and
-          // are never merged: only an observed association means connected.
-          const associated = e.clients;
-          if (associated.length === 0) {
-            rogueY = paragraph(
-              'No station was observed associated with this access point during the survey. That does not mean none was: association is only visible when the adapter can see data frames, and a client can associate outside the observation window entirely.',
-              rogueY, { size: 8.5, color: [80, 80, 80] }
-            );
-            rogueY += 3;
-          } else {
-            rogueY = fit(rogueY, 20);
-            rogueY = paragraph(
-              ascii(`${associated.length} station(s) were observed ASSOCIATED with this access point - that is, seen exchanging frames with it, not merely present nearby.`),
-              rogueY, { size: 8.5, bold: true, color: [153, 27, 27] }
-            );
-            rogueY += 2;
-
-            autoTable(doc, {
-              startY: rogueY,
-              head: [['Station MAC', 'Vendor', 'MAC type', 'Strongest RSSI', 'Probes seen', 'First seen', 'Last seen']],
-              body: associated.map(c => [
-                ascii(c.mac),
-                ascii(c.vendor || 'Unknown'),
-                c.is_randomized ? 'RANDOMISED' : 'global (OUI)',
-                c.strongest_rssi === null ? 'n/r' : `${c.strongest_rssi} dBm`,
-                String(c.probe_count ?? 0),
-                ascii(c.first_seen),
-                ascii(c.last_seen),
-              ]),
-              theme: 'grid',
-              headStyles: { fillColor: [71, 85, 105], textColor: 255, fontSize: 7.5 },
-              styles: { fontSize: 7, cellPadding: 1.6, overflow: 'linebreak', textColor: [0, 0, 0] },
-              columnStyles: {
-                0: { cellWidth: 30, font: 'courier' },
-                1: { cellWidth: 26 },
-                2: { cellWidth: 24, halign: 'center' },
-                3: { cellWidth: 20, halign: 'center' },
-                4: { cellWidth: 16, halign: 'center' },
-                5: { cellWidth: 30, fontSize: 6.5 },
-                6: { cellWidth: 30, fontSize: 6.5 },
-              },
-              margin: TABLE_MARGIN,
-              didParseCell: (data) => {
-                if (data.section === 'body' && data.column.index === 2 && data.cell.text[0] === 'RANDOMISED') {
-                  data.cell.styles.textColor = [161, 98, 7];
-                }
-              }
-            });
-            rogueY = (doc as any).lastAutoTable.finalY + 4;
-
-            if (associated.some(c => c.is_randomized)) {
-              rogueY = paragraph(
-                'A randomised MAC address is not a stable device identity. Modern phones and laptops rotate it per network and over time, so the same physical device can appear as several rows and a row cannot be attributed to a person or to a specific handset.',
-                rogueY, { size: 8, color: [161, 98, 7] }
-              );
-              rogueY += 3;
-            }
-          }
+          // How many devices the access point itself reported as associated
+          // (BSS Load element). A count, not a list: per-device identifiers of
+          // third parties are not collected.
+          const stations = typeof e.ap?.connected_stations === 'number' ? e.ap.connected_stations : null;
+          rogueY = paragraph(
+            stations === null
+              ? 'The access point did not publish a station count, so how many devices were connected to it is unknown.'
+              : ascii(`The access point reported ${stations} associated station(s) in its beacon while it was in range. That is a snapshot, and it is the access point's own claim.`),
+            rogueY, { size: 8.5, color: stations ? [153, 27, 27] : [80, 80, 80], bold: !!stations }
+          );
+          rogueY += 3;
           rogueY += 2;
         }
 
-        if (clientTotals) {
-          rogueY = fit(rogueY, 20);
-          rogueY = paragraph(
-            ascii(`Station observations across this rig, for context: ${clientTotals.total} station(s) recorded, of which ${clientTotals.associated} were seen ASSOCIATED with an access point and ${clientTotals.probe_only} were seen only PROBING (broadcasting requests without a visible association). ${clientTotals.randomized} used a randomised MAC address. Probing means present; it does not mean connected, and the two are never combined in this document.`),
-            rogueY, { size: 8.5, color: [80, 80, 80] }
-          );
-          rogueY += 3;
-        }
-        if (clientReadError) {
-          rogueY = paragraph(
-            ascii(`Station records could not be fully read (${clientReadError}), so the association lists above may be incomplete.`),
-            rogueY, { size: 8, color: [161, 98, 7] }
-          );
-        }
       }
 }

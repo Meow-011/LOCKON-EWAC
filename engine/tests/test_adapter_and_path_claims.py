@@ -33,10 +33,7 @@ network out of something that happened on this machine.
    `const` stops at `AKM_TYPE_UNKNOWN = 5`; SAE (6) and OWE (8) do not exist in it, so
    the only literal that could ever match was the UNKNOWN sentinel.
 
-5. **Teardown of one MITM session disabled IP forwarding machine-wide**, cutting the
-   route out from under every other session still poisoning.
-
-6. **A traceroute the operator stopped reported `ok: True`**, whereupon the analysis
+5. **A traceroute the operator stopped reported `ok: True`**, whereupon the analysis
    appended a claim that the host "may be filtered ... or down".
 
 No radio, no network: the command output is planted and the subprocesses are replaced.
@@ -46,7 +43,6 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from offensive.mitm import MitmEngine  # noqa: E402
 from scanner import net_context, netsh_wlan  # noqa: E402
 
 
@@ -376,53 +372,6 @@ def test_an_unknown_akm_is_no_longer_called_wpa3():
         "the UNKNOWN sentinel is being read as WPA3 again"
     assert "const.AKM_TYPE_UNKNOWN in akm_types" in src, \
         "UNKNOWN is no longer handled as its own case"
-
-
-# ── 5. IP forwarding is shared ─────────────────────────────────────────────
-
-def _mitm():
-    rec = _Recorder()
-    m = MitmEngine(rec)
-    # The real call shells out to PowerShell; only the bookkeeping is under test.
-    m._set_ip_forwarding = lambda enable: (True, f"forwarding {enable}")
-    m.ipc = rec
-    return m, rec
-
-
-def test_forwarding_stays_on_while_another_target_still_needs_it():
-    # Two sessions. Stopping the first used to run
-    # `Set-NetIPInterface -Forwarding Disabled` machine-wide, blackholing the second
-    # victim's traffic while that session kept poisoning and kept emitting packets.
-    m, _ = _mitm()
-    m._enable_ip_forwarding("10.0.0.5")
-    m._enable_ip_forwarding("10.0.0.6")
-
-    ok, message = m._disable_ip_forwarding("10.0.0.5")
-    assert ok is True
-    assert "10.0.0.6" in message, message
-    assert m._forwarding_for == {"10.0.0.6"}
-
-
-def test_the_last_target_out_turns_forwarding_off():
-    m, _ = _mitm()
-    m._enable_ip_forwarding("10.0.0.5")
-    m._enable_ip_forwarding("10.0.0.6")
-    m._disable_ip_forwarding("10.0.0.5")
-
-    calls = []
-    m._set_ip_forwarding = lambda enable: (calls.append(enable), (True, ""))[1]
-    m._disable_ip_forwarding("10.0.0.6")
-    assert calls == [False], "forwarding was not turned off for the last target"
-    assert m._forwarding_for == set()
-
-
-def test_a_failed_enable_claims_nothing():
-    # If forwarding could not be turned on, this target must not hold a claim on it.
-    m, _ = _mitm()
-    m._set_ip_forwarding = lambda enable: (False, "not elevated")
-    ok, _ = m._enable_ip_forwarding("10.0.0.5")
-    assert ok is False
-    assert m._forwarding_for == set()
 
 
 def _main():

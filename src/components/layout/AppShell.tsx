@@ -1,7 +1,6 @@
 /** AppShell — Main layout wrapper with sidebar + content */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Outlet } from 'react-router-dom';
-import { engineIPC } from '../../lib/ipc';
 import { registerEngineHandlers, type ToastType } from '../../lib/engineRouter';
 import { useUIStore } from '../../stores/uiStore';
 import { Sidebar } from './Sidebar';
@@ -124,13 +123,20 @@ export function AppShell() {
     };
   }, [showEngineToast]);
 
-  useEffect(() => {
-    // Stop the sidecar when the window actually goes away, so a closed app does
-    // not leave an orphaned engine process behind.
-    const shutdown = () => { engineIPC.disconnect().catch(() => {}); };
-    window.addEventListener('beforeunload', shutdown);
-    return () => window.removeEventListener('beforeunload', shutdown);
-  }, []);
+  /*
+    No `beforeunload` → disconnect here, deliberately.
+
+    There was one, from when the page owned the engine process. The Rust host
+    owns it now (src-tauri/src/engine.rs): a reload's `engine_start` replaces the
+    running engine, closing the app stops it on RunEvent::Exit, and a hard kill
+    is covered by the job object. The handler had become harmful. `beforeunload`
+    fires for every navigation *attempt*, including one the navigation guard then
+    refuses, so a stray link left the page open with its engine stopped -- and
+    because the stop was intentional, the reconnect loop never brought it back.
+    Found by driving the built app: a refused navigation, then "Start Scan"
+    answered "Engine not connected". It also raced the next page's start on
+    every reload.
+  */
 
   return (
     <div className="flex h-screen bg-space-950 overflow-hidden relative">

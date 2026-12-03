@@ -15,6 +15,7 @@ import subprocess
 import threading
 import platform
 import time
+from winsys import system_tool
 
 logger = logging.getLogger("ewac.vlan")
 
@@ -185,7 +186,7 @@ class VLANDetector:
         try:
             kwargs = {}
             if platform.system().lower() == "windows":
-                cmd = ["ping", "-n", "1", "-w", str(int(timeout * 1000)), ip]
+                cmd = [system_tool("ping"), "-n", "1", "-w", str(int(timeout * 1000)), ip]
                 kwargs["creationflags"] = 0x08000000
             else:
                 cmd = ["ping", "-c", "1", "-W", str(int(timeout)), ip]

@@ -1,8 +1,12 @@
 # Run the checks that nobody remembers to run.
 #
-# docs/ENGINEERING_LOG.md has listed "No CI" under known gaps for a long time:
-# 1,254 tests across two languages, every one of them manual, so a regression
-# only surfaces when somebody happens to run the suite before committing.
+# The engineering log listed "No CI" under known gaps for a long time: well over
+# a thousand tests across two languages, every one of them manual, so a
+# regression only surfaced when somebody happened to run the suite first.
+#
+# Actions are pinned to a commit, not a tag. A tag can be moved to different
+# code after this file was reviewed; a SHA cannot. The comment beside each one
+# names the tag it was resolved from, so an update is a deliberate edit.
 #
 # windows-latest for both jobs, deliberately. The engine needs it — `comtypes`
 # is Windows-only and `engine/scanner/wifi.py` imports pywifi at module scope — and the
@@ -29,6 +33,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Nothing here writes to the repository, so the token cannot either.
+permissions:
+  contents: read
+
 jobs:
   frontend:
     name: Frontend (${{ matrix.os }})
@@ -38,11 +46,11 @@ jobs:
       matrix:
         os: [windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # Node 22 is a hard floor, not a preference: `npm run test:db` runs the
       # database modules against real SQLite through node:sqlite.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
           cache: npm
@@ -52,7 +60,7 @@ jobs:
       - name: Type check
         run: npx tsc --noEmit
 
-      - name: Unit tests (17 suites)
+      - name: Unit tests (22 suites)
         run: npm test
 
       # Must precede check:severity-css, which reads the built stylesheet: a
@@ -83,9 +91,6 @@ jobs:
       # run HERE rather than only locally -- a working copy has the files.
       - name: What CI checks out is what this machine compiles
         run: npm run check:ci
-
-      - name: Every shipped wordlist is documented
-        run: npm run check:wordlists
 
       - name: Migration files are LF and registered
         # A CRLF checkout changes a migration's checksum without changing the
@@ -141,16 +146,16 @@ jobs:
       # proves the host compiles and the permission manifest is valid, and claims
       # nothing about the sidecar. `npm run check:sidecar` is what validates the real
       # one, and it stays manual because it needs the PyInstaller build.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
 
       - name: Placeholders for the resources the build script requires
         shell: bash
         run: |
-          mkdir -p src-tauri/binaries/ewac-engine/_internal src-tauri/binaries/wordlists
+          mkdir -p src-tauri/binaries/ewac-engine/_internal
           : > src-tauri/binaries/ewac-engine/ewac-engine-x86_64-pc-windows-msvc.exe
 
       - name: The Rust host compiles and the capabilities are valid
@@ -161,9 +166,9 @@ jobs:
     name: Engine
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.13'
           cache: pip
@@ -171,10 +176,13 @@ jobs:
           # requirements file, and this project has none at the repository root
           # -- leaving it to the default is a gamble on glob behaviour that
           # fails at the setup step, before a single test has run.
-          cache-dependency-path: engine/requirements.txt
+          cache-dependency-path: engine/requirements.lock.txt
 
+      # The lock file, not the ranges: what CI tests is then what a release is
+      # built from, and a new upstream release cannot turn the badge red (or
+      # green) without a commit that says so.
       - name: Install engine dependencies
-        run: python -m pip install -r engine/requirements.txt
+        run: python -m pip install -r engine/requirements.lock.txt
 
       - name: Syntax check
         run: python -m compileall -q engine
@@ -233,5 +241,5 @@ jobs:
       # fails, which is what gates this step. The suite needs no wireless
       # adapter: the one test that reaches into scanner/wifi.py imports a pure
       # string function, and pywifi imports fine on a machine with no radio.
-      - name: Engine suite (32 files)
+      - name: Engine suite (29 files)
         run: python engine/tests/run_all.py

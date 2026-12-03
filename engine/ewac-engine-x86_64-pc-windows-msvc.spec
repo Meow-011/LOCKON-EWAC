@@ -40,7 +40,9 @@ from PyInstaller.utils.hooks import copy_metadata as _copy_metadata
 # names a version that does not exist, in the section whose whole job is letting
 # a reader audit what produced the findings.
 _METADATA = []
-for _dist in ('scapy', 'pywifi', 'pynmea2', 'pyserial', 'numpy', 'scipy', 'scikit-learn'):
+# Must cover build_stamp._KEY_PACKAGES, or the frozen build reports them as missing.
+for _dist in ('scapy', 'pywifi', 'paramiko', 'pynmea2', 'pyserial', 'IPy', 'numpy', 'scipy',
+              'scikit-learn', 'pydantic', 'comtypes'):
     try:
         _METADATA += _copy_metadata(_dist)
     except Exception:
@@ -64,14 +66,11 @@ a = Analysis(
     hiddenimports=[
         'comtypes', 'pywifi', 'sklearn', 'numpy', 'scipy',
         'scanner.gpr_engine', 'scanner.ssl_check', 'scanner.wps_detect',
-        'offensive.hashcat_export', 'offensive.auto_attack',
-        # Top-level engine modules. `policy` and `rf` are imported normally and
-        # would be found by analysis anyway, but `wordlists_path` is imported
-        # lazily inside functions (and inside a try/except in the decryptor),
-        # which is exactly the pattern PyInstaller can miss.
-        'policy', 'rf', 'wordlists_path',
-        'capability', 'logging_setup', 'evidence', 'cve_feed',
-        'scanner.evil_twin', 'scanner.clients',
+        'scanner.web_exposure',
+        # Top-level engine modules imported lazily inside functions, the
+        # pattern PyInstaller's analysis can miss.
+        'rf', 'capability', 'logging_setup', 'cve_feed',
+        'scanner.evil_twin',
         # The simulator is imported lazily inside _handle_start_scan, and
         # ap_track is only reached through it and through wifi.py — the same
         # lazy-import pattern PyInstaller misses.
@@ -86,7 +85,10 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # Tcl/Tk is about 9 MB of DLLs and data, and the engine has no GUI. The only
+    # importer in the graph is scapy.modules.ticketer, scapy's Kerberos ticket
+    # editor, which nothing here loads (`scapy.all` does not import it).
+    excludes=['tkinter', '_tkinter'],
     noarchive=False,
     optimize=0,
 )
@@ -109,9 +111,8 @@ while sitting in a car waiting for a scan to start.
 Layout: `binaries/ewac-engine/` holds the executable and `_internal/`. The
 bootloader resolves `_internal` relative to the executable's own directory, so
 the two must stay siblings — `tauri.conf.json` ships `_internal` as a resource
-so it lands beside the copied sidecar, and `wordlists/` alongside it for the
-same reason. Move one without the other and the engine dies at
-`Failed to load Python DLL`.
+so it lands beside the copied sidecar. Move one without the other and the
+engine dies at `Failed to load Python DLL`.
 """
 exe = EXE(
     pyz,

@@ -5,6 +5,17 @@ import App from './App';
 import './fonts.css';
 import './index.css';
 import { installCspReporter, cspViolations } from './lib/cspReporter';
+import { setWorkerUrl } from 'maplibre-gl';
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
+
+/*
+  MapLibre v6 is ESM-only and, under a bundler, cannot find its own worker:
+  `import.meta.url` does not resolve to the worker file inside Vite's module
+  graph, so every map would start without one. Set once, here, before any map
+  exists. The worker is a same-origin file in the build, which is also why the
+  CSP no longer needs `blob:` in `worker-src` (v5 built it from a Blob URL).
+*/
+setWorkerUrl(maplibreWorkerUrl);
 
 
 /*

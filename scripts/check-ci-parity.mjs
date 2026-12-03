@@ -63,6 +63,10 @@ const DELIBERATELY_IGNORED = [
 const IGNORED_DIRS = [
   'engine/build/',           // PyInstaller work directory
   'engine/dist/',
+  // The engine virtualenv docs/INSTALL.md tells every developer to create.
+  // Missing from this list, the check failed on any machine that had followed
+  // the install instructions -- 5,323 "hidden source files", all site-packages.
+  'engine/.venv/',
   'scripts/baselines/',      // PDF regression baselines; survey data
   '__pycache__/',
   'node_modules/',

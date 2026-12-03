@@ -36,17 +36,6 @@ const signal: Glyph = (doc, x, y, s) => {
   }
 };
 
-/** A shield — scope, authorisation, anything about permission. */
-const shield: Glyph = (doc, x, y, s) => {
-  const cx = x + s * 0.5;
-  line(doc, cx, y + s * 0.08, x + s * 0.88, y + s * 0.26);
-  line(doc, x + s * 0.88, y + s * 0.26, x + s * 0.88, y + s * 0.55);
-  line(doc, x + s * 0.88, y + s * 0.55, cx, y + s * 0.94);
-  line(doc, cx, y + s * 0.94, x + s * 0.12, y + s * 0.55);
-  line(doc, x + s * 0.12, y + s * 0.55, x + s * 0.12, y + s * 0.26);
-  line(doc, x + s * 0.12, y + s * 0.26, cx, y + s * 0.08);
-};
-
 /** A warning triangle — findings, risk, anything the reader must act on. */
 const alert: Glyph = (doc, x, y, s) => {
   const cx = x + s * 0.5;
@@ -101,12 +90,6 @@ const doc_: Glyph = (doc, x, y, s) => {
   line(doc, x + s * 0.32, y + s * 0.66, x + s * 0.7, y + s * 0.66);
 };
 
-/** A magnifier — audit, inspection, anything examined after the fact. */
-const search: Glyph = (doc, x, y, s) => {
-  doc.circle(x + s * 0.42, y + s * 0.42, s * 0.3);
-  line(doc, x + s * 0.63, y + s * 0.63, x + s * 0.9, y + s * 0.9);
-};
-
 /** A clock — history, vintage, anything whose age matters. */
 const clock: Glyph = (doc, x, y, s) => {
   doc.circle(x + s * 0.5, y + s * 0.5, s * 0.42);
@@ -124,10 +107,7 @@ const clock: Glyph = (doc, x, y, s) => {
  */
 const BY_TITLE: [string, Glyph][] = [
   ['EXECUTIVE SUMMARY', doc_],
-  ['AUTHORIZED ENGAGEMENT SCOPE', shield],
-  ['SCOPE ENFORCEMENT AUDIT TRAIL', search],
   ['SURVEY COVERAGE', pin],
-  ['EVIDENCE REGISTER', rows],
   ['PRIORITISED FINDINGS', alert],
   ['ROGUE AP', signal],
   ['EVIL TWIN', signal],

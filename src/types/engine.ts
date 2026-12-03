@@ -14,7 +14,7 @@ export interface EngineMessage {
   ts: string;
 }
 
-export type EngineCommand = 
+export type EngineCommand =
   // Core
   | 'ping'
   | 'start_scan'
@@ -22,71 +22,38 @@ export type EngineCommand =
   | 'get_status'
   | 'get_interfaces'
   | 'purge_data'
-  // Intrusion
+  // LAN audit
   | 'start_intrusion'
   | 'stop_intrusion'
-  // Strike
-  | 'start_strike'
-  | 'stop_strike'
-  | 'stop_all_strikes'
-  // Capture & Brute Force
-  | 'start_capture'
-  | 'start_bruteforce'
-  | 'stop_bruteforce'
-  | 'start_spray'
-  | 'stop_spray'
-  // Decryptor
-  | 'start_decrypt'
-  | 'stop_decrypt'
-  // MITM
-  | 'start_mitm'
-  | 'stop_mitm'
-  // Offensive Recon
-  | 'start_dirbuster'
-  | 'stop_dirbuster'
   | 'start_smb_enum'
   | 'start_vuln_scan'
-  // Wordlists
-  | 'get_wordlists'
-  | 'upload_wordlist'
-  | 'delete_wordlist'
-  // Hardware
-  | 'test_hardware'
-  | 'run_benchmark'
-  // Passive Intelligence
-  | 'start_probe_monitor'
-  | 'stop_probe_monitor'
-  | 'get_probe_summary'
-  | 'start_passive'
-  | 'stop_passive'
-  | 'get_passive_summary'
-  // Advanced Recon
+  | 'start_web_exposure'
+  | 'stop_web_exposure'
   | 'start_traceroute'
   | 'stop_traceroute'
   | 'start_vlan_detect'
   | 'start_deep_ssl_scan'
+  // Hardware
+  | 'test_hardware'
+  | 'run_benchmark'
+  // Passive LAN discovery
+  | 'start_passive'
+  | 'stop_passive'
+  | 'get_passive_summary'
+  // Wi-Fi survey post-processing
   | 'run_gpr'
-  // WiFi Attack Enhancement
   | 'scan_wps'
   | 'stop_wps'
-  | 'export_hashcat'
-  | 'check_hashcat'
-  | 'start_pmkid_capture'
-  | 'stop_pmkid'
-  // Auto-Attack & Band
-  | 'set_auto_attack'
-  | 'reset_auto_attack'
-  // Engagement scope & audit
-  | 'set_scope'
-  | 'get_scope'
-  // Capability, provenance, diagnostics, evidence
+  // Capability, provenance, diagnostics
   | 'check_capabilities'
   | 'get_net_context'
+  // Joining the network to be audited (temporary profile, removed afterwards)
+  | 'join_network'
+  | 'forget_network'
+  | 'list_audit_profiles'
   | 'get_cve_info'
   | 'update_cve_db'
   | 'get_engine_log'
-  | 'verify_evidence'
-  | 'get_client_summary'
   | 'get_methodology';
 
 export interface EngineStatus {
@@ -117,31 +84,24 @@ export function mapEngineStatus(raw: RawEngineStatus): Partial<EngineStatus> {
   return mapped;
 }
 
-/** Engine-side view of the engagement scope (`scope_status` / `scope_updated`). */
-export interface ScopeStatus {
-  loaded: boolean;
-  scope_id: number | null;
-  engagement_name: string | null;
-  authorized_by: string | null;
-  operator: string | null;
-  reference: string | null;
-  mode: 'ALLOWLIST' | 'UNRESTRICTED';
-  valid_until: string | null;
-  expired: boolean;
-  counts: { bssid: number; ssid: number; ip: number; cidr: number };
-  gated_commands: string[];
-}
-
 /**
  * What this rig can actually do (`capabilities` event).
  *
  * `monitor_mode.supported` is deliberately nullable: on Windows it cannot be
  * determined without switching the adapter, so the engine reports "unknown"
- * rather than guessing. A confident wrong answer here is what makes a failed
- * capture look like a secure target.
+ * rather than guessing. A confident wrong answer here is what makes an empty
+ * capture look like a clean result.
  */
 export interface FeatureCapability {
   ready: boolean;
+  /**
+   * Whether the feature's precondition was verified, not merely not ruled out.
+   * The WPS scan can start without confirmed monitor mode, and then sees
+   * nothing. Absent from engines older than v2.0; read as confirmed.
+   */
+  confirmed?: boolean;
+  /** Why it cannot run, when the hardware has said so (e.g. a driver with no monitor mode). */
+  blocked_by?: string;
   requires: string;
   note?: string;
   caveat?: string;
@@ -162,10 +122,21 @@ export interface EngineCapabilities {
     note?: string;
   };
   raw_socket: { available: boolean; error?: string; hint?: string };
-  monitor_mode: { supported: boolean | null; determinable: boolean; reason?: string; note?: string };
+  monitor_mode: {
+    supported: boolean | null;
+    determinable: boolean;
+    reason?: string;
+    note?: string;
+    /** "driver" when the adapter's driver was asked (Npcap's WlanHelper). */
+    source?: string;
+    /** The operation modes the driver reports, e.g. ["managed"]. */
+    modes?: string[];
+  };
   interfaces: { name: string; description?: string | null; mac?: string | null }[];
   features: Record<string, FeatureCapability>;
   unavailable_features: string[];
+  /** Ready but not confirmed. Absent from engines older than v2.0. */
+  unconfirmed_features?: string[];
   summary: string;
 }
 
@@ -231,6 +202,34 @@ export interface NetContext {
 }
 
 /** Provenance and age of the CVE data (`cve_info` / `cve_update_complete`). */
+/** What `join_network_completed` reports. Never carries the passphrase. */
+export interface JoinResult {
+  ok: boolean;
+  ssid: string;
+  family: string;
+  bssid_requested: string | null;
+  /** The radio Windows actually joined. It joins by SSID, so it may differ. */
+  bssid_joined: string | null;
+  bssid_matches: boolean | null;
+  interface: string | null;
+  ip: string | null;
+  /** A `LOCKON-AUDIT-` profile this tool created, or the operator's own when reused. */
+  profile_name: string | null;
+  profile_created: boolean;
+  reason: string | null;
+  previous_ssid?: string | null;
+}
+
+export type JoinStage = 'profile' | 'connecting' | 'address';
+
+export interface JoinState {
+  status: 'idle' | 'joining' | 'done' | 'failed';
+  ssid: string | null;
+  stage: JoinStage | null;
+  result: JoinResult | null;
+  error: string | null;
+}
+
 export interface CveInfo {
   /**
    * `snapshot+seed` is the normal state after an update: a downloaded snapshot is
@@ -257,16 +256,6 @@ export interface CveInfo {
   truncated_cpes?: string[];
   unmapped_products?: string[];
   coverage_note: string;
-}
-
-/** `scope_denied` — a command the engine refused because the target was out of scope. */
-export interface ScopeDenied {
-  command: string;
-  target: string | null;
-  target_kind: string | null;
-  reason: string;
-  engagement_name: string | null;
-  mode: string | null;
 }
 
 export interface ComPort {

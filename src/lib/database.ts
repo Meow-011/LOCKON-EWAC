@@ -1,5 +1,6 @@
 /** LOCKON EWAC — Database Operations Wrapper */
 import Database from '@tauri-apps/plugin-sql';
+import { invoke } from '@tauri-apps/api/core';
 import { DB_NAME } from './constants';
 
 let db: Database | null = null;
@@ -56,39 +57,142 @@ export async function getDb(): Promise<Database> {
     } catch {
       // A pragma that will not apply is not a reason to fail to open the app.
     }
+
+    await runPendingReclaim(db);
+    try {
+      const closed = await closeInterruptedMissions(db);
+      if (closed > 0) console.info(`[DB] closed ${closed} mission(s) left ACTIVE by an earlier session`);
+    } catch (err) {
+      // Never a reason not to open: the missions simply stay ACTIVE until the
+      // next start tries again.
+      console.warn('[DB] could not close interrupted missions:', err);
+    }
   }
   return db;
+}
+
+/**
+ * Close missions an earlier session left ACTIVE.
+ *
+ * Run once per database open, which is per page load. At that moment nothing
+ * can be surveying: the mission store is not persisted, and a reload replaces
+ * the engine, which stops its scan. So every ACTIVE row is a mission that was
+ * never ended -- the app closed mid-survey, or a start that failed.
+ *
+ * The end is the later of its last scan log and last GPS fix, or its start if
+ * it recorded nothing; never "now", which would claim the survey ran until the
+ * app was next opened. `end_reason = 'INTERRUPTED'` records that the app, not
+ * the operator, ended it. All three timestamps are SQLite's own
+ * `YYYY-MM-DD HH:MM:SS`, so text comparison orders them correctly.
+ */
+export async function closeInterruptedMissions(database?: Database): Promise<number> {
+  const d = database ?? await getDb();
+  const result = await d.execute(`
+    UPDATE missions
+       SET status = 'COMPLETED',
+           end_reason = 'INTERRUPTED',
+           end_time = COALESCE(
+             max(
+               COALESCE((SELECT MAX(s.timestamp) FROM scan_logs s WHERE s.mission_id = missions.id),
+                        (SELECT MAX(g.timestamp) FROM gps_logs g WHERE g.mission_id = missions.id)),
+               COALESCE((SELECT MAX(g.timestamp) FROM gps_logs g WHERE g.mission_id = missions.id),
+                        (SELECT MAX(s.timestamp) FROM scan_logs s WHERE s.mission_id = missions.id))
+             ),
+             start_time)
+     WHERE status = 'ACTIVE'`);
+  return result.rowsAffected;
+}
+
+/**
+ * The one-time reclaim migration 020 asks for.
+ *
+ * 020 drops the tables that held recovered credentials, cracked passphrases and
+ * client MAC history. A DROP leaves their bytes in free pages, and a VACUUM
+ * cannot run inside the migration's transaction, so 020 leaves a flag and the
+ * first open after it does the rewrite. Failure leaves the flag pending so the
+ * next start tries again; it never stops the app opening.
+ */
+async function runPendingReclaim(database: Database): Promise<void> {
+  try {
+    const rows = await database.select<{ value: string }[]>(
+      "SELECT value FROM maintenance_flags WHERE key = 'reclaim_after_020'"
+    );
+    if (rows[0]?.value !== 'pending') return;
+    const outcome = await vacuumAndCheckpoint(database);
+    if (outcome.checkpointed) {
+      await database.execute(
+        "UPDATE maintenance_flags SET value = 'done' WHERE key = 'reclaim_after_020'"
+      );
+    }
+  } catch (err) {
+    // No flags table means an older schema; anything else is retried next start.
+    console.warn('[DB] post-migration reclaim did not complete:', err);
+  }
+}
+
+/**
+ * VACUUM, then fold the WAL back into the main file.
+ *
+ * In WAL mode a VACUUM writes the rewritten database into `ewac.db-wal`; the
+ * main file keeps its old pages — deleted rows included — until a checkpoint.
+ * The automatic checkpoint only runs once the WAL passes 1000 pages, which a
+ * small post-purge database never reaches, so a copy of `ewac.db` taken after a
+ * "successful" purge still held the purged rows. TRUNCATE copies every frame
+ * back and empties the WAL; `busy` is non-zero when another connection held a
+ * read lock and the copy could not finish, and that is reported, not hidden.
+ */
+export async function vacuumAndCheckpoint(
+  database: Database,
+): Promise<{ checkpointed: boolean; detail: string }> {
+  await database.execute('VACUUM');
+  const rows = await database.select<{ busy: number; log: number; checkpointed: number }[]>(
+    'PRAGMA wal_checkpoint(TRUNCATE)'
+  );
+  const r = rows?.[0];
+  if (!r) return { checkpointed: true, detail: 'no WAL in use' };
+  const busy = Number(r.busy);
+  return busy === 0
+    ? { checkpointed: true, detail: `${r.checkpointed} of ${r.log} WAL frame(s) written back` }
+    : { checkpointed: false, detail: 'another connection held the WAL; the main file was not fully rewritten' };
 }
 
 /**
  * Rewrite the database file so that freed pages no longer contain their old
  * contents.
  *
- * This is the load-bearing part of the vault's promise, and it was missing.
- *
- * SQLite marks deleted pages free **with the bytes still in them** —
- * `secure_delete` defaults to off, verified on this machine. Migration 012
- * copies the cleartext `password` column into a new table and then
- * `DROP TABLE credentials`, and `sealLegacyCredentials()` nulls the column per
- * row. Neither reclaims anything, and there was no `VACUUM` anywhere in the
- * project.
- *
- * Measured on a seeded vault of 300 credentials: after running migration 012
- * and then sealing, **every one of the 300 passwords was still recoverable as
- * raw bytes from the .db file** (310 byte-matches, because the INSERT…SELECT
- * leaves a second copy behind). After a VACUUM: zero.
- *
- * So the operator would set a passphrase, seal the vault, watch the banner
- * report no unprotected rows, and carry a laptop off the engagement with every
- * recovered credential still readable by `strings ewac.db` — which is the exact
- * scenario migration 012's own header says it exists to prevent.
- *
- * VACUUM cannot run inside a transaction, which is why this is not part of the
- * migration.
+ * SQLite marks deleted pages free with the bytes still in them, and
+ * `secure_delete` is per connection (unreliable through a pool), so a DELETE or
+ * DROP alone leaves the data readable with `strings ewac.db`. See
+ * `vacuumAndCheckpoint` for why the WAL has to be checkpointed as well.
  */
-export async function reclaimFreePages(): Promise<void> {
+export async function reclaimFreePages(): Promise<{ checkpointed: boolean; detail: string }> {
   const database = await getDb();
-  await database.execute('VACUUM');
+  return vacuumAndCheckpoint(database);
+}
+
+export interface TxStep {
+  sql: string;
+  values?: unknown[];
+}
+
+/**
+ * Run statements on one connection, in one transaction: all of them or none.
+ *
+ * Through the SQL plugin every call may land on a different pooled connection,
+ * so a multi-statement delete could stop half way and leave half a mission
+ * behind. `db_transaction` (src-tauri/src/db.rs) runs the batch against the
+ * plugin's own pool inside BEGIN/COMMIT and rolls back on the first failure.
+ * Returns rows affected per statement.
+ */
+export async function executeTransaction(steps: TxStep[]): Promise<number[]> {
+  await getDb(); // the host reuses the pool the plugin opened for DB_NAME
+  return invoke<number[]>('db_transaction', {
+    db: DB_NAME,
+    steps: steps.map(st => ({
+      sql: st.sql,
+      values: (st.values ?? []).map(v => (v === undefined ? null : v)),
+    })),
+  });
 }
 
 /** Generic query helper */
@@ -107,10 +211,11 @@ export async function execute(sql: string, bindValues?: unknown[]) {
  * Tables the PURGE action clears, in dependency order (children first) so the
  * deletes work whether or not foreign keys are enforced.
  *
- * engagement_scope / engagement_targets are deliberately absent: an engagement
- * is the operator's authorization record, not collected data, and wiping the
- * scope silently would disarm the tool. audit_log is absent for the same reason
- * — an audit trail you can erase with one button is not an audit trail.
+ * engagement_scope / engagement_targets / audit_log are deliberately absent.
+ * v2.0 no longer writes them (the scope gate was removed), but a database that
+ * ran v1 may hold them, and they are the only record of what a past engagement
+ * was authorized to do. They hold no secrets, so they are kept rather than
+ * swept up with the collected data.
  */
 const PURGEABLE_TABLES = [
   'intrusion_ports',
@@ -120,34 +225,20 @@ const PURGEABLE_TABLES = [
   'scan_logs',
   'gps_logs',
   /*
-    The five below were missing, and they do not cascade: `findings`,
-    `evidence_files` and `clients` carry `mission_id` as plain TEXT with no
-    foreign key to `missions`, so deleting missions left every one of their rows
-    behind.
-
-    `clients` is the one that matters most. It holds the MAC addresses, vendors
-    and probed-SSID history of third-party devices seen in passive monitoring —
-    people who were not the subject of the engagement. For a tool that gets
-    carried off-site, that is the table an operator would most expect
-    "PURGE DATABASE" to clear, and it was the one table it never touched.
-
-    The others left dangling references: `findings` and `evidence_files` kept
-    pointing at BSSIDs and mission ids whose rows were gone, so the Findings
-    view listed findings about access points the archive no longer contained.
+    These do not cascade: `findings` and `evidence_files` carry `mission_id`
+    as plain TEXT with no foreign key to `missions`, so deleting missions left
+    their rows behind, pointing at access points the archive no longer held.
 
     `engagement_scope`, `engagement_targets` and `audit_log` remain deliberately
     absent, for the reason given above.
   */
   'findings',
   'evidence_files',
-  'clients',
   'mission_coverage',
   'assessment_baselines',
   'access_points',
   'missions',
-  'credentials',
   'intel_reports',
-  'cracking_history',
   'antenna_benchmarks',
 ] as const;
 
@@ -166,23 +257,23 @@ export interface PurgeResult {
  */
 export async function purgeCollectedData(): Promise<PurgeResult[]> {
   const database = await getDb();
-  const results: PurgeResult[] = [];
-  for (const table of PURGEABLE_TABLES) {
-    const res = await database.execute(`DELETE FROM ${table}`);
-    results.push({ table, rowsAffected: res.rowsAffected ?? 0 });
-  }
+  // All tables or none: a purge that stopped half way would leave the operator
+  // believing data was gone that is still there.
+  const affected = await executeTransaction(
+    PURGEABLE_TABLES.map(table => ({ sql: `DELETE FROM ${table}` }))
+  );
+  const results: PurgeResult[] = PURGEABLE_TABLES.map((table, i) => ({
+    table, rowsAffected: affected[i] ?? 0,
+  }));
 
   // A DELETE that leaves the rows legible in the file is not what this button
-  // says it does. `credentials` is in the list above, so a purge without this
-  // left every recovered password readable by `strings ewac.db` — and a purge is
-  // the single most likely moment for an operator to believe the data is gone.
-  //
-  // It also reclaims the space, which a survey database badly needs after a
-  // purge. Reported as its own row so a failure is visible rather than leaving
-  // the operator with a false assurance.
+  // says it does, and a purge is the most likely moment for an operator to
+  // believe the data is gone. Reported as its own row so a failure is visible.
   try {
-    await database.execute('VACUUM');
-    results.push({ table: 'VACUUM (file rewritten, freed pages overwritten)', rowsAffected: 0 });
+    const outcome = await vacuumAndCheckpoint(database);
+    results.push(outcome.checkpointed
+      ? { table: `VACUUM (file rewritten, freed pages overwritten; ${outcome.detail})`, rowsAffected: 0 }
+      : { table: `VACUUM INCOMPLETE — ${outcome.detail}. Close the app to finish the rewrite.`, rowsAffected: -1 });
   } catch (err) {
     results.push({
       table: `VACUUM FAILED — deleted rows may still be readable in the file: ${String(err)}`,

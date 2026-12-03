@@ -1,7 +1,5 @@
 import socket
 import struct
-import json
-import uuid
 import logging
 import threading
 import time

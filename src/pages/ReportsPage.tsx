@@ -10,10 +10,6 @@ import { buildCsv } from '../lib/report/exports/csv';
 import { buildKml } from '../lib/report/exports/kml';
 import { buildGeoJson } from '../lib/report/exports/geojson';
 import {
-  getActiveScope,
-  exportAuditTrailCsv,
-} from '../lib/scopeDB';
-import {
 
 
   summarise,
@@ -38,21 +34,18 @@ import { renderIntegrityStamp } from '../lib/report/sections/integrityStamp';
 import { renderTableOfContents } from '../lib/report/sections/tableOfContents';
 import { renderPageFooter } from '../lib/report/sections/pageFooter';
 import { renderRetestDelta } from '../lib/report/sections/retestDelta';
-import { renderGlobalCredentials } from '../lib/report/sections/globalCredentials';
 import { renderPerReportDetail } from '../lib/report/sections/perReportDetail';
 import { renderWpsExposure } from '../lib/report/sections/wpsExposure';
 import { renderRogueAssessment } from '../lib/report/sections/rogueAssessment';
 import { renderPrioritisedFindings } from '../lib/report/sections/prioritisedFindings';
-import { renderEvidenceRegister } from '../lib/report/sections/evidenceRegister';
 import { renderSurveyCoverage } from '../lib/report/sections/surveyCoverage';
-import { renderAuditTrail } from '../lib/report/sections/auditTrail';
-import { renderEngagementScope } from '../lib/report/sections/engagementScope';
 import { renderExecutiveSummary } from '../lib/report/sections/executiveSummary';
 import { renderMethodAppendix } from '../lib/report/sections/methodAppendix';
 import { renderPositionQuality } from '../lib/report/sections/positionQuality';
 import { renderSweepCoverage } from '../lib/report/sections/sweepCoverage';
 import { captureSurveyMap } from '../lib/report/surveyMap';
 import { ExportMenu } from '../components/reports/ExportMenu';
+import { defaultCredsOf } from '../lib/apRisk';
 import { ReportMap } from '../components/reports/ReportMap';
 import {
   // Moved out of this file: reading an archive and wording its values is
@@ -66,7 +59,6 @@ import {
   dedupeApsByBssid,
 
   assessReport,
-  credentialsOf,
   downloadBlob,
   errText,
   formatCoord,
@@ -76,6 +68,8 @@ import {
   hostsOf,
   isMirrorAmbiguous,
   isWirelessReport,
+  missionIdOf,
+  sessionIdOf,
   locationMethodLabel,
   locationMethodNote,
   locationNotesOf,
@@ -120,13 +114,6 @@ export function ReportsPage() {
   // Multi-select state
   const [isMultiSelect, setIsMultiSelect] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-
-  /**
-   * Opt-in, off by default. When false the PDF masks recovered passwords; when
-   * true the PDF carries them in cleartext and says so on the cover and in the
-   * footer of the credentials page.
-   */
-  const [discloseCredentials, setDiscloseCredentials] = useState(false);
 
   /*
     The retest baseline, selectable again.
@@ -197,7 +184,13 @@ export function ReportsPage() {
   const handleCreateBaseline = useCallback(async (report: IntelReport) => {
     try {
       const label = `${report.targetName} — ${new Date().toISOString().slice(0, 10)}`;
-      await createBaseline(label, { mission_id: (report as any).missionId ?? null });
+      // Scoped to this archive's own survey. `(report as any).missionId` was always
+      // undefined -- the id lives in rawData -- so every baseline was rig-wide and
+      // its delta counted other engagements' remediation.
+      await createBaseline(label, {
+        mission_id: missionIdOf(report),
+        session_id: sessionIdOf(report),
+      });
       await refreshBaselines();
       showNotification(`BASELINE RECORDED — "${label}". Select it on a later export to show what changed.`);
     } catch (e) {
@@ -600,32 +593,6 @@ export function ReportsPage() {
     showNotification(`GEOJSON HANDED TO DOWNLOAD HANDLER: ${fileName}`, 'success');
   };
 
-  /**
-   * The full audit export the PDF has always told the reader to request. It did
-   * not exist until now, so the instruction was unfulfillable.
-   */
-  const handleExportAuditTrail = async () => {
-    try {
-      const scope = await getActiveScope();
-      const { csv, rows } = await exportAuditTrailCsv(scope?.id);
-      if (rows === 0) {
-        showNotification('AUDIT TRAIL IS EMPTY: no scope-gated action has been recorded on this rig, so there is nothing to export.', 'info');
-        return;
-      }
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const fileName = scope
-        ? `LOCKON_AUDIT_TRAIL_scope${scope.id}_${stamp}.csv`
-        : `LOCKON_AUDIT_TRAIL_ALL_${stamp}.csv`;
-      downloadBlob(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8;' }), fileName);
-      showNotification(
-        `FULL AUDIT TRAIL HANDED TO DOWNLOAD HANDLER: ${rows} event(s) in ${fileName}`,
-        'success'
-      );
-    } catch (err) {
-      showNotification(`AUDIT EXPORT FAILED: ${errText(err)}`, 'error');
-    }
-  };
-
   const handleDelete = (id: string) => {
     const isCurrentlySelected = id === selectedReportId;
     deleteReport(id);
@@ -651,22 +618,18 @@ export function ReportsPage() {
   /*
     Where the document's sections live, because they are in two places.
 
-    All nineteen are modules under `src/lib/report/sections/`, in the order the
+    All fourteen are modules under `src/lib/report/sections/`, in the order the
     document draws them:
 
       - 1.  COVER PAGE                    -> sections/coverPage.ts
       - 3.  EXECUTIVE SUMMARY             -> sections/executiveSummary.ts
-      - 4.  AUTHORIZED ENGAGEMENT SCOPE   -> sections/engagementScope.ts
-      - 5.  SCOPE ENFORCEMENT AUDIT TRAIL -> sections/auditTrail.ts
       - 6.  SURVEY COVERAGE               -> sections/surveyCoverage.ts
       - 6b. SUBNET SWEEP COVERAGE         -> sections/sweepCoverage.ts
-      - 6c. EVIDENCE REGISTER             -> sections/evidenceRegister.ts
       - 7.  PRIORITISED FINDINGS          -> sections/prioritisedFindings.ts
       - 8.  ROGUE AP / EVIL TWIN          -> sections/rogueAssessment.ts
       - 9.  WPS EXPOSURE                  -> sections/wpsExposure.ts
       - 9b. POSITION QUALITY              -> sections/positionQuality.ts
       - 10. PER-ARCHIVE DETAIL            -> sections/perReportDetail.ts
-      - 11. GLOBAL CREDENTIALS            -> sections/globalCredentials.ts
       - 12. RETEST / REMEDIATION DELTA    -> sections/retestDelta.ts
       - 13. METHOD AND LIMITATIONS        -> sections/methodAppendix.ts
       - 14. FOOTER ON ALL PAGES           -> sections/pageFooter.ts
@@ -676,9 +639,9 @@ export function ReportsPage() {
     Section 2 is thirteen lines that reserve a page and remember its number, which
     is bookkeeping rather than a section, so it stays.
 
-    What is left here is the order they run in, the four values that travel
-    between them, and the save. Three sections return something a later one needs
-    -- the credentials page number, the filename and the pre-stamp digest -- and
+    What is left here is the order they run in, the values that travel between
+    them, and the save. Two sections return something a later one needs -- the
+    filename and the pre-stamp digest -- and
     those were `let`s in a 2,700-line closure, read hundreds of lines from where
     they were set. They are parameters and return values now, which is the part of
     this that was worth more than navigability.
@@ -747,17 +710,9 @@ export function ReportsPage() {
       console.warn('[report] survey map not included:', surveyMap.reason);
     }
     const {
-
       allSimulated, isMixedProvenance,
-      activeScope,
-
-      allCredentials,
-
-
-
-
       methodology, cveData, capabilities, evilTwinMethod, appVersion, engineVersion,
-
+      preparedBy,
     } = reportData;
 
     /*
@@ -777,7 +732,7 @@ export function ReportsPage() {
 
     // --- 1. COVER PAGE ---
     // Lives in `src/lib/report/sections/coverPage.ts`.
-    await renderCoverPage({ doc, data: reportData, reportIdStr, discloseCredentials });
+    await renderCoverPage({ doc, data: reportData, reportIdStr });
 
     // --- 2. TABLE OF CONTENTS ALLOCATION ---
     doc.addPage();
@@ -794,15 +749,8 @@ export function ReportsPage() {
     const layout = createLayout(doc);
     // --- 3. EXECUTIVE SUMMARY PAGE ---
     // Lives in `src/lib/report/sections/executiveSummary.ts`.
-    renderExecutiveSummary(layout, reportData, { reportIdStr, discloseCredentials });
+    renderExecutiveSummary(layout, reportData, { reportIdStr });
 
-    // --- 4. AUTHORIZED ENGAGEMENT SCOPE ---
-    // Lives in `src/lib/report/sections/engagementScope.ts`.
-    renderEngagementScope(layout, reportData);
-
-    // --- 5. SCOPE ENFORCEMENT AUDIT TRAIL ---
-    // Lives in `src/lib/report/sections/auditTrail.ts`.
-    renderAuditTrail(layout, reportData);
     // --- 6. SURVEY COVERAGE ---
     // Lives in `src/lib/report/sections/surveyCoverage.ts`.
     renderSurveyCoverage(layout, reportData, { surveyMap });
@@ -811,9 +759,6 @@ export function ReportsPage() {
     // Lives in `src/lib/report/sections/sweepCoverage.ts`.
     renderSweepCoverage(layout, reportData);
 
-    // --- 6c. EVIDENCE REGISTER ---
-    // Lives in `src/lib/report/sections/evidenceRegister.ts`.
-    renderEvidenceRegister(layout, reportData);
     // --- 7. PRIORITISED FINDINGS ---
     // Lives in `src/lib/report/sections/prioritisedFindings.ts`.
     renderPrioritisedFindings(layout, reportData);
@@ -834,10 +779,6 @@ export function ReportsPage() {
     // Lives in `src/lib/report/sections/perReportDetail.ts`.
     renderPerReportDetail(layout, reportData);
 
-    // --- 11. GLOBAL CREDENTIALS (masked by default) ---
-    // Lives in `src/lib/report/sections/globalCredentials.ts`.
-    const credentialsPageNum = renderGlobalCredentials(layout, reportData, { discloseCredentials });
-
     // --- 12. RETEST / REMEDIATION DELTA ---
     // Lives in `src/lib/report/sections/retestDelta.ts`.
     renderRetestDelta(layout, reportData, { baselineId });
@@ -849,11 +790,11 @@ export function ReportsPage() {
 
     // --- 14. FOOTER ON ALL PAGES ---
     // Lives in `src/lib/report/sections/pageFooter.ts`.
-    renderPageFooter(layout, reportData, { reportIdStr, discloseCredentials, credentialsPageNum });
+    renderPageFooter(layout, reportData, { reportIdStr });
 
     // --- 15. POPULATE TOC PAGE ---
     // Lives in `src/lib/report/sections/tableOfContents.ts`.
-    const saveName = renderTableOfContents(layout, reportData, { tocPageNum, reportIdStr, discloseCredentials });
+    const saveName = renderTableOfContents(layout, reportData, { tocPageNum, reportIdStr });
 
     // --- 16. EXPORT INTEGRITY ---
     // Lives in `src/lib/report/sections/integrityStamp.ts`.
@@ -925,7 +866,7 @@ export function ReportsPage() {
           // provenance record for a delivered document; inventing an operator
           // identity in it makes the record assert something nobody stated. An
           // unrecorded operator is a gap to be filled, not a name to invent.
-          exported_by: activeScope?.operator ?? null,
+          exported_by: preparedBy,
           app_version: appVersion ?? null,
           engine_version: engineVersion,
           cve_data_date: cveData?.generated_at ?? null,
@@ -946,7 +887,6 @@ export function ReportsPage() {
     setExportState('PDF_DONE');
     const flags = [
       allSimulated ? 'SIMULATED' : isMixedProvenance ? 'MIXED PROVENANCE' : null,
-      allCredentials.length > 0 ? (discloseCredentials ? 'CLEARTEXT CREDS' : 'CREDS MASKED') : null,
     ].filter(Boolean).join(' / ');
     const digestNote = deliveredDigest
       ? ` SHA-256 ${deliveredDigest.slice(0, 16).toUpperCase()} (recorded)`
@@ -1171,33 +1111,11 @@ export function ReportsPage() {
                   </div>
                   <div className="flex flex-nowrap items-center gap-2 justify-end shrink-0">
                     {/*
-                      Three controls, not eight, and the two that are not in the
-                      menu are outside it on purpose.
-
-                      The credential toggle is a mode, not an action, and it
-                      changes what the PDF contains. Its state has to be legible
-                      at the moment the operator exports, which is the only
-                      moment it matters. PURGE is irreversible, and a
-                      destructive action sitting one row below "JSON to
-                      clipboard" in a list of exports is how an engagement gets
-                      deleted by someone who meant to send it.
+                      Two controls, and PURGE sits outside the export menu on
+                      purpose: it is irreversible, and a destructive action sitting one
+                      row below "JSON to clipboard" in a list of exports is how an
+                      engagement gets deleted by someone who meant to send it.
                     */}
-                    <button
-                      onClick={() => setDiscloseCredentials(v => !v)}
-                      title={
-                        discloseCredentials
-                          ? 'FULL DISCLOSURE IS ON: exported PDFs will contain recovered passwords in cleartext and will be marked as such on the cover and in the credentials-page footer. Click to go back to masked.'
-                          : 'Passwords are masked in exported PDFs (first and last character plus length). Click to enable a full-disclosure export containing cleartext passwords.'
-                      }
-                      className={`px-3 py-2 border rounded text-[10px] font-tactical tracking-wider transition-colors flex items-center gap-2 ${discloseCredentials
-                          ? 'bg-risk-critical/20 border-risk-critical/60 text-risk-critical'
-                          : 'bg-space-800 hover:bg-space-700 border-space-500/30 text-gray-300'
-                        }`}
-                    >
-                      <span className={`w-2 h-2 rounded-full ${discloseCredentials ? 'bg-risk-critical animate-pulse' : 'bg-signal-strong'}`} />
-                      {discloseCredentials ? 'CREDS: CLEARTEXT' : 'CREDS: MASKED'}
-                    </button>
-
                     <ExportMenu
                       busy={exportState === 'PDF_LOADING'}
                       busyLabel="RENDERING"
@@ -1207,15 +1125,10 @@ export function ReportsPage() {
                           items: [{
                             id: 'pdf',
                             label: 'PDF REPORT',
-                            hint: 'The assessment as management reads it: findings, methodology, coverage and the evidence register.',
+                            hint: 'The assessment as management reads it: findings, methodology and coverage.',
                             onSelect: () => handleExportPDF([selectedReport]),
                             done: exportState === 'PDF_DONE',
                             doneLabel: 'PDF EXPORTED',
-                            // The credential mode is repeated here because this
-                            // is the only export it affects, and this is the
-                            // moment it decides what leaves the building.
-                            note: discloseCredentials ? 'CLEARTEXT' : 'masked',
-                            noteTone: discloseCredentials ? 'warning' : 'normal',
                           }],
                         },
                         {
@@ -1273,15 +1186,6 @@ export function ReportsPage() {
                                 : 'This archive is a LAN sweep and carries no coordinates.',
                             },
                           ],
-                        },
-                        {
-                          title: 'EVIDENCE',
-                          items: [{
-                            id: 'audit',
-                            label: 'AUDIT TRAIL CSV',
-                            hint: 'Every scope decision, allowed and blocked, with no row cap. This is the export the PDF tells the reader to request.',
-                            onSelect: () => { void handleExportAuditTrail(); },
-                          }],
                         },
                         {
                           /*
@@ -1402,16 +1306,6 @@ export function ReportsPage() {
                   </span>
                 </div>
               )}
-              {discloseCredentials && (
-                <div className="px-6 py-2 bg-risk-critical/15 border-b border-risk-critical/40 flex items-center gap-3">
-                  <span className="w-2 h-2 rounded-full bg-risk-critical animate-pulse shrink-0" />
-                  <span className="text-[11px] font-tactical tracking-widest text-risk-critical">FULL DISCLOSURE ARMED</span>
-                  <span className="text-[11px] font-mono text-risk-critical/80">
-                    Exported PDFs will contain recovered passwords in cleartext and will be labelled as a credential store. Switch back to CREDS: MASKED before sharing a report.
-                  </span>
-                </div>
-              )}
-
               <div className="flex-1 overflow-y-auto no-scrollbar p-6 space-y-6 flex flex-col">
 
                 {/* Tactical Summary */}
@@ -1779,8 +1673,8 @@ export function ReportsPage() {
                                       {(h.snmp_communities || []).length > 0 && (
                                         <span className="text-[9px] text-amber-400 bg-amber-400/10 px-1.5 rounded border border-amber-400/20">SNMP DISCOVERED</span>
                                       )}
-                                      {credentialsOf(selectedReport).some((c: any) => c && String(c.target_ip) === String(h.ip)) && (
-                                        <span className="text-[9px] text-risk-critical bg-risk-critical/10 px-1.5 rounded border border-risk-critical/20 animate-pulse">CREDENTIALS RECOVERED</span>
+                                      {defaultCredsOf(h).length > 0 && (
+                                        <span className="text-[9px] text-risk-critical bg-risk-critical/10 px-1.5 rounded border border-risk-critical/20">DEFAULT LOGIN ACCEPTED</span>
                                       )}
                                     </div>
                                   </td>

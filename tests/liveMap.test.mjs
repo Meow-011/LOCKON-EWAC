@@ -31,6 +31,13 @@ import {
   RING_LIMIT_M,
   uncertaintyCaveat,
   uncertaintyFeatures,
+  FeatureLedger,
+  featureSignature,
+  FULL_REPLACE_SHARE,
+  spreadOffsets,
+  spreadRadius,
+  FIRST_RING_PX,
+  SPACING_PX,
 } from '../.test-build/liveMap.mjs';
 
 const LAT = 13.7563;
@@ -304,4 +311,103 @@ test('the ring limit is the report\'s, not a second opinion', () => {
   // constants is how the screen and the document came to disagree in the first
   // place.
   assert.equal(RING_LIMIT_M, 120);
+});
+
+// ── Sending the map only what changed ─────────────────────────────────────────
+//
+// The live map handed MapLibre's worker every feature of every ring on every
+// batch: 24 MB per batch at 10,000 access points, most of which had not moved.
+// The ledger turns the next full set into the smallest diff that produces it.
+
+const dot = (id, lon = LON, lat = LAT, props = {}) =>
+  ({ id, type: 'Feature', properties: { bssid: id, ...props }, geometry: { type: 'Point', coordinates: [lon, lat] } });
+
+test('the first batch for a source is a full replacement', () => {
+  const plan = new FeatureLedger().plan('src', [dot('a'), dot('b')]);
+  assert.equal(plan.kind, 'full');
+  assert.equal(plan.data.features.length, 2);
+});
+
+test('a batch in which nothing changed sends nothing', () => {
+  const ledger = new FeatureLedger();
+  ledger.plan('src', [dot('a'), dot('b')]);
+  assert.equal(ledger.plan('src', [dot('a'), dot('b')]).kind, 'none');
+});
+
+test('only the radio that moved is sent, and one that vanished is removed', () => {
+  const ledger = new FeatureLedger();
+  const many = Array.from({ length: 10 }, (_, i) => dot(`ap${i}`, LON + i * 1e-4));
+  ledger.plan('src', many);
+  const next = many.slice(0, 9).map(f => f);            // ap9 is gone
+  next[3] = dot('ap3', LON + 3e-4, LAT + 1e-4);          // ap3 moved
+  const plan = ledger.plan('src', next);
+  assert.equal(plan.kind, 'diff');
+  assert.deepEqual(plan.diff.add.map(f => f.id), ['ap3']);
+  assert.deepEqual(plan.diff.remove, ['ap9']);
+});
+
+test('a changed property is a change, even with the position unchanged', () => {
+  const ledger = new FeatureLedger();
+  ledger.plan('src', [dot('a', LON, LAT, { rssi: -60 }), dot('b'), dot('c')]);
+  const plan = ledger.plan('src', [dot('a', LON, LAT, { rssi: -70 }), dot('b'), dot('c')]);
+  assert.deepEqual(plan.kind === 'diff' && plan.diff.add.map(f => f.id), ['a']);
+});
+
+test('a ring whose radius changed is a change', () => {
+  // Rings are signed by vertex count and two vertices, not stringified whole.
+  const ring = r => uncertaintyFeatures([ap({ location_error_m: r })]).features[0];
+  assert.notEqual(featureSignature(ring(40)), featureSignature(ring(41)));
+  assert.equal(featureSignature(ring(40)), featureSignature(ring(40)));
+});
+
+test('past the threshold one replacement is used instead of a diff', () => {
+  const ledger = new FeatureLedger();
+  const n = 10;
+  ledger.plan('src', Array.from({ length: n }, (_, i) => dot(`ap${i}`)));
+  const moved = Array.from({ length: n }, (_, i) => dot(`ap${i}`, i < n * FULL_REPLACE_SHARE + 1 ? LON + 1e-3 : LON));
+  assert.equal(ledger.plan('src', moved).kind, 'full');
+});
+
+test('a recreated source gets everything again', () => {
+  // A style switch recreates the sources; a diff against the old one's
+  // contents would leave the new one empty.
+  const ledger = new FeatureLedger();
+  ledger.plan('old', [dot('a')]);
+  assert.equal(ledger.plan('new', [dot('a')]).kind, 'full');
+});
+
+test('duplicate ids fall back to full replacement for good', () => {
+  // A diff against duplicated ids is undefined in MapLibre.
+  const ledger = new FeatureLedger();
+  ledger.plan('src', [dot('a'), dot('a')]);
+  assert.equal(ledger.plan('src', [dot('a'), dot('a')]).kind, 'full');
+  assert.equal(ledger.plan('src', [dot('a'), dot('b')]).kind, 'full');
+});
+
+// ── SPREAD: unlocated radios fanned out so each can be clicked ────────────────
+
+test('a spread group places every radio, starting at the top of the first ring', () => {
+  for (const n of [1, 5, 30, 200]) assert.equal(spreadOffsets(n).length, n);
+  const [first] = spreadOffsets(5);
+  assert.equal(first.x, 0);
+  assert.equal(first.y, -FIRST_RING_PX);
+});
+
+test('no two dots of a spread group overlap, however many there are', () => {
+  // A dot is 14 px across; anything closer than that is two dots in one place.
+  for (const n of [6, 30, 120]) {
+    const o = spreadOffsets(n);
+    let closest = Infinity;
+    for (let i = 0; i < o.length; i++) {
+      for (let j = i + 1; j < o.length; j++) closest = Math.min(closest, Math.hypot(o[i].x - o[j].x, o[i].y - o[j].y));
+    }
+    assert.ok(closest >= 14, `n=${n}: closest pair ${closest.toFixed(1)} px`);
+    assert.ok(closest >= SPACING_PX * 0.75 || n <= 6, `n=${n}: spacing collapsed to ${closest.toFixed(1)} px`);
+  }
+});
+
+test('a larger group reaches further out, ring by ring', () => {
+  assert.ok(Math.abs(spreadRadius(5) - FIRST_RING_PX) < 0.2, 'five dots fit on the first ring');
+  assert.ok(spreadRadius(30) > spreadRadius(5));
+  assert.ok(spreadRadius(200) > spreadRadius(30));
 });

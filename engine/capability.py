@@ -2,19 +2,15 @@
 
 Why this exists.
 
-The 802.11 modules (STRIKE, handshake capture, PMKID, probe monitor, passive
-SIGINT) all need Npcap and, for most of them, an adapter that can enter monitor
-mode. Until now the only precondition anything checked was "can I import
-scapy", which succeeds on a machine with no Npcap at all.
+The capture-based modules (passive LAN discovery, the WPS beacon scan, VLAN
+detection) need Npcap, and the WPS scan needs an adapter that can enter monitor
+mode. "Can I import scapy" succeeds on a machine with no Npcap at all, so it is
+not a precondition worth anything.
 
-That is the one gap in this tool that can produce a *confidently wrong report*:
-a deauth that silently sends nothing, or a ten-minute capture on a managed-mode
-adapter, looks exactly like "the target resisted the attack". A null result that
-cannot be distinguished from evidence of security is worse than no result, so
-the operator has to be told what their hardware cannot do *before* they run it.
-
-The pattern is copied from detect_hashcat(), which already does this correctly
-for the cracking side.
+A capture on hardware that cannot see the traffic returns nothing, and nothing
+looks exactly like "there was nothing to see". A null result that cannot be
+distinguished from a clean one is worse than no result, so the operator is told
+what the hardware cannot do *before* they run it.
 
 Every probe is read-only. Nothing here transmits, and nothing here changes
 adapter state — a capability check that reconfigured the radio would be its own
@@ -24,6 +20,7 @@ import os
 import platform
 import subprocess
 import sys
+from winsys import system_tool
 
 
 def _no_window_kwargs():
@@ -81,7 +78,7 @@ def check_npcap() -> dict:
     service_present = False
     service_state = None
     try:
-        result = subprocess.run(["sc", "query", "npcap"], capture_output=True,
+        result = subprocess.run([system_tool("sc"), "query", "npcap"], capture_output=True,
                                 text=True, encoding="utf-8", errors="replace", timeout=5, **_no_window_kwargs())
         if result.returncode == 0:
             service_present = True
@@ -129,16 +126,9 @@ def check_raw_socket(interface: str = None) -> dict:
     `interface` is the adapter the capture will really use, and it matters.
     This took no argument, so `conf.L2socket()` bound `conf.iface` -- whatever
     carries the default route, typically the Ethernet port on a docked rig. The
-    result then drove `ready` for passive_sigint, probe_monitor,
-    handshake_capture, pmkid_capture, strike_deauth and mitm, every one of which
-    sniffs the operator-selected adapter instead (`offensive/capture.py` passes
-    `iface=interface`).
-
-    So with the capture dongle unplugged, or on the wrong driver, while Npcap
-    worked fine on Ethernet, the probe reported every feature `ready: true`. The
-    cost of that is in this module's own caveats: "Without monitor mode a capture
-    returns no EAPOL. That is NOT evidence the target is secure." The gate meant
-    to tell the operator that in advance was answering about a different adapter.
+    result then drove `ready` for features that sniff the operator-selected
+    adapter instead, so with the capture dongle unplugged while Npcap worked fine
+    on Ethernet, the probe reported every feature ready.
 
     The interface actually probed is returned either way, so a `ready` can be
     attributed to something rather than taken on trust.
@@ -159,11 +149,40 @@ def check_raw_socket(interface: str = None) -> dict:
             pass
         return {"available": True, "probed_interface": str(probed) if probed else None}
     except Exception as e:
+        # Why it failed decides what the operator should do. A saved adapter
+        # that is simply unplugged -- a USB capture dongle -- produced scapy's
+        # "Interface '...' not found !", which read like a driver fault and
+        # blocked every capture feature with no hint that plugging it in, or
+        # choosing the built-in adapter, was the whole fix.
+        if interface and not _interface_present(interface):
+            return {
+                "available": False,
+                "missing": True,
+                "probed_interface": interface,
+                "error": f"The selected adapter '{interface}' is not connected - Windows does not list it.",
+                "hint": (f"Plug '{interface}' in, or choose another adapter under Settings > "
+                         "Hardware Interfaces; the readiness check re-runs when the selection changes."),
+            }
         return {"available": False, "error": str(e),
                 "probed_interface": interface or str(getattr(_scapy_conf(), "iface", None) or ""),
                 "hint": ("Raw layer-2 capture is unavailable on "
                          f"{interface or 'the default interface'}. "
                          "Usually Npcap missing, the wrong adapter selected, or LOCKON not elevated.")}
+
+
+def _interface_present(name: str) -> bool:
+    """Whether an adapter by this name (Windows name, description or NPF name)
+    is one the system lists now. Unknown counts as present: this only exists to
+    say "not connected" when that is established, never to guess it."""
+    try:
+        from scapy.all import conf
+        for iface in conf.ifaces.values():
+            if name in (getattr(iface, "name", None), getattr(iface, "description", None),
+                        getattr(iface, "network_name", None)):
+                return True
+        return False
+    except Exception:
+        return True
 
 
 def _scapy_conf():
@@ -205,7 +224,7 @@ def check_wifi_scan() -> dict:
     one WLAN interface — on a machine with no wireless adapter, or with the
     WLAN AutoConfig service stopped, the scan returns nothing while the
     capability report says it is ready. An empty scan that reads as "no access
-    points here" is the same failure mode as a capture that finds no EAPOL.
+    points here" is the null-result failure this module exists to prevent.
     """
     try:
         import pywifi
@@ -226,17 +245,72 @@ def check_wifi_scan() -> dict:
                            else str(getattr(i, "name", i)) for i in interfaces]}
 
 
-def check_monitor_mode() -> dict:
+def _wlan_helper_path():
+    """Npcap's WlanHelper.exe, which can ask a Wi-Fi driver what it supports."""
+    root = os.environ.get("SystemRoot", r"C:\Windows")
+    path = os.path.join(root, "System32", "Npcap", "WlanHelper.exe")
+    return path if os.path.exists(path) else None
+
+
+def _adapter_guid(interface: str):
+    """The adapter's GUID, without braces (the form WlanHelper accepts), from
+    its Windows name or description. GUID rather than name: names can be
+    renamed, duplicated across adapters and localised."""
+    try:
+        from scapy.all import conf
+        for iface in conf.ifaces.values():
+            if interface in (getattr(iface, "name", None), getattr(iface, "description", None),
+                             getattr(iface, "network_name", None)):
+                network_name = getattr(iface, "network_name", "") or ""
+                if "NPF_" in network_name:
+                    return network_name.split("NPF_", 1)[1].strip("{}")
+    except Exception:
+        pass
+    return None
+
+
+def query_operation_modes(interface: str, run=None):
+    """The 802.11 operation modes the adapter's driver reports, or None.
+
+    `WlanHelper <guid> modes` is a read-only query of the driver's capability
+    (it does not switch the adapter, so the operator's connection is untouched),
+    and answers e.g. "managed" or "managed, monitor". None means it could not be
+    asked -- no WlanHelper, an adapter scapy does not list, or a failed query --
+    which is not the same as "no monitor mode".
+    """
+    helper = _wlan_helper_path()
+    guid = _adapter_guid(interface) if interface else None
+    if not helper or not guid:
+        return None
+    run = run or subprocess.run
+    try:
+        result = run([helper, guid, "modes"], capture_output=True, text=True, encoding="utf-8",
+                     errors="replace", timeout=8, **_no_window_kwargs())
+    except Exception:
+        return None
+    if result.returncode != 0 or not (result.stdout or "").strip():
+        return None
+    first = result.stdout.strip().splitlines()[0]
+    modes = [m.strip().lower() for m in first.split(",") if m.strip()]
+    return modes or None
+
+
+def check_monitor_mode(interface: str = None) -> dict:
     """Report monitor-mode support as honestly as the platform allows.
 
-    On Windows this genuinely cannot be determined reliably without attempting
-    to switch the adapter, which is intrusive and can drop the operator's own
-    connection. So this does NOT claim a yes/no. It reports what can be checked
-    — Npcap's raw-802.11 option and the adapter list — and says plainly that
-    confirmation requires a test capture.
+    With an adapter named, its driver is asked which operation modes it supports
+    (`query_operation_modes`, read-only). That is a statement from the driver,
+    not a guess: "managed" alone is a definite no, and the WPS scan is blocked
+    with the reason rather than left to come back inconclusive.
 
-    Claiming "monitor mode: supported" on a guess would recreate exactly the
-    problem this module exists to prevent.
+    This used to say that monitor mode could not be determined on Windows without
+    switching the adapter, and so reported every adapter as unknown -- including
+    built-in cards whose drivers plainly report managed mode only. Unknown is now
+    kept for when the driver cannot be asked.
+
+    A driver that lists "monitor" is reported as supported, with the caveat that
+    the capture itself is the final proof: the WPS scan reports inconclusive if
+    no beacon arrives.
     """
     if sys.platform != "win32":
         supported = None
@@ -244,7 +318,7 @@ def check_monitor_mode() -> dict:
         return {"supported": supported, "determinable": False, "note": note}
 
     npcap = check_npcap()
-    raw = check_raw_socket()
+    raw = check_raw_socket(interface)
 
     if not npcap.get("available"):
         return {
@@ -257,6 +331,26 @@ def check_monitor_mode() -> dict:
             "supported": False,
             "determinable": True,
             "reason": f"Raw layer-2 socket could not be opened: {raw.get('error')}",
+        }
+    modes = query_operation_modes(interface) if interface else None
+    if modes is not None:
+        if "monitor" in modes:
+            return {
+                "supported": True,
+                "determinable": True,
+                "source": "driver",
+                "modes": modes,
+                "note": ("The adapter's driver reports monitor mode. The WPS scan is the final proof: "
+                         "it reports inconclusive if no beacon arrives."),
+            }
+        return {
+            "supported": False,
+            "determinable": True,
+            "source": "driver",
+            "modes": modes,
+            "reason": (f"This adapter's driver supports {', '.join(modes)} mode only, not monitor mode. "
+                       "The WPS scan needs an adapter whose Windows driver supports monitor mode "
+                       "(usually a USB adapter)."),
         }
     return {
         "supported": None,
@@ -278,7 +372,7 @@ def probe(interface: str = None) -> dict:
     scapy_info = check_scapy()
     npcap = check_npcap() if scapy_info["available"] else {"available": False, "error": "scapy unavailable"}
     raw = check_raw_socket(interface) if scapy_info["available"] else {"available": False, "error": "scapy unavailable"}
-    monitor = check_monitor_mode() if scapy_info["available"] else {"supported": False, "determinable": True,
+    monitor = check_monitor_mode(interface) if scapy_info["available"] else {"supported": False, "determinable": True,
                                                                     "reason": "scapy unavailable"}
     admin = is_admin()
 
@@ -298,36 +392,28 @@ def probe(interface: str = None) -> dict:
         },
         "passive_sigint": {
             "ready": raw_ok,
+            "confirmed": raw_ok,
             "requires": "Npcap (managed mode is sufficient for broadcast traffic)",
         },
-        "probe_monitor": {
-            "ready": raw_ok,
-            "requires": "Npcap + monitor-mode adapter",
-            "caveat": "Without monitor mode this will capture nothing and report zero clients.",
-        },
-        "handshake_capture": {
-            "ready": raw_ok,
-            "requires": "Npcap + monitor-mode adapter",
-            "caveat": "Without monitor mode a capture returns no EAPOL. That is NOT evidence the target is secure.",
-        },
-        "pmkid_capture": {
-            "ready": raw_ok,
-            "requires": "Npcap + monitor-mode adapter",
-            "caveat": "Without monitor mode this times out. That is NOT evidence the target is secure.",
-        },
-        "strike_deauth": {
-            "ready": raw_ok and admin,
-            "requires": "Npcap + monitor-mode adapter + Administrator",
-            "caveat": "Frames may be silently dropped without monitor mode or elevation.",
-        },
-        "mitm": {
-            "ready": raw_ok and admin,
-            "requires": "Npcap + Administrator (IP forwarding needs elevation)",
-            "caveat": "Without elevation IP forwarding fails and the victim's traffic is blackholed.",
+        "wps_scan": {
+            # Three answers, from the adapter's driver (check_monitor_mode):
+            #   it reports monitor mode  -> ready and confirmed;
+            #   it reports no monitor    -> blocked, with the driver's reason --
+            #                               a scan could only come back empty;
+            #   it could not be asked    -> ready but unconfirmed, and the scan
+            #                               reports inconclusive if it sees nothing.
+            "ready": raw_ok and monitor.get("supported") is not False,
+            "confirmed": raw_ok and monitor.get("supported") is True,
+            **({"blocked_by": monitor.get("reason")} if raw_ok and monitor.get("supported") is False else {}),
+            "requires": "Npcap + monitor-mode adapter (WPS is read from beacon frames)",
+            "caveat": "Without monitor mode no beacon is captured and the scan is reported "
+                      "inconclusive, not as 'no WPS'.",
         },
     }
+    features["wifi_scan"]["confirmed"] = features["wifi_scan"]["ready"]
 
     blocking = [name for name, f in features.items() if not f["ready"]]
+    unconfirmed = [name for name, f in features.items() if f["ready"] and not f["confirmed"]]
 
     return {
         "platform": platform.system(),
@@ -347,8 +433,11 @@ def probe(interface: str = None) -> dict:
         "interfaces": list_interfaces() if scapy_info["available"] else [],
         "features": features,
         "unavailable_features": blocking,
+        "unconfirmed_features": unconfirmed,
         "summary": (
-            "Every feature this probe can check is available." if not blocking
-            else f"{len(blocking)} feature(s) unavailable on this hardware/privilege level."
+            f"{len(blocking)} feature(s) unavailable on this hardware/privilege level." if blocking
+            else f"{len(unconfirmed)} feature(s) can run but their precondition could not be confirmed."
+            if unconfirmed
+            else "Every feature this probe can check is available."
         ),
     }

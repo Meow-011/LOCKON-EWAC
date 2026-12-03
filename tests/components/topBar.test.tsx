@@ -21,7 +21,7 @@
  * thing worth pinning is which command — stopping a scan and starting one are not
  * recoverable from each other by an operator watching a progress bar.
  */
-import { describe, expect, test, beforeEach } from 'vitest';
+import { describe, expect, test, beforeEach, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -29,6 +29,7 @@ import { TopBar } from '../../src/components/layout/TopBar';
 import { useEngineStore } from '../../src/stores/engineStore';
 import { useMissionStore } from '../../src/stores/missionStore';
 import { engineIPC } from '../../src/lib/ipc';
+import { sqlCalls, resetSqlStub, whenSql } from './stubs/plugin-sql';
 
 /** Commands sent to the sidecar during one test. */
 let sent: { cmd: string; data?: unknown }[] = [];
@@ -161,5 +162,96 @@ describe('the scan controls', () => {
     mount({ scanning: false }, null);
     expect(screen.queryByRole('button', { name: /Scan WPS/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /Pause/i })).toBeNull();
+  });
+});
+
+describe('starting a scan', () => {
+  const setConnected = (v: boolean) => { (engineIPC as unknown as { _connected: boolean })._connected = v; };
+  const missionInserts = () => sqlCalls.filter(c => /INSERT\s+INTO\s+missions/i.test(c.sql));
+
+  test('with the engine down, no mission row is written and the operator is told why', () => {
+    /*
+      The send throws when the engine is down, but `createMission` ran first, so
+      every failed start left a mission ACTIVE for ever. Found by driving the
+      built app after its engine had been stopped underneath it.
+    */
+    resetSqlStub();
+    setConnected(false);
+    const toasts: string[] = [];
+    const onToast = (e: Event) => toasts.push((e as CustomEvent).detail.message);
+    window.addEventListener('lockon:toast', onToast);
+    try {
+      mount({ connected: false }, null);
+      fireEvent.click(screen.getByRole('button', { name: /Start Scan/i }));
+      expect(missionInserts()).toHaveLength(0);
+      expect(sent.map(s => s.cmd)).not.toContain('start_scan');
+      expect(toasts.join(' ')).toMatch(/engine is not connected/i);
+    } finally {
+      window.removeEventListener('lockon:toast', onToast);
+      setConnected(false);
+    }
+  });
+
+  test('with the engine up, the mission is created and the scan is sent', async () => {
+    resetSqlStub();
+    for (const match of ['journal_mode', 'SELECT', 'INSERT', 'UPDATE', 'PRAGMA']) whenSql({ match, rows: [] });
+    setConnected(true);
+    try {
+      mount({ connected: true }, null);
+      fireEvent.click(screen.getByRole('button', { name: /Start Scan/i }));
+      await vi.waitFor(() => expect(sent.map(s => s.cmd)).toContain('start_scan'));
+      expect(missionInserts().length).toBeGreaterThan(0);
+    } finally {
+      setConnected(false);
+    }
+  });
+});
+
+describe('the simulation badge', () => {
+  /*
+    The report marks a simulated survey on every page. The live screen did not,
+    so while one ran it looked exactly like a measured survey.
+  */
+  test('a simulated mission is labelled as one while it runs', () => {
+    useEngineStore.setState(s => ({ config: { ...s.config, emulateHardware: true } }) as any);
+    mount({ scanning: true }, { ...MISSION, is_simulated: 1 });
+    expect(screen.getByTestId('simulation-badge').textContent).toBe('SIMULATED SURVEY');
+  });
+
+  test('with the override on and no mission, the next scan is announced as simulated', () => {
+    useEngineStore.setState(s => ({ config: { ...s.config, emulateHardware: true } }) as any);
+    mount({ scanning: false }, null);
+    expect(screen.getByTestId('simulation-badge').textContent).toBe('SIMULATION ON');
+  });
+
+  test('a measured survey carries no badge', () => {
+    useEngineStore.setState(s => ({ config: { ...s.config, emulateHardware: false } }) as any);
+    mount({ scanning: true }, { ...MISSION, is_simulated: 0 });
+    expect(screen.queryByTestId('simulation-badge')).toBeNull();
+  });
+});
+
+describe('the WPS scan control', () => {
+  const REASON = "This adapter's driver supports managed mode only, not monitor mode.";
+  const caps = (wps: Record<string, unknown>) => ({ features: { wps_scan: { requires: 'x', ...wps } } });
+
+  test('it is not offered when the driver has said there is no monitor mode', () => {
+    // That scan could only come back empty; the reason is on the button.
+    useEngineStore.setState({ capabilities: caps({ ready: false, blocked_by: REASON }) } as any);
+    mount({ scanning: false }, MISSION);
+    const wps = screen.getByRole('button', { name: /Scan WPS/i }) as HTMLButtonElement;
+    expect(wps.disabled).toBe(true);
+    expect(wps.title).toBe(REASON);
+    useEngineStore.setState({ capabilities: null } as any);
+  });
+
+  test('it is offered when the driver allows it or could not be asked', () => {
+    for (const wps of [{ ready: true, confirmed: true }, { ready: true, confirmed: false }]) {
+      useEngineStore.setState({ capabilities: caps(wps) } as any);
+      const { unmount } = mount({ scanning: false }, MISSION);
+      expect((screen.getByRole('button', { name: /Scan WPS/i }) as HTMLButtonElement).disabled).toBe(false);
+      unmount();
+    }
+    useEngineStore.setState({ capabilities: null } as any);
   });
 });

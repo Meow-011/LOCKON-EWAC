@@ -11,9 +11,8 @@ import type { Mission } from '../types/models';
 const NAV_KEYS: Record<string, string> = {
   '1': '/',
   '2': '/intrusion',
-  '3': '/decryptor',
-  '4': '/reports',
-  '5': '/settings',
+  '3': '/reports',
+  '4': '/settings',
 };
 
 export function useKeyboardShortcuts() {
@@ -32,7 +31,7 @@ export function useKeyboardShortcuts() {
         return;
       }
 
-      // ── Ctrl+1 through Ctrl+5 — Quick navigation ──
+      // ── Ctrl+1 through Ctrl+4 — Quick navigation ──
       if (e.ctrlKey && !e.shiftKey && !e.altKey && NAV_KEYS[e.key]) {
         e.preventDefault();
         const path = NAV_KEYS[e.key];
@@ -125,29 +124,6 @@ export function useKeyboardShortcuts() {
             win.setFullscreen(!isFs);
           });
         }).catch(console.error);
-        return;
-      }
-
-      /*
-        ── Ctrl+Shift+X — stop every deauthentication at once ──
-
-        `stop_all_strikes` existed in the engine and nothing ever sent it, so
-        the only way to stop a deauth was one MAC at a time from the host
-        drawer. Deauthentication is the most disruptive thing this tool does and
-        the one most likely to be aimed at the wrong device, so a single
-        unconditional stop is worth a shortcut.
-
-        Deliberately fired without confirmation: a confirmation dialog on a
-        panic stop is a dialog between the operator and stopping.
-      */
-      if (e.ctrlKey && e.shiftKey && (e.key === 'X' || e.key === 'x')) {
-        e.preventDefault();
-        import('../lib/ipc').then(({ engineIPC }) => {
-          engineIPC.send('stop_all_strikes').catch(console.error);
-        }).catch(console.error);
-        window.dispatchEvent(new CustomEvent('lockon:toast', {
-          detail: { message: 'PANIC STOP: every active deauthentication was told to cease.', type: 'warning' },
-        }));
         return;
       }
 

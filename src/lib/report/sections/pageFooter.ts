@@ -13,22 +13,12 @@ import type { PdfLayout } from '../layout';
 export interface PageFooterOptions {
   /** The document's own identifier, as the cover and the summary print it. */
   reportIdStr: string;
-  /** Whether this export carries secrets in the clear. */
-  discloseCredentials: boolean;
-  /**
-   * The page the cleartext credentials landed on, returned by section 11.
-   *
-   * A page carrying real secrets is stamped differently from the rest, and this
-   * is the dependency between two sections a hundred lines apart that used to be
-   * a `let` in the enclosing closure.
-   */
-  credentialsPageNum: number | null;
 }
 
 export function renderPageFooter(
   layout: PdfLayout,
   data: ReportData,
-  { reportIdStr, discloseCredentials, credentialsPageNum }: PageFooterOptions,
+  { reportIdStr }: PageFooterOptions,
 ): void {
   const { doc } = layout;
   const { allSimulated, isMixedProvenance } = data;
@@ -85,10 +75,5 @@ export function renderPageFooter(
         doc.setFont('helvetica', 'bold');
         doc.text('CONFIDENTIAL / DO NOT DISTRIBUTE', pg.width / 2, pg.footerTextY, { align: 'center' });
 
-        if (discloseCredentials && credentialsPageNum !== null && i === credentialsPageNum) {
-          doc.setFontSize(7.5);
-          doc.setTextColor(220, 38, 38);
-          doc.text('CLEARTEXT CREDENTIALS ON THIS PAGE', pg.left, pg.footerTextY);
-        }
       }
 }

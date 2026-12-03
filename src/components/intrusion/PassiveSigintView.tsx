@@ -24,29 +24,16 @@ interface PassiveHost {
   timestamp: string;
 }
 
-interface ProbeRequest {
-  client_mac: string;
-  ssid: string;
-  is_new_client?: boolean;
-  total_ssids?: number;
-  probe_count?: number;
-  timestamp: string;
-}
-
 export function PassiveSigintView() {
   // Persistent state (survives navigation)
   const isActive = usePassiveSigintStore(s => s.isActive);
   const passiveHosts = usePassiveSigintStore(s => s.passiveHosts);
-  const probeRequests = usePassiveSigintStore(s => s.probeRequests);
   const startTime = usePassiveSigintStore(s => s.startTime);
   const feedStats = usePassiveSigintStore(s => s.feedStats);
-  const applyProbeSummary = usePassiveSigintStore(s => s.applyProbeSummary);
   const applyPassiveSummary = usePassiveSigintStore(s => s.applyPassiveSummary);
   const setActive = usePassiveSigintStore(s => s.setActive);
   const addPassiveHost = usePassiveSigintStore(s => s.addPassiveHost);
-  const addProbeRequest = usePassiveSigintStore(s => s.addProbeRequest);
   const clearHosts = usePassiveSigintStore(s => s.clearHosts);
-  const clearProbes = usePassiveSigintStore(s => s.clearProbes);
   const setStartTime = usePassiveSigintStore(s => s.setStartTime);
 
   // Local-only UI state
@@ -56,17 +43,14 @@ export function PassiveSigintView() {
   const config = useEngineStore(s => s.config);
   
   // UX State
-  const [probeViewMode, setProbeViewMode] = useState<'RAW' | 'GROUPED'>('RAW');
   const [hostPps, setHostPps] = useState<number[]>(new Array(20).fill(0));
-  const [probePps, setProbePps] = useState<number[]>(new Array(20).fill(0));
   
   // Search & Time States
   const [hostSearch, setHostSearch] = useState('');
-  const [probeSearch, setProbeSearch] = useState('');
   const [durationMs, setDurationMs] = useState(0);
   const [copiedText, setCopiedText] = useState<string | null>(null);
   
-  const ppsRefs = useRef({ hosts: 0, probes: 0 });
+  const ppsRefs = useRef({ hosts: 0 });
 
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -80,25 +64,13 @@ export function PassiveSigintView() {
       }
     });
 
-    // Probe Request Events
-    const unsubProbe = engineIPC.on('probe_detected', (msg) => {
-      if (msg.data) {
-        ppsRefs.current.probes++;
-        const probe = msg.data as unknown as ProbeRequest;
-        addProbeRequest(probe);
-      }
-    });
-
-    // Sparkline Updater.
-    // This used to read `isActive` from the first render's closure ([] deps), so
-    // the guard was permanently false and both sparklines stayed flat no matter
-    // how much traffic arrived. Read the live value from the store instead.
+    // Sparkline updater. Reads the live flag from the store: a closure over the
+    // first render's `isActive` kept the sparkline flat forever.
     const ppsTimer = setInterval(() => {
       if (usePassiveSigintStore.getState().isActive) {
         setHostPps(prev => [...prev.slice(1), ppsRefs.current.hosts]);
-        setProbePps(prev => [...prev.slice(1), ppsRefs.current.probes]);
       }
-      ppsRefs.current = { hosts: 0, probes: 0 };
+      ppsRefs.current = { hosts: 0 };
     }, 1000);
 
     // The engine emits `passive_error`, not `passive_monitor_error`. The old name
@@ -108,26 +80,11 @@ export function PassiveSigintView() {
       setErrorMsg(`Passive Error: ${msg.data?.message ?? 'unknown'}`);
     });
 
-    const unsubErrorW = engineIPC.on('probe_monitor_error', (msg: any) => {
-      setErrorMsg(`Probe Error: ${msg.data?.message ?? 'unknown'}`);
-    });
-
     // The engine guarantees a terminal *_stopped event on every exit path, so
     // clearing the active flag there covers errors, timeouts and cancellation
     // alike — no local timeout needed.
-    /*
-      The authoritative counts.
-
-      `probe_detected` fires only when a client or an SSID is new, so a device
-      probing five hundred times for one network emits once and the PROBES figure
-      on screen stays at whatever it was then. `passive_host` is rate limited per
-      host for the same reason. Both summaries are pull-only commands the engine
-      has always offered and nothing ever sent.
-    */
-    const unsubProbeSummary = engineIPC.on('probe_summary', (msg) => {
-      const d = msg.data as any;
-      applyProbeSummary(Array.isArray(d?.clients) ? d.clients : []);
-    });
+    // The authoritative counts: `passive_host` is rate limited per host, so the
+    // engine's summary is what says how busy the segment really is.
     const unsubPassiveSummary = engineIPC.on('passive_summary', (msg) => {
       const d = msg.data as any;
       const feed = d?.feed;
@@ -140,20 +97,15 @@ export function PassiveSigintView() {
     });
 
     const unsubPassiveStopped = engineIPC.on('passive_stopped', () => setActive(false));
-    const unsubProbeStopped = engineIPC.on('probe_monitor_stopped', () => setActive(false));
 
     return () => {
       clearInterval(ppsTimer);
       unsubPassiveHost();
-      unsubProbe();
       unsubErrorP();
-      unsubErrorW();
-      unsubProbeSummary();
       unsubPassiveSummary();
       unsubPassiveStopped();
-      unsubProbeStopped();
     };
-  }, [addPassiveHost, addProbeRequest, setActive, applyProbeSummary, applyPassiveSummary]);
+  }, [addPassiveHost, setActive, applyPassiveSummary]);
 
   /*
     Ask for the authoritative counts while the capture runs, and once after it
@@ -172,7 +124,6 @@ export function PassiveSigintView() {
   useEffect(() => {
     if (!isActive) return;
     const ask = () => {
-      engineIPC.send('get_probe_summary').catch(() => {});
       engineIPC.send('get_passive_summary').catch(() => {});
     };
     ask();
@@ -209,17 +160,13 @@ export function PassiveSigintView() {
     if (isActive) {
       // Asked before the stop, so the final figures on screen are the engine's
       // and not whatever the last event happened to carry.
-      engineIPC.send('get_probe_summary').catch(() => {});
       engineIPC.send('get_passive_summary').catch(() => {});
       engineIPC.send('stop_passive').catch(console.error);
-      engineIPC.send('stop_probe_monitor').catch(console.error);
       setActive(false);
     } else {
       setErrorMsg(null);
       clearHosts();
-      clearProbes();
       setHostPps(new Array(20).fill(0));
-      setProbePps(new Array(20).fill(0));
       setStartTime(Date.now());
       setDurationMs(0);
       // The interface was never sent, so the engine picked a default adapter
@@ -240,7 +187,6 @@ export function PassiveSigintView() {
       */
       try {
         await engineIPC.send('start_passive', { duration: null, interface: iface });
-        await engineIPC.send('start_probe_monitor', { interface: iface });
       } catch (err) {
         console.error('[Passive SIGINT] start failed:', err);
         setErrorMsg(
@@ -253,9 +199,6 @@ export function PassiveSigintView() {
       setActive(true);
     }
   };
-
-  const HIGH_VALUE_SSIDS = ['truewifi', 'ais', 'dtac', 'guest', 'free', 'airport', 'hotel', 'public', 'starbucks', 'cafe'];
-  const isHighValue = (ssid: string) => HIGH_VALUE_SSIDS.some(h => ssid.toLowerCase().includes(h));
 
   /**
    * Icon for how a host was discovered.
@@ -291,25 +234,6 @@ export function PassiveSigintView() {
     (h.hostname || '').toLowerCase().includes(hostSearch.toLowerCase())
   );
 
-  const filteredProbes = probeRequests.filter(p =>
-    p.client_mac.toLowerCase().includes(probeSearch.toLowerCase()) ||
-    (p.ssid || '').toLowerCase().includes(probeSearch.toLowerCase())
-  );
-
-  const groupedProbes = filteredProbes.reduce((acc, probe) => {
-    const existing = acc.find(p => p.client_mac === probe.client_mac);
-    if (existing) {
-      if (!existing.ssids.includes(probe.ssid) && probe.ssid) {
-        existing.ssids.push(probe.ssid);
-      }
-      // ISO strings compare correctly lexicographically, so keep the later one.
-      if (probe.timestamp > existing.timestamp) existing.timestamp = probe.timestamp;
-    } else {
-      acc.push({ ...probe, ssids: probe.ssid ? [probe.ssid] : [] });
-    }
-    return acc;
-  }, [] as (ProbeRequest & { ssids: string[] })[]);
-
   return (
     <div className="h-full flex flex-col min-h-0 bg-space-950/20 rounded-xl border border-space-500/20 overflow-hidden relative">
       {/* Radar Overlay Effect */}
@@ -326,8 +250,7 @@ export function PassiveSigintView() {
         <div>
           <h2 className="text-sm font-tactical tracking-widest flex items-center gap-2">
             <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5 text-neon-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 22h14a2 2 0 0 0 2-2V7.5L14.5 2H6a2 2 0 0 0-2 2v4"/><polyline points="14 2 14 8 20 8"/><path d="M2 15h10"/><path d="m9 18 3-3-3-3"/></svg>
-            <span className="text-white">SIGNALS INTELLIGENCE</span>
-            <span className="text-neon-500">_PASSIVE RADAR</span>
+            <span className="text-white">PASSIVE LAN DISCOVERY</span>
             {isActive && (
               <>
                 <span className="ml-3 px-2 py-0.5 border border-space-500/30 bg-space-800 text-[9px] font-mono text-gray-400 rounded">
@@ -340,7 +263,7 @@ export function PassiveSigintView() {
               </>
             )}
           </h2>
-          <p className="text-[10px] text-gray-500 font-mono mt-1">Listening for ARP, DHCP, mDNS, and 802.11 Probe Requests</p>
+          <p className="text-[10px] text-gray-500 font-mono mt-1">Listening for ARP, DHCP and mDNS broadcasts on the joined network. Nothing is transmitted.</p>
         </div>
         
         <div className="flex items-center gap-4">
@@ -372,7 +295,7 @@ export function PassiveSigintView() {
       </div>
 
       {/* Grid Layout for Content */}
-      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 gap-4 p-4 z-10 relative">
+      <div className="flex-1 min-h-0 grid grid-cols-1 gap-4 p-4 z-10 relative">
         
         {/* Passive Hosts Panel */}
         <div className="flex flex-col min-h-0 bg-space-950/60 border border-space-500/20 rounded-lg overflow-hidden relative">
@@ -425,7 +348,7 @@ export function PassiveSigintView() {
                   <svg xmlns="http://www.w3.org/2000/svg" className={`w-10 h-10 text-gray-500 mb-4 ${isActive ? 'animate-pulse' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
                   <div className="text-gray-300 font-tactical text-sm uppercase tracking-widest mb-1">{isActive ? 'Awaiting Broadcast Traffic...' : 'Radar Dormant'}</div>
                   <div className="text-gray-500 font-mono text-[9px] max-w-[250px] leading-relaxed">
-                    Zero-Emission Reconnaissance. Captures unencrypted ARP, DHCP, and mDNS broadcasts to map active hosts completely stealthily without transmitting any packets.
+                    Maps active hosts from the ARP, DHCP and mDNS broadcasts already on the network, without sending a packet. Hosts that stay silent are not listed.
                   </div>
                 </motion.div>
               )}
@@ -471,124 +394,6 @@ export function PassiveSigintView() {
                     <div className="text-[9px] text-gray-600 font-mono mt-1">
                       {new Date(host.timestamp).toLocaleTimeString()}
                     </div>
-                  </div>
-                </motion.div>
-              ))}
-            </AnimatePresence>
-          </div>
-        </div>
-
-        {/* Probe Requests Panel */}
-        <div className="flex flex-col min-h-0 bg-space-950/60 border border-space-500/20 rounded-lg overflow-hidden relative">
-          <div className="flex-none p-2 border-b border-space-500/20 bg-space-900/50 flex flex-col gap-2 relative">
-            <div className="flex justify-between items-center">
-              <h3 className="text-[10px] font-tactical text-gray-400 tracking-wider shrink-0">PROBE REQUESTS</h3>
-              <div className="flex items-center gap-3">
-                <div className="flex items-end gap-0.5 h-3 hidden sm:flex">
-                  {probePps.map((val, i) => (
-                    <div key={i} className="w-1 bg-amber-500/60" style={{ height: `${Math.max(10, Math.min(100, (val / 10) * 100))}%` }} />
-                  ))}
-                </div>
-                <span className="text-[10px] font-mono text-amber-400 bg-amber-500/10 px-1.5 py-0.5 rounded">{filteredProbes.length} CAPTURED</span>
-                <button onClick={() => clearProbes()} className="text-gray-500 hover:text-red-400 transition-colors p-0.5" title="Clear Stream">
-                  <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
-                </button>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <input 
-                type="text" 
-                value={probeSearch}
-                onChange={(e) => setProbeSearch(e.target.value)}
-                placeholder="Filter MAC, SSID..." 
-                className="bg-space-950/50 border border-space-500/20 rounded px-2 py-1 text-[10px] font-mono text-white focus:outline-none focus:border-amber-500/50 flex-1"
-              />
-              <div className="flex bg-space-950 rounded border border-space-500/30 p-0.5 shrink-0">
-                <button onClick={() => setProbeViewMode('GROUPED')} className={`px-2 py-0.5 text-[9px] font-tactical rounded transition-colors ${probeViewMode === 'GROUPED' ? 'bg-space-700 text-white' : 'text-gray-500 hover:text-gray-300'}`}>GROUPED</button>
-                <button onClick={() => setProbeViewMode('RAW')} className={`px-2 py-0.5 text-[9px] font-tactical rounded transition-colors ${probeViewMode === 'RAW' ? 'bg-space-700 text-white' : 'text-gray-500 hover:text-gray-300'}`}>RAW STREAM</button>
-              </div>
-            </div>
-          </div>
-          <div className="flex-1 overflow-y-auto p-2 space-y-2 no-scrollbar">
-            <AnimatePresence initial={false}>
-              {filteredProbes.length === 0 && (
-                <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex flex-col justify-center items-center h-full text-center p-6 opacity-50">
-                  <svg xmlns="http://www.w3.org/2000/svg" className={`w-10 h-10 text-gray-500 mb-4 ${isActive ? 'animate-pulse' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1" strokeLinecap="round" strokeLinejoin="round"><path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M12 12v9"/><path d="m8 17 4 4 4-4"/></svg>
-                  <div className="text-gray-300 font-tactical text-sm uppercase tracking-widest mb-1">{isActive ? 'Scanning for Probe Requests...' : 'Radar Dormant'}</div>
-                  <div className="text-gray-500 font-mono text-[9px] max-w-[250px] leading-relaxed">
-                    802.11 Client Tracking. Intercepts probe requests from nearby devices seeking past networks, exposing historical connections and physical proximity.
-                  </div>
-                </motion.div>
-              )}
-              {probeViewMode === 'RAW' ? filteredProbes.map((probe, i) => (
-                <motion.div
-                  key={`raw-${probe.client_mac}-${probe.timestamp}-${i}`}
-                  initial={{ opacity: 0, x: 20 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  className={`bg-space-900 border p-2.5 rounded ${isHighValue(probe.ssid || '') ? 'border-risk-critical' : 'border-space-500/20'}`}
-                >
-                  <div className="flex justify-between items-start mb-1">
-                    <span 
-                      onClick={() => copyToClipboard(probe.client_mac)} 
-                      className="text-[10px] font-mono text-gray-400 cursor-pointer hover:text-white transition-colors relative" 
-                      title="Copy MAC"
-                    >
-                      {probe.client_mac.toUpperCase()}
-                      {copiedText === probe.client_mac && <span className="absolute -top-4 left-0 text-[8px] text-neon-400 bg-space-900 px-1 rounded border border-neon-500/30 z-10">COPIED</span>}
-                    </span>
-                    <span className="text-[9px] text-gray-600 font-mono">
-                      {new Date(probe.timestamp).toLocaleTimeString()}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-gray-500 shrink-0">Looking for:</span>
-                    <span className={`text-sm font-bold font-mono truncate ${isHighValue(probe.ssid || '') ? 'text-risk-critical animate-pulse' : 'text-amber-400'}`}>
-                      {probe.ssid || '<HIDDEN NETWORK>'}
-                    </span>
-                    {isHighValue(probe.ssid || '') && (
-                      <span className="text-[8px] bg-risk-critical/20 text-risk-critical border border-risk-critical px-1 rounded font-tactical tracking-wider">HIGH VALUE TARGET</span>
-                    )}
-                  </div>
-                  {/* The engine does not resolve a vendor for probe frames, so
-                      there is nothing to show here but what it does report. */}
-                  <div className="text-[9px] font-tactical text-gray-600 mt-1 uppercase">
-                    {probe.is_new_client ? 'NEW CLIENT · ' : ''}
-                    {probe.probe_count != null ? `${probe.probe_count} PROBES` : ''}
-                    {probe.total_ssids != null ? ` · ${probe.total_ssids} SSIDS SEEN` : ''}
-                  </div>
-                </motion.div>
-              )) : groupedProbes.map((probe, i) => (
-                <motion.div
-                  key={`grp-${probe.client_mac}-${i}`}
-                  initial={{ opacity: 0, x: 20 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  className="bg-space-900 border border-space-500/20 p-2.5 rounded"
-                >
-                  <div className="flex justify-between items-start mb-1">
-                    <div className="flex items-center gap-2">
-                      <div className="text-gray-400">{getSourceIcon('probe')}</div>
-                      <span 
-                        onClick={() => copyToClipboard(probe.client_mac)} 
-                        className="text-sm font-mono text-white cursor-pointer hover:text-amber-400 transition-colors relative" 
-                        title="Copy MAC"
-                      >
-                        {probe.client_mac.toUpperCase()}
-                        {copiedText === probe.client_mac && <span className="absolute -top-4 left-0 text-[8px] text-amber-400 bg-space-900 px-1 rounded border border-amber-500/30 z-10">COPIED</span>}
-                      </span>
-                    </div>
-                    <span className="text-[9px] text-gray-600 font-mono">
-                      {probe.ssids.length} NETWORKS
-                    </span>
-                  </div>
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {probe.ssids.map((ssid, j) => (
-                      <span key={j} className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${isHighValue(ssid) ? 'bg-risk-critical/10 border-risk-critical/50 text-risk-critical' : 'bg-space-800 border-space-500/30 text-amber-400'}`}>
-                        {ssid}
-                      </span>
-                    ))}
-                  </div>
-                  <div className="text-[9px] font-tactical text-gray-600 mt-2 uppercase">
-                    LAST SEEN {new Date(probe.timestamp).toLocaleTimeString()}
                   </div>
                 </motion.div>
               ))}

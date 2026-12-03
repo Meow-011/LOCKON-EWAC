@@ -1,15 +1,14 @@
 /**
  * Single bundle entry for the database tests.
  *
- * One entry for the same reason the vault tests have one: `database.ts` caches
- * the open connection in module state. Bundling each module separately would
+ * One entry because `database.ts` caches the open connection in module state. Bundling each module separately would
  * give each its own cached connection — and its own database — so a row written
  * through one export would be invisible to another, and the tests would pass or
  * fail on bundling order rather than on behaviour.
  */
 export * from '../../src/lib/wardrivingDB';
 export * from '../../src/lib/coverageDB';
-export { getDb, reclaimFreePages } from '../../src/lib/database';
+export { getDb, reclaimFreePages, closeInterruptedMissions } from '../../src/lib/database';
 export {
   upsertFindings,
   createBaseline,
@@ -17,28 +16,10 @@ export {
   getFindings,
   setFindingStatus,
   getFindingsSummary,
-  recordEvidence,
   listBaselines,
-  getEvidence,
-  getAllEvidenceForVerification,
-  recordClient,
-  getClients,
-  getClientsForBssid,
 } from '../../src/lib/findingsDB';
-export * from '../../src/lib/scopeDB';
 export * from '../../src/lib/intrusionDB';
 export * from '../../src/lib/reportDB';
-export * from '../../src/lib/crackingDB';
-export {
-  createVault,
-  openVault,
-  getVaultStatus,
-  sealLegacyCredentials,
-  saveCredential,
-  getCredentialsForArchive,
-} from '../../src/lib/credentialDB';
-export { isUnlocked, lockVault, VaultLockedError } from '../../src/lib/vaultCrypto';
-export * from '../../src/lib/scopeSync';
 export { engineIPC } from '../../src/lib/ipc';
 
 /*
@@ -65,14 +46,14 @@ export { useEngineStore } from '../../src/stores/engineStore';
 export { registerEngineHandlers } from '../../src/lib/engineRouter';
 export { useMissionStore } from '../../src/stores/missionStore';
 export { useIntrusionStore } from '../../src/stores/intrusionStore';
-export { liveChildren, resetShellStub } from '../stubs/plugin-shell.mjs';
+export { useAuditResultsStore, finishedWebExposure } from '../../src/stores/auditResultsStore';
+export { liveChildren, resetShellStub } from '../stubs/engine-host.mjs';
 
 /*
-  The four stores that had no tests. Bundled here because `reportStore` writes
+  The stores that had no tests. Bundled here because `reportStore` writes
   through `reportDB` to SQLite, and the interesting cases are the ones where that
   write fails.
 */
 export { useReportStore } from '../../src/stores/reportStore';
 export { usePassiveSigintStore } from '../../src/stores/passiveSigintStore';
-export { useStrikeStore } from '../../src/stores/strikeStore';
 export { useUIStore } from '../../src/stores/uiStore';

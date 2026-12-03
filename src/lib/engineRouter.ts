@@ -32,29 +32,25 @@
 import { engineIPC } from './ipc';
 import { createSession, saveHost, completeSession, updateSessionSubnet } from './intrusionDB';
 import { logGps, logAccessPoint, saveApLocation, recordWpsMeasurements } from './wardrivingDB';
-import { recordAuditEvent } from './scopeDB';
-import { pushScopeToEngine } from './scopeSync';
-import { recordEvidence, recordClient, upsertFindings } from './findingsDB';
+import { upsertFindings } from './findingsDB';
 import {
   assessAccessPoint,
   assessHost,
   assessServiceObservations,
   smbObservations,
-  dirbusterObservations,
-  hostOfUrl,
 } from './riskEngine';
 import { metresBetween, gpsStepFloorM } from './localization';
+import { isHighRiskAp } from './apRisk';
 import { useEngineStore } from '../stores/engineStore';
 import { useMissionStore } from '../stores/missionStore';
 import { useIntrusionStore } from '../stores/intrusionStore';
-import { useStrikeStore } from '../stores/strikeStore';
 import { useReportStore } from '../stores/reportStore';
 import type {
   EngineMessage,
-  ScopeStatus,
-  ScopeDenied,
   SimulationScenario,
   NetContext,
+  JoinResult,
+  JoinStage,
 } from '../types/engine';
 import { mapEngineStatus } from '../types/engine';
 import type { AccessPoint } from '../types/models';
@@ -150,22 +146,28 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     const ap = msg.data as unknown as AccessPoint;
     const mState = useMissionStore.getState();
     const isNew = !mState.accessPoints.has(ap.bssid);
-    
-    if (isNew) {
-      playSonarPing(ap.is_vulnerable || ap.encryption === 'OPEN');
-    }
-    
+
     addAccessPoint(ap);
+    // The merged record: the store keeps the better-informed rogue verdict and
+    // the fields an earlier sighting established. Assessing the raw event let a
+    // weaker later sighting downgrade a CONFIRMED rogue finding in the table.
+    const current = useMissionStore.getState().accessPoints.get(ap.bssid) ?? ap;
+
+    if (isNew) {
+      playSonarPing(isHighRiskAp(current, !!(current as any).simulated));
+    }
 
     if (mState.activeMission) {
       const engine = useEngineStore.getState();
       // Fix quality travels with the sighting so coverage reporting can later
       // distinguish an empty area from one surveyed on a poor fix.
-      logAccessPoint(mState.activeMission.id, ap, engine.latitude, engine.longitude, {
+      // The engine's own stamp, not the store's last fix: the engine sets it
+      // to null when there is no valid fix, and the store never clears.
+      logAccessPoint(mState.activeMission.id, ap, ap.latitude ?? null, ap.longitude ?? null, {
         hdop: engine.hdop, satellites: engine.satellites, speed: engine.speed,
       }).catch(err => console.error('[DB] logAP error:', err));
 
-      persistFindingsForAp(ap, mState.activeMission.id);
+      persistFindingsForAp(current, mState.activeMission.id);
     }
   });
 
@@ -176,32 +178,34 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     if (!Array.isArray(aps)) return;
 
     const mState = useMissionStore.getState();
-    const currentAPs = mState.accessPoints;
-    
+    const known = new Set(mState.accessPoints.keys());
+    // Merge first, then assess the merged records (see `ap_found`).
+    mState.addAccessPoints(aps);
+    const merged = useMissionStore.getState().accessPoints;
+
     let newApFound = false;
     let newHighRisk = false;
-    
+
     for (const ap of aps) {
-      if (!currentAPs.has(ap.bssid)) {
+      const current = merged.get(ap.bssid) ?? ap;
+      if (!known.has(ap.bssid)) {
         newApFound = true;
-        if (ap.is_vulnerable || ap.encryption === 'OPEN') newHighRisk = true;
+        if (isHighRiskAp(current, !!(current as any).simulated)) newHighRisk = true;
       }
-      
+
       if (mState.activeMission) {
         const engine = useEngineStore.getState();
-        logAccessPoint(mState.activeMission.id, ap, engine.latitude, engine.longitude, {
+        logAccessPoint(mState.activeMission.id, ap, ap.latitude ?? null, ap.longitude ?? null, {
           hdop: engine.hdop, satellites: engine.satellites, speed: engine.speed,
         }).catch(err => console.error('[DB] logAP batch error:', err));
 
-        persistFindingsForAp(ap, mState.activeMission.id);
+        persistFindingsForAp(current, mState.activeMission.id);
       }
     }
 
     if (newApFound) {
       playSonarPing(newHighRisk);
     }
-
-    mState.addAccessPoints(aps);
   });
 
   // --- Intrusion Events ---
@@ -421,48 +425,23 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
   });
 
   /**
-   * Directory-enumeration hits.
+   * Web exposure results, persisted from the completion event.
    *
-   * Batched per target rather than written per event: dirbuster emits one
-   * event per responding path and each `upsertFindings` is its own
-   * transaction, so a wordlist with a few hundred hits would otherwise be a
-   * few hundred fsyncs during the scan.
+   * Each finding arrives already proven by its content and graded per file, so
+   * one batch per (target, port) is written once the run finishes rather than a
+   * transaction per file.
    */
-  const dirbusterPending = new Map<string, { path?: string; status?: number; size?: number }[]>();
-  const unsubDirbusterFinding = engineIPC.on('dirbuster_finding', (msg) => {
+  const unsubWebExposureDone = engineIPC.on('web_exposure_completed', (msg) => {
     const d = msg.data as any;
-    // Keyed by the host, not by the full URL. The subject of a finding is the
-    // machine; the path is a detail of the observation. Keying by URL would
-    // make one web server appear as one host per responding path in every
-    // count the report prints.
-    const host = hostOfUrl(d?.url);
-    if (!host) return;
-    const bucket = dirbusterPending.get(host) ?? [];
-    bucket.push({ path: d?.path, status: d?.status, size: d?.size });
-    dirbusterPending.set(host, bucket);
-  });
-  const unsubDirbusterDone = engineIPC.on('dirbuster_completed', (msg) => {
-    const host = hostOfUrl((msg.data as any)?.target);
-    const sessionId = useIntrusionStore.getState().currentSessionId;
-    const flush = (subject: string, hits: { path?: string; status?: number; size?: number }[]) => {
-      try {
-        const findings = assessServiceObservations(subject, dirbusterObservations(hits));
-        if (findings.length) {
-          upsertFindings(findings, { session_id: sessionId ?? undefined })
-            .catch(err => console.error('[DB] upsertFindings(dirbuster) error:', err));
-        }
-      } catch (err) {
-        console.error('[Risk] dirbuster assessment failed:', err);
-      }
-    };
-    if (host && dirbusterPending.has(host)) {
-      flush(host, dirbusterPending.get(host)!);
-      dirbusterPending.delete(host);
-    } else {
-      // No matchable target on the completion event — flush everything rather
-      // than leaving observations stranded in a Map that dies with the app.
-      for (const [subject, hits] of dirbusterPending) flush(subject, hits);
-      dirbusterPending.clear();
+    const target = typeof d?.target === 'string' ? d.target : null;
+    if (!target || !Array.isArray(d?.findings) || d.findings.length === 0) return;
+    try {
+      const findings = assessServiceObservations(target, d.findings);
+      const sessionId = useIntrusionStore.getState().currentSessionId;
+      upsertFindings(findings, { session_id: sessionId ?? undefined })
+        .catch(err => console.error('[DB] upsertFindings(web_exposure) error:', err));
+    } catch (err) {
+      console.error('[Risk] web exposure assessment failed:', err);
     }
   });
 
@@ -475,47 +454,6 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     stopIntrusion();
   });
   // ------------------------
-
-  // --- STRIKE Events ---
-  const unsubStrikeStarted = engineIPC.on('strike_started', (msg) => {
-    const data = msg.data as any;
-    useStrikeStore.getState().startStrike(data.target_mac, data.gateway_bssid);
-  });
-
-  const unsubStrikeProgress = engineIPC.on('strike_progress', (msg) => {
-    const data = msg.data as any;
-    useStrikeStore.getState().updateStrike(data.target_mac, { packetsSent: data.packets_sent });
-  });
-
-  const unsubStrikeStopped = engineIPC.on('strike_stopped', (msg) => {
-    const data = msg.data as any;
-    // FAILED is honoured rather than folded into COMPLETED. A strike whose
-    // frames the interface refused used to finish as "COMPLETED" right after
-    // its own error event, so nothing downstream could tell a deauth that
-    // went out from one that never left the adapter.
-    const status = data.status === 'CEASED' ? 'CEASED'
-      : data.status === 'FAILED' ? 'ERROR'
-      : 'COMPLETED';
-    useStrikeStore.getState().updateStrike(data.target_mac, {
-      status,
-      packetsSent: data.packets_sent
-    });
-    if (data.status === 'FAILED') {
-      showEngineToast(
-        `Deauth against ${data.target_mac} transmitted nothing: ${data.error ?? 'the interface refused the frames'}.`,
-        'error', 9000
-      );
-    }
-  });
-
-  const unsubStrikeError = engineIPC.on('strike_error', (msg) => {
-    const data = msg.data as any;
-    console.error('[STRIKE ERROR]', data.message);
-    if (data.target_mac) {
-      useStrikeStore.getState().updateStrike(data.target_mac, { status: 'ERROR' });
-    }
-  });
-  // ---------------------
 
   const unsubGPS = engineIPC.on('gps_update', (msg: EngineMessage) => {
     const data = msg.data as any;
@@ -602,18 +540,9 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     useIntrusionStore.getState().reset();
   });
 
-  /**
-   * Everything the engine needs to be told about after a (re)start.
-   *
-   * Pushing the scope is the important part: the engine holds its own copy and
-   * denies everything when it has none, so a reconnect that skipped this would
-   * silently disarm every offensive module until the operator visited Settings.
-   */
+  /** Everything the engine needs to be asked after a (re)start. */
   const syncEngineState = () => {
     engineIPC.send('get_interfaces').catch(console.error);
-    engineIPC.send('get_wordlists').catch(console.error);
-    const config = useEngineStore.getState().config;
-    engineIPC.send('set_auto_attack', { enabled: config.enableAutoAttack }).catch(console.error);
     // Ask what this hardware can actually do, and how old the CVE data is.
     // Both answers gate what the UI should let the operator believe.
     // With the adapter named, so the raw-socket test answers about the interface
@@ -622,21 +551,10 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
       interface_name: useEngineStore.getState().config.interfaceName || null,
     }).catch(console.error);
     engineIPC.send('get_net_context').catch(console.error);
+    // Asked on every connect, so a temporary profile left by a session that
+    // ended mid-audit is offered for removal rather than forgotten in Windows.
+    engineIPC.send('list_audit_profiles').catch(console.error);
     engineIPC.send('get_cve_info').catch(console.error);
-    pushScopeToEngine()
-      .then(payload => {
-        if (!payload.engagement_name) {
-          showEngineToast(
-            'No active engagement scope — offensive modules are blocked. Define one in Settings.',
-            'warning',
-            8000
-          );
-        }
-      })
-      .catch(err => {
-        console.error('[SCOPE] push failed:', err);
-        showEngineToast(`Could not send engagement scope to engine: ${err}`, 'error', 10000);
-      });
   };
 
   const unsubReady = engineIPC.on('ready', (msg) => {
@@ -659,22 +577,6 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     syncEngineState();
   });
   
-  const unsubWordlists = engineIPC.on('wordlists_list', (msg: EngineMessage) => {
-    // Payload is now { wordlists, total }; the array and `lists` forms are
-    // accepted so a stale sidecar binary does not blank the picker.
-    const data = msg.data as any;
-    const lists = Array.isArray(data) ? data
-      : Array.isArray(data?.wordlists) ? data.wordlists
-      : Array.isArray(data?.lists) ? data.lists
-      : [];
-    useEngineStore.getState().setWordlists(lists);
-  });
-
-  const unsubWordlistError = engineIPC.on('wordlist_error', (msg: EngineMessage) => {
-    const data = msg.data as { name?: string; message: string };
-    showEngineToast(`WORDLIST${data.name ? ` [${data.name}]` : ''}: ${data.message}`, 'error');
-  });
-
   const unsubPing = engineIPC.on('pong', () => setConnected(true));
   const unsubDisc = engineIPC.on('disconnected', () => {
     setConnected(false);
@@ -801,94 +703,6 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     }));
   });
 
-  const unsubHashcatExported = engineIPC.on('hashcat_exported', (msg: EngineMessage) => {
-    const data = msg.data as { output_path: string; hash_count: number };
-    window.dispatchEvent(new CustomEvent('lockon:toast', {
-      detail: { message: `HASHCAT EXPORT: ${data.hash_count} hash(es) → ${data.output_path}`, type: 'success' }
-    }));
-    window.dispatchEvent(new CustomEvent('lockon:hashcat_exported', { detail: data }));
-  });
-
-  const unsubHashcatError = engineIPC.on('hashcat_export_error', (msg: EngineMessage) => {
-    const data = msg.data as { message: string };
-    window.dispatchEvent(new CustomEvent('lockon:toast', {
-      detail: { message: `HASHCAT ERROR: ${data.message}`, type: 'error' }
-    }));
-  });
-
-  const unsubPmkidCaptured = engineIPC.on('pmkid_captured', (msg: EngineMessage) => {
-    const data = msg.data as { bssid: string; ssid: string; pmkid: string; output_file: string };
-    window.dispatchEvent(new CustomEvent('lockon:toast', {
-      detail: { message: `⚡ PMKID CAPTURED: ${data.ssid || data.bssid} → ${data.output_file}`, type: 'success' }
-    }));
-    window.dispatchEvent(new CustomEvent('lockon:pmkid_captured', { detail: data }));
-  });
-
-  const unsubPmkidTimeout = engineIPC.on('pmkid_timeout', (msg: EngineMessage) => {
-    const data = msg.data as { bssid: string; message: string };
-    window.dispatchEvent(new CustomEvent('lockon:toast', {
-      detail: { message: `PMKID TIMEOUT: ${data.message}`, type: 'warning' }
-    }));
-  });
-
-  const unsubPmkidError = engineIPC.on('pmkid_error', (msg: EngineMessage) => {
-    const data = msg.data as { message: string };
-    window.dispatchEvent(new CustomEvent('lockon:toast', {
-      detail: { message: `PMKID ERROR: ${data.message}`, type: 'error' }
-    }));
-  });
-
-  const unsubAutoAttackStarted = engineIPC.on('auto_attack_started', (msg: EngineMessage) => {
-    const data = msg.data as { target_count: number };
-    window.dispatchEvent(new CustomEvent('lockon:toast', {
-      detail: { message: `⚡ AUTO-ATTACK: Engaging ${data.target_count} target(s)...`, type: 'warning' }
-    }));
-  });
-
-  const unsubAutoAttackComplete = engineIPC.on('auto_attack_complete', (msg: EngineMessage) => {
-    const data = msg.data as { targets_attempted: number; total_attacked: number };
-    window.dispatchEvent(new CustomEvent('lockon:toast', {
-      detail: { message: `AUTO-ATTACK COMPLETE: ${data.targets_attempted} attempted / ${data.total_attacked} total`, type: 'success' }
-    }));
-  });
-
-  const unsubAutoAttackError = engineIPC.on('auto_attack_error', (msg: EngineMessage) => {
-    const data = msg.data as { message: string };
-    showEngineToast(`AUTO-ATTACK ERROR: ${data.message}`, 'error');
-  });
-  // ---------------------------
-
-  // --- Engagement scope & audit trail ---
-  // The engine refuses any offensive command against a target outside the
-  // active engagement. A refusal must be loud: silently doing nothing is how
-  // an operator concludes the tool is broken and disables the safety.
-  const unsubScopeDenied = engineIPC.on('scope_denied', (msg: EngineMessage) => {
-    const data = msg.data as unknown as ScopeDenied;
-    showEngineToast(
-      `OUT OF SCOPE — ${data.command}${data.target ? ` on ${data.target}` : ''}: ${data.reason}`,
-      'warning',
-      8000
-    );
-  });
-
-  const unsubAuditEvent = engineIPC.on('audit_event', (msg: EngineMessage) => {
-    // The engine does not write to SQLite itself — the Tauri SQL plugin is the
-    // single writer — so it emits audit rows and we persist them here.
-    recordAuditEvent(msg.data as any)
-      .catch(err => console.error('[DB] recordAuditEvent error:', err));
-  });
-
-  const applyScope = (msg: EngineMessage) => {
-    useEngineStore.getState().setScope(msg.data as unknown as ScopeStatus);
-  };
-  const unsubScopeStatus = engineIPC.on('scope_status', applyScope);
-  const unsubScopeUpdated = engineIPC.on('scope_updated', applyScope);
-
-  const unsubScopeWarning = engineIPC.on('scope_warning', (msg: EngineMessage) => {
-    showEngineToast(`SCOPE: ${(msg.data as { message: string }).message}`, 'warning');
-  });
-  // --------------------------------------
-
   // --- Terminal events that used to strand the UI ---
   const unsubIntrusionError = engineIPC.on('intrusion_error', (msg: EngineMessage) => {
     const data = msg.data as { message: string };
@@ -937,46 +751,10 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     setConnError(`Engine failed to start: ${data.message}`);
   });
 
-  // Capture/PMKID/MITM cancellation and cleanup outcomes. The MITM one matters
-  // most: it reports whether the target's ARP table was actually restored.
-  const unsubCaptureAborted = engineIPC.on('capture_aborted', (msg: EngineMessage) => {
-    const data = msg.data as { bssid?: string; message: string };
-    showEngineToast(`CAPTURE CANCELLED${data.bssid ? ` [${data.bssid}]` : ''}: ${data.message}`, 'info');
-  });
-
-  const unsubPmkidAborted = engineIPC.on('pmkid_aborted', (msg: EngineMessage) => {
-    const data = msg.data as { bssid?: string; message: string };
-    showEngineToast(`PMKID CANCELLED${data.bssid ? ` [${data.bssid}]` : ''}: ${data.message}`, 'info');
-  });
-
-  // --- Evidence, clients, capability ---
   /**
-   * Captures are now written to a fixed evidence directory and hashed at the
-   * moment of writing. Registering them here is what turns a loose .pcap into
-   * an artifact a finding can cite and a holder can verify.
-   */
-  const unsubEvidence = engineIPC.on('evidence_recorded', (msg: EngineMessage) => {
-    const data = msg.data as any;
-    const mission = useMissionStore.getState().activeMission;
-    recordEvidence({ ...data, mission_id: data.mission_id ?? mission?.id ?? null })
-      .catch(err => console.error('[DB] recordEvidence error:', err));
-    if (data.error) {
-      showEngineToast(`Evidence saved but not hashed: ${data.error}`, 'warning');
-    }
-  });
-
-  const unsubClient = engineIPC.on('client_observed', (msg: EngineMessage) => {
-    const mission = useMissionStore.getState().activeMission;
-    recordClient(msg.data as any, mission?.id ?? null)
-      .catch(err => console.error('[DB] recordClient error:', err));
-  });
-
-  /**
-   * Hardware capability. Held in the store so the 802.11 controls can be
-   * disabled rather than letting the operator start a capture that cannot
-   * succeed — a null result there is indistinguishable from "the target is
-   * secure", which is the one way this tool can produce a confidently wrong
-   * report.
+   * Hardware capability. Held in the store so the capture-based controls can be
+   * disabled rather than letting the operator start a scan that cannot see
+   * anything — an empty result there is indistinguishable from a clean one.
    */
   const unsubCapabilities = engineIPC.on('capabilities', (msg: EngineMessage) => {
     const caps = msg.data as any;
@@ -984,7 +762,7 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     const blocked: string[] = caps?.unavailable_features || [];
     if (blocked.length) {
       showEngineToast(
-        `${blocked.length} 802.11 feature(s) unavailable on this hardware — see Settings for what and why.`,
+        `${blocked.length} capture feature(s) unavailable on this hardware — see Settings for what and why.`,
         'warning', 9000
       );
     }
@@ -996,9 +774,8 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     The engine's probe thread had no handler of its own, so a raise inside it
     killed the thread and no `capabilities` event was ever emitted. The gates
     then kept whatever they held before, which on first run is permissive —
-    exactly the wrong direction for a check whose purpose is to stop an operator
-    running a capture that cannot succeed and reading the empty result as
-    "the target is secure".
+    the wrong direction for a check whose purpose is to stop an empty capture
+    being read as a clean result.
   */
   const unsubCapabilitiesError = engineIPC.on('capabilities_error', (msg: EngineMessage) => {
     const d = msg.data as any;
@@ -1016,6 +793,59 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
    */
   const unsubNetContext = engineIPC.on('net_context', (msg: EngineMessage) => {
     useEngineStore.setState({ netContext: msg.data as unknown as NetContext });
+  });
+
+  /*
+    Joining the network to be audited. The state carries the result and never
+    the passphrase -- the request went straight to the engine.
+  */
+  const unsubJoinProgress = engineIPC.on('join_network_progress', (msg: EngineMessage) => {
+    const d = msg.data as { ssid?: string; stage?: string };
+    useEngineStore.setState(s => ({
+      join: { ...s.join, status: 'joining', ssid: d.ssid ?? s.join.ssid, stage: (d.stage as JoinStage) ?? null },
+    }));
+  });
+  const unsubJoinDone = engineIPC.on('join_network_completed', (msg: EngineMessage) => {
+    const result = msg.data as unknown as JoinResult;
+    useEngineStore.setState({
+      join: {
+        status: result.ok ? 'done' : 'failed', ssid: result.ssid, stage: null,
+        result, error: result.ok ? null : result.reason,
+      },
+    });
+    if (!result.ok) {
+      showEngineToast(`Could not join ${result.ssid}: ${result.reason ?? 'unknown reason'}`, 'error', 9000);
+    } else if (result.bssid_matches === false) {
+      showEngineToast(
+        `Joined ${result.ssid} through ${result.bssid_joined}, not the radio that was selected. `
+        + 'The audit covers the network; that specific access point was not the one joined.',
+        'warning', 12000,
+      );
+    } else {
+      showEngineToast(`Joined ${result.ssid}${result.ip ? ` as ${result.ip}` : ''}.`, 'success');
+    }
+    engineIPC.send('list_audit_profiles').catch(console.error);
+  });
+  const unsubJoinError = engineIPC.on('join_network_error', (msg: EngineMessage) => {
+    const d = msg.data as { ssid?: string | null; message?: string };
+    useEngineStore.setState(s => ({
+      join: { status: 'failed', ssid: d.ssid ?? s.join.ssid, stage: null, result: null, error: d.message ?? 'The join failed.' },
+    }));
+    showEngineToast(d.message ?? 'The join failed.', 'error', 9000);
+  });
+  const unsubForget = engineIPC.on('forget_network_completed', (msg: EngineMessage) => {
+    const d = msg.data as { profile_name?: string; ok?: boolean; message?: string | null };
+    if (d.ok) {
+      showEngineToast('Temporary Wi-Fi profile removed. Windows will rejoin its usual network.', 'success');
+      useEngineStore.setState({ join: { status: 'idle', ssid: null, stage: null, result: null, error: null } });
+    } else {
+      showEngineToast(d.message ?? 'The profile was not removed.', 'error', 9000);
+    }
+    engineIPC.send('list_audit_profiles').catch(console.error);
+  });
+  const unsubAuditProfiles = engineIPC.on('audit_profiles', (msg: EngineMessage) => {
+    const names = (msg.data as { profiles?: unknown }).profiles;
+    useEngineStore.setState({ auditProfiles: Array.isArray(names) ? names.filter((n): n is string => typeof n === 'string') : [] });
   });
 
   const unsubCveInfo = engineIPC.on('cve_info', (msg: EngineMessage) => {
@@ -1038,26 +868,11 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
   });
   // -------------------------------------
 
-  const unsubMitmCleanupFailed = engineIPC.on('mitm_cleanup_failed', (msg: EngineMessage) => {
-    const data = msg.data as { target: string; message: string };
-    showEngineToast(
-      `⚠ ARP NOT RESTORED on ${data.target} — the target's network state is still altered. ${data.message}`,
-      'error',
-      15000
-    );
-  });
-  // --------------------------------------------------
-
   // Poll for status
   const interval = setInterval(() => {
     if (engineIPC.connected) {
       engineIPC.send('ping').catch(() => {});
       engineIPC.send('get_status').catch(() => {});
-      
-      // Ensure wordlists are fetched if they were missed during startup
-      if (useEngineStore.getState().wordlists.length === 0) {
-        engineIPC.send('get_wordlists').catch(() => {});
-      }
     }
   }, 2000);
 
@@ -1076,14 +891,8 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     unsubIntrusionHost();
     unsubVulnScanPersist();
     unsubSmbPersist();
-    unsubDirbusterFinding();
-    unsubDirbusterDone();
+    unsubWebExposureDone();
     unsubIntrusionComplete();
-    unsubStrikeStarted();
-    unsubStrikeProgress();
-    unsubStrikeStopped();
-    unsubStrikeError();
-    unsubWordlists();
     unsubReady();
     unsubPing();
     unsubDisc();
@@ -1095,34 +904,20 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     unsubGprError();
     unsubWpsScanComplete();
     unsubWpsError();
-    unsubHashcatExported();
-    unsubHashcatError();
-    unsubPmkidCaptured();
-    unsubPmkidTimeout();
-    unsubPmkidError();
-    unsubAutoAttackStarted();
-    unsubAutoAttackComplete();
-    unsubAutoAttackError();
-    unsubWordlistError();
-    unsubScopeDenied();
-    unsubAuditEvent();
-    unsubScopeStatus();
-    unsubScopeUpdated();
-    unsubScopeWarning();
     unsubIntrusionError();
     unsubScanError();
     unsubGpsError();
     unsubScanStopped();
     unsubSpawnFailed();
-    unsubCaptureAborted();
-    unsubPmkidAborted();
-    unsubMitmCleanupFailed();
-    unsubEvidence();
-    unsubClient();
     unsubCapabilities();
     unsubCapabilitiesError();
     unsubCveInfo();
     unsubNetContext();
+    unsubJoinProgress();
+    unsubJoinDone();
+    unsubJoinError();
+    unsubForget();
+    unsubAuditProfiles();
     unsubSimulation();
     unsubEngineError();
     // The sidecar is deliberately NOT shut down here. It is an app-lifetime

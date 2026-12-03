@@ -31,20 +31,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   AMBIGUOUS_FLAG,
-  AUDIT_ROWS_IN_PDF,
   HEURISTIC_ONLY_INDICATOR,
   LOCATION_METHOD_LABEL,
   LOCATION_METHOD_NOTE,
   PATH_LOSS_EXPONENT,
   SEVERITY_RGB,
-  TARGET_KIND_LABEL,
-  TARGET_KIND_ORDER,
   apMirror,
   apsOf,
   ascii,
   assessReport,
   circlePolygon,
-  credentialsOf,
   dirbusterOf,
   errText,
   formatCoord,
@@ -57,7 +53,6 @@ import {
   locationMethodLabel,
   locationMethodNote,
   locationNotesOf,
-  maskSecret,
   medianOf,
   missionIdOf,
   positionCaveats,
@@ -90,32 +85,6 @@ const finding = (over = {}) => ({
   subject_type: 'AP', subject_id: 'AA:BB:CC:DD:EE:FF', category: 'encryption',
   title: 't', severity: 'LOW', risk_score: 20, confidence: 'CONFIRMED',
   rationale: 'r', methodology: 'm', fingerprint: 'f', ...over,
-});
-
-// ── Masking a recovered secret ──────────────────────────────────────────────
-
-test('a short secret reveals its length and nothing else', () => {
-  // First-and-last on a 2-character password is the whole password, which is why
-  // the threshold exists at all.
-  assert.equal(maskSecret('ab'), '** (len 2)');
-  assert.equal(maskSecret('abc'), '*** (len 3)');
-  assert.equal(maskSecret('abcd'), 'a**d (len 4)');
-});
-
-test('a long secret does not leak its length through the number of stars', () => {
-  // The star run is capped, so a 200-character passphrase and a 30-character one
-  // look the same in the middle. The true length is stated once, in words.
-  const long = maskSecret('x'.repeat(200));
-  assert.match(long, /^x\*{10}x \(len 200\)$/);
-});
-
-test('an empty secret is reported as empty, not as absent', () => {
-  // A blank service password is a real finding. This string is also why a locked
-  // vault row must read `password: null` and never `''` — `maskSecret(null)`
-  // would then state that a live account has a blank password.
-  for (const v of [null, undefined, '']) {
-    assert.equal(maskSecret(v), '(empty) (len 0)');
-  }
 });
 
 // ── Text that has to survive a PDF font and an XML parser ───────────────────
@@ -436,7 +405,6 @@ test('every archive that is not an INTRUSION sweep is a wireless survey', () => 
 test('the optional archive sections are absent rather than empty when unrecorded', () => {
   const bare = report({ type: 'INTRUSION' });
   assert.deepEqual(hostsOf(bare), []);
-  assert.deepEqual(credentialsOf(bare), []);
   assert.deepEqual(sweepScopesOf(bare), []);
   assert.deepEqual(serviceObservationsOf(bare), []);
   assert.equal(smbEnumOf(bare), null);
@@ -704,33 +672,37 @@ test('every severity level has a print colour', () => {
   }
 });
 
-test('every authorized-target kind in the order has a label', () => {
-  // A group rendered with no heading reads as an unexplained list of addresses
-  // in the authorization record.
-  for (const kind of TARGET_KIND_ORDER) {
-    assert.equal(typeof TARGET_KIND_LABEL[kind], 'string', `${kind} has no label`);
-  }
-});
-
-test('the audit row cap is a positive integer, because the page states the true total', () => {
-  assert.ok(Number.isInteger(AUDIT_ROWS_IN_PDF) && AUDIT_ROWS_IN_PDF > 0);
+test('the ambiguity flag is the word the report prints', () => {
   assert.equal(AMBIGUOUS_FLAG, 'AMBIGUOUS');
 });
 
 // ── Host input ─────────────────────────────────────────────────────────────
 
-test('a credential is matched to its host by IP, and absent otherwise', () => {
-  const creds = [{ target_ip: '10.0.0.5', username: 'root', password: 'x' }];
-  assert.deepEqual(toHostInput({ ip: '10.0.0.5' }, creds, false).default_creds,
-    { username: 'root', password: 'x' });
-  assert.equal(toHostInput({ ip: '10.0.0.9' }, creds, false).default_creds, undefined);
+test('the engine\'s list of accepted factory logins reaches the rule set', () => {
+  /*
+    The engine sends `default_creds` as a list, one entry per service that
+    accepted a factory login. The frontend read it as a single object, so
+    `default_creds.username` was undefined on the real payload and the finding
+    never reached the report.
+  */
+  const input = toHostInput({ ip: '10.0.0.5', default_creds: [
+    { username: 'admin', password: 'admin', port: 22, service: 'SSH' },
+    { username: 'root', password: '', port: 21, service: 'FTP' },
+  ] }, false);
+  assert.deepEqual(input.default_creds, [
+    { username: 'admin', password: 'admin', port: 22, service: 'SSH' },
+    { username: 'root', password: '', port: 21, service: 'FTP' },
+  ]);
 });
 
-test('a credential with no username is not a recovered credential', () => {
-  // The rule set scores `credentials.recovered` at 100 — the top of the scale.
-  // A row with a password and no account to use it on is not that finding.
-  const creds = [{ target_ip: '10.0.0.5', password: 'x' }];
-  assert.equal(toHostInput({ ip: '10.0.0.5' }, creds, false).default_creds, undefined);
+test('an archive written with the old single-object shape still reads', () => {
+  const input = toHostInput({ ip: '10.0.0.5', default_creds: { username: 'admin', password: 'admin' } }, false);
+  assert.deepEqual(input.default_creds, [{ username: 'admin', password: 'admin', port: undefined, service: undefined }]);
+});
+
+test('a host with no accepted login has no default credentials', () => {
+  assert.equal(toHostInput({ ip: '10.0.0.9' }, false).default_creds, undefined);
+  assert.equal(toHostInput({ ip: '10.0.0.9', default_creds: [] }, false).default_creds, undefined);
 });
 
 test('a port with no number is dropped rather than becoming port 0', () => {
@@ -739,39 +711,19 @@ test('a port with no number is dropped rather than becoming port 0', () => {
   const input = toHostInput({
     ip: '10.0.0.5',
     open_ports: [{ port: 22, service: 'ssh' }, { port: null }, { port: undefined }, null],
-  }, [], false);
+  }, false);
   assert.equal(input.open_ports.length, 1);
   assert.equal(input.open_ports[0].port, 22);
 });
 
 test('a host in a simulated archive is flagged even when the row is not', () => {
-  assert.equal(toHostInput({ ip: '10.0.0.5' }, [], true).simulated, true);
-  assert.equal(toHostInput({ ip: '10.0.0.5', simulated: true }, [], false).simulated, true);
-  assert.equal(toHostInput({ ip: '10.0.0.5' }, [], false).simulated, false);
+  assert.equal(toHostInput({ ip: '10.0.0.5' }, true).simulated, true);
+  assert.equal(toHostInput({ ip: '10.0.0.5', simulated: true }, false).simulated, true);
+  assert.equal(toHostInput({ ip: '10.0.0.5' }, false).simulated, false);
 });
 
-test("a credential the sweep itself demonstrated is not lost", () => {
-  /*
-    `engine/scanner/lan.py` runs a quick credential check during a DEEP sweep and
-    puts the result on the host as `default_creds`. This helper only read the
-    vault's credentials array, so that credential was dropped unless it also
-    happened to be in the snapshot — and `credentials.recovered` is the top of
-    the scale at 100. A demonstrated login is the strongest statement this tool
-    can make; it must not depend on which subsystem recorded it.
-  */
-  const input = toHostInput({ ip: '10.0.0.5', default_creds: { username: 'admin', password: 'admin' } }, [], false);
-  assert.deepEqual(input.default_creds, { username: 'admin', password: 'admin' });
-});
-
-test('the vault snapshot wins over the host record when both have one', () => {
-  // The snapshot is the durable record and may carry a later, better credential.
-  const creds = [{ target_ip: '10.0.0.5', username: 'root', password: 'toor' }];
-  const input = toHostInput({ ip: '10.0.0.5', default_creds: { username: 'admin' } }, creds, false);
-  assert.equal(input.default_creds.username, 'root');
-});
-
-test('a host-record credential with no username is not a recovered credential', () => {
-  const input = toHostInput({ ip: '10.0.0.5', default_creds: { password: 'x' } }, [], false);
+test('a host-record credential with no username is not a finding', () => {
+  const input = toHostInput({ ip: '10.0.0.5', default_creds: [{ password: 'x' }] }, false);
   assert.equal(input.default_creds, undefined);
 });
 

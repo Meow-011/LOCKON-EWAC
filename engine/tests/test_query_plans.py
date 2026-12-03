@@ -13,8 +13,8 @@ Six of the seven queries the application runs most were full table scans,
 measured with EXPLAIN QUERY PLAN against the real schema. Three separate causes:
 
   * `UPPER(col) = UPPER(?)` cannot use an ordinary index on `col`. Three
-    lookups do this — WPS measurement writes, evidence-by-BSSID and
-    clients-by-BSSID — defensively, because `access_points.bssid` is a
+    lookups did this — WPS measurement writes, evidence-by-BSSID and
+    clients-by-BSSID (the clients table was dropped in migration 020) — defensively, because `access_points.bssid` is a
     BINARY-collated TEXT PRIMARY KEY and nothing in the schema stops `AA:BB`
     and `aa:bb` being two different access points. Worse, two indexes existed
     *specifically* to serve those queries and could never be used by them, so
@@ -92,15 +92,6 @@ def test_evidence_by_bssid_uses_an_index():
     con.close()
 
 
-def test_clients_by_bssid_uses_an_index():
-    con = _db()
-    _assert_indexed(
-        con, "getClientsForBssid",
-        "SELECT * FROM clients WHERE UPPER(associated_bssid) = UPPER('AA:BB')",
-    )
-    con.close()
-
-
 def test_the_evidence_link_lookup_uses_an_index():
     # `linkEvidenceToFindings`, which runs once per distinct AP subject on every
     # assessment write.
@@ -174,7 +165,7 @@ def test_the_indexes_the_app_relies_on_are_present():
     names = {r[0] for r in con.execute(
         "SELECT name FROM sqlite_master WHERE type='index'")}
     for needed in ("idx_ap_bssid_upper", "idx_evidence_bssid_upper",
-                   "idx_clients_assoc_upper", "idx_findings_subject_upper",
+                   "idx_findings_subject_upper",
                    "idx_findings_subject_score", "idx_audit_scope",
                    "idx_scan_mission_bssid"):
         assert needed in names, f"{needed} is missing"

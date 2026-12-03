@@ -29,25 +29,23 @@
 ;
 ; ── What this installer does NOT do, deliberately ────────────────────────────
 ;
-; It does not download or silently install Npcap or hashcat. It detects them,
-; says what it found, and links to the source. That decision is worth stating
+; It does not download or silently install Npcap. It detects it, says what it
+; found, and links to the source. That decision is worth stating
 ; because "install everything for the user" sounds friendlier and is worse here:
 ;
 ;   * Npcap's free edition restricts redistribution, so bundling it is a licence
 ;     question rather than an engineering one.
-;   * hashcat is 379 MB — three times the whole application — for a feature most
-;     runs never touch.
 ;   * An installer that must reach the network to finish is an installer that
 ;     fails in the field, which is where this tool is used.
-;   * Silently installing a network driver and a password-cracking tool is the
-;     exact behaviour antivirus heuristics exist to stop.
+;   * Silently installing a network driver is the exact behaviour antivirus
+;     heuristics exist to stop.
 ;   * A hardcoded download URL rots. A link on a page the user reads does not.
 ;
 ; The application probes for all of this again at runtime (`engine/capability.py`)
 ; and reports what is missing, so installing Npcap tomorrow needs no reinstall.
 
 #define AppName        "LOCKON EWAC"
-#define AppVersion     "1.0.0"
+#define AppVersion     "2.0.0"
 #define AppPublisher   "LOCKON"
 #define AppExeName     "lockon-ewac.exe"
 #define SrcDir         "..\src-tauri\target\release"
@@ -64,7 +62,6 @@
 ; Sourcing the engine from its own build output makes that unrepresentable.
 #define EngineDir      "..\src-tauri\binaries\ewac-engine"
 #define EngineExe      "ewac-engine-x86_64-pc-windows-msvc.exe"
-#define WordlistDir    "..\src-tauri\binaries\wordlists"
 
 [Setup]
 ; Stable across versions: it is what Windows uses to recognise an upgrade
@@ -188,14 +185,6 @@ Source: "{#EngineDir}\_internal\*"; DestDir: "{app}\_internal"; Flags: ignorever
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
-; The wordlists that ship with the build. Read-only in practice: this directory
-; is under %ProgramFiles% on a per-machine install, so an ordinary operator
-; cannot write to it. That used to break the UI's upload button, which wrote
-; here; uploads now go to %LOCALAPPDATA%\LOCKON-EWAC\wordlists and the engine
-; reads both locations (`wordlists_path.wordlist_dirs()`). Replacing these on an
-; upgrade is therefore safe — nothing the operator added lives here.
-Source: "{#WordlistDir}\*"; DestDir: "{app}\wordlists"; Flags: ignoreversion recursesubdirs createallsubdirs
-
 [InstallDelete]
 ; Clear the engine's directory before writing the new one.
 ;
@@ -214,6 +203,8 @@ Source: "{#WordlistDir}\*"; DestDir: "{app}\wordlists"; Flags: ignoreversion rec
 ; it wholesale is safe and is the only way to guarantee the installed engine is
 ; the engine that was built.
 Type: filesandordirs; Name: "{app}\_internal"
+; v2.0 ships no wordlists. An upgrade from 1.x removes the ones it installed.
+Type: filesandordirs; Name: "{app}\wordlists"
 
 [UninstallDelete]
 ; An older build wrote the downloaded CVE snapshot beside the executable before
@@ -234,7 +225,7 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 ; elevated, and without this the app would inherit that token - so if the
 ; operator elevated with a *different* administrator account, the first run
 ; would resolve %LOCALAPPDATA% and %APPDATA% to that admin's profile and write
-; the survey database, the CVE snapshot and any uploaded wordlists there. The
+; the survey database and the CVE snapshot there. The
 ; operator would then open the app normally and find it empty, with their first
 ; session's data sitting in someone else's profile.
 Filename: "{app}\{#AppExeName}"; Description: "Launch {#AppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
@@ -327,66 +318,15 @@ end;
 
 function OfflineBasemapInstalled(): Boolean;
 begin
-  { Probed as-is, with the same caveat as the hashcat path below: a per-machine
-    install runs elevated, so this resolves the elevating account's profile rather
-    than the operator's, and the message says which path it examined. }
+  { Probed as-is: a per-machine install runs elevated, so this resolves the
+    elevating account's profile rather than the operator's, and the message says
+    which path it examined. }
   Result := FileExists(BasemapPath());
-end;
-
-function HashcatFound(out FoundAt: String): Boolean;
-var
-  Candidates: array[0..2] of String;
-  I: Integer;
-  ResultCode: Integer;
-begin
-  { The same three fallback paths `_HASHCAT_LOCATIONS` lists, plus PATH. If the
-    installer and the engine disagree about where to look, the installer's
-    verdict is worse than no verdict.
-
-    The third one is the hazard. On a per-machine install this wizard runs
-    elevated, so the USERPROFILE this wizard expands is the *administrator's*
-    profile -- while the
-    app is deliberately launched with `runasoriginaluser` and the engine will
-    probe the operator's `%USERPROFILE%\hashcat\`. The readiness page could
-    therefore report hashcat present or absent for a profile the application
-    never looks in, and the instructions below then tell the reader to install it
-    under `%USERPROFILE%`.
-
-    There is no reliable way to resolve the original user's profile from an
-    elevated Inno session, so the check does not pretend to: the per-user path is
-    probed as-is, and the message says which profile was examined. A wrong answer
-    stated plainly is recoverable; a wrong answer presented as the operator's is
-    not. }
-  Candidates[0] := 'C:\hashcat\hashcat.exe';
-  Candidates[1] := 'C:\Tools\hashcat\hashcat.exe';
-  Candidates[2] := ExpandConstant('{%USERPROFILE}') + '\hashcat\hashcat.exe';
-
-  for I := 0 to 2 do
-  begin
-    if FileExists(Candidates[I]) then
-    begin
-      FoundAt := Candidates[I];
-      Result := True;
-      Exit;
-    end;
-  end;
-
-  { On PATH: ask it, rather than guessing at a directory. }
-  if Exec(ExpandConstant('{cmd}'), '/C where hashcat > nul 2>&1', '',
-          SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0) then
-  begin
-    FoundAt := 'on PATH';
-    Result := True;
-    Exit;
-  end;
-
-  FoundAt := '';
-  Result := False;
 end;
 
 function BuildReadinessReport(): String;
 var
-  S, HashcatAt: String;
+  S: String;
 begin
   S := 'What LOCKON EWAC found on this machine.' + #13#10
      + 'Nothing here blocks the installation, and nothing is downloaded for you.' + #13#10 + #13#10;
@@ -403,7 +343,7 @@ begin
   { Npcap — everything that touches raw frames. }
   if NpcapInstalled() and NpcapServiceRegistered() then
     S := S + '[ OK ] Npcap' + #13#10
-           + 'Packet capture, passive SIGINT and countermeasures are available.' + #13#10 + #13#10
+           + 'Passive LAN discovery, the WPS scan and VLAN detection are available.' + #13#10 + #13#10
   else if NpcapInstalled() then
     S := S + '[ BROKEN ] Npcap driver present, service not registered' + #13#10
            + 'Reinstall Npcap. The files being there is not the same as it working.' + #13#10
@@ -411,25 +351,10 @@ begin
   else
     S := S + '[ MISSING ] Npcap' + #13#10
            + 'Wi-Fi scanning, GPS and reporting still work without it.' + #13#10
-           + 'Handshake capture, passive SIGINT, PMKID, deauth and MITM do not.' + #13#10
-           + 'Install it with "WinPcap API-compatible mode" checked.' + #13#10
+           + 'Passive LAN discovery, the WPS scan and VLAN detection do not.' + #13#10
+           + 'Install it with "Support raw 802.11 traffic" checked and' + #13#10
+           + '"Restrict ... to Administrators only" unchecked.' + #13#10
            + 'https://npcap.com' + #13#10 + #13#10;
-
-  { hashcat — the Decryptor only. }
-  if HashcatFound(HashcatAt) then
-    S := S + '[ OK ] hashcat (' + HashcatAt + ')' + #13#10
-           + 'The Decryptor can run.' + #13#10 + #13#10
-  else
-    S := S + '[ OPTIONAL ] hashcat not found' + #13#10
-           + 'Only the Decryptor needs it. Everything else is unaffected.' + #13#10
-           + 'Unpack the whole archive - not just the .exe, it loads its' + #13#10
-           + 'kernels from the files beside it - into one of:' + #13#10
-           + '  %USERPROFILE%\hashcat\   (no administrator rights needed)' + #13#10
-           + '  C:\hashcat\' + #13#10
-           + '  C:\Tools\hashcat\' + #13#10
-           + 'or put it on PATH. https://hashcat.net/hashcat/' + #13#10
-           + 'This wizard checked ' + ExpandConstant('{%USERPROFILE}') + ' for the first of those,' + #13#10
-           + 'which is the elevating account if you installed for all users.' + #13#10 + #13#10;
 
   { The offline basemap — geography when there is no network. }
   if OfflineBasemapInstalled() then
@@ -449,15 +374,10 @@ begin
            + 'which is the elevating account if you installed for all users.' + #13#10
            + 'The application reads the operator''s.' + #13#10 + #13#10;
 
-  { Elevation — two features, not the application. }
-  if IsAdminInstallMode() then
-    S := S + '[ NOTE ] Running elevated' + #13#10
-           + 'Deauthentication and MITM need this. Most work does not.' + #13#10
-  else
-    S := S + '[ NOTE ] Not running elevated' + #13#10
-           + 'Deauthentication and MITM will be unavailable until you run' + #13#10
-           + 'LOCKON EWAC as administrator. Scanning and reporting do not' + #13#10
-           + 'need it, and the app reports which features are unavailable.' + #13#10;
+  { Elevation — not needed. }
+  S := S + '[ NOTE ] Administrator rights are not required' + #13#10
+         + 'LOCKON EWAC runs as a normal user; the app reports any feature' + #13#10
+         + 'the hardware cannot support.' + #13#10;
 
   S := S + #13#10
      + 'All of this is checked again every time the engine starts, so anything'  + #13#10
@@ -582,8 +502,7 @@ end;
   Pascal comment ends at the first closing brace, so an Inno constant written
   inline here would terminate it early and the rest would be parsed as code.)
 
-    %APPDATA%\com.lockon.ewac\ewac.db   survey data, findings, the evidence
-                                        register and the credential vault
+    %APPDATA%\com.lockon.ewac\ewac.db   survey data and findings
     %APPDATA%\com.lockon.ewac\basemap.pmtiles  the offline basemap, if one was
                                         installed
 
@@ -595,10 +514,10 @@ end;
   its parent. It is inside it, so Yes below deletes it, and the prompt now says so:
   a city extract is a few megabytes but a planet is tens of gigabytes, and nobody
   should discover that after agreeing to something that did not mention it.
-    %LOCALAPPDATA%\LOCKON-EWAC\evidence the captured artifacts themselves
     %LOCALAPPDATA%\LOCKON-EWAC\data     the downloaded CVE snapshot
     %LOCALAPPDATA%\LOCKON-EWAC\logs     the engine log
-    %LOCALAPPDATA%\LOCKON-EWAC\wordlists wordlists the operator uploaded
+    %LOCALAPPDATA%\LOCKON-EWAC\evidence capture files written by 1.x, if any
+    %LOCALAPPDATA%\LOCKON-EWAC\wordlists wordlists uploaded under 1.x, if any
 
   The evidence directory was missing from this list and from the prompt, which
   is the one omission here that mattered: `DelTree` takes the parent, so saying
@@ -608,10 +527,10 @@ end;
   a machine on would reasonably have said Yes to that. `check:installer` now
   compares the prompt against the directories the engine actually writes to.
 
-  Keeping it is the right default - this tool produces evidence, and an
+  Keeping it is the right default - this tool produces reports, and an
   uninstall is not a request to destroy a survey. Keeping it *silently* is not:
-  the database holds recovered WPA passphrases, and somebody uninstalling before
-  handing the machine on needs to be told they are still there.
+  the database holds third-party network data, and somebody uninstalling before
+  handing the machine on needs to be told it is still there.
 
   Note the paths resolve for whoever runs the uninstaller. On a per-machine
   install removed by a different user, that user's data is what gets deleted, so
@@ -642,29 +561,27 @@ begin
     Exit;
 
   { Same reasoning as the install-time prompt, with the opposite default. A
-    silent uninstall keeps everything: deleting a survey, its evidence register
-    and a credential vault is not something to do on an unattended run that
-    nobody is watching, and keeping files is the recoverable mistake. }
+    silent uninstall keeps everything: deleting a survey is not something to do
+    on an unattended run that nobody is watching, and keeping files is the
+    recoverable mistake. }
   if UninstallSilent() then
     Exit;
 
   if MsgBox('LOCKON EWAC has been removed.' #13#10 #13#10
     + 'Your survey data has been left in place:' #13#10 #13#10
     + '    ' + AppDataDir + #13#10
-    + 'Access points, findings, the evidence register and the' #13#10
-    + 'credential vault - including any recovered passphrases -' #13#10
-    + 'and the offline basemap, if you installed one.' #13#10 #13#10
+    + 'Access points, hosts, findings and archived reports, and the' #13#10
+    + 'offline basemap, if you installed one.' #13#10 #13#10
     + '    ' + DataDir + #13#10
-    + '  \evidence   CAPTURED ARTIFACTS - the .pcap and handshake files' #13#10
-    + '              every SHA-256 in every report you issued refers to.' #13#10
     + '  \data       the downloaded CVE snapshot' #13#10
     + '  \logs       the engine log' #13#10
-    + '  \wordlists  wordlists you uploaded' #13#10 #13#10
+    + '  \evidence   capture files written by version 1.x, if any' #13#10
+    + '  \wordlists  wordlists uploaded under version 1.x, if any' #13#10 #13#10
     + 'This is kept on purpose: an uninstall is not a request to destroy a' #13#10
-    + 'survey, and these files are the evidence behind any report you issued.' #13#10 #13#10
+    + 'survey, and these files are the basis of any report you issued.' #13#10 #13#10
     + 'Delete all of it now?' #13#10 #13#10
     + 'Choose No to keep it. If you are passing this machine on, choose Yes -' #13#10
-    + 'the vault is encrypted, but the passphrases are still on this disk.',
+    + 'the database holds the networks and hosts you surveyed.',
     mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
   begin
     DelTree(DataDir, True, True, True);

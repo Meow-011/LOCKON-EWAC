@@ -35,7 +35,7 @@
  * than no figure, so the flag is set here and the result is checked before it is
  * handed back.
  */
-import maplibregl from 'maplibre-gl';
+import * as maplibregl from 'maplibre-gl';
 import { REPORT_MAP_STYLE, REPORT_MAP_OFFLINE_STYLE } from '../constants';
 import { severityRgb } from '../severityStyle';
 import { SEVERITY_LEVELS } from '../severityStyle';

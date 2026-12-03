@@ -31,7 +31,6 @@ import { DashboardPage } from './pages/DashboardPage';
 const IntrusionPage = lazy(() => import('./pages/IntrusionPage').then(m => ({ default: m.IntrusionPage })));
 const ReportsPage = lazy(() => import('./pages/ReportsPage').then(m => ({ default: m.ReportsPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
-const DecryptorPage = lazy(() => import('./pages/DecryptorPage').then(m => ({ default: m.DecryptorPage })));
 
 function ScreenLoading() {
   return (
@@ -54,7 +53,6 @@ function App() {
               so the chrome would blink on every move between tabs.
             */}
             <Route path="/intrusion" element={<Suspense fallback={<ScreenLoading />}><IntrusionPage /></Suspense>} />
-            <Route path="/decryptor" element={<Suspense fallback={<ScreenLoading />}><DecryptorPage /></Suspense>} />
             <Route path="/reports" element={<Suspense fallback={<ScreenLoading />}><ReportsPage /></Suspense>} />
             <Route path="/settings" element={<Suspense fallback={<ScreenLoading />}><SettingsPage /></Suspense>} />
           </Route>

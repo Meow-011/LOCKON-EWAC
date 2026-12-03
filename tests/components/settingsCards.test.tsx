@@ -1,32 +1,23 @@
 /**
- * Three Settings cards that have to say what state they are in.
+ * Settings cards that have to say what state they are in.
  *
  *     npm run test:components
  *
  * Why this exists.
- *
- * These were reported as looking wrong, and two of the three problems turned out
- * to be content rather than layout.
  *
  * The basemap card printed its coverage as `11.22, 43.75, 11.29, 43.79` — four
  * bare floats in the order PMTiles stores them, with nothing saying which was
  * which. The question that figure exists to answer is "does this cover where I
  * am working", and displayed that way it could not be read at all.
  *
- * The evidence card had no state until a verification run: a paragraph and a
- * button, beside two cards that each show their condition in a badge. "Until
- * this is run, the report can only state that an artifact was never re-checked"
- * reads as a warning about nothing when the register is empty and as a warning
- * about a great deal when it is not — and nothing on the card said which.
- *
- * So these tests are about what the cards claim, not about how they look. The
- * layout is a judgement; `0 artifacts` rendered as a warning is a defect.
+ * So these tests are about what the cards claim, not about how they look.
  */
-import { describe, expect, test, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, expect, test, beforeEach, vi } from 'vitest';
+import { render, screen, fireEvent, act } from '@testing-library/react';
 
 import { SettingsPage } from '../../src/pages/SettingsPage';
 import { engineIPC } from '../../src/lib/ipc';
+import { useEngineStore } from '../../src/stores/engineStore';
 import { whenSql, resetSqlStub } from './stubs/plugin-sql';
 import { whenInvoke } from './stubs/api-core';
 
@@ -37,16 +28,8 @@ function emit(event: string, data: Record<string, unknown>) {
   for (const h of [...(listeners.get(event) ?? [])]) h({ event, data, ts: 'test' });
 }
 
-/** The evidence register's four figures, as `getEvidenceSummary` reads them. */
-function scriptEvidence(row: Record<string, number>) {
-  whenSql({ match: 'FROM evidence_files', rows: [row] });
-}
-
 function scriptBaseline() {
   whenSql({ match: 'journal_mode', rows: [{ journal_mode: 'wal' }] });
-  whenSql({ match: 'engagement_scope', rows: [] });
-  whenSql({ match: 'scope_targets', rows: [] });
-  whenSql({ match: 'audit_log', rows: [] });
   whenSql({ match: 'antenna_benchmarks', rows: [] });
   whenSql({ match: 'SELECT', rows: [] });
   whenSql({ match: 'UPDATE', rows: [] });
@@ -58,81 +41,6 @@ function scriptBaseline() {
 beforeEach(() => {
   resetSqlStub();
   (engineIPC as unknown as { send: unknown }).send = async () => undefined;
-});
-
-describe('the evidence card', () => {
-  test('an empty register says so instead of warning about nothing', async () => {
-    /*
-      The card's standing sentence is "until this is run, the report can only
-      state that an artifact was never re-checked". With no artifacts that is
-      true and about nothing, and the operator had no way to tell it apart from
-      the case where it is about two hundred captures.
-    */
-    scriptEvidence({ total: 0, unhashed: 0, never_checked: 0, failed: 0 });
-    scriptBaseline();
-    render(<SettingsPage />);
-
-    expect(await screen.findByText('NO ARTIFACTS')).toBeTruthy();
-  });
-
-  test('artifacts that were never re-checked are counted in the badge', async () => {
-    scriptEvidence({ total: 12, unhashed: 0, never_checked: 12, failed: 0 });
-    scriptBaseline();
-    render(<SettingsPage />);
-
-    expect(await screen.findByText('12 NEVER RE-CHECKED')).toBeTruthy();
-  });
-
-  test('a failed verification outranks everything else in the badge', async () => {
-    // A mismatched digest means a finding rests on an artifact that no longer
-    // matches what was recorded. It is the one state that must not be summarised
-    // away behind a count of what is merely unchecked.
-    scriptEvidence({ total: 12, unhashed: 1, never_checked: 4, failed: 2 });
-    scriptBaseline();
-    render(<SettingsPage />);
-
-    expect(await screen.findByText('2 FAILED')).toBeTruthy();
-  });
-
-  test('a register with nothing outstanding reads as verified', async () => {
-    scriptEvidence({ total: 9, unhashed: 0, never_checked: 0, failed: 0 });
-    scriptBaseline();
-    render(<SettingsPage />);
-
-    expect(await screen.findByText('9 VERIFIED')).toBeTruthy();
-  });
-
-  test('unhashed artifacts are listed apart from unchecked ones', async () => {
-    /*
-      A file recorded without a digest can never be verified — there is nothing
-      to compare it against — so counting it as waiting for a run would promise
-      the operator that running one will clear it.
-    */
-    scriptEvidence({ total: 10, unhashed: 3, never_checked: 7, failed: 0 });
-    scriptBaseline();
-    render(<SettingsPage />);
-
-    /*
-      The claim is unchanged by the layout: unhashed is shown as its own thing,
-      not folded into the count of what is waiting for a run. It moved from a
-      labelled field to the row's facts when the three cards became one, and the
-      assertion follows what is rendered rather than where it used to be.
-    */
-    expect(await screen.findByText(/3 with no digest/i)).toBeTruthy();
-    // And the badge still counts only what a run can actually clear.
-    expect(screen.getByText('7 NEVER RE-CHECKED')).toBeTruthy();
-  });
-
-  test('a SUM over no rows does not render as null', async () => {
-    // SQLite's SUM returns NULL rather than 0 when nothing matches, which would
-    // put the word "null" on the card where a count belongs.
-    scriptEvidence({ total: 0, unhashed: null as unknown as number, never_checked: null as unknown as number, failed: null as unknown as number });
-    scriptBaseline();
-    render(<SettingsPage />);
-
-    expect(await screen.findByText('NO ARTIFACTS')).toBeTruthy();
-    expect(screen.queryByText(/null/i)).toBeNull();
-  });
 });
 
 describe('the basemap card', () => {
@@ -148,7 +56,6 @@ describe('the basemap card', () => {
       extent in kilometres, because "does this cover where I am working" is the
       only question the figure exists to answer.
     */
-    scriptEvidence({ total: 0, unhashed: 0, never_checked: 0, failed: 0 });
     scriptBaseline();
     whenInvoke('basemap_status', () => INSTALLED);
     render(<SettingsPage />);
@@ -157,5 +64,167 @@ describe('the basemap card', () => {
     // on the archive header, which this stub does not serve.
     expect(await screen.findByText(/Offline Basemap/i)).toBeTruthy();
     expect(screen.queryByText('11.22, 43.75, 11.29, 43.79')).toBeNull();
+  });
+});
+
+describe('the report card', () => {
+  test('PREPARED BY writes the name the cover prints, and says what an empty one means', async () => {
+    /*
+      `assemble.ts` reads `config.operatorName` for the cover and the export
+      record. Nothing set it before this field existed, so every report said
+      NOT RECORDED however carefully it was prepared.
+    */
+    scriptBaseline();
+    whenInvoke('basemap_status', () => ({ installed: false }));
+    useEngineStore.getState().setConfig({ operatorName: '' });
+    render(<SettingsPage />);
+
+    const field = await screen.findByTestId('operator-name') as HTMLInputElement;
+    fireEvent.change(field, { target: { value: 'IT Security, Head Office' } });
+    expect(useEngineStore.getState().config.operatorName).toBe('IT Security, Head Office');
+    expect(screen.getByText(/the cover says NOT RECORDED/)).toBeTruthy();
+  });
+});
+
+describe('the hardware readiness card', () => {
+  const caps = (wps: { ready: boolean; confirmed?: boolean }, unconfirmed: string[], unavailable: string[] = []) => ({
+    platform: 'Windows', elevated: false,
+    scapy: { available: true }, npcap: { available: true }, raw_socket: { available: true },
+    monitor_mode: { supported: null, determinable: false, note: 'cannot be confirmed' },
+    interfaces: [],
+    features: {
+      wifi_scan: { ready: true, confirmed: true, requires: 'a wireless adapter' },
+      passive_sigint: { ready: true, confirmed: true, requires: 'Npcap' },
+      wps_scan: { ...wps, requires: 'Npcap + monitor-mode adapter' },
+    },
+    unavailable_features: unavailable,
+    unconfirmed_features: unconfirmed,
+    summary: '',
+  });
+
+  test('a scan that can start but cannot be confirmed is not counted as available', async () => {
+    /*
+      The headline counted blocked features only, so a rig whose WPS scan could
+      see nothing -- monitor mode never confirmed -- read ALL AVAILABLE.
+    */
+    scriptBaseline();
+    whenInvoke('basemap_status', () => ({ installed: false }));
+    useEngineStore.setState({ capabilities: caps({ ready: true, confirmed: false }, ['wps_scan']) as any });
+    render(<SettingsPage />);
+
+    const headline = await screen.findByTestId('capability-headline');
+    expect(headline.textContent).toBe('1 UNCONFIRMED');
+    expect(screen.getAllByText('UNCONFIRMED')).toHaveLength(1);
+  });
+
+  test('only a fully confirmed probe says ALL AVAILABLE', async () => {
+    scriptBaseline();
+    whenInvoke('basemap_status', () => ({ installed: false }));
+    useEngineStore.setState({ capabilities: caps({ ready: true, confirmed: true }, []) as any });
+    render(<SettingsPage />);
+    expect((await screen.findByTestId('capability-headline')).textContent).toBe('ALL AVAILABLE');
+  });
+
+  test("a driver's own verdict is shown: its modes, and why the WPS scan is blocked", async () => {
+    // Monitor mode used to read "cannot be confirmed" for every adapter, even
+    // ones whose driver says plainly that it only does managed mode.
+    const reason = "This adapter's driver supports managed mode only, not monitor mode.";
+    scriptBaseline();
+    whenInvoke('basemap_status', () => ({ installed: false }));
+    const c: any = caps({ ready: false, confirmed: false }, [], ['wps_scan']);
+    c.monitor_mode = { supported: false, determinable: true, source: 'driver', modes: ['managed'], reason };
+    c.features.wps_scan.blocked_by = reason;
+    useEngineStore.setState({ capabilities: c });
+    render(<SettingsPage />);
+    expect((await screen.findByTestId('capability-headline')).textContent).toBe('1 BLOCKED');
+    expect(screen.getByText('driver reports: managed')).toBeTruthy();
+    expect(screen.getByText(new RegExp('managed mode only'))).toBeTruthy();
+  });
+
+  test('blocked outranks unconfirmed', async () => {
+    scriptBaseline();
+    whenInvoke('basemap_status', () => ({ installed: false }));
+    useEngineStore.setState({ capabilities: caps({ ready: false, confirmed: false }, [], ['wps_scan']) as any });
+    render(<SettingsPage />);
+    expect((await screen.findByTestId('capability-headline')).textContent).toBe('1 BLOCKED');
+  });
+});
+
+describe('the adapter selector', () => {
+  const sent: { cmd: string; data?: any }[] = [];
+  const stubSend = () => {
+    sent.length = 0;
+    (engineIPC as unknown as { send: unknown }).send = async (cmd: string, data?: unknown) => { sent.push({ cmd, data }); };
+  };
+
+  test('an unplugged saved adapter is shown as that, not as the first adapter in the list', async () => {
+    /*
+      React shows the first option when the value matches none, so the screen
+      named the built-in card while every check ran against the absent dongle --
+      PASSIVE SIGINT and WPS SCAN BLOCKED with no visible reason.
+    */
+    scriptBaseline();
+    whenInvoke('basemap_status', () => ({ installed: false }));
+    stubSend();
+    useEngineStore.setState(s => ({
+      wifiInterfaces: ['Intel(R) Wi-Fi 7 BE200 320MHz'],
+      config: { ...s.config, interfaceName: 'TP-Link Wireless MU-MIMO USB Adapter' },
+    }) as any);
+    render(<SettingsPage />);
+
+    const select = await screen.findByTestId('adapter-select') as HTMLSelectElement;
+    expect(select.value).toBe('TP-Link Wireless MU-MIMO USB Adapter');
+    expect(select.selectedOptions[0].textContent).toMatch(/NOT CONNECTED/);
+    expect(screen.getByTestId('adapter-missing').textContent).toMatch(/TP-Link Wireless MU-MIMO USB Adapter/);
+  });
+
+  test('choosing an adapter re-runs the readiness check for that adapter', async () => {
+    scriptBaseline();
+    whenInvoke('basemap_status', () => ({ installed: false }));
+    stubSend();
+    useEngineStore.setState(s => ({
+      connected: true,
+      wifiInterfaces: ['Intel(R) Wi-Fi 7 BE200 320MHz'],
+      config: { ...s.config, interfaceName: 'TP-Link Wireless MU-MIMO USB Adapter' },
+    }) as any);
+    render(<SettingsPage />);
+
+    const select = await screen.findByTestId('adapter-select');
+    fireEvent.change(select, { target: { value: 'Intel(R) Wi-Fi 7 BE200 320MHz' } });
+    const probes = sent.filter(c => c.cmd === 'check_capabilities');
+    expect(probes.at(-1)?.data).toEqual({ interface_name: 'Intel(R) Wi-Fi 7 BE200 320MHz' });
+    expect(useEngineStore.getState().config.interfaceName).toBe('Intel(R) Wi-Fi 7 BE200 320MHz');
+    expect(screen.queryByTestId('adapter-missing')).toBeNull();
+  });
+});
+
+describe('the hardware test terminal', () => {
+  test('incoming lines scroll the terminal, never the page', async () => {
+    /*
+      `scrollIntoView` on the last line scrolled every ancestor too, so each
+      diagnostic line yanked the whole Settings page back to the terminal.
+    */
+    scriptBaseline();
+    whenInvoke('basemap_status', () => ({ installed: false }));
+    (engineIPC as unknown as { send: unknown }).send = async () => undefined;
+    useEngineStore.setState({ connected: true } as any);
+    // jsdom has no scrollIntoView; define one so a call to it is caught.
+    const proto = Element.prototype as any;
+    const hadIt = 'scrollIntoView' in proto;
+    if (!hadIt) proto.scrollIntoView = () => {};
+    const spy = vi.spyOn(proto, 'scrollIntoView').mockImplementation(() => {});
+    try {
+      render(<SettingsPage />);
+      fireEvent.click(await screen.findByRole('button', { name: /TEST HARDWARE/i }));
+      act(() => {
+        for (let i = 0; i < 12; i++) emit('diagnostic_log', { message: `[GPS RAW] $GPGGA line ${i}` });
+      });
+      expect(await screen.findByText(/line 11/)).toBeTruthy();
+      expect(screen.getByTestId('diagnostic-log')).toBeTruthy();
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+      if (!hadIt) delete proto.scrollIntoView;
+    }
   });
 });

@@ -2,8 +2,8 @@
  * Bundle entry for the report-archive helpers.
  *
  * `archive.ts` cannot be handed to esbuild directly the way `csv.ts` and
- * `numbers.ts` are: it pulls in `maplibre-gl`'s stylesheet, the Tauri shell
- * plugin (through `engineIPC`) and the SQL plugin (through `scopeDB`). The npm
+ * `numbers.ts` are: it pulls in `maplibre-gl`'s stylesheet and the Tauri shell
+ * plugin (through `engineIPC`). The npm
  * script aliases those away; this file exists so the alias list has one entry
  * point to resolve.
  *

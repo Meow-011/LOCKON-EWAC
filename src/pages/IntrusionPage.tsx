@@ -1,23 +1,23 @@
-/** IntrusionPage — Active Network Reconnaissance */
+/** IntrusionPage — LAN audit */
 import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { severityClasses } from '../lib/severityStyle';
-import { assessHost, hostOfUrl, SEVERITY_ORDER } from '../lib/riskEngine';
+import { assessHost, SEVERITY_ORDER } from '../lib/riskEngine';
 import { toHostInput, worstOf } from '../lib/report/archive';
+import { defaultCredsOf } from '../lib/apRisk';
 import { useIntrusionStore, DiscoveredHost } from '../stores/intrusionStore';
-import { useStrikeStore } from '../stores/strikeStore';
 import { useReportStore } from '../stores/reportStore';
 import { useEngineStore } from '../stores/engineStore';
 import { engineIPC } from '../lib/ipc';
 import { ipInCidr } from '../lib/cidr';
+import { forgetProfile } from '../lib/joinNetwork';
+import { useAuditResultsStore, finishedWebExposure, type WebExposureRun, type VulnByTarget } from '../stores/auditResultsStore';
 import { getSessions, getSessionHosts, createSession, deleteSession, deleteAllSessions,
          getDeviceHistory, getDeviceAddressChanges, type ScanSession, type DeviceHistoryEntry } from '../lib/intrusionDB';
-import { countUnattributedCredentials, getCredentialsForArchive, saveCredential, VaultLockedError } from '../lib/credentialDB';
 import { ConfirmModal } from '../components/common/ConfirmModal';
 type FilterType = 'ALL' | 'WINDOWS' | 'LINUX/UNIX' | 'VULNERABLE';
 type ScanMode = 'QUICK' | 'DEEP' | 'STEALTH';
 
-import { VaultDrawer } from '../components/intrusion/VaultDrawer';
 import { TlsCertificatePanel } from '../components/intrusion/TlsCertificatePanel';
 import { PassiveSigintView } from '../components/intrusion/PassiveSigintView';
 
@@ -31,12 +31,12 @@ export function IntrusionPage() {
   const newDevices = useIntrusionStore(s => s.newDevices);
   const hosts = useIntrusionStore(s => s.hosts);
   const sweepScopes = useIntrusionStore(s => s.sweepScopes);
+  const sweepInterrupted = useIntrusionStore(s => s.interrupted);
   const startIntrusion = useIntrusionStore(s => s.startIntrusion);
   const stopIntrusion = useIntrusionStore(s => s.stopIntrusion);
   const smbTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const addReport = useReportStore(s => s.addReport);
-  const activeStrikes = useStrikeStore(s => s.activeStrikes);
 
   const [saving, setSaving] = useState(false);
   const [filterType, setFilterType] = useState<FilterType>('ALL');
@@ -84,49 +84,38 @@ export function IntrusionPage() {
     setTimeout(() => setToast(prev => ({ ...prev, show: false })), 3000);
   };
 
-  // STRIKE state
-  const [showStrikeConfirm, setShowStrikeConfirm] = useState(false);
-  const [strikeTarget, setStrikeTarget] = useState<DiscoveredHost | null>(null);
   const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
+  /** DEEP only, off by default: try a short list of factory logins per host. */
+  const [checkDefaultCreds, setCheckDefaultCreds] = useState(false);
 
-  // Scan History & Vault state
+  // Scan History state
   const [showHistory, setShowHistory] = useState(false);
   const [historySearch, setHistorySearch] = useState('');
-  const [showVault, setShowVault] = useState(false);
   const [sessions, setSessions] = useState<ScanSession[]>([]);
   const [viewMode, setViewMode] = useState<'ACTIVE' | 'PASSIVE'>('ACTIVE');
   const [selectedSession, setSelectedSession] = useState<any>(null);
   const [sessionHosts, setSessionHosts] = useState<any[]>([]);
+  /** The session whose hosts are being loaded; see the history click handler. */
+  const openingSessionRef = useRef<string | null>(null);
 
-  // Offense UI State
-  const [bruteForceState, setBruteForceState] = useState<'IDLE' | 'CRACKING' | 'SUCCESS'>('IDLE');
-  const [crackedCreds, setCrackedCreds] = useState<string | null>(null);
-  /** Set when a recovered credential could not be stored because the vault is locked. */
-  const [bruteforceVaultWarning, setBruteforceVaultWarning] = useState<string | null>(null);
-  const [bruteForceWord, setBruteForceWord] = useState<string>('');
-  const [selectedWordlist, setSelectedWordlist] = useState<string>('mirai-botnet-credentials.txt');
-  const [showBfConfig, setShowBfConfig] = useState(false);
-  const [bfTargetUser, setBfTargetUser] = useState("admin");
-  const [bfMode, setBfMode] = useState<'DICTIONARY' | 'SPRAY'>('DICTIONARY');
-
-  // DirBuster UI State
-  const [dirbusterState, setDirbusterState] = useState<'IDLE' | 'SCANNING' | 'SUCCESS'>('IDLE');
-  const [showDirbusterConfig, setShowDirbusterConfig] = useState(false);
-  const [dirbusterPath, setDirbusterPath] = useState<string>('');
-  const [dirbusterFindings, setDirbusterFindings] = useState<any[]>([]);
   /*
-    Whether the last enumeration exhausted its wordlist.
+    Web exposure check, per (host, port).
 
-    null until one finishes. It matters to the report: "no other paths respond"
-    is a statement about the server only if every path in the list was actually
-    requested. An operator who stopped the scan early has learned nothing about
-    the paths that were still queued, and the document must not imply otherwise.
+    Keyed so a result for one host is never shown under another's header, and so
+    each run's completeness travels with its findings into the archive.
   */
-  const [dirbusterComplete, setDirbusterComplete] = useState<boolean | null>(null);
+  /*
+    Every inspection result below starts from what was saved (see
+    auditResultsStore): they were plain component state, so a reload -- or just
+    switching to another page and back -- threw them all away.
+  */
+  const saved = useAuditResultsStore.getState();
+  const [webExposure, setWebExposure] = useState<Record<string, WebExposureRun>>(
+    () => finishedWebExposure(saved.webExposure));
 
   // SMB Enum State
-  const [smbEnumState, setSmbEnumState] = useState<'IDLE' | 'SCANNING' | 'SUCCESS'>('IDLE');
-  const [smbEnumFindings, setSmbEnumFindings] = useState<any | null>(null);
+  const [smbEnumState, setSmbEnumState] = useState<'IDLE' | 'SCANNING' | 'SUCCESS'>(() => saved.smb ? 'SUCCESS' : 'IDLE');
+  const [smbEnumFindings, setSmbEnumFindings] = useState<any | null>(() => saved.smb?.findings ?? null);
 
   /*
     Network segmentation state.
@@ -139,9 +128,9 @@ export function IntrusionPage() {
     the check pings a gateway per subnet and can run for a while; a spinner with
     no subject looks identical to one that has hung.
   */
-  const [vlanState, setVlanState] = useState<'IDLE' | 'SCANNING' | 'DONE'>('IDLE');
-  const [vlanReport, setVlanReport] = useState<any | null>(null);
-  const [vlanError, setVlanError] = useState<string | null>(null);
+  const [vlanState, setVlanState] = useState<'IDLE' | 'SCANNING' | 'DONE'>(() => saved.vlan ? 'DONE' : 'IDLE');
+  const [vlanReport, setVlanReport] = useState<any | null>(() => saved.vlan?.report ?? null);
+  const [vlanError, setVlanError] = useState<string | null>(() => saved.vlan?.error ?? null);
   const [vlanProgress, setVlanProgress] = useState<string | null>(null);
   /*
     Collapsed by default once a scan completes.
@@ -166,37 +155,12 @@ export function IntrusionPage() {
     because `ssl_scan_error` carries the reason and the panel has to say it. A
     TLS scan that fails silently reads as a host with nothing wrong on 443.
   */
-  const [sslScanState, setSslScanState] = useState<'IDLE' | 'SCANNING' | 'SUCCESS'>('IDLE');
-  const [sslScanReport, setSslScanReport] = useState<any | null>(null);
-  const [sslScanError, setSslScanError] = useState<string | null>(null);
+  const [sslScanState, setSslScanState] = useState<'IDLE' | 'SCANNING' | 'SUCCESS'>(() => saved.ssl ? 'SUCCESS' : 'IDLE');
+  const [sslScanReport, setSslScanReport] = useState<any | null>(() => saved.ssl?.report ?? null);
+  const [sslScanError, setSslScanError] = useState<string | null>(() => saved.ssl?.error ?? null);
 
-  // MITM State
-  const [mitmState, setMitmState] = useState<'IDLE' | 'SPOOFING' | 'ERROR'>('IDLE');
-  /*
-    The host the spoof was actually started against.
-
-    `mitmState` is one value for the whole page, but STOP INTERCEPT used to send
-    `selectedHost.ip` — whichever host happened to be selected when the button
-    was clicked. Start on A, close the drawer, select B, and the button still
-    read STOP INTERCEPT because the state is global; clicking it sent
-    `stop_mitm {target_ip: B}`, which the engine ignored because B was not in
-    `active_attacks`. No event came back, so the UI sat on SPOOFING forever and
-    A's ARP tables stayed poisoned with no way to restore them from the
-    interface — the MITM module's `stop_all` is not exposed as a command.
-
-    This is a third party's network left altered, so the target travels with the
-    attack rather than being read off the screen. `mitm_started` already carries
-    it; the listener simply threw it away.
-  */
-  const [mitmTarget, setMitmTarget] = useState<string | null>(null);
-  const [mitmPackets, setMitmPackets] = useState<any[]>([]);
-  const [showMitmDrawer, setShowMitmDrawer] = useState(false);
-  const [savePcap, setSavePcap] = useState(false);
-  const [mitmFilter, setMitmFilter] = useState<'ALL' | 'CREDENTIALS' | 'WEB' | 'DNS'>('ALL');
-
-  // VulnScan State
-  const [vulnScanState, setVulnScanState] = useState<'IDLE' | 'SCANNING' | 'SUCCESS'>('IDLE');
-  const [vulnScanFindings, setVulnScanFindings] = useState<any[]>([]);
+  const [vulnScanState, setVulnScanState] = useState<'IDLE' | 'SCANNING' | 'SUCCESS'>(() => saved.vuln ? 'SUCCESS' : 'IDLE');
+  const [vulnScanFindings, setVulnScanFindings] = useState<any[]>(() => saved.vuln?.findings ?? []);
   /**
    * Every service-inspection result this session, keyed by target.
    *
@@ -206,43 +170,28 @@ export function IntrusionPage() {
    * the report raised nothing for a host the operator had just watched come back
    * CRITICAL on screen.
    */
-  const [vulnScanByTarget, setVulnScanByTarget] = useState<Record<string, {
-    findings: any[];
-    ports_examined?: number[];
-    ports_without_a_check?: number[];
-    caveat?: string;
-    error?: string;
-    at: number;
-  }>>({});
+  const [vulnScanByTarget, setVulnScanByTarget] = useState<Record<string, VulnByTarget>>(() => saved.vulnByTarget ?? {});
 
   // Traceroute State
-  const [tracerouteState, setTracerouteState] = useState<'IDLE' | 'TRACING' | 'DONE'>('IDLE');
-  const [tracerouteHops, setTracerouteHops] = useState<any[]>([]);
+  const [tracerouteState, setTracerouteState] = useState<'IDLE' | 'TRACING' | 'DONE'>(() => saved.traceroute ? 'DONE' : 'IDLE');
+  const [tracerouteHops, setTracerouteHops] = useState<any[]>(() => saved.traceroute?.hops ?? []);
   /*
     Which host each on-screen deep-scan result came from.
 
-    The four completion listeners wrote their payload into flat state and the drawer
-    rendered it under whichever host was selected — so running ANALYZE VULNERABILITIES
-    on host A, closing the drawer and opening host B showed A's CRITICAL Redis finding
-    under the header "TARGET ACQUIRED <B>", with the button reading SCAN COMPLETED. Same
-    for SMB, dirbuster and traceroute. None of the per-host state was reset on selection
-    change either: the X resets only brute force, the backdrop only brute force and
-    traceroute.
-
-    The engine ships the subject in every one of these payloads specifically to prevent
-    this — `smb_enum.py` says so in a comment: "The payload names its own subject.
-    Without this the frontend had to guess the target from whichever host happened to be
-    selected when the result arrived, which mislabels the evidence." The listeners never
-    read it.
-
-    The archive path was always correct, because it takes the host from the payload. This
-    was a screen-only defect — but the screen is what the operator reads and writes down.
+    The completion listeners used to write their payload into flat state, so a
+    result for host A was rendered under host B's header after the selection
+    changed. The engine names its subject in every payload for exactly this
+    reason; results are shown only under the host that owns them. (Web exposure
+    results are keyed by host and port in their own map instead.)
   */
   const [resultOwner, setResultOwner] = useState<{
-    smb?: string; vuln?: string; dirbuster?: string; traceroute?: string; ssl?: string;
-  }>({});
+    smb?: string; vuln?: string; traceroute?: string; ssl?: string;
+  }>(() => ({
+    smb: saved.smb?.owner, vuln: saved.vuln?.owner,
+    traceroute: saved.traceroute?.owner, ssl: saved.ssl?.owner,
+  }));
   /** True when a deep-scan result on screen belongs to the host being shown. */
-  const ownsResult = (kind: 'smb' | 'vuln' | 'dirbuster' | 'traceroute' | 'ssl', ip?: string | null) => {
+  const ownsResult = (kind: 'smb' | 'vuln' | 'traceroute' | 'ssl', ip?: string | null) => {
     const owner = resultOwner[kind];
     // No recorded owner means the result predates this change or the engine sent
     // none; showing it is the previous behaviour and withholding it would hide a
@@ -250,15 +199,34 @@ export function IntrusionPage() {
     if (!owner || !ip) return true;
     return owner === ip;
   };
-  const [tracerouteAnalysis, setTracerouteAnalysis] = useState<any[]>([]);
+  const [tracerouteAnalysis, setTracerouteAnalysis] = useState<any[]>(() => saved.traceroute?.analysis ?? []);
   // Taken from the engine's own payload, not from the selected host: the path
   // in the archive must be labelled with the address it was actually traced to.
-  const [tracerouteTarget, setTracerouteTarget] = useState<string | null>(null);
+  const [tracerouteTarget, setTracerouteTarget] = useState<string | null>(() => saved.traceroute?.target ?? null);
+
+  /*
+    Written back whenever a result changes. A panel is kept only while it shows
+    a finished result: one still running, or one the operator dismissed, is
+    kept as not run.
+  */
+  useEffect(() => {
+    useAuditResultsStore.getState().save({
+      webExposure: finishedWebExposure(webExposure),
+      vulnByTarget: vulnScanByTarget,
+      smb: smbEnumState === 'SUCCESS' && smbEnumFindings ? { findings: smbEnumFindings, owner: resultOwner.smb } : null,
+      ssl: sslScanState === 'SUCCESS' && (sslScanReport || sslScanError)
+        ? { report: sslScanReport, error: sslScanError, owner: resultOwner.ssl } : null,
+      vuln: vulnScanState === 'SUCCESS' ? { findings: vulnScanFindings, owner: resultOwner.vuln } : null,
+      traceroute: tracerouteState === 'DONE'
+        ? { hops: tracerouteHops, analysis: tracerouteAnalysis, target: tracerouteTarget, owner: resultOwner.traceroute } : null,
+      vlan: vlanState === 'DONE' && (vlanReport || vlanError) ? { report: vlanReport, error: vlanError } : null,
+    });
+  }, [webExposure, vulnScanByTarget, smbEnumState, smbEnumFindings, sslScanState, sslScanReport, sslScanError,
+      vulnScanState, vulnScanFindings, tracerouteState, tracerouteHops, tracerouteAnalysis, tracerouteTarget,
+      vlanState, vlanReport, vlanError, resultOwner]);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [showActionPanel, setShowActionPanel] = useState(false);
 
-  const { wordlists, config } = useEngineStore();
-  const interfaceName = config.interfaceName;
 
   /*
     The associated SSID comes from the engine, not from a Rust command of our
@@ -285,6 +253,8 @@ export function IntrusionPage() {
     duplicate implementation along with all three faults.
   */
   const netContextSsid = useEngineStore(s => s.netContext?.ssid ?? null);
+  // Temporary profiles CONNECT & AUDIT left in Windows, as Windows reports them.
+  const auditProfiles = useEngineStore(s => s.auditProfiles);
   useEffect(() => {
     if (netContextSsid && netContextSsid !== activeSsid) {
       useIntrusionStore.setState({ activeSsid: netContextSsid });
@@ -302,18 +272,6 @@ export function IntrusionPage() {
   }, []);
 
   useEffect(() => {
-    if (wordlists.length > 0) {
-      if (bfMode === 'DICTIONARY') {
-        const dic = wordlists.find(w => w.name.includes('credential') || w.name.includes('botnet'));
-        setSelectedWordlist(dic ? dic.name : wordlists[0].name);
-      } else {
-        const spray = wordlists.find(w => w.name.includes('thai-common') || w.name.includes('default'));
-        setSelectedWordlist(spray ? spray.name : wordlists[0].name);
-      }
-    }
-  }, [bfMode, wordlists]);
-
-  useEffect(() => {
     if (subnets.length > 0 && !activeSubnet) {
       setActiveSubnet(subnets[0]);
     } else if (targetSubnet && !activeSubnet) {
@@ -321,103 +279,39 @@ export function IntrusionPage() {
     }
   }, [subnets, targetSubnet]);
 
-  // IPC Listeners for Bruteforce
+  // IPC listeners for the per-host inspections
   useEffect(() => {
-    const unsubBfStart = engineIPC.on('bruteforce_started', () => setBruteForceState('CRACKING'));
-    const unsubBfSuccess = engineIPC.on('bruteforce_success', (msg) => {
-      const data = msg.data as any;
-      setBruteForceState('SUCCESS');
-      setCrackedCreds(data.credentials);
-      // Persist it. A recovered credential that only lived in component state
-      // vanished on the next navigation, so the strongest finding an audit can
-      // produce — demonstrated access — never reached the vault or the report.
-      // The engine sends username/password as separate fields precisely so this
-      // does not have to split "user:pwd" and lose a password containing a colon.
-      if (data.username != null && data.password != null) {
-        /*
-          The session is stamped here, and that is load-bearing.
-
-          `getCredentialsForArchive` is scoped to one sweep's session, so a row
-          written without one matches no archive and the credential disappears from
-          every report. `sessionId` is the seventh, optional parameter of
-          `saveCredential`, both writers stopped at the sixth, and the scoping change
-          turned a cross-engagement leak into a silent loss of the strongest finding
-          this tool can make.
-        */
-        saveCredential(
-          data.target, data.port, data.service || 'unknown',
-          data.username, data.password, 'bruteforce',
-          useIntrusionStore.getState().currentSessionId ?? undefined
-        ).catch((err) => {
-          if (err instanceof VaultLockedError) {
-            setBruteforceVaultWarning(
-              `${data.credentials} worked on ${data.target}:${data.port} but was NOT stored — `
-              + 'the credential vault is locked. Unlock it in the vault drawer to record findings.'
-            );
-          } else {
-            console.error('[VAULT] failed to store brute-forced credential', err);
-          }
-        });
-      }
-    });
-    const unsubBfProgress = engineIPC.on('bruteforce_progress', (msg) => {
-      const data = msg.data as any;
-      setBruteForceWord(data.current_word);
-    });
-    /*
-      "Exhausted" is only a finding when the host judged the passwords.
-
-      The engine now reports how many of the attempts actually got a verdict. A run
-      where the host stopped answering -- fail2ban, MaxAuthTries, a host going down
-      -- used to end in exactly the same event as one where every password was
-      evaluated and rejected, and the operator had no way to tell them apart.
-    */
-    const unsubBfExhausted = engineIPC.on('bruteforce_exhausted', (msg) => {
+    const key = (d: any) => `${d?.target}:${d?.port}`;
+    const unsubWeStart = engineIPC.on('web_exposure_started', (msg) => {
       const d = msg.data as any;
-      setBruteForceState('IDLE');
-      if (d?.caveat) showToast(String(d.caveat), 'error');
+      setWebExposure(prev => ({ ...prev, [key(d)]: {
+        target: String(d.target), port: Number(d.port), state: 'SCANNING', findings: [],
+      } }));
     });
-    const unsubBfAborted = engineIPC.on('bruteforce_aborted', (msg) => {
+    const unsubWeFinding = engineIPC.on('web_exposure_finding', (msg) => {
       const d = msg.data as any;
-      setBruteForceState('IDLE');
-      showToast(String(d?.reason || 'The brute force was abandoned: the host stopped answering.'), 'error');
-    });
-    const unsubBfError = engineIPC.on('bruteforce_error', () => {
-      setBruteForceState('IDLE');
-    });
-
-    const unsubDbStart = engineIPC.on('dirbuster_started', () => {
-      setDirbusterState('SCANNING');
-      setDirbusterComplete(null);
-    });
-    const unsubDbFinding = engineIPC.on('dirbuster_finding', (msg) => {
-      setDirbusterFindings(prev => {
-        const next = [msg.data, ...prev];
-        return next.slice(0, 100);
+      setWebExposure(prev => {
+        const cur = prev[key(d)];
+        if (!cur) return prev;
+        return { ...prev, [key(d)]: { ...cur, findings: [...cur.findings, d] } };
       });
     });
-    const unsubDbProgress = engineIPC.on('dirbuster_progress', (msg: any) => {
-      setDirbusterPath(msg.data.current_path);
-    });
-    const unsubDbCompleted = engineIPC.on('dirbuster_completed', (msg) => {
+    const unsubWeDone = engineIPC.on('web_exposure_completed', (msg) => {
       const d = msg.data as any;
-      // `target` is the base URL the engine scanned; the host inside it is the
-      // subject, the same way `hostOfUrl` derives it for the archive.
-      const owner = hostOfUrl(String(d?.target ?? ''));
-      if (owner) setResultOwner(prev => ({ ...prev, dirbuster: owner }));
-      setDirbusterComplete(d?.complete === true);
-      setDirbusterState(prev => prev === 'SCANNING' ? 'SUCCESS' : prev);
-      /*
-        `complete` is now false when nothing answered, not just when the operator
-        stopped the run. Every request raising URLError — a closed or filtered port —
-        used to be swallowed by a bare `pass` and still reported the wordlist as
-        exhausted with no findings, which is the one reading that licenses "these
-        paths are not on this server".
-      */
-      if (d?.caveat) showToast(String(d.caveat), 'error');
+      setWebExposure(prev => ({ ...prev, [key(d)]: {
+        target: String(d.target), port: Number(d.port), state: 'DONE',
+        findings: Array.isArray(d.findings) ? d.findings : [],
+        complete: d.complete === true, caveat: d.caveat ?? null, catch_all: !!d.catch_all,
+        paths_attempted: d.paths_attempted, paths_answered: d.paths_answered,
+      } }));
     });
-    const unsubDbError = engineIPC.on('dirbuster_error', () => {
-      setDirbusterState('IDLE');
+    const unsubWeError = engineIPC.on('web_exposure_error', (msg) => {
+      const d = msg.data as any;
+      if (!d?.target || !d?.port) { showToast(String(d?.message ?? 'Web exposure check failed.'), 'error'); return; }
+      setWebExposure(prev => ({ ...prev, [key(d)]: {
+        target: String(d.target), port: Number(d.port), state: 'ERROR', findings: [],
+        message: String(d?.message ?? 'The check could not complete.'),
+      } }));
     });
 
     const unsubVlanStart = engineIPC.on('vlan_scan_started', (msg) => {
@@ -493,28 +387,6 @@ export function IntrusionPage() {
       setSmbEnumState('SUCCESS');
     });
 
-    const unsubMitmStart = engineIPC.on('mitm_started', (msg: any) => {
-      setMitmState('SPOOFING');
-      // Recorded from the payload, not from the selection, so STOP INTERCEPT
-      // reaches the host that is actually being spoofed.
-      const target = msg?.data?.target;
-      if (typeof target === 'string' && target) setMitmTarget(target);
-    });
-    // mitm_stopped now arrives only after the ARP restore has been attempted and
-    // reports whether it worked. A failed restore leaves the target's network
-    // state altered, so it must not read as a clean stop.
-    const unsubMitmStop = engineIPC.on('mitm_stopped', (msg: any) => {
-      const restored = msg?.data?.arp_restored !== false;
-      setMitmState(restored ? 'IDLE' : 'ERROR');
-      // Held on a failed restore: the target is still altered, and its address is
-      // the only thing that says which machine needs attention.
-      if (restored) setMitmTarget(null);
-    });
-    const unsubMitmError = engineIPC.on('mitm_error', () => setMitmState('ERROR'));
-    const unsubMitmPacket = engineIPC.on('mitm_packet', (msg) => {
-      setMitmPackets(prev => [msg.data, ...prev].slice(0, 100));
-    });
-
     const unsubVulnStart = engineIPC.on('vuln_scan_started', () => setVulnScanState('SCANNING'));
     const unsubVulnComplete = engineIPC.on('vuln_scan_completed', (msg) => {
       const d = msg.data as any;
@@ -575,17 +447,10 @@ export function IntrusionPage() {
     });
 
     return () => {
-      unsubBfStart();
-      unsubBfSuccess();
-      unsubBfProgress();
-      unsubBfExhausted();
-      unsubBfAborted();
-      unsubBfError();
-      unsubDbStart();
-      unsubDbFinding();
-      unsubDbProgress();
-      unsubDbCompleted();
-      unsubDbError();
+      unsubWeStart();
+      unsubWeFinding();
+      unsubWeDone();
+      unsubWeError();
       unsubVlanStart();
       unsubVlanDone();
       unsubSslDone();
@@ -593,10 +458,6 @@ export function IntrusionPage() {
       unsubSmbStart();
       unsubSmbError();
       unsubSmbCompleted();
-      unsubMitmStart();
-      unsubMitmStop();
-      unsubMitmError();
-      unsubMitmPacket();
       unsubVulnStart();
       unsubVulnComplete();
       unsubTraceHop();
@@ -616,13 +477,22 @@ export function IntrusionPage() {
     screen and absent from the report. MEDIUM was also drawn in purple
     (`neon-400`), outside the risk palette entirely.
 
-    Credentials are passed as an empty list on purpose: the vault's rows are
-    sealed while a sweep is running and decrypting them to colour a card is not a
-    trade worth making. A credential the sweep itself demonstrated still counts,
-    because the engine puts it on the host record as `default_creds` and
-    `toHostInput` reads it.
+    A factory login the sweep demonstrated is on the host record as
+    `default_creds`, which `toHostInput` reads.
   */
-  const hostFindings = (host: DiscoveredHost) => assessHost(toHostInput(host, [], false));
+  // Assessed once per host object, not once per call site per render: a card,
+  // its port badges, the filter and the two headline counts all ask, and the
+  // page re-renders on every host event during a sweep. Host records are
+  // replaced, never mutated, so object identity is a safe cache key.
+  const assessmentCache = useRef(new WeakMap<DiscoveredHost, ReturnType<typeof assessHost>>());
+  const hostFindings = (host: DiscoveredHost) => {
+    let findings = assessmentCache.current.get(host);
+    if (!findings) {
+      findings = assessHost(toHostInput(host, false));
+      assessmentCache.current.set(host, findings);
+    }
+    return findings;
+  };
 
   /** The rule set's worst severity for a host, or null when it raises nothing. */
   const hostSeverity = (host: DiscoveredHost) => {
@@ -703,6 +573,22 @@ export function IntrusionPage() {
 
   const executeSweep = async () => {
     setShowConfig(false);
+    /*
+      Per-host inspection results belong to the sweep they were run in. They
+      were left in place, so a new sweep's archive carried the previous sweep's
+      SMB, TLS, VLAN, web exposure, traceroute and vulnerability results.
+    */
+    setSmbEnumState('IDLE');
+    setSmbEnumFindings(null);
+    setSslScanReport(null);
+    setVlanReport(null);
+    setVulnScanFindings([]);
+    setVulnScanByTarget({});
+    setWebExposure({});
+    setTracerouteHops([]);
+    setTracerouteAnalysis([]);
+    setTracerouteTarget(null);
+    setResultOwner({});
     startIntrusion(undefined, scanMode);
 
     // Save new session to DB to satisfy foreign keys
@@ -718,9 +604,11 @@ export function IntrusionPage() {
       }
     }
 
-    // session_id travels with the command so every audit row the scope gate
-    // writes can be tied back to the sweep that triggered it.
-    engineIPC.send('start_intrusion', { scan_mode: scanMode, session_id: currentSessionId })
+    engineIPC.send('start_intrusion', {
+      scan_mode: scanMode,
+      session_id: currentSessionId,
+      check_default_credentials: scanMode === 'DEEP' && checkDefaultCreds,
+    })
       .catch(err => {
         console.error('[Intrusion] start failed:', err);
         stopIntrusion();
@@ -734,39 +622,6 @@ export function IntrusionPage() {
     if (hostList.length === 0) return;
 
     setSaving(true);
-
-    // Credentials go into the snapshot with their secrets still sealed.
-    // getAllCredentials() decrypts, and this used to write that result into
-    // intel_reports.raw_data as JSON — putting every recovered password back
-    // into the same database file in cleartext and undoing the vault entirely.
-    // Scoped to this sweep's session. Unscoped, the snapshot carried every
-    // credential ever recovered, and `toHostInput` attaches them by IP alone --
-    // so another engagement's 192.168.1.1 became a CONFIRMED finding here.
-    let creds: any[] = [];
-    try {
-      creds = await getCredentialsForArchive(
-        useIntrusionStore.getState().currentSessionId,
-      );
-      /*
-        Any credential the snapshot cannot carry is named, not dropped.
-
-        Rows with no `session_id` belong to no survey, so attaching them to this
-        archive would be the cross-engagement defect the scoping removed. Leaving them
-        out without saying so would be the opposite failure: an empty credentials
-        section reading as "nothing was recovered".
-      */
-      const unattributed = await countUnattributedCredentials();
-      if (unattributed > 0) {
-        showToast(
-          `${unattributed} credential(s) in the vault belong to no recorded sweep and are `
-          + 'NOT in this archive. They were recovered, but nothing ties them to a survey, '
-          + 'so this document cannot claim them.',
-          'error',
-        );
-      }
-    } catch (e) {
-      console.error("Failed to load credentials for report", e);
-    }
 
     const report = {
       id: `INT-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
@@ -782,17 +637,26 @@ export function IntrusionPage() {
           that the report's own findings table would not reproduce.
         */
         criticalNodes: Object.values(hosts)
-          .filter(h => worstOf(assessHost(toHostInput(h, creds, false))).severity === 'CRITICAL').length
+          .filter(h => worstOf(assessHost(toHostInput(h, false))).severity === 'CRITICAL').length
       },
       rawData: {
         subnet: targetSubnet,
+        // So a retest baseline taken from this archive is scoped to this sweep.
+        sessionId: useIntrusionStore.getState().currentSessionId ?? null,
         hosts: Object.values(hosts),
-        credentials: creds,
         // Service-inspection results, frozen into the archive so the report can
-        // raise them. Without this they existed only in component state and the
-        // PDF — which derives every finding from this blob — raised nothing for a
-        // host the operator had just seen come back CRITICAL.
-        serviceObservations: Object.entries(vulnScanByTarget).map(([target, v]) => ({ target, ...v })),
+        // raise them: the PDF derives every finding from this blob. Web exposure
+        // results travel the same way, one entry per (host, port) checked, with
+        // their completeness.
+        serviceObservations: [
+          ...Object.entries(vulnScanByTarget).map(([target, v]) => ({ target, ...v })),
+          ...Object.values(webExposure)
+            .filter(w => w.state === 'DONE')
+            .map(w => ({
+              target: w.target, source: 'web_exposure', port: w.port, findings: w.findings,
+              complete: w.complete, caveat: w.caveat ?? null,
+            })),
+        ],
         /*
           The other deep-inspection results, frozen into the archive.
 
@@ -823,9 +687,6 @@ export function IntrusionPage() {
         // on. The error case is not archived, for the same reason the TLS one
         // is not.
         segmentation: vlanError ? null : vlanReport,
-        dirbuster: dirbusterFindings.length
-          ? { hits: dirbusterFindings, complete: dirbusterComplete }
-          : null,
         traceroutePath: tracerouteAnalysis.length
           ? { target: tracerouteTarget, hops: tracerouteHops, analysis: tracerouteAnalysis }
           : null,
@@ -846,7 +707,7 @@ export function IntrusionPage() {
       callers honour that; this was not one of them. There was no `await` and no
       `.catch`, and the button flipped to ARCHIVED on a timer regardless, so a
       rejection became an unhandled promise in the console and the sweep was gone:
-      hosts, credentials, serviceObservations, smbEnum, dirbuster and sweepScopes.
+      hosts, serviceObservations, smbEnum and sweepScopes.
 
       SQLITE_BUSY while the sweep is still inserting hosts is the likely one, and a
       full disk is the other.
@@ -939,26 +800,7 @@ export function IntrusionPage() {
   const criticalHosts = subnetHosts.filter(h => hostSeverity(h) === 'CRITICAL').length;
   const totalPorts = subnetHosts.reduce((sum, h) => sum + h.open_ports.length, 0);
 
-  // Auto-detect gateway IP from discovered hosts
-  const gatewayIp = (() => {
-    // 1. Find host explicitly marked as gateway
-    const gwHost = subnetHosts.find(h => h.isGateway);
-    if (gwHost) return gwHost.ip;
-    // 2. Find host ending in .1 (most common gateway)
-    const dot1 = subnetHosts.find(h => h.ip.endsWith('.1'));
-    if (dot1) return dot1.ip;
-    // 3. Find host ending in .254
-    const dot254 = subnetHosts.find(h => h.ip.endsWith('.254'));
-    if (dot254) return dot254.ip;
-    // 4. Fallback to subnet-based calculation
-    if (activeSubnet) return activeSubnet.replace('.0/24', '.1');
-    return '192.168.1.1';
-  })();
 
-  const gatewayMac = (() => {
-    const gw = subnetHosts.find(h => h.ip === gatewayIp);
-    return gw?.mac || 'ff:ff:ff:ff:ff:ff';
-  })();
 
   return (
     <div className="h-full flex flex-col pt-2 pb-6 px-4 overflow-hidden select-none relative">
@@ -968,7 +810,7 @@ export function IntrusionPage() {
             <svg xmlns="http://www.w3.org/2000/svg" className="w-6 h-6 text-neon-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
             </svg>
-            INTRUSION / LAN RECON
+            LAN AUDIT
           </h2>
           <div className="flex gap-2 mt-2">
             <button
@@ -1012,6 +854,38 @@ export function IntrusionPage() {
               ))}
             </div>
           )}
+
+          {/* A reload restarts the engine, which stops a running sweep. What it
+              had found is kept, and said to be partial. */}
+          {sweepInterrupted && !isActive && (
+            <p data-testid="sweep-interrupted" className="mt-2 text-[10px] font-mono text-risk-high leading-relaxed max-w-xl">
+              The last sweep was cut short by a reload: the hosts below are what it had found by then.
+              Start the sweep again for a complete result.
+            </p>
+          )}
+
+          {/* The profile CONNECT & AUDIT added stays in Windows until removed
+              here, set to connect manually. Removing it is the "afterwards"
+              the join promised; Windows then rejoins its usual network. Not
+              during a sweep: it would drop the network being swept. */}
+          {auditProfiles && auditProfiles.length > 0 && (
+            <div data-testid="audit-profiles" className="flex flex-wrap items-center gap-2 mt-2 text-[10px] font-mono">
+              <span className="text-gray-500">TEMPORARY WI-FI PROFILE{auditProfiles.length > 1 ? 'S' : ''}:</span>
+              {auditProfiles.map(name => (
+                <span key={name} className="flex items-center gap-1 px-2 py-0.5 rounded border border-risk-high/40 bg-risk-high/10 text-risk-high">
+                  {name}
+                  <button
+                    onClick={() => forgetProfile(name).catch(console.error)}
+                    disabled={isActive}
+                    title={isActive ? 'Stop the sweep first: removing the profile leaves the network.' : 'Remove this profile. Windows then rejoins its usual network.'}
+                    className="ml-1 font-tactical tracking-wider underline hover:text-white disabled:opacity-40 disabled:no-underline"
+                  >
+                    FORGET
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
 
         <div className="flex gap-4 items-center">
@@ -1045,14 +919,6 @@ export function IntrusionPage() {
               >
                 <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
                 SCAN HISTORY
-              </button>
-
-              <button
-                onClick={() => setShowVault(true)}
-                className="px-4 py-2 rounded text-sm font-tactical uppercase tracking-wider transition-colors border flex items-center gap-2 bg-space-800 text-amber-400 border-amber-500/30 hover:bg-space-700 hover:text-amber-300"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M2 18v3c0 .6.4 1 1 1h4v-3h3v-3h2l1.4-1.4a6.5 6.5 0 1 0-4-4Z" /><circle cx="16.5" cy="7.5" r=".5" fill="currentColor" /></svg>
-                OPEN VAULT
               </button>
 
               {Object.values(hosts).length > 0 && (
@@ -1620,7 +1486,7 @@ export function IntrusionPage() {
                   )}
                 </div>
 
-                <div className="text-[10px] font-mono text-gray-500 mb-3 uppercase tracking-wider">Select Arsenal</div>
+                <div className="text-[10px] font-mono text-gray-500 mb-3 uppercase tracking-wider">Sweep Mode</div>
                 <div className="space-y-3">
                   <button
                     onClick={() => setScanMode('QUICK')}
@@ -1657,7 +1523,7 @@ export function IntrusionPage() {
                         <div className={`font-tactical tracking-wider ${scanMode === 'DEEP' ? 'text-white' : 'text-gray-300'}`}>DEEP SCAN</div>
                         <span className="text-[9px] font-mono text-gray-600 bg-space-950/50 px-1.5 py-0.5 rounded">43 PORTS</span>
                       </div>
-                      <div className="text-xs font-mono text-gray-500 mt-1">36 TCP + 7 UDP ports. Includes databases, APIs, AD/Kerberos, credential testing, and SSL analysis.</div>
+                      <div className="text-xs font-mono text-gray-500 mt-1">36 TCP + 7 UDP ports. Includes databases, APIs, AD/Kerberos, SNMP and SSL analysis. Default-credential check is optional, below.</div>
                     </div>
                   </button>
 
@@ -1678,17 +1544,37 @@ export function IntrusionPage() {
                         <div className="mt-2 space-y-1.5">
                           <div className="flex items-start gap-1.5 text-[10px] font-mono text-amber-400/80 bg-amber-500/5 border border-amber-500/15 rounded px-2 py-1.5">
                             <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3 shrink-0 mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                            <span>10× slower than Quick Sweep. Scans ports sequentially with random jitter to mimic organic traffic patterns.</span>
+                            <span>10× slower than Quick Sweep. Ports are probed one at a time with random gaps, so it tests whether your IDS/IPS notices a slow, spread-out sweep.</span>
                           </div>
                           <div className="flex items-start gap-1.5 text-[10px] font-mono text-gray-500 bg-space-950/50 border border-space-500/15 rounded px-2 py-1.5">
                             <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3 shrink-0 mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-                            <span>May detect fewer hosts than QUICK/DEEP. Use on networks with active IDS/IPS monitoring only.</span>
+                            <span>May find fewer hosts than QUICK/DEEP. Use it to check your own monitoring; compare what your IDS logged against this run.</span>
                           </div>
                         </div>
                       )}
                     </div>
                   </button>
                 </div>
+
+                {scanMode === 'DEEP' && (
+                  <label className="mt-4 flex items-start gap-3 p-3 rounded-lg bg-space-950/40 border border-space-500/15 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={checkDefaultCreds}
+                      onChange={e => setCheckDefaultCreds(e.target.checked)}
+                      className="mt-0.5 accent-amber-500"
+                      data-testid="default-creds-toggle"
+                    />
+                    <span>
+                      <span className="block text-[11px] font-tactical tracking-wider text-gray-200">CHECK DEFAULT CREDENTIALS</span>
+                      <span className="block text-[10px] font-mono text-gray-500 mt-0.5 leading-relaxed">
+                        Tries a short list of factory logins (admin/admin, root/root …) on SSH, FTP and
+                        HTTP Basic auth. These are real login attempts: they appear in device logs and
+                        can trip a lockout policy. Off by default.
+                      </span>
+                    </span>
+                  </label>
+                )}
 
                 {/* Estimated Time Indicator */}
                 <div className="mt-4 p-3 rounded-lg bg-space-950/40 border border-space-500/15 flex items-center justify-between">
@@ -1718,7 +1604,7 @@ export function IntrusionPage() {
                   onClick={executeSweep}
                   className="px-6 py-2 bg-neon-600 hover:bg-neon-500 text-white text-xs font-tactical tracking-wider rounded transition-colors"
                 >
-                  ENGAGE TARGET
+                  START SWEEP
                 </button>
               </div>
             </motion.div>
@@ -1734,7 +1620,7 @@ export function IntrusionPage() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              onClick={() => { setSelectedHostIp(null); setBruteForceState('IDLE'); setCrackedCreds(null); setTracerouteState('IDLE'); setTracerouteHops([]); setTracerouteAnalysis([]); setTracerouteTarget(null); }}
+              onClick={() => { setSelectedHostIp(null); setTracerouteState('IDLE'); setTracerouteHops([]); setTracerouteAnalysis([]); setTracerouteTarget(null); }}
               className="fixed inset-0 z-[100] bg-space-950/60 backdrop-blur-sm"
             />
             <motion.div
@@ -1746,11 +1632,11 @@ export function IntrusionPage() {
             >
               <div className="p-6 border-b border-space-500/20 bg-space-950/50 flex justify-between items-start">
                 <div>
-                  <div className="text-[10px] font-mono text-neon-500 mb-1">TARGET ACQUIRED</div>
+                  <div className="text-[10px] font-mono text-neon-500 mb-1">HOST DETAIL</div>
                   <h2 className="text-2xl font-mono font-bold text-white tracking-wider">{selectedHost.ip}</h2>
                   <p className="text-sm font-tactical text-gray-400 mt-1">{selectedHost.hostname}</p>
                 </div>
-                <button onClick={() => { setSelectedHostIp(null); setBruteForceState('IDLE'); setCrackedCreds(null); }} className="p-2 text-gray-500 hover:text-white bg-space-800 border border-space-500/20 hover:border-space-500/50 rounded transition-colors">
+                <button onClick={() => { setSelectedHostIp(null); }} className="p-2 text-gray-500 hover:text-white bg-space-800 border border-space-500/20 hover:border-space-500/50 rounded transition-colors">
                   <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                 </button>
               </div>
@@ -1988,16 +1874,23 @@ export function IntrusionPage() {
                 )}
 
                 {/* Advanced Intel Blocks */}
-                {(selectedHost.default_creds || selectedHost.ssl_cert || selectedHost.snmp_communities) && (
+                {(defaultCredsOf(selectedHost).length > 0 || selectedHost.ssl_cert || selectedHost.snmp_communities) && (
                   <div className="space-y-4">
-                    {selectedHost.default_creds && (
-                      <div className="bg-risk-critical/10 border border-risk-critical/30 rounded-lg p-4">
+                    {defaultCredsOf(selectedHost).length > 0 && (
+                      <div className="bg-risk-critical/10 border border-risk-critical/30 rounded-lg p-4" data-testid="default-creds">
                         <h4 className="text-[10px] font-tactical text-risk-critical tracking-wider mb-2 flex items-center gap-2">
                           <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"></path></svg>
-                          DEFAULT CREDENTIALS FOUND
+                          FACTORY DEFAULT LOGIN ACCEPTED
                         </h4>
-                        <div className="text-sm font-mono text-white">
-                          {selectedHost.default_creds.username}:{selectedHost.default_creds.password || '(empty)'}
+                        <div className="space-y-1">
+                          {defaultCredsOf(selectedHost).map((c, i) => (
+                            <div key={i} className="text-sm font-mono text-white">
+                              {c.service ?? 'service'}{c.port ? ` :${c.port}` : ''} — {c.username}:{c.password || '(empty)'}
+                            </div>
+                          ))}
+                        </div>
+                        <div className="text-[10px] font-mono text-gray-400 mt-2">
+                          Change the default password (or disable the account) on this device.
                         </div>
                       </div>
                     )}
@@ -2085,7 +1978,7 @@ export function IntrusionPage() {
                 >
                   <span className="flex items-center gap-2">
                     <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4 text-neon-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
-                    OFFENSIVE MODULES & ACTIONS
+                    INSPECTION & ACTIONS
                   </span>
                   <svg xmlns="http://www.w3.org/2000/svg" className={`w-4 h-4 transition-transform duration-300 ${showActionPanel ? 'rotate-180 text-neon-400' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
                 </button>
@@ -2099,80 +1992,6 @@ export function IntrusionPage() {
                       className="overflow-hidden"
                     >
                       <div className="p-4 pt-0 space-y-2">
-                        {/* STRIKE: DISCONNECT button */}
-                {selectedHost.mac && (() => {
-                  const strike = selectedHost.mac ? activeStrikes[selectedHost.mac.toLowerCase()] : null;
-                  const isStriking = strike?.status === 'ACTIVE';
-                  return (
-                    <button
-                      onClick={() => {
-                        if (isStriking) {
-                          engineIPC.send('stop_strike', { target_mac: selectedHost.mac?.toLowerCase() }).catch(console.error);
-                        } else {
-                          setStrikeTarget(selectedHost);
-                          setShowStrikeConfirm(true);
-                        }
-                      }}
-                      className={`w-full py-3 text-xs font-tactical tracking-widest rounded transition-all border flex items-center justify-center gap-2 ${isStriking
-                        ? 'bg-risk-critical/20 hover:bg-risk-critical/30 text-risk-critical border-risk-critical/50 animate-pulse'
-                        : 'bg-red-900/20 hover:bg-red-900/40 text-red-400 border-red-500/30 hover:border-red-500/60'
-                        }`}
-                    >
-                      {isStriking ? (
-                        <>
-                          <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
-                          CEASE FIRE — {strike?.packetsSent || 0} PACKETS SENT
-                        </>
-                      ) : (
-                        <>
-                          <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path><line x1="12" y1="2" x2="12" y2="12"></line></svg>
-                          DISCONNECT TARGET
-                        </>
-                      )}
-                    </button>
-                  );
-                })()}
-
-                {/* MITM Button */}
-                <button
-                  onClick={() => {
-                    if (mitmState === 'SPOOFING') {
-                      // The host the spoof was started against, never the one
-                      // currently selected. See `mitmTarget`.
-                      engineIPC.send('stop_mitm', {
-                        target_ip: mitmTarget ?? selectedHost.ip,
-                      }).catch(console.error);
-                    } else {
-                      setMitmPackets([]);
-                      setShowMitmDrawer(true);
-                    }
-                  }}
-                  className={`w-full py-3 text-xs font-tactical tracking-widest rounded transition-all border flex items-center justify-center gap-2 ${mitmState === 'SPOOFING'
-                    ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-400 border-amber-500/50 animate-pulse'
-                    : 'bg-space-800 hover:bg-space-700 text-gray-300 border-space-500/30'
-                    }`}
-                >
-                  {mitmState === 'SPOOFING' ? (
-                    <>
-                      <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
-                      {/*
-                        Named when it is not the host on screen. The button is
-                        global, so without this the operator reads "STOP
-                        INTERCEPT" under B's header and has no way to tell that
-                        the machine being spoofed is A.
-                      */}
-                      {mitmTarget && mitmTarget !== selectedHost.ip
-                        ? `STOP INTERCEPT ON ${mitmTarget}`
-                        : 'STOP INTERCEPT'}
-                    </>
-                  ) : (
-                    <>
-                      <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M2 12h10M12 2v20M22 12h-10" /></svg>
-                      INTERCEPT TRAFFIC (MITM)
-                    </>
-                  )}
-                </button>
-
                 {/* VULN SCAN BUTTON */}
                 <button
                   onClick={() => {
@@ -2261,272 +2080,69 @@ export function IntrusionPage() {
                   )}
                 </button>
 
-                {/* BRUTE-FORCE BUTTON */}
-                {selectedHost.open_ports.some(p => [21, 22, 80, 443].includes(p.port)) && (
-                  <>
-                    {bruteForceState === 'IDLE' && (
-                      <div className="space-y-3">
-                        {!showBfConfig ? (
+                {/* WEB EXPOSURE CHECK — one button per web port, results beneath. */}
+                {selectedHost.open_ports
+                  .filter(p => [80, 443, 3000, 5000, 8000, 8008, 8080, 8443, 8888, 9090, 9443].includes(p.port))
+                  .map(p => {
+                    const run = webExposure[`${selectedHost.ip}:${p.port}`];
+                    return (
+                      <div key={`we-${p.port}`} className="space-y-2" data-testid={`web-exposure-${p.port}`}>
+                        {run?.state === 'SCANNING' ? (
                           <button
-                            onClick={() => setShowBfConfig(true)}
-                            className="w-full py-3 bg-risk-critical/10 hover:bg-risk-critical text-risk-critical hover:text-white text-xs font-tactical tracking-widest rounded transition-all border border-risk-critical/50 flex items-center justify-center gap-2"
+                            onClick={() => engineIPC.send('stop_web_exposure', { target_ip: selectedHost.ip }).catch(console.error)}
+                            className="w-full py-3 bg-neon-500/10 text-neon-400 text-xs font-tactical tracking-widest rounded border border-neon-500/50 flex items-center justify-center gap-2"
                           >
-                            <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4" /></svg>
-                            CONFIGURE BRUTE-FORCE
+                            <svg className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" /></svg>
+                            CHECKING PORT {p.port}… (CLICK TO STOP)
                           </button>
                         ) : (
-                          <div className="bg-space-950 border border-risk-critical/30 rounded-lg p-3 space-y-3">
-                            <div className="flex justify-between items-center mb-1">
-                              <span className="text-[10px] font-tactical text-risk-critical tracking-wider">ATTACK VECTOR</span>
-                              <button onClick={() => setShowBfConfig(false)} className="text-gray-500 hover:text-white">
-                                <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                              </button>
-                            </div>
-
-                            <div className="flex bg-space-900 rounded p-1">
-                              <button
-                                onClick={() => setBfMode('DICTIONARY')}
-                                className={`flex-1 py-1.5 text-[10px] font-mono rounded ${bfMode === 'DICTIONARY' ? 'bg-risk-critical text-white' : 'text-gray-500 hover:text-gray-300'}`}
-                              >
-                                DICTIONARY (USER:PASS)
-                              </button>
-                              <button
-                                onClick={() => setBfMode('SPRAY')}
-                                className={`flex-1 py-1.5 text-[10px] font-mono rounded ${bfMode === 'SPRAY' ? 'bg-risk-critical text-white' : 'text-gray-500 hover:text-gray-300'}`}
-                              >
-                                PASSWORD SPRAY
-                              </button>
-                            </div>
-
-                            {bfMode === 'SPRAY' && (
-                              <div>
-                                <label className="block text-[10px] font-mono text-gray-500 mb-1">TARGET USERNAME</label>
-                                <input
-                                  type="text"
-                                  value={bfTargetUser}
-                                  onChange={e => setBfTargetUser(e.target.value)}
-                                  className="w-full bg-space-900 border border-space-500/30 text-white text-xs font-mono p-2 rounded focus:outline-none focus:border-risk-critical/50"
-                                  placeholder="admin, root, user..."
-                                />
-                              </div>
-                            )}
-
-                            <div>
-                              <label className="block text-[10px] font-mono text-gray-500 mb-1">SELECT WORDLIST</label>
-                              <select
-                                value={selectedWordlist}
-                                onChange={(e) => setSelectedWordlist(e.target.value)}
-                                className="w-full bg-space-900 border border-space-500/30 text-gray-300 text-xs font-mono p-2 rounded focus:outline-none focus:border-risk-critical/50 cursor-pointer"
-                              >
-                                {wordlists.length === 0 && <option value="" disabled>No wordlists available</option>}
-                                {bfMode === 'DICTIONARY' ? (
-                                  <>
-                                    {wordlists.filter(w => w.name.includes('credential') || w.name.includes('botnet') || w.name.includes('cirt-default-passwords')).map(w => (
-                                      <option key={w.name} value={w.name}>{w.name.replace('.txt', '')}</option>
-                                    ))}
-                                    {/* Fallback if list empty after filter */}
-                                    {wordlists.filter(w => w.name.includes('credential') || w.name.includes('botnet')).length === 0 && wordlists.map(w => (
-                                      <option key={w.name} value={w.name}>{w.name.replace('.txt', '')}</option>
-                                    ))}
-                                  </>
-                                ) : (
-                                  <>
-                                    {wordlists.map(w => (
-                                      <option key={w.name} value={w.name}>{w.name.replace('.txt', '')} ({(w.size / 1024).toFixed(0)}KB)</option>
-                                    ))}
-                                  </>
-                                )}
-                              </select>
-                            </div>
-
-                            <button
-                              onClick={() => {
-                                setBruteForceState('CRACKING');
-                                setShowBfConfig(false);
-                                const bfPort = selectedHost.open_ports.find(p => [21, 22, 80, 443].includes(p.port));
-                                if (bfPort) {
-                                  let svc = 'http';
-                                  if (bfPort.port === 22) svc = 'ssh';
-                                  if (bfPort.port === 21) svc = 'ftp';
-
-                                  engineIPC.send('start_bruteforce', {
-                                    target_ip: selectedHost.ip,
-                                    port: bfPort.port,
-                                    service_type: svc,
-                                    wordlist_name: selectedWordlist,
-                                    target_user: bfMode === 'SPRAY' ? bfTargetUser : undefined
-                                  }).catch(console.error);
-                                }
-                              }}
-                              className="w-full mt-2 py-2.5 bg-risk-critical hover:bg-red-500 text-white text-xs font-tactical tracking-widest rounded transition-all"
-                            >
-                              FIRE PAYLOAD
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {bruteForceState === 'CRACKING' && (
-                      <div className="w-full flex flex-col items-center justify-center gap-2 bg-space-900 border border-risk-critical/50 py-3 rounded text-sm overflow-hidden relative">
-                        <button
-                          onClick={() => {
-                            const bfPort = selectedHost.open_ports.find(p => [21, 22, 80, 443].includes(p.port));
-                            if (bfPort) {
-                              engineIPC.send('stop_bruteforce', { target_ip: selectedHost.ip, port: bfPort.port }).catch(console.error);
-                              setBruteForceState('IDLE');
-                            }
-                          }}
-                          className="absolute top-2 right-2 p-1 text-gray-500 hover:text-white transition-colors rounded hover:bg-space-800"
-                          title="Abort Attack"
-                        >
-                          <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                        </button>
-                        <svg className="w-6 h-6 text-risk-critical animate-spin shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                          <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" />
-                        </svg>
-                        <div className="flex flex-col items-center max-w-full px-2">
-                          <span className="text-risk-critical font-mono text-xs animate-pulse">BRUTE-FORCING CREDENTIALS...</span>
-                          <span className="text-gray-500 font-mono text-[10px] truncate max-w-full opacity-80 mt-1">TRYING: {bruteForceWord}</span>
-                        </div>
-                      </div>
-                    )}
-
-                    {bruteForceState === 'SUCCESS' && (
-                      <div className="w-full flex flex-col items-center justify-center gap-2 bg-signal-strong/20 border border-signal-strong/50 py-2 rounded text-sm">
-                        <span className="text-signal-strong font-tactical tracking-widest text-[10px]">COMPROMISED (SECLISTS)</span>
-                        <span className="text-white font-mono text-lg">{crackedCreds}</span>
-                      </div>
-                    )}
-
-                    {/*
-                      A credential that worked but was not recorded is a finding
-                      on its way to being lost, so say it here rather than only
-                      in the console.
-                    */}
-                    {bruteforceVaultWarning && (
-                      <div className="w-full mt-2 p-2 rounded border border-amber-500/50 bg-amber-500/10">
-                        <div className="text-[9px] font-tactical tracking-widest text-amber-400 mb-0.5">NOT STORED</div>
-                        <div className="text-[10px] font-mono text-amber-200 leading-relaxed">{bruteforceVaultWarning}</div>
-                      </div>
-                    )}
-                  </>
-                )}
-
-                {/* WEB DIRBUSTER BUTTON */}
-                {selectedHost.open_ports.some(p => [80, 443, 8080, 8443].includes(p.port)) && (
-                  <>
-                    {dirbusterState === 'IDLE' && (
-                      <div className="space-y-3">
-                        {!showDirbusterConfig ? (
                           <button
-                            onClick={() => setShowDirbusterConfig(true)}
+                            onClick={() => {
+                              engineIPC.send('start_web_exposure', { target_ip: selectedHost.ip, port: p.port })
+                                .catch(err => showToast(`Could not start the web exposure check: ${err}`, 'error'));
+                            }}
                             className="w-full py-3 bg-neon-500/10 hover:bg-neon-500 text-neon-400 hover:text-space-950 text-xs font-tactical tracking-widest rounded transition-all border border-neon-500/50 flex items-center justify-center gap-2"
                           >
-                            <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4" /></svg>
-                            WEB DIRECTORY ENUMERATION
+                            <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><circle cx="11.5" cy="14.5" r="2.5"/><path d="M13.3 16.3 15 18"/></svg>
+                            {run?.state === 'DONE' ? 'RE-CHECK' : 'CHECK'} WEB EXPOSURE — PORT {p.port}
                           </button>
-                        ) : (
-                          <div className="bg-space-950 border border-neon-500/30 rounded-lg p-3 space-y-3">
-                            <div className="flex justify-between items-center mb-1">
-                              <span className="text-[10px] font-tactical text-neon-400 tracking-wider">DIRBUSTER TARGET</span>
-                              <button onClick={() => setShowDirbusterConfig(false)} className="text-gray-500 hover:text-white">
-                                <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                              </button>
-                            </div>
-
-                            <div>
-                              <label className="block text-[10px] font-mono text-gray-500 mb-1">SELECT WORDLIST</label>
-                              <select
-                                value={selectedWordlist}
-                                onChange={(e) => setSelectedWordlist(e.target.value)}
-                                className="w-full bg-space-900 border border-space-500/30 text-gray-300 text-xs font-mono p-2 rounded focus:outline-none focus:border-neon-500/50 cursor-pointer"
-                              >
-                                {wordlists.map(w => (
-                                  <option key={w.name} value={w.name}>{w.name.replace('.txt', '')} ({(w.size / 1024).toFixed(0)}KB)</option>
-                                ))}
-                              </select>
-                            </div>
-
-                            <button
-                              onClick={() => {
-                                setDirbusterState('SCANNING');
-                                setDirbusterFindings([]);
-                                setDirbusterComplete(null);
-                                setShowDirbusterConfig(false);
-                                const dbPort = selectedHost.open_ports.find(p => [80, 443, 8080, 8443].includes(p.port));
-                                if (dbPort) {
-                                  setResultOwner(prev => ({ ...prev, dirbuster: selectedHost.ip }));
-                                  engineIPC.send('start_dirbuster', {
-                                    target_ip: selectedHost.ip,
-                                    port: dbPort.port,
-                                    is_https: [443, 8443].includes(dbPort.port),
-                                    wordlist_name: selectedWordlist,
-                                    threads: 10
-                                  }).catch(console.error);
-                                }
-                              }}
-                              className="w-full mt-2 py-2.5 bg-neon-600 hover:bg-neon-500 text-white text-xs font-tactical tracking-widest rounded transition-all"
-                            >
-                              START ENUMERATION
-                            </button>
-                          </div>
                         )}
-                      </div>
-                    )}
-
-                    {dirbusterState === 'SCANNING' && (
-                      <div className="w-full flex flex-col gap-2 bg-space-900 border border-neon-500/50 p-3 rounded text-sm relative">
-                        <button
-                          onClick={() => {
-                            engineIPC.send('stop_dirbuster').catch(console.error);
-                            setDirbusterState('IDLE');
-                          }}
-                          className="absolute top-2 right-2 p-1 text-gray-500 hover:text-white transition-colors rounded hover:bg-space-800"
-                        >
-                          <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                        </button>
-                        <div className="flex items-center gap-2">
-                          <svg className="w-4 h-4 text-neon-500 animate-spin shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" /></svg>
-                          <span className="text-neon-400 font-mono text-xs">CRAWLING... {dirbusterPath}</span>
-                        </div>
-                        {dirbusterFindings.length > 0 && (
-                          <div className="mt-2 space-y-1 max-h-32 overflow-y-auto no-scrollbar border-t border-space-500/20 pt-2">
-                            {dirbusterFindings.map((f, i) => (
-                              <div key={i} className="flex justify-between items-center text-[10px] font-mono">
-                                <span className={f.status === 200 ? 'text-signal-strong' : f.status === 403 ? 'text-risk-high' : 'text-amber-400'}>
-                                  [{f.status}] /{f.path}
-                                </span>
-                                <span className="text-gray-500">{(f.size / 1024).toFixed(1)} KB</span>
+                        {run?.state === 'ERROR' && (
+                          <div className="text-[10px] font-mono text-risk-high">{run.message}</div>
+                        )}
+                        {run?.state === 'DONE' && (
+                          <div className="w-full flex flex-col gap-2 bg-space-950 border border-neon-500/30 p-3 rounded text-sm">
+                            <div className="flex justify-between items-center border-b border-space-500/20 pb-2">
+                              <span className="text-neon-400 font-tactical tracking-widest text-[10px]">
+                                {run.findings.length ? `${run.findings.length} EXPOSED FILE(S)` : 'NOTHING EXPOSED'}
+                              </span>
+                              <span className="text-gray-500 font-mono text-[10px]">
+                                {run.paths_answered ?? 0}/{run.paths_attempted ?? 0} PATHS ANSWERED
+                              </span>
+                            </div>
+                            {run.findings.map((f: any, i: number) => (
+                              <div key={i} className="text-[10px] font-mono leading-relaxed">
+                                <div className="flex justify-between gap-2">
+                                  <span className="text-gray-200 break-all">{f.path}</span>
+                                  <span className={severityClasses(f.severity).text}>{f.severity}</span>
+                                </div>
+                                <div className="text-gray-500">{f.evidence}</div>
+                                <div className="text-gray-600">{f.remediation}</div>
                               </div>
                             ))}
+                            {!run.complete && (
+                              <div className="text-[10px] font-mono text-amber-400/90">
+                                Incomplete: absence of a finding here does not mean the files are not there.
+                              </div>
+                            )}
+                            {run.caveat && (
+                              <div className="text-[10px] font-mono text-gray-500">{run.caveat}</div>
+                            )}
                           </div>
                         )}
                       </div>
-                    )}
-
-                    {dirbusterState === 'SUCCESS' && ownsResult('dirbuster', selectedHost.ip) && (
-                      <div className="w-full flex flex-col gap-2 bg-space-950 border border-neon-500/30 p-3 rounded text-sm">
-                        <div className="flex justify-between items-center border-b border-space-500/20 pb-2">
-                          <span className="text-neon-400 font-tactical tracking-widest text-[10px]">ENUMERATION COMPLETE</span>
-                          <span className="text-gray-400 font-mono text-[10px]">{dirbusterFindings.length} FOUND</span>
-                        </div>
-                        <div className="space-y-1 max-h-40 overflow-y-auto no-scrollbar pt-2">
-                          {dirbusterFindings.map((f, i) => (
-                            <div key={i} className="flex justify-between items-center text-[10px] font-mono">
-                              <span className={f.status === 200 ? 'text-signal-strong' : f.status === 403 ? 'text-risk-high' : 'text-amber-400'}>
-                                [{f.status}] /{f.path}
-                              </span>
-                              <a href={f.url} target="_blank" rel="noreferrer" className="text-neon-500 hover:text-white flex items-center gap-1">
-                                OPEN <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /><polyline points="15 3 21 3 21 9" /><line x1="10" y1="14" x2="21" y2="3" /></svg>
-                              </a>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </>
-                )}
+                    );
+                  })}
 
                 {/* ───────────────────────── TLS INSPECTION ─────────────────────────
                     `start_deep_ssl_scan` reached nothing before this. The engine
@@ -2841,28 +2457,6 @@ export function IntrusionPage() {
 
                 <button
                   onClick={async () => {
-                    // Sealed, not decrypted — a node report is written into the
-                    // same database as the vault, so embedding cleartext here
-                    // would undo the encryption just as the full archive did.
-                    let creds: any[] = [];
-                    try {
-                      const all = await getCredentialsForArchive(
-                        useIntrusionStore.getState().currentSessionId,
-                      );
-                      creds = all.filter(c => c.target_ip === selectedHost.ip);
-                    } catch (e) {
-                      // Was `catch (e) { }`. A locked vault is the common case
-                      // here and it was swallowed, so the node report shipped
-                      // `credentials: []` -- indistinguishable from a host where
-                      // nothing was recovered.
-                      console.error('[Intrusion] credentials for node report:', e);
-                      showToast(
-                        'Node report written without credentials: the vault could not be read. ' +
-                        'This is not the same as nothing having been recovered.',
-                        'error',
-                      );
-                    }
-
                     const nodeReport = {
                       id: `NODE-${selectedHost.ip.replace(/\./g, '-')}-${Date.now()}`,
                       type: 'INTRUSION' as const,
@@ -2881,7 +2475,7 @@ export function IntrusionPage() {
                         */
                         criticalNodes: (() => {
                           const findings = assessHost(
-                            toHostInput(selectedHost, creds, false));
+                            toHostInput(selectedHost, false));
                           const worst = worstOf(findings);
                           return SEVERITY_ORDER[worst.severity] >= SEVERITY_ORDER.CRITICAL ? 1 : 0;
                         })()
@@ -2889,7 +2483,6 @@ export function IntrusionPage() {
                       rawData: {
                         subnet: targetSubnet,
                         hosts: [selectedHost],
-                        credentials: creds
                       }
                     };
                     // Awaited, for the same reason as the full archive above: a
@@ -2921,74 +2514,6 @@ export function IntrusionPage() {
               </div>
             </motion.div>
           </>
-        )}
-      </AnimatePresence>
-
-      {/* STRIKE Confirmation Modal */}
-      <AnimatePresence>
-        {showStrikeConfirm && strikeTarget && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[200] bg-space-950/80 backdrop-blur-md flex items-center justify-center"
-            onClick={() => setShowStrikeConfirm(false)}
-          >
-            <motion.div
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              onClick={e => e.stopPropagation()}
-              className="bg-space-900 border border-red-500/40 rounded-xl p-6 max-w-sm w-full mx-4"
-            >
-              <div className="flex items-center gap-3 mb-4">
-                <div className="p-2 bg-red-900/30 rounded-lg">
-                  <svg xmlns="http://www.w3.org/2000/svg" className="w-6 h-6 text-red-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
-                </div>
-                <h3 className="text-lg font-tactical text-white tracking-wider">AUTHORIZE STRIKE</h3>
-              </div>
-
-              <div className="bg-space-950/50 rounded-lg border border-space-500/20 p-3 mb-4 text-sm font-mono">
-                <div className="text-gray-500 text-[10px] mb-1">TARGET</div>
-                <div className="text-white">{strikeTarget.ip} — {strikeTarget.hostname}</div>
-                <div className="text-gray-500 text-[10px] mt-2 mb-1">MAC ADDRESS</div>
-                <div className="text-red-400">{strikeTarget.mac?.toUpperCase()}</div>
-              </div>
-
-              <p className="text-xs text-gray-400 mb-2 leading-relaxed">
-                This will send IEEE 802.11 Deauthentication frames to force-disconnect this device from the network.
-                Requires a Monitor Mode adapter and Npcap.
-              </p>
-              
-              <div className="mb-4 p-2 bg-amber-500/10 border border-amber-500/30 rounded flex items-start gap-2 text-amber-400">
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4 shrink-0 mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
-                <span className="text-[10px] font-mono leading-relaxed">Note: Deauthentication is a wireless-only attack. If this target is connected via physical Ethernet, the strike will have no effect.</span>
-              </div>
-
-              <div className="flex gap-3">
-                <button
-                  onClick={() => setShowStrikeConfirm(false)}
-                  className="flex-1 py-2.5 text-xs font-tactical text-gray-400 hover:text-white border border-space-500/30 hover:border-space-500/60 rounded transition-colors"
-                >
-                  ABORT
-                </button>
-                <button
-                  onClick={() => {
-                    engineIPC.send('start_strike', {
-                      target_mac: strikeTarget.mac?.toLowerCase(),
-                      gateway_bssid: gatewayMac.toLowerCase(),
-                      interface: interfaceName,
-                      count: 0
-                    }).catch(console.error);
-                    setShowStrikeConfirm(false);
-                  }}
-                  className="flex-1 py-2.5 text-xs font-tactical tracking-wider bg-red-600 hover:bg-red-500 text-white rounded transition-colors"
-                >
-                  FIRE
-                </button>
-              </div>
-            </motion.div>
-          </motion.div>
         )}
       </AnimatePresence>
 
@@ -3077,9 +2602,13 @@ export function IntrusionPage() {
                             setSelectedSession(null);
                           } else {
                             setSelectedSession(session);
+                            setSessionHosts([]);
+                            openingSessionRef.current = session.id;
                             try {
                               const hosts = await getSessionHosts(session.id);
-                              setSessionHosts(hosts);
+                              // A slower answer for a session clicked earlier must
+                              // not land under this one's header.
+                              if (openingSessionRef.current === session.id) setSessionHosts(hosts);
                             } catch (e) { console.error(e); }
                           }
                         }}>
@@ -3110,9 +2639,13 @@ export function IntrusionPage() {
                             setSelectedSession(null);
                           } else {
                             setSelectedSession(session);
+                            setSessionHosts([]);
+                            openingSessionRef.current = session.id;
                             try {
                               const hosts = await getSessionHosts(session.id);
-                              setSessionHosts(hosts);
+                              // A slower answer for a session clicked earlier must
+                              // not land under this one's header.
+                              if (openingSessionRef.current === session.id) setSessionHosts(hosts);
                             } catch (e) { console.error(e); }
                           }
                         }}>
@@ -3190,186 +2723,6 @@ export function IntrusionPage() {
         )}
       </AnimatePresence>
 
-      <VaultDrawer isOpen={showVault} onClose={() => setShowVault(false)} />
-
-      {/* MITM Drawer */}
-      <AnimatePresence>
-        {showMitmDrawer && selectedHost && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[120] flex justify-end"
-          >
-            <div className="absolute inset-0 bg-space-950/80 backdrop-blur-sm" onClick={() => setShowMitmDrawer(false)} />
-            <motion.div
-              initial={{ x: '100%' }}
-              animate={{ x: 0 }}
-              exit={{ x: '100%' }}
-              transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-              className="w-full max-w-2xl bg-space-900 border-l border-space-500/30 h-full flex flex-col relative z-10 shadow-2xl"
-            >
-              {/* Header */}
-              <div className="p-6 border-b border-space-500/20 bg-space-900/80 flex justify-between items-start shrink-0 relative overflow-hidden">
-                <div className="absolute top-0 right-0 w-64 h-64 bg-amber-500/5 rounded-full blur-3xl -translate-y-1/2 translate-x-1/2"></div>
-                <div>
-                  <h2 className="text-2xl font-bold text-white font-mono tracking-tight flex items-center gap-3">
-                    <svg xmlns="http://www.w3.org/2000/svg" className="w-6 h-6 text-amber-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M2 12h10M12 2v20M22 12h-10" /></svg>
-                    TRAFFIC INTERCEPT
-                  </h2>
-                  <div className="text-sm font-mono text-gray-500 mt-1">ARP SPOOFING & PACKET INSPECTION</div>
-                </div>
-                <button
-                  onClick={() => setShowMitmDrawer(false)}
-                  className="p-2 hover:bg-space-800 rounded-md transition-colors text-gray-400 hover:text-white relative z-10"
-                >
-                  <svg xmlns="http://www.w3.org/2000/svg" className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
-                </button>
-              </div>
-
-              {/* Body */}
-              <div className="flex-1 overflow-y-auto no-scrollbar p-6 space-y-6 flex flex-col relative">
-                <div className="bg-space-950/50 border border-space-500/20 rounded-lg p-4">
-                  <div className="flex justify-between items-center">
-                    <div>
-                      <div className="text-xs font-tactical text-gray-500 tracking-widest mb-1">TARGET NODE</div>
-                      <div className="text-lg font-mono text-white">{selectedHost.ip}</div>
-                      <div className="text-xs font-mono text-gray-400">{selectedHost.hostname || 'Unknown'}</div>
-                    </div>
-                    <div className="text-amber-500">
-                      <svg xmlns="http://www.w3.org/2000/svg" className="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m18 15-6-6-6 6" /></svg>
-                    </div>
-                    <div className="text-right">
-                      <div className="text-xs font-tactical text-gray-500 tracking-widest mb-1">NETWORK GATEWAY</div>
-                      <div className="text-lg font-mono text-white">{gatewayIp}</div>
-                      <div className="text-xs font-mono text-gray-400">Router</div>
-                    </div>
-                  </div>
-                </div>
-
-                {mitmState === 'IDLE' && mitmPackets.length === 0 ? (
-                  <div className="flex-1 flex flex-col items-center justify-center text-center p-8">
-                    <svg xmlns="http://www.w3.org/2000/svg" className="w-16 h-16 text-space-600 mb-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1"><path d="M2 12h10M12 2v20M22 12h-10" /></svg>
-                    <h3 className="text-lg font-tactical text-gray-400 tracking-widest mb-2">READY TO INTERCEPT</h3>
-                    <p className="text-sm font-mono text-gray-600 max-w-sm mb-6">Spoof ARP tables to reroute target traffic through LOCKON. Unencrypted DNS and HTTP requests will be captured.</p>
-
-                    <div className="flex items-center gap-3 mb-6">
-                      <button
-                        onClick={() => setSavePcap(!savePcap)}
-                        className={`w-10 h-5 rounded-full relative transition-colors ${savePcap ? 'bg-amber-500' : 'bg-space-800'}`}
-                      >
-                        <div className={`absolute top-1 left-1 w-3 h-3 rounded-full bg-white transition-transform ${savePcap ? 'translate-x-5' : 'translate-x-0'}`} />
-                      </button>
-                      <span className={`text-xs font-mono ${savePcap ? 'text-amber-400' : 'text-gray-500'}`}>SAVE PCAP EVIDENCE (.pcap)</span>
-                    </div>
-
-                    <button
-                      onClick={() => {
-                        engineIPC.send('start_mitm', { target_ip: selectedHost.ip, gateway_ip: gatewayIp, interface: interfaceName, save_pcap: savePcap }).catch(console.error);
-                      }}
-                      className="px-6 py-2 bg-amber-500/20 hover:bg-amber-500/30 text-amber-400 border border-amber-500/50 rounded font-tactical tracking-widest transition-colors flex items-center gap-2"
-                    >
-                      INITIATE SPOOFING
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex-1 flex flex-col border border-space-500/20 rounded-lg overflow-hidden bg-[#0a0d14]">
-                    <div className="bg-space-900 border-b border-space-500/20 px-4 py-3 flex flex-col sm:flex-row gap-3 sm:gap-0 justify-between items-center shrink-0">
-                      <div className="flex items-center gap-4">
-                        <div className="flex items-center gap-2">
-                          <div className={`w-2 h-2 rounded-full ${mitmState === 'SPOOFING' ? 'bg-amber-500 animate-pulse' : 'bg-red-500'}`}></div>
-                          <span className="text-[10px] font-tactical tracking-widest text-gray-300">
-                            {mitmState === 'SPOOFING' ? 'LIVE TRAFFIC' : 'ATTACK HALTED'}
-                          </span>
-                        </div>
-                        {mitmState === 'SPOOFING' && (
-                          <div className="flex gap-[1px] h-3 items-end">
-                            {Array.from({length: 12}).map((_, i) => (
-                              <div key={i} className="w-1 bg-amber-500/70" style={{ height: `${Math.max(20, Math.random() * 100)}%`, animation: `pulse ${0.5 + Math.random()}s infinite alternate` }}></div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1 bg-space-950 p-1 rounded border border-space-500/30">
-                        {(['ALL', 'CREDENTIALS', 'WEB', 'DNS'] as const).map(f => (
-                          <button
-                            key={f}
-                            onClick={() => setMitmFilter(f)}
-                            className={`px-2 py-0.5 text-[9px] font-tactical tracking-wider rounded transition-colors ${
-                              mitmFilter === f
-                                ? (f === 'CREDENTIALS' ? 'bg-risk-critical text-white' : 'bg-amber-500/20 text-amber-400')
-                                : 'text-gray-500 hover:text-gray-300'
-                            }`}
-                          >
-                            {f} {f === 'CREDENTIALS' && mitmPackets.filter(p => p.info.includes('[CREDENTIALS]')).length > 0 && `(${mitmPackets.filter(p => p.info.includes('[CREDENTIALS]')).length})`}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    
-                    {/* Loot Vault (only visible if credentials exist) */}
-                    {mitmPackets.filter(p => p.info.includes('[CREDENTIALS]')).length > 0 && (
-                      <div className="bg-risk-critical/10 border-b border-risk-critical/30 p-2 shrink-0 max-h-32 overflow-y-auto custom-scrollbar">
-                        <div className="text-[9px] font-tactical text-risk-critical tracking-widest mb-1.5 flex items-center gap-2">
-                          <span className="w-1.5 h-1.5 rounded-full bg-risk-critical animate-pulse"></span>
-                          INTERCEPTED CREDENTIALS
-                        </div>
-                        <div className="space-y-1">
-                          {mitmPackets.filter(p => p.info.includes('[CREDENTIALS]')).map((pkt, i) => (
-                            <div key={i} className="flex justify-between items-center text-[10px] font-mono bg-space-950/50 p-1.5 rounded border border-risk-critical/20">
-                              <span className="text-white truncate">{pkt.info.replace('[CREDENTIALS]', '').trim()}</span>
-                              <button onClick={() => { navigator.clipboard.writeText(pkt.info); showToast('Credential copied', 'info'); }} className="text-risk-critical hover:text-white px-2 shrink-0">COPY</button>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="flex-1 p-2 overflow-y-auto custom-scrollbar flex flex-col-reverse relative">
-                      <div className="space-y-1 font-mono text-[11px] pb-4">
-                        {mitmPackets.filter(p => {
-                          if (mitmFilter === 'ALL') return true;
-                          if (mitmFilter === 'CREDENTIALS') return p.info.includes('[CREDENTIALS]');
-                          if (mitmFilter === 'WEB') return p.info.includes('[SNI]') || p.protocol === 'HTTP';
-                          if (mitmFilter === 'DNS') return p.protocol === 'DNS';
-                          return true;
-                        }).map((pkt, i) => {
-                          const isCred = pkt.info.includes('[CREDENTIALS]');
-                          const isWeb = pkt.info.includes('[SNI]') || pkt.protocol === 'HTTP';
-                          const isDns = pkt.protocol === 'DNS';
-                          
-                          return (
-                            <div key={i} className={`flex gap-3 px-2 py-1.5 rounded border-l-2 transition-colors ${
-                              isCred ? 'bg-risk-critical/10 hover:bg-risk-critical/20 border-l-risk-critical text-white' :
-                              isWeb ? 'hover:bg-space-800/50 border-l-neon-400/50' :
-                              isDns ? 'hover:bg-space-800/30 border-l-space-500/30 opacity-70 hover:opacity-100' :
-                              'hover:bg-space-800/30 border-l-amber-500/50'
-                            }`}>
-                              <span className="text-gray-600 shrink-0">{new Date(pkt.timestamp * 1000).toLocaleTimeString()}</span>
-                              <span className={`shrink-0 w-12 font-bold ${
-                                isCred ? 'text-risk-critical' :
-                                isDns ? 'text-gray-500' :
-                                isWeb ? 'text-neon-400' : 'text-amber-400'
-                              }`}>{pkt.protocol}</span>
-                              <span className={`truncate ${isCred ? 'text-risk-critical font-bold' : isWeb ? 'text-gray-300' : 'text-gray-400'}`}>
-                                {pkt.info}
-                              </span>
-                            </div>
-                          );
-                        })}
-                        {mitmPackets.length === 0 && (
-                          <div className="text-center text-gray-600 py-10 italic">Awaiting packets...</div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
 
       {/* Toast Notification */}
       <AnimatePresence>

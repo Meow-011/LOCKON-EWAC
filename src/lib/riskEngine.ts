@@ -123,8 +123,20 @@ export const METHODOLOGY_ID = 'lockon-risk';
  *     fire more than once against the same host and port. Only directory
  *     enumeration uses it; no fingerprint produced by an earlier version
  *     changes, because no earlier observation carried a detail.
+ *  5. v2.0: the tool stops attacking, and two sources of findings change.
+ *
+ *       - The web exposure check proves each file from its content before
+ *         reporting it, so its findings are CONFIRMED and graded per file
+ *         (`web_exposure_critical|high|medium|low`) instead of one LIKELY
+ *         score for any path that answered 200. The old `http_exposed_secret`
+ *         and `http_enumerated_path` rules stay, for archives written before.
+ *       - A factory default login accepted during an opt-in DEEP sweep is
+ *         reported once per service. The engine has always sent these as a
+ *         list and the frontend read a single object, so they never reached
+ *         the document; expect them to appear. Recovered credentials from the
+ *         removed vault are no longer an input.
  */
-export const METHODOLOGY_VERSION = 4;
+export const METHODOLOGY_VERSION = 5;
 
 /** Score -> level. Printed in the report so a severity label can be checked. */
 export const SEVERITY_BANDS: { min: number; level: Severity }[] = [
@@ -455,9 +467,17 @@ export interface HostInput {
   hostname?: string;
   os?: string;
   open_ports?: HostPort[];
-  default_creds?: { username: string; password?: string };
+  /** Factory logins a DEEP sweep (opt-in) found accepted, one per service. */
+  default_creds?: DefaultCredential[];
   snmp_communities?: unknown[];
   simulated?: boolean;
+}
+
+export interface DefaultCredential {
+  username: string;
+  password?: string;
+  port?: number;
+  service?: string;
 }
 
 /** Services whose exposure is itself the finding, with why. */
@@ -483,17 +503,20 @@ export function assessHost(host: HostInput): Finding[] {
   const simulated = !!host.simulated;
   const label = host.hostname ? `${host.hostname} (${host.ip})` : host.ip;
 
-  // 1. Recovered credentials — the strongest possible demonstration of impact.
-  if (host.default_creds?.username) {
+  // 1. A factory login that was accepted — demonstrated access, one per service.
+  for (const cred of host.default_creds ?? []) {
+    if (!cred?.username) continue;
+    const service = cred.service || 'service';
+    const where = cred.port ? `${service} (port ${cred.port})` : service;
     findings.push({
       subject_type: 'HOST', subject_id: host.ip,
       category: 'credentials',
-      title: `Valid credentials recovered — ${label}`,
+      title: `Factory default login accepted — ${where} on ${label}`,
       risk_score: 100, severity: 'CRITICAL', confidence: 'CONFIRMED',
-      rationale: `A working credential was recovered for account '${host.default_creds.username}'. This is demonstrated access, not a theoretical weakness.`,
+      rationale: `${where} accepted the factory default login for account '${cred.username}'. The default credential check logged in with it, so this is demonstrated access, not a theoretical weakness.`,
       methodology: methodologyTag('credentials'),
-      remediation: 'Rotate the credential immediately, review access logs for prior use, and enforce a password policy plus MFA on this service.',
-      fingerprint: fingerprint('HOST', host.ip, 'credentials', host.default_creds.username),
+      remediation: 'Change the default password (or disable the account) on this device now, review its access logs for prior use, and add default-credential checks to the device provisioning process.',
+      fingerprint: fingerprint('HOST', host.ip, 'credentials', `${service}:${cred.port ?? ''}:${cred.username}`),
       is_simulated: simulated,
     });
   }
@@ -705,6 +728,35 @@ const SERVICE_RULES: Record<string, {
     title: 'Sensitive file served by the web server',
     rationale: 'A request for a path that normally holds configuration or credentials returned a success response. The content was not retrieved or inspected, so confirm what is actually served before treating the secret as disclosed.',
     remediation: 'Block the path at the web server and rotate anything it may have exposed.',
+  },
+  /*
+    The web exposure check (engine/scanner/web_exposure.py) reports a file only
+    after its body proves what the path claims, with every secret value withheld.
+    That is direct observation, so these are CONFIRMED; the grade is the file's.
+  */
+  web_exposure_critical: {
+    score: 95, confidence: 'CONFIRMED',
+    title: 'Secret-bearing file served by the web server',
+    rationale: 'The web server returned a file whose content was verified to be the secret-bearing file its path names (an environment file, a credentials file, a private key or a memory dump). Anyone who can reach the server can read it. The secret values were not copied into this report.',
+    remediation: 'Remove the file from the web root or block the path, then treat every secret it held as disclosed and rotate it.',
+  },
+  web_exposure_high: {
+    score: 80, confidence: 'CONFIRMED',
+    title: 'Sensitive file served by the web server',
+    rationale: 'The web server returned a file whose content was verified (for example source-control metadata, a database dump or a configuration file naming secrets). It discloses internal structure or data that should not be public.',
+    remediation: 'Block the path at the web server and remove the file from the deployment; rotate anything it names.',
+  },
+  web_exposure_medium: {
+    score: 55, confidence: 'CONFIRMED',
+    title: 'Configuration or diagnostic page served by the web server',
+    rationale: 'The web server exposes a configuration file or a diagnostic page whose content was verified. It does not hand over a secret by itself but tells an attacker a great deal about the system.',
+    remediation: 'Restrict diagnostic pages to administrators and keep configuration files out of the web root.',
+  },
+  web_exposure_low: {
+    score: 25, confidence: 'CONFIRMED',
+    title: 'Minor information exposure from the web server',
+    rationale: 'The web server returns a file that lists directory contents or server rules. Low impact on its own.',
+    remediation: 'Remove the file from the deployment or deny access to dot-files.',
   },
   ssh_openssh_outdated: {
     score: 45, confidence: 'SUSPECTED',
@@ -1057,7 +1109,7 @@ export function describeMethodology() {
         Object.entries(EXPOSED_SERVICE_RULES).map(([k, v]) => [k, { name: v.name, score: v.score }])
       ),
       service_cve: CVE_SEVERITY_SCORE,
-      credentials: { recovered: 100 },
+      credentials: { default_login_accepted: 100 },
       snmp: { default_community: 70 },
       service_config: Object.fromEntries(
         Object.entries(SERVICE_RULES).map(([k, v]) => [k, {
@@ -1076,7 +1128,7 @@ export function describeMethodology() {
       'CVE findings are matched from service banners and were not exploited. A banner can be inaccurate or deliberately altered.',
       'A small number of advisories cannot be matched from a banner at all, because the service does not publish a patch level — SMB and RDP are the cases here. Those are inferred from the operating system fingerprint together with the open port, are reported at SUSPECTED confidence with the basis stated in the finding, and must be confirmed by hand: a patched host is indistinguishable from an unpatched one by this method, and their absence is not evidence that a host is patched.',
       'Service-configuration findings state their own basis in each rationale. Some are demonstrated (an anonymous login that was accepted, a database that answered without authentication); others are read from a banner and are recorded at SUSPECTED confidence because no vulnerability was tested. An observation the rule set does not recognise is reported at the lowest reportable score with its severity explicitly unassessed, rather than being dropped or given the scanning module\'s own label.',
-      'Absence of a finding is not proof of security: coverage depends on adapter capability, scan duration and the engagement scope.',
+      'Absence of a finding is not proof of security: coverage depends on adapter capability, scan duration and the area and address ranges surveyed.',
       'Where an access point published a station count in its BSS Load element, the rationale for an open or WEP network states how many devices were associated. That count is a snapshot taken while the survey was in radio range, not a measure of how much the network is used, and it does not affect the score: an unlocked network is equally misconfigured whether or not anyone is on it. Most adapters do not publish the element at all, and a network whose count is absent is reported without one rather than as having none.',
     ],
   };

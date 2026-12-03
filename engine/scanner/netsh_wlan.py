@@ -31,6 +31,7 @@ import platform
 import re
 import subprocess
 import sys
+from winsys import system_tool
 
 #: Authentication strings seen from netsh, mapped to the encryption family the
 #: rest of the tool uses. Ordered strongest-first so a transition mode that
@@ -82,6 +83,21 @@ def auth_to_family(auth: str):
     return None
 
 
+def security_family(auth: str, cipher: str = None):
+    """The family for an Authentication/Encryption pair.
+
+    Windows reports a WEP network as "Authentication: Open" with
+    "Encryption: WEP", because WEP's open-system authentication *is* open. Read
+    from the authentication string alone, every WEP access point became OPEN --
+    understating nothing in severity but naming the wrong weakness, and telling
+    the reader the traffic is unencrypted when it is weakly encrypted.
+    """
+    family = auth_to_family(auth)
+    if family == "OPEN" and "WEP" in (cipher or "").upper():
+        return "WEP"
+    return family
+
+
 def _run(args, timeout=8):
     try:
         result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -109,7 +125,7 @@ def scan_networks() -> dict:
     """
     if not available():
         return {}
-    out = _run(["netsh", "wlan", "show", "networks", "mode=bssid"])
+    out = _run([system_tool("netsh"), "wlan", "show", "networks", "mode=bssid"])
     if not out:
         return {}
 
@@ -141,7 +157,7 @@ def scan_networks() -> dict:
             if not bssid:
                 current = None
                 continue
-            family = auth_to_family(auth)
+            family = security_family(auth, cipher)
             current = {
                 "ssid": ssid,
                 "auth_type": auth,
@@ -236,7 +252,7 @@ def adapter_ipv4(interface_name):
     """
     if not interface_name:
         return None
-    out = _run(["netsh", "interface", "ip", "show", "address", str(interface_name)],
+    out = _run([system_tool("netsh"), "interface", "ip", "show", "address", str(interface_name)],
                timeout=6)
     if not out:
         return None
@@ -261,7 +277,7 @@ def connection_info() -> dict:
     """
     if not available():
         return dict(EMPTY_CONNECTION)
-    out = _run(["netsh", "wlan", "show", "interfaces"], timeout=6)
+    out = _run([system_tool("netsh"), "wlan", "show", "interfaces"], timeout=6)
     if not out:
         return dict(EMPTY_CONNECTION)
 

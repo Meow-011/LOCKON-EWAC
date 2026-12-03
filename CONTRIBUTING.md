@@ -39,13 +39,13 @@ stamp now, and Settings shows it, because of that.
 
 ```bash
 npx tsc --noEmit                   # must be 0
-npm test                           # 23 suites
-npm run test:components            # 20 files, against the real components
-python engine/tests/run_all.py     # 32 files
+npm test                           # 22 suites
+npm run test:components            # 16 files, against the real components
+python engine/tests/run_all.py     # 29 files
 npm run build
 ```
 
-Then the static checks. There are thirteen of them and they take seconds; run
+Then the static checks. There are twelve of them and they take seconds; run
 the lot rather than guessing which your change touched, because several exist
 precisely because somebody guessed wrong:
 
@@ -53,7 +53,6 @@ precisely because somebody guessed wrong:
 npm run check:ci              # every source file reaches a fresh clone
 npm run check:docs            # every mechanically checkable claim in the docs
 npm run check:installer       # the .iss ships what Tauri ships, at one version
-npm run check:wordlists       # every shipped list is documented
 npm run check:migrations      # LF, registered, and never edited after the fact
 npm run check:risk-claims     # only the rule set decides how bad something is
 npm run check:map             # the live map and the report map agree
@@ -110,8 +109,10 @@ from Thailand to the Gulf of Guinea for 189 of 196 access points. Use
 document, so `npm run test:export:release` will report a difference. Confirm it
 is only the version, then re-run with `--write-baseline`.
 
-**Resolve wordlist paths through `wordlists_path`.** There were three ways to
-guess that directory and they disagreed. There is one now; do not add a fourth.
+**Run Windows tools through `winsys.system_tool`.** A bare `netsh` is looked up
+in the working directory first; the System32 path is not. Every tool the engine
+runs goes through it, and the engine's children inherit
+`NoDefaultCurrentDirectoryInExePath`.
 
 **Do not let "sub-metre" language back into the GPR docs.** GPR is a signal
 field smoother. Its peak lies on or near the driven path by construction — it
@@ -141,7 +142,9 @@ learn from. Prose, not bullet points; no trailing issue-number rituals.
 
 ## Scope of contributions
 
-This is a security tool for authorised assessment. Changes that remove the
-engagement-scope gate, weaken the audit trail, or make the tool quieter about
-what it could not do are out of scope regardless of how they are framed. See
+This is an audit tool for networks the operator owns or is permitted to assess.
+Changes that add attack capability back — deauthentication, interception,
+credential brute force or spraying, handshake capture, cracking — or that make
+the tool quieter about what it could not do are out of scope regardless of how
+they are framed. See
 [`SECURITY.md`](SECURITY.md).

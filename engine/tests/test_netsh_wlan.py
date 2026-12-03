@@ -269,6 +269,35 @@ def test_a_transition_mode_resolves_to_the_strongest_family():
     assert netsh_wlan.auth_to_family("WPA3-Personal, WPA2-Personal") == "WPA3"
 
 
+def test_open_authentication_with_wep_encryption_is_wep():
+    # How Windows prints a WEP network: open-system authentication, WEP cipher.
+    assert netsh_wlan.security_family("Open", "WEP") == "WEP"
+    assert netsh_wlan.security_family("Open", "None") == "OPEN"
+    assert netsh_wlan.security_family("WPA2-Personal", "CCMP") == "WPA2"
+
+
+def test_a_wep_network_in_scan_output_is_not_reported_open():
+    output = """
+SSID 1 : LegacyCam
+    Network type            : Infrastructure
+    Authentication          : Open
+    Encryption              : WEP
+    BSSID 1                 : 00:11:22:33:44:55
+         Signal             : 80%
+         Radio type         : 802.11g
+         Band               : 2.4 GHz
+         Channel            : 6
+"""
+    original = netsh_wlan._run
+    netsh_wlan._run = lambda *a, **k: output
+    try:
+        rows = netsh_wlan.scan_networks()
+    finally:
+        netsh_wlan._run = original
+    row = rows["00:11:22:33:44:55"]
+    assert row["encryption"] == "WEP" and row["is_vulnerable"] is True, row
+
+
 # Connection info.
 
 def test_connection_info_reads_the_associated_ap():

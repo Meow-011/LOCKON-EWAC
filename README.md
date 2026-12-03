@@ -13,7 +13,7 @@
   </p>
 </div>
 
-**LOCKON EWAC** (Early Warning And Control) is a tactical desktop application designed for network reconnaissance, LAN intrusion analysis, and "Wardriving" operations.
+**LOCKON EWAC** (Early Warning And Control) is a desktop application for auditing an organisation's own networks: Wi-Fi surveys ("wardriving"), LAN audits, and the reports that come out of them.
 
 Built with an ultra-responsive Next-Gen UI simulating a military command center, LOCKON combines the high-performance execution of **Rust (Tauri v2)**, the visual richness of **React 19 / Vite 7**, and the deep networking capabilities of **Python** - the engine frozen by **PyInstaller** and delivered with the app as one [`lockon-ewac-setup.exe`](https://github.com/Meow-011/LOCKON-EWAC/releases/latest)
 built with **Inno Setup 7**. Nothing else is needed on the machine: no Python, no Node, no runtime to install first, no account, no cloud.
@@ -21,28 +21,33 @@ built with **Inno Setup 7**. Nothing else is needed on the machine: no Python, n
 **What the whole thing is built around: the report has to survive being
 questioned.** Every estimated position carries an error radius and says so when
 it could not be established at all; every coverage figure states what it did not
-reach; and the engine refuses offensive commands until an engagement scope is
-active, recording each refusal in an audit trail the report prints. A confident
-wrong answer does more damage than a crash.
+reach; and every finding records the rule and the evidence behind it. A
+confident wrong answer does more damage than a crash.
 
-## The five screens
+**v2.0 is an audit tool, not an attack tool.** Deauthentication, traffic
+interception, brute force, password spraying, handshake capture and cracking
+were removed from the engine — not hidden — along with the wordlists and the
+credential vault. What remains surveys, inspects and reports. See the
+[engineering log](docs/ENGINEERING_LOG.md#v20-an-audit-tool-not-an-attack-tool).
+
+## The four screens
 
 <p align="center">
-  <a href="docs/images/dashboard.png"><img src="docs/images/dashboard.png" alt="Dashboard" width="19%" /></a>
-  <a href="docs/images/reports.png"><img src="docs/images/reports.png" alt="Reports" width="19%" /></a>
-  <a href="docs/images/intrusion.png"><img src="docs/images/intrusion.png" alt="INTRUSION" width="19%" /></a>
-  <a href="docs/images/decryptor.png"><img src="docs/images/decryptor.png" alt="DECRYPTOR" width="19%" /></a>
-  <a href="docs/images/settings.png"><img src="docs/images/settings.png" alt="Settings" width="19%" /></a>
+  <a href="docs/images/dashboard.png"><img src="docs/images/dashboard.png" alt="Dashboard" width="24%" /></a>
+  <a href="docs/images/reports.png"><img src="docs/images/reports.png" alt="Reports" width="24%" /></a>
+  <a href="docs/images/intrusion.png"><img src="docs/images/intrusion.png" alt="LAN AUDIT" width="24%" /></a>
+  <a href="docs/images/settings.png"><img src="docs/images/settings.png" alt="Settings" width="24%" /></a>
 </p>
 
 <p align="center">
-  <sub>Dashboard&nbsp;·&nbsp;Reports&nbsp;·&nbsp;INTRUSION&nbsp;·&nbsp;DECRYPTOR&nbsp;·&nbsp;Settings — click any for full size</sub>
+  <sub>Dashboard&nbsp;·&nbsp;Reports&nbsp;·&nbsp;LAN AUDIT&nbsp;·&nbsp;Settings — click any for full size</sub>
 </p>
 
 Taken from the running application by `npm run previews`, not drawn. The survey is
 simulated — `SIMULATION OVERRIDE` drives invented access points along a route from
 a fixed public coordinate, so no real network or location appears. The joined-network
-chip on INTRUSION reads `[network name redacted]`; nothing else was altered.
+chip on LAN AUDIT reads `[network name redacted]`; nothing else was altered. The
+screenshots predate v2.0, where that screen was still labelled INTRUSION.
 
 **[Install and build →](docs/INSTALL.md)** · **[What it does →](#key-capabilities)**
 
@@ -64,7 +69,7 @@ chip on INTRUSION reads `[network name redacted]`; nothing else was altered.
   - **Likelihood Grid** *(default)* — grid search for the position that best explains every reading, so it can place a transmitter **off** the surveyed path. Most accurate of the three on every route measured, and the only one that still works from a single straight pass. Reports an error radius in metres and flags a mirrored candidate when the route cannot rule one out.
   - **Track Position** — signal-weighted average of the sighting positions. A convex combination of points you drove through, so it **cannot leave the path that was driven**. Fast; a sanity baseline, not a transmitter fix.
   - **Multilateration** — least-squares fit of modelled ranges, solved to convergence. Can leave the path, but needs more sightings and a route with real shape before it beats the grid.
-  - **None of the three runs without a baseline.** Below `MIN_ALONG_TRACK_M` (25 m of travel) `estimateLocation` refuses *before* dispatching to any method and returns a position marked unresolved, because no search can recover a position the geometry does not contain. Until v1.0.0 the estimators ran anyway, and the result was not merely imprecise but unstable — a few dB of fading moved it tens of metres, so access points visibly crawled around the map. A stationary survey now groups them into one counted marker per place the operator stood, and says to drive past them.
+  - **None of the three runs without a baseline.** Below `MIN_ALONG_TRACK_M` (25 m of travel) `estimateLocation` refuses *before* dispatching to any method and returns a position marked unresolved, because no search can recover a position the geometry does not contain. Until v1.0.0 the estimators ran anyway, and the result was not merely imprecise but unstable — a few dB of fading moved it tens of metres, so access points visibly crawled around the map. A stationary survey now groups them into one counted marker per place the operator stood, and says to drive past them. **SPREAD** (beside MAP FILTER) fans each group out into dashed dots, one per radio, on rings measured in screen pixels rather than metres — so each can be clicked for its details without the ring being read as positions.
   - Every estimate carries the **route geometry** it was derived from and its caveats, and all three use a **frequency-corrected** path loss model. Two of the three also carry an **error radius**; Track Position deliberately does not, because a convex combination of the sighting positions has no meaningful uncertainty to quote.
   - **Live preview** under Settings → RF Tuning drives a synthetic route past a transmitter at a known position and runs the *real* estimator over the sightings — not an illustration, so it cannot drift from the code. Toggling between a straight pass and a route with one turn is the quickest way to see why mirror ambiguity exists: on the straight pass the panel draws both equally good candidates and states the separation.
 - **GPS Quality Pipeline:** Four stages, each of which exists because it was once missing and something wrong was drawn on the map:
@@ -80,10 +85,11 @@ chip on INTRUSION reads `[network name redacted]`; nothing else was altered.
 
 ---
 
-### INTRUSION / LAN Recon Module
+### LAN Audit Module
+- **CONNECT & AUDIT:** join the network an access point belongs to straight from the target drawer, instead of leaving the app for Windows. OPEN, WPA2-Personal and WPA3-Personal; Enterprise (802.1X), WEP and hidden networks are refused with the reason. It adds a temporary `LOCKON-AUDIT-` profile set to connect manually, hands the passphrase to Windows once through a file deleted immediately (never logged, echoed or stored by the app), and **reports which radio Windows actually joined** — it joins by SSID, so with several access points on one network it may pick another, which for a suspected evil twin is the whole question. The LAN AUDIT page lists any temporary profile left in Windows with a FORGET button; Windows then rejoins its usual network.
 - **Multi-Subnet Auto Discovery:** Automatically detects all active network interfaces (Wi-Fi, VMware, Hyper-V, Mobile Hotspot) and parallelizes scans across all subnets simultaneously.
 - **ARP-Based Host Validation:** Pre-filters alive hosts via ARP cache before port scanning - eliminates false positives from NAT/ICS ghost responses.
-- **Smart Port Scanning:** three modes — `QUICK` (9 ports), `DEEP` (36 TCP + 7 UDP, plus SSL analysis, SNMP community testing and a default-credential check), `STEALTH` (shuffled order, one port at a time, randomized gaps). Every probe goes through a shared pool capped at 128 concurrent sockets. The sweep reports how much of the range it actually probed: the ARP pre-filter can reduce a /24 to a handful of addresses, and `intrusion_scope` states `addresses_in_range` against `addresses_probed` so a narrow sweep is never read as a clean result.
+- **Smart Port Scanning:** three modes — `QUICK` (9 ports), `DEEP` (36 TCP + 7 UDP, plus SSL analysis and SNMP community testing), `STEALTH` (shuffled order, one port at a time, randomized gaps — useful for checking whether your own IDS notices a slow, spread-out sweep). Every probe goes through a shared pool capped at 128 concurrent sockets. The sweep reports how much of the range it actually probed: the ARP pre-filter can reduce a /24 to a handful of addresses, and `intrusion_scope` states `addresses_in_range` against `addresses_probed` so a narrow sweep is never read as a clean result.
 - **TTL-Based OS Fingerprinting:** Analyzes ICMP TTL values to classify hosts as Windows / Linux / Router without admin privileges.
 - **Web Title Grabbing:** Extracts HTML `<title>` from HTTP/HTTPS services for intelligent device identification (routers, NVRs, IoT gear).
 - **MAC Address & Hardware Vendor Resolution:** Retrieves MAC via `ipconfig /all` (local NICs) and ARP cache (remote hosts), with Locally-Administered bit stripping for accurate OUI vendor lookup.
@@ -92,87 +98,48 @@ chip on INTRUSION reads `[network name redacted]`; nothing else was altered.
 - **Offline CVE Intelligence Engine:** A localized, high-speed vulnerability lookup engine that maps raw service banners (e.g., Apache 2.4.49, vsftpd 2.3.4) against a curated matrix of high-impact Common Vulnerabilities and Exposures (CVEs) without requiring internet access.
 - **Intelligent Risk Scoring:** Dynamically styles UI elements (IP colors, port badges) based on the calculated threat level from the CVE database rather than generic open ports.
 - **VPN/Overlay Filtering:** Automatically excludes Tailscale (CGNAT 100.64+), WSL/Docker (172.31.x) subnets from auto-discovery to reduce scan noise.
-- **STRIKE (Countermeasures):** Targeted IEEE 802.11 Deauthentication module (Deauth Jamming) to forcefully disconnect unauthorized or compromised nodes from the network.
+- **Default credential check (opt-in):** a DEEP sweep can try a short list of factory logins (admin/admin, root/root …) on SSH, FTP and HTTP Basic auth. Off by default and switched on per sweep, because these are real login attempts that appear in device logs. An accepted login is reported per service, by account name, as demonstrated access.
+- **Web Exposure Check:** about forty files a web server should never hand out — `.env`, `.git/config`, database dumps, private keys, Spring Boot actuator endpoints, `phpinfo()` — each proven from the body it returned, never from a status code. A server that answers 200 for every URL is detected and discounted; secret values are never copied into a finding.
 - **SSL/TLS Deep Scan:** Full certificate chain analysis including expiry, self-signed detection, weak cipher audit, deprecated TLS 1.0/1.1 probing, and HSTS verification.
 - **Visual Traceroute:** hop-by-hop path to a host via the platform's `tracert`, with per-hop latency, reverse DNS, and an analysis pass that flags a NAT boundary, a run of filtered hops, a latency spike, and whether the target answered at all. It carries into the report as a *Network Path Context* section rather than as findings — a NAT boundary describes the route, not a weakness in it. There is no TTL readout and no geolocation; both were claimed here and neither exists.
 - **VLAN Detection:** 802.1Q tagged frame analysis to discover network segmentation and identify cross-VLAN access opportunities.
 
-<img src="img/for-readme/INTRUSION%20and%20LAN%20Recon%20Module.jpg" alt="INTRUSION / LAN Recon Module" width="100%">
+<img src="img/for-readme/INTRUSION%20and%20LAN%20Recon%20Module.jpg" alt="LAN Audit Module" width="100%">
 
 ---
 
 ### Reports & Archive
-- **Exports are one grouped menu, and the two controls that are not exports stay out of it.** PDF, CSV, JSON, KMZ, GeoJSON and the audit trail live under a single `EXPORT` menu grouped by what the reader of the file will do with it. The map export is a KMZ rather than a KML because the two placemark icons travel inside it: as hrefs they were fetched from Google over plain HTTP, which meant a cleartext request leaving the client's machine at the moment they opened the assessment. The credential-disclosure toggle sits outside it because it is a mode that decides whether recovered passwords leave the building in cleartext, and its state has to be legible at the moment of export rather than hidden one click away — it is also repeated on the PDF row inside the menu. `PURGE` sits outside it, behind a divider, because it is irreversible. Spatial exports are disabled with the reason shown for a LAN sweep, which has no coordinates in it, rather than accepting the click and answering with a toast.
-- **Persistent Asset Database:** Native SQLite persistence layer (`ewac.db`) for all intel reports, credentials, and host discovery state. Prevents `QuotaExceededError` from local storage limitations and ensures enterprise-scale data integrity.
+- **Exports are one grouped menu.** PDF, CSV, JSON, KMZ and GeoJSON live under a single `EXPORT` menu grouped by what the reader of the file will do with it. The map export is a KMZ rather than a KML because the two placemark icons travel inside it: as hrefs they were fetched from Google over plain HTTP, which meant a cleartext request leaving the client's machine at the moment they opened the assessment. `PURGE` sits outside the menu, behind a divider, because it is irreversible. Spatial exports are disabled with the reason shown for a LAN sweep, which has no coordinates in it, rather than accepting the click and answering with a toast.
+- **Persistent Asset Database:** Native SQLite persistence layer (`ewac.db`) for all intel reports, findings, and host discovery state. Prevents `QuotaExceededError` from local storage limitations and ensures enterprise-scale data integrity.
 - **Gaussian Process Regression (GPR) Smoothing:** An optional `scikit-learn` post-processing pass over an archived mission. It fits a smooth surface through the RSSI values that were *measured* and returns its peak, which suppresses the noise spikes that make a raw peak-RSSI position jump around. **It is a de-noised "where was the signal strongest", not a transmitter fix** — every measurement comes from wherever the operator drove, so the fitted surface only exists over that path and its maximum can only lie on or near it. It reports an error radius in metres. See *Localization Accuracy*.
 - **Comprehensive Intelligence Reports:** Select multiple missions across both Wardriving and LAN Recon to aggregate them into a single, massive PDF deliverable, complete with an **Interactive Clickable Table of Contents**.
 - **In-App PDF Viewer:** Exported PDF reports can be previewed immediately within the app via a full-screen modal overlay, providing seamless intelligence review without relying on external PDF viewers.
 - **Dynamic Network Context:** Automatically captures and appends Wi-Fi SSID context to subnet archives in the background, making historical analysis significantly easier.
 - **Tactical Intelligence Archive (Scan History):** A fully-featured archive UI with inline accordion details, session filtering, Quick Re-Scan actions, and visual dimming of empty sweeps to prioritize high-value targets.
-- **Mission Debriefing:** Structured report generation with risk scoring, professional branding (Blue/Pink tactical palette), and remediation guidance.
+- **Mission Debriefing:** Structured report generation with risk scoring, remediation guidance, and a PREPARED BY line taken from Settings → Report.
 - **100% Offline-First Privacy:** All recon data, GPS logs, and network footprints are stored strictly on the local SQLite database. Absolutely zero cloud telemetry, ensuring total operational security (OPSEC).
 
 <img src="img/for-readme/Reports%20%26%20Archive.jpg" alt="Reports & Archive" width="100%">
 
 ---
 
-### Passive SIGINT Radar (New)
-- **Zero-Emission Reconnaissance:** Monitor network activity completely passively without sending a single packet, evading IDS/IPS detection.
-- **LAN Host Discovery:** Analyzes ARP, DHCP, and mDNS broadcast packets to identify hosts, IP addresses, and hostnames stealthily.
-- **WiFi Probe Monitoring:** Captures 802.11 Probe Requests to track nearby client devices, profiling their historical network connections and tracking physical movement.
+### Passive LAN Discovery
+- **Zero emission:** maps active hosts on the joined network without sending a packet.
+- **LAN Host Discovery:** Analyzes ARP, DHCP, and mDNS broadcast packets to identify hosts, IP addresses, and hostnames.
+- **No device tracking.** v1 also recorded nearby phones' Wi-Fi probe requests (MAC and SSID history). That is personal data an infrastructure audit does not need, and it was removed in v2.0.
 
-<img src="img/for-readme/Passive%20SIGINT%20Radar.jpg" alt="Passive SIGINT Radar (New)" width="100%">
-
----
-
-### Engagement Scope & Audit Trail
-
-**The commands that can cause harm are gated. With no active engagement scope, none of them runs — this is the intended resting state, not a fault.**
-
-The boundary is drawn at *harm*, not at *emission*. Reconnaissance emits packets
-too, but a misdirected port sweep inconveniences nobody and leaves nothing
-behind; a misdirected deauthentication drops somebody's connection, an ARP spoof
-redirects their traffic through this machine, and a spray can lock out accounts
-that were never part of the engagement. Those are the acts that need an
-authorization record behind them, and gating only those keeps the audit trail
-short enough that the entries which matter are actually read.
-
-- **Operator-defined allowlist:** an engagement records who authorized it, the reference (ticket/document), an optional expiry, and the exact targets in scope as `BSSID`, `SSID`, `IP` or `CIDR` entries. Defined under **Settings → Engagement Scope**.
-- **Enforced in the engine, not the UI:** the gate lives in `engine/policy.py` and runs before the module that would send the traffic. The UI can be bypassed by anything that writes to the sidecar's stdin; "the operator clicked the right button" is not something a report can stand on.
-- **Strict matching:** BSSIDs match regardless of separator or case; an IP matches an exact entry or any allowlisted CIDR; and a requested subnet must be a *subset* of an allowlisted range, so asking to sweep `10.0.0.0/8` does not pass on the strength of an allowlisted `10.0.5.0/24`. Every target of a command must pass — a MITM authorized for the victim but not the gateway is still out of scope.
-- **One access point, either name.** An SSID entry authorizes every access point broadcasting it, so an estate of hundreds of radios is two or three lines rather than a wall of MAC addresses. This did not work until 2026-09-27: the per-AP commands passed only a BSSID to a check that requires *every* entry to match, so SSID entries matched nothing for capture and PMKID and the allowlist genuinely was impractical. `ScopePolicy.authorize_ap()` now accepts either identifier for the same radio; `authorize()` is unchanged, because requiring every entry is correct when the entries really are different subjects.
-- **LAB / MY OWN NETWORK:** a one-click UNRESTRICTED engagement for your own equipment, behind a single confirmation that states what is being claimed. It removes the typing, not the decision — the acknowledgement exists so the claim is made consciously.
-- **Audit trail:** every allow and every block is written to `audit_log` with the command, target, decision, reason and operator, and both appear in the exported PDF. The blocked rows are evidence that the rig declined out-of-scope targets.
-- **UNRESTRICTED mode** exists for lab and own-network use. It requires a typed acknowledgement, is never the default, and is stated plainly on the report — it is still fully audited.
-- **Fails closed:** an expired engagement, an unparseable expiry, or a command carrying no identifiable target are all refused.
-
-**Gated** (five): `auto_attack`, `start_strike`, `start_mitm`, `start_spray`, `start_bruteforce`. `auto_attack` is here for a second reason on top of the harm it can do: it is the only command that selects its own targets, so the gate is the only thing between it and a neighbour's access point.
-
-**Not gated:** reconnaissance and capture — `start_intrusion`, `start_vuln_scan`, `start_smb_enum`, `start_deep_ssl_scan`, `start_vlan_detect`, `start_traceroute`, `start_dirbuster`, `start_capture`, `start_pmkid_capture` — along with passive listening (`start_passive`, `start_probe_monitor`) and read-only local queries.
-
-Two consequences worth stating, both of which the report now says out loud:
-
-1. **The audit trail is evidence about the gated set, not a complete log of everything the tool did.** An ungated command writes no audit row. It still emits packets.
-2. **Findings are not filtered by scope.** Passive observation is unrestricted by design, so an access point belonging to a neighbouring tenant can appear in a report, and nothing marks a finding as in or out of scope.
-
-The list lives in `GATED_COMMANDS` in `engine/policy.py`, `describe()` publishes it, and the report generates its claim about refusals from what it publishes — so the document cannot drift from the code. `test_policy.py` pins both halves: that the five harmful commands stay gated, and that reconnaissance stays ungated.
-
-<img src="img/for-readme/Engagement%20Scope%20%26%20Audit%20Trail.jpg" alt="Engagement Scope & Audit Trail" width="100%">
+<img src="img/for-readme/Passive%20SIGINT%20Radar.jpg" alt="Passive LAN Discovery" width="100%">
 
 ---
 
-### Evidence Integrity
+### Report Integrity
 
 The output of this tool is a report someone acts on, so the data behind it has to be traceable:
 
-- **Simulator runs are flagged.** `is_simulated` is recorded on missions, access points, scan logs, sessions, reports and cracking history. The PDF marks it on the cover, in the executive summary, in the targets list and in every page footer, and a mixed export names which operations were which.
-- **No fabricated measurements.** The dashboard's satellite count, the decryptor's hash rate/temperature/ETA, and capture success are all read from real sources. Where a value is unavailable the UI shows a dash instead of a placeholder.
-- **Credentials are masked in the PDF by default**, with an explicit opt-in for a full-disclosure export that marks itself as containing cleartext.
-- **The audit trail and engagement scope are not purgeable** — REVIEW & PURGE in Settings clears collected data only, and says so.
-- **Artifacts are hashed and registered.** Captures are written to a fixed evidence directory (`%LOCALAPPDATA%\LOCKON-EWAC\evidence`), SHA-256'd at the moment of writing, and recorded in `evidence_files` so a finding can cite the file that backs it. `verify_evidence` can re-hash them on demand to show a file is unaltered, though nothing in the UI currently sends it — see the known gaps. Previously a capture landed in whatever directory the sidecar started in, unhashed and unreferenced.
+- **Simulator runs are flagged.** `is_simulated` is recorded on missions, access points, scan logs, sessions and reports. The PDF marks it on the cover, in the executive summary, in the targets list and in every page footer, and a mixed export names which operations were which. On screen, the top bar reads SIMULATED SURVEY while one runs, and SIMULATION ON while the override is set.
+- **No fabricated measurements.** The dashboard's satellite count and every position, coverage and signal figure are read from real sources. Where a value is unavailable the UI shows a dash instead of a placeholder.
+- **No secrets in a finding.** The web exposure check reports that an `.env` is readable by naming its keys, never its values; an accepted default login is reported by account name and service.
 - **The exported report carries its own digest.** The PDF's SHA-256 is computed at export, stored on the report row with who exported it and when, and printed in the document.
-
-<img src="img/for-readme/Evidence%20Integrity.jpg" alt="Evidence Integrity" width="100%">
 
 ---
 
@@ -382,17 +349,21 @@ The report states what was surveyed, not only what was found — so "no vulnerab
 
 Recorded per mission (`mission_coverage`): distance travelled, duration, GPS fix count, bounding box, average/worst HDOP, average satellites, **GPS dropout count and longest gap**, and per-band AP counts. Distance deliberately excludes legs across a dropout, because a straight line drawn over a four-minute outage is not ground that was surveyed. HDOP and satellite count are now written to `scan_logs`; the engine always reported them and the UI always displayed them, but nothing stored them, so fix quality was unrecoverable after a drive.
 
+**A mission that was never ended is closed honestly.** One left ACTIVE — the app closed mid-survey, a start that failed — is closed the next time the app opens, with its last recorded observation as its end rather than "now", marked INTERRUPTED in the mission archive, and its coverage says so. The database this was found on had 13 of 29 missions stuck ACTIVE.
+
 <img src="img/for-readme/Survey%20Coverage.jpg" alt="Survey Coverage" width="100%">
 
 ---
 
 ### Hardware Readiness
 
-`check_capabilities` probes Npcap, raw layer-2 capture, elevation and monitor-mode support, and Settings shows the result per feature with the reason anything is blocked.
+`check_capabilities` probes Npcap, raw layer-2 capture, elevation and monitor-mode support, and Settings shows the result per feature with the reason anything is blocked. A feature is READY, BLOCKED, or **UNCONFIRMED** — it can start, but its precondition could not be verified (the WPS scan without confirmed monitor mode). Unconfirmed is never summed into ALL AVAILABLE, on screen or in the report.
 
-This is the gap most likely to produce a *wrong* report. A deauth that silently sends nothing, or a ten-minute handshake capture on a managed-mode adapter, returns a null result that is indistinguishable from evidence that the target is secure. Until now the only precondition anything checked was whether scapy could be imported, which succeeds on a machine with no Npcap at all.
+This is the gap most likely to produce a *wrong* report. A WPS scan on a managed-mode adapter, or a passive capture with no Npcap, returns nothing, and nothing is indistinguishable from a clean result. The only precondition anything used to check was whether scapy could be imported, which succeeds on a machine with no Npcap at all.
 
-**Monitor-mode support is reported as "cannot be confirmed" on Windows rather than guessed.** Determining it for certain means switching the adapter, which is intrusive and can drop the operator's own connection — and a confident wrong answer here is exactly the failure this probe exists to prevent. Most built-in Windows adapters cannot do it; confirm with a short test capture against a known AP.
+**Monitor-mode support is asked of the adapter's driver, not guessed.** Npcap's `WlanHelper.exe <adapter> modes` is a read-only query — it does not switch the adapter, so the operator's connection is untouched — and the driver answers with the modes it supports. A built-in card that reports `managed` only is a definite no: the WPS scan is BLOCKED with that reason and its button is disabled, rather than offered and left to come back empty. A driver that lists `monitor` makes it READY, with the scan itself as the final proof (it reports inconclusive if no beacon arrives). Only when the driver cannot be asked does it stay UNCONFIRMED.
+
+**Antenna Benchmarking:** a multi-pass scan that compares adapters and antennas — 2.4/5/6 GHz channel coverage and the RSSI distribution — so the hardware choice is made on measurements.
 
 <img src="img/for-readme/Hardware%20Readiness.jpg" alt="Hardware Readiness" width="100%">
 
@@ -412,42 +383,16 @@ Previously every source and layer was registered inside MapLibre's `load` event,
 
 ---
 
-### Client / Station Inventory
-
-Probe requests and observed associations are kept (`clients`), so the obvious follow-up to a rogue-AP finding — *who was connected to it* — is answerable.
-
-`probed_ssids` and `associated_bssid` are held strictly apart: seeing a probe proves a device was present and looking for that network, not that it connected, and only an association may be reported as a connection. Randomised (locally administered) MACs are flagged as such so an ephemeral identifier is never presented as a stable device identity.
-
-<img src="img/for-readme/Client%20%20Station%20Inventory.jpg" alt="Client / Station Inventory" width="100%">
-
----
-
-### Offensive Operations (New)
-- **AUTO-ATTACK CHAIN:** Autonomous background orchestrator that sequences clientless PMKID captures on high-signal WPA/WPA2 targets (RSSI ≥ -75dBm). **Every candidate is filtered through the engagement scope before a single frame is sent**, and anything it declines to touch is recorded as `BLOCKED` in the audit trail. Without an active scope it selects no targets at all.
-- **GLOBAL CREDENTIAL VAULT:** A centralized SQLite-backed system for securely storing, tracking, and managing all credentials compromised during active operations.
-- **BRUTE FORCE:** Active service credential testing using a multi-threaded engine against FTP, SSH, and HTTP services.
-- **CREDENTIAL SPRAYING:** Automatically takes compromised credentials from the Vault and aggressively tests them against all other discovered nodes across the entire subnet in parallel.
-- **TRAFFIC INTERCEPT (MITM) & DEEP PROTOCOL PARSING:** Performs Layer-2 ARP Spoofing to route target traffic through the EWAC engine. Features a high-speed custom **SNI Harvester** for encrypted HTTPS tracking, a **Cleartext Credential Sniper** (HTTP, FTP, Telnet), and 1-click **PCAP Evidence Export**. Engineered with a robust **3-Layer Routing Fallback** (sendp with interface -> sendp without interface -> Layer 3 auto-routing) to guarantee stability against WinPcap/Npcap adapter string resolution errors on Windows.
-- **WEB SECRETS SCANNER:** Multi-threaded web enumeration engine designed to uncover exposed `.env` files, `.git/config` repositories, and `docker-compose.yml` internal architecture leaks.
-- **SMB DEEP ENUMERATION:** Direct raw-socket interrogation of port 445. Retrieves NTLMSSP challenges to extract Windows OS build versions, Domain identities, tests for EternalBlue/SMBv1 via Null Sessions, performs **Share Discovery** with access-level checks (OPEN/DENIED), and analyzes SMB Signing configurations for relay risks. Built with a robust 15-second frontend timeout fallback.
-- **PMKID CAPTURE & HASHCAT:** Clientless WPA/WPA2 handshake interception directly from the AP (RSN PMKID), with 1-click export to Hashcat-compatible `.hc22000` files for high-speed GPU cracking on external rigs.
-- **DECRYPTOR (Offline Cracking):** EAPOL/PMKID captures are converted to `.hc22000` and cracked by a **real local hashcat install** (`-m 22000`), driven as a subprocess. Progress, hash rate, device temperature and ETA are parsed from hashcat's own `--status-json` output, so every number shown is measured rather than estimated. If hashcat is not installed the module refuses to start and says where it looked — it never falls back to a simulation.
-- **Dictionary Arsenal:** Global wordlist management. Pre-loaded with common/optimized dictionaries (RockYou, Mirai, CIRT), with the ability to upload and persist custom `.txt` dictionaries via the UI.
-- **Antenna Benchmarking:** A dedicated diagnostic tool to test Wi-Fi adapter efficiency. Performs multi-pass scans to analyze 2G/5G/6G channel coverage and maps RSSI signal strength distribution to evaluate hardware performance.
-
-<img src="img/for-readme/Offensive%20Operations.jpg" alt="Offensive Operations (New)" width="100%">
-
----
-
 ### System Hardening & UX
 - **Zero-Error TypeScript Build:** 100% type-safe compilation with strict mode enabled. All IPC commands are mapped to the `EngineCommand` union **and `engineIPC.send()` is typed against it**, so a mistyped command name is a compile error rather than a silent "Unknown command" at runtime.
 - **Auto-Reconnect Engine:** Exponential backoff reconnection mechanism for the Python sidecar with real-time UI feedback (reconnecting/reconnected/failed toast notifications).
+- **The host owns the engine.** The Rust host starts the Python sidecar with a fixed working directory and stops it cleanly before the app exits; the page only asks. The renderer holds no shell permission at all, cannot navigate the window off the application, and a reload replaces the engine instead of leaving the old one running.
 - **Configuration Persistence:** Engine settings (COM port, baud rate, map style, location method, 3D/heatmap toggles) persist across app restarts via Zustand middleware.
-- **Tactical Confirm Modal:** All destructive actions (delete wordlist, purge history, clear vault) use a branded animated modal instead of native browser dialogs.
-- **Global Keyboard Shortcuts:** `Ctrl+1-5` page navigation, `Esc` close drawers/modals, `Ctrl+B` toggle sidebar, `Ctrl+,` settings, `F11` fullscreen, and **`Ctrl+S` start/stop a live wardriving scan** — that last one creates a mission row, so it is worth knowing before you press it.
+- **Tactical Confirm Modal:** Destructive actions (purge history, delete a mission or sweep) use a branded modal instead of native browser dialogs.
+- **Global Keyboard Shortcuts:** `Ctrl+1-4` page navigation, `Esc` close drawers/modals, `Ctrl+B` toggle sidebar, `Ctrl+,` settings, `F11` fullscreen, and **`Ctrl+S` start/stop a live wardriving scan** — that last one creates a mission row, so it is worth knowing before you press it.
 - **Error Boundary:** React ErrorBoundary wrapper catches fatal component crashes and displays a recovery UI instead of a white screen.
 - **Non-Blocking Toasts:** All user feedback uses professional, color-coded toast notifications instead of blocking `alert()` dialogs.
-- **One instance per machine.** Two copies of LOCKON open one SQLite file through two sqlx pools and two sidecars, and all three consequences are bad: on a fresh profile both run the migrations and race `_sqlx_migrations`, so one loses with a checksum error nobody caused by editing anything; two engines send commands to one adapter, and a deauthentication started in one window cannot be stopped from the other because the strike state lives in the engine that sent it; and both write `access_points` and `scan_logs` for the same mission, so the rows interleave and a report built afterwards cannot tell which sighting came from which drive. The second launch focuses the existing window instead of exiting silently — an operator who double-clicks the icon wants the app, and a launcher that appears to do nothing is the reason they click again.
+- **One instance per machine.** Two copies of LOCKON open one SQLite file through two sqlx pools and two sidecars, and all three consequences are bad: on a fresh profile both run the migrations and race `_sqlx_migrations`, so one loses with a checksum error nobody caused by editing anything; two engines send commands to one adapter, so a capture started in one window cannot be stopped from the other; and both write `access_points` and `scan_logs` for the same mission, so the rows interleave and a report built afterwards cannot tell which sighting came from which drive. The second launch focuses the existing window instead of exiting silently — an operator who double-clicks the icon wants the app, and a launcher that appears to do nothing is the reason they click again.
 - **The engine says which build it is.** `ready` carries a build stamp — compiled-or-source, build time, `git describe`, Python version — and Settings shows it, flagged amber when it was built from a dirty working tree. This existed because a `UnicodeDecodeError` already fixed in the source went on being reported from the field for two days: the engine reported a hardcoded `"0.1.0"` that has never changed, the frontend store's `engineVersion` field was declared and never written, and nothing anywhere could say the running `.exe` predated the fix. The stamp is also what an exported report's provenance records, because a severity traced to a rule set is only auditable if the software that applied it can be named. **Rebuild the sidecar after every change to `engine/`** — the badge in Settings is how you check.
 
 <img src="img/for-readme/System%20Hardening%20%26%20UX.jpg" alt="System Hardening & UX" width="100%">
@@ -463,10 +408,10 @@ for one thing does not have to scroll past the other nine.
 |---|---|
 | **[Install and build](docs/INSTALL.md)** | Quick start, development setup, building the Python sidecar, and the adapter / antenna / GPS hardware that decides what the tool can actually do |
 | **[Architecture](docs/ARCHITECTURE.md)** | The three stacks and how they talk, every file and what is in it, the GPS validation pipeline, the tech stack |
-| **[Operational playbook](docs/PLAYBOOK.md)** | How SCAN, INTRUSION, STRIKE and the antenna benchmark execute, step by step |
+| **[Operational playbook](docs/PLAYBOOK.md)** | How SCAN, LAN AUDIT, the web exposure check and the antenna benchmark execute, step by step |
 | **[GPS and survey technique](docs/GPS_AND_SURVEY.md)** | Which receiver, where to put the antenna, and how to drive so positions can be resolved at all — the one part where what *you* do decides whether the output is usable |
 | **[AP location methods](docs/AP_LOCATION_METHODS.md)** | The maths behind wardriving position estimates — track position, multilateration, the likelihood grid and GPR — and what each one measured |
-| **[Testing](docs/TESTING.md)** | Every check, and what each of the 75 test files is holding in place. Most rows name a defect that reached a document before the test existed |
+| **[Testing](docs/TESTING.md)** | Every check, and what each of the 66 test files is holding in place. Most rows name a defect that reached a document before the test existed |
 | **[Troubleshooting](docs/TROUBLESHOOTING.md)** | Symptoms, causes, and what to do — including the limits that are the platform's rather than this tool's |
 | **[Engineering log](docs/ENGINEERING_LOG.md)** | What was built and in what order, and the known gaps, stated plainly |
 | **[Contributing](CONTRIBUTING.md)** | How to set up, what to run before a pull request, and the traps that have already bitten — the compiled sidecar, Tailwind classes built from variables, `Number()` on a measurement |
@@ -488,30 +433,28 @@ the full dependency inventory are in
 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
 
 This is not a preference, it is what the build requires. The engine imports
-**scapy** in 17 places and PyInstaller bundles it into the `ewac-engine`
+**scapy** in 9 places and PyInstaller bundles it into the `ewac-engine`
 executable that ships with the installer. scapy is `GPL-2.0-only` — version 2
 with no "or later" clause — so the distributed binary is a combined work that
 must carry GPLv2, and GPLv3 is not available to upgrade to. Licensing the source
 permissively would not have changed the binary's obligations; it would only have
 made the project state one thing while shipping another.
 
-One tension is recorded rather than hidden: `requests` is Apache-2.0, which the
-FSF considers incompatible with GPLv2. It predates this decision, it affects
-only a few call sites, and [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)
-names the fix. Note also
-that the bundled wordlists have no per-file provenance yet, so their
-redistribution terms are unestablished even though the code is not.
+v1's one recorded tension — `requests`, Apache-2.0, which the FSF considers
+incompatible with GPLv2 — went with the brute-force module that used it, and the
+bundled wordlists whose redistribution terms were unestablished are no longer
+shipped.
 
 This is not legal advice. Before distributing publicly, have the combination
 reviewed by someone qualified.
 
 ## Security Notice
-LOCKON EWAC is built **strictly for authorized security audits, academic research, and defensive fleet management.** The developers of LOCKON hold zero liability for the misuse of this tool in unauthorized environments.
+LOCKON EWAC is built for **auditing networks you own or are permitted to assess** — an organisation's own Wi-Fi and LAN, academic research, and defensive fleet management. It contains no attack capability; even so, scanning a network that is not yours may be unlawful where you are. The developers hold no liability for misuse.
 
 ## Acknowledgements
 - **Desktop Framework:** [Tauri](https://tauri.app/) — Ultra-lightweight Rust-based desktop runtime.
 - **WiFi Scanning:** [PyWiFi](https://github.com/awkman/pywifi) — Cross-platform wireless interface control.
-- **Packet Crafting:** [Scapy](https://scapy.net/) — Network packet manipulation and injection.
+- **Packet Capture:** [Scapy](https://scapy.net/) — passive capture and protocol parsing.
 - **GPS Parsing:** [PyNMEA2](https://github.com/Knio/pynmea2) — NMEA 0183 sentence parser.
 - **Map Rendering:** [MapLibre GL JS](https://maplibre.org/) — Open-source vector map SDK.
 - **Animation:** [Framer Motion](https://motion.dev/) — Production-ready React animation library.

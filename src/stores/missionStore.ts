@@ -2,6 +2,7 @@
 import { create } from 'zustand';
 import { useEngineStore } from './engineStore';
 import type { Mission, AccessPoint, ScanLog } from '../types/models';
+import { isHighRiskAp } from '../lib/apRisk';
 
 /**
  * Location estimation lives in src/lib/localization.ts.
@@ -416,7 +417,7 @@ export const useMissionStore = create<MissionState>((set) => ({
     let highRiskCount = 0;
     let openNetworks = 0;
     for (const a of newMap.values()) {
-      if (a.is_vulnerable) highRiskCount++;
+      if (isHighRiskAp(a, !!(a as any).simulated)) highRiskCount++;
       if (a.encryption === 'OPEN') openNetworks++;
     }
 
@@ -625,7 +626,7 @@ export const useMissionStore = create<MissionState>((set) => ({
     let highRiskCount = 0;
     let openNetworks = 0;
     for (const ap of newMap.values()) {
-      if (ap.is_vulnerable) highRiskCount++;
+      if (isHighRiskAp(ap, !!(ap as any).simulated)) highRiskCount++;
       if (ap.encryption === 'OPEN') openNetworks++;
     }
 
@@ -660,17 +661,27 @@ export const useMissionStore = create<MissionState>((set) => ({
     }
 
     for (const ap of newMap.values()) {
-      if (ap.is_vulnerable) highRiskCount++;
+      if (isHighRiskAp(ap, !!(ap as any).simulated)) highRiskCount++;
       if (ap.encryption === 'OPEN') openNetworks++;
+    }
+
+    let evilTwinCount = 0;
+    for (const ap of newMap.values()) {
+      if (ap.is_evil_twin) evilTwinCount++;
     }
 
     return {
       activeMission: null,
       viewingMissionId: missionId,
+      // The replayed mission is the one an Archive press now refers to. Left
+      // pointing at the last *recorded* mission, archiving a replay stored A's
+      // access points under B's id with B's coverage frozen in.
+      lastMissionId: missionId,
       accessPoints: newMap,
       totalAPs: newMap.size,
       highRiskCount,
       openNetworks,
+      evilTwinCount,
       pathCoords: path,
       elapsedSeconds: 0,
       recentLogs: [],

@@ -9,51 +9,6 @@ This playbook documents the internal architecture, data flow, and logic sequence
 
 ---
 
-## 0. READ FIRST — THE ENGAGEMENT SCOPE GATE
-
-**Every flow diagram in this document omits a step.** Before any targeted
-command reaches its module, `ScopePolicy.authorize()` runs in
-`engine/policy.py`. This section exists because the rest of the playbook did not
-mention the gate at all, and a developer following one of the sequences below to
-add a module would have shipped it ungated.
-
-**What it does.** Five commands are gated — `auto_attack`, `start_strike`,
-`start_mitm`, `start_spray`, `start_bruteforce` — the ones that can disrupt a
-network, authenticate against it, or intercept its traffic. Reconnaissance and
-capture are deliberately not gated; the reasoning is written out in
-`engine/policy.py` above `GATED_COMMANDS`. For each gated command the handler calls
-`self.policy.authorize(command, targets, context)` — or `authorize_ap(...)` for
-access-point commands, which accepts a BSSID *or* an SSID as the subject. A
-denied call emits `scope_denied` plus an `audit_event` row and **returns without
-running the module**.
-
-**The properties that matter, all covered by `test_policy.py` (37 tests):**
-
-- **Deny by default.** No scope record means nothing targeted runs.
-- **Expiry fails closed.** A scope past `valid_until` denies rather than allows.
-- **CIDR containment is subset, not overlap.** `10.0.0.0/24` does not authorize
-  `10.0.0.0/8`.
-- **Every target must pass.** `authorize()` takes a list; one out-of-scope
-  target denies the whole call.
-- **Scanning and reconnaissance are deliberately ungated.** Passive observation
-  is not a targeted act, and a misdirected port sweep does no harm. Two
-  consequences the report now states out loud: an ungated command writes **no
-  audit row**, so the audit trail is evidence about the gated set rather than a
-  complete log; and findings are not filtered by scope, so a neighbouring
-  tenant's access point can appear in a report with nothing marking it as
-  out of scope.
-
-**If you add a module that can disrupt, authenticate or intercept**, add its
-command to `GATED_COMMANDS` and call `authorize()` before anything leaves the
-machine. `describe()` publishes the set and the report generates its claim about
-refusals from it, so the document follows automatically. `test_policy.py` pins
-both halves of the boundary. A module that emits its own
-terminal event only on success will also strand the UI on a denial — the denial
-path emits `scope_denied` and nothing module-specific, so either handle that
-event or give the UI a watchdog.
-
----
-
 ## 1. WARDRIVING (SCAN)
 **Objective:** Passive 802.11 Access Point Discovery & Geolocation mapping with GPS-validated coordinate pinning.
 
@@ -114,10 +69,15 @@ event or give the UI a watchdog.
 
 ---
 
-## 2. INTRUSION / LAN RECON (INITIATE SWEEP)
+## 2. LAN AUDIT (INITIATE SWEEP)
 **Objective:** Deep scanning of local subnets to identify active hosts, open ports, OS variants, and vulnerabilities.
 
 ### Flow Sequence
+0. **Joining the network to be audited (optional, `TargetDrawer.tsx`)**:
+   - A sweep covers the network this machine is joined to. When the drawer's access point is not that network, **CONNECT & AUDIT** joins it: `{"cmd": "join_network", "data": {"ssid", "bssid", "encryption", "auth_type", "passphrase", "interface_name"}}`.
+   - `engine/scanner/wlan_join.py` writes a temporary `LOCKON-AUDIT-...` profile (connect manually), hands it to `netsh wlan add profile` through a file deleted at once, connects, and polls `netsh wlan show interfaces` until this SSID is associated and DHCP has answered. Emits `join_network_progress` (`profile` / `connecting` / `address`), then `join_network_completed` with `bssid_joined` and `bssid_matches` — Windows joins by SSID, so it may join another radio of the same network — or `join_network_error`.
+   - Refused during a sweep or a passive capture, and for Enterprise, WEP, WPA1 and hidden networks, each with the reason. With no passphrase it reuses the profile Windows already saved for the SSID, creating nothing.
+   - On a join that landed on this radio with an address, the drawer goes straight to LAN AUDIT. The page lists the `LOCKON-AUDIT-` profiles Windows still holds (`list_audit_profiles` → `audit_profiles`) with **FORGET** (`forget_network`, which deletes only that prefix).
 1. **Trigger (`IntrusionPage.tsx`)**: 
    - User clicks **"INITIATE SWEEP"**.
    - `startIntrusion` updates `intrusionStore` to an active state, generating a unique `SCAN-[timestamp]` Session ID.
@@ -148,8 +108,8 @@ event or give the UI a watchdog.
    started by the operator rather than run automatically, because every one of
    them talks to the target.
 
-   - **Per host, behind OFFENSIVE MODULES & ACTIONS in the drawer:** vulnerability
-     scan, SMB enumeration, directory enumeration, route trace, and **TLS /
+   - **Per host, behind ACTIONS in the drawer:** vulnerability scan, SMB
+     enumeration, the web exposure check, route trace, and **TLS /
      certificate inspection**. The TLS panel is offered on whichever implicit-TLS
      port the sweep actually found open — 443, 8443, 465, 636, 993, 995 — and
      deliberately not on 80, because this scanner does not speak STARTTLS and a
@@ -187,26 +147,7 @@ event or give the UI a watchdog.
 
 ---
 
-## 3. ORBITAL STRIKE (ACTIVE COUNTERMEASURES)
-**Objective:** Forcefully disconnect unauthorized, rogue, or compromised devices from the network.
-
-### Flow Sequence
-1. **Trigger (`TargetDrawer.tsx` / `IntrusionPage.tsx`)**:
-   - User clicks **"AUTHORIZE STRIKE"**.
-   - Frontend validates that the target possesses a valid MAC address.
-2. **Execution**: 
-   - IPC payload `{"cmd": "start_strike", "target_mac": "xx:xx:xx:xx:xx:xx"}` is dispatched.
-3. **Backend Execution (`engine/scanner/strike.py`)**:
-   - *Requirement: Monitor-Mode Wi-Fi adapter & Npcap.*
-   - Python constructs raw IEEE 802.11 Deauthentication management frames using `Scapy`.
-   - Spams deauth packets targeting the specific MAC address (or broadcast address) to sever the handshake between the client and the AP.
-4. **UI Feedback**: 
-   - `strikeStore` updates state.
-   - Target drawer pulses red; TopBar displays a flashing `STRIKE ACTIVE` badge.
-
----
-
-## 4. ANTENNA BENCHMARK
+## 3. ANTENNA BENCHMARK
 **Objective:** Evaluate the performance, gain, and channel distribution of the attached Wi-Fi adapter/antenna.
 
 ### Flow Sequence
@@ -225,16 +166,16 @@ event or give the UI a watchdog.
 
 ---
 
-## 5. STATE & PERSISTENCE ARCHITECTURE (DATA LAYER)
+## 4. STATE & PERSISTENCE ARCHITECTURE (DATA LAYER)
 **Objective:** Manage high-frequency data streams without UI freezing, while ensuring long-term data persistence.
 
 ### Components
 1. **Zustand Stores (Real-time State)**:
    - `missionStore.ts` — Wardriving AP state and sighting history. The estimator maths lives in `src/lib/localization.ts`; a state container is the wrong place for numerical code that needs testing.
    - `engineStore.ts` — GPS position, config (locationMethod, scanInterval, HDOP threshold), hardware status. **Uses `persist` middleware** to save user config (COM port, map style, etc.) across app restarts.
-   - `intrusionStore.ts`, `strikeStore.ts` — LAN recon and countermeasure state.
+   - `intrusionStore.ts` — LAN audit state.
    - `reportStore.ts` — Intel reports with full SQLite synchronization (add, delete, rename, **clearAll**).
-   - `passiveSigintStore.ts` — SIGINT radar session state (persisted to `sessionStorage` to survive navigation).
+   - `passiveSigintStore.ts` — passive LAN discovery session state (kept across navigation).
    - `uiStore.ts` — UI preferences (vehicle icon, visual toggles).
    - This decouples the UI from the database overhead. React components only subscribe to specific slices of the state to minimize re-renders.
 2. **SQLite via Tauri Plugin (Persistent Database)**:
@@ -243,13 +184,14 @@ event or give the UI a watchdog.
    - **Intrusion Tables**: `scan_sessions`, `intrusion_hosts`, `intrusion_ports`.
    - **Benchmark Table**: `antenna_benchmarks` (antenna performance records).
    - **Intel Tables**: `intel_reports` (generated PDF reports with metadata).
-   - **Credential Tables**: `credentials` (compromised credentials from brute force/spraying) and `vault_meta` (the KDF parameters and verifier for the vault passphrase). Secrets are encrypted at rest with AES-256-GCM; `enc_version = 0` marks rows written before encryption existed, whose passwords are still cleartext until the operator seals them.
+   - **Findings**: `findings` (one row per issue, with a stable fingerprint) and `assessment_baselines` (retest snapshots).
+   - Multi-statement writes go through `executeTransaction` (`src/lib/database.ts`), which runs them in one transaction on the host (`src-tauri/src/db.rs`).
    - Data is explicitly flushed to the DB at strategic intervals (e.g., `completeMission()` when stopping a scan, or `createSession()` when archiving a sweep).
    - This ensures that if the app crashes, the UI reloads gracefully without losing archived intelligence.
 
 ---
 
-## 6. IPC BRIDGE PROTOCOL (RUST ↔ PYTHON ↔ REACT)
+## 5. IPC BRIDGE PROTOCOL (RUST ↔ PYTHON ↔ REACT)
 **Objective:** Maintain a highly decoupled system where Python handles network packet sniffing and React handles UI, bridged by Rust.
 
 ### How it Works
@@ -267,11 +209,11 @@ event or give the UI a watchdog.
    - The route contains a turn on purpose. A straight route is mirror-ambiguous, so a scenario without one would rehearse the localizer at its worst; `test_simulator.py` fails if the turn is ever removed.
    - The scenario plants a rogue AP (an open clone of a secured SSID) and a legitimate WPA2/WPA3 transition pair. It does not label either: the detector has to reach the verdict, and the pair must stay CLEAR.
    - *Why?* So a report can be rehearsed before the field. The old mode emitted one hardcoded AP at a fixed point, which exercised no localization, no rogue grouping and no coverage — the operator's first real look at their own report was on the road.
-   - Every row it produces is stamped `simulated`, and the report refuses to present it as field evidence. Auto-attack is never triggered on simulated APs.
+   - Every row it produces is stamped `simulated`, and the report refuses to present it as field evidence.
 
 ---
 
-## 7. AUDIO TELEMETRY SYSTEM (SONAR)
+## 6. AUDIO TELEMETRY SYSTEM (SONAR)
 **Objective:** Provide situational awareness without requiring line-of-sight to the dashboard.
 
 ### Logic (inline in `src/components/layout/AppShell.tsx`)
@@ -283,7 +225,7 @@ event or give the UI a watchdog.
 
 ---
 
-## 8. THE INTELLIGENCE MATRIX (RISK SCORING)
+## 7. THE INTELLIGENCE MATRIX (RISK SCORING)
 **Objective:** Accurately classify threats to reduce alert fatigue and highlight true vulnerabilities.
 
 > **Single source of truth: `src/lib/riskEngine.ts`.** Do not restate the scale here or recompute it per view. Five separate rule sets used to coexist, and they disagreed badly enough that one PDF counted a WPA1 network in its headline "vulnerable" figure while printing that same network as `[LOW]` in the table below it. The rules, the bands and the confidence definitions are exported by `describeMethodology()` and printed in the report's method appendix, so a reader can audit any label.
@@ -295,13 +237,13 @@ event or give the UI a watchdog.
 
 ### What drives the score
 - **Wi-Fi:** encryption (OPEN and WEP dominate; WPA1/TKIP is materially weaker than WPA2), **WPS exposure** — an unlocked WPS PIN undermines an otherwise sound WPA2 network, which is exactly why an encryption-only verdict was not enough — and **rogue-AP verdicts** from the indicator scoring in `engine/scanner/evil_twin.py`.
-- **LAN:** recovered credentials (demonstrated access, the strongest finding the tool can produce), CVEs matched from service banners (recorded as `LIKELY`, since they were not exploited), exposed services, and SNMP answering a default community string.
+- **LAN:** a factory default login accepted during the opt-in default credential check (demonstrated access, the strongest finding the tool can produce), web files proven exposed by their content, CVEs matched from service banners (recorded as `LIKELY`, since they were not exploited), exposed services, and SNMP answering a default community string.
 
 Ports and CVE identifiers are inputs to those rules, not a scale of their own. Read the file for the current values rather than trusting a copy here.
 
 ---
 
-## 9. THE BUILD PIPELINE & SIDECAR PATTERN
+## 8. THE BUILD PIPELINE & SIDECAR PATTERN
 **Objective:** Seamlessly package a multi-language application into a single distributable executable.
 
 ### The Sidecar Process
@@ -312,19 +254,19 @@ Ports and CVE identifiers are inputs to those rules, not a scale of their own. R
 
 ---
 
-## 10. HARDWARE & PRIVILEGE REQUIREMENTS
+## 9. HARDWARE & PRIVILEGE REQUIREMENTS
 **Objective:** Maximize functionality without requiring unnecessary OS-level permissions.
 
 ### Privilege Mapping
 - **Passive Wardriving & Quick LAN Scans**: Requires **No Administrator Privileges**. The app uses standard user-level APIs (`arp -a`, `ipconfig`, standard TCP connect sockets) to gather intelligence. This makes deployment highly frictionless.
-- **Active STRIKE (Deauth Jamming)**: 
-  - Requires **Npcap** installed (with raw 802.11 packet capture enabled).
-  - Requires a specialized **Monitor-Mode capable Wi-Fi Adapter** (e.g., Alfa AWUS036ACH).
-  - The Python sidecar may require elevation to inject raw frames via Scapy, depending on the Windows environment.
+- **Passive LAN discovery, the WPS scan and VLAN detection**:
+  - Require **Npcap**, installed with administrator-only access **off** (the engine runs as a standard user) and raw 802.11 support **on**. WinPcap compatibility mode is not needed.
+  - The WPS scan reads beacon frames, so it needs a **monitor-mode capable adapter**; on a managed-mode adapter it reports itself inconclusive rather than "no WPS".
+- **Nothing requires Administrator.** v1's deauthentication and interception did; both were removed in v2.0.
 
 ---
 
-## 11. DATABASE SCHEMA & MIGRATION FLOW
+## 10. DATABASE SCHEMA & MIGRATION FLOW
 **Objective:** Ensure backward compatibility and robust data structuring as the app updates.
 
 ### Migration Engine (`tauri-plugin-sql`)
@@ -346,7 +288,7 @@ Ports and CVE identifiers are inputs to those rules, not a scale of their own. R
 
 ---
 
-## 12. MAPGL & WEBGL RENDERING ARCHITECTURE
+## 11. MAPGL & WEBGL RENDERING ARCHITECTURE
 **Objective:** Maintain 60FPS fluid mapping while rendering thousands of dynamic geospatial points.
 
 ### The React ↔ MapLibre Bottleneck
@@ -361,105 +303,7 @@ Ports and CVE identifiers are inputs to those rules, not a scale of their own. R
 
 ---
 
-## 13. BRUTE FORCE MODULE (OFFENSIVE)
-**Objective:** Active credential testing against discovered network services using dictionary-based and spray attacks.
-
-### Flow Sequence
-1. **Trigger (`IntrusionPage.tsx` → Target Drawer)**:
-   - User selects a discovered host with vulnerable services (SSH/FTP/HTTP).
-   - Chooses a wordlist from the Dictionary Arsenal and clicks **"START ATTACK"**.
-   - IPC payload: `{"cmd": "start_bruteforce", "target_ip": "...", "port": 22, "service_type": "ssh", "wordlist_name": "default-passwords.txt"}`.
-     Note the keys are **`service_type`** and **`wordlist_name`**; `service` and `wordlist` are not read.
-2. **Backend Execution (`engine/offensive/bruteforce.py`)**:
-   - Spawns a daemon thread per target:port combination (keyed by `target_ip:port` to prevent duplicate attacks).
-   - **Adaptive Path Resolution**: Uses `sys._MEIPASS` (frozen) or `os.path.dirname(__file__)` (dev) to locate wordlist files.
-   - **Word Parsing**: Supports both `password` format (uses target_user, default: `admin`) and `user:password` format.
-3. **Service-Specific Handlers**:
-   - **SSH** (Paramiko): `client.connect()` with 2s timeout. Auto-accepts host keys.
-   - **FTP** (ftplib): `ftp.connect()` + `ftp.login()` with 2s timeout.
-   - **HTTP/HTTPS** (Requests): Basic Auth `GET /` with status code validation (< 400 = success). Auto-switches protocol based on port.
-4. **IPC Events**:
-   - `bruteforce_progress` → every 10 attempts (progress %, current word).
-   - `bruteforce_success` → credential pair found (`user:password`).
-   - `bruteforce_exhausted` → wordlist completed without success.
-   - `bruteforce_error` → exception occurred.
-5. **Cancellation**: `stop_attack(target_ip, port)` sets the active flag to `False`, causing the thread to break on next iteration.
-
----
-
-## 14. HANDSHAKE CAPTURE (WPA INTERCEPTION)
-**Objective:** Intercept WPA/WPA2 four-way handshake EAPOL packets for offline cracking.
-
-### Flow Sequence
-1. **Trigger (`DecryptorPage.tsx`)**:
-   - User targets a specific BSSID and clicks **"START CAPTURE"**.
-   - IPC payload: `{"cmd": "start_capture", "bssid": "AA:BB:CC:DD:EE:FF"}`.
-2. **Backend Execution (`engine/offensive/capture.py`)**:
-   - Uses Scapy's `sniff()` with an EAPOL layer filter on the target BSSID.
-   - **Packet Matching**: Checks `pkt.addr1`, `pkt.addr2`, and `pkt.addr3` against the target BSSID (case-insensitive).
-   - **Completion Criteria**: Capture succeeds on a **usable EAPOL message pair** — M1+M2 or M2+M3 (`_USABLE_PAIRS` / `_eapol_message_number` in `capture.py`). Any two EAPOL frames is not enough: two copies of the same message prove nothing.
-   - **Timeout**: Default 15 seconds. If no handshake is detected, emits `capture_failed`.
-3. **Output**:
-   - On success: written into the fixed **evidence directory** via `evidence.build_path(...)`, SHA-256'd at the moment of writing and registered in `evidence_files`. It is not written to the sidecar's working directory.
-   - `capture_packet` → real-time count of intercepted EAPOL frames.
-   - `capture_success` → filename of saved PCAP.
-4. **Requirements**:
-   - Npcap with raw 802.11 capture enabled.
-   - Monitor-mode capable Wi-Fi adapter (e.g., Alfa AWUS036ACH).
-   - On standard Windows without monitor mode, capture will timeout with no packets.
-
----
-
-## 15. DECRYPTOR (OFFLINE HASH CRACKING)
-**Objective:** Offline WPA/WPA2 password recovery from captured handshake PCAP files.
-
-> **Rewritten.** This section previously described a pure-Python `PBKDF2-HMAC-SHA1`
-> loop running at "~200 hashes/sec per core" and called the module a
-> proof-of-concept. That implementation no longer exists: there is no PBKDF2 code
-> in `decryptor.py` at all. Anyone reading the old text would have expected a
-> demonstration pipeline and got a tool that refuses to start without hashcat.
-
-### Flow Sequence
-1. **Trigger (`DecryptorPage.tsx`)**:
-   - User selects a captured `.pcap`/`.pcapng` file and a wordlist, then clicks **"START DECRYPT"**.
-   - IPC payload: `{"cmd": "start_decrypt", "pcap_file": "...", "wordlist_name": "rockyou-wpa-optimized.txt"}`.
-     Note the key is **`wordlist_name`**, not `wordlist` (`handler.py:_handle_start_decrypt`). An
-     optional `mangling` parameter is also accepted.
-2. **Backend Execution (`engine/offensive/decryptor.py`)**:
-   - Converts the capture with `hashcat_export.pcap_to_hc22000()`, then drives a **real hashcat
-     process** in mode 22000 (`hashcat -m 22000 -a 0 --status --status-json -o cracked.txt <wordlist>`).
-   - Progress is parsed out of hashcat's own `--status-json` output; the recovered passphrase is read
-     back from hashcat's outfile. Nothing is simulated.
-   - **It refuses to run rather than approximate.** No capture, no hashcat binary on the system, no
-     crackable hash in the file, or no wordlist — each stops the run with an explanatory error. The
-     module never degrades into a simulation, because a cracked-password claim that was not produced
-     by a real crack is the single worst thing this tool could put in a report.
-3. **IPC Events**: `decrypt_started`, `decrypt_progress`, `decrypt_error`.
-4. **Prerequisite**: hashcat must be installed and discoverable. `decryptor.py` searches a small set
-   of known paths; if none match, the operation reports that rather than falling back to anything.
-
----
-
-## 16. AUTO-ATTACK CHAIN & PMKID CAPTURE (WIFI OFFENSIVE)
-**Objective:** Autonomous, clientless interception of WPA/WPA2 PMKID hashes and automated workflow sequencing.
-
-### Flow Sequence
-1. **Trigger (`AppShell.tsx` / `auto_attack.py`)**:
-   - User enables **"AUTO-ATTACK CHAIN"** in Settings.
-   - During the wardriving scan (`wifi.py`), the background orchestrator receives the `aps_batch` data.
-2. **Target Filtering (`AutoAttackChain`)**:
-   - Extracts targets that are `WPA/WPA2` and have an `RSSI >= -75dBm` (strong signal requirement for reliable frame interception).
-   - Ensures the target hasn't already been attacked during the current session (maintains an `_attacked_bssids` cache).
-3. **Execution Sequence**:
-   - **Step 1:** Automatically initiates a PMKID Capture (`start_pmkid_capture`) targeting the BSSID.
-   - **Step 2:** Listens for the first EAPOL frame (M1) containing the PMKID hash. Unlike traditional handshakes, PMKID capture is *clientless* (does not require a connected client to deauth).
-   - **Step 3:** Limits to processing up to 3 targets sequentially per scan loop to prevent thread exhaustion.
-4. **Hashcat Integration**:
-   - If a PMKID is successfully captured, the PCAP can be automatically converted to the `.hc22000` format (`export_hashcat`), making it instantly ready for high-speed GPU cracking on external rigs.
-
----
-
-## 17. 5GHz/6GHz SPECTRUM AWARENESS
+## 12. 5GHz/6GHz SPECTRUM AWARENESS
 **Objective:** Detect and visualize advanced Wi-Fi frequency bands (5GHz and Wi-Fi 6E/6GHz) alongside traditional 2.4GHz networks.
 
 ### Logic (`wifi.py`)
@@ -474,7 +318,7 @@ Ports and CVE identifiers are inputs to those rules, not a scale of their own. R
 
 ---
 
-## 18. EVIL TWIN DETECTION
+## 13. EVIL TWIN DETECTION
 **Objective:** Identify potentially malicious access points masquerading as legitimate networks.
 
 > **Rewritten.** The rule described here previously — "same SSID, conflicting
@@ -520,70 +364,24 @@ in `riskEngine.ts` on why this one rule lets the verdict scale severity as well 
 
 ---
 
-## 19. DICTIONARY ARSENAL (WORDLIST MANAGEMENT)
-**Objective:** Centralized management of password dictionaries used across Brute Force and Decryptor modules.
-
-### Architecture
-1. **Two locations, not one.** The lists that ship with the build sit beside the
-   sidecar (`engine/wordlists/` in a source run); anything the operator uploads
-   goes to a per-user directory, `%LOCALAPPDATA%\LOCKON-EWAC\wordlists`.
-   They used to be the same directory, and that was a real defect: on an
-   installed copy the bundled directory is under `%ProgramFiles%`, so the upload
-   button could not write there without elevation and simply failed for an
-   ordinary operator. `wordlists_path.wordlist_dirs()` is the one place that
-   knows both.
-2. **Discovery**: `wordlists_path.list_wordlists()` merges the two, and
-   `handler.py` emits `wordlists_list` with filename, size and an `origin` of
-   `bundled` or `user`. A name present in both resolves to the operator's copy —
-   uploading a file is an instruction, and preferring the shipped one would
-   ignore it. It is still listed once.
-3. **Upload**: the Settings page reads the file with the `FileReader` API and
-   sends it over IPC as `upload_wordlist`, which writes to
-   `wordlists_path.writable_wordlists_dir()` — never the bundled directory.
-   Deleting a bundled list is **refused with a sentence** rather than attempted
-   and failed on a permission error, and the UI disables the button and marks
-   those rows `BUNDLED`.
-4. **Path Resolution**: `resolve_wordlist()` sanitises the name to a bare
-   filename — it cannot be walked out of the wordlist directories with `..`, an
-   absolute path or a UNC path — then returns the first existing match across
-   both locations. For a frozen build the bundled directory is found from
-   `sys.executable`, with `sys._MEIPASS` as a fallback; a source run uses the
-   sibling of `wordlists_path.py`. A name that matches nothing still returns the
-   bundled path, so "not found at ..." names the directory an operator is most
-   likely looking at.
-5. **Pre-loaded Dictionaries**: Ships with common password lists (RockYou subset, Mirai default credentials, CIRT router defaults).
-
----
-
-## 20. PASSIVE SIGINT RADAR (ZERO-EMISSION RECON)
+## 14. PASSIVE LAN DISCOVERY (ZERO-EMISSION)
 **Objective:** Gather network intelligence without transmitting any packets at all. Unlike STEALTH mode in the active sweep, this genuinely emits nothing, so there is no traffic for an IDS to correlate — the limit is what happens to drift past the antenna.
 
 ### Flow Sequence
 1. **Trigger (`PassiveSigintView.tsx`)**:
-   - User clicks **"START PASSIVE MONITOR"**.
-   - Two IPC payloads are sent, not one: `{"cmd": "start_passive", "interface": "..."}`
-     and `{"cmd": "start_probe_monitor", "interface": "..."}` (step 3).
+   - User clicks **INITIATE SIGINT** in the passive view.
+   - One IPC payload is sent: `{"cmd": "start_passive", "data": {"interface": "..."}}`.
 2. **Backend Execution (`engine/scanner/passive.py`)**:
    - Initializes a raw packet sniffer using Scapy (`sniff(store=0)`).
    - **LAN Host Discovery**: Inspects `ARP`, `DHCP` (UDP 67/68), and `mDNS` (UDP 5353) packets. Extracts IPs, MACs, Hostnames, and Vendors.
    - Emits `passive_started`, then `passive_host` per discovered host, and
      `passive_stopped` or `passive_error` when it ends.
-3. **WiFi Probe Monitoring (`engine/scanner/probe_monitor.py`)**:
-   - A **separate module and a separate command**. `passive.py` contains no
-     802.11 handling at all; this one inspects Probe Requests
-     (`type=0, subtype=4`) and extracts client MACs and requested SSIDs.
-   - Emits `probe_monitor_started`, `probe_detected` per request, and
-     `probe_monitor_stopped` / `probe_monitor_error`.
-   - The two are separate on the wire and joined in the UI: one button in
-     `PassiveSigintView.tsx` sends `start_passive` **and**
-     `start_probe_monitor`, and stopping sends both stops. Sending only
-     `start_passive` gives you hosts and no probes.
-4. **Frontend Integration**:
-   - The UI updates in real-time, displaying a "ghost" matrix of network activity without ever alerting the target network.
+3. **Frontend Integration**:
+   - Hosts appear as their broadcasts are heard; nothing is transmitted. v1 also tracked client devices by their Wi-Fi probe requests (MAC and SSID history); that was removed in v2.0 as personal data an infrastructure audit does not need.
 
 ---
 
-## 21. SMB DEEP ENUMERATION
+## 15. SMB DEEP ENUMERATION
 **Objective:** Interrogate port 445 using raw sockets to extract OS, Domain info, and test for EternalBlue/SMBv1 without authentication.
 
 ### Flow Sequence
@@ -605,63 +403,34 @@ in `riskEngine.ts` on why this one rule lets the verdict scale severity as well 
 
 ---
 
-## 22. CREDENTIAL SPRAYING & GLOBAL VAULT
-**Objective:** Store compromised credentials and reuse them across the entire network to achieve lateral movement.
+## 16. WEB EXPOSURE CHECK
+
+Files a web server should never hand out — `.env`, `.git/config`, database
+dumps, private keys, Spring Boot actuator endpoints, `phpinfo()`, Apache
+`server-status` and about thirty more. Replaces the v1 wordlist-driven directory
+scanner.
 
 ### Flow Sequence
-1. **The Vault (`credentialDB.ts`)**:
-   - A successful brute force or spray writes the credential into the SQLite `credentials` table with the password encrypted (`saveCredential`). This was aspirational until 2026-09-27: nothing called the write path, so the vault was always empty and `spray_success` reloaded a list nothing had written.
-   - Writing requires the vault to be unlocked. There is deliberately no cleartext fallback — if it is locked the write throws and the UI says the credential was **not** stored, rather than silently keeping it readable on disk.
-   - Report snapshots embed the **ciphertext** (`getCredentialsForArchive`), never the decrypted value. Archiving used to call `getAllCredentials()` and write the result into `intel_reports.raw_data` as JSON, which put every recovered password back on disk in cleartext and undid the encryption entirely. The PDF decrypts once at export via `revealArchivedCredentials`.
-2. **Spraying Trigger (`VaultDrawer.tsx`)**:
-   - User clicks **"SPRAY ACROSS LAN"**.
-   - Frontend collects all hosts from the current session and dispatches them to the engine along with the vault credentials.
-   - IPC payload `{"cmd": "start_spray", "targets": [...], "username": "...", "password": "..."}`.
-3. **Backend Execution (`engine/offensive/sprayer.py`)**:
-   - Executes a highly parallelized attack, testing every credential pair against every applicable open port (SSH/FTP/HTTP) across all targets simultaneously.
-   - If a new machine is compromised using an existing credential, it emits a `spray_success` event, and the frontend stores the new compromise in the Vault (encrypted).
+1. **Trigger:** In the LAN AUDIT host drawer, **CHECK WEB EXPOSURE — PORT n** for
+   each web port the sweep found open; a DEEP vulnerability scan runs the same
+   check on every web port.
+2. **Baseline:** `engine/scanner/web_exposure.py` first requests a random path.
+   A 200 there means the server answers everything, and any later body identical
+   to that baseline is discarded.
+3. **Checks:** each path is requested once, redirects are not followed, and a
+   200 counts only when the path's validator recognises the body (KEY=value
+   lines for `.env`, a `[core]` section for a git config, `HPROF` magic for a
+   heap dump, and so on).
+4. **Secrets withheld:** a finding records what the file *is* — an `.env`'s key
+   names, a git remote with credentials stripped — never the values.
+5. **Completeness:** `web_exposure_completed` carries `paths_attempted`,
+   `paths_answered` and `complete`; a run where nothing answered is never
+   complete, and the panel says so.
+6. **Findings:** graded per file (`web_exposure_critical|high|medium|low`),
+   CONFIRMED, and written to `findings` and the archive like every other
+   inspection result.
 
----
-
-## 23. WEB DIRECTORY ENUMERATION (DIRBUSTER)
-**Objective:** Uncover hidden administrative panels, configuration files, and API endpoints on web servers.
-
-### Flow Sequence
-1. **Trigger (`IntrusionPage.tsx`)**:
-   - User targets an HTTP/HTTPS service (Port 80/443/8080) and initiates **"DIRBUSTER"**.
-2. **Backend Execution (`engine/offensive/dirbuster.py`)**:
-   - Uses a multi-threaded `ThreadPoolExecutor` to send fast `HEAD` or `GET` HTTP requests using a caller-supplied wordlist resolved through `engine/wordlists_path.resolve_wordlist` (the bundled default-directory list is `common-dirs.txt`).
-   - Evaluates HTTP response codes (`200 OK`, `401 Unauthorized`, `301 Redirect`) to determine path existence.
-   - Bypasses basic WAFs with custom User-Agent strings and ignores generic 404s.
-3. **Result Mapping**:
-   - Discovered paths are instantly relayed to the UI and appended to the target's node report.
-
----
-
-## 24. TRAFFIC INTERCEPTION (MITM / ARP SPOOFING)
-**Objective:** Reroute and sniff network traffic between a target node and the network gateway to extract intelligence (DNS, HTTP headers).
-
-### Flow Sequence
-1. **Trigger (`IntrusionPage.tsx` / `TargetDrawer`)**:
-   - User targets a host and clicks **"INTERCEPT TRAFFIC (MITM)"**.
-   - UI identifies the Gateway IP from the active subnet.
-   - IPC payload `{"cmd": "start_mitm", "target_ip": "...", "gateway_ip": "..."}` is sent.
-2. **Backend Execution (`engine/offensive/mitm.py`)**:
-   - Uses `scapy` to resolve the MAC addresses for both the Target and the Gateway.
-   - **Spoofing Thread**: Continuously sends crafted ARP replies. It tells the Target "I am the Gateway" and tells the Gateway "I am the Target" every 2 seconds.
-   - **Sniffing Thread**: Uses `scapy.sniff()` filtering for packets involving the Target's IP.
-3. **Packet Extraction & PCAP Export**:
-   - Evaluates packet layers. If `DNS`, it extracts the queried domain names.
-   - If `TCP/80` with a payload, it searches for the HTTP `Host:` header and requested URI.
-   - For `TCP/443`, it registers the packet as encrypted traffic.
-   - **PCAP Evidence**: If `save_pcap` is enabled, all intercepted packets are appended to a `.pcap` file in the `captures/` directory using Scapy's `PcapWriter` for deep forensic analysis in Wireshark.
-4. **Data Return**:
-   - Discovered packets are emitted via `mitm_packet` events.
-   - The UI displays a live, streaming terminal-style output of the intercepted traffic.
-
----
-
-## 25. MODULAR VULNERABILITY ENGINE
+## 17. MODULAR VULNERABILITY ENGINE
 **Objective:** Automatically verify the existence of known vulnerabilities or misconfigurations on discovered open ports.
 
 ### Flow Sequence
@@ -681,7 +450,7 @@ in `riskEngine.ts` on why this one rule lets the verdict scale severity as well 
 
 ---
 
-## 26. INTELLIGENCE ARCHIVE (SCAN HISTORY)
+## 18. INTELLIGENCE ARCHIVE (SCAN HISTORY)
 **Objective:** Provide a fast, queryable, and context-rich database of all historical network sweeps.
 
 ### Flow Sequence & Features
@@ -696,12 +465,12 @@ in `riskEngine.ts` on why this one rule lets the verdict scale severity as well 
 
 ---
 
-## 27. COMPREHENSIVE REPORTING ENGINE
+## 19. COMPREHENSIVE REPORTING ENGINE
 **Objective:** Consolidate tactical intelligence into professional, executive-ready deliverables with interactive navigation.
 
 ### Flow Sequence & Features
 > **Where this code lives.** Reading an archive and wording its values for a
-> document is in `src/lib/report/archive.ts` — `apsOf`, `credentialsOf`,
+> document is in `src/lib/report/archive.ts` — `apsOf`, `hostsOf`,
 > `smbEnumOf`, `assessReport`, `worstBySubject`, `formatMetres`,
 > `positionCaveats`, `wpsLabel` and about forty more, most of them pure and now
 > reachable from a test. The PDF builder itself is still `buildAndSavePDF`
@@ -722,12 +491,9 @@ in `riskEngine.ts` on why this one rule lets the verdict scale severity as well 
 3. **Executive Summary Branding**:
    - The cover page is styled using a "Dark Tactical" palette, mapping to the LOCKON (White) and EWAC (Blue/Pink) aesthetics.
    - A multi-paragraph operational summary details the attack surface, confidentiality protocols, and tactical findings.
-4. **Three controls, not eight.** The header row is a credential-disclosure
-   toggle, an `EXPORT` menu (`src/components/reports/ExportMenu.tsx`, grouped
-   DOCUMENT / DATA / SPATIAL / EVIDENCE) and `PURGE`. The toggle is outside the
-   menu because it is a *mode* that changes what the PDF contains and its state
-   has to be legible at the moment of export — it is repeated on the PDF row
-   inside the menu for the same reason. `PURGE` is outside because it is
+4. **Two controls.** The header row is an `EXPORT` menu
+   (`src/components/reports/ExportMenu.tsx`, grouped DOCUMENT / DATA / SPATIAL,
+   plus the retest baseline) and `PURGE`. `PURGE` is outside the menu because it is
    irreversible, and a destructive action one row below "JSON to clipboard" in
    a list of exports is how an engagement gets deleted by someone who meant to
    send it. The menu panel is rendered through a portal: the card it sits in is
@@ -739,7 +505,7 @@ in `riskEngine.ts` on why this one rule lets the verdict scale severity as well 
 
 ---
 
-## 28. SSL/TLS CERTIFICATE DEEP SCAN
+## 20. SSL/TLS CERTIFICATE DEEP SCAN
 **Objective:** Audit the cryptographic posture of HTTPS services by inspecting certificate metadata, cipher suites, and protocol versions.
 
 ### Flow Sequence
@@ -755,7 +521,7 @@ in `riskEngine.ts` on why this one rule lets the verdict scale severity as well 
 
 ---
 
-## 29. VISUAL TRACEROUTE
+## 21. VISUAL TRACEROUTE
 **Objective:** Map the network path to a target host with hop-by-hop latency and TTL analysis.
 
 ### Flow Sequence
@@ -768,7 +534,7 @@ in `riskEngine.ts` on why this one rule lets the verdict scale severity as well 
 
 ---
 
-## 30. VLAN DETECTION
+## 22. VLAN DETECTION
 **Objective:** Discover 802.1Q VLAN tagging on the local network segment.
 
 ### Flow Sequence
@@ -783,7 +549,7 @@ in `riskEngine.ts` on why this one rule lets the verdict scale severity as well 
 
 ---
 
-## 31. SYSTEM HARDENING ARCHITECTURE
+## 23. SYSTEM HARDENING ARCHITECTURE
 **Objective:** Ensure long-term reliability and maintainability of the application through defensive coding patterns.
 
 ### Key Components
@@ -808,7 +574,7 @@ in `riskEngine.ts` on why this one rule lets the verdict scale severity as well 
 
 ---
 
-## 32. KEYBOARD SHORTCUTS
+## 24. KEYBOARD SHORTCUTS
 **Objective:** Enable fast, keyboard-driven navigation for tactical operators.
 
 ### Implementation (`src/hooks/useKeyboardShortcuts.ts`)
@@ -820,27 +586,10 @@ in `riskEngine.ts` on why this one rule lets the verdict scale severity as well 
 | Shortcut | Action |
 |---|---|
 | `Ctrl + 1` | Navigate to Dashboard |
-| `Ctrl + 2` | Navigate to Intrusion |
-| `Ctrl + 3` | Navigate to Decryptor |
-| `Ctrl + 4` | Navigate to Reports |
-| `Ctrl + 5` | Navigate to Settings |
+| `Ctrl + 2` | Navigate to LAN Audit |
+| `Ctrl + 3` | Navigate to Reports |
+| `Ctrl + 4` | Navigate to Settings |
 | `Escape` | Close active drawer/modal (dispatches `lockon:escape` event) |
 
 ---
 
-## 33. TRAFFIC INTERCEPT & DEEP PROTOCOL PARSING
-**Objective:** Capture and analyze target network traffic in real-time while ensuring 100% routing stability on Windows environments.
-
-### Architecture (`engine/offensive/mitm.py`)
-- **ARP Spoofing Engine:** Deploys continuous Layer-2 ARP poisoning against the target node and network gateway, placing the LOCKON engine physically inline.
-- **Deep Protocol Parser:** Instead of using Scapy's resource-heavy protocol decoders (e.g., `scapy.layers.tls`), the engine uses high-speed manual byte-slicing to analyze raw TCP payloads. This keeps CPU usage negligible even under heavy network load.
-  - **SNI Harvester:** Extracts the `Server Name Indication` (SNI) from TLS Client Hello packets (HTTPS/Port 443), revealing domains visited despite encryption.
-  - **Credential Sniper:** Deeply inspects unencrypted traffic (Port 80 HTTP, Port 21 FTP, Port 23 Telnet) for `Authorization: Basic` headers, form data (`user=`, `pass=`), and plain-text login prompts. Flags findings with the `[CREDENTIALS]` tag.
-- **Live Intelligence Radar UI:** The frontend (`IntrusionPage.tsx`) dynamically parses intercepted packets into a color-coded Matrix stream (DNS = Gray, SNI = Neon, Creds = Red). Features a sticky "Loot Vault" to pin captured passwords.
-
-### 3-Layer Routing Fallback (Windows Stability)
-Scapy's `sendp()` function natively requires WinPcap/Npcap `\Device\NPF_{GUID}` interfaces on Windows. Passing human-readable adapter names (e.g., "TP-Link USB") often fails during active transmission or ARP restoration. To prevent the engine from crashing or leaving the target's ARP table corrupted, LOCKON employs a **3-Layer Fallback**:
-1. **Targeted Layer 2:** Attempts `sendp(..., iface=interface)`.
-2. **Auto-Routed Layer 2:** If the interface name fails resolution, attempts `sendp(...)` without the `iface` argument, relying on Scapy's default MAC routing table.
-3. **OS-Level Layer 3:** If Scapy's Layer-2 engine fails completely, attempts `send(ARP(...))`, delegating route determination to the native Windows IP routing table.
-This guarantees that Spoofing and Restoring phases always execute, preventing target network disconnection.

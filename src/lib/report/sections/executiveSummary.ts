@@ -18,25 +18,17 @@ import type { PdfLayout } from '../layout';
 export interface ExecutiveSummaryOptions {
   /** The document's own identifier, as the cover prints it. */
   reportIdStr: string;
-  /**
-   * Whether recovered credentials are being exported in the clear.
-   *
-   * A property of this export rather than of the data, so it is a parameter: the
-   * same archive exports masked or disclosed depending on what the operator
-   * chose, and the summary has to say which the reader is holding.
-   */
-  discloseCredentials: boolean;
 }
 
 export function renderExecutiveSummary(
   layout: PdfLayout,
   data: ReportData,
-  { reportIdStr, discloseCredentials }: ExecutiveSummaryOptions,
+  { reportIdStr }: ExecutiveSummaryOptions,
 ): void {
   const { doc, tocEntries, fit, paragraph, callout } = layout;
   const {
     reportsArray, isMulti, simulatedReports, fieldReports, anySimulated, allSimulated,
-    isMixedProvenance, allFindings, overall, totalAPs, totalNodes, allCredentials,
+    isMixedProvenance, allFindings, overall, totalAPs, totalNodes,
     findingsDbError, methodology,
   } = data;
       // --- 3. EXECUTIVE SUMMARY PAGE ---
@@ -50,7 +42,7 @@ export function renderExecutiveSummary(
 
       // THREAT LEVEL BADGE REMOVED
       // "Critical" now means the rule set said so, at CRITICAL or HIGH.
-      const hasCritical = overall.significant > 0 || allCredentials.length > 0;
+      const hasCritical = overall.significant > 0;
 
       doc.setDrawColor(220, 38, 38);
       doc.setLineWidth(1);
@@ -309,12 +301,9 @@ export function renderExecutiveSummary(
         if (svcHigh > 0) {
           findings.push(`\u2022 ${svcHigh} exposed service(s) whose reachability is itself the finding.`);
         }
-        if (allCredentials.length > 0) {
-          findings.push(
-            discloseCredentials
-              ? `\u2022 Recovered ${allCredentials.length} working credentials; they are listed in cleartext in this document.`
-              : `\u2022 Recovered ${allCredentials.length} working credentials; they are listed masked in this document.`
-          );
+        const defaultLogins = allFindings.filter(f => f.category === 'credentials').length;
+        if (defaultLogins > 0) {
+          findings.push(`\u2022 ${defaultLogins} service(s) accepted a factory default login during the default credential check.`);
         }
         if (anySimulated) {
           findings.push(

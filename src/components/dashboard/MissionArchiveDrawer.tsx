@@ -7,8 +7,11 @@ import { engineIPC } from '../../lib/ipc';
 import type { Mission } from '../../types/models';
 
 export function MissionArchiveDrawer() {
-  const { showMissionArchive, setShowMissionArchive } = useUIStore();
-  const { loadArchive, viewingMissionId } = useMissionStore();
+  const showMissionArchive = useUIStore(s => s.showMissionArchive);
+  const setShowMissionArchive = useUIStore(s => s.setShowMissionArchive);
+  const loadArchive = useMissionStore(s => s.loadArchive);
+  const clearArchive = useMissionStore(s => s.clearArchive);
+  const viewingMissionId = useMissionStore(s => s.viewingMissionId);
   const [missions, setMissions] = useState<Mission[]>([]);
   const [loading, setLoading] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -31,6 +34,9 @@ export function MissionArchiveDrawer() {
 
   const handleLoadMission = async (missionId: string) => {
     if (viewingMissionId === missionId) {
+      // EXIT PLAYBACK: leave the replay, not just the drawer. Closing only the
+      // drawer left the replayed mission on the map and in the KPI tiles.
+      clearArchive();
       setShowMissionArchive(false);
       return;
     }
@@ -157,8 +163,21 @@ export function MissionArchiveDrawer() {
                         </div>
                       </div>
                       
-                      <div className="text-[10px] text-gray-400 font-mono mb-3 bg-space-800/50 px-2 py-1 rounded inline-block border border-space-500/20">
-                        {formatTacticalDate(m.start_time)}
+                      <div className="flex flex-wrap items-center gap-2 mb-3">
+                        <div className="text-[10px] text-gray-400 font-mono bg-space-800/50 px-2 py-1 rounded inline-block border border-space-500/20">
+                          {formatTacticalDate(m.start_time)}
+                        </div>
+                        {/* Closed by the app, not by END MISSION: its end is the
+                            last observation, and the report says so. */}
+                        {m.end_reason === 'INTERRUPTED' && (
+                          <span
+                            data-testid="mission-interrupted"
+                            title="This mission was never ended with END MISSION. The app closed it when it next opened, with the last recorded observation as its end."
+                            className="text-[9px] font-tactical tracking-wider px-1.5 py-0.5 rounded border border-risk-high/40 bg-risk-high/10 text-risk-high"
+                          >
+                            INTERRUPTED
+                          </span>
+                        )}
                       </div>
                       
                       <div className="grid grid-cols-2 gap-2 mb-4">

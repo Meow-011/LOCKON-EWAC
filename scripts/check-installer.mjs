@@ -26,7 +26,7 @@
  * deleting them, so the names have to be the ones the code actually writes to, or
  * the prompt is describing a set that is not the set being removed.
  */
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
 const ISS = 'installer/lockon-ewac.iss';
@@ -199,9 +199,9 @@ if (existsSync(BASEMAP_RS)) {
   the printed value is stale: a reader who follows it, gets a mismatch on a
   perfectly good download and is told "do not run it" learns to ignore the step,
   which is the one habit this project cannot afford to teach --- the binary is a
-  Wi-Fi scanner with a password-recovery front end and it is not code-signed.
+  network scanner and it is not code-signed.
 
-  The digest changes whenever the application, the sidecar or the wordlists change,
+  The digest changes whenever the application or the sidecar changes,
   which is every release. So it is compared rather than trusted.
 
   `dist-installer/` is gitignored, so on a fresh clone and in CI there is nothing to
@@ -273,7 +273,7 @@ for (const { what, path } of required) {
   Two populations, and conflating them broke this.
 
   Most `[Files]` entries are build output --- the Tauri binary, the PyInstaller
-  sidecar, the synced wordlists --- and none of it exists in a fresh clone. So the
+  sidecar --- and none of it exists in a fresh clone. So the
   rule skipped itself when the tree had not been built, which is right: a check
   that only works after a twenty-minute build is a check nobody runs, and CI does
   not build the app.
@@ -318,14 +318,28 @@ if (!built) {
 
 // ── 4. The uninstall prompt names every directory it deletes ───────────────
 const engineDirs = new Set();
-for (const file of ['engine/evidence.py', 'engine/cve_feed.py', 'engine/logging_setup.py', 'engine/wordlists_path.py']) {
-  if (!existsSync(file)) continue;
+/*
+  Every engine module, not a list of the ones that happened to write a directory.
+  The list named four files; v2.0 deleted two of them, and a fifth that started
+  writing under LOCKON-EWAC would have been missed the same way.
+*/
+const enginePy = (function walk(dir) {
+  const out = [];
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (['tests', '.venv', '__pycache__', 'build', 'dist'].includes(e.name)) continue;
+    const full = `${dir}/${e.name}`;
+    if (e.isDirectory()) out.push(...walk(full));
+    else if (e.name.endsWith('.py')) out.push(full);
+  }
+  return out;
+})('engine');
+for (const file of enginePy) {
   const body = readFileSync(file, 'utf8');
   for (const m of body.matchAll(/"LOCKON-EWAC",\s*"(\w+)"/g)) engineDirs.add(m[1]);
   /*
     And the constant form, which the first version of this missed entirely.
 
-    `wordlists_path.py` writes `os.path.join(base, "LOCKON-EWAC", _WORDLIST_SUBDIR)`,
+    v1's `wordlists_path.py` wrote `os.path.join(base, "LOCKON-EWAC", _WORDLIST_SUBDIR)`,
     so a literal-only search found three of the four directories and reported the
     prompt complete. A check that is satisfied by how a path happens to be spelled
     is the same class of mistake as the prompt it is checking.

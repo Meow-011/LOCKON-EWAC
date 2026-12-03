@@ -302,3 +302,35 @@ describe('the host count per range', () => {
     expect(footnote.textContent).toMatch(/rather than showing zero/i);
   });
 });
+
+describe('a result that survives the page closing', () => {
+  test('is still there after the page is closed and opened again', async () => {
+    /*
+      Every inspection result was component state, so switching to another page
+      and back -- or a reload -- threw it away. The page now restores finished
+      results from the saved audit.
+    */
+    const first = renderPage();
+    await analyse();
+    await screen.findByText(/4 subnet\(s\)/);
+    first.unmount();
+
+    renderPage();
+    expect((await screen.findByText(/subnet\(s\) ·/i)).textContent).toMatch(/4 subnet\(s\)/);
+  });
+
+  test('a check that was still running comes back as not run, not stuck', async () => {
+    const first = renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /ANALYSE NETWORK SEGMENTATION/i }));
+    first.unmount();          // the engine that was running it is gone after a reload
+
+    renderPage();
+    expect(await screen.findByRole('button', { name: /ANALYSE NETWORK SEGMENTATION/i })).toBeTruthy();
+  });
+
+  test('a sweep cut short by a reload is shown as cut short', async () => {
+    useIntrusionStore.setState({ interrupted: true, isActive: false });
+    renderPage();
+    expect((await screen.findByTestId('sweep-interrupted')).textContent).toMatch(/cut short by a reload/);
+  });
+});

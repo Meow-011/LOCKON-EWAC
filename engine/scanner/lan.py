@@ -9,6 +9,7 @@ import platform
 import subprocess
 import re
 from scanner.cve_db import annotate_host_inferences, lookup_cves
+from winsys import system_tool
 
 #: `_read_arp_cache`'s `except Exception` handler called `logger.debug` with no
 #: `logger` in this module. A NameError raised inside an `except` block is not
@@ -186,9 +187,9 @@ class LANScanner:
         self._sweep_totals_lock = threading.Lock()
         self.advanced_intel = {}
         self._intel_lock = threading.Lock()  # Guards advanced_intel (SSDP/NetBIOS/mDNS threads)
-        # Set per run from the scope preflight. False by default so a code path
-        # that reaches scan_host without going through _run_scan attempts no
-        # logins: the gate fails closed.
+        # Set per run from the operator's opt-in. False by default so a code
+        # path that reaches scan_host without going through _run_scan attempts
+        # no logins.
         self._sweep_credentials_allowed = False
         
     def get_local_ip(self):
@@ -246,7 +247,7 @@ class LANScanner:
             kwargs = {}
             if platform.system().lower() == "windows":
                 kwargs["creationflags"] = 0x08000000
-                result = subprocess.run(["ipconfig"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, **kwargs)
+                result = subprocess.run([system_tool("ipconfig")], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, **kwargs)
                 ips = re.findall(r'IPv4 Address[.\s]*:\s*(\d+\.\d+\.\d+\.\d+)', result.stdout)
             else:
                 result = subprocess.run(["hostname", "-I"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
@@ -291,7 +292,7 @@ class LANScanner:
             kwargs = {}
             if platform.system().lower() == "windows":
                 kwargs["creationflags"] = 0x08000000
-                ping_cmd = ["ping", "-n", "1", "-w", "300", ip]
+                ping_cmd = [system_tool("ping"), "-n", "1", "-w", "300", ip]
             else:
                 ping_cmd = ["ping", "-c", "1", "-W", "1", ip]
             
@@ -662,6 +663,11 @@ class LANScanner:
         ("user", "user"),
     ]
 
+    @staticmethod
+    def credential_check_enabled(scan_mode, opted_in):
+        """Whether a sweep may try factory logins: DEEP mode, and only on request."""
+        return scan_mode == "DEEP" and opted_in is True
+
     def _quick_credential_check(self, ip, open_ports):
         """Non-intrusive test of common default credentials on SSH/FTP/HTTP.
         Returns a list of successful credential findings.
@@ -795,7 +801,7 @@ class LANScanner:
         try:
             if platform.system().lower() == "windows":
                 kwargs = {"creationflags": 0x08000000}
-                result = subprocess.run(["ipconfig"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, **kwargs)
+                result = subprocess.run([system_tool("ipconfig")], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, **kwargs)
                 for match in re.findall(r'IPv4 Address[.\s]*:\s*(\d+\.\d+\.\d+\.\d+)', result.stdout):
                     local_ips.add(match)
             else:
@@ -812,7 +818,7 @@ class LANScanner:
         try:
             if platform.system().lower() == "windows":
                 kwargs = {"creationflags": 0x08000000}
-                result = subprocess.run(["ipconfig", "/all"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, **kwargs)
+                result = subprocess.run([system_tool("ipconfig"), "/all"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, **kwargs)
                 # Split by adapter sections (lines that start with non-whitespace character)
                 sections = re.split(r'\r?\n(?=\S)', result.stdout)
                 for section in sections:
@@ -873,7 +879,7 @@ class LANScanner:
             # Last resort: try direct ARP lookup for this single IP (Windows)
             if platform.system().lower() == "windows":
                 kwargs = {"creationflags": 0x08000000}
-                result = subprocess.run(["arp", "-a", ip], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=2, **kwargs)
+                result = subprocess.run([system_tool("arp"), "-a", ip], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=2, **kwargs)
                 for line in result.stdout.split('\n'):
                     parts = line.split()
                     if len(parts) >= 2:
@@ -893,7 +899,6 @@ class LANScanner:
         server_headers = " ".join([p.get("server_header", "") for p in open_ports]).lower()
         svc_versions = " ".join([f'{p.get("service_name", "")} {p.get("service_version", "")}' for p in open_ports]).lower()
         combined_intel = banners + " " + server_headers + " " + svc_versions
-        vendor_lower = (vendor or "").lower()
         hostname_lower = (hostname or "").lower()
 
         # ──────────────────────────────────────────────
@@ -1314,10 +1319,8 @@ class LANScanner:
         # First ICMP ping or initial 80/445 check to see if host is alive
         # A full ICMP ping library requires admin on Windows, so we use a quick port grab
         # Try port 80, 443, 445, or 22 as a generic is-alive check
-        is_alive = False
         open_ports = []
         lock = threading.Lock()
-        threads = []
         
         target_ports = TARGET_PORTS.copy()
         
@@ -1465,21 +1468,11 @@ class LANScanner:
                 if any(u["port"] == 161 for u in udp_results):
                     snmp_communities = self._test_snmp_communities(ip)
 
-                # C1: Default Credential Check (auto-test top 8 creds)
-                #
-                # Gated per host. This makes eight real login attempts against
-                # somebody's machine, which is the act `policy.py` draws its line
-                # at -- the same act as `start_bruteforce`, which has always been
-                # gated and audited for one operator-chosen target. Here it was
-                # neither, and it ran against every host a DEEP sweep found,
-                # across every subnet the sweep reached. `permits_host` audits the
-                # decision without raising a notification per host; the operator
-                # was told once, at the start of the run, if the gate is shut.
+                # Default credential check: a handful of factory logins against
+                # SSH, FTP and HTTP Basic auth. Real login attempts, so only when
+                # the operator opted this run in.
                 default_creds = None
-                if self._sweep_credentials_allowed and self.ipc.policy.permits_host(
-                    "sweep_credential_check", ip,
-                    {"scan_id": getattr(self, "current_scan_id", None)},
-                ):
+                if self._sweep_credentials_allowed:
                     default_creds = self._quick_credential_check(ip, open_ports)
 
             # Emit finding
@@ -1541,7 +1534,7 @@ class LANScanner:
             kwargs = {}
             if platform.system().lower() == "windows":
                 kwargs["creationflags"] = 0x08000000
-                arp_cmd = ["arp", "-a"]
+                arp_cmd = [system_tool("arp"), "-a"]
             else:
                 arp_cmd = ["arp", "-n"]
 
@@ -1644,16 +1637,19 @@ class LANScanner:
             payload["aborted"] = True
         self.ipc.emit("intrusion_complete", payload)
 
-    def run_scan(self, target_cidr=None, scan_id=None, scan_mode="QUICK", extra_subnets=None):
+    def run_scan(self, target_cidr=None, scan_id=None, scan_mode="QUICK", extra_subnets=None,
+                 check_default_credentials=False):
         """Thin wrapper guaranteeing a terminal event on every exit path."""
         try:
-            self._run_scan(target_cidr, scan_id, scan_mode, extra_subnets)
+            self._run_scan(target_cidr, scan_id, scan_mode, extra_subnets,
+                           check_default_credentials)
         except Exception as e:
             self.ipc.emit("intrusion_error", {"message": f"Scan failed: {e}"})
             self.scanning = False
             self._emit_terminal(scan_id, 0, aborted=True)
 
-    def _run_scan(self, target_cidr=None, scan_id=None, scan_mode="QUICK", extra_subnets=None):
+    def _run_scan(self, target_cidr=None, scan_id=None, scan_mode="QUICK", extra_subnets=None,
+                  check_default_credentials=False):
         """
         Sweep `target_cidr`, plus `extra_subnets` in background threads.
 
@@ -1668,17 +1664,9 @@ class LANScanner:
         Passing None keeps the old auto-discovery behaviour, which is what a
         caller with no opinion should get.
         """
-        # Whether this run may attempt default credentials, decided once.
-        #
-        # Only DEEP reaches that code at all, so a QUICK or STEALTH sweep is not
-        # worth a notification about a gate it was never going to open. Asked
-        # before any host is probed, so the operator learns the probe is off at
-        # the start of the run rather than inferring it from an empty column in
-        # the report.
-        self._sweep_credentials_allowed = (
-            scan_mode == "DEEP"
-            and self.ipc.policy.sweep_credentials_preflight({"scan_id": scan_id})
-        )
+        # Whether this run may attempt default credentials, decided once. Only
+        # DEEP reaches that code, and only when the operator opted in.
+        self._sweep_credentials_allowed = self.credential_check_enabled(scan_mode, check_default_credentials)
 
         # Multi-Subnet Auto Discovery
         extra_subnets = list(extra_subnets or [])
@@ -1815,6 +1803,9 @@ class LANScanner:
             "arp_read_error": arp_error,
             "udp_sweep": udp_sweep,
             "scan_mode": scan_mode,
+            # Whether factory logins were tried, so the report can say an empty
+            # credential column means "not checked" rather than "none found".
+            "default_credentials_checked": bool(self._sweep_credentials_allowed),
             "discovery": ("ARP cache after a UDP ping sweep"
                           if scan_mode != "DEEP" or len(scan_ips) != len(ip_list)
                           else "full range (DEEP ignores the ARP pre-filter)"),
@@ -2031,7 +2022,8 @@ class LANScanner:
                 ),
             })
 
-    def start(self, target_cidr=None, scan_mode="QUICK", extra_subnets=None):
+    def start(self, target_cidr=None, scan_mode="QUICK", extra_subnets=None,
+              check_default_credentials=False):
         """
         Begin a sweep.
 
@@ -2045,7 +2037,8 @@ class LANScanner:
 
         t = threading.Thread(
             target=self.run_scan,
-            args=(target_cidr, self.current_scan_id, scan_mode, extra_subnets),
+            args=(target_cidr, self.current_scan_id, scan_mode, extra_subnets,
+                  check_default_credentials),
             daemon=True,
         )
         t.start()

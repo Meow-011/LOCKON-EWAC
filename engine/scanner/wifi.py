@@ -7,7 +7,6 @@ import logging
 import time
 import pywifi
 from pywifi import const
-from datetime import datetime
 
 logger = logging.getLogger("ewac.wifi")
 from .oui import lookup_vendor

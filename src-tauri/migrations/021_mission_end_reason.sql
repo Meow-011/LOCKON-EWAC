@@ -1,0 +1,21 @@
+-- How a mission ended.
+--
+-- A mission is ended by END MISSION. One that was not -- the app closed or
+-- restarted mid-survey, a start that failed -- stayed ACTIVE for ever with no
+-- end_time: 13 of 29 missions on the database this was found on, going back
+-- months. The report then had no duration for them, and the archive showed
+-- surveys months long as still running.
+--
+-- The app now closes them when it opens the database, with the last recorded
+-- observation as their end (never "now", which would claim a survey ran until
+-- the next time the app was opened), and records here that it did so.
+--
+-- A column rather than a new status: `missions.status` carries a CHECK that
+-- SQLite cannot alter without rebuilding the table, and the table has cascading
+-- foreign keys pointing at it. ADD COLUMN changes nothing that exists.
+--
+--   OPERATOR     ended with END MISSION
+--   INTERRUPTED  closed by the app at start-up; end_time is the last observation
+--   NULL         ended before this column existed
+ALTER TABLE missions ADD COLUMN end_reason TEXT
+    CHECK (end_reason IS NULL OR end_reason IN ('OPERATOR', 'INTERRUPTED'));

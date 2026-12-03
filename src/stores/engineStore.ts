@@ -2,7 +2,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { metresBetween, gpsStepFloorM } from '../lib/localization';
-import type { ComPort, EngineStatus, ScopeStatus, EngineCapabilities, CveInfo, SimulationScenario, NetContext } from '../types/engine';
+import type { ComPort, EngineStatus, EngineCapabilities, CveInfo, SimulationScenario, NetContext, JoinState } from '../types/engine';
 
 /**
  * The sidecar's self-description, from its `ready` event.
@@ -31,7 +31,8 @@ interface EngineConfig {
   mapStyle: 'DARK' | 'SATELLITE';
   enable3DBuildings: boolean;
   enableHeatmap: boolean;
-  enableAutoAttack: boolean;
+  /** Who prepared the assessment; printed on the report cover and its integrity record. */
+  operatorName: string;
 }
 
 interface EngineState {
@@ -95,11 +96,6 @@ interface EngineState {
   engineBuild: EngineBuild | null;
   wifiInterfaces: string[];
   comPorts: ComPort[];
-  /** `origin` says whether a list ships with the build (read-only) or was uploaded. */
-  wordlists: {name: string, size: number, origin?: 'bundled' | 'user'}[];
-  /** The engine's own view of the engagement scope, so the UI shows what is
-   *  actually in force rather than what the database says it should be. */
-  scope: ScopeStatus | null;
   /** What this hardware and privilege level can actually do (Npcap, monitor
    *  mode, elevation). The 802.11 controls gate on this, because a capture that
    *  cannot succeed returns a result indistinguishable from "target secure". */
@@ -121,6 +117,14 @@ interface EngineState {
    * of an IP that can honestly be attached to an access point.
    */
   netContext: NetContext | null;
+  /** The join started from the target drawer, if any. Never holds the passphrase. */
+  join: JoinState;
+  /**
+   * The temporary `LOCKON-AUDIT-` Wi-Fi profiles Windows still holds, as the
+   * engine read them (null until asked). Asked of Windows, not remembered, so a
+   * profile left by a session that ended mid-audit is still offered for removal.
+   */
+  auditProfiles: string[] | null;
   config: EngineConfig;
 
   // Actions
@@ -132,8 +136,6 @@ interface EngineState {
   updateStatus: (status: Partial<EngineStatus>) => void;
   setGpsFix: (fix: { latitude: number; longitude: number; heading?: number | null; speed?: number | null; satellites?: number | null; hdop?: number | null }) => void;
   setEngineBuild: (version: string | null, build: EngineBuild | null) => void;
-  setScope: (scope: ScopeStatus | null) => void;
-  setWordlists: (lists: {name: string, size: number}[]) => void;
   reset: () => void;
 }
 
@@ -152,7 +154,7 @@ const defaultConfig: EngineConfig = {
   mapStyle: 'DARK',
   enable3DBuildings: false,
   enableHeatmap: false,
-  enableAutoAttack: false,
+  operatorName: '',
 };
 
 const initialState = {
@@ -173,12 +175,12 @@ const initialState = {
   engineBuild: null as EngineBuild | null,
   wifiInterfaces: [] as string[],
   comPorts: [] as ComPort[],
-  wordlists: [] as {name: string, size: number, origin?: 'bundled' | 'user'}[],
-  scope: null as ScopeStatus | null,
   capabilities: null as EngineCapabilities | null,
   cveInfo: null as CveInfo | null,
   simulation: null as SimulationScenario | null,
   netContext: null as NetContext | null,
+  join: { status: 'idle', ssid: null, stage: null, result: null, error: null } as JoinState,
+  auditProfiles: null as string[] | null,
   config: defaultConfig,
 };
 
@@ -228,8 +230,6 @@ export const useEngineStore = create<EngineState>()(
         };
       }),
       setEngineBuild: (engineVersion, engineBuild) => set({ engineVersion, engineBuild }),
-      setScope: (scope) => set({ scope }),
-      setWordlists: (wordlists) => set({ wordlists }),
       reset: () => set(initialState),
     }),
     {

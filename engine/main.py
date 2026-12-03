@@ -1,6 +1,7 @@
 """LOCKON EWAC Engine — Sidecar Entry Point"""
 import sys
 import json
+import re
 import signal
 import logging
 
@@ -19,12 +20,26 @@ _stdio_failed = logging_setup.force_utf8_stdio()
 _log_info = logging_setup.configure()
 logger = logging.getLogger("ewac.main")
 
+# Before any child process is started. See winsys.py.
+import winsys  # noqa: E402
+winsys.harden_child_process_search()
+
 from ipc.handler import IPCHandler
 
 # Again, after the imports. pywifi resets its own logger to NOTSET when its
 # package __init__ runs, which makes it inherit the root level and flood the log
 # with a beacon dump per scan cycle.
 logging_setup.silence_noisy_loggers()
+
+
+# A JSON string value after a secret-looking key, including one cut off before
+# its closing quote (a truncated line is how input ends up here at all).
+_SECRET_FIELD = re.compile(r'("(?:passphrase|password|key|secret)"\s*:\s*)"(?:[^"\\]|\\.)*"?', re.I)
+
+
+def _redact(text):
+    """Withhold secret-looking values from a raw input line before it is shown."""
+    return _SECRET_FIELD.sub(r'\1"<withheld>"', text)
 
 
 def main():
@@ -63,14 +78,26 @@ def main():
     for line in sys.stdin:
         try:
             message = json.loads(line.strip())
+            # The host asks for a clean stop before restarting or closing the
+            # engine, so long-running work is stopped rather than killed.
+            if isinstance(message, dict) and message.get("cmd") == "shutdown":
+                break
             handler.handle(message)
         except json.JSONDecodeError:
-            logger.warning("Invalid JSON on stdin: %s", line.strip()[:200])
-            handler.emit("error", {"message": f"Invalid JSON: {line.strip()}"})
+            # The raw line is echoed to the UI and the log, so anything that looks
+            # like a secret is withheld first: `join_network` carries a passphrase,
+            # and a line truncated in transit is exactly what lands here.
+            shown = _redact(line.strip())
+            logger.warning("Invalid JSON on stdin: %s", shown[:200])
+            handler.emit("error", {"message": f"Invalid JSON: {shown[:500]}"})
         except Exception as e:
             logger.exception("Command dispatch failed")
             handler.emit("error", {"message": str(e)})
 
+    # The host asked to stop, or closed the pipe: the app is closing or restarting
+    # the engine. Stop what would otherwise outlive this process (a tracert
+    # child, a sniff).
+    handler.shutdown()
     logger.info("stdin closed; engine exiting")
 
 

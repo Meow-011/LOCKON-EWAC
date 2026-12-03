@@ -5,7 +5,6 @@ import { useEngineStore } from '../../stores/engineStore';
 import { useMissionStore } from '../../stores/missionStore';
 import { useUIStore } from '../../stores/uiStore';
 import { formatFix } from '../../lib/numbers';
-import { useStrikeStore } from '../../stores/strikeStore';
 import { StatusBadge } from '../common/StatusBadge';
 import { engineIPC } from '../../lib/ipc';
 import { createMission, completeMission } from '../../lib/wardrivingDB';
@@ -26,12 +25,22 @@ export function TopBar() {
   const longitude = useEngineStore(s => s.longitude);
 
   const activeMission = useMissionStore(s => s.activeMission);
+  // Whether what is on screen is a rehearsal. The report has always marked it
+  // on every page; the live screen did not, so a simulated survey looked
+  // exactly like a real one while it ran.
+  const simulationOn = useEngineStore(s => s.config.emulateHardware);
+  // Why the WPS scan cannot run on this adapter, when its driver has said so.
+  const wpsBlocked = useEngineStore(s => {
+    const wps = s.capabilities?.features?.wps_scan;
+    return wps && wps.ready === false
+      ? (wps.blocked_by ?? 'The WPS scan is unavailable on this hardware. Settings > Hardware Readiness says why.')
+      : null;
+  });
+  const missionSimulated = !!activeMission?.is_simulated;
   const elapsedSeconds = useMissionStore(s => s.elapsedSeconds);
   const totalAPs = useMissionStore(s => s.totalAPs);
   const incrementElapsed = useMissionStore(s => s.incrementElapsed);
 
-  const activeStrikes = useStrikeStore(s => s.activeStrikes);
-  const isStrikeActive = Object.values(activeStrikes).some(s => s.status === 'ACTIVE');
 
   // Timer Tick
   useEffect(() => {
@@ -72,6 +81,17 @@ export function TopBar() {
     <header className="flex items-center justify-between h-12 px-4 bg-space-900/80 backdrop-blur-sm border-b border-space-500/20">
       {/* Left — Mission Info */}
       <div className="flex items-center gap-4">
+        {(missionSimulated || simulationOn) && (
+          <span
+            data-testid="simulation-badge"
+            title={missionSimulated
+              ? 'This mission is driven by the simulator. Nothing on screen was measured, and the report marks every page as simulated.'
+              : 'Simulation Override is on in Settings: the next scan will be simulated, not measured.'}
+            className="px-2 py-0.5 rounded border border-risk-high/50 bg-risk-high/15 text-risk-high text-[10px] font-tactical tracking-widest"
+          >
+            {missionSimulated ? 'SIMULATED SURVEY' : 'SIMULATION ON'}
+          </span>
+        )}
         {activeMission ? (
           <div className="flex items-center gap-3">
             <StatusBadge level={scanning ? "ACTIVE" : "PAUSED"} label={activeMission?.name || "ACTIVE SCAN"} pulse={scanning} />
@@ -110,7 +130,12 @@ export function TopBar() {
                 // fallback so the button cannot stick on if that never arrives.
                 window.setTimeout(() => setWpsScanning(false), 20000);
               }}
-              title="Read WPS from beacon information elements. Requires a monitor-mode adapter; without one the scan reports inconclusive rather than 'no WPS found'."
+              // Not offered when the adapter's driver has said it cannot enter
+              // monitor mode: that scan could only come back empty. Still a stop
+              // button while one is running.
+              disabled={!!wpsBlocked && !wpsScanning}
+              title={wpsBlocked
+                ?? "Read WPS from beacon information elements. Requires a monitor-mode adapter; without one the scan reports inconclusive rather than 'no WPS found'."}
               className="text-xs px-2.5 py-1 rounded bg-space-800 text-gray-300 hover:bg-space-700 border border-space-500/30 transition-colors uppercase font-tactical disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {wpsScanning ? 'WPS… STOP' : 'Scan WPS'}
@@ -193,6 +218,7 @@ export function TopBar() {
                       // counts) is keyed on it, and without it the report can
                       // only say it could not establish what was surveyed.
                       missionId: useMissionStore.getState().activeMission?.id
+                                 ?? useMissionStore.getState().viewingMissionId
                                  ?? useMissionStore.getState().lastMissionId,
                       accessPoints: aps,
                       pathCoords: pathCoords,
@@ -215,6 +241,7 @@ export function TopBar() {
                       */
                       coverage: await (async () => {
                         const missionId = useMissionStore.getState().activeMission?.id
+                                       ?? useMissionStore.getState().viewingMissionId
                                        ?? useMissionStore.getState().lastMissionId;
                         if (!missionId) return null;
                         try {
@@ -272,7 +299,17 @@ export function TopBar() {
               onClick={async () => {
                 const { config } = useEngineStore.getState();
                 const { startMission } = useMissionStore.getState();
-                
+
+                // Checked before the mission row is written. The send below throws
+                // when the engine is down, but `createMission` had already run by
+                // then, so every failed start left a mission ACTIVE for ever.
+                if (!engineIPC.connected) {
+                  window.dispatchEvent(new CustomEvent('lockon:toast', {
+                    detail: { message: 'Could not start scan: the engine is not connected. Wait for READY, or open Settings to see why it is offline.', type: 'error' }
+                  }));
+                  return;
+                }
+
                 try {
                   const missionName = `WARDESK-${new Date().toISOString().split('T')[0]}`;
                   const missionId = await createMission(missionName, config.emulateHardware);
@@ -316,14 +353,6 @@ export function TopBar() {
 
       {/* Right — Status Indicators */}
       <div className="flex items-center gap-3">
-        {/* Active Strike Indicator */}
-        {isStrikeActive && (
-          <div className="flex items-center gap-2 px-3 py-1 rounded bg-risk-critical text-white border border-risk-critical/50 mr-2 animate-pulse font-tactical">
-            <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
-            <span className="text-xs tracking-wider">STRIKE ACTIVE</span>
-          </div>
-        )}
-
         {/* Lat/Lon Coordinates - Only show when we have a fix */}
         {/*
             The hemisphere comes from the sign.

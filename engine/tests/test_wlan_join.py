@@ -1,0 +1,279 @@
+"""Tests for joining a Wi-Fi network before a LAN audit.
+
+    python engine/tests/test_wlan_join.py
+
+Why this exists.
+
+`wlan_join` changes which network this machine is on, and it is handed a
+passphrase to do it. Four properties have to hold whatever Windows answers:
+
+  * the passphrase never comes back out -- not in a result, an event, an error
+    message or a file left on disk;
+  * nothing the operator saved is touched: profiles made here have their own
+    prefix, and only that prefix can be deleted;
+  * a failed attempt leaves nothing behind;
+  * "joined" is measured, and which radio was joined is stated -- Windows joins
+    by SSID, so it may pick a different access point than the one selected.
+
+Nothing here touches the network or the real adapter: netsh is a fake.
+"""
+import json
+import os
+import sys
+import xml.etree.ElementTree as ET
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from scanner import wlan_join  # noqa: E402
+
+SECRET = "correct horse battery"   # 21 printable characters
+NS = {"w": "http://www.microsoft.com/networking/WLAN/profile/v1"}
+
+
+class FakeNetsh:
+    """Records every netsh call; reads the profile file while it exists."""
+
+    def __init__(self, add=0, connect=0, delete=0, profiles=""):
+        self.calls, self.profile_xml, self.profile_path = [], None, None
+        self.codes = {"add": add, "connect": connect, "delete": delete}
+        self.profiles = profiles
+
+    def __call__(self, args, timeout=15):
+        self.calls.append(list(args))
+        verb = args[2] if len(args) > 2 else ""
+        if verb == "add":
+            path = next(a for a in args if a.startswith("filename="))[len("filename="):]
+            self.profile_path = path
+            with open(path, encoding="utf-8") as f:
+                self.profile_xml = f.read()
+            return self.codes["add"], "Profile is added"
+        if verb == "connect":
+            return self.codes["connect"], ""
+        if verb == "delete":
+            return self.codes["delete"], ""
+        if verb == "show":
+            return 0, self.profiles
+        return 0, ""
+
+    def verbs(self):
+        return [c[2] for c in self.calls]
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+def connected(ssid, bssid="AA:BB:CC:DD:EE:01", interface="Wi-Fi"):
+    return lambda: {"connected": True, "ssid": ssid, "bssid": bssid, "interface": interface}
+
+
+def do_join(data, netsh, connection, ipv4=lambda _i: "192.168.10.23", timeout=30.0):
+    clock = Clock()
+    stages = []
+    result = wlan_join.join(data, progress=stages.append, timeout=timeout, run=netsh,
+                            connection=connection, ipv4=ipv4, sleep=clock.sleep, clock=clock.now)
+    return result, stages
+
+
+REQ = {"ssid": "Office-5G", "bssid": "aa:bb:cc:dd:ee:01", "family": "WPA2", "passphrase": SECRET}
+
+
+# ── The passphrase ───────────────────────────────────────────────────────────
+
+def test_the_passphrase_never_comes_back_out():
+    netsh = FakeNetsh()
+    result, stages = do_join(dict(REQ), netsh, connected("Office-5G"))
+    assert result["ok"] is True
+    assert SECRET not in json.dumps(result)
+    assert SECRET not in json.dumps(stages)
+    # It was in the profile Windows read -- and only there.
+    assert SECRET in netsh.profile_xml
+    assert all(SECRET not in " ".join(c) for c in netsh.calls), "never on a command line"
+
+
+def test_the_profile_file_is_gone_after_netsh_has_read_it():
+    netsh = FakeNetsh()
+    do_join(dict(REQ), netsh, connected("Office-5G"))
+    assert netsh.profile_path and not os.path.exists(netsh.profile_path)
+    assert not os.path.exists(os.path.dirname(netsh.profile_path))
+
+
+def test_the_profile_file_is_gone_even_when_netsh_refuses_it():
+    netsh = FakeNetsh(add=1)
+    result, _ = do_join(dict(REQ), netsh, connected("Office-5G"))
+    assert result["ok"] is False and "refused" in result["reason"]
+    assert not os.path.exists(netsh.profile_path)
+
+
+def test_no_refusal_message_repeats_the_passphrase():
+    for bad in ("short", "x" * 64 + "zz", "tab\there!", "ก" * 10):
+        try:
+            wlan_join.validate({"ssid": "a", "family": "WPA2", "passphrase": bad})
+        except wlan_join.JoinError as e:
+            assert bad not in str(e)
+        else:
+            raise AssertionError(f"accepted {bad!r}")
+
+
+# ── What the profile says ────────────────────────────────────────────────────
+
+def test_the_profile_is_manual_and_names_the_ssid_exactly():
+    ssid = "สำนักงาน & <Lab>"                      # Thai, plus XML metacharacters
+    xml = wlan_join.build_profile_xml(wlan_join.profile_name(ssid), ssid, "WPA2", SECRET)
+    root = ET.fromstring(xml)                     # well-formed despite the SSID
+    assert root.find("w:connectionMode", NS).text == "manual"
+    assert root.find(".//w:SSID/w:hex", NS).text == ssid.encode("utf-8").hex().upper()
+    assert root.find(".//w:SSID/w:name", NS).text == ssid
+    assert root.find(".//w:authentication", NS).text == "WPA2PSK"
+    assert root.find(".//w:keyType", NS).text == "passPhrase"
+
+
+def test_open_and_wpa3_profiles():
+    open_xml = ET.fromstring(wlan_join.build_profile_xml("LOCKON-AUDIT-x", "Guest", "OPEN"))
+    assert open_xml.find(".//w:authentication", NS).text == "open"
+    assert open_xml.find(".//w:sharedKey", NS) is None, "an open profile carries no key"
+    sae = ET.fromstring(wlan_join.build_profile_xml("LOCKON-AUDIT-y", "Core", "WPA3", SECRET))
+    assert sae.find(".//w:authentication", NS).text == "WPA3SAE"
+
+
+def test_a_64_digit_hex_key_is_a_network_key_not_a_passphrase():
+    key = "0123456789abcdef" * 4
+    wlan_join.validate({"ssid": "a", "family": "WPA2", "passphrase": key})
+    xml = ET.fromstring(wlan_join.build_profile_xml("LOCKON-AUDIT-z", "a", "WPA2", key))
+    assert xml.find(".//w:keyType", NS).text == "networkKey"
+
+
+def test_the_profile_name_cannot_collide_with_the_operators_own():
+    name = wlan_join.profile_name("Office-5G")
+    assert name.startswith(wlan_join.PROFILE_PREFIX) and name != "Office-5G"
+    assert wlan_join.profile_name("Office 5G") != wlan_join.profile_name("Office_5G"), \
+        "two SSIDs that sanitise alike still get different profiles"
+
+
+# ── What is refused, and why ─────────────────────────────────────────────────
+
+def test_security_types_this_cannot_join_honestly_are_refused_with_a_reason():
+    for fam in ("ENTERPRISE", "WEP", "WPA"):
+        try:
+            wlan_join.validate({"ssid": "a", "family": fam})
+        except wlan_join.JoinError as e:
+            assert "Windows" in str(e), fam
+        else:
+            raise AssertionError(fam)
+    assert wlan_join.family_of("WPA2", "WPA2-Enterprise") == "ENTERPRISE"
+    assert wlan_join.family_of("WPA3", "WPA3-Personal") == "WPA3"
+    assert wlan_join.family_of("OPEN", "Open") == "OPEN"
+    assert wlan_join.family_of("", None) == "UNKNOWN", "unknown is not open"
+
+
+def test_a_hidden_network_cannot_be_joined_from_here():
+    for ssid in ("", None):
+        try:
+            wlan_join.validate({"ssid": ssid, "family": "OPEN"})
+        except wlan_join.JoinError as e:
+            assert "hidden" in str(e)
+        else:
+            raise AssertionError(ssid)
+
+
+# ── The operator's saved profiles ────────────────────────────────────────────
+
+def test_only_profiles_this_tool_made_can_be_deleted():
+    netsh = FakeNetsh()
+    for name in ("Office-5G", "HomeWifi", "", None, "lockon-audit-lowercase"):
+        try:
+            wlan_join.delete_profile(name, run=netsh)
+        except wlan_join.JoinError:
+            pass
+        else:
+            raise AssertionError(name)
+    assert netsh.calls == [], "netsh was never asked to delete anything"
+    assert wlan_join.delete_profile(wlan_join.profile_name("Office-5G"), run=netsh) is True
+
+
+def test_with_no_passphrase_the_saved_profile_is_used_and_nothing_is_created():
+    netsh = FakeNetsh(profiles="    All User Profile     : Office-5G\n    All User Profile     : Other\n")
+    data = {k: v for k, v in REQ.items() if k != "passphrase"}
+    result, _ = do_join(data, netsh, connected("Office-5G"))
+    assert result["ok"] is True
+    assert result["profile_name"] == "Office-5G" and result["profile_created"] is False
+    assert "add" not in netsh.verbs()
+
+
+def test_with_no_passphrase_and_no_saved_profile_it_asks_rather_than_guessing():
+    netsh = FakeNetsh(profiles="    All User Profile     : Other\n")
+    data = {k: v for k, v in REQ.items() if k != "passphrase"}
+    result, _ = do_join(data, netsh, connected("Office-5G"))
+    assert result["ok"] is False and "passphrase" in result["reason"]
+    assert "connect" not in netsh.verbs()
+
+
+# ── A failed attempt leaves nothing behind ───────────────────────────────────
+
+def test_a_refused_connection_removes_the_profile_it_created():
+    netsh = FakeNetsh(connect=1)
+    result, _ = do_join(dict(REQ), netsh, connected("Office-5G"))
+    assert result["ok"] is False
+    assert netsh.verbs() == ["add", "connect", "delete"]
+    assert result["profile_created"] is False and result["profile_name"] is None
+
+
+def test_a_join_that_never_completes_is_a_failure_and_is_cleaned_up():
+    netsh = FakeNetsh()
+    result, _ = do_join(dict(REQ), netsh, connected("SomewhereElse"), timeout=5)
+    assert result["ok"] is False and "did not complete" in result["reason"]
+    assert netsh.verbs()[-1] == "delete"
+
+
+# ── What "joined" means ──────────────────────────────────────────────────────
+
+def test_the_radio_actually_joined_is_stated():
+    """Windows joins by SSID. With several APs on one SSID it picks one, so the
+    result says which -- for a suspected evil twin that is the whole question."""
+    result, _ = do_join(dict(REQ), FakeNetsh(), connected("Office-5G", bssid="AA:BB:CC:DD:EE:99"))
+    assert result["ok"] is True
+    assert result["bssid_requested"] == "AA:BB:CC:DD:EE:01"
+    assert result["bssid_joined"] == "AA:BB:CC:DD:EE:99"
+    assert result["bssid_matches"] is False
+    same, _ = do_join(dict(REQ), FakeNetsh(), connected("Office-5G"))
+    assert same["bssid_matches"] is True
+
+
+def test_joined_without_an_address_is_stated_and_not_undone():
+    netsh = FakeNetsh()
+    result, stages = do_join(dict(REQ), netsh, connected("Office-5G"),
+                             ipv4=lambda _i: "169.254.10.1", timeout=5)
+    assert result["ok"] is True and result["ip"] is None
+    assert "DHCP" in result["reason"]
+    assert "delete" not in netsh.verbs()
+    assert stages == ["profile", "connecting", "address"]
+
+
+def test_every_netsh_call_is_an_argument_list_to_the_system32_binary():
+    netsh = FakeNetsh()
+    do_join(dict(REQ), netsh, connected("Office-5G"))
+    from winsys import system_tool
+    assert netsh.calls, "netsh was called"
+    for call in netsh.calls:
+        assert isinstance(call, list) and call[0] == system_tool("netsh"), call[0]
+
+
+if __name__ == "__main__":
+    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
+    failed = 0
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"  PASS  {name}")
+        except Exception as e:  # noqa: BLE001
+            failed += 1
+            print(f"  FAIL  {name}: {type(e).__name__}: {e}")
+    print(f"\n{len(tests) - failed}/{len(tests)} passed")
+    sys.exit(1 if failed else 0)

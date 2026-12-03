@@ -31,6 +31,7 @@ import subprocess
 import sys
 
 from . import netsh_wlan
+from winsys import system_tool
 
 
 def _no_window_kwargs():
@@ -59,7 +60,7 @@ def default_route() -> dict:
     """
     out = {"gateway_ip": None, "local_ip": None, "metric": None}
     if sys.platform == "win32":
-        text = _run(["route", "print", "0.0.0.0"])
+        text = _run([system_tool("route"), "print", "0.0.0.0"])
         if not text:
             return out
         # Lowest metric wins, and only rows under "Active Routes".
@@ -134,7 +135,7 @@ def arp_lookup(ip: str):
     if not ip:
         return None
     if sys.platform == "win32":
-        text = _run(["arp", "-a", ip], timeout=4)
+        text = _run([system_tool("arp"), "-a", ip], timeout=4)
         if not text:
             return None
         m = re.search(

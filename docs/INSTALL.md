@@ -18,8 +18,8 @@ no account.
 
 ### Check what you downloaded
 
-The installer carries a Wi-Fi scanner, a password-recovery front end and a packet
-capture path. Nobody should run one of those from a file they have not identified,
+The installer carries a Wi-Fi scanner, a LAN scanner and a packet capture path.
+Nobody should run one of those from a file they have not identified,
 and this one is **not code-signed** (see [the note below](#known-gap-the-installer-is-not-signed)),
 so a signature cannot do the identifying for you. The digest can:
 
@@ -27,16 +27,18 @@ so a signature cannot do the identifying for you. The digest can:
 Get-FileHash .\lockon-ewac-setup.exe -Algorithm SHA256
 ```
 
-| v1.0.0 | |
-|---|---|
-| Size | 119,685,790 bytes (114.1 MiB) |
-| SHA-256 | `7527db67af61fca95726e2db8258b1de0d5177c1ae836c1963657fc4d2fc6a78` |
+| Release | Size | SHA-256 |
+|---|---|---|
+| v2.0.0 | — | Not yet released. The digest is added here with the release. |
+| v1.0.0 | 119,685,790 bytes (114.1 MiB) | `7527db67af61fca95726e2db8258b1de0d5177c1ae836c1963657fc4d2fc6a78` |
 
-If it does not match, do not run it.
+If it does not match, do not run it. v1.0.0 is listed only so a copy already
+downloaded can be identified; it still contains the offensive modules v2.0
+removed, and is not supported.
 
 That digest is reproducible, which is worth stating because it is not true of every
-installer: compiling `installer/lockon-ewac.iss` twice from the same application,
-sidecar and wordlists produced two files with **the same SHA-256**, so the number
+installer: compiling `installer/lockon-ewac.iss` twice from the same application and
+sidecar produced two files with **the same SHA-256**, so the number
 above identifies the inputs rather than the moment the build ran.
 
 ### Why the binary is not in the git repository
@@ -181,11 +183,11 @@ cd LOCKON-EWAC
 # 2. Install frontend dependencies
 npm install
 
-# 3. Set up Python engine
+# 3. Set up Python engine (exact pins; requirements.txt holds the ranges)
 cd engine
 python -m venv .venv
 .venv\Scripts\activate         # Windows
-pip install -r requirements.txt
+pip install -r requirements.lock.txt
 
 # 4. Build the sidecar binary
 .venv\Scripts\pyinstaller.exe ewac-engine-x86_64-pc-windows-msvc.spec --distpath ..\src-tauri\binaries --noconfirm
@@ -210,27 +212,19 @@ npm run tauri dev
 - Rust & Cargo (latest stable)
 - Python 3.10+ (this build: 3.13.5) — 3.10 is a hard floor, the engine uses PEP 604 unions
 - (Optional) USB GPS Receiver (NMEA 0183)
-- (Optional) Monitor-Mode Wi-Fi Adapter & Npcap (required for STRIKE Deauth capabilities)
-- (Optional) [hashcat](https://hashcat.net/hashcat/) 6.0+ on `PATH`, or at `C:\hashcat\hashcat.exe` / `C:\Tools\hashcat\hashcat.exe` / `~\hashcat\hashcat.exe` — **required by the Decryptor**, which refuses to run without it rather than simulating a crack
-  Unpack the **whole** archive to one of those locations, not just the `.exe` —
-  hashcat loads its OpenCL kernels and modules from the files beside it.
-  `~\hashcat\` needs no administrator rights, which makes it the
-  easiest of the three. The Decryptor refuses to start when it cannot find
-  hashcat and lists every path it searched; it never falls back to a simulation.
-
-**Before you can run anything offensive:** open **Settings → Engagement Scope** and define the engagement. The engine denies every gated command until one is active. See _Engagement Scope & Audit Trail_ above.
-
+- (Optional) [Npcap](https://npcap.com/) — passive LAN discovery, VLAN detection and the WPS scan
+- (Optional) Monitor-mode Wi-Fi adapter — the WPS scan only
 ### 1. Install Dependencies
 
 ```bash
 # Frontend
 npm install
 
-# Python Engine
+# Python Engine — the lock file is what CI tests and a release is built from
 cd engine
 python -m venv .venv
 .venv\Scripts\activate   # Windows
-pip install -r requirements.txt
+pip install -r requirements.lock.txt
 ```
 
 ### 2. Build the Python Sidecar
@@ -249,18 +243,6 @@ cd engine
 
 > **Important:** You must rebuild the sidecar every time you modify Python code in the `engine/` directory.
 
-The frozen sidecar reads its wordlists from `src-tauri/binaries/wordlists/`, not
-from `engine/wordlists/` (see `engine/wordlists_path.py`). `npm run dev` and
-`npm run build` sync that directory automatically via `npm run sync:wordlists`;
-run it by hand if you add a list and want it visible without restarting either:
-
-```bash
-npm run sync:wordlists
-```
-
-The sync only copies — wordlists uploaded from the UI land in the sidecar's
-directory and are never deleted.
-
 ### 3. Launch in Tactical Mode (Dev)
 
 ```bash
@@ -277,14 +259,17 @@ npm run tauri build
 
 The standalone `.exe` installer can be found in `src-tauri/target/release/bundle/`.
 
-## Recommended hardware arsenal
+## Recommended hardware
 
-While LOCKON EWAC can run on any standard laptop, unlocking its full offensive potential requires specific external hardware:
+LOCKON EWAC runs on any standard Windows laptop. A survey is better with the
+hardware below, and none of it is required.
 
-### 1. The Wi-Fi Adapter (Crucial for STRIKE & WPA Capture)
+### 1. The Wi-Fi Adapter
 
-To utilize **STRIKE (Deauth Jamming)**, **PMKID Capture**, or **EAPOL Handshake Interception**, your wireless adapter **MUST** support **Monitor Mode** and **Packet Injection**.
-_Note: Your standard built-in laptop Wi-Fi (e.g., Intel AX200) will only work for Passive Wardriving and LAN Scanning, but cannot inject raw packets._
+The built-in adapter (e.g. Intel AX200) does the Wi-Fi survey and the LAN audit.
+An external adapter adds two things: **range and sensitivity** (a better antenna
+hears more access points from the road), and **monitor mode**, which the WPS scan
+needs to read other networks' beacon frames.
 
 **Recommended Chipsets:**
 
@@ -303,7 +288,7 @@ _Note: Your standard built-in laptop Wi-Fi (e.g., Intel AX200) will only work fo
 Your Wi-Fi adapter is only as good as the antenna attached to it. Choose based on your mission profile:
 
 - **Omni-Directional (Rubber Duckies):** Best for **Wardriving** in vehicles. They capture signals in a 360-degree donut shape. Recommended: 5dBi to 9dBi gain.
-- **Directional (Yagi / Panel):** Best for stationary targeting (**STRIKE, MITM**). Focuses the RF energy into a narrow beam, multiplying range significantly but requiring physical aiming at the target.
+- **Directional (Yagi / Panel):** Best for confirming where one radio is from a fixed spot — the TARGET drawer's direction card and a slow sweep of the antenna. Focuses reception into a narrow beam, multiplying range significantly but requiring physical aiming.
 
 ### 3. The GPS Receiver (For Wardriving)
 
@@ -325,17 +310,23 @@ Settings.
 
 ### 4. USB Power & Virtual Machines
 
-- **Power Draw:** Active packet injection consumes significant power. High-end adapters (like the Alfa AWUS036ACH) may require a dual-USB Y-cable or a powered USB hub to prevent brownouts and disconnects during heavy STRIKE operations.
+- **Power Draw:** High-end adapters (like the Alfa AWUS036ACH) may need a dual-USB Y-cable or a powered USB hub to avoid brownouts and disconnects on a long survey.
 - **VM Passthrough:** If running LOCKON inside VMware or VirtualBox, you _must_ use a USB Wi-Fi adapter. Built-in PCI-E laptop Wi-Fi cards generally cannot be passed through to guest operating systems in Monitor Mode.
 
 ### 5. RF Interference & Cable Shielding
 
-- **The Self-Jamming Problem:** When high-power adapters (like Alfa) transmit deauth frames at 1000mW+, they generate immense electromagnetic interference. This RF noise can leak into unshielded USB cables, causing the Wi-Fi card to abruptly disconnect from Windows.
-- **The Fix:** Always use high-quality **Shielded USB Cables** equipped with **Ferrite Chokes** (the plastic cylinders at the ends of the cable) to filter out high-frequency noise and maintain connection stability during STRIKE operations.
+- **USB 3 noise:** USB 3 ports and cables radiate in the 2.4 GHz band and measurably raise the noise floor of an adapter plugged in beside them.
+- **The Fix:** Use **shielded USB cables** with **ferrite chokes**, or a short extension that moves the adapter away from the laptop's ports.
 
 ### 6. Npcap Driver (Windows Only)
 
-If running on Windows native, you must install [Npcap](https://npcap.com/) (the successor to WinPcap). During installation, **ensure "Support raw 802.11 traffic (and monitor mode) for wireless adapters" is checked**.
+For passive LAN discovery, VLAN detection and the WPS scan, install [Npcap](https://npcap.com/) (the successor to WinPcap). In its installer:
+
+- **Restrict Npcap driver's access to Administrators only** — leave it **off**. LOCKON runs as a standard user; with this on, every capture feature reports BLOCKED unless the app is run as Administrator.
+- **Support raw 802.11 traffic (and monitor mode)** — **on**. The WPS scan reads beacon frames and needs it, together with a monitor-capable adapter.
+- **WinPcap API-compatible mode** — not needed. The engine's scapy loads Npcap from `System32\Npcap` directly; this mode only copies the DLLs into `System32` for older programs.
+
+The Wi-Fi survey and the LAN audit do not need Npcap at all.
 
 ## The offline basemap (optional, and worth it)
 
@@ -441,17 +432,15 @@ deliberate choice, and the reasons are worth keeping:
 
 - Npcap's free edition restricts redistribution, so bundling it is a licence
   question rather than an engineering one.
-- hashcat is 379 MB, roughly three times the whole application, for a feature
-  most runs never touch.
 - An installer that has to reach the network to finish is one that fails in the
   field, which is where this tool is used.
-- Silently installing a network driver and a password-cracking tool is precisely
-  what antivirus heuristics exist to stop.
+- Silently installing a network driver is precisely what antivirus heuristics
+  exist to stop.
 - A hardcoded download URL rots; a link on a page somebody reads does not.
 
 The checks mirror `engine/capability.py`, deliberately — if the installer and
-the engine disagreed about where to look for hashcat, the installer's verdict
-would be worse than no verdict. And the engine probes again on every start, so
+the engine disagreed about what is missing, the installer's verdict would be
+worse than no verdict. And the engine probes again on every start, so
 installing Npcap tomorrow needs no reinstall.
 
 WebView2 is the one exception to "report, do not block": it is confirmed rather
@@ -462,8 +451,7 @@ say yes, because the runtime can be added afterwards without reinstalling.
 
 ### What the installer puts on disk
 
-Beside the application, the engine, its `_internal` directory and the bundled
-wordlists:
+Beside the application, the engine and its `_internal` directory:
 
 | File | Why |
 |---|---|
@@ -487,7 +475,7 @@ to a reboot.
 
 **The window is stopped before the sidecar**, always. `src/lib/ipc.ts` keeps a
 reconnect loop, so stopping the engine while the window is still open simply
-makes the app start a new one and lock the files again. The uninstaller does the
+makes the app ask the host for a new one and lock the files again. The uninstaller does the
 same thing, for the same reason — without it, uninstalling with the app open left
 the executable and most of `_internal\` behind _and reported success_.
 
@@ -498,15 +486,17 @@ of it:
 
 | Path                                   | Contents                                                                                                      |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `%APPDATA%\com.lockon.ewac\ewac.db`    | Access points, findings, the evidence register and the credential vault — including any recovered passphrases |
-| `%LOCALAPPDATA%\LOCKON-EWAC\data`      | The downloaded CVE snapshot                                                                                   |
-| `%LOCALAPPDATA%\LOCKON-EWAC\logs`      | The engine log                                                                                                |
-| `%LOCALAPPDATA%\LOCKON-EWAC\wordlists` | Wordlists you uploaded                                                                                        |
+| `%APPDATA%\com.lockon.ewac\ewac.db`    | Access points, LAN hosts, findings and archived reports |
+| `%LOCALAPPDATA%\LOCKON-EWAC\data`      | The downloaded CVE snapshot                             |
+| `%LOCALAPPDATA%\LOCKON-EWAC\logs`      | The engine log                                          |
+
+A machine that ran v1 may also have `evidence` and `wordlists` folders there.
+v2.0 no longer uses them; the uninstaller removes them with the rest if asked.
 
 Keeping it is the default and the right one: this tool produces evidence, and an
 uninstall is not a request to destroy a survey. The uninstaller now _says_ so and
-offers to remove it, because the database holds recovered WPA passphrases and
-anyone passing the machine on needs telling.
+offers to remove it, because the database is a map of the networks surveyed and
+their weaknesses, and anyone passing the machine on needs telling.
 
 Note those paths resolve for whoever runs the uninstaller. On a per-machine
 install removed by a different account, that account's data is what the prompt
@@ -542,4 +532,4 @@ continue to see a warning. EV establishes reputation immediately.
 ## Supported hardware
 
 - **GPS Modules:** Fully compatible with **NMEA 0183** serial GPS trackers (e.g., U-blox 7/8/9 USB dongles). Configurable COM port and baud rate. Supports **GPGGA** (fix quality, satellites, HDOP, altitude) and **GPRMC** (speed, heading) sentences.
-- **Wi-Fi Adapters:** Supports standard Windows native wireless cards for passive AP discovery. Monitor-mode adapters (e.g., Alfa AWUS036ACH) recommended for advanced techniques.
+- **Wi-Fi Adapters:** Supports standard Windows native wireless cards for the survey and the LAN audit. A monitor-mode adapter (e.g., Alfa AWUS036ACH) is needed only for the WPS scan.

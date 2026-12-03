@@ -23,6 +23,7 @@ import {
   SEVERITY_ORDER,
   type ApInput,
   type HostInput,
+  type DefaultCredential,
   type Finding,
   type Severity,
   type Confidence,
@@ -127,9 +128,31 @@ export function toApInput(ap: any, reportSimulated: boolean): ApInput {
   };
 }
 
+/**
+ * The default-credential results on a host record, in one shape.
+ *
+ * The engine sends a list of `{username, password, port, service}`, one per
+ * service that accepted a factory login. The frontend used to read it as a
+ * single `{username, password}` object, so `default_creds.username` was
+ * undefined on the real payload and an accepted factory login never reached the
+ * report. Archives written by that code may hold either shape.
+ */
+export function defaultCredsOf(host: any): DefaultCredential[] {
+  const raw = host?.default_creds;
+  const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? [raw] : [];
+  return list
+    .filter((c: any) => c && typeof c.username === 'string' && c.username)
+    .map((c: any) => ({
+      username: String(c.username),
+      password: typeof c.password === 'string' ? c.password : undefined,
+      port: Number.isFinite(Number(c.port)) && c.port !== null && c.port !== undefined ? Number(c.port) : undefined,
+      service: typeof c.service === 'string' && c.service ? c.service : undefined,
+    }));
+}
+
 /** Archived LAN host row -> the one risk rule set's input. */
-export function toHostInput(host: any, credentials: any[], reportSimulated: boolean): HostInput {
-  const cred = credentials.find(c => c && String(c.target_ip) === String(host?.ip));
+export function toHostInput(host: any, reportSimulated: boolean): HostInput {
+  const creds = defaultCredsOf(host);
   return {
     ip: String(host?.ip ?? ''),
     hostname: host?.hostname || undefined,
@@ -142,22 +165,7 @@ export function toHostInput(host: any, credentials: any[], reportSimulated: bool
         banner: p.banner || undefined,
         cves: Array.isArray(p.cves) ? p.cves : [],
       })),
-    /*
-      The vault snapshot first, then the host record's own field.
-
-      `engine/scanner/lan.py` runs a quick credential check during a DEEP sweep
-      and puts the result on the host as `default_creds`. This helper only ever
-      read the credentials array, so a credential the sweep itself demonstrated
-      was dropped unless it also happened to be in the vault snapshot — and
-      `credentials.recovered` is the top of the scale at 100. A demonstrated
-      login is the strongest finding this tool can make; it must not depend on
-      which subsystem happened to record it.
-    */
-    default_creds: cred && cred.username
-      ? { username: String(cred.username), password: cred.password }
-      : host?.default_creds?.username
-        ? { username: String(host.default_creds.username), password: host.default_creds.password }
-        : undefined,
+    default_creds: creds.length ? creds : undefined,
     snmp_communities: Array.isArray(host?.snmp_communities) ? host.snmp_communities : [],
     simulated: !!host?.simulated || reportSimulated,
   };

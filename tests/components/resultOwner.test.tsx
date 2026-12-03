@@ -179,18 +179,18 @@ describe('every deep-scan listener records an owner', () => {
   */
   const source = readFileSync('src/pages/IntrusionPage.tsx', 'utf8');
 
-  test('all five kinds are recorded', () => {
+  test('all four kinds are recorded', () => {
     // 'ssl' joined the other four when the TLS panel was wired up. It is in this
     // list rather than in a test of its own precisely because the risk a fifth
     // listener carries is that it forgets to claim an owner at all -- which is
     // what this list exists to catch.
-    for (const kind of ['vuln', 'smb', 'dirbuster', 'traceroute', 'ssl']) {
+    for (const kind of ['vuln', 'smb', 'traceroute', 'ssl']) {
       expect(source).toContain(`setResultOwner(prev => ({ ...prev, ${kind}:`);
     }
   });
 
   test('each panel is gated on ownership', () => {
-    for (const kind of ['vuln', 'smb', 'dirbuster', 'traceroute', 'ssl']) {
+    for (const kind of ['vuln', 'smb', 'traceroute', 'ssl']) {
       expect(source).toContain(`ownsResult('${kind}', selectedHost.ip)`);
     }
   });

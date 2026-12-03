@@ -25,6 +25,9 @@ import assert from 'node:assert/strict';
 
 import { migrationFiles } from './stubs/plugin-sql-sqlite.mjs';
 import {
+  createMission,
+  getDb,
+  getFindings,
   engineIPC,
   liveChildren,
   registerEngineHandlers,
@@ -125,6 +128,53 @@ test('the ping is told whether the network is high risk', () => {
   assert.equal(pings.at(-1), true, 'an open network is high risk without needing is_vulnerable');
   emit('ap_found', { bssid: 'AA:BB:CC:DD:EE:05', encryption: 'WPA2' });
   assert.equal(pings.at(-1), false);
+});
+
+/*
+  ── What gets written while a mission is recording ───────────────────────────
+*/
+
+const flush = () => new Promise(r => setTimeout(r, 30));
+
+async function recording() {
+  const id = await createMission('ROUTER-REC');
+  useMissionStore.getState().startMission({ id, name: 'ROUTER-REC' });
+  return id;
+}
+
+test('a sighting during a GPS dropout is stored with no position, not the last one', async () => {
+  /*
+    The engine stamps each access point with a validated fix, or null when there
+    is none, and says so in its gps_error message. The router used the store's
+    last position instead, which nothing clears, so a whole tunnel's worth of
+    sightings was written at the point where the fix stopped.
+  */
+  const id = await recording();
+  useEngineStore.setState({ latitude: 13.75, longitude: 100.5 });
+  emit('aps_batch', { aps: [{ bssid: 'AA:BB:CC:00:00:01', encryption: 'WPA2', rssi: -60,
+                               latitude: null, longitude: null }], total: 1 });
+  await flush();
+  const db = await getDb();
+  const rows = await db.select('SELECT latitude, longitude FROM scan_logs WHERE mission_id = $1', [id]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].latitude, null, 'a dropout sighting was pinned to the last fix');
+  assert.equal(rows[0].longitude, null);
+  useMissionStore.getState().stopMission();
+});
+
+test('a weaker later sighting does not downgrade a stored rogue finding', async () => {
+  const id = await recording();
+  const bssid = 'AA:BB:CC:00:00:02';
+  emit('aps_batch', { aps: [{ bssid, ssid: 'CORP', encryption: 'WPA2',
+                               rogue_verdict: 'CONFIRMED', rogue_score: 90 }], total: 1 });
+  await flush();
+  emit('aps_batch', { aps: [{ bssid, ssid: 'CORP', encryption: 'WPA2',
+                               rogue_verdict: 'SUSPECTED', rogue_score: 45 }], total: 1 });
+  await flush();
+  const rogue = (await getFindings({ mission_id: id })).find(f => f.category === 'rogue_ap');
+  assert.ok(rogue, 'no rogue finding was stored');
+  assert.equal(rogue.confidence, 'CONFIRMED', 'the later, weaker batch overwrote the verdict');
+  useMissionStore.getState().stopMission();
 });
 
 test('routing runs with no sonarPing hook at all', () => {

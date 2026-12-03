@@ -3,7 +3,7 @@
  *
  * These lived at the top of `ReportsPage.tsx`, which had grown to 6,558 lines
  * with a 3,500-line PDF builder inside the component's closure. None of this is
- * page logic: it is how an archive is read (`apsOf`, `hostsOf`, `credentialsOf`
+ * page logic: it is how an archive is read (`apsOf`, `hostsOf`
  * and friends), how it is assessed (`assessReport`, `worstBySubject`), and how
  * the results are worded for a document (`formatMetres`, `positionCaveats`,
  * `wpsLabel`).
@@ -17,7 +17,6 @@
  */
 import { type Report as IntelReport } from '../../stores/reportStore';
 import { finiteNumber, coordinatePair } from '../../lib/numbers';
-import { type TargetKind } from '../../lib/scopeDB';
 import {
   assessAccessPoint,
   assessHost,
@@ -31,36 +30,6 @@ import {
   type Confidence,
 } from '../../lib/riskEngine';
 import { engineIPC } from '../../lib/ipc';
-
-/**
- * Hard cap on audit rows rendered into a PDF. The trail can grow without bound;
- * a report that tries to print all of it becomes unusable. When we trim, the
- * page says so and states the true total — evidence is never silently dropped.
- */
-export const AUDIT_ROWS_IN_PDF = 300;
-
-/** Order the authorized-target table groups so the PDF always reads the same. */
-export const TARGET_KIND_ORDER: TargetKind[] = ['BSSID', 'SSID', 'IP', 'CIDR'];
-
-export const TARGET_KIND_LABEL: Record<string, string> = {
-  BSSID: 'BSSID (specific radio)',
-  SSID: 'SSID (named network)',
-  IP: 'IP ADDRESS (single host)',
-  CIDR: 'CIDR (subnet range)',
-};
-
-/**
- * Mask a recovered secret so the report proves recovery without redistributing
- * the credential. Short secrets reveal length only — first/last on a 2-char
- * password is the whole password.
- */
-export function maskSecret(raw: unknown): string {
-  const s = raw === null || raw === undefined ? '' : String(raw);
-  if (s.length === 0) return '(empty) (len 0)';
-  if (s.length <= 3) return `${'*'.repeat(s.length)} (len ${s.length})`;
-  const middle = '*'.repeat(Math.min(s.length - 2, 10));
-  return `${s[0]}${middle}${s[s.length - 1]} (len ${s.length})`;
-}
 
 export function errText(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -118,7 +87,7 @@ export { SEVERITY_RGB, severityRgb } from '../severityStyle';
   a second position fits equally well and the ring that says so are not
   archive-reading -- and by the end the live map, the target drawer and the
   uncertainty overlay all needed them, which meant importing a module that
-  reaches `engineIPC` and `scopeDB` to format a number.
+  reaches `engineIPC` to format a number.
 
   Re-exported here so the move itself changed no call site.
 */
@@ -211,7 +180,7 @@ export function summarisePositions(aps: any[]): PositionQuality {
   It was always a different subject from this file -- turning a row into the risk
   engine's input is not wording an archive for a document -- and the difference
   became load-bearing when the live map needed `isHighRiskAp`. This file reaches
-  `engineIPC` and `scopeDB`, so importing it from the dashboard pulled the sidecar
+  `engineIPC`, so importing it from the dashboard pulled the sidecar
   bridge and the SQL plugin along; `apRisk.ts` depends on nothing but the rule set.
 
   Re-exported rather than relocated at every call site, so the move itself changed
@@ -330,11 +299,6 @@ export function hostsOf(report: IntelReport): any[] {
   return Array.isArray(raw) ? raw : [];
 }
 
-export function credentialsOf(report: IntelReport): any[] {
-  const raw = report.rawData?.credentials ?? [];
-  return Array.isArray(raw) ? raw : [];
-}
-
 /**
  * Per-subnet sweep coverage carried by an intrusion archive.
  *
@@ -355,6 +319,13 @@ export function sweepScopesOf(report: IntelReport): any[] {
 export function missionIdOf(report: IntelReport): string | null {
   const raw = report.rawData ?? {};
   const candidate = raw.missionId ?? raw.mission_id ?? raw.mission?.id ?? null;
+  return typeof candidate === 'string' && candidate.trim() ? candidate : null;
+}
+
+/** Sweep session id, if a LAN audit archive carries one (written since v2.0). */
+export function sessionIdOf(report: IntelReport): string | null {
+  const raw = report.rawData ?? {};
+  const candidate = raw.sessionId ?? raw.session_id ?? null;
   return typeof candidate === 'string' && candidate.trim() ? candidate : null;
 }
 
@@ -449,8 +420,7 @@ export function traceroutePathOf(report: IntelReport): { target?: string; hops?:
 export function assessReport(report: IntelReport): Finding[] {
   const simulated = !!report.simulated;
   if (report.type === 'INTRUSION') {
-    const creds = credentialsOf(report);
-    const hostFindings = hostsOf(report).flatMap(h => assessHost(toHostInput(h, creds, simulated)));
+    const hostFindings = hostsOf(report).flatMap(h => assessHost(toHostInput(h, simulated)));
     // Deep-inspection results are assessed by the same rule set as everything
     // else, so an unauthenticated Redis reaches the document through the same
     // path — and with the same severity scale — as an exposed port.

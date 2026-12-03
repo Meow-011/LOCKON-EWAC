@@ -12,7 +12,7 @@
  * cell beginning `=` is a program to a spreadsheet.
  */
 import { csvRow } from '../../csv';
-import { credentialsOf, hostsOf, isWirelessReport } from '../archive';
+import { hostsOf, isWirelessReport } from '../archive';
 import { apMirror, formatLocationConfidence, isMirrorAmbiguous, positionCaveats } from '../../position';
 import { toHostInput, worstOf, wpsLabel } from '../../apRisk';
 import { assessHost } from '../../riskEngine';
@@ -93,13 +93,13 @@ export function buildCsv(report: IntelReport): string {
         ]);
       }
     } else {
-      const creds = credentialsOf(report);
       csvContent += csvRow([
         'IP', 'HOSTNAME', 'OS', 'OPEN_PORTS', 'CVE_COUNT', 'SNMP_COMMUNITIES',
-        'CREDENTIALS_RECOVERED', 'SEVERITY', 'CONFIDENCE', 'RISK_SCORE', 'FINDINGS', 'DATA_SOURCE',
+        'DEFAULT_LOGINS_ACCEPTED', 'SEVERITY', 'CONFIDENCE', 'RISK_SCORE', 'FINDINGS', 'DATA_SOURCE',
       ]);
       for (const h of hostsOf(report)) {
-        const findings = assessHost(toHostInput(h, creds, !!report.simulated));
+        const input = toHostInput(h, !!report.simulated);
+        const findings = assessHost(input);
         const worst = worstOf(findings);
         const ports = (h.open_ports || []).map((p: any) => p.port).join(';');
         const cveCount = (h.open_ports || [])
@@ -111,7 +111,8 @@ export function buildCsv(report: IntelReport): string {
           ports,
           cveCount,
           (h.snmp_communities || []).length,
-          creds.some(c => c && String(c.target_ip) === String(h.ip)) ? 'YES' : 'NO',
+          // Services, not passwords: the CSV travels further than the report.
+          (input.default_creds ?? []).map(c => `${c.service ?? 'service'}:${c.port ?? '?'}`).join(';'),
           worst.severity,
           worst.confidence ?? '',
           findings.length ? Math.max(...findings.map(f => f.risk_score)) : 0,

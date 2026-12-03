@@ -26,23 +26,14 @@ export interface CoverPageOptions {
    * the same string, and a second derivation is a second chance to disagree.
    */
   reportIdStr: string;
-  /**
-   * Whether recovered credentials are being exported in the clear.
-   *
-   * A property of this export rather than of the data, which is why it is a
-   * parameter and not a `ReportData` field: the same archive exports masked or
-   * disclosed depending on what the operator chose, and the cover has to say
-   * which one the reader is holding.
-   */
-  discloseCredentials: boolean;
 }
 
 export async function renderCoverPage(
-  { doc, data, reportIdStr, discloseCredentials }: CoverPageOptions
+  { doc, data, reportIdStr }: CoverPageOptions
 ): Promise<void> {
   const {
     reportsArray, isMulti, simulatedReports, anySimulated, allSimulated,
-    isMixedProvenance, activeScope, allCredentials,
+    isMixedProvenance, preparedBy,
   } = data;
       // --- 1. COVER PAGE ---
       /*
@@ -227,30 +218,14 @@ export async function renderCoverPage(
       doc.text(reportIdStr, PANEL_VALUE_X, panelY);
       panelY += 7;
 
-      // The cover used to print a hardcoded `OP-LOCKON [AUTHORIZED]`, in green,
-      // unconditionally: not read from any scope record and not conditioned on one
-      // existing. A report with no recorded engagement therefore asserted
-      // AUTHORIZED on its cover while page 4 stated "NO ENGAGEMENT SCOPE RECORDED
-      // FOR THIS EXPORT", and a reader who noticed the contradiction had grounds
-      // to reject the entire document.
-      //
-      // The cover now says only what the scope record supports, using the same
-      // expiry and active-record checks as the authorization section on page 4, so
-      // the two can no longer disagree.
-      const operatorLabel = (() => {
-        if (!activeScope) {
-          return { text: 'NOT RECORDED - NO ENGAGEMENT SCOPE', color: [234, 179, 8] as [number, number, number] };
-        }
-        const who = activeScope.operator || 'operator not recorded';
-        const expired = !!activeScope.valid_until
-          && new Date(activeScope.valid_until).getTime() < Date.now();
-        if (expired) return { text: `${who} [AUTHORIZATION EXPIRED]`, color: [234, 179, 8] as [number, number, number] };
-        if (activeScope.is_active !== 1) return { text: `${who} [SCOPE RECORD NOT ACTIVE]`, color: [234, 179, 8] as [number, number, number] };
-        return { text: `${who} [AUTHORIZED]`, color: [16, 185, 129] as [number, number, number] };
-      })();
+      // Who prepared it, as set under Settings -> Report. Unset is said plainly
+      // rather than left blank, so a missing name cannot read as a redaction.
+      const operatorLabel = preparedBy
+        ? { text: preparedBy, color: [255, 255, 255] as [number, number, number] }
+        : { text: 'NOT RECORDED', color: [234, 179, 8] as [number, number, number] };
 
       doc.setTextColor(LABEL[0], LABEL[1], LABEL[2]);
-      doc.text('OPERATOR:', PANEL_LABEL_X, panelY);
+      doc.text('PREPARED BY:', PANEL_LABEL_X, panelY);
       doc.setTextColor(operatorLabel.color[0], operatorLabel.color[1], operatorLabel.color[2]);
       doc.setFont('courier', 'bold');
       // An operator name is free text, so it is transliterated like every other
@@ -366,15 +341,6 @@ export async function renderCoverPage(
           `${simulatedReports.length} OF ${reportsArray.length} OPERATIONS CAME FROM THE HARDWARE SIMULATOR AND ARE NOT FIELD-VERIFIED. SEE THE EXECUTIVE SUMMARY FOR WHICH IS WHICH.`,
           [234, 179, 8],
           [13, 16, 23]
-        );
-      }
-
-      if (discloseCredentials && allCredentials.length > 0) {
-        coverBanner(
-          '!! CLEARTEXT CREDENTIALS ENCLOSED !!',
-          `FULL-DISCLOSURE EXPORT: ${allCredentials.length} RECOVERED PASSWORD(S) APPEAR IN CLEARTEXT. HANDLE THIS FILE AS A LIVE CREDENTIAL STORE.`,
-          [220, 38, 38],
-          [255, 255, 255]
         );
       }
 

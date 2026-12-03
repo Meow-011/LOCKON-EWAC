@@ -11,25 +11,20 @@ and the shipped frontend being well behaved is not a property of the channel.
 
 `_bounded_int` was written for exactly this, and its docstring names the reason —
 `max_hops` of 10,000 is an eight-hour blocking subprocess nothing in the app can
-interrupt. Then ten more numeric parameters were found still going straight
-through, and the worst of them was `count` on `start_strike`: frames per
-deauthentication burst, unbounded, on the most disruptive capability the tool
-has. Ten million frames at the module's 0.05 s interval is a flood that only
-killing the process ends.
+interrupt.
 
-Two required ports were also passed through as whatever arrived. `dirbuster`
-interpolates its port into the URL it requests (`f"{proto}://{ip}:{port}"`), so a
-value like `80/..%2fadmin` is not a port at all — it is a request path chosen by
-whoever sent the message.
+Required ports are validated rather than clamped. The web exposure check
+interpolates its port into the URLs it requests (`f"{scheme}://{ip}:{port}"`), so
+a value like `80/..%2fadmin` is not a port at all — it is a request path chosen
+by whoever sent the message.
 
 These tests construct a handler with every scanner replaced by a recorder, so no
 adapter is touched, no socket opened and no subprocess spawned. What is exercised
 is the routing, the validation, and which event comes back.
 """
-import math
 import os
+import json
 import sys
-import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -58,38 +53,7 @@ class Recorder:
         return any(c[0] == name for c in self.calls)
 
 
-class AllowAll:
-    """A scope policy that authorises everything, so gating is not under test here."""
-
-    def __init__(self):
-        self.asked = []
-
-    def authorize(self, command, targets=None):
-        self.asked.append(command)
-        return True
-
-    def authorize_ap(self, command, bssid, ssid=None):
-        self.asked.append(command)
-        return True
-
-    def load(self, data):
-        self.loaded = data
-
-    def describe(self):
-        return {"active": False, "gated_commands": ["auto_attack"]}
-
-
-class DenyAll(AllowAll):
-    def authorize(self, command, targets=None):
-        self.asked.append(command)
-        return False
-
-    def authorize_ap(self, command, bssid, ssid=None):
-        self.asked.append(command)
-        return False
-
-
-def make_handler(policy=None):
+def make_handler():
     """A handler with no hardware behind it.
 
     Built with `object.__new__` rather than `IPCHandler()` so that nothing in
@@ -103,7 +67,6 @@ def make_handler(policy=None):
     h = object.__new__(IPCHandler)
     h.emitted = []
     h.emit = lambda event, data=None: h.emitted.append((event, data or {}))
-    h.policy = policy or AllowAll()
     h.scanning = False
     h.simulating = False
     h.simulator = None
@@ -118,10 +81,8 @@ def make_handler(policy=None):
     h._gps_reject_reported = False
     h._ap_peaks = {}
     h._ap_cache = {}
-    for name in ("wifi", "lan", "strike", "probe_monitor", "passive", "smb_enum",
-                 "capture", "bruteforce", "sprayer", "decryptor", "dirbuster",
-                 "vuln_engine", "mitm", "traceroute", "vlan_detector",
-                 "wps_detector", "hashcat", "auto_attack", "gps", "clients"):
+    for name in ("wifi", "lan", "passive", "smb_enum", "web_exposure",
+                 "vuln_engine", "traceroute", "vlan_detector", "wps_detector", "gps"):
         setattr(h, name, Recorder())
     return h
 
@@ -229,75 +190,63 @@ def test_a_handler_that_raises_does_not_take_the_command_loop_down():
 
 def test_a_missing_data_block_is_treated_as_an_empty_one():
     h = make_handler()
-    h.handle({"cmd": "get_scope"})
-    assert events(h, "scope_status")
+    h.handle({"cmd": "stop_web_exposure"})
+    assert not events(h, "error"), h.emitted
+    assert h.web_exposure.called("stop")
 
 
-# ── Deauthentication frame count ────────────────────────────────────────────
-
-def test_a_deauth_burst_cannot_be_asked_for_ten_million_frames():
-    h = make_handler()
-    h.handle({"cmd": "start_strike", "data": {
-        "target_mac": "AA:BB:CC:DD:EE:FF", "gateway_bssid": "11:22:33:44:55:66",
-        "count": 10_000_000,
-    }})
-    _args, kwargs = h.strike.last("start_strike")
-    assert kwargs["count"] == 10000, kwargs
-
-
-def test_a_continuous_deauth_is_still_expressible():
-    # 0 is a documented mode — run until stopped — so the floor is 0, not 1.
-    h = make_handler()
-    h.handle({"cmd": "start_strike", "data": {
-        "target_mac": "AA:BB:CC:DD:EE:FF", "gateway_bssid": "11:22:33:44:55:66", "count": 0,
-    }})
-    _args, kwargs = h.strike.last("start_strike")
-    assert kwargs["count"] == 0
-
-
-def test_a_deauth_without_both_ends_is_refused():
-    h = make_handler()
-    h.handle({"cmd": "start_strike", "data": {"target_mac": "AA:BB:CC:DD:EE:FF"}})
-    assert events(h, "strike_error")
-    assert not h.strike.called("start_strike")
-
-
-def test_an_out_of_scope_deauth_never_reaches_the_module():
-    h = make_handler(DenyAll())
-    h.handle({"cmd": "start_strike", "data": {
-        "target_mac": "AA:BB:CC:DD:EE:FF", "gateway_bssid": "11:22:33:44:55:66",
-    }})
-    assert not h.strike.called("start_strike")
+def test_the_removed_offensive_commands_are_unknown_to_the_engine():
+    # Removed from the engine, not merely hidden in the interface: anything
+    # that can write to the sidecar's stdin could otherwise still reach them.
+    for cmd in ("start_strike", "start_mitm", "start_bruteforce", "start_spray",
+                "start_capture", "start_pmkid_capture", "start_decrypt",
+                "set_auto_attack", "export_hashcat", "upload_wordlist",
+                "start_probe_monitor", "start_dirbuster", "set_scope"):
+        h = make_handler()
+        h.handle({"cmd": cmd, "data": {"target_ip": "10.0.0.5", "bssid": "AA:BB:CC:DD:EE:FF"}})
+        errors = events(h, "error")
+        assert errors and "Unknown command" in errors[0]["message"], (cmd, h.emitted)
 
 
 # ── Other bounded parameters ────────────────────────────────────────────────
 
-def test_a_directory_scan_cannot_ask_for_a_hundred_thousand_threads():
+def test_a_web_exposure_check_reaches_the_scanner_with_a_numeric_port():
     h = make_handler()
-    h.handle({"cmd": "start_dirbuster", "data": {
-        "target_ip": "10.0.0.5", "port": 80, "threads": 100000,
-    }})
-    args, kwargs = h.dirbuster.last("start_attack")
-    passed = kwargs.get("threads", args[4] if len(args) > 4 else None)
-    assert passed == 64, (args, kwargs)
+    h.handle({"cmd": "start_web_exposure", "data": {"target_ip": "10.0.0.5", "port": "8080"}})
+    args, _kwargs = h.web_exposure.last("start")
+    assert args[:2] == ("10.0.0.5", 8080), args
 
 
-def test_a_directory_scan_with_an_injected_port_is_refused():
+def test_a_web_exposure_check_with_an_injected_port_is_refused():
     h = make_handler()
-    h.handle({"cmd": "start_dirbuster", "data": {
+    h.handle({"cmd": "start_web_exposure", "data": {
         "target_ip": "10.0.0.5", "port": "80/..%2fadmin",
     }})
-    assert events(h, "dirbuster_error"), h.emitted
-    assert not h.dirbuster.called("start_attack")
+    assert events(h, "web_exposure_error"), h.emitted
+    assert not h.web_exposure.called("start")
 
 
-def test_a_bruteforce_with_an_out_of_range_port_is_refused():
+def test_a_web_exposure_check_with_an_out_of_range_port_is_refused():
     h = make_handler()
-    h.handle({"cmd": "start_bruteforce", "data": {
-        "target_ip": "10.0.0.5", "port": 70000, "service_type": "SSH",
+    h.handle({"cmd": "start_web_exposure", "data": {"target_ip": "10.0.0.5", "port": 70000}})
+    assert events(h, "web_exposure_error")
+    assert not h.web_exposure.called("start")
+
+
+def test_a_sweep_attempts_no_default_credentials_unless_asked():
+    h = make_handler()
+    h.handle({"cmd": "start_intrusion", "data": {"subnets": ["10.0.0.0/24"], "scan_mode": "DEEP"}})
+    _args, kwargs = h.lan.last("start")
+    assert kwargs["check_default_credentials"] is False, kwargs
+
+
+def test_a_sweep_carries_the_default_credential_opt_in():
+    h = make_handler()
+    h.handle({"cmd": "start_intrusion", "data": {
+        "subnets": ["10.0.0.0/24"], "scan_mode": "DEEP", "check_default_credentials": True,
     }})
-    assert events(h, "bruteforce_error")
-    assert not h.bruteforce.called("start_attack")
+    _args, kwargs = h.lan.last("start")
+    assert kwargs["check_default_credentials"] is True, kwargs
 
 
 def test_an_smb_port_outside_the_range_falls_back_to_445():
@@ -307,15 +256,6 @@ def test_an_smb_port_outside_the_range_falls_back_to_445():
     h.handle({"cmd": "start_smb_enum", "data": {"target_ip": "10.0.0.5", "port": 999999}})
     args, _kwargs = h.smb_enum.last("start_enum")
     assert args[1] == 65535, args
-
-
-def test_a_pmkid_capture_cannot_hold_the_adapter_indefinitely():
-    h = make_handler()
-    h.handle({"cmd": "start_pmkid_capture", "data": {
-        "bssid": "AA:BB:CC:DD:EE:FF", "timeout": 999999,
-    }})
-    _args, kwargs = h.capture.last("start_pmkid_capture")
-    assert kwargs["timeout"] == 600, kwargs
 
 
 def test_a_wps_scan_duration_is_bounded_at_the_boundary_too():
@@ -363,96 +303,6 @@ def test_a_gpr_request_with_no_measurements_is_refused():
     h = make_handler()
     h.handle({"cmd": "run_gpr", "data": {"bssid": "AA:BB:CC:DD:EE:FF", "measurements": []}})
     assert events(h, "gpr_error")
-
-
-# ── Hashcat export path handling ────────────────────────────────────────────
-
-def test_an_export_to_a_path_that_is_not_hc22000_is_refused():
-    # `output_path` was opened with mode 'w', so this used to truncate whatever
-    # it named — and the engine may be elevated for capture.
-    h = make_handler()
-    h.handle({"cmd": "export_hashcat", "data": {
-        "pcap_path": "x.pcap", "output_path": r"C:\Windows\System32\drivers\etc\hosts",
-    }})
-    assert events(h, "hashcat_export_error")
-    assert not h.hashcat.called("export")
-
-
-def test_an_export_refuses_to_overwrite_an_existing_file():
-    h = make_handler()
-    with tempfile.TemporaryDirectory() as tmp:
-        target = os.path.join(tmp, "existing.hc22000")
-        with open(target, "w", encoding="utf-8") as fh:
-            fh.write("previous work")
-        h.handle({"cmd": "export_hashcat", "data": {"pcap_path": "x.pcap", "output_path": target}})
-        assert events(h, "hashcat_export_error")
-        assert not h.hashcat.called("export")
-        with open(target, encoding="utf-8") as fh:
-            assert fh.read() == "previous work", "the existing file must be untouched"
-
-
-def test_an_export_to_a_new_hc22000_path_is_allowed():
-    h = make_handler()
-    with tempfile.TemporaryDirectory() as tmp:
-        target = os.path.join(tmp, "new.hc22000")
-        h.handle({"cmd": "export_hashcat", "data": {"pcap_path": "x.pcap", "output_path": target}})
-        assert not events(h, "hashcat_export_error"), h.emitted
-        assert h.hashcat.called("export")
-
-
-def test_an_export_with_no_output_path_uses_the_default():
-    # The shipped UI sends no output_path; the exporter derives one from the
-    # capture. That path must stay unaffected by the validation above.
-    h = make_handler()
-    h.handle({"cmd": "export_hashcat", "data": {"pcap_path": "x.pcap"}})
-    assert not events(h, "hashcat_export_error")
-    args, _kwargs = h.hashcat.last("export")
-    assert args == ("x.pcap", None)
-
-
-# ── Evidence verification path confinement ──────────────────────────────────
-
-def test_verifying_a_file_outside_the_evidence_directory_is_refused():
-    h = make_handler()
-    h.handle({"cmd": "verify_evidence", "data": {
-        "id": 7, "path": os.path.join(tempfile.gettempdir(), "not-evidence.bin"),
-    }})
-    results = events(h, "evidence_verified")
-    assert results, h.emitted
-    assert results[0]["matches"] is False
-    assert "outside the evidence directory" in results[0]["error"]
-    assert results[0]["id"] == 7, "the caller has to be able to match answers to rows"
-
-
-def test_a_traversal_out_of_the_evidence_directory_is_refused():
-    import evidence
-    h = make_handler()
-    escape = os.path.join(evidence.evidence_dir(), "..", "..", "secrets.txt")
-    h.handle({"cmd": "verify_evidence", "data": {"id": 1, "path": escape}})
-    results = events(h, "evidence_verified")
-    assert results[0]["matches"] is False
-    assert "outside the evidence directory" in results[0]["error"]
-
-
-def test_a_sibling_directory_with_a_shared_prefix_is_refused():
-    # The check was a `startswith`, which passes for a sibling whose name merely
-    # begins with the same characters. commonpath does not.
-    import evidence
-    h = make_handler()
-    root = os.path.realpath(evidence.evidence_dir())
-    h.handle({"cmd": "verify_evidence", "data": {"id": 2, "path": root + "-stolen/x.pcap"}})
-    results = events(h, "evidence_verified")
-    assert results[0]["matches"] is False
-    assert "outside the evidence directory" in results[0]["error"]
-
-
-def test_verifying_with_no_path_answers_rather_than_going_quiet():
-    h = make_handler()
-    h.handle({"cmd": "verify_evidence", "data": {"id": 3}})
-    results = events(h, "evidence_verified")
-    assert results[0]["id"] == 3
-    assert results[0]["matches"] is False
-    assert results[0]["error"] == "No path supplied"
 
 
 # ── GPS validation ──────────────────────────────────────────────────────────
@@ -749,6 +599,155 @@ def test_the_reference_can_be_seeded_directly():
         h._reset_gps_baseline(1.5, 2.5, 1000.0)
     assert (h._last_valid_lat, h._last_valid_lon, h._last_valid_time) == (1.5, 2.5, 1000.0)
     assert h._gps_rejects == 0
+
+
+# ── Joining a network before an audit ───────────────────────────────────────
+
+_JOIN_SECRET = "correct horse battery"
+
+
+def _join_handler(sweeping=False, capturing=False):
+    h = make_handler()
+    h.lan.scanning = sweeping
+    h.passive.analyzing = capturing
+    h._joining = False
+    return h
+
+
+def _wait_for(h, name, timeout=5.0):
+    import time as _t
+    end = _t.time() + timeout
+    while _t.time() < end:
+        found = events(h, name)
+        if found:
+            return found
+        _t.sleep(0.02)
+    return []
+
+
+def test_a_join_is_refused_while_a_sweep_or_a_capture_runs():
+    # Changing network under either would mix two networks into one result.
+    for kwargs, word in (({"sweeping": True}, "LAN sweep"), ({"capturing": True}, "Passive discovery")):
+        h = _join_handler(**kwargs)
+        h.handle({"cmd": "join_network", "data": {
+            "ssid": "Office", "encryption": "WPA2", "auth_type": "WPA2-Personal", "passphrase": _JOIN_SECRET}})
+        errors = events(h, "join_network_error")
+        assert errors and word in errors[0]["message"], h.emitted
+        assert _JOIN_SECRET not in json.dumps(h.emitted)
+
+
+def test_an_enterprise_network_is_refused_before_anything_runs():
+    h = _join_handler()
+    h.handle({"cmd": "join_network", "data": {"ssid": "Corp", "encryption": "WPA2", "auth_type": "WPA2-Enterprise"}})
+    errors = events(h, "join_network_error")
+    assert errors and "802.1X" in errors[0]["message"], h.emitted
+    assert not events(h, "join_network_progress"), "nothing was attempted"
+
+
+def test_an_unexpected_failure_reports_its_type_not_its_message():
+    # The handler would otherwise echo an exception straight to the UI, and
+    # nothing guarantees an exception's text cannot contain the request.
+    from scanner import wlan_join, netsh_wlan
+    saved = (wlan_join.join, netsh_wlan.connection_info)
+    try:
+        netsh_wlan.connection_info = lambda: {}
+
+        def boom(data, **_kw):
+            raise RuntimeError(f"leaked {data.get('passphrase')}")
+        wlan_join.join = boom
+        h = _join_handler()
+        h.handle({"cmd": "join_network", "data": {"ssid": "Office", "encryption": "WPA2", "passphrase": _JOIN_SECRET}})
+        errors = _wait_for(h, "join_network_error")
+        assert errors and "RuntimeError" in errors[0]["message"], h.emitted
+        assert _JOIN_SECRET not in json.dumps(h.emitted)
+    finally:
+        wlan_join.join, netsh_wlan.connection_info = saved
+
+
+def test_forget_refuses_a_profile_this_tool_did_not_create():
+    h = _join_handler()
+    h.handle({"cmd": "forget_network", "data": {"profile_name": "HomeWifi"}})
+    done = _wait_for(h, "forget_network_completed")
+    assert done and done[0]["ok"] is False and "LOCKON-AUDIT" in done[0]["message"], h.emitted
+
+
+# ── An unplugged adapter is named, never silently substituted ───────────────
+
+class _FakeIface:
+    def __init__(self, name):
+        self._name = name
+        self.scans = 0
+
+    def name(self):
+        return self._name
+
+    def scan(self):
+        self.scans += 1
+
+    def scan_results(self):
+        return []
+
+
+def _with_fake_pywifi(names, fn):
+    """Run `fn` with `import pywifi` answering a machine whose adapters are `names`."""
+    import types
+    fake = types.ModuleType("pywifi")
+    adapters = [_FakeIface(n) for n in names]
+    fake.PyWiFi = lambda: types.SimpleNamespace(interfaces=lambda: adapters)
+    saved = sys.modules.get("pywifi")
+    sys.modules["pywifi"] = fake
+    try:
+        return fn(adapters)
+    finally:
+        if saved is None:
+            sys.modules.pop("pywifi", None)
+        else:
+            sys.modules["pywifi"] = saved
+
+
+def test_a_benchmark_of_an_unplugged_adapter_is_refused_not_substituted():
+    """It measured the built-in card and the record was filed under the dongle's
+    name -- an adapter comparison, made wrong."""
+    def run(adapters):
+        h = make_handler()
+        h.handle({"cmd": "run_benchmark", "data": {"interface_name": "TP-Link USB"}})
+        errors = _wait_for(h, "benchmark_error")
+        assert errors and "TP-Link USB" in errors[0]["message"] and "not connected" in errors[0]["message"], h.emitted
+        assert not events(h, "benchmark_result")
+        assert adapters[0].scans == 0, "the built-in card was not scanned in its place"
+    _with_fake_pywifi(["Intel BE200"], run)
+
+
+def test_a_benchmark_names_the_adapter_it_measured():
+    def run(_adapters):
+        h = make_handler()
+        h.handle({"cmd": "run_benchmark", "data": {"interface_name": "Intel BE200"}})
+        done = _wait_for(h, "benchmark_result", timeout=20)
+        assert done and done[0]["interface"] == "Intel BE200", h.emitted
+    import time as _t
+    saved_sleep = _t.sleep
+    _t.sleep = lambda _s: None
+    try:
+        _with_fake_pywifi(["Intel BE200"], run)
+    finally:
+        _t.sleep = saved_sleep
+
+
+def test_the_hardware_test_says_when_it_is_testing_another_adapter():
+    def run(_adapters):
+        h = make_handler()
+        h.gps = type("G", (), {"is_connected": lambda self: False, "port": None})()
+        h.handle({"cmd": "test_hardware", "data": {"com_port": "COM250", "interface_name": "TP-Link USB"}})
+        _wait_for(h, "diagnostic_complete", timeout=20)
+        lines = [d["message"] for d in events(h, "diagnostic_log")]
+        assert any("TP-Link USB" in m and "not connected" in m and "Intel BE200" in m for m in lines), lines
+    import time as _t
+    saved_sleep = _t.sleep
+    _t.sleep = lambda _s: None
+    try:
+        _with_fake_pywifi(["Intel BE200"], run)
+    finally:
+        _t.sleep = saved_sleep
 
 
 def _main():

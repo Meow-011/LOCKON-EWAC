@@ -1,4 +1,4 @@
-import { getDb, reclaimFreePages } from './database';
+import { getDb, reclaimFreePages, executeTransaction } from './database';
 import type { Mission, AccessPoint } from '../types/models';
 import { estimateLocation, mergeObservation, type Observation } from './localization';
 
@@ -23,7 +23,7 @@ export async function createMission(name: string, simulated = false): Promise<st
 export async function completeMission(missionId: string): Promise<void> {
   const db = await getDb();
   await db.execute(
-    "UPDATE missions SET status = $1, end_time = datetime('now') WHERE id = $2",
+    "UPDATE missions SET status = $1, end_time = datetime('now'), end_reason = 'OPERATOR' WHERE id = $2",
     ['COMPLETED', missionId]
   );
 }
@@ -302,7 +302,6 @@ export async function getMissions(): Promise<Mission[]> {
 }
 
 export async function deleteMission(missionId: string): Promise<void> {
-  const db = await getDb();
   /*
     `gps_logs`, `scan_logs` and `mission_coverage` all declare
     `REFERENCES missions(id) ON DELETE CASCADE`, so the last statement would
@@ -317,28 +316,21 @@ export async function deleteMission(missionId: string): Promise<void> {
     contributing to a headline risk figure. A finding is a statement about a
     mission's observations; deleting the mission deletes the grounds for it.
 
-    `clients` and `evidence_files` were the same omission, found later and with a
-    sharper edge: both hold third-party data. `clients` is the station inventory —
-    MAC, vendor, probed SSIDs, associated BSSID — collected from devices belonging
-    to people who are not the client, and `evidence_files` holds the filesystem
-    paths and SHA-256 of captured handshakes. Deleting a survey from the archive
-    hid them from every read, because every read filters by mission, while leaving
-    them in the file. An operator who removes a survey has said what they want.
-    `purgeCollectedData` already clears both, so only per-item deletion was
-    affected.
+    `evidence_files` (written by v1.x captures) is the same omission and holds
+    capture paths, so it is cleared too.
 
-    The pages are reclaimed afterwards for the same reason `crackingDB` does it:
-    rows leave the index, not the file, and `evidence_files` rows name capture
-    paths while `clients` rows are somebody's device inventory.
+    One transaction, so a failure part-way cannot leave half a mission behind.
+    The pages are reclaimed afterwards: rows leave the index, not the file.
   */
-  await db.execute('DELETE FROM gps_logs WHERE mission_id = $1', [missionId]);
-  await db.execute('DELETE FROM scan_logs WHERE mission_id = $1', [missionId]);
-  await db.execute('DELETE FROM mission_coverage WHERE mission_id = $1', [missionId]);
-  await db.execute('DELETE FROM findings WHERE mission_id = $1', [missionId]);
-  await db.execute('DELETE FROM assessment_baselines WHERE mission_id = $1', [missionId]);
-  await db.execute('DELETE FROM clients WHERE mission_id = $1', [missionId]);
-  await db.execute('DELETE FROM evidence_files WHERE mission_id = $1', [missionId]);
-  await db.execute('DELETE FROM missions WHERE id = $1', [missionId]);
+  await executeTransaction([
+    { sql: 'DELETE FROM gps_logs WHERE mission_id = $1', values: [missionId] },
+    { sql: 'DELETE FROM scan_logs WHERE mission_id = $1', values: [missionId] },
+    { sql: 'DELETE FROM mission_coverage WHERE mission_id = $1', values: [missionId] },
+    { sql: 'DELETE FROM findings WHERE mission_id = $1', values: [missionId] },
+    { sql: 'DELETE FROM assessment_baselines WHERE mission_id = $1', values: [missionId] },
+    { sql: 'DELETE FROM evidence_files WHERE mission_id = $1', values: [missionId] },
+    { sql: 'DELETE FROM missions WHERE id = $1', values: [missionId] },
+  ]);
   await reclaimFreePages();
 }
 

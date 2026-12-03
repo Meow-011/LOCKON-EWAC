@@ -6,33 +6,13 @@ import { useMissionStore } from '../stores/missionStore';
 import { useUIStore } from '../stores/uiStore';
 import { engineIPC } from '../lib/ipc';
 import { saveBenchmark, getBenchmarks, deleteBenchmark, type BenchmarkResult } from '../lib/benchmarkDB';
-import type { EngineMessage, ScopeStatus } from '../types/engine';
-import { ConfirmModal } from '../components/common/ConfirmModal';
+import type { EngineMessage } from '../types/engine';
 import { LocalizationPreview } from '../components/settings/LocalizationPreview';
 import { getDataFootprint, purgeCollectedData, type PurgeResult } from '../lib/database';
-import {
-  listScopes,
-  getActiveScope,
-  getScopeTargets,
-  createScope,
-  activateScope,
-  deactivateAllScopes,
-  deleteScope,
-  addTarget,
-  removeTarget,
-  type EngagementScope,
-  type EngagementScopeWithTargets,
-  type ScopeTarget,
-  type TargetKind,
-  type ScopeMode
-} from '../lib/scopeDB';
-import { verifyAllEvidence } from '../lib/findingsDB';
 import { basemapStatus, basemapCoverage, registerBasemapProtocol, type BasemapStatus } from '../lib/basemap';
 import { describeBounds } from '../lib/basemapStyle';
-import { getEvidenceSummary } from '../lib/findingsDB';
 import { DataRow, RowNote, RowCallout } from '../components/settings/DataRow';
-import maplibregl from 'maplibre-gl';
-import { pushScopeToEngine, requestScopeStatus } from '../lib/scopeSync';
+import * as maplibregl from 'maplibre-gl';
 import { assessGeometry } from '../lib/localization';
 
 const VEHICLES = [
@@ -61,100 +41,11 @@ const GEOMETRY_TRIALS: { route: string; error: string; wrongSide: string; good: 
   { route: 'Loop around the block', error: '14 m', wrongSide: '0 of 5', good: true }
 ];
 
-/** Typed verbatim before an UNRESTRICTED engagement can be saved. */
-const UNRESTRICTED_PHRASE = 'I HAVE WRITTEN AUTHORIZATION FOR EVERY REACHABLE TARGET';
 /** Typed verbatim before collected data is deleted. */
 const PURGE_PHRASE = 'PURGE';
 
-const TARGET_KINDS: { kind: TargetKind; label: string; placeholder: string; hint: string }[] = [
-  { kind: 'BSSID', label: 'BSSID', placeholder: 'AA:BB:CC:DD:EE:FF', hint: 'One access point, matched by MAC (separators and case ignored).' },
-  { kind: 'SSID', label: 'SSID', placeholder: 'CORP-GUEST', hint: 'Every AP broadcasting this exact name — one entry covers a whole estate, however many radios it has. Exact match: CORP-WIFI does not cover CORP-WIFI-GUEST.' },
-  { kind: 'IP', label: 'IP', placeholder: '192.168.10.25', hint: 'A single IPv4 or IPv6 host.' },
-  { kind: 'CIDR', label: 'CIDR', placeholder: '192.168.10.0/24', hint: 'A subnet. Requested ranges must fit fully inside it.' }
-];
-
-const isIPv4 = (value: string): boolean => {
-  const parts = value.split('.');
-  return parts.length === 4 && parts.every(p => /^\d{1,3}$/.test(p) && Number(p) <= 255);
-};
-
-const isIPv6 = (value: string): boolean => {
-  if (!value.includes(':')) return false;
-  if (/[^0-9A-Fa-f:.]/.test(value)) return false;
-  const halves = value.split('::');
-  if (halves.length > 2) return false;
-  const split = (s: string) => (s === '' ? [] : s.split(':'));
-  const head = split(halves[0]);
-  const tail = halves.length === 2 ? split(halves[1]) : [];
-  const groups = [...head, ...tail];
-  if (groups.length === 0) return halves.length === 2; // "::"
-  const last = groups[groups.length - 1];
-  const hasV4Tail = last.includes('.');
-  if (hasV4Tail && !isIPv4(last)) return false;
-  const hexGroups = hasV4Tail ? groups.slice(0, -1) : groups;
-  if (hexGroups.some(g => !/^[0-9A-Fa-f]{1,4}$/.test(g))) return false;
-  const slots = hexGroups.length + (hasV4Tail ? 2 : 0);
-  return halves.length === 2 ? slots <= 7 : slots === 8;
-};
-
-/**
- * Client-side gate for a single scope entry. Returns null when the value is
- * usable, otherwise the reason — the engine silently drops malformed IP/CIDR
- * entries (it only emits `scope_warning`), so a typo caught here is the
- * difference between an allowlist that covers the target and one that does not.
- */
-const validateTarget = (kind: TargetKind, raw: string): string | null => {
-  const value = raw.trim();
-  if (!value) return 'Value is empty.';
-
-  if (kind === 'BSSID') {
-    const hex = value.replace(/[:\-.\s]/g, '');
-    if (!/^[0-9A-Fa-f]{12}$/.test(hex)) return 'Not a MAC address — expected 6 hex pairs, e.g. AA:BB:CC:DD:EE:FF.';
-    return null;
-  }
-
-  if (kind === 'SSID') {
-    if (value.length > 32) return 'An SSID cannot be longer than 32 characters.';
-    return null;
-  }
-
-  if (kind === 'IP') {
-    if (value.includes('/')) return 'That is a subnet — use kind CIDR instead.';
-    if (!isIPv4(value) && !isIPv6(value)) return 'Not a valid IPv4 or IPv6 address.';
-    return null;
-  }
-
-  // CIDR
-  const parts = value.split('/');
-  if (parts.length !== 2 || parts[1] === '') return 'Expected address/prefix, e.g. 192.168.1.0/24 or 2001:db8::/32.';
-  if (!/^\d{1,3}$/.test(parts[1])) return 'Prefix length must be a number.';
-  const prefix = Number(parts[1]);
-  if (isIPv4(parts[0])) return prefix <= 32 ? null : 'An IPv4 prefix length must be 0-32.';
-  if (isIPv6(parts[0])) return prefix <= 128 ? null : 'An IPv6 prefix length must be 0-128.';
-  return 'The network part is not a valid IPv4 or IPv6 address.';
-};
-
 const errText = (err: unknown): string =>
   err instanceof Error ? err.message : typeof err === 'string' ? err : JSON.stringify(err);
-
-const fmtDate = (value: string | null | undefined): string => {
-  if (!value) return '—';
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return value;
-  return d.toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-};
-
-const KIND_COLOR: Record<TargetKind, string> = {
-  BSSID: 'text-neon-400 border-neon-500/40 bg-neon-500/10',
-  SSID: 'text-signal-strong border-signal-strong/40 bg-signal-strong/10',
-  IP: 'text-risk-high border-risk-high/40 bg-risk-high/10',
-  CIDR: 'text-[#ff00ff] border-[#ff00ff]/40 bg-[#ff00ff]/10'
-};
-
-interface DraftTarget extends ScopeTarget {
-  /** Local key so a row can be flagged as the bad one without relying on index. */
-  key: number;
-}
 
 export function SettingsPage() {
   // Narrow selectors: this page is large and the status poll writes engine state
@@ -169,7 +60,6 @@ export function SettingsPage() {
   const gpsLocked = useEngineStore(s => s.gpsLocked);
   const wifiInterfaces = useEngineStore(s => s.wifiInterfaces);
   const comPorts = useEngineStore(s => s.comPorts);
-  const storeWordlists = useEngineStore(s => s.wordlists);
   const egoVehicle = useUIStore(s => s.egoVehicle);
   const setEgoVehicle = useUIStore(s => s.setEgoVehicle);
 
@@ -191,7 +81,7 @@ export function SettingsPage() {
 
   const [isTesting, setIsTesting] = useState(false);
   const [diagnosticLogs, setDiagnosticLogs] = useState<string[]>([]);
-  const logEndRef = useRef<HTMLDivElement>(null);
+  const logBoxRef = useRef<HTMLDivElement>(null);
 
   // Hardware capability and CVE provenance come from the engine, so the UI shows
   // what is actually true of this rig rather than what it hopes is true.
@@ -204,10 +94,6 @@ export function SettingsPage() {
   const [engineLog, setEngineLog] = useState<{ path: string; lines: string[] } | null>(null);
 
   /*
-    Evidence verification state. `null` tally means "not run in this session",
-    which is distinct from a run that found nothing -- the card says which.
-  */
-  /*
     Offline basemap state.
 
     Coverage is read separately from installation because they are different
@@ -217,28 +103,6 @@ export function SettingsPage() {
   const [basemap, setBasemap] = useState<BasemapStatus | null>(null);
   const [basemapCoverageInfo, setBasemapCoverageInfo] = useState<{ minZoom: number; maxZoom: number; bounds: [number, number, number, number] } | null>(null);
   const [basemapError, setBasemapError] = useState<string | null>(null);
-
-  const [evidenceVerifying, setEvidenceVerifying] = useState(false);
-  const [evidenceTally, setEvidenceTally] = useState<Awaited<ReturnType<typeof verifyAllEvidence>> | null>(null);
-  const [evidenceMessage, setEvidenceMessage] = useState<string | null>(null);
-
-  /*
-    What the register holds, before anything is verified.
-
-    This card had no state at all until a run: a paragraph and a button, beside
-    two cards that each show their condition in a badge. It could not answer the
-    first question an operator has, which is whether this installation holds any
-    artifacts to verify — so "never re-checked" read as a warning about nothing
-    when the register was empty, and as a warning about a great deal when it was
-    not, with no way to tell which.
-  */
-  const [evidenceSummary, setEvidenceSummary] = useState<Awaited<ReturnType<typeof getEvidenceSummary>> | null>(null);
-
-  const refreshEvidenceSummary = useCallback(async () => {
-    try { setEvidenceSummary(await getEvidenceSummary()); } catch { setEvidenceSummary(null); }
-  }, []);
-
-  useEffect(() => { void refreshEvidenceSummary(); }, [refreshEvidenceSummary]);
 
   // Benchmark state
   const [isBenchmarking, setIsBenchmarking] = useState(false);
@@ -251,64 +115,6 @@ export function SettingsPage() {
   const [benchmarkExpanded, setBenchmarkExpanded] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
   const [compareIds, setCompareIds] = useState<number[]>([]);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  // Wordlist Arsenal state
-  type UploadPhase = 'SENDING' | 'FINALIZING' | 'SAVED' | 'FAILED';
-  const [uploadProgress, setUploadProgress] = useState<{ filename: string; progress: number; phase: UploadPhase; message?: string } | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const [wordlistNotice, setWordlistNotice] = useState<string | null>(null);
-  /**
-   * The engine's `wordlists_list` payload is `{wordlists, total}`; it used to be
-   * a bare array. Held locally so this page renders the real list even while
-   * another consumer of the event has not caught up with the new shape.
-   */
-  const [engineWordlists, setEngineWordlists] = useState<
-    { name: string; size: number; origin?: 'bundled' | 'user' }[] | null>(null);
-  const wordlists = engineWordlists ?? (Array.isArray(storeWordlists) ? storeWordlists : []);
-
-  // ── Engagement scope state ────────────────────────────────────────────────
-  const [scopes, setScopes] = useState<EngagementScope[]>([]);
-  const [activeScope, setActiveScope] = useState<EngagementScopeWithTargets | null>(null);
-  const [engineScope, setEngineScope] = useState<ScopeStatus | null>(null);
-  const [scopeWarnings, setScopeWarnings] = useState<string[]>([]);
-  const [scopeBusy, setScopeBusy] = useState(false);
-  const [scopeError, setScopeError] = useState<string | null>(null);
-  const [scopeSyncError, setScopeSyncError] = useState<string | null>(null);
-  const [scopeNotice, setScopeNotice] = useState<string | null>(null);
-  const [scopeLoaded, setScopeLoaded] = useState(false);
-  const [operator, setOperator] = useState<string>(() => {
-    try { return localStorage.getItem('lockon-operator') ?? ''; } catch { return ''; }
-  });
-  const operatorRef = useRef(operator);
-  operatorRef.current = operator;
-
-  // Scope creation form
-  const [showScopeForm, setShowScopeForm] = useState(false);
-  const [formName, setFormName] = useState('');
-  const [formAuthorizedBy, setFormAuthorizedBy] = useState('');
-  const [formReference, setFormReference] = useState('');
-  const [formValidUntil, setFormValidUntil] = useState('');
-  const [formNotes, setFormNotes] = useState('');
-  const [formMode, setFormMode] = useState<ScopeMode>('ALLOWLIST');
-  const [formAck, setFormAck] = useState('');
-  const [draftTargets, setDraftTargets] = useState<DraftTarget[]>([]);
-  const [draftKind, setDraftKind] = useState<TargetKind>('BSSID');
-  const [draftValue, setDraftValue] = useState('');
-  const [draftError, setDraftError] = useState<string | null>(null);
-  const [badDraftKeys, setBadDraftKeys] = useState<number[]>([]);
-  const draftKeyRef = useRef(1);
-
-  // Add-target-to-active-scope row
-  const [liveKind, setLiveKind] = useState<TargetKind>('BSSID');
-  const [liveValue, setLiveValue] = useState('');
-  const [liveError, setLiveError] = useState<string | null>(null);
-
-  // Per-scope target inspector (non-active scopes)
-  const [inspectedScopeId, setInspectedScopeId] = useState<number | null>(null);
-  const [inspectedTargets, setInspectedTargets] = useState<ScopeTarget[]>([]);
-  const [confirmDeleteScope, setConfirmDeleteScope] = useState<EngagementScope | null>(null);
-  const [confirmLabScope, setConfirmLabScope] = useState(false);
 
   // ── Purge state ───────────────────────────────────────────────────────────
   const [purgeStage, setPurgeStage] = useState<'IDLE' | 'REVIEW' | 'RUNNING' | 'DONE'>('IDLE');
@@ -329,7 +135,6 @@ export function SettingsPage() {
   // and a benchmark recorded "Unknown" whenever the interface was auto-selected
   // after mount.
   const configRef = useRef(config);
-  const uploadRef = useRef<{ filename: string } | null>(null);
   const isTestingRef = useRef(isTesting);
   const isBenchmarkingRef = useRef(isBenchmarking);
   isTestingRef.current = isTesting;
@@ -346,9 +151,16 @@ export function SettingsPage() {
   const clearBenchWatchdog = () => { if (benchTimeout.current) { window.clearTimeout(benchTimeout.current); benchTimeout.current = null; } };
 
   useEffect(() => {
-    if (logEndRef.current) {
-      logEndRef.current.scrollIntoView({ behavior: 'smooth' });
-    }
+    /*
+      Scroll the terminal, never the page.
+
+      This was `scrollIntoView()` on the last line. That scrolls every scrollable
+      ancestor too -- the whole Settings page -- so each diagnostic line yanked
+      the page back down to the terminal for as long as the test ran, and the
+      readiness card above it could not be read meanwhile.
+    */
+    const box = logBoxRef.current;
+    if (box) box.scrollTop = box.scrollHeight;
   }, [diagnosticLogs]);
 
   useEffect(() => {
@@ -436,7 +248,9 @@ export function SettingsPage() {
 
       const result: Omit<BenchmarkResult, 'id' | 'created_at'> = {
         label: benchmarkLabelRef.current || `Benchmark ${new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })}`,
-        interface_name: benchmarkInterfaceRef.current || configRef.current.interfaceName || 'Unknown',
+        // The adapter the engine measured, not the one the page asked for: those
+        // differed whenever the selected adapter was unplugged.
+        interface_name: data.interface || benchmarkInterfaceRef.current || configRef.current.interfaceName || 'Unknown',
         total_aps: data.total_aps || rssiValues.length,
         aps_2g: aps2g,
         aps_5g: aps5g,
@@ -503,97 +317,10 @@ export function SettingsPage() {
     });
     const unsubDisconnected = engineIPC.on('disconnected', () => {
       abortRuns('ENGINE UPLINK LOST — the run was abandoned. Reconnect and try again.');
-      setEngineScope(null);
-    });
-
-    // ── Wordlists ───────────────────────────────────────────────────────────
-    const unsubWordlists = engineIPC.on('wordlists_list', (msg: EngineMessage) => {
-      const data = msg.data as any;
-      // Current shape: {wordlists, total}. Older builds sent a bare array (which
-      // arrived as {} when the folder was empty, because emit() coerces falsy
-      // payloads) — both are accepted rather than trusted.
-      const list = Array.isArray(data?.wordlists)
-        ? data.wordlists
-        : Array.isArray(data)
-          ? data
-          : Array.isArray(data?.lists)
-            ? data.lists
-            : [];
-      setEngineWordlists(
-        list
-          .filter((f: any) => f && typeof f.name === 'string')
-          /*
-            `origin` is carried through.
-
-            The engine sends it, the state type above declares it, and the store
-            preserves it — but this projection dropped it, and `wordlists` prefers
-            this copy over the store's. The page issues `get_wordlists` on mount, so
-            the stripped list arrived almost immediately and `file.origin` was
-            `undefined` from then on.
-
-            Two things depended on it: the BUNDLED badge, which therefore never
-            rendered, and `disabled={file.origin === 'bundled'}` on the delete button,
-            which was always false. So the operator got an enabled DELETE on a list
-            that ships with the application, and the engine refused it with "ships
-            with the application" — which is exactly the "reads as a broken feature"
-            outcome the comment beside that button says it exists to prevent.
-          */
-          .map((f: any) => ({
-            name: f.name,
-            size: typeof f.size === 'number' ? f.size : 0,
-            origin: f.origin === 'bundled' || f.origin === 'user' ? f.origin : undefined,
-          }))
-      );
-    });
-
-    const unsubWordlistSaved = engineIPC.on('wordlist_saved', (msg: EngineMessage) => {
-      const name = (msg.data as any)?.name as string | undefined;
-      const pending = uploadRef.current;
-      if (!pending || (name && name !== pending.filename)) return;
-      uploadRef.current = null;
-      setUploadProgress({ filename: pending.filename, progress: 100, phase: 'SAVED' });
-      setWordlistNotice(null);
-      window.setTimeout(() => setUploadProgress(null), 2000);
-    });
-
-    const unsubWordlistError = engineIPC.on('wordlist_error', (msg: EngineMessage) => {
-      const data = msg.data as any;
-      const message = data?.message || 'The engine refused the wordlist.';
-      const name = data?.name as string | undefined;
-      const pending = uploadRef.current;
-      if (pending && (!name || name === pending.filename)) {
-        uploadRef.current = null;
-        setUploadProgress({ filename: pending.filename, progress: 100, phase: 'FAILED', message });
-        window.setTimeout(() => setUploadProgress(prev => (prev?.phase === 'FAILED' ? null : prev)), 8000);
-      }
-      setWordlistNotice(name ? `${name}: ${message}` : message);
-    });
-
-    // ── Engagement scope (engine-side view) ─────────────────────────────────
-    const applyScopeStatus = (msg: EngineMessage) => {
-      setEngineScope(msg.data as unknown as ScopeStatus);
-    };
-    const unsubScopeStatus = engineIPC.on('scope_status', applyScopeStatus);
-    const unsubScopeUpdated = engineIPC.on('scope_updated', applyScopeStatus);
-    // A fresh engine starts with no scope loaded, so re-ask on every (re)connect
-    // rather than leaving the panel showing whatever the last session reported.
-    const refreshOnConnect = () => {
-      engineIPC.send('get_wordlists').catch(() => { /* not fatal */ });
-      requestScopeStatus().catch(() => { /* not fatal */ });
-    };
-    const unsubReady = engineIPC.on('ready', refreshOnConnect);
-    const unsubReconnected = engineIPC.on('reconnected', refreshOnConnect);
-
-    const unsubScopeWarning = engineIPC.on('scope_warning', (msg: EngineMessage) => {
-      const message = (msg.data as any)?.message || 'The engine ignored a malformed scope entry.';
-      setScopeWarnings(prev => (prev.includes(message) ? prev : [...prev.slice(-4), message]));
     });
 
     // Load benchmark history on mount
     getBenchmarks().then(setBenchmarkHistory).catch(console.error);
-    // Ask the engine for the current truth rather than waiting for a change.
-    engineIPC.send('get_wordlists').catch(() => { /* engine offline — store value stands */ });
-    requestScopeStatus().catch(() => { /* engine offline — shown as UNKNOWN below */ });
 
     return () => {
       clearTestWatchdog();
@@ -611,14 +338,6 @@ export function SettingsPage() {
       unsubScanError();
       unsubGenericError();
       unsubDisconnected();
-      unsubWordlists();
-      unsubWordlistSaved();
-      unsubWordlistError();
-      unsubScopeStatus();
-      unsubScopeUpdated();
-      unsubScopeWarning();
-      unsubReady();
-      unsubReconnected();
     };
   }, []);
 
@@ -632,6 +351,26 @@ export function SettingsPage() {
       setTimeout(() => setSaveStatus('IDLE'), 2000);
     }, 500);
   }, [setConfig]);
+
+  /*
+    The adapter, as saved -- and whether Windows still lists it. A USB dongle
+    saved here and later unplugged stayed the saved choice while the dropdown
+    showed the first adapter in the list, and the readiness probe went on asking
+    about the dongle: PASSIVE SIGINT and WPS SCAN BLOCKED, with the built-in
+    card apparently selected.
+  */
+  const savedAdapter = config.interfaceName || '';
+  const savedAdapterMissing = !!savedAdapter && !wifiInterfaces.includes(savedAdapter);
+
+  const selectAdapter = (name: string) => {
+    updateConfig({ interfaceName: name });
+    // The readiness card answers about the selected adapter, so a new selection
+    // gets a new answer rather than keeping the last adapter's verdict.
+    if (connected) {
+      useEngineStore.setState({ capabilities: null });
+      engineIPC.send('check_capabilities', { interface_name: name || null }).catch(console.error);
+    }
+  };
 
   const handleTestHardware = () => {
     setDiagnosticLogs([]);
@@ -677,27 +416,6 @@ export function SettingsPage() {
     });
   };
 
-  // ──────────────────── Evidence integrity ────────────────────
-
-  /**
-   * Re-hash the whole evidence register and record what came back.
-   *
-   * The two closures handed to `verifyAllEvidence` are the whole reason it takes
-   * them as parameters: it is unit-tested against stubs, and the IPC it needs did
-   * not exist on the real path. `awaitKeyed` matches each `evidence_verified`
-   * reply to the row id the engine echoes back, so a register of many artifacts
-   * cannot cross answers between them.
-   *
-   * The tally from a partial run is still shown. `verifyAllEvidence` writes each
-   * answer as it arrives, so a run that dies halfway has still established
-   * something about the rows it reached, and discarding the count would hide
-   * that. Only a failure before the register could be read at all leaves the
-   * tally null, and then the message says so instead of showing zeros -- six
-   * zeros would read as "nothing is wrong", which is the opposite of what an
-   * unreadable register means.
-   */
-
-
   const refreshBasemap = useCallback(async () => {
     setBasemapError(null);
     try {
@@ -716,245 +434,7 @@ export function SettingsPage() {
     }
   }, []);
 
-  useEffect(() => { void refreshBasemap(); }, [refreshBasemap]);  const runEvidenceVerification = useCallback(async () => {
-    setEvidenceVerifying(true);
-    setEvidenceMessage(null);
-    try {
-      const tally = await verifyAllEvidence(
-        (cmd, payload) => engineIPC.send(cmd, payload),
-        // The shape named here rather than inferred: `awaitKeyed` only
-        // guarantees the id it matched on, and the three fields the verifier
-        // reads are the engine's, documented in `_handle_verify_evidence`.
-        (id, timeoutMs) => engineIPC.awaitKeyed<{
-          id?: unknown; matches?: boolean; exists?: boolean; error?: string | null;
-        }>('evidence_verified', id, timeoutMs),
-      );
-      setEvidenceTally(tally);
-      void refreshEvidenceSummary();
-    } catch (e) {
-      setEvidenceTally(null);
-      setEvidenceMessage(
-        `The evidence register could not be verified — ${errText(e)}. `
-        + 'No row was changed by this attempt, so the report still states what it stated before.'
-      );
-    } finally {
-      setEvidenceVerifying(false);
-    }
-  }, []);
-
-  // ── Engagement scope actions ─────────────────────────────────────────────
-
-  const reloadScopes = useCallback(async () => {
-    const [list, active] = await Promise.all([listScopes(), getActiveScope()]);
-    setScopes(list);
-    setActiveScope(active);
-    setScopeLoaded(true);
-  }, []);
-
-  useEffect(() => {
-    reloadScopes().catch(err => {
-      setScopeLoaded(true);
-      setScopeError(`Could not read the engagement scope table: ${errText(err)}`);
-    });
-  }, [reloadScopes]);
-
-  useEffect(() => {
-    try { localStorage.setItem('lockon-operator', operator); } catch { /* non-fatal */ }
-  }, [operator]);
-
-  /**
-   * Push the database's idea of the scope to the engine. Every caller that
-   * changed what is authorized must run this: a scope saved locally but never
-   * pushed means the engine is still gating on the previous allowlist, which is
-   * exactly the mismatch the operator cannot see.
-   */
-  const syncScope = useCallback(async (label: string): Promise<boolean> => {
-    try {
-      const payload = await pushScopeToEngine(operatorRef.current || null);
-      setScopeSyncError(null);
-      setScopeNotice(
-        payload.scope_id === null
-          ? `${label} — engine scope CLEARED. Offensive modules are blocked again.`
-          : `${label} — engine now gating on "${payload.engagement_name}" (${payload.mode}, ${payload.targets.length} target${payload.targets.length === 1 ? '' : 's'}).`
-      );
-      requestScopeStatus().catch(() => { /* status strip stays stale, banner already shown */ });
-      return true;
-    } catch (err) {
-      setScopeNotice(null);
-      setScopeSyncError(
-        `${label} was saved to the database but the engine did NOT receive it (${errText(err)}). ` +
-        `The engine is still gating on whatever it loaded last — press RESYNC ENGINE before running any offensive module.`
-      );
-      return false;
-    }
-  }, []);
-
-  /** Returns false when the database write itself failed, so callers can keep the form open. */
-  const runScopeAction = useCallback(async (label: string, action: () => Promise<void>): Promise<boolean> => {
-    setScopeBusy(true);
-    setScopeError(null);
-    setScopeNotice(null);
-    try {
-      await action();
-      await reloadScopes();
-      await syncScope(label);
-      return true;
-    } catch (err) {
-      setScopeError(`${label} failed: ${errText(err)}`);
-      return false;
-    } finally {
-      setScopeBusy(false);
-    }
-  }, [reloadScopes, syncScope]);
-
-  const resetScopeForm = () => {
-    setFormName('');
-    setFormAuthorizedBy('');
-    setFormReference('');
-    setFormValidUntil('');
-    setFormNotes('');
-    setFormMode('ALLOWLIST');
-    setFormAck('');
-    setDraftTargets([]);
-    setDraftValue('');
-    setDraftError(null);
-    setBadDraftKeys([]);
-  };
-
-  const handleAddDraftTarget = () => {
-    const problem = validateTarget(draftKind, draftValue);
-    if (problem) {
-      setDraftError(problem);
-      return;
-    }
-    const value = draftValue.trim();
-    if (draftTargets.some(t => t.kind === draftKind && t.value.toLowerCase() === value.toLowerCase())) {
-      setDraftError('That entry is already on the list.');
-      return;
-    }
-    setDraftTargets(prev => [...prev, { key: draftKeyRef.current++, kind: draftKind, value }]);
-    setDraftValue('');
-    setDraftError(null);
-    setBadDraftKeys([]);
-  };
-
-  const handleCreateScope = async () => {
-    setScopeError(null);
-    setScopeNotice(null);
-
-    if (!formName.trim()) { setScopeError('The engagement needs a name — it goes on the report and every audit row.'); return; }
-    if (!formAuthorizedBy.trim()) { setScopeError('Record who authorized this engagement.'); return; }
-
-    // Re-validate every row so a value pasted in before a kind change cannot slip through.
-    const bad = draftTargets.filter(t => validateTarget(t.kind, t.value) !== null);
-    if (bad.length > 0) {
-      setBadDraftKeys(bad.map(t => t.key));
-      setScopeError(
-        `${bad.length} target${bad.length === 1 ? '' : 's'} below ${bad.length === 1 ? 'is' : 'are'} not valid and ${bad.length === 1 ? 'is' : 'are'} highlighted: ` +
-        bad.map(t => `${t.kind} "${t.value}" — ${validateTarget(t.kind, t.value)}`).join('; ')
-      );
-      return;
-    }
-    setBadDraftKeys([]);
-
-    if (formMode === 'ALLOWLIST' && draftTargets.length === 0) {
-      setScopeError('An allowlist engagement needs at least one target, otherwise nothing is authorized.');
-      return;
-    }
-    if (formMode === 'UNRESTRICTED' && formAck.trim() !== UNRESTRICTED_PHRASE) {
-      setScopeError('Type the acknowledgement phrase exactly as shown to save an UNRESTRICTED engagement.');
-      return;
-    }
-    if (formValidUntil) {
-      const until = new Date(formValidUntil);
-      if (Number.isNaN(until.getTime())) { setScopeError('The validity date could not be read.'); return; }
-    }
-
-    const ok = await runScopeAction('Engagement created and activated', async () => {
-      const id = await createScope({
-        engagement_name: formName.trim(),
-        authorized_by: formAuthorizedBy.trim(),
-        reference: formReference.trim() || null,
-        mode: formMode,
-        unrestricted_ack: formMode === 'UNRESTRICTED' ? formAck.trim() : null,
-        // A date-only input means "authorized through the end of that day"; the
-        // engine fails closed on an expiry it has passed, so anchor to 23:59:59.
-        valid_until: formValidUntil ? new Date(`${formValidUntil}T23:59:59`).toISOString() : null,
-        notes: formNotes.trim() || null,
-        targets: draftTargets.map(t => ({ kind: t.kind, value: t.value }))
-      });
-      await activateScope(id);
-    });
-    // Keep the form (and everything typed into it) open if the write failed.
-    if (ok) {
-      setShowScopeForm(false);
-      resetScopeForm();
-    }
-  };
-
-  /**
-   * One-click UNRESTRICTED engagement for your own equipment.
-   *
-   * The scope gate exists to stop the offensive modules touching something you
-   * were not authorized to touch, and nothing here weakens that: this still
-   * creates a real engagement, it still runs in UNRESTRICTED mode with that
-   * stated plainly on the report, and every gated command is still written to
-   * the audit trail with the engagement name attached.
-   *
-   * What it removes is the typing, not the decision. The acknowledgement phrase
-   * is a speed bump meant to make the operator state the claim consciously — so
-   * this still asks once, in a dialog that says what is being claimed, rather
-   * than filling the phrase in silently behind a single click.
-   *
-   * No expiry: a lab engagement that lapses mid-session would re-block every
-   * module for the exact reason the operator pressed this button to avoid.
-   */
-  const handleLabEngagement = async () => {
-    setConfirmLabScope(false);
-    const today = new Date().toISOString().slice(0, 10);
-    const ok = await runScopeAction('Lab engagement created and activated', async () => {
-      const id = await createScope({
-        engagement_name: `Lab / own network — ${today}`,
-        authorized_by: operator.trim() || 'Self (own equipment)',
-        reference: null,
-        mode: 'UNRESTRICTED',
-        unrestricted_ack: UNRESTRICTED_PHRASE,
-        valid_until: null,
-        notes:
-          'Created with the LAB / MY OWN NETWORK shortcut. No allowlist is in '
-          + 'force: the operator asserted that every reachable target is their '
-          + 'own equipment or is covered by authorization they already hold.',
-        targets: [],
-      });
-      await activateScope(id);
-    });
-    if (ok) setShowScopeForm(false);
-  };
-
-  const handleAddLiveTarget = async () => {
-    if (!activeScope) return;
-    const problem = validateTarget(liveKind, liveValue);
-    if (problem) { setLiveError(problem); return; }
-    setLiveError(null);
-    const value = liveValue.trim();
-    const ok = await runScopeAction(`Target ${liveKind} ${value} added`, () => addTarget(activeScope.id, { kind: liveKind, value }));
-    if (ok) setLiveValue('');
-  };
-
-  const handleInspectScope = async (scopeId: number) => {
-    if (inspectedScopeId === scopeId) {
-      setInspectedScopeId(null);
-      setInspectedTargets([]);
-      return;
-    }
-    setInspectedScopeId(scopeId);
-    try {
-      setInspectedTargets(await getScopeTargets(scopeId));
-    } catch (err) {
-      setInspectedTargets([]);
-      setScopeError(`Could not read the targets of that engagement: ${errText(err)}`);
-    }
-  };
+  useEffect(() => { void refreshBasemap(); }, [refreshBasemap]);
 
   // ── Purge actions ────────────────────────────────────────────────────────
 
@@ -1005,28 +485,6 @@ export function SettingsPage() {
   const footprintTotal = footprint?.reduce((sum, r) => sum + r.rowsAffected, 0) ?? 0;
   const purgedTotal = purgeResult?.reduce((sum, r) => sum + r.rowsAffected, 0) ?? 0;
 
-  // ── Derived scope view ───────────────────────────────────────────────────
-
-  const dbCounts = { bssid: 0, ssid: 0, ip: 0, cidr: 0 };
-  (activeScope?.targets ?? []).forEach(t => {
-    const key = t.kind.toLowerCase() as keyof typeof dbCounts;
-    if (key in dbCounts) dbCounts[key] += 1;
-  });
-
-  const dbScopeId = activeScope?.id ?? null;
-  const engineScopeId = engineScope?.loaded ? engineScope.scope_id : null;
-  const dbExpired = !!(activeScope?.valid_until && new Date(activeScope.valid_until).getTime() < Date.now());
-  const identityMismatch = engineScope !== null && engineScopeId !== dbScopeId;
-  const countMismatch =
-    !identityMismatch && !!engineScope?.loaded &&
-    (engineScope.counts.bssid !== dbCounts.bssid ||
-      engineScope.counts.ssid !== dbCounts.ssid ||
-      engineScope.counts.ip !== dbCounts.ip ||
-      engineScope.counts.cidr !== dbCounts.cidr);
-  const modeMismatch = !identityMismatch && !!engineScope?.loaded && !!activeScope && engineScope.mode !== activeScope.mode;
-  const scopeMismatch = identityMismatch || countMismatch || modeMismatch;
-  const offensiveBlocked = !engineScope || !engineScope.loaded || engineScope.expired;
-
   const handleDeleteBenchmark = async (id: number) => {
     try {
       await deleteBenchmark(id);
@@ -1062,121 +520,6 @@ export function SettingsPage() {
     return Math.round(Math.min(100, apScore + avgScore + sensScore + qualityScore));
   };
 
-  const formatBytes = (bytes: number): string => {
-    if (bytes === 0) return '0 Bytes';
-    const k = 1024;
-    const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
-  };
-
-  const [confirmDelete, setConfirmDelete] = useState<{ open: boolean; filename: string }>({ open: false, filename: '' });
-
-  const handleDeleteWordlist = (filename: string) => {
-    setConfirmDelete({ open: true, filename });
-  };
-
-  const executeDeleteWordlist = () => {
-    engineIPC.send('delete_wordlist', { filename: confirmDelete.filename }).catch(console.error);
-    setConfirmDelete({ open: false, filename: '' });
-  };
-
-  /**
-   * Chunked upload. The bar used to walk to 100% and clear itself as soon as the
-   * last chunk had been *written to stdin*, so a file the engine failed to save
-   * still looked like a success. The final state now comes from the engine's own
-   * `wordlist_saved` / `wordlist_error`, and progress stops at 99% until it does.
-   */
-  const handleFileUpload = (file: File) => {
-    if (!file.name.endsWith('.txt')) {
-      setWordlistNotice(`${file.name} was rejected — only .txt wordlists are supported.`);
-      return;
-    }
-
-    const CHUNK_SIZE = 512 * 1024; // 512KB chunks
-    let offset = 0;
-    setWordlistNotice(null);
-    uploadRef.current = { filename: file.name };
-    setUploadProgress({ filename: file.name, progress: 0, phase: 'SENDING' });
-
-    const fail = (message: string) => {
-      console.error('[SYS] Upload failed:', message);
-      uploadRef.current = null;
-      setUploadProgress({ filename: file.name, progress: 0, phase: 'FAILED', message });
-      setWordlistNotice(`${file.name}: ${message}`);
-    };
-
-    /*
-      One decoder for the whole file, carrying partial characters across chunks.
-
-      Each slice is a cut at an arbitrary *byte* offset, and `readAsText` decoded each
-      one independently — so a multi-byte UTF-8 sequence straddling byte 524288 lost
-      its tail in chunk N and had its orphaned continuation bytes in chunk N+1, each
-      decoding to U+FFFD. One candidate corrupted per boundary, silently, in exactly
-      the lists this tool ships for: the Thai password and mobile-number wordlists, and
-      any list with accented Latin, Cyrillic or CJK. The engine opens with
-      `errors='replace'`, so the damage was unrecoverable on the far side too.
-
-      `TextDecoder` with `stream: true` holds an incomplete sequence back and prepends
-      it to the next chunk, which is what it exists for. The final chunk is decoded
-      with `stream: false` so anything still buffered is flushed rather than dropped.
-    */
-    const decoder = new TextDecoder('utf-8');
-
-    const readNextChunk = () => {
-      const slice = file.slice(offset, offset + CHUNK_SIZE);
-      const reader = new FileReader();
-      reader.onerror = () => fail('Could not read the file from disk.');
-      reader.onload = async (event) => {
-        const buffer = event.target?.result;
-        if (!(buffer instanceof ArrayBuffer)) {
-          fail('The file could not be read as bytes.');
-          return;
-        }
-        const isFirst = offset === 0;
-        offset += CHUNK_SIZE;
-        const isFinal = offset >= file.size;
-        const content = decoder.decode(new Uint8Array(buffer), { stream: !isFinal });
-
-        try {
-          await engineIPC.send('upload_wordlist', {
-            filename: file.name,
-            content: content,
-            append: !isFirst,
-            is_final: isFinal
-          });
-        } catch (err) {
-          fail(errText(err));
-          return;
-        }
-
-        // Cap at 99: the engine has not confirmed the write yet.
-        const percentage = Math.min(99, Math.round((offset / file.size) * 100));
-        if (!isFinal) {
-          setUploadProgress({ filename: file.name, progress: percentage, phase: 'SENDING' });
-          readNextChunk();
-        } else {
-          setUploadProgress({ filename: file.name, progress: 99, phase: 'FINALIZING' });
-          // If the engine never answers either way, say so instead of implying success.
-          window.setTimeout(() => {
-            if (uploadRef.current?.filename === file.name) {
-              uploadRef.current = null;
-              setUploadProgress({
-                filename: file.name,
-                progress: 99,
-                phase: 'FAILED',
-                message: 'The engine never confirmed the write. Check the arsenal list before relying on this wordlist.'
-              });
-            }
-          }, 20_000);
-        }
-      };
-      reader.readAsArrayBuffer(slice);
-    };
-
-    readNextChunk();
-  };
-
   return (
     <div
       className="w-full py-6 px-6 pb-20 relative h-full overflow-y-auto no-scrollbar select-none"
@@ -1187,7 +530,7 @@ export function SettingsPage() {
         animate={{ opacity: 1, y: 0 }}
       >
         <div className="flex items-center justify-between mb-6">
-          <h2 className="text-2xl font-bold text-white text-tactical tracking-wider">COMMAND & CONTROL</h2>
+          <h2 className="text-2xl font-bold text-white text-tactical tracking-wider">SETTINGS</h2>
 
           {/* Feedback Loop Indicator */}
           <div className="h-6 flex items-center justify-end w-32">
@@ -1277,523 +620,6 @@ export function SettingsPage() {
           </div>
         </div>
 
-        {/* ───────────────────────── ENGAGEMENT SCOPE ───────────────────────── */}
-        <div className={`glass-card mb-6 p-6 border-l-4 ${offensiveBlocked ? 'border-l-risk-high bg-risk-high/[0.03]' : activeScope?.mode === 'UNRESTRICTED' ? 'border-l-risk-critical bg-risk-critical/[0.04]' : 'border-l-signal-strong bg-signal-strong/[0.03]'}`}>
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4 border-b border-space-500/20 pb-3">
-            <h3 className="text-xs font-semibold text-white text-tactical tracking-wider uppercase flex items-center gap-2">
-              <svg xmlns="http://www.w3.org/2000/svg" className={`w-4 h-4 ${offensiveBlocked ? 'text-risk-high' : 'text-signal-strong'}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /></svg>
-              Engagement Scope
-            </h3>
-            <div className="flex items-center gap-2">
-              <span className={`px-2 py-1 rounded text-[9px] font-tactical tracking-widest border ${offensiveBlocked ? 'bg-risk-high/10 border-risk-high/40 text-risk-high' : 'bg-signal-strong/10 border-signal-strong/40 text-signal-strong'}`}>
-                {offensiveBlocked ? 'OFFENSIVE MODULES BLOCKED' : 'OFFENSIVE MODULES ARMED'}
-              </span>
-              <button
-                onClick={() => { setScopeBusy(true); syncScope('Resync').finally(() => setScopeBusy(false)); }}
-                disabled={scopeBusy}
-                className="px-3 py-1.5 text-[10px] font-tactical tracking-widest text-gray-300 border border-space-500/30 rounded hover:bg-space-800 hover:text-white transition-colors disabled:opacity-40"
-              >
-                RESYNC ENGINE
-              </button>
-            </div>
-          </div>
-
-          {/* Deny-by-default guidance — a normal starting state, not a fault */}
-          {!activeScope && scopeLoaded && (
-            <div className="mb-5 rounded border border-risk-high/40 bg-risk-high/10 p-4">
-              <div className="flex items-start gap-3">
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5 text-risk-high shrink-0 mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></svg>
-                <div>
-                  <div className="text-sm font-tactical tracking-wider text-risk-high mb-1">NO ACTIVE ENGAGEMENT — EVERY OFFENSIVE MODULE IS BLOCKED</div>
-                  <p className="text-[11px] text-gray-300 font-mono leading-relaxed">
-                    This is the intended resting state, not an error. The engine denies by default, so capture, brute-force, spray,
-                    MITM, dirbuster, SMB enumeration, vulnerability scanning and the auto-attack chain will all refuse to run until you
-                    state what you were authorized to touch. Passive listening and read-only local queries are unaffected.
-                  </p>
-                  <p className="text-[11px] text-gray-400 font-mono mt-2">
-                    Define an engagement below with the authorization you actually hold, then activate it.
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Side-by-side: what the database holds vs what the engine is gating on */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
-            {/* DATABASE-SIDE CONFIG */}
-            <div className="bg-space-950/60 border border-space-500/20 rounded p-4">
-              <div className="flex items-center justify-between mb-3">
-                <div className="text-[10px] font-tactical tracking-widest text-gray-400">THIS DEVICE (DATABASE)</div>
-                {activeScope && (
-                  <span className={`px-2 py-0.5 rounded text-[9px] font-tactical tracking-wider border ${activeScope.mode === 'UNRESTRICTED' ? 'bg-risk-critical/15 border-risk-critical/50 text-risk-critical' : 'bg-signal-strong/10 border-signal-strong/40 text-signal-strong'}`}>
-                    {activeScope.mode}
-                  </span>
-                )}
-              </div>
-              {activeScope ? (
-                <div className="space-y-2 text-[11px] font-mono">
-                  <div className="text-sm font-tactical tracking-wider text-white">{activeScope.engagement_name}</div>
-                  <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
-                    <div><span className="text-gray-600">AUTHORIZED BY</span><div className="text-gray-200">{activeScope.authorized_by}</div></div>
-                    <div><span className="text-gray-600">REFERENCE</span><div className="text-gray-200">{activeScope.reference || '—'}</div></div>
-                    <div><span className="text-gray-600">VALID FROM</span><div className="text-gray-200">{fmtDate(activeScope.valid_from)}</div></div>
-                    <div>
-                      <span className="text-gray-600">VALID UNTIL</span>
-                      <div className={dbExpired ? 'text-risk-critical' : 'text-gray-200'}>
-                        {activeScope.valid_until ? fmtDate(activeScope.valid_until) : 'No expiry set'}
-                        {dbExpired && ' — EXPIRED'}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    {(['BSSID', 'SSID', 'IP', 'CIDR'] as TargetKind[]).map(k => (
-                      <span key={k} className={`px-2 py-0.5 rounded border text-[9px] font-mono ${KIND_COLOR[k]}`}>
-                        {k} {dbCounts[k.toLowerCase() as keyof typeof dbCounts]}
-                      </span>
-                    ))}
-                  </div>
-                  {activeScope.notes && (
-                    <div className="text-[10px] text-gray-500 border-t border-space-500/10 pt-2">NOTE: {activeScope.notes}</div>
-                  )}
-                </div>
-              ) : (
-                <div className="text-[11px] font-mono text-gray-500">{scopeLoaded ? 'No engagement is active.' : 'Reading engagement table...'}</div>
-              )}
-            </div>
-
-            {/* ENGINE-SIDE TRUTH */}
-            <div className={`bg-space-950/60 border rounded p-4 ${scopeMismatch ? 'border-risk-critical/50' : 'border-space-500/20'}`}>
-              <div className="flex items-center justify-between mb-3">
-                <div className="text-[10px] font-tactical tracking-widest text-gray-400">ENGINE (GATE IN FORCE)</div>
-                {engineScope && (
-                  <span className={`px-2 py-0.5 rounded text-[9px] font-tactical tracking-wider border ${!engineScope.loaded || engineScope.expired ? 'bg-risk-high/10 border-risk-high/40 text-risk-high' : engineScope.mode === 'UNRESTRICTED' ? 'bg-risk-critical/15 border-risk-critical/50 text-risk-critical' : 'bg-signal-strong/10 border-signal-strong/40 text-signal-strong'}`}>
-                    {!engineScope.loaded ? 'DENY ALL' : engineScope.expired ? 'EXPIRED' : engineScope.mode}
-                  </span>
-                )}
-              </div>
-              {!engineScope ? (
-                <div className="text-[11px] font-mono text-gray-500">
-                  The engine has not reported a scope{connected ? ' yet' : ' (uplink offline)'}. Until it does, treat the gate as unknown and
-                  press RESYNC ENGINE before running anything offensive.
-                </div>
-              ) : !engineScope.loaded ? (
-                <div className="text-[11px] font-mono text-risk-high">
-                  No scope loaded in the engine. It is denying every gated command.
-                </div>
-              ) : (
-                <div className="space-y-2 text-[11px] font-mono">
-                  <div className="text-sm font-tactical tracking-wider text-white">{engineScope.engagement_name}</div>
-                  <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
-                    <div><span className="text-gray-600">AUTHORIZED BY</span><div className="text-gray-200">{engineScope.authorized_by || '—'}</div></div>
-                    <div><span className="text-gray-600">OPERATOR</span><div className="text-gray-200">{engineScope.operator || '—'}</div></div>
-                    <div><span className="text-gray-600">REFERENCE</span><div className="text-gray-200">{engineScope.reference || '—'}</div></div>
-                    <div>
-                      <span className="text-gray-600">VALID UNTIL</span>
-                      <div className={engineScope.expired ? 'text-risk-critical' : 'text-gray-200'}>
-                        {engineScope.valid_until ? fmtDate(engineScope.valid_until) : 'No expiry'}
-                        {engineScope.expired && ' — EXPIRED'}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    {(['bssid', 'ssid', 'ip', 'cidr'] as const).map(k => (
-                      <span key={k} className={`px-2 py-0.5 rounded border text-[9px] font-mono ${KIND_COLOR[k.toUpperCase() as TargetKind]}`}>
-                        {k.toUpperCase()} {engineScope.counts?.[k] ?? 0}
-                      </span>
-                    ))}
-                  </div>
-                  <div className="text-[10px] text-gray-500 border-t border-space-500/10 pt-2">
-                    GATED COMMANDS ({engineScope.gated_commands?.length ?? 0}): {(engineScope.gated_commands ?? []).join(', ') || '—'}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Mismatch / sync / warning banners */}
-          {scopeMismatch && (
-            <div className="mb-3 rounded border border-risk-critical/50 bg-risk-critical/10 p-3 text-[11px] font-mono text-risk-critical">
-              <strong className="font-tactical tracking-wider">SCOPE MISMATCH.</strong>{' '}
-              {identityMismatch
-                ? 'The engine is gating on a different engagement than the one active on this device.'
-                : modeMismatch
-                  ? 'The engine is running a different mode than the active engagement.'
-                  : 'The engine is holding a different number of targets than the active engagement.'}{' '}
-              The engine decides what runs, so press RESYNC ENGINE and confirm both panels agree before proceeding.
-            </div>
-          )}
-          {scopeSyncError && (
-            <div className="mb-3 rounded border border-risk-critical/50 bg-risk-critical/10 p-3 text-[11px] font-mono text-risk-critical">{scopeSyncError}</div>
-          )}
-          {scopeError && (
-            <div className="mb-3 rounded border border-risk-high/50 bg-risk-high/10 p-3 text-[11px] font-mono text-risk-high">{scopeError}</div>
-          )}
-          {scopeNotice && !scopeSyncError && (
-            <div className="mb-3 rounded border border-signal-strong/40 bg-signal-strong/10 p-3 text-[11px] font-mono text-signal-strong">{scopeNotice}</div>
-          )}
-          {scopeWarnings.length > 0 && (
-            <div className="mb-3 rounded border border-risk-high/40 bg-risk-high/5 p-3">
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-[10px] font-tactical tracking-widest text-risk-high">ENGINE IGNORED SCOPE ENTRIES</span>
-                <button onClick={() => setScopeWarnings([])} className="text-[9px] font-tactical text-gray-500 hover:text-gray-300">DISMISS</button>
-              </div>
-              {scopeWarnings.map((w, i) => (
-                <div key={i} className="text-[10px] font-mono text-gray-300">• {w}</div>
-              ))}
-              <div className="text-[10px] font-mono text-gray-500 mt-1">Those entries authorize nothing. Fix or remove them.</div>
-            </div>
-          )}
-
-          {/* Operator signature */}
-          <div className="mb-4">
-            <label className="block text-[10px] text-gray-500 font-mono mb-1.5">OPERATOR (SIGNS EVERY AUDIT ROW)</label>
-            <input
-              type="text"
-              value={operator}
-              onChange={(e) => setOperator(e.target.value)}
-              placeholder="Your name or callsign"
-              className="w-full sm:w-2/3 bg-space-900 border border-space-500/30 text-white rounded px-3 py-2 text-sm font-mono placeholder-gray-600 focus:outline-none focus:border-space-500/50 transition-colors"
-            />
-            <p className="text-[10px] text-gray-600 font-mono mt-1">Sent with the scope on the next push. Blank leaves the audit trail unsigned.</p>
-          </div>
-
-          {/* Targets of the active engagement */}
-          {activeScope && (
-            <div className="mb-4 bg-space-950/40 border border-space-500/20 rounded p-4">
-              <div className="flex items-center justify-between mb-3">
-                <div className="text-[10px] font-tactical tracking-widest text-gray-400">
-                  AUTHORIZED TARGETS ({activeScope.targets.length})
-                </div>
-                {activeScope.mode === 'UNRESTRICTED' && (
-                  <span className="text-[9px] font-mono text-risk-critical">Not consulted in UNRESTRICTED mode.</span>
-                )}
-              </div>
-
-              {activeScope.targets.length === 0 ? (
-                <div className="text-[11px] font-mono text-gray-500 mb-3">
-                  {activeScope.mode === 'UNRESTRICTED'
-                    ? 'No allowlist entries — none are required in this mode.'
-                    : 'No targets on this engagement, so nothing is authorized. Add at least one below.'}
-                </div>
-              ) : (
-                <div className="flex flex-wrap gap-2 mb-3">
-                  {activeScope.targets.map(t => (
-                    <span key={t.id} className={`group flex items-center gap-2 px-2 py-1 rounded border text-[10px] font-mono ${KIND_COLOR[t.kind]}`}>
-                      <span className="opacity-70">{t.kind}</span>
-                      <span className="text-white">{t.value}</span>
-                      <button
-                        onClick={() => t.id !== undefined && runScopeAction(`Target ${t.kind} ${t.value} removed`, () => removeTarget(t.id as number))}
-                        disabled={scopeBusy}
-                        title="Remove from scope"
-                        className="text-gray-500 hover:text-risk-critical transition-colors disabled:opacity-30"
-                      >
-                        ✕
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              {/* Add target to the live engagement */}
-              <div className="flex flex-col sm:flex-row gap-2">
-                <div className="relative sm:w-32">
-                  <select
-                    value={liveKind}
-                    onChange={(e) => { setLiveKind(e.target.value as TargetKind); setLiveError(null); }}
-                    className="appearance-none bg-space-900 border border-space-500/30 text-white rounded px-3 py-2 pr-8 text-xs font-mono w-full focus:outline-none focus:border-space-500/50"
-                  >
-                    {TARGET_KINDS.map(k => <option key={k.kind} value={k.kind}>{k.label}</option>)}
-                  </select>
-                  <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-space-400">
-                    <svg className="fill-current h-3 w-3" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" /></svg>
-                  </div>
-                </div>
-                <input
-                  type="text"
-                  value={liveValue}
-                  onChange={(e) => { setLiveValue(e.target.value); setLiveError(null); }}
-                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddLiveTarget(); } }}
-                  placeholder={TARGET_KINDS.find(k => k.kind === liveKind)?.placeholder}
-                  className={`flex-1 bg-space-900 border text-white rounded px-3 py-2 text-xs font-mono placeholder-gray-600 focus:outline-none ${liveError ? 'border-risk-critical' : 'border-space-500/30 focus:border-space-500/50'}`}
-                />
-                <button
-                  onClick={handleAddLiveTarget}
-                  disabled={scopeBusy}
-                  className="px-4 py-2 text-[10px] font-tactical tracking-widest border border-signal-strong/50 text-signal-strong bg-signal-strong/10 rounded hover:bg-signal-strong/20 transition-colors disabled:opacity-40"
-                >
-                  ADD TARGET
-                </button>
-              </div>
-              {liveError && <div className="text-[10px] font-mono text-risk-critical mt-1.5">{liveError}</div>}
-              <p className="text-[10px] text-gray-600 font-mono mt-1.5">{TARGET_KINDS.find(k => k.kind === liveKind)?.hint}</p>
-            </div>
-          )}
-
-          {/* Engagement list */}
-          <div className="mb-4">
-            <div className="flex items-center justify-between mb-2">
-              <div className="text-[10px] font-tactical tracking-widest text-gray-400">RECORDED ENGAGEMENTS ({scopes.length})</div>
-              {activeScope && (
-                <button
-                  onClick={() => runScopeAction('Engagement deactivated', () => deactivateAllScopes())}
-                  disabled={scopeBusy}
-                  className="px-3 py-1.5 text-[10px] font-tactical tracking-widest text-risk-high border border-risk-high/40 rounded hover:bg-risk-high/10 transition-colors disabled:opacity-40"
-                >
-                  DEACTIVATE (BLOCK EVERYTHING)
-                </button>
-              )}
-            </div>
-
-            {scopes.length === 0 ? (
-              <div className="text-[11px] font-mono text-gray-500 bg-space-950/40 border border-space-500/10 rounded p-4 text-center">
-                No engagements recorded yet.
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {scopes.map(s => (
-                  <div key={s.id} className={`rounded border p-3 ${s.is_active ? 'border-signal-strong/40 bg-signal-strong/5' : 'border-space-500/20 bg-space-950/40'}`}>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          {s.is_active === 1 && <span className="w-1.5 h-1.5 rounded-full bg-signal-strong" />}
-                          <span className="text-sm font-tactical tracking-wide text-white truncate">{s.engagement_name}</span>
-                          <span className={`px-1.5 py-0.5 rounded text-[8px] font-tactical tracking-wider border ${s.mode === 'UNRESTRICTED' ? 'bg-risk-critical/15 border-risk-critical/50 text-risk-critical' : 'bg-space-800 border-space-500/30 text-gray-400'}`}>
-                            {s.mode}
-                          </span>
-                        </div>
-                        <div className="text-[10px] font-mono text-gray-500 mt-0.5">
-                          {s.authorized_by}{s.reference ? ` · ${s.reference}` : ''} · created {fmtDate(s.created_at)}
-                          {s.valid_until ? ` · until ${fmtDate(s.valid_until)}` : ''}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          onClick={() => handleInspectScope(s.id)}
-                          className="px-2 py-1 text-[9px] font-tactical tracking-widest text-gray-400 border border-space-500/30 rounded hover:text-white hover:bg-space-800 transition-colors"
-                        >
-                          {inspectedScopeId === s.id ? 'HIDE TARGETS' : 'VIEW TARGETS'}
-                        </button>
-                        {s.is_active !== 1 && (
-                          <button
-                            onClick={() => runScopeAction(`Engagement "${s.engagement_name}" activated`, () => activateScope(s.id))}
-                            disabled={scopeBusy}
-                            className="px-2 py-1 text-[9px] font-tactical tracking-widest text-signal-strong border border-signal-strong/40 rounded hover:bg-signal-strong/10 transition-colors disabled:opacity-40"
-                          >
-                            ACTIVATE
-                          </button>
-                        )}
-                        <button
-                          onClick={() => setConfirmDeleteScope(s)}
-                          disabled={scopeBusy}
-                          className="px-2 py-1 text-[9px] font-tactical tracking-widest text-gray-500 border border-space-500/30 rounded hover:text-risk-critical hover:border-risk-critical/40 transition-colors disabled:opacity-40"
-                        >
-                          DELETE
-                        </button>
-                      </div>
-                    </div>
-
-                    {inspectedScopeId === s.id && (
-                      <div className="mt-3 pt-3 border-t border-space-500/10">
-                        {inspectedTargets.length === 0 ? (
-                          <div className="text-[10px] font-mono text-gray-500">No targets recorded on this engagement.</div>
-                        ) : (
-                          <div className="flex flex-wrap gap-2">
-                            {inspectedTargets.map(t => (
-                              <span key={t.id} className={`px-2 py-0.5 rounded border text-[10px] font-mono ${KIND_COLOR[t.kind]}`}>
-                                <span className="opacity-70">{t.kind}</span> <span className="text-white">{t.value}</span>
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                        {s.notes && <div className="text-[10px] font-mono text-gray-500 mt-2">NOTE: {s.notes}</div>}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* New engagement */}
-          {!showScopeForm ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <button
-                onClick={() => { resetScopeForm(); setScopeError(null); setShowScopeForm(true); }}
-                className="w-full py-3 text-xs font-tactical tracking-widest rounded border border-neon-500/40 bg-neon-500/10 text-neon-400 hover:bg-neon-500/20 transition-colors flex items-center justify-center gap-2"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
-                DEFINE NEW ENGAGEMENT
-              </button>
-
-              {/*
-                The shortcut for testing your own kit. It is a real engagement,
-                audited like any other — it just skips a form that says nothing
-                useful when the answer to "who authorized this" is "I own it".
-              */}
-              <button
-                onClick={() => { setScopeError(null); setConfirmLabScope(true); }}
-                className="w-full py-3 text-xs font-tactical tracking-widest rounded border border-space-500/40 bg-space-800/50 text-gray-300 hover:bg-space-700 hover:text-white transition-colors flex items-center justify-center gap-2"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 3h6v6l4 9a2 2 0 0 1-1.8 3H6.8A2 2 0 0 1 5 18l4-9V3Z"/><path d="M9 3h6"/></svg>
-                LAB / MY OWN NETWORK
-              </button>
-            </div>
-          ) : (
-            <div className="bg-space-950/60 border border-neon-500/30 rounded p-4">
-              <div className="flex items-center justify-between mb-4">
-                <div className="text-[10px] font-tactical tracking-widest text-neon-400">NEW ENGAGEMENT</div>
-                <button onClick={() => { setShowScopeForm(false); resetScopeForm(); }} className="text-[9px] font-tactical text-gray-500 hover:text-gray-300">CANCEL</button>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
-                <div>
-                  <label className="block text-[10px] text-gray-500 font-mono mb-1">ENGAGEMENT NAME *</label>
-                  <input type="text" value={formName} onChange={(e) => setFormName(e.target.value)} placeholder="Acme HQ wireless audit"
-                    className="w-full bg-space-900 border border-space-500/30 text-white rounded px-3 py-2 text-xs font-mono placeholder-gray-600 focus:outline-none focus:border-space-500/50" />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-gray-500 font-mono mb-1">AUTHORIZED BY *</label>
-                  <input type="text" value={formAuthorizedBy} onChange={(e) => setFormAuthorizedBy(e.target.value)} placeholder="Name and role of the signatory"
-                    className="w-full bg-space-900 border border-space-500/30 text-white rounded px-3 py-2 text-xs font-mono placeholder-gray-600 focus:outline-none focus:border-space-500/50" />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-gray-500 font-mono mb-1">REFERENCE (TICKET / DOCUMENT)</label>
-                  <input type="text" value={formReference} onChange={(e) => setFormReference(e.target.value)} placeholder="SOW-2026-114 / JIRA-8821"
-                    className="w-full bg-space-900 border border-space-500/30 text-white rounded px-3 py-2 text-xs font-mono placeholder-gray-600 focus:outline-none focus:border-space-500/50" />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-gray-500 font-mono mb-1">VALID UNTIL (OPTIONAL)</label>
-                  <input type="date" value={formValidUntil} onChange={(e) => setFormValidUntil(e.target.value)}
-                    className="w-full bg-space-900 border border-space-500/30 text-white rounded px-3 py-2 text-xs font-mono focus:outline-none focus:border-space-500/50" />
-                  <p className="text-[9px] text-gray-600 font-mono mt-1">The engine refuses everything once this date has passed.</p>
-                </div>
-              </div>
-
-              <div className="mb-4">
-                <label className="block text-[10px] text-gray-500 font-mono mb-1">NOTES (OPTIONAL)</label>
-                <textarea value={formNotes} onChange={(e) => setFormNotes(e.target.value)} rows={2} placeholder="Constraints, agreed windows, contacts..."
-                  className="w-full bg-space-900 border border-space-500/30 text-white rounded px-3 py-2 text-xs font-mono placeholder-gray-600 focus:outline-none focus:border-space-500/50 resize-none" />
-              </div>
-
-              {/* Targets builder */}
-              <div className={`mb-4 rounded border p-3 ${formMode === 'UNRESTRICTED' ? 'border-space-500/20 opacity-50' : 'border-space-500/20'}`}>
-                <div className="text-[10px] font-tactical tracking-widest text-gray-400 mb-2">
-                  AUTHORIZED TARGETS ({draftTargets.length}){formMode === 'ALLOWLIST' ? ' *' : ' — unused in UNRESTRICTED mode'}
-                </div>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <div className="relative sm:w-32">
-                    <select
-                      value={draftKind}
-                      onChange={(e) => { setDraftKind(e.target.value as TargetKind); setDraftError(null); }}
-                      className="appearance-none bg-space-900 border border-space-500/30 text-white rounded px-3 py-2 pr-8 text-xs font-mono w-full focus:outline-none focus:border-space-500/50"
-                    >
-                      {TARGET_KINDS.map(k => <option key={k.kind} value={k.kind}>{k.label}</option>)}
-                    </select>
-                    <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-space-400">
-                      <svg className="fill-current h-3 w-3" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" /></svg>
-                    </div>
-                  </div>
-                  <input
-                    type="text"
-                    value={draftValue}
-                    onChange={(e) => { setDraftValue(e.target.value); setDraftError(null); }}
-                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddDraftTarget(); } }}
-                    placeholder={TARGET_KINDS.find(k => k.kind === draftKind)?.placeholder}
-                    className={`flex-1 bg-space-900 border text-white rounded px-3 py-2 text-xs font-mono placeholder-gray-600 focus:outline-none ${draftError ? 'border-risk-critical' : 'border-space-500/30 focus:border-space-500/50'}`}
-                  />
-                  <button
-                    onClick={handleAddDraftTarget}
-                    className="px-4 py-2 text-[10px] font-tactical tracking-widest border border-space-500/30 text-gray-300 rounded hover:bg-space-800 hover:text-white transition-colors"
-                  >
-                    ADD
-                  </button>
-                </div>
-                {draftError && <div className="text-[10px] font-mono text-risk-critical mt-1.5">{draftError}</div>}
-                <p className="text-[10px] text-gray-600 font-mono mt-1.5">{TARGET_KINDS.find(k => k.kind === draftKind)?.hint}</p>
-
-                {draftTargets.length > 0 && (
-                  <div className="flex flex-wrap gap-2 mt-3">
-                    {draftTargets.map(t => {
-                      const flagged = badDraftKeys.includes(t.key);
-                      return (
-                        <span key={t.key} className={`flex items-center gap-2 px-2 py-1 rounded border text-[10px] font-mono ${flagged ? 'border-risk-critical bg-risk-critical/15 text-risk-critical' : KIND_COLOR[t.kind]}`}>
-                          <span className="opacity-70">{t.kind}</span>
-                          <span className={flagged ? '' : 'text-white'}>{t.value}</span>
-                          {flagged && <span title={validateTarget(t.kind, t.value) ?? ''}>⚠</span>}
-                          <button onClick={() => { setDraftTargets(prev => prev.filter(d => d.key !== t.key)); setBadDraftKeys(prev => prev.filter(k => k !== t.key)); }} className="text-gray-500 hover:text-risk-critical transition-colors">✕</button>
-                        </span>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Mode */}
-              <div className="mb-4">
-                <div className="text-[10px] font-tactical tracking-widest text-gray-400 mb-2">MODE</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <button
-                    onClick={() => { setFormMode('ALLOWLIST'); setFormAck(''); }}
-                    className={`p-3 rounded border text-left transition-all ${formMode === 'ALLOWLIST' ? 'bg-space-800 border-signal-strong' : 'bg-space-900 border-space-500/30 hover:border-space-500/50'}`}
-                  >
-                    <div className="flex items-center gap-2 mb-1">
-                      <div className={`w-2 h-2 rounded-full ${formMode === 'ALLOWLIST' ? 'bg-signal-strong' : 'bg-gray-600'}`} />
-                      <span className={`text-xs font-tactical tracking-wider ${formMode === 'ALLOWLIST' ? 'text-signal-strong' : 'text-gray-400'}`}>ALLOWLIST (RECOMMENDED)</span>
-                    </div>
-                    <p className="text-[10px] text-gray-500 font-mono leading-relaxed">A target must match an entry above. Everything else is refused and recorded as blocked.</p>
-                  </button>
-
-                  <button
-                    onClick={() => setFormMode('UNRESTRICTED')}
-                    className={`p-3 rounded border text-left transition-all ${formMode === 'UNRESTRICTED' ? 'bg-risk-critical/10 border-risk-critical' : 'bg-space-900 border-space-500/30 hover:border-risk-critical/40'}`}
-                  >
-                    <div className="flex items-center gap-2 mb-1">
-                      <div className={`w-2 h-2 rounded-full ${formMode === 'UNRESTRICTED' ? 'bg-risk-critical animate-pulse' : 'bg-gray-600'}`} />
-                      <span className={`text-xs font-tactical tracking-wider ${formMode === 'UNRESTRICTED' ? 'text-risk-critical' : 'text-gray-400'}`}>UNRESTRICTED — LAB / OWN NETWORK</span>
-                    </div>
-                    <p className="text-[10px] text-gray-500 font-mono leading-relaxed">
-                      No allowlist in force — every reachable target is permitted. Still recorded in the audit trail, and the report states plainly that no allowlist applied.
-                    </p>
-                  </button>
-                </div>
-              </div>
-
-              {formMode === 'UNRESTRICTED' && (
-                <div className="mb-4 rounded border border-risk-critical/50 bg-risk-critical/10 p-3">
-                  <div className="text-[10px] font-tactical tracking-widest text-risk-critical mb-2">ACKNOWLEDGEMENT REQUIRED</div>
-                  <p className="text-[11px] font-mono text-gray-300 leading-relaxed mb-2">
-                    In this mode nothing is checked against an allowlist: anything the rig can reach can be attacked, including
-                    neighbours you did not intend to touch. Use it only on a lab or a network you own. Type the phrase below exactly
-                    to confirm — it is stored with the engagement and appears in the audit record.
-                  </p>
-                  <div className="text-[11px] font-mono text-risk-critical bg-space-950/70 border border-risk-critical/30 rounded px-2 py-1.5 mb-2 select-text">
-                    {UNRESTRICTED_PHRASE}
-                  </div>
-                  <input
-                    type="text"
-                    value={formAck}
-                    onChange={(e) => setFormAck(e.target.value)}
-                    placeholder="Type the phrase above"
-                    className={`w-full bg-space-900 border text-white rounded px-3 py-2 text-xs font-mono placeholder-gray-600 focus:outline-none ${formAck.trim() === UNRESTRICTED_PHRASE ? 'border-signal-strong' : 'border-risk-critical/50'}`}
-                  />
-                </div>
-              )}
-
-              <button
-                onClick={handleCreateScope}
-                disabled={scopeBusy || (formMode === 'UNRESTRICTED' && formAck.trim() !== UNRESTRICTED_PHRASE)}
-                className={`w-full py-3 text-xs font-tactical tracking-widest rounded border transition-colors ${scopeBusy || (formMode === 'UNRESTRICTED' && formAck.trim() !== UNRESTRICTED_PHRASE)
-                  ? 'bg-space-800 border-space-500/20 text-gray-600 cursor-not-allowed'
-                  : formMode === 'UNRESTRICTED'
-                    ? 'bg-risk-critical/15 border-risk-critical/60 text-risk-critical hover:bg-risk-critical/25'
-                    : 'bg-signal-strong/10 border-signal-strong/50 text-signal-strong hover:bg-signal-strong/20'}`}
-              >
-                {scopeBusy ? 'SAVING...' : 'SAVE, ACTIVATE & PUSH TO ENGINE'}
-              </button>
-            </div>
-          )}
-        </div>
-
         {/* ─────────────────────── HARDWARE READINESS ───────────────────────
             The most consequential panel on this page. A handshake capture on an
             adapter that cannot enter monitor mode returns nothing, and "nothing"
@@ -1802,7 +628,7 @@ export function SettingsPage() {
             cannot do is stated up front, per feature, with the reason. */}
         <div className={`glass-card p-6 mb-6 border-l-2 ${
           !caps ? 'border-l-space-500'
-            : caps.unavailable_features.length === 0 ? 'border-l-signal-strong'
+            : caps.unavailable_features.length === 0 && !(caps.unconfirmed_features?.length) ? 'border-l-signal-strong'
             : 'border-l-risk-high'
         }`}>
           <div className="flex items-center justify-between mb-4">
@@ -1811,15 +637,25 @@ export function SettingsPage() {
               Hardware Readiness (802.11)
             </h3>
             <div className="flex items-center gap-2">
-              {caps && (
-                <span className={`px-2 py-0.5 rounded text-[9px] font-tactical tracking-wider border ${
-                  caps.unavailable_features.length === 0
-                    ? 'bg-signal-strong/10 border-signal-strong/40 text-signal-strong'
-                    : 'bg-risk-high/10 border-risk-high/40 text-risk-high'
-                }`}>
-                  {caps.unavailable_features.length === 0 ? 'ALL AVAILABLE' : `${caps.unavailable_features.length} BLOCKED`}
-                </span>
-              )}
+              {/* Three states, not two. A feature that can start but whose
+                  precondition was never verified (the WPS scan without confirmed
+                  monitor mode) is not "available": counting it so made this read
+                  ALL AVAILABLE on rigs where that scan could see nothing. */}
+              {caps && (() => {
+                const blocked = caps.unavailable_features.length;
+                const unconfirmed = caps.unconfirmed_features?.length ?? 0;
+                return (
+                  <span data-testid="capability-headline" className={`px-2 py-0.5 rounded text-[9px] font-tactical tracking-wider border ${
+                    blocked === 0 && unconfirmed === 0
+                      ? 'bg-signal-strong/10 border-signal-strong/40 text-signal-strong'
+                      : 'bg-risk-high/10 border-risk-high/40 text-risk-high'
+                  }`}>
+                    {blocked > 0 ? `${blocked} BLOCKED`
+                      : unconfirmed > 0 ? `${unconfirmed} UNCONFIRMED`
+                      : 'ALL AVAILABLE'}
+                  </span>
+                );
+              })()}
               <button
                 onClick={() => engineIPC.send('check_capabilities', {
                   interface_name: config.interfaceName || null,
@@ -1843,7 +679,11 @@ export function SettingsPage() {
                   { label: 'NPCAP DRIVER', ok: caps.npcap.available, detail: caps.npcap.available === null ? caps.npcap.note : (caps.npcap.available ? (caps.npcap.service_state || 'present') : 'not installed') },
                   { label: 'RAW L2 SOCKET', ok: caps.raw_socket.available, detail: caps.raw_socket.available ? 'available' : (caps.raw_socket.error || 'unavailable') },
                   { label: 'ELEVATED', ok: caps.elevated, detail: caps.elevated ? 'administrator' : 'standard user' },
-                  { label: 'MONITOR MODE', ok: caps.monitor_mode.supported, detail: caps.monitor_mode.supported === null ? 'cannot be confirmed' : (caps.monitor_mode.supported ? 'supported' : (caps.monitor_mode.reason || 'unsupported')) },
+                  { label: 'MONITOR MODE', ok: caps.monitor_mode.supported, detail: caps.monitor_mode.supported === null
+                      ? 'cannot be confirmed'
+                      : caps.monitor_mode.source === 'driver'
+                        ? `driver reports: ${(caps.monitor_mode.modes ?? []).join(', ') || 'nothing'}`
+                        : (caps.monitor_mode.supported ? 'supported' : (caps.monitor_mode.reason || 'unsupported')) },
                 ].map(item => (
                   <div key={item.label} className="p-3 bg-space-800/50 rounded border border-space-500/10">
                     <div className="text-[10px] text-gray-500 font-mono mb-1">{item.label}</div>
@@ -1874,22 +714,29 @@ export function SettingsPage() {
               )}
 
               <div className="space-y-1.5">
-                {Object.entries(caps.features).map(([name, f]) => (
+                {Object.entries(caps.features).map(([name, f]) => {
+                  const unconfirmed = f.ready && f.confirmed === false;
+                  return (
                   <div key={name} className={`flex items-start gap-3 px-3 py-2 rounded border text-[10px] font-mono ${
-                    f.ready ? 'bg-space-900/50 border-space-500/20' : 'bg-risk-critical/5 border-risk-critical/30'
+                    !f.ready ? 'bg-risk-critical/5 border-risk-critical/30'
+                      : unconfirmed ? 'bg-risk-high/5 border-risk-high/30'
+                      : 'bg-space-900/50 border-space-500/20'
                   }`}>
-                    <span className={`shrink-0 w-14 font-tactical tracking-wider ${f.ready ? 'text-signal-strong' : 'text-risk-critical'}`}>
-                      {f.ready ? 'READY' : 'BLOCKED'}
+                    <span className={`shrink-0 w-20 font-tactical tracking-wider ${
+                      !f.ready ? 'text-risk-critical' : unconfirmed ? 'text-risk-high' : 'text-signal-strong'
+                    }`}>
+                      {!f.ready ? 'BLOCKED' : unconfirmed ? 'UNCONFIRMED' : 'READY'}
                     </span>
                     <span className="shrink-0 w-40 text-gray-300 uppercase">{name.replace(/_/g, ' ')}</span>
                     <span className="text-gray-600 flex-1 leading-tight">
                       Requires {f.requires}.
-                      {!f.ready && f.caveat && <span className="text-risk-high"> {f.caveat}</span>}
+                      {!f.ready && (f.blocked_by ?? f.caveat) && <span className="text-risk-high"> {f.blocked_by ?? f.caveat}</span>}
                       {f.ready && f.caveat && <span className="text-risk-high/70"> {f.caveat}</span>}
                       {f.note && <span className="text-gray-500"> {f.note}</span>}
                     </span>
                   </div>
-                ))}
+                  );
+                })}
               </div>
 
               {caps.npcap.hint && (
@@ -2038,91 +885,6 @@ export function SettingsPage() {
             )}
           </DataRow>
 
-          {/* ── Evidence register ── */}
-          <DataRow
-            name="Evidence register"
-            badge={!evidenceSummary ? null
-              : evidenceSummary.failed > 0 ? `${evidenceSummary.failed} FAILED`
-                : evidenceSummary.total === 0 ? 'NO ARTIFACTS'
-                  : evidenceSummary.neverChecked > 0 ? `${evidenceSummary.neverChecked} NEVER RE-CHECKED`
-                    : `${evidenceSummary.total} VERIFIED`}
-            tone={!evidenceSummary ? 'idle'
-              : evidenceSummary.failed > 0 ? 'bad'
-                : evidenceSummary.total === 0 ? 'idle'
-                  : evidenceSummary.neverChecked > 0 ? 'warn' : 'ok'}
-            facts={!evidenceSummary ? 'Reading…' : evidenceSummary.total === 0
-              ? 'nothing recorded yet'
-              : (
-                <>
-                  {evidenceSummary.total} artifact(s)
-                  {evidenceSummary.unhashed > 0 && (
-                    <span className="text-risk-high"> · {evidenceSummary.unhashed} with no digest</span>
-                  )}
-                </>
-              )}
-            action={
-              <button
-                onClick={runEvidenceVerification}
-                disabled={!connected || evidenceVerifying}
-                title={connected
-                  ? 'Re-hash every artifact this installation has recorded and compare each against the digest stored when it was written.'
-                  : 'The engine is not attached, so no file can be hashed.'}
-                className="text-[10px] px-2 py-1 rounded bg-neon-600/20 text-neon-400 hover:bg-neon-600/40 border border-neon-500/30 font-tactical uppercase disabled:opacity-40"
-              >
-                {evidenceVerifying ? 'Verifying…' : 'Verify now'}
-              </button>
-            }
-          >
-            {evidenceMessage && (
-              <p className="max-w-4xl text-[10px] font-mono text-risk-high leading-relaxed">{evidenceMessage}</p>
-            )}
-
-            {evidenceTally && (
-              <>
-                <p className="text-[10px] font-mono text-gray-400">
-                  Last run: {evidenceTally.checked} checked
-                  <span className="text-signal-strong"> · {evidenceTally.matched} matched</span>
-                  {evidenceTally.mismatched > 0 && <span className="text-risk-critical"> · {evidenceTally.mismatched} mismatched</span>}
-                  {evidenceTally.missing > 0 && <span className="text-risk-critical"> · {evidenceTally.missing} missing</span>}
-                  {evidenceTally.unhashed > 0 && <span className="text-risk-high"> · {evidenceTally.unhashed} not hashed</span>}
-                  {evidenceTally.failed > 0 && <span className="text-risk-high"> · {evidenceTally.failed} could not ask</span>}
-                </p>
-
-                {/* Each non-clean outcome says what it means for the document,
-                    because the number on its own does not. */}
-                {(evidenceTally.mismatched > 0 || evidenceTally.missing > 0) && (
-                  <RowCallout tone="bad">
-                    {evidenceTally.mismatched + evidenceTally.missing} artifact(s) no longer match the digest
-                    recorded at capture, or could no longer be found. Any finding resting on them is
-                    unsupported until they are recovered from a known-good copy. The exported report marks
-                    these rows.
-                  </RowCallout>
-                )}
-                {evidenceTally.unhashed > 0 && (
-                  <RowCallout tone="warn">
-                    {evidenceTally.unhashed} artifact(s) were recorded without a digest, so there is nothing
-                    to compare them against. They were skipped rather than marked MISSING: a file that was
-                    never hashed is not the same as a file that is gone.
-                  </RowCallout>
-                )}
-                {evidenceTally.failed > 0 && (
-                  <RowCallout tone="warn">
-                    {evidenceTally.failed} artifact(s) could not be asked about at all — the engine did not
-                    answer within the timeout. Those rows are left unchanged rather than cleared: an
-                    artifact that was never checked must not be recorded as one that was.
-                  </RowCallout>
-                )}
-              </>
-            )}
-
-            {!evidenceTally && !evidenceMessage && (
-              <RowNote>
-                Re-hashes every artifact this installation holds and compares it against the digest stored
-                when it was written, then records the answer in the evidence register the report prints.
-                Until this is run, the report can only state that an artifact was never re-checked.
-              </RowNote>
-            )}
-          </DataRow>
         </div>
 
         {/* ─────────────────────────── ENGINE LOG ─────────────────────────── */}
@@ -2224,11 +986,19 @@ export function SettingsPage() {
               <div className="flex flex-col sm:flex-row sm:items-center gap-3">
                 <div className="relative w-full sm:w-2/3">
                   <select
-                    value={config.interfaceName || ''}
-                    onChange={(e) => updateConfig({ interfaceName: e.target.value })}
+                    data-testid="adapter-select"
+                    value={savedAdapter}
+                    onChange={(e) => selectAdapter(e.target.value)}
                     className="appearance-none bg-space-900 border border-space-500/30 text-white rounded px-3 py-2 pr-10 text-sm font-mono w-full focus:outline-none focus:border-space-500/50 transition-colors"
                   >
                     <option value="" disabled>Select Capture Interface...</option>
+                    {/* The saved adapter, even when it is not plugged in. Without
+                        this option React shows the first adapter in the list
+                        instead, so the screen named the built-in card while every
+                        check ran against the absent dongle. */}
+                    {savedAdapterMissing && (
+                      <option value={savedAdapter}>{savedAdapter} — NOT CONNECTED</option>
+                    )}
                     {wifiInterfaces.map(iface => (
                       <option key={iface} value={iface}>{iface}</option>
                     ))}
@@ -2245,7 +1015,13 @@ export function SettingsPage() {
                   SCAN PORTS
                 </button>
               </div>
-              <p className="text-[10px] text-gray-500 font-mono mt-1.5">Select the physical Wi-Fi card used for managed packet injection/discovery.</p>
+              {savedAdapterMissing && wifiInterfaces.length > 0 && (
+                <p data-testid="adapter-missing" className="text-[10px] text-risk-high font-mono mt-1.5 leading-relaxed">
+                  The saved adapter <span className="text-gray-200">{savedAdapter}</span> is not connected. Plug it in, or choose
+                  one that is — until then Passive SIGINT and the WPS scan are checked against an adapter that is not there.
+                </p>
+              )}
+              <p className="text-[10px] text-gray-500 font-mono mt-1.5">The Wi-Fi card used for scanning and capture. Changing it re-runs the readiness check above.</p>
             </div>
 
             {/* GPS COM Port */}
@@ -2306,6 +1082,8 @@ export function SettingsPage() {
                 <AnimatePresence>
                   {(isTesting || diagnosticLogs.length > 0) && (
                     <motion.div
+                      ref={logBoxRef}
+                      data-testid="diagnostic-log"
                       initial={{ opacity: 0, height: 0 }}
                       animate={{ opacity: 1, height: 'auto' }}
                       exit={{ opacity: 0, height: 0 }}
@@ -2316,7 +1094,6 @@ export function SettingsPage() {
                           {log}
                         </div>
                       ))}
-                      <div ref={logEndRef} />
                       {isTesting && (
                         <div className="text-gray-500 animate-pulse mt-2 flex items-center gap-2">
                           <div className="w-1.5 h-1.5 rounded-full bg-neon-500" /> Awaiting sensor data...
@@ -2376,6 +1153,30 @@ export function SettingsPage() {
               </div>
             )}
           </div>
+        </div>
+
+        {/* Report — who prepared it. Printed as PREPARED BY on the cover and stored
+            as `exported_by` on the export record; left empty, the cover says NOT
+            RECORDED rather than inventing a name. */}
+        <div className="glass-card p-6 mb-6">
+          <h3 className="text-xs font-semibold text-gray-300 text-tactical tracking-wider mb-5 uppercase border-b border-space-500/20 pb-2 flex items-center gap-2">
+              <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4 text-gray-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /></svg>
+              Report
+            </h3>
+          <label htmlFor="operator-name" className="block text-xs text-neon-400 font-mono mb-2">PREPARED BY</label>
+          <input
+            id="operator-name"
+            data-testid="operator-name"
+            type="text"
+            maxLength={120}
+            value={config.operatorName ?? ''}
+            onChange={(e) => updateConfig({ operatorName: e.target.value })}
+            placeholder="Name, team or organisation"
+            className="w-full bg-space-900 border border-space-500/30 text-white rounded px-3 py-2 text-sm font-mono placeholder-gray-600 focus:outline-none focus:border-space-500/50 transition-colors"
+          />
+          <p className="text-[10px] text-gray-500 font-mono mt-2">
+            Printed on the cover of every report exported from now on, and stored as who exported it. Left empty, the cover says NOT RECORDED. Kept on this machine only.
+          </p>
         </div>
 
         {/* Visual Preferences */}
@@ -2533,74 +1334,6 @@ export function SettingsPage() {
                 </button>
               </div>
 
-              {/* Auto-Attack Chain Toggle */}
-              <div className="flex items-center justify-between group pt-5 border-t border-space-500/10">
-                <div className="flex items-start gap-3">
-                  <div className={`p-2 rounded mt-0.5 transition-colors ${config.enableAutoAttack ? 'bg-risk-critical/20 text-risk-critical animate-pulse' : 'bg-space-800 text-gray-500 group-hover:text-gray-400'}`}>
-                    <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 1v6M12 17v6M4.22 4.22l4.24 4.24M15.54 15.54l4.24 4.24M1 12h6M17 12h6M4.22 19.78l4.24-4.24M15.54 8.46l4.24-4.24"/></svg>
-                  </div>
-                  <div>
-                    <label className={`block text-sm font-medium font-tactical tracking-wide transition-colors ${config.enableAutoAttack ? 'text-risk-critical' : 'text-gray-400'}`}>AUTO-ATTACK CHAIN</label>
-                    <span className="text-[10px] text-gray-500 font-mono">
-                      {config.enableAutoAttack
-                        ? '⚡ ARMED — Auto PMKID capture on WPA/WPA2 targets with RSSI ≥ -75 dBm'
-                        : 'Automatically chain WPS scan → PMKID capture → Hashcat export on discovered targets.'
-                      }
-                    </span>
-                  </div>
-                </div>
-
-                <button
-                  onClick={() => {
-                    const newVal = !config.enableAutoAttack;
-                    updateConfig({ enableAutoAttack: newVal });
-                    engineIPC.send('set_auto_attack', { enabled: newVal }).catch(console.error);
-                  }}
-                  className="flex rounded overflow-hidden border border-space-500/30 text-[10px] font-tactical tracking-widest shrink-0"
-                >
-                  <div className={`px-4 py-1.5 transition-colors ${!config.enableAutoAttack ? 'bg-space-700 text-gray-300' : 'bg-space-900 text-gray-600 hover:text-gray-400'}`}>SAFE</div>
-                  <div className={`px-4 py-1.5 transition-all ${config.enableAutoAttack ? 'bg-risk-critical text-white' : 'bg-space-900 text-gray-600 hover:text-gray-400'}`}>ARMED</div>
-                </button>
-              </div>
-
-              {/*
-                Clear the chain's memory of what it has already tried.
-
-                `auto_attack.reset()` clears `_attacked_bssids`, the set the chain
-                filters against so it does not re-attack a target it has already
-                attempted. `reset_auto_attack` has been in the engine's command
-                table and in `EngineCommand` the whole time with nothing able to
-                send it, so the only way to retry a target was to restart the
-                engine -- which is a real operational dead end, because the usual
-                reason to retry is that the first attempt was made from a worse
-                position and the operator has since moved.
-
-                Offered whether the chain is armed or not: the history outlives a
-                disarm, so clearing it while safe is the careful order to do it in.
-                It arms nothing by itself, which is why it is a quiet control and
-                not a red one.
-              */}
-              <div className="flex items-center justify-between pt-4">
-                <span className="text-[10px] text-gray-500 font-mono leading-relaxed max-w-[70%]">
-                  The chain skips targets it has already attempted. Clearing that history lets it try
-                  them again &mdash; useful after moving to a position with better signal, and nothing
-                  else about it changes.
-                </span>
-                <button
-                  onClick={() => {
-                    engineIPC.send('reset_auto_attack')
-                      .then(() => setRuntimeNotice('AUTO-ATTACK TARGET HISTORY CLEARED — previously attempted targets are eligible again.'))
-                      .catch(e => setRuntimeNotice(`COULD NOT CLEAR TARGET HISTORY — ${errText(e)}. The chain will still skip what it has already tried.`));
-                  }}
-                  disabled={!connected}
-                  title={connected
-                    ? 'Clears the set of BSSIDs the auto-attack chain has already attempted, so they become eligible again.'
-                    : 'The engine is not attached, so there is nothing holding the history to clear.'}
-                  className="text-[10px] px-2 py-1 rounded bg-space-800 text-gray-300 hover:bg-space-700 border border-space-500/30 font-tactical uppercase tracking-wider disabled:opacity-40 shrink-0"
-                >
-                  Clear target history
-                </button>
-              </div>
             </div>
           </div>
         </div>
@@ -2797,6 +1530,14 @@ export function SettingsPage() {
                   onChange={(e) => setBenchmarkInterface(e.target.value)}
                   className="appearance-none bg-space-900 border border-space-500/30 text-white rounded px-3 py-2 pr-10 text-sm font-mono w-full focus:outline-none focus:border-space-500/50 transition-colors"
                 >
+                  {/* Same reason as the adapter selector above: an adapter that
+                      is not plugged in is shown as that, not as the first one. */}
+                  {(() => {
+                    const chosen = benchmarkInterface || config.interfaceName || '';
+                    return chosen && !wifiInterfaces.includes(chosen)
+                      ? <option value={chosen}>{chosen} — NOT CONNECTED</option>
+                      : null;
+                  })()}
                   {wifiInterfaces.map(iface => (
                     <option key={iface} value={iface}>{iface}</option>
                   ))}
@@ -3093,155 +1834,6 @@ export function SettingsPage() {
           )}
         </div>
 
-        {/* Dictionary Arsenal */}
-        <div
-          className={`glass-card p-6 mb-6 border-l-2 border-l-neon-500 transition-colors ${isDragging ? 'bg-neon-500/10 border-neon-500 ring-2 ring-neon-500/50' : ''}`}
-          onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
-          onDragLeave={(e) => { e.preventDefault(); setIsDragging(false); }}
-          onDrop={(e) => {
-            e.preventDefault();
-            setIsDragging(false);
-            if (uploadProgress?.phase === 'SENDING' || uploadProgress?.phase === 'FINALIZING') return;
-            const file = e.dataTransfer.files?.[0];
-            if (file) handleFileUpload(file);
-          }}
-        >
-          <div className="flex items-center justify-between mb-5 border-b border-space-500/20 pb-2">
-            <h3 className="text-xs font-semibold text-gray-300 text-tactical tracking-wider uppercase flex items-center gap-2">
-              <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4 text-neon-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path></svg>
-              Dictionary Arsenal
-            </h3>
-            <span className="text-[10px] font-mono text-gray-500 bg-space-800 px-2 py-0.5 rounded border border-space-500/20">
-              {wordlists.length} FILES LOADED
-            </span>
-          </div>
-
-          <p className="text-[10px] text-gray-500 font-mono mb-4">
-            Manage your offensive wordlists for brute-forcing and WPA decryption. Drag and drop a `.txt` file anywhere in this box to upload.
-          </p>
-
-          {wordlistNotice && (
-            <div className="mb-4 flex items-start justify-between gap-3 rounded border border-risk-critical/40 bg-risk-critical/10 p-3">
-              <div className="text-[11px] font-mono text-risk-critical leading-relaxed">{wordlistNotice}</div>
-              <button onClick={() => setWordlistNotice(null)} className="text-[9px] font-tactical text-gray-500 hover:text-gray-300 shrink-0">DISMISS</button>
-            </div>
-          )}
-
-          <div className="space-y-2 mb-4 max-h-[250px] overflow-y-auto no-scrollbar pr-2">
-            {wordlists.length === 0 ? (
-              <div className="text-center py-6 text-gray-600 font-mono text-xs bg-space-950/50 rounded border border-space-500/10">
-                No wordlists found, in either the bundled directory or your upload directory.
-              </div>
-            ) : (
-              wordlists.map((file, idx) => (
-                <div key={idx} className="flex justify-between items-center p-3 bg-space-900 border border-space-500/20 rounded hover:border-space-500/50 transition-colors group relative overflow-hidden">
-                  <div className="flex items-center gap-3">
-                    <svg xmlns="http://www.w3.org/2000/svg" className={`w-4 h-4 transition-colors ${file.size > 50 * 1024 * 1024 ? 'text-risk-high' : 'text-gray-500 group-hover:text-neon-400'}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-                    <div className="flex items-center gap-2">
-                      <div className="text-sm font-mono text-gray-300 group-hover:text-white transition-colors">{file.name}</div>
-                      {file.size > 50 * 1024 * 1024 && (
-                        <span className="text-[8px] bg-risk-high/20 text-risk-high border border-risk-high/50 px-1 rounded font-tactical tracking-wider">HEAVY</span>
-                      )}
-                      {file.origin === 'bundled' && (
-                        <span className="text-[8px] bg-space-500/20 text-gray-400 border border-space-500/50 px-1 rounded font-tactical tracking-wider">BUNDLED</span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <div className="text-[10px] font-mono text-gray-500 bg-space-950 px-2 py-1 rounded">
-                      {formatBytes(file.size)}
-                    </div>
-                    {/*
-                      Delete Action (Shows on Hover).
-                      Disabled for a bundled list: it is part of the installation
-                      and lives under %ProgramFiles% on an installed copy, so the
-                      engine refuses it. Offering a button that always fails reads
-                      as a broken feature rather than as a deliberate refusal.
-                    */}
-                    <button
-                      onClick={() => handleDeleteWordlist(file.name)}
-                      disabled={file.origin === 'bundled'}
-                      className="opacity-0 group-hover:opacity-100 transition-opacity p-1.5 text-gray-500 hover:text-risk-high hover:bg-risk-high/10 rounded disabled:cursor-not-allowed disabled:hover:text-gray-500 disabled:hover:bg-transparent"
-                      title={file.origin === 'bundled'
-                        ? 'Ships with the application — cannot be deleted'
-                        : 'Delete Wordlist'}
-                    >
-                      <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-                    </button>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-
-          <input
-            type="file"
-            accept=".txt"
-            ref={fileInputRef}
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) handleFileUpload(file);
-              // Reset input
-              e.target.value = '';
-            }}
-          />
-
-          {(() => {
-            const inFlight = uploadProgress?.phase === 'SENDING' || uploadProgress?.phase === 'FINALIZING';
-            return (
-              <button
-                onClick={() => !inFlight && fileInputRef.current?.click()}
-                disabled={inFlight}
-                className={`w-full py-3 text-xs font-tactical tracking-widest rounded transition-all border flex items-center justify-center gap-2 relative overflow-hidden
-              ${inFlight
-                    ? 'bg-space-900 border-neon-500/30 text-neon-400 cursor-wait'
-                    : uploadProgress?.phase === 'SAVED'
-                      ? 'bg-space-900 border-signal-strong/50 text-signal-strong'
-                      : uploadProgress?.phase === 'FAILED'
-                        ? 'bg-space-900 border-risk-critical/50 text-risk-critical'
-                        : 'bg-space-800 hover:bg-space-700 text-gray-300 border-space-500/30'}
-            `}
-              >
-                {/* Progress Bar Background */}
-                {uploadProgress && (
-                  <div
-                    className={`absolute left-0 top-0 bottom-0 transition-all duration-300 ${uploadProgress.phase === 'FAILED' ? 'bg-risk-critical/10' : uploadProgress.phase === 'SAVED' ? 'bg-signal-strong/10' : 'bg-neon-500/10'}`}
-                    style={{ width: `${uploadProgress.progress}%` }}
-                  />
-                )}
-
-                {uploadProgress?.phase === 'SENDING' ? (
-                  <>
-                    <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line><line x1="16.24" y1="4.93" x2="19.07" y2="7.76"></line></svg>
-                    SENDING {uploadProgress.filename}... {uploadProgress.progress}%
-                  </>
-                ) : uploadProgress?.phase === 'FINALIZING' ? (
-                  <>
-                    <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line></svg>
-                    AWAITING ENGINE CONFIRMATION FOR {uploadProgress.filename}...
-                  </>
-                ) : uploadProgress?.phase === 'SAVED' ? (
-                  <>
-                    <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12" /></svg>
-                    {uploadProgress.filename} WRITTEN BY ENGINE
-                  </>
-                ) : uploadProgress?.phase === 'FAILED' ? (
-                  <>
-                    <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><line x1="15" y1="9" x2="9" y2="15" /><line x1="9" y1="9" x2="15" y2="15" /></svg>
-                    UPLOAD FAILED — {uploadProgress.filename} NOT SAVED
-                  </>
-                ) : (
-                  <>
-                    <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
-                    UPLOAD CUSTOM WORDLIST
-                  </>
-                )}
-              </button>
-            );
-          })()}
-        </div>
-
         {/* Danger Zone */}
         <div className="glass-card p-6 border border-risk-critical/30 bg-risk-critical/5">
           <h3 className="text-xs font-semibold text-risk-critical text-tactical tracking-wider mb-2 uppercase flex items-center gap-2">
@@ -3274,10 +1866,8 @@ export function SettingsPage() {
               <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 mt-0.5 shrink-0 text-neon-500/70" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /></svg>
               <p className="text-[10px] text-gray-400 font-mono leading-relaxed">
                 <span className="text-gray-200 font-tactical tracking-wider mr-1">KEPT ON PURPOSE:</span>
-                the engagement scope, its targets and the audit log are never touched by this button. They are the record of what you
-                were authorized to do and what the engine allowed or blocked — not collected data. Wiping them would disarm the tool
-                and erase the evidence that the work stayed inside its authorization. Remove an engagement from the Engagement Scope
-                section above if that is what you actually want.
+                engagement records left by v1 (its scope, targets and audit log) are never touched by this button. v2 no longer
+                writes them, but they may be the only record of what past work was authorized to do, and they hold no secrets.
               </p>
             </div>
 
@@ -3391,62 +1981,6 @@ export function SettingsPage() {
 
       </motion.div>
 
-      <ConfirmModal
-        isOpen={confirmDelete.open}
-        title="DELETE WORDLIST"
-        message={`Are you sure you want to delete "${confirmDelete.filename}"? This action cannot be undone.`}
-        confirmLabel="DELETE"
-        variant="danger"
-        onConfirm={executeDeleteWordlist}
-        onCancel={() => setConfirmDelete({ open: false, filename: '' })}
-      />
-
-      <ConfirmModal
-        isOpen={confirmLabScope}
-        title="LAB / MY OWN NETWORK"
-        message={
-          'This activates an UNRESTRICTED engagement: every offensive module — deauth, handshake '
-          + 'capture, brute force, spraying, MITM, dirbuster, SMB enumeration and the auto-attack '
-          + 'chain — becomes available against anything the radio or the subnet can reach, with no '
-          + 'allowlist to stop it.' + '\n\n'
-          + 'By continuing you are stating that every reachable target is your own equipment, or is '
-          + 'covered by authorization you already hold. That statement is recorded with the '
-          + 'engagement and every report generated from it says plainly that no allowlist was in '
-          + 'force.' + '\n\n'
-          + 'Every gated command is still written to the audit trail. If you are working on someone '
-          + "else's network, cancel and define the engagement properly instead."
-        }
-        confirmLabel="I OWN OR AM AUTHORIZED FOR EVERYTHING IN RANGE"
-        variant="warning"
-        onConfirm={handleLabEngagement}
-        onCancel={() => setConfirmLabScope(false)}
-      />
-
-      <ConfirmModal
-        isOpen={confirmDeleteScope !== null}
-        title="DELETE ENGAGEMENT"
-        message={
-          confirmDeleteScope
-            ? `Delete "${confirmDeleteScope.engagement_name}" and its targets? ${confirmDeleteScope.is_active === 1
-              ? 'It is the ACTIVE engagement — deleting it leaves the engine with no scope, so every offensive module will be blocked until another one is activated. '
-              : ''}The audit rows it produced are kept.`
-            : ''
-        }
-        confirmLabel="DELETE"
-        variant="danger"
-        onConfirm={() => {
-          const target = confirmDeleteScope;
-          if (!target) return;
-          runScopeAction(`Engagement "${target.engagement_name}" deleted`, async () => {
-            await deleteScope(target.id);
-            if (inspectedScopeId === target.id) {
-              setInspectedScopeId(null);
-              setInspectedTargets([]);
-            }
-          });
-        }}
-        onCancel={() => setConfirmDeleteScope(null)}
-      />
     </div>
   );
 }

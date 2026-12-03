@@ -40,7 +40,7 @@ const PORT = 9223;
 
 /** What gets exercised, and which directive each one depends on. */
 const CHECKS = [
-  { path: '/', label: 'Dashboard + map', directives: ['img-src (tiles)', 'worker-src blob: (MapLibre)'] },
+  { path: '/', label: 'Dashboard + map', directives: ['img-src (tiles)', 'worker-src (MapLibre worker, same-origin since v6)'] },
   { path: '/intrusion', label: 'Intrusion', directives: ['connect-src ipc:'] },
   { path: '/decryptor', label: 'Decryptor', directives: ['connect-src ipc:'] },
   { path: '/reports', label: 'Reports', directives: ['img-src data: (PDF canvas)'] },

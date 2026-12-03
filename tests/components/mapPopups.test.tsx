@@ -24,11 +24,12 @@
  * jsdom and is not claimed here.
  */
 import { describe, expect, test, beforeEach } from 'vitest';
-import { act, render } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 
 import { MapView } from '../../src/components/dashboard/MapView';
 import { useMissionStore } from '../../src/stores/missionStore';
-import { instances, popups, resetMapStub } from './stubs/maplibre-gl';
+import { instances, popups, markers, resetMapStub } from './stubs/maplibre-gl';
+import { useUIStore } from '../../src/stores/uiStore';
 import { whenInvoke } from './stubs/api-core';
 
 const AP = (over: Record<string, unknown> = {}) => ({
@@ -175,3 +176,86 @@ describe('what reaches the map at all', () => {
     expect(uncertainty?.features ?? []).toHaveLength(0);
   });
 });
+
+describe('updating the live map', () => {
+  test('a later batch sends a diff, and the map ends up holding every radio', () => {
+    /*
+      Every batch used to replace both sources whole. The second batch here
+      moves one radio and adds another: it must reach the map as a diff, and
+      what the map holds afterwards must be exactly what a full replacement
+      would have left -- a diff that dropped or duplicated a radio would be a
+      map that disagrees with the survey.
+    */
+    const first = AP({ bssid: 'AA:BB:CC:DD:EE:01', location_error_m: 40 });
+    const others = Array.from({ length: 8 }, (_, i) =>
+      AP({ bssid: `AA:BB:CC:DD:EE:1${i}`, longitude: 100.5018 + (i + 1) * 1e-3, location_error_m: 40 }));
+    useMissionStore.setState({ accessPoints: new Map([first, ...others].map(a => [String(a.bssid), a as any])) } as any);
+    render(<MapView />);
+    const map = instances[0];
+    act(() => { map.emit('load'); });
+    const diffsBefore = map.record.diffs ?? 0;
+
+    const moved = { ...first, latitude: 13.7570 };
+    const added = AP({ bssid: 'AA:BB:CC:DD:EE:99', longitude: 100.52 });
+    act(() => {
+      useMissionStore.setState({
+        accessPoints: new Map([moved, ...others, added].map(a => [String(a.bssid), a as any])),
+      } as any);
+    });
+
+    expect((map.record.diffs ?? 0) - diffsBefore).toBeGreaterThan(0);
+    const dots = map.record.data.get('aps-data').features;
+    expect(dots.map((f: any) => f.id).sort()).toEqual([moved, ...others, added].map(a => a.bssid).sort());
+    expect(dots.find((f: any) => f.id === first.bssid).geometry.coordinates[1]).toBe(13.7570);
+    const rings = map.record.data.get('ap-uncertainty').features.filter((f: any) => f.properties.kind === 'ring');
+    expect(new Set(rings.map((f: any) => f.id)).size).toBe(rings.length);
+  });
+});
+
+describe('SPREAD', () => {
+  /*
+    Radios heard from a spot the receiver never moved far enough from are grouped
+    into one counted marker, because their positions are all the receiver's own.
+    SPREAD fans each group out so every radio can be clicked -- as dashed dots on
+    a pixel ring, never at coordinates, since their positions are still unknown.
+  */
+  const unlocated = (i: number, over: Record<string, unknown> = {}) => AP({
+    bssid: `AA:BB:CC:DD:EE:0${i}`, ssid: `NET-${i}`, location_resolved: false,
+    latitude: 13.7563, longitude: 100.5018, ...over,
+  });
+
+  test('groups fan out into one clickable dot per radio, and fold back', () => {
+    const aps = [1, 2, 3, 4, 5].map(i => unlocated(i, i === 2 ? { encryption: 'OPEN' } : {}));
+    useMissionStore.setState({ accessPoints: new Map(aps.map(a => [String(a.bssid), a as any])) } as any);
+    useUIStore.setState({ selectedBssid: null } as any);
+    render(<MapView />);
+    act(() => { instances[0].emit('load'); });
+
+    const live = () => markers.filter(m => m.added && m.element);
+    expect(live().map(m => m.element!.textContent)).toContain('5');
+
+    fireEvent.click(screen.getByTestId('spread-toggle'));
+    const spread = live().find(m => m.element!.dataset.testid === 'spread-group');
+    expect(spread, 'the group was not spread').toBeTruthy();
+    const dots = [...spread!.element!.querySelectorAll('[data-bssid]')] as HTMLElement[];
+    expect(dots.map(d => d.dataset.bssid).sort()).toEqual(aps.map(a => a.bssid).sort());
+    // Dashed: a dot here is a radio, not a position.
+    expect(dots.every(d => d.className.includes('border-dashed'))).toBe(true);
+    expect(dots.find(d => d.dataset.bssid === 'AA:BB:CC:DD:EE:02')!.className).toContain('border-risk-critical');
+
+    act(() => { dots[0].click(); });
+    expect(useUIStore.getState().selectedBssid).toBe(dots[0].dataset.bssid);
+
+    fireEvent.click(screen.getByTestId('spread-toggle'));
+    expect(live().some(m => m.element!.dataset.testid === 'spread-group')).toBe(false);
+    expect(live().map(m => m.element!.textContent)).toContain('5');
+  });
+
+  test('with nothing unlocated there is nothing to spread, and no button', () => {
+    useMissionStore.setState({ accessPoints: new Map([['AA:BB:CC:DD:EE:01', AP() as any]]) } as any);
+    render(<MapView />);
+    act(() => { instances[0].emit('load'); });
+    expect(screen.queryByTestId('spread-toggle')).toBeNull();
+  });
+});
+

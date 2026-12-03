@@ -74,7 +74,7 @@ class PassiveAnalyzer:
         link, where ``stop_filter`` alone would never be evaluated.
         """
         try:
-            from scapy.all import sniff, ARP, DHCP, DNS, IP, Ether, DNSRR
+            from scapy.all import sniff, ARP, DHCP, DNS, IP, Ether
         except ImportError:
             self.ipc.emit("passive_error", {
                 "message": "Scapy not available. Install with: pip install scapy"
