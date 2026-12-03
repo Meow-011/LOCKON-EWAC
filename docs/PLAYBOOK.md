@@ -78,7 +78,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
    - `engine/scanner/wlan_join.py` writes a temporary `LOCKON-AUDIT-...` profile (connect manually), hands it to `netsh wlan add profile` through a file deleted at once, connects, and polls `netsh wlan show interfaces` until this SSID is associated and DHCP has answered. Emits `join_network_progress` (`profile` / `connecting` / `address`), then `join_network_completed` with `bssid_joined` and `bssid_matches` — Windows joins by SSID, so it may join another radio of the same network — or `join_network_error`.
    - Refused during a sweep or a passive capture, and for Enterprise, WEP, WPA1 and hidden networks, each with the reason. With no passphrase it reuses the profile Windows already saved for the SSID, creating nothing.
    - On a join that landed on this radio with an address, the drawer goes straight to LAN AUDIT. The page lists the `LOCKON-AUDIT-` profiles Windows still holds (`list_audit_profiles` → `audit_profiles`) with **FORGET** (`forget_network`, which deletes only that prefix).
-1. **Trigger (`IntrusionPage.tsx`)**: 
+1. **Trigger (`IntrusionPage.tsx`, `SweepConfigModal.tsx`)**: 
    - User clicks **"INITIATE SWEEP"**.
    - `startIntrusion` updates `intrusionStore` to an active state, generating a unique `SCAN-[timestamp]` Session ID.
    - IPC payload `{"cmd": "start_intrusion", "scan_mode": "QUICK"}` is sent.
@@ -101,7 +101,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
      - Updates query NVD **by CPE** (`virtualMatchString`) and keep only matches whose vendor and product are the ones asked about. A keyword search pulled a cPanel advisory into the Apache table and told a stock RHEL 7 host it was vulnerable to a mod_ssl flaw. What a pull could not establish — products that came back empty, result sets that hit the page cap — is recorded in the snapshot and named in `coverage_note`, because a product nobody could retrieve must not read as a product with nothing against it.
    - **Advisories that cannot be banner-matched (`OS_INFERRED_CVES` in `cve_db.py`)**: SMB and RDP publish no patch level, so EternalBlue (445) and BlueKeep (3389) can only be inferred from the OS fingerprint plus an open port. `annotate_host_inferences()` adds them **after** OS detection — the port scan does not yet know the OS, because the OS is derived from the ports it collects. Every one carries `inferred: true` and a `basis`, and the rule set reports them at **SUSPECTED, not LIKELY**: a patched host is indistinguishable from an unpatched one by this method. Severity is unchanged — the flaw is as serious as it is; only the confidence differs, which is why severity and confidence are separate fields.
      - This used to live in the frontend as `getPortIntel`, a private table of six CVE ids with its own severities and colours. Two of them could never reach the report, because the engine's matcher works from banner versions — so an operator saw "CVE-2019-0708 BlueKeep CRITICAL" on screen and the exported document said nothing about it. **There is no CVE knowledge in the frontend any more.**
-   - **Risk scoring in the UI comes from the same rule set as the report.** `IntrusionPage` calls `assessHost(toHostInput(host, [], false))` — the identical call the report makes — and colours borders, text and port badges from `severityStyle`. It used to run its own ladder with a fallback that scored by port number alone, where any of 445/21/23/3389/5900/**22** open made a host HIGH; `riskEngine` has no rule for port 22 at all, so an SSH-only host was HIGH on screen and absent from the report. That heuristic appeared in five places, including the `criticalNodes` figure persisted to `intel_reports`, and is gone from all of them.
+   - **Risk scoring in the UI comes from the same rule set as the report.** The LAN audit page (`src/components/intrusion/hostAssessment.ts`) calls `assessHost(toHostInput(host, false))` — the identical call the report makes — and colours borders, text and port badges from `severityStyle`. It used to run its own ladder with a fallback that scored by port number alone, where any of 445/21/23/3389/5900/**22** open made a host HIGH; `riskEngine` has no rule for port 22 at all, so an SSH-only host was HIGH on screen and absent from the report. That heuristic appeared in five places, including the `criticalNodes` figure persisted to `intel_reports`, and is gone from all of them.
 
 4. **Deep inspection, per host and per network.**
    The sweep tells you what answered. These say what is wrong with it, and each is
@@ -385,7 +385,7 @@ in `riskEngine.ts` on why this one rule lets the verdict scale severity as well 
 **Objective:** Interrogate port 445 using raw sockets to extract OS, Domain info, and test for EternalBlue/SMBv1 without authentication.
 
 ### Flow Sequence
-1. **Trigger (`IntrusionPage.tsx`)**:
+1. **Trigger (`src/components/intrusion/drawer/SmbEnumeration.tsx`)**:
    - User clicks **"SMB DEEP ENUMERATION"** on a host with port 445 open.
    - IPC payload `{"cmd": "start_smb_enum", "target_ip": "..."}` is sent.
    - **Frontend Guard**: A 15-second `setTimeout` is initialized to prevent UI locking. If the engine hangs on a heavily firewalled target, the UI gracefully aborts and resets state.
@@ -434,7 +434,7 @@ scanner.
 **Objective:** Automatically verify the existence of known vulnerabilities or misconfigurations on discovered open ports.
 
 ### Flow Sequence
-1. **Trigger (`IntrusionPage.tsx`)**:
+1. **Trigger (`src/components/intrusion/drawer/InspectionActions.tsx`)**:
    - User clicks **"ANALYZE VULNERABILITIES"** on a scanned host.
    - IPC payload `{"cmd": "start_vuln_scan", "target_ip": "...", "open_ports": [21, 80, 3306...]}` is sent.
 2. **Backend Execution (`engine/scanner/vuln_engine.py`)**:
@@ -457,7 +457,7 @@ scanner.
 1. **Dynamic Context Population (`intrusionDB.ts`)**:
    - Scans triggered via "Auto-detect" initialize their database record as `Auto-detecting...`.
    - Once the Rust backend resolves the active subnet and connected Wi-Fi SSID (e.g., `192.168.1.0/24 [Starbucks_WiFi]`), `updateSessionSubnet()` is called to dynamically rename the historical record in the background.
-2. **Tactical UI Rendering (`IntrusionPage.tsx`)**:
+2. **Tactical UI Rendering (`src/components/intrusion/ScanHistoryDrawer.tsx`)**:
    - **Zero-Node Dimming**: Sweeps that returned 0 hosts are visually deprioritized (`opacity-50 grayscale`) to draw the operator's eye towards successful reconnaissance data.
    - **Inline Accordions**: Clicking a session fetches the associated `intrusion_hosts` via `getSessionHosts()`. Instead of scrolling to a separate panel, the discovered nodes animate open inline directly beneath the session card using `framer-motion`.
    - **Quick Re-Scan**: A dedicated `RE-SCAN` button strips the SSID context, loads the original scan parameters (e.g., `DEEP` mode), and immediately primes the Sweep Configurator for re-engagement.
@@ -509,7 +509,7 @@ scanner.
 **Objective:** Audit the cryptographic posture of HTTPS services by inspecting certificate metadata, cipher suites, and protocol versions.
 
 ### Flow Sequence
-1. **Trigger (`IntrusionPage.tsx`)**: User clicks **"SSL/TLS SCAN"** on a host with port 443/8443 open.
+1. **Trigger (`src/components/intrusion/drawer/TlsInspection.tsx`)**: User clicks **"SSL/TLS SCAN"** on a host with port 443/8443 open.
 2. **Backend Execution (`engine/scanner/ssl_check.py`)**:
    - **Certificate Inspection**: Connects via `ssl.SSLContext` with `CERT_NONE` mode to retrieve the full certificate chain without validation.
    - Extracts: Common Name (CN), Subject Alternative Names (SANs), Issuer, Expiry Date, Protocol Version, Cipher Name & Bit Strength.
@@ -525,7 +525,7 @@ scanner.
 **Objective:** Map the network path to a target host with hop-by-hop latency and TTL analysis.
 
 ### Flow Sequence
-1. **Trigger (`IntrusionPage.tsx`)**: User clicks **"TRACEROUTE"** on a discovered host.
+1. **Trigger (`src/components/intrusion/drawer/InspectionActions.tsx`)**: User clicks **"TRACEROUTE"** on a discovered host.
 2. **Backend Execution (`engine/scanner/traceroute.py`)**:
    - Sends ICMP Echo Requests with incrementing TTL values (1 → 30).
    - Measures round-trip latency for each hop.
@@ -538,7 +538,7 @@ scanner.
 **Objective:** Discover 802.1Q VLAN tagging on the local network segment.
 
 ### Flow Sequence
-1. **Trigger (`IntrusionPage.tsx`)**: User clicks **"VLAN DETECT"** on a host.
+1. **Trigger (`src/components/intrusion/SegmentationPanel.tsx`)**: User clicks **"ANALYSE NETWORK SEGMENTATION"** above the host list.
 2. **Backend Execution (`engine/scanner/vlan_detect.py`)**:
    - Sends crafted 802.1Q tagged frames and analyzes responses.
    - Identifies VLAN IDs, trunk ports, and cross-segment access opportunities.

@@ -1,0 +1,184 @@
+/**
+ * The top of the LAN audit page: the ACTIVE / PASSIVE switch, which network and
+ * subnet the sweep is on, the temporary Wi-Fi profiles left to remove, and the
+ * sweep's own controls.
+ */
+import { motion } from 'framer-motion';
+import { forgetProfile } from '../../lib/joinNetwork';
+
+export type ViewMode = 'ACTIVE' | 'PASSIVE';
+
+function phaseText(progress: number) {
+  if (progress < 30) return 'PHASE 1: HOST DISCOVERY (ICMP/ARP PROBING)';
+  if (progress < 85) return 'PHASE 2: SERVICE ENUMERATION (PORT SCANNING)';
+  return 'PHASE 3: VULNERABILITY ASSESSMENT';
+}
+
+export function AuditHeader({
+  viewMode, onViewMode,
+  activeSsid, subnets, targetSubnet, activeSubnet, onSubnet,
+  sweepInterrupted, auditProfiles,
+  isActive, progress, hasHosts, saving,
+  onHistory, onArchive, onToggle,
+}: {
+  viewMode: ViewMode;
+  onViewMode: (m: ViewMode) => void;
+  activeSsid: string | null;
+  subnets: string[];
+  targetSubnet: string | null;
+  activeSubnet: string | null;
+  onSubnet: (subnet: string) => void;
+  sweepInterrupted: boolean;
+  auditProfiles: string[] | null;
+  isActive: boolean;
+  progress: number;
+  hasHosts: boolean;
+  saving: boolean;
+  onHistory: () => void;
+  onArchive: () => void;
+  onToggle: () => void;
+}) {
+  const modeButton = (mode: ViewMode, label: string) => (
+    <button
+      onClick={() => onViewMode(mode)}
+      className={`px-3 py-1 rounded text-xs font-tactical tracking-wider transition-colors border ${viewMode === mode ? 'bg-neon-500/20 text-neon-400 border-neon-500/50' : 'bg-transparent text-gray-500 border-space-500/30 hover:text-gray-300'}`}
+    >
+      {label}
+    </button>
+  );
+
+  return (
+    <div className="flex justify-between items-end mb-4">
+      <div>
+        <h2 className="text-2xl font-bold text-white text-tactical tracking-wider flex items-center gap-3">
+          <svg xmlns="http://www.w3.org/2000/svg" className="w-6 h-6 text-neon-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+          </svg>
+          LAN AUDIT
+        </h2>
+        <div className="flex gap-2 mt-2">
+          {modeButton('ACTIVE', 'ACTIVE RECON')}
+          {modeButton('PASSIVE', 'PASSIVE SIGINT')}
+        </div>
+        {viewMode === 'ACTIVE' && <p className="text-sm text-gray-500 font-mono mt-2">Deep scanning local subnet layers for active vulnerable nodes.</p>}
+
+        {/* Subnet Selector */}
+        {(subnets.length > 0 || targetSubnet || activeSsid) && (
+          <div className="flex flex-wrap items-center gap-2 mt-3">
+            {activeSsid && (
+              <div className="px-3 py-1 bg-neon-500/10 border border-neon-500/30 text-neon-400 rounded text-[10px] font-tactical flex items-center gap-2">
+                <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><circle cx="12" cy="20" r="1"></circle></svg>
+                {activeSsid}
+              </div>
+            )}
+            {activeSsid && (subnets.length > 0 || targetSubnet) && (
+              <div className="w-px h-4 bg-space-500/50 mx-1"></div>
+            )}
+            {(subnets.length > 0 ? subnets : targetSubnet ? [targetSubnet] : []).map(sub => (
+              <button
+                key={sub}
+                onClick={() => onSubnet(sub)}
+                className={`px-3 py-1 rounded text-[10px] font-mono tracking-wider transition-colors border ${activeSubnet === sub
+                  ? 'bg-neon-500/20 text-neon-400 border-neon-500/50'
+                  : 'bg-space-800 text-gray-400 border-space-500/30 hover:bg-space-700 hover:text-gray-200'
+                  }`}
+              >
+                {sub}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* A reload restarts the engine, which stops a running sweep. What it
+            had found is kept, and said to be partial. */}
+        {sweepInterrupted && !isActive && (
+          <p data-testid="sweep-interrupted" className="mt-2 text-[10px] font-mono text-risk-high leading-relaxed max-w-xl">
+            The last sweep was cut short by a reload: the hosts below are what it had found by then.
+            Start the sweep again for a complete result.
+          </p>
+        )}
+
+        {/* The profile CONNECT & AUDIT added stays in Windows until removed
+            here, set to connect manually. Removing it is the "afterwards"
+            the join promised; Windows then rejoins its usual network. Not
+            during a sweep: it would drop the network being swept. */}
+        {auditProfiles && auditProfiles.length > 0 && (
+          <div data-testid="audit-profiles" className="flex flex-wrap items-center gap-2 mt-2 text-[10px] font-mono">
+            <span className="text-gray-500">TEMPORARY WI-FI PROFILE{auditProfiles.length > 1 ? 'S' : ''}:</span>
+            {auditProfiles.map(name => (
+              <span key={name} className="flex items-center gap-1 px-2 py-0.5 rounded border border-risk-high/40 bg-risk-high/10 text-risk-high">
+                {name}
+                <button
+                  onClick={() => forgetProfile(name).catch(console.error)}
+                  disabled={isActive}
+                  title={isActive ? 'Stop the sweep first: removing the profile leaves the network.' : 'Remove this profile. Windows then rejoins its usual network.'}
+                  className="ml-1 font-tactical tracking-wider underline hover:text-white disabled:opacity-40 disabled:no-underline"
+                >
+                  FORGET
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="flex gap-4 items-center">
+        {isActive ? (
+          <div className="text-right mr-4">
+            <div className="text-[10px] font-mono text-neon-400 mb-1.5 flex items-center justify-end gap-2">
+              <span className="animate-pulse">{phaseText(progress)}</span>
+              <span className="text-white">[{progress.toFixed(0)}%]</span>
+            </div>
+            <div className="w-64 h-1.5 bg-space-800 rounded overflow-hidden relative border border-space-500/30">
+              <motion.div
+                className="absolute top-0 bottom-0 left-0 bg-neon-500"
+                initial={{ width: 0 }}
+                animate={{ width: `${progress}%` }}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="flex gap-3">
+            <button
+              onClick={onHistory}
+              className="px-4 py-2 rounded text-sm font-tactical uppercase tracking-wider transition-colors border flex items-center gap-2 bg-space-800 text-gray-300 border-space-500/30 hover:bg-space-700 hover:text-white"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+              SCAN HISTORY
+            </button>
+
+            {hasHosts && (
+              <button
+                onClick={onArchive}
+                disabled={saving}
+                className={`px-4 py-2 rounded text-sm font-tactical uppercase tracking-wider transition-colors border flex items-center gap-2 ${saving
+                  ? 'bg-risk-info/20 border-risk-info/50 text-risk-info cursor-default'
+                  : 'bg-space-800 border-space-500/30 text-gray-300 hover:bg-space-700 hover:text-white'
+                  }`}
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  {saving ? (
+                    <polyline points="20 6 9 17 4 12" />
+                  ) : (
+                    <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
+                  )}
+                </svg>
+                {saving ? 'ARCHIVED' : 'SAVE INTEL'}
+              </button>
+            )}
+          </div>
+        )}
+
+        <button
+          onClick={onToggle}
+          className={`px-6 py-2 rounded text-sm font-tactical uppercase tracking-wider transition-all shadow-lg ${isActive
+            ? 'bg-space-800 border border-neon-500 text-neon-400 hover:bg-space-700'
+            : 'bg-neon-600 border border-neon-400 text-white hover:bg-neon-500'
+            }`}
+        >
+          {isActive ? 'HALT SCAN' : 'INITIATE SWEEP'}
+        </button>
+      </div>
+    </div>
+  );
+}

@@ -177,7 +177,12 @@ describe('every deep-scan listener records an owner', () => {
     claimed at the *start* of a scan rather than only on completion — which was its own
     defect, hiding a running trace on a newly selected host for the length of the run.
   */
-  const source = readFileSync('src/pages/IntrusionPage.tsx', 'utf8');
+  // The listeners and the commands that claim an owner are in the hook; the gates are
+  // where each panel is drawn. Read together, since the question is about all of them.
+  const hook = readFileSync('src/components/intrusion/useInspections.ts', 'utf8');
+  const panels = ['drawer/HostDrawer.tsx', 'drawer/TlsInspection.tsx', 'drawer/SmbEnumeration.tsx']
+    .map(f => readFileSync(`src/components/intrusion/${f}`, 'utf8')).join(String.fromCharCode(10));
+  const source = hook + panels;
 
   test('all four kinds are recorded', () => {
     // 'ssl' joined the other four when the TLS panel was wired up. It is in this
@@ -191,7 +196,7 @@ describe('every deep-scan listener records an owner', () => {
 
   test('each panel is gated on ownership', () => {
     for (const kind of ['vuln', 'smb', 'traceroute', 'ssl']) {
-      expect(source).toContain(`ownsResult('${kind}', selectedHost.ip)`);
+      expect(panels).toContain(`ownsResult('${kind}', selectedHost.ip)`);
     }
   });
 
@@ -199,8 +204,8 @@ describe('every deep-scan listener records an owner', () => {
     // `resultOwner.traceroute` was written only by `traceroute_completed`, so tracing a
     // newly selected host hid the ROUTE TRACE panel — spinner, streaming hops and all —
     // for the whole run, because the owner was still the previous host.
-    const beforeStart = source.indexOf("setResultOwner(prev => ({ ...prev, traceroute: selectedHost.ip }))");
-    const startCall = source.indexOf("engineIPC.send('start_traceroute'");
+    const beforeStart = hook.indexOf("setResultOwner(prev => ({ ...prev, traceroute: ip }))");
+    const startCall = hook.indexOf("engineIPC.send('start_traceroute'");
     expect(beforeStart).toBeGreaterThan(-1);
     expect(beforeStart).toBeLessThan(startCall);
   });
@@ -209,6 +214,6 @@ describe('every deep-scan listener records an owner', () => {
     // `ownsResult` returns true when no owner was recorded. A result from an engine that
     // sent no subject, or from a build before this existed, is shown rather than hidden:
     // withholding a real finding is the worse of the two failures.
-    expect(source).toContain('if (!owner || !ip) return true;');
+    expect(hook).toContain('if (!owner || !ip) return true;');
   });
 });

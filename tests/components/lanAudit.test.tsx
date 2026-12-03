@@ -1,0 +1,314 @@
+/**
+ * The LAN audit page end to end: starting a sweep, the per-host checks that had
+ * no test of their own (web exposure, traceroute, the vulnerability scan),
+ * SAVE INTEL, the node report and the scan history.
+ *
+ *     npm run test:components
+ *
+ * Written against the single 2,700-line page before it was split into
+ * components, so the split had something to answer to other than "it still
+ * compiles". Every assertion is about what the operator sees or what reaches the
+ * engine or the archive -- nothing here knows which file renders what.
+ */
+import { describe, expect, test, beforeEach, vi } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+
+import { IntrusionPage } from '../../src/pages/IntrusionPage';
+import { engineIPC } from '../../src/lib/ipc';
+import { useIntrusionStore } from '../../src/stores/intrusionStore';
+import { useReportStore } from '../../src/stores/reportStore';
+import { whenSql, resetSqlStub } from './stubs/plugin-sql';
+
+function emit(event: string, data: Record<string, unknown>) {
+  const listeners = (engineIPC as unknown as {
+    listeners: Map<string, ((m: unknown) => void)[]>;
+  }).listeners;
+  for (const h of [...(listeners.get(event) ?? [])]) h({ event, data, ts: 'test' });
+}
+
+const WEB = '10.0.0.80';
+const SMB = '10.0.0.45';
+
+function host(ip: string, ports: [number, string][]) {
+  return {
+    ip, hostname: `host-${ip}`, mac: null, vendor: null, os: 'Linux',
+    open_ports: ports.map(([port, service]) => ({ port, service, banner: null })),
+    status: 'up' as const,
+  };
+}
+
+let sent: { cmd: string; args: any }[];
+let stored: any[];
+
+function renderPage(sessions: Record<string, unknown>[] = []) {
+  whenSql({ match: 'journal_mode', rows: [{ journal_mode: 'wal' }] });
+  whenSql({ match: 'FROM scan_sessions', rows: sessions });
+  whenSql({ match: 'scan_sessions', rows: [] });
+  whenSql({ match: 'FROM intrusion_ports', rows: [] });
+  whenSql({ match: 'FROM intrusion_hosts', rows: [] });
+  whenSql({ match: 'intel_reports', rows: [] });
+  (engineIPC as unknown as { send: unknown }).send = async (cmd: string, args?: unknown) => {
+    sent.push({ cmd, args });
+  };
+  return render(<IntrusionPage />);
+}
+
+async function openHost(ip: string) {
+  const address = await screen.findByText(ip);
+  let node: HTMLElement | null = address;
+  let button: HTMLButtonElement | undefined;
+  while (node && !button) {
+    button = [...node.querySelectorAll('button')]
+      .find(b => /analyze node/i.test(b.textContent ?? '')) as HTMLButtonElement | undefined;
+    node = node.parentElement;
+  }
+  await userEvent.click(button!);
+}
+
+async function openActions() {
+  await userEvent.click(await screen.findByRole('button', { name: /INSPECTION & ACTIONS/i }));
+}
+
+beforeEach(() => {
+  resetSqlStub();
+  sent = [];
+  stored = [];
+  useReportStore.setState({ addReport: async (r: any) => { stored.push(r); } } as any);
+  useIntrusionStore.setState({
+    hosts: {
+      [WEB]: host(WEB, [[80, 'http']]),
+      [SMB]: host(SMB, [[445, 'smb']]),
+    },
+    targetSubnet: '10.0.0.0/24',
+    currentSessionId: 'S-LAN',
+    isActive: false,
+  });
+});
+
+describe('starting a sweep', () => {
+  test('DEEP with the default-credential check sends both, and only DEEP can', async () => {
+    renderPage();
+    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+    expect(screen.queryByTestId('default-creds-toggle')).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: /DEEP SCAN/i }));
+    await userEvent.click(screen.getByTestId('default-creds-toggle'));
+    await userEvent.click(screen.getByRole('button', { name: /START SWEEP/i }));
+
+    await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
+    const start = sent.find(s => s.cmd === 'start_intrusion')!;
+    expect(start.args.scan_mode).toBe('DEEP');
+    expect(start.args.check_default_credentials).toBe(true);
+    expect(start.args.session_id).toMatch(/^SCAN-/);
+  });
+
+  test('switching back to QUICK does not carry the credential check with it', async () => {
+    renderPage();
+    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+    await userEvent.click(screen.getByRole('button', { name: /DEEP SCAN/i }));
+    await userEvent.click(screen.getByTestId('default-creds-toggle'));
+    await userEvent.click(screen.getByRole('button', { name: /QUICK SWEEP/i }));
+    await userEvent.click(screen.getByRole('button', { name: /START SWEEP/i }));
+
+    await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
+    expect(sent.find(s => s.cmd === 'start_intrusion')!.args.check_default_credentials).toBe(false);
+  });
+
+  test('a new sweep drops the previous sweep\'s inspection results', async () => {
+    renderPage();
+    emit('vuln_scan_completed', {
+      target: WEB, findings: [{ vuln: 'Exposed admin panel', severity: 'HIGH', description: 'x', port: 80, cve: 'N/A' }],
+    });
+    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+    await userEvent.click(screen.getByRole('button', { name: /START SWEEP/i }));
+    // The sweep is running; stop it so the host list is back.
+    useIntrusionStore.setState({ isActive: false });
+    await openHost(WEB);
+    expect(screen.queryByText(/Exposed admin panel/)).toBeNull();
+  });
+});
+
+describe('the web exposure check', () => {
+  test('is offered per web port, asks for that port, and reports an incomplete run as incomplete', async () => {
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    await userEvent.click(screen.getByRole('button', { name: /CHECK WEB EXPOSURE — PORT 80/i }));
+    expect(sent).toContainEqual({ cmd: 'start_web_exposure', args: { target_ip: WEB, port: 80 } });
+
+    emit('web_exposure_started', { target: WEB, port: 80 });
+    expect(await screen.findByText(/CHECKING PORT 80/)).toBeTruthy();
+
+    emit('web_exposure_completed', {
+      target: WEB, port: 80, complete: false, paths_attempted: 12, paths_answered: 9,
+      findings: [{ path: '/.git/HEAD', severity: 'HIGH', evidence: 'ref: refs/heads/main', remediation: 'Block it.' }],
+    });
+    const panel = screen.getByTestId('web-exposure-80');
+    expect(await within(panel).findByText(/1 EXPOSED FILE\(S\)/)).toBeTruthy();
+    expect(within(panel).getByText(/9\/12 PATHS ANSWERED/)).toBeTruthy();
+    expect(within(panel).getByText('/.git/HEAD')).toBeTruthy();
+    expect(within(panel).getByText(/Incomplete: absence of a finding/)).toBeTruthy();
+    expect(within(panel).getByRole('button', { name: /RE-CHECK WEB EXPOSURE/i })).toBeTruthy();
+  });
+
+  test('is not offered on a host with no web port', async () => {
+    renderPage();
+    await openHost(SMB);
+    await openActions();
+    expect(screen.queryByRole('button', { name: /WEB EXPOSURE/i })).toBeNull();
+    expect(screen.getByRole('button', { name: /SMB DEEP ENUMERATION/i })).toBeTruthy();
+  });
+});
+
+describe('the route trace', () => {
+  test('streams hops, then the analysis, under the host that was traced', async () => {
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    await userEvent.click(screen.getByRole('button', { name: /^TRACE ROUTE$/i }));
+    expect(sent).toContainEqual({ cmd: 'start_traceroute', args: { target_ip: WEB } });
+    expect(await screen.findByText(/TRACING\.\.\./)).toBeTruthy();
+
+    emit('traceroute_hop', { hop: 1, ip: '10.0.0.1', avg_rtt: 2 });
+    emit('traceroute_hop', { hop: 2, ip: WEB, avg_rtt: 3, is_target: true });
+    emit('traceroute_completed', { target: WEB, ok: true, analysis: [{ type: 'nat', message: 'NAT boundary at hop 1' }] });
+
+    expect(await screen.findByText('2 HOPS')).toBeTruthy();
+    expect(screen.getByText(/NAT boundary at hop 1/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /TRACE AGAIN \(2 HOPS\)/i })).toBeTruthy();
+  });
+
+  test('a trace that did not run goes back to idle and says why', async () => {
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    await userEvent.click(screen.getByRole('button', { name: /^TRACE ROUTE$/i }));
+    emit('traceroute_completed', { target: WEB, ok: false, error: 'tracert not found' });
+    expect(await screen.findByText(/Traceroute did not run: tracert not found/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^TRACE ROUTE$/i })).toBeTruthy();
+  });
+
+  test('clicking while it runs stops it', async () => {
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    await userEvent.click(screen.getByRole('button', { name: /^TRACE ROUTE$/i }));
+    await userEvent.click(screen.getByRole('button', { name: /CLICK TO STOP/i }));
+    expect(sent.map(s => s.cmd)).toContain('stop_traceroute');
+  });
+});
+
+describe('the vulnerability scan', () => {
+  test('sends the open ports, and an engine refusal is not shown as a clean result', async () => {
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    await userEvent.click(screen.getByRole('button', { name: /ANALYZE VULNERABILITIES/i }));
+    expect(sent).toContainEqual({ cmd: 'start_vuln_scan', args: { target_ip: WEB, open_ports: [80] } });
+
+    emit('vuln_scan_completed', { target: WEB, findings: [], error: 'policy refused' });
+    expect(await screen.findByText(/Vulnerability scan did not run: policy refused/)).toBeTruthy();
+    expect(screen.queryByText(/NO FINDING FROM THE CHECKS THAT RAN/)).toBeNull();
+    expect(screen.getByRole('button', { name: /ANALYZE VULNERABILITIES/i })).toBeTruthy();
+  });
+
+  test('an empty result names the ports it checked and the ones it could not', async () => {
+    renderPage();
+    await openHost(WEB);
+    emit('vuln_scan_completed', { target: WEB, findings: [], ports_examined: [80], ports_without_a_check: [8081] });
+    expect(await screen.findByText(/NO FINDING FROM THE CHECKS THAT RAN/)).toBeTruthy();
+    expect(screen.getByText(/were open but not examined|was open but not examined/)).toBeTruthy();
+  });
+});
+
+describe('archiving', () => {
+  test('SAVE INTEL freezes the inspection results into the archive', async () => {
+    renderPage();
+    emit('vuln_scan_completed', {
+      target: WEB, findings: [{ vuln: 'Exposed admin panel', severity: 'HIGH', description: 'x', port: 80, cve: 'N/A' }],
+      ports_examined: [80],
+    });
+    emit('web_exposure_started', { target: WEB, port: 80 });
+    emit('web_exposure_completed', { target: WEB, port: 80, complete: true, findings: [] });
+    emit('smb_enum_completed', { target: SMB, smbv1_enabled: false, shares: [] });
+
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    const r = stored[0];
+    expect(r.type).toBe('INTRUSION');
+    expect(r.targetName).toBe('10.0.0.0/24');
+    expect(r.summary.totalNodes).toBe(2);
+    expect(r.rawData.sessionId).toBe('S-LAN');
+    const obs = r.rawData.serviceObservations;
+    expect(obs.find((o: any) => o.target === WEB && o.findings?.[0]?.vuln === 'Exposed admin panel')).toBeTruthy();
+    expect(obs.find((o: any) => o.source === 'web_exposure' && o.port === 80 && o.complete === true)).toBeTruthy();
+    expect(r.rawData.smbEnum.target).toBe(SMB);
+  });
+
+  test('a failed archive says nothing was stored', async () => {
+    useReportStore.setState({ addReport: async () => { throw new Error('SQLITE_BUSY'); } } as any);
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    expect(await screen.findByText(/ARCHIVE FAILED: this sweep was NOT stored \(SQLITE_BUSY\)/)).toBeTruthy();
+  });
+
+  test('a node report is stored for that host alone', async () => {
+    renderPage();
+    await openHost(SMB);
+    await openActions();
+    await userEvent.click(screen.getByRole('button', { name: /EXPORT NODE REPORT/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    expect(stored[0].id).toMatch(/^NODE-10-0-0-45-/);
+    expect(stored[0].rawData.hosts.map((h: any) => h.ip)).toEqual([SMB]);
+    expect(await screen.findByText(/Node Report exported to Archives!/)).toBeTruthy();
+  });
+});
+
+describe('the scan history', () => {
+  const SESSIONS = [
+    { id: 'S1', subnet: '192.168.1.0/24 [HomeNet]', scan_mode: 'DEEP', started_at: '2026-12-01T10:00:00Z', completed_at: '2026-12-01T10:05:00Z', host_count: 7 },
+    { id: 'S2', subnet: '10.9.0.0/24', scan_mode: 'QUICK', started_at: '2026-11-30T10:00:00Z', completed_at: null, host_count: 0 },
+  ];
+
+  test('lists the sessions, filters them, and RE-SCAN opens the configurator on that mode', async () => {
+    renderPage(SESSIONS);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    expect(await screen.findByText('2 sessions recorded')).toBeTruthy();
+    expect(screen.getByText('192.168.1.0/24 [HomeNet]')).toBeTruthy();
+
+    await userEvent.type(screen.getByPlaceholderText(/Filter by subnet/), 'homenet');
+    expect(screen.queryByText('10.9.0.0/24')).toBeNull();
+
+    await userEvent.click(screen.getByRole('button', { name: /RE-SCAN/i }));
+    expect(await screen.findByText('SWEEP CONFIGURATOR')).toBeTruthy();
+    // DEEP is the selected card: it is the only one offering the credential check.
+    expect(screen.getByTestId('default-creds-toggle')).toBeTruthy();
+  });
+
+  test('with nothing recorded it offers a sweep instead', async () => {
+    renderPage([]);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    expect(await screen.findByText(/Archive Empty/i)).toBeTruthy();
+  });
+});
+
+describe('the host list', () => {
+  test('filters by search and by the rule set, and counts what is shown', async () => {
+    renderPage();
+    expect(await screen.findByText('2 Nodes')).toBeTruthy();
+    await userEvent.type(screen.getByPlaceholderText(/Search IP/), 'smb');
+    expect(screen.getByText('1 Nodes')).toBeTruthy();
+    // The card that no longer matches animates out, so it is gone after a moment.
+    await waitFor(() => expect(screen.queryByText(WEB)).toBeNull());
+  });
+
+  test('a host is drawn with the icon its OS string names', async () => {
+    useIntrusionStore.setState({ hosts: { [WEB]: { ...host(WEB, [[80, 'http']]), os: 'Smart Speaker (Sonos)' } } });
+    renderPage();
+    const icon = await screen.findByAltText('Speaker');
+    expect(icon.getAttribute('src')).toBe('/icons/devices/Speaker.svg');
+  });
+});
+
+vi.setConfig({ testTimeout: 15000 });

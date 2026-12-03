@@ -1,0 +1,131 @@
+/**
+ * The archive records the LAN audit writes: a whole sweep (SAVE INTEL) and a
+ * single host (EXPORT NODE REPORT).
+ *
+ * Built here rather than inline in the page so what goes into an archive can be
+ * read in one place. The PDF derives every finding from these blobs, not from
+ * the `findings` table, so anything the operator saw on screen and that is not
+ * frozen in here is something the report cannot raise.
+ */
+import { assessHost, SEVERITY_ORDER } from '../riskEngine';
+import { toHostInput, worstOf } from './archive';
+import type { DiscoveredHost, SweepScope } from '../../stores/intrusionStore';
+import type { WebExposureRun, VulnByTarget } from '../../stores/auditResultsStore';
+
+export interface SweepInspections {
+  vulnByTarget: Record<string, VulnByTarget>;
+  webExposure: Record<string, WebExposureRun>;
+  smbFindings: any | null;
+  tlsReport: any | null;
+  vlanReport: any | null;
+  vlanError: string | null;
+  trace: { hops: any[]; analysis: any[]; target: string | null };
+}
+
+export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, inspections, now = Date.now() }: {
+  hosts: DiscoveredHost[];
+  targetSubnet: string | null;
+  sessionId: string | null;
+  sweepScopes: SweepScope[];
+  inspections: SweepInspections;
+  now?: number;
+}) {
+  const i = inspections;
+  return {
+    id: `INT-${now}-${Math.floor(Math.random() * 1000)}`,
+    type: 'INTRUSION' as const,
+    targetName: targetSubnet || 'UNKNOWN SUBNET',
+    timestamp: now,
+    summary: {
+      totalNodes: hosts.length,
+      /*
+        Counted through the rule set, not from a port list. This figure is
+        persisted to `intel_reports.critical_nodes` and shown in the archive
+        index, so a port-number heuristic here put a number in the database
+        that the report's own findings table would not reproduce.
+      */
+      criticalNodes: hosts
+        .filter(h => worstOf(assessHost(toHostInput(h, false))).severity === 'CRITICAL').length,
+    },
+    rawData: {
+      subnet: targetSubnet,
+      // So a retest baseline taken from this archive is scoped to this sweep.
+      sessionId,
+      hosts,
+      // Service-inspection results, frozen into the archive so the report can
+      // raise them. Web exposure results travel the same way, one entry per
+      // (host, port) checked, with their completeness.
+      serviceObservations: [
+        ...Object.entries(i.vulnByTarget).map(([target, v]) => ({ target, ...v })),
+        ...Object.values(i.webExposure)
+          .filter(w => w.state === 'DONE')
+          .map(w => ({
+            target: w.target, source: 'web_exposure', port: w.port, findings: w.findings,
+            complete: w.complete, caveat: w.caveat ?? null,
+          })),
+      ],
+      /*
+        The other deep-inspection results, frozen into the archive.
+
+        Persisting to the database is only half the journey — without these the
+        report still raises nothing for an SMBv1 host the operator watched
+        appear on screen.
+
+        Traceroute is carried as context rather than as observations: "NAT
+        boundary detected at hop 4" and "possible firewall" describe the path,
+        not a weakness in it, and routing them through the risk rule set would
+        pad the findings table with rows that are not findings.
+      */
+      smbEnum: i.smbFindings,
+      // The TLS inspection, frozen in alongside the rest. Without this the
+      // operator can watch an expired certificate appear on screen and then
+      // export a report that raises nothing for it.
+      //
+      // The error case is deliberately not archived. A TLS error means no
+      // measurement was taken, and an archive is a record of measurements; a
+      // report that listed a failed attempt among its results would invite it
+      // to be read as one.
+      tlsInspection: i.tlsReport,
+      // Segmentation, frozen in as context. Not routed through the risk rule
+      // set: everything here except gateway reachability is inferred from
+      // address ranges, and a findings count is a figure management acts on.
+      // The error case is not archived, for the same reason the TLS one is not.
+      segmentation: i.vlanError ? null : i.vlanReport,
+      traceroutePath: i.trace.analysis.length
+        ? { target: i.trace.target, hops: i.trace.hops, analysis: i.trace.analysis }
+        : null,
+      // How much of each subnet was actually probed. Without it the report can
+      // say "6 hosts found" but not "6 hosts found out of 253 addresses, 247 of
+      // which were never contacted", and those are very different statements to
+      // put in front of a manager.
+      sweepScopes,
+    },
+  };
+}
+
+export function nodeReport(host: DiscoveredHost, targetSubnet: string | null, now = Date.now()) {
+  return {
+    // `NODE-<ip>-<time>` collides on a double-click; `addReport` rejects the
+    // duplicate and the caller says so.
+    id: `NODE-${host.ip.replace(/\./g, '-')}-${now}`,
+    type: 'INTRUSION' as const,
+    targetName: `NODE: ${host.ip}`,
+    timestamp: now,
+    summary: {
+      totalNodes: 1,
+      /*
+        Asked of the rule set, not inferred from a port count.
+
+        This was `open_ports.length > 0 ? 1 : 0`, so a host whose only open port
+        is 22 was persisted to `intel_reports.critical_nodes` as 1 CRITICAL
+        while the report's own findings table listed none.
+      */
+      criticalNodes: SEVERITY_ORDER[worstOf(assessHost(toHostInput(host, false))).severity]
+        >= SEVERITY_ORDER.CRITICAL ? 1 : 0,
+    },
+    rawData: {
+      subnet: targetSubnet,
+      hosts: [host],
+    },
+  };
+}

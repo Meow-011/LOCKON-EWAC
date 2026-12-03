@@ -1,0 +1,60 @@
+/** What the vulnerability scan found on this host, or what it could and could not check. */
+import { severityClasses } from '../../../lib/severityStyle';
+import type { VulnByTarget } from '../../../stores/auditResultsStore';
+
+export function VulnScanResults({ findings, scan }: { findings: any[]; scan: VulnByTarget | undefined }) {
+  if (findings.length > 0) {
+    return (
+      <div className="space-y-4 mt-4">
+        <h4 className="text-[10px] font-tactical text-gray-500 tracking-wider flex items-center justify-between">
+          <span>VULNERABILITY SCAN FINDINGS</span>
+          <span className="text-gray-600 border border-gray-600/30 px-1.5 py-0.5 rounded text-[8px]">{findings.length} FOUND</span>
+        </h4>
+        {findings.map((f, i) => (
+          <div key={i} className={`bg-space-950/30 border rounded-lg p-4 ${severityClasses(f.severity).border} ${severityClasses(f.severity).text}`}>
+            <div className="flex items-start justify-between gap-2">
+              <h4 className="text-[10px] font-tactical tracking-wider mb-2">{f.vuln}</h4>
+              <span className={`text-[9px] font-tactical px-1.5 py-0.5 rounded border shrink-0 ${
+                severityClasses(f.severity).border + ' ' + severityClasses(f.severity).bg
+              }`}>{f.severity}</span>
+            </div>
+            <div className="text-xs font-mono text-gray-300">{f.description}</div>
+            <div className="text-[10px] font-mono text-gray-500 mt-2">PORT: {f.port} {f.cve !== 'N/A' && `| ${f.cve}`}</div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  /*
+    This used to be a green tick reading "NO VULNERABILITIES
+    DETECTED — All active checks passed. No exposed secrets, weak
+    services, or misconfigurations found on this target."
+    `vuln_engine.py` sends the opposite alongside those findings:
+    only a listed set of ports has a check behind it, a check
+    that could not reach its service is indistinguishable from
+    one that found nothing, and "an empty result is not a clean
+    bill of health". All of it was discarded at this boundary.
+  */
+  // `scan` is the full payload for this host, kept for exactly this.
+  const examined = scan?.ports_examined ?? [];
+  const unchecked = scan?.ports_without_a_check ?? [];
+  return (
+    <div className="mt-4 p-4 rounded-lg border border-amber-400/30 bg-amber-400/5">
+      <div className="flex items-start gap-3">
+        <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        <div className="min-w-0">
+          <div className="text-xs font-tactical text-amber-300 tracking-wider">NO FINDING FROM THE CHECKS THAT RAN</div>
+          <div className="text-[10px] font-mono text-gray-400 mt-1 leading-relaxed">
+            {examined.length > 0
+              ? <>Checked port{examined.length === 1 ? '' : 's'} <span className="text-gray-200">{examined.join(', ')}</span>. </>
+              : <>No port on this host has a check behind it. </>}
+            {unchecked.length > 0 && (
+              <>Port{unchecked.length === 1 ? '' : 's'} <span className="text-amber-200">{unchecked.join(', ')}</span> {unchecked.length === 1 ? 'was' : 'were'} open but not examined. </>
+            )}
+            {scan?.caveat ?? 'A check that could not reach its service looks the same here as one that found nothing. This is not a clean bill of health.'}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
