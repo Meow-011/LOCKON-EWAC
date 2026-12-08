@@ -81,17 +81,57 @@ class DefaultCredentialMixin:
         return None
 
     def _try_ftp_creds(self, ip, port):
-        """Test FTP default credentials."""
-        from ftplib import FTP
-        for user, pwd in self.DEFAULT_CREDS:
+        """
+        Test FTP default credentials.
+
+        As with `_try_http_creds`, a credential is only demonstrated if the server
+        refuses a login it should refuse and accepts this one.
+
+        `ftplib.login` succeeds whenever the server answers 230, and some servers
+        answer 230 to any USER, or accept any password. This took the first pair
+        in DEFAULT_CREDS as recovered, and the rule set then reported "accepted
+        the factory default login ... demonstrated access" at CRITICAL/CONFIRMED
+        about a server that would have let anyone in with anything.
+
+        So a random account that cannot exist is tried first. Only if the server
+        refuses it (a 5xx reply) are the factory pairs tried. If it accepts it,
+        the server has no meaningful login at all -- which the anonymous-FTP check
+        reports as what it is, unauthenticated access -- and nothing here is a
+        factory credential. If the baseline cannot be established (the connection
+        fails, the server answers oddly) the result is None, not a guess.
+        """
+        import secrets
+        from ftplib import FTP, error_perm
+
+        def _login(user, pwd):
+            """True if accepted, False if refused with a 5xx, None for anything else."""
+            ftp = FTP()
             try:
-                ftp = FTP()
                 ftp.connect(ip, port, timeout=2)
                 ftp.login(user=user, passwd=pwd)
-                ftp.quit()
-                return {"username": user, "password": pwd}
+                accepted = True
+            except error_perm:
+                accepted = False
             except Exception:
-                continue
+                accepted = None
+            finally:
+                # Closing is tidiness; it cannot change the answer above.
+                try:
+                    ftp.quit()
+                except Exception:
+                    try:
+                        ftp.close()
+                    except Exception:
+                        pass
+            return accepted
+
+        baseline_user = "ewac-" + secrets.token_hex(6)
+        if _login(baseline_user, secrets.token_urlsafe(12)) is not False:
+            return None
+
+        for user, pwd in self.DEFAULT_CREDS:
+            if _login(user, pwd) is True:
+                return {"username": user, "password": pwd}
         return None
 
     def _try_http_creds(self, ip, port):

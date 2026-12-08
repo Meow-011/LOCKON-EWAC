@@ -8,7 +8,9 @@
 //! one transaction, against the same pool the plugin opened.
 //!
 //! It confers nothing the renderer did not already have: it holds
-//! `sql:allow-execute`, which runs arbitrary SQL one statement at a time.
+//! `sql:allow-execute`, which runs arbitrary SQL one statement at a time. These
+//! statements run on the same pool, so the same guard applies to them
+//! (src/sql_guard.rs: no ATTACH, no VACUUM INTO).
 
 use serde::Deserialize;
 use serde_json::Value as JsonValue;

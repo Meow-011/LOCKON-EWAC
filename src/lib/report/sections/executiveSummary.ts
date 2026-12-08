@@ -12,8 +12,10 @@ import { ascii, isWirelessReport } from '../archive';
 import { SEVERITY_ORDER, type Severity } from '../../riskEngine';
 import { SEVERITY_RGB } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
+import { keyFindingLines } from '../keyFindings';
+import { showDbTime } from '../../time';
 import type { ReportData } from '../assemble';
-import type { PdfLayout } from '../layout';
+import { truncateToWidth, type PdfLayout } from '../layout';
 
 export interface ExecutiveSummaryOptions {
   /** The document's own identifier, as the cover prints it. */
@@ -53,7 +55,7 @@ export function renderExecutiveSummary(
       doc.setTextColor(50, 50, 50);
       const execText = isMulti
         ? `This document serves as a Comprehensive Intelligence Report, consolidating data from ${reportsArray.length} independent reconnaissance operations conducted by the LOCKON Early Warning And Control (EWAC) system. The primary objective of these automated sweeps was to passively and actively map the external and internal attack surfaces, identify misconfigurations, and highlight critical vulnerabilities across multiple operational domains.\n\nThe findings detailed below are intended for authorized security personnel to facilitate immediate risk assessment, patch management, and infrastructure hardening. Data within this report must be handled in accordance with strict confidentiality protocols.`
-        : `This Tactical Intelligence Report details the findings of an automated ${isWirelessReport(reportsArray[0]) ? 'wireless network reconnaissance (WLAN)' : 'local network intrusion sweep (LAN)'} executed by the LOCKON Early Warning And Control (EWAC) system against the designated target: ${reportsArray[0].targetName}.\n\nThe objective of this operation was to assess the security posture of the target environment, identify exposed assets, and detect potential vulnerabilities. The telemetry and analysis provided below are intended for authorized personnel to guide immediate remediation efforts.`;
+        : `This Tactical Intelligence Report details the findings of an automated ${isWirelessReport(reportsArray[0]) ? 'wireless network reconnaissance (WLAN)' : 'local network intrusion sweep (LAN)'} executed by the LOCKON Early Warning And Control (EWAC) system against the designated target: ${ascii(reportsArray[0].targetName)}.\n\nThe objective of this operation was to assess the security posture of the target environment, identify exposed assets, and detect potential vulnerabilities. The telemetry and analysis provided below are intended for authorized personnel to guide immediate remediation efforts.`;
       const splitText = doc.splitTextToSize(execText, 180);
       let currentY = 40;
       doc.text(splitText, 14, currentY);
@@ -72,12 +74,16 @@ export function renderExecutiveSummary(
       if (isMulti) {
         autoTable(doc, {
           startY: currentY,
+          // The document's margins, not autotable's default 14.1 mm: the Source
+          // column ended at 195.9 mm on a page whose content stops at 194.
+          margin: TABLE_MARGIN,
           head: [['#', 'Archive id', 'Operation', 'Recorded', 'Source']],
           body: reportsArray.map((r, i) => [
             String(i + 1),
             ascii(r.id),
             ascii(r.targetName),
-            new Date(r.timestamp).toLocaleString(),
+            // The cover's clock: local, Gregorian, zone named.
+            showDbTime(r.timestamp, { zone: true, fallback: 'not recorded' }),
             r.origin === 'IMPORTED' ? 'IMPORTED FILE' : (r.simulated ? 'SIMULATOR' : 'live hardware'),
           ]),
           theme: 'grid',
@@ -103,8 +109,10 @@ export function renderExecutiveSummary(
 
       // ── Simulated-data statement, in the summary a manager actually reads ──
       if (anySimulated) {
-        const simNames = simulatedReports.map(r => r.targetName).join(', ');
-        const fieldNames = fieldReports.map(r => r.targetName).join(', ');
+        // Through `ascii()`: one character outside the font's set made jsPDF
+        // re-encode the whole sentence as UTF-16, not just the name.
+        const simNames = simulatedReports.map(r => ascii(r.targetName)).join(', ');
+        const fieldNames = fieldReports.map(r => ascii(r.targetName)).join(', ');
         const simSentence = allSimulated
           ? `DATA PROVENANCE - SIMULATED: ${isMulti ? 'All ' + reportsArray.length + ' operations in this report' : 'This operation'} (${simNames}) ${isMulti ? 'were' : 'was'} produced by the LOCKON hardware simulator, not by a live radio or a live network interface. The findings below are NOT field-verified: they demonstrate what the toolchain reports, and must not be cited as evidence that the named targets are exposed. Re-run against live hardware before any remediation decision is taken on this basis.`
           : `DATA PROVENANCE - MIXED: ${simulatedReports.length} of the ${reportsArray.length} operations consolidated here came from the LOCKON hardware simulator and are NOT field-verified - namely: ${simNames}. The remaining ${fieldReports.length} operation(s) were captured from live hardware: ${fieldNames}. Findings attributed to the simulated operations must not be cited as evidence of real-world exposure.`;
@@ -155,21 +163,30 @@ export function renderExecutiveSummary(
         doc.setTextColor(50, 50, 50);
         reportsArray.forEach((r, idx) => {
           currentY = fit(currentY, 6);
-          const label = `[${idx + 1}] ${r.targetName} (${isWirelessReport(r) ? 'WLAN' : 'LAN'})`;
+          const tag = r.simulated ? '[SIMULATED - NOT FIELD-VERIFIED]' : '[FIELD DATA]';
+          doc.setFont('helvetica', 'bold');
           doc.setFontSize(10);
+          const tagWidth = doc.getTextWidth(tag);
           doc.setTextColor(50, 50, 50);
           doc.setFont('helvetica', 'normal');
+          // The name is cut, not the provenance tag after it: the tag is the
+          // part of this line a reader must not lose.
+          const suffix = ` (${isWirelessReport(r) ? 'WLAN' : 'LAN'})`;
+          const name = truncateToWidth(
+            doc, `[${idx + 1}] ${ascii(r.targetName)}`,
+            geometry(doc).right - 18 - tagWidth - 3 - doc.getTextWidth(suffix),
+          );
+          const label = `${name}${suffix}`;
           doc.text(label, 18, currentY);
 
           const tagX = 18 + doc.getTextWidth(label) + 3;
           doc.setFont('helvetica', 'bold');
           if (r.simulated) {
             doc.setTextColor(161, 98, 7);
-            doc.text('[SIMULATED - NOT FIELD-VERIFIED]', tagX, currentY);
           } else {
             doc.setTextColor(13, 148, 136);
-            doc.text('[FIELD DATA]', tagX, currentY);
           }
+          doc.text(tag, tagX, currentY);
           currentY += 5;
         });
         doc.setFont('helvetica', 'normal');
@@ -273,64 +290,53 @@ export function renderExecutiveSummary(
 
       // --- KEY CRITICAL FINDINGS ---
       // Driven off the rule set's own categories, so this list cannot say something
-      // the tables further down contradict.
-      const countByCategory = (category: string, atLeast: Severity = 'HIGH') =>
-        allFindings.filter(f => f.category === category && SEVERITY_ORDER[f.severity] >= SEVERITY_ORDER[atLeast]).length;
-
+      // the tables further down contradict -- and every category at HIGH or above
+      // gets a line, so it cannot be empty under a non-zero headline. See
+      // `keyFindings.ts`.
       if (hasCritical) {
-        const findings: string[] = [];
-        const encHigh = countByCategory('encryption');
-        const wpsHigh = countByCategory('wps');
-        const rogueAny = allFindings.filter(f => f.category === 'rogue_ap').length;
-        const cveHigh = countByCategory('service_cve');
-        const svcHigh = countByCategory('exposed_service');
-        if (encHigh > 0) {
-          findings.push(`\u2022 ${encHigh} access point(s) run encryption rated HIGH or CRITICAL by this rule set.`);
-        }
-        if (wpsHigh > 0) {
-          findings.push(`\u2022 ${wpsHigh} access point(s) advertise WPS without effective lockout, which yields the passphrase regardless of its strength.`);
-        }
-        if (rogueAny > 0) {
-          const confirmed = allFindings.filter(f => f.category === 'rogue_ap' && f.confidence === 'CONFIRMED').length;
-          const suspected = allFindings.filter(f => f.category === 'rogue_ap' && f.confidence === 'SUSPECTED').length;
-          findings.push(`\u2022 ${rogueAny} possible rogue access point(s) flagged (${confirmed} confirmed, ${suspected} suspected only - see the rogue-AP section).`);
-        }
-        if (cveHigh > 0) {
-          findings.push(`\u2022 ${cveHigh} HIGH or CRITICAL CVE match(es) on internal services, from banner version matching only.`);
-        }
-        if (svcHigh > 0) {
-          findings.push(`\u2022 ${svcHigh} exposed service(s) whose reachability is itself the finding.`);
-        }
-        const defaultLogins = allFindings.filter(f => f.category === 'credentials').length;
-        if (defaultLogins > 0) {
-          findings.push(`\u2022 ${defaultLogins} service(s) accepted a factory default login during the default credential check.`);
-        }
-        if (anySimulated) {
-          findings.push(
-            allSimulated
-              ? '\u2022 PROVENANCE: every finding above is SIMULATED and is not field-verified.'
-              : `\u2022 PROVENANCE: findings from ${simulatedReports.length} simulated operation(s) are included above and are not field-verified.`
-          );
-        }
+        const findings = keyFindingLines(allFindings, {
+          anySimulated, allSimulated, simulatedCount: simulatedReports.length,
+        });
 
-        const findingsBoxHeight = 12 + findings.length * 6;
+        /*
+          Wrapped to the box, and the box sized to what was wrapped.
+
+          Each bullet was one `doc.text` call at a fixed 6 mm pitch, so a bullet
+          longer than the box simply ran on: the WPS line ended at 197.4 mm, past
+          the box's edge at 194. A continuation line is indented under the
+          bullet's text so it reads as the same item.
+        */
+        const geo = geometry(doc);
+        const TEXT_X = 18;
+        const INDENT = 3;
+        const wrapW = geo.right - 4 - TEXT_X;
+        const LINE = 5;
+        const wrapped = findings.map(line => {
+          doc.setFont('helvetica', line.includes('PROVENANCE') ? 'bold' : 'normal');
+          doc.setFontSize(10);
+          const [first, ...rest] = doc.splitTextToSize(line, wrapW) as string[];
+          const tail = rest.length ? doc.splitTextToSize(rest.join(' '), wrapW - INDENT) as string[] : [];
+          return { line, parts: [first, ...tail] };
+        });
+        const bodyHeight = wrapped.reduce((h, w) => h + w.parts.length * LINE + 1, 0);
+        const findingsBoxHeight = 12 + bodyHeight;
         summaryFinalY = fit(summaryFinalY, findingsBoxHeight);
         doc.setFillColor(254, 242, 242); // very light red
         doc.setDrawColor(220, 38, 38);
         doc.setLineWidth(0.5);
-        doc.rect(geometry(doc).left, summaryFinalY, geometry(doc).contentWidth, findingsBoxHeight, 'FD');
+        doc.rect(geo.left, summaryFinalY, geo.contentWidth, findingsBoxHeight, 'FD');
 
         doc.setFontSize(11);
         doc.setTextColor(220, 38, 38);
         doc.setFont('helvetica', 'bold');
-        doc.text('KEY CRITICAL FINDINGS', 18, summaryFinalY + 7);
+        doc.text('KEY CRITICAL FINDINGS', TEXT_X, summaryFinalY + 7);
 
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(10);
         doc.setTextColor(50, 50, 50);
 
         let findingY = summaryFinalY + 14;
-        findings.forEach((line) => {
+        wrapped.forEach(({ line, parts }) => {
           if (line.includes('PROVENANCE')) {
             doc.setFont('helvetica', 'bold');
             doc.setTextColor(161, 98, 7);
@@ -338,8 +344,11 @@ export function renderExecutiveSummary(
             doc.setFont('helvetica', 'normal');
             doc.setTextColor(50, 50, 50);
           }
-          doc.text(line, 18, findingY);
-          findingY += 6;
+          parts.forEach((part, i) => {
+            doc.text(part, i === 0 ? TEXT_X : TEXT_X + INDENT, findingY);
+            findingY += LINE;
+          });
+          findingY += 1;
         });
         doc.setFont('helvetica', 'normal');
         doc.setTextColor(50, 50, 50);

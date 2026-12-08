@@ -6,6 +6,12 @@
 #
 #     python -m venv .venv-lock && .venv-lock\Scripts\pip install -r engine/requirements.txt
 #     .venv-lock\Scripts\pip freeze > engine/requirements.lock.txt
+#     node scripts/pin-python-hashes.mjs engine/requirements.lock.txt
+#
+# The last step adds PyPI's SHA-256 for every file of each pinned release, so pip
+# installs the lock in hash-checking mode: a file whose digest is not listed, or
+# a dependency the lock does not pin, fails the install. Then restore the two
+# comment lines at the top of the lock.
 pydantic>=2.0
 
 # Wi-Fi, packet capture, GPS

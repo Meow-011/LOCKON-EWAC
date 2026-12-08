@@ -11,6 +11,7 @@ Nothing here should be read as complete coverage of NVD. `cve_feed.describe()`
 carries that caveat so a report built on this data cannot overstate it.
 """
 import copy
+import re
 
 # The newest entry in the seed list is from 2023, so this is the honest date for
 # it. The UI and the report show the resulting age rather than hiding it.
@@ -243,7 +244,7 @@ _ACTIVE_CACHE = {"snapshot": None, "matrix": None}
 
 
 def _merge_matrix(seed, snapshot):
-    """Snapshot entries added on top of the seed, deduplicated by CVE id.
+    """Snapshot entries added on top of the seed; a CVE the seed holds at a key stays the seed's.
 
     The seed is a floor, not a default. It is hand-curated and keyed to the
     version strings this scanner actually reads off a banner, so where both sides
@@ -273,11 +274,18 @@ def _merge_matrix(seed, snapshot):
         target = merged.setdefault(product, {})
         for version, entries in (versions or {}).items():
             existing = target.setdefault(version, [])
-            seen = {e.get("cve") for e in existing}
+            # A CVE the seed holds at this key is the seed's. Among the
+            # snapshot's own entries, one CVE can be two claims -- exactly this
+            # release, and the line up to a fix -- and both are kept; this
+            # deduplicated on the id alone and dropped whichever came second.
+            curated = {e.get("cve") for e in existing}
+            seen = set()
             for entry in entries or []:
-                if entry.get("cve") not in seen:
-                    existing.append(entry)
-                    seen.add(entry.get("cve"))
+                claim = (entry.get("cve"), entry.get("fixed_in"), bool(entry.get("exact_version")))
+                if entry.get("cve") in curated or claim in seen:
+                    continue
+                existing.append(entry)
+                seen.add(claim)
 
     _apply_known_fixes(merged, exempt=seed_entries)
     return merged
@@ -432,9 +440,14 @@ def _version_tuple(value):
                 break
             digits += ch
         parts.append(int(digits) if digits else 0)
+        portable = _PORTABLE_SUFFIX.fullmatch(rest) if rest else None
+        if portable:
+            # OpenSSH's portable release number: 9.3p2 follows 9.3p1, and a
+            # fix shipped in 9.3p2 must not be credited to 9.3p1.
+            parts.append(int(portable.group(1)))
         # Only a pure-alphabetic tail is a release letter. Anything containing a
         # separator ("-Debian", "+deb11u1", "~rc1") is packaging, and dropped.
-        if rest and rest.isalpha():
+        elif rest and rest.isalpha():
             # a=1 .. z=26, so an absent letter (0) sorts first.
             ordinal = 0
             for ch in rest.lower():
@@ -470,19 +483,78 @@ def _is_fixed(ver, fixed_in):
     return a >= b
 
 
+#: OpenSSH's portable-release suffix: the "p1" in "8.9p1".
+_PORTABLE_SUFFIX = re.compile(r"p(\d+)")
+
+
+def _base_release(ver):
+    """`ver` without an OpenSSH portable suffix: "8.9p1" -> "8.9". Else unchanged.
+
+    Every OpenSSH a LAN audit meets is the portable build and announces itself as
+    "OpenSSH_8.9p1", while advisories and ranges are keyed to the release, "8.9".
+    The match below compared the two as strings, so "8.9p1" matched no key and
+    no OpenSSH advisory could ever be reported from a real banner.
+    """
+    head, sep, tail = ver.rpartition(".")
+    m = re.fullmatch(r"(\d+)p\d+", tail) if sep else None
+    return f"{head}.{m.group(1)}" if m else ver
+
+
 def _version_match(ver, known_ver):
     """
     How `ver` matches a matrix key, or None if it does not.
 
     A key like "5.0" stands for the 5.0.x line, so it matches "5.0.1" but must
     not match "5.09" — and must never match "6.5.0", which is what the removed
-    substring test did.
+    substring test did. A portable release ("8.9p1") matches as its base
+    release ("8.9"); a key that itself carries the suffix still matches exactly.
     """
-    if ver == known_ver:
-        return "exact"
-    if ver.startswith(known_ver + "."):
-        return "version_prefix"
+    for candidate in dict.fromkeys((ver, _base_release(ver))):
+        if candidate == known_ver:
+            return "exact"
+    for candidate in dict.fromkeys((ver, _base_release(ver))):
+        if candidate.startswith(known_ver + "."):
+            return "version_prefix"
     return None
+
+
+# ── Distribution builds ──────────────────────────────────────────────────────
+#
+# "OpenSSH_8.9p1 Ubuntu-3ubuntu0.6" and "Apache/2.4.41 (Ubuntu)" are upstream
+# versions as packaged by a distribution, and distributions backport security
+# fixes without changing the upstream number. The version still matched, so the
+# advisory is kept; but whether this build carries the fix cannot be read from
+# the banner. Such matches are marked `inferred` with a `basis`, which the rule
+# set already reports at SUSPECTED with the basis as its rationale — the same
+# treatment, and for the same reason, as an advisory inferred from the OS.
+
+_DISTRO_TAGS = (
+    ("Ubuntu", r"ubuntu"), ("Debian", r"debian|\+deb\d+u\d+"), ("Raspbian", r"raspbian"),
+    ("Red Hat", r"red\s?hat|rhel|\.el\d+"), ("CentOS", r"centos"), ("Fedora", r"fedora|\.fc\d+"),
+    ("SUSE", r"opensuse|suse"), ("FreeBSD", r"freebsd"), ("Alpine", r"alpine"),
+    ("Amazon Linux", r"amzn|amazon\s?linux"), ("AlmaLinux", r"almalinux"), ("Rocky Linux", r"rocky"),
+)
+
+
+def distro_packager(text):
+    """The distribution a banner says built this service, or None."""
+    if not text:
+        return None
+    for name, pattern in _DISTRO_TAGS:
+        if re.search(rf"(?<![a-z])(?:{pattern})", str(text), re.I):
+            return name
+    return None
+
+
+def _qualify_distro_build(cve_entry, packager, service_name, service_version):
+    cve_entry["inferred"] = True
+    cve_entry["possibly_backported"] = True
+    cve_entry["basis"] = (
+        f"The banner reports {service_name} {service_version} as packaged by {packager}. "
+        f"{packager} backports security fixes without changing the upstream version, so "
+        "this build may already carry the fix: the version matched, the patch level "
+        "could not be read."
+    )
 
 
 def _service_keys(matrix, svc):
@@ -499,8 +571,12 @@ def _service_keys(matrix, svc):
     return [known for known in matrix if known in svc]
 
 
-def lookup_cves(service_name, service_version):
+def lookup_cves(service_name, service_version, banner=None):
     """Return a list of CVE objects if the service and version match known vulnerable configurations.
+
+    `banner` is the text the version was read from. When it names a
+    distribution build, each match is qualified as possibly backported (see
+    `distro_packager`) instead of being stated as a plain version match.
 
     Matching is deliberately narrow. It used to end in a substring test on the
     version string — `if known_ver in ver` — which asserted CVEs that the
@@ -601,10 +677,13 @@ def lookup_cves(service_name, service_version):
         entry["version_match"] = kind
         cves.append(entry)
 
+    packager = distro_packager(banner)
     for cve_entry in cves:
         cve_id = cve_entry.get("cve", "")
         if cve_id in EXPLOIT_SUGGESTIONS:
             cve_entry["exploit"] = copy.deepcopy(EXPLOIT_SUGGESTIONS[cve_id])
+        if packager:
+            _qualify_distro_build(cve_entry, packager, service_name, service_version)
 
     return cves
 
@@ -639,78 +718,102 @@ def lookup_exploits(cve_id):
 # CONFIRMED. Absence of an inference is not evidence of a patched host, and its
 # presence is not evidence of an unpatched one — both are stated in the entry.
 
+#
+# The evidence is the Windows NT version, and only where the scanner actually
+# read one. This used to match "windows 7", "xp", "server 2003" and "server 2008"
+# against the host's `os` -- but that comes from `determine_os`, which only ever
+# says "Windows" or "Windows Server ...", so neither advisory could fire on a real
+# sweep, while tests that fed "Windows 7" in directly passed. The NT version comes
+# from the NTLM challenge a host's SMB service volunteers to an unauthenticated
+# session setup ("Windows 6.1 build 7601"); a DEEP sweep reads it from every host
+# with 445 open. A host with RDP but no SMB gives no version, and gets no
+# inference: a release is never guessed.
+
+#: NT version -> the releases it names, for the finding's text.
+_NT_RELEASES = {
+    (5, 0): "Windows 2000",
+    (5, 1): "Windows XP",
+    (5, 2): "Windows XP x64 / Server 2003",
+    (6, 0): "Windows Vista / Server 2008",
+    (6, 1): "Windows 7 / Server 2008 R2",
+}
+
 OS_INFERRED_CVES = {
     445: [
         {
             "cve": "CVE-2017-0144",
             "severity": "CRITICAL",
-            "description": "EternalBlue: remote code execution in SMBv1. Inferred from the detected operating system, not from a version the service reported.",
+            "description": "EternalBlue: remote code execution in SMBv1. Inferred from the Windows version the SMB service reported, not from a patch level.",
             "risk": "Unauthenticated remote code execution as SYSTEM, and the basis of several self-propagating worms.",
-            "os_patterns": ["windows 7", "windows xp", "server 2003", "server 2008"],
-            "basis": "SMB does not publish a patch level, so this is inferred from the operating system fingerprint and an open port 445. A host patched against MS17-010 is not affected, and this check cannot tell the difference.",
+            "max_nt_version": (6, 1),
+            "basis": "SMB does not publish a patch level, so this is inferred from the Windows version in the host's NTLM challenge and an open port 445. A host patched against MS17-010 is not affected, and this check cannot tell the difference.",
         },
     ],
     3389: [
         {
             "cve": "CVE-2019-0708",
             "severity": "CRITICAL",
-            "description": "BlueKeep: pre-authentication remote code execution in Remote Desktop Services. Inferred from the detected operating system, not from a version the service reported.",
+            "description": "BlueKeep: pre-authentication remote code execution in Remote Desktop Services. Inferred from the Windows version the host's SMB service reported, not from a patch level.",
             "risk": "Unauthenticated remote code execution, wormable across a flat network.",
-            "os_patterns": ["windows 7", "windows xp", "server 2003", "server 2008"],
-            "basis": "RDP does not publish a patch level, so this is inferred from the operating system fingerprint and an open port 3389. A host with the May 2019 update, or with NLA enforced, is not affected, and this check cannot tell the difference.",
+            "max_nt_version": (6, 1),
+            "basis": "RDP does not publish a patch level, so this is inferred from the Windows version in the host's NTLM challenge (read over SMB) and an open port 3389. A host with the May 2019 update, or with NLA enforced, is not affected, and this check cannot tell the difference.",
         },
     ],
 }
 
 
-def infer_os_cves(os_name, port):
+def _nt_version(os_version):
+    """(major, minor) from "Windows 6.1 build 7601", or None."""
+    m = re.fullmatch(r"\s*Windows (\d+)\.(\d+)(?: build \d+)?\s*", str(os_version or ""))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def infer_os_cves(os_version, port):
     """
-    Advisories suggested by the host's operating system and this open port.
+    Advisories suggested by a host's Windows NT version and this open port.
+
+    `os_version` is the NTLM-reported version, "Windows 6.1 build 7601" -- not
+    the OS guess, which names no release. Anything that is not such a version
+    yields nothing: an unknown is not a match, and guessing here would put a
+    CRITICAL advisory against every host whose fingerprint was vague.
 
     Every entry is marked `inferred: True`. The rule set reads that and reports
     the finding at SUSPECTED confidence with the `basis` as its rationale, so a
     reader is told what the claim rests on rather than being shown a CVE id that
     looks matched.
-
-    Returns nothing when the operating system could not be determined. An
-    unknown OS is not a match and must never be treated as one — guessing here
-    would put a CRITICAL advisory against every host whose fingerprint failed.
     """
-    if not os_name:
-        return []
-    haystack = str(os_name).lower()
-    if "unknown" in haystack:
+    nt = _nt_version(os_version)
+    if nt is None:
         return []
 
     out = []
     for entry in OS_INFERRED_CVES.get(port, []):
-        if not any(pattern in haystack for pattern in entry.get("os_patterns", [])):
+        if nt > entry["max_nt_version"]:
             continue
         hit = copy.deepcopy(entry)
-        hit.pop("os_patterns", None)
+        hit.pop("max_nt_version", None)
         hit["inferred"] = True
-        hit["inferred_from"] = str(os_name)
+        release = _NT_RELEASES.get(nt)
+        hit["inferred_from"] = (f"{os_version.strip()} ({release}), reported by the SMB service"
+                                if release else f"{os_version.strip()}, reported by the SMB service")
         out.append(hit)
     return out
 
 
-def annotate_host_inferences(host):
+def annotate_host_inferences(host, smb_os_version=None):
     """
-    Add OS-inferred advisories to a finished host record, in place.
+    Add version-inferred advisories to a finished host record, in place.
 
-    Runs after OS detection rather than during the port scan, because the port
-    scan does not know the operating system yet — that is derived from the ports
-    and banners it collects.
+    `smb_os_version` is the NT version the host's SMB service reported, when the
+    sweep read one. Without it nothing is added.
 
     An advisory the banner matcher already produced is never duplicated: a real
-    version match is the stronger statement and it keeps its CONFIRMED-shaped
-    entry.
+    version match is the stronger statement and it keeps its entry.
     """
-    os_name = host.get("os")
     for port_entry in host.get("open_ports") or []:
         if port_entry.get("protocol") == "UDP":
             continue
-        inferred = infer_os_cves(os_name, port_entry.get("port"))
+        inferred = infer_os_cves(smb_os_version, port_entry.get("port"))
         if not inferred:
             continue
         existing = port_entry.get("cves") or []

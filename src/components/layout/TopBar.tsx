@@ -188,8 +188,12 @@ export function TopBar() {
                 <button 
                   onClick={() => {
                     const { config } = useEngineStore.getState();
-                    engineIPC.send('start_scan', { 
-                      simulate: config.emulateHardware,
+                    // The mission's own mode and id. This sent the override's
+                    // current value and no id, so a paused field mission resumed
+                    // with the switch on carried on as a simulation.
+                    engineIPC.send('start_scan', {
+                      mission_id: activeMission.id,
+                      simulate: Number(activeMission.is_simulated) === 1,
                       com_port: config.comPort,
                       baud_rate: config.baudRate,
                       interface_name: config.interfaceName,
@@ -272,8 +276,13 @@ export function TopBar() {
                     // `is_simulated` as well: a replay read from SQLite carries
                     // the column's name, and missing it archived a replayed
                     // simulator run as FIELD data.
+                    //
+                    // The rest comes from how the mission was recorded, never
+                    // from the Simulation Override switch: reading the switch
+                    // stamped a replayed field survey SIMULATED whenever it
+                    // happened to be on at archive time.
                     simulated: aps.some(ap => ap.simulated || Number((ap as any).is_simulated) === 1)
-                      || useEngineStore.getState().config.emulateHardware,
+                      || useMissionStore.getState().lastMissionSimulated === true,
                     summary: {
                       totalAPs: accessPoints.size,
                       vulnerableAPs: highRiskCount,

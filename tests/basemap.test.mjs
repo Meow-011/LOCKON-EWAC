@@ -228,3 +228,75 @@ test('a point on the edge is inside, and unusable input covers nothing', () => {
   assert.deepEqual(surveysCovered(FLORENCE, [{ lat: NaN, lon: 11.25 }]), { covered: 0, total: 0 });
   assert.deepEqual(surveysCovered([NaN, 0, 0, 0], [DUOMO]), { covered: 0, total: 1 });
 });
+
+// ── An archive installed while the application is running ───────────────────
+
+import { resolveOfflineStyle, offlineStyleIfReady, resetOfflineStyle } from '../.test-build/basemap.mjs';
+import { onInvoke, resetInvokeStub } from './stubs/tauri-core.mjs';
+
+/**
+ * The smallest PMTiles v3 archive the reader accepts: a 127-byte header and an
+ * empty, uncompressed root directory. Bounds are Bangkok's, z0-z12.
+ */
+function tinyArchive() {
+  const buf = Buffer.alloc(128);
+  buf.write('PMTiles', 0, 'ascii');
+  buf.writeUInt8(3, 7);
+  const u64 = (at, v) => buf.writeBigUInt64LE(BigInt(v), at);
+  u64(8, 127); u64(16, 1);   // root directory: one byte, zero entries
+  u64(24, 128); u64(32, 0);  // metadata
+  u64(40, 128); u64(48, 0);  // leaf directories
+  u64(56, 128); u64(64, 0);  // tile data
+  u64(72, 0); u64(80, 0); u64(88, 0);
+  buf.writeUInt8(1, 96);     // clustered
+  buf.writeUInt8(1, 97);     // internal compression: none
+  buf.writeUInt8(1, 98);     // tile compression: none
+  buf.writeUInt8(1, 99);     // tile type: MVT
+  buf.writeUInt8(0, 100);    // min zoom
+  buf.writeUInt8(12, 101);   // max zoom
+  buf.writeInt32LE(100.3e7, 102); buf.writeInt32LE(13.5e7, 106);
+  buf.writeInt32LE(100.9e7, 110); buf.writeInt32LE(14.0e7, 114);
+  buf.writeUInt8(10, 118); buf.writeInt32LE(100.5e7, 119); buf.writeInt32LE(13.75e7, 123);
+  buf.writeUInt8(0, 127);    // the root directory: no entries
+  return buf;
+}
+
+test('an archive installed after the first look is used on the next one', async () => {
+  /*
+    `resolveOfflineStyle` cached its first answer for the life of the process,
+    "nothing installed" included. An operator who copied the archive in after
+    launch -- the Settings card tells them to do exactly that -- kept the flat
+    grid on every fallback and every RETRY until the application was restarted.
+  */
+  resetOfflineStyle();
+  resetInvokeStub();
+  const addProtocol = () => {};
+  const quiet = console.info; console.info = () => {};
+  try {
+    onInvoke('basemap_status', () => ({ installed: false, path: 'C:/basemap/basemap.pmtiles', size_bytes: null }));
+    assert.equal(await resolveOfflineStyle(addProtocol), null);
+    assert.equal(offlineStyleIfReady(), null);
+
+    const archive = tinyArchive();
+    onInvoke('basemap_status', () => ({ installed: true, path: 'C:/basemap/basemap.pmtiles', size_bytes: archive.length }));
+    onInvoke('read_basemap_range', ({ offset, length }) =>
+      archive.subarray(offset, offset + length).toString('base64'));
+
+    const style = await resolveOfflineStyle(addProtocol);
+    assert.ok(style, 'the archive installed mid-session was never read');
+    assert.equal(style.sources[BASEMAP_SOURCE].maxzoom, 12);
+    assert.equal(offlineStyleIfReady(), style, 'a found archive is cached');
+  } finally {
+    console.info = quiet;
+    resetOfflineStyle();
+    resetInvokeStub();
+  }
+});
+
+test('the light theme the report figure uses sits on a pale background, not the dark one', () => {
+  // An area the archive does not cover shows the background; under a light
+  // map a near-black one reads as a hole in the page.
+  const bg = s => s.layers.find(l => l.id === 'basemap-background').paint['background-color'];
+  assert.equal(bg(offlineBasemapStyle(12)), '#0b0f14');
+  assert.equal(bg(offlineBasemapStyle(12, { theme: 'light' })), '#f1f5f9');
+});

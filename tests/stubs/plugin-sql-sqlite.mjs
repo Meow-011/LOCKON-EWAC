@@ -158,7 +158,7 @@ export function currentDatabase() {
 globalThis.__ewacSqliteCurrent = () => current;
 
 /**
- * Throw away the open database so the next `load()` builds a fresh one.
+ * Throw away the open database so the next `get()` builds a fresh one.
  *
  * Called between tests: `src/lib/database.ts` caches its connection in module
  * state, so without this every test would share one database and the order they
@@ -172,7 +172,9 @@ export function resetDatabase() {
 }
 
 export default {
-  async load(path) {
+  // `get`, as database.ts calls it: the real app preloads the database on the
+  // host, and the page may not `load` one.
+  get(path) {
     if (!current) {
       current = new FakeDatabase(':memory:');
       current.declaredPath = path;

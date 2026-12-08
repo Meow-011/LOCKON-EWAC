@@ -36,6 +36,7 @@ import {
   useIntrusionStore,
   useMissionStore,
   usePassiveSigintStore,
+  useAuditResultsStore,
   registerEngineHandlers as register,
 } from '../.test-build/db.mjs';
 
@@ -266,6 +267,36 @@ test('a disconnect mid-sweep ends the sweep as interrupted instead of leaving it
   assert.equal(row.host_count, 1);
 });
 
+test('a disconnect mid-join ends the join instead of leaving CONNECTING… for ever', () => {
+  /*
+    The join state was cleared only by the engine's own completion or error
+    event, which the replacement engine never sends for the old one's join, so
+    CONNECT & AUDIT stayed on CONNECTING… and disabled.
+  */
+  useEngineStore.setState({ join: { status: 'joining', ssid: 'CORP', stage: 'connect', result: null, error: null } });
+  emit('disconnected');
+  const join = useEngineStore.getState().join;
+  assert.equal(join.status, 'failed');
+  assert.equal(join.ssid, 'CORP');
+  assert.match(join.error ?? '', /engine disconnected/i);
+  assert.ok(toasts.some(t => /join/i.test(t.message) && /interrupted/i.test(t.message)));
+});
+
+test('a disconnect ends a web exposure run that was still going', () => {
+  useAuditResultsStore.getState().clear();
+  emit('web_exposure_started', { target: '10.0.0.8', port: 80 });
+  emit('disconnected');
+  const run = useAuditResultsStore.getState().webExposure['10.0.0.8:80'];
+  assert.equal(run.state, 'ERROR');
+  assert.match(run.message ?? '', /engine disconnected/i);
+});
+
+test('a disconnect with nothing running does not report an interrupted join', () => {
+  useEngineStore.setState({ join: { status: 'done', ssid: 'CORP', stage: null, result: null, error: null } });
+  emit('disconnected');
+  assert.equal(useEngineStore.getState().join.status, 'done');
+});
+
 test('a ready event records the build stamp, which is what names a sidecar', () => {
   /*
     "0.1.0" names every build ever made. The git describe and the build time are
@@ -309,6 +340,82 @@ test('a host found during a sweep is keyed by address, so a re-sighting is one h
   const hosts = useIntrusionStore.getState().hosts;
   assert.equal(Object.keys(hosts).filter(ip => ip === '10.0.0.5').length, 1);
   assert.equal(hosts['10.0.0.5'].hostname, 'nas-renamed', 'the later sighting wins');
+});
+
+test('a simulation run under a mission recorded as measured marks that mission simulated', async () => {
+  /*
+    The mission's record is what the report trusts. If the engine says it is
+    driving the simulator for a mission recorded as a field survey -- however
+    that came about -- the record is corrected, rather than a rehearsal being
+    archived as field evidence. `markMissionSimulated` existed for exactly this
+    and had no caller.
+  */
+  const id = await createMission('FIELD-THEN-SIM', false);
+  useMissionStore.getState().startMission({ id, name: 'FIELD-THEN-SIM', status: 'ACTIVE', is_simulated: 0 });
+  emit('simulation_started', { ap_count: 11, route_length_m: 900, aps: [] });
+  await flush();
+  const db = await getDb();
+  const [row] = await db.select('SELECT is_simulated FROM missions WHERE id = $1', [id]);
+  assert.equal(Number(row.is_simulated), 1);
+  assert.equal(useMissionStore.getState().activeMission.is_simulated, 1);
+  assert.equal(useMissionStore.getState().lastMissionSimulated, true);
+  useMissionStore.getState().reset();
+});
+
+// ── Inspection results that finish while LAN AUDIT is closed ───────────────
+
+/*
+  Every inspection listener lived in the LAN AUDIT page. A TLS check or a
+  segmentation check is slow enough that the operator goes elsewhere, and a
+  result that landed while the page was closed went nowhere: not on screen
+  when they came back, not in SAVE INTEL. These are emitted with no page
+  mounted, which is the case that was lost.
+*/
+test('a TLS result is kept, under its host and port, with no page open', () => {
+  useAuditResultsStore.getState().clear();
+  emit('deep_ssl_scan_completed', { target: '10.0.0.5', port: 8443, certificate: { subject: 'nas' } });
+  const s = useAuditResultsStore.getState();
+  assert.equal(s.tlsByTarget['10.0.0.5:8443']?.certificate?.subject, 'nas');
+  assert.equal(s.ssl?.owner, '10.0.0.5', 'the panel comes back showing it, under that host');
+  assert.equal(s.ssl?.error, null);
+});
+
+test('a TLS failure is kept as a failure, not as a clean host', () => {
+  useAuditResultsStore.getState().clear();
+  emit('ssl_scan_error', { target: '10.0.0.5', port: 443, message: 'handshake refused' });
+  const s = useAuditResultsStore.getState();
+  assert.equal(s.ssl?.report, null);
+  assert.match(s.ssl?.error ?? '', /handshake refused/);
+});
+
+test('a segmentation result is kept with no page open', () => {
+  useAuditResultsStore.getState().clear();
+  emit('vlan_scan_completed', { subnets_analyzed: 2, vlan_map: [{ subnet: '10.0.1.0/24' }], findings: [] });
+  assert.equal(useAuditResultsStore.getState().vlan?.report?.subnets_analyzed, 2);
+});
+
+test('vulnerability, SMB, trace and web exposure results reach the archive maps', () => {
+  useAuditResultsStore.getState().clear();
+  emit('vuln_scan_completed', { target: '10.0.0.5', findings: [{ code: 'telnet_cleartext', port: 23 }], ports_examined: [23] });
+  emit('smb_enum_completed', { target: '10.0.0.6', shares: [] });
+  emit('traceroute_completed', { target: '10.0.0.7', ok: true, hops: [{ hop: 1, ip: '10.0.0.1' }], analysis: [{ type: 'direct' }] });
+  emit('web_exposure_started', { target: '10.0.0.8', port: 80 });
+  emit('web_exposure_finding', { target: '10.0.0.8', port: 80, path: '/.env' });
+  emit('web_exposure_completed', { target: '10.0.0.8', port: 80, findings: [{ path: '/.env' }], complete: true });
+  const s = useAuditResultsStore.getState();
+  assert.deepEqual(s.vulnByTarget['10.0.0.5']?.ports_examined, [23]);
+  assert.equal(s.vuln?.owner, '10.0.0.5');
+  assert.ok(s.smbByTarget['10.0.0.6']);
+  assert.equal(s.traceByTarget['10.0.0.7']?.hops.length, 1);
+  assert.equal(s.traceroute?.target, '10.0.0.7');
+  assert.equal(s.webExposure['10.0.0.8:80']?.state, 'DONE');
+  assert.equal(s.webExposure['10.0.0.8:80']?.complete, true);
+});
+
+test('a trace that did not run is not kept as a path', () => {
+  useAuditResultsStore.getState().clear();
+  emit('traceroute_completed', { target: '10.0.0.7', ok: false, error: 'tracert not found', hops: [], analysis: [] });
+  assert.equal(useAuditResultsStore.getState().traceByTarget['10.0.0.7'], undefined);
 });
 
 // ── Whether Windows remembers a network ─────────────────────────────────────
@@ -379,14 +486,16 @@ test('the returned cleanup detaches every handler', () => {
  */
 const ROUTED_EVENTS = [
   'ap_found', 'aps_batch', 'audit_profiles', 'capabilities', 'capabilities_error', 'cve_info',
-  'data_purged', 'disconnected', 'engine_error', 'error', 'forget_network_completed',
+  'data_purged', 'deep_ssl_scan_completed', 'disconnected', 'engine_error', 'error', 'forget_network_completed',
   'gpr_error', 'gpr_result', 'gps_error', 'gps_update', 'interfaces_list',
   'intrusion_complete', 'intrusion_diff', 'intrusion_error', 'intrusion_host_found',
   'intrusion_progress', 'intrusion_scope', 'intrusion_subnets_found',
   'join_network_completed', 'join_network_error', 'join_network_progress', 'net_context',
   'pong', 'ready', 'reconnect_failed', 'reconnected', 'reconnecting', 'saved_profile_status',
   'scan_error', 'scan_stopped', 'simulation_started', 'smb_enum_completed', 'spawn_failed',
-  'status', 'vuln_scan_completed', 'web_exposure_completed', 'wps_error', 'wps_scan_complete',
+  'ssl_scan_error', 'status', 'traceroute_completed', 'vlan_scan_completed', 'vuln_scan_completed',
+  'web_exposure_completed', 'web_exposure_error', 'web_exposure_finding', 'web_exposure_started',
+  'wps_error', 'wps_scan_complete',
 ];
 
 function listenerCounts() {

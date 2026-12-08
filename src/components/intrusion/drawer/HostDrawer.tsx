@@ -88,7 +88,7 @@ export function HostDrawer({ selectedHost, insp, portSeverity, onClose, onDismis
               <HostEvidence selectedHost={selectedHost} />
 
               {insp.vuln.state === 'SUCCESS' && insp.ownsResult('vuln', selectedHost.ip) && (
-                <VulnScanResults findings={insp.vuln.findings} scan={insp.vuln.byTarget[selectedHost.ip]} />
+                <VulnScanResults target={selectedHost.ip} findings={insp.vuln.findings} scan={insp.vuln.byTarget[selectedHost.ip]} />
               )}
             </div>
 

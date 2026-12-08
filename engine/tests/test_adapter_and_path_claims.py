@@ -225,19 +225,83 @@ def test_a_configured_route_is_not_reported_as_the_live_one():
     assert route["gateway_ip"] is None, route
 
 
+# -- 2b. Which hosts are gateways, from the routing table ---------------------
+#
+# The sweep marked a host "[NETWORK GATEWAY]" -- in the host list and in the
+# report's per-host notes -- when its address ended in .1 or .254. A printer at
+# .254 was a gateway; a router at .138 was not; on a /16 every x.y.z.1 was one.
+# The routing table names the real gateways.
+
+def _gateways_from(text):
+    original = net_context._run
+    net_context._run = lambda *a, **k: text
+    try:
+        return net_context.default_gateways()
+    finally:
+        net_context._run = original
+
+
+def test_every_active_default_route_gateway_is_a_gateway():
+    if sys.platform != "win32":
+        return
+    assert _gateways_from(ROUTE_TWO_DEFAULTS) == {"192.168.50.1", "10.20.0.32"}
+
+
+def test_a_configured_route_names_no_gateway():
+    if sys.platform != "win32":
+        return
+    assert _gateways_from(ROUTE_ONLY_PERSISTENT) == set()
+
+
+def _swept_host(ip, gateways):
+    """scan_host on one address with the network stubbed; returns the emitted record."""
+    from scanner.lan import LANScanner
+    emitted = []
+
+    class _IPC:
+        def emit(self, event, data):
+            if event == "intrusion_host_found":
+                emitted.append(data)
+
+    s = LANScanner(_IPC())
+    s._gateways = frozenset(gateways)
+    s.scan_port = lambda ip_, port, out, lock, timeout=None: (
+        out.append({"port": port, "banner": ""}) if port == 80 else None)
+    s.get_mac_and_vendor = lambda ip_: ("00:11:22:33:44:55", None)
+    s.probe_ttl = lambda ip_: 64
+    s._reverse_dns = lambda ip_: None
+    try:
+        s.scan_host(ip, "QUICK")
+    finally:
+        if s._port_pool is not None:
+            s._port_pool.shutdown(wait=False)
+    assert len(emitted) == 1, emitted
+    return emitted[0]
+
+
+def test_the_gateway_flag_comes_from_the_route_not_the_last_octet():
+    assert _swept_host("192.168.1.138", {"192.168.1.138"})["isGateway"] is True
+    assert _swept_host("192.168.1.254", {"192.168.1.138"})["isGateway"] is False
+    assert _swept_host("192.168.1.1", {"192.168.1.138"})["isGateway"] is False
+
+
+def test_with_no_route_read_nothing_is_called_a_gateway():
+    assert _swept_host("10.0.0.1", set())["isGateway"] is False
+
+
 # ── 3. Two adapters are not one path ───────────────────────────────────────
 
 def _describe_with(wireless, route):
-    orig_conn = netsh_wlan.connection_info
+    orig_conn = net_context.wireless_connection
     orig_route = net_context.default_route
     orig_arp = net_context.arp_lookup
-    net_context.netsh_wlan.connection_info = lambda: wireless
+    net_context.wireless_connection = lambda: wireless
     net_context.default_route = lambda: route
     net_context.arp_lookup = lambda ip: "99:99:99:99:99:99"
     try:
         return net_context.describe()
     finally:
-        net_context.netsh_wlan.connection_info = orig_conn
+        net_context.wireless_connection = orig_conn
         net_context.default_route = orig_route
         net_context.arp_lookup = orig_arp
 

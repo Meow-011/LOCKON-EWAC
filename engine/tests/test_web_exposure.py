@@ -274,6 +274,96 @@ def test_a_page_without_a_password_field_is_not_a_login():
     assert _codes(_check_with({"/": "<input type=text name=q>"})) == []
 
 
+# -- The header check describes the target, and stays on it ----------------------
+#
+# `check_server_headers` went through `lan_http.urlopen`, which followed
+# redirects anywhere. A device whose root redirected to another server -- a cloud
+# login, a vendor portal -- had that server's missing X-Frame-Options and its
+# Server header reported as the device's findings, and the sweep sent a request
+# off the LAN. These run two real HTTP servers on the loopback: the target, and
+# "elsewhere", reached by a different host name.
+
+def _http_server(handler_fn):
+    import http.server
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            handler_fn(self)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def _send(h, code, headers, body=b""):
+    h.send_response(code)
+    for k, v in headers.items():
+        h.send_header(k, v)
+    h.send_header("Content-Length", str(len(body)))
+    h.end_headers()
+    h.wfile.write(body)
+
+
+def test_a_redirect_to_another_host_is_not_followed_or_reported_as_the_target():
+    hits = []
+
+    def elsewhere(h):
+        hits.append(h.path)
+        _send(h, 200, {"Server": "OtherServer/9.9", "X-Powered-By": "Elsewhere"}, b"<html>portal</html>")
+
+    other = _http_server(elsewhere)
+    target = _http_server(lambda h: _send(h, 302, {
+        "Location": f"http://localhost:{other.server_address[1]}/login"}))
+    try:
+        findings = vuln_engine.VulnEngine(lambda *a, **k: None).check_server_headers(
+            "127.0.0.1", target.server_address[1])
+    finally:
+        other.shutdown()
+        target.shutdown()
+    assert hits == [], f"the check left the target and asked {hits}"
+    text = " | ".join(f["description"] for f in findings)
+    assert "OtherServer" not in text and "Elsewhere" not in text, findings
+    assert not any(f["code"] == "http_missing_frame_options" for f in findings), findings
+
+
+def test_a_redirect_on_the_same_host_is_still_followed():
+    def target_fn(h):
+        if h.path == "/":
+            _send(h, 302, {"Location": "/login"})
+        else:
+            _send(h, 200, {"Server": "Appliance/2.1"}, b"<html>login</html>")
+
+    target = _http_server(target_fn)
+    try:
+        findings = vuln_engine.VulnEngine(lambda *a, **k: None).check_server_headers(
+            "127.0.0.1", target.server_address[1])
+    finally:
+        target.shutdown()
+    codes = {f["code"] for f in findings}
+    assert {"http_server_version", "http_missing_frame_options"} <= codes, findings
+
+
+def test_port_9443_is_asked_over_https():
+    from scanner import lan_http
+    asked = []
+
+    def record(request, timeout, context=None):
+        asked.append(request.full_url)
+        raise OSError("no network in tests")
+
+    saved = lan_http.urlopen
+    lan_http.urlopen = record
+    try:
+        vuln_engine.VulnEngine(lambda *a, **k: None).check_server_headers("10.0.0.7", 9443)
+    finally:
+        lan_http.urlopen = saved
+    assert asked == ["https://10.0.0.7:9443/"], asked
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

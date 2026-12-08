@@ -7,8 +7,7 @@
  * before and after to confirm the document says exactly what it said.
  */
 import autoTable from 'jspdf-autotable';
-import { ascii } from '../archive';
-import { formatCoord } from '../../position';
+import { ascii, markPositionCell, positionCell } from '../archive';
 import { TABLE_MARGIN } from '../geometry';
 import type { ReportData } from '../assemble';
 import type { PdfLayout } from '../layout';
@@ -54,7 +53,9 @@ export function renderRogueAssessment(layout: PdfLayout, data: ReportData): void
             ascii(e.ap.vendor || 'Unknown'),
             ascii(e.ap.encryption || 'Unknown'),
             e.ap.channel ?? '-',
-            formatCoord(e.ap.latitude, e.ap.longitude),
+            // The telemetry table's presentation: radius under the coordinate,
+            // the flag where two positions fit, "no fix" for 0, 0.
+            positionCell(e.ap, { flag: true }),
           ]),
           theme: 'grid',
           headStyles: { fillColor: [30, 41, 59], textColor: 255, fontSize: 7.5 },
@@ -72,7 +73,12 @@ export function renderRogueAssessment(layout: PdfLayout, data: ReportData): void
           },
           margin: TABLE_MARGIN,
           didParseCell: (data) => {
-            if (data.section !== 'body' || data.column.index !== 0) return;
+            if (data.section !== 'body') return;
+            if (data.column.index === 8) {
+              markPositionCell(data);
+              return;
+            }
+            if (data.column.index !== 0) return;
             const verdict = data.cell.text[0];
             if (verdict === 'CONFIRMED') data.cell.styles.textColor = [153, 27, 27];
             else if (verdict === 'LIKELY') data.cell.styles.textColor = [220, 38, 38];

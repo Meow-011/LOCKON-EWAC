@@ -158,6 +158,80 @@ def test_the_scanner_prefers_the_api_and_falls_back_to_netsh():
     assert rows == {} and s._enrichment_source is None
 
 
+# -- The current association, in any language --------------------------------
+#
+# `net_context.describe()` and the join handler's `previous_ssid` read the
+# association from `netsh_wlan.connection_info()`, which matches the English
+# labels "Name", "State", "SSID" and the value "connected". On a Thai or German
+# Windows nothing matched, so a machine on a network was reported "Not
+# associated with any access point" and the join result never named the network
+# the operator was moved off. The WLAN API reports the same thing in numbers.
+
+_THAI_NETSH = """
+มีอินเทอร์เฟซ 1 รายการบนระบบ:
+
+    ชื่อ                   : Wi-Fi
+    คำอธิบาย              : Intel(R) Wi-Fi 6 AX201 160MHz
+    GUID                   : 1b2c3d4e-0000-1111-2222-333344445555
+    สถานะ                  : เชื่อมต่อแล้ว
+    SSID                   : Office
+"""
+
+
+def _wireless(api, netsh_text):
+    from scanner import net_context, netsh_wlan
+    saved = (netsh_wlan._run, netsh_wlan.available)
+    netsh_wlan._run = lambda *a, **k: netsh_text
+    netsh_wlan.available = lambda: True
+    try:
+        return net_context.wireless_connection(api=api)
+    finally:
+        netsh_wlan._run, netsh_wlan.available = saved
+
+
+_CONNECTED_ROW = {"guid": "1b2c3d4e-0000-1111-2222-333344445555", "description": "Intel",
+                  "connected": True, "ssid": "Office", "bssid": "aa:bb:cc:dd:ee:01"}
+
+
+def test_a_localised_windows_is_still_associated():
+    info = _wireless(lambda: [_CONNECTED_ROW], _THAI_NETSH)
+    assert info["connected"] is True, info
+    assert (info["ssid"], info["bssid"]) == ("Office", "aa:bb:cc:dd:ee:01"), info
+    # The adapter's name is read by layout, not by the translated label.
+    assert info["interface"] == "Wi-Fi", info
+
+
+def test_the_api_answer_wins_over_netsh_when_they_disagree():
+    idle = {**_CONNECTED_ROW, "connected": False, "ssid": None, "bssid": None}
+    info = _wireless(lambda: [idle], _THAI_NETSH)
+    assert info["connected"] is False and info["ssid"] is None, info
+
+
+def test_without_the_api_netsh_is_still_asked():
+    english = ("\n    Name                   : Wi-Fi\n    State                  : connected\n"
+               "    SSID                   : Office\n    AP BSSID               : aa:bb:cc:dd:ee:01\n")
+    info = _wireless(lambda: None, english)
+    assert info["connected"] is True and info["ssid"] == "Office", info
+
+
+def test_describe_on_a_localised_windows_says_it_is_associated():
+    from scanner import net_context, netsh_wlan
+    saved = (wlan_api.current_connections, netsh_wlan._run, netsh_wlan.available,
+             net_context.default_route, net_context.arp_lookup)
+    wlan_api.current_connections = lambda: [_CONNECTED_ROW]
+    netsh_wlan._run = lambda *a, **k: _THAI_NETSH
+    netsh_wlan.available = lambda: True
+    net_context.default_route = lambda: {"gateway_ip": None, "local_ip": None, "metric": None}
+    net_context.arp_lookup = lambda ip: None
+    try:
+        d = net_context.describe()
+    finally:
+        (wlan_api.current_connections, netsh_wlan._run, netsh_wlan.available,
+         net_context.default_route, net_context.arp_lookup) = saved
+    assert d["connected"] is True and d["ssid"] == "Office", d
+    assert "Not associated" not in d["note"], d["note"]
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

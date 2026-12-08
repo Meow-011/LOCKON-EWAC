@@ -19,6 +19,11 @@ import { engineIPC } from '../../src/lib/ipc';
 import { useIntrusionStore } from '../../src/stores/intrusionStore';
 import { useReportStore } from '../../src/stores/reportStore';
 import { whenSql, resetSqlStub } from './stubs/plugin-sql';
+import { whenInvoke, invoked } from './stubs/api-core';
+import { attachLanAuditRouting } from './routing';
+
+// The results are recorded by the router, as in the application.
+attachLanAuditRouting();
 
 function emit(event: string, data: Record<string, unknown>) {
   const listeners = (engineIPC as unknown as {
@@ -230,12 +235,73 @@ describe('the vulnerability scan', () => {
     expect(screen.getByRole('button', { name: /ANALYZE VULNERABILITIES/i })).toBeTruthy();
   });
 
+  /*
+    The drawer printed `vuln_engine.py`'s own severity label while the report
+    scored the same observation through the rule set, so Telnet read MEDIUM on
+    screen and HIGH (85) in the PDF, and an outdated OpenSSH banner the other
+    way round.
+  */
+  test('each finding carries the rule set\'s severity, not the engine\'s label', async () => {
+    renderPage();
+    await openHost(WEB);
+    emit('vuln_scan_completed', {
+      target: WEB,
+      findings: [
+        { code: 'telnet_cleartext', vuln: 'TELNET CLEARTEXT', severity: 'MEDIUM', port: 23, description: 'telnet', cve: 'N/A' },
+        { code: 'ssh_openssh_outdated', vuln: 'OPENSSH OUTDATED', severity: 'HIGH', port: 22, description: 'ssh', cve: 'N/A' },
+        { code: 'mysql_exposed', vuln: 'MYSQL EXPOSED', severity: 'LOW', port: 3306, description: 'mysql', cve: 'N/A' },
+        { code: 'smb_signing', vuln: 'SMB SIGNING', severity: 'HIGH', port: 445, description: 'smb', cve: 'N/A' },
+      ],
+    });
+    const badge = async (title: string) => {
+      const heading = await screen.findByText(title);
+      return within(heading.parentElement as HTMLElement).getByText(/^(CRITICAL|HIGH|MEDIUM|LOW|INFO)$/).textContent;
+    };
+    expect(await badge('TELNET CLEARTEXT')).toBe('HIGH');
+    expect(await badge('OPENSSH OUTDATED')).toBe('MEDIUM');
+    expect(await badge('MYSQL EXPOSED')).toBe('MEDIUM');
+    expect(await badge('SMB SIGNING')).toBe('MEDIUM');
+  });
+
   test('an empty result names the ports it checked and the ones it could not', async () => {
     renderPage();
     await openHost(WEB);
     emit('vuln_scan_completed', { target: WEB, findings: [], ports_examined: [80], ports_without_a_check: [8081] });
     expect(await screen.findByText(/NO FINDING FROM THE CHECKS THAT RAN/)).toBeTruthy();
     expect(screen.getByText(/were open but not examined|was open but not examined/)).toBeTruthy();
+  });
+});
+
+/*
+  A check was cleared only by its own completion event. The replacement engine
+  after a disconnect never sends one for the old engine's run, so the button
+  stayed on SCANNING / TRACING with no way back but a reload.
+*/
+describe('an engine that goes away mid-check', () => {
+  test('releases the vulnerability scan and the trace, and says they were interrupted', async () => {
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    await userEvent.click(screen.getByRole('button', { name: /ANALYZE VULNERABILITIES/i }));
+    emit('vuln_scan_started', { target: WEB });
+    await userEvent.click(screen.getByRole('button', { name: /^TRACE ROUTE$/i }));
+    expect(await screen.findByText(/SCANNING VULNERABILITIES/)).toBeTruthy();
+    expect(screen.getByText(/TRACING ROUTE/)).toBeTruthy();
+
+    emit('disconnected', {});
+
+    expect(await screen.findByRole('button', { name: /ANALYZE VULNERABILITIES/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^TRACE ROUTE$/i })).toBeTruthy();
+    expect(screen.getByText(/engine disconnected.*interrupted/i)).toBeTruthy();
+  });
+
+  test('ends the segmentation check with a reason rather than a spinner', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /ANALYSE NETWORK SEGMENTATION/i }));
+    expect(await screen.findByText(/PROBING SEGMENT BOUNDARIES/)).toBeTruthy();
+    emit('disconnected', {});
+    await waitFor(() => expect(screen.queryByText(/PROBING SEGMENT BOUNDARIES/)).toBeNull());
+    expect(screen.getAllByText(/engine disconnected/i).length).toBeGreaterThan(0);
   });
 });
 
@@ -282,6 +348,26 @@ describe('archiving', () => {
     expect(raw.tlsInspections.map((x: any) => `${x.target}:${x.port}`).sort()).toEqual([`${SMB}:443`, `${WEB}:8443`].sort());
     // The single fields stay, for an older build reading this archive.
     expect(raw.smbEnum.target).toBe(WEB);
+  });
+
+  /*
+    The listeners lived in this page, so a TLS or segmentation check that
+    finished while the operator was on another page reached nothing: not the
+    screen when they came back, and not SAVE INTEL.
+  */
+  test('a TLS and a segmentation result that land while the page is closed are kept', async () => {
+    const first = renderPage();
+    first.unmount();
+
+    emit('deep_ssl_scan_completed', { target: WEB, port: 443, expired: true });
+    emit('vlan_scan_completed', { subnets_analyzed: 1, vlan_map: [], findings: [] });
+
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    const raw = stored[0].rawData;
+    expect(raw.tlsInspections.map((x: any) => `${x.target}:${x.port}`)).toEqual([`${WEB}:443`]);
+    expect(raw.segmentation?.subnets_analyzed).toBe(1);
   });
 
   test('a failed archive says nothing was stored', async () => {
@@ -346,10 +432,91 @@ describe('the scan history', () => {
     expect(sent.find(s => s.cmd === 'start_intrusion')!.args.subnets).toBeUndefined();
   });
 
+  test('a session\'s start is the stored UTC instant in local time', async () => {
+    // SQLite writes "2026-12-01 10:00:00" for 10:00 UTC; read as local it was
+    // listed at 10:00 in Bangkok, seven hours early.
+    const tz = process.env.TZ;
+    process.env.TZ = 'Asia/Bangkok';
+    try {
+      renderPage([{ ...SESSIONS[0], started_at: '2026-12-01 10:00:00' }]);
+      await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+      expect(await screen.findByText('2026-12-01 17:00')).toBeTruthy();
+    } finally {
+      process.env.TZ = tz;
+    }
+  });
+
+  /*
+    The bin icon deleted a sweep on one click, with no confirmation, and a
+    failure was an unhandled rejection: nothing on screen said the sweep was
+    still there. PURGE ALL's modal closed whether or not the purge worked.
+  */
+  test('deleting one session asks first, and only then deletes', async () => {
+    whenInvoke('db_transaction', () => [0, 0, 0, 0, 0, 0, 1]);
+    whenSql({ match: 'VACUUM', result: { rowsAffected: 0 } });
+    whenSql({ match: 'wal_checkpoint', rows: [{ busy: 0, log: 0, checkpointed: 0 }] });
+    renderPage(SESSIONS);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    await screen.findByText('2 sessions recorded');
+    await userEvent.click(screen.getByRole('button', { name: 'Delete session 10.9.0.0/24' }));
+    const dialog = await screen.findByRole('dialog', { name: /DELETE SESSION/i });
+    expect(invoked.some(c => c.cmd === 'db_transaction')).toBe(false);
+    await userEvent.click(within(dialog).getByRole('button', { name: /^DELETE$/ }));
+    await waitFor(() => expect(invoked.some(c => c.cmd === 'db_transaction')).toBe(true));
+    const tx = invoked.find(c => c.cmd === 'db_transaction')!.args as any;
+    expect(tx.steps.at(-1).values).toEqual(['S2']);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  test('a delete that fails stays open and says why', async () => {
+    whenInvoke('db_transaction', () => { throw new Error('database is locked'); });
+    renderPage(SESSIONS);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    await screen.findByText('2 sessions recorded');
+    await userEvent.click(screen.getByRole('button', { name: 'Delete session 10.9.0.0/24' }));
+    const dialog = await screen.findByRole('dialog', { name: /DELETE SESSION/i });
+    await userEvent.click(within(dialog).getByRole('button', { name: /^DELETE$/ }));
+    expect(await within(dialog).findByText(/database is locked/)).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: /DELETE SESSION/i })).toBeTruthy();
+    expect(screen.getByText('10.9.0.0/24')).toBeTruthy();
+  });
+
+  test('a PURGE ALL that fails stays open and says why', async () => {
+    whenInvoke('db_transaction', () => { throw new Error('disk I/O error'); });
+    renderPage(SESSIONS);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    await screen.findByText('2 sessions recorded');
+    await userEvent.click(screen.getByRole('button', { name: /^PURGE$/ }));
+    const dialog = await screen.findByRole('dialog', { name: /PURGE SCAN HISTORY/i });
+    await userEvent.click(within(dialog).getByRole('button', { name: /PURGE ALL/ }));
+    expect(await within(dialog).findByText(/disk I\/O error/)).toBeTruthy();
+    expect(screen.getByText('2 sessions recorded')).toBeTruthy();
+  });
+
   test('with nothing recorded it offers a sweep instead', async () => {
     renderPage([]);
     await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
     expect(await screen.findByText(/Archive Empty/i)).toBeTruthy();
+  });
+});
+
+describe('the sighting history', () => {
+  test('each sighting is the stored UTC instant in local time', async () => {
+    const tz = process.env.TZ;
+    process.env.TZ = 'Asia/Bangkok';
+    try {
+      useIntrusionStore.setState({ hosts: { [WEB]: { ...host(WEB, [[80, 'http']]), mac: 'AA:BB:CC:DD:EE:01' } } });
+      whenSql({ match: 'JOIN scan_sessions s ON h.session_id', rows: [
+        { session_id: 'S-OLD', ip: WEB, os: 'Linux', discovered_at: '2026-12-01 10:00:00', started_at: '2026-12-01 09:59:00', subnet: '10.0.0.0/24' },
+      ] });
+      whenSql({ match: 'GROUP BY h.ip', rows: [{ ip: WEB, first: '2026-12-01 10:00:00', last: '2026-12-01 10:00:00', sightings: 1 }] });
+      renderPage();
+      await openHost(WEB);
+      // 10:00 UTC is 17:00 in Bangkok.
+      expect(await screen.findByText('2026-12-01 17:00')).toBeTruthy();
+    } finally {
+      process.env.TZ = tz;
+    }
   });
 });
 

@@ -48,10 +48,12 @@ import {
   copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { execSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { waitForDebugger, launchApp, shutdownApp, connect, cdp, pollFor, APP_URL_HINTS } from './cdp.mjs';
+import {
+  refuseIfAppAlreadyRunning, runningAppImages, waitForDebugger, launchApp, shutdownApp, connect, cdp,
+  pollFor, APP_URL_HINTS,
+} from './cdp.mjs';
 
 const PORT = 9229;
 const args = process.argv.slice(2);
@@ -75,12 +77,8 @@ const DB = join(DATA_DIR, 'ewac.db');
 const SIDE_FILES = ['', '-wal', '-shm'];
 const BACKUP_SUFFIX = '.map-harness-backup';
 
-function appRunning() {
-  try {
-    return execSync('tasklist /FI "IMAGENAME eq lockon-ewac.exe" /NH', { encoding: 'utf8' })
-      .includes('lockon-ewac.exe');
-  } catch { return false; }
-}
+/** The app or its engine, still running -- including the copy part 1 just stopped. */
+const appRunning = () => runningAppImages().length > 0;
 
 async function attach() {
   await waitForDebugger(PORT, 120000);
@@ -398,6 +396,8 @@ async function partLoad() {
   }
 }
 
+// Before either part: both launch their own copy and stop it afterwards.
+await refuseIfAppAlreadyRunning(PORT, 'map:onscreen');
 try {
   if (!ONLY_LOAD) await partBasemap();
   if (!ONLY_BASEMAP) await partLoad();

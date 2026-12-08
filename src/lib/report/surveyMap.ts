@@ -37,10 +37,14 @@
  */
 import * as maplibregl from 'maplibre-gl';
 import { REPORT_MAP_STYLE, REPORT_MAP_OFFLINE_STYLE } from '../constants';
+import { offlineArchiveForReport } from '../basemap';
+import { surveysCovered } from '../basemapStyle';
 import { severityRgb } from '../severityStyle';
 import { SEVERITY_LEVELS } from '../severityStyle';
 import { circlePolygon, isMirrorAmbiguous, isUnresolved, apMirror } from './archive';
 import { coordinatePair, finiteNumber } from '../numbers';
+import { GAP_THRESHOLD_SECONDS } from '../coverageDB';
+import type { SurveyTrack } from './surveyTracks';
 
 export interface SurveyMapResult {
   /** JPEG data URL, or null when a usable image could not be produced. */
@@ -68,30 +72,122 @@ export interface SurveyMapResult {
   /**
    * Whether a route was recorded *and the receiver actually went anywhere*.
    *
-   * Not the same as "there are coordinates". See `MIN_ROUTE_SPAN_M`.
+   * Not the same as "there are coordinates". See `MIN_ROUTE_SPAN_M`. True when
+   * any one archive's track moved; tracks are never measured together.
    */
   hasRoute: boolean;
-  /** How far the recorded track spans end to end, in metres. */
+  /** How far the widest single track spans end to end, in metres. */
   routeSpanM: number;
   /** How many fixes were recorded, however little ground they covered. */
   routeFixes: number;
+  /** Per-archive track counts and breaks, for the caption. See `RouteSummary`. */
+  route: RouteSummary;
   /**
    * What the reader is actually looking at underneath the data.
    *
    * The basemap is a network resource. When it cannot load, MapLibre falls back
    * to a plain grid, and a grid that is not labelled as one reads as "there is
    * nothing there" rather than "we could not fetch the cartography".
+   *
+   * `offline-archive` is the PMTiles basemap installed on this machine, used
+   * when the online cartography will not load; the grid is the last resort.
    */
-  basemap: 'cartography' | 'offline-grid';
+  basemap: SurveyBasemap;
+  /**
+   * With `offline-archive`: how many plotted marks and route fixes fall inside
+   * the archive's bounds. An archive of one city is blank everywhere else, and
+   * the caption has to say so rather than let a blank read as empty ground.
+   */
+  basemapCover?: { covered: number; total: number };
   /** How many plotted access points sit at each severity, for the legend. */
   counts: Record<string, number>;
   /** Why there is no image, when there is none. */
   reason?: string;
+  /**
+   * There was something to draw and the capture did not produce it.
+   *
+   * Separate from `reason`, which is also set when there was nothing to draw
+   * (a LAN-only export, no positions). The section was skipped in both cases,
+   * so a figure that failed to render was indistinguishable from a survey that
+   * never had one; this is the case the document now states.
+   */
+  failed?: boolean;
 }
+
+/**
+ * What the recorded tracks amount to, one archive at a time.
+ *
+ * The figure used to measure every archive's fixes as one track, so two
+ * stationary surveys 3 km apart read as a 3 km drive. Each archive is measured
+ * on its own here and the caption speaks about the tracks it actually has.
+ */
+export interface RouteSummary {
+  /** Archives with at least one fix. */
+  tracks: number;
+  /** Archives whose own track spans at least `MIN_ROUTE_SPAN_M`. */
+  moving: number;
+  /** Archives with several fixes that span less than that: the receiver stood still. */
+  stationary: number;
+  /** The widest single track, end to end, in metres. */
+  maxSpanM: number;
+  /** Fixes across every track. */
+  fixes: number;
+  /** GPS dropouts drawn as breaks in a line. */
+  breaks: number;
+  /** Moving tracks with no fix times, so a dropout in them could not be found. */
+  untimedMoving: number;
+}
+
+export type SurveyBasemap = 'cartography' | 'offline-archive' | 'offline-grid';
+
+/**
+ * The callout under the figure that says what the backdrop is, or null when it
+ * is the online cartography and needs no comment.
+ *
+ * Each claim is one the capture actually established: which backdrop loaded,
+ * and -- for the archive -- how much of the survey its bounds hold.
+ */
+export function basemapNote(
+  basemap: SurveyBasemap,
+  cover?: { covered: number; total: number },
+): { title: string; body: string; warn: boolean } | null {
+  const unaffected = 'The route and the access point positions are unaffected: they come from the survey, not from the basemap.';
+  if (basemap === 'cartography') return null;
+  if (basemap === 'offline-grid') {
+    return {
+      title: 'BASEMAP UNAVAILABLE - THIS IS A GRID, NOT CARTOGRAPHY',
+      body: 'The online basemap could not be fetched when this document was generated and no '
+        + 'offline basemap archive could be read on this machine, so the backdrop is the offline '
+        + 'grid. Street layout, buildings and landmarks are absent for that reason and not '
+        + `because the area has none. ${unaffected}`,
+      warn: true,
+    };
+  }
+  const outside = cover ? cover.total - cover.covered : 0;
+  return {
+    title: outside > 0
+      ? 'OFFLINE BASEMAP - PART OF THE SURVEY IS OUTSIDE IT'
+      : 'BASEMAP FROM THE OFFLINE ARCHIVE ON THIS MACHINE',
+    body: 'The online basemap could not be fetched when this document was generated, so the '
+      + 'backdrop is drawn from the offline basemap archive installed on this machine. It may '
+      + 'be older or less detailed than the online map. '
+      + (outside > 0
+        ? `${outside} of the ${cover!.total} plotted marks and route fixes lie outside the area `
+          + 'the archive covers, where the backdrop is blank: blank for that reason and not '
+          + 'because the area is empty. '
+        : '')
+      + unaffected,
+    warn: outside > 0,
+  };
+}
+
+export const EMPTY_ROUTE: RouteSummary = {
+  tracks: 0, moving: 0, stationary: 0, maxSpanM: 0, fixes: 0, breaks: 0, untimedMoving: 0,
+};
 
 const EMPTY: SurveyMapResult = {
   image: null, width: 0, height: 0, plotted: 0, ambiguous: 0, ringsOmitted: 0,
-  hasRoute: false, routeSpanM: 0, routeFixes: 0, basemap: 'offline-grid', counts: {},
+  hasRoute: false, routeSpanM: 0, routeFixes: 0, route: EMPTY_ROUTE, basemap: 'offline-grid', counts: {},
   unresolved: 0, mirrorsDrawn: 0,
 };
 
@@ -155,6 +251,69 @@ function routeSpan(route: number[][]): number {
   return metresBetween(minLon, minLat, maxLon, maxLat);
 }
 
+/**
+ * Measure each archive's track on its own.
+ *
+ * A track's span is taken over all of its fixes, across its dropouts: the
+ * receiver was at both ends of a gap, so the baseline it had is the whole box.
+ * Two archives are never measured together -- that is the defect this replaced.
+ */
+export function routeSummary(tracks: SurveyTrack[]): RouteSummary {
+  const out: RouteSummary = { ...EMPTY_ROUTE };
+  for (const t of tracks) {
+    const fixes = t.segments.flat();
+    if (fixes.length === 0) continue;
+    out.tracks += 1;
+    out.fixes += fixes.length;
+    out.breaks += t.gaps;
+    const span = routeSpan(fixes);
+    if (span > out.maxSpanM) out.maxSpanM = span;
+    if (span >= MIN_ROUTE_SPAN_M) {
+      out.moving += 1;
+      if (!t.timed) out.untimedMoving += 1;
+    } else if (fixes.length > 1) {
+      out.stationary += 1;
+    }
+  }
+  return out;
+}
+
+/**
+ * The caption's sentence about the route, from the tracks the figure has.
+ *
+ * Exported so a test can hold the wording to the arithmetic. The old sentence
+ * was written for one track; given several joined together it described a
+ * drive between two buildings that nobody made.
+ */
+export function describeRoute(r: RouteSummary): string {
+  const stationaryExplanation =
+    'resolving which side of the receiver a transmitter sits on requires movement across a baseline, and there was none.';
+  if (r.fixes <= 1) return 'No GPS track was recorded, so no route is drawn.';
+
+  const breaks = r.breaks > 0
+    ? ` The line is broken at ${r.breaks} GPS dropout(s) longer than ${GAP_THRESHOLD_SECONDS}s: where the receiver went during a dropout was not recorded, so nothing is drawn across it.`
+    : '';
+  const untimed = r.untimedMoving > 0
+    ? ` ${r.untimedMoving === r.moving && r.moving === 1 ? 'This track carries' : `${r.untimedMoving} track(s) carry`} no fix times in this export, so a dropout in ${r.untimedMoving === 1 ? 'it' : 'them'} cannot be found and would appear as a straight line.`
+    : '';
+
+  if (r.tracks === 1) {
+    if (r.moving === 1) {
+      return `The route shown is the recorded GPS track, spanning ${Math.round(r.maxSpanM)} m end to end.${breaks}${untimed}`;
+    }
+    return `No route is drawn. ${r.fixes} GPS fixes were recorded but they span only ${r.maxSpanM.toFixed(1)} m end to end - the receiver did not move. These positions were therefore inferred from a stationary vantage point, which is why so many of them are mirror-ambiguous: ${stationaryExplanation}`;
+  }
+
+  if (r.moving === 0) {
+    return `No route is drawn. The ${r.tracks} archives in this figure recorded ${r.fixes} GPS fixes between them, but no single archive's track spans more than ${r.maxSpanM.toFixed(1)} m end to end - the receiver did not move during any of them. These positions were therefore inferred from stationary vantage points, which is why so many of them are mirror-ambiguous: ${stationaryExplanation}`;
+  }
+
+  const still = r.stationary > 0
+    ? ` ${r.stationary} other archive(s) recorded fixes spanning under ${MIN_ROUTE_SPAN_M} m - the receiver did not move during those - so positions from them were inferred from a stationary vantage point, which is why many of them are mirror-ambiguous.`
+    : '';
+  return `The routes shown are the recorded GPS tracks of ${r.moving} archive(s), each drawn on its own and never joined to another; the widest spans ${Math.round(r.maxSpanM)} m end to end.${breaks}${untimed}${still}`;
+}
+
 /*
   Exported for its own tests.
 
@@ -183,7 +342,7 @@ export function plottedCount(points: any[]): number {
 
 export function featuresFor(
   aps: any[],
-  pathCoords: any[],
+  tracks: SurveyTrack[],
   severityFor: (ap: any) => string,
 ) {
   const points: any[] = [];
@@ -283,11 +442,17 @@ export function featuresFor(
     }
   }
 
-  const route = (pathCoords || [])
-    .map((c: any) => (Array.isArray(c) ? c : [c?.lon ?? c?.lng, c?.lat]))
-    .filter((c: any[]) => finiteNumber(c[0]) !== null && finiteNumber(c[1]) !== null);
+  /*
+    One line per piece of track, never one line for everything.
 
-  return { points, rings, route, ambiguous, ringsOmitted, counts, unresolvedCount, mirrorsDrawn };
+    Each archive is its own track, and each track is already split at its GPS
+    dropouts, so a line is drawn only between fixes that were recorded in
+    sequence. A single fix cannot make a line and is left to the framing.
+  */
+  const routeLines = (tracks || []).flatMap(t => t.segments).filter(s => s.length > 1);
+  const routeFixes = (tracks || []).flatMap(t => t.segments.flat());
+
+  return { points, rings, routeLines, routeFixes, ambiguous, ringsOmitted, counts, unresolvedCount, mirrorsDrawn };
 }
 
 /**
@@ -320,15 +485,16 @@ function bySeverity(fallback: string): any {
  *
  * The basemap is `REPORT_MAP_STYLE` and the operator's own map preference does
  * not apply — see the note on that constant for why a report figure is light
- * when the application is dark. The offline grid is used if it does not load,
- * and the result says which one the reader got.
+ * when the application is dark. If it does not load, the installed offline
+ * archive is used under a light theme, and the grid only when there is none;
+ * the result says which one the reader got.
  *
  * `severityFor` resolves a radio to the verdict already printed for it; pass the
  * report's own resolver so the figure and the tables cannot disagree.
  */
 export async function captureSurveyMap(
   aps: any[],
-  pathCoords: any[],
+  tracks: SurveyTrack[],
   opts?: {
     severityFor?: (ap: any) => string;
     width?: number; height?: number; timeoutMs?: number;
@@ -339,10 +505,10 @@ export async function captureSurveyMap(
   const TIMEOUT = opts?.timeoutMs ?? 20000;
 
   const severityFor = opts?.severityFor ?? (() => 'INFO');
-  const { points, rings, route, ambiguous, ringsOmitted, counts, unresolvedCount, mirrorsDrawn } =
-    featuresFor(aps, pathCoords, severityFor);
-  const span = routeSpan(route);
-  if (points.length === 0 && route.length === 0) {
+  const { points, rings, routeLines, routeFixes, ambiguous, ringsOmitted, counts, unresolvedCount, mirrorsDrawn } =
+    featuresFor(aps, tracks, severityFor);
+  const route = routeSummary(tracks);
+  if (points.length === 0 && routeFixes.length === 0) {
     return { ...EMPTY, reason: 'no positioned access points and no recorded route' };
   }
 
@@ -352,7 +518,8 @@ export async function captureSurveyMap(
   document.body.appendChild(host);
 
   let map: maplibregl.Map | null = null;
-  let fellBack = false;
+  let basemap: SurveyBasemap = 'cartography';
+  let basemapCover: { covered: number; total: number } | undefined;
 
   const cleanup = () => {
     try { map?.remove(); } catch { /* already gone */ }
@@ -388,20 +555,46 @@ export async function captureSurveyMap(
       map!.once('error', () => done(false));
     });
 
+    /** Swap the style and wait for it: true on `load`, false on error or timeout. */
+    const swapTo = (style: unknown, ms: number) => new Promise<boolean>((resolve) => {
+      const done = (ok: boolean) => { clearTimeout(timer); resolve(ok); };
+      const timer = setTimeout(() => done(false), ms);
+      map!.once('load', () => done(true));
+      map!.once('error', () => done(false));
+      map!.setStyle(style as any);
+    });
+
     if (!styleReady) {
-      fellBack = true;
-      await new Promise<void>((resolve) => {
-        map!.once('load', () => resolve());
-        map!.once('error', () => resolve());
-        map!.setStyle(REPORT_MAP_OFFLINE_STYLE as any);
-        setTimeout(resolve, 4000);
-      });
+      /*
+        The installed archive before the grid.
+
+        The figure went from the online cartography straight to the flat grid
+        and printed "BASEMAP UNAVAILABLE" on a machine with an offline basemap
+        installed -- the case the archive exists for. It is tried first, under
+        a light theme, and the grid only if it cannot be read or will not load.
+      */
+      const archive = await offlineArchiveForReport(
+        (name, handler) => maplibregl.addProtocol(name, handler as any),
+      ).catch(() => null);
+      if (archive && await swapTo(archive.style, 8000)) {
+        basemap = 'offline-archive';
+        const marks = [
+          ...points.map(f => f.geometry.coordinates as [number, number]),
+          ...routeFixes,
+        ].map(([lon, lat]) => ({ lat, lon }));
+        basemapCover = surveysCovered(archive.bounds, marks);
+      } else {
+        basemap = 'offline-grid';
+        await swapTo(REPORT_MAP_OFFLINE_STYLE, 4000);
+      }
     }
 
     map.addSource('survey-rings', { type: 'geojson', data: { type: 'FeatureCollection', features: rings } as any });
     map.addSource('survey-route', {
       type: 'geojson',
-      data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: route } } as any,
+      // A MultiLineString: one line per archive and per stretch between
+      // dropouts, so nothing is drawn between two of them.
+      data: { type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: routeLines } } as any,
     });
     map.addSource('survey-aps', { type: 'geojson', data: { type: 'FeatureCollection', features: points } as any });
 
@@ -454,7 +647,7 @@ export async function captureSurveyMap(
     // Framed by the data, never by the UI.
     const bounds = new maplibregl.LngLatBounds();
     for (const f of points) bounds.extend(f.geometry.coordinates as [number, number]);
-    for (const c of route) bounds.extend(c as [number, number]);
+    for (const c of routeFixes) bounds.extend(c as [number, number]);
     if (!bounds.isEmpty()) {
       /*
         maxZoom 18, not 17. At 17 a survey confined to a few streets - which is
@@ -478,7 +671,7 @@ export async function captureSurveyMap(
     // Verified rather than assumed: a blank capture is the failure this whole
     // module is arranged to avoid, and it does not announce itself.
     if (!image || image.length < 5000) {
-      return { ...EMPTY, reason: 'the map produced an empty image', plotted: plottedCount(points) };
+      return { ...EMPTY, reason: 'the map produced an empty image', plotted: plottedCount(points), failed: true };
     }
 
     return {
@@ -490,14 +683,16 @@ export async function captureSurveyMap(
       ringsOmitted,
       unresolved: unresolvedCount,
       mirrorsDrawn,
-      hasRoute: span >= MIN_ROUTE_SPAN_M,
-      routeSpanM: span,
-      routeFixes: route.length,
-      basemap: fellBack ? 'offline-grid' : 'cartography',
+      hasRoute: route.moving > 0,
+      routeSpanM: route.maxSpanM,
+      routeFixes: route.fixes,
+      route,
+      basemap,
+      basemapCover,
       counts,
     };
   } catch (err: any) {
-    return { ...EMPTY, reason: `map capture failed: ${err?.message ?? err}` };
+    return { ...EMPTY, reason: `map capture failed: ${err?.message ?? err}`, failed: true };
   } finally {
     cleanup();
   }

@@ -423,11 +423,11 @@ class _FakeSock:
 
 def _check_with_unparseable_cert(version="TLSv1", cipher=("AES256-SHA", "TLSv1", 256)):
     """
-    Drive `check_certificate` against a self-signed host.
+    Drive `check_certificate` against a host whose certificate will not parse.
 
-    The first connection succeeds and hands back an empty parsed certificate;
-    the CERT_REQUIRED retry raises, which is what any self-signed or
-    internal-CA certificate does on a machine that does not trust the issuer.
+    The connection succeeds and hands back an empty parsed dict and four bytes
+    of DER that are not a certificate. Any further connection raises, as the
+    CERT_REQUIRED retry this module once made did for every untrusted issuer.
     """
     orig_conn = ssl_check.socket.create_connection
     orig_ctx = ssl_check.ssl.SSLContext
@@ -500,6 +500,132 @@ def test_the_self_signed_finding_is_not_lost_either():
     info = _check_with_unparseable_cert()
     assert any("Self-signed or untrusted" in str(f.get("finding", ""))
                for f in info["findings"])
+
+
+# -- A real self-signed certificate, served on localhost ----------------------
+#
+# Everything above stubs the socket. These do not: they generate a certificate,
+# serve it from a TLS listener on 127.0.0.1 and point `check_certificate` at it,
+# because the defect was in what a real `getpeercert()` hands back. Under
+# CERT_NONE the parsed dict is `{}`, and the CERT_REQUIRED retry fails for any
+# certificate this machine does not trust -- which is every self-signed and
+# internal-CA certificate on a LAN. `expired`, `self_signed`,
+# `days_until_expiry` and `not_yet_valid` stayed None, and those are the only
+# fields the rule set scores, so not one certificate rule could ever fire for
+# the certificates a LAN audit actually finds.
+
+def _make_cert(tmpdir, not_before, not_after, issuer_cn=None, cn="nas.lan"):
+    """Write a key and a certificate to `tmpdir`; return (certfile, keyfile).
+
+    Self-signed unless `issuer_cn` names a different issuer (then it is signed
+    by a throwaway key standing in for an internal CA).
+    """
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+    if issuer_cn:
+        issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer_cn)])
+        signer = ec.generate_private_key(ec.SECP256R1())
+    else:
+        issuer, signer = subject, key
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject).issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(not_before).not_valid_after(not_after)
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(cn)]), critical=False)
+        .sign(signer, hashes.SHA256())
+    )
+    certfile = os.path.join(tmpdir, "cert.pem")
+    keyfile = os.path.join(tmpdir, "key.pem")
+    with open(certfile, "wb") as f:
+        f.write(cert.public_bytes(serialization.Encoding.PEM))
+    with open(keyfile, "wb") as f:
+        f.write(key.private_bytes(serialization.Encoding.PEM,
+                                  serialization.PrivateFormat.PKCS8,
+                                  serialization.NoEncryption()))
+    return certfile, keyfile
+
+
+def _serve_and_check(not_before, not_after, issuer_cn=None):
+    """Serve a generated certificate on localhost and run check_certificate."""
+    import socket
+    import ssl
+    import tempfile
+    import threading
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        certfile, keyfile = _make_cert(tmpdir, not_before, not_after, issuer_cn)
+        server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server_ctx.load_cert_chain(certfile, keyfile)
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(4)
+        listener.settimeout(5)
+        port = listener.getsockname()[1]
+        stop = threading.Event()
+
+        def serve():
+            # check_certificate may connect more than once; answer each.
+            while not stop.is_set():
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return
+                try:
+                    with server_ctx.wrap_socket(conn, server_side=True) as tls:
+                        try:
+                            tls.recv(1)
+                        except OSError:
+                            pass
+                except (ssl.SSLError, OSError):
+                    pass
+
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        try:
+            return ssl_check.check_certificate("127.0.0.1", port, timeout=5)
+        finally:
+            stop.set()
+            listener.close()
+            t.join(timeout=5)
+
+
+def _utc(**delta):
+    from datetime import datetime, timedelta, timezone
+    return datetime.now(timezone.utc) + timedelta(**delta)
+
+
+def test_an_expired_self_signed_certificate_is_read_as_both():
+    info = _serve_and_check(_utc(days=-400), _utc(days=-10))
+    assert info["expired"] is True, info
+    assert info["self_signed"] is True, info
+    assert info["days_until_expiry"] < 0, info
+    assert info["not_yet_valid"] is False, info
+    assert info["cn"] == "nas.lan", info
+    assert info["sans"] == ["nas.lan"], info
+    text = " | ".join(f["finding"] for f in info["findings"])
+    assert "Certificate EXPIRED" in text, text
+    assert "Self-signed certificate" in text, text
+
+
+def test_an_internal_ca_certificate_is_not_called_self_signed():
+    info = _serve_and_check(_utc(days=-10), _utc(days=12), issuer_cn="Corp Internal CA")
+    assert info["self_signed"] is False, info
+    assert info["expired"] is False, info
+    assert 10 <= info["days_until_expiry"] <= 12, info
+    assert info["issuer"] == "Corp Internal CA", info
+
+
+def test_a_certificate_that_starts_in_the_future_is_not_yet_valid():
+    info = _serve_and_check(_utc(days=5), _utc(days=400))
+    assert info["not_yet_valid"] is True, info
+    assert info["expired"] is False, info
 
 
 def _main():

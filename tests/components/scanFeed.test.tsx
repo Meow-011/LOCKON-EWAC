@@ -145,6 +145,98 @@ describe('what a row states', () => {
   });
 });
 
+/*
+  "Last seen" has two writers. The engine stamps a live sighting with its own
+  local clock, ISO with a `T` and no zone; a replay reads the database, where
+  SQLite wrote UTC with a space and no zone. Both went through `new Date()`, so
+  every replayed radio was "seen" the machine's offset ago: 7h in Bangkok.
+*/
+describe('how long ago a radio was seen', () => {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const twoMinutesAgo = () => new Date(Date.now() - 120_000);
+  let tz: string | undefined;
+  beforeEach(() => { tz = process.env.TZ; process.env.TZ = 'Asia/Bangkok'; });
+  const restore = () => { process.env.TZ = tz; };
+
+  test('a replayed sighting, stored in UTC, is not off by the machine\'s offset', () => {
+    try {
+      const sqlite = twoMinutesAgo().toISOString().slice(0, 19).replace('T', ' ');
+      mount([AP({ last_seen: sqlite, first_seen: sqlite })], { expanded: true });
+      expect(screen.getByText('2m ago')).toBeTruthy();
+    } finally { restore(); }
+  });
+
+  test('a live sighting, stamped in the engine\'s local time, still reads right', () => {
+    try {
+      const d = twoMinutesAgo();
+      const local = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.123456`;
+      mount([AP({ last_seen: local, first_seen: local })], { expanded: true });
+      expect(screen.getByText('2m ago')).toBeTruthy();
+    } finally { restore(); }
+  });
+});
+
+/*
+  A radio whose security or band was not read matched OPEN and 2.4G: the
+  filters filled the gap with a value. Filtering for open networks listed
+  radios nobody had seen to be open, and a 2.4G count included radios on an
+  unknown band. Unknown is neither.
+*/
+describe('a value that was not read', () => {
+  test('is not OPEN', () => {
+    mount([
+      AP({ bssid: 'AA:00:00:00:00:01', encryption: 'OPEN' }),
+      AP({ bssid: 'AA:00:00:00:00:02', encryption: undefined }),
+      AP({ bssid: 'AA:00:00:00:00:03', encryption: '' }),
+    ]);
+    fireEvent.click(screen.getByText('FILTERS'));
+    fireEvent.click(screen.getByRole('button', { name: 'OPEN' }));
+    expect(shownCount()).toBe(1);
+  });
+
+  test('is not 2.4G', () => {
+    mount([
+      AP({ bssid: 'AA:00:00:00:00:01', band: '2.4G' }),
+      AP({ bssid: 'AA:00:00:00:00:02', band: undefined }),
+      AP({ bssid: 'AA:00:00:00:00:03', band: '5G' }),
+    ]);
+    fireEvent.click(screen.getByText('FILTERS'));
+    fireEvent.click(screen.getByRole('button', { name: '2.4G' }));
+    expect(shownCount()).toBe(1);
+  });
+});
+
+/*
+  A row opened the access point's drawer on a mouse click only: it could not be
+  reached with Tab, Enter did nothing, and there was no focus to see.
+*/
+describe('opening a radio from the keyboard', () => {
+  test('a compact row is a focusable button that Enter and Space open', () => {
+    mount([AP({ bssid: 'AA:00:00:00:00:0A', ssid: 'KEYED' })]);
+    const row = screen.getByRole('button', { name: /KEYED/ });
+    expect(row.tabIndex).toBe(0);
+    expect(row.className).toMatch(/focus-visible:/);
+    fireEvent.keyDown(row, { key: 'Enter' });
+    expect(useUIStore.getState().selectedBssid).toBe('AA:00:00:00:00:0A');
+    useUIStore.setState({ selectedBssid: null } as any);
+    fireEvent.keyDown(row, { key: ' ' });
+    expect(useUIStore.getState().selectedBssid).toBe('AA:00:00:00:00:0A');
+  });
+
+  test('a table row is focusable and Enter and Space open it', () => {
+    mount([AP({ bssid: 'AA:00:00:00:00:0B', ssid: 'TABLED' })], { expanded: true });
+    const row = screen.getByText('TABLED').closest('tr')!;
+    expect(row.getAttribute('role')).toBe('row');
+    expect(row.tabIndex).toBe(0);
+    expect(row.className).toMatch(/focus-visible:/);
+    fireEvent.keyDown(row, { key: ' ' });
+    expect(useUIStore.getState().selectedBssid).toBe('AA:00:00:00:00:0B');
+    useUIStore.setState({ selectedBssid: null } as any);
+    fireEvent.keyDown(row, { key: 'Enter' });
+    expect(useUIStore.getState().selectedBssid).toBe('AA:00:00:00:00:0B');
+  });
+});
+
 describe('the other two flag filters', () => {
   test('WPS and EVIL TWIN filter on the observation, not on a verdict', () => {
     /*

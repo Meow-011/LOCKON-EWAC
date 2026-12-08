@@ -18,7 +18,13 @@ export * from '../../src/lib/report/archive';
   "N plotted" sentence beneath it. `captureSurveyMap` needs a canvas and a MapLibre
   instance; `featuresFor` needs neither, and it is the part that counts.
 */
-export { featuresFor, plottedCount } from '../../src/lib/report/surveyMap';
+export { featuresFor, plottedCount, routeSummary, describeRoute, basemapNote } from '../../src/lib/report/surveyMap';
+
+/*
+  The tracks the figure draws, one per archive and split at GPS dropouts. The
+  figure joined every archive's path into one line and measured it as one drive.
+*/
+export { splitAtGaps, untimedPath, surveyTracksFor } from '../../src/lib/report/surveyTracks';
 
 /*
   The path-loss exponent, so a test can hold the printed method description to the

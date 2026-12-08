@@ -82,8 +82,14 @@ OutputBaseFilename=lockon-ewac-setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-; Per-machine when elevated, per-user when not. The application itself needs no
-; administrator rights; only two of its features do, and they say so at runtime.
+; Per-machine by default. `PrivilegesRequired` is left at Inno's default, admin,
+; so setup opens with a dialog whose default is "Install for all users" (Program
+; Files, a UAC prompt) and which offers "Install for me only" (per-user, into
+; %LOCALAPPDATA%\Programs, no elevation). Admin stays the default because Program
+; Files is writable only by administrators, which is what keeps a binary from
+; being planted beside the engine (src-tauri/src/engine.rs), and because an
+; operator who uses the two features that need elevation needs an administrator
+; account in any case. The application itself runs as a normal user either way.
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -107,9 +113,10 @@ AppPublisherURL=https://github.com/Meow-011/LOCKON-EWAC
 ; Older versions can technically host it, but nothing here is tested there and a
 ; blank window is a poor way to find that out.
 MinVersion=10.0
-; Let Restart Manager close the app if it is running, rather than failing on a
-; locked file. `[Code]` below also deals with the sidecar, which Restart Manager
-; does not reliably see — see StopEngine().
+; Restart Manager runs after PrepareToInstall, so by then `[Code]` has already
+; asked about and stopped this session's copy (see StopLockon()). What is left
+; for it is a copy in another user's session that holds files in {app}: it lists
+; it and offers to close it, rather than the install failing on a locked file.
 CloseApplications=yes
 RestartApplications=no
 
@@ -274,15 +281,33 @@ begin
                  SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
 end;
 
-function WebView2Installed(): Boolean;
+{
+  A `pv` that names a version, not merely a `pv` that exists.
+
+  Microsoft's detection guidance for the Evergreen runtime is that `pv` must be
+  present and neither empty nor 0.0.0.0: an uninstall can leave the value behind
+  in one of those forms. Counting any `pv` as installed reported "[ OK ] WebView2"
+  on exactly the machine where the window would open blank.
+}
+function WebView2VersionAt(const RootKey: Integer; const SubKey: String): Boolean;
 var
   Version: String;
+begin
+  Result := RegQueryStringValue(RootKey, SubKey, 'pv', Version);
+  if Result then
+  begin
+    Version := Trim(Version);
+    Result := (Version <> '') and (Version <> '0.0.0.0');
+  end;
+end;
+
+function WebView2Installed(): Boolean;
 begin
   { The Evergreen runtime registers itself per-machine or per-user. Windows 11
     and current Windows 10 ship it, but a stripped or offline image may not. }
   Result :=
-    RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version)
-    or RegQueryStringValue(HKCU, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version);
+    WebView2VersionAt(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}')
+    or WebView2VersionAt(HKCU, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}');
 end;
 
 {
@@ -389,13 +414,25 @@ end;
 {
   Stop the app and its sidecar before touching files.
 
-  Restart Manager handles `lockon-ewac.exe` and asks the operator first, which is
-  the polite path and the one that normally runs. This is the fallback for when it
-  cannot - and, more importantly, the only thing that deals with the sidecar:
-  `ewac-engine.exe` is a console child the app spawned, Restart Manager does not
-  reliably see it, and it holds DLLs open inside `_internal\`. A survivor makes
-  the install fail on a locked file or defer to a reboot, which an operator reads
-  as a broken installer rather than as an app that was still running.
+  This runs from PrepareToInstall, and Inno calls that *before* its own in-use
+  check, so Restart Manager never gets to ask: whatever this does is what
+  happens. It used to `taskkill /IM lockon-ewac.exe /F` unconditionally, which
+  meant an upgrade started mid-survey ended the survey without a word, and on a
+  per-machine install it ended every user's copy, in every session.
+
+  So, now:
+    * an interactive install that finds the app running says so -- naming that a
+      survey in progress will be stopped -- and goes no further unless the
+      operator agrees (AppRunningConfirmed below);
+    * the kill is limited to this session, the one whose operator is looking at
+      the wizard. A copy in another user's session is left alone; if it holds
+      files, Restart Manager lists it on the next page, and failing that Inno
+      replaces the files at the next restart.
+
+  It is still the only thing that deals with the sidecar: `ewac-engine.exe` is a
+  console child the app spawned, Restart Manager does not reliably see it, and it
+  holds DLLs open inside `_internal\`. A survivor makes the install fail on a
+  locked file or defer to a reboot.
 
   **Order matters.** `src/lib/ipc.ts` keeps a reconnect loop with a retry timer,
   so killing the engine while the window is still open simply makes the app start
@@ -404,6 +441,26 @@ end;
   Killing the engine is safe: it is stateless between commands, anything it has
   written is already on disk, and the app starts a fresh one when it next runs.
 }
+function GetCurrentProcessId(): Cardinal;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+function ProcessIdToSessionId(dwProcessId: Cardinal; var pSessionId: Cardinal): Integer;
+  external 'ProcessIdToSessionId@kernel32.dll stdcall';
+
+{
+  A tasklist/taskkill filter for this session. Setup runs in the operator's
+  session even when UAC elevated it, so this is their session. If the session
+  cannot be read the filter is empty and the commands fall back to the whole
+  machine, which is what they did before.
+}
+function ThisSessionFilter(): String;
+var
+  Session: Cardinal;
+begin
+  Result := '';
+  if ProcessIdToSessionId(GetCurrentProcessId(), Session) <> 0 then
+    Result := ' /FI "SESSION eq ' + IntToStr(Session) + '"';
+end;
+
 function ProcessRunning(const ExeName: String): Boolean;
 var
   ResultCode: Integer;
@@ -413,17 +470,44 @@ begin
     not in what tasklist printed, including when tasklist printed "INFO: No tasks
     are running which match the specified criteria." }
   Result := Exec(ExpandConstant('{cmd}'),
-                 '/C tasklist /FI "IMAGENAME eq ' + ExeName + '" | find /I "' + ExeName + '" > nul 2>&1',
+                 '/C tasklist /FI "IMAGENAME eq ' + ExeName + '"' + ThisSessionFilter()
+                   + ' | find /I "' + ExeName + '" > nul 2>&1',
                  '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+end;
+
+{
+  Ask before stopping a running copy. True to go ahead.
+
+  Silent runs go ahead without asking, as they always did: an unattended upgrade
+  has nobody to answer, and one that stopped at a prompt nothing can click would
+  never finish. docs/INSTALL.md says so, so whoever schedules one knows it ends
+  a survey that happens to be running.
+}
+function AppRunningConfirmed(const Silent: Boolean; const Action: String): Boolean;
+begin
+  Result := True;
+  if Silent then
+    Exit;
+  if not (ProcessRunning('lockon-ewac.exe') or ProcessRunning('ewac-engine.exe')) then
+    Exit;
+  Result := MsgBox('LOCKON EWAC is running.' #13#10 #13#10
+    + 'To ' + Action + ', setup has to close it. If a survey or a LAN' #13#10
+    + 'audit is in progress it will be stopped: what has been recorded' #13#10
+    + 'so far is already in the database and is kept, but nothing more' #13#10
+    + 'is recorded after this.' #13#10 #13#10
+    + 'To finish the survey first, choose No, end it in the app, and run' #13#10
+    + 'this again.' #13#10 #13#10
+    + 'Close LOCKON EWAC now and continue?',
+    mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
 end;
 
 procedure StopLockon();
 var
   ResultCode, Waited: Integer;
 begin
-  Exec(ExpandConstant('{cmd}'), '/C taskkill /IM lockon-ewac.exe /F > nul 2>&1', '',
+  Exec(ExpandConstant('{cmd}'), '/C taskkill /IM lockon-ewac.exe' + ThisSessionFilter() + ' /T /F > nul 2>&1', '',
        SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec(ExpandConstant('{cmd}'), '/C taskkill /IM ewac-engine.exe /F > nul 2>&1', '',
+  Exec(ExpandConstant('{cmd}'), '/C taskkill /IM ewac-engine.exe' + ThisSessionFilter() + ' /F > nul 2>&1', '',
        SW_HIDE, ewWaitUntilTerminated, ResultCode);
 
   { `taskkill` returns once the kill has been *issued*. Process teardown, and the
@@ -455,6 +539,12 @@ begin
   begin
     Result := 'Installation cancelled: the WebView2 runtime was not found and '
       + 'you chose not to continue. Install it, then run this setup again.';
+    Exit;
+  end;
+  if not AppRunningConfirmed(WizardSilent(), 'install') then
+  begin
+    Result := 'Installation cancelled: LOCKON EWAC is still running and nothing '
+      + 'was changed. End the survey and close the app, then run this setup again.';
     Exit;
   end;
   StopLockon();
@@ -535,10 +625,27 @@ end;
   Note the paths resolve for whoever runs the uninstaller. On a per-machine
   install removed by a different user, that user's data is what gets deleted, so
   this asks rather than assuming.
+
+  The WebView2 profile was missing from this list and from DelTree, so "Yes,
+  delete all of it" left behind the one directory that shows *where* the
+  surveys were done. Tauri puts it under the local app-data directory, named for
+  the identifier -- %LOCALAPPDATA%\com.lockon.ewac\EBWebView, distinct from the
+  roaming %APPDATA%\com.lockon.ewac that holds the database -- and it holds the
+  HTTP cache of every basemap tile the map fetched (the streets around each
+  surveyed site), the page's localStorage and its Session Storage. Nothing else
+  is kept there. `check:installer` now requires the prompt to name every
+  directory DelTree removes, and this one among them.
 }
+function InitializeUninstall(): Boolean;
+begin
+  { Same question as the installer asks, for the same reason. No means the
+    uninstall does not start. }
+  Result := AppRunningConfirmed(UninstallSilent(), 'uninstall');
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  DataDir, AppDataDir: String;
+  DataDir, AppDataDir, WebViewDir: String;
 begin
   { An uninstall hits exactly the same locked-file problem as an install, and
     nothing was stopping the app here - so uninstalling with the window open
@@ -556,8 +663,9 @@ begin
 
   DataDir := ExpandConstant('{localappdata}\LOCKON-EWAC');
   AppDataDir := ExpandConstant('{userappdata}\com.lockon.ewac');
+  WebViewDir := ExpandConstant('{localappdata}\com.lockon.ewac');
 
-  if (not DirExists(DataDir)) and (not DirExists(AppDataDir)) then
+  if (not DirExists(DataDir)) and (not DirExists(AppDataDir)) and (not DirExists(WebViewDir)) then
     Exit;
 
   { Same reasoning as the install-time prompt, with the opposite default. A
@@ -577,15 +685,20 @@ begin
     + '  \logs       the engine log' #13#10
     + '  \evidence   capture files written by version 1.x, if any' #13#10
     + '  \wordlists  wordlists uploaded under version 1.x, if any' #13#10 #13#10
+    + '    ' + WebViewDir + #13#10
+    + 'The interface''s WebView2 profile: cached map tiles of the areas' #13#10
+    + 'you surveyed, and the settings and state the page stores.' #13#10 #13#10
     + 'This is kept on purpose: an uninstall is not a request to destroy a' #13#10
     + 'survey, and these files are the basis of any report you issued.' #13#10 #13#10
     + 'Delete all of it now?' #13#10 #13#10
     + 'Choose No to keep it. If you are passing this machine on, choose Yes -' #13#10
-    + 'the database holds the networks and hosts you surveyed.',
+    + 'the database holds the networks and hosts you surveyed, and the map' #13#10
+    + 'cache shows where.',
     mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
   begin
     DelTree(DataDir, True, True, True);
     DelTree(AppDataDir, True, True, True);
+    DelTree(WebViewDir, True, True, True);
   end;
 end;
 

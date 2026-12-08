@@ -21,7 +21,7 @@ import autoTable from 'jspdf-autotable';
 import { ascii, dirbusterOf, isWirelessReport, smbEnumsOf, segmentationOf, sweepScopesOf, tlsInspectionsOf, traceroutePathsOf } from '../archive';
 import { type Report as IntelReport } from '../../../stores/reportStore';
 import type { ReportData } from '../assemble';
-import type { PdfLayout } from '../layout';
+import { truncateToWidth, type PdfLayout } from '../layout';
 
 export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
   const { doc, tocEntries, fit, sectionHeading, paragraph, callout } = layout;
@@ -54,7 +54,7 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10.5);
       doc.setTextColor(30, 41, 59);
-      doc.text(ascii(`OPERATION: ${r.targetName.toUpperCase()}`), layout.left(), swY);
+      doc.text(truncateToWidth(doc, ascii(`OPERATION: ${r.targetName}`).toUpperCase(), layout.contentWidth()), layout.left(), swY);
       swY += 6;
 
       if (scopes.length === 0) {
@@ -72,6 +72,7 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
 
       autoTable(doc, {
         startY: swY,
+        margin: { left: layout.left(), right: layout.left() },
         // "Silent" and "never contacted" are separate columns because they are
         // separate claims. An address that was asked and did not answer is a
         // weak observation; one that was never asked is not an observation at
@@ -315,12 +316,13 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10.5);
       doc.setTextColor(30, 41, 59);
-      doc.text(ascii(`${r.targetName.toUpperCase()} — PATH TO ${String(path.target ?? 'UNKNOWN TARGET')}`), layout.left(), ptY);
+      doc.text(truncateToWidth(doc, ascii(`${r.targetName.toUpperCase()} — PATH TO ${String(path.target ?? 'UNKNOWN TARGET')}`), layout.contentWidth()), layout.left(), ptY);
       ptY += 6;
 
       if (hops.length > 0) {
         autoTable(doc, {
           startY: ptY,
+          margin: { left: layout.left(), right: layout.left() },
           head: [['Hop', 'Address', 'Reverse name', 'Avg RTT', 'Answered']],
           body: hops.map((h: any) => [
             String(h?.hop ?? '?'),
@@ -351,6 +353,7 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
       if (analysis.length > 0) {
         autoTable(doc, {
           startY: ptY,
+          margin: { left: layout.left(), right: layout.left() },
           head: [['Observation', 'Detail']],
           body: analysis.map((a: any) => [
             ascii(String(a?.type ?? 'info').toUpperCase()),
@@ -423,7 +426,7 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10.5);
       doc.setTextColor(30, 41, 59);
-      doc.text(ascii(`${r.targetName.toUpperCase()} — ${map.length} SUBNET(S) ANALYSED`), layout.left(), sgY);
+      doc.text(truncateToWidth(doc, ascii(`${r.targetName.toUpperCase()} — ${map.length} SUBNET(S) ANALYSED`), layout.contentWidth()), layout.left(), sgY);
       sgY += 6;
 
       if (map.length > 0) {

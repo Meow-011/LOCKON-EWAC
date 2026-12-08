@@ -62,9 +62,11 @@ export function useKeyboardShortcuts() {
           // Start scan — create mission if needed
           const { activeMission, startMission } = useMissionStore.getState();
           if (activeMission) {
-            // Resume existing mission
+            // Resume existing mission, in the mode it was recorded in; the
+            // override switch only decides how a new mission starts.
             engineIPC.send('start_scan', {
-              simulate: config.emulateHardware,
+              mission_id: activeMission.id,
+              simulate: Number(activeMission.is_simulated) === 1,
               com_port: config.comPort,
               baud_rate: config.baudRate,
               interface_name: config.interfaceName,

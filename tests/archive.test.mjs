@@ -78,6 +78,12 @@ import {
   dedupeApsByBssid,
   featuresFor,
   plottedCount,
+  routeSummary,
+  describeRoute,
+  basemapNote,
+  splitAtGaps,
+  untimedPath,
+  surveyTracksFor,
 } from '../.test-build/archive.mjs';
 
 /** Values that are all falsy or all `Number()`-coercible to 0, in one place. */
@@ -841,6 +847,94 @@ test('an ambiguous access point with no mirror coordinates draws one dot and say
   assert.equal(f.mirrorsDrawn, 0, 'a twin was counted that was never drawn');
 });
 
+// ── The route: one track per archive, broken at dropouts ────────────────────
+
+/** A receiver standing still: a few metres of jitter around one point. */
+const jitter = (lat, lon) => [[lon, lat], [lon + 0.00002, lat + 0.00001], [lon - 0.00001, lat + 0.00002]];
+const noTimes = async () => [];
+
+test('two stationary surveys 3 km apart are two tracks, not a 3 km drive', async () => {
+  /*
+    The figure was handed every archive's path joined end to end and drew one
+    line, so the last fix of one survey was joined to the first of the next. Two
+    surveys from two fixed points about 3 km apart printed a 3 km "route", the
+    caption said the track spanned about 3000 m, and the stationary-receiver
+    explanation -- the reason most positions are mirror-ambiguous -- was dropped.
+  */
+  const a = report({ id: 'A', rawData: { pathCoords: jitter(13.75, 100.50) } });
+  const b = report({ id: 'B', rawData: { pathCoords: jitter(13.75, 100.5277) } });
+  const tracks = await surveyTracksFor([a, b], noTimes);
+
+  const f = featuresFor([], tracks, sevInfo);
+  assert.equal(f.routeLines.length, 2, 'the archives were joined into one line');
+  for (const line of f.routeLines) {
+    const lons = line.map(c => c[0]);
+    assert.ok(Math.max(...lons) - Math.min(...lons) < 0.001, 'a line runs between the two surveys');
+  }
+
+  const r = routeSummary(tracks);
+  assert.equal(r.moving, 0);
+  assert.equal(r.stationary, 2);
+  assert.ok(r.maxSpanM < 25, `measured ${r.maxSpanM} m, which is the gap between the surveys`);
+  const sentence = describeRoute(r);
+  assert.match(sentence, /No route is drawn/);
+  assert.match(sentence, /did not move/);
+  assert.doesNotMatch(sentence, /\b[1-9]\d{3} m\b/);
+});
+
+test('a GPS dropout breaks the line instead of being drawn across', () => {
+  /*
+    The coverage section says distance across a dropout "is deliberately excluded
+    rather than drawn as a straight line", and the figure beside it drew exactly
+    that line. The same rule now splits the track: fixes more than 30 s apart.
+  */
+  const t0 = Date.UTC(2026, 11, 8, 10, 0, 0);
+  const fixes = [
+    { lon: 100.50, lat: 13.75, t: t0 },
+    { lon: 100.501, lat: 13.75, t: t0 + 10_000 },
+    { lon: 100.51, lat: 13.75, t: t0 + 10_000 + 240_000 },   // four minutes lost
+    { lon: 100.511, lat: 13.75, t: t0 + 10_000 + 250_000 },
+  ];
+  const { segments, gaps } = splitAtGaps(fixes);
+  assert.equal(gaps, 1);
+  assert.deepEqual(segments, [[[100.50, 13.75], [100.501, 13.75]], [[100.51, 13.75], [100.511, 13.75]]]);
+
+  // Thirty seconds exactly is not a dropout, as in `computeAndStoreCoverage`.
+  assert.equal(splitAtGaps([fixes[0], { ...fixes[1], t: t0 + 30_000 }]).gaps, 0);
+});
+
+test('the timed track is used when the mission still has one, and the archived path when not', async () => {
+  const t0 = Date.UTC(2026, 11, 8, 10, 0, 0);
+  const withMission = report({ id: 'M', rawData: { missionId: 'm-1', pathCoords: [[100.5, 13.75], [100.6, 13.75]] } });
+  const timed = await surveyTracksFor([withMission], async id => (id === 'm-1'
+    ? [{ lon: 100.5, lat: 13.75, t: t0 }, { lon: 100.6, lat: 13.75, t: t0 + 600_000 }]
+    : []));
+  assert.equal(timed[0].timed, true);
+  assert.equal(timed[0].gaps, 1, 'ten minutes between two fixes is a dropout');
+
+  const failed = await surveyTracksFor([withMission], async () => { throw new Error('locked'); });
+  assert.equal(failed[0].timed, false);
+  assert.deepEqual(failed[0].segments, [[[100.5, 13.75], [100.6, 13.75]]]);
+
+  // A LAN sweep has no track to draw, and 0, 0 is not a fix.
+  assert.deepEqual(await surveyTracksFor([report({ type: 'INTRUSION' })], noTimes), []);
+  assert.deepEqual(untimedPath([[0, 0], [100.5, 13.75]]), [[100.5, 13.75]]);
+});
+
+test('the caption speaks about each track, its breaks and an untimed one', () => {
+  const moving = { archiveId: 'A', timed: true, gaps: 2, segments: [[[100.50, 13.75], [100.51, 13.75]], [[100.52, 13.75], [100.53, 13.75]], [[100.54, 13.75], [100.55, 13.75]]] };
+  const one = describeRoute(routeSummary([moving]));
+  assert.match(one, /^The route shown is the recorded GPS track, spanning \d+ m/);
+  assert.match(one, /broken at 2 GPS dropout\(s\) longer than 30s/);
+
+  const still = { archiveId: 'B', timed: false, gaps: 0, segments: [jitter(13.80, 100.60)] };
+  const untimedMoving = { archiveId: 'C', timed: false, gaps: 0, segments: [[[100.40, 13.70], [100.41, 13.70]]] };
+  const two = describeRoute(routeSummary([moving, still, untimedMoving]));
+  assert.match(two, /recorded GPS tracks of 2 archive\(s\), each drawn on its own/);
+  assert.match(two, /1 other archive\(s\) recorded fixes spanning under 25 m/);
+  assert.match(two, /carry no fix times/);
+});
+
 
 // ── Every inspected host, not only the last ────────────────────────────────
 
@@ -871,4 +965,31 @@ test('SMBv1 on two hosts is two findings, and segmentation and sweep TLS reach t
   assert.equal(findings.filter(f => f.title.startsWith('SMBv1')).length, 2);
   assert.equal(findings.filter(f => f.title.startsWith('TLS certificate has expired')).length, 1);
   assert.equal(findings.filter(f => f.subject_type === 'NETWORK' && f.subject_id === '10.0.0.0/24').length, 1);
+});
+
+// ── What the figure's backdrop is ───────────────────────────────────────────
+
+test('the figure names the installed archive as its backdrop, and what lies outside it', () => {
+  /*
+    The figure went from the online cartography straight to the flat grid, and
+    printed "BASEMAP UNAVAILABLE - THIS IS A GRID" on a machine with an offline
+    basemap installed. Each backdrop now says what it is.
+  */
+  assert.equal(basemapNote('cartography'), null);
+
+  const inside = basemapNote('offline-archive', { covered: 12, total: 12 });
+  assert.equal(inside.title, 'BASEMAP FROM THE OFFLINE ARCHIVE ON THIS MACHINE');
+  assert.match(inside.body, /offline basemap archive installed on this machine/);
+  assert.doesNotMatch(inside.body, /outside/);
+  assert.equal(inside.warn, false);
+
+  const part = basemapNote('offline-archive', { covered: 9, total: 12 });
+  assert.match(part.title, /OUTSIDE IT/);
+  assert.match(part.body, /3 of the 12 plotted marks and route fixes lie outside the area the archive covers/);
+  assert.equal(part.warn, true);
+
+  const grid = basemapNote('offline-grid');
+  assert.match(grid.title, /GRID, NOT CARTOGRAPHY/);
+  assert.match(grid.body, /no offline basemap archive could be read/);
+  for (const n of [inside, part, grid]) assert.match(n.body, /positions are unaffected/);
 });

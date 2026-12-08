@@ -1,6 +1,7 @@
 import { getDb, reclaimFreePages, executeTransaction } from './database';
 import type { Mission, AccessPoint } from '../types/models';
 import { estimateLocation, mergeObservation, type Observation } from './localization';
+import { isHighRiskAp } from './apRisk';
 
 /**
  * Create a mission.
@@ -340,21 +341,50 @@ export async function saveApLocation(
 
 export async function getMissions(): Promise<Mission[]> {
   const db = await getDb();
-  return await db.select<Mission[]>(`
-    SELECT 
+  const missions = await db.select<Mission[]>(`
+    SELECT
       m.*,
-      COUNT(DISTINCT s.bssid) as total_aps,
-      -- Judged on what this mission saw (migration 022), not on the shared row.
-      COUNT(DISTINCT CASE WHEN COALESCE(p.is_vulnerable, a.is_vulnerable) = 1
-                            OR COALESCE(p.encryption, a.encryption) = 'OPEN'
-                          THEN s.bssid ELSE NULL END) as high_risk_aps
+      COUNT(DISTINCT s.bssid) as total_aps
     FROM missions m
     LEFT JOIN scan_logs s ON m.id = s.mission_id
-    LEFT JOIN access_points a ON s.bssid = a.bssid
-    LEFT JOIN mission_access_points p ON p.mission_id = m.id AND p.bssid = s.bssid
     GROUP BY m.id
     ORDER BY m.start_time DESC
   `);
+
+  /*
+    HIGH RISK is the rule set's answer, so it is computed here rather than in SQL.
+
+    The tile counted `is_vulnerable OR encryption = 'OPEN'`, a rule of its own.
+    A likely or confirmed rogue and an unlocked WPS PIN are HIGH to the rule set
+    -- counted by the live KPI, red on both maps, raised in the report -- and the
+    archive listed the same mission with nothing high risk in it.
+
+    One query for every mission, carrying only what `isHighRiskAp` reads, judged
+    on what each mission saw (migration 022) rather than on the shared row. The
+    work is one pass over the distinct (mission, access point) pairs, which is
+    what the SQL count already had to visit.
+  */
+  const rows = await db.select<(Record<string, unknown> & { mission_id: string })[]>(`
+    SELECT s.mission_id                               AS mission_id,
+           a.bssid                                    AS bssid,
+           COALESCE(p.ssid, a.ssid)                   AS ssid,
+           COALESCE(p.encryption, a.encryption)       AS encryption,
+           a.vendor, a.channel, a.band,
+           a.wps_enabled, a.wps_locked, a.wps_scanned_at,
+           COALESCE(p.is_evil_twin, a.is_evil_twin)   AS is_evil_twin,
+           CASE WHEN p.bssid IS NOT NULL THEN p.rogue_verdict ELSE a.rogue_verdict END AS rogue_verdict,
+           CASE WHEN p.bssid IS NOT NULL THEN p.rogue_score ELSE a.rogue_score END     AS rogue_score,
+           CASE WHEN p.bssid IS NOT NULL THEN p.connected_stations ELSE a.connected_stations END AS connected_stations
+    FROM (SELECT DISTINCT mission_id, bssid FROM scan_logs) s
+    JOIN access_points a ON a.bssid = s.bssid
+    LEFT JOIN mission_access_points p ON p.mission_id = s.mission_id AND p.bssid = s.bssid
+  `);
+  const highRisk = new Map<string, number>();
+  for (const row of rows) {
+    if (isHighRiskAp(row)) highRisk.set(row.mission_id, (highRisk.get(row.mission_id) ?? 0) + 1);
+  }
+  for (const m of missions) m.high_risk_aps = highRisk.get(m.id) ?? 0;
+  return missions;
 }
 
 /**

@@ -1,21 +1,21 @@
 #!/usr/bin/env node
 /**
- * The Inno installer ships the same application the Tauri bundlers do.
+ * The Inno installer ships everything `tauri.conf.json` says the app needs.
  *
  *     npm run check:installer
  *
  * Why this exists.
  *
- * There are three installers for one product — MSI and NSIS from `tauri build`,
- * and `installer/lockon-ewac.iss` from Inno Setup, which exists for the one thing
- * the Tauri bundlers do not do: a page telling the operator what this machine is
- * missing before they find out mid-survey. `INSTALL.md` says so deliberately.
+ * `installer/lockon-ewac.iss` is the only distributed installer. Tauri's MSI and
+ * NSIS bundlers are switched off (`bundle.active: false`): they ship no licence
+ * and no data-retention prompt. See INSTALL.md, "Building the installer".
  *
- * The cost of that choice is a second file list. Tauri computes its payload from
- * `bundle.externalBin` and `bundle.resources`; the `.iss` repeats it by hand. Add
- * a resource and the MSI carries it, the Inno build succeeds, and the installed
- * application is missing a file — with no error anywhere, because Inno only fails
- * on a `Source:` it cannot find, never on one nobody wrote.
+ * The cost is a second file list. Tauri still reads `bundle.externalBin` and
+ * `bundle.resources` -- they decide what lands beside the release binary -- and
+ * the `.iss` repeats them by hand. Add a resource and `tauri dev` and the release
+ * binary have it, the Inno build succeeds, and the installed application is
+ * missing a file — with no error anywhere, because Inno only fails on a
+ * `Source:` it cannot find, never on one nobody wrote.
  *
  * The version is the same shape of problem with a smaller blast radius: the `.iss`
  * hardcodes it, so a release where `package.json` moved and the installer did not
@@ -47,13 +47,21 @@ const defines = Object.fromEntries(
 /** A `Source:` with its `{#Define}`s substituted, which is what Inno actually installs. */
 const expand = (v) => v.replace(/\{#(\w+)\}/g, (_, k) => defines[k] ?? `{#${k}}`);
 
-// ── 1. One version, stated in four places ──────────────────────────────────
-const cargo = (readFileSync('src-tauri/Cargo.toml', 'utf8').match(/^version\s*=\s*"([^"]+)"/m) || [])[1];
+// ── 1. One version, stated in six places ───────────────────────────────────
+/*
+  The engine's `VERSION` (reported in its `ready` event and printed in the
+  report) and the page's `APP_VERSION` were not compared with the other four,
+  so a release could bump the installer and ship an engine still calling itself
+  the previous version.
+*/
+const read = (file, re) => (existsSync(file) ? (readFileSync(file, 'utf8').match(re) || [])[1] : undefined);
 const versions = {
   [ISS]: defines.AppVersion,
   'package.json': pkg.version,
   'tauri.conf.json': conf.version,
-  'Cargo.toml': cargo,
+  'Cargo.toml': read('src-tauri/Cargo.toml', /^version\s*=\s*"([^"]+)"/m),
+  'engine/build_stamp.py': read('engine/build_stamp.py', /^VERSION\s*=\s*"([^"]+)"/m),
+  'src/lib/constants.ts': read('src/lib/constants.ts', /APP_VERSION\s*=\s*['"]([^'"]+)['"]/),
 };
 const distinct = [...new Set(Object.values(versions))];
 if (distinct.length !== 1 || !distinct[0]) {
@@ -61,6 +69,22 @@ if (distinct.length !== 1 || !distinct[0]) {
     'the version disagrees across files: '
     + Object.entries(versions).map(([f, v]) => `${f}=${v ?? '(unreadable)'}`).join(', ')
   );
+}
+
+/*
+  `--tag v2.0.0`: the release workflow passes the tag it was started from, and a
+  tag that is not `v` + that version fails the build before anything is built.
+  Without it, pushing `v2.0.1` on a commit still saying 2.0.0 produced an
+  installer whose metadata, Programs-and-Features entry and engine all said
+  2.0.0 under a release named 2.0.1.
+*/
+const tagAt = process.argv.indexOf('--tag');
+const tag = tagAt === -1 ? null : process.argv[tagAt + 1];
+if (tagAt !== -1) {
+  if (!tag) problems.push('--tag was given without a tag');
+  else if (tag !== `v${distinct[0]}`) {
+    problems.push(`the tag ${tag} does not name the version these files state (${distinct.join(', ')}); expected v${distinct[0]}`);
+  }
 }
 
 /*
@@ -383,6 +407,50 @@ if (!promptBlock) {
   }
 }
 
+/*
+  ── 4b. Every directory "Yes" deletes is named, the WebView2 profile included ─
+
+  The prompt named the database directory and the engine's, and DelTree removed
+  those two, while Tauri's WebView2 profile -- %LOCALAPPDATA%\<identifier>, with
+  the HTTP cache of every basemap tile the map fetched around each surveyed site,
+  localStorage and Session Storage -- was neither named nor removed. "Delete all
+  of it" left the part that shows where the surveys were done.
+
+  So: each variable passed to DelTree in the uninstall step must be printed in the
+  prompt, and one of them must be assigned `{localappdata}\<identifier>`, with the
+  identifier read from tauri.conf.json rather than written here.
+*/
+const uninstallBody = (() => {
+  const at = iss.indexOf('procedure CurUninstallStepChanged');
+  if (at === -1) return null;
+  const end = iss.indexOf('\nprocedure ', at + 10);
+  return iss.slice(at, end === -1 ? undefined : end);
+})();
+let deletedDirs = 0;
+if (!uninstallBody) {
+  problems.push('the script has no CurUninstallStepChanged; the uninstall prompt cannot be checked');
+} else {
+  const targets = [...new Set([...uninstallBody.matchAll(/DelTree\(\s*(\w+)\s*,/g)].map(m => m[1]))];
+  deletedDirs = targets.length;
+  const msgAt = uninstallBody.indexOf('MsgBox(');
+  const msg = msgAt === -1 ? '' : uninstallBody.slice(msgAt, uninstallBody.indexOf('IDYES', msgAt));
+  for (const v of targets) {
+    if (!new RegExp(`\\+\\s*${v}\\s*\\+`).test(msg)) {
+      problems.push(`the uninstaller deletes ${v} on Yes, and its prompt never prints that path`);
+    }
+  }
+  const webviewVar = (uninstallBody.match(
+    new RegExp(`(\\w+)\\s*:=\\s*ExpandConstant\\('\\{localappdata\\}\\\\${conf.identifier.replace(/\./g, '\\.')}'\\)`)
+  ) || [])[1];
+  if (!webviewVar) {
+    problems.push(
+      `the uninstaller never names %LOCALAPPDATA%\\${conf.identifier} -- the WebView2 profile, with the `
+      + 'map tile cache of every surveyed area');
+  } else if (!targets.includes(webviewVar)) {
+    problems.push(`the uninstaller names the WebView2 profile (${webviewVar}) and does not delete it on Yes`);
+  }
+}
+
 // ── 5. No brace comment in [Code] contains a brace ──────────────────────
 /*
   The trap that stopped this script compiling at all.
@@ -442,7 +510,8 @@ if (problems.length > 0) {
 }
 
 console.log(
-  `[installer] version ${distinct[0]} agrees across 4 files; `
+  `[installer] version ${distinct[0]} agrees across ${Object.keys(versions).length} files`
+  + (tag ? ` and with the tag ${tag}; ` : '; ')
   // printed on a pass, not only on a failure: the version this names is what a
   // reader will go and install, and the last two times it was wrong the cost was
   // that nobody ever saw it stated.
@@ -450,6 +519,7 @@ console.log(
   + `${Object.keys(innoVersions).length} file(s); `
   + `${required.length} bundled path(s) installed; `
   + `${engineDirs.size} data director(ies) named in the uninstall prompt; `
+  + `${deletedDirs} director(ies) deleted on Yes, each named, the WebView2 profile among them; `
   + sourcesNote + '; '
   + shaNote
 );

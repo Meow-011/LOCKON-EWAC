@@ -15,7 +15,8 @@ import { describeMethodology } from '../../riskEngine';
 import { apMirror, isMirrorAmbiguous, positionCaveats } from '../../position';
 import { wpsLabel } from '../../apRisk';
 import { finiteNumber } from '../../numbers';
-import { positionedRows } from './apRows';
+import { exportTime, positionedRows } from './apRows';
+import { toIsoUtc } from '../../time';
 import type { Report as IntelReport } from '../../../stores/reportStore';
 
 /**
@@ -63,8 +64,8 @@ export function buildGeoJson(report: IntelReport): Record<string, unknown> | nul
           position_caveat: ambiguous
             ? 'TWO EQUALLY GOOD POSITIONS. The survey route past this access point was effectively straight, so the measurements fit a position on either side of it equally well; mirror_latitude/mirror_longitude hold the alternative. Which side is correct cannot be determined from this data. Re-driving with at least one turn in the route resolves it.'
             : 'Estimated from received-signal observations along the surveyed route; not a surveyed location.',
-          first_seen: ap.first_seen ?? null,
-          last_seen: ap.last_seen ?? null,
+          first_seen: exportTime(ap.first_seen),
+          last_seen: exportTime(ap.last_seen),
           data_source: report.simulated ? 'HARDWARE_SIMULATOR' : 'FIELD',
         },
         };
@@ -78,7 +79,7 @@ export function buildGeoJson(report: IntelReport): Record<string, unknown> | nul
       properties: {
         report_id: report.id,
         target: report.targetName,
-        exported_at: new Date().toISOString(),
+        exported_at: toIsoUtc(new Date()),
         methodology: `${describeMethodology().id}@${describeMethodology().version}`,
         // The model constants behind every coordinate below, so a consumer can
         // weigh the radii without having the application to hand.

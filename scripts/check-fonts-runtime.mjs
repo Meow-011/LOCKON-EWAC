@@ -30,7 +30,9 @@
  * if any reaches a font host. The CSP forbids it, and this is the check that the
  * CSP is the reason rather than the network merely happening not to answer.
  */
-import { waitForDebugger, launchApp, shutdownApp, connect, cdp, APP_URL_HINTS } from './cdp.mjs';
+import {
+  refuseIfAppAlreadyRunning, waitForDebugger, launchApp, shutdownApp, connect, cdp, APP_URL_HINTS,
+} from './cdp.mjs';
 
 const PORT = 9226;
 const FONT_HOST = /fonts\.(googleapis|gstatic)\.com/;
@@ -70,6 +72,7 @@ const PROBE = `(() => {
 const log = (m) => console.log(`[fonts:runtime] ${m}`);
 const problems = [];
 
+await refuseIfAppAlreadyRunning(PORT, 'fonts:runtime');
 const app = launchApp(PORT, 'release');
 try {
   await waitForDebugger(PORT, 120000);

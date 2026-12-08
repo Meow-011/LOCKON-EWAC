@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useEngineStore } from '../../stores/engineStore';
 import type { BenchmarkResult } from '../../lib/benchmarkDB';
+import { parseDbTime } from '../../lib/time';
 import type { HardwareRuns } from './useHardwareRuns';
 
 export function BenchmarkCard({ runs }: { runs: HardwareRuns }) {
@@ -316,7 +317,8 @@ export function BenchmarkCard({ runs }: { runs: HardwareRuns }) {
                         <td className="py-2 pr-3 text-right text-signal-strong font-bold">{b.total_aps}</td>
                         <td className="py-2 pr-3 text-right text-neon-400">{b.avg_rssi ?? '—'}</td>
                         <td className="py-2 pr-3 text-right text-risk-high">{b.min_rssi ?? '—'}</td>
-                        <td className="py-2 pr-3 text-right text-gray-500">{new Date(b.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' })}</td>
+                        <td className="py-2 pr-3 text-right text-gray-500">{/* SQLite's UTC stamp, in local time; `new Date()` read it as local. */}
+                          {parseDbTime(b.created_at)?.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: '2-digit' }) ?? '—'}</td>
                         <td className="py-2 text-right">
                           <button
                             onClick={() => deleteConfirmId === b.id ? handleDeleteBenchmark(b.id) : setDeleteConfirmId(b.id)}

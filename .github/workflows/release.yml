@@ -5,9 +5,22 @@
 # as a workflow artifact for whoever cut the release to download, check and
 # attach to a GitHub release themselves.
 #
+# Attach the artifact of the TAG run. v2.0.0's published asset came from a
+# manual run on main, and the tag run on the same commit produced a different
+# file (docs/INSTALL.md, "Check what you downloaded", says why the digests
+# differ). Both were built from 11d1b5d, but only the tag run is tied to the tag
+# by the workflow -- and only a tag run checks that the tag names the version.
+#
 # Why it exists. Every installer so far was built on one developer's machine,
 # from whatever that working copy held, and the build needs around 15 GB of
 # disk. This one is built from the commit it names and nothing else.
+#
+# What it pins, so that "built from this commit" means as little else as
+# possible: the toolchains below at exact versions (those that built v2.0.0),
+# every Python package by SHA-256 (`--require-hashes`, the engine's lock and the
+# build tools' lock), every crate by Cargo.lock (`--locked`), every npm package
+# by package-lock.json (`npm ci`), and Inno Setup by digest. It does not make
+# the installer byte-for-byte reproducible; see docs/INSTALL.md.
 #
 # The installer is not code-signed (see docs/INSTALL.md, "Known gap: the
 # installer is not signed").
@@ -27,42 +40,94 @@ jobs:
   installer:
     name: Windows installer
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Exact versions, not '22' / '3.13' / stable: a floating version is a
+      # different compiler on a different day. Update them deliberately, here
+      # and in docs/INSTALL.md.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22'
+          node-version: '22.23.5'
           cache: npm
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.13'
+          python-version: '3.13.17'
           cache: pip
-          cache-dependency-path: engine/requirements.lock.txt
+          cache-dependency-path: |
+            engine/requirements.lock.txt
+            engine/requirements-build.lock.txt
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.100.1'
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
 
+      # Before anything is built. The tag arrives through the environment, not
+      # spliced into the command line: a tag name may contain `$(`.
+      - name: The tag names the version every file states
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/check-installer.mjs --tag "$env:TAG"
+
       - run: npm ci
 
-      # The lock file for the engine, and PyInstaller pinned beside it: it is a
-      # build tool, not an engine dependency, so it is not in the lock file.
+      # Hash-checked: pip refuses any file whose SHA-256 is not in the lock, and
+      # any package the lock does not pin. PyInstaller and its dependencies are
+      # build tools rather than engine dependencies, so they have their own lock.
       - name: Install engine dependencies and PyInstaller
-        run: python -m pip install -r engine/requirements.lock.txt pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.10
+        run: python -m pip install --require-hashes -r engine/requirements.lock.txt -r engine/requirements-build.lock.txt
+
+      # The suites CI runs, on this commit, before anything is built from it.
+      # A tag can be pushed on a commit CI never saw.
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: Unit tests
+        run: npm test
+      - name: Component tests
+        run: npm run test:components
+      - name: Engine suite
+        run: python engine/tests/run_all.py
+
+      # The host's tests, src/sql_guard.rs among them, before the real engine is
+      # built. The build script refuses to run without a sidecar, so it gets the
+      # same empty placeholders as in ci.yml; PyInstaller replaces the whole
+      # directory below (--noconfirm), so none of this reaches the installer.
+      - name: Placeholders for the resources the build script requires
+        shell: bash
+        run: |
+          mkdir -p src-tauri/binaries/ewac-engine/_internal
+          : > src-tauri/binaries/ewac-engine/ewac-engine-x86_64-pc-windows-msvc.exe
+      - name: Host tests
+        working-directory: src-tauri
+        run: cargo test --locked
+
+      # The commit's own time, for everything that stamps a build with one --
+      # the engine's BUILT_AT reads it (see the spec). Two builds of one commit
+      # then record the same time rather than two different "now"s.
+      - name: Build time is the commit time
+        shell: pwsh
+        run: |
+          $epoch = git log -1 --format=%ct
+          "SOURCE_DATE_EPOCH=$epoch" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Build the engine
         working-directory: engine
         run: python -m PyInstaller ewac-engine-x86_64-pc-windows-msvc.spec --distpath ../src-tauri/binaries --noconfirm
 
       # No MSI or NSIS bundle: the Inno installer is the one that is released,
-      # and it takes only the executable from target/release.
+      # and it takes only the executable from target/release. `bundle.active`
+      # is false in tauri.conf.json too; `--no-bundle` says it here as well.
+      # The second `--` hands `--locked` to cargo: a Cargo.lock that does not
+      # match Cargo.toml fails the build instead of being re-resolved.
       - name: Build the application
-        run: npm run tauri build -- --no-bundle
+        run: npm run tauri build -- --no-bundle -- --locked
 
       - name: The frozen engine starts
         run: npm run check:sidecar

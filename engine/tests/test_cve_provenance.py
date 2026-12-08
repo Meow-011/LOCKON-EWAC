@@ -210,6 +210,53 @@ def test_a_range_becomes_a_line_key_with_a_fixed_in():
     assert entry["fixed_in"] == "2.4.54"
 
 
+def _pulled(items, product="apache"):
+    """The matrix `fetch_from_nvd` would save for `items`, with no network or disk."""
+    saved = (cve_feed._fetch_cpe_items, cve_feed.save_snapshot)
+    captured = {}
+    cve_feed._fetch_cpe_items = lambda get, cpe, before_request=None: (items, None)
+    cve_feed.save_snapshot = lambda matrix, **kw: captured.setdefault("matrix", matrix)
+    try:
+        cve_feed.fetch_from_nvd(products=[product])
+    finally:
+        cve_feed._fetch_cpe_items, cve_feed.save_snapshot = saved
+    return captured["matrix"]
+
+
+#: One CVE NVD describes twice on the same line: as the concrete version 2.4
+#: and as the range 2.4.0 up to 2.4.54. Both land on key "2.4".
+_TWICE = _cve("CVE-2099-2400", [{"cpeMatch": [
+    _match("cpe:2.3:a:apache:http_server:2.4:*:*:*:*:*:*:*"),
+    _match("cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*",
+           versionStartIncluding="2.4.0", versionEndExcluding="2.4.54"),
+]}])
+
+
+def test_a_range_is_not_dropped_because_an_exact_entry_came_first():
+    """The bucket was deduplicated on the CVE id alone, so the range-derived
+    entry for the same key was discarded and only "exactly 2.4" survived -- a
+    host on 2.4.50 lost the advisory."""
+    bucket = _pulled([_TWICE])["apache"]["2.4"]
+    shapes = sorted((e.get("exact_version", False), e.get("fixed_in")) for e in bucket)
+    assert shapes == [(False, "2.4.54"), (True, None)], bucket
+
+
+def test_the_kept_range_reaches_a_lookup():
+    from scanner import cve_db
+    matrix = _pulled([_TWICE])
+    original = cve_feed.load_snapshot
+    cve_feed.load_snapshot = lambda force=False: {"matrix": matrix}
+    cve_db._ACTIVE_CACHE["snapshot"] = None
+    try:
+        ids = [c["cve"] for c in cve_db.lookup_cves("Apache", "2.4.50")]
+        fixed = [c["cve"] for c in cve_db.lookup_cves("Apache", "2.4.54")]
+    finally:
+        cve_feed.load_snapshot = original
+        cve_db._ACTIVE_CACHE["snapshot"] = None
+    assert "CVE-2099-2400" in ids, ids
+    assert "CVE-2099-2400" not in fixed, fixed
+
+
 def test_an_inclusive_upper_bound_is_converted_exactly():
     """`<= 2.4.53` and `fixed_in` are different claims; one bump reconciles them."""
     item = _cve("CVE-2022-0001", [{"cpeMatch": [

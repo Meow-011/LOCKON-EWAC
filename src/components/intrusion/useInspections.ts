@@ -11,7 +11,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { engineIPC } from '../../lib/ipc';
 import type { DiscoveredHost } from '../../stores/intrusionStore';
-import { useAuditResultsStore, finishedWebExposure, type WebExposureRun, type VulnByTarget, type TracePath } from '../../stores/auditResultsStore';
+import { useAuditResultsStore, type VulnByTarget, type TracePath } from '../../stores/auditResultsStore';
 
 export type ResultKind = 'smb' | 'vuln' | 'traceroute' | 'ssl';
 export type Notify = (message: string, type?: 'success' | 'error' | 'info') => void;
@@ -48,10 +48,11 @@ export function useInspections(notify: Notify) {
     Web exposure check, per (host, port).
 
     Keyed so a result for one host is never shown under another's header, and so
-    each run's completeness travels with its findings into the archive.
+    each run's completeness travels with its findings into the archive. Kept in
+    the store by the engine router, which records every web exposure event
+    whether or not this page is open.
   */
-  const [webExposure, setWebExposure] = useState<Record<string, WebExposureRun>>(
-    () => finishedWebExposure(saved.webExposure));
+  const webExposure = useAuditResultsStore(s => s.webExposure);
 
   const [smbEnumState, setSmbEnumState] = useState<'IDLE' | 'SCANNING' | 'SUCCESS'>(() => saved.smb ? 'SUCCESS' : 'IDLE');
   const [smbEnumFindings, setSmbEnumFindings] = useState<any | null>(() => saved.smb?.findings ?? null);
@@ -98,7 +99,7 @@ export function useInspections(notify: Notify) {
    * the report raised nothing for a host the operator had just watched come back
    * CRITICAL on screen.
    */
-  const [vulnScanByTarget, setVulnScanByTarget] = useState<Record<string, VulnByTarget>>(() => saved.vulnByTarget ?? {});
+  const vulnScanByTarget: Record<string, VulnByTarget> = useAuditResultsStore(s => s.vulnByTarget);
 
   /*
     Every SMB, TLS and traceroute result this sweep, keyed by subject, for the
@@ -106,10 +107,15 @@ export function useInspections(notify: Notify) {
     that one, so a report written after inspecting five hosts raised the fifth.
     A dismissed panel does not remove its result from here: dismissing is about
     the screen, and the measurement was still taken.
+
+    Read from the store, which the engine router writes as each result lands.
+    These were this page's own state, filled by its own listeners, so a TLS or
+    segmentation result that finished while the operator was on another page
+    never reached SAVE INTEL.
   */
-  const [smbByTarget, setSmbByTarget] = useState<Record<string, any>>(() => saved.smbByTarget ?? {});
-  const [tlsByTarget, setTlsByTarget] = useState<Record<string, any>>(() => saved.tlsByTarget ?? {});
-  const [traceByTarget, setTraceByTarget] = useState<Record<string, TracePath>>(() => saved.traceByTarget ?? {});
+  const smbByTarget: Record<string, any> = useAuditResultsStore(s => s.smbByTarget);
+  const tlsByTarget: Record<string, any> = useAuditResultsStore(s => s.tlsByTarget);
+  const traceByTarget: Record<string, TracePath> = useAuditResultsStore(s => s.traceByTarget);
 
   const [tracerouteState, setTracerouteState] = useState<'IDLE' | 'TRACING' | 'DONE'>(() => saved.traceroute ? 'DONE' : 'IDLE');
   const [tracerouteHops, setTracerouteHops] = useState<any[]>(() => saved.traceroute?.hops ?? []);
@@ -143,16 +149,17 @@ export function useInspections(notify: Notify) {
     return owner === ip;
   };
 
+  // What is running now, for the disconnect handler registered once below.
+  const liveRef = useRef({ vuln: vulnScanState, ssl: sslScanState, vlan: vlanState, trace: tracerouteState, smb: smbEnumState });
+  liveRef.current = { vuln: vulnScanState, ssl: sslScanState, vlan: vlanState, trace: tracerouteState, smb: smbEnumState };
+
   /*
-    Written back whenever a result changes. A panel is kept only while it shows
-    a finished result: one still running, or one the operator dismissed, is
-    kept as not run.
+    The panels, written back whenever one changes. A panel is kept only while it
+    shows a finished result: one still running, or one the operator dismissed,
+    is kept as not run. (The per-target results are the router's to write.)
   */
   useEffect(() => {
     useAuditResultsStore.getState().save({
-      webExposure: finishedWebExposure(webExposure),
-      vulnByTarget: vulnScanByTarget,
-      smbByTarget, tlsByTarget, traceByTarget,
       smb: smbEnumState === 'SUCCESS' && smbEnumFindings ? { findings: smbEnumFindings, owner: resultOwner.smb } : null,
       ssl: sslScanState === 'SUCCESS' && (sslScanReport || sslScanError)
         ? { report: sslScanReport, error: sslScanError, owner: resultOwner.ssl } : null,
@@ -161,56 +168,19 @@ export function useInspections(notify: Notify) {
         ? { hops: tracerouteHops, analysis: tracerouteAnalysis, target: tracerouteTarget, owner: resultOwner.traceroute } : null,
       vlan: vlanState === 'DONE' && (vlanReport || vlanError) ? { report: vlanReport, error: vlanError } : null,
     });
-  }, [webExposure, vulnScanByTarget, smbEnumState, smbEnumFindings, sslScanState, sslScanReport, sslScanError,
+  }, [smbEnumState, smbEnumFindings, sslScanState, sslScanReport, sslScanError,
       vulnScanState, vulnScanFindings, tracerouteState, tracerouteHops, tracerouteAnalysis, tracerouteTarget,
-      vlanState, vlanReport, vlanError, resultOwner, smbByTarget, tlsByTarget, traceByTarget]);
+      vlanState, vlanReport, vlanError, resultOwner]);
 
-  // A finished trace joins the sweep's set. The hops stream in before the
-  // completion event, so this reads them once the state says DONE.
+  /*
+    The engine's answers, for this page's panels.
+
+    The results themselves are recorded by the engine router (see
+    `engineEvents/intrusion.ts`), which is attached for the life of the app;
+    these listeners only move the panels on screen. Web exposure has none here
+    at all: its runs live in the store, spinner included.
+  */
   useEffect(() => {
-    if (tracerouteState !== 'DONE' || !tracerouteTarget || tracerouteAnalysis.length === 0) return;
-    setTraceByTarget(prev => {
-      const cur = prev[tracerouteTarget];
-      if (cur && cur.hops === tracerouteHops && cur.analysis === tracerouteAnalysis) return prev;
-      return { ...prev, [tracerouteTarget]: { target: tracerouteTarget, hops: tracerouteHops, analysis: tracerouteAnalysis } };
-    });
-  }, [tracerouteState, tracerouteTarget, tracerouteHops, tracerouteAnalysis]);
-
-  // The engine's answers.
-  useEffect(() => {
-    const key = (d: any) => `${d?.target}:${d?.port}`;
-    const unsubWeStart = engineIPC.on('web_exposure_started', (msg) => {
-      const d = msg.data as any;
-      setWebExposure(prev => ({ ...prev, [key(d)]: {
-        target: String(d.target), port: Number(d.port), state: 'SCANNING', findings: [],
-      } }));
-    });
-    const unsubWeFinding = engineIPC.on('web_exposure_finding', (msg) => {
-      const d = msg.data as any;
-      setWebExposure(prev => {
-        const cur = prev[key(d)];
-        if (!cur) return prev;
-        return { ...prev, [key(d)]: { ...cur, findings: [...cur.findings, d] } };
-      });
-    });
-    const unsubWeDone = engineIPC.on('web_exposure_completed', (msg) => {
-      const d = msg.data as any;
-      setWebExposure(prev => ({ ...prev, [key(d)]: {
-        target: String(d.target), port: Number(d.port), state: 'DONE',
-        findings: Array.isArray(d.findings) ? d.findings : [],
-        complete: d.complete === true, caveat: d.caveat ?? null, catch_all: !!d.catch_all,
-        paths_attempted: d.paths_attempted, paths_answered: d.paths_answered,
-      } }));
-    });
-    const unsubWeError = engineIPC.on('web_exposure_error', (msg) => {
-      const d = msg.data as any;
-      if (!d?.target || !d?.port) { notifyRef.current(String(d?.message ?? 'Web exposure check failed.'), 'error'); return; }
-      setWebExposure(prev => ({ ...prev, [key(d)]: {
-        target: String(d.target), port: Number(d.port), state: 'ERROR', findings: [],
-        message: String(d?.message ?? 'The check could not complete.'),
-      } }));
-    });
-
     const unsubVlanStart = engineIPC.on('vlan_scan_started', (msg) => {
       const d = msg.data as any;
       setVlanProgress(typeof d?.message === 'string' ? d.message : null);
@@ -238,8 +208,6 @@ export function useInspections(notify: Notify) {
       setSslScanError(null);
       setSslScanReport(d);
       setSslScanState('SUCCESS');
-      // Keyed by host and port: one host can serve TLS on several.
-      if (owner) setTlsByTarget(prev => ({ ...prev, [`${owner}:${d?.port ?? ''}`]: d }));
     });
     const unsubSslError = engineIPC.on('ssl_scan_error', (msg) => {
       const d = msg.data as any;
@@ -282,7 +250,6 @@ export function useInspections(notify: Notify) {
       // different host. See `resultOwner`.
       const owner = String(d?.target ?? '').trim();
       if (owner) setResultOwner(prev => ({ ...prev, smb: owner }));
-      if (owner) setSmbByTarget(prev => ({ ...prev, [owner]: d }));
       setSmbEnumFindings(d);
       setSmbEnumState('SUCCESS');
     });
@@ -293,23 +260,8 @@ export function useInspections(notify: Notify) {
       const target = String(d?.target ?? '').trim();
       const findings = (d?.findings as any[]) || [];
       if (target) setResultOwner(prev => ({ ...prev, vuln: target }));
-      // Keep the whole payload, not just `findings`. The engine also sends which
-      // ports it actually had a check for and the caveat that an empty result is
-      // not a clean bill of health; all of that used to be dropped here, which
-      // is how a refused scan came to render as a clean one.
-      if (target) {
-        setVulnScanByTarget(prev => ({
-          ...prev,
-          [target]: {
-            findings,
-            ports_examined: Array.isArray(d?.ports_examined) ? d.ports_examined : undefined,
-            ports_without_a_check: Array.isArray(d?.ports_without_a_check) ? d.ports_without_a_check : undefined,
-            caveat: d?.caveat ? String(d.caveat) : undefined,
-            error: d?.error ? String(d.error) : undefined,
-            at: Date.now(),
-          },
-        }));
-      }
+      // The whole payload (ports checked, the caveat) is in `vulnByTarget`,
+      // recorded by the router; see `recordVulnScan`.
       setVulnScanFindings(findings);
       // An error means the scan did not run. It must not land in the same state
       // as a completed one, which is what rendered a green "all checks passed".
@@ -345,13 +297,50 @@ export function useInspections(notify: Notify) {
       setTracerouteState('IDLE');
     });
 
+    /*
+      The engine went away, and every check it was running went with it.
+
+      Each panel was cleared only by its own completion event, which the
+      replacement engine never sends for the old one's run, so a check started
+      before a disconnect spun for ever -- and the vulnerability scan button
+      refused another click while it did. Each running check ends here, the TLS
+      and segmentation panels saying why, and one notice names what was cut.
+    */
+    const unsubDisconnected = engineIPC.on('disconnected', () => {
+      const now = liveRef.current;
+      const cut: string[] = [];
+      if (now.vuln === 'SCANNING') { setVulnScanState('IDLE'); cut.push('vulnerability scan'); }
+      if (now.ssl === 'SCANNING') {
+        setSslScanReport(null);
+        setSslScanError('The engine disconnected before the TLS inspection finished. Nothing was inspected; run it again.');
+        setSslScanState('SUCCESS');
+        cut.push('TLS inspection');
+      }
+      if (now.vlan === 'SCANNING') {
+        setVlanProgress(null);
+        setVlanReport(null);
+        setVlanError('The engine disconnected before the segmentation check finished. Nothing was analysed; run it again.');
+        setVlanState('DONE');
+        cut.push('segmentation check');
+      }
+      if (now.trace === 'TRACING') { setTracerouteState('IDLE'); cut.push('route trace'); }
+      if (now.smb === 'SCANNING') { clearSmbTimeout(); setSmbEnumState('IDLE'); cut.push('SMB enumeration'); }
+      if (cut.length) {
+        notifyRef.current(
+          `Engine disconnected: the ${cut.join(', ')} ${cut.length === 1 ? 'was' : 'were'} interrupted. `
+          + `Run ${cut.length === 1 ? 'it' : 'them'} again once the engine is back.`,
+          'error',
+        );
+      }
+    });
+
     return () => {
       for (const unsub of [
-        unsubWeStart, unsubWeFinding, unsubWeDone, unsubWeError,
         unsubVlanStart, unsubVlanDone, unsubSslDone, unsubSslError,
         unsubSmbStart, unsubSmbError, unsubSmbCompleted,
         unsubVulnStart, unsubVulnComplete,
         unsubTraceHop, unsubTraceComplete, unsubTraceError,
+        unsubDisconnected,
       ]) unsub();
     };
   }, []);
@@ -369,11 +358,9 @@ export function useInspections(notify: Notify) {
     setSslScanReport(null);
     setVlanReport(null);
     setVulnScanFindings([]);
-    setVulnScanByTarget({});
-    setSmbByTarget({});
-    setTlsByTarget({});
-    setTraceByTarget({});
-    setWebExposure({});
+    useAuditResultsStore.getState().save({
+      vulnByTarget: {}, smbByTarget: {}, tlsByTarget: {}, traceByTarget: {}, webExposure: {},
+    });
     setTracerouteHops([]);
     setTracerouteAnalysis([]);
     setTracerouteTarget(null);

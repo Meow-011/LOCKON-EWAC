@@ -60,7 +60,7 @@ jobs:
       - name: Type check
         run: npx tsc --noEmit
 
-      - name: Unit tests (25 suites)
+      - name: Unit tests (27 suites)
         run: npm test
 
       # Must precede check:severity-css, which reads the built stylesheet: a
@@ -120,11 +120,10 @@ jobs:
         # agree and a rename touches one.
         run: npm run check:kmz
 
-      - name: The Inno installer ships what the Tauri bundlers ship
-        # Three installers, one product, and the .iss repeats Tauri's file
-        # list by hand. Add a resource and the MSI carries it, the Inno build
-        # succeeds, and the installed app is missing a file with no error
-        # anywhere. Also pins the version across four files and checks the
+      - name: The Inno installer ships everything tauri.conf.json bundles
+        # The .iss repeats Tauri's resource list by hand. Add a resource and
+        # the release binary has it, the Inno build succeeds, and the installed
+        # app is missing a file with no error anywhere. Also pins the version across six files and checks the
         # uninstall prompt names every directory it offers to delete.
         run: npm run check:installer
 
@@ -158,9 +157,13 @@ jobs:
           mkdir -p src-tauri/binaries/ewac-engine/_internal
           : > src-tauri/binaries/ewac-engine/ewac-engine-x86_64-pc-windows-msvc.exe
 
-      - name: The Rust host compiles and the capabilities are valid
+      # `test`, not `check`: it compiles the same host and also runs
+      # src/sql_guard.rs's tests, which fail if the page's SQL can ATTACH or
+      # VACUUM INTO a file outside ewac.db, or if the capability regains
+      # `sql:allow-load` and with it a database at any path it names.
+      - name: The Rust host compiles, the capabilities are valid, and the SQL guard holds
         working-directory: src-tauri
-        run: cargo check --locked
+        run: cargo test --locked
 
   engine:
     name: Engine
@@ -182,7 +185,7 @@ jobs:
       # built from, and a new upstream release cannot turn the badge red (or
       # green) without a commit that says so.
       - name: Install engine dependencies
-        run: python -m pip install -r engine/requirements.lock.txt
+        run: python -m pip install --require-hashes -r engine/requirements.lock.txt
 
       - name: Syntax check
         run: python -m compileall -q engine

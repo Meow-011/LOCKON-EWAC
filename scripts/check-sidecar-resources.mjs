@@ -56,7 +56,7 @@ import { spawn } from 'node:child_process';
 const SIDECAR_DIR = 'src-tauri/binaries/ewac-engine';
 const SIDECAR = `${SIDECAR_DIR}/_internal`;
 const SIDECAR_EXE = `${SIDECAR_DIR}/ewac-engine-x86_64-pc-windows-msvc.exe`;
-/** Tauri's copy, used only by its own MSI/NSIS bundles. May legitimately be absent. */
+/** Tauri's staging copy, used when the release binary is run directly. May legitimately be absent. */
 const BUNDLED = 'src-tauri/target/release/_internal';
 
 function walk(root) {
@@ -142,8 +142,8 @@ if (!existsSync(BUNDLED)) {
   console.log(`[sidecar] note: ${BUNDLED} is absent, so running the release binary`);
   console.log('[sidecar]       directly has no engine — every release-mode harness');
   console.log('[sidecar]       (test:csp:release, test:export:release) will show it offline.');
-  console.log(`[sidecar]       The Inno installer and Tauri's MSI/NSIS are unaffected: both`);
-  console.log(`[sidecar]       read the sidecar from ${SIDECAR_DIR}.`);
+  console.log(`[sidecar]       The Inno installer is unaffected: it reads the sidecar`);
+  console.log(`[sidecar]       from ${SIDECAR_DIR}.`);
   console.log('[sidecar]       To restore it, copy the sidecar there — a plain rebuild is');
   console.log('[sidecar]       fingerprint-clean and skips the copy.');
 } else {

@@ -140,9 +140,9 @@ export async function basemapCoverage(archive: PMTiles): Promise<{
  * The style to use when there is no network: the installed archive if there is
  * one, and the flat grid if there is not.
  *
- * Resolved once and cached, because the map component remounts on every
+ * A found archive is cached, because the map component remounts on every
  * navigation back to the dashboard and re-reading the header each time would
- * re-issue the range reads behind it.
+ * re-issue the range reads behind it. "Nothing installed" is not: see below.
  *
  * `null` while it is still being decided. The caller starts on the flat grid and
  * swaps when this settles, rather than blocking the first paint on a disk read —
@@ -151,6 +151,8 @@ export async function basemapCoverage(archive: PMTiles): Promise<{
  */
 let offlineStyle: unknown | null = null;
 let offlineStyleWork: Promise<unknown | null> | null = null;
+/** The resolved archive's header facts, alongside `offlineStyle`. */
+let offlineCoverage: { maxZoom: number; bounds: [number, number, number, number] } | null = null;
 
 export function offlineStyleIfReady(): unknown | null {
   return offlineStyle;
@@ -162,7 +164,7 @@ export async function resolveOfflineStyle(
   if (offlineStyle) return offlineStyle;
   if (offlineStyleWork) return offlineStyleWork;
 
-  offlineStyleWork = (async () => {
+  const work: Promise<unknown | null> = (async () => {
     /*
       Each outcome says which it was.
 
@@ -196,16 +198,57 @@ export async function resolveOfflineStyle(
     console.info(`[basemap] archive ready: z${coverage.minZoom}-z${coverage.maxZoom}`);
 
     const { offlineBasemapStyle } = await import('./basemapStyle');
+    offlineCoverage = { maxZoom: coverage.maxZoom, bounds: coverage.bounds };
     offlineStyle = offlineBasemapStyle(coverage.maxZoom);
     return offlineStyle;
   })();
 
-  return offlineStyleWork;
+  /*
+    Only a found archive is remembered.
+
+    "Nothing installed" was cached as firmly as an archive, for the life of the
+    process. The Settings card tells an operator to copy the file in and the
+    map then never looked again: every fallback and every RETRY drew the flat
+    grid over an installed basemap until the application was restarted. A
+    negative answer is dropped once it settles, so the next fallback, RETRY or
+    remount asks the host again -- one `basemap_status` call, no disk read when
+    there is still nothing there. Callers already waiting share this answer.
+  */
+  offlineStyleWork = work;
+  void work.then(
+    style => { if (style === null && offlineStyleWork === work) offlineStyleWork = null; },
+    () => { if (offlineStyleWork === work) offlineStyleWork = null; },
+  );
+  return work;
+}
+
+/**
+ * The installed archive as the report figure draws it, or null when none can
+ * be read.
+ *
+ * The figure is light whatever the application's theme (see
+ * `REPORT_MAP_STYLE`), so this is the same archive under a light theme, with
+ * the archive's bounds so the caption can say which plotted points it covers.
+ * The report used to go from the online cartography straight to the flat grid
+ * and print "BASEMAP UNAVAILABLE" on a machine with a basemap installed.
+ */
+export async function offlineArchiveForReport(
+  addProtocol: Parameters<typeof registerBasemapProtocol>[0]
+): Promise<{ style: unknown; bounds: [number, number, number, number]; maxZoom: number } | null> {
+  const style = await resolveOfflineStyle(addProtocol);
+  if (!style || !offlineCoverage) return null;
+  const { offlineBasemapStyle } = await import('./basemapStyle');
+  return {
+    style: offlineBasemapStyle(offlineCoverage.maxZoom, { theme: 'light' }),
+    bounds: offlineCoverage.bounds,
+    maxZoom: offlineCoverage.maxZoom,
+  };
 }
 
 /** Forget the cached style. For tests, and after an archive is installed or removed. */
 export function resetOfflineStyle() {
   offlineStyle = null;
   offlineStyleWork = null;
+  offlineCoverage = null;
   registered = null;
 }

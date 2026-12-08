@@ -2,6 +2,7 @@
 import { useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useEngineStore, type EngineState } from '../../stores/engineStore';
+import { useMissionStore } from '../../stores/missionStore';
 import { engineIPC } from '../../lib/ipc';
 import type { HardwareRuns } from './useHardwareRuns';
 
@@ -14,6 +15,8 @@ export function HardwareInterfacesCard({ updateConfig, runs }: {
   const wifiInterfaces = useEngineStore(s => s.wifiInterfaces);
   const comPorts = useEngineStore(s => s.comPorts);
   const simulation = useEngineStore(s => s.simulation);
+  // Active or paused: a paused mission is still `activeMission`.
+  const missionRunning = useMissionStore(s => s.activeMission !== null);
   const { isTesting, diagnosticLogs, handleTestHardware } = runs;
   const logBoxRef = useRef<HTMLDivElement>(null);
 
@@ -186,12 +189,28 @@ export function HardwareInterfacesCard({ updateConfig, runs }: {
         {/* Simulation Mode Toggle */}
         <div className="flex items-center justify-between pt-4 border-t border-space-500/10">
           <div>
-            <label className="block text-sm text-gray-200 font-medium font-tactical tracking-wide">SIMULATION OVERRIDE</label>
-            <span className="text-[10px] text-gray-500 font-mono">Drive a scenario instead of the radio: {simulation ? simulation.ap_count : 11} access points along a route, so a report can be rehearsed before the field.</span>
+            <span id="simulation-override-label" className="block text-sm text-gray-200 font-medium font-tactical tracking-wide">SIMULATION OVERRIDE</span>
+            <span id="simulation-override-help" className="text-[10px] text-gray-500 font-mono">Drive a scenario instead of the radio: {simulation ? simulation.ap_count : 11} access points along a route, so a report can be rehearsed before the field.</span>
+            {/*
+              A mission keeps the mode it was recorded in. The switch could be
+              flipped mid-mission and RESUME used it, so one mission id could hold
+              a field survey and a simulation.
+            */}
+            {missionRunning && (
+              <span id="simulation-override-lock" className="block text-[10px] text-risk-medium font-mono mt-1">
+                Locked while a mission is running or paused. End the mission to change it.
+              </span>
+            )}
           </div>
           <button
+            type="button"
+            role="switch"
+            aria-checked={config.emulateHardware}
+            aria-labelledby="simulation-override-label"
+            aria-describedby={missionRunning ? 'simulation-override-help simulation-override-lock' : 'simulation-override-help'}
+            disabled={missionRunning}
             onClick={() => updateConfig({ emulateHardware: !config.emulateHardware })}
-            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none border border-space-500/20 ${config.emulateHardware ? 'bg-neon-600 border-neon-500' : 'bg-space-800'}`}
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors border border-space-500/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-neon-400 focus-visible:ring-offset-2 focus-visible:ring-offset-space-900 disabled:opacity-50 disabled:cursor-not-allowed ${config.emulateHardware ? 'bg-neon-600 border-neon-500' : 'bg-space-800'}`}
           >
             <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${config.emulateHardware ? 'translate-x-6' : 'translate-x-1'}`} />
           </button>

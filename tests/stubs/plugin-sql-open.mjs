@@ -14,9 +14,10 @@ const state = (globalThis.__sqlOpenStub ??= { loads: 0, failNextLoad: false, sta
 const tick = () => new Promise(resolve => setTimeout(resolve, 2));
 
 export default class Database {
-  static async load(_name) {
+  // `get`, as database.ts calls it: synchronous, like the real one. `loads`
+  // keeps its name; it counts opens.
+  static get(_name) {
     state.loads += 1;
-    await tick();
     if (state.failNextLoad) {
       state.failNextLoad = false;
       throw new Error('load failed');

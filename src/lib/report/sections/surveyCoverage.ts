@@ -12,9 +12,12 @@ import { ascii } from '../archive';
 import { formatCoverage } from '../../coverageDB';
 import { SEVERITY_LEVELS, severityRgb } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
-import type { SurveyMapResult } from '../surveyMap';
+import { basemapNote, describeRoute, type SurveyMapResult } from '../surveyMap';
 import type { ReportData } from '../assemble';
-import type { PdfLayout } from '../layout';
+import { truncateToWidth, type PdfLayout } from '../layout';
+// `computed_at` is SQLite's datetime('now'): UTC with no zone. Printed raw it
+// read as local time and named no zone at all.
+import { showDbTime } from '../../time';
 
 export interface SurveyCoverageOptions {
   /**
@@ -59,7 +62,7 @@ export function renderSurveyCoverage(
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(10.5);
           doc.setTextColor(30, 41, 59);
-          doc.text(ascii(`OPERATION: ${section.report.targetName.toUpperCase()}`), 14, covY);
+          doc.text(truncateToWidth(doc, ascii(`OPERATION: ${section.report.targetName}`).toUpperCase(), layout.right() - 14), 14, covY);
           covY += 6;
 
           if (section.error) {
@@ -126,7 +129,7 @@ export function renderSurveyCoverage(
           }
 
           covY = paragraph(
-            ascii(`Per-band counts above should be read together with the adapter capability report in the method appendix: a band this hardware cannot tune will always show zero access points, which is a limit of the equipment and not a property of the environment. Coverage computed at ${section.row.computed_at} for mission ${section.missionId}.`),
+            ascii(`Per-band counts above should be read together with the adapter capability report in the method appendix: a band this hardware cannot tune will always show zero access points, which is a limit of the equipment and not a property of the environment. Coverage computed at ${showDbTime(section.row.computed_at, { zone: true, fallback: 'an unrecorded time' })} for mission ${section.missionId}.`),
             covY, { size: 8, color: [110, 110, 110] }
           );
           covY += 6;
@@ -147,6 +150,29 @@ export function renderSurveyCoverage(
         is drawn once for the whole export rather than per target, because the
         question it answers ("where did this go?") is about the survey.
       */
+      if (!surveyMap.image && surveyMap.failed) {
+        /*
+          A figure that was attempted and not produced says so, where the figure
+          would have been. It used to be skipped exactly like a LAN export's, so
+          the reader could not tell a failed render from a survey with no map.
+        */
+        doc.addPage();
+        tocEntries.push({ title: 'SURVEY MAP', page: (doc as any).internal.getNumberOfPages() });
+        const failY = sectionHeading('SURVEY MAP');
+        callout(
+          failY,
+          'SURVEY MAP COULD NOT BE PRODUCED',
+          ascii(
+            `The figure of the survey could not be rendered when this document was generated `
+            + `(${surveyMap.reason ?? 'no reason was reported'}). Nothing else in this document `
+            + 'depends on it: every position it would have shown is listed in POSITION QUALITY '
+            + 'and the telemetry tables, and is carried by the KML and GeoJSON exports. '
+            + 'Exporting again on a machine with working graphics produces it.'
+          ),
+          [254, 252, 232], [234, 179, 8], [161, 98, 7]
+        );
+      }
+
       if (surveyMap.image) {
         doc.addPage();
         tocEntries.push({ title: 'SURVEY MAP', page: (doc as any).internal.getNumberOfPages() });
@@ -198,11 +224,12 @@ export function renderSurveyCoverage(
           it as a route is not, and the distinction is the explanation for most of
           the position quality section.
         */
-        const routeSentence = surveyMap.hasRoute
-          ? `The route shown is the recorded GPS track, spanning ${Math.round(surveyMap.routeSpanM)} m end to end.`
-          : surveyMap.routeFixes > 1
-            ? `No route is drawn. ${surveyMap.routeFixes} GPS fixes were recorded but they span only ${surveyMap.routeSpanM.toFixed(1)} m end to end - the receiver did not move. These positions were therefore inferred from a stationary vantage point, which is why so many of them are mirror-ambiguous: resolving which side of the receiver a transmitter sits on requires movement across a baseline, and there was none.`
-            : 'No GPS track was recorded, so no route is drawn.';
+        /*
+          Measured one archive at a time. The figure used to join every
+          archive's fixes into one line and measure that, so two stationary
+          surveys 3 km apart read as a 3 km drive. See `describeRoute`.
+        */
+        const routeSentence = describeRoute(surveyMap.route);
 
         const presentLevels = [...SEVERITY_LEVELS, 'NONE' as const]
           .filter(l => (surveyMap.counts[l] ?? 0) > 0);
@@ -295,20 +322,16 @@ export function renderSurveyCoverage(
           mapY, { size: 8, color: [110, 110, 110], lead: 3.4 }
         );
 
-        if (surveyMap.basemap === 'offline-grid') {
+        // Which backdrop the reader is looking at: the online cartography needs
+        // no comment; the installed archive and the grid each say what they are.
+        const note = basemapNote(surveyMap.basemap, surveyMap.basemapCover);
+        if (note) {
           mapY += 2;
-          callout(
-            mapY,
-            'BASEMAP UNAVAILABLE - THIS IS A GRID, NOT CARTOGRAPHY',
-            ascii(
-              'The basemap could not be fetched when this document was generated, so the '
-              + 'backdrop is the offline grid. Street layout, buildings and landmarks are '
-              + 'absent for that reason and not because the area has none. The route and '
-              + 'the access point positions are unaffected: they come from the survey, not '
-              + 'from the basemap.'
-            ),
-            [254, 252, 232], [234, 179, 8], [161, 98, 7]
-          );
+          if (note.warn) {
+            callout(mapY, note.title, ascii(note.body), [254, 252, 232], [234, 179, 8], [161, 98, 7]);
+          } else {
+            callout(mapY, note.title, ascii(note.body), [241, 245, 249], [148, 163, 184], [51, 65, 85]);
+          }
         }
       }
 }

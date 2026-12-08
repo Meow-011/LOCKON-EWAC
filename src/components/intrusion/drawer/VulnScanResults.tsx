@@ -1,8 +1,23 @@
 /** What the vulnerability scan found on this host, or what it could and could not check. */
 import { severityClasses } from '../../../lib/severityStyle';
+import { assessServiceObservations, type Severity } from '../../../lib/riskEngine';
 import type { VulnByTarget } from '../../../stores/auditResultsStore';
 
-export function VulnScanResults({ findings, scan }: { findings: any[]; scan: VulnByTarget | undefined }) {
+/*
+  The severity the rule set gives an observation.
+
+  This printed `f.severity`, the label `vuln_engine.py` attaches for its own
+  log, while the finding persisted for the report is scored by
+  `assessServiceObservations`. The two disagreed: Telnet read MEDIUM here and
+  HIGH (85) in the PDF, an outdated OpenSSH banner HIGH here and MEDIUM (45)
+  there. The screen now asks the same rule set the report does, so an
+  observation it has no rule for reads at the same floor in both places.
+*/
+function ruledSeverity(target: string, observation: any): Severity {
+  return assessServiceObservations(target || 'host', [observation])[0]?.severity ?? 'LOW';
+}
+
+export function VulnScanResults({ target, findings, scan }: { target: string; findings: any[]; scan: VulnByTarget | undefined }) {
   if (findings.length > 0) {
     return (
       <div className="space-y-4 mt-4">
@@ -10,18 +25,22 @@ export function VulnScanResults({ findings, scan }: { findings: any[]; scan: Vul
           <span>VULNERABILITY SCAN FINDINGS</span>
           <span className="text-gray-600 border border-gray-600/30 px-1.5 py-0.5 rounded text-[8px]">{findings.length} FOUND</span>
         </h4>
-        {findings.map((f, i) => (
-          <div key={i} className={`bg-space-950/30 border rounded-lg p-4 ${severityClasses(f.severity).border} ${severityClasses(f.severity).text}`}>
+        {findings.map((f, i) => {
+          const severity = ruledSeverity(target, f);
+          const style = severityClasses(severity);
+          return (
+          <div key={i} className={`bg-space-950/30 border rounded-lg p-4 ${style.border} ${style.text}`}>
             <div className="flex items-start justify-between gap-2">
               <h4 className="text-[10px] font-tactical tracking-wider mb-2">{f.vuln}</h4>
               <span className={`text-[9px] font-tactical px-1.5 py-0.5 rounded border shrink-0 ${
-                severityClasses(f.severity).border + ' ' + severityClasses(f.severity).bg
-              }`}>{f.severity}</span>
+                style.border + ' ' + style.bg
+              }`}>{severity}</span>
             </div>
             <div className="text-xs font-mono text-gray-300">{f.description}</div>
             <div className="text-[10px] font-mono text-gray-500 mt-2">PORT: {f.port} {f.cve !== 'N/A' && `| ${f.cve}`}</div>
           </div>
-        ))}
+          );
+        })}
       </div>
     );
   }

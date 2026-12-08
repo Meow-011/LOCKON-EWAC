@@ -27,7 +27,9 @@ export function getDb(): Promise<Database> {
 }
 
 async function openDb(): Promise<Database> {
-  const db = await Database.load(DB_NAME);
+  // `get`, not `load`: the host preloads ewac.db, and the page holds no
+  // `sql:allow-load`, so it cannot open any other file (src-tauri/src/sql_guard.rs).
+  const db = Database.get(DB_NAME);
 
   /*
     Turn on WAL, from here rather than from a migration.

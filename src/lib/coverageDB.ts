@@ -18,6 +18,14 @@
  *    see 6 GHz".
  */
 import { getDb } from './database';
+import { parseDbTime } from './time';
+
+/**
+ * A stored stamp as milliseconds, NaN when unreadable. All of these are
+ * SQLite's zone-less UTC; `new Date()` read them as local, which cancelled out
+ * in a difference except across a daylight-saving change.
+ */
+const dbMs = (stamp: string | null | undefined) => parseDbTime(stamp)?.getTime() ?? NaN;
 
 /** A gap longer than this in the GPS track is treated as a dropout. */
 export const GAP_THRESHOLD_SECONDS = 30;
@@ -89,7 +97,7 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
 
     if (i === 0) continue;
     const prev = track[i - 1];
-    const dt = (new Date(p.timestamp).getTime() - new Date(prev.timestamp).getTime()) / 1000;
+    const dt = (dbMs(p.timestamp) - dbMs(prev.timestamp)) / 1000;
 
     if (Number.isFinite(dt) && dt > GAP_THRESHOLD_SECONDS) {
       gapCount++;
@@ -104,10 +112,10 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
     `SELECT start_time, end_time, end_reason FROM missions WHERE id = $1`, [missionId]);
   let duration: number | null = null;
   if (mission.length) {
-    const start = new Date(mission[0].start_time).getTime();
+    const start = dbMs(mission[0].start_time);
     const end = mission[0].end_time
-      ? new Date(mission[0].end_time).getTime()
-      : (track.length ? new Date(track[track.length - 1].timestamp).getTime() : NaN);
+      ? dbMs(mission[0].end_time)
+      : (track.length ? dbMs(track[track.length - 1].timestamp) : NaN);
     if (Number.isFinite(start) && Number.isFinite(end) && end >= start) {
       duration = Math.round((end - start) / 1000);
     }

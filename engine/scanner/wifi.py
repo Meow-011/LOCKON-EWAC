@@ -360,6 +360,15 @@ class WiFiScanner:
         """Return all unique discovered access points over time"""
         return self.tracker.discovered_aps
 
+    def reset_tracker(self):
+        """Forget the previous survey's sightings: first/last seen, trend, peak.
+
+        Not `_heard_at`. That records which beacon timestamps were already
+        published, and forgetting it would republish the OS's cached last beacon
+        of every AP -- heard before this survey began -- as a fresh reading.
+        """
+        self.tracker.clear()
+
     def clear_data(self):
         """Purge all discovered targets"""
         self.tracker.clear()

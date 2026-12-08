@@ -1,0 +1,406 @@
+/**
+ * Tests for what the PDF actually puts on a page.
+ *
+ *     npm run test:reportpdf
+ *
+ * Why this exists.
+ *
+ * Every other report suite asserts the values a section is handed. The defects
+ * this one holds were all on the page itself: a bullet that ran past the edge of
+ * its box, a contents note that ended 14 mm off the paper, a red box drawn empty
+ * under a headline that said there was something in it, a target name the font
+ * could not encode. None of those is visible in the data.
+ *
+ * So the sections draw on a real jsPDF document, in Node, from data assembled by
+ * the real `assembleReportData` against real SQLite. `doc.text` is wrapped to
+ * record each line with where it starts and, measured in the font that is set at
+ * that moment, where it ends -- which is the one thing `check:margins` says it
+ * cannot see from a finished file.
+ */
+import test, { beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+import { migrationFiles } from './stubs/plugin-sql-sqlite.mjs';
+import {
+  jsPDF,
+  createLayout,
+  assembleReportData,
+  keyFindingLines,
+  renderCoverPage,
+  renderExecutiveSummary,
+  renderSurveyCoverage,
+  renderRogueAssessment,
+  renderWpsExposure,
+  renderPositionQuality,
+  renderPerReportDetail,
+  renderMethodAppendix,
+  renderPageFooter,
+  renderTableOfContents,
+} from '../.test-build/reportPdf.mjs';
+
+beforeEach(() => migrationFiles.reset?.());
+
+// The cover reads its artwork through `Image`. There is none in Node, so it
+// takes the fallback cover -- a path the export already supports.
+globalThis.Image = class {
+  set src(_) { setTimeout(() => this.onerror?.(), 0); }
+};
+
+/** Must match MARGIN_X in src/lib/report/geometry.ts. */
+const MARGIN = 16;
+/** The same half-millimetre of slack `check:margins` allows. */
+const SLACK = 0.5;
+
+/** Record every line drawn, with its page and horizontal extent in mm. */
+function record(doc) {
+  const lines = [];
+  const original = doc.text.bind(doc);
+  doc.text = (text, x, y, opts, ...rest) => {
+    const page = doc.internal.getCurrentPageInfo().pageNumber;
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const align = opts && typeof opts === 'object' ? opts.align : undefined;
+    for (const raw of Array.isArray(text) ? text : String(text).split('\n')) {
+      const s = String(raw);
+      const w = doc.getTextWidth(s);
+      const left = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x;
+      lines.push({ text: s, page, y, left, right: left + w, pageWidth, size: doc.getFontSize() });
+    }
+    return original(text, x, y, opts, ...rest);
+  };
+  // Rectangles too -- table cells -- which is what `check:margins` measures.
+  lines.rects = [];
+  const rect = doc.rect.bind(doc);
+  doc.rect = (x, y, w, h, ...rest) => {
+    lines.rects.push({ page: doc.internal.getCurrentPageInfo().pageNumber, right: x + w, pageWidth: doc.internal.pageSize.getWidth() });
+    return rect(x, y, w, h, ...rest);
+  };
+  return lines;
+}
+
+/** Lines whose right edge is past the right margin of their page. */
+const overrun = lines => lines.filter(l => l.text.trim() && l.right > l.pageWidth - MARGIN + SLACK);
+
+let seq = 0;
+const wifi = (aps, over = {}) => ({
+  id: `R${++seq}`, type: 'WIFI_WARDRIVE', targetName: 'FIELD SCAN', timestamp: Date.UTC(2026, 11, 8, 10, 0, 0),
+  rawData: { accessPoints: aps }, ...over,
+});
+const lan = (rawData, over = {}) => ({
+  id: `L${++seq}`, type: 'INTRUSION', targetName: 'OFFICE LAN', timestamp: Date.UTC(2026, 11, 8, 10, 0, 0),
+  rawData: { hosts: [], ...rawData }, ...over,
+});
+const NO_BASELINE = { baselineId: null, baselineDelta: null };
+
+/** No survey figure: the shape `captureSurveyMap` returns when it has none. */
+const NO_FIGURE = {
+  image: null, width: 0, height: 0, plotted: 0, ambiguous: 0, ringsOmitted: 0, hasRoute: false,
+  routeSpanM: 0, routeFixes: 0, basemap: 'offline-grid', counts: {}, unresolved: 0, mirrorsDrawn: 0,
+  route: { tracks: 0, moving: 0, stationary: 0, maxSpanM: 0, fixes: 0, breaks: 0, untimedMoving: 0 },
+  reason: 'no figure in this test',
+};
+
+/**
+ * The document in the order `useArchiveExports` draws it, minus the integrity
+ * stamp and the save. Returns every line drawn.
+ */
+async function renderDocument(reports, { surveyMap = NO_FIGURE } = {}) {
+  const data = await assembleReportData(reports, NO_BASELINE);
+  const doc = new jsPDF();
+  const lines = record(doc);
+  const reportIdStr = reports.length > 1 ? 'MULTI-TEST' : reports[0].id;
+  await renderCoverPage({ doc, data, reportIdStr });
+  doc.addPage();
+  const tocPageNum = doc.internal.getNumberOfPages();
+  const layout = createLayout(doc);
+  renderExecutiveSummary(layout, data, { reportIdStr });
+  renderSurveyCoverage(layout, data, { surveyMap });
+  renderRogueAssessment(layout, data);
+  renderWpsExposure(layout, data);
+  renderPositionQuality(layout, data);
+  renderPerReportDetail(layout, data);
+  renderMethodAppendix(layout, data);
+  renderPageFooter(layout, data, { reportIdStr });
+  renderTableOfContents(layout, data, { tocPageNum, reportIdStr });
+  return { data, doc, lines, layout };
+}
+
+/**
+ * Characters jsPDF's built-in fonts can encode: WinAnsi. One character outside
+ * it makes jsPDF re-encode the whole string as UTF-16.
+ */
+const WINANSI_EXTRA = new Set([0x152, 0x153, 0x160, 0x161, 0x178, 0x17d, 0x17e, 0x192, 0x2c6, 0x2dc,
+  0x2013, 0x2014, 0x2018, 0x2019, 0x201a, 0x201c, 0x201d, 0x201e, 0x2020, 0x2021, 0x2022, 0x2026,
+  0x2030, 0x2039, 0x203a, 0x20ac, 0x2122]);
+const encodable = s => [...s].every(ch => {
+  const c = ch.codePointAt(0);
+  return c === 9 || (c >= 0x20 && c <= 0x7e) || (c >= 0xa0 && c <= 0xff) || WINANSI_EXTRA.has(c);
+});
+
+async function summaryOf(reports) {
+  const data = await assembleReportData(reports, NO_BASELINE);
+  const doc = new jsPDF();
+  const lines = record(doc);
+  const layout = createLayout(doc);
+  renderExecutiveSummary(layout, data, { reportIdStr: 'R-TEST' });
+  return { data, doc, lines };
+}
+
+/** The lines drawn inside the KEY CRITICAL FINDINGS box. */
+function keyBox(lines) {
+  const at = lines.findIndex(l => l.text === 'KEY CRITICAL FINDINGS');
+  if (at < 0) return null;
+  const end = lines.findIndex((l, i) => i > at && l.text === 'ACTIONABLE REMEDIATION MATRIX');
+  return lines.slice(at + 1, end < 0 ? undefined : end);
+}
+
+// ── KEY CRITICAL FINDINGS ────────────────────────────────────────────────────
+
+/** Every category the rule set can raise, read from its source. */
+function ruleSetCategories() {
+  const src = readFileSync('src/lib/riskEngine.ts', 'utf8');
+  return [...new Set([...src.matchAll(/category:\s*'([a-z_]+)'/g)].map(m => m[1]))].sort();
+}
+
+const NO_PROVENANCE = { anySimulated: false, allSimulated: false, simulatedCount: 0 };
+const highFinding = category => ({
+  subject_type: 'HOST', subject_id: '10.0.0.5', category, title: `${category} issue`,
+  severity: 'HIGH', risk_score: 80, confidence: 'CONFIRMED',
+  rationale: 'r', methodology: 'm', fingerprint: `HOST|10.0.0.5|${category}`,
+});
+
+test('every category the rule set raises reaches the box at HIGH', () => {
+  /*
+    The box was a fixed list of six categories. service_config, snmp and
+    segmentation were never in it, so a LAN audit whose only serious issue was
+    an unauthenticated Redis printed CRITICAL + HIGH = 1 over an empty red box.
+    Read from the rule set's own source, so a category added later is covered
+    without anyone remembering to add it here.
+  */
+  const categories = ruleSetCategories();
+  assert.ok(categories.includes('service_config') && categories.includes('snmp') && categories.includes('segmentation'),
+    `the category scan found ${categories.join(', ')}`);
+  for (const category of categories) {
+    const lines = keyFindingLines([highFinding(category)], NO_PROVENANCE);
+    assert.equal(lines.length, 1, `${category} at HIGH produced ${lines.length} line(s)`);
+    assert.match(lines[0], /^• 1 /, `${category}: ${lines[0]}`);
+  }
+});
+
+test('a category this module has never heard of is still named, not dropped', () => {
+  const [line] = keyFindingLines([highFinding('future_rule')], NO_PROVENANCE);
+  assert.match(line, /FUTURE RULE/);
+});
+
+test('below HIGH a category stays out of the box, and provenance comes last', () => {
+  const medium = { ...highFinding('snmp'), severity: 'MEDIUM', risk_score: 50 };
+  assert.deepEqual(keyFindingLines([medium], NO_PROVENANCE), []);
+  const lines = keyFindingLines([highFinding('snmp')], { anySimulated: true, allSimulated: true, simulatedCount: 1 });
+  assert.match(lines.at(-1), /PROVENANCE/);
+});
+
+test('an audit whose only serious issue is an unauthenticated Redis fills the box', async () => {
+  const { data, lines } = await summaryOf([lan({
+    serviceObservations: [{ target: '10.0.0.5', findings: [{ code: 'redis_no_auth', port: 6379 }] }],
+  })]);
+  assert.equal(data.overall.significant, 1);
+  const box = keyBox(lines);
+  assert.ok(box, 'no KEY CRITICAL FINDINGS box was drawn');
+  assert.ok(box.some(l => l.text.startsWith('• 1 service configuration finding')),
+    `the box held: ${JSON.stringify(box.map(l => l.text))}`);
+});
+
+test('no line of the executive summary runs past the right margin', async () => {
+  /*
+    The WPS bullet was one `doc.text` call and ended at 197.4 mm, past the box
+    edge at 194 mm. Measured here in the font each line was drawn in.
+  */
+  const wpsAp = { bssid: 'AA:BB:CC:DD:EE:01', ssid: 'OFFICE', encryption: 'WPA2', wps_enabled: true, wps_locked: false, wps_scanned_at: '2026-12-08 10:00:00' };
+  const { lines } = await summaryOf([wifi([wpsAp])]);
+  const box = keyBox(lines);
+  assert.ok(box?.some(l => /WPS/.test(l.text)), 'the WPS line is not in the box');
+  assert.deepEqual(overrun(lines).map(l => `${l.text} -> ${l.right.toFixed(1)} mm`), []);
+});
+
+// ── A target name the font cannot draw ───────────────────────────────────────
+
+const THAI = 'สำนักงานใหญ่';
+
+test('a Thai target name never reaches the page as text the font cannot encode', async () => {
+  /*
+    The cover, the summary, the telemetry heading and the contents row printed
+    the name as typed. jsPDF's fonts are WinAnsi, and one character outside it
+    makes jsPDF re-encode the *whole string* as UTF-16 -- verified:
+    "TARGET: <Thai>" came out as "\0T\0A\0R...". The document has no font that
+    can draw Thai, so the name goes through `ascii()` like an SSID does.
+  */
+  for (const reports of [
+    [wifi([], { targetName: `TARGET ${THAI}` })],
+    [wifi([], { targetName: `TARGET ${THAI}`, simulated: true }), lan({}, { targetName: `LAN ${THAI}` })],
+  ]) {
+    const { doc, lines } = await renderDocument(reports);
+    const bad = lines.filter(l => !encodable(l.text)).map(l => `page ${l.page}: ${l.text}`);
+    assert.deepEqual(bad, [], 'text the font cannot encode was drawn');
+    // And the symptom itself: no string in the file was re-encoded as UTF-16.
+    assert.ok(!/\0T\0A\0R\0G\0E\0T/.test(doc.output()), 'the target name was written as UTF-16');
+  }
+});
+
+test('a long target name is cut to the page on the cover, the headings and the contents', async () => {
+  const long = `NORTH CAMPUS BUILDING ${'WING '.repeat(30)}END`;
+  for (const reports of [
+    [wifi([], { targetName: long })],
+    [wifi([], { targetName: long }), lan({}, { targetName: long, simulated: true })],
+  ]) {
+    const { lines } = await renderDocument(reports);
+    assert.deepEqual(overrun(lines).map(l => `page ${l.page}: ${l.text.slice(0, 50)}... -> ${l.right.toFixed(1)} mm`), []);
+    assert.ok(lines.some(l => l.text.endsWith('...') && l.text.includes('NORTH CAMPUS')), 'the cut is not marked');
+  }
+});
+
+// ── The estimator's own notes ────────────────────────────────────────────────
+
+/** Every drawn line, joined, for asserting on wrapped prose. */
+const textOf = lines => lines.map(l => l.text).join(' ').replace(/\s+/g, ' ');
+
+test('a single-answer position prints the notes its estimator wrote', async () => {
+  /*
+    The notes were printed only for mirror-ambiguous access points. "A lower
+    bound on its distance", "treat the position as approximate" and "too
+    degenerate to solve" reached the CSV, the KML, the GeoJSON and the screen,
+    and not the PDF, for every position with one answer.
+  */
+  const lowerBound = 'The likelihood peak still sits on the edge of the search area; the transmitter is probably well outside the surveyed region and this position is a lower bound on its distance.';
+  const approx = 'Solver stopped after 50 iterations without meeting the convergence tolerance; treat the position as approximate.';
+  const { lines } = await renderDocument([wifi([
+    { bssid: 'AA:BB:CC:DD:EE:01', ssid: 'EDGE', encryption: 'WPA2', latitude: 13.75, longitude: 100.5,
+      location_error_m: 60, geometry_ambiguous: 0, location_notes: JSON.stringify([lowerBound]) },
+    { bssid: 'AA:BB:CC:DD:EE:02', ssid: 'LOOSE', encryption: 'WPA2', latitude: 13.751, longitude: 100.501,
+      location_error_m: 40, geometry_ambiguous: 0, location_notes: [approx] },
+  ])]);
+  const text = textOf(lines);
+  assert.match(text, /NOTES RECORDED BY THE ESTIMATOR \(2\)/);
+  assert.ok(text.includes('lower bound on its distance'), 'the lower-bound note is missing');
+  assert.ok(text.includes('treat the position as approximate'), 'the solver note is missing');
+  assert.ok(lines.some(l => l.text.startsWith('estimator notes:')), 'the telemetry row does not point to them');
+});
+
+// ── Positions in the rogue-AP and WPS tables ─────────────────────────────────
+
+test('the rogue-AP and WPS tables print a position the way the telemetry table does', async () => {
+  /*
+    Both printed `formatCoord` alone: no 95% radius, no AMBIGUOUS flag, and not
+    range-checked as a pair, so an absent column (0, 0) printed "0.00000,
+    0.00000" while the telemetry table said "no fix".
+  */
+  const rogue = { rogue_verdict: 'LIKELY', rogue_indicators: [{ code: 'ENC_MISMATCH', weight: 40, detail: 'd' }], rogue_score: 60 };
+  const wps = { wps_enabled: true, wps_locked: false, wps_scanned_at: '2026-12-08 10:00:00' };
+  const { lines } = await renderDocument([wifi([
+    { bssid: 'AA:BB:CC:DD:EE:01', ssid: 'ZERO', encryption: 'WPA2', latitude: 0, longitude: 0, ...rogue, ...wps },
+    { bssid: 'AA:BB:CC:DD:EE:02', ssid: 'TWO', encryption: 'WPA2', latitude: 13.75, longitude: 100.5,
+      location_error_m: 85, geometry_ambiguous: 1, location_mirror_lat: 13.7507, location_mirror_lon: 100.5004,
+      ...rogue, ...wps },
+  ])]);
+  assert.ok(!lines.some(l => l.text.includes('0.00000')), 'an absent position printed as 0, 0');
+
+  for (const heading of ['ROGUE AP / EVIL TWIN ASSESSMENT', 'WPS EXPOSURE']) {
+    const page = lines.find(l => l.text === heading)?.page;
+    assert.ok(page, `no ${heading} page`);
+    const onPage = lines.filter(l => l.page === page).map(l => l.text);
+    assert.ok(onPage.includes('no fix'), `${heading}: the 0, 0 row does not say no fix`);
+    assert.ok(onPage.includes('+/- 85 m'), `${heading}: no radius under the coordinate`);
+    assert.ok(onPage.includes('AMBIGUOUS'), `${heading}: the ambiguous row is not flagged`);
+  }
+});
+
+// ── One clock ───────────────────────────────────────────────────────────────
+
+test('the cover, the summary, the page header and the appendix print one clock, with its zone', async () => {
+  /*
+    The cover and the summary printed `toLocaleString()` (local, no zone, the
+    Buddhist year on a Thai Windows), the page header `toLocaleDateString()`,
+    and the appendix `toISOString()` (UTC). One document, three clocks, and
+    only one of them said which it was.
+  */
+  const { data, lines } = await renderDocument([wifi([]), wifi([], { id: 'WIFI-2', timestamp: Date.UTC(2026, 11, 8, 11) })]);
+  const STAMP = /^\d{4}-\d\d-\d\d \d\d:\d\d(:\d\d)? UTC[+-]\d\d:\d\d$/;
+  const generated = data.generatedAt;
+  const pad = n => String(n).padStart(2, '0');
+  const localDay = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+  const cover = lines.filter(l => l.page === 1).map(l => l.text);
+  const covers = cover[cover.indexOf('COVERS:') + 1];
+  assert.match(covers, /UTC[+-]\d\d:\d\d$/, `cover range names no zone: ${covers}`);
+  assert.ok(covers.startsWith(localDay(new Date(Date.UTC(2026, 11, 8, 10)))), `cover is not Gregorian ISO: ${covers}`);
+
+  const headers = lines.filter(l => l.page > 1 && l.size === 8 && STAMP.test(l.text));
+  assert.ok(headers.length > 0, 'no page header carries a zoned stamp');
+  assert.ok(headers.every(h => h.text.startsWith(localDay(generated))));
+
+  const appendix = lines.find(l => l.text === 'Report generated');
+  const value = lines.find(l => l.page === appendix.page && Math.abs(l.y - appendix.y) < 0.5 && l.text !== 'Report generated');
+  assert.match(value.text, STAMP, `appendix stamp: ${value.text}`);
+  assert.equal(value.text.slice(0, 16), headers[0].text.slice(0, 16), 'the header and the appendix disagree');
+
+  // The TARGETS IN SCOPE table: each archive's own stamp, same clock.
+  assert.ok(lines.filter(l => STAMP.test(l.text) && l.page > 1 && l.size !== 8).length >= 2,
+    'the summary table does not print zoned stamps');
+});
+
+// ── The contents page ───────────────────────────────────────────────────────
+
+test('the note for sections that did not fit on the contents page stays on the page', async () => {
+  /*
+    "+ N further section(s) are present in this document but did not fit..."
+    was drawn as one unwrapped line at x = 14: about 250 mm of text on a page
+    whose content stops at 194.
+  */
+  const reports = Array.from({ length: 40 }, (_, i) =>
+    wifi([], { id: `WIFI-${i + 1}`, targetName: `SITE ${i + 1}` }));
+  const { lines } = await renderDocument(reports);
+  const note = lines.filter(l => l.text.includes('further section') || l.text.includes('contents page'));
+  assert.ok(note.length > 0, 'the overflow note was not drawn');
+  const toc = note[0].page;
+  assert.deepEqual(overrun(lines.filter(l => l.page === toc)), [], 'a contents line runs past the margin');
+});
+
+// ── A figure that could not be drawn ────────────────────────────────────────
+
+test('a survey map that could not be captured is reported, with the reason', async () => {
+  /*
+    `captureSurveyMap` returns no image and a reason when WebGL or the canvas
+    fails. The section was simply skipped: no SURVEY MAP heading, no contents
+    entry, nothing to say a figure was attempted -- a reader could not tell a
+    failed figure from a survey that never had one.
+  */
+  const failed = { ...NO_FIGURE, plotted: 0, reason: 'map capture failed: WebGL context could not be created', failed: true };
+  const { lines, layout } = await renderDocument([wifi([
+    { bssid: 'AA:BB:CC:DD:EE:01', ssid: 'ONE', encryption: 'WPA2', latitude: 13.75, longitude: 100.5, location_error_m: 40 },
+  ])], { surveyMap: failed });
+  const text = textOf(lines);
+  assert.ok(lines.some(l => l.text === 'SURVEY MAP'), 'no SURVEY MAP heading');
+  assert.match(text, /SURVEY MAP COULD NOT BE PRODUCED/);
+  assert.match(text, /WebGL context could not be created/);
+  assert.ok(layout.tocEntries.some(e => e.title === 'SURVEY MAP'), 'the contents do not list it');
+});
+
+test('an export with nothing to draw prints no survey-map notice', async () => {
+  const { lines } = await renderDocument([lan({ hosts: [] })]);
+  assert.ok(!lines.some(l => l.text === 'SURVEY MAP'));
+  assert.doesNotMatch(textOf(lines), /COULD NOT BE PRODUCED/);
+});
+
+test('the table of archives in a consolidated summary keeps to the document margins', async () => {
+  /*
+    The one summary table with no `margin`: autotable's default is 14.1 mm a
+    side, so its Source column ended at 195.9 mm on a page whose content stops
+    at 194 -- caught by check:margins on a 31-archive export.
+  */
+  const reports = Array.from({ length: 31 }, (_, i) => wifi([], { id: `WIFI-1791004820043-${i + 100}`, targetName: `SITE ${i + 1}` }));
+  const { lines } = await renderDocument(reports);
+  const summary = lines.filter(l => l.text === 'Source');
+  assert.ok(summary.length > 0, 'no archive table');
+  assert.deepEqual(overrun(lines.filter(l => l.page === summary[0].page)), []);
+  const wide = lines.rects.filter(r => r.page === summary[0].page && r.right > r.pageWidth - MARGIN + SLACK);
+  assert.deepEqual(wide.map(r => r.right.toFixed(1)), [], 'a table cell is drawn past the margin');
+});

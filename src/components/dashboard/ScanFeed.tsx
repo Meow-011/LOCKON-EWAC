@@ -10,6 +10,7 @@ import { rssiToDistanceM } from '../../lib/localization';
 import { signalBars, signalTextClass } from '../../lib/signalStyle';
 import { isHighRiskAp } from '../../lib/apRisk';
 import { finiteNumber } from '../../lib/numbers';
+import { parseDbTime } from '../../lib/time';
 
 /*
   The bands live in `src/lib/signalStyle.ts`. They used to be defined here and in
@@ -65,10 +66,22 @@ function sameBssid(a?: string | null, b?: string | null): boolean {
   return ca.length === 12 && ca === clean(b);
 }
 
+/**
+ * A first/last-seen stamp as an instant. There are two writers: the engine
+ * stamps a live sighting with its local clock as ISO with a `T` and no zone,
+ * which `new Date()` reads correctly as local; a replay reads the database,
+ * where SQLite wrote UTC with a space and no zone, which only `parseDbTime`
+ * reads correctly. The separator tells them apart.
+ */
+function seenAt(stamp: string): number {
+  if (/^\d{4}-\d{2}-\d{2} \d/.test(stamp.trim())) return parseDbTime(stamp)?.getTime() ?? NaN;
+  return new Date(stamp).getTime();
+}
+
 /** Compact "how long ago", for the first/last-seen column. */
 function ago(iso?: string): string {
   if (!iso) return '—';
-  const then = new Date(iso).getTime();
+  const then = seenAt(iso);
   if (Number.isNaN(then)) return '—';
   const secs = Math.max(0, Math.round((Date.now() - then) / 1000));
   if (secs < 60) return `${secs}s`;
@@ -116,6 +129,18 @@ export function ScanFeed() {
 
   const clearFilters = () => setFilters({ bands: [], security: [], flags: [] });
 
+  /**
+   * Enter or Space on a focused row opens its drawer, as a click does. Rows
+   * were mouse-only: not reachable with Tab, and no key opened them.
+   */
+  const openOnKey = (bssid: string) => (e: React.KeyboardEvent) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      setSelectedBssid(bssid);
+    }
+  };
+
   const rawEntries: FeedEntry[] = Array.from(accessPoints.values()).map((ap) => ({
     ap,
     rssi: finiteNumber(ap.rssi),
@@ -123,8 +148,13 @@ export function ScanFeed() {
   }));
 
   const entries = rawEntries.filter(entry => {
-    if (filters.bands.length > 0 && !filters.bands.includes(entry.ap.band || '2.4G')) return false;
-    if (filters.security.length > 0 && !filters.security.includes(entry.ap.encryption || 'OPEN')) return false;
+    /*
+      A band or security that was not read matches no button. These used to
+      fill the gap with '2.4G' and 'OPEN', so filtering for open networks
+      listed radios nobody had seen to be open.
+    */
+    if (filters.bands.length > 0 && !(entry.ap.band && filters.bands.includes(entry.ap.band))) return false;
+    if (filters.security.length > 0 && !(entry.ap.encryption && filters.security.includes(entry.ap.encryption))) return false;
     /*
       The rule set decides what HIGH RISK means, not this filter.
 
@@ -350,8 +380,12 @@ export function ScanFeed() {
                   return (
                     <tr
                       key={ap.bssid}
+                      role="row"
+                      tabIndex={0}
+                      aria-selected={selectedBssid === ap.bssid}
                       onClick={() => setSelectedBssid(ap.bssid)}
-                      className={`border-b border-space-500/10 cursor-pointer align-top transition-colors ${
+                      onKeyDown={openOnKey(ap.bssid)}
+                      className={`border-b border-space-500/10 cursor-pointer align-top transition-colors focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-neon-400 ${
                         selectedBssid === ap.bssid ? 'bg-space-600/40' : 'hover:bg-space-700/25'
                       }`}
                     >
@@ -508,12 +542,16 @@ export function ScanFeed() {
             {entries.slice(0, 100).map((entry) => (
             <motion.div
               key={entry.ap.bssid}
+              role="button"
+              tabIndex={0}
+              aria-pressed={selectedBssid === entry.ap.bssid}
               onClick={() => setSelectedBssid(entry.ap.bssid)}
+              onKeyDown={openOnKey(entry.ap.bssid)}
               initial={{ opacity: 0, x: 20 }}
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: -20 }}
               transition={{ duration: 0.2 }}
-              className={`flex items-center gap-3 px-4 py-2.5 border-b border-space-500/10 cursor-pointer transition-colors ${
+              className={`flex items-center gap-3 px-4 py-2.5 border-b border-space-500/10 cursor-pointer transition-colors focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-neon-400 ${
                 selectedBssid === entry.ap.bssid ? 'bg-space-600/50' : 'hover:bg-space-700/30'
               }`}
             >

@@ -23,6 +23,7 @@ import subprocess  # noqa: F401
 
 import IPy
 
+from scanner import net_context
 from scanner.cve_db import annotate_host_inferences
 from scanner.lan_credentials import DefaultCredentialMixin
 from scanner.lan_discovery import DiscoveryMixin, MAX_UDP_SWEEP_ADDRESSES
@@ -58,7 +59,9 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         self.target_subnet = None
         self.max_threads = 50
         self.timeout = 0.5
-        self.previous_scan = {}  # Scan history for diff detection
+        self.previous_scan = {}  # Scan history for diff detection: {ip: mac} in scope
+        self.previous_network = None  # ...and which network that was (see _emit_scan_diff)
+        self._swept_subnets = []
         # One shared pool for every port probe, built on first use. See
         # MAX_PORT_PROBE_THREADS for why this is not a thread per port.
         self._port_pool = None
@@ -73,6 +76,10 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         # path that reaches scan_host without going through _run_scan attempts
         # no logins.
         self._sweep_credentials_allowed = False
+        # The gateways this machine's active default routes point at, read once
+        # per run from the routing table. Empty means none could be read, and
+        # then no host is called a gateway.
+        self._gateways = frozenset()
 
     def _note_sweep(self, scan_id, in_range, probed):
         """Record what one subnet contributed to this run."""
@@ -240,6 +247,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 p["service"] = target_ports.get(p["port"], "Unknown")
 
             # ── Phase 6 Sprint B: DEEP-mode advanced analysis ──
+            smb_os_version = None
             if scan_mode == "DEEP":
                 # B1: SSL/TLS Deep Analysis on HTTPS ports (Phase 7 upgrade)
                 ssl_cert = None
@@ -269,6 +277,19 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 if any(u["port"] == 161 for u in udp_results):
                     snmp_communities = self._test_snmp_communities(ip)
 
+                # B4: The Windows version the SMB service volunteers. Read from
+                # the NTLM challenge to an unauthenticated session setup -- no
+                # credential is sent -- and it is the only release-level
+                # evidence the sweep has, which is what the EternalBlue and
+                # BlueKeep inferences below need. The OS guess says "Windows".
+                if any(p["port"] == 445 for p in open_ports if p.get("protocol") != "UDP"):
+                    try:
+                        from scanner.smb_enum import SMBEnumerator
+                        info = SMBEnumerator(lambda *a, **k: None)._get_ntlm_info(ip, 445)
+                        smb_os_version = info.get("os_version")
+                    except Exception:
+                        logger.debug("SMB version read failed for %s", ip, exc_info=True)
+
                 # Default credential check: a handful of factory logins against
                 # SSH, FTP and HTTP Basic auth. Real login attempts, so only when
                 # the operator opted this run in.
@@ -285,19 +306,22 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 "vendor": vendor,
                 "open_ports": open_ports,
                 "timestamp": time.time() * 1000,
-                "isGateway": ip.endswith('.1') or ip.endswith('.254')
+                # A gateway is an address a default route points at. This was
+                # `ip.endswith('.1') or ip.endswith('.254')`, which called a
+                # printer at .254 a gateway, missed a router at .138, and
+                # reached the report as "[NETWORK GATEWAY]".
+                "isGateway": ip in self._gateways,
             }
 
-            # Advisories that follow from the operating system rather than from a
+            # Advisories that follow from the Windows version rather than from a
             # version a service reported about itself — EternalBlue on 445,
-            # BlueKeep on 3389. Applied here and not during the port scan because
-            # the OS is derived from the ports and banners that scan collects.
+            # BlueKeep on 3389 — and only when the SMB service reported one
+            # (DEEP). They used to be matched against the OS guess, which never
+            # names a release, so they could not fire at all.
             #
             # They are marked `inferred` so the rule set reports them at
-            # SUSPECTED rather than CONFIRMED. This knowledge used to live only
-            # in the intrusion screen, which meant an operator saw a CRITICAL the
-            # exported report never mentioned.
-            annotate_host_inferences(emit_data)
+            # SUSPECTED rather than CONFIRMED: a patched host looks the same.
+            annotate_host_inferences(emit_data, smb_os_version=smb_os_version)
             # Attach Phase 6 Sprint B + C data if available
             if scan_mode == "DEEP":
                 if ssl_cert and ssl_cert.get("findings"):
@@ -382,6 +406,13 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         # DEEP reaches that code, and only when the operator opted in.
         self._sweep_credentials_allowed = self.credential_check_enabled(scan_mode, check_default_credentials)
 
+        # Which addresses are gateways, from the routing table. Read-only.
+        try:
+            self._gateways = frozenset(net_context.default_gateways())
+        except Exception:
+            logger.debug("default gateways could not be read", exc_info=True)
+            self._gateways = frozenset()
+
         # Multi-Subnet Auto Discovery
         extra_subnets = list(extra_subnets or [])
         if target_cidr is None:
@@ -407,6 +438,9 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             self.scanning = False
             self._emit_terminal(scan_id, 0)
             return
+
+        # What this run sweeps, for the device diff: it compares only these.
+        self._swept_subnets = [target_cidr] + list(extra_subnets)
 
         self.scanning = True
         
@@ -630,28 +664,93 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 ),
             })
         else:
-            current_ips = set(self.arp_cache.keys()) if hasattr(self, 'arp_cache') else set()
-            previous_ips = set(self.previous_scan.keys()) if self.previous_scan else set()
+            # Only the swept network's devices, and only against the same network.
+            #
+            # This compared the machine's whole ARP table -- every adapter, plus
+            # multicast and broadcast entries -- with the previous sweep's, whatever
+            # had been swept and wherever. After auditing a second site, every
+            # device from the first was announced as no longer responding; a VM
+            # adapter's neighbours and a multicast group came and went as devices.
+            nets = self._swept_networks()
+            current = self._devices_in(getattr(self, 'arp_cache', {}) or {}, nets)
+            network = {
+                "subnets": sorted(str(n) for n in nets),
+                # The gateway's MAC is what tells two sites that both use
+                # 192.168.1.0/24 apart.
+                "gateway_macs": sorted({mac for ip, mac in current.items() if ip in self._gateways}),
+            }
+            previous_network = getattr(self, 'previous_network', None)
 
-            new_devices = current_ips - previous_ips
-            disappeared_devices = previous_ips - current_ips
-
-            if self.previous_scan:  # Only emit diff if we have a previous scan to compare
-                if new_devices:
+            if self.previous_scan and previous_network is not None:
+                common = set(previous_network["subnets"]) & set(network["subnets"])
+                gateway_changed = bool(previous_network["gateway_macs"] and network["gateway_macs"]
+                                       and not set(previous_network["gateway_macs"])
+                                       & set(network["gateway_macs"]))
+                if not common or gateway_changed:
                     self.ipc.emit("intrusion_diff", {
-                        "type": "new",
-                        "devices": list(new_devices),
-                        "count": len(new_devices)
+                        "type": "unavailable",
+                        "devices": [],
+                        "count": 0,
+                        "reason": (
+                            "The previous sweep was of a different network "
+                            f"({', '.join(previous_network['subnets']) or 'unknown'}"
+                            + (", behind a different gateway" if gateway_changed else "")
+                            + "), so no device is reported as new or gone."
+                        ),
                     })
-                if disappeared_devices:
-                    self.ipc.emit("intrusion_diff", {
-                        "type": "disappeared",
-                        "devices": list(disappeared_devices),
-                        "count": len(disappeared_devices)
-                    })
+                else:
+                    common_nets = [n for n in nets if str(n) in common]
+                    now = set(self._devices_in(current, common_nets))
+                    before = set(self._devices_in(self.previous_scan, common_nets))
+                    new_devices = sorted(now - before)
+                    disappeared_devices = sorted(before - now)
+                    if new_devices:
+                        self.ipc.emit("intrusion_diff", {
+                            "type": "new",
+                            "devices": new_devices,
+                            "count": len(new_devices)
+                        })
+                    if disappeared_devices:
+                        self.ipc.emit("intrusion_diff", {
+                            "type": "disappeared",
+                            "devices": disappeared_devices,
+                            "count": len(disappeared_devices)
+                        })
 
             # Save current scan as history for next comparison
-            self.previous_scan = dict(self.arp_cache) if hasattr(self, 'arp_cache') else {}
+            self.previous_scan = current
+            self.previous_network = network
+
+    def _swept_networks(self):
+        """The subnets this run swept, as IPy networks. Unparseable ones are dropped."""
+        nets = []
+        for cidr in getattr(self, '_swept_subnets', None) or []:
+            try:
+                nets.append(IPy.IP(cidr, make_net=True))
+            except Exception:
+                continue
+        return nets
+
+    @staticmethod
+    def _devices_in(table, nets):
+        """`{ip: mac}` entries that are unicast hosts inside one of `nets`.
+
+        Excludes each network's own and broadcast address, and any MAC with the
+        group bit set (multicast, broadcast), which names no device.
+        """
+        out = {}
+        for ip, mac in (table or {}).items():
+            try:
+                if int(str(mac).replace("-", ":").split(":")[0], 16) & 1:
+                    continue
+                addr = IPy.IP(ip)
+            except Exception:
+                continue
+            for net in nets:
+                if addr in net and addr != net.net() and addr != net.broadcast():
+                    out[ip] = mac
+                    break
+        return out
 
     def _scan_single_subnet(self, target_cidr, scan_id, scan_mode):
         """

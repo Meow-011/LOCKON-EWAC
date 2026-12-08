@@ -23,6 +23,7 @@
  */
 import { apsOf } from '../archive';
 import { coordinatePair } from '../../numbers';
+import { parseDbTime, toIsoUtc } from '../../time';
 import { toApInput, worstOf, rogueVerdictOf } from '../../apRisk';
 import { assessAccessPoint, type Finding, type Severity, type Confidence } from '../../riskEngine';
 import type { Report as IntelReport } from '../../../stores/reportStore';
@@ -59,6 +60,21 @@ export function apExportRows(report: IntelReport): ApExportRow[] {
     const { verdict } = rogueVerdictOf(ap);
     return { ap, findings, worst, verdict: verdict ?? 'CLEAR', fix: coordinatePair(ap.latitude, ap.longitude) };
   });
+}
+
+/**
+ * A stamp for a machine-readable export: ISO 8601 in UTC with a `Z`.
+ *
+ * `first_seen` and `last_seen` are SQLite's `datetime('now')` -- UTC written
+ * with no zone -- and went into the CSV, the KML and the GeoJSON as they were,
+ * so a GIS tool or a spreadsheet read them as local time and every one was
+ * off by the machine's offset. A value that cannot be read as a time is kept
+ * as written rather than dropped; absent is null.
+ */
+export function exportTime(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  const d = parseDbTime(value as string | number | Date);
+  return d ? toIsoUtc(d) : String(value);
 }
 
 /** Only the rows a geospatial export may draw. */

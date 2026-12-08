@@ -3,6 +3,9 @@ import { useState, type ChangeEvent, type RefObject } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { Report as IntelReport } from '../../stores/reportStore';
 import type { ExportState } from './useArchiveExports';
+// Gregorian and zero-padded: `toLocaleDateString()` printed the Buddhist year
+// on a Thai-locale Windows, beside the Gregorian dates everywhere else.
+import { showDbTime } from '../../lib/time';
 
 export function ArchiveList({
   reports, selectedReportId, setSelectedReportId,
@@ -119,7 +122,7 @@ export function ArchiveList({
                         )}
                       </div>
                       <span className="text-[10px] font-mono text-gray-500 shrink-0">
-                        {new Date(r.timestamp).toLocaleDateString()}
+                        {showDbTime(r.timestamp, { dateOnly: true })}
                       </span>
                     </div>
                     <div className="text-sm font-bold text-white font-mono truncate">{r.targetName}</div>

@@ -155,14 +155,15 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop, GPR, WPS
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 33 files, 641 tests; no third-party packages needed
+│   ├── tests/                    # 34 files, 690 tests; no third-party packages needed
 │   ├── capability.py             # What this hardware can actually do
 │   ├── cve_feed.py               # CVE snapshot: CPE-matched NVD pull, merged over the seed
 │   ├── build_stamp.py            # Which build this is: git describe, build time, dependency versions
 │   ├── logging_setup.py          # File logging; stdout stays the IPC channel
 │   ├── winsys.py                 # Windows tools by their System32 path, never by bare name
 │   ├── requirements.txt          # Direct dependencies
-│   └── requirements.lock.txt     # The exact versions a release is built from
+│   ├── requirements.lock.txt     # The exact versions a release is built from, with hashes
+│   └── requirements-build.lock.txt  # PyInstaller and its dependencies, the same way
 ├── src-tauri/                    # Rust / Tauri Core
 │   ├── binaries/                 # Compiled Python sidecar - rebuild after engine changes
 │   │   └── ewac-engine/          # One directory: the exe plus _internal/ (must stay siblings)
@@ -170,13 +171,14 @@ LOCKON-EWAC/
 │   │   ├── lib.rs                # Plugins, migrations, commands, navigation guard
 │   │   ├── engine.rs             # Starts, feeds and stops the engine; the renderer cannot spawn
 │   │   ├── db.rs                 # db_transaction: a batch of statements in one transaction
+│   │   ├── sql_guard.rs          # SQLite authorizer: the page's SQL cannot ATTACH or VACUUM INTO a file
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (20), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 25 frontend suites (642 tests)
+├── tests/                        # 27 frontend suites (682 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 22 files, 227 tests: vitest + jsdom against real components
+│   └── components/               # 24 files, 262 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

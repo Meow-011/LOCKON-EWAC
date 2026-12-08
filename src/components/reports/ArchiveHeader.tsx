@@ -2,6 +2,9 @@
 import { useEffect, useState } from 'react';
 import { useReportStore, type Report as IntelReport } from '../../stores/reportStore';
 import { isWirelessReport } from '../../lib/report/archive';
+// One clock for every stamp on screen: Gregorian, 24-hour, local, and a
+// baseline's `created_at` read as the UTC SQLite wrote it.
+import { showDbTime } from '../../lib/time';
 import { ExportMenu } from './ExportMenu';
 import type { ArchiveExports } from './useArchiveExports';
 import type { Baselines } from './useBaselines';
@@ -189,7 +192,7 @@ export function ArchiveHeader({ selectedReport, exports, baselines: baselineStat
                     // the retest section prints, so it is shown at the
                     // moment of choosing rather than only inside the
                     // document that resulted.
-                    hint: `${b.finding_count} finding(s) recorded ${new Date(b.created_at).toLocaleDateString()}. Findings are matched on a fingerprint of the subject and the issue, so the same issue is recognised across visits rather than counted as new.`,
+                    hint: `${b.finding_count} finding(s) recorded ${showDbTime(b.created_at, { dateOnly: true })}. Findings are matched on a fingerprint of the subject and the issue, so the same issue is recognised across visits rather than counted as new.`,
                     onSelect: () => setBaselineId(b.id),
                     selected: baselineId === b.id,
                     keepOpen: true,
@@ -235,7 +238,7 @@ export function ArchiveHeader({ selectedReport, exports, baselines: baselineStat
       {/* Wraps as whole fields, never mid-value: a timestamp split
           across two lines reads as two facts. */}
       <div className="mt-3 flex flex-wrap items-center gap-x-8 gap-y-1 text-xs font-mono text-gray-400">
-        <span className="whitespace-nowrap">DATETIME: {new Date(selectedReport.timestamp).toLocaleString()}</span>
+        <span className="whitespace-nowrap">DATETIME: {showDbTime(selectedReport.timestamp, { zone: true })}</span>
         <span className="whitespace-nowrap">TYPE: {selectedReport.type}</span>
         {/*
           Three sources, not two.

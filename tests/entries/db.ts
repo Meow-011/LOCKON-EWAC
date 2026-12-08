@@ -57,3 +57,9 @@ export { liveChildren, resetShellStub } from '../stubs/engine-host.mjs';
 export { useReportStore } from '../../src/stores/reportStore';
 export { usePassiveSigintStore } from '../../src/stores/passiveSigintStore';
 export { useUIStore } from '../../src/stores/uiStore';
+
+/*
+  The rule set's one answer to "is this access point high risk", so a count
+  the database produces can be held against it.
+*/
+export { isHighRiskAp } from '../../src/lib/apRisk';

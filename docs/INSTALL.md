@@ -36,10 +36,25 @@ If it does not match, do not run it. v1.0.0 is listed only so a copy already
 downloaded can be identified; it still contains the offensive modules v2.0
 removed, and is not supported.
 
-That digest is reproducible, which is worth stating because it is not true of every
-installer: compiling `installer/lockon-ewac.iss` twice from the same application and
-sidecar produced two files with **the same SHA-256**, so the number
-above identifies the inputs rather than the moment the build ran.
+**The digest identifies the published file, not the source.** Rebuilding the
+same commit gives a different SHA-256, and this page used to claim otherwise.
+The v2.0.0 asset (`fb6668b0…`) was built by a manual run of the release
+workflow on `main` at commit `11d1b5d`; the run started by the `v2.0.0` tag, on
+the same commit with the same Node, Python and Rust versions, produced
+`4cc4b3aa…`, which was not published. The difference is in what each build
+stamps into its output rather than in the code: the engine recorded its own
+build time, and other tools in the chain record times too (Inno Setup, for
+one, stores each file's modification time, and every file was just built). Compiling
+`installer/lockon-ewac.iss` twice from the *same* application and sidecar did
+give the same digest; building those inputs again does not.
+
+The release build now stamps the engine with the commit's time instead of the
+clock, pins Node, Python and Rust to exact versions, installs every Python
+package by hash and every crate by `Cargo.lock`, and leaves UPX off. That
+removes the differences that were cheap to remove. It has **not** been shown to
+make two builds byte-identical, so treat a published digest as the identity of
+that one file, and compare against this table rather than against a build of
+your own.
 
 ### Why the binary is not in the git repository
 
@@ -53,10 +68,17 @@ it and costs nothing to everybody who clones to read the source.
 - **64-bit Windows 10 or 11.** The installer refuses anything older rather than
   letting you find out from a blank window: WebView2 is a hard requirement and
   nothing here is tested below Windows 10.
-- **No administrator rights needed.** It installs per-user by default; elevate
-  only if you want it under `%ProgramFiles%` for every account. The application
-  itself needs no elevation — only two of its features do, and they say so at
-  the moment you reach them rather than failing quietly.
+- **It installs for all users by default, which asks for administrator rights.**
+  Setup opens by asking **Install for all users** (the default: `%ProgramFiles%`,
+  a UAC prompt) or **Install for me only** (`%LOCALAPPDATA%\Programs`, no
+  elevation). The application itself runs as a normal user either way — only
+  two of its features need elevation, and they say so at the moment you reach
+  them rather than failing quietly.
+- **Do not run a per-user install elevated.** Its folder is writable by your
+  account without elevation, so anything running as you could put a program
+  beside the engine, and an elevated app would then run it with administrator
+  rights. If you need the two elevated features, install for all users: under
+  `%ProgramFiles%` only an administrator can change those files.
 - **SmartScreen will warn you.** The installer is not signed yet, so you will
   need **More info → Run anyway**. See [the note below](#known-gap-the-installer-is-not-signed);
   the fix is a certificate, not something an installer should talk you past.
@@ -160,8 +182,9 @@ again every single time.
 
 The trade is disk, and the figure had drifted: this said 162 MB expanded, which
 was true when it was written. Measured again today the engine's onedir output is
-**205 MB**, the whole installation is **270 MB**, and the installer that carries it
-is **115 MB** — the compression the paragraph relies on is still doing its work.
+**205 MB**, the whole installation is **270 MB**, and the v2.0.0 installer that
+carries it is **78.1 MiB** (81,897,949 bytes) — the compression the paragraph
+relies on is still doing its work.
 
 Disk is not the resource you are short of while sitting in a car waiting for a
 scan to start. About 27 MB of that 205 MB is not even reachable: PyInstaller's
@@ -183,11 +206,12 @@ cd LOCKON-EWAC
 # 2. Install frontend dependencies
 npm install
 
-# 3. Set up Python engine (exact pins; requirements.txt holds the ranges)
+# 3. Set up Python engine (exact pins with hashes; requirements.txt holds the ranges;
+#    the second lock is PyInstaller, which builds the sidecar)
 cd engine
 python -m venv .venv
 .venv\Scripts\activate         # Windows
-pip install -r requirements.lock.txt
+pip install --require-hashes -r requirements.lock.txt -r requirements-build.lock.txt
 
 # 4. Build the sidecar binary
 .venv\Scripts\pyinstaller.exe ewac-engine-x86_64-pc-windows-msvc.spec --distpath ..\src-tauri\binaries --noconfirm
@@ -208,9 +232,13 @@ npm run tauri dev
 
 **Prerequisites:**
 
-- Node.js v18+
-- Rust & Cargo (latest stable)
-- Python 3.10+ (this build: 3.13.5) — 3.10 is a hard floor, the engine uses PEP 604 unions
+- Node.js 22.13 or later (24 also works; CI and releases use 22). That is a
+  floor, not a preference: Vite 8 needs 20.19+, vitest 5 and jsdom need 22.12+
+  or 22.13+, and `npm run test:db` uses `node:sqlite`, which needs no flag only
+  from 22.13. `package.json` states it under `engines`.
+- Rust & Cargo, stable (release builds pin the version in `release.yml`)
+- Python 3.12 or later (CI and releases use 3.13). The lock file is the floor:
+  it pins numpy 2.5.5 and scipy 1.18.1, which require Python 3.12.
 - (Optional) USB GPS Receiver (NMEA 0183)
 - (Optional) [Npcap](https://npcap.com/) — passive LAN discovery, VLAN detection and the WPS scan
 - (Optional) Monitor-mode Wi-Fi adapter — the WPS scan only
@@ -224,7 +252,7 @@ npm install
 cd engine
 python -m venv .venv
 .venv\Scripts\activate   # Windows
-pip install -r requirements.lock.txt
+pip install --require-hashes -r requirements.lock.txt -r requirements-build.lock.txt
 ```
 
 ### 2. Build the Python Sidecar
@@ -257,7 +285,10 @@ _Note: **Simulation Override** in Settings drives a full scenario instead of the
 npm run tauri build
 ```
 
-The standalone `.exe` installer can be found in `src-tauri/target/release/bundle/`.
+This builds the application, `src-tauri/target/release/lockon-ewac.exe`, and
+stops there: Tauri's own MSI and NSIS bundlers are switched off
+(`bundle.active` is `false` in `tauri.conf.json`). The installer is built from
+that with Inno Setup — see [Building the installer](#building-the-installer).
 
 ## Recommended hardware
 
@@ -379,13 +410,21 @@ AREA** when none of them lies inside it.
 
 ## Building the installer
 
-`npm run tauri build` already produces an MSI and an NSIS `setup.exe` under
-`src-tauri/target/release/bundle/`. Both work and neither needs anything else.
+`installer/lockon-ewac.iss`, built with
+[Inno Setup](https://jrsoftware.org/isinfo.php) 7, is the only supported way to
+distribute LOCKON EWAC. Tauri can also make an MSI and an NSIS `setup.exe`, and
+this project used to let it, but those are not equivalent and are switched off
+(`bundle.active: false`):
 
-`installer/lockon-ewac.iss` is an alternative built with
-[Inno Setup](https://jrsoftware.org/isinfo.php) 7, for the one thing the Tauri
-bundlers do not do: a page that tells the operator what this machine is missing
-before they find out mid-survey.
+- **They ship no licence.** The engine bundles scapy (GPL-2.0-only), so every
+  copy of the binary has to be accompanied by `LICENSE` and the third-party
+  notices; the Inno installer installs both, Tauri's bundles install neither.
+- **They have no data-retention prompt.** Uninstalling them leaves the survey
+  database, the engine's data and the WebView2 profile without a word; the Inno
+  uninstaller names each and asks.
+- **They have no readiness page** telling the operator what this machine is
+  missing before they find out mid-survey, and no question before closing a
+  running copy.
 
 ```bash
 npm run tauri build
@@ -400,7 +439,9 @@ ISCC.exe installer\lockon-ewac.iss
 The same build runs on GitHub without any of this on your machine: **Actions →
 Release build → Run workflow**, or push a tag such as `v2.0.0`. It leaves
 `lockon-ewac-setup.exe` and its SHA-256 as a workflow artifact and publishes
-nothing; attaching them to a release is a separate, deliberate step.
+nothing; attaching them to a release is a separate, deliberate step. Attach the
+artifact of the **tag** run: only that run checks that the tag names the version
+in all six version files, and it runs the test suites first.
 
 ### Why `check:sidecar` is in that sequence
 
@@ -474,11 +515,24 @@ so the Programs-and-Features entry points at the corresponding source.
 
 ### What the installer does about a running copy
 
-`lockon-ewac.exe` is closed through Restart Manager, which asks first. The
-sidecar is handled separately and forcibly: `ewac-engine.exe` is a console child
-the app spawned, Restart Manager does not reliably see it, and it holds DLLs open
-inside `_internal\`. A survivor makes the install fail on a locked file or defer
-to a reboot.
+If LOCKON EWAC is running in your session, setup **asks first**: the message
+says that a survey or LAN audit in progress will be stopped (what it has
+recorded is already in the database and is kept), and **No**, the default,
+cancels the install without changing anything. **Yes** closes the app and its
+engine forcibly — the engine is a console child the app spawned, Restart
+Manager does not reliably see it, and it holds DLLs open inside `_internal\`,
+so a survivor would make the install fail on a locked file or defer to a reboot.
+The uninstaller asks the same question before it starts.
+
+Only your own session is touched. On a per-machine install another user's
+running copy is left alone; if it holds files, Restart Manager lists it on the
+next page and offers to close it, and failing that the files are replaced at the
+next restart.
+
+**A silent install or uninstall does not ask** (`/SILENT` or `/VERYSILENT`).
+An unattended upgrade has nobody to answer, so it
+closes the running copy in its session as before, **ending any survey in
+progress**. Schedule unattended upgrades for when nobody is surveying.
 
 **The window is stopped before the sidecar**, always. `src/lib/ipc.ts` keeps a
 reconnect loop, so stopping the engine while the window is still open simply
@@ -496,6 +550,7 @@ of it:
 | `%APPDATA%\com.lockon.ewac\ewac.db`    | Access points, LAN hosts, findings and archived reports |
 | `%LOCALAPPDATA%\LOCKON-EWAC\data`      | The downloaded CVE snapshot                             |
 | `%LOCALAPPDATA%\LOCKON-EWAC\logs`      | The engine log                                          |
+| `%LOCALAPPDATA%\com.lockon.ewac`       | The interface's WebView2 profile (`EBWebView`): the HTTP cache of every map tile fetched, so the streets around each site you surveyed, plus the page's local and session storage |
 
 A machine that ran v1 may also have `evidence` and `wordlists` folders there.
 v2.0 no longer uses them; the uninstaller removes them with the rest if asked.
@@ -503,7 +558,10 @@ v2.0 no longer uses them; the uninstaller removes them with the rest if asked.
 Keeping it is the default and the right one: this tool produces evidence, and an
 uninstall is not a request to destroy a survey. The uninstaller now _says_ so and
 offers to remove it, because the database is a map of the networks surveyed and
-their weaknesses, and anyone passing the machine on needs telling.
+their weaknesses, and anyone passing the machine on needs telling. **Yes** removes
+all four rows above. The WebView2 profile was not among them until this was
+fixed: it is a separate directory from the database's (local rather than roaming
+app data), and its tile cache shows where the surveys were done.
 
 Note those paths resolve for whoever runs the uninstaller. On a per-machine
 install removed by a different account, that account's data is what the prompt

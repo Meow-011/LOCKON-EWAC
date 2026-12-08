@@ -38,6 +38,28 @@ export const PAGE_BOTTOM = 297 - 25;
 /** Top margin on a page this module opened. */
 export const PAGE_TOP = CONTENT_TOP;
 
+/**
+ * One line of text, cut to fit a width in the font currently set.
+ *
+ * For the single-line slots a free-text name lands in -- the cover, a heading,
+ * a contents row -- where wrapping would push the next element down or under
+ * the artwork. A name is the operator's choice and has no length limit, and a
+ * long one ran off the cover. Cut rather than wrapped, and marked with "..." so
+ * the cut is visible; the whole name is in the executive summary's table.
+ */
+export function truncateToWidth(doc: jsPDF, text: string, maxWidth: number): string {
+  if (doc.getTextWidth(text) <= maxWidth) return text;
+  const ELLIPSIS = '...';
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (doc.getTextWidth(text.slice(0, mid).trimEnd() + ELLIPSIS) <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  return text.slice(0, lo).trimEnd() + ELLIPSIS;
+}
+
 export interface ParagraphOptions {
   size?: number;
   color?: [number, number, number];

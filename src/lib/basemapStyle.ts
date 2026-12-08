@@ -83,7 +83,9 @@ export function offlineBasemapStyle(
       {
         id: 'basemap-background',
         type: 'background' as const,
-        paint: { 'background-color': '#0b0f14' },
+        // Dark under the dark themes, pale under the light ones the report
+        // figure uses, so an uncovered area matches the map around it.
+        paint: { 'background-color': theme === 'black' || theme === 'dark' ? '#0b0f14' : '#f1f5f9' },
       },
       ...layers,
     ],

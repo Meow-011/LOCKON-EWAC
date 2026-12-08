@@ -949,10 +949,16 @@ export function MapView() {
       */
       const plotted: any[] = [];
       accessPoints.forEach(ap => {
-        if (ap.latitude != null && ap.longitude != null) {
-          const lat = Number(ap.latitude);
-          const lon = Number(ap.longitude);
-          if (isNaN(lat) || isNaN(lon)) return;
+        /*
+          `coordinatePair`, the rule every other map and export uses. This
+          checked `!= null` and `isNaN`, which exactly 0, 0 -- the value an
+          absent column decays into -- passes, so the radio was drawn in the
+          Gulf of Guinea while the uncertainty overlay beside it said it had no
+          position. A latitude of 95 was drawn too.
+        */
+        const pair = coordinatePair(ap.latitude, ap.longitude);
+        if (pair) {
+          const { lat, lon } = pair;
 
           // Unresolved positions are grouped below instead of plotted here. All
           // of them sit on the receiver -- measured at 1.6 m apart across twelve

@@ -117,6 +117,66 @@ def signature_algorithm_oid(der):
     return _oid_to_string(der[oid[1]:oid[2]])
 
 
+def _cert_date(dt):
+    """A certificate time in the form OpenSSL prints it ('Jan 01 00:00:00 2026 GMT')."""
+    return dt.strftime("%b %d %H:%M:%S %Y GMT")
+
+
+def _name_attr(name, oid):
+    try:
+        values = name.get_attributes_for_oid(oid)
+    except Exception:
+        return None
+    return str(values[0].value) if values else None
+
+
+def parse_certificate(der):
+    """The fields this module scores, read from a DER certificate. None if unparseable.
+
+    Nothing here verifies a chain or trusts an issuer: it reads what the
+    certificate says about itself, which is all a LAN audit needs to tell an
+    expired or self-signed certificate from a current, CA-issued one.
+
+    `self_signed` is True when the issuer name equals the subject name — the
+    certificate names itself as its own issuer. A certificate from an internal
+    CA has a different issuer and is not self-signed, even though this machine
+    does not trust it either.
+    """
+    if not der:
+        return None
+    try:
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        cert = x509.load_der_x509_certificate(bytes(der))
+        not_before = cert.not_valid_before_utc
+        not_after = cert.not_valid_after_utc
+        issuer, subject = cert.issuer, cert.subject
+    except Exception as e:
+        logger.debug("Certificate did not parse: %s", e)
+        return None
+
+    sans = []
+    try:
+        ext = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+        sans = [str(v) for v in ext.value.get_values_for_type(x509.DNSName)]
+    except Exception:
+        pass
+
+    issuer_label = (_name_attr(issuer, NameOID.ORGANIZATION_NAME)
+                    or _name_attr(issuer, NameOID.COMMON_NAME) or "Unknown")
+    # An empty subject and an empty issuer are equal, and that says nothing.
+    self_signed = (issuer == subject) if len(subject) or len(issuer) else None
+    return {
+        "not_before": not_before,
+        "not_after": not_after,
+        "issuer": issuer_label,
+        "cn": _name_attr(subject, NameOID.COMMON_NAME) or "Unknown",
+        "self_signed": self_signed,
+        "sans": sans,
+        "serial": format(cert.serial_number, "X"),
+    }
+
+
 def check_certificate(ip, port=443, timeout=3):
     """Analyze SSL/TLS certificate for security issues.
     
@@ -159,109 +219,44 @@ def check_certificate(ip, port=443, timeout=3):
                     info["cipher_name"] = cipher[0]
                     info["cipher_bits"] = cipher[2]
 
-                # Get certificate (parsed dict + DER for binary analysis)
-                # Note: With CERT_NONE, getpeercert(False) returns {} on many Python versions
+                # The certificate, as the DER the server sent.
+                #
+                # This used to read `getpeercert(binary_form=False)`, which is
+                # `{}` under CERT_NONE, and then retry with CERT_REQUIRED to get
+                # a parsed dict. That retry fails for every certificate this
+                # machine does not trust — every self-signed and internal-CA
+                # certificate, which is what a LAN audit finds. So `expired`,
+                # `self_signed`, `days_until_expiry` and `not_yet_valid` stayed
+                # None on exactly the hosts they exist for, and the rule set,
+                # which scores only those fields, could not raise one
+                # certificate finding against a LAN appliance. The DER is
+                # always there; it is parsed here, without trusting anything.
                 der = ssock.getpeercert(binary_form=True)
-                cert = ssock.getpeercert(binary_form=False)
+                if not der:
+                    findings.append({"severity": "INFO", "finding": "No certificate presented"})
+                    info["findings"] = findings
+                    return info
 
-                # Bound here, not inside `if cert:` below.
-                #
-                # The not-yet-valid check reads this name from *outside* that
-                # block, so on any path where the certificate could not be
-                # parsed it raised `NameError: not_before` into the blanket
-                # `except Exception` at the bottom of this function. That is the
-                # normal path for a LAN appliance: `getpeercert(False)` returns
-                # {} under CERT_NONE, and the CERT_REQUIRED retry below fails for
-                # anything self-signed or signed by an internal CA.
-                #
-                # What it cost was not one check but five. The weak-protocol,
-                # weak-cipher, wildcard-CN and SHA-1 findings all sit after that
-                # line, so a self-signed host serving TLSv1.0 with a SHA-1
-                # certificate reported the self-signed MEDIUM, an INFO reading
-                # "Error: name 'not_before' is not defined", and nothing else.
-                # `protocol` and `cipher_*` are populated above, so the result
-                # looked complete, and `deep_ssl_scan` had nothing to put in its
-                # `inconclusive` list — the report read "no weak protocol, no
-                # SHA-1" about a host those checks never ran against.
-                not_before = None
-
-                # If parsed cert is empty (common with CERT_NONE), try DER route
-                if not cert:
-                    if der:
-                        # Try to get parsed cert via a second verify-enabled attempt
-                        try:
-                            ctx2 = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-                            ctx2.check_hostname = False
-                            ctx2.verify_mode = ssl.CERT_REQUIRED
-                            ctx2.load_default_certs()
-                            with socket.create_connection((ip, port), timeout=timeout) as sock2:
-                                with ctx2.wrap_socket(sock2, server_hostname=ip) as ssock2:
-                                    cert = ssock2.getpeercert(binary_form=False)
-                        except Exception:
-                            # Self-signed or untrusted — can't parse, report what we have
-                            info["cn"] = "(Certificate present — details unavailable with CERT_NONE)"
-                            findings.append({"severity": "MEDIUM", "finding": "Self-signed or untrusted certificate (cannot verify)"})
-                    else:
-                        findings.append({"severity": "INFO", "finding": "No certificate presented"})
-                        info["findings"] = findings
-                        return info
-
-                if cert:
-                    # Expiry
-                    not_after = cert.get("notAfter")
-                    not_before = cert.get("notBefore")
-                    if not_after:
-                        try:
-                            expiry = datetime.strptime(not_after, "%b %d %H:%M:%S %Y %Z")
-                            now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
-                            info["expires"] = not_after
-                            info["days_until_expiry"] = (expiry - now_utc).days
-                            info["expired"] = expiry < now_utc
-                        except ValueError:
-                            # The date is there but in a form this cannot read.
-                            # `expired` stays None: silence, not a pass.
-                            info["expires"] = not_after
-                            findings.append({
-                                "severity": "INFO",
-                                "finding": "Certificate expiry could not be read",
-                                "detail": f"notAfter was {not_after!r}, which did not parse. "
-                                          "Validity was not assessed.",
-                            })
-
-                    # Issuer & Subject
-                    issuer_dict = {}
-                    for rdn in cert.get("issuer", []):
-                        for attr_type, attr_value in rdn:
-                            issuer_dict[attr_type] = attr_value
-
-                    subject_dict = {}
-                    for rdn in cert.get("subject", []):
-                        for attr_type, attr_value in rdn:
-                            subject_dict[attr_type] = attr_value
-
-                    info["issuer"] = issuer_dict.get("organizationName", issuer_dict.get("commonName", "Unknown"))
-                    info["cn"] = subject_dict.get("commonName", "Unknown")
-
-                    # Self-signed detection
-                    issuer_cn = issuer_dict.get("commonName", "")
-                    subject_cn = subject_dict.get("commonName", "")
-                    issuer_org = issuer_dict.get("organizationName", "")
-                    subject_org = subject_dict.get("organizationName", "")
-                    # At least one side has to actually name something. Comparing
-                    # two empty strings to two empty strings is True, so a
-                    # certificate with neither a CN nor an O — which is what a
-                    # partially parsed one looks like — was reported self-signed.
-                    if not (issuer_cn or issuer_org or subject_cn or subject_org):
-                        info["self_signed"] = None
-                    else:
-                        info["self_signed"] = (issuer_cn == subject_cn and issuer_org == subject_org)
-
-                    # SANs (Subject Alternative Names)
-                    sans = [v for t, v in cert.get("subjectAltName", []) if t == "DNS"]
-                    info["sans"] = sans
-
-                    # Serial number
-                    info["serial"] = cert.get("serialNumber")
+                parsed = parse_certificate(der)
+                if parsed is None:
+                    # The bytes would not parse. Nothing about the certificate
+                    # is known, so the tri-state fields stay None.
+                    info["cn"] = "(Certificate present — could not be parsed)"
+                    findings.append({"severity": "MEDIUM", "finding": "Self-signed or untrusted certificate (cannot verify)"})
+                else:
+                    now_utc = datetime.now(timezone.utc)
+                    not_after = parsed["not_after"]
+                    not_before = parsed["not_before"]
+                    info["expires"] = _cert_date(not_after)
+                    info["days_until_expiry"] = (not_after - now_utc).days
+                    info["expired"] = not_after < now_utc
+                    info["valid_from"] = _cert_date(not_before)
+                    info["not_yet_valid"] = not_before > now_utc
+                    info["issuer"] = parsed["issuer"]
+                    info["cn"] = parsed["cn"]
+                    info["self_signed"] = parsed["self_signed"]
+                    info["sans"] = parsed["sans"]
+                    info["serial"] = parsed["serial"]
 
                 # === Build Findings ===
 
@@ -271,25 +266,15 @@ def check_certificate(ip, port=443, timeout=3):
                 elif info.get("days_until_expiry") is not None and info["days_until_expiry"] < 30:
                     findings.append({"severity": "MEDIUM", "finding": f"Certificate expires in {info['days_until_expiry']} days"})
 
-                # Not yet valid. `not_before` was read and then never used, so a
-                # certificate with a future start date — a mis-set server clock,
-                # or one issued ahead of a cutover — passed as valid.
-                if not_before:
-                    try:
-                        starts = datetime.strptime(not_before, "%b %d %H:%M:%S %Y %Z")
-                        info["valid_from"] = not_before
-                        if starts > datetime.now(timezone.utc).replace(tzinfo=None):
-                            info["not_yet_valid"] = True
-                            findings.append({
-                                "severity": "MEDIUM",
-                                "finding": "Certificate is not valid yet",
-                                "detail": f"Valid from {not_before}. Clients will reject it until then; "
-                                          "a server or client clock may also be wrong.",
-                            })
-                        else:
-                            info["not_yet_valid"] = False
-                    except ValueError:
-                        info["valid_from"] = not_before
+                # Not yet valid: a mis-set server clock, or a certificate issued
+                # ahead of a cutover.
+                if info.get("not_yet_valid"):
+                    findings.append({
+                        "severity": "MEDIUM",
+                        "finding": "Certificate is not valid yet",
+                        "detail": f"Valid from {info['valid_from']}. Clients will reject it until then; "
+                                  "a server or client clock may also be wrong.",
+                    })
 
                 # Self-signed
                 if info.get("self_signed"):
@@ -305,7 +290,7 @@ def check_certificate(ip, port=443, timeout=3):
                     findings.append({"severity": "MEDIUM", "finding": f"Weak cipher: {cipher[0]} ({cipher[2]}-bit)"})
 
                 # Wildcard certificate (informational)
-                if info.get("cn", "").startswith("*"):
+                if (info.get("cn") or "").startswith("*"):
                     findings.append({"severity": "INFO", "finding": f"Wildcard certificate: {info['cn']}"})
 
                 # Signature algorithm, read from the field that holds it.

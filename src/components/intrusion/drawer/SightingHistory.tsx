@@ -7,6 +7,7 @@
  */
 import { useEffect, useState } from 'react';
 import { getDeviceHistory, getDeviceAddressChanges, type DeviceHistoryEntry } from '../../../lib/intrusionDB';
+import { showDbTime } from '../../../lib/time';
 
 export function SightingHistory({ mac }: { mac: string }) {
   const [deviceHistory, setDeviceHistory] = useState<DeviceHistoryEntry[]>([]);
@@ -58,7 +59,8 @@ export function SightingHistory({ mac }: { mac: string }) {
               <div key={`${h.session_id}-${i}`} className="flex items-center justify-between text-[10px] font-mono bg-space-900 border border-space-500/20 rounded px-2 py-1">
                 <span className="text-gray-300">{h.ip}</span>
                 <span className="text-gray-600 truncate max-w-[120px]">{h.subnet || '—'}</span>
-                <span className="text-gray-500">{new Date(h.discovered_at).toLocaleString()}</span>
+                {/* SQLite's UTC stamp, shown in local time; `new Date()` read it as local. */}
+                <span className="text-gray-500">{showDbTime(h.discovered_at)}</span>
               </div>
             ))}
           </div>

@@ -195,6 +195,9 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
     totalCount: 0,
     sweepScopes: {},
     targetSubnet: null,
+    // The audited network's name is collected data too; it outlived a purge in
+    // sessionStorage. The page sets it again from the engine's net context.
+    activeSsid: null,
     currentSessionId: null,
     currentScanMode: 'QUICK',
     hosts: {},

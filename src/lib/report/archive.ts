@@ -113,7 +113,43 @@ export {
 // Bound here as well as re-exported above: a bare `export ... from` re-exports
 // without binding the names in this module's own scope, and these are called
 // by functions that stayed.
-import { isMirrorAmbiguous } from '../position';
+import { isMirrorAmbiguous, formatCoord, formatErrorRadius, AMBIGUOUS_FLAG } from '../position';
+
+/**
+ * A position as a report table prints it: the coordinate, the 95% radius under
+ * it, and -- where asked -- the ambiguity flag.
+ *
+ * One presentation for every table. The rogue-AP and WPS tables printed
+ * `formatCoord` alone: no radius, no flag, and not range-checked as a pair, so
+ * an access point at 0, 0 (an absent column) printed "0.00000, 0.00000" while
+ * the telemetry table beside it said "no fix", and a mirror-ambiguous one read
+ * as a confident fix. The telemetry table carries the flag in its method
+ * column, so it does not ask for it here.
+ */
+export function positionCell(ap: any, opts: { flag?: boolean } = {}): string {
+  const pair = coordinatePair(ap?.latitude, ap?.longitude);
+  if (!pair) return 'no fix';
+  const lines = [formatCoord(pair.lat, pair.lon), formatErrorRadius(ap?.location_error_m)];
+  if (opts.flag && isMirrorAmbiguous(ap)) lines.push(AMBIGUOUS_FLAG);
+  return lines.join('\n');
+}
+
+/**
+ * Colour a `positionCell` the way the telemetry table colours its own: amber
+ * where the position is one of two or carries no radius, grey for no fix.
+ * An autotable `didParseCell` hook for that column.
+ */
+export function markPositionCell(data: { cell: { text: string[]; styles: any } }): void {
+  const text = data.cell.text.join('\n');
+  if (text.includes(AMBIGUOUS_FLAG)) {
+    data.cell.styles.textColor = [161, 98, 7];
+    data.cell.styles.fontStyle = 'bold';
+  } else if (text.includes('no stated radius')) {
+    data.cell.styles.textColor = [161, 98, 7];
+  } else if (text === 'no fix') {
+    data.cell.styles.textColor = [130, 130, 130];
+  }
+}
 
 /** Median of a numeric set. Returns null for an empty set rather than 0. */
 export function medianOf(values: number[]): number | null {

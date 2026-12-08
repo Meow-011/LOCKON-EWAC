@@ -25,6 +25,8 @@ import { useEngineStore } from '../../src/stores/engineStore';
 import { useUIStore } from '../../src/stores/uiStore';
 import { useReportStore } from '../../src/stores/reportStore';
 import { useIntrusionStore } from '../../src/stores/intrusionStore';
+import { useAuditResultsStore } from '../../src/stores/auditResultsStore';
+import { useMissionStore } from '../../src/stores/missionStore';
 import { whenSql, resetSqlStub, sqlCalls } from './stubs/plugin-sql';
 import { whenInvoke } from './stubs/api-core';
 
@@ -92,6 +94,19 @@ describe('the CVE update', () => {
   });
 });
 
+describe('the CVE update and a lost engine', () => {
+  test('a disconnect mid-update gives the button back and says the update was interrupted', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Update now/i }));
+    act(() => emit('cve_update_started'));
+    expect(await screen.findByRole('button', { name: /Updating…/i })).toBeTruthy();
+    act(() => emit('disconnected'));
+    expect(await screen.findByText(/Update interrupted: the engine disconnected/)).toBeTruthy();
+    expect(screen.queryByText('Contacting NVD…')).toBeNull();
+    expect(screen.getByRole('button', { name: /Update now/i })).toBeTruthy();
+  });
+});
+
 describe('the engine log', () => {
   test('is fetched on request and an error line reads as one', async () => {
     renderPage();
@@ -148,6 +163,25 @@ describe('the antenna benchmark', () => {
     expect(insert.args.slice(0, 6)).toEqual(['Stock antenna', 'Wi-Fi', 4, 1, 1, 0]);
   });
 
+  test('the history dates a run by the stored UTC instant, in local time', async () => {
+    // 20:00 UTC on the 8th is 03:00 on the 9th in Bangkok. Read as local,
+    // SQLite's zone-less stamp printed the 8th.
+    const tz = process.env.TZ;
+    process.env.TZ = 'Asia/Bangkok';
+    try {
+      whenSql({ match: 'FROM antenna_benchmarks', rows: [{
+        id: 7, label: 'Yagi', interface_name: 'Wi-Fi 2', total_aps: 9, aps_2g: 5, aps_5g: 4, aps_6g: 0,
+        min_rssi: -82, max_rssi: -40, avg_rssi: -61, band_excellent: 1, band_good: 3, band_fair: 3, band_weak: 2,
+        scan_duration_ms: 12000, notes: null, created_at: '2026-12-08 20:00:00',
+      }] });
+      renderPage();
+      await userEvent.click(await screen.findByRole('button', { name: /VIEW HISTORY \(1\)/i }));
+      expect(await screen.findByText('09 Dec 26')).toBeTruthy();
+    } finally {
+      process.env.TZ = tz;
+    }
+  });
+
   test('a failure clears the run and says why', async () => {
     renderPage();
     await userEvent.click(await screen.findByRole('button', { name: /RUN BENCHMARK/i }));
@@ -179,12 +213,90 @@ describe('the purge', () => {
     expect(useIntrusionStore.getState().hosts).toEqual({});
   });
 
+  /*
+    A failed VACUUM was a row with rowsAffected -1. The done view listed only
+    rows above zero and summed every row, so it read "PURGE COMPLETE — 47
+    ROW(S) DELETED" for 48 deleted rows and never said they were still
+    readable in the file.
+  */
+  test('a rewrite that fails is said, and is not counted as a row', async () => {
+    whenSql({ match: 'VACUUM', throws: 'database is locked' });
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /REVIEW & PURGE/i }));
+    const go = await screen.findByRole('button', { name: 'EXECUTE PURGE' }) as HTMLButtonElement;
+    await userEvent.type(await screen.findByPlaceholderText('PURGE'), 'PURGE');
+    await waitFor(() => expect(go.disabled).toBe(false));
+    await userEvent.click(go);
+
+    // 16 tables at 3 rows each.
+    expect(await screen.findByText(/48 ROW\(S\) DELETED/)).toBeTruthy();
+    expect(screen.queryByText(/PURGE COMPLETE/)).toBeNull();
+    expect(screen.getByText(/deleted rows may still be readable in the file: Error: database is locked/)).toBeTruthy();
+    expect(screen.getByText(/still be read from ewac\.db/)).toBeTruthy();
+  });
+
+  test('the browser-side copies of the LAN audit go too, not only memory', async () => {
+    useIntrusionStore.setState({
+      activeSsid: 'CORP-WIFI', targetSubnet: '10.0.0.0/24',
+      hosts: { '10.0.0.5': { ip: '10.0.0.5', open_ports: [] } as any },
+    });
+    useAuditResultsStore.getState().save({ tlsByTarget: { '10.0.0.5:443': { target: '10.0.0.5' } } });
+    expect(sessionStorage.getItem('lockon-lan-audit')).toContain('CORP-WIFI');
+    expect(sessionStorage.getItem('lockon-audit-results')).toContain('10.0.0.5');
+
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /REVIEW & PURGE/i }));
+    const go = await screen.findByRole('button', { name: 'EXECUTE PURGE' }) as HTMLButtonElement;
+    await userEvent.type(await screen.findByPlaceholderText('PURGE'), 'PURGE');
+    await waitFor(() => expect(go.disabled).toBe(false));
+    await userEvent.click(go);
+    expect(await screen.findByText(/ROW\(S\) DELETED/)).toBeTruthy();
+
+    for (const key of ['lockon-lan-audit', 'lockon-audit-results']) {
+      const stored = sessionStorage.getItem(key) ?? '';
+      expect(stored, key).not.toContain('10.0.0.5');
+      expect(stored, key).not.toContain('CORP-WIFI');
+    }
+    // A preference is not collected data, and stays.
+    expect(useEngineStore.getState().config.interfaceName).toBe('Wi-Fi');
+  });
+
   test('cancel returns without deleting anything', async () => {
     renderPage();
     await userEvent.click(await screen.findByRole('button', { name: /REVIEW & PURGE/i }));
     await userEvent.click(await screen.findByRole('button', { name: /CANCEL/i }));
     expect(screen.queryByPlaceholderText('PURGE')).toBeNull();
     expect(sent.map(s => s.cmd)).not.toContain('purge_data');
+  });
+});
+
+describe('the simulation override', () => {
+  /*
+    The switch could be flipped mid-mission, and resume used it, so one
+    mission id could hold a field survey and a simulation. A mission keeps the
+    mode it was recorded in; the switch waits until it is ended.
+  */
+  test('is a switch with a name and a state, and flips the setting', async () => {
+    useMissionStore.setState({ activeMission: null } as any);
+    useEngineStore.setState({ config: { ...useEngineStore.getState().config, emulateHardware: false } } as any);
+    renderPage();
+    const sw = await screen.findByRole('switch', { name: /Simulation override/i });
+    expect(sw.getAttribute('aria-checked')).toBe('false');
+    await userEvent.click(sw);
+    expect(useEngineStore.getState().config.emulateHardware).toBe(true);
+    expect(sw.getAttribute('aria-checked')).toBe('true');
+  });
+
+  test('is locked while a mission is active or paused, and says why', async () => {
+    useMissionStore.setState({ activeMission: { id: 'M1', name: 'RUN', status: 'ACTIVE', is_simulated: 0 } } as any);
+    useEngineStore.setState({ config: { ...useEngineStore.getState().config, emulateHardware: false } } as any);
+    renderPage();
+    const sw = await screen.findByRole('switch', { name: /Simulation override/i }) as HTMLButtonElement;
+    expect(sw.disabled).toBe(true);
+    expect(screen.getByText(/Locked while a mission is running or paused/)).toBeTruthy();
+    await userEvent.click(sw);
+    expect(useEngineStore.getState().config.emulateHardware).toBe(false);
+    useMissionStore.setState({ activeMission: null } as any);
   });
 });
 

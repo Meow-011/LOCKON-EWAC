@@ -11,6 +11,7 @@ import { upsertFindings } from '../findingsDB';
 import { assessHost, assessServiceObservations, smbObservations } from '../riskEngine';
 import { useEngineStore } from '../../stores/engineStore';
 import { useIntrusionStore } from '../../stores/intrusionStore';
+import { useAuditResultsStore } from '../../stores/auditResultsStore';
 import type { EngineMessage } from '../../types/engine';
 import type { RouterContext } from './context';
 
@@ -191,6 +192,8 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
    */
   const unsubVulnScanPersist = engineIPC.on('vuln_scan_completed', (msg) => {
     const d = msg.data as any;
+    // On screen and in SAVE INTEL whether or not LAN AUDIT is open when it lands.
+    useAuditResultsStore.getState().recordVulnScan(d);
     const target = String(d?.target ?? '').trim();
     // The engine emits `target: null` with an error when the request was
     // malformed. There is nothing to attribute a finding to in that case.
@@ -218,6 +221,7 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
    */
   const unsubSmbPersist = engineIPC.on('smb_enum_completed', (msg) => {
     const d = msg.data as any;
+    useAuditResultsStore.getState().recordSmb(d);
     const target = String(d?.target ?? '').trim();
     if (!target) return;
     const sessionId = useIntrusionStore.getState().currentSessionId;
@@ -241,6 +245,7 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
    */
   const unsubWebExposureDone = engineIPC.on('web_exposure_completed', (msg) => {
     const d = msg.data as any;
+    useAuditResultsStore.getState().webExposureDone(d);
     const target = typeof d?.target === 'string' ? d.target : null;
     if (!target || !Array.isArray(d?.findings) || d.findings.length === 0) return;
     try {
@@ -252,6 +257,30 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
       console.error('[Risk] web exposure assessment failed:', err);
     }
   });
+
+  /*
+    The rest of the inspections' results, recorded where they land.
+
+    These listeners lived only in the LAN AUDIT page. A TLS check and the
+    segmentation check are slow enough that the operator goes elsewhere, and a
+    result that finished meanwhile reached nothing: it was not on screen when
+    they came back and SAVE INTEL archived the sweep without it. The page keeps
+    its own listeners for what is only about the screen -- which panel is
+    spinning, a toast -- and reads the results from the store.
+  */
+  const results = () => useAuditResultsStore.getState();
+  const unsubWeStart = engineIPC.on('web_exposure_started', (msg) => results().webExposureStarted(msg.data));
+  const unsubWeFinding = engineIPC.on('web_exposure_finding', (msg) => results().webExposureFinding(msg.data));
+  const unsubWeError = engineIPC.on('web_exposure_error', (msg) => {
+    const d = msg.data as any;
+    if (!results().webExposureError(d)) {
+      showEngineToast(String(d?.message ?? 'Web exposure check failed.'), 'error');
+    }
+  });
+  const unsubTls = engineIPC.on('deep_ssl_scan_completed', (msg) => results().recordTls(msg.data));
+  const unsubTlsError = engineIPC.on('ssl_scan_error', (msg) => results().recordTlsError(msg.data));
+  const unsubVlan = engineIPC.on('vlan_scan_completed', (msg) => results().recordVlan(msg.data));
+  const unsubTrace = engineIPC.on('traceroute_completed', (msg) => results().recordTrace(msg.data));
 
   const unsubIntrusionComplete = engineIPC.on('intrusion_complete', () => {
     const sessionId = useIntrusionStore.getState().currentSessionId;
@@ -277,6 +306,13 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
     unsubVulnScanPersist();
     unsubSmbPersist();
     unsubWebExposureDone();
+    unsubWeStart();
+    unsubWeFinding();
+    unsubWeError();
+    unsubTls();
+    unsubTlsError();
+    unsubVlan();
+    unsubTrace();
     unsubIntrusionComplete();
     unsubIntrusionError();
   };

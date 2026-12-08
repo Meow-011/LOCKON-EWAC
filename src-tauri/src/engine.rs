@@ -10,8 +10,13 @@
 //! next page load started a second one.
 //!
 //! Here the host spawns the engine with a fixed working directory (the directory
-//! holding the executable, which only an administrator can write on an installed
-//! copy) and the host's own environment. The page asks to start it, sends it
+//! holding the executable) and the host's own environment. That directory is
+//! writable only by an administrator on a per-machine install (Program Files),
+//! but a per-user install lives in `%LOCALAPPDATA%\Programs`, which the user
+//! owns: there, anything running as that user can plant a binary beside the
+//! engine. That is no escalation while the app runs as the same user, which is
+//! how it is meant to run; it becomes one if a per-user install is run elevated,
+//! which docs/INSTALL.md advises against. The page asks to start it, sends it
 //! lines and asks to stop it; it never names a program, a directory or a
 //! variable. A start while one is running stops the old one first, so a reload
 //! replaces the engine instead of orphaning it.

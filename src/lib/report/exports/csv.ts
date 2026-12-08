@@ -16,7 +16,7 @@ import { assessReport, hostsOf, isWirelessReport } from '../archive';
 import { apMirror, formatLocationConfidence, isMirrorAmbiguous, positionCaveats } from '../../position';
 import { toHostInput, worstOf, wpsLabel } from '../../apRisk';
 import { finiteNumber } from '../../numbers';
-import { apExportRows } from './apRows';
+import { apExportRows, exportTime } from './apRows';
 import type { Report as IntelReport } from '../../../stores/reportStore';
 
 /** The archive as CSV text, without the byte-order mark the caller prepends. */
@@ -86,8 +86,8 @@ export function buildCsv(report: IntelReport): string {
           worst.confidence ?? '',
           findings.length ? Math.max(...findings.map(f => f.risk_score)) : 0,
           findings.map(f => f.title).join(' | '),
-          ap.first_seen ?? '',
-          ap.last_seen ?? '',
+          exportTime(ap.first_seen) ?? '',
+          exportTime(ap.last_seen) ?? '',
           report.simulated ? 'SIMULATED' : 'FIELD',
         ]);
       }

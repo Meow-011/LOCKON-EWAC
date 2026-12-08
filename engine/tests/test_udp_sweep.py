@@ -332,16 +332,31 @@ class _DiffIpc:
         return [p for n, p in self.events if n == name]
 
 
-def _diff_after(previous, arp_cache, arp_error):
+#: Unicast MACs to stand for devices; the low bit of the first octet is clear.
+AA, BB, CC, ZZ = ("00:11:22:00:00:aa", "00:11:22:00:00:bb",
+                  "00:11:22:00:00:cc", "00:11:22:00:00:ff")
+GW_HOME, GW_SITE_B = "00:aa:00:00:00:01", "00:bb:00:00:00:01"
+
+
+def _diff_after(previous, arp_cache, arp_error, subnets=("10.0.0.0/24",),
+                previous_subnets=None, gateways=(), previous_gateway_macs=()):
     """
     Run the diff block for one completed sweep.
 
     Reaching it through `_run_scan` would need a real sweep, so the state it reads is
-    set directly and the method is called with the scan it belongs to.
+    set directly and the method is called with the scan it belongs to. The previous
+    sweep is described the way `_emit_scan_diff` records it: the in-scope devices,
+    and the network they were on.
     """
     ipc = _DiffIpc()
     scanner = LANScanner(ipc)
     scanner.previous_scan = dict(previous)
+    scanner.previous_network = {
+        "subnets": sorted(previous_subnets or subnets),
+        "gateway_macs": sorted(previous_gateway_macs),
+    }
+    scanner._swept_subnets = list(subnets)
+    scanner._gateways = frozenset(gateways)
     scanner.arp_cache = dict(arp_cache)
     scanner.arp_read_error = arp_error
     scanner.current_scan_id = "S1"
@@ -354,7 +369,7 @@ def _diff_after(previous, arp_cache, arp_error):
 def test_a_failed_arp_read_claims_nothing_about_devices_leaving():
     # The defect in one assertion.
     ipc, _ = _diff_after(
-        previous={"10.0.0.1": "aa", "10.0.0.2": "bb", "10.0.0.3": "cc"},
+        previous={"10.0.0.1": AA, "10.0.0.2": BB, "10.0.0.3": CC},
         arp_cache={}, arp_error="the ARP table read timed out after 5s")
     assert ipc.named("intrusion_diff") and all(
         d["type"] != "disappeared" for d in ipc.named("intrusion_diff")), ipc.named("intrusion_diff")
@@ -362,7 +377,7 @@ def test_a_failed_arp_read_claims_nothing_about_devices_leaving():
 
 def test_a_failed_arp_read_says_the_comparison_could_not_be_made():
     ipc, _ = _diff_after(
-        previous={"10.0.0.1": "aa"}, arp_cache={}, arp_error="arp.exe exited 1")
+        previous={"10.0.0.1": AA}, arp_cache={}, arp_error="arp.exe exited 1")
     diffs = ipc.named("intrusion_diff")
     assert diffs and diffs[0]["type"] == "unavailable"
     assert "arp.exe exited 1" in diffs[0]["reason"]
@@ -372,32 +387,96 @@ def test_a_failed_arp_read_does_not_destroy_the_history():
     # Overwriting it with {} cost the next sweep its diff too, because the emit is
     # gated on the previous scan being non-empty.
     _, scanner = _diff_after(
-        previous={"10.0.0.1": "aa"}, arp_cache={}, arp_error="timed out")
-    assert scanner.previous_scan == {"10.0.0.1": "aa"}
+        previous={"10.0.0.1": AA}, arp_cache={}, arp_error="timed out")
+    assert scanner.previous_scan == {"10.0.0.1": AA}
 
 
 def test_a_successful_read_still_reports_devices_that_left():
     # The feature has to keep working, or the guard is just a mute.
     ipc, _ = _diff_after(
-        previous={"10.0.0.1": "aa", "10.0.0.2": "bb"},
-        arp_cache={"10.0.0.1": "aa"}, arp_error=None)
+        previous={"10.0.0.1": AA, "10.0.0.2": BB},
+        arp_cache={"10.0.0.1": AA}, arp_error=None)
     gone = [d for d in ipc.named("intrusion_diff") if d["type"] == "disappeared"]
     assert gone and gone[0]["devices"] == ["10.0.0.2"]
 
 
 def test_a_successful_read_still_reports_new_devices():
     ipc, _ = _diff_after(
-        previous={"10.0.0.1": "aa"},
-        arp_cache={"10.0.0.1": "aa", "10.0.0.9": "zz"}, arp_error=None)
+        previous={"10.0.0.1": AA},
+        arp_cache={"10.0.0.1": AA, "10.0.0.9": ZZ}, arp_error=None)
     new = [d for d in ipc.named("intrusion_diff") if d["type"] == "new"]
     assert new and new[0]["devices"] == ["10.0.0.9"]
 
 
 def test_a_successful_read_updates_the_history():
     _, scanner = _diff_after(
-        previous={"10.0.0.1": "aa"},
-        arp_cache={"10.0.0.1": "aa", "10.0.0.9": "zz"}, arp_error=None)
+        previous={"10.0.0.1": AA},
+        arp_cache={"10.0.0.1": AA, "10.0.0.9": ZZ}, arp_error=None)
     assert set(scanner.previous_scan) == {"10.0.0.1", "10.0.0.9"}
+
+
+# -- The diff is about the swept network, and only that network ------------------
+#
+# It compared every entry in the machine's ARP table -- every adapter, multicast and
+# broadcast entries included -- with the previous sweep's, whatever had been swept
+# and wherever. After auditing a second site, every device from the first was
+# announced as no longer responding, and a VMnet adapter's or a multicast group's
+# entries came and went as "devices".
+
+def test_entries_outside_the_swept_subnet_are_not_devices():
+    ipc, scanner = _diff_after(
+        previous={"10.0.0.1": AA},
+        arp_cache={
+            "10.0.0.1": AA,
+            "192.168.56.1": BB,                       # a host-only VM adapter
+            "224.0.0.22": "01:00:5e:00:00:16",        # IGMP multicast
+            "239.255.255.250": "01:00:5e:7f:ff:fa",   # SSDP multicast
+            "10.0.0.255": "ff:ff:ff:ff:ff:ff",        # subnet broadcast
+            "255.255.255.255": "ff:ff:ff:ff:ff:ff",
+        }, arp_error=None)
+    assert ipc.named("intrusion_diff") == [], ipc.named("intrusion_diff")
+    assert scanner.previous_scan == {"10.0.0.1": AA}, scanner.previous_scan
+
+
+def test_a_multicast_mac_inside_the_subnet_is_not_a_device():
+    ipc, _ = _diff_after(
+        previous={"10.0.0.1": AA},
+        arp_cache={"10.0.0.1": AA, "10.0.0.77": "01:00:5e:00:00:fb"}, arp_error=None)
+    assert ipc.named("intrusion_diff") == [], ipc.named("intrusion_diff")
+
+
+def test_a_sweep_of_another_network_does_not_say_the_last_one_left():
+    ipc, scanner = _diff_after(
+        previous={"10.0.0.1": AA, "10.0.0.2": BB, "10.0.0.3": CC},
+        previous_subnets=("10.0.0.0/24",),
+        subnets=("172.16.5.0/24",),
+        arp_cache={"172.16.5.1": ZZ, "172.16.5.20": AA}, arp_error=None)
+    diffs = ipc.named("intrusion_diff")
+    assert all(d["type"] not in ("disappeared", "new") for d in diffs), diffs
+    assert diffs and diffs[0]["type"] == "unavailable" and "different network" in diffs[0]["reason"], diffs
+    # The new site becomes the history, so its next sweep compares against it.
+    assert set(scanner.previous_scan) == {"172.16.5.1", "172.16.5.20"}
+
+
+def test_the_same_addresses_behind_a_different_gateway_are_another_network():
+    # Two sites that both use 192.168.1.0/24 are told apart by the gateway's MAC.
+    ipc, _ = _diff_after(
+        previous={"192.168.1.1": GW_HOME, "192.168.1.20": AA, "192.168.1.30": BB},
+        previous_subnets=("192.168.1.0/24",), previous_gateway_macs=(GW_HOME,),
+        subnets=("192.168.1.0/24",), gateways=("192.168.1.1",),
+        arp_cache={"192.168.1.1": GW_SITE_B, "192.168.1.40": CC}, arp_error=None)
+    diffs = ipc.named("intrusion_diff")
+    assert all(d["type"] not in ("disappeared", "new") for d in diffs), diffs
+
+
+def test_the_same_gateway_is_compared_as_usual():
+    ipc, _ = _diff_after(
+        previous={"192.168.1.1": GW_HOME, "192.168.1.20": AA},
+        previous_subnets=("192.168.1.0/24",), previous_gateway_macs=(GW_HOME,),
+        subnets=("192.168.1.0/24",), gateways=("192.168.1.1",),
+        arp_cache={"192.168.1.1": GW_HOME}, arp_error=None)
+    gone = [d for d in ipc.named("intrusion_diff") if d["type"] == "disappeared"]
+    assert gone and gone[0]["devices"] == ["192.168.1.20"], ipc.named("intrusion_diff")
 
 
 # ── mDNS names a host, never a service label ────────────────────────────────
@@ -451,6 +530,61 @@ def test_a_malformed_reply_is_no_name_not_an_exception():
     assert mdns_host_name(b"\x00\x01\x02", "1.2.3.4") is None
     looping = _reply([_rr(b"\xc0\x30", 1, b"\x01\x02\x03\x04")], with_question=False)
     assert mdns_host_name(looping[:40], "1.2.3.4") is None
+
+
+# -- Passive discovery names hosts the same way --------------------------------
+#
+# The passive analyzer took the first answer whose owner contained ".local" as
+# the host's name. In a DNS-SD reply that is a PTR whose owner is a service type,
+# so a Chromecast was listed as "_googlecast._tcp" and a printer as "_ipp._tcp".
+
+def _passive_hosts_from(dns_bytes, src_ip="192.168.1.40", src_mac="aa:bb:cc:00:00:40"):
+    """Feed one mDNS packet through PassiveAnalyzer's capture loop; return `discovered`."""
+    import scapy.all as scapy_all
+    from scapy.layers.l2 import Ether
+    from scapy.layers.inet import IP, UDP
+    from scapy.packet import Raw
+    from scanner.passive import PassiveAnalyzer
+
+    wire = bytes(Ether(src=src_mac, dst="01:00:5e:00:00:fb") / IP(src=src_ip, dst="224.0.0.251")
+                 / UDP(sport=5353, dport=5353) / Raw(dns_bytes))
+    pkt = Ether(wire)   # dissected, so the DNS layer is parsed as on the wire
+    p = PassiveAnalyzer(_FakeIPC())
+    original = scapy_all.sniff
+
+    def fake_sniff(prn=None, **_kw):
+        prn(pkt)
+        p.analyzing = False
+
+    scapy_all.sniff = fake_sniff
+    try:
+        p.analyzing = True
+        p._run_analysis()
+    finally:
+        scapy_all.sniff = original
+    return p.discovered
+
+
+def test_passive_mdns_does_not_name_a_host_after_a_service_type():
+    try:
+        import scapy.all  # noqa: F401
+    except ImportError:
+        return
+    ptr = _rr(b"\x0b_googlecast\x04_tcp\x05local\x00", 12, b"\x0aLiving-TV\xc0\x0c")
+    found = _passive_hosts_from(_reply([ptr], with_question=False))
+    names = [h.get("hostname") for h in found.values()]
+    assert not any(n and n.startswith("_") for n in names), found
+
+
+def test_passive_mdns_takes_the_name_from_the_senders_a_record():
+    try:
+        import scapy.all  # noqa: F401
+    except ImportError:
+        return
+    ptr = _rr(b"\x0b_googlecast\x04_tcp\x05local\x00", 12, b"\x0aLiving-TV\xc0\x0c")
+    a_rec = _rr(b"\x09Living-TV\x05local\x00", 1, _socket.inet_aton("192.168.1.40"))
+    found = _passive_hosts_from(_reply([ptr, a_rec], with_question=False))
+    assert found["192.168.1.40"]["hostname"] == "Living-TV", found
 
 
 # ── Passive discovery keeps the DHCP hostnames ─────────────────────────────
