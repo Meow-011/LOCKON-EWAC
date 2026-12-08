@@ -4,7 +4,23 @@ import { useUIStore } from '../../stores/uiStore';
 import { useMissionStore } from '../../stores/missionStore';
 import { getMissions, getMissionData, deleteMission, getMissionRawLogs } from '../../lib/wardrivingDB';
 import { engineIPC } from '../../lib/ipc';
+import { parseDbTime } from '../../lib/time';
+import { useEngineStore } from '../../stores/engineStore';
 import type { Mission } from '../../types/models';
+
+/**
+ * "08 DEC 2026 // 17:00 HRS", local time, from the stored UTC instant.
+ *
+ * This went through `new Date()`, which reads SQLite's zone-less UTC stamp as
+ * local time, so every start time was off by the machine's offset.
+ */
+function formatTacticalDate(stamp: string): string {
+  const d = parseDbTime(stamp);
+  if (!d) return 'START TIME UNKNOWN';
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  const mon = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'][d.getMonth()];
+  return `${pad(d.getDate())} ${mon} ${d.getFullYear()} // ${pad(d.getHours())}:${pad(d.getMinutes())} HRS`;
+}
 
 export function MissionArchiveDrawer() {
   const showMissionArchive = useUIStore(s => s.showMissionArchive);
@@ -12,6 +28,9 @@ export function MissionArchiveDrawer() {
   const loadArchive = useMissionStore(s => s.loadArchive);
   const clearArchive = useMissionStore(s => s.clearArchive);
   const viewingMissionId = useMissionStore(s => s.viewingMissionId);
+  // Active or paused: a paused mission is still `activeMission`, still the
+  // engine's, and resumable.
+  const runningMissionId = useMissionStore(s => s.activeMission?.id ?? null);
   const [missions, setMissions] = useState<Mission[]>([]);
   const [loading, setLoading] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -40,9 +59,15 @@ export function MissionArchiveDrawer() {
       setShowMissionArchive(false);
       return;
     }
+    // A replay replaces the running mission in the store while the engine
+    // keeps writing to it. The button is disabled then; this is the same rule.
+    if (useMissionStore.getState().activeMission) return;
     try {
       setLoading(true);
-      const data = await getMissionData(missionId);
+      // The method Settings names. Without it `getMissionData` used its own
+      // default, so a replay placed access points differently from the live
+      // map and the report.
+      const data = await getMissionData(missionId, useEngineStore.getState().config.locationMethod);
       // How the mission was recorded travels with the replay, so archiving it
       // marks it by that and not by the override switch.
       const recorded = missions.find(m => m.id === missionId);
@@ -57,6 +82,8 @@ export function MissionArchiveDrawer() {
   };
 
   const handleDelete = async (missionId: string) => {
+    // The running mission's rows are still being written.
+    if (useMissionStore.getState().activeMission?.id === missionId) return;
     if (confirmDeleteId === missionId) {
       try {
         setLoading(true);
@@ -70,16 +97,6 @@ export function MissionArchiveDrawer() {
     } else {
       setConfirmDeleteId(missionId);
     }
-  };
-
-  const formatTacticalDate = (isoString: string) => {
-    const d = new Date(isoString);
-    const day = d.getDate().toString().padStart(2, '0');
-    const mon = d.toLocaleString('en-US', { month: 'short' }).toUpperCase();
-    const yr = d.getFullYear();
-    const hr = d.getHours().toString().padStart(2, '0');
-    const min = d.getMinutes().toString().padStart(2, '0');
-    return `${day} ${mon} ${yr} // ${hr}:${min} HRS`;
   };
 
   return (
@@ -134,7 +151,10 @@ export function MissionArchiveDrawer() {
               ) : (
                 missions.map(m => {
                   const isActive = viewingMissionId === m.id;
-                  
+                  const isRunning = runningMissionId === m.id;
+                  // While any mission runs, replay is off for all of them.
+                  const replayBlocked = runningMissionId !== null && !isActive;
+
                   return (
                     <div 
                       key={m.id} 
@@ -152,11 +172,14 @@ export function MissionArchiveDrawer() {
                           {isActive && <span className="flex w-2 h-2 rounded-full bg-neon-400 animate-pulse"></span>}
                         </div>
                         <div className="flex gap-2">
-                          <button 
+                          <button
                             onClick={() => handleDelete(m.id)}
-                            className={`p-1 rounded transition-colors text-xs ${
-                              confirmDeleteId === m.id 
-                                ? 'bg-risk-critical text-white px-2 font-tactical tracking-wider' 
+                            disabled={isRunning}
+                            aria-label={confirmDeleteId === m.id ? `Confirm delete mission ${m.name}` : `Delete mission ${m.name}`}
+                            title={isRunning ? 'This mission is still running. End it before deleting it.' : undefined}
+                            className={`p-1 rounded transition-colors text-xs disabled:opacity-30 disabled:cursor-not-allowed ${
+                              confirmDeleteId === m.id
+                                ? 'bg-risk-critical text-white px-2 font-tactical tracking-wider'
                                 : 'text-gray-500 hover:text-risk-critical hover:bg-risk-critical/20'
                             }`}
                           >
@@ -200,10 +223,11 @@ export function MissionArchiveDrawer() {
                       </div>
                       
                       <div className="flex flex-col gap-2">
-                        <button 
+                        <button
                           onClick={() => handleLoadMission(m.id)}
-                          disabled={loading}
-                          className={`w-full py-2 text-xs font-tactical tracking-widest rounded border transition-all flex items-center justify-center gap-2 ${
+                          disabled={loading || replayBlocked}
+                          aria-describedby={replayBlocked ? `replay-blocked-${m.id}` : undefined}
+                          className={`w-full py-2 text-xs font-tactical tracking-widest rounded border transition-all flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed ${
                             isActive 
                               ? 'bg-neon-600/20 text-neon-400 border-neon-500/50 hover:bg-neon-600/30' 
                               : 'bg-space-700/50 hover:bg-neon-600/20 text-gray-300 hover:text-neon-400 border-space-500/30'
@@ -221,7 +245,14 @@ export function MissionArchiveDrawer() {
                             </>
                           )}
                         </button>
-                        
+                        {replayBlocked && (
+                          <div id={`replay-blocked-${m.id}`} className="text-[10px] text-risk-medium font-mono leading-snug">
+                            {isRunning
+                              ? 'This mission is still running. End the running mission to replay one; it cannot be deleted until then.'
+                              : 'A mission is running. End the running mission to replay one.'}
+                          </div>
+                        )}
+
                         <button 
                           onClick={async (e) => {
                             e.stopPropagation();

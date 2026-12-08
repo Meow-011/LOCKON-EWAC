@@ -671,7 +671,18 @@ export const useMissionStore = create<MissionState>((set) => ({
     pathCoords: [...state.pathCoords, coord],
   })),
 
-  loadArchive: (missionId, aps, path, simulated) => set(() => {
+  loadArchive: (missionId, aps, path, simulated) => set((state) => {
+    /*
+      Never over a running mission. A replay replaces everything below,
+      `activeMission` included, while the engine keeps scanning into that
+      mission: the map and tiles would show the replay, the live sightings would
+      land in a store that no longer named their mission, and END MISSION would
+      be gone. The drawer does not offer replay then; this is the backstop.
+    */
+    if (state.activeMission) {
+      console.warn(`[missionStore] replay of ${missionId} refused: mission ${state.activeMission.id} is still running`);
+      return {};
+    }
     const newMap = new Map<string, AccessPoint>();
     let highRiskCount = 0;
     let openNetworks = 0;
