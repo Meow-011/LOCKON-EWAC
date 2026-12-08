@@ -531,6 +531,81 @@ Note that OV clears the "Unknown publisher" wording but SmartScreen reputation
 still accrues per-publisher over downloads and time, so early installs may
 continue to see a warning. EV establishes reputation immediately.
 
+### Signing with SignPath (free for open source)
+
+[SignPath Foundation](https://signpath.org) signs open-source projects at no
+cost, with its own certificate. It signs only what a GitHub-hosted runner built,
+which is what `.github/workflows/release.yml` does: it builds the engine, the
+application and the Inno installer on `windows-latest`, and leaves the installer
+and its SHA-256 as a workflow artifact. Until the steps below are done it skips
+every signing step and the installer is unsigned, as before.
+
+1. **Apply** at <https://signpath.org/apply>. The project qualifies on licence
+   (GPLv2) and on being already released. Acceptance is SignPath's decision;
+   their terms rule out software that "exploits or circumvents security
+   measures", and this is a network audit tool, so say plainly in the
+   application what v2.0 does: it observes and reports, it does not attack,
+   and the default-credential check uses a short built-in list against devices
+   on a network the operator is authorised to audit. Everyone on the project
+   needs multi-factor authentication on GitHub and on SignPath.
+2. **In SignPath:** add the GitHub.com trusted build system and link it to the
+   project; create the signing policy `release-signing`; create a CI user with
+   submitter rights and an API token; create two artifact configurations, named
+   `executables` and `installer`:
+
+   ```xml
+   <!-- executables: the zip of the two programs the workflow uploads -->
+   <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+     <zip-file>
+       <pe-file path="lockon-ewac.exe" product-name="LOCKON EWAC">
+         <authenticode-sign/>
+       </pe-file>
+       <pe-file path="ewac-engine-x86_64-pc-windows-msvc.exe" product-name="LOCKON EWAC">
+         <authenticode-sign/>
+       </pe-file>
+     </zip-file>
+   </artifact-configuration>
+   ```
+
+   ```xml
+   <!-- installer: the zip holding lockon-ewac-setup.exe -->
+   <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+     <zip-file>
+       <pe-file path="lockon-ewac-setup.exe" product-name="LOCKON EWAC">
+         <authenticode-sign/>
+       </pe-file>
+     </zip-file>
+   </artifact-configuration>
+   ```
+
+   SignPath also asks that the product version be restricted. Add
+   `product-version="2.0.0"` to each `pe-file` and change it with each release,
+   or use their `${version}` parameter. All three files carry both fields: the
+   engine's come from the PyInstaller spec, which reads `package.json`.
+3. **In this repository** (Settings → Secrets and variables → Actions): the
+   variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG` and
+   `SIGNPATH_SIGNING_POLICY_SLUG` (`release-signing`), and the secret
+   `SIGNPATH_API_TOKEN`.
+4. **Publish the code signing policy** SignPath requires, as a section of the
+   README headed "Code signing policy". Add it once the project is accepted,
+   not before, because it states that signing is provided:
+
+   > Free code signing provided by [SignPath.io](https://about.signpath.io),
+   > certificate by [SignPath Foundation](https://signpath.org).
+   >
+   > Committers and reviewers: the repository's maintainers. Approvers: the
+   > repository owner.
+   >
+   > Privacy: LOCKON EWAC sends nothing about a survey or an audit anywhere.
+   > It contacts other systems in two cases. The map loads its tiles from
+   > CARTO (dark map), Esri (satellite) and Amazon S3 (terrain) unless an
+   > offline basemap is installed, and those servers see which area is being
+   > viewed. A CVE refresh asks the NVD for vulnerability data, and only when
+   > the operator presses the button.
+
+Each signing request then waits for an approver in SignPath, and the workflow
+waits up to an hour for each of the two.
+
 ## Supported hardware
 
 - **GPS Modules:** Fully compatible with **NMEA 0183** serial GPS trackers (e.g., U-blox 7/8/9 USB dongles). Configurable COM port and baud rate. Supports **GPGGA** (fix quality, satellites, HDOP, altitude) and **GPRMC** (speed, heading) sentences.
