@@ -484,11 +484,14 @@ Windows are exercised with recorded output only.
 
 ### Known gaps, stated plainly
 
-- **The v2.0 installer has been compiled, not installed.** The sidecar, `tauri
-  build` (MSI and NSIS) and the Inno installer are built and `check:sidecar`
-  passes. Migration 020 has been applied to a real v1 database (29 missions,
-  2,224 access points), and the reclaim brought the file from 134 MB to 125 MB.
-  The installer itself has not been run over an installed v1.
+- **The v2.0 uninstaller has not been run.** The Inno installer has: on
+  2026-12-08 it went over an installed 1.0.0 on a real machine with a silent
+  install. Programs and Features showed one entry, 2.0.0, under the same AppId;
+  1.x's `wordlists` directory was removed; the 37-mission database migrated to
+  022 (2,365 per-mission rows, `quick_check` ok); and the engine started with
+  the app and exited when it closed. The interactive wizard pages and the
+  uninstall prompt that offers to delete the data directories were not
+  exercised.
 - **The live map is measured up to the worker, not on screen.** Building and
   sending features was measured with up to 10,000 access points (see *After the
   first build*); how the running WebView draws that many has not been profiled.
