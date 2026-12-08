@@ -13,7 +13,8 @@ logs. So it is never on by default, it only runs when the operator ticks the box
 for that sweep, and only DEEP mode reaches it. Each of those properties is held
 here, because each is one careless edit away from being gone.
 
-No network: only the decision is exercised.
+No network beyond 127.0.0.1: the FTP baseline is exercised against a fake
+server on the loopback, everything else on the decision alone.
 """
 import os
 import sys
@@ -84,6 +85,103 @@ def test_every_refused_ssh_login_is_closed():
             sys.modules["paramiko"] = saved
     assert len(attempts) == len(LANScanner.DEFAULT_CREDS)
     assert len(closed) == len(attempts), f"{len(attempts)} attempts, {len(closed)} closed"
+
+
+# ── FTP: a login that proves nothing is not a recovered credential ──────────
+#
+# `ftplib.login` succeeds whenever the server says 230, and some servers say it
+# to any USER, or accept any password. `_try_ftp_creds` took the first pair in
+# DEFAULT_CREDS as recovered, and the rule set reported "accepted the factory
+# default login ... demonstrated access", CRITICAL and CONFIRMED, about a server
+# that would have accepted anything. The HTTP check already refuses to claim a
+# credential unless a request without it was refused; FTP now does the same with
+# a random account that should not exist.
+
+def _fake_ftp(accept):
+    """An FTP server on 127.0.0.1 that logs in whoever `accept(user, pwd)` allows.
+
+    Returns (port, stop, logins) where `logins` lists every USER/PASS pair tried.
+    """
+    import socket
+    import threading
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(8)
+    listener.settimeout(10)
+    logins = []
+
+    def session(conn):
+        f = conn.makefile("rwb", buffering=0)
+        f.write(b"220 fake ftp\r\n")
+        user = None
+        for raw in f:
+            cmd, _, arg = raw.decode().strip().partition(" ")
+            cmd = cmd.upper()
+            if cmd == "USER":
+                user = arg
+                if accept(user, None):
+                    logins.append((user, None))
+                    f.write(b"230 Login successful.\r\n")
+                else:
+                    f.write(b"331 Password required.\r\n")
+            elif cmd == "PASS":
+                logins.append((user, arg))
+                f.write(b"230 Login successful.\r\n" if accept(user, arg)
+                        else b"530 Login incorrect.\r\n")
+            elif cmd == "QUIT":
+                f.write(b"221 Bye.\r\n")
+                return
+            else:
+                f.write(b"502 Not implemented.\r\n")
+
+    def loop():
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            try:
+                conn.settimeout(5)
+                session(conn)
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+    threading.Thread(target=loop, daemon=True).start()
+    return listener.getsockname()[1], listener.close, logins
+
+
+def _ftp_result(accept):
+    port, stop, logins = _fake_ftp(accept)
+    try:
+        return LANScanner(None)._try_ftp_creds("127.0.0.1", port), logins
+    finally:
+        stop()
+
+
+def test_an_ftp_server_that_accepts_any_password_yields_no_credential():
+    result, logins = _ftp_result(lambda user, pwd: pwd is not None)
+    assert result is None, f"reported a factory login for a server that accepts anything: {result}"
+    assert len(logins) == 1, f"the baseline answered the question; tried {logins}"
+
+
+def test_an_ftp_server_that_logs_in_on_user_alone_yields_no_credential():
+    result, _ = _ftp_result(lambda user, pwd: True)
+    assert result is None, result
+
+
+def test_an_ftp_server_with_a_real_factory_login_is_still_reported():
+    result, logins = _ftp_result(lambda user, pwd: (user, pwd) == ("admin", "admin"))
+    assert result == {"username": "admin", "password": "admin"}, (result, logins)
+    baseline_user = logins[0][0]
+    assert baseline_user not in {u for u, _ in LANScanner.DEFAULT_CREDS}, logins
+
+
+def test_an_ftp_server_that_refuses_everything_yields_nothing():
+    result, logins = _ftp_result(lambda user, pwd: False)
+    assert result is None
+    assert len(logins) == 1 + len(LANScanner.DEFAULT_CREDS), logins
 
 
 # ── Requests to a device never go through the system proxy ──────────────────
