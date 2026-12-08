@@ -363,7 +363,10 @@ class VulnEngine:
     def check_server_headers(self, ip, port):
         """Check HTTP response headers for information leakage."""
         findings = []
-        protocol = "https" if port in [443, 8443] else "http"
+        # The same HTTPS set the exposure check uses. 9443 was asked over
+        # plain HTTP, which a TLS port answers with an error or not at all.
+        from scanner.web_exposure import HTTPS_PORTS
+        protocol = "https" if port in HTTPS_PORTS else "http"
         
         try:
             import ssl
