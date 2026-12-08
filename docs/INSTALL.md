@@ -42,7 +42,7 @@ same commit gives a different SHA-256, and this page used to claim otherwise.
 The v2.0.0 asset (`fb6668b0…`) was built by a manual run of the release
 workflow on `main` at commit `11d1b5d`; the run started by the `v2.0.0` tag, on
 the same commit with the same Node, Python and Rust versions, produced
-`4cc4b3aa…`, which was not published. The v2.0.1 asset is the artifact of the run its tag started (run 48128138727 on `de3242f`), so the workflow ties the tag, the commit and the published file together. The difference is in what each build
+`4cc4b3aa…`, which was not published. The v2.0.1 asset is the artifact of the run its tag started (run 48128138727, on commit de3242f), so the workflow ties the tag, the commit and the published file together. The difference is in what each build
 stamps into its output rather than in the code: the engine recorded its own
 build time, and other tools in the chain record times too (Inno Setup, for
 one, stores each file's modification time, and every file was just built). Compiling
