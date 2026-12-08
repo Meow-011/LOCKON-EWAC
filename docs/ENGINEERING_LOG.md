@@ -488,7 +488,7 @@ Windows are exercised with recorded output only.
   2026-12-08 it went over an installed 1.0.0 on a real machine with a silent
   install. Programs and Features showed one entry, 2.0.0, under the same AppId;
   1.x's `wordlists` directory was removed; the 37-mission database migrated to
-  022 (2,365 per-mission rows, `quick_check` ok); and the engine started with
+  022 (2,365 per-mission rows, SQLite quick check ok); and the engine started with
   the app and exited when it closed. The interactive wizard pages and the
   uninstall prompt that offers to delete the data directories were not
   exercised.
