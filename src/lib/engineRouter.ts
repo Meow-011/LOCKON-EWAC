@@ -38,6 +38,7 @@ import { engineIPC } from './ipc';
 import { useEngineStore } from '../stores/engineStore';
 import { useMissionStore } from '../stores/missionStore';
 import { useIntrusionStore } from '../stores/intrusionStore';
+import { useAuditResultsStore } from '../stores/auditResultsStore';
 import { useReportStore } from '../stores/reportStore';
 import { usePassiveSigintStore } from '../stores/passiveSigintStore';
 import { completeSession } from './intrusionDB';
@@ -99,6 +100,7 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
   const unsubPurged = engineIPC.on('data_purged', () => {
     useMissionStore.getState().reset();
     useIntrusionStore.getState().reset();
+    useAuditResultsStore.getState().clear();
   });
 
   /** Everything the engine needs to be asked after a (re)start. */

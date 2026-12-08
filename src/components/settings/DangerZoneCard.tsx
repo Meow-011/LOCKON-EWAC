@@ -67,6 +67,15 @@ export function DangerZoneCard() {
       useAuditResultsStore.getState().clear();
       usePassiveSigintStore.getState().reset();
       useReportStore.setState({ reports: [] });
+      /*
+        And their copies in sessionStorage. A reset rewrites the stored state
+        rather than removing it, and the LAN audit's reset kept the SSID, so
+        the name of the audited network outlived the purge in the browser's
+        storage. Preferences (adapter, map style, vehicle) are not collected
+        data and are left alone.
+      */
+      useIntrusionStore.persist.clearStorage();
+      useAuditResultsStore.persist.clearStorage();
       setPurgeStage('DONE');
     } catch (err) {
       setPurgeError(`Purge failed: ${errText(err)}. Nothing is guaranteed to have been deleted — re-check the footprint.`);
@@ -77,7 +86,19 @@ export function DangerZoneCard() {
   };
 
   const footprintTotal = footprint?.reduce((sum, r) => sum + r.rowsAffected, 0) ?? 0;
-  const purgedTotal = purgeResult?.reduce((sum, r) => sum + r.rowsAffected, 0) ?? 0;
+  /*
+    Rows, and the file rewrite apart from them.
+
+    `purgeCollectedData` reports the VACUUM as one more entry, with -1 when it
+    did not complete. Summed with the rest it took one off the deleted count,
+    and filtered out with the zeros it was never shown: a purge whose rows were
+    still readable in the file said only "PURGE COMPLETE".
+  */
+  const deletedRows = purgeResult?.filter(r => r.rowsAffected > 0) ?? [];
+  const purgedTotal = deletedRows.reduce((sum, r) => sum + r.rowsAffected, 0);
+  const rewriteFailures = purgeResult?.filter(r => r.rowsAffected < 0) ?? [];
+  const rewriteNotes = purgeResult?.filter(r => r.table.startsWith('VACUUM') && r.rowsAffected === 0) ?? [];
+  const rewriteFailed = rewriteFailures.length > 0;
 
   return (
     <>
@@ -197,22 +218,35 @@ export function DangerZoneCard() {
 
           {/* Step 3 — what was actually removed */}
           {purgeStage === 'DONE' && purgeResult && (
-            <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} className="mt-4 rounded border border-signal-strong/40 bg-signal-strong/5 p-4">
+            <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} className={`mt-4 rounded border p-4 ${rewriteFailed ? 'border-risk-critical/50 bg-risk-critical/5' : 'border-signal-strong/40 bg-signal-strong/5'}`}>
               <div className="flex items-center justify-between mb-3">
-                <div className="text-[10px] font-tactical tracking-widest text-signal-strong">PURGE COMPLETE — {purgedTotal.toLocaleString()} ROW(S) DELETED</div>
+                <div className={`text-[10px] font-tactical tracking-widest ${rewriteFailed ? 'text-risk-critical' : 'text-signal-strong'}`}>
+                  {rewriteFailed ? 'PURGE INCOMPLETE' : 'PURGE COMPLETE'} — {purgedTotal.toLocaleString()} ROW(S) DELETED
+                </div>
                 <button onClick={cancelPurge} className="text-[9px] font-tactical text-gray-500 hover:text-gray-300">CLOSE</button>
               </div>
               {purgedTotal === 0 ? (
                 <div className="text-[11px] font-mono text-gray-400">The database reported no rows removed. Nothing was there to delete.</div>
               ) : (
                 <div className="flex flex-wrap gap-2">
-                  {purgeResult.filter(r => r.rowsAffected > 0).map(r => (
+                  {deletedRows.map(r => (
                     <span key={r.table} className="px-2 py-1 rounded border border-space-500/20 bg-space-900 text-[10px] font-mono text-gray-300">
                       {r.table} <strong className="text-signal-strong">−{r.rowsAffected.toLocaleString()}</strong>
                     </span>
                   ))}
                 </div>
               )}
+              {rewriteFailed ? (
+                <div className="mt-3 rounded border border-risk-critical/50 bg-risk-critical/10 p-3 text-[11px] font-mono text-risk-critical space-y-1">
+                  {rewriteFailures.map(r => <div key={r.table}>{r.table}</div>)}
+                  <div className="text-gray-300">
+                    The rows are gone from every table, but the file was not rewritten, so they can still be read from ewac.db
+                    with a hex viewer. Close the app and open it again, then purge once more to finish the rewrite.
+                  </div>
+                </div>
+              ) : rewriteNotes.map(r => (
+                <div key={r.table} className="text-[10px] font-mono text-gray-500 mt-3">{r.table}</div>
+              ))}
               <div className="text-[10px] font-mono text-gray-500 mt-3">
                 Counts are what the database reported deleting, not an assumption. The engine's in-memory state and the live mission
                 view were reset as well.

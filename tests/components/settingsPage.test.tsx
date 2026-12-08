@@ -25,6 +25,7 @@ import { useEngineStore } from '../../src/stores/engineStore';
 import { useUIStore } from '../../src/stores/uiStore';
 import { useReportStore } from '../../src/stores/reportStore';
 import { useIntrusionStore } from '../../src/stores/intrusionStore';
+import { useAuditResultsStore } from '../../src/stores/auditResultsStore';
 import { whenSql, resetSqlStub, sqlCalls } from './stubs/plugin-sql';
 import { whenInvoke } from './stubs/api-core';
 
@@ -177,6 +178,54 @@ describe('the purge', () => {
     expect(sent.map(s => s.cmd)).toContain('purge_data');
     expect(useReportStore.getState().reports).toEqual([]);
     expect(useIntrusionStore.getState().hosts).toEqual({});
+  });
+
+  /*
+    A failed VACUUM was a row with rowsAffected -1. The done view listed only
+    rows above zero and summed every row, so it read "PURGE COMPLETE — 47
+    ROW(S) DELETED" for 48 deleted rows and never said they were still
+    readable in the file.
+  */
+  test('a rewrite that fails is said, and is not counted as a row', async () => {
+    whenSql({ match: 'VACUUM', throws: 'database is locked' });
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /REVIEW & PURGE/i }));
+    const go = await screen.findByRole('button', { name: 'EXECUTE PURGE' }) as HTMLButtonElement;
+    await userEvent.type(await screen.findByPlaceholderText('PURGE'), 'PURGE');
+    await waitFor(() => expect(go.disabled).toBe(false));
+    await userEvent.click(go);
+
+    // 16 tables at 3 rows each.
+    expect(await screen.findByText(/48 ROW\(S\) DELETED/)).toBeTruthy();
+    expect(screen.queryByText(/PURGE COMPLETE/)).toBeNull();
+    expect(screen.getByText(/deleted rows may still be readable in the file: Error: database is locked/)).toBeTruthy();
+    expect(screen.getByText(/still be read from ewac\.db/)).toBeTruthy();
+  });
+
+  test('the browser-side copies of the LAN audit go too, not only memory', async () => {
+    useIntrusionStore.setState({
+      activeSsid: 'CORP-WIFI', targetSubnet: '10.0.0.0/24',
+      hosts: { '10.0.0.5': { ip: '10.0.0.5', open_ports: [] } as any },
+    });
+    useAuditResultsStore.getState().save({ tlsByTarget: { '10.0.0.5:443': { target: '10.0.0.5' } } });
+    expect(sessionStorage.getItem('lockon-lan-audit')).toContain('CORP-WIFI');
+    expect(sessionStorage.getItem('lockon-audit-results')).toContain('10.0.0.5');
+
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /REVIEW & PURGE/i }));
+    const go = await screen.findByRole('button', { name: 'EXECUTE PURGE' }) as HTMLButtonElement;
+    await userEvent.type(await screen.findByPlaceholderText('PURGE'), 'PURGE');
+    await waitFor(() => expect(go.disabled).toBe(false));
+    await userEvent.click(go);
+    expect(await screen.findByText(/ROW\(S\) DELETED/)).toBeTruthy();
+
+    for (const key of ['lockon-lan-audit', 'lockon-audit-results']) {
+      const stored = sessionStorage.getItem(key) ?? '';
+      expect(stored, key).not.toContain('10.0.0.5');
+      expect(stored, key).not.toContain('CORP-WIFI');
+    }
+    // A preference is not collected data, and stays.
+    expect(useEngineStore.getState().config.interfaceName).toBe('Wi-Fi');
   });
 
   test('cancel returns without deleting anything', async () => {
