@@ -25,6 +25,7 @@ vi.mock('../../src/components/reports/ReportMap', () => ({
 import { ReportsPage } from '../../src/pages/ReportsPage';
 import { useReportStore } from '../../src/stores/reportStore';
 import { whenSql, resetSqlStub, sqlCalls } from './stubs/plugin-sql';
+import { whenInvoke, invoked } from './stubs/api-core';
 import { objectUrls } from './setup';
 
 const LAN = {
@@ -163,11 +164,15 @@ describe('the header', () => {
   });
 
   test('a baseline is recorded for this mission and not selected', async () => {
+    // The baseline and the findings it is a baseline of are written together.
+    whenInvoke('db_transaction', (args: any) => args.steps.map(() => 1));
     render(<ReportsPage />);
     await openExportMenu();
     await userEvent.click(screen.getByRole('menuitem', { name: /Record this as a baseline/ }));
     expect(await screen.findByText(/BASELINE RECORDED — "Branch Office LAN — /)).toBeTruthy();
-    expect(sqlCalls.some(c => c.sql.includes('INSERT INTO assessment_baselines'))).toBe(true);
+    const tx = invoked.find(c => c.cmd === 'db_transaction')!.args as { steps: { sql: string }[] };
+    expect(tx.steps[0].sql).toContain('INSERT INTO assessment_baselines');
+    expect(tx.steps.slice(1).every(s => s.sql.includes('INSERT INTO baseline_findings'))).toBe(true);
     // 'No comparison' is still the choice.
     expect(screen.getByRole('menuitem', { name: /No comparison/ }).getAttribute('aria-checked') ?? 'true').not.toBe('false');
   });

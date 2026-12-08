@@ -128,6 +128,15 @@ export async function logAccessPoint(
       channel = CASE WHEN excluded.channel IS NOT NULL THEN excluded.channel ELSE access_points.channel END,
       frequency = CASE WHEN excluded.frequency IS NOT NULL THEN excluded.frequency ELSE access_points.frequency END,
       band = CASE WHEN excluded.band IS NOT NULL THEN excluded.band ELSE access_points.band END,
+      -- Freshest non-null wins for the security fields. They were absent from
+      -- this list, so the first sighting ever recorded held for good: a netsh
+      -- reading with no cipher was never corrected by the WLAN API's, and an
+      -- AP that moved from OPEN to WPA2 stayed OPEN. (What one mission saw is
+      -- kept apart in mission_access_points; this row is the latest reading.)
+      encryption = CASE WHEN excluded.encryption IS NOT NULL AND excluded.encryption <> ''
+                        THEN excluded.encryption ELSE access_points.encryption END,
+      cipher = CASE WHEN excluded.cipher IS NOT NULL THEN excluded.cipher ELSE access_points.cipher END,
+      auth_type = CASE WHEN excluded.auth_type IS NOT NULL THEN excluded.auth_type ELSE access_points.auth_type END,
       is_vulnerable = MAX(access_points.is_vulnerable, excluded.is_vulnerable),
       is_evil_twin = MAX(access_points.is_evil_twin, excluded.is_evil_twin),
       -- A survey sighting carries no WPS data, so excluded.wps_enabled is always
@@ -183,6 +192,49 @@ export async function logAccessPoint(
     ap.radio_type || null,
     typeof ap.connected_stations === 'number' ? ap.connected_stations : null,
     typeof ap.channel_utilization_pct === 'number' ? ap.channel_utilization_pct : null
+  ]);
+
+  // 1b. What *this* mission saw of the access point (migration 022).
+  //
+  //     The row above is shared by every mission that ever saw the BSSID, so a
+  //     replay read another survey's encryption and flags. Replay and the
+  //     archive's risk counts read this one. Within a mission the security
+  //     fields take the freshest non-null reading, and the rogue verdict keeps
+  //     its best-informed value, as the shared row does.
+  await db.execute(`
+    INSERT INTO mission_access_points (
+      mission_id, bssid, ssid, encryption, cipher, auth_type, is_vulnerable,
+      is_evil_twin, rogue_verdict, rogue_score, rogue_indicators, radio_type,
+      connected_stations, channel_utilization_pct, is_simulated, first_seen, last_seen
+    )
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, datetime('now'), datetime('now'))
+    ON CONFLICT(mission_id, bssid) DO UPDATE SET
+      last_seen = datetime('now'),
+      ssid = COALESCE(excluded.ssid, mission_access_points.ssid),
+      encryption = CASE WHEN excluded.encryption IS NOT NULL AND excluded.encryption <> ''
+                        THEN excluded.encryption ELSE mission_access_points.encryption END,
+      cipher = COALESCE(excluded.cipher, mission_access_points.cipher),
+      auth_type = COALESCE(excluded.auth_type, mission_access_points.auth_type),
+      is_vulnerable = MAX(mission_access_points.is_vulnerable, excluded.is_vulnerable),
+      is_evil_twin = MAX(mission_access_points.is_evil_twin, excluded.is_evil_twin),
+      rogue_verdict = CASE WHEN excluded.rogue_score >= mission_access_points.rogue_score
+                           THEN excluded.rogue_verdict ELSE mission_access_points.rogue_verdict END,
+      rogue_indicators = CASE WHEN excluded.rogue_score >= mission_access_points.rogue_score
+                              THEN excluded.rogue_indicators ELSE mission_access_points.rogue_indicators END,
+      rogue_score = MAX(mission_access_points.rogue_score, excluded.rogue_score),
+      radio_type = COALESCE(excluded.radio_type, mission_access_points.radio_type),
+      connected_stations = COALESCE(excluded.connected_stations, mission_access_points.connected_stations),
+      channel_utilization_pct = COALESCE(excluded.channel_utilization_pct, mission_access_points.channel_utilization_pct),
+      is_simulated = MIN(mission_access_points.is_simulated, excluded.is_simulated)
+  `, [
+    missionId, ap.bssid, ap.ssid || null, ap.encryption || null, ap.cipher || null, ap.auth_type || null,
+    ap.is_vulnerable ? 1 : 0, ap.is_evil_twin ? 1 : 0,
+    ap.rogue_verdict ?? null, Math.round(ap.rogue_score ?? 0),
+    ap.rogue_indicators ? JSON.stringify(ap.rogue_indicators) : null,
+    ap.radio_type || null,
+    typeof ap.connected_stations === 'number' ? ap.connected_stations : null,
+    typeof ap.channel_utilization_pct === 'number' ? ap.channel_utilization_pct : null,
+    simulated,
   ]);
 
   // 2. Add a scan log entry linked to the mission.
@@ -292,10 +344,14 @@ export async function getMissions(): Promise<Mission[]> {
     SELECT 
       m.*,
       COUNT(DISTINCT s.bssid) as total_aps,
-      COUNT(DISTINCT CASE WHEN a.is_vulnerable = 1 OR a.encryption = 'OPEN' THEN s.bssid ELSE NULL END) as high_risk_aps
+      -- Judged on what this mission saw (migration 022), not on the shared row.
+      COUNT(DISTINCT CASE WHEN COALESCE(p.is_vulnerable, a.is_vulnerable) = 1
+                            OR COALESCE(p.encryption, a.encryption) = 'OPEN'
+                          THEN s.bssid ELSE NULL END) as high_risk_aps
     FROM missions m
     LEFT JOIN scan_logs s ON m.id = s.mission_id
     LEFT JOIN access_points a ON s.bssid = a.bssid
+    LEFT JOIN mission_access_points p ON p.mission_id = m.id AND p.bssid = s.bssid
     GROUP BY m.id
     ORDER BY m.start_time DESC
   `);
@@ -346,7 +402,10 @@ export async function deleteMission(missionId: string): Promise<void> {
     { sql: 'DELETE FROM gps_logs WHERE mission_id = $1', values: [missionId] },
     { sql: 'DELETE FROM scan_logs WHERE mission_id = $1', values: [missionId] },
     { sql: 'DELETE FROM mission_coverage WHERE mission_id = $1', values: [missionId] },
+    { sql: 'DELETE FROM mission_access_points WHERE mission_id = $1', values: [missionId] },
     { sql: 'DELETE FROM findings WHERE mission_id = $1', values: [missionId] },
+    { sql: `DELETE FROM baseline_findings WHERE baseline_id IN
+              (SELECT id FROM assessment_baselines WHERE mission_id = $1)`, values: [missionId] },
     { sql: 'DELETE FROM assessment_baselines WHERE mission_id = $1', values: [missionId] },
     { sql: 'DELETE FROM evidence_files WHERE mission_id = $1', values: [missionId] },
     { sql: 'DELETE FROM missions WHERE id = $1', values: [missionId] },
@@ -362,11 +421,32 @@ export interface MissionData {
 export async function getMissionData(missionId: string, locationMethod: 'bayesian_grid' | 'trilateration' | 'weighted_centroid' | 'peak_rssi' = 'bayesian_grid'): Promise<MissionData> {
   const db = await getDb();
   
-  // 1. Get all unique APs for this mission
+  // 1. Get all unique APs for this mission.
+  //
+  //    What this mission observed comes from `mission_access_points`; the shared
+  //    row supplies only what is not per survey (vendor, channel, WPS
+  //    measurement). Reading the shared row alone replayed another mission's
+  //    encryption and flags as this one's.
   const aps = await db.select<AccessPoint[]>(`
-    SELECT a.* 
+    SELECT a.*,
+           COALESCE(p.ssid, a.ssid)                   AS ssid,
+           COALESCE(p.encryption, a.encryption)       AS encryption,
+           COALESCE(p.cipher, a.cipher)               AS cipher,
+           COALESCE(p.auth_type, a.auth_type)         AS auth_type,
+           COALESCE(p.is_vulnerable, a.is_vulnerable) AS is_vulnerable,
+           COALESCE(p.is_evil_twin, a.is_evil_twin)   AS is_evil_twin,
+           CASE WHEN p.bssid IS NOT NULL THEN p.rogue_verdict ELSE a.rogue_verdict END       AS rogue_verdict,
+           CASE WHEN p.bssid IS NOT NULL THEN p.rogue_score ELSE a.rogue_score END           AS rogue_score,
+           CASE WHEN p.bssid IS NOT NULL THEN p.rogue_indicators ELSE a.rogue_indicators END AS rogue_indicators,
+           COALESCE(p.radio_type, a.radio_type)       AS radio_type,
+           CASE WHEN p.bssid IS NOT NULL THEN p.connected_stations ELSE a.connected_stations END AS connected_stations,
+           CASE WHEN p.bssid IS NOT NULL THEN p.channel_utilization_pct ELSE a.channel_utilization_pct END AS channel_utilization_pct,
+           COALESCE(p.is_simulated, a.is_simulated)   AS is_simulated,
+           COALESCE(p.first_seen, a.first_seen)       AS first_seen,
+           COALESCE(p.last_seen, a.last_seen)         AS last_seen
     FROM access_points a
     JOIN (SELECT DISTINCT bssid FROM scan_logs WHERE mission_id = $1) m ON a.bssid = m.bssid
+    LEFT JOIN mission_access_points p ON p.mission_id = $1 AND p.bssid = a.bssid
   `, [missionId]);
 
   // 2. Fetch all scan logs for this mission to perform Post-Processing refinement
@@ -388,6 +468,10 @@ export async function getMissionData(missionId: string, locationMethod: 'bayesia
   // rogue_indicators is stored as JSON text; parse it back so a replayed archive
   // can print the reasons behind a verdict, not just the verdict.
   for (const ap of aps as any[]) {
+    // The column is `is_simulated`; every consumer of a live sighting reads
+    // `simulated`. Without this a replayed simulator run had no `simulated`
+    // field at all, and archiving the replay stored it as FIELD data.
+    ap.simulated = Number(ap.is_simulated) === 1;
     if (typeof ap.rogue_indicators === 'string') {
       try {
         ap.rogue_indicators = JSON.parse(ap.rogue_indicators);

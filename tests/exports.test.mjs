@@ -225,3 +225,23 @@ test('every row carries the rule set\'s verdict, not a second opinion', () => {
   assert.equal(rows[0].worst.severity, 'CRITICAL');
   assert.equal(rows[0].verdict, 'CLEAR');
 });
+
+test('a LAN row carries what the inspections found, as the PDF does', () => {
+  /*
+    Host rows were scored on their ports alone, so an unauthenticated Redis the
+    inspection proved was CRITICAL in the PDF and on screen and INFO here.
+  */
+  const csv = buildCsv({
+    id: 'SCAN-1', targetName: '10.0.0.0/24', type: 'INTRUSION', timestamp: 0, simulated: false,
+    rawData: {
+      hosts: [{ ip: '10.0.0.7', hostname: 'cache', os: 'Linux', open_ports: [] }],
+      serviceObservations: [{ target: '10.0.0.7', findings: [{ code: 'redis_no_auth', port: 6379 }] }],
+    },
+  });
+  const [header, row] = csv.trim().split(/\r?\n/);
+  const unquote = line => line.split('","').map(c => c.replace(/^"|"$/g, ''));
+  const cols = unquote(header);
+  const cells = unquote(row);
+  assert.equal(cells[cols.indexOf('SEVERITY')], 'CRITICAL');
+  assert.match(cells[cols.indexOf('FINDINGS')], /Redis accepts unauthenticated commands/);
+});

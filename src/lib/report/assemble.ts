@@ -367,7 +367,13 @@ export async function assembleReportData(
   let retestError: string | null = null;
   if (baselineId !== null && !retest) {
     try {
-      retest = await compareToBaseline(baselineId);
+      // This export's findings against the baseline's recorded ones. The
+      // subjects it surveyed decide whether a missing issue was re-checked.
+      const observedSubjects = reportsArray.flatMap(r => [
+        ...apsOf(r).map((ap: any) => String(ap?.bssid ?? '')),
+        ...hostsOf(r).map((h: any) => String(h?.ip ?? '')),
+      ]).filter(Boolean);
+      retest = await compareToBaseline(baselineId, { findings: allFindings, observedSubjects });
     } catch (err) {
       retestError = errText(err);
     }

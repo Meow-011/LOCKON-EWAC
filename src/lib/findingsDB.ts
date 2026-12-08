@@ -14,7 +14,7 @@
  *  - `mission_coverage` records what was actually surveyed, so "no findings
  *    here" can be told apart from "never went here".
  */
-import { getDb } from './database';
+import { getDb, executeTransaction } from './database';
 import type { Finding, Severity, Confidence } from './riskEngine';
 
 // ── Findings ────────────────────────────────────────────────────────────────
@@ -160,48 +160,99 @@ export async function getFindingsSummary(missionId?: string): Promise<FindingsSu
 
 // ── Retest / baseline comparison ────────────────────────────────────────────
 
-export interface RetestDelta {
-  fixed: FindingRow[];
-  regressed: FindingRow[];
-  still_open: FindingRow[];
-  newly_found: FindingRow[];
-  baseline_label: string | null;
-  baseline_at: string | null;
+/** One finding as a retest delta lists it. */
+export interface DeltaFinding {
+  fingerprint: string;
+  subject_type: string | null;
+  subject_id: string;
+  category: string | null;
+  title: string;
+  severity: Severity;
+  risk_score: number;
 }
 
+export interface RetestDelta {
+  /** In the baseline and in this export. */
+  still_open: DeltaFinding[];
+  /** In this export, not in the baseline. */
+  newly_found: DeltaFinding[];
+  /**
+   * In the baseline; its subject was surveyed again by a check that always
+   * runs on it, and the issue was not observed. The closest this tool comes to
+   * "fixed" without someone marking it so.
+   */
+  no_longer_seen: DeltaFinding[];
+  /**
+   * In the baseline, not in this export, and nothing here re-checked it: the
+   * subject was not surveyed, or the check that raised it (a WPS scan, an
+   * inspection, the default-login test) was not run this time.
+   */
+  not_rechecked: DeltaFinding[];
+  baseline_label: string | null;
+  baseline_at: string | null;
+  /**
+   * The baseline predates migration 022 and kept only a count, so there is
+   * nothing to compare against.
+   */
+  baseline_unrecorded: boolean;
+}
+
+/**
+ * Categories evaluated on every subject the survey or sweep saw.
+ *
+ * An absence in one of these, on a subject that was observed, is an
+ * observation. Every other category comes from a check that runs only when
+ * asked for (a WPS scan, an inspection, the default-login test, SNMP in a DEEP
+ * sweep), so its absence may only mean the check was not run.
+ */
+const ALWAYS_EVALUATED = new Set(['encryption', 'rogue_ap', 'exposed_service', 'service_cve']);
+
+function toDelta(f: Finding | DeltaFinding): DeltaFinding {
+  return {
+    fingerprint: f.fingerprint,
+    subject_type: f.subject_type ?? null,
+    subject_id: f.subject_id,
+    category: f.category ?? null,
+    title: f.title,
+    severity: f.severity,
+    risk_score: f.risk_score,
+  };
+}
+
+/**
+ * Record a baseline: the findings of one archive, kept as they are now.
+ *
+ * It recorded a mission id and a count, and the comparison then looked the
+ * findings up by that mission. A finding is one row per fingerprint and a later
+ * sighting moved it to the newer mission, so by the time of the retest the
+ * baseline's surviving issues had left its mission: STILL OPEN listed what had
+ * not been seen again, which is closer to the opposite. The baseline now keeps
+ * its own copy (migration 022), and `finding_count` is the size of that copy.
+ */
 export async function createBaseline(label: string, context: {
   mission_id?: string | null; session_id?: string | null; scope_id?: number | null; notes?: string;
-} = {}): Promise<number> {
+  findings: Finding[];
+}): Promise<number> {
+  const unique = new Map<string, Finding>();
+  for (const f of context.findings) if (f.fingerprint) unique.set(f.fingerprint, f);
+
+  const affected = await executeTransaction([
+    {
+      sql: `INSERT INTO assessment_baselines (label, mission_id, session_id, scope_id, finding_count, notes)
+            VALUES ($1,$2,$3,$4,$5,$6)`,
+      values: [label, context.mission_id ?? null, context.session_id ?? null,
+               context.scope_id ?? null, unique.size, context.notes ?? null],
+    },
+    ...[...unique.values()].map(f => ({
+      sql: `INSERT INTO baseline_findings
+              (baseline_id, fingerprint, subject_type, subject_id, category, title, severity, risk_score)
+            VALUES ((SELECT MAX(id) FROM assessment_baselines), $1, $2, $3, $4, $5, $6, $7)`,
+      values: [f.fingerprint, f.subject_type ?? null, f.subject_id, f.category ?? null,
+               f.title, f.severity, Math.max(0, Math.min(100, Math.round(f.risk_score)))],
+    })),
+  ]);
+  if (!affected[0]) throw new Error('The baseline was not recorded.');
   const db = await getDb();
-  // Count what this baseline is actually a baseline *of*.
-  //
-  // It counted every OPEN finding on the installation and then stored that
-  // number against the named mission, so a baseline for a ten-finding
-  // engagement could record eighty. `finding_count` is what the retest section
-  // prints as the starting position, so a wrong number there misstates the
-  // denominator of every percentage derived from it. Scoped the same way
-  // `compareToBaseline` scopes its groups, so the two agree.
-  const countScope: string[] = [];
-  const countArgs: unknown[] = [];
-  if (context.mission_id) {
-    countScope.push(`mission_id = $${countArgs.length + 1}`);
-    countArgs.push(context.mission_id);
-  }
-  if (context.session_id) {
-    countScope.push(`session_id = $${countArgs.length + 1}`);
-    countArgs.push(context.session_id);
-  }
-  const counted = await db.select<{ n: number }[]>(
-    `SELECT COUNT(*) as n FROM findings WHERE status = 'OPEN'`
-    + (countScope.length ? ` AND (${countScope.join(' OR ')})` : ''),
-    countArgs
-  );
-  await db.execute(
-    `INSERT INTO assessment_baselines (label, mission_id, session_id, scope_id, finding_count, notes)
-     VALUES ($1,$2,$3,$4,$5,$6)`,
-    [label, context.mission_id ?? null, context.session_id ?? null,
-     context.scope_id ?? null, counted[0]?.n ?? 0, context.notes ?? null]
-  );
   const [{ id }] = await db.select<{ id: number }[]>(`SELECT id FROM assessment_baselines ORDER BY id DESC LIMIT 1`);
   return id;
 }
@@ -212,94 +263,57 @@ export async function listBaselines(): Promise<{ id: number; label: string; crea
 }
 
 /**
- * Compare the current findings against a baseline.
+ * Compare the findings of the archives being exported against a baseline.
  *
- * This is the "did the fixes work" answer, which the tool previously could not
- * give at all: the only comparison anywhere was an in-memory, IP-only new-device
- * diff whose "disappeared" half the UI discarded.
+ * Both sides are sets of fingerprints -- the baseline's as recorded, this
+ * export's as assessed from its archives -- so the delta says what changed
+ * between the two surveys, and nothing that happened in between on other
+ * missions leaks into it.
+ *
+ * Nothing is called FIXED. An issue that is gone is NO LONGER SEEN only when
+ * its subject was surveyed again by a check that always runs on it; otherwise
+ * it is NOT RE-CHECKED, because an access point out of range or an inspection
+ * not repeated would otherwise read as remediation.
  */
-export async function compareToBaseline(baselineId: number): Promise<RetestDelta> {
+export async function compareToBaseline(
+  baselineId: number,
+  current: { findings: Finding[]; observedSubjects: Iterable<string> },
+): Promise<RetestDelta> {
   const db = await getDb();
-  const base = await db.select<{
-    label: string; created_at: string;
-    mission_id: string | null; session_id: string | null;
-  }[]>(
-    `SELECT label, created_at, mission_id, session_id
-       FROM assessment_baselines WHERE id = $1`, [baselineId]);
+  const base = await db.select<{ label: string; created_at: string; finding_count: number }[]>(
+    `SELECT label, created_at, finding_count FROM assessment_baselines WHERE id = $1`, [baselineId]);
   if (base.length === 0) throw new Error(`Baseline ${baselineId} not found`);
-  const at = base[0].created_at;
 
-  /*
-    Scope the comparison to what the baseline was taken over.
+  const recorded = await db.select<DeltaFinding[]>(
+    `SELECT fingerprint, subject_type, subject_id, category, title, severity, risk_score
+       FROM baseline_findings WHERE baseline_id = $1`, [baselineId]);
 
-    `assessment_baselines` records `mission_id` and `session_id` and neither was
-    ever used, so every group below was a query across the whole database. A
-    retest of engagement A reported engagement B's remediation as its own
-    progress — and "FIXED SINCE THE BASELINE" is a number a client reads as
-    work delivered.
-
-    A baseline with neither recorded is a deliberate rig-wide baseline, and
-    compares rig-wide, which is why this is built rather than mandatory.
-  */
-  const scope: string[] = [];
-  const scopeArgs: unknown[] = [];
-  if (base[0].mission_id) {
-    scope.push(`mission_id = $${scopeArgs.length + 2}`);
-    scopeArgs.push(base[0].mission_id);
-  }
-  if (base[0].session_id) {
-    scope.push(`session_id = $${scopeArgs.length + 2}`);
-    scopeArgs.push(base[0].session_id);
-  }
-  const scoped = scope.length ? ` AND (${scope.join(' OR ')})` : '';
-
-  /*
-    "Fixed since the baseline" has to mean closed *after* it.
-
-    The predicate was `first_seen <= baseline AND status IN ('FIXED','ACCEPTED')`,
-    which counts a finding that was already closed months before the baseline
-    was taken. Those rows padded the green FIXED tile and the
-    "FIXED SINCE THE BASELINE (n)" heading with work that predates the retest
-    entirely. `resolved_at` is set by `setFindingStatus` when a finding is
-    closed, so it is the field that answers the question the heading asks.
-  */
-  const fixed = await db.select<FindingRow[]>(
-    `SELECT * FROM findings
-      WHERE first_seen <= $1
-        AND status IN ('FIXED','ACCEPTED')
-        AND resolved_at IS NOT NULL
-        AND resolved_at > $1${scoped}
-      ORDER BY risk_score DESC`, [at, ...scopeArgs]);
-
-  /*
-    A regression belongs to this retest only if it was observed after the
-    baseline.
-
-    This had no baseline predicate at all — `WHERE status = 'REGRESSED'` — so
-    every regression ever recorded on this installation was attributed to
-    whichever retest happened to be running. `markAsRegressed` does not stamp a
-    time of its own, but it only fires when a closed finding is seen again, and
-    that sighting updates `last_seen`. So `last_seen > baseline` is what
-    distinguishes "came back during this retest" from "came back last year".
-  */
-  const regressed = await db.select<FindingRow[]>(
-    `SELECT * FROM findings
-      WHERE status = 'REGRESSED'
-        AND last_seen > $1${scoped}
-      ORDER BY risk_score DESC`, [at, ...scopeArgs]);
-
-  const stillOpen = await db.select<FindingRow[]>(
-    `SELECT * FROM findings
-      WHERE first_seen <= $1 AND status = 'OPEN'${scoped}
-      ORDER BY risk_score DESC`, [at, ...scopeArgs]);
-
-  const newlyFound = await db.select<FindingRow[]>(
-    `SELECT * FROM findings
-      WHERE first_seen > $1 AND status = 'OPEN'${scoped}
-      ORDER BY risk_score DESC`, [at, ...scopeArgs]);
-
-  return {
-    fixed, regressed, still_open: stillOpen, newly_found: newlyFound,
-    baseline_label: base[0].label, baseline_at: at,
+  const byRisk = (a: DeltaFinding, b: DeltaFinding) => b.risk_score - a.risk_score;
+  const delta: RetestDelta = {
+    still_open: [], newly_found: [], no_longer_seen: [], not_rechecked: [],
+    baseline_label: base[0].label, baseline_at: base[0].created_at,
+    // A count with no rows behind it: recorded before the rows were kept.
+    baseline_unrecorded: recorded.length === 0 && (base[0].finding_count ?? 0) > 0,
   };
+  if (delta.baseline_unrecorded) return delta;
+
+  const now = new Map<string, DeltaFinding>();
+  for (const f of current.findings) if (f.fingerprint) now.set(f.fingerprint, toDelta(f));
+  const then = new Map(recorded.map(r => [r.fingerprint, r]));
+  const observed = new Set([...current.observedSubjects].map(s => String(s).toUpperCase()));
+
+  for (const [fp, f] of now) {
+    (then.has(fp) ? delta.still_open : delta.newly_found).push(f);
+  }
+  for (const [fp, f] of then) {
+    if (now.has(fp)) continue;
+    const rechecked = observed.has(String(f.subject_id).toUpperCase())
+      && ALWAYS_EVALUATED.has(String(f.category ?? ''));
+    (rechecked ? delta.no_longer_seen : delta.not_rechecked).push(f);
+  }
+  delta.still_open.sort(byRisk);
+  delta.newly_found.sort(byRisk);
+  delta.no_longer_seen.sort(byRisk);
+  delta.not_rechecked.sort(byRisk);
+  return delta;
 }

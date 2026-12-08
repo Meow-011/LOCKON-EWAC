@@ -153,16 +153,17 @@ test('every migration in the repository applies to a fresh database', async () =
   // already shipped is fatal at startup. This at least proves they all still
   // apply, and that a new one has not been written against a schema that does
   // not exist.
-  // 21 since `021_mission_end_reason.sql`. This number is deliberately
+  // 22 since `022_per_mission_observations.sql`. This number is deliberately
   // hard-coded: sqlx checksums each migration over its whole file text, so a *new*
   // file is safe and an edit to a shipped one is fatal at startup — bumping this is
   // the moment to confirm which of the two happened.
-  assert.equal(migrationFiles().length, 21);
+  assert.equal(migrationFiles().length, 22);
   const tables = await raw().select(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
   );
   for (const expected of ['access_points', 'scan_logs', 'gps_logs', 'findings',
-                          'evidence_files', 'mission_coverage', 'assessment_baselines']) {
+                          'evidence_files', 'mission_coverage', 'assessment_baselines',
+                          'mission_access_points', 'baseline_findings']) {
     assert.ok(tables.some(t => t.name === expected), `${expected} is missing`);
   }
   // 020 removed the tables that held recovered secrets and device histories.
@@ -547,6 +548,15 @@ test('rogue indicators come back as an array, not as JSON text', async () => {
   assert.deepEqual(data.aps[0].rogue_indicators, ['ssid twin', 'weaker encryption']);
 });
 
+test('a replayed simulator sighting is marked simulated under the name the app reads', async () => {
+  // The column is is_simulated and every consumer reads `simulated`, so a
+  // replayed simulator run archived as FIELD data.
+  const id = await createMission('SIM');
+  await logAccessPoint(id, ap({ simulated: true }), 13.7, 100.5);
+  const [replayed] = (await getMissionData(id)).aps;
+  assert.equal(replayed.simulated, true);
+});
+
 test('a GPR position an older version stored is recomputed from the sightings', async () => {
   /*
     It used to be kept in preference to the estimate. GPR returns the peak of a
@@ -587,11 +597,12 @@ test('deleting a mission leaves nothing of it behind', async () => {
   await logGps(id, 13.7, 100.5, 90, 5);
   await computeAndStoreCoverage(id);
   await upsertFindings([finding()], { mission_id: id });
-  await createBaseline('before', { mission_id: id });
+  await createBaseline('before', { mission_id: id, findings: [finding()] });
 
   await deleteMission(id);
 
-  for (const table of ['gps_logs', 'scan_logs', 'mission_coverage', 'findings', 'assessment_baselines']) {
+  for (const table of ['gps_logs', 'scan_logs', 'mission_coverage', 'findings', 'assessment_baselines',
+                       'mission_access_points']) {
     const [row] = await raw().select(`SELECT count(*) n FROM ${table} WHERE mission_id = $1`, [id]);
     // `findings` and `assessment_baselines` have no foreign key, so nothing
     // cascaded to them: rows describing a deleted mission went on being counted
@@ -600,6 +611,39 @@ test('deleting a mission leaves nothing of it behind', async () => {
   }
   const [aps] = await raw().select('SELECT count(*) n FROM access_points');
   assert.equal(aps.n, 1, 'the access point itself is shared across missions and stays');
+  const [kept] = await raw().select('SELECT count(*) n FROM baseline_findings');
+  assert.equal(kept.n, 0, 'a deleted baseline takes its recorded findings with it');
+});
+
+test('a replayed mission shows what that mission saw, not a later one', async () => {
+  // access_points is one row per BSSID, and the upsert never touched the
+  // encryption, so the first sighting ever recorded won for every mission.
+  const a = await createMission('A');
+  await logAccessPoint(a, ap({ encryption: 'OPEN', is_vulnerable: true }), 13.7, 100.5);
+  await completeMission(a);
+  const b = await createMission('B');
+  await logAccessPoint(b, ap({ encryption: 'WPA2', is_vulnerable: false }), 13.7, 100.5);
+
+  const replayA = await getMissionData(a);
+  const replayB = await getMissionData(b);
+  assert.equal(replayA.aps[0].encryption, 'OPEN');
+  assert.equal(replayB.aps[0].encryption, 'WPA2', 'the retest saw WPA2 and must replay as WPA2');
+  assert.equal(Number(replayB.aps[0].is_vulnerable), 0);
+
+  const byId = Object.fromEntries((await getMissions()).map(m => [m.id, m.high_risk_aps]));
+  assert.equal(byId[a], 1);
+  assert.equal(byId[b], 0, 'the retest is not high-risk because an earlier survey was');
+});
+
+test('a later reading within a mission corrects an earlier one', async () => {
+  const m = await createMission('M');
+  await logAccessPoint(m, ap({ encryption: 'WPA2', cipher: null, auth_type: null }), 13.7, 100.5);
+  await logAccessPoint(m, ap({ encryption: 'WPA3', cipher: 'CCMP', auth_type: 'SAE' }), 13.7, 100.5);
+  const [row] = (await getMissionData(m)).aps;
+  assert.equal(row.encryption, 'WPA3');
+  assert.equal(row.cipher, 'CCMP');
+  const [shared] = await raw().select('SELECT encryption, cipher FROM access_points');
+  assert.equal(shared.encryption, 'WPA3', 'the shared row takes the freshest reading too');
 });
 
 // ── Coverage ────────────────────────────────────────────────────────────────
@@ -716,106 +760,84 @@ test('a risk score is clamped to the scale the report prints', async () => {
   assert.deepEqual(scores, [0, 100]);
 });
 
-test('a baseline counts only the findings it is a baseline of', async () => {
-  const a = await createMission('A');
-  const b = await createMission('B');
-  await upsertFindings([finding({ fingerprint: 'a1' }), finding({ fingerprint: 'a2' })], { mission_id: a });
-  await upsertFindings([finding({ fingerprint: 'b1' })], { mission_id: b });
+// ── Retest baselines ────────────────────────────────────────────────────────
+//
+// A baseline keeps the findings of the archive it was recorded from, and the
+// delta compares those with the findings of the archives being exported. It
+// queried `findings` by the baseline's mission instead, and a later sighting
+// moved each finding to the newer mission -- so STILL OPEN listed what had
+// *not* been seen again.
 
-  const id = await createBaseline('engagement A', { mission_id: a });
+const apFinding = (bssid, over = {}) => finding({
+  subject_type: 'AP', subject_id: bssid, category: 'encryption',
+  fingerprint: `AP|${bssid}|encryption`, ...over,
+});
+
+test('a baseline records the findings it is a baseline of', async () => {
+  const id = await createBaseline('engagement A', {
+    mission_id: 'A', findings: [apFinding('AA:01'), apFinding('AA:02'), apFinding('AA:02')],
+  });
   const [row] = await raw().select('SELECT finding_count FROM assessment_baselines WHERE id = $1', [id]);
-  // It counted every OPEN finding on the installation, so a baseline for a
-  // two-finding engagement recorded three — and that number is the denominator
-  // of every percentage derived from it.
-  assert.equal(row.finding_count, 2);
+  assert.equal(row.finding_count, 2, 'one per fingerprint');
+  const kept = await raw().select('SELECT fingerprint FROM baseline_findings WHERE baseline_id = $1 ORDER BY fingerprint', [id]);
+  assert.deepEqual(kept.map(r => r.fingerprint), ['AP|AA:01|encryption', 'AP|AA:02|encryption']);
 });
 
-test('a retest reports only its own engagement’s progress', async () => {
+test('an issue still present at the retest is STILL OPEN, even after a later mission saw it', async () => {
   const a = await createMission('A');
+  await upsertFindings([apFinding('AA:01')], { mission_id: a });
+  const baseline = await createBaseline('A', { mission_id: a, findings: [apFinding('AA:01')] });
+  // The retest drive sees it again; the shared findings row moves to mission B.
   const b = await createMission('B');
-  await upsertFindings([finding({ fingerprint: 'a1' })], { mission_id: a });
-  await upsertFindings([finding({ fingerprint: 'b1' })], { mission_id: b });
+  await upsertFindings([apFinding('AA:01')], { mission_id: b });
 
-  const baseline = await createBaseline('engagement A', { mission_id: a });
-  // Engagement B does the remediation.
-  const bRow = (await getFindings({ mission_id: b }))[0];
-  await raw().execute(
-    "UPDATE findings SET status='FIXED', resolved_at=datetime('now','+1 hour') WHERE id=$1", [bRow.id]);
-
-  const delta = await compareToBaseline(baseline);
-  // "FIXED SINCE THE BASELINE" is a number a client reads as work delivered.
-  assert.deepEqual(delta.fixed.map(f => f.fingerprint), []);
-  assert.deepEqual(delta.still_open.map(f => f.fingerprint), ['a1']);
+  const delta = await compareToBaseline(baseline, { findings: [apFinding('AA:01')], observedSubjects: ['AA:01'] });
+  assert.deepEqual(delta.still_open.map(f => f.fingerprint), ['AP|AA:01|encryption']);
+  assert.deepEqual(delta.no_longer_seen, []);
+  assert.deepEqual(delta.not_rechecked, []);
 });
 
-test('a finding closed before the baseline is not credited to the retest', async () => {
-  const m = await createMission('M');
-  await upsertFindings([finding({ fingerprint: 'old' })], { mission_id: m });
-  const row = (await getFindings({}))[0];
-  // Closed a month before the baseline was taken.
-  await raw().execute(
-    "UPDATE findings SET status='FIXED', resolved_at=datetime('now','-30 days') WHERE id=$1", [row.id]);
-
-  const baseline = await createBaseline('retest', { mission_id: m });
-  const delta = await compareToBaseline(baseline);
-  assert.deepEqual(delta.fixed.map(f => f.fingerprint), [],
-    'the predicate was first_seen <= baseline, which counts work that predates it');
+test('a new issue is NEWLY FOUND', async () => {
+  const baseline = await createBaseline('A', { findings: [apFinding('AA:01')] });
+  const delta = await compareToBaseline(baseline, {
+    findings: [apFinding('AA:01'), apFinding('AA:09')], observedSubjects: ['AA:01', 'AA:09'],
+  });
+  assert.deepEqual(delta.newly_found.map(f => f.subject_id), ['AA:09']);
+  assert.deepEqual(delta.still_open.map(f => f.subject_id), ['AA:01']);
 });
 
-test('a finding closed after the baseline is credited', async () => {
-  const m = await createMission('M');
-  await upsertFindings([finding({ fingerprint: 'real-fix' })], { mission_id: m });
-  const baseline = await createBaseline('retest', { mission_id: m });
-  const row = (await getFindings({}))[0];
-  await raw().execute(
-    "UPDATE findings SET status='FIXED', resolved_at=datetime('now','+1 hour') WHERE id=$1", [row.id]);
-
-  const delta = await compareToBaseline(baseline);
-  assert.deepEqual(delta.fixed.map(f => f.fingerprint), ['real-fix']);
+test('an issue gone from a subject that was surveyed again is NO LONGER SEEN', async () => {
+  const baseline = await createBaseline('A', { findings: [apFinding('AA:01')] });
+  const delta = await compareToBaseline(baseline, { findings: [], observedSubjects: ['aa:01'] });
+  assert.deepEqual(delta.no_longer_seen.map(f => f.subject_id), ['AA:01']);
 });
 
-test('a regression from last year is not attributed to this retest', async () => {
-  const m = await createMission('M');
-  await upsertFindings([finding({ fingerprint: 'ancient' })], { mission_id: m });
-  const row = (await getFindings({}))[0];
-  await raw().execute(
-    "UPDATE findings SET status='REGRESSED', last_seen=datetime('now','-300 days') WHERE id=$1", [row.id]);
-
-  const baseline = await createBaseline('retest', { mission_id: m });
-  const delta = await compareToBaseline(baseline);
-  assert.deepEqual(delta.regressed.map(f => f.fingerprint), [],
-    'the predicate was `WHERE status = REGRESSED` with no baseline at all');
+test('an issue whose subject was not surveyed again is NOT RE-CHECKED, never fixed', async () => {
+  const baseline = await createBaseline('A', { findings: [apFinding('AA:01')] });
+  const delta = await compareToBaseline(baseline, { findings: [], observedSubjects: [] });
+  assert.deepEqual(delta.no_longer_seen, [], 'an access point out of range is not remediation');
+  assert.deepEqual(delta.not_rechecked.map(f => f.subject_id), ['AA:01']);
 });
 
-test('a finding first seen after the baseline is new, not pre-existing', async () => {
-  const m = await createMission('M');
-  await upsertFindings([finding({ fingerprint: 'was-there' })], { mission_id: m });
-  const baseline = await createBaseline('retest', { mission_id: m });
-  await upsertFindings([finding({ fingerprint: 'appeared' })], { mission_id: m });
-  // Timestamps are second-granular, so the new row's own first_seen is pushed
-  // past the baseline explicitly rather than depending on the clock.
-  await raw().execute(
-    "UPDATE findings SET first_seen=datetime('now','+1 hour') WHERE fingerprint='appeared'");
-
-  const delta = await compareToBaseline(baseline);
-  assert.deepEqual(delta.newly_found.map(f => f.fingerprint), ['appeared']);
-  assert.deepEqual(delta.still_open.map(f => f.fingerprint), ['was-there']);
+test('an issue from an on-request check is NOT RE-CHECKED even on a surveyed subject', async () => {
+  // A WPS finding needs a WPS scan; an inspection finding needs the inspection.
+  const wps = apFinding('AA:01', { category: 'wps', fingerprint: 'AP|AA:01|wps' });
+  const baseline = await createBaseline('A', { findings: [wps] });
+  const delta = await compareToBaseline(baseline, { findings: [], observedSubjects: ['AA:01'] });
+  assert.deepEqual(delta.not_rechecked.map(f => f.fingerprint), ['AP|AA:01|wps']);
 });
 
-test('a rig-wide baseline compares rig-wide', async () => {
-  // A baseline with no mission or session is a deliberate choice, not a bug, so
-  // the scoping must be built rather than mandatory.
-  const a = await createMission('A');
-  const b = await createMission('B');
-  await upsertFindings([finding({ fingerprint: 'a1' })], { mission_id: a });
-  await upsertFindings([finding({ fingerprint: 'b1' })], { mission_id: b });
-  const baseline = await createBaseline('everything', {});
-  const delta = await compareToBaseline(baseline);
-  assert.deepEqual(delta.still_open.map(f => f.fingerprint).sort(), ['a1', 'b1']);
+test('a baseline recorded before its findings were kept says so rather than comparing', async () => {
+  await raw().execute(
+    "INSERT INTO assessment_baselines (label, finding_count) VALUES ('old', 4)");
+  const [{ id }] = await raw().select('SELECT MAX(id) id FROM assessment_baselines');
+  const delta = await compareToBaseline(id, { findings: [apFinding('AA:01')], observedSubjects: ['AA:01'] });
+  assert.equal(delta.baseline_unrecorded, true);
+  assert.deepEqual(delta.newly_found, [], 'no comparison, so nothing is called new');
 });
 
 test('comparing against a baseline that does not exist is an error, not an empty delta', async () => {
-  await assert.rejects(() => compareToBaseline(9999), /not found/);
+  await assert.rejects(() => compareToBaseline(9999, { findings: [], observedSubjects: [] }), /not found/);
 });
 
 test('findings can be filtered to one mission', async () => {
@@ -977,7 +999,7 @@ test('deleting a sweep leaves nothing of it behind', async () => {
   await createSession('s1', '10.0.0.0/24', 'NORMAL');
   const hostId = await saveHost('s1', host());
   await upsertFindings([finding({ fingerprint: 'sweep-finding' })], { session_id: 's1' });
-  await createBaseline('before', { session_id: 's1' });
+  await createBaseline('before', { session_id: 's1', findings: [finding({ fingerprint: 'sweep-finding' })] });
 
   await deleteSession('s1');
 
@@ -1115,6 +1137,14 @@ test('export provenance records the rule set that produced the document', async 
   // Stored as JSON so the severities in a signed document can be traced to the
   // rules that produced them.
   assert.deepEqual(JSON.parse(p.methodology), { id: 'lockon', version: 4 });
+});
+
+test('recording an export for an archive that is gone fails instead of claiming success', async () => {
+  // After a PURGE the toast still said "(recorded)" about an UPDATE that
+  // matched no row.
+  await assert.rejects(
+    () => recordExport('GONE-1', { sha256: 'b'.repeat(64), filename: 'x.pdf' }),
+    /not in the database/);
 });
 
 test('provenance for a report that was never exported is empty, not invented', async () => {

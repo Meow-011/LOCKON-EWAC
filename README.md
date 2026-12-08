@@ -151,7 +151,7 @@ This replaced five separate rule sets that disagreed with each other — badly e
 
 - **Five levels** (CRITICAL/HIGH/MEDIUM/LOW/INFO) from a 0-100 score, with the bands printed in the report so a label can be checked.
 - **Confidence is separate from severity.** A suspected rogue AP is a high-severity finding at low confidence, not a low-severity one — a reader needs both facts. `CONFIRMED` means directly observed; `LIKELY` means inferred from strong evidence such as a version banner but not exercised; `SUSPECTED` means indicators present but insufficient to assert.
-- **Findings persist with a stable fingerprint**, so a retest recognises the same issue instead of reporting everything as new. A finding seen again after being closed becomes `REGRESSED`.
+- **Findings persist with a stable fingerprint**, so a retest recognises the same issue instead of reporting everything as new. A baseline keeps the findings of the archive it was recorded from; the PDF's retest section sorts them into STILL OPEN, NEWLY FOUND, NO LONGER SEEN (surveyed again, issue absent) and NOT RE-CHECKED — and never calls anything fixed on the strength of not having seen it.
 - **CVE findings say they were banner-matched, not exploited**, and carry the age of the CVE data they came from.
 
 <img src="img/for-readme/Risk%20Methodology.jpg" alt="Risk Methodology" width="100%">
