@@ -17,7 +17,7 @@
  * belongs to. The rewrite was about the container; what each one is allowed to
  * claim is unchanged.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import { useEngineStore } from '../../stores/engineStore';
 import { engineIPC } from '../../lib/ipc';
@@ -35,6 +35,8 @@ export function LocalDataCard() {
   const [cveUpdating, setCveUpdating] = useState(false);
   const [cveUpdateProgress, setCveUpdateProgress] = useState<string | null>(null);
   const [cveMessage, setCveMessage] = useState<string | null>(null);
+  const cveUpdatingRef = useRef(cveUpdating);
+  cveUpdatingRef.current = cveUpdating;
 
   /*
     Offline basemap state.
@@ -85,11 +87,24 @@ export function LocalDataCard() {
       setCveMessage(`Update failed: ${d.message}.${kept}`);
     });
 
+    /*
+      An update ends with its own event, which an engine that died never sends,
+      so the button sat on "Updating…" with no way back. Whatever the update had
+      fetched was not written; the data in force is what it was before.
+    */
+    const unsubDisconnected = engineIPC.on('disconnected', () => {
+      if (!cveUpdatingRef.current) return;
+      setCveUpdating(false);
+      setCveUpdateProgress(null);
+      setCveMessage('Update interrupted: the engine disconnected before it finished. The CVE data in force is unchanged; try again once the engine is back.');
+    });
+
     return () => {
       unsubCveStart();
       unsubCveProgress();
       unsubCveDone();
       unsubCveError();
+      unsubDisconnected();
     };
   }, []);
 

@@ -271,6 +271,39 @@ describe('the vulnerability scan', () => {
   });
 });
 
+/*
+  A check was cleared only by its own completion event. The replacement engine
+  after a disconnect never sends one for the old engine's run, so the button
+  stayed on SCANNING / TRACING with no way back but a reload.
+*/
+describe('an engine that goes away mid-check', () => {
+  test('releases the vulnerability scan and the trace, and says they were interrupted', async () => {
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    await userEvent.click(screen.getByRole('button', { name: /ANALYZE VULNERABILITIES/i }));
+    emit('vuln_scan_started', { target: WEB });
+    await userEvent.click(screen.getByRole('button', { name: /^TRACE ROUTE$/i }));
+    expect(await screen.findByText(/SCANNING VULNERABILITIES/)).toBeTruthy();
+    expect(screen.getByText(/TRACING ROUTE/)).toBeTruthy();
+
+    emit('disconnected', {});
+
+    expect(await screen.findByRole('button', { name: /ANALYZE VULNERABILITIES/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^TRACE ROUTE$/i })).toBeTruthy();
+    expect(screen.getByText(/engine disconnected.*interrupted/i)).toBeTruthy();
+  });
+
+  test('ends the segmentation check with a reason rather than a spinner', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /ANALYSE NETWORK SEGMENTATION/i }));
+    expect(await screen.findByText(/PROBING SEGMENT BOUNDARIES/)).toBeTruthy();
+    emit('disconnected', {});
+    await waitFor(() => expect(screen.queryByText(/PROBING SEGMENT BOUNDARIES/)).toBeNull());
+    expect(screen.getAllByText(/engine disconnected/i).length).toBeGreaterThan(0);
+  });
+});
+
 describe('archiving', () => {
   test('SAVE INTEL freezes the inspection results into the archive', async () => {
     renderPage();

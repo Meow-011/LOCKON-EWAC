@@ -149,6 +149,10 @@ export function useInspections(notify: Notify) {
     return owner === ip;
   };
 
+  // What is running now, for the disconnect handler registered once below.
+  const liveRef = useRef({ vuln: vulnScanState, ssl: sslScanState, vlan: vlanState, trace: tracerouteState, smb: smbEnumState });
+  liveRef.current = { vuln: vulnScanState, ssl: sslScanState, vlan: vlanState, trace: tracerouteState, smb: smbEnumState };
+
   /*
     The panels, written back whenever one changes. A panel is kept only while it
     shows a finished result: one still running, or one the operator dismissed,
@@ -293,12 +297,50 @@ export function useInspections(notify: Notify) {
       setTracerouteState('IDLE');
     });
 
+    /*
+      The engine went away, and every check it was running went with it.
+
+      Each panel was cleared only by its own completion event, which the
+      replacement engine never sends for the old one's run, so a check started
+      before a disconnect spun for ever -- and the vulnerability scan button
+      refused another click while it did. Each running check ends here, the TLS
+      and segmentation panels saying why, and one notice names what was cut.
+    */
+    const unsubDisconnected = engineIPC.on('disconnected', () => {
+      const now = liveRef.current;
+      const cut: string[] = [];
+      if (now.vuln === 'SCANNING') { setVulnScanState('IDLE'); cut.push('vulnerability scan'); }
+      if (now.ssl === 'SCANNING') {
+        setSslScanReport(null);
+        setSslScanError('The engine disconnected before the TLS inspection finished. Nothing was inspected; run it again.');
+        setSslScanState('SUCCESS');
+        cut.push('TLS inspection');
+      }
+      if (now.vlan === 'SCANNING') {
+        setVlanProgress(null);
+        setVlanReport(null);
+        setVlanError('The engine disconnected before the segmentation check finished. Nothing was analysed; run it again.');
+        setVlanState('DONE');
+        cut.push('segmentation check');
+      }
+      if (now.trace === 'TRACING') { setTracerouteState('IDLE'); cut.push('route trace'); }
+      if (now.smb === 'SCANNING') { clearSmbTimeout(); setSmbEnumState('IDLE'); cut.push('SMB enumeration'); }
+      if (cut.length) {
+        notifyRef.current(
+          `Engine disconnected: the ${cut.join(', ')} ${cut.length === 1 ? 'was' : 'were'} interrupted. `
+          + `Run ${cut.length === 1 ? 'it' : 'them'} again once the engine is back.`,
+          'error',
+        );
+      }
+    });
+
     return () => {
       for (const unsub of [
         unsubVlanStart, unsubVlanDone, unsubSslDone, unsubSslError,
         unsubSmbStart, unsubSmbError, unsubSmbCompleted,
         unsubVulnStart, unsubVulnComplete,
         unsubTraceHop, unsubTraceComplete, unsubTraceError,
+        unsubDisconnected,
       ]) unsub();
     };
   }, []);

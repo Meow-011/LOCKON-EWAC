@@ -94,6 +94,19 @@ describe('the CVE update', () => {
   });
 });
 
+describe('the CVE update and a lost engine', () => {
+  test('a disconnect mid-update gives the button back and says the update was interrupted', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Update now/i }));
+    act(() => emit('cve_update_started'));
+    expect(await screen.findByRole('button', { name: /Updating…/i })).toBeTruthy();
+    act(() => emit('disconnected'));
+    expect(await screen.findByText(/Update interrupted: the engine disconnected/)).toBeTruthy();
+    expect(screen.queryByText('Contacting NVD…')).toBeNull();
+    expect(screen.getByRole('button', { name: /Update now/i })).toBeTruthy();
+  });
+});
+
 describe('the engine log', () => {
   test('is fetched on request and an error line reads as one', async () => {
     renderPage();

@@ -267,6 +267,36 @@ test('a disconnect mid-sweep ends the sweep as interrupted instead of leaving it
   assert.equal(row.host_count, 1);
 });
 
+test('a disconnect mid-join ends the join instead of leaving CONNECTING… for ever', () => {
+  /*
+    The join state was cleared only by the engine's own completion or error
+    event, which the replacement engine never sends for the old one's join, so
+    CONNECT & AUDIT stayed on CONNECTING… and disabled.
+  */
+  useEngineStore.setState({ join: { status: 'joining', ssid: 'CORP', stage: 'connect', result: null, error: null } });
+  emit('disconnected');
+  const join = useEngineStore.getState().join;
+  assert.equal(join.status, 'failed');
+  assert.equal(join.ssid, 'CORP');
+  assert.match(join.error ?? '', /engine disconnected/i);
+  assert.ok(toasts.some(t => /join/i.test(t.message) && /interrupted/i.test(t.message)));
+});
+
+test('a disconnect ends a web exposure run that was still going', () => {
+  useAuditResultsStore.getState().clear();
+  emit('web_exposure_started', { target: '10.0.0.8', port: 80 });
+  emit('disconnected');
+  const run = useAuditResultsStore.getState().webExposure['10.0.0.8:80'];
+  assert.equal(run.state, 'ERROR');
+  assert.match(run.message ?? '', /engine disconnected/i);
+});
+
+test('a disconnect with nothing running does not report an interrupted join', () => {
+  useEngineStore.setState({ join: { status: 'done', ssid: 'CORP', stage: null, result: null, error: null } });
+  emit('disconnected');
+  assert.equal(useEngineStore.getState().join.status, 'done');
+});
+
 test('a ready event records the build stamp, which is what names a sidecar', () => {
   /*
     "0.1.0" names every build ever made. The git describe and the build time are

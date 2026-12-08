@@ -165,11 +165,32 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     if (usePassiveSigintStore.getState().isActive) {
       usePassiveSigintStore.getState().setActive(false);
     }
+    /*
+      Every other run the old engine owned ends here too.
+
+      Each was cleared only by its own completion event, which the replacement
+      never sends, so CONNECT & AUDIT sat on CONNECTING… and a web exposure run
+      on its spinner with no way back but a reload. Runs held by a page (the
+      inspections, the CVE update) end themselves on the same event.
+    */
+    const cut: string[] = sweepCut ? ['the LAN sweep'] : [];
+    const join = useEngineStore.getState().join;
+    if (join.status === 'joining') {
+      useEngineStore.setState({ join: {
+        ...join, status: 'failed', stage: null,
+        error: 'The engine disconnected before the join finished. Windows may or may not have joined '
+          + `${join.ssid ?? 'the network'}; check the Wi-Fi connection before auditing.`,
+      } });
+      cut.push(`the join to ${join.ssid ?? 'the network'}`);
+    }
+    const webCut = useAuditResultsStore.getState().interruptWebExposure(
+      'The engine disconnected before this check finished; nothing was concluded. Run it again.');
+    if (webCut > 0) cut.push(webCut === 1 ? 'a web exposure check' : `${webCut} web exposure checks`);
     showEngineToast(
-      sweepCut
-        ? 'Engine disconnected; the LAN sweep in progress was cut short. Attempting reconnection...'
+      cut.length
+        ? `Engine disconnected; ${cut.join(', ')} ${cut.length === 1 ? 'was' : 'were'} interrupted. Attempting reconnection...`
         : 'Engine disconnected. Attempting reconnection...',
-      'warning', sweepCut ? 8000 : 4000);
+      'warning', cut.length ? 8000 : 4000);
   });
 
   const unsubError = engineIPC.on('error', (msg: EngineMessage) => {
