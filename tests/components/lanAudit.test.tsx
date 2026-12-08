@@ -19,6 +19,10 @@ import { engineIPC } from '../../src/lib/ipc';
 import { useIntrusionStore } from '../../src/stores/intrusionStore';
 import { useReportStore } from '../../src/stores/reportStore';
 import { whenSql, resetSqlStub } from './stubs/plugin-sql';
+import { attachLanAuditRouting } from './routing';
+
+// The results are recorded by the router, as in the application.
+attachLanAuditRouting();
 
 function emit(event: string, data: Record<string, unknown>) {
   const listeners = (engineIPC as unknown as {
@@ -310,6 +314,26 @@ describe('archiving', () => {
     expect(raw.tlsInspections.map((x: any) => `${x.target}:${x.port}`).sort()).toEqual([`${SMB}:443`, `${WEB}:8443`].sort());
     // The single fields stay, for an older build reading this archive.
     expect(raw.smbEnum.target).toBe(WEB);
+  });
+
+  /*
+    The listeners lived in this page, so a TLS or segmentation check that
+    finished while the operator was on another page reached nothing: not the
+    screen when they came back, and not SAVE INTEL.
+  */
+  test('a TLS and a segmentation result that land while the page is closed are kept', async () => {
+    const first = renderPage();
+    first.unmount();
+
+    emit('deep_ssl_scan_completed', { target: WEB, port: 443, expired: true });
+    emit('vlan_scan_completed', { subnets_analyzed: 1, vlan_map: [], findings: [] });
+
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    const raw = stored[0].rawData;
+    expect(raw.tlsInspections.map((x: any) => `${x.target}:${x.port}`)).toEqual([`${WEB}:443`]);
+    expect(raw.segmentation?.subnets_analyzed).toBe(1);
   });
 
   test('a failed archive says nothing was stored', async () => {

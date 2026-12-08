@@ -56,7 +56,34 @@ export interface AuditResults {
 interface AuditResultsState extends AuditResults {
   save: (results: Partial<AuditResults>) => void;
   clear: () => void;
+  /*
+    The engine's inspection results, recorded where they land.
+
+    Every one of these was written only by listeners inside the LAN AUDIT page,
+    so a TLS or segmentation check that finished while the operator was on
+    another page was simply lost: not on screen when they came back, and not in
+    SAVE INTEL. The router now records each result here as it arrives, and the
+    page reads from here. Each takes the engine's payload as sent.
+  */
+  recordVulnScan: (d: any) => void;
+  recordSmb: (d: any) => void;
+  recordTls: (d: any) => void;
+  recordTlsError: (d: any) => void;
+  recordTrace: (d: any) => void;
+  recordVlan: (d: any) => void;
+  webExposureStarted: (d: any) => void;
+  webExposureFinding: (d: any) => void;
+  webExposureDone: (d: any) => void;
+  /** Returns false when the payload named no run, so the caller can say so instead. */
+  webExposureError: (d: any) => boolean;
+  /**
+   * The engine went away: web exposure runs still SCANNING end as ERROR with
+   * this message. Returns how many were cut short.
+   */
+  interruptWebExposure: (message: string) => number;
 }
+
+const weKey = (d: any) => `${d?.target}:${d?.port}`;
 
 const EMPTY: AuditResults = {
   webExposure: {}, vulnByTarget: {}, smbByTarget: {}, tlsByTarget: {}, traceByTarget: {}, smb: null, ssl: null, vuln: null, traceroute: null, vlan: null,
@@ -69,10 +96,107 @@ export function finishedWebExposure(runs: Record<string, WebExposureRun>): Recor
 
 export const useAuditResultsStore = create<AuditResultsState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       ...EMPTY,
       save: (results) => set(results),
       clear: () => set({ ...EMPTY }),
+
+      recordVulnScan: (d) => {
+        const target = String(d?.target ?? '').trim();
+        if (!target) return;
+        const findings = Array.isArray(d?.findings) ? d.findings : [];
+        // The whole payload, not just `findings`: which ports had a check, and
+        // the caveat that an empty result is not a clean bill of health.
+        set(s => ({
+          vulnByTarget: {
+            ...s.vulnByTarget,
+            [target]: {
+              findings,
+              ports_examined: Array.isArray(d?.ports_examined) ? d.ports_examined : undefined,
+              ports_without_a_check: Array.isArray(d?.ports_without_a_check) ? d.ports_without_a_check : undefined,
+              caveat: d?.caveat ? String(d.caveat) : undefined,
+              error: d?.error ? String(d.error) : undefined,
+              at: Date.now(),
+            },
+          },
+          // A scan that did not run is not shown as a finished one.
+          ...(d?.error ? {} : { vuln: { findings, owner: target } }),
+        }));
+      },
+
+      recordSmb: (d) => {
+        const target = String(d?.target ?? '').trim();
+        if (!target) return;
+        set(s => ({ smbByTarget: { ...s.smbByTarget, [target]: d }, smb: { findings: d, owner: target } }));
+      },
+
+      recordTls: (d) => {
+        const owner = typeof d?.target === 'string' ? d.target : undefined;
+        set(s => ({
+          // Keyed by host and port: one host can serve TLS on several.
+          ...(owner ? { tlsByTarget: { ...s.tlsByTarget, [`${owner}:${d?.port ?? ''}`]: d } } : {}),
+          ssl: { report: d, error: null, owner },
+        }));
+      },
+
+      recordTlsError: (d) => {
+        const owner = typeof d?.target === 'string' ? d.target : undefined;
+        set({ ssl: {
+          report: null,
+          error: typeof d?.message === 'string' ? d.message : 'The TLS inspection could not complete.',
+          owner,
+        } });
+      },
+
+      recordTrace: (d) => {
+        // `ok === false` is a trace that did not run; it is not a path.
+        const target = d?.target ? String(d.target) : null;
+        if (!target || d?.ok === false) return;
+        const hops = Array.isArray(d?.hops) ? d.hops : [];
+        const analysis = Array.isArray(d?.analysis) ? d.analysis : [];
+        set(s => ({
+          traceByTarget: { ...s.traceByTarget, [target]: { target, hops, analysis } },
+          traceroute: { hops, analysis, target, owner: target },
+        }));
+      },
+
+      recordVlan: (d) => set({ vlan: { report: d, error: null } }),
+
+      webExposureStarted: (d) => set(s => ({ webExposure: { ...s.webExposure, [weKey(d)]: {
+        target: String(d?.target), port: Number(d?.port), state: 'SCANNING', findings: [],
+      } } })),
+
+      webExposureFinding: (d) => set(s => {
+        const cur = s.webExposure[weKey(d)];
+        if (!cur) return {};
+        return { webExposure: { ...s.webExposure, [weKey(d)]: { ...cur, findings: [...cur.findings, d] } } };
+      }),
+
+      webExposureDone: (d) => set(s => ({ webExposure: { ...s.webExposure, [weKey(d)]: {
+        target: String(d?.target), port: Number(d?.port), state: 'DONE',
+        findings: Array.isArray(d?.findings) ? d.findings : [],
+        complete: d?.complete === true, caveat: d?.caveat ?? null, catch_all: !!d?.catch_all,
+        paths_attempted: d?.paths_attempted, paths_answered: d?.paths_answered,
+      } } })),
+
+      webExposureError: (d) => {
+        if (!d?.target || !d?.port) return false;
+        set(s => ({ webExposure: { ...s.webExposure, [weKey(d)]: {
+          target: String(d.target), port: Number(d.port), state: 'ERROR', findings: [],
+          message: String(d?.message ?? 'The check could not complete.'),
+        } } }));
+        return true;
+      },
+
+      interruptWebExposure: (message) => {
+        const runs = get().webExposure;
+        const cut = Object.entries(runs).filter(([, r]) => r?.state === 'SCANNING');
+        if (!cut.length) return 0;
+        const next = { ...runs };
+        for (const [k, r] of cut) next[k] = { ...r, state: 'ERROR', message };
+        set({ webExposure: next });
+        return cut.length;
+      },
     }),
     {
       name: 'lockon-audit-results',
