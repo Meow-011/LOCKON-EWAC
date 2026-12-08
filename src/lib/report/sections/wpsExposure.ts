@@ -7,9 +7,8 @@
  * before and after to confirm the document says exactly what it said.
  */
 import autoTable from 'jspdf-autotable';
-import { apsOf, ascii, dedupeApsByBssid, isWirelessReport } from '../archive';
+import { apsOf, ascii, dedupeApsByBssid, isWirelessReport, markPositionCell, positionCell } from '../archive';
 import { wpsLabel, wpsMeasured } from '../../apRisk';
-import { formatCoord } from '../../position';
 import { type Severity } from '../../riskEngine';
 import { SEVERITY_RGB } from '../../severityStyle';
 import { TABLE_MARGIN } from '../geometry';
@@ -99,7 +98,9 @@ export function renderWpsExposure(layout: PdfLayout, data: ReportData): void {
             wpsLabel(e.ap),
             ascii(e.ap.wps_version || 'n/r'),
             e.severity,
-            formatCoord(e.ap.latitude, e.ap.longitude),
+            // The telemetry table's presentation: radius under the coordinate,
+            // the flag where two positions fit, "no fix" for 0, 0.
+            positionCell(e.ap, { flag: true }),
           ]),
           theme: 'grid',
           headStyles: { fillColor: [30, 41, 59], textColor: 255, fontSize: 7.5 },
@@ -122,6 +123,7 @@ export function renderWpsExposure(layout: PdfLayout, data: ReportData): void {
               const level = data.cell.text[0] as Severity;
               if (SEVERITY_RGB[level]) data.cell.styles.textColor = SEVERITY_RGB[level];
             }
+            if (data.column.index === 8) markPositionCell(data);
             if (data.column.index === 5 && /unlocked/i.test(data.cell.text.join(' '))) {
               data.cell.styles.textColor = [220, 38, 38];
             }

@@ -277,3 +277,31 @@ test('a single-answer position prints the notes its estimator wrote', async () =
   assert.ok(text.includes('treat the position as approximate'), 'the solver note is missing');
   assert.ok(lines.some(l => l.text.startsWith('estimator notes:')), 'the telemetry row does not point to them');
 });
+
+// ── Positions in the rogue-AP and WPS tables ─────────────────────────────────
+
+test('the rogue-AP and WPS tables print a position the way the telemetry table does', async () => {
+  /*
+    Both printed `formatCoord` alone: no 95% radius, no AMBIGUOUS flag, and not
+    range-checked as a pair, so an absent column (0, 0) printed "0.00000,
+    0.00000" while the telemetry table said "no fix".
+  */
+  const rogue = { rogue_verdict: 'LIKELY', rogue_indicators: [{ code: 'ENC_MISMATCH', weight: 40, detail: 'd' }], rogue_score: 60 };
+  const wps = { wps_enabled: true, wps_locked: false, wps_scanned_at: '2026-12-08 10:00:00' };
+  const { lines } = await renderDocument([wifi([
+    { bssid: 'AA:BB:CC:DD:EE:01', ssid: 'ZERO', encryption: 'WPA2', latitude: 0, longitude: 0, ...rogue, ...wps },
+    { bssid: 'AA:BB:CC:DD:EE:02', ssid: 'TWO', encryption: 'WPA2', latitude: 13.75, longitude: 100.5,
+      location_error_m: 85, geometry_ambiguous: 1, location_mirror_lat: 13.7507, location_mirror_lon: 100.5004,
+      ...rogue, ...wps },
+  ])]);
+  assert.ok(!lines.some(l => l.text.includes('0.00000')), 'an absent position printed as 0, 0');
+
+  for (const heading of ['ROGUE AP / EVIL TWIN ASSESSMENT', 'WPS EXPOSURE']) {
+    const page = lines.find(l => l.text === heading)?.page;
+    assert.ok(page, `no ${heading} page`);
+    const onPage = lines.filter(l => l.page === page).map(l => l.text);
+    assert.ok(onPage.includes('no fix'), `${heading}: the 0, 0 row does not say no fix`);
+    assert.ok(onPage.includes('+/- 85 m'), `${heading}: no radius under the coordinate`);
+    assert.ok(onPage.includes('AMBIGUOUS'), `${heading}: the ambiguous row is not flagged`);
+  }
+});

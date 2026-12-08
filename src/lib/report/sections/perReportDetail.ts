@@ -7,9 +7,9 @@
  * before and after to confirm the document says exactly what it said.
  */
 import autoTable from 'jspdf-autotable';
-import { apsOf, ascii, hostsOf, isWirelessReport, summarisePositions } from '../archive';
+import { apsOf, ascii, hostsOf, isWirelessReport, positionCell, summarisePositions } from '../archive';
 import { defaultCredsOf, rogueVerdictOf, wpsObserved } from '../../apRisk';
-import { AMBIGUOUS_FLAG, apMirror, formatCoord, formatErrorRadius, formatLocationConfidence, formatMetres, isMirrorAmbiguous, locationMethodLabel, locationMethodNote, locationNotesOf } from '../../position';
+import { AMBIGUOUS_FLAG, apMirror, formatLocationConfidence, formatMetres, isMirrorAmbiguous, locationMethodLabel, locationMethodNote, locationNotesOf } from '../../position';
 import { coordinatePair } from '../../numbers';
 import { KEY_MANAGEMENT_SHORT, keyManagementOf, keyManagementSentence } from '../../keyManagement';
 import { SEVERITY_ORDER, type Severity } from '../../riskEngine';
@@ -92,9 +92,7 @@ export function renderPerReportDetail(layout: PdfLayout, data: ReportData): void
             if (ap.location_method) methodsSeen.add(String(ap.location_method));
             const positioned = coordinatePair(ap.latitude, ap.longitude) !== null;
             const ambiguous = positioned && isMirrorAmbiguous(ap);
-            const coordCell = positioned
-              ? `${formatCoord(ap.latitude, ap.longitude)}\n${formatErrorRadius(ap.location_error_m)}`
-              : 'no fix';
+            const coordCell = positionCell(ap);
             const methodCell = [
               ap.location_method
                 ? `${ascii(locationMethodLabel(ap.location_method))} / ${formatLocationConfidence(ap.location_confidence)}`
