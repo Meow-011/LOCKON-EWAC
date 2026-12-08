@@ -236,9 +236,6 @@ export function renderPositionQuality(layout: PdfLayout, data: ReportData): void
         of its own, because that is the part that differs and the part a reader
         has to see.
       */
-      const generatedMirrorOnly = ({ ap }: { ap: any }) =>
-        locationNotesOf(ap).length === 0;
-      const withOwnNotes = ambiguousEntries.filter(e => !generatedMirrorOnly(e));
       const mirrorCount = ambiguousEntries.length;
 
       if (mirrorCount > 0) {
@@ -264,29 +261,47 @@ export function renderPositionQuality(layout: PdfLayout, data: ReportData): void
           [254, 252, 232], [234, 179, 8], [161, 98, 7]
         );
       }
+    }
 
-      if (withOwnNotes.length > 0) {
-        posY = fit(posY, 16);
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(9.5);
-        doc.setTextColor(0, 0, 0);
-        doc.text(
-          ascii(`NOTES RECORDED BY THE ESTIMATOR (${withOwnNotes.length})`),
-          layout.left(), posY,
+    /*
+      The estimator's own notes, for every position that has them.
+
+      These were printed only inside the mirror-ambiguous branch, so a
+      single-answer position never had its notes in the PDF -- while the CSV,
+      the KML, the GeoJSON and the screen all carried them. Those are the notes
+      that change how a coordinate may be read: "a lower bound on its distance"
+      (the likelihood peak sat on the edge of the search area), "treat the
+      position as approximate" (the solver stopped before converging), "too
+      degenerate to solve". A reader of the document is the one person who
+      could not see them.
+    */
+    const withOwnNotes = positionAps.filter(({ ap }) => locationNotesOf(ap).length > 0);
+    if (withOwnNotes.length > 0) {
+      posY = fit(posY, 22);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(0, 0, 0);
+      doc.text(
+        ascii(`NOTES RECORDED BY THE ESTIMATOR (${withOwnNotes.length})`),
+        layout.left(), posY,
+      );
+      posY += 5;
+      posY = paragraph(
+        'The estimator\'s own warnings about individual positions, in its own words. They qualify the coordinate and its radius in the tables of this document and in every export.',
+        posY, { size: 8, color: [80, 80, 80], lead: 3.4 }
+      );
+      posY += 2;
+      for (const { ap } of withOwnNotes) {
+        posY = fit(posY, 12);
+        posY = paragraph(
+          ascii(`${ap.ssid || '<hidden>'}  (${ap.bssid || 'unknown BSSID'})`),
+          posY, { size: 8.5, bold: true, color: [0, 0, 0] }
         );
-        posY += 5;
-        for (const { ap } of withOwnNotes) {
-          posY = fit(posY, 12);
-          posY = paragraph(
-            ascii(`${ap.ssid || '<hidden>'}  (${ap.bssid || 'unknown BSSID'})`),
-            posY, { size: 8.5, bold: true, color: [0, 0, 0] }
-          );
-          // The estimator's own words, not the template this module generates.
-          for (const note of locationNotesOf(ap)) {
-            posY = paragraph(ascii(`- ${note}`), posY, { size: 8, color: [80, 80, 80], lead: 3.4 });
-          }
-          posY += 2;
+        // The estimator's own words, not the template this module generates.
+        for (const note of locationNotesOf(ap)) {
+          posY = paragraph(ascii(`- ${note}`), posY, { size: 8, color: [80, 80, 80], lead: 3.4 });
         }
+        posY += 2;
       }
     }
   }

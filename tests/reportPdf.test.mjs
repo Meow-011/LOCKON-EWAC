@@ -250,3 +250,30 @@ test('a long target name is cut to the page on the cover, the headings and the c
     assert.ok(lines.some(l => l.text.endsWith('...') && l.text.includes('NORTH CAMPUS')), 'the cut is not marked');
   }
 });
+
+// ── The estimator's own notes ────────────────────────────────────────────────
+
+/** Every drawn line, joined, for asserting on wrapped prose. */
+const textOf = lines => lines.map(l => l.text).join(' ').replace(/\s+/g, ' ');
+
+test('a single-answer position prints the notes its estimator wrote', async () => {
+  /*
+    The notes were printed only for mirror-ambiguous access points. "A lower
+    bound on its distance", "treat the position as approximate" and "too
+    degenerate to solve" reached the CSV, the KML, the GeoJSON and the screen,
+    and not the PDF, for every position with one answer.
+  */
+  const lowerBound = 'The likelihood peak still sits on the edge of the search area; the transmitter is probably well outside the surveyed region and this position is a lower bound on its distance.';
+  const approx = 'Solver stopped after 50 iterations without meeting the convergence tolerance; treat the position as approximate.';
+  const { lines } = await renderDocument([wifi([
+    { bssid: 'AA:BB:CC:DD:EE:01', ssid: 'EDGE', encryption: 'WPA2', latitude: 13.75, longitude: 100.5,
+      location_error_m: 60, geometry_ambiguous: 0, location_notes: JSON.stringify([lowerBound]) },
+    { bssid: 'AA:BB:CC:DD:EE:02', ssid: 'LOOSE', encryption: 'WPA2', latitude: 13.751, longitude: 100.501,
+      location_error_m: 40, geometry_ambiguous: 0, location_notes: [approx] },
+  ])]);
+  const text = textOf(lines);
+  assert.match(text, /NOTES RECORDED BY THE ESTIMATOR \(2\)/);
+  assert.ok(text.includes('lower bound on its distance'), 'the lower-bound note is missing');
+  assert.ok(text.includes('treat the position as approximate'), 'the solver note is missing');
+  assert.ok(lines.some(l => l.text.startsWith('estimator notes:')), 'the telemetry row does not point to them');
+});

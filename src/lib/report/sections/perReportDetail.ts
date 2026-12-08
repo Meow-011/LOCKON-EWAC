@@ -9,7 +9,7 @@
 import autoTable from 'jspdf-autotable';
 import { apsOf, ascii, hostsOf, isWirelessReport, summarisePositions } from '../archive';
 import { defaultCredsOf, rogueVerdictOf, wpsObserved } from '../../apRisk';
-import { AMBIGUOUS_FLAG, apMirror, formatCoord, formatErrorRadius, formatLocationConfidence, formatMetres, isMirrorAmbiguous, locationMethodLabel, locationMethodNote } from '../../position';
+import { AMBIGUOUS_FLAG, apMirror, formatCoord, formatErrorRadius, formatLocationConfidence, formatMetres, isMirrorAmbiguous, locationMethodLabel, locationMethodNote, locationNotesOf } from '../../position';
 import { coordinatePair } from '../../numbers';
 import { KEY_MANAGEMENT_SHORT, keyManagementOf, keyManagementSentence } from '../../keyManagement';
 import { SEVERITY_ORDER, type Severity } from '../../riskEngine';
@@ -102,6 +102,9 @@ export function renderPerReportDetail(layout: PdfLayout, data: ReportData): void
               ambiguous
                 ? `${AMBIGUOUS_FLAG}\n1 of 2 candidates, ${formatMetres(apMirror(ap)?.distanceM)} apart`
                 : '',
+              // The notes themselves are in POSITION QUALITY; a row that has
+              // them says so, so it cannot be read as an unqualified estimate.
+              locationNotesOf(ap).length > 0 ? 'estimator notes: see POSITION QUALITY' : '',
             ].filter(Boolean).join('\n');
             return [
               ascii(ap.bssid || 'unknown'),
