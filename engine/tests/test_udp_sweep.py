@@ -532,6 +532,61 @@ def test_a_malformed_reply_is_no_name_not_an_exception():
     assert mdns_host_name(looping[:40], "1.2.3.4") is None
 
 
+# -- Passive discovery names hosts the same way --------------------------------
+#
+# The passive analyzer took the first answer whose owner contained ".local" as
+# the host's name. In a DNS-SD reply that is a PTR whose owner is a service type,
+# so a Chromecast was listed as "_googlecast._tcp" and a printer as "_ipp._tcp".
+
+def _passive_hosts_from(dns_bytes, src_ip="192.168.1.40", src_mac="aa:bb:cc:00:00:40"):
+    """Feed one mDNS packet through PassiveAnalyzer's capture loop; return `discovered`."""
+    import scapy.all as scapy_all
+    from scapy.layers.l2 import Ether
+    from scapy.layers.inet import IP, UDP
+    from scapy.packet import Raw
+    from scanner.passive import PassiveAnalyzer
+
+    wire = bytes(Ether(src=src_mac, dst="01:00:5e:00:00:fb") / IP(src=src_ip, dst="224.0.0.251")
+                 / UDP(sport=5353, dport=5353) / Raw(dns_bytes))
+    pkt = Ether(wire)   # dissected, so the DNS layer is parsed as on the wire
+    p = PassiveAnalyzer(_FakeIPC())
+    original = scapy_all.sniff
+
+    def fake_sniff(prn=None, **_kw):
+        prn(pkt)
+        p.analyzing = False
+
+    scapy_all.sniff = fake_sniff
+    try:
+        p.analyzing = True
+        p._run_analysis()
+    finally:
+        scapy_all.sniff = original
+    return p.discovered
+
+
+def test_passive_mdns_does_not_name_a_host_after_a_service_type():
+    try:
+        import scapy.all  # noqa: F401
+    except ImportError:
+        return
+    ptr = _rr(b"\x0b_googlecast\x04_tcp\x05local\x00", 12, b"\x0aLiving-TV\xc0\x0c")
+    found = _passive_hosts_from(_reply([ptr], with_question=False))
+    names = [h.get("hostname") for h in found.values()]
+    assert not any(n and n.startswith("_") for n in names), found
+
+
+def test_passive_mdns_takes_the_name_from_the_senders_a_record():
+    try:
+        import scapy.all  # noqa: F401
+    except ImportError:
+        return
+    ptr = _rr(b"\x0b_googlecast\x04_tcp\x05local\x00", 12, b"\x0aLiving-TV\xc0\x0c")
+    a_rec = _rr(b"\x09Living-TV\x05local\x00", 1, _socket.inet_aton("192.168.1.40"))
+    found = _passive_hosts_from(_reply([ptr, a_rec], with_question=False))
+    assert found["192.168.1.40"]["hostname"] == "Living-TV", found
+
+
 # ── Passive discovery keeps the DHCP hostnames ─────────────────────────────
 
 def test_a_dhcp_request_from_0_0_0_0_still_names_the_host():

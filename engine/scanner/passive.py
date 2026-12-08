@@ -136,33 +136,14 @@ class PassiveAnalyzer:
                 except Exception:
                     pass
 
-            # ── mDNS: .local name announcements ──
+            # ── mDNS: the responder's own host name ──
             if pkt.haslayer(DNS) and pkt.haslayer(IP):
-                dns = pkt[DNS]
-                src_ip = pkt[IP].src
-
-                # Check for mDNS responses (answers)
-                if dns.qr == 1 and dns.ancount > 0:
-                    try:
-                        for i in range(dns.ancount):
-                            rr = dns.an[i]
-                            if hasattr(rr, 'rrname'):
-                                name = rr.rrname
-                                if isinstance(name, bytes):
-                                    name = name.decode('utf-8', errors='ignore')
-                                if '.local' in name.lower():
-                                    clean_name = name.rstrip('.').replace('.local', '')
-                                    src_mac = pkt[Ether].src if pkt.haslayer(Ether) else None
-                                    self._register_host(
-                                        ip=src_ip,
-                                        mac=src_mac,
-                                        hostname=clean_name,
-                                        source="mDNS",
-                                        detail=f"Announced: {name.rstrip('.')}",
-                                        timestamp=now,
-                                    )
-                    except Exception:
-                        pass
+                try:
+                    if pkt[DNS].qr == 1:
+                        self._mdns_reply(bytes(pkt[DNS]), pkt[IP].src,
+                                         pkt[Ether].src if pkt.haslayer(Ether) else None, now)
+                except Exception:
+                    pass
 
         # Sniff in short slices so stop() is honoured promptly on a quiet link
         deadline = (time.time() + duration) if duration else None
@@ -193,6 +174,27 @@ class PassiveAnalyzer:
                     "message": f"Passive analysis failed: {str(e)[:200]}"
                 })
                 return
+
+    def _mdns_reply(self, dns_bytes, src_ip, mac, timestamp):
+        """Register the sender of an mDNS reply, named as the active sweep names it.
+
+        This took the first answer whose owner contained ".local" as the host's
+        name. In a DNS-SD reply that is a PTR whose owner is a service type, so a
+        Chromecast was listed as "_googlecast._tcp" and a printer as "_ipp._tcp".
+        `mdns_host_name` reads the A record for the sender, else an SRV target,
+        and returns None when the reply names only services -- then the host is
+        still recorded as seen, without a name.
+        """
+        from scanner.lan_discovery import mdns_host_name
+        name = mdns_host_name(dns_bytes, src_ip)
+        self._register_host(
+            ip=src_ip,
+            mac=mac,
+            hostname=name,
+            source="mDNS",
+            detail=f"Announced: {name}.local" if name else "Answered mDNS (services only, no host name)",
+            timestamp=timestamp,
+        )
 
     def _dhcp_hostname(self, hostname, src_ip, requested_addr, ciaddr, mac, timestamp):
         """Attribute a DHCP hostname (option 12) to an address.
