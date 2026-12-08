@@ -14,7 +14,7 @@ import { SEVERITY_RGB } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
 import { keyFindingLines } from '../keyFindings';
 import type { ReportData } from '../assemble';
-import type { PdfLayout } from '../layout';
+import { truncateToWidth, type PdfLayout } from '../layout';
 
 export interface ExecutiveSummaryOptions {
   /** The document's own identifier, as the cover prints it. */
@@ -54,7 +54,7 @@ export function renderExecutiveSummary(
       doc.setTextColor(50, 50, 50);
       const execText = isMulti
         ? `This document serves as a Comprehensive Intelligence Report, consolidating data from ${reportsArray.length} independent reconnaissance operations conducted by the LOCKON Early Warning And Control (EWAC) system. The primary objective of these automated sweeps was to passively and actively map the external and internal attack surfaces, identify misconfigurations, and highlight critical vulnerabilities across multiple operational domains.\n\nThe findings detailed below are intended for authorized security personnel to facilitate immediate risk assessment, patch management, and infrastructure hardening. Data within this report must be handled in accordance with strict confidentiality protocols.`
-        : `This Tactical Intelligence Report details the findings of an automated ${isWirelessReport(reportsArray[0]) ? 'wireless network reconnaissance (WLAN)' : 'local network intrusion sweep (LAN)'} executed by the LOCKON Early Warning And Control (EWAC) system against the designated target: ${reportsArray[0].targetName}.\n\nThe objective of this operation was to assess the security posture of the target environment, identify exposed assets, and detect potential vulnerabilities. The telemetry and analysis provided below are intended for authorized personnel to guide immediate remediation efforts.`;
+        : `This Tactical Intelligence Report details the findings of an automated ${isWirelessReport(reportsArray[0]) ? 'wireless network reconnaissance (WLAN)' : 'local network intrusion sweep (LAN)'} executed by the LOCKON Early Warning And Control (EWAC) system against the designated target: ${ascii(reportsArray[0].targetName)}.\n\nThe objective of this operation was to assess the security posture of the target environment, identify exposed assets, and detect potential vulnerabilities. The telemetry and analysis provided below are intended for authorized personnel to guide immediate remediation efforts.`;
       const splitText = doc.splitTextToSize(execText, 180);
       let currentY = 40;
       doc.text(splitText, 14, currentY);
@@ -104,8 +104,10 @@ export function renderExecutiveSummary(
 
       // ── Simulated-data statement, in the summary a manager actually reads ──
       if (anySimulated) {
-        const simNames = simulatedReports.map(r => r.targetName).join(', ');
-        const fieldNames = fieldReports.map(r => r.targetName).join(', ');
+        // Through `ascii()`: one character outside the font's set made jsPDF
+        // re-encode the whole sentence as UTF-16, not just the name.
+        const simNames = simulatedReports.map(r => ascii(r.targetName)).join(', ');
+        const fieldNames = fieldReports.map(r => ascii(r.targetName)).join(', ');
         const simSentence = allSimulated
           ? `DATA PROVENANCE - SIMULATED: ${isMulti ? 'All ' + reportsArray.length + ' operations in this report' : 'This operation'} (${simNames}) ${isMulti ? 'were' : 'was'} produced by the LOCKON hardware simulator, not by a live radio or a live network interface. The findings below are NOT field-verified: they demonstrate what the toolchain reports, and must not be cited as evidence that the named targets are exposed. Re-run against live hardware before any remediation decision is taken on this basis.`
           : `DATA PROVENANCE - MIXED: ${simulatedReports.length} of the ${reportsArray.length} operations consolidated here came from the LOCKON hardware simulator and are NOT field-verified - namely: ${simNames}. The remaining ${fieldReports.length} operation(s) were captured from live hardware: ${fieldNames}. Findings attributed to the simulated operations must not be cited as evidence of real-world exposure.`;
@@ -156,21 +158,30 @@ export function renderExecutiveSummary(
         doc.setTextColor(50, 50, 50);
         reportsArray.forEach((r, idx) => {
           currentY = fit(currentY, 6);
-          const label = `[${idx + 1}] ${r.targetName} (${isWirelessReport(r) ? 'WLAN' : 'LAN'})`;
+          const tag = r.simulated ? '[SIMULATED - NOT FIELD-VERIFIED]' : '[FIELD DATA]';
+          doc.setFont('helvetica', 'bold');
           doc.setFontSize(10);
+          const tagWidth = doc.getTextWidth(tag);
           doc.setTextColor(50, 50, 50);
           doc.setFont('helvetica', 'normal');
+          // The name is cut, not the provenance tag after it: the tag is the
+          // part of this line a reader must not lose.
+          const suffix = ` (${isWirelessReport(r) ? 'WLAN' : 'LAN'})`;
+          const name = truncateToWidth(
+            doc, `[${idx + 1}] ${ascii(r.targetName)}`,
+            geometry(doc).right - 18 - tagWidth - 3 - doc.getTextWidth(suffix),
+          );
+          const label = `${name}${suffix}`;
           doc.text(label, 18, currentY);
 
           const tagX = 18 + doc.getTextWidth(label) + 3;
           doc.setFont('helvetica', 'bold');
           if (r.simulated) {
             doc.setTextColor(161, 98, 7);
-            doc.text('[SIMULATED - NOT FIELD-VERIFIED]', tagX, currentY);
           } else {
             doc.setTextColor(13, 148, 136);
-            doc.text('[FIELD DATA]', tagX, currentY);
           }
+          doc.text(tag, tagX, currentY);
           currentY += 5;
         });
         doc.setFont('helvetica', 'normal');

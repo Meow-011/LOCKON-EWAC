@@ -14,6 +14,8 @@
 import type jsPDF from 'jspdf';
 
 import { ascii } from '../archive';
+import { MARGIN_X } from '../geometry';
+import { truncateToWidth } from '../layout';
 import type { ReportData } from '../assemble';
 
 export interface CoverPageOptions {
@@ -144,6 +146,8 @@ export async function renderCoverPage(
       const PANEL_X = 26;
       const PANEL_LABEL_X = 26;
       const PANEL_VALUE_X = 60;
+      /** The right margin, which nothing on the panel may cross. */
+      const COVER_RIGHT = 210 - MARGIN_X;
       let panelY = coverOnArt ? 214 : 135;
       const LABEL: [number, number, number] = coverOnArt ? [100, 116, 139] : [156, 163, 175];
       const VALUE: [number, number, number] = coverOnArt ? [15, 23, 42] : [255, 255, 255];
@@ -167,7 +171,19 @@ export async function renderCoverPage(
       if (isMulti) {
         doc.text(`${reportsArray.length} NETWORKS CONSOLIDATED`, PANEL_LABEL_X, panelY);
       } else {
-        doc.text(reportsArray[0].targetName.toUpperCase(), PANEL_LABEL_X, panelY);
+        /*
+          Transliterated and cut to the panel, like every other free text here.
+
+          It was printed as typed. jsPDF's built-in fonts are WinAnsi, and one
+          character outside that set -- a Thai name, say -- makes it re-encode the
+          whole string as UTF-16, so "TARGET: <Thai>" came out as "\0T\0A\0R...".
+          The document carries no font that can draw Thai, so `ascii()` gives the
+          same `?` an SSID gets. And a long name ran off the cover.
+        */
+        doc.text(
+          truncateToWidth(doc, ascii(reportsArray[0].targetName).toUpperCase(), COVER_RIGHT - PANEL_LABEL_X),
+          PANEL_LABEL_X, panelY,
+        );
       }
       panelY += 11;
 

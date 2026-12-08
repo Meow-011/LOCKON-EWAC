@@ -16,7 +16,7 @@ import { SEVERITY_ORDER, type Severity } from '../../riskEngine';
 import { SEVERITY_RGB } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
 import type { ReportData } from '../assemble';
-import type { PdfLayout } from '../layout';
+import { truncateToWidth, type PdfLayout } from '../layout';
 
 export function renderPerReportDetail(layout: PdfLayout, data: ReportData): void {
   const { doc, tocEntries, paragraph } = layout;
@@ -46,15 +46,18 @@ export function renderPerReportDetail(layout: PdfLayout, data: ReportData): void
         if (isWifi) doc.addPage('a4', 'landscape'); else doc.addPage();
         const telemetryGeo = geometry(doc);
 
+        // Through `ascii()` and cut to the column: a Thai name made jsPDF
+        // re-encode the whole heading as UTF-16, and the contents row with it.
+        const targetLabel = ascii(r.targetName).toUpperCase();
         tocEntries.push({
-          title: `TELEMETRY: ${r.targetName.toUpperCase()}${r.simulated ? ' [SIMULATED]' : ''}`,
+          title: `TELEMETRY: ${targetLabel}${r.simulated ? ' [SIMULATED]' : ''}`,
           page: (doc as any).internal.getNumberOfPages(),
         });
 
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(16);
         doc.setTextColor(0, 0, 0);
-        doc.text(`TELEMETRY: ${r.targetName.toUpperCase()}`, telemetryGeo.left, 25);
+        doc.text(truncateToWidth(doc, `TELEMETRY: ${targetLabel}`, telemetryGeo.contentWidth), telemetryGeo.left, 25);
 
         if (r.simulated) {
           doc.setFont('helvetica', 'bold');

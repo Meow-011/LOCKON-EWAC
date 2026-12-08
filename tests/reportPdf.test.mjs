@@ -29,6 +29,14 @@ import {
   keyFindingLines,
   renderCoverPage,
   renderExecutiveSummary,
+  renderSurveyCoverage,
+  renderRogueAssessment,
+  renderWpsExposure,
+  renderPositionQuality,
+  renderPerReportDetail,
+  renderMethodAppendix,
+  renderPageFooter,
+  renderTableOfContents,
 } from '../.test-build/reportPdf.mjs';
 
 beforeEach(() => migrationFiles.reset?.());
@@ -76,6 +84,51 @@ const lan = (rawData, over = {}) => ({
   rawData: { hosts: [], ...rawData }, ...over,
 });
 const NO_BASELINE = { baselineId: null, baselineDelta: null };
+
+/** No survey figure: the shape `captureSurveyMap` returns when it has none. */
+const NO_FIGURE = {
+  image: null, width: 0, height: 0, plotted: 0, ambiguous: 0, ringsOmitted: 0, hasRoute: false,
+  routeSpanM: 0, routeFixes: 0, basemap: 'offline-grid', counts: {}, unresolved: 0, mirrorsDrawn: 0,
+  route: { tracks: 0, moving: 0, stationary: 0, maxSpanM: 0, fixes: 0, breaks: 0, untimedMoving: 0 },
+  reason: 'no figure in this test',
+};
+
+/**
+ * The document in the order `useArchiveExports` draws it, minus the integrity
+ * stamp and the save. Returns every line drawn.
+ */
+async function renderDocument(reports, { surveyMap = NO_FIGURE } = {}) {
+  const data = await assembleReportData(reports, NO_BASELINE);
+  const doc = new jsPDF();
+  const lines = record(doc);
+  const reportIdStr = reports.length > 1 ? 'MULTI-TEST' : reports[0].id;
+  await renderCoverPage({ doc, data, reportIdStr });
+  doc.addPage();
+  const tocPageNum = doc.internal.getNumberOfPages();
+  const layout = createLayout(doc);
+  renderExecutiveSummary(layout, data, { reportIdStr });
+  renderSurveyCoverage(layout, data, { surveyMap });
+  renderRogueAssessment(layout, data);
+  renderWpsExposure(layout, data);
+  renderPositionQuality(layout, data);
+  renderPerReportDetail(layout, data);
+  renderMethodAppendix(layout, data);
+  renderPageFooter(layout, data, { reportIdStr });
+  renderTableOfContents(layout, data, { tocPageNum, reportIdStr });
+  return { data, doc, lines, layout };
+}
+
+/**
+ * Characters jsPDF's built-in fonts can encode: WinAnsi. One character outside
+ * it makes jsPDF re-encode the whole string as UTF-16.
+ */
+const WINANSI_EXTRA = new Set([0x152, 0x153, 0x160, 0x161, 0x178, 0x17d, 0x17e, 0x192, 0x2c6, 0x2dc,
+  0x2013, 0x2014, 0x2018, 0x2019, 0x201a, 0x201c, 0x201d, 0x201e, 0x2020, 0x2021, 0x2022, 0x2026,
+  0x2030, 0x2039, 0x203a, 0x20ac, 0x2122]);
+const encodable = s => [...s].every(ch => {
+  const c = ch.codePointAt(0);
+  return c === 9 || (c >= 0x20 && c <= 0x7e) || (c >= 0xa0 && c <= 0xff) || WINANSI_EXTRA.has(c);
+});
 
 async function summaryOf(reports) {
   const data = await assembleReportData(reports, NO_BASELINE);
@@ -160,4 +213,40 @@ test('no line of the executive summary runs past the right margin', async () => 
   const box = keyBox(lines);
   assert.ok(box?.some(l => /WPS/.test(l.text)), 'the WPS line is not in the box');
   assert.deepEqual(overrun(lines).map(l => `${l.text} -> ${l.right.toFixed(1)} mm`), []);
+});
+
+// ── A target name the font cannot draw ───────────────────────────────────────
+
+const THAI = 'สำนักงานใหญ่';
+
+test('a Thai target name never reaches the page as text the font cannot encode', async () => {
+  /*
+    The cover, the summary, the telemetry heading and the contents row printed
+    the name as typed. jsPDF's fonts are WinAnsi, and one character outside it
+    makes jsPDF re-encode the *whole string* as UTF-16 -- verified:
+    "TARGET: <Thai>" came out as "\0T\0A\0R...". The document has no font that
+    can draw Thai, so the name goes through `ascii()` like an SSID does.
+  */
+  for (const reports of [
+    [wifi([], { targetName: `TARGET ${THAI}` })],
+    [wifi([], { targetName: `TARGET ${THAI}`, simulated: true }), lan({}, { targetName: `LAN ${THAI}` })],
+  ]) {
+    const { doc, lines } = await renderDocument(reports);
+    const bad = lines.filter(l => !encodable(l.text)).map(l => `page ${l.page}: ${l.text}`);
+    assert.deepEqual(bad, [], 'text the font cannot encode was drawn');
+    // And the symptom itself: no string in the file was re-encoded as UTF-16.
+    assert.ok(!/\0T\0A\0R\0G\0E\0T/.test(doc.output()), 'the target name was written as UTF-16');
+  }
+});
+
+test('a long target name is cut to the page on the cover, the headings and the contents', async () => {
+  const long = `NORTH CAMPUS BUILDING ${'WING '.repeat(30)}END`;
+  for (const reports of [
+    [wifi([], { targetName: long })],
+    [wifi([], { targetName: long }), lan({}, { targetName: long, simulated: true })],
+  ]) {
+    const { lines } = await renderDocument(reports);
+    assert.deepEqual(overrun(lines).map(l => `page ${l.page}: ${l.text.slice(0, 50)}... -> ${l.right.toFixed(1)} mm`), []);
+    assert.ok(lines.some(l => l.text.endsWith('...') && l.text.includes('NORTH CAMPUS')), 'the cut is not marked');
+  }
 });

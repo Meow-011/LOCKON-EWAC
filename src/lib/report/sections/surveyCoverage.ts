@@ -14,7 +14,7 @@ import { SEVERITY_LEVELS, severityRgb } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
 import { describeRoute, type SurveyMapResult } from '../surveyMap';
 import type { ReportData } from '../assemble';
-import type { PdfLayout } from '../layout';
+import { truncateToWidth, type PdfLayout } from '../layout';
 
 export interface SurveyCoverageOptions {
   /**
@@ -59,7 +59,7 @@ export function renderSurveyCoverage(
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(10.5);
           doc.setTextColor(30, 41, 59);
-          doc.text(ascii(`OPERATION: ${section.report.targetName.toUpperCase()}`), 14, covY);
+          doc.text(truncateToWidth(doc, ascii(`OPERATION: ${section.report.targetName}`).toUpperCase(), layout.right() - 14), 14, covY);
           covY += 6;
 
           if (section.error) {

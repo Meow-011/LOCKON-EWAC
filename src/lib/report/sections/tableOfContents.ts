@@ -8,7 +8,8 @@
  */
 import { geometry } from '../geometry';
 import type { ReportData } from '../assemble';
-import type { PdfLayout } from '../layout';
+import { truncateToWidth, type PdfLayout } from '../layout';
+import { ascii } from '../archive';
 
 export interface TableOfContentsOptions {
   /** The page reserved for the contents back on section 2. */
@@ -59,13 +60,19 @@ export function renderTableOfContents(
       let tocOverflow = 0;
       tocEntries.forEach((entry, idx) => {
         if (tocY > 268) { tocOverflow += 1; return; }
-        const itemStr = `[${(idx + 1).toString().padStart(2, '0')}] ${entry.title}`;
+        const pageStr = entry.page.toString().padStart(2, '0');
+        // Cut to leave the page number its own room: a long operation name ran
+        // through it, and on to the edge of the paper.
+        const itemStr = truncateToWidth(
+          doc, ascii(`[${(idx + 1).toString().padStart(2, '0')}] ${entry.title}`),
+          tocGeo.contentWidth - doc.getTextWidth(pageStr) - 8,
+        );
 
         // Make TOC text a deeper, professional blue for readability on white background
         doc.setTextColor(37, 99, 235); // blue-600
         doc.text(itemStr, tocGeo.left, tocY);
         doc.setTextColor(50, 50, 50);
-        doc.text(entry.page.toString().padStart(2, '0'), tocGeo.right, tocY, { align: 'right' });
+        doc.text(pageStr, tocGeo.right, tocY, { align: 'right' });
 
         doc.setDrawColor(200, 200, 200);
         doc.setLineWidth(0.1);
