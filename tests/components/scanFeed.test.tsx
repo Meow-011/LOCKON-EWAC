@@ -145,6 +145,37 @@ describe('what a row states', () => {
   });
 });
 
+/*
+  "Last seen" has two writers. The engine stamps a live sighting with its own
+  local clock, ISO with a `T` and no zone; a replay reads the database, where
+  SQLite wrote UTC with a space and no zone. Both went through `new Date()`, so
+  every replayed radio was "seen" the machine's offset ago: 7h in Bangkok.
+*/
+describe('how long ago a radio was seen', () => {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const twoMinutesAgo = () => new Date(Date.now() - 120_000);
+  let tz: string | undefined;
+  beforeEach(() => { tz = process.env.TZ; process.env.TZ = 'Asia/Bangkok'; });
+  const restore = () => { process.env.TZ = tz; };
+
+  test('a replayed sighting, stored in UTC, is not off by the machine\'s offset', () => {
+    try {
+      const sqlite = twoMinutesAgo().toISOString().slice(0, 19).replace('T', ' ');
+      mount([AP({ last_seen: sqlite, first_seen: sqlite })], { expanded: true });
+      expect(screen.getByText('2m ago')).toBeTruthy();
+    } finally { restore(); }
+  });
+
+  test('a live sighting, stamped in the engine\'s local time, still reads right', () => {
+    try {
+      const d = twoMinutesAgo();
+      const local = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.123456`;
+      mount([AP({ last_seen: local, first_seen: local })], { expanded: true });
+      expect(screen.getByText('2m ago')).toBeTruthy();
+    } finally { restore(); }
+  });
+});
+
 describe('the other two flag filters', () => {
   test('WPS and EVIL TWIN filter on the observation, not on a verdict', () => {
     /*

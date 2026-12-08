@@ -431,10 +431,44 @@ describe('the scan history', () => {
     expect(sent.find(s => s.cmd === 'start_intrusion')!.args.subnets).toBeUndefined();
   });
 
+  test('a session\'s start is the stored UTC instant in local time', async () => {
+    // SQLite writes "2026-12-01 10:00:00" for 10:00 UTC; read as local it was
+    // listed at 10:00 in Bangkok, seven hours early.
+    const tz = process.env.TZ;
+    process.env.TZ = 'Asia/Bangkok';
+    try {
+      renderPage([{ ...SESSIONS[0], started_at: '2026-12-01 10:00:00' }]);
+      await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+      expect(await screen.findByText('2026-12-01 17:00')).toBeTruthy();
+    } finally {
+      process.env.TZ = tz;
+    }
+  });
+
   test('with nothing recorded it offers a sweep instead', async () => {
     renderPage([]);
     await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
     expect(await screen.findByText(/Archive Empty/i)).toBeTruthy();
+  });
+});
+
+describe('the sighting history', () => {
+  test('each sighting is the stored UTC instant in local time', async () => {
+    const tz = process.env.TZ;
+    process.env.TZ = 'Asia/Bangkok';
+    try {
+      useIntrusionStore.setState({ hosts: { [WEB]: { ...host(WEB, [[80, 'http']]), mac: 'AA:BB:CC:DD:EE:01' } } });
+      whenSql({ match: 'JOIN scan_sessions s ON h.session_id', rows: [
+        { session_id: 'S-OLD', ip: WEB, os: 'Linux', discovered_at: '2026-12-01 10:00:00', started_at: '2026-12-01 09:59:00', subnet: '10.0.0.0/24' },
+      ] });
+      whenSql({ match: 'GROUP BY h.ip', rows: [{ ip: WEB, first: '2026-12-01 10:00:00', last: '2026-12-01 10:00:00', sightings: 1 }] });
+      renderPage();
+      await openHost(WEB);
+      // 10:00 UTC is 17:00 in Bangkok.
+      expect(await screen.findByText('2026-12-01 17:00')).toBeTruthy();
+    } finally {
+      process.env.TZ = tz;
+    }
   });
 });
 

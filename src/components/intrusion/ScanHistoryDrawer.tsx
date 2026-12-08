@@ -9,6 +9,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { ConfirmModal } from '../common/ConfirmModal';
 import { getSessions, getSessionHosts, deleteSession, deleteAllSessions, type ScanSession } from '../../lib/intrusionDB';
 import type { ScanMode } from './SweepConfigModal';
+import { showDbTime } from '../../lib/time';
 
 export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSweep, onRescan }: {
   open: boolean;
@@ -152,7 +153,8 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
                       <div className="cursor-pointer" onClick={() => toggleSession(session)}>
                         <div className="text-sm font-mono text-white">{session.host_count} nodes</div>
                         <div className="text-[10px] font-mono text-gray-600 mt-1">
-                          {new Date(session.started_at).toLocaleString()}
+                          {/* SQLite's UTC stamp, in local time; `new Date()` read it as local. */}
+                          {showDbTime(session.started_at)}
                         </div>
                       </div>
                       <div className="flex flex-col items-end gap-1">

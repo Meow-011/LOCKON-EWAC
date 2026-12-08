@@ -10,6 +10,7 @@ import { rssiToDistanceM } from '../../lib/localization';
 import { signalBars, signalTextClass } from '../../lib/signalStyle';
 import { isHighRiskAp } from '../../lib/apRisk';
 import { finiteNumber } from '../../lib/numbers';
+import { parseDbTime } from '../../lib/time';
 
 /*
   The bands live in `src/lib/signalStyle.ts`. They used to be defined here and in
@@ -65,10 +66,22 @@ function sameBssid(a?: string | null, b?: string | null): boolean {
   return ca.length === 12 && ca === clean(b);
 }
 
+/**
+ * A first/last-seen stamp as an instant. There are two writers: the engine
+ * stamps a live sighting with its local clock as ISO with a `T` and no zone,
+ * which `new Date()` reads correctly as local; a replay reads the database,
+ * where SQLite wrote UTC with a space and no zone, which only `parseDbTime`
+ * reads correctly. The separator tells them apart.
+ */
+function seenAt(stamp: string): number {
+  if (/^\d{4}-\d{2}-\d{2} \d/.test(stamp.trim())) return parseDbTime(stamp)?.getTime() ?? NaN;
+  return new Date(stamp).getTime();
+}
+
 /** Compact "how long ago", for the first/last-seen column. */
 function ago(iso?: string): string {
   if (!iso) return '—';
-  const then = new Date(iso).getTime();
+  const then = seenAt(iso);
   if (Number.isNaN(then)) return '—';
   const secs = Math.max(0, Math.round((Date.now() - then) / 1000));
   if (secs < 60) return `${secs}s`;

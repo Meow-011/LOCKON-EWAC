@@ -163,6 +163,25 @@ describe('the antenna benchmark', () => {
     expect(insert.args.slice(0, 6)).toEqual(['Stock antenna', 'Wi-Fi', 4, 1, 1, 0]);
   });
 
+  test('the history dates a run by the stored UTC instant, in local time', async () => {
+    // 20:00 UTC on the 8th is 03:00 on the 9th in Bangkok. Read as local,
+    // SQLite's zone-less stamp printed the 8th.
+    const tz = process.env.TZ;
+    process.env.TZ = 'Asia/Bangkok';
+    try {
+      whenSql({ match: 'FROM antenna_benchmarks', rows: [{
+        id: 7, label: 'Yagi', interface_name: 'Wi-Fi 2', total_aps: 9, aps_2g: 5, aps_5g: 4, aps_6g: 0,
+        min_rssi: -82, max_rssi: -40, avg_rssi: -61, band_excellent: 1, band_good: 3, band_fair: 3, band_weak: 2,
+        scan_duration_ms: 12000, notes: null, created_at: '2026-12-08 20:00:00',
+      }] });
+      renderPage();
+      await userEvent.click(await screen.findByRole('button', { name: /VIEW HISTORY \(1\)/i }));
+      expect(await screen.findByText('09 Dec 26')).toBeTruthy();
+    } finally {
+      process.env.TZ = tz;
+    }
+  });
+
   test('a failure clears the run and says why', async () => {
     renderPage();
     await userEvent.click(await screen.findByRole('button', { name: /RUN BENCHMARK/i }));
