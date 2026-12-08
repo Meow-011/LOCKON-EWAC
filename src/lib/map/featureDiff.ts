@@ -21,12 +21,13 @@
  * that source for good, because a diff against duplicated ids is undefined.
  */
 import type { GeoJSONSourceDiff } from 'maplibre-gl';
+import type { Feature as GeoFeature, FeatureCollection } from 'geojson';
 
-type Feature = GeoJSON.Feature;
+type Feature = GeoFeature;
 type Id = string | number;
 
 export type SourcePlan =
-  | { kind: 'full'; data: GeoJSON.FeatureCollection }
+  | { kind: 'full'; data: FeatureCollection }
   | { kind: 'diff'; diff: GeoJSONSourceDiff; changed: number }
   | { kind: 'none' };
 
@@ -64,7 +65,7 @@ export function featureSignature(f: Feature): string {
   return `${geometry}|${JSON.stringify(f.properties ?? null)}`;
 }
 
-const collection = (features: Feature[]): GeoJSON.FeatureCollection =>
+const collection = (features: Feature[]): FeatureCollection =>
   ({ type: 'FeatureCollection', features });
 
 export class FeatureLedger {

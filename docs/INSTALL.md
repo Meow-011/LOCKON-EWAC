@@ -29,7 +29,7 @@ Get-FileHash .\lockon-ewac-setup.exe -Algorithm SHA256
 
 | Release | Size | SHA-256 |
 |---|---|---|
-| v2.0.0 | — | Not yet released. The digest is added here with the release. |
+| v2.0.0 | 81,897,949 bytes (78.1 MiB) | `fb6668b07ad79c6379aff2c62febbe63d3bfdde42b355362a6fec3426a7d5226` |
 | v1.0.0 | 119,685,790 bytes (114.1 MiB) | `7527db67af61fca95726e2db8258b1de0d5177c1ae836c1963657fc4d2fc6a78` |
 
 If it does not match, do not run it. v1.0.0 is listed only so a copy already
@@ -43,9 +43,9 @@ above identifies the inputs rather than the moment the build ran.
 
 ### Why the binary is not in the git repository
 
-It is 114.1 MiB and GitHub refuses any single file over 100 MiB, so committing it
-is not a choice that was weighed and rejected — the push is blocked outright. The
-second reason outlives the first: git keeps every version of every file for ever,
+v1.0.0 was 114.1 MiB, over the 100 MiB GitHub accepts for a single file, so
+committing it was not even possible. v2.0.0 is 78.1 MiB and would fit, but the
+reason that matters never depended on the size: git keeps every version of every file for ever,
 and an installer that is rebuilt for each release would add its whole size to the
 clone every time, permanently. A release asset is downloaded by the people who want
 it and costs nothing to everybody who clones to read the source.

@@ -1,15 +1,15 @@
 # Exact pins for builds and CI. Generated from requirements.txt in a clean venv
-# (Python 3.12, Windows x64) on 2026-11-29. Regenerate as described there.
+# (Python 3.12, Windows x64) on 2026-12-08. Regenerate as described there.
 annotated-types==0.8.0
-bcrypt==5.0.0
+bcrypt==5.1.0
 cffi==2.1.1
 cloudpickle==3.1.3
 comtypes==1.5.0
-cryptography==50.0.2
+cryptography==51.0.1
 invoke==3.0.3
 IPy==1.2
 joblib==1.6.0
-narwhals==2.29.0
+narwhals==2.30.0
 numpy==2.5.5
 paramiko==5.1.0
 pycparser==3.12
