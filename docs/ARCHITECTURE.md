@@ -176,7 +176,7 @@ LOCKON-EWAC/
 ├── tests/                        # 25 frontend suites (642 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 22 files, 226 tests: vitest + jsdom against real components
+│   └── components/               # 22 files, 227 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses
@@ -199,6 +199,7 @@ LOCKON-EWAC/
 │   ├── check-cleartext-urls.mjs  # No third-party host over plain HTTP in anything exported
 │   ├── check-kmz-assets.mjs      # Every icon the KML names is packed and on disk
 │   ├── check-basemap-runtime.mjs # Blocks the tile hosts and reads the archive from disk
+│   ├── check-map-onscreen.mjs    # The offline basemap and a 10,000-AP map, measured on screen
 │   ├── refresh-fonts.mjs         # Re-fetches the self-hosted woff2 (needs a network)
 │   ├── fetch-basemap-glyphs.mjs  # Map label glyphs; fontstacks read from the theme
 │   ├── make-kml-icons.py         # Draws the two placemark pins, so none are borrowed
