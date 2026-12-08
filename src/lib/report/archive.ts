@@ -39,10 +39,25 @@ export function errText(err: unknown): string {
 }
 
 /**
+ * The Thai characters the bundled font draws: U+0E01-U+0E3A and U+0E3F-U+0E5B,
+ * every assigned code point in the block. A regex character-class body.
+ *
+ * Here rather than in `thaiFont.ts` so that formatting a value does not pull
+ * the font files into everything that imports this module.
+ */
+export const THAI_CHARS = '\u0E01-\u0E3A\u0E3F-\u0E5B';
+const NOT_PRINTABLE = new RegExp(`[^\\t\\n\\x20-\\x7e${THAI_CHARS}]`, 'g');
+
+/**
  * jsPDF's standard fonts are WinAnsi-encoded, so anything outside that set is
  * silently dropped or mangled in the output. Every string that reaches the
  * document goes through here, which also means field-captured data (an SSID
  * with a smart quote, a CVE description with an em dash) cannot corrupt a page.
+ *
+ * Thai is kept: the document draws any string containing it in the bundled
+ * Thai font (`thaiFont.ts`). Every other script -- Cyrillic, CJK, accented
+ * Latin -- still becomes "?", one per code unit, because no font in the
+ * document can draw it.
  */
 export function ascii(value: unknown): string {
   const s = value === null || value === undefined ? '' : String(value);
@@ -54,7 +69,7 @@ export function ascii(value: unknown): string {
     .replace(/…/g, '...')
     .replace(/[   ]/g, ' ')
     .replace(/→/g, '->')
-    .replace(/[^\t\n\x20-\x7e]/g, '?');
+    .replace(NOT_PRINTABLE, '?');
 }
 
 // csvCell / csvRow moved to src/lib/csv.ts so they can be tested: they also

@@ -16,6 +16,7 @@ import { kmz, assetBytes } from '../../lib/report/kmz';
 import kmlCircleIcon from '../../assets/kml/placemark-circle.png';
 import kmlDiamondIcon from '../../assets/kml/mirror-diamond.png';
 import { createLayout } from '../../lib/report/layout';
+import { installThaiText } from '../../lib/report/thaiFont';
 import { renderCoverPage } from '../../lib/report/sections/coverPage';
 import { renderIntegrityStamp } from '../../lib/report/sections/integrityStamp';
 import { renderTableOfContents } from '../../lib/report/sections/tableOfContents';
@@ -270,7 +271,9 @@ export function useArchiveExports({ showNotification, baselineId, baselineDelta 
     draw different halves of this list.
   */
   const buildAndSavePDF = async (reportsArray: IntelReport[]) => {
-    const doc = new jsPDF();
+    // A string containing Thai is measured and drawn in the bundled Thai font;
+    // everything else exactly as before. See `thaiFont.ts`.
+    const doc = installThaiText(new jsPDF());
     /*
       Everything this document states, gathered before a single page is drawn.
 

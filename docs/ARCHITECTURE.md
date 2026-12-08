@@ -116,6 +116,7 @@ LOCKON-EWAC/
 │           ├── geometry.ts       # One definition of where things sit on a page
 │           ├── icons.ts          # Vector glyphs drawn beside each section heading
 │           ├── layout.ts         # Page furniture: fit, headings, paragraphs, callouts
+│           ├── thaiFont.ts       # Thai in the PDF: Sarabun, switched in per line
 │           ├── surveyMap.ts      # The drive and its access points, rendered offscreen
 │           ├── kmz.ts            # A zip writer, so an exported map carries its own pins
 │           ├── sections/         # All 14 document sections, one module each
@@ -175,7 +176,7 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (20), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 27 frontend suites (682 tests)
+├── tests/                        # 27 frontend suites (686 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
 │   └── components/               # 24 files, 262 tests: vitest + jsdom against real components
