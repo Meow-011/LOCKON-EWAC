@@ -654,7 +654,10 @@ for (const text of Object.values(docs)) {
     idents.add(m[1].replace(/\(\)$/, ''));
   }
 }
-const invented = [...idents].filter(i => !NOT_OUR_CODE.has(i) && !codeText.includes(i));
+// A SHA-256 in the digest table is a value, not a name; one that happens to
+// start with a letter fits the identifier pattern.
+const isDigest = i => /^[0-9a-f]{64}$/i.test(i);
+const invented = [...idents].filter(i => !NOT_OUR_CODE.has(i) && !isDigest(i) && !codeText.includes(i));
 ok(`all ${idents.size} backticked identifiers exist in the source`, invented.length === 0,
    invented.join(', '));
 
