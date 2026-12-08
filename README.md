@@ -117,7 +117,7 @@ screenshots predate v2.0, where that screen was still labelled INTRUSION.
 - **Dynamic Network Context:** Automatically captures and appends Wi-Fi SSID context to subnet archives in the background, making historical analysis significantly easier.
 - **Tactical Intelligence Archive (Scan History):** A fully-featured archive UI with inline accordion details, session filtering, Quick Re-Scan actions, and visual dimming of empty sweeps to prioritize high-value targets.
 - **Mission Debriefing:** Structured report generation with risk scoring, remediation guidance, and a PREPARED BY line taken from Settings → Report.
-- **100% Offline-First Privacy:** All recon data, GPS logs, and network footprints are stored strictly on the local SQLite database. Absolutely zero cloud telemetry, ensuring total operational security (OPSEC).
+- **Offline-First Privacy:** All recon data, GPS logs, and network footprints are stored strictly on the local SQLite database, and nothing about a survey or an audit is sent anywhere — no telemetry, no account. Two things do reach the internet, and both can be avoided: the online map loads its tiles from CARTO, Esri and Amazon S3, which see the area being viewed (install an offline basemap and it needs none), and a CVE refresh asks the NVD, only when the operator presses the button.
 
 <img src="img/for-readme/Reports%20%26%20Archive.jpg" alt="Reports & Archive" width="100%">
 

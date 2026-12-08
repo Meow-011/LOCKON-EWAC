@@ -1,4 +1,4 @@
-# Build the Windows installer on GitHub's runners, and sign it when signing is set up.
+# Build the Windows installer on GitHub's runners.
 #
 # Run by hand (Actions -> Release build -> Run workflow) or by pushing a tag
 # such as v2.0.0. It publishes nothing: the installer and its SHA-256 are left
@@ -6,25 +6,11 @@
 # attach to a GitHub release themselves.
 #
 # Why it exists. Every installer so far was built on one developer's machine,
-# and SignPath Foundation, which signs open-source projects for free, signs only
-# what a GitHub-hosted runner built from the repository. Without this there is
-# nothing it would accept.
+# from whatever that working copy held, and the build needs around 15 GB of
+# disk. This one is built from the commit it names and nothing else.
 #
-# Signing is off until the repository has these settings (Settings -> Secrets
-# and variables -> Actions), which SignPath provides on acceptance:
-#   variable SIGNPATH_ORGANIZATION_ID     the organisation's id
-#   variable SIGNPATH_PROJECT_SLUG        the project, e.g. lockon-ewac
-#   variable SIGNPATH_SIGNING_POLICY_SLUG release-signing
-#   secret   SIGNPATH_API_TOKEN           a CI user with submitter rights
-# and two artifact configurations named as below in the SignPath project. The
-# XML for both is in docs/INSTALL.md under "Signing with SignPath". Without the
-# organisation id every signing step is skipped and the installer is unsigned,
-# exactly as before.
-#
-# Signing happens twice because the installer is an archive: the two
-# executables are signed first and put back, Inno Setup packs the signed
-# copies, then the installer itself is signed. Every request waits for a
-# person to approve it in SignPath; the job waits up to the timeout below.
+# The installer is not code-signed (see docs/INSTALL.md, "Known gap: the
+# installer is not signed").
 #
 # Actions are pinned to a commit, as in ci.yml.
 name: Release build
@@ -36,16 +22,12 @@ on:
 
 permissions:
   contents: read
-  # SignPath's GitHub connector reads the uploaded artifact through this token.
-  actions: read
 
 jobs:
   installer:
     name: Windows installer
     runs-on: windows-latest
-    timeout-minutes: 150
-    env:
-      SIGN: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -85,43 +67,6 @@ jobs:
       - name: The frozen engine starts
         run: npm run check:sidecar
 
-      # ── Sign the two executables ───────────────────────────────────────────
-      - name: Stage the executables for signing
-        if: env.SIGN == 'true'
-        shell: bash
-        run: |
-          mkdir -p unsigned-executables
-          cp src-tauri/target/release/lockon-ewac.exe unsigned-executables/
-          cp src-tauri/binaries/ewac-engine/ewac-engine-x86_64-pc-windows-msvc.exe unsigned-executables/
-
-      - id: upload-unsigned-executables
-        if: env.SIGN == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: unsigned-executables
-          path: unsigned-executables/
-
-      - if: env.SIGN == 'true'
-        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          artifact-configuration-slug: executables
-          github-artifact-id: ${{ steps.upload-unsigned-executables.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 3600
-          output-artifact-directory: signed-executables
-
-      - name: Put the signed executables where the installer reads them
-        if: env.SIGN == 'true'
-        shell: bash
-        run: |
-          cp signed-executables/lockon-ewac.exe src-tauri/target/release/lockon-ewac.exe
-          cp signed-executables/ewac-engine-x86_64-pc-windows-msvc.exe src-tauri/binaries/ewac-engine/
-
-      # ── Pack ───────────────────────────────────────────────────────────────
       # Inno Setup 7, as installer/lockon-ewac.iss requires, at a fixed release
       # and refused unless its digest is the one GitHub published for it.
       - name: Install Inno Setup 7.1.1
@@ -141,33 +86,6 @@ jobs:
       - name: Build the installer
         run: ISCC.exe installer\lockon-ewac.iss
 
-      # ── Sign the installer ─────────────────────────────────────────────────
-      - id: upload-unsigned-installer
-        if: env.SIGN == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: unsigned-installer
-          path: dist-installer/lockon-ewac-setup.exe
-
-      - if: env.SIGN == 'true'
-        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          artifact-configuration-slug: installer
-          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 3600
-          output-artifact-directory: signed-installer
-
-      - name: Take the signed installer
-        if: env.SIGN == 'true'
-        shell: bash
-        run: cp signed-installer/lockon-ewac-setup.exe dist-installer/lockon-ewac-setup.exe
-
-      # ── Hand over ──────────────────────────────────────────────────────────
       # The digest goes beside the installer; docs/INSTALL.md tells an operator
       # to compare it before running a download.
       - name: Digest
@@ -176,8 +94,6 @@ jobs:
           $h = (Get-FileHash dist-installer\lockon-ewac-setup.exe -Algorithm SHA256).Hash
           "$h  lockon-ewac-setup.exe" | Out-File dist-installer\lockon-ewac-setup.exe.sha256 -Encoding ascii
           "SHA-256 $h"
-          $sig = Get-AuthenticodeSignature dist-installer\lockon-ewac-setup.exe
-          "Signature: $($sig.Status) $($sig.SignerCertificate.Subject)"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
