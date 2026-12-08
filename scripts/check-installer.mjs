@@ -383,6 +383,50 @@ if (!promptBlock) {
   }
 }
 
+/*
+  ── 4b. Every directory "Yes" deletes is named, the WebView2 profile included ─
+
+  The prompt named the database directory and the engine's, and DelTree removed
+  those two, while Tauri's WebView2 profile -- %LOCALAPPDATA%\<identifier>, with
+  the HTTP cache of every basemap tile the map fetched around each surveyed site,
+  localStorage and Session Storage -- was neither named nor removed. "Delete all
+  of it" left the part that shows where the surveys were done.
+
+  So: each variable passed to DelTree in the uninstall step must be printed in the
+  prompt, and one of them must be assigned `{localappdata}\<identifier>`, with the
+  identifier read from tauri.conf.json rather than written here.
+*/
+const uninstallBody = (() => {
+  const at = iss.indexOf('procedure CurUninstallStepChanged');
+  if (at === -1) return null;
+  const end = iss.indexOf('\nprocedure ', at + 10);
+  return iss.slice(at, end === -1 ? undefined : end);
+})();
+let deletedDirs = 0;
+if (!uninstallBody) {
+  problems.push('the script has no CurUninstallStepChanged; the uninstall prompt cannot be checked');
+} else {
+  const targets = [...new Set([...uninstallBody.matchAll(/DelTree\(\s*(\w+)\s*,/g)].map(m => m[1]))];
+  deletedDirs = targets.length;
+  const msgAt = uninstallBody.indexOf('MsgBox(');
+  const msg = msgAt === -1 ? '' : uninstallBody.slice(msgAt, uninstallBody.indexOf('IDYES', msgAt));
+  for (const v of targets) {
+    if (!new RegExp(`\\+\\s*${v}\\s*\\+`).test(msg)) {
+      problems.push(`the uninstaller deletes ${v} on Yes, and its prompt never prints that path`);
+    }
+  }
+  const webviewVar = (uninstallBody.match(
+    new RegExp(`(\\w+)\\s*:=\\s*ExpandConstant\\('\\{localappdata\\}\\\\${conf.identifier.replace(/\./g, '\\.')}'\\)`)
+  ) || [])[1];
+  if (!webviewVar) {
+    problems.push(
+      `the uninstaller never names %LOCALAPPDATA%\\${conf.identifier} -- the WebView2 profile, with the `
+      + 'map tile cache of every surveyed area');
+  } else if (!targets.includes(webviewVar)) {
+    problems.push(`the uninstaller names the WebView2 profile (${webviewVar}) and does not delete it on Yes`);
+  }
+}
+
 // ── 5. No brace comment in [Code] contains a brace ──────────────────────
 /*
   The trap that stopped this script compiling at all.
@@ -450,6 +494,7 @@ console.log(
   + `${Object.keys(innoVersions).length} file(s); `
   + `${required.length} bundled path(s) installed; `
   + `${engineDirs.size} data director(ies) named in the uninstall prompt; `
+  + `${deletedDirs} director(ies) deleted on Yes, each named, the WebView2 profile among them; `
   + sourcesNote + '; '
   + shaNote
 );

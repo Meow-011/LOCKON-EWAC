@@ -481,11 +481,24 @@ so the Programs-and-Features entry points at the corresponding source.
 
 ### What the installer does about a running copy
 
-`lockon-ewac.exe` is closed through Restart Manager, which asks first. The
-sidecar is handled separately and forcibly: `ewac-engine.exe` is a console child
-the app spawned, Restart Manager does not reliably see it, and it holds DLLs open
-inside `_internal\`. A survivor makes the install fail on a locked file or defer
-to a reboot.
+If LOCKON EWAC is running in your session, setup **asks first**: the message
+says that a survey or LAN audit in progress will be stopped (what it has
+recorded is already in the database and is kept), and **No**, the default,
+cancels the install without changing anything. **Yes** closes the app and its
+engine forcibly — the engine is a console child the app spawned, Restart
+Manager does not reliably see it, and it holds DLLs open inside `_internal\`,
+so a survivor would make the install fail on a locked file or defer to a reboot.
+The uninstaller asks the same question before it starts.
+
+Only your own session is touched. On a per-machine install another user's
+running copy is left alone; if it holds files, Restart Manager lists it on the
+next page and offers to close it, and failing that the files are replaced at the
+next restart.
+
+**A silent install or uninstall does not ask** (`/SILENT` or `/VERYSILENT`).
+An unattended upgrade has nobody to answer, so it
+closes the running copy in its session as before, **ending any survey in
+progress**. Schedule unattended upgrades for when nobody is surveying.
 
 **The window is stopped before the sidecar**, always. `src/lib/ipc.ts` keeps a
 reconnect loop, so stopping the engine while the window is still open simply
@@ -503,6 +516,7 @@ of it:
 | `%APPDATA%\com.lockon.ewac\ewac.db`    | Access points, LAN hosts, findings and archived reports |
 | `%LOCALAPPDATA%\LOCKON-EWAC\data`      | The downloaded CVE snapshot                             |
 | `%LOCALAPPDATA%\LOCKON-EWAC\logs`      | The engine log                                          |
+| `%LOCALAPPDATA%\com.lockon.ewac`       | The interface's WebView2 profile (`EBWebView`): the HTTP cache of every map tile fetched, so the streets around each site you surveyed, plus the page's local and session storage |
 
 A machine that ran v1 may also have `evidence` and `wordlists` folders there.
 v2.0 no longer uses them; the uninstaller removes them with the rest if asked.
@@ -510,7 +524,10 @@ v2.0 no longer uses them; the uninstaller removes them with the rest if asked.
 Keeping it is the default and the right one: this tool produces evidence, and an
 uninstall is not a request to destroy a survey. The uninstaller now _says_ so and
 offers to remove it, because the database is a map of the networks surveyed and
-their weaknesses, and anyone passing the machine on needs telling.
+their weaknesses, and anyone passing the machine on needs telling. **Yes** removes
+all four rows above. The WebView2 profile was not among them until this was
+fixed: it is a separate directory from the database's (local rather than roaming
+app data), and its tile cache shows where the surveys were done.
 
 Note those paths resolve for whoever runs the uninstaller. On a per-machine
 install removed by a different account, that account's data is what the prompt

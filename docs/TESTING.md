@@ -356,16 +356,22 @@ same build the release carries --- and all eight behaved as the table says. This
 section said "not tested yet" for the whole of v1.0.0's development, which was
 accurate at the time and is the reason it was worth saying.
 
+**Rows 1, 2 and 4 changed after that run and have not been re-run.** `[Code]`
+now asks before closing a running copy (and the uninstaller asks before it
+starts), kills only the current session's processes, treats an empty or
+`0.0.0.0` WebView2 `pv` as missing, and deletes the WebView2 profile on Yes.
+The script compiles under Inno Setup 7; the behaviour has not been exercised.
+
 Run these from an elevated prompt, against `dist-installer\lockon-ewac-setup.exe`.
 Re-run them whenever anything inside `[Code]` changes, because nothing automatic
 reaches that code: `ISCC.exe` proves it parses and nothing else.
 
 | # | What to run | What must happen | Which code it covers |
 |---|---|---|---|
-| 1 | Launch the app, leave it running, then run setup and install over it | Setup does not fail on a locked file. The running window closes; no `lockon-ewac.exe` or `ewac-engine.exe` survives into the copy step | `StopLockon()` via `PrepareToInstall` |
-| 2 | Same as 1, but close the window first and leave only the engine running (kill the window in Task Manager) | The orphaned `ewac-engine.exe` is still killed | `StopLockon()` second `taskkill` |
+| 1 | Launch the app, leave it running, then run setup and install over it | Setup **asks** before closing it, naming that a survey in progress will stop. **No** (the default) ends setup with nothing changed and the app still running. **Yes**: setup does not fail on a locked file, the running window closes, and no `lockon-ewac.exe` or `ewac-engine.exe` in your session survives into the copy step | `AppRunningConfirmed()` and `StopLockon()` via `PrepareToInstall` |
+| 2 | Same as 1, but close the window first and leave only the engine running (kill the window in Task Manager) | Setup still asks; on Yes the orphaned `ewac-engine.exe` is killed | `StopLockon()` second `taskkill` |
 | 3 | `lockon-ewac-setup.exe /VERYSILENT /SUPPRESSMSGBOXES` | Installs with no window and **no prompt of any kind**. A prompt here hangs an unattended deployment forever | `WizardSilent()` guard in `WebView2Confirmed()` |
-| 4 | Uninstall from Programs and Features | Asks whether to delete `%LOCALAPPDATA%\LOCKON-EWAC` (database, logs, CVE snapshot). Answering no leaves it intact; answering yes removes it | `CurUninstallStepChanged` |
+| 4 | Uninstall from Programs and Features | Asks whether to delete the data, naming `%APPDATA%\com.lockon.ewac` (database, basemap), `%LOCALAPPDATA%\LOCKON-EWAC` (logs, CVE snapshot) and `%LOCALAPPDATA%\com.lockon.ewac` (the WebView2 profile and its map tile cache). Answering no leaves all three intact; answering yes removes all three | `CurUninstallStepChanged` |
 | 5 | `unins000.exe /VERYSILENT` | Uninstalls with no prompt, and **keeps** the data --- silence must never be read as consent to delete evidence | `UninstallSilent()` guard |
 | 6 | Finish the wizard with "Launch LOCKON EWAC" ticked, on a per-machine install, then check the process in Task Manager | The app runs as **you**, not as the elevated account. Confirm the user name on its process in Task Manager's Details tab: its `%LOCALAPPDATA%` must be yours, or it will write its database somewhere you cannot find it | `runasoriginaluser` flag |
 | 7 | Run setup, and in its first dialog choose **Install for me only** (the default is all users, which asks for UAC) | Installs per-user into `%LOCALAPPDATA%\Programs` with no UAC prompt, and the app still runs | `PrivilegesRequiredOverridesAllowed=dialog`, with `PrivilegesRequired` at its default (admin) |
