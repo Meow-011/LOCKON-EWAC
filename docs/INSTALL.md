@@ -182,8 +182,9 @@ again every single time.
 
 The trade is disk, and the figure had drifted: this said 162 MB expanded, which
 was true when it was written. Measured again today the engine's onedir output is
-**205 MB**, the whole installation is **270 MB**, and the installer that carries it
-is **115 MB** — the compression the paragraph relies on is still doing its work.
+**205 MB**, the whole installation is **270 MB**, and the v2.0.0 installer that
+carries it is **78.1 MiB** (81,897,949 bytes) — the compression the paragraph
+relies on is still doing its work.
 
 Disk is not the resource you are short of while sitting in a car waiting for a
 scan to start. About 27 MB of that 205 MB is not even reachable: PyInstaller's
@@ -231,9 +232,13 @@ npm run tauri dev
 
 **Prerequisites:**
 
-- Node.js v18+
-- Rust & Cargo (latest stable)
-- Python 3.10+ (this build: 3.13.5) — 3.10 is a hard floor, the engine uses PEP 604 unions
+- Node.js 22.13 or later (24 also works; CI and releases use 22). That is a
+  floor, not a preference: Vite 8 needs 20.19+, vitest 5 and jsdom need 22.12+
+  or 22.13+, and `npm run test:db` uses `node:sqlite`, which needs no flag only
+  from 22.13. `package.json` states it under `engines`.
+- Rust & Cargo, stable (release builds pin the version in `release.yml`)
+- Python 3.12 or later (CI and releases use 3.13). The lock file is the floor:
+  it pins numpy 2.5.5 and scipy 1.18.1, which require Python 3.12.
 - (Optional) USB GPS Receiver (NMEA 0183)
 - (Optional) [Npcap](https://npcap.com/) — passive LAN discovery, VLAN detection and the WPS scan
 - (Optional) Monitor-mode Wi-Fi adapter — the WPS scan only
