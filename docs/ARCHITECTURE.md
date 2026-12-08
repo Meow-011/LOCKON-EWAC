@@ -129,6 +129,7 @@ LOCKON-EWAC/
 │   │   ├── lan_host.py           #   addresses, MAC + vendor, TTL, the OS guess
 │   │   ├── lan_probe.py          #   TCP/UDP probes, banners + versions, SNMP
 │   │   ├── lan_credentials.py    #   the opt-in factory-login check
+│   │   ├── lan_http.py           # HTTP to a device, never through the system proxy
 │   │   ├── ssl_check.py          # TLS Certificate Deep Scan
 │   │   ├── traceroute.py         # Visual Hop-by-Hop Traceroute
 │   │   ├── vlan_detect.py        # 802.1Q VLAN Discovery
@@ -154,7 +155,7 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop, GPR, WPS
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 33 files, 611 tests; no third-party packages needed
+│   ├── tests/                    # 33 files, 641 tests; no third-party packages needed
 │   ├── capability.py             # What this hardware can actually do
 │   ├── cve_feed.py               # CVE snapshot: CPE-matched NVD pull, merged over the seed
 │   ├── build_stamp.py            # Which build this is: git describe, build time, dependency versions

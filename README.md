@@ -166,6 +166,7 @@ The previous heuristic was "same SSID with two encryption types → both are evi
 
 - Seven weighted indicators: open clone of a secured SSID, vendor/OUI mismatch, encryption downgrade, unexpected encryption split, channel conflict, signal outlier, locally administered MAC.
 - Group-level indicators attach to the **deviating** AP, not to every AP sharing the SSID, so the victim is not accused alongside the rogue.
+- Peers are the access points heard within the last 30 seconds (`PEER_WINDOW_S`), and signal is compared only within one scan cycle, so on a drive a chain's SSID heard kilometres apart is not scored as a clone of itself.
 - WPA2/WPA3 transition and legacy mixed mode are recognised as legitimate and score nothing.
 - Verdicts are `CLEAR / SUSPECTED / LIKELY / CONFIRMED`; only LIKELY and above set the flag that reaches the report. `describe_methodology()` ships the weights, thresholds and stated limitations into the report appendix.
 
