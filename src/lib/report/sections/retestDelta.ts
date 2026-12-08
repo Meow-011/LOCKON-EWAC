@@ -14,6 +14,8 @@ import { TABLE_MARGIN } from '../geometry';
 import type { ReportData } from '../assemble';
 import type { PdfLayout } from '../layout';
 import type { DeltaFinding } from '../../findingsDB';
+// `baseline_at` is the baseline row's `created_at`: SQLite UTC with no zone.
+import { showDbTime } from '../../time';
 
 export interface RetestDeltaOptions {
   /**
@@ -57,7 +59,7 @@ export function renderRetestDelta(
           );
         } else {
           reY = paragraph(
-            ascii(`Compared against baseline "${retest.baseline_label ?? `#${baselineId}`}", taken ${retest.baseline_at ?? 'at an unrecorded time'}: the findings of the archive it was recorded from, against the findings of the archives in this document. Findings are matched on a stable fingerprint of the subject and the issue, not on a score or a timestamp, so the same issue is recognised across visits rather than being reported as new each time.`),
+            ascii(`Compared against baseline "${retest.baseline_label ?? `#${baselineId}`}", taken ${showDbTime(retest.baseline_at, { zone: true, fallback: 'at an unrecorded time' })}: the findings of the archive it was recorded from, against the findings of the archives in this document. Findings are matched on a stable fingerprint of the subject and the issue, not on a score or a timestamp, so the same issue is recognised across visits rather than being reported as new each time.`),
             reY, { size: 9.5 }
           );
           reY += 4;

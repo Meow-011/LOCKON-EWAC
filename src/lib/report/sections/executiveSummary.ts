@@ -13,6 +13,7 @@ import { SEVERITY_ORDER, type Severity } from '../../riskEngine';
 import { SEVERITY_RGB } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
 import { keyFindingLines } from '../keyFindings';
+import { showDbTime } from '../../time';
 import type { ReportData } from '../assemble';
 import { truncateToWidth, type PdfLayout } from '../layout';
 
@@ -78,7 +79,8 @@ export function renderExecutiveSummary(
             String(i + 1),
             ascii(r.id),
             ascii(r.targetName),
-            new Date(r.timestamp).toLocaleString(),
+            // The cover's clock: local, Gregorian, zone named.
+            showDbTime(r.timestamp, { zone: true, fallback: 'not recorded' }),
             r.origin === 'IMPORTED' ? 'IMPORTED FILE' : (r.simulated ? 'SIMULATOR' : 'live hardware'),
           ]),
           theme: 'grid',

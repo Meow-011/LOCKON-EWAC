@@ -7,6 +7,7 @@
  * before and after to confirm the document says exactly what it said.
  */
 import { geometry } from '../geometry';
+import { formatLocalWithZone } from '../../time';
 import type { ReportData } from '../assemble';
 import type { PdfLayout } from '../layout';
 
@@ -54,7 +55,10 @@ export function renderPageFooter(
         doc.setFont('helvetica', 'italic');
         doc.setTextColor(150, 150, 150);
         doc.text(`LOCKON EWAC // ${reportIdStr}`, pg.left, pg.headerTextY);
-        doc.text(new Date().toLocaleDateString(), pg.right, pg.headerTextY, { align: 'right' });
+        // When the document was generated, in the cover's clock: the same
+        // instant the method appendix prints, not a second `new Date()` in
+        // the machine's locale (the Buddhist year on a Thai Windows).
+        doc.text(formatLocalWithZone(data.generatedAt), pg.right, pg.headerTextY, { align: 'right' });
 
         // Per-page provenance marker, above the footer rule
         if (simulatedFooterMarker) {

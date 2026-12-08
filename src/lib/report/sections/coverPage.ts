@@ -16,6 +16,7 @@ import type jsPDF from 'jspdf';
 import { ascii } from '../archive';
 import { MARGIN_X } from '../geometry';
 import { truncateToWidth } from '../layout';
+import { formatLocal, formatLocalDate, formatLocalWithZone, zoneLabel } from '../../time';
 import type { ReportData } from '../assemble';
 
 export interface CoverPageOptions {
@@ -199,19 +200,28 @@ export async function renderCoverPage(
         multi-archive export, and a reader comparing it against the operations
         listed in the executive summary needs it to match.
       */
-      const stamps = reportsArray.map(r => r.timestamp).filter(t => typeof t === 'number');
-      const earliest = stamps.length ? Math.min(...stamps) : Date.now();
-      const latest = stamps.length ? Math.max(...stamps) : Date.now();
-      const sameDay = new Date(earliest).toDateString() === new Date(latest).toDateString();
-      const timestampLabel = stamps.length <= 1 || earliest === latest
-        ? new Date(earliest).toLocaleString()
-        : sameDay
-          ? `${new Date(earliest).toLocaleString()} - ${new Date(latest).toLocaleTimeString()}`
-          : `${new Date(earliest).toLocaleString()} - ${new Date(latest).toLocaleString()}`;
+      /*
+        Gregorian, 24-hour, with the zone named.
 
-      doc.text(stamps.length > 1 && earliest !== latest ? 'COVERS:' : 'TIMESTAMP:', PANEL_LABEL_X, panelY);
+        `toLocaleString()` printed the machine's local time with no zone -- and
+        the Buddhist year on a Thai-locale Windows -- while the method appendix
+        printed UTC. One document, two clocks, neither labelled. Every time
+        printed for a reader now goes through `formatLocalWithZone`.
+      */
+      const stamps = reportsArray.map(r => r.timestamp).filter(t => typeof t === 'number');
+      const earliest = new Date(stamps.length ? Math.min(...stamps) : data.generatedAt.getTime());
+      const latest = new Date(stamps.length ? Math.max(...stamps) : data.generatedAt.getTime());
+      const sameDay = formatLocalDate(earliest) === formatLocalDate(latest)
+        && zoneLabel(earliest) === zoneLabel(latest);
+      const timestampLabel = stamps.length <= 1 || earliest.getTime() === latest.getTime()
+        ? formatLocalWithZone(earliest)
+        : sameDay
+          ? `${formatLocal(earliest)} - ${formatLocal(latest).slice(11)} ${zoneLabel(latest)}`
+          : `${formatLocalWithZone(earliest)} - ${formatLocalWithZone(latest)}`;
+
+      doc.text(stamps.length > 1 && earliest.getTime() !== latest.getTime() ? 'COVERS:' : 'TIMESTAMP:', PANEL_LABEL_X, panelY);
       doc.setTextColor(VALUE[0], VALUE[1], VALUE[2]);
-      doc.text(ascii(timestampLabel).slice(0, 46), PANEL_VALUE_X, panelY);
+      doc.text(truncateToWidth(doc, timestampLabel, COVER_RIGHT - PANEL_VALUE_X), PANEL_VALUE_X, panelY);
       panelY += 7;
 
       doc.setTextColor(LABEL[0], LABEL[1], LABEL[2]);

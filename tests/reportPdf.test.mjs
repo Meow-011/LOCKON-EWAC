@@ -305,3 +305,37 @@ test('the rogue-AP and WPS tables print a position the way the telemetry table d
     assert.ok(onPage.includes('AMBIGUOUS'), `${heading}: the ambiguous row is not flagged`);
   }
 });
+
+// ── One clock ───────────────────────────────────────────────────────────────
+
+test('the cover, the summary, the page header and the appendix print one clock, with its zone', async () => {
+  /*
+    The cover and the summary printed `toLocaleString()` (local, no zone, the
+    Buddhist year on a Thai Windows), the page header `toLocaleDateString()`,
+    and the appendix `toISOString()` (UTC). One document, three clocks, and
+    only one of them said which it was.
+  */
+  const { data, lines } = await renderDocument([wifi([]), wifi([], { id: 'WIFI-2', timestamp: Date.UTC(2026, 11, 8, 11) })]);
+  const STAMP = /^\d{4}-\d\d-\d\d \d\d:\d\d(:\d\d)? UTC[+-]\d\d:\d\d$/;
+  const generated = data.generatedAt;
+  const pad = n => String(n).padStart(2, '0');
+  const localDay = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+  const cover = lines.filter(l => l.page === 1).map(l => l.text);
+  const covers = cover[cover.indexOf('COVERS:') + 1];
+  assert.match(covers, /UTC[+-]\d\d:\d\d$/, `cover range names no zone: ${covers}`);
+  assert.ok(covers.startsWith(localDay(new Date(Date.UTC(2026, 11, 8, 10)))), `cover is not Gregorian ISO: ${covers}`);
+
+  const headers = lines.filter(l => l.page > 1 && l.size === 8 && STAMP.test(l.text));
+  assert.ok(headers.length > 0, 'no page header carries a zoned stamp');
+  assert.ok(headers.every(h => h.text.startsWith(localDay(generated))));
+
+  const appendix = lines.find(l => l.text === 'Report generated');
+  const value = lines.find(l => l.page === appendix.page && Math.abs(l.y - appendix.y) < 0.5 && l.text !== 'Report generated');
+  assert.match(value.text, STAMP, `appendix stamp: ${value.text}`);
+  assert.equal(value.text.slice(0, 16), headers[0].text.slice(0, 16), 'the header and the appendix disagree');
+
+  // The TARGETS IN SCOPE table: each archive's own stamp, same clock.
+  assert.ok(lines.filter(l => STAMP.test(l.text) && l.page > 1 && l.size !== 8).length >= 2,
+    'the summary table does not print zoned stamps');
+});

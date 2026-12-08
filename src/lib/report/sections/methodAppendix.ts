@@ -24,6 +24,7 @@ import type { Severity } from '../../riskEngine';
 import type { ReportData } from '../assemble';
 import { TABLE_MARGIN } from '../geometry';
 import type { PdfLayout } from '../layout';
+import { formatLocalWithZone } from '../../time';
 
 /**
  * Write the appendix onto the document.
@@ -65,7 +66,8 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
       ['Rogue-AP rule set', evilTwinMethod?.name
         ? ascii(`${evilTwinMethod.name} version ${evilTwinMethod.version ?? '?'}`)
         : 'engine not reachable at export time; the rogue-AP verdicts above were read from the archived observations'],
-      ['Report generated', new Date().toISOString()],
+      // The clock the cover and the page header use, at the same instant.
+      ['Report generated', formatLocalWithZone(data.generatedAt, { seconds: true })],
       ['Archives consolidated', String(reportsArray.length)],
     ],
     theme: 'grid',

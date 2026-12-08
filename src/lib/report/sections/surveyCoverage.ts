@@ -15,6 +15,9 @@ import { geometry, TABLE_MARGIN } from '../geometry';
 import { describeRoute, type SurveyMapResult } from '../surveyMap';
 import type { ReportData } from '../assemble';
 import { truncateToWidth, type PdfLayout } from '../layout';
+// `computed_at` is SQLite's datetime('now'): UTC with no zone. Printed raw it
+// read as local time and named no zone at all.
+import { showDbTime } from '../../time';
 
 export interface SurveyCoverageOptions {
   /**
@@ -126,7 +129,7 @@ export function renderSurveyCoverage(
           }
 
           covY = paragraph(
-            ascii(`Per-band counts above should be read together with the adapter capability report in the method appendix: a band this hardware cannot tune will always show zero access points, which is a limit of the equipment and not a property of the environment. Coverage computed at ${section.row.computed_at} for mission ${section.missionId}.`),
+            ascii(`Per-band counts above should be read together with the adapter capability report in the method appendix: a band this hardware cannot tune will always show zero access points, which is a limit of the equipment and not a property of the environment. Coverage computed at ${showDbTime(section.row.computed_at, { zone: true, fallback: 'an unrecorded time' })} for mission ${section.missionId}.`),
             covY, { size: 8, color: [110, 110, 110] }
           );
           covY += 6;

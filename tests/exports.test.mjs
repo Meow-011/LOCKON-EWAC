@@ -245,3 +245,36 @@ test('a LAN row carries what the inspections found, as the PDF does', () => {
   assert.equal(cells[cols.indexOf('SEVERITY')], 'CRITICAL');
   assert.match(cells[cols.indexOf('FINDINGS')], /Redis accepts unauthenticated commands/);
 });
+
+// ── Times a machine reads ───────────────────────────────────────────────────
+
+test('first_seen and last_seen leave as UTC with a Z, not as a bare local-looking stamp', () => {
+  /*
+    `first_seen` is SQLite's datetime('now'): UTC written with no zone. It went
+    out as written, so a spreadsheet or a GIS tool read 10:00 UTC as 10:00 local
+    and every sighting moved by the machine's offset.
+  */
+  const report = wirelessReport([AP({ first_seen: '2026-12-08 10:00:00', last_seen: '2026-12-08 10:05:30' })]);
+
+  const csv = buildCsv(report);
+  assert.ok(csv.includes('2026-12-08T10:00:00Z'), 'CSV first_seen is not ISO UTC');
+  assert.ok(csv.includes('2026-12-08T10:05:30Z'), 'CSV last_seen is not ISO UTC');
+  assert.ok(!csv.includes('2026-12-08 10:00:00'), 'CSV still carries the zoneless stamp');
+
+  const props = buildGeoJson(report).features[0].properties;
+  assert.equal(props.first_seen, '2026-12-08T10:00:00Z');
+  assert.equal(props.last_seen, '2026-12-08T10:05:30Z');
+  assert.match(buildGeoJson(report).properties.exported_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+
+  const kml = buildKml(report);
+  assert.ok(kml.includes('First seen: 2026-12-08T10:00:00Z'), 'KML first_seen is not ISO UTC');
+  assert.match(kml, /exported \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\./);
+});
+
+test('a stamp that is not a time is kept as written, and an absent one stays absent', () => {
+  const report = wirelessReport([AP({ first_seen: 'garbled', last_seen: null })]);
+  const props = buildGeoJson(report).features[0].properties;
+  assert.equal(props.first_seen, 'garbled');
+  assert.equal(props.last_seen, null);
+  assert.ok(buildKml(report).includes('Last seen: n/r'));
+});

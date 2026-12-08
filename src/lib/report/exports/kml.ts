@@ -21,7 +21,8 @@ import { wpsLabel } from '../../apRisk';
 import { type Severity } from '../../riskEngine';
 import { SEVERITY_RGB } from '../../severityStyle';
 import { finiteNumber } from '../../numbers';
-import { positionedRows } from './apRows';
+import { exportTime, positionedRows } from './apRows';
+import { toIsoUtc } from '../../time';
 import type { Report as IntelReport } from '../../../stores/reportStore';
 
 /**
@@ -108,8 +109,8 @@ export function buildKml(report: IntelReport): string | null {
           : 'Route geometry was sufficient to determine which side of the route this access point sits on.',
         ...caveats.map(n => `Caveat: ${n}`),
         'This position is an estimate derived from signal observations along the survey route, not a surveyed location.',
-        `First seen: ${ap.first_seen || 'n/r'}`,
-        `Last seen: ${ap.last_seen || 'n/r'}`,
+        `First seen: ${exportTime(ap.first_seen) ?? 'n/r'}`,
+        `Last seen: ${exportTime(ap.last_seen) ?? 'n/r'}`,
         `Data source: ${report.simulated ? 'HARDWARE SIMULATOR - NOT FIELD-VERIFIED' : 'live hardware'}`,
       ].join('\n');
 
@@ -167,7 +168,7 @@ export function buildKml(report: IntelReport): string | null {
       '<Document>',
       `  <name>${xmlEscape(`LOCKON EWAC ${report.targetName}${report.simulated ? ' [SIMULATED]' : ''}`)}</name>`,
       `  <description>${xmlEscape(
-        `${rows.length} positioned access point(s) from report ${report.id}, exported ${new Date().toISOString()}. `
+        `${rows.length} positioned access point(s) from report ${report.id}, exported ${toIsoUtc(new Date())}. `
         + 'Positions are estimates produced from received-signal observations along the surveyed route; they are not surveyed locations. '
         + 'Each placemark states the radius containing roughly 95% of the posterior for that position. '
         + (ambiguousCount > 0

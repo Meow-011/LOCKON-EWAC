@@ -97,6 +97,14 @@ export interface ReportData {
   /** The archives this export covers, in the order the operator selected them. */
   reportsArray: IntelReport[];
   isMulti: boolean;
+  /**
+   * When this document was generated: one instant, read once.
+   *
+   * The page header and the method appendix each called `new Date()` and
+   * printed it in a different clock -- local with no zone in one, UTC in the
+   * other -- so a reader comparing them found two times for one export.
+   */
+  generatedAt: Date;
 
   // Provenance
   simulatedReports: IntelReport[];
@@ -382,6 +390,7 @@ export async function assembleReportData(
   return {
     reportsArray,
     isMulti,
+    generatedAt: new Date(),
     simulatedReports, fieldReports, anySimulated, allSimulated, isMixedProvenance,
     assessed, allFindings, overall, totalAPs, totalNodes,
     worstFor, findingStatus, findingsDbError,
