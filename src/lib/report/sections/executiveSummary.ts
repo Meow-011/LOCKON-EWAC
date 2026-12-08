@@ -74,6 +74,9 @@ export function renderExecutiveSummary(
       if (isMulti) {
         autoTable(doc, {
           startY: currentY,
+          // The document's margins, not autotable's default 14.1 mm: the Source
+          // column ended at 195.9 mm on a page whose content stops at 194.
+          margin: TABLE_MARGIN,
           head: [['#', 'Archive id', 'Operation', 'Recorded', 'Source']],
           body: reportsArray.map((r, i) => [
             String(i + 1),

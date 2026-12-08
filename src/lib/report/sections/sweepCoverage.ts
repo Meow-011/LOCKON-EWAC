@@ -72,6 +72,7 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
 
       autoTable(doc, {
         startY: swY,
+        margin: { left: layout.left(), right: layout.left() },
         // "Silent" and "never contacted" are separate columns because they are
         // separate claims. An address that was asked and did not answer is a
         // weak observation; one that was never asked is not an observation at
@@ -321,6 +322,7 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
       if (hops.length > 0) {
         autoTable(doc, {
           startY: ptY,
+          margin: { left: layout.left(), right: layout.left() },
           head: [['Hop', 'Address', 'Reverse name', 'Avg RTT', 'Answered']],
           body: hops.map((h: any) => [
             String(h?.hop ?? '?'),
@@ -351,6 +353,7 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
       if (analysis.length > 0) {
         autoTable(doc, {
           startY: ptY,
+          margin: { left: layout.left(), right: layout.left() },
           head: [['Observation', 'Detail']],
           body: analysis.map((a: any) => [
             ascii(String(a?.type ?? 'info').toUpperCase()),

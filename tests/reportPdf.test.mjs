@@ -68,6 +68,13 @@ function record(doc) {
     }
     return original(text, x, y, opts, ...rest);
   };
+  // Rectangles too -- table cells -- which is what `check:margins` measures.
+  lines.rects = [];
+  const rect = doc.rect.bind(doc);
+  doc.rect = (x, y, w, h, ...rest) => {
+    lines.rects.push({ page: doc.internal.getCurrentPageInfo().pageNumber, right: x + w, pageWidth: doc.internal.pageSize.getWidth() });
+    return rect(x, y, w, h, ...rest);
+  };
   return lines;
 }
 
@@ -381,4 +388,19 @@ test('an export with nothing to draw prints no survey-map notice', async () => {
   const { lines } = await renderDocument([lan({ hosts: [] })]);
   assert.ok(!lines.some(l => l.text === 'SURVEY MAP'));
   assert.doesNotMatch(textOf(lines), /COULD NOT BE PRODUCED/);
+});
+
+test('the table of archives in a consolidated summary keeps to the document margins', async () => {
+  /*
+    The one summary table with no `margin`: autotable's default is 14.1 mm a
+    side, so its Source column ended at 195.9 mm on a page whose content stops
+    at 194 -- caught by check:margins on a 31-archive export.
+  */
+  const reports = Array.from({ length: 31 }, (_, i) => wifi([], { id: `WIFI-1791004820043-${i + 100}`, targetName: `SITE ${i + 1}` }));
+  const { lines } = await renderDocument(reports);
+  const summary = lines.filter(l => l.text === 'Source');
+  assert.ok(summary.length > 0, 'no archive table');
+  assert.deepEqual(overrun(lines.filter(l => l.page === summary[0].page)), []);
+  const wide = lines.rects.filter(r => r.page === summary[0].page && r.right > r.pageWidth - MARGIN + SLACK);
+  assert.deepEqual(wide.map(r => r.right.toFixed(1)), [], 'a table cell is drawn past the margin');
 });
