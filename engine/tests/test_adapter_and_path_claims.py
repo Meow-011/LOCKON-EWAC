@@ -292,16 +292,16 @@ def test_with_no_route_read_nothing_is_called_a_gateway():
 # ── 3. Two adapters are not one path ───────────────────────────────────────
 
 def _describe_with(wireless, route):
-    orig_conn = netsh_wlan.connection_info
+    orig_conn = net_context.wireless_connection
     orig_route = net_context.default_route
     orig_arp = net_context.arp_lookup
-    net_context.netsh_wlan.connection_info = lambda: wireless
+    net_context.wireless_connection = lambda: wireless
     net_context.default_route = lambda: route
     net_context.arp_lookup = lambda ip: "99:99:99:99:99:99"
     try:
         return net_context.describe()
     finally:
-        net_context.netsh_wlan.connection_info = orig_conn
+        net_context.wireless_connection = orig_conn
         net_context.default_route = orig_route
         net_context.arp_lookup = orig_arp
 

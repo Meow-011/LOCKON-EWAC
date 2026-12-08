@@ -19,7 +19,7 @@ class NetworkMixin:
         See scanner/wlan_join.py. The passphrase in `data` is passed through once
         and never emitted, logged or put in an error message.
         """
-        from scanner import wlan_join, netsh_wlan
+        from scanner import wlan_join
         data = dict(data or {})
         ssid = data.get("ssid") if isinstance(data.get("ssid"), str) else None
 
@@ -46,14 +46,16 @@ class NetworkMixin:
 
         def run():
             try:
-                before = netsh_wlan.connection_info() or {}
+                # Read in any language (see net_context.wireless_connection):
+                # netsh alone named no previous network on a localised Windows.
+                from scanner import net_context
+                before = net_context.wireless_connection() or {}
                 result = wlan_join.join(
                     data, interface=interface,
                     progress=lambda stage: self.emit("join_network_progress", {"ssid": ssid, "stage": stage}),
                 )
                 result["previous_ssid"] = before.get("ssid") if before.get("connected") else None
                 self.emit("join_network_completed", result)
-                from scanner import net_context
                 self.emit("net_context", net_context.describe())
             except wlan_join.JoinError as e:
                 refuse(str(e))

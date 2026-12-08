@@ -647,10 +647,10 @@ def test_an_enterprise_network_is_refused_before_anything_runs():
 def test_an_unexpected_failure_reports_its_type_not_its_message():
     # The handler would otherwise echo an exception straight to the UI, and
     # nothing guarantees an exception's text cannot contain the request.
-    from scanner import wlan_join, netsh_wlan
-    saved = (wlan_join.join, netsh_wlan.connection_info)
+    from scanner import wlan_join, net_context
+    saved = (wlan_join.join, net_context.wireless_connection)
     try:
-        netsh_wlan.connection_info = lambda: {}
+        net_context.wireless_connection = lambda: {}
 
         def boom(data, **_kw):
             raise RuntimeError(f"leaked {data.get('passphrase')}")
@@ -661,7 +661,30 @@ def test_an_unexpected_failure_reports_its_type_not_its_message():
         assert errors and "RuntimeError" in errors[0]["message"], h.emitted
         assert _JOIN_SECRET not in json.dumps(h.emitted)
     finally:
-        wlan_join.join, netsh_wlan.connection_info = saved
+        wlan_join.join, net_context.wireless_connection = saved
+
+
+def test_a_join_names_the_network_it_moved_off_in_any_language():
+    """`previous_ssid` was read through netsh's English labels, so on a Thai or
+    German Windows a join never said which network the operator had been on."""
+    from scanner import wlan_join, net_context, netsh_wlan, wlan_api
+    saved = (wlan_join.join, wlan_api.current_connections, netsh_wlan._run,
+             netsh_wlan.available, net_context.describe)
+    try:
+        wlan_api.current_connections = lambda: [{
+            "guid": "1b2c3d4e-0000-1111-2222-333344445555", "description": "x",
+            "connected": True, "ssid": "Home", "bssid": "aa:bb:cc:dd:ee:01"}]
+        netsh_wlan._run = lambda *a, **k: "\n    ชื่อ        : Wi-Fi\n    สถานะ       : เชื่อมต่อแล้ว\n"
+        netsh_wlan.available = lambda: True
+        net_context.describe = lambda: {}
+        wlan_join.join = lambda data, **_kw: {"ssid": data["ssid"], "joined": True}
+        h = _join_handler()
+        h.handle({"cmd": "join_network", "data": {"ssid": "Office", "encryption": "WPA2", "passphrase": _JOIN_SECRET}})
+        done = _wait_for(h, "join_network_completed")
+        assert done and done[0]["previous_ssid"] == "Home", h.emitted
+    finally:
+        (wlan_join.join, wlan_api.current_connections, netsh_wlan._run,
+         netsh_wlan.available, net_context.describe) = saved
 
 
 def test_the_saved_profile_check_answers_yes_no_or_unknown_and_nothing_more():

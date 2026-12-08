@@ -172,9 +172,62 @@ def _subnet_of(ip: str):
     return f"{a}.{b}.{c}.0/24"
 
 
+def wireless_connection(api=None) -> dict:
+    """The wireless adapter's current association, in the shape `connection_info` returns.
+
+    Whether the machine is associated, and with which SSID and BSSID, comes from
+    the WLAN API, which reports it in numbers in any language. This used to be
+    `netsh_wlan.connection_info()` alone, which matches the English labels
+    "Name", "State", "SSID" and the value "connected": on a Thai or German
+    Windows nothing matched, so a machine on a network was described as "Not
+    associated with any access point", and a join never named the network it
+    had moved the operator off.
+
+    netsh still supplies the detail the API read here does not carry -- auth,
+    cipher, channel, signal -- but only when its block describes the same BSSID,
+    so an English-only parse can add detail and never contradict the API. When
+    the API cannot be asked at all, netsh is the answer, as before.
+    """
+    from . import wlan_api
+    api = api or wlan_api.current_connections
+    try:
+        rows = api()
+    except Exception:
+        rows = None
+    if rows is None:
+        return netsh_wlan.connection_info()
+
+    row = next((r for r in rows if r.get("connected")), None)
+    if row is None:
+        return dict(netsh_wlan.EMPTY_CONNECTION)
+
+    # The adapter's name, by GUID, read from netsh by layout (any language).
+    try:
+        names = {guid: name for name, guid in (netsh_wlan.interface_guids() or {}).items()}
+    except Exception:
+        names = {}
+    name = names.get(row.get("guid"))
+
+    out = dict(netsh_wlan.EMPTY_CONNECTION)
+    try:
+        detail = netsh_wlan.connection_info(name) if name else netsh_wlan.connection_info()
+    except Exception:
+        detail = {}
+    if detail and detail.get("bssid") and detail.get("bssid") == row.get("bssid"):
+        out.update(detail)
+    out.update({
+        "connected": True,
+        "ssid": row.get("ssid") if row.get("ssid") is not None else out.get("ssid"),
+        "bssid": row.get("bssid") or out.get("bssid"),
+        "interface": name or out.get("interface"),
+        "state": out.get("state") or "connected",
+    })
+    return out
+
+
 def describe() -> dict:
     """Full picture of the network this machine is on, for the UI and report."""
-    wireless = netsh_wlan.connection_info()
+    wireless = wireless_connection()
     route = default_route()
     gateway_ip = route.get("gateway_ip")
     local_ip = route.get("local_ip")
