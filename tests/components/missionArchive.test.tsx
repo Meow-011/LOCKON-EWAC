@@ -87,29 +87,31 @@ describe('the start time', () => {
 });
 
 describe('a mission that is still running', () => {
-  for (const status of ['ACTIVE', 'PAUSED'] as const) {
-    test(`(${status}) cannot be replayed or deleted, and nothing can be replayed`, async () => {
-      useMissionStore.setState({ activeMission: { ...RUNNING, status } } as any);
-      open();
-      const replays = await screen.findAllByRole('button', { name: /REPLAY MISSION/i }) as HTMLButtonElement[];
-      expect(replays).toHaveLength(2);
-      for (const b of replays) expect(b.disabled).toBe(true);
-      expect(screen.getAllByText(/End the running mission to replay one/i).length).toBeGreaterThan(0);
+  // Paused is still running: it is the engine's, and RESUME carries on with it.
+  test('(ACTIVE) cannot be replayed or deleted, and nothing can be replayed', () => runningMission('ACTIVE'));
+  test('(PAUSED) cannot be replayed or deleted, and nothing can be replayed', () => runningMission('PAUSED'));
 
-      const delRunning = screen.getByRole('button', { name: /Delete mission SOUTH SWEEP/i }) as HTMLButtonElement;
-      expect(delRunning.disabled).toBe(true);
-      fireEvent.click(delRunning);
-      fireEvent.click(delRunning);
-      expect(deleteMission).not.toHaveBeenCalled();
+  async function runningMission(status: 'ACTIVE' | 'PAUSED') {
+    useMissionStore.setState({ activeMission: { ...RUNNING, status } } as any);
+    open();
+    const replays = await screen.findAllByRole('button', { name: /REPLAY MISSION/i }) as HTMLButtonElement[];
+    expect(replays).toHaveLength(2);
+    for (const b of replays) expect(b.disabled).toBe(true);
+    expect(screen.getAllByText(/End the running mission to replay one/i).length).toBeGreaterThan(0);
 
-      // Another mission can still be deleted: that touches nothing being written.
-      const delOther = screen.getByRole('button', { name: /Delete mission NORTH SWEEP/i }) as HTMLButtonElement;
-      expect(delOther.disabled).toBe(false);
+    const delRunning = screen.getByRole('button', { name: /Delete mission SOUTH SWEEP/i }) as HTMLButtonElement;
+    expect(delRunning.disabled).toBe(true);
+    fireEvent.click(delRunning);
+    fireEvent.click(delRunning);
+    expect(deleteMission).not.toHaveBeenCalled();
 
-      fireEvent.click(replays[0]);
-      expect(getMissionData).not.toHaveBeenCalled();
-      expect(useMissionStore.getState().activeMission?.id).toBe('M-RUN');
-    });
+    // Another mission can still be deleted: that touches nothing being written.
+    const delOther = screen.getByRole('button', { name: /Delete mission NORTH SWEEP/i }) as HTMLButtonElement;
+    expect(delOther.disabled).toBe(false);
+
+    fireEvent.click(replays[0]);
+    expect(getMissionData).not.toHaveBeenCalled();
+    expect(useMissionStore.getState().activeMission?.id).toBe('M-RUN');
   }
 
   test('is not dropped by a replay that reaches the store anyway', () => {
