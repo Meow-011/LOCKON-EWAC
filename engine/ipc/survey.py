@@ -36,6 +36,10 @@ class SurveyMixin:
         # Nor its access points score this run's: the last mission may have
         # been another site, or the simulator. Only purge_data cleared this.
         self._ap_cache = {}
+        # Nor its sightings: the live tracker kept `first_seen`, trend and peak
+        # across surveys, so an AP from the last site came back STABLE rather
+        # than NEW, and `scan_stopped.total_aps` counted the whole process.
+        self.wifi.reset_tracker()
 
         mission_id = data.get("mission_id", "unknown")
         com_port = data.get("com_port", "COM3")

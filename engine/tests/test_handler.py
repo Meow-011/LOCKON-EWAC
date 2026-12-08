@@ -874,6 +874,37 @@ def test_a_new_survey_does_not_score_against_the_last_one_s_access_points():
     assert h._ap_cache == {}, h._ap_cache
 
 
+def test_a_new_survey_starts_with_no_access_points_of_its_own():
+    """The live tracker carried over between surveys. `first_seen`, the trend and
+    the peak were the previous mission's, so an AP from the last site came back
+    as STABLE rather than NEW, and `scan_stopped.total_aps` counted every AP the
+    process had ever heard rather than this survey's."""
+    from scanner import wifi
+    from scanner.ap_track import ApTracker
+    live = object.__new__(wifi.WiFiScanner)
+    live.tracker = ApTracker()
+    live.tracker.trend_for("AA:AA:AA:AA:AA:AA", -40)
+    live.tracker.discovered_aps["AA:AA:AA:AA:AA:AA"] = {"first_seen": 1, "last_seen": 2}
+
+    h = make_handler()
+    h.wifi = live
+    h.gps = Recorder()
+    h.gps.start = lambda **k: (True, "ok")
+    h._handle_get_net_context = lambda data: None
+    h._fixes = None
+    import threading
+    saved = threading.Thread.start
+    threading.Thread.start = lambda self: None   # no loops for this test
+    try:
+        h._handle_start_scan({"mission_id": "m2"})
+    finally:
+        threading.Thread.start = saved
+        h.scanning = False
+    assert live.get_discovered_aps() == {}, live.get_discovered_aps()
+    _, trend = live.tracker.trend_for("AA:AA:AA:AA:AA:AA", -40)
+    assert trend == "NEW", trend
+
+
 def test_published_access_points_carry_no_scoring_stamps():
     h = make_handler()
     batch = [{"bssid": "AA:BB:CC:00:00:01", "ssid": "X", "rssi": -50}]
