@@ -30,6 +30,22 @@ import { useMissionStore } from '../../src/stores/missionStore';
 import { instances, resetMapStub } from './stubs/maplibre-gl';
 import { whenInvoke } from './stubs/api-core';
 
+/*
+  The installed archive, when a test wants one. Reading a real PMTiles header is
+  `tests/basemap.test.mjs`'s business; here only *when* the style arrives
+  matters, so `resolveOfflineStyle` hands back a fixed style after the map
+  exists. Every other test leaves this null and gets the real module.
+*/
+const archive = vi.hoisted(() => ({ style: null as unknown }));
+vi.mock('../../src/lib/basemap', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/lib/basemap')>();
+  return {
+    ...real,
+    resolveOfflineStyle: (async (...a: Parameters<typeof real.resolveOfflineStyle>) =>
+      archive.style ?? real.resolveOfflineStyle(...a)) as typeof real.resolveOfflineStyle,
+  };
+});
+
 function mount() {
   render(<MapView />);
   return instances[0];
@@ -39,6 +55,7 @@ function mount() {
 const currentStyle = (map: any) => map.record.styles[map.record.styles.length - 1];
 
 beforeEach(() => {
+  archive.style = null;
   resetMapStub();
   whenInvoke('basemap_status', () => ({ installed: false, path: 'x', size_bytes: 0 }));
   useMissionStore.setState({ accessPoints: new Map(), pathCoords: [] } as any);
@@ -88,6 +105,29 @@ describe('a style that will never load', () => {
 
     expect(map.record.sources.has('aps-data')).toBe(true);
     expect(map.record.sources.has('gps-path')).toBe(true);
+  });
+});
+
+describe('a start with no network', () => {
+  test('the installed archive replaces the grid once it has been read', async () => {
+    /*
+      How a rig is opened in the field: no signal at launch. The map starts on
+      the flat grid because reading the archive's header is a disk read it does
+      not wait for. The swap to the archive used to exist only on the
+      lost-the-network-later path, and a cold start marks that path taken before
+      the header is read, so the grid stayed up over an installed basemap for the
+      whole session. Found by check:map:onscreen on the built application.
+    */
+    Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
+    archive.style = { version: 8, name: 'installed archive', sources: {}, layers: [] };
+
+    const map = mount();
+    expect(currentStyle(map)).not.toBe(archive.style);   // the grid, first
+
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(currentStyle(map)).toBe(archive.style);
+    expect(screen.getByText(/using the installed offline basemap/i)).toBeTruthy();
   });
 });
 

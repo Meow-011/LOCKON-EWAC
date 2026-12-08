@@ -48,6 +48,7 @@
     "check:icons": "node scripts/check-card-icons.mjs",
     "basemap:glyphs": "node scripts/fetch-basemap-glyphs.mjs",
     "test:basemap:runtime": "node scripts/check-basemap-runtime.mjs",
+    "check:map:onscreen": "node scripts/check-map-onscreen.mjs",
     "kml:icons": "python scripts/make-kml-icons.py",
     "check:fonts:runtime": "node scripts/check-fonts-runtime.mjs",
     "fonts:refresh": "node scripts/refresh-fonts.mjs",

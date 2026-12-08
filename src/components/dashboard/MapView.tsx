@@ -415,16 +415,19 @@ export function MapView() {
       .catch(() => { /* reported by the Settings card, not by a map toast */ });
     let offlineFallbackActive = startOffline;
     let disposed = false;
+    const archiveReadyAtStart = startOffline ? offlineStyleIfReady() : null;
 
     setBasemapFault(
       startOffline
-        ? 'No network detected at startup — offline grid basemap in use.'
+        ? (archiveReadyAtStart
+            ? 'No network detected at startup — using the installed offline basemap.'
+            : 'No network detected at startup — offline grid basemap in use.')
         : null
     );
 
     const map = new maplibregl.Map({
       container: mapContainer.current,
-      style: (startOffline ? (offlineStyleIfReady() ?? MAP_STYLES.OFFLINE) : MAP_STYLES[mapStyle]) as any,
+      style: (startOffline ? (archiveReadyAtStart ?? MAP_STYLES.OFFLINE) : MAP_STYLES[mapStyle]) as any,
       // `coordinatePair`, not `lat && lon`. A truthiness test treats latitude 0 or
       // longitude 0 as no fix, and this project already has one rule for that:
       // the equator and the prime meridian are real places, only exactly 0, 0 is
@@ -607,6 +610,31 @@ export function MapView() {
       }
     };
 
+    /**
+     * Replace the flat grid with the installed archive once its header is read.
+     *
+     * The second of two steps (see fallbackToOfflineStyle), and needed on both
+     * roads to the offline map. It used to live only inside the fallback, so a
+     * launch with no network -- which starts on the grid and marks the fallback
+     * active before the archive has been read -- never reached it: the grid
+     * stayed up for the whole session, over an installed basemap, until the
+     * operator left the dashboard and came back. That is how a rig is opened in
+     * the field.
+     */
+    const adoptArchiveWhenRead = () => {
+      void resolveOfflineStyle((name, handler) => maplibregl.addProtocol(name, handler as any))
+        .then(style => {
+          // `disposed` and the fallback flag are both re-checked: an operator
+          // who pressed RETRY in the meantime is back on the remote basemap, and
+          // swapping it out from under them would undo it.
+          if (style && !disposed && offlineFallbackActive) {
+            map.setStyle(style as any, { diff: false });
+            setBasemapFault('No network — using the installed offline basemap.');
+          }
+        })
+        .catch(err => console.error('[MapView] Offline basemap could not be loaded:', err));
+    };
+
     /** Swap to the bundled offline style so the data layers still get a home. */
     const fallbackToOfflineStyle = (reason: string) => {
       if (disposed || offlineFallbackActive) return;
@@ -629,23 +657,14 @@ export function MapView() {
         // The failed style never fired `load`; setStyle gives us a fresh chance,
         // and `styledata` below re-registers the sources onto the new style.
         map.setStyle((ready ?? MAP_STYLES.OFFLINE) as any, { diff: false });
-        if (!ready) {
-          void resolveOfflineStyle((name, handler) => maplibregl.addProtocol(name, handler as any))
-            .then(style => {
-              // `disposed` and the fallback flag are both re-checked: an
-              // operator who pressed RETRY in the meantime is back on the remote
-              // basemap, and swapping it out from under them would undo it.
-              if (style && !disposed && offlineFallbackActive) {
-                map.setStyle(style as any, { diff: false });
-                setBasemapFault('No network — using the installed offline basemap.');
-              }
-            })
-            .catch(err => console.error('[MapView] Offline basemap could not be loaded:', err));
-        }
+        if (!ready) adoptArchiveWhenRead();
       } catch (err) {
         console.error('[MapView] Offline basemap fallback failed:', err);
       }
     };
+
+    // Started with no network, on the grid because the archive was not read yet.
+    if (startOffline && !archiveReadyAtStart) adoptArchiveWhenRead();
 
     // Surface every MapLibre error — never swallow it.
     map.on('error', (e: any) => {
@@ -1228,8 +1247,10 @@ export function MapView() {
       {/* Map Container */}
       <div ref={mapContainer} className={`w-full h-full min-h-[300px] transition-opacity duration-700 ${scanning && !gpsLocked ? 'opacity-30 mix-blend-luminosity' : 'opacity-100'}`} />
 
-      {/* Degraded basemap indicator — the map itself is a plain grid, but the
-          scan is untouched. Never implies the scan or recording has failed. */}
+      {/* Degraded basemap indicator — the map is the offline grid or the
+          installed archive, and the scan is untouched. Never implies the scan
+          or recording has failed. The second line names neither backdrop: it
+          used to say "the offline grid" over a full offline street map. */}
       {basemapFault && (
         <div className="absolute top-9 left-1/2 -translate-x-1/2 z-30 max-w-[92%] pointer-events-auto">
           <div className="flex items-start gap-2.5 px-3 py-2 rounded border border-signal-fair/50 bg-space-950/90 backdrop-blur-sm shadow-lg">
@@ -1247,7 +1268,7 @@ export function MapView() {
               </div>
               <div className="text-[10px] font-mono text-signal-strong mt-1 leading-snug">
                 Scanning, GPS logging and recording are UNAFFECTED — contacts and
-                track are shown on the offline grid.
+                track are drawn as usual.
               </div>
             </div>
             <button
