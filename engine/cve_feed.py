@@ -559,6 +559,13 @@ def entries_from_cve(item, cpe_products):
     return out
 
 
+def _claim(entry):
+    """What an entry asserts about its key: the CVE, its upper bound, and whether
+    it names that one release or the whole line. Two entries differing in any of
+    these are different claims, even for the same CVE."""
+    return (entry.get("cve"), entry.get("fixed_in"), bool(entry.get("exact_version")))
+
+
 def fetch_from_nvd(emit=None, api_key: str = None, products=None) -> dict:
     """Pull a fresh snapshot from NVD for the tracked products.
 
@@ -629,7 +636,13 @@ def fetch_from_nvd(emit=None, api_key: str = None, products=None) -> dict:
             for item in items:
                 for key, entry in entries_from_cve(item, wanted):
                     bucket = matrix.setdefault(product, {}).setdefault(key, [])
-                    if not any(e["cve"] == entry["cve"] for e in bucket):
+                    # The same claim once, but not the same CVE once. NVD often
+                    # describes one flaw on one line both as a concrete version
+                    # (`2.4`, exact) and as a range (`2.4.0` to `2.4.54`), and
+                    # both land on key `2.4`. Deduplicated on the id alone, the
+                    # first kept and the range was dropped: a host on 2.4.50
+                    # lost the advisory because "exactly 2.4" came first.
+                    if not any(_claim(e) == _claim(entry) for e in bucket):
                         bucket.append(entry)
                         per_product[product] = per_product.get(product, 0) + 1
 

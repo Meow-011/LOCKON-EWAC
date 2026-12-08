@@ -244,7 +244,7 @@ _ACTIVE_CACHE = {"snapshot": None, "matrix": None}
 
 
 def _merge_matrix(seed, snapshot):
-    """Snapshot entries added on top of the seed, deduplicated by CVE id.
+    """Snapshot entries added on top of the seed; a CVE the seed holds at a key stays the seed's.
 
     The seed is a floor, not a default. It is hand-curated and keyed to the
     version strings this scanner actually reads off a banner, so where both sides
@@ -274,11 +274,18 @@ def _merge_matrix(seed, snapshot):
         target = merged.setdefault(product, {})
         for version, entries in (versions or {}).items():
             existing = target.setdefault(version, [])
-            seen = {e.get("cve") for e in existing}
+            # A CVE the seed holds at this key is the seed's. Among the
+            # snapshot's own entries, one CVE can be two claims -- exactly this
+            # release, and the line up to a fix -- and both are kept; this
+            # deduplicated on the id alone and dropped whichever came second.
+            curated = {e.get("cve") for e in existing}
+            seen = set()
             for entry in entries or []:
-                if entry.get("cve") not in seen:
-                    existing.append(entry)
-                    seen.add(entry.get("cve"))
+                claim = (entry.get("cve"), entry.get("fixed_in"), bool(entry.get("exact_version")))
+                if entry.get("cve") in curated or claim in seen:
+                    continue
+                existing.append(entry)
+                seen.add(claim)
 
     _apply_known_fixes(merged, exempt=seed_entries)
     return merged
