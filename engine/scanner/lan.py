@@ -59,7 +59,9 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         self.target_subnet = None
         self.max_threads = 50
         self.timeout = 0.5
-        self.previous_scan = {}  # Scan history for diff detection
+        self.previous_scan = {}  # Scan history for diff detection: {ip: mac} in scope
+        self.previous_network = None  # ...and which network that was (see _emit_scan_diff)
+        self._swept_subnets = []
         # One shared pool for every port probe, built on first use. See
         # MAX_PORT_PROBE_THREADS for why this is not a thread per port.
         self._port_pool = None
@@ -437,6 +439,9 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             self._emit_terminal(scan_id, 0)
             return
 
+        # What this run sweeps, for the device diff: it compares only these.
+        self._swept_subnets = [target_cidr] + list(extra_subnets)
+
         self.scanning = True
         
         # 1. Fast UDP Ping Sweep to populate the ARP table.
@@ -659,28 +664,93 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 ),
             })
         else:
-            current_ips = set(self.arp_cache.keys()) if hasattr(self, 'arp_cache') else set()
-            previous_ips = set(self.previous_scan.keys()) if self.previous_scan else set()
+            # Only the swept network's devices, and only against the same network.
+            #
+            # This compared the machine's whole ARP table -- every adapter, plus
+            # multicast and broadcast entries -- with the previous sweep's, whatever
+            # had been swept and wherever. After auditing a second site, every
+            # device from the first was announced as no longer responding; a VM
+            # adapter's neighbours and a multicast group came and went as devices.
+            nets = self._swept_networks()
+            current = self._devices_in(getattr(self, 'arp_cache', {}) or {}, nets)
+            network = {
+                "subnets": sorted(str(n) for n in nets),
+                # The gateway's MAC is what tells two sites that both use
+                # 192.168.1.0/24 apart.
+                "gateway_macs": sorted({mac for ip, mac in current.items() if ip in self._gateways}),
+            }
+            previous_network = getattr(self, 'previous_network', None)
 
-            new_devices = current_ips - previous_ips
-            disappeared_devices = previous_ips - current_ips
-
-            if self.previous_scan:  # Only emit diff if we have a previous scan to compare
-                if new_devices:
+            if self.previous_scan and previous_network is not None:
+                common = set(previous_network["subnets"]) & set(network["subnets"])
+                gateway_changed = bool(previous_network["gateway_macs"] and network["gateway_macs"]
+                                       and not set(previous_network["gateway_macs"])
+                                       & set(network["gateway_macs"]))
+                if not common or gateway_changed:
                     self.ipc.emit("intrusion_diff", {
-                        "type": "new",
-                        "devices": list(new_devices),
-                        "count": len(new_devices)
+                        "type": "unavailable",
+                        "devices": [],
+                        "count": 0,
+                        "reason": (
+                            "The previous sweep was of a different network "
+                            f"({', '.join(previous_network['subnets']) or 'unknown'}"
+                            + (", behind a different gateway" if gateway_changed else "")
+                            + "), so no device is reported as new or gone."
+                        ),
                     })
-                if disappeared_devices:
-                    self.ipc.emit("intrusion_diff", {
-                        "type": "disappeared",
-                        "devices": list(disappeared_devices),
-                        "count": len(disappeared_devices)
-                    })
+                else:
+                    common_nets = [n for n in nets if str(n) in common]
+                    now = set(self._devices_in(current, common_nets))
+                    before = set(self._devices_in(self.previous_scan, common_nets))
+                    new_devices = sorted(now - before)
+                    disappeared_devices = sorted(before - now)
+                    if new_devices:
+                        self.ipc.emit("intrusion_diff", {
+                            "type": "new",
+                            "devices": new_devices,
+                            "count": len(new_devices)
+                        })
+                    if disappeared_devices:
+                        self.ipc.emit("intrusion_diff", {
+                            "type": "disappeared",
+                            "devices": disappeared_devices,
+                            "count": len(disappeared_devices)
+                        })
 
             # Save current scan as history for next comparison
-            self.previous_scan = dict(self.arp_cache) if hasattr(self, 'arp_cache') else {}
+            self.previous_scan = current
+            self.previous_network = network
+
+    def _swept_networks(self):
+        """The subnets this run swept, as IPy networks. Unparseable ones are dropped."""
+        nets = []
+        for cidr in getattr(self, '_swept_subnets', None) or []:
+            try:
+                nets.append(IPy.IP(cidr, make_net=True))
+            except Exception:
+                continue
+        return nets
+
+    @staticmethod
+    def _devices_in(table, nets):
+        """`{ip: mac}` entries that are unicast hosts inside one of `nets`.
+
+        Excludes each network's own and broadcast address, and any MAC with the
+        group bit set (multicast, broadcast), which names no device.
+        """
+        out = {}
+        for ip, mac in (table or {}).items():
+            try:
+                if int(str(mac).replace("-", ":").split(":")[0], 16) & 1:
+                    continue
+                addr = IPy.IP(ip)
+            except Exception:
+                continue
+            for net in nets:
+                if addr in net and addr != net.net() and addr != net.broadcast():
+                    out[ip] = mac
+                    break
+        return out
 
     def _scan_single_subnet(self, target_cidr, scan_id, scan_mode):
         """
