@@ -27,9 +27,9 @@ pub struct TxStep {
 }
 
 fn bind<'q>(
-    mut query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>>,
+    mut query: sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments>,
     values: Vec<JsonValue>,
-) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments<'q>> {
+) -> sqlx::query::Query<'q, sqlx::Sqlite, sqlx::sqlite::SqliteArguments> {
     for value in values {
         query = match value {
             JsonValue::Null => query.bind(None::<String>),
@@ -66,7 +66,9 @@ pub async fn db_transaction(
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let mut affected = Vec::with_capacity(steps.len());
     for (index, step) in steps.into_iter().enumerate() {
-        let result = bind(sqlx::query(&step.sql), step.values)
+        // The renderer already runs arbitrary SQL through `sql:allow-execute`;
+        // this asserts nothing beyond what it holds (see the module comment).
+        let result = bind(sqlx::query(sqlx::AssertSqlSafe(step.sql)), step.values)
             .execute(&mut *tx)
             .await
             // Dropping `tx` on this early return rolls the whole batch back.
