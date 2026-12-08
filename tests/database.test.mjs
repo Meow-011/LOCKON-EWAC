@@ -1244,6 +1244,35 @@ test('deleting a sweep takes its evidence register rows with it', async () => {
   assert.ok(!names.includes('s-del.hc'), 'a capture path survived its sweep');
 });
 
+test('PURGE ALL in Scan History takes every sweep\'s evidence rows, and rewrites the file', async () => {
+  /*
+    Deleting one sweep cleared its evidence rows and reclaimed the pages;
+    deleting all of them did neither, so the capture paths stayed in the table
+    and the deleted hosts stayed readable in the free pages of ewac.db.
+  */
+  await createMission('M-EVID', 'Estate E');
+  await createSession('S-ALL1', '10.9.3.0/24', 'QUICK', 'eth0');
+  await createSession('S-ALL2', '10.9.4.0/24', 'QUICK', 'eth0');
+  await evidenceRow('all1.hc', { session_id: 'S-ALL1' });
+  await evidenceRow('all2.hc', { session_id: 'S-ALL2' });
+  await evidenceRow('survey.pcap', { mission_id: 'M-EVID' });
+  // Enough deleted bytes to free whole pages.
+  const bulky = 'x'.repeat(64 * 1024);
+  for (let i = 0; i < 4; i++) {
+    await raw().execute(
+      `INSERT INTO intrusion_hosts (session_id, ip, hostname) VALUES ('S-ALL1', $1, $2)`,
+      [`10.9.3.${i + 1}`, bulky]);
+  }
+
+  await deleteAllSessions();
+
+  const names = await evidenceNames();
+  assert.ok(!names.includes('all1.hc') && !names.includes('all2.hc'), 'a sweep\'s capture path survived PURGE ALL');
+  assert.ok(names.includes('survey.pcap'), 'a survey lost its evidence to a Scan History purge');
+  const [free] = await raw().select('PRAGMA freelist_count');
+  assert.equal(Number(Object.values(free)[0]), 0, 'deleted rows were left in free pages of the file');
+});
+
 test('a wardriving mission keeps its findings when a sweep is deleted', async () => {
   // The existing guarantee, re-asserted because the new deletes are in the same
   // function: `findings` is shared between missions and sweeps, and clearing by the

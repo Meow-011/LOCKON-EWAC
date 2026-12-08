@@ -25,6 +25,7 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
   const [selectedSession, setSelectedSession] = useState<any>(null);
   const [sessionHosts, setSessionHosts] = useState<any[]>([]);
   const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<ScanSession | null>(null);
   /** The session whose hosts are being loaded; see `toggleSession`. */
   const openingSessionRef = useRef<string | null>(null);
 
@@ -135,15 +136,15 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
                           {session.scan_mode}
                         </span>
                         <button
-                          onClick={async (e) => {
+                          onClick={(e) => {
+                            // Asks first. This deleted on one click, and a failure
+                            // was an unhandled rejection nobody saw.
                             e.stopPropagation();
-                            await deleteSession(session.id);
-                            const updated = await getSessions();
-                            onSessions(updated);
-                            if (selectedSession?.id === session.id) setSelectedSession(null);
+                            setConfirmDelete(session);
                           }}
                           className="text-gray-500 hover:text-risk-high transition-colors p-1"
                           title="Delete Session"
+                          aria-label={`Delete session ${session.subnet}`}
                         >
                           <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18"></path><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
                         </button>
@@ -235,6 +236,24 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
         setSelectedSession(null);
       }}
       onCancel={() => setShowPurgeConfirm(false)}
+    />
+
+    <ConfirmModal
+      isOpen={confirmDelete !== null}
+      title="DELETE SESSION"
+      message={confirmDelete
+        ? `Delete the sweep of ${confirmDelete.subnet} (${confirmDelete.host_count} nodes), with its hosts, ports and findings? This cannot be undone.`
+        : ''}
+      confirmLabel="DELETE"
+      variant="danger"
+      onConfirm={async () => {
+        if (!confirmDelete) return;
+        const id = confirmDelete.id;
+        await deleteSession(id);
+        onSessions(await getSessions());
+        if (selectedSession?.id === id) setSelectedSession(null);
+      }}
+      onCancel={() => setConfirmDelete(null)}
     />
     </>
   );

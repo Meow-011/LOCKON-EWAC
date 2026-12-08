@@ -19,6 +19,7 @@ import { engineIPC } from '../../src/lib/ipc';
 import { useIntrusionStore } from '../../src/stores/intrusionStore';
 import { useReportStore } from '../../src/stores/reportStore';
 import { whenSql, resetSqlStub } from './stubs/plugin-sql';
+import { whenInvoke, invoked } from './stubs/api-core';
 import { attachLanAuditRouting } from './routing';
 
 // The results are recorded by the router, as in the application.
@@ -443,6 +444,53 @@ describe('the scan history', () => {
     } finally {
       process.env.TZ = tz;
     }
+  });
+
+  /*
+    The bin icon deleted a sweep on one click, with no confirmation, and a
+    failure was an unhandled rejection: nothing on screen said the sweep was
+    still there. PURGE ALL's modal closed whether or not the purge worked.
+  */
+  test('deleting one session asks first, and only then deletes', async () => {
+    whenInvoke('db_transaction', () => [0, 0, 0, 0, 0, 0, 1]);
+    whenSql({ match: 'VACUUM', result: { rowsAffected: 0 } });
+    whenSql({ match: 'wal_checkpoint', rows: [{ busy: 0, log: 0, checkpointed: 0 }] });
+    renderPage(SESSIONS);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    await screen.findByText('2 sessions recorded');
+    await userEvent.click(screen.getByRole('button', { name: 'Delete session 10.9.0.0/24' }));
+    const dialog = await screen.findByRole('dialog', { name: /DELETE SESSION/i });
+    expect(invoked.some(c => c.cmd === 'db_transaction')).toBe(false);
+    await userEvent.click(within(dialog).getByRole('button', { name: /^DELETE$/ }));
+    await waitFor(() => expect(invoked.some(c => c.cmd === 'db_transaction')).toBe(true));
+    const tx = invoked.find(c => c.cmd === 'db_transaction')!.args as any;
+    expect(tx.steps.at(-1).values).toEqual(['S2']);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  test('a delete that fails stays open and says why', async () => {
+    whenInvoke('db_transaction', () => { throw new Error('database is locked'); });
+    renderPage(SESSIONS);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    await screen.findByText('2 sessions recorded');
+    await userEvent.click(screen.getByRole('button', { name: 'Delete session 10.9.0.0/24' }));
+    const dialog = await screen.findByRole('dialog', { name: /DELETE SESSION/i });
+    await userEvent.click(within(dialog).getByRole('button', { name: /^DELETE$/ }));
+    expect(await within(dialog).findByText(/database is locked/)).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: /DELETE SESSION/i })).toBeTruthy();
+    expect(screen.getByText('10.9.0.0/24')).toBeTruthy();
+  });
+
+  test('a PURGE ALL that fails stays open and says why', async () => {
+    whenInvoke('db_transaction', () => { throw new Error('disk I/O error'); });
+    renderPage(SESSIONS);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    await screen.findByText('2 sessions recorded');
+    await userEvent.click(screen.getByRole('button', { name: /^PURGE$/ }));
+    const dialog = await screen.findByRole('dialog', { name: /PURGE SCAN HISTORY/i });
+    await userEvent.click(within(dialog).getByRole('button', { name: /PURGE ALL/ }));
+    expect(await within(dialog).findByText(/disk I\/O error/)).toBeTruthy();
+    expect(screen.getByText('2 sessions recorded')).toBeTruthy();
   });
 
   test('with nothing recorded it offers a sweep instead', async () => {

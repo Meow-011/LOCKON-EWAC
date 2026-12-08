@@ -258,6 +258,11 @@ export async function deleteAllSessions() {
     { sql: 'DELETE FROM findings WHERE session_id IS NOT NULL' },
     { sql: 'DELETE FROM baseline_findings WHERE baseline_id IN (SELECT id FROM assessment_baselines WHERE session_id IS NOT NULL)' },
     { sql: 'DELETE FROM assessment_baselines WHERE session_id IS NOT NULL' },
+    // As in `deleteSession`: no foreign key, so nothing cascades to it. A
+    // survey's rows (mission_id, no session) stay.
+    { sql: 'DELETE FROM evidence_files WHERE session_id IS NOT NULL' },
     { sql: 'DELETE FROM scan_sessions' },
   ]);
+  // A deleted row leaves the index, not the file; see `reclaimFreePages`.
+  await reclaimFreePages();
 }
