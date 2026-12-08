@@ -558,7 +558,7 @@ failed on the code before it.
 - One Thai character in a target name made jsPDF re-encode the whole line as
   UTF-16 ("\0T\0A\0R…") on the cover and the contents. Names go through
   `ascii()` and are cut to the page; Thai prints as "?" — no Thai font is
-  embedded.
+  embedded. (Since fixed: see *Thai in the report*.)
 - The figure joined every archive's GPS track into one line, so two stationary
   surveys 3 km apart read as a 3 km drive. Tracks are per archive, broken at
   dropouts. It also ignored the offline archive, and a failed capture removed the
@@ -619,15 +619,65 @@ failed on the code before it.
   own copy included. They refuse to start beside one and stop only what they
   launched.
 
+### Thai in the report
+
+**What was wrong.** jsPDF's built-in fonts are WinAnsi. Up to v2.0 one Thai
+character in a target name or SSID made jsPDF re-encode the whole line as
+UTF-16, so the cover read "\0T\0A\0R…"; v2.0.1 put every string through
+`ascii()`, which printed each Thai character as "?". For an owner who is Thai,
+surveying Thai sites, that was most target names.
+
+**What was done.** Sarabun (Cadson Demak, OFL 1.1) is bundled in Regular and
+Bold (`src/assets/fonts/`, inlined into the bundle; no network). `ascii()` keeps
+Thai and still prints every other script — Cyrillic, CJK, accented Latin — as
+"?". `installThaiText` (`src/lib/report/thaiFont.ts`) wraps `text`,
+`getStringUnitWidth` and `splitTextToSize` on the one jsPDF instance the export
+creates: a line that contains Thai is measured and drawn in Sarabun at the same
+size and weight, a line that does not exactly as before. Autotable measures and
+draws through the same methods, so a Thai SSID in a table cell needs no hook of
+its own. Wrapping a paragraph with Thai in it measures each line in the font it
+will be drawn in and breaks Thai between words (`Intl.Segmenter`), never between
+a letter and its marks. The font is added to a document the first time Thai is
+drawn, so a report without Thai is byte-for-byte the file it was (a test pins
+this); one with Thai grows by the subset of the glyphs used — about 49 KB for
+regular and bold on a 15-page survey.
+
+**Shaping, and what the page looked like.** jsPDF does no OpenType shaping. The
+first render drew every glyph at its default position, and it was wrong where it
+matters: the tone mark of ที่ sat inside the vowel beneath it and vanished, so
+ที่นี่ read ทีนี; the tone mark of น้ำ landed on the circle of sara am; ปั๊ม's
+marks crossed the tail of the ป. Noto Sans Thai was no way out — it carries no
+Latin, and like every OFL Thai font surveyed (Kanit, Prompt, IBM Plex Sans Thai,
+Noto Serif Thai and a dozen more) it puts a tone mark at the low position and
+relies on the shaper to raise it. So the four substitutions a Thai shaper makes
+are made in `placeThaiMarks`, with Sarabun's own alternate glyphs, chosen as
+HarfBuzz chooses them for these files: a tone mark over an upper vowel or before
+sara am is drawn in its raised `.small` form, an upper mark on ป ฝ ฟ in its
+`.narrow` form, a lower vowel under ฎ ฏ ญ ฐ against the consonant's short form.
+The font file is not modified; the alternates are mapped at private-use code
+points in jsPDF's in-memory copy, and the ToUnicode map points them back, so
+text copied out of the PDF is the text that went in. Rendered at 200 dpi after
+the change, ผู้ใช้, น้ำ, ที่นี่, ปั๊ม, เจ้าหน้าที่, สำนักงานใหญ่ and
+กรุงเทพมหานคร read correctly in headings, body text and table cells, regular and
+bold. Two things are still visibly short of a shaping renderer: a tone mark
+stacked over an upper vowel on ป ฝ ฟ (ปี่, ปั๊ม) sits slightly right of where
+HarfBuzz nudges it, over the tail rather than beside it; and in autotable's
+tight cell leading a raised tone mark on a wrapped second line can touch a
+descender on the line above. Both are legible.
+
 ### Known gaps, stated plainly
 
 - **The interactive install and uninstall have not been clicked through.** Both
   silent paths have run on a real machine (see *Closing the gaps the tests could
   not reach*); the wizard pages and the uninstall prompt that offers to delete
   the data directories were not exercised, and nor was the per-user install.
-- **The PDF cannot print Thai.** jsPDF's built-in fonts are Latin-only, so a
-  Thai target name or SSID prints as "?" (it used to garble the whole line).
-  Embedding a Thai font is the fix; it has not been done.
+- **The PDF prints Latin and Thai, and nothing else.** A Thai target name or
+  SSID is drawn in the bundled Sarabun (see *Thai in the report*); Cyrillic,
+  CJK, Arabic and accented Latin still print as "?", one per character, because
+  no font in the document can draw them. Thai is placed by a few rules rather
+  than a shaper: a tone mark over a vowel on ป ฝ ฟ sits a little right of where
+  a shaping renderer puts it, and it has been checked by eye in one PDF viewer
+  (MuPDF), not in Acrobat or on paper.
 - **The installer's new running-copy prompt and the tightened release workflow
   have not been run.** The .iss compiles and `check:installer` / `check:ci` pass;
   neither has been exercised end to end.
