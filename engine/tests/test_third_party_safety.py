@@ -92,8 +92,8 @@ def test_the_direct_opener_ignores_the_system_proxy():
     import urllib.request
     from scanner import lan_http
     saved = urllib.request.getproxies
-    urllib.request.getproxies = lambda: {"http": "http://proxy.corp:3128",
-                                         "https": "http://proxy.corp:3128"}
+    urllib.request.getproxies = lambda: {"http": "http://10.0.0.1:3128",
+                                         "https": "http://10.0.0.1:3128"}
     try:
         default = urllib.request.build_opener()
         direct = lan_http.opener()
