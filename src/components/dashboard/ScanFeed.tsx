@@ -136,8 +136,13 @@ export function ScanFeed() {
   }));
 
   const entries = rawEntries.filter(entry => {
-    if (filters.bands.length > 0 && !filters.bands.includes(entry.ap.band || '2.4G')) return false;
-    if (filters.security.length > 0 && !filters.security.includes(entry.ap.encryption || 'OPEN')) return false;
+    /*
+      A band or security that was not read matches no button. These used to
+      fill the gap with '2.4G' and 'OPEN', so filtering for open networks
+      listed radios nobody had seen to be open.
+    */
+    if (filters.bands.length > 0 && !(entry.ap.band && filters.bands.includes(entry.ap.band))) return false;
+    if (filters.security.length > 0 && !(entry.ap.encryption && filters.security.includes(entry.ap.encryption))) return false;
     /*
       The rule set decides what HIGH RISK means, not this filter.
 

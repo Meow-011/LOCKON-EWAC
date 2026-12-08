@@ -176,6 +176,36 @@ describe('how long ago a radio was seen', () => {
   });
 });
 
+/*
+  A radio whose security or band was not read matched OPEN and 2.4G: the
+  filters filled the gap with a value. Filtering for open networks listed
+  radios nobody had seen to be open, and a 2.4G count included radios on an
+  unknown band. Unknown is neither.
+*/
+describe('a value that was not read', () => {
+  test('is not OPEN', () => {
+    mount([
+      AP({ bssid: 'AA:00:00:00:00:01', encryption: 'OPEN' }),
+      AP({ bssid: 'AA:00:00:00:00:02', encryption: undefined }),
+      AP({ bssid: 'AA:00:00:00:00:03', encryption: '' }),
+    ]);
+    fireEvent.click(screen.getByText('FILTERS'));
+    fireEvent.click(screen.getByRole('button', { name: 'OPEN' }));
+    expect(shownCount()).toBe(1);
+  });
+
+  test('is not 2.4G', () => {
+    mount([
+      AP({ bssid: 'AA:00:00:00:00:01', band: '2.4G' }),
+      AP({ bssid: 'AA:00:00:00:00:02', band: undefined }),
+      AP({ bssid: 'AA:00:00:00:00:03', band: '5G' }),
+    ]);
+    fireEvent.click(screen.getByText('FILTERS'));
+    fireEvent.click(screen.getByRole('button', { name: '2.4G' }));
+    expect(shownCount()).toBe(1);
+  });
+});
+
 describe('the other two flag filters', () => {
   test('WPS and EVIL TWIN filter on the observation, not on a verdict', () => {
     /*
