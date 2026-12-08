@@ -29,6 +29,7 @@ Get-FileHash .\lockon-ewac-setup.exe -Algorithm SHA256
 
 | Release | Size | SHA-256 |
 |---|---|---|
+| v2.0.1 | 82,003,957 bytes (78.2 MiB) | `75a1fe0cb76676bcb2314168c2abd864484959a5d0b9e76e917d6d749eaf1aad` |
 | v2.0.0 | 81,897,949 bytes (78.1 MiB) | `fb6668b07ad79c6379aff2c62febbe63d3bfdde42b355362a6fec3426a7d5226` |
 | v1.0.0 | 119,685,790 bytes (114.1 MiB) | `7527db67af61fca95726e2db8258b1de0d5177c1ae836c1963657fc4d2fc6a78` |
 
@@ -41,7 +42,7 @@ same commit gives a different SHA-256, and this page used to claim otherwise.
 The v2.0.0 asset (`fb6668b0…`) was built by a manual run of the release
 workflow on `main` at commit `11d1b5d`; the run started by the `v2.0.0` tag, on
 the same commit with the same Node, Python and Rust versions, produced
-`4cc4b3aa…`, which was not published. The difference is in what each build
+`4cc4b3aa…`, which was not published. The v2.0.1 asset is the artifact of the run its tag started (run 48128138727 on `de3242f`), so the workflow ties the tag, the commit and the published file together. The difference is in what each build
 stamps into its output rather than in the code: the engine recorded its own
 build time, and other tools in the chain record times too (Inno Setup, for
 one, stores each file's modification time, and every file was just built). Compiling
