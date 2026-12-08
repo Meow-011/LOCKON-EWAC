@@ -400,6 +400,83 @@ def test_a_successful_read_updates_the_history():
     assert set(scanner.previous_scan) == {"10.0.0.1", "10.0.0.9"}
 
 
+# ── mDNS names a host, never a service label ────────────────────────────────
+
+_QUESTION = b"\x09_services\x07_dns-sd\x04_udp\x05local\x00\x00\x0c\x00\x01"
+
+
+def _rr(owner, rtype, rdata):
+    return owner + rtype.to_bytes(2, "big") + b"\x80\x01" + (120).to_bytes(4, "big") \
+        + len(rdata).to_bytes(2, "big") + rdata
+
+
+def _reply(answers, additional=(), with_question=True):
+    header = (b"\x00\x00\x84\x00" + (1 if with_question else 0).to_bytes(2, "big")
+              + len(answers).to_bytes(2, "big") + b"\x00\x00"
+              + len(additional).to_bytes(2, "big"))
+    return header + (_QUESTION if with_question else b"") + b"".join(answers) + b"".join(additional)
+
+
+def test_a_dns_sd_reply_never_names_a_host_udp():
+    """The regex took whatever preceded "\\x05local", which in this reply is
+    "_udp" -- so every responder became "udp.local"."""
+    from scanner.lan_discovery import mdns_host_name
+    # PTR answer: _services._dns-sd._udp.local -> _airplay._tcp.local, the owner
+    # compressed to the question at offset 12, the data's "local" to offset 35.
+    ptr = _rr(b"\xc0\x0c", 12, b"\x08_airplay\x04_tcp\xc0\x23")
+    for with_q in (True, False):
+        data = _reply([ptr] if with_q else [_rr(_QUESTION[:-4], 12, b"\x08_airplay\x04_tcp\x05local\x00")],
+                      with_question=with_q)
+        assert mdns_host_name(data, "192.168.1.40") is None
+
+
+def test_the_host_name_comes_from_the_a_record_for_the_sender():
+    from scanner.lan_discovery import mdns_host_name
+    ptr = _rr(b"\xc0\x0c", 12, b"\x08_airplay\x04_tcp\xc0\x23")
+    a_rec = _rr(b"\x0bLiving-Room\xc0\x23", 1, _socket.inet_aton("192.168.1.40"))
+    other = _rr(b"\x05Other\xc0\x23", 1, _socket.inet_aton("192.168.1.99"))
+    data = _reply([ptr], [other, a_rec])
+    assert mdns_host_name(data, "192.168.1.40") == "Living-Room"
+
+
+def test_an_srv_target_names_the_host_when_there_is_no_a_record():
+    from scanner.lan_discovery import mdns_host_name
+    srv = _rr(b"\x0bLiving Room\x08_airplay\x04_tcp\xc0\x23", 33,
+              b"\x00\x00\x00\x00\x1b\x58" + b"\x09appletv-1\xc0\x23")
+    assert mdns_host_name(_reply([srv]), "192.168.1.40") == "appletv-1"
+
+
+def test_a_malformed_reply_is_no_name_not_an_exception():
+    from scanner.lan_discovery import mdns_host_name
+    assert mdns_host_name(b"\x00\x01\x02", "1.2.3.4") is None
+    looping = _reply([_rr(b"\xc0\x30", 1, b"\x01\x02\x03\x04")], with_question=False)
+    assert mdns_host_name(looping[:40], "1.2.3.4") is None
+
+
+# ── Passive discovery keeps the DHCP hostnames ─────────────────────────────
+
+def test_a_dhcp_request_from_0_0_0_0_still_names_the_host():
+    """DISCOVER and REQUEST carry option 12 and come from 0.0.0.0, which
+    `_register_host` drops -- so keyed on the source, the name was lost."""
+    from scanner.passive import PassiveAnalyzer
+    p = PassiveAnalyzer(_FakeIPC())
+    p._dhcp_hostname("laptop-7", "0.0.0.0", "192.168.1.77", "0.0.0.0", "aa:bb:cc:00:00:01", "t")
+    assert p.discovered["192.168.1.77"]["hostname"] == "laptop-7"
+
+    # A renewal holds its address in ciaddr.
+    p._dhcp_hostname("printer", "0.0.0.0", None, "192.168.1.20", "aa:bb:cc:00:00:02", "t")
+    assert p.discovered["192.168.1.20"]["hostname"] == "printer"
+
+
+def test_a_dhcp_name_with_no_address_waits_for_the_mac():
+    from scanner.passive import PassiveAnalyzer
+    p = PassiveAnalyzer(_FakeIPC())
+    p._dhcp_hostname("phone", "0.0.0.0", None, "0.0.0.0", "AA:BB:CC:00:00:03", "t")
+    assert not p.discovered
+    p._register_host("192.168.1.31", "aa:bb:cc:00:00:03", None, "ARP", "x", "t")
+    assert p.discovered["192.168.1.31"]["hostname"] == "phone"
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

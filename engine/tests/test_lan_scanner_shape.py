@@ -75,6 +75,19 @@ def test_banners_parse_to_a_product_and_version():
         assert s._parse_service_version(*args) == expected, (args, expected)
 
 
+def test_a_page_title_does_not_hide_the_server_version():
+    """The Debian/Ubuntu default page is titled "Apache2 Ubuntu Default Page".
+    Searched first, it gave version "2" and every Apache CVE was missed."""
+    s = _scanner()
+    got = s._parse_service_version(80, "Apache2 Ubuntu Default Page: It works", "Apache/2.4.49 (Unix)")
+    assert got == ("Apache", "2.4.49"), got
+    from scanner.cve_db import lookup_cves
+    assert any(c.get("id") == "CVE-2021-41773" or c.get("cve") == "CVE-2021-41773"
+               for c in lookup_cves(*got)), "the 2.4.49 traversal CVE is matched"
+    # A title alone carries no version worth matching CVEs against.
+    assert s._parse_service_version(80, "Apache2 Ubuntu Default Page", "")[1] != "2"
+
+
 def test_the_vendor_lookup_ignores_the_locally_administered_bit():
     s = _scanner()
     assert s._lookup_vendor("00:10:83:aa:bb:cc") == "Hewlett-Packard"
