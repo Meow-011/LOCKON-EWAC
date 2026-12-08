@@ -309,7 +309,8 @@ failure mode this whole file exists to avoid.
 
 `scripts/cdp.mjs` holds the Chrome DevTools Protocol plumbing both app harnesses
 share --- attaching past WebView2's `about:blank` target, refusing to start when
-an instance is already running without a debugging port, and polling in short
+the app or its engine is already running, stopping only the process tree the
+harness itself launched (never every `lockon-ewac.exe` on the machine), and polling in short
 evaluates rather than one long one. It is shared so a fix to one harness cannot
 leave the other with the bug.
 

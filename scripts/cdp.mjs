@@ -60,32 +60,51 @@ export async function waitForDebugger(port, timeoutMs) {
   );
 }
 
+/** The two images that make up a running LOCKON. */
+export const APP_IMAGES = ['lockon-ewac.exe', 'ewac-engine.exe'];
+
 /**
- * Refuse to start when the app is already running without a debugging port.
+ * Which of the app's images are running on this machine, in any session.
+ * Empty when tasklist is unavailable (not Windows), which callers treat as
+ * "nothing to protect".
+ */
+export function runningAppImages() {
+  const found = [];
+  for (const image of APP_IMAGES) {
+    try {
+      const out = execSync(`tasklist /FI "IMAGENAME eq ${image}" /NH`, { encoding: 'utf8' });
+      if (out.toLowerCase().includes(image)) found.push(image);
+    } catch {
+      // Not on Windows, or tasklist is unavailable.
+    }
+  }
+  return found;
+}
+
+/**
+ * Refuse to start when any copy of the app, or an engine, is already running.
+ *
+ * Two reasons, and the second is the one that cost something. A second launch
+ * is handed to the open window by the single-instance plugin and exits, so the
+ * harness would wait out its timeout for a target that never appears -- or, if
+ * that window happened to have a debugging port, drive the operator's own copy
+ * and its database. And this used to be skipped by three of the harnesses,
+ * whose clean-up then killed every `lockon-ewac.exe` on the machine by image
+ * name: a harness started beside a survey ended the survey.
  *
  * Exits the process rather than throwing: there is nothing a caller can do
  * about it, and the whole point is to say so in one line instead of hanging.
  */
-export async function refuseIfAppAlreadyRunning(port, tag) {
-  try {
-    const listening = await fetch(`http://127.0.0.1:${port}/json/list`, {
-      signal: AbortSignal.timeout(1500),
-    }).then(r => r.ok, () => false);
-    if (listening) return;
-    const running = execSync('tasklist /FI "IMAGENAME eq lockon-ewac.exe" /NH',
-      { encoding: 'utf8' });
-    if (running.includes('lockon-ewac.exe')) {
-      console.error([
-        `[${tag}] LOCKON is already running without a debugging port.`,
-        '      A second launch is handed to that window by the single-instance',
-        '      plugin and exits, so this harness would wait for a target that',
-        '      never appears. Close the running app and try again.',
-      ].join('\n'));
-      process.exit(2);
-    }
-  } catch {
-    // Not on Windows, or tasklist is unavailable: let waitForDebugger report it.
-  }
+export async function refuseIfAppAlreadyRunning(_port, tag) {
+  const running = runningAppImages();
+  if (running.length === 0) return;
+  console.error([
+    `[${tag}] LOCKON is already running (${running.join(', ')}).`,
+    '      This harness launches its own copy and will not touch one it did not',
+    '      start. Close the running app (and wait for its engine to exit), then',
+    '      try again.',
+  ].join('\n'));
+  process.exit(2);
 }
 
 /** Launch `npm run tauri dev` with WebView2's remote debugging port open. */
@@ -146,23 +165,35 @@ export function launchApp(port, mode = 'dev') {
 }
 
 /**
- * Shut the app down, including the processes `npm run tauri dev` left behind.
+ * Shut down the app this harness launched: its whole process tree, and nothing
+ * else.
  *
  * `app.kill()` alone is not enough: npm spawns a tree, and the webview and the
- * Python sidecar outlive the parent. A survivor is not harmless — the next
- * harness run is refused by `refuseIfAppAlreadyRunning` because the window that
- * is still open has no debugging port, so two consecutive runs could never both
- * work. Found by running the two harnesses back to back.
+ * Python sidecar outlive the parent. A survivor is not harmless -- the next
+ * harness run is refused by `refuseIfAppAlreadyRunning`. Found by running the
+ * two harnesses back to back.
+ *
+ * This used to be `taskkill /IM lockon-ewac.exe /F` and the same for the engine:
+ * every copy on the machine, in every session, including one the operator had
+ * open mid-survey. It now kills by the PID it spawned with `/T`, which takes the
+ * descendants -- under `tauri dev` the chain is shell, npm, the CLI, cargo, the
+ * app, then the engine and WebView2 -- and only those. The tree is killed before
+ * `app.kill()`, because killing the parent first orphans the children and `/T`
+ * can no longer find them.
+ *
+ * Accepts the ChildProcess or the `{ app, output }` that `launchApp` returns;
+ * two harnesses passed the latter, and only the image-name kill hid that.
  */
-export async function shutdownApp(app) {
-  try { app.kill(); } catch { /* already gone */ }
-  for (const image of ['lockon-ewac.exe', 'ewac-engine.exe']) {
+export async function shutdownApp(launched) {
+  const child = launched?.app ?? launched;
+  if (child?.pid) {
     try {
-      execSync(`taskkill /IM ${image} /F`, { stdio: 'ignore' });
+      execSync(`taskkill /PID ${child.pid} /T /F`, { stdio: 'ignore' });
     } catch {
-      // Not running, or not Windows. Either way there is nothing to reap.
+      // Already gone, or not Windows.
     }
   }
+  try { child?.kill(); } catch { /* already gone */ }
   // The tree takes a moment to unwind.
   await new Promise(r => setTimeout(r, 2000));
 }

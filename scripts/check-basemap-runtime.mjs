@@ -36,7 +36,9 @@
  * asserted — stated when it happened, and stated as not established when it did
  * not.
  */
-import { waitForDebugger, launchApp, shutdownApp, connect, cdp, APP_URL_HINTS } from './cdp.mjs';
+import {
+  refuseIfAppAlreadyRunning, waitForDebugger, launchApp, shutdownApp, connect, cdp, APP_URL_HINTS,
+} from './cdp.mjs';
 
 const PORT = 9227;
 const log = (m) => console.log(`[basemap:runtime] ${m}`);
@@ -49,6 +51,7 @@ const BLOCKED = [
 ];
 
 const problems = [];
+await refuseIfAppAlreadyRunning(PORT, 'basemap:runtime');
 const app = launchApp(PORT, 'release');
 try {
   await waitForDebugger(PORT, 120000);
