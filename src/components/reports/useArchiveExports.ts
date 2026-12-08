@@ -470,8 +470,13 @@ export function useArchiveExports({ showNotification, baselineId, baselineDelta 
     // Digest of the delivered file, recorded against every archive that went into
     // it so the operator can quote it without regenerating anything.
     let deliveredDigest: string | null = null;
+    let recordError: string | null = null;
     try {
       deliveredDigest = await sha256Hex((doc as any).output('arraybuffer') as ArrayBuffer);
+    } catch (err) {
+      digestError = digestError ?? errText(err);
+    }
+    if (deliveredDigest) try {
       for (const r of reportsArray) {
         await recordExport(r.id, {
           sha256: deliveredDigest,
@@ -495,19 +500,22 @@ export function useArchiveExports({ showNotification, baselineId, baselineDelta 
         });
       }
     } catch (err) {
-      digestError = digestError ?? errText(err);
+      recordError = errText(err);
     }
 
     setExportState('PDF_DONE');
     const flags = [
       allSimulated ? 'SIMULATED' : isMixedProvenance ? 'MIXED PROVENANCE' : null,
     ].filter(Boolean).join(' / ');
+    // "(recorded)" only when every archive's row took it. A digest computed and
+    // then refused by the database is still worth showing, but not as recorded.
+    const recorded = !!deliveredDigest && !recordError;
     const digestNote = deliveredDigest
-      ? ` SHA-256 ${deliveredDigest.slice(0, 16).toUpperCase()} (recorded)`
+      ? ` SHA-256 ${deliveredDigest.slice(0, 16).toUpperCase()} ${recorded ? '(recorded)' : `(NOT RECORDED: ${recordError})`}`
       : ` INTEGRITY DIGEST NOT RECORDED${digestError ? `: ${digestError}` : ''}`;
     showNotification(
       `PDF WRITTEN: ${saveName}${flags ? ` [${flags}]` : ''}.${digestNote} — CLICK TO VIEW`,
-      deliveredDigest ? 'success' : 'error',
+      recorded ? 'success' : 'error',
       () => setPreviewPdfUrl(pdfBlobUrl)
     );
     resetExportStateSoon();

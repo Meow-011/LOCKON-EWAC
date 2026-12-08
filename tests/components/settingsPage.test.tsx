@@ -23,6 +23,8 @@ import { SettingsPage } from '../../src/pages/SettingsPage';
 import { engineIPC } from '../../src/lib/ipc';
 import { useEngineStore } from '../../src/stores/engineStore';
 import { useUIStore } from '../../src/stores/uiStore';
+import { useReportStore } from '../../src/stores/reportStore';
+import { useIntrusionStore } from '../../src/stores/intrusionStore';
 import { whenSql, resetSqlStub, sqlCalls } from './stubs/plugin-sql';
 import { whenInvoke } from './stubs/api-core';
 
@@ -157,6 +159,10 @@ describe('the antenna benchmark', () => {
 
 describe('the purge', () => {
   test('deletes only after the phrase is typed, then clears the engine too', async () => {
+    // Copies held in memory that outlived the purge: the archive list was read
+    // once at start-up and still exported deleted archives afterwards.
+    useReportStore.setState({ reports: [{ id: 'WIFI-1', targetName: 'old', type: 'WIFI_WARDRIVE', timestamp: 0 } as any] });
+    useIntrusionStore.setState({ hosts: { '10.0.0.5': { ip: '10.0.0.5', open_ports: [] } as any } });
     renderPage();
     await userEvent.click(await screen.findByRole('button', { name: /REVIEW & PURGE/i }));
     const input = await screen.findByPlaceholderText('PURGE');
@@ -169,6 +175,8 @@ describe('the purge', () => {
     await userEvent.click(go);
     expect(await screen.findByText(/PURGE COMPLETE/)).toBeTruthy();
     expect(sent.map(s => s.cmd)).toContain('purge_data');
+    expect(useReportStore.getState().reports).toEqual([]);
+    expect(useIntrusionStore.getState().hosts).toEqual({});
   });
 
   test('cancel returns without deleting anything', async () => {

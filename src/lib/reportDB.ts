@@ -165,7 +165,7 @@ export interface ExportProvenance {
 /** Record what was exported, when, by whom, and under which rule set. */
 export async function recordExport(reportId: string, p: ExportProvenance): Promise<void> {
   const db = await getDb();
-  await db.execute(
+  const result = await db.execute(
     `UPDATE intel_reports
      SET sha256 = $1, exported_at = datetime('now'), exported_by = $2,
          export_filename = $3, app_version = $4, engine_version = $5,
@@ -178,6 +178,11 @@ export async function recordExport(reportId: string, p: ExportProvenance): Promi
       reportId,
     ]
   );
+  // An UPDATE that matched nothing recorded nothing, and the export toast said
+  // "(recorded)" regardless -- after a PURGE, about an archive that was gone.
+  if (!result.rowsAffected) {
+    throw new Error(`archive ${reportId} is not in the database, so its export could not be recorded`);
+  }
 }
 
 export async function getExportProvenance(reportId: string): Promise<{

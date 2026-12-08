@@ -20,7 +20,7 @@
  * the project's migrations — and assert what came out the far end.
  */
 
-import test, { before, beforeEach, after } from 'node:test';
+import test, { before, beforeEach, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { migrationFiles } from './stubs/plugin-sql-sqlite.mjs';
@@ -35,6 +35,7 @@ import {
   useEngineStore,
   useIntrusionStore,
   useMissionStore,
+  usePassiveSigintStore,
   registerEngineHandlers as register,
 } from '../.test-build/db.mjs';
 
@@ -201,6 +202,34 @@ test('a gps_update carries fix quality, not just a position', () => {
   assert.equal(s.hdop, 1.8);
 });
 
+test('standing still keeps writing the track, so a stop is not a GPS dropout', async () => {
+  /*
+    Fixes were written only on movement, and coverage calls any gap over 30 s
+    between rows a dropout: a minute at a traffic light went into the report
+    as lost signal. A stationary receiver now re-records the position it is
+    already at, every GPS_HEARTBEAT_MS, without adding a step to the track.
+  */
+  const id = await recording();
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-08T00:00:00Z') });
+  try {
+    const fix = { latitude: 13.7, longitude: 100.5, heading: 0, speed: 0, hdop: 1 };
+    emit('gps_update', fix);                       // first fix: a step
+    for (let s = 0; s < 6; s++) {                  // a minute stopped, a fix every 10 s
+      mock.timers.tick(10_000);
+      emit('gps_update', { ...fix, latitude: 13.70001 });  // ~1 m of scatter
+    }
+    await flush();
+    const db = await getDb();
+    const rows = await db.select('SELECT latitude FROM gps_logs WHERE mission_id = $1', [id]);
+    assert.ok(rows.length >= 6, `only ${rows.length} row(s) for a minute stationary`);
+    assert.ok(rows.every(r => r.latitude === 13.7), 'the heartbeat repeats the accepted position, not the scatter');
+    assert.equal(useMissionStore.getState().pathCoords.length, 1, 'no step was added to the track');
+  } finally {
+    mock.timers.reset();
+    useMissionStore.getState().stopMission();
+  }
+});
+
 // ── Engine state ───────────────────────────────────────────────────────────
 
 test('a pong marks the engine connected', () => {
@@ -213,6 +242,28 @@ test('a disconnect marks it offline rather than leaving the last state showing',
   useEngineStore.getState().setConnected(true);
   emit('disconnected');
   assert.equal(useEngineStore.getState().connected, false);
+});
+
+test('a disconnect mid-sweep ends the sweep as interrupted instead of leaving it running', async () => {
+  // The replacement engine never sends intrusion_complete for the old one's
+  // sweep, so the page sat on HALT SCAN and the session was never completed.
+  const db = await getDb();
+  await db.execute(
+    "INSERT INTO scan_sessions (id, subnet, scan_mode) VALUES ('S-CUT', '10.0.0.0/24', 'QUICK')");
+  useIntrusionStore.getState().reset();
+  useIntrusionStore.setState({ isActive: true, currentSessionId: 'S-CUT',
+                               hosts: { '10.0.0.5': { ip: '10.0.0.5', open_ports: [] } } });
+  usePassiveSigintStore.getState().setActive(true);
+  emit('disconnected');
+  await flush();
+  const s = useIntrusionStore.getState();
+  assert.equal(s.isActive, false);
+  assert.equal(s.interrupted, true);
+  assert.ok(s.hosts['10.0.0.5'], 'what it had found is kept');
+  assert.equal(usePassiveSigintStore.getState().isActive, false);
+  const [row] = await db.select("SELECT completed_at, host_count FROM scan_sessions WHERE id = 'S-CUT'");
+  assert.ok(row.completed_at, 'the session row was left open');
+  assert.equal(row.host_count, 1);
 });
 
 test('a ready event records the build stamp, which is what names a sidecar', () => {

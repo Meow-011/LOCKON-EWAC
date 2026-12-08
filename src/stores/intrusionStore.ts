@@ -139,7 +139,6 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
   hasScanned: false,
 
   startIntrusion: (subnet, scanMode) => set((state) => {
-    const shouldClear = state.targetSubnet && subnet && state.targetSubnet !== subnet;
     return {
       isActive: true,
       progress: 0,
@@ -154,7 +153,16 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
       targetSubnet: subnet || state.targetSubnet,
       currentSessionId: `SCAN-${Date.now()}`,
       currentScanMode: scanMode || 'QUICK',
-      hosts: shouldClear ? {} : state.hosts,
+      /*
+        Every sweep starts with no hosts.
+
+        They were cleared only when a *different* subnet was passed in, and the
+        page's only call passes none -- so every host ever found stayed, and
+        SAVE INTEL archived site A's hosts under site B's subnet and session.
+        Each sweep is its own session and its own archive; the History keeps
+        the earlier ones, and the engine's NEW / gone diff is what compares them.
+      */
+      hosts: {},
       hasScanned: true,
       interrupted: false,
     };

@@ -26,6 +26,12 @@ import type { RouterContext } from './context';
  * headline while printing it as LOW in the table below. Findings are now written
  * once, with the reason and the rule version attached, and every view reads them.
  */
+/**
+ * How often a stationary receiver's position is re-recorded. Well inside the
+ * 30 s that coverage treats as a dropout, so standing still never reads as one.
+ */
+export const GPS_HEARTBEAT_MS = 10_000;
+
 function persistFindingsForAp(ap: AccessPoint, missionId: string) {
   try {
     const findings = assessAccessPoint(ap as any);
@@ -40,6 +46,9 @@ function persistFindingsForAp(ap: AccessPoint, missionId: string) {
 
 export function registerSurveyEvents(ctx: RouterContext): () => void {
   const { setGpsFix, addAccessPoint, showEngineToast, playSonarPing } = ctx;
+
+  /** When a fix was last written to `gps_logs`, and for which mission. */
+  let lastGpsLog: { missionId: string; at: number } | null = null;
 
   const unsubAP = engineIPC.on('ap_found', (msg: EngineMessage) => {
     const ap = msg.data as unknown as AccessPoint;
@@ -158,10 +167,30 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
       const prev = mState.pathCoords[mState.pathCoords.length - 1];
       const floorM = gpsStepFloorM(data.hdop);
       const moved = !prev || metresBetween(prev[0], prev[1], fix.lon, fix.lat) >= floorM;
+      const missionId = mState.activeMission.id;
+      const now = Date.now();
       if (moved) {
         mState.appendPathCoord([fix.lon, fix.lat]);
-        logGps(mState.activeMission.id, fix.lat, fix.lon, data.heading, data.speed)
+        logGps(missionId, fix.lat, fix.lon, data.heading, data.speed)
           .catch(err => console.error('[DB] logGps error:', err));
+        lastGpsLog = { missionId, at: now };
+      } else if (prev && (lastGpsLog?.missionId !== missionId
+                          || now - lastGpsLog.at >= GPS_HEARTBEAT_MS)) {
+        /*
+          A heartbeat while standing still: the last accepted position again,
+          with this fix's time.
+
+          Rows were written only on movement, and coverage calls any gap over
+          30 s between rows a GPS dropout -- so a minute at a traffic light, or
+          a slow walk on a fix with HDOP 4, went into the report as lost signal
+          and "areas covered during a dropout are not represented". The
+          position repeated is the one already on the track, so no scatter is
+          added and no distance is counted; only the time says the receiver
+          was still answering.
+        */
+        logGps(missionId, prev[1], prev[0], data.heading, data.speed)
+          .catch(err => console.error('[DB] logGps heartbeat error:', err));
+        lastGpsLog = { missionId, at: now };
       }
     }
   });

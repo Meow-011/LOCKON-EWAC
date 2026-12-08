@@ -54,6 +54,13 @@ export function IntrusionPage() {
   const selectedHost = selectedHostIp ? hosts[selectedHostIp] || null : null;
 
   const [showConfig, setShowConfig] = useState(false);
+  /**
+   * The one subnet a History RE-SCAN asked for, or null for the usual sweep of
+   * every local subnet. It was only shown: the start message carried no subnet,
+   * so the engine swept whatever was local and the page then filtered the
+   * result to the historical range and showed nothing.
+   */
+  const [rescanSubnet, setRescanSubnet] = useState<string | null>(null);
   const [scanMode, setScanMode] = useState<ScanMode>('QUICK');
   /** DEEP only, off by default: try a short list of factory logins per host. */
   const [checkDefaultCreds, setCheckDefaultCreds] = useState(false);
@@ -168,6 +175,7 @@ export function IntrusionPage() {
       engineIPC.send('stop_intrusion').catch(console.error);
       stopIntrusion();
     } else {
+      setRescanSubnet(null);
       setShowConfig(true);
     }
   };
@@ -175,14 +183,14 @@ export function IntrusionPage() {
   const executeSweep = async () => {
     setShowConfig(false);
     insp.resetForNewSweep();
-    startIntrusion(undefined, scanMode);
+    startIntrusion(rescanSubnet ?? undefined, scanMode);
 
     // Save new session to DB to satisfy foreign keys
     const currentSessionId = useIntrusionStore.getState().currentSessionId;
     if (currentSessionId) {
       try {
         const ssidContext = activeSsid ? ` [${activeSsid}]` : '';
-        const initialSubnet = (activeSubnet || targetSubnet) ? `${activeSubnet || targetSubnet}${ssidContext}` : `Auto-detecting...${ssidContext}`;
+        const initialSubnet = rescanSubnet ? `${rescanSubnet}${ssidContext}` : (activeSubnet || targetSubnet) ? `${activeSubnet || targetSubnet}${ssidContext}` : `Auto-detecting...${ssidContext}`;
         await createSession(currentSessionId, initialSubnet, scanMode,
                             useEngineStore.getState().config.emulateHardware);
       } catch (err) {
@@ -194,6 +202,7 @@ export function IntrusionPage() {
       scan_mode: scanMode,
       session_id: currentSessionId,
       check_default_credentials: scanMode === 'DEEP' && checkDefaultCreds,
+      ...(rescanSubnet ? { subnets: [rescanSubnet] } : {}),
     })
       .catch(err => {
         console.error('[Intrusion] start failed:', err);
@@ -363,8 +372,8 @@ export function IntrusionPage() {
 
       <SweepConfigModal
         open={showConfig}
-        subnets={subnets}
-        activeSubnet={activeSubnet}
+        subnets={rescanSubnet ? [rescanSubnet] : subnets}
+        activeSubnet={rescanSubnet ?? activeSubnet}
         targetSubnet={targetSubnet}
         scanMode={scanMode}
         onScanMode={setScanMode}
@@ -388,9 +397,10 @@ export function IntrusionPage() {
         sessions={sessions}
         onSessions={setSessions}
         onClose={() => setShowHistory(false)}
-        onNewSweep={() => { setShowHistory(false); setShowConfig(true); }}
+        onNewSweep={() => { setRescanSubnet(null); setShowHistory(false); setShowConfig(true); }}
         onRescan={(subnet, mode) => {
           setActiveSubnet(subnet);
+          setRescanSubnet(subnet);
           setScanMode(mode);
           setShowHistory(false);
           setShowConfig(true);

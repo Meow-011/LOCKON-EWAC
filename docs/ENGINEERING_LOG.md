@@ -381,6 +381,50 @@ The window was milliseconds except during the one-time VACUUM after upgrading
 from v1. `tests/dbOpen.test.mjs` races a caller against the open, and
 fails on the old `getDb`.
 
+### December review: what reached the report wrong
+
+A read of the frontend against the database found nine places where the
+document, the CSV or the page said something the survey did not.
+
+- **The retest delta was inverted.** A finding is one row per fingerprint, and
+  every later sighting moved it to the newer mission; the delta then looked
+  findings up by the baseline's mission. By retest time the issues still
+  present had left it, so STILL OPEN listed what had *not* been seen again,
+  NEWLY FOUND was always empty, and FIXED and REGRESSED needed a status nothing
+  in the app ever set. A baseline now keeps the findings of the archive it was
+  recorded from (`baseline_findings`, migration 022), and the delta compares
+  them with the findings of the archives being exported: STILL OPEN, NEWLY
+  FOUND, NO LONGER SEEN (the subject was surveyed again by a check that always
+  runs on it, and the issue was absent) and NOT RE-CHECKED (it was not, or the
+  check only runs on request). Nothing is called fixed. A baseline recorded
+  before 022 kept only a count, and the section says so instead of comparing.
+- **A replay showed another mission's access point.** `access_points` is one
+  row per BSSID; the upsert never touched the encryption, so the first sighting
+  ever recorded won, and the vulnerable and rogue flags were the maximum over
+  every mission. What a mission saw is now kept per mission
+  (`mission_access_points`), backfilled for existing missions from the shared
+  row, which is what they replayed as anyway. The shared row takes the freshest
+  security reading.
+- **A replayed simulator run archived as FIELD data.** The column is
+  `is_simulated` and everything reads `simulated`; `getMissionData` now sets it.
+- **Every LAN sweep carried the last one's hosts.** They were cleared only on a
+  change of subnet, and the page never passes one: SAVE INTEL archived site A's
+  hosts under site B's sweep. A sweep now starts empty.
+- **RE-SCAN never sent its subnet.** The engine swept whatever was local and
+  the page filtered the result to the historical range, showing nothing.
+- **The LAN CSV scored ports only.** What the inspections proved was CRITICAL in
+  the PDF and INFO in the CSV; rows now come from `assessReport`, as the PDF's do.
+- **A stop read as a GPS dropout.** Fixes were written only on movement and
+  coverage calls any 30 s gap a dropout. A stationary receiver now re-records
+  the position it is already at every 10 s, adding no step and no distance.
+- **An engine crash left a sweep running** on HALT SCAN with its session open.
+  The disconnect now ends it as interrupted, keeps what it found, completes the
+  session row and shows the passive capture stopped.
+- **PURGE left the archive list in memory,** and an export afterwards said its
+  digest was "(recorded)" about an UPDATE that matched nothing. The purge
+  clears the in-memory copies; `recordExport` fails on a row that is gone and
+  the toast says NOT RECORDED.
+
 ### Known gaps, stated plainly
 
 - **The v2.0 installer has been compiled, not installed.** The sidecar, `tauri
