@@ -53,10 +53,17 @@ it and costs nothing to everybody who clones to read the source.
 - **64-bit Windows 10 or 11.** The installer refuses anything older rather than
   letting you find out from a blank window: WebView2 is a hard requirement and
   nothing here is tested below Windows 10.
-- **No administrator rights needed.** It installs per-user by default; elevate
-  only if you want it under `%ProgramFiles%` for every account. The application
-  itself needs no elevation — only two of its features do, and they say so at
-  the moment you reach them rather than failing quietly.
+- **It installs for all users by default, which asks for administrator rights.**
+  Setup opens by asking **Install for all users** (the default: `%ProgramFiles%`,
+  a UAC prompt) or **Install for me only** (`%LOCALAPPDATA%\Programs`, no
+  elevation). The application itself runs as a normal user either way — only
+  two of its features need elevation, and they say so at the moment you reach
+  them rather than failing quietly.
+- **Do not run a per-user install elevated.** Its folder is writable by your
+  account without elevation, so anything running as you could put a program
+  beside the engine, and an elevated app would then run it with administrator
+  rights. If you need the two elevated features, install for all users: under
+  `%ProgramFiles%` only an administrator can change those files.
 - **SmartScreen will warn you.** The installer is not signed yet, so you will
   need **More info → Run anyway**. See [the note below](#known-gap-the-installer-is-not-signed);
   the fix is a certificate, not something an installer should talk you past.

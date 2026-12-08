@@ -368,7 +368,7 @@ reaches that code: `ISCC.exe` proves it parses and nothing else.
 | 4 | Uninstall from Programs and Features | Asks whether to delete `%LOCALAPPDATA%\LOCKON-EWAC` (database, logs, CVE snapshot). Answering no leaves it intact; answering yes removes it | `CurUninstallStepChanged` |
 | 5 | `unins000.exe /VERYSILENT` | Uninstalls with no prompt, and **keeps** the data --- silence must never be read as consent to delete evidence | `UninstallSilent()` guard |
 | 6 | Finish the wizard with "Launch LOCKON EWAC" ticked, on a per-machine install, then check the process in Task Manager | The app runs as **you**, not as the elevated account. Confirm the user name on its process in Task Manager's Details tab: its `%LOCALAPPDATA%` must be yours, or it will write its database somewhere you cannot find it | `runasoriginaluser` flag |
-| 7 | Run setup **without** elevating | Installs per-user into `%LOCALAPPDATA%\Programs`, and the app still runs | `PrivilegesRequiredOverridesAllowed=dialog` |
+| 7 | Run setup, and in its first dialog choose **Install for me only** (the default is all users, which asks for UAC) | Installs per-user into `%LOCALAPPDATA%\Programs` with no UAC prompt, and the app still runs | `PrivilegesRequiredOverridesAllowed=dialog`, with `PrivilegesRequired` at its default (admin) |
 | 8 | Install v1.0.0 over the existing v1.0.0 | Recognised as an upgrade --- one entry in Programs and Features, not two | `AppId` stability |
 
 Test 6 is the one most worth doing. `runasoriginaluser` is a single flag whose

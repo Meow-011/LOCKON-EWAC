@@ -82,8 +82,14 @@ OutputBaseFilename=lockon-ewac-setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-; Per-machine when elevated, per-user when not. The application itself needs no
-; administrator rights; only two of its features do, and they say so at runtime.
+; Per-machine by default. `PrivilegesRequired` is left at Inno's default, admin,
+; so setup opens with a dialog whose default is "Install for all users" (Program
+; Files, a UAC prompt) and which offers "Install for me only" (per-user, into
+; %LOCALAPPDATA%\Programs, no elevation). Admin stays the default because Program
+; Files is writable only by administrators, which is what keeps a binary from
+; being planted beside the engine (src-tauri/src/engine.rs), and because an
+; operator who uses the two features that need elevation needs an administrator
+; account in any case. The application itself runs as a normal user either way.
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
