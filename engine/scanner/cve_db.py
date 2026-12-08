@@ -711,78 +711,102 @@ def lookup_exploits(cve_id):
 # CONFIRMED. Absence of an inference is not evidence of a patched host, and its
 # presence is not evidence of an unpatched one — both are stated in the entry.
 
+#
+# The evidence is the Windows NT version, and only where the scanner actually
+# read one. This used to match "windows 7", "xp", "server 2003" and "server 2008"
+# against the host's `os` -- but that comes from `determine_os`, which only ever
+# says "Windows" or "Windows Server ...", so neither advisory could fire on a real
+# sweep, while tests that fed "Windows 7" in directly passed. The NT version comes
+# from the NTLM challenge a host's SMB service volunteers to an unauthenticated
+# session setup ("Windows 6.1 build 7601"); a DEEP sweep reads it from every host
+# with 445 open. A host with RDP but no SMB gives no version, and gets no
+# inference: a release is never guessed.
+
+#: NT version -> the releases it names, for the finding's text.
+_NT_RELEASES = {
+    (5, 0): "Windows 2000",
+    (5, 1): "Windows XP",
+    (5, 2): "Windows XP x64 / Server 2003",
+    (6, 0): "Windows Vista / Server 2008",
+    (6, 1): "Windows 7 / Server 2008 R2",
+}
+
 OS_INFERRED_CVES = {
     445: [
         {
             "cve": "CVE-2017-0144",
             "severity": "CRITICAL",
-            "description": "EternalBlue: remote code execution in SMBv1. Inferred from the detected operating system, not from a version the service reported.",
+            "description": "EternalBlue: remote code execution in SMBv1. Inferred from the Windows version the SMB service reported, not from a patch level.",
             "risk": "Unauthenticated remote code execution as SYSTEM, and the basis of several self-propagating worms.",
-            "os_patterns": ["windows 7", "windows xp", "server 2003", "server 2008"],
-            "basis": "SMB does not publish a patch level, so this is inferred from the operating system fingerprint and an open port 445. A host patched against MS17-010 is not affected, and this check cannot tell the difference.",
+            "max_nt_version": (6, 1),
+            "basis": "SMB does not publish a patch level, so this is inferred from the Windows version in the host's NTLM challenge and an open port 445. A host patched against MS17-010 is not affected, and this check cannot tell the difference.",
         },
     ],
     3389: [
         {
             "cve": "CVE-2019-0708",
             "severity": "CRITICAL",
-            "description": "BlueKeep: pre-authentication remote code execution in Remote Desktop Services. Inferred from the detected operating system, not from a version the service reported.",
+            "description": "BlueKeep: pre-authentication remote code execution in Remote Desktop Services. Inferred from the Windows version the host's SMB service reported, not from a patch level.",
             "risk": "Unauthenticated remote code execution, wormable across a flat network.",
-            "os_patterns": ["windows 7", "windows xp", "server 2003", "server 2008"],
-            "basis": "RDP does not publish a patch level, so this is inferred from the operating system fingerprint and an open port 3389. A host with the May 2019 update, or with NLA enforced, is not affected, and this check cannot tell the difference.",
+            "max_nt_version": (6, 1),
+            "basis": "RDP does not publish a patch level, so this is inferred from the Windows version in the host's NTLM challenge (read over SMB) and an open port 3389. A host with the May 2019 update, or with NLA enforced, is not affected, and this check cannot tell the difference.",
         },
     ],
 }
 
 
-def infer_os_cves(os_name, port):
+def _nt_version(os_version):
+    """(major, minor) from "Windows 6.1 build 7601", or None."""
+    m = re.fullmatch(r"\s*Windows (\d+)\.(\d+)(?: build \d+)?\s*", str(os_version or ""))
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def infer_os_cves(os_version, port):
     """
-    Advisories suggested by the host's operating system and this open port.
+    Advisories suggested by a host's Windows NT version and this open port.
+
+    `os_version` is the NTLM-reported version, "Windows 6.1 build 7601" -- not
+    the OS guess, which names no release. Anything that is not such a version
+    yields nothing: an unknown is not a match, and guessing here would put a
+    CRITICAL advisory against every host whose fingerprint was vague.
 
     Every entry is marked `inferred: True`. The rule set reads that and reports
     the finding at SUSPECTED confidence with the `basis` as its rationale, so a
     reader is told what the claim rests on rather than being shown a CVE id that
     looks matched.
-
-    Returns nothing when the operating system could not be determined. An
-    unknown OS is not a match and must never be treated as one — guessing here
-    would put a CRITICAL advisory against every host whose fingerprint failed.
     """
-    if not os_name:
-        return []
-    haystack = str(os_name).lower()
-    if "unknown" in haystack:
+    nt = _nt_version(os_version)
+    if nt is None:
         return []
 
     out = []
     for entry in OS_INFERRED_CVES.get(port, []):
-        if not any(pattern in haystack for pattern in entry.get("os_patterns", [])):
+        if nt > entry["max_nt_version"]:
             continue
         hit = copy.deepcopy(entry)
-        hit.pop("os_patterns", None)
+        hit.pop("max_nt_version", None)
         hit["inferred"] = True
-        hit["inferred_from"] = str(os_name)
+        release = _NT_RELEASES.get(nt)
+        hit["inferred_from"] = (f"{os_version.strip()} ({release}), reported by the SMB service"
+                                if release else f"{os_version.strip()}, reported by the SMB service")
         out.append(hit)
     return out
 
 
-def annotate_host_inferences(host):
+def annotate_host_inferences(host, smb_os_version=None):
     """
-    Add OS-inferred advisories to a finished host record, in place.
+    Add version-inferred advisories to a finished host record, in place.
 
-    Runs after OS detection rather than during the port scan, because the port
-    scan does not know the operating system yet — that is derived from the ports
-    and banners it collects.
+    `smb_os_version` is the NT version the host's SMB service reported, when the
+    sweep read one. Without it nothing is added.
 
     An advisory the banner matcher already produced is never duplicated: a real
-    version match is the stronger statement and it keeps its CONFIRMED-shaped
-    entry.
+    version match is the stronger statement and it keeps its entry.
     """
-    os_name = host.get("os")
     for port_entry in host.get("open_ports") or []:
         if port_entry.get("protocol") == "UDP":
             continue
-        inferred = infer_os_cves(os_name, port_entry.get("port"))
+        inferred = infer_os_cves(smb_os_version, port_entry.get("port"))
         if not inferred:
             continue
         existing = port_entry.get("cves") or []

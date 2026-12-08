@@ -240,6 +240,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 p["service"] = target_ports.get(p["port"], "Unknown")
 
             # ── Phase 6 Sprint B: DEEP-mode advanced analysis ──
+            smb_os_version = None
             if scan_mode == "DEEP":
                 # B1: SSL/TLS Deep Analysis on HTTPS ports (Phase 7 upgrade)
                 ssl_cert = None
@@ -269,6 +270,19 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 if any(u["port"] == 161 for u in udp_results):
                     snmp_communities = self._test_snmp_communities(ip)
 
+                # B4: The Windows version the SMB service volunteers. Read from
+                # the NTLM challenge to an unauthenticated session setup -- no
+                # credential is sent -- and it is the only release-level
+                # evidence the sweep has, which is what the EternalBlue and
+                # BlueKeep inferences below need. The OS guess says "Windows".
+                if any(p["port"] == 445 for p in open_ports if p.get("protocol") != "UDP"):
+                    try:
+                        from scanner.smb_enum import SMBEnumerator
+                        info = SMBEnumerator(lambda *a, **k: None)._get_ntlm_info(ip, 445)
+                        smb_os_version = info.get("os_version")
+                    except Exception:
+                        logger.debug("SMB version read failed for %s", ip, exc_info=True)
+
                 # Default credential check: a handful of factory logins against
                 # SSH, FTP and HTTP Basic auth. Real login attempts, so only when
                 # the operator opted this run in.
@@ -288,16 +302,15 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 "isGateway": ip.endswith('.1') or ip.endswith('.254')
             }
 
-            # Advisories that follow from the operating system rather than from a
+            # Advisories that follow from the Windows version rather than from a
             # version a service reported about itself — EternalBlue on 445,
-            # BlueKeep on 3389. Applied here and not during the port scan because
-            # the OS is derived from the ports and banners that scan collects.
+            # BlueKeep on 3389 — and only when the SMB service reported one
+            # (DEEP). They used to be matched against the OS guess, which never
+            # names a release, so they could not fire at all.
             #
             # They are marked `inferred` so the rule set reports them at
-            # SUSPECTED rather than CONFIRMED. This knowledge used to live only
-            # in the intrusion screen, which meant an operator saw a CRITICAL the
-            # exported report never mentioned.
-            annotate_host_inferences(emit_data)
+            # SUSPECTED rather than CONFIRMED: a patched host looks the same.
+            annotate_host_inferences(emit_data, smb_os_version=smb_os_version)
             # Attach Phase 6 Sprint B + C data if available
             if scan_mode == "DEEP":
                 if ssl_cert and ssl_cert.get("findings"):

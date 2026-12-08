@@ -3,15 +3,23 @@ Advisories that cannot be matched from a banner, and must not be asserted as if
 they were.
 
 SMB and RDP do not publish a patch level, so EternalBlue and BlueKeep can only
-be inferred from an operating-system fingerprint plus an open port. That is a
-weaker claim than a version match, and the difference has to survive to the
-report: a fully patched Windows 7 is not vulnerable to either, and this check
-cannot tell the difference.
+be inferred from the Windows version plus an open port. That is a weaker claim
+than a version match, and the difference has to survive to the report: a fully
+patched Windows 7 is not vulnerable to either, and this check cannot tell the
+difference.
 
 This knowledge used to live in `IntrusionPage.tsx` as a private table. An
 operator saw "CVE-2019-0708 BlueKeep CRITICAL" on screen and the exported report
-said nothing about it, because the engine's matcher never produced it. These
-tests exist so it stays here, stays flagged, and stays narrow.
+said nothing about it, because the engine's matcher never produced it.
+
+It then moved here and still could never fire. It matched "windows 7", "xp",
+"server 2003" and "server 2008" against the host's `os`, which comes from
+`determine_os` -- and that only ever says "Windows" or "Windows Server ...", with
+no release in it. The tests fed "Windows 7" in directly, a string the scanner
+never produced, so they passed over a dead path. The inference now reads the
+one place the sweep has a real Windows version: the NT version a host's SMB
+service volunteers in its NTLM challenge ("Windows 6.1 build 7601"), which a
+DEEP sweep reads from every host with 445 open.
 """
 import sys
 from pathlib import Path
@@ -24,64 +32,70 @@ from scanner.cve_db import (  # noqa: E402
     infer_os_cves,
 )
 
+WIN7 = "Windows 6.1 build 7601"
+XP = "Windows 5.1 build 2600"
+SERVER_2008 = "Windows 6.0 build 6002"
+WIN10 = "Windows 10.0 build 19045"
+SERVER_2012 = "Windows 6.2 build 9200"
+
 
 def test_a_legacy_windows_with_smb_open_is_flagged():
-    hits = infer_os_cves("Windows 7 / Server 2008 R2", 445)
+    hits = infer_os_cves(WIN7, 445)
     assert [h["cve"] for h in hits] == ["CVE-2017-0144"]
 
 
 def test_a_legacy_windows_with_rdp_open_is_flagged():
-    hits = infer_os_cves("Windows XP", 3389)
-    assert [h["cve"] for h in hits] == ["CVE-2019-0708"]
+    assert [h["cve"] for h in infer_os_cves(XP, 3389)] == ["CVE-2019-0708"]
+    assert [h["cve"] for h in infer_os_cves(SERVER_2008, 3389)] == ["CVE-2019-0708"]
 
 
 def test_a_modern_windows_is_not_flagged():
-    assert infer_os_cves("Windows 10/11", 445) == []
-    assert infer_os_cves("Windows Server 2019", 3389) == []
+    assert infer_os_cves(WIN10, 445) == []
+    assert infer_os_cves(SERVER_2012, 3389) == []
 
 
-def test_a_non_windows_host_is_not_flagged():
-    assert infer_os_cves("Linux 5.x", 445) == []
-    assert infer_os_cves("FreeBSD", 3389) == []
+def test_what_determine_os_says_is_never_enough():
+    """The dead path, pinned shut: the OS guess carries no release, and a
+    release must not be guessed from it."""
+    for guess in ("Windows", "Windows Server", "Windows Server (Domain Controller)",
+                  "Windows Server (Web / IIS)", "Linux/Unix", "Network Router"):
+        assert infer_os_cves(guess, 445) == [], guess
+        assert infer_os_cves(guess, 3389) == [], guess
 
 
-def test_an_undetermined_os_is_never_flagged():
+def test_an_undetermined_version_is_never_flagged():
     # Guessing here would put a CRITICAL advisory against every host whose
     # fingerprint failed, which is the opposite of what an unknown means.
-    for value in (None, "", "   ", "Unknown", "unknown device", "UNKNOWN"):
+    for value in (None, "", "   ", "Unknown", "unknown device", "UNKNOWN", "Windows x.y"):
         assert infer_os_cves(value, 445) == [], repr(value)
 
 
 def test_a_port_with_no_inference_rule_yields_nothing():
-    assert infer_os_cves("Windows 7", 22) == []
-    assert infer_os_cves("Windows 7", 80) == []
+    assert infer_os_cves(WIN7, 22) == []
+    assert infer_os_cves(WIN7, 80) == []
 
 
 def test_every_hit_is_marked_inferred_and_says_what_it_rests_on():
     # The flag is what the risk rule set reads to report SUSPECTED instead of
     # LIKELY; the basis is what a reader needs to judge it.
     for port in OS_INFERRED_CVES:
-        for hit in infer_os_cves("Windows 7", port):
+        for hit in infer_os_cves(WIN7, port):
             assert hit["inferred"] is True
-            assert hit["inferred_from"] == "Windows 7"
+            assert WIN7 in hit["inferred_from"] and "Windows 7" in hit["inferred_from"], hit
             assert len(hit.get("basis", "")) > 60
-            # The property, not a particular word: the basis has to state that a
-            # host which took the fix is not affected, because that is the whole
-            # limitation of inferring from a fingerprint. MS17-010 says "patched",
-            # BlueKeep says "the May 2019 update, or NLA enforced" — both state it.
+            # The basis has to state that a host which took the fix is not
+            # affected, because that is the whole limitation of this inference.
             assert "not affected" in hit["basis"].lower()
 
 
-def test_the_os_patterns_do_not_leak_into_the_emitted_entry():
-    # `os_patterns` is matching machinery, not a finding field, and it would
-    # otherwise travel into the archive and the report payload.
-    for hit in infer_os_cves("Windows 7", 445):
-        assert "os_patterns" not in hit
+def test_the_matching_machinery_does_not_leak_into_the_emitted_entry():
+    for hit in infer_os_cves(WIN7, 445):
+        assert "max_nt_version" not in hit
 
 
 def test_the_shared_table_is_never_mutated():
     before = OS_INFERRED_CVES[445][0].copy()
-    hit = infer_os_cves("Windows 7", 445)[0]
+    hit = infer_os_cves(WIN7, 445)[0]
     hit["severity"] = "MUTATED"
     hit["cve"] = "CVE-0000-0000"
     assert OS_INFERRED_CVES[445][0] == before
@@ -89,10 +103,10 @@ def test_the_shared_table_is_never_mutated():
 
 def test_annotate_adds_to_the_right_port_only():
     host = {
-        "os": "Windows 7",
+        "os": "Windows",
         "open_ports": [{"port": 445}, {"port": 3389}, {"port": 22}, {"port": 80}],
     }
-    annotate_host_inferences(host)
+    annotate_host_inferences(host, smb_os_version=WIN7)
     by_port = {p["port"]: [c["cve"] for c in p.get("cves", [])] for p in host["open_ports"]}
     assert by_port == {
         445: ["CVE-2017-0144"],
@@ -102,17 +116,21 @@ def test_annotate_adds_to_the_right_port_only():
     }
 
 
+def test_annotate_without_smb_evidence_adds_nothing():
+    host = {"os": "Windows", "open_ports": [{"port": 445}, {"port": 3389}]}
+    annotate_host_inferences(host)
+    assert all("cves" not in p for p in host["open_ports"]), host
+
+
 def test_annotate_keeps_a_real_banner_match_and_does_not_duplicate_it():
-    # A version match is the stronger statement. If the matcher already produced
-    # the same advisory, the inference must not be appended beside it.
     host = {
-        "os": "Windows 7",
+        "os": "Windows",
         "open_ports": [{
             "port": 445,
             "cves": [{"cve": "CVE-2017-0144", "severity": "CRITICAL", "version_match": "exact"}],
         }],
     }
-    annotate_host_inferences(host)
+    annotate_host_inferences(host, smb_os_version=WIN7)
     cves = host["open_ports"][0]["cves"]
     assert len(cves) == 1
     assert cves[0].get("version_match") == "exact"
@@ -121,27 +139,81 @@ def test_annotate_keeps_a_real_banner_match_and_does_not_duplicate_it():
 
 def test_annotate_appends_beside_an_unrelated_banner_match():
     host = {
-        "os": "Windows 7",
-        "open_ports": [{
-            "port": 445,
-            "cves": [{"cve": "CVE-2020-1472", "severity": "CRITICAL"}],
-        }],
+        "os": "Windows",
+        "open_ports": [{"port": 445, "cves": [{"cve": "CVE-2020-1472", "severity": "CRITICAL"}]}],
     }
-    annotate_host_inferences(host)
+    annotate_host_inferences(host, smb_os_version=WIN7)
     assert [c["cve"] for c in host["open_ports"][0]["cves"]] == ["CVE-2020-1472", "CVE-2017-0144"]
 
 
 def test_a_udp_port_is_not_inferred_against():
-    # The inference is about a reachable SMB or RDP service; the UDP sweep's
-    # results are a different observation and 445/UDP is not that service.
-    host = {"os": "Windows 7", "open_ports": [{"port": 445, "protocol": "UDP"}]}
-    annotate_host_inferences(host)
+    host = {"os": "Windows", "open_ports": [{"port": 445, "protocol": "UDP"}]}
+    annotate_host_inferences(host, smb_os_version=WIN7)
     assert "cves" not in host["open_ports"][0]
 
 
 def test_annotate_survives_a_host_with_nothing_in_it():
-    for host in ({}, {"os": None}, {"os": "Windows 7", "open_ports": None}, {"open_ports": []}):
-        annotate_host_inferences(host)  # must not raise
+    for host in ({}, {"os": None}, {"os": "Windows", "open_ports": None}, {"open_ports": []}):
+        annotate_host_inferences(host, smb_os_version=WIN7)  # must not raise
+
+
+# -- The sweep reads the evidence and uses it ----------------------------------
+
+def _deep_sweep_of_one_host(open_tcp, ntlm_info):
+    """Run scan_host in DEEP mode with every network touch stubbed. Returns the emitted host."""
+    from scanner.lan import LANScanner
+    from scanner import smb_enum
+
+    emitted = []
+
+    class _IPC:
+        def emit(self, event, data):
+            if event == "intrusion_host_found":
+                emitted.append(data)
+
+    s = LANScanner(_IPC())
+    s.scan_port = lambda ip, port, out, lock, timeout=None: (
+        out.append({"port": port, "banner": ""}) if port in open_tcp else None)
+    s.get_mac_and_vendor = lambda ip: ("00:11:22:33:44:55", None)
+    s.probe_ttl = lambda ip: 128
+    s._reverse_dns = lambda ip: None
+    s._scan_udp_port = lambda *a, **k: None
+    asked = []
+    original = smb_enum.SMBEnumerator._get_ntlm_info
+
+    def fake_ntlm(self, ip, port):
+        asked.append((ip, port))
+        return dict(ntlm_info)
+
+    smb_enum.SMBEnumerator._get_ntlm_info = fake_ntlm
+    try:
+        s.scan_host("10.0.0.7", "DEEP")
+    finally:
+        smb_enum.SMBEnumerator._get_ntlm_info = original
+        if s._port_pool is not None:
+            s._port_pool.shutdown(wait=False)
+    assert len(emitted) == 1, emitted
+    return emitted[0], asked
+
+
+def test_a_deep_sweep_infers_eternalblue_from_the_smb_version_it_read():
+    host, asked = _deep_sweep_of_one_host({135, 139, 445, 3389}, {"os_version": WIN7})
+    assert asked == [("10.0.0.7", 445)], asked
+    by_port = {p["port"]: [c["cve"] for c in p.get("cves", [])]
+               for p in host["open_ports"] if p.get("protocol") != "UDP"}
+    assert by_port[445] == ["CVE-2017-0144"], by_port
+    assert by_port[3389] == ["CVE-2019-0708"], by_port
+
+
+def test_a_deep_sweep_of_a_current_windows_infers_nothing():
+    host, _ = _deep_sweep_of_one_host({445, 3389}, {"os_version": WIN10})
+    assert not any(p.get("cves") for p in host["open_ports"]), host["open_ports"]
+
+
+def test_a_host_without_smb_is_not_asked_and_not_flagged():
+    host, asked = _deep_sweep_of_one_host({3389}, {"os_version": WIN7})
+    assert asked == [], "no SMB service, so nothing to read the version from"
+    assert not any(p.get("cves") for p in host["open_ports"]), host["open_ports"]
 
 
 def _main():
