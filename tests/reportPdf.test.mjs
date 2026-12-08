@@ -339,3 +339,20 @@ test('the cover, the summary, the page header and the appendix print one clock, 
   assert.ok(lines.filter(l => STAMP.test(l.text) && l.page > 1 && l.size !== 8).length >= 2,
     'the summary table does not print zoned stamps');
 });
+
+// ── The contents page ───────────────────────────────────────────────────────
+
+test('the note for sections that did not fit on the contents page stays on the page', async () => {
+  /*
+    "+ N further section(s) are present in this document but did not fit..."
+    was drawn as one unwrapped line at x = 14: about 250 mm of text on a page
+    whose content stops at 194.
+  */
+  const reports = Array.from({ length: 40 }, (_, i) =>
+    wifi([], { id: `WIFI-${i + 1}`, targetName: `SITE ${i + 1}` }));
+  const { lines } = await renderDocument(reports);
+  const note = lines.filter(l => l.text.includes('further section') || l.text.includes('contents page'));
+  assert.ok(note.length > 0, 'the overflow note was not drawn');
+  const toc = note[0].page;
+  assert.deepEqual(overrun(lines.filter(l => l.page === toc)), [], 'a contents line runs past the margin');
+});

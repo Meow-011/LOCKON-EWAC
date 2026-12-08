@@ -89,10 +89,13 @@ export function renderTableOfContents(
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(9);
         doc.setTextColor(161, 98, 7);
-        doc.text(
+        // Wrapped to the content width: drawn as one line at x = 14 it was
+        // about 250 mm long and ran off a page whose content stops at 194.
+        const noteLines: string[] = doc.splitTextToSize(
           `+ ${tocOverflow} further section(s) are present in this document but did not fit on this contents page. They follow in order after the last entry listed above.`,
-          14, tocY + 2
+          tocGeo.contentWidth,
         );
+        doc.text(noteLines, tocGeo.left, tocY + 2);
       }
 
       const simTag = allSimulated ? 'SIMULATED_' : isMixedProvenance ? 'MIXED_' : '';
