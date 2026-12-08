@@ -1,6 +1,7 @@
 mod basemap;
 mod db;
 mod engine;
+mod sql_guard;
 
 use tauri_plugin_sql::{Migration, MigrationKind};
 
@@ -358,6 +359,15 @@ pub fn run() {
     // inside the job from the moment they exist.
     confine_descendants_to_job();
 
+    // Before the SQL plugin is built: its `preload` opens the pool during setup,
+    // and the guard applies to connections opened after it is installed. Without
+    // it the renderer's SQL could write files anywhere (src/sql_guard.rs), so
+    // failing to install it is a reason not to start.
+    if let Err(e) = sql_guard::guard_every_connection() {
+        show_fatal_error(&e);
+        std::process::exit(1);
+    }
+
     // Only what `get_system_vitals` reads.
     //
     // `System::new_all()` enumerates every process, disk, network interface and
@@ -424,6 +434,11 @@ pub fn run() {
             engine::engine_send,
             engine::engine_stop
         ])
+        // `tauri.conf.json` preloads `sqlite:ewac.db`, so the pool exists before the
+        // page does and the page reaches it with `Database.get`. The renderer holds
+        // `sql:allow-select` and `sql:allow-execute` and nothing else from this
+        // plugin: no `allow-load`, which would let it open (and create) a
+        // database at any absolute path.
         .plugin(
             tauri_plugin_sql::Builder::default()
                 .add_migrations("sqlite:ewac.db", migrations)
@@ -440,11 +455,11 @@ pub fn run() {
         // permission set grants `allow-open-url`, so script in the webview could
         // launch the default browser at any http(s) URL -- an exfiltration channel the
         // CSP cannot see, because `connect-src` does not govern handing a URL to the
-        // shell. This renderer also holds `sql:allow-execute`, so it can read the whole
-        // survey database, the audit trail and the vault rows; and it displays SSIDs,
-        // hostnames and service banners chosen by whoever owns the equipment being
-        // assessed, which is why the CSP exists at all. A capability nothing uses is
-        // not worth that.
+        // shell. This renderer also holds `sql:allow-execute`: it can read and rewrite
+        // anything in `ewac.db` -- every survey and the audit trail -- though not write
+        // a file outside it (src/sql_guard.rs). And it displays SSIDs, hostnames and
+        // service banners chosen by whoever owns the equipment being assessed, which
+        // is why the CSP exists at all. A capability nothing uses is not worth that.
         .build(tauri::generate_context!())
     {
         Ok(app) => app,

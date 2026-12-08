@@ -9,10 +9,11 @@
 //
 // Tauri's asset protocol or `tauri-plugin-fs` would both work and both hand the
 // renderer a general ability to read files, scoped by a glob. This application
-// has spent effort going the other way -- `opener:default`, `shell:allow-execute`
-// and `sql:allow-select` were all removed because nothing needed them -- and the
-// renderer here holds `sql:allow-execute` and spawns the sidecar, so a path
-// traversal in it would be worth more than usual. These two commands can read
+// has spent effort going the other way -- `opener:default` and `shell:allow-execute`
+// were removed because nothing needed them, and the SQL grant is select/execute on
+// the preloaded `ewac.db` with no `allow-load` -- and the renderer here still runs
+// arbitrary SQL on that database and spawns the sidecar, so a path traversal in
+// it would be worth more than usual. These two commands can read
 // exactly one file, whose path the renderer never supplies and cannot influence.
 //
 // The cost is that this is less flexible: the basemap lives at one place with

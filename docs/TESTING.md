@@ -17,6 +17,7 @@ npm test                           # 26 frontend suites (648 tests)
 npm run test:components            # component tests under jsdom (22 files, 227 tests)
 python -m compileall -q engine     # engine syntax check
 python engine/tests/run_all.py     # full engine suite (34 files, 690 tests)
+cargo test --locked                # in src-tauri: the host compiles, and the page's SQL cannot write a file outside ewac.db
 npm run test:csp                   # launches the DEV app and checks devCsp blocked nothing (Windows)
 npm run test:csp:release           # launches the BUILT app and checks the SHIPPED csp (Windows)
 npm run test:export                # drives the real app, exports every pinned archive, compares each (Windows)

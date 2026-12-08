@@ -158,9 +158,13 @@ jobs:
           mkdir -p src-tauri/binaries/ewac-engine/_internal
           : > src-tauri/binaries/ewac-engine/ewac-engine-x86_64-pc-windows-msvc.exe
 
-      - name: The Rust host compiles and the capabilities are valid
+      # `test`, not `check`: it compiles the same host and also runs
+      # src/sql_guard.rs's tests, which fail if the page's SQL can ATTACH or
+      # VACUUM INTO a file outside ewac.db, or if the capability regains
+      # `sql:allow-load` and with it a database at any path it names.
+      - name: The Rust host compiles, the capabilities are valid, and the SQL guard holds
         working-directory: src-tauri
-        run: cargo check --locked
+        run: cargo test --locked
 
   engine:
     name: Engine

@@ -25,6 +25,11 @@ tauri-plugin-sql = { version = "2.7.0", features = ["sqlite"] }
 # The same sqlx the SQL plugin uses, so `db_transaction` can run a batch inside
 # one transaction on the plugin's own pool (see src/db.rs).
 sqlx = { version = "0.9", default-features = false, features = ["sqlite", "json"] }
+# The SQLite sqlx links, reached directly for one thing sqlx does not expose: an
+# authorizer on every connection, so the renderer's SQL cannot ATTACH or
+# VACUUM INTO a file outside the database (src/sql_guard.rs). No features of
+# its own -- it is the same crate, built the way sqlx already asks for.
+libsqlite3-sys = "0.30"
 tauri-plugin-shell = "2.3.5"
 # The engine host waits on its sidecar with a timeout (src/engine.rs).
 tokio = { version = "1", features = ["sync", "time"] }

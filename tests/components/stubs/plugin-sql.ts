@@ -66,7 +66,8 @@ class FakeDatabase {
 }
 
 export default {
-  async load(_path: string) {
+  // `get`, as database.ts calls it (the host preloads the database).
+  get(_path: string) {
     return new FakeDatabase();
   },
 };
