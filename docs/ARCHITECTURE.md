@@ -155,7 +155,7 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop, GPR, WPS
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 33 files, 641 tests; no third-party packages needed
+│   ├── tests/                    # 34 files, 690 tests; no third-party packages needed
 │   ├── capability.py             # What this hardware can actually do
 │   ├── cve_feed.py               # CVE snapshot: CPE-matched NVD pull, merged over the seed
 │   ├── build_stamp.py            # Which build this is: git describe, build time, dependency versions
