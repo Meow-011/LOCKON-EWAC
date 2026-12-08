@@ -11,6 +11,7 @@ Nothing here should be read as complete coverage of NVD. `cve_feed.describe()`
 carries that caveat so a report built on this data cannot overstate it.
 """
 import copy
+import re
 
 # The newest entry in the seed list is from 2023, so this is the honest date for
 # it. The UI and the report show the resulting age rather than hiding it.
@@ -432,9 +433,14 @@ def _version_tuple(value):
                 break
             digits += ch
         parts.append(int(digits) if digits else 0)
+        portable = _PORTABLE_SUFFIX.fullmatch(rest) if rest else None
+        if portable:
+            # OpenSSH's portable release number: 9.3p2 follows 9.3p1, and a
+            # fix shipped in 9.3p2 must not be credited to 9.3p1.
+            parts.append(int(portable.group(1)))
         # Only a pure-alphabetic tail is a release letter. Anything containing a
         # separator ("-Debian", "+deb11u1", "~rc1") is packaging, and dropped.
-        if rest and rest.isalpha():
+        elif rest and rest.isalpha():
             # a=1 .. z=26, so an absent letter (0) sorts first.
             ordinal = 0
             for ch in rest.lower():
@@ -470,19 +476,78 @@ def _is_fixed(ver, fixed_in):
     return a >= b
 
 
+#: OpenSSH's portable-release suffix: the "p1" in "8.9p1".
+_PORTABLE_SUFFIX = re.compile(r"p(\d+)")
+
+
+def _base_release(ver):
+    """`ver` without an OpenSSH portable suffix: "8.9p1" -> "8.9". Else unchanged.
+
+    Every OpenSSH a LAN audit meets is the portable build and announces itself as
+    "OpenSSH_8.9p1", while advisories and ranges are keyed to the release, "8.9".
+    The match below compared the two as strings, so "8.9p1" matched no key and
+    no OpenSSH advisory could ever be reported from a real banner.
+    """
+    head, sep, tail = ver.rpartition(".")
+    m = re.fullmatch(r"(\d+)p\d+", tail) if sep else None
+    return f"{head}.{m.group(1)}" if m else ver
+
+
 def _version_match(ver, known_ver):
     """
     How `ver` matches a matrix key, or None if it does not.
 
     A key like "5.0" stands for the 5.0.x line, so it matches "5.0.1" but must
     not match "5.09" — and must never match "6.5.0", which is what the removed
-    substring test did.
+    substring test did. A portable release ("8.9p1") matches as its base
+    release ("8.9"); a key that itself carries the suffix still matches exactly.
     """
-    if ver == known_ver:
-        return "exact"
-    if ver.startswith(known_ver + "."):
-        return "version_prefix"
+    for candidate in dict.fromkeys((ver, _base_release(ver))):
+        if candidate == known_ver:
+            return "exact"
+    for candidate in dict.fromkeys((ver, _base_release(ver))):
+        if candidate.startswith(known_ver + "."):
+            return "version_prefix"
     return None
+
+
+# ── Distribution builds ──────────────────────────────────────────────────────
+#
+# "OpenSSH_8.9p1 Ubuntu-3ubuntu0.6" and "Apache/2.4.41 (Ubuntu)" are upstream
+# versions as packaged by a distribution, and distributions backport security
+# fixes without changing the upstream number. The version still matched, so the
+# advisory is kept; but whether this build carries the fix cannot be read from
+# the banner. Such matches are marked `inferred` with a `basis`, which the rule
+# set already reports at SUSPECTED with the basis as its rationale — the same
+# treatment, and for the same reason, as an advisory inferred from the OS.
+
+_DISTRO_TAGS = (
+    ("Ubuntu", r"ubuntu"), ("Debian", r"debian|\+deb\d+u\d+"), ("Raspbian", r"raspbian"),
+    ("Red Hat", r"red\s?hat|rhel|\.el\d+"), ("CentOS", r"centos"), ("Fedora", r"fedora|\.fc\d+"),
+    ("SUSE", r"opensuse|suse"), ("FreeBSD", r"freebsd"), ("Alpine", r"alpine"),
+    ("Amazon Linux", r"amzn|amazon\s?linux"), ("AlmaLinux", r"almalinux"), ("Rocky Linux", r"rocky"),
+)
+
+
+def distro_packager(text):
+    """The distribution a banner says built this service, or None."""
+    if not text:
+        return None
+    for name, pattern in _DISTRO_TAGS:
+        if re.search(rf"(?<![a-z])(?:{pattern})", str(text), re.I):
+            return name
+    return None
+
+
+def _qualify_distro_build(cve_entry, packager, service_name, service_version):
+    cve_entry["inferred"] = True
+    cve_entry["possibly_backported"] = True
+    cve_entry["basis"] = (
+        f"The banner reports {service_name} {service_version} as packaged by {packager}. "
+        f"{packager} backports security fixes without changing the upstream version, so "
+        "this build may already carry the fix: the version matched, the patch level "
+        "could not be read."
+    )
 
 
 def _service_keys(matrix, svc):
@@ -499,8 +564,12 @@ def _service_keys(matrix, svc):
     return [known for known in matrix if known in svc]
 
 
-def lookup_cves(service_name, service_version):
+def lookup_cves(service_name, service_version, banner=None):
     """Return a list of CVE objects if the service and version match known vulnerable configurations.
+
+    `banner` is the text the version was read from. When it names a
+    distribution build, each match is qualified as possibly backported (see
+    `distro_packager`) instead of being stated as a plain version match.
 
     Matching is deliberately narrow. It used to end in a substring test on the
     version string — `if known_ver in ver` — which asserted CVEs that the
@@ -601,10 +670,13 @@ def lookup_cves(service_name, service_version):
         entry["version_match"] = kind
         cves.append(entry)
 
+    packager = distro_packager(banner)
     for cve_entry in cves:
         cve_id = cve_entry.get("cve", "")
         if cve_id in EXPLOIT_SUGGESTIONS:
             cve_entry["exploit"] = copy.deepcopy(EXPLOIT_SUGGESTIONS[cve_id])
+        if packager:
+            _qualify_distro_build(cve_entry, packager, service_name, service_version)
 
     return cves
 

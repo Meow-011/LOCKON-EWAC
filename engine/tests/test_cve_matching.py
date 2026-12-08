@@ -656,6 +656,73 @@ def test_a_seed_entry_is_immune_to_a_downloaded_fix_bound():
         assert "CVE-2014-0160" not in _ids(lookup_cves("openssl", "1.0.1g"))
 
 
+# -- OpenSSH portable releases ------------------------------------------------
+#
+# Every OpenSSH a LAN audit meets is the portable build, and it announces itself
+# as "OpenSSH_8.9p1". The matcher compared "8.9p1" against the key "8.9" with
+# `startswith("8.9.")`, which is False, so no OpenSSH advisory could match the
+# version string the scanner actually reads: `lookup_cves("OpenSSH", "8.9p1")`
+# was [] while "8.9" returned two CVEs.
+
+def test_an_openssh_portable_release_matches_its_base_version():
+    with seed_only():
+        plain = _ids(lookup_cves("OpenSSH", "8.2"))
+        assert "CVE-2020-15778" in plain, "premise: the seed keys this CVE to 8.2"
+        assert _ids(lookup_cves("OpenSSH", "8.2p1")) == plain
+        hit = lookup_cves("OpenSSH", "8.2p1")[0]
+        assert hit["version_match"] == "exact", hit
+
+
+def test_a_portable_suffix_does_not_widen_the_match():
+    with seed_only():
+        # 8.20p1 is not in the 8.2 line, and 18.2p1 is not 8.2.
+        assert "CVE-2020-15778" not in _ids(lookup_cves("OpenSSH", "8.20p1"))
+        assert "CVE-2020-15778" not in _ids(lookup_cves("OpenSSH", "18.2p1"))
+
+
+def test_the_portable_number_orders_releases_against_a_fix_bound():
+    from scanner.cve_db import _version_tuple as vt
+    assert vt("9.3p1") < vt("9.3p2") < vt("9.4p1")
+    assert vt("9.3") < vt("9.3p1")
+    assert _is_fixed("9.3p2", "9.3p2") is True
+    assert _is_fixed("9.3p1", "9.3p2") is False, "a vulnerable portable release read as patched"
+    with _with_snapshot({"openssh": {
+        "9.3": [{"cve": "CVE-2099-0001", "severity": "HIGH",
+                 "description": "range", "fixed_in": "9.3p2"}],
+    }}):
+        assert "CVE-2099-0001" in _ids(lookup_cves("OpenSSH", "9.3p1"))
+        assert "CVE-2099-0001" not in _ids(lookup_cves("OpenSSH", "9.3p2"))
+
+
+def test_a_distribution_build_is_qualified_rather_than_dropped():
+    """`OpenSSH_8.2p1 Ubuntu-4ubuntu0.5` may carry backported fixes.
+
+    The upstream version still matched, so the advisory is kept; but it is
+    marked the way an OS-inferred advisory is, so the rule set reports it at
+    SUSPECTED with the reason stated, not at LIKELY as if the version settled it.
+    """
+    with seed_only():
+        banner = "SSH-2.0-OpenSSH_8.2p1 Ubuntu-4ubuntu0.5"
+        hits = lookup_cves("OpenSSH", "8.2p1", banner=banner)
+        hit = next(c for c in hits if c["cve"] == "CVE-2020-15778")
+        assert hit["inferred"] is True, hit
+        assert hit["possibly_backported"] is True, hit
+        assert "Ubuntu" in hit["basis"] and "backport" in hit["basis"], hit["basis"]
+        # The same version from an unpackaged build is a plain banner match.
+        plain = lookup_cves("OpenSSH", "8.2p1", banner="SSH-2.0-OpenSSH_8.2p1")
+        assert all(not c.get("inferred") for c in plain), plain
+
+
+def test_known_packaging_tags_are_recognised_and_nothing_else_is():
+    from scanner.cve_db import distro_packager
+    assert distro_packager("SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6") == "Ubuntu"
+    assert distro_packager("SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3") == "Debian"
+    assert distro_packager("Apache/2.4.6 (CentOS)") == "CentOS"
+    assert distro_packager("Apache/2.4.49 (Unix)") is None
+    assert distro_packager("SSH-2.0-OpenSSH_8.9p1") is None
+    assert distro_packager("") is None and distro_packager(None) is None
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

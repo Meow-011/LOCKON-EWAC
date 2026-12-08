@@ -124,8 +124,11 @@ class ServiceProbeMixin:
                 if svc_version:
                     port_entry["service_version"] = svc_version
                 
-                # Offline CVE Matching
-                cve_hits = lookup_cves(svc_name, svc_version)
+                # Offline CVE Matching. The banner goes along so a distribution
+                # build ("OpenSSH_8.9p1 Ubuntu-3ubuntu0.6") is reported as
+                # possibly backported rather than as a plain version match.
+                cve_hits = lookup_cves(svc_name, svc_version,
+                                       banner=f"{server_header} {banner}".strip())
                 if cve_hits:
                     port_entry["cves"] = cve_hits
                 
