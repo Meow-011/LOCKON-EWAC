@@ -33,6 +33,9 @@ class SurveyMixin:
             self._reset_gps_baseline()
         # Fixes from a previous run must not place this run's readings.
         self._fix_history().clear()
+        # Nor its access points score this run's: the last mission may have
+        # been another site, or the simulator. Only purge_data cleared this.
+        self._ap_cache = {}
 
         mission_id = data.get("mission_id", "unknown")
         com_port = data.get("com_port", "COM3")
@@ -84,15 +87,40 @@ class SurveyMixin:
 
         self.emit("scan_started", {"mission_id": mission_id, "mode": "simulator" if use_simulator else "hardware"})
 
-        # Start background loop threads
-        self.wifi_thread = threading.Thread(target=self._wifi_loop, daemon=True)
-        self.gps_thread = threading.Thread(target=self._gps_loop, daemon=True)
+        # Start background loop threads, each bound to this run.
+        #
+        # Stop waited two seconds for a loop that could be asleep for the
+        # whole scan interval (up to 300 s). A loop still asleep at Stop woke
+        # after the next Start, saw `scanning` true again and carried on: two
+        # Wi-Fi loops sharing one pywifi object, two GPS loops splitting one
+        # serial port's sentences between them. A loop now runs only while its
+        # run is the current one, and sleeps on an event Stop sets.
+        self._scan_run = getattr(self, "_scan_run", 0) + 1
+        self._scan_stop = threading.Event()
+        run = (self._scan_run, self._scan_stop)
+        self.wifi_thread = threading.Thread(target=self._wifi_loop, args=run, daemon=True)
+        self.gps_thread = threading.Thread(target=self._gps_loop, args=run, daemon=True)
         self.wifi_thread.start()
         self.gps_thread.start()
+
+    def _run_live(self, run):
+        """Whether a loop started for `run` should keep going."""
+        return self.scanning and (run is None or getattr(self, "_scan_run", None) == run)
+
+    @staticmethod
+    def _run_wait(stop, seconds):
+        """Sleep, but wake at once when the run is stopped."""
+        if stop is None:
+            time.sleep(seconds)
+        else:
+            stop.wait(seconds)
 
     def _handle_stop_scan(self, data):
         was_simulating = self.simulating
         self.scanning = False
+        stop = getattr(self, "_scan_stop", None)
+        if stop is not None:
+            stop.set()
         self.wifi.stop()
         self.gps.stop()
         
@@ -112,7 +140,7 @@ class SurveyMixin:
         self.simulator = None
         self.sim_tracker = None
 
-    def _wifi_loop(self):
+    def _wifi_loop(self, run=None, stop=None):
         """Background loop for OS Wi-Fi Scans.
 
         Wrapped so a single exception cannot silently kill scanning: the loop
@@ -120,21 +148,23 @@ class SurveyMixin:
         every later Start look like a dead button.
         """
         try:
-            self._wifi_loop_inner()
+            self._wifi_loop_inner(run, stop)
         except Exception as e:
+            if not self._run_live(run):
+                return  # a finished run's loop must not end the current one
             self.scanning = False
             self.emit("scan_error", {"message": f"Wi-Fi scan loop stopped: {e}"})
             self.emit("scan_stopped", {"total_aps": len(self.wifi.get_discovered_aps()), "aborted": True})
 
-    def _wifi_loop_inner(self):
+    def _wifi_loop_inner(self, run=None, stop=None):
         if not self.simulating:
             # FIX: Initialize PyWiFi inside the thread context to avoid Windows COM threading issues!
             import pywifi
             self.wifi.wifi = pywifi.PyWiFi()
             self.wifi.set_interface(getattr(self, 'target_interface_name', None))
             self.wifi.start()
-            
-        while self.scanning:
+
+        while self._run_live(run):
             if self.simulating:
                 # The scenario drives both position and signal. Fixes go through
                 # _validate_gps like a real receiver's so the rehearsal exercises
@@ -156,19 +186,21 @@ class SurveyMixin:
                         rssi=raw["rssi"],
                         frequency=raw["frequency"],
                     ))
-                if self.scanning and results:
+                if self._run_live(run) and results:
                     self._publish_aps(results, lat, lon, simulated=True)
-                time.sleep(getattr(self, 'scan_interval', 2.0))
+                self._run_wait(stop, getattr(self, 'scan_interval', 2.0))
                 continue
 
             # Hardware Mode
             if not self.wifi.has_interface():
                 self.emit("error", {"message": "No Wi-Fi interface found. Enable simulator."})
-                time.sleep(5)
+                self._run_wait(stop, 5)
                 continue
 
             self.wifi.trigger_scan()
-            time.sleep(getattr(self, 'scan_interval', 1.5)) # 1.5s = ~16m at 40km/h (was 3s = ~33m)
+            self._run_wait(stop, getattr(self, 'scan_interval', 1.5))  # 1.5s = ~16m at 40km/h (was 3s = ~33m)
+            if not self._run_live(run):
+                break
             
             # Fetch GPS *AFTER* the scan so coordinates aren't behind the car!
             fix = self.gps.get_position()
@@ -213,10 +245,10 @@ class SurveyMixin:
                     "recovered": True,
                 })
 
-            if self.scanning and results:
+            if self._run_live(run) and results:
                 self._publish_aps(results, lat, lon, simulated=False)
 
-            time.sleep(0.5)
+            self._run_wait(stop, 0.5)
 
     def _handle_set_scan_interval(self, data):
         """Change the interval of a running scan.
@@ -256,14 +288,23 @@ class SurveyMixin:
                 ap['longitude'] = lon
             ap['simulated'] = simulated
 
-        # Rogue-AP scoring runs in the engine over every AP seen so far,
-        # not just this batch: a twin is only visible relative to its
-        # peers, so a per-batch view would miss pairs split across scans.
+        # Rogue-AP scoring runs over the APs heard recently, not just this
+        # batch: a twin is only visible relative to its peers, so a per-batch
+        # view would miss pairs split across scans. "Recently" is
+        # evil_twin.PEER_WINDOW_S -- it used to be every AP of the session,
+        # so on a drive an SSID heard kilometres apart was scored as a clone.
+        # Copies, stamped with when and in which cycle they were heard; the
+        # stamps stay out of the batch the UI receives.
+        now = time.monotonic()
+        self._publish_cycle = getattr(self, "_publish_cycle", 0) + 1
         for ap in results:
             if ap.get('bssid'):
-                self._ap_cache[ap['bssid']] = ap
+                self._ap_cache[ap['bssid']] = dict(ap, _seen_at=now, _cycle=self._publish_cycle)
+        for bssid in [b for b, a in self._ap_cache.items()
+                      if now - a.get("_seen_at", now) > evil_twin.PEER_WINDOW_S]:
+            del self._ap_cache[bssid]
         try:
-            verdicts = evil_twin.analyze(list(self._ap_cache.values()))
+            verdicts = evil_twin.analyze(list(self._ap_cache.values()), now=now)
             for ap in results:
                 verdict = verdicts.get(ap.get('bssid'))
                 if verdict:

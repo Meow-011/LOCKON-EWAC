@@ -338,14 +338,25 @@ class IPCHandler(NetworkMixin, LanAuditMixin, HardwareMixin, SurveyMixin, GpsTra
             None if stamp.get("frozen") else "from source",
         ) if part)
 
-        self.emit("methodology", {
-            "engine_version": identity,
-            "engine_build": stamp,
-            "platform": sys.platform,
-            "cve_data": describe_source(),
-            "evil_twin": evil_twin.describe_methodology(),
-            "capabilities": capability.probe(),
-        })
+        # Off the command loop. `capability.probe()` imports scapy, queries
+        # services and opens raw sockets -- seconds, on the thread that reads
+        # stdin, so a Stop sent meanwhile waited behind the report appendix.
+        def run():
+            try:
+                self.emit("methodology", {
+                    "engine_version": identity,
+                    "engine_build": stamp,
+                    "platform": sys.platform,
+                    "cve_data": describe_source(),
+                    "evil_twin": evil_twin.describe_methodology(),
+                    "capabilities": capability.probe(),
+                })
+            except Exception as e:  # noqa: BLE001 -- as `handle` reports a failed command
+                logger.exception("get_methodology failed")
+                self.emit("error", {"message": f"Command 'get_methodology' failed: {e}",
+                                    "command": "get_methodology"})
+
+        threading.Thread(target=run, daemon=True, name="methodology").start()
 
     def shutdown(self):
         """Stop every long-running operation. Idempotent; never raises."""

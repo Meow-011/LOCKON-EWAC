@@ -8,6 +8,8 @@ import urllib.request
 import urllib.error
 from datetime import datetime, timezone
 
+from scanner import lan_http
+
 logger = logging.getLogger("SSLCheck")
 
 
@@ -513,7 +515,7 @@ def check_hsts(ip, port=443, timeout=3):
             f"https://{ip}:{port}/",
             headers={"User-Agent": "Mozilla/5.0"}
         )
-        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        with lan_http.urlopen(req, timeout=timeout, context=ctx) as resp:
             hsts = resp.headers.get("Strict-Transport-Security")
             return {"enabled": bool(hsts), "value": hsts or None, "error": None}
     except urllib.error.HTTPError as e:

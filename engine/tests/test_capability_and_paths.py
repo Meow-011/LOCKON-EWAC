@@ -418,6 +418,21 @@ def test_a_registered_but_stopped_npcap_service_is_not_available():
     del _sp
 
 
+def test_a_wps_2_access_point_is_not_reported_as_wps_1():
+    """WPS 2.0 fixes attribute 0x104A at 0x10 and states its real version in
+    the Wi-Fi Alliance vendor extension (0x1049, sub-element 0x00)."""
+    from scanner.wps_detect import _parse_wps_ie
+    legacy = b"\x10\x4a\x00\x01\x10"
+    state = b"\x10\x44\x00\x01\x02"
+    wfa = b"\x10\x49\x00\x06" + b"\x00\x37\x2a" + b"\x00\x01\x20"
+    assert _parse_wps_ie(legacy + state + wfa)["wps_version"] == "2.0"
+    # A WPS 1.0 device has no extension and keeps what 0x104A says.
+    assert _parse_wps_ie(legacy + state)["wps_version"] == "1.0"
+    # Another vendor's extension is not the WFA one.
+    other = b"\x10\x49\x00\x06" + b"\x00\x11\x22" + b"\x00\x01\x20"
+    assert _parse_wps_ie(legacy + other)["wps_version"] == "1.0"
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

@@ -381,7 +381,7 @@ The window was milliseconds except during the one-time VACUUM after upgrading
 from v1. `tests/dbOpen.test.mjs` races a caller against the open, and
 fails on the old `getDb`.
 
-### December review: what reached the report wrong
+### The December 2026 review: what reached the report wrong
 
 A read of the frontend against the database found nine places where the
 document, the CSV or the page said something the survey did not.
@@ -424,6 +424,63 @@ document, the CSV or the page said something the survey did not.
   digest was "(recorded)" about an UPDATE that matched nothing. The purge
   clears the in-memory copies; `recordExport` fails on a row that is gone and
   the toast says NOT RECORDED.
+
+### The December 2026 engine review
+
+Read end to end against the code; each fix has a test that fails on the old
+code.
+
+- **The LAN sweep had no subnet on a Windows not in English.** Subnets came
+  from the label "IPv4 Address" and the default route from the "Active Routes"
+  heading; on a German Windows both found nothing, and the fallback ran only on
+  an exception. `ipconfig` is read by position (an address line is followed by
+  its mask line) and `route print` by row shape. Subnets were always a /24; the
+  adapter's own mask is used now, and a network wider than /22 is swept as the
+  1,024-address block around this machine, with the scope event naming the
+  real network and saying the rest was not swept (`MAX_SWEEP_PREFIX`).
+- **CONNECT & AUDIT checked the wrong adapter and then deleted the join.** It
+  read the first connected adapter in English, so with a second radio, or on a
+  localized Windows, a join that had worked "timed out" and its profile was
+  deleted -- disconnecting it -- with "a wrong passphrase looks like this". The
+  state comes from the WLAN API for the adapter that joined
+  (`wlan_join.connection_state`); when nothing could be read the profile is
+  kept and the result says the join was not verified.
+- **Every mDNS responder was named `udp.local`.** The regex took whatever
+  preceded `\x05local`, which in a DNS-SD reply is `_udp`. The reply is parsed
+  as DNS (`mdns_host_name`): the A record for the sender, else an SRV target.
+- **Apache behind the Debian/Ubuntu default page lost its CVEs.** The title
+  "Apache2 Ubuntu Default Page" was read before the Server header and gave
+  version "2". The header comes first and a dotted version is required.
+- **SMB signing was asked only over SMB1**, which Windows 10 1709+ refuses, so
+  "enabled but not required" was never reported on a modern host. SMB2 first,
+  through `smb_enum`; SMB1 as the fallback.
+- **Passive DHCP hostnames were almost all dropped**: keyed on the source
+  address, which for DISCOVER and REQUEST is 0.0.0.0. Option 50, `ciaddr` or
+  the client's MAC carry the name now.
+- **Rogue-AP scoring compared each AP with the whole session**, across
+  missions. On a drive an SSID heard kilometres apart formed one group and a
+  fresh strong reading against a stale weak one reached LIKELY. Peers are APs
+  heard within 30 s (`PEER_WINDOW_S`), signal is compared within one cycle,
+  and Start clears the cache. Methodology version 3.
+- **A stopped survey's loops could outlive it.** Stop waited 2 s for loops that
+  sleep the whole interval; one asleep at Stop carried on after the next Start,
+  beside the new one. Loops are bound to their run and sleep on an event Stop
+  sets.
+- **WPS 2.0 access points read as "1.0"**: 0x104A is frozen at 0x10; the
+  version comes from the WFA vendor extension.
+- **The hardware test stole GPS sentences** from the running survey's port; it
+  reports the survey's last fix instead. **`get_methodology`** ran the
+  capability probe on the stdin thread, so Stop waited behind it.
+- **Checks that talk to a device went through the system proxy**, whose
+  `<local>` bypass does not cover private addresses: a corporate proxy's own
+  Server header was reported as the target's and Basic-auth headers were sent
+  to it. `engine/scanner/lan_http.py` opens without a proxy; the CVE feed keeps it.
+- **Every refused SSH login stayed open**, on this machine and on the target.
+  Each attempt is closed.
+
+Not verified on hardware: the WLAN API connection query was checked against
+`netsh` on one single-radio machine; the two-radio join and a localized
+Windows are exercised with recorded output only.
 
 ### Known gaps, stated plainly
 

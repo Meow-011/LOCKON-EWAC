@@ -12,6 +12,31 @@ from gps.reader import GPSReader
 from rf import freq_to_channel
 
 
+def report_shared_gps(gps, com_port, emit):
+    """Describe a receiver the running survey already reads, without reading it.
+
+    This used to read lines from the survey's own serial handle for up to six
+    seconds. Every line it took was a line the survey's GPS loop did not get,
+    so testing the hardware mid-drive dropped seconds of fixes from the track.
+    What the survey has parsed already answers the question.
+    """
+    emit("diagnostic_log", {"message": f"[GPS] {com_port} is open for the active scan - reporting what that scan receives, without reading the port."})
+    try:
+        fix = gps.get_position()
+        age = gps.fix_age_seconds()
+    except Exception as e:  # noqa: BLE001
+        emit("diagnostic_log", {"message": f"[GPS ERROR] Could not read the scan's GPS state: {e}"})
+        return
+    if fix and fix.get("latitude") is not None:
+        hdop = fix.get("hdop")
+        age_text = f"{age:.1f}s ago" if isinstance(age, (int, float)) else "at an unknown time"
+        emit("diagnostic_log", {"message": (
+            f"[GPS] Receiving: last fix {age_text}"
+            + (f", HDOP {hdop}" if hdop is not None else "") + ".")})
+    else:
+        emit("diagnostic_log", {"message": "[GPS WARNING] The port is open but no fix has been parsed yet. The receiver may still be acquiring, or it has no sky view."})
+
+
 class HardwareMixin:
     def _handle_get_interfaces(self, data):
         interfaces = []
@@ -52,20 +77,7 @@ class HardwareMixin:
             from gps.reader import describe_serial_error
 
             if self.gps.is_connected() and self.gps.port == com_port:
-                self.emit("diagnostic_log", {"message": f"[GPS] {com_port} is already open for the active scan - reading from that connection."})
-                lines_read = 0
-                deadline = time.time() + 6
-                while lines_read < 8 and time.time() < deadline:
-                    try:
-                        raw = self.gps.serial.readline().decode('ascii', errors='ignore').strip()
-                    except Exception as e:
-                        self.emit("diagnostic_log", {"message": f"[GPS ERROR] Read failed: {e}"})
-                        break
-                    if raw:
-                        self.emit("diagnostic_log", {"message": f"[GPS RAW] {raw}"})
-                        lines_read += 1
-                if lines_read == 0:
-                    self.emit("diagnostic_log", {"message": "[GPS WARNING] Port is open but silent. The receiver may still be acquiring, or it has no sky view."})
+                report_shared_gps(self.gps, com_port, self.emit)
             else:
                 self.emit("diagnostic_log", {"message": f"[GPS] Opening port {com_port} at {baud_rate} baud..."})
                 try:

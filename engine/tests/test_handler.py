@@ -780,6 +780,132 @@ def test_the_hardware_test_says_when_it_is_testing_another_adapter():
         _t.sleep = saved_sleep
 
 
+# ── A stopped survey's loops end with it ────────────────────────────────────
+#
+# Stop waited two seconds for a loop that could be asleep for the whole scan
+# interval. A loop still asleep at Stop woke after the next Start, saw
+# `scanning` true again and carried on beside the new one.
+
+def test_a_loop_from_a_finished_run_ends_when_the_next_run_starts():
+    import threading
+    h = make_handler()
+    h.simulating = True          # simulator None: the GPS loop just waits
+    h.scanning = True
+    h._scan_run = 1
+    old = threading.Thread(target=h._gps_loop_inner, args=(1, threading.Event()), daemon=True)
+    old.start()
+    # Stop, then Start again before the old loop noticed: scanning is true again.
+    h._scan_run = 2
+    old.join(timeout=2)
+    alive = old.is_alive()
+    h.scanning = False
+    assert not alive, "the previous run's GPS loop kept running into the new one"
+
+
+def test_stop_wakes_a_loop_asleep_for_the_scan_interval():
+    import threading
+    import time as _time
+
+    class _Sim:
+        def fix(self):
+            return {"latitude": 13.7, "longitude": 100.5, "hdop": 1.0}
+
+        def observe(self):
+            return []
+
+    h = make_handler()
+    h.simulating = True
+    h.simulator = _Sim()
+    h.sim_tracker = type("T", (), {"discovered_aps": {}})()
+    h.scan_interval = 300.0
+    h.scanning = True
+    h._scan_run = 1
+    h._scan_stop = threading.Event()
+    h._fixes = None
+    loop = threading.Thread(target=h._wifi_loop_inner, args=(1, h._scan_stop), daemon=True)
+    h.wifi_thread, h.gps_thread = None, None   # joined by Stop otherwise; joined here instead
+    loop.start()
+    _time.sleep(0.2)
+    started = _time.monotonic()
+    h._handle_stop_scan({})
+    loop.join(timeout=2)
+    assert not loop.is_alive(), "Stop left the loop asleep for 300 s"
+    assert _time.monotonic() - started < 2
+
+
+def test_a_new_survey_does_not_score_against_the_last_one_s_access_points():
+    h = make_handler()
+    h._ap_cache = {"AA:AA:AA:AA:AA:AA": {"bssid": "AA:AA:AA:AA:AA:AA", "ssid": "ELSEWHERE"}}
+    h.gps = Recorder()
+    h.gps.start = lambda **k: (True, "ok")
+    h._handle_get_net_context = lambda data: None
+    h._fixes = None
+    import threading
+    saved = threading.Thread.start
+    threading.Thread.start = lambda self: None   # no loops for this test
+    try:
+        h._handle_start_scan({"mission_id": "m2"})
+    finally:
+        threading.Thread.start = saved
+        h.scanning = False
+    assert h._ap_cache == {}, h._ap_cache
+
+
+def test_published_access_points_carry_no_scoring_stamps():
+    h = make_handler()
+    batch = [{"bssid": "AA:BB:CC:00:00:01", "ssid": "X", "rssi": -50}]
+    h._publish_aps(batch, None, None, simulated=True)
+    sent = events(h, "aps_batch")[0]["aps"][0]
+    assert "_seen_at" not in sent and "_cycle" not in sent, sent
+    assert h._ap_cache["AA:BB:CC:00:00:01"]["_seen_at"] is not None
+
+
+def test_the_hardware_test_never_reads_the_survey_s_serial_port():
+    """Reading the survey's own handle took lines its GPS loop then never saw."""
+    from ipc.hardware import report_shared_gps
+
+    class _Port:
+        def readline(self):
+            raise AssertionError("the hardware test read the survey's serial port")
+
+    class _Gps:
+        serial = _Port()
+
+        def get_position(self):
+            return {"latitude": 13.7, "longitude": 100.5, "hdop": 0.9}
+
+        def fix_age_seconds(self):
+            return 0.4
+
+    lines = []
+    report_shared_gps(_Gps(), "COM4", lambda e, d: lines.append(d["message"]))
+    assert any("last fix 0.4s ago" in m and "HDOP 0.9" in m for m in lines), lines
+
+
+def test_methodology_does_not_block_the_command_loop():
+    """capability.probe() imports scapy, queries services and opens raw
+    sockets -- seconds on the stdin thread, during which Stop waited."""
+    import threading
+    import capability
+    h = make_handler()
+    release = threading.Event()
+    saved = capability.probe
+    capability.probe = lambda *a, **k: (release.wait(5), {})[1]
+    try:
+        import time as _time
+        started = _time.monotonic()
+        h._handle_get_methodology({})
+        returned_in = _time.monotonic() - started
+        release.set()
+        deadline = _time.monotonic() + 5
+        while not events(h, "methodology") and _time.monotonic() < deadline:
+            _time.sleep(0.05)
+    finally:
+        capability.probe = saved
+    assert returned_in < 1, f"the handler held the command loop for {returned_in:.1f}s"
+    assert events(h, "methodology"), "the reply still arrives"
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

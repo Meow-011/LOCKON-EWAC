@@ -20,6 +20,12 @@ WPS_ATTR_LOCKED = 0x1057
 WPS_ATTR_VERSION = 0x104A
 WPS_ATTR_CONFIG_METHODS = 0x1008
 WPS_ATTR_DEVICE_NAME = 0x1011
+WPS_ATTR_VENDOR_EXTENSION = 0x1049
+#: The Wi-Fi Alliance's vendor ID inside 0x1049.
+WFA_VENDOR_ID = b'\x00\x37\x2a'
+# WPS 2.0 freezes 0x104A at 0x10 for backward compatibility and states the real
+# version in the WFA extension's Version2 sub-element. Reading 0x104A alone
+# reported every modern access point as WPS "1.0".
 
 
 def _parse_wps_ie(ie_data: bytes) -> dict:
@@ -32,6 +38,7 @@ def _parse_wps_ie(ie_data: bytes) -> dict:
         "wps_device_name": None,
     }
     
+    version2 = None
     offset = 0
     while offset + 4 <= len(ie_data):
         attr_id = int.from_bytes(ie_data[offset:offset+2], 'big')
@@ -46,9 +53,7 @@ def _parse_wps_ie(ie_data: bytes) -> dict:
             result["wps_locked"] = attr_data[0] == 0x01
             
         elif attr_id == WPS_ATTR_VERSION and len(attr_data) >= 1:
-            major = (attr_data[0] >> 4) & 0x0F
-            minor = attr_data[0] & 0x0F
-            result["wps_version"] = f"{major}.{minor}"
+            result["wps_version"] = _version_text(attr_data[0])
             
         elif attr_id == WPS_ATTR_CONFIG_METHODS and len(attr_data) >= 2:
             methods = int.from_bytes(attr_data[:2], 'big')
@@ -67,10 +72,31 @@ def _parse_wps_ie(ie_data: bytes) -> dict:
                 result["wps_device_name"] = attr_data.decode('utf-8', errors='ignore')
             except Exception:
                 pass
-        
+
+        elif attr_id == WPS_ATTR_VENDOR_EXTENSION and attr_data[:3] == WFA_VENDOR_ID:
+            version2 = _wfa_version2(attr_data[3:]) or version2
+
         offset += 4 + attr_len
-    
+
+    if version2:
+        result["wps_version"] = version2
     return result
+
+
+def _version_text(byte):
+    return f"{(byte >> 4) & 0x0F}.{byte & 0x0F}"
+
+
+def _wfa_version2(subelements: bytes):
+    """The Version2 sub-element (ID 0x00) of the WFA vendor extension, or None."""
+    i = 0
+    while i + 2 <= len(subelements):
+        sub_id, sub_len = subelements[i], subelements[i + 1]
+        body = subelements[i + 2:i + 2 + sub_len]
+        if sub_id == 0x00 and len(body) >= 1:
+            return _version_text(body[0])
+        i += 2 + sub_len
+    return None
 
 
 class WPSDetector:

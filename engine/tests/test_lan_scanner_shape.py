@@ -75,6 +75,19 @@ def test_banners_parse_to_a_product_and_version():
         assert s._parse_service_version(*args) == expected, (args, expected)
 
 
+def test_a_page_title_does_not_hide_the_server_version():
+    """The Debian/Ubuntu default page is titled "Apache2 Ubuntu Default Page".
+    Searched first, it gave version "2" and every Apache CVE was missed."""
+    s = _scanner()
+    got = s._parse_service_version(80, "Apache2 Ubuntu Default Page: It works", "Apache/2.4.49 (Unix)")
+    assert got == ("Apache", "2.4.49"), got
+    from scanner.cve_db import lookup_cves
+    assert any(c.get("id") == "CVE-2021-41773" or c.get("cve") == "CVE-2021-41773"
+               for c in lookup_cves(*got)), "the 2.4.49 traversal CVE is matched"
+    # A title alone carries no version worth matching CVEs against.
+    assert s._parse_service_version(80, "Apache2 Ubuntu Default Page", "")[1] != "2"
+
+
 def test_the_vendor_lookup_ignores_the_locally_administered_bit():
     s = _scanner()
     assert s._lookup_vendor("00:10:83:aa:bb:cc") == "Hewlett-Packard"
@@ -95,7 +108,8 @@ def test_every_name_the_scanner_is_reached_by_is_still_on_it():
         "DEFAULT_CREDS", "SNMP_COMMUNITIES", "UDP_SERVICE_MAP",
         "_build_snmp_get", "_default_route_subnet", "_emit_scan_diff",
         "_emit_terminal", "_filter_alive_ips", "_get_all_local_ips",
-        "_get_local_mac_for_ip", "_lookup_vendor", "_note_sweep",
+        "_get_local_mac_for_ip", "_interface_network", "_ipconfig_networks",
+        "_lookup_vendor", "_note_sweep", "_with_narrowing",
         "_parse_service_version", "_parse_snmp_value", "_port_probe_pool",
         "_quick_credential_check", "_read_arp_cache", "_reverse_dns",
         "_run_is_current", "_run_scan", "_scan_single_subnet", "_scan_udp_port",

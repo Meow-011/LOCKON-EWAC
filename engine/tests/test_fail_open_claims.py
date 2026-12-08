@@ -62,13 +62,14 @@ def _http_scanner():
 
 
 def _with_urlopen(handler, fn):
-    """Run `fn` with `urllib.request.urlopen` replaced by `handler`."""
-    original = urllib.request.urlopen
-    urllib.request.urlopen = handler
+    """Run `fn` with the direct (proxy-free) `urlopen` replaced by `handler`."""
+    from scanner import lan_http
+    original = lan_http.urlopen
+    lan_http.urlopen = handler
     try:
         return fn()
     finally:
-        urllib.request.urlopen = original
+        lan_http.urlopen = original
 
 
 def _responder(anonymous, authenticated):
@@ -257,6 +258,29 @@ def test_signing_enabled_without_encryption_is_still_only_medium():
     result = _signing_result(0x04)
     assert result is not None
     assert result["severity"] == "MEDIUM"
+
+
+def _signing_with_smb2(answer, smb1_mode=0x07):
+    from scanner import smb_enum
+    original = smb_enum.SMBEnumerator._check_smb_signing
+    smb_enum.SMBEnumerator._check_smb_signing = lambda self, ip, port: answer
+    try:
+        return _signing_result(smb1_mode)
+    finally:
+        smb_enum.SMBEnumerator._check_smb_signing = original
+
+
+def test_a_modern_windows_is_asked_over_smb2():
+    """Windows 10 1709+ refuses SMB1, so an SMB1-only check returned None for
+    exactly the hosts most likely to have signing enabled but not required."""
+    result = _signing_with_smb2(False, smb1_mode=0x0F)  # SMB1 would have said "required"
+    assert result is not None and result["severity"] == "MEDIUM"
+    assert "not required" in result["vuln"].lower()
+    assert _signing_with_smb2(True, smb1_mode=0x03) is None, "SMB2's answer stands"
+
+
+def test_smb1_is_only_the_fallback():
+    assert _signing_with_smb2(None, smb1_mode=0x03)["severity"] == "HIGH"
 
 
 # -- 3. A CRITICAL finding for a file that is not there ----------------------

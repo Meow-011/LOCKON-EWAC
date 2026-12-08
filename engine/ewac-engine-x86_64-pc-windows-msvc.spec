@@ -78,6 +78,9 @@ a = Analysis(
         # net_context is imported inside the IPC handler, the lazy pattern
         # PyInstaller misses; netsh_wlan is reached through both.
         'scanner.netsh_wlan', 'scanner.net_context',
+        # Imported inside the functions that talk to a device (direct HTTP) and
+        # inside the join's state check (WLAN API).
+        'scanner.lan_http', 'scanner.wlan_api',
         # The build stamp and the module it reads. `_build_info` is generated
         # above and imported inside a try/except, which analysis cannot see.
         'build_stamp', '_build_info',

@@ -137,8 +137,11 @@ class ServiceProbeMixin:
         if not banner and not server_header:
             return None, None
         
-        combined = (banner + " " + server_header).strip()
-        
+        # The header first: for HTTP the "banner" is the page's <title>, which is
+        # written by whoever made the page, while the Server header is the server
+        # describing itself.
+        combined = (server_header + " " + banner).strip()
+
         # SSH: "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6"
         ssh_match = re.search(r'SSH-[\d.]+-([\w]+)[_\s]([\d.p]+)', combined)
         if ssh_match:
@@ -150,9 +153,18 @@ class ServiceProbeMixin:
             return ftp_match.group(1).strip(), ftp_match.group(2)
         
         # HTTP Server header: "Apache/2.4.49" or "nginx/1.18.0" or "Microsoft-IIS/10.0"
-        http_match = re.search(r'(Apache|nginx|Microsoft-IIS|lighttpd|LiteSpeed|Caddy|Tomcat|Jetty)[/\s]*([\d.]+)', combined, re.I)
-        if http_match:
-            return http_match.group(1), http_match.group(2)
+        #
+        # A dotted version is required, and the header is searched before the
+        # title. "Apache2 Ubuntu Default Page" -- the title Debian and Ubuntu
+        # ship -- used to match first and give version "2", which no CVE range
+        # contains, so an Apache 2.4.49 behind that page had its path-traversal
+        # CVEs silently dropped.
+        http_re = re.compile(r'(Apache|nginx|Microsoft-IIS|lighttpd|LiteSpeed|Caddy|Tomcat|Jetty)'
+                             r'(?:/|\s+)(\d+\.\d+(?:\.\d+)*)', re.I)
+        for text in (server_header, banner):
+            http_match = http_re.search(text or "")
+            if http_match:
+                return http_match.group(1), http_match.group(2)
         
         # OpenSSL in server header: "OpenSSL/1.1.1"
         ssl_match = re.search(r'(OpenSSL)[/\s]*([\d.a-z]+)', combined, re.I)
