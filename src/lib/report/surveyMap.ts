@@ -103,6 +103,15 @@ export interface SurveyMapResult {
   counts: Record<string, number>;
   /** Why there is no image, when there is none. */
   reason?: string;
+  /**
+   * There was something to draw and the capture did not produce it.
+   *
+   * Separate from `reason`, which is also set when there was nothing to draw
+   * (a LAN-only export, no positions). The section was skipped in both cases,
+   * so a figure that failed to render was indistinguishable from a survey that
+   * never had one; this is the case the document now states.
+   */
+  failed?: boolean;
 }
 
 /**
@@ -662,7 +671,7 @@ export async function captureSurveyMap(
     // Verified rather than assumed: a blank capture is the failure this whole
     // module is arranged to avoid, and it does not announce itself.
     if (!image || image.length < 5000) {
-      return { ...EMPTY, reason: 'the map produced an empty image', plotted: plottedCount(points) };
+      return { ...EMPTY, reason: 'the map produced an empty image', plotted: plottedCount(points), failed: true };
     }
 
     return {
@@ -683,7 +692,7 @@ export async function captureSurveyMap(
       counts,
     };
   } catch (err: any) {
-    return { ...EMPTY, reason: `map capture failed: ${err?.message ?? err}` };
+    return { ...EMPTY, reason: `map capture failed: ${err?.message ?? err}`, failed: true };
   } finally {
     cleanup();
   }

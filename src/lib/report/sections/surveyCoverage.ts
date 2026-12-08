@@ -150,6 +150,29 @@ export function renderSurveyCoverage(
         is drawn once for the whole export rather than per target, because the
         question it answers ("where did this go?") is about the survey.
       */
+      if (!surveyMap.image && surveyMap.failed) {
+        /*
+          A figure that was attempted and not produced says so, where the figure
+          would have been. It used to be skipped exactly like a LAN export's, so
+          the reader could not tell a failed render from a survey with no map.
+        */
+        doc.addPage();
+        tocEntries.push({ title: 'SURVEY MAP', page: (doc as any).internal.getNumberOfPages() });
+        const failY = sectionHeading('SURVEY MAP');
+        callout(
+          failY,
+          'SURVEY MAP COULD NOT BE PRODUCED',
+          ascii(
+            `The figure of the survey could not be rendered when this document was generated `
+            + `(${surveyMap.reason ?? 'no reason was reported'}). Nothing else in this document `
+            + 'depends on it: every position it would have shown is listed in POSITION QUALITY '
+            + 'and the telemetry tables, and is carried by the KML and GeoJSON exports. '
+            + 'Exporting again on a machine with working graphics produces it.'
+          ),
+          [254, 252, 232], [234, 179, 8], [161, 98, 7]
+        );
+      }
+
       if (surveyMap.image) {
         doc.addPage();
         tocEntries.push({ title: 'SURVEY MAP', page: (doc as any).internal.getNumberOfPages() });

@@ -289,8 +289,9 @@ export function useArchiveExports({ showNotification, baselineId, baselineDelta 
       It needs a live WebGL context and a network round trip for tiles, so it is
       done once, up front, and the result is just a bitmap by the time the
       document is being laid out. Failure is not fatal: `image` comes back null
-      with a reason, the section is skipped, and the rest of the report is
-      unaffected — a missing figure must never cost the document.
+      with a reason, the SURVEY MAP section states that reason in place of the
+      figure, and the rest of the report is unaffected — a missing figure must
+      never cost the document, and must never pass for a survey with no map.
     */
     const wirelessReports = reportsArray.filter(r => isWirelessReport(r));
     // Deduplicated, like every other population figure in the document. A plain

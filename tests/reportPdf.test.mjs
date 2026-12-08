@@ -356,3 +356,29 @@ test('the note for sections that did not fit on the contents page stays on the p
   const toc = note[0].page;
   assert.deepEqual(overrun(lines.filter(l => l.page === toc)), [], 'a contents line runs past the margin');
 });
+
+// ── A figure that could not be drawn ────────────────────────────────────────
+
+test('a survey map that could not be captured is reported, with the reason', async () => {
+  /*
+    `captureSurveyMap` returns no image and a reason when WebGL or the canvas
+    fails. The section was simply skipped: no SURVEY MAP heading, no contents
+    entry, nothing to say a figure was attempted -- a reader could not tell a
+    failed figure from a survey that never had one.
+  */
+  const failed = { ...NO_FIGURE, plotted: 0, reason: 'map capture failed: WebGL context could not be created', failed: true };
+  const { lines, layout } = await renderDocument([wifi([
+    { bssid: 'AA:BB:CC:DD:EE:01', ssid: 'ONE', encryption: 'WPA2', latitude: 13.75, longitude: 100.5, location_error_m: 40 },
+  ])], { surveyMap: failed });
+  const text = textOf(lines);
+  assert.ok(lines.some(l => l.text === 'SURVEY MAP'), 'no SURVEY MAP heading');
+  assert.match(text, /SURVEY MAP COULD NOT BE PRODUCED/);
+  assert.match(text, /WebGL context could not be created/);
+  assert.ok(layout.tocEntries.some(e => e.title === 'SURVEY MAP'), 'the contents do not list it');
+});
+
+test('an export with nothing to draw prints no survey-map notice', async () => {
+  const { lines } = await renderDocument([lan({ hosts: [] })]);
+  assert.ok(!lines.some(l => l.text === 'SURVEY MAP'));
+  assert.doesNotMatch(textOf(lines), /COULD NOT BE PRODUCED/);
+});
