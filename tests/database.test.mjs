@@ -66,6 +66,7 @@ import {
   getExportProvenance,
   markImported,
   getDb,
+  isHighRiskAp,
 } from '../.test-build/db.mjs';
 
 /*
@@ -587,6 +588,29 @@ test('missions list their access-point counts', async () => {
   const [m] = await getMissions();
   assert.equal(m.total_aps, 2);
   assert.equal(m.high_risk_aps, 1, 'the open network is the risky one');
+});
+
+test("the archive's HIGH RISK tile counts what the rule set rates HIGH, not its own rule", async () => {
+  /*
+    The tile counted `is_vulnerable OR encryption = 'OPEN'`. A likely rogue
+    access point and an unlocked WPS PIN are HIGH to the rule set -- red on the
+    live map, counted by the live KPI, raised in the report -- and the archive
+    listed the same mission with nothing high risk in it.
+  */
+  const id = await createMission('M');
+  await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:01', encryption: 'OPEN' }), 13.7, 100.5);
+  await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:02', rogue_verdict: 'LIKELY', rogue_score: 70 }), 13.7, 100.5);
+  await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:03' }), 13.7, 100.5);
+  await recordWpsMeasurements([{ bssid: 'AA:BB:CC:DD:EE:03', wps_enabled: true, wps_locked: false }],
+    '2026-12-08T10:00:00Z');
+  await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:04' }), 13.7, 100.5);
+
+  const [m] = await getMissions();
+  const replay = await getMissionData(id);
+  assert.equal(m.total_aps, 4);
+  assert.equal(m.high_risk_aps, replay.aps.filter(a => isHighRiskAp(a)).length,
+    'the tile and the rule set disagree');
+  assert.equal(m.high_risk_aps, 3, 'open, likely rogue and unlocked WPS are each HIGH or worse');
 });
 
 // ── Deleting a mission ──────────────────────────────────────────────────────
