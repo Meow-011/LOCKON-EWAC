@@ -482,22 +482,51 @@ Not verified on hardware: the WLAN API connection query was checked against
 `netsh` on one single-radio machine; the two-radio join and a localized
 Windows are exercised with recorded output only.
 
+### Closing the gaps the tests could not reach
+
+Three items were on the list below because no test could reach them. All three
+were run on the built application on 2026-12-08, and one of them was hiding a
+defect.
+
+- **The offline basemap after a launch with no network.** The new
+  `check:map:onscreen` drives the release build over CDP with no hook added to
+  the application, and counts requests to `/map/glyphs/`: only the offline style
+  takes its labels from there, and MapLibre asks for a glyph range only to draw a
+  label from a tile it already has, so a request means the style is on the canvas
+  and covers the view. With the tile hosts blocked, the offline street map drew.
+  With `navigator.onLine` false from the first script — how a rig is opened in a
+  dead spot — the map stayed a black grid for the whole session, over an installed
+  archive. The swap to the archive lived only on the lost-the-network-later path,
+  and a cold start marks that path taken before the archive's header has been
+  read. `MapView.tsx` now adopts the archive once it is read on either path; both
+  scenarios draw it, and `basemapFallback.test.tsx` fails on the old code. The
+  banner's second line also said contacts were "shown on the offline grid" over a
+  full street map, and now names neither backdrop.
+- **10,000 access points on screen.** The same harness writes a synthetic
+  mission into the real database (copied aside first and restored byte for byte,
+  checked by hash, afterwards), replays it from Mission Archive and records every
+  animation frame. The replay took 7.3 s from the click, with one 0.56 s long
+  task while the features were built; after that, 60 fps with no frame over 17 ms,
+  both settled and through five drags and eight wheel steps. The first version of
+  the harness dragged and zoomed back to where it started, so a map that ignored
+  the input would have passed on smooth frames of a still picture; the moves now
+  end elsewhere and the before and after screenshots must differ.
+- **The uninstaller.** A silent uninstall of 2.0.0 exited 0, removed
+  `C:\Program Files\LOCKON EWAC`, the Programs and Features entry and the Start
+  menu shortcuts, and left all twelve data files byte-identical (hashed before and
+  after), as a silent run must: deleting a survey is not something to do on a run
+  nobody is watching. The released installer then put 2.0.0 back per-machine, and
+  the engine started with the app and exited when it closed.
+
 ### Known gaps, stated plainly
 
-- **The v2.0 uninstaller has not been run.** The Inno installer has: on
-  2026-12-08 it went over an installed 1.0.0 on a real machine with a silent
-  install. Programs and Features showed one entry, 2.0.0, under the same AppId;
-  1.x's `wordlists` directory was removed; the 37-mission database migrated to
-  022 (2,365 per-mission rows, SQLite quick check ok); and the engine started with
-  the app and exited when it closed. The interactive wizard pages and the
-  uninstall prompt that offers to delete the data directories were not
-  exercised.
-- **The live map is measured up to the worker, not on screen.** Building and
-  sending features was measured with up to 10,000 access points (see *After the
-  first build*); how the running WebView draws that many has not been profiled.
-- **Offline cartography is proven to the data source and no further.** The
-  archive is read and served end to end; that the style reaches the canvas has
-  not been confirmed.
+- **The interactive install and uninstall have not been clicked through.** Both
+  silent paths have run on a real machine (see *Closing the gaps the tests could
+  not reach*); the wizard pages and the uninstall prompt that offers to delete
+  the data directories were not exercised, and nor was the per-user install.
+- **The on-screen map figures are one machine's.** `check:map:onscreen` measured
+  10,000 access points at 60 fps on a recent laptop's integrated graphics (Intel
+  Arc 140T); an older or low-power field laptop has not been measured.
 - **The silent-install guard for a machine without WebView2 has never been
   reached** — test 3 of the manual install steps passes on any machine that
   already has the runtime.

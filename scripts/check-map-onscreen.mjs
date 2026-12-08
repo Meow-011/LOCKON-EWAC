@@ -304,8 +304,10 @@ async function interact(session) {
     if (!c) return null; const b = c.getBoundingClientRect();
     return { x: b.left + b.width / 2, y: b.top + b.height / 2, w: b.width, h: b.height }; })()`);
   if (!r) throw new Error('no map canvas on screen');
-  for (const [dx, dy] of [[260, 0], [-260, 120], [0, -120], [-200, -80], [200, 80]]) {
-    await mouse(session, 'mousePressed', r.x, r.y);
+  // Neither the drags nor the wheel steps cancel out: the map has to end
+  // somewhere else, so the screenshots before and after can show it moved.
+  for (const [dx, dy] of [[260, 0], [-160, 120], [0, -60], [-200, -80], [240, 80]]) {
+    await mouse(session, 'mousePressed', r.x, r.y, { buttons: 1 });
     for (let i = 1; i <= 20; i++) {
       await mouse(session, 'mouseMoved', r.x + (dx * i) / 20, r.y + (dy * i) / 20, { buttons: 1 });
       await sleep(16);
@@ -313,7 +315,7 @@ async function interact(session) {
     await mouse(session, 'mouseReleased', r.x + dx, r.y + dy);
     await sleep(300);
   }
-  for (const delta of [-500, -500, -500, 500, 500, 500, 500, -500]) {
+  for (const delta of [-500, -500, -500, 500, 500, 500, -500, -500]) {
     await session.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: r.x, y: r.y, deltaX: 0, deltaY: delta });
     await sleep(400);
   }
@@ -346,30 +348,48 @@ async function partLoad() {
     await click(session, 'REPLAY MISSION on the harness mission',
       `(() => { const card = [...document.querySelectorAll('.glass-card')].find(c => (c.innerText || '').includes('MAP HARNESS ${APS} APs'));
         return card && [...card.querySelectorAll('button')].find(b => /REPLAY MISSION/.test(b.textContent || '')); })()`);
-    await pollFor(session, 'the replay to finish loading',
-      `[...document.querySelectorAll('button')].some(b => /EXIT PLAYBACK/.test(b.textContent || ''))`, 300000);
+    // The drawer closes itself when the mission has loaded, so "loaded" is the
+    // drawer gone and the count on the dashboard. A load that throws leaves the
+    // drawer open and logs; that ends the wait instead of running out the clock.
+    const countRe = APS.toLocaleString('en-US').replace(',', ',?');
+    const loadDeadline = Date.now() + 300000;
+    for (;;) {
+      const done = await session.evaluate(`(() => {
+        const open = [...document.querySelectorAll('h2')].some(h => /MISSION ARCHIVE/.test(h.textContent || ''));
+        return !open && /\\b${countRe}\\b/.test(document.body.innerText);
+      })()`).catch(() => false);
+      if (done) break;
+      const failed = session.logged.find(l => l.includes('Failed to load mission'));
+      if (failed) throw new Error(`the replay failed: ${failed.slice(0, 200)}`);
+      if (Date.now() > loadDeadline) throw new Error('the replay did not finish loading within 5 minutes');
+      await sleep(500);
+    }
     const loadedAfter = (Date.now() - t0) / 1000;
     const loading = frameStats(await session.evaluate(TAKE_RECORDING));
     log(`replay loaded in ${loadedAfter.toFixed(1)} s (localising every AP is part of that)`);
     log(`  while loading: ${fmt(loading)}`);
 
-    // Close the drawer so the map is the whole screen, and let it draw.
-    await click(session, 'the drawer close button',
-      `[...document.querySelectorAll('h2')].find(h => /MISSION ARCHIVE/.test(h.textContent || ''))?.closest('div')?.parentElement?.querySelector('button')`);
+    // The map is the whole screen now; let it draw.
     await session.evaluate(START_RECORDING);
     await sleep(8000);
     const settle = frameStats(await session.evaluate(TAKE_RECORDING));
     log(`  first 8 s on screen: ${fmt(settle)}`);
-    log(`  screenshot ${await screenshot(session, `live-map-${APS}.png`)}`);
+    const before = await screenshot(session, `live-map-${APS}.png`);
+    log(`  screenshot ${before}`);
 
     await session.evaluate(START_RECORDING);
     await interact(session);
+    await sleep(1000);   // the last wheel step eases out
     const moving = frameStats(await session.evaluate(TAKE_RECORDING));
     log(`  dragging and zooming: ${fmt(moving)}`);
-    log(`  screenshot ${await screenshot(session, `live-map-${APS}-after-interaction.png`)}`);
+    const after = await screenshot(session, `live-map-${APS}-after-interaction.png`);
+    log(`  screenshot ${after}`);
 
-    const shown = await session.evaluate(`document.body.innerText.match(/${APS.toLocaleString('en-US').replace(',', ',?')}/) !== null`);
-    if (!shown) problems.push(`no count of ${APS} appears on the dashboard after the replay loaded`);
+    // Smooth frames while nothing moves would be a false pass: the input has to
+    // have moved the map.
+    if (readFileSync(before).equals(readFileSync(after))) {
+      problems.push('the map did not move under drag and wheel input, so the frame figures measure a still picture');
+    }
     if (moving.p95 > 100) problems.push(`95th-percentile frame while dragging is ${moving.p95.toFixed(0)} ms (over 100 ms)`);
   } finally {
     if (app) await shutdownApp(app.app);
