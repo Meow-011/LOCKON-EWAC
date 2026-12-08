@@ -120,11 +120,10 @@ jobs:
         # agree and a rename touches one.
         run: npm run check:kmz
 
-      - name: The Inno installer ships what the Tauri bundlers ship
-        # Three installers, one product, and the .iss repeats Tauri's file
-        # list by hand. Add a resource and the MSI carries it, the Inno build
-        # succeeds, and the installed app is missing a file with no error
-        # anywhere. Also pins the version across four files and checks the
+      - name: The Inno installer ships everything tauri.conf.json bundles
+        # The .iss repeats Tauri's resource list by hand. Add a resource and
+        # the release binary has it, the Inno build succeeds, and the installed
+        # app is missing a file with no error anywhere. Also pins the version across four files and checks the
         # uninstall prompt names every directory it offers to delete.
         run: npm run check:installer
 

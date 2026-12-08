@@ -60,7 +60,8 @@ jobs:
         run: python -m PyInstaller ewac-engine-x86_64-pc-windows-msvc.spec --distpath ../src-tauri/binaries --noconfirm
 
       # No MSI or NSIS bundle: the Inno installer is the one that is released,
-      # and it takes only the executable from target/release.
+      # and it takes only the executable from target/release. `bundle.active`
+      # is false in tauri.conf.json too; `--no-bundle` says it here as well.
       - name: Build the application
         run: npm run tauri build -- --no-bundle
 

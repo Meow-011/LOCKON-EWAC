@@ -147,9 +147,10 @@ shadows rather than merely wasting space.
 
 **What that directory governs.** It is the staging copy used when
 `target/release/lockon-ewac.exe` is run directly, which is what
-`test:csp:release` and `test:export:release` do. Tauri's MSI and NSIS bundles
-read the sidecar from `binaries/ewac-engine/` instead, and `lockon-ewac.iss` now
-does the same, so neither depends on it.
+`test:csp:release` and `test:export:release` do. `lockon-ewac.iss` reads the
+sidecar from `binaries/ewac-engine/` instead, so the installer does not depend on
+it. (Tauri's MSI and NSIS bundles did the same; they are switched off now, since
+the Inno installer is the only one that ships the licence.)
 
 **Deleting it is not the fix.** Tauri does not re-copy resources when its build
 script is fingerprint-clean, so a rebuild after deleting them leaves

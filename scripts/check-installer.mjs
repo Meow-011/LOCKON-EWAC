@@ -1,21 +1,21 @@
 #!/usr/bin/env node
 /**
- * The Inno installer ships the same application the Tauri bundlers do.
+ * The Inno installer ships everything `tauri.conf.json` says the app needs.
  *
  *     npm run check:installer
  *
  * Why this exists.
  *
- * There are three installers for one product — MSI and NSIS from `tauri build`,
- * and `installer/lockon-ewac.iss` from Inno Setup, which exists for the one thing
- * the Tauri bundlers do not do: a page telling the operator what this machine is
- * missing before they find out mid-survey. `INSTALL.md` says so deliberately.
+ * `installer/lockon-ewac.iss` is the only distributed installer. Tauri's MSI and
+ * NSIS bundlers are switched off (`bundle.active: false`): they ship no licence
+ * and no data-retention prompt. See INSTALL.md, "Building the installer".
  *
- * The cost of that choice is a second file list. Tauri computes its payload from
- * `bundle.externalBin` and `bundle.resources`; the `.iss` repeats it by hand. Add
- * a resource and the MSI carries it, the Inno build succeeds, and the installed
- * application is missing a file — with no error anywhere, because Inno only fails
- * on a `Source:` it cannot find, never on one nobody wrote.
+ * The cost is a second file list. Tauri still reads `bundle.externalBin` and
+ * `bundle.resources` -- they decide what lands beside the release binary -- and
+ * the `.iss` repeats them by hand. Add a resource and `tauri dev` and the release
+ * binary have it, the Inno build succeeds, and the installed application is
+ * missing a file — with no error anywhere, because Inno only fails on a
+ * `Source:` it cannot find, never on one nobody wrote.
  *
  * The version is the same shape of problem with a smaller blast radius: the `.iss`
  * hardcodes it, so a release where `package.json` moved and the installer did not

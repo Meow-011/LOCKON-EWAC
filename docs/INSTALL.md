@@ -264,7 +264,10 @@ _Note: **Simulation Override** in Settings drives a full scenario instead of the
 npm run tauri build
 ```
 
-The standalone `.exe` installer can be found in `src-tauri/target/release/bundle/`.
+This builds the application, `src-tauri/target/release/lockon-ewac.exe`, and
+stops there: Tauri's own MSI and NSIS bundlers are switched off
+(`bundle.active` is `false` in `tauri.conf.json`). The installer is built from
+that with Inno Setup — see [Building the installer](#building-the-installer).
 
 ## Recommended hardware
 
@@ -386,13 +389,21 @@ AREA** when none of them lies inside it.
 
 ## Building the installer
 
-`npm run tauri build` already produces an MSI and an NSIS `setup.exe` under
-`src-tauri/target/release/bundle/`. Both work and neither needs anything else.
+`installer/lockon-ewac.iss`, built with
+[Inno Setup](https://jrsoftware.org/isinfo.php) 7, is the only supported way to
+distribute LOCKON EWAC. Tauri can also make an MSI and an NSIS `setup.exe`, and
+this project used to let it, but those are not equivalent and are switched off
+(`bundle.active: false`):
 
-`installer/lockon-ewac.iss` is an alternative built with
-[Inno Setup](https://jrsoftware.org/isinfo.php) 7, for the one thing the Tauri
-bundlers do not do: a page that tells the operator what this machine is missing
-before they find out mid-survey.
+- **They ship no licence.** The engine bundles scapy (GPL-2.0-only), so every
+  copy of the binary has to be accompanied by `LICENSE` and the third-party
+  notices; the Inno installer installs both, Tauri's bundles install neither.
+- **They have no data-retention prompt.** Uninstalling them leaves the survey
+  database, the engine's data and the WebView2 profile without a word; the Inno
+  uninstaller names each and asks.
+- **They have no readiness page** telling the operator what this machine is
+  missing before they find out mid-survey, and no question before closing a
+  running copy.
 
 ```bash
 npm run tauri build
