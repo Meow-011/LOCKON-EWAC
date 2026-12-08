@@ -42,7 +42,7 @@
     "check:fonts": "node scripts/check-fonts.mjs",
     "test:kmz": "esbuild src/lib/report/kmz.ts --bundle --format=esm --platform=node --outfile=.test-build/kmz.mjs --log-level=error && node --test tests/kmz.test.mjs",
     "check:cleartext": "node scripts/check-cleartext-urls.mjs",
-    "test:basemap": "esbuild src/lib/basemapStyle.ts --bundle --format=esm --platform=node --outfile=.test-build/basemapStyle.mjs --log-level=error && node --test tests/basemap.test.mjs",
+    "test:basemap": "esbuild src/lib/basemapStyle.ts --bundle --format=esm --platform=node --outfile=.test-build/basemapStyle.mjs --log-level=error && esbuild src/lib/basemap.ts --bundle --format=esm --platform=node --outfile=.test-build/basemap.mjs --log-level=error --alias:@tauri-apps/api/core=./tests/stubs/tauri-core.mjs && node --test tests/basemap.test.mjs",
     "check:kmz": "node scripts/check-kmz-assets.mjs",
     "test:gps": "esbuild tests/entries/gps.ts --bundle --format=esm --platform=node --outfile=.test-build/engineStore.mjs --log-level=error && node --test tests/gpsAccepted.test.mjs",
     "test:cidr": "esbuild src/lib/cidr.ts --bundle --format=esm --platform=node --outfile=.test-build/cidr.mjs --log-level=error && node --test tests/cidr.test.mjs",

@@ -140,9 +140,9 @@ export async function basemapCoverage(archive: PMTiles): Promise<{
  * The style to use when there is no network: the installed archive if there is
  * one, and the flat grid if there is not.
  *
- * Resolved once and cached, because the map component remounts on every
+ * A found archive is cached, because the map component remounts on every
  * navigation back to the dashboard and re-reading the header each time would
- * re-issue the range reads behind it.
+ * re-issue the range reads behind it. "Nothing installed" is not: see below.
  *
  * `null` while it is still being decided. The caller starts on the flat grid and
  * swaps when this settles, rather than blocking the first paint on a disk read —
@@ -162,7 +162,7 @@ export async function resolveOfflineStyle(
   if (offlineStyle) return offlineStyle;
   if (offlineStyleWork) return offlineStyleWork;
 
-  offlineStyleWork = (async () => {
+  const work: Promise<unknown | null> = (async () => {
     /*
       Each outcome says which it was.
 
@@ -200,7 +200,23 @@ export async function resolveOfflineStyle(
     return offlineStyle;
   })();
 
-  return offlineStyleWork;
+  /*
+    Only a found archive is remembered.
+
+    "Nothing installed" was cached as firmly as an archive, for the life of the
+    process. The Settings card tells an operator to copy the file in and the
+    map then never looked again: every fallback and every RETRY drew the flat
+    grid over an installed basemap until the application was restarted. A
+    negative answer is dropped once it settles, so the next fallback, RETRY or
+    remount asks the host again -- one `basemap_status` call, no disk read when
+    there is still nothing there. Callers already waiting share this answer.
+  */
+  offlineStyleWork = work;
+  void work.then(
+    style => { if (style === null && offlineStyleWork === work) offlineStyleWork = null; },
+    () => { if (offlineStyleWork === work) offlineStyleWork = null; },
+  );
+  return work;
 }
 
 /** Forget the cached style. For tests, and after an archive is installed or removed. */
