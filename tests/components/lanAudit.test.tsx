@@ -324,6 +324,28 @@ describe('the scan history', () => {
     expect(screen.getByTestId('default-creds-toggle')).toBeTruthy();
   });
 
+  test('RE-SCAN sweeps the subnet it was asked for, not whatever is local', async () => {
+    renderPage(SESSIONS);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    await screen.findByText('2 sessions recorded');
+    await userEvent.click(screen.getAllByRole('button', { name: /RE-SCAN/i })[0]);
+    await userEvent.click(await screen.findByRole('button', { name: /START SWEEP/i }));
+    await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
+    expect(sent.find(s => s.cmd === 'start_intrusion')!.args.subnets).toEqual(['192.168.1.0/24']);
+  });
+
+  test('a sweep started normally names no subnet, so the engine sweeps every local one', async () => {
+    renderPage(SESSIONS);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    await screen.findByText('2 sessions recorded');
+    await userEvent.click(screen.getAllByRole('button', { name: /RE-SCAN/i })[0]);
+    await userEvent.click(await screen.findByRole('button', { name: /^CANCEL$/i }));
+    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /START SWEEP/i }));
+    await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
+    expect(sent.find(s => s.cmd === 'start_intrusion')!.args.subnets).toBeUndefined();
+  });
+
   test('with nothing recorded it offers a sweep instead', async () => {
     renderPage([]);
     await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));

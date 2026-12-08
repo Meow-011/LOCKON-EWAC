@@ -48,6 +48,14 @@ SUSPECTED_AT = 25
 LIKELY_AT = 45
 CONFIRMED_AT = 70
 
+#: Peers are the APs heard within this many seconds of the scoring, not every AP
+#: seen in the session. On a drive, a chain's or an ISP's SSID heard kilometres
+#: apart formed one "group", and its members were scored as clones of each
+#: other. Thirty seconds is a few hundred metres at urban driving speed --
+#: about one access point's range -- and for a stationary operator it still
+#: spans several scan cycles.
+PEER_WINDOW_S = 30.0
+
 
 def _norm_enc(value):
     return (value or "").upper().replace("-", "").replace("_", "").strip()
@@ -122,8 +130,14 @@ def _encryption_split_is_expected(encryptions):
     return False
 
 
-def analyze(access_points):
+def analyze(access_points, now=None):
     """Score every AP in a scan for rogue/evil-twin indicators.
+
+    An AP may carry `_seen_at` (monotonic seconds) and `_cycle` (scan cycle).
+    With `now`, an AP whose `_seen_at` is older than PEER_WINDOW_S is not a
+    peer of anything; and a signal comparison only uses readings from the same
+    cycle, because a reading taken elsewhere on the route says nothing about
+    which radio is physically closer now.
 
     `access_points` is a list of dicts as the scanner emits them (bssid, ssid,
     encryption, vendor, channel, rssi). Returns a dict keyed by BSSID:
@@ -140,6 +154,9 @@ def analyze(access_points):
     WPA3 transition deployment no longer trips the flag that reaches the report.
     """
     results = {}
+    if now is not None:
+        access_points = [ap for ap in access_points
+                         if ap.get("_seen_at") is None or now - ap["_seen_at"] <= PEER_WINDOW_S]
 
     # Group by SSID. Hidden/blank SSIDs are excluded: two hidden networks sharing
     # "no name" tells us nothing.
@@ -171,7 +188,6 @@ def analyze(access_points):
         vendors = {(ap.get("vendor") or "Unknown") for ap in group}
         ouis = {_oui(ap.get("bssid")) for ap in group}
         channels = [ap.get("channel") for ap in group if ap.get("channel") is not None]
-        rssis = [ap.get("rssi") for ap in group if isinstance(ap.get("rssi"), (int, float))]
 
         has_open = any(e == "OPEN" for e in encryptions)
         has_secured = any(e not in ("OPEN", "", "UNKNOWN") for e in encryptions)
@@ -249,7 +265,12 @@ def analyze(access_points):
                     "detail": f"Shares channel {ap.get('channel')} with another AP broadcasting '{ssid}'.",
                 })
 
-            # A clone sitting far closer than the rest of the estate.
+            # A clone sitting far closer than the rest of the estate -- judged
+            # against readings from the same scan cycle when cycles are known.
+            cycle = ap.get("_cycle")
+            rssis = [p.get("rssi") for p in group
+                     if isinstance(p.get("rssi"), (int, float))
+                     and (cycle is None or p.get("_cycle") == cycle)]
             if len(rssis) >= 2 and isinstance(ap.get("rssi"), (int, float)):
                 others = [r for r in rssis if r != ap.get("rssi")]
                 if others:
@@ -287,8 +308,9 @@ def describe_methodology() -> dict:
     """
     return {
         "name": "Rogue AP / Evil Twin indicator scoring",
-        "version": 2,
+        "version": 3,
         "weights": WEIGHTS,
+        "peer_window_s": PEER_WINDOW_S,
         "thresholds": {
             "SUSPECTED": SUSPECTED_AT,
             "LIKELY": LIKELY_AT,
@@ -301,5 +323,8 @@ def describe_methodology() -> dict:
             "WPA2/WPA3 transition mode and legacy mixed mode are treated as legitimate and score nothing.",
             "A competent clone that matches vendor, channel and signal may score below the reporting threshold.",
             "Hidden and blank SSIDs are excluded from twin grouping.",
+            f"Only APs heard within {PEER_WINDOW_S:.0f} s of each other are compared, and "
+            "signal strength only within one scan cycle; a clone heard at a different "
+            "point of the route from the AP it copies is not compared with it.",
         ],
     }

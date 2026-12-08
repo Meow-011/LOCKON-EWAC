@@ -243,7 +243,37 @@ class VulnEngine:
         return None
 
     def check_smb_signing(self, ip):
-        """Check if SMB signing is disabled (vulnerable to relay attacks)."""
+        """Check if SMB signing is not required (vulnerable to relay attacks).
+
+        SMB2 first, through `smb_enum`'s negotiate, which is verified against a
+        live server. This used to speak only SMB1, which Windows 10 1709 and
+        Server 2019 onwards refuse: the connection dropped, the check returned
+        None, and the most common relay-exploitable state on a modern network --
+        signing enabled but not required -- was never reported, while 445 was
+        listed as examined. SMB1 is kept for servers that speak nothing newer.
+        """
+        try:
+            from scanner.smb_enum import SMBEnumerator
+            required = SMBEnumerator(lambda *a, **k: None)._check_smb_signing(ip, 445)
+        except Exception as e:
+            self.logger.debug("SMB2 signing check failed for %s: %s", ip, e)
+            required = None
+        if required is True:
+            return None
+        if required is False:
+            # SMB2 has no "signing disabled": a server always supports it.
+            return {
+                "vuln": "SMB Signing Enabled But Not Required",
+                "code": "smb_signing",
+                "severity": "MEDIUM",
+                "port": 445,
+                "description": "SMB message signing is enabled but not required. This makes the host vulnerable to SMB relay attacks (e.g., ntlmrelayx) where an attacker can intercept and relay authentication to gain unauthorized access.",
+                "cve": "CWE-294"
+            }
+        return self._check_smb1_signing(ip)
+
+    def _check_smb1_signing(self, ip):
+        """The SMBv1 NEGOTIATE, for servers that answer nothing newer."""
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             s.settimeout(3)
@@ -342,7 +372,10 @@ class VulnEngine:
             ctx.verify_mode = ssl.CERT_NONE
             
             req = urllib.request.Request(f"{protocol}://{ip}:{port}/", headers={'User-Agent': 'Mozilla/5.0'})
-            with urllib.request.urlopen(req, timeout=3, context=ctx) as response:
+            # Not through the system proxy, whose own Server header would be
+            # reported as this host's (see scanner/lan_http.py).
+            from scanner import lan_http
+            with lan_http.urlopen(req, timeout=3, context=ctx) as response:
                 headers = dict(response.headers)
                 
                 server = headers.get("Server", "")

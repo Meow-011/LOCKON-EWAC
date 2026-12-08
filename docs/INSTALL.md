@@ -397,6 +397,11 @@ ISCC.exe installer\lockon-ewac.iss
 # -> dist-installer\lockon-ewac-setup.exe
 ```
 
+The same build runs on GitHub without any of this on your machine: **Actions →
+Release build → Run workflow**, or push a tag such as `v2.0.0`. It leaves
+`lockon-ewac-setup.exe` and its SHA-256 as a workflow artifact and publishes
+nothing; attaching them to a release is a separate, deliberate step.
+
 ### Why `check:sidecar` is in that sequence
 
 It starts the **frozen** engine and requires its `ready` event. Nothing else in

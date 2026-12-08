@@ -269,7 +269,11 @@ export function TopBar() {
                     timestamp: Date.now(),
                     // Carried onto the report so the PDF can mark it. An archive
                     // of a simulator run must never read as field evidence.
-                    simulated: aps.some(ap => ap.simulated) || useEngineStore.getState().config.emulateHardware,
+                    // `is_simulated` as well: a replay read from SQLite carries
+                    // the column's name, and missing it archived a replayed
+                    // simulator run as FIELD data.
+                    simulated: aps.some(ap => ap.simulated || Number((ap as any).is_simulated) === 1)
+                      || useEngineStore.getState().config.emulateHardware,
                     summary: {
                       totalAPs: accessPoints.size,
                       vulnerableAPs: highRiskCount,

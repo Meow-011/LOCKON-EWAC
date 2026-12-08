@@ -2,6 +2,10 @@
 import { useState } from 'react';
 import { motion } from 'framer-motion';
 import { useMissionStore } from '../../stores/missionStore';
+import { useIntrusionStore } from '../../stores/intrusionStore';
+import { useAuditResultsStore } from '../../stores/auditResultsStore';
+import { usePassiveSigintStore } from '../../stores/passiveSigintStore';
+import { useReportStore } from '../../stores/reportStore';
 import { engineIPC } from '../../lib/ipc';
 import { getDataFootprint, purgeCollectedData, type PurgeResult } from '../../lib/database';
 import { errText } from './format';
@@ -50,7 +54,19 @@ export function DangerZoneCard() {
       } catch (err) {
         setPurgeError(`Database rows were deleted, but the engine's in-memory state was not cleared (${errText(err)}). Restart the engine to be sure.`);
       }
+      /*
+        Every in-memory copy of what was just deleted, not only the survey.
+
+        The archive list is read from SQLite once at start-up, so after a purge
+        the Reports page went on listing every archive and would export a PDF of
+        data the operator had just deleted. The LAN audit and its inspection
+        results live in sessionStorage and outlived the purge the same way.
+      */
       useMissionStore.getState().reset();
+      useIntrusionStore.getState().reset();
+      useAuditResultsStore.getState().clear();
+      usePassiveSigintStore.getState().reset();
+      useReportStore.setState({ reports: [] });
       setPurgeStage('DONE');
     } catch (err) {
       setPurgeError(`Purge failed: ${errText(err)}. Nothing is guaranteed to have been deleted — re-check the footprint.`);

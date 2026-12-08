@@ -54,6 +54,95 @@ def test_the_factory_list_stays_short():
     assert len(LANScanner.DEFAULT_CREDS) <= 10
 
 
+def test_every_refused_ssh_login_is_closed():
+    """A failed `connect` left its Transport thread and TCP session open: up to
+    eight per host on this machine, and unauthenticated sessions held on the
+    target until its login grace time ran out."""
+    import types
+    closed, attempts = [], []
+
+    class _Client:
+        def set_missing_host_key_policy(self, _policy):
+            pass
+
+        def connect(self, *a, **k):
+            attempts.append(k.get("username"))
+            raise RuntimeError("Authentication failed.")
+
+        def close(self):
+            closed.append(True)
+
+    fake = types.SimpleNamespace(SSHClient=_Client, AutoAddPolicy=lambda: None)
+    saved = sys.modules.get("paramiko")
+    sys.modules["paramiko"] = fake
+    try:
+        assert LANScanner(None)._try_ssh_creds("10.0.0.5", 22) is None
+    finally:
+        if saved is None:
+            sys.modules.pop("paramiko", None)
+        else:
+            sys.modules["paramiko"] = saved
+    assert len(attempts) == len(LANScanner.DEFAULT_CREDS)
+    assert len(closed) == len(attempts), f"{len(attempts)} attempts, {len(closed)} closed"
+
+
+# ── Requests to a device never go through the system proxy ──────────────────
+
+def test_the_direct_opener_ignores_the_system_proxy():
+    import urllib.request
+    from scanner import lan_http
+    saved = urllib.request.getproxies
+    urllib.request.getproxies = lambda: {"http": "http://10.0.0.1:3128",
+                                         "https": "http://10.0.0.1:3128"}
+    try:
+        default = urllib.request.build_opener()
+        direct = lan_http.opener()
+    finally:
+        urllib.request.getproxies = saved
+    proxies = lambda o: [h.proxies for h in o.handlers  # noqa: E731
+                         if isinstance(h, urllib.request.ProxyHandler)]
+    assert any(proxies(default)), "the system proxy is what a plain opener uses"
+    # An empty ProxyHandler registers no protocol and so is not listed at all;
+    # what matters is that the default one, which reads the registry, is gone.
+    assert not any(proxies(direct)), proxies(direct)
+
+
+def test_every_check_that_talks_to_a_device_goes_direct():
+    """web exposure, the header check, HSTS and Basic auth all built a plain
+    urllib opener: on a machine with a corporate proxy, the proxy answered."""
+    import urllib.request
+    from scanner import lan_http, web_exposure, vuln_engine
+    asked = []
+
+    def record(request, timeout, context=None):
+        asked.append(request.full_url)
+        raise OSError("no network in tests")
+
+    saved_open, saved_opener = lan_http.urlopen, lan_http.opener
+    lan_http.urlopen = record
+
+    class _Opener:
+        def open(self, request, timeout=None):
+            return record(request, timeout)
+
+    lan_http.opener = lambda *h: _Opener()
+    try:
+        from scanner import ssl_check
+        ssl_check.check_hsts("10.0.0.7")
+        vuln_engine.VulnEngine(lambda *a, **k: None).check_server_headers("10.0.0.7", 80)
+        try:
+            web_exposure._open("http://10.0.0.7/.env", 1, None)
+        except OSError:
+            pass
+        LANScanner(None)._try_http_creds("10.0.0.7", 80)
+    finally:
+        lan_http.urlopen, lan_http.opener = saved_open, saved_opener
+    assert any(u.startswith("https://10.0.0.7") for u in asked), asked   # HSTS
+    assert "http://10.0.0.7:80/" in asked, asked                          # headers, Basic auth
+    assert "http://10.0.0.7/.env" in asked, asked                          # exposure
+    assert urllib.request.urlopen.__module__ == "urllib.request"
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

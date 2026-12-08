@@ -117,7 +117,7 @@ screenshots predate v2.0, where that screen was still labelled INTRUSION.
 - **Dynamic Network Context:** Automatically captures and appends Wi-Fi SSID context to subnet archives in the background, making historical analysis significantly easier.
 - **Tactical Intelligence Archive (Scan History):** A fully-featured archive UI with inline accordion details, session filtering, Quick Re-Scan actions, and visual dimming of empty sweeps to prioritize high-value targets.
 - **Mission Debriefing:** Structured report generation with risk scoring, remediation guidance, and a PREPARED BY line taken from Settings → Report.
-- **100% Offline-First Privacy:** All recon data, GPS logs, and network footprints are stored strictly on the local SQLite database. Absolutely zero cloud telemetry, ensuring total operational security (OPSEC).
+- **Offline-First Privacy:** All recon data, GPS logs, and network footprints are stored strictly on the local SQLite database, and nothing about a survey or an audit is sent anywhere — no telemetry, no account. Two things do reach the internet, and both can be avoided: the online map loads its tiles from CARTO, Esri and Amazon S3, which see the area being viewed (install an offline basemap and it needs none), and a CVE refresh asks the NVD, only when the operator presses the button.
 
 <img src="img/for-readme/Reports%20%26%20Archive.jpg" alt="Reports & Archive" width="100%">
 
@@ -151,7 +151,7 @@ This replaced five separate rule sets that disagreed with each other — badly e
 
 - **Five levels** (CRITICAL/HIGH/MEDIUM/LOW/INFO) from a 0-100 score, with the bands printed in the report so a label can be checked.
 - **Confidence is separate from severity.** A suspected rogue AP is a high-severity finding at low confidence, not a low-severity one — a reader needs both facts. `CONFIRMED` means directly observed; `LIKELY` means inferred from strong evidence such as a version banner but not exercised; `SUSPECTED` means indicators present but insufficient to assert.
-- **Findings persist with a stable fingerprint**, so a retest recognises the same issue instead of reporting everything as new. A finding seen again after being closed becomes `REGRESSED`.
+- **Findings persist with a stable fingerprint**, so a retest recognises the same issue instead of reporting everything as new. A baseline keeps the findings of the archive it was recorded from; the PDF's retest section sorts them into STILL OPEN, NEWLY FOUND, NO LONGER SEEN (surveyed again, issue absent) and NOT RE-CHECKED — and never calls anything fixed on the strength of not having seen it.
 - **CVE findings say they were banner-matched, not exploited**, and carry the age of the CVE data they came from.
 
 <img src="img/for-readme/Risk%20Methodology.jpg" alt="Risk Methodology" width="100%">
@@ -166,6 +166,7 @@ The previous heuristic was "same SSID with two encryption types → both are evi
 
 - Seven weighted indicators: open clone of a secured SSID, vendor/OUI mismatch, encryption downgrade, unexpected encryption split, channel conflict, signal outlier, locally administered MAC.
 - Group-level indicators attach to the **deviating** AP, not to every AP sharing the SSID, so the victim is not accused alongside the rogue.
+- Peers are the access points heard within the last 30 seconds (`PEER_WINDOW_S`), and signal is compared only within one scan cycle, so on a drive a chain's SSID heard kilometres apart is not scored as a clone of itself.
 - WPA2/WPA3 transition and legacy mixed mode are recognised as legitimate and score nothing.
 - Verdicts are `CLEAR / SUSPECTED / LIKELY / CONFIRMED`; only LIKELY and above set the flag that reaches the report. `describe_methodology()` ships the weights, thresholds and stated limitations into the report appendix.
 

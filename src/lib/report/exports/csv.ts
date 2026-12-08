@@ -12,10 +12,9 @@
  * cell beginning `=` is a program to a spreadsheet.
  */
 import { csvRow } from '../../csv';
-import { hostsOf, isWirelessReport } from '../archive';
+import { assessReport, hostsOf, isWirelessReport } from '../archive';
 import { apMirror, formatLocationConfidence, isMirrorAmbiguous, positionCaveats } from '../../position';
 import { toHostInput, worstOf, wpsLabel } from '../../apRisk';
-import { assessHost } from '../../riskEngine';
 import { finiteNumber } from '../../numbers';
 import { apExportRows } from './apRows';
 import type { Report as IntelReport } from '../../../stores/reportStore';
@@ -97,9 +96,22 @@ export function buildCsv(report: IntelReport): string {
         'IP', 'HOSTNAME', 'OS', 'OPEN_PORTS', 'CVE_COUNT', 'SNMP_COMMUNITIES',
         'DEFAULT_LOGINS_ACCEPTED', 'SEVERITY', 'CONFIDENCE', 'RISK_SCORE', 'FINDINGS', 'DATA_SOURCE',
       ]);
+      /*
+        Every finding the PDF has for a host, not only its ports.
+
+        Rows were scored with `assessHost` alone, so what the inspections found --
+        an unauthenticated Redis, an anonymous share, an expired certificate --
+        was CRITICAL in the PDF and on screen and LOW or INFO here. The same
+        `assessReport` the document uses, grouped by host.
+      */
+      const byHost = new Map<string, ReturnType<typeof assessReport>>();
+      for (const f of assessReport(report)) {
+        const key = String(f.subject_id).toUpperCase();
+        byHost.set(key, [...(byHost.get(key) ?? []), f]);
+      }
       for (const h of hostsOf(report)) {
         const input = toHostInput(h, !!report.simulated);
-        const findings = assessHost(input);
+        const findings = byHost.get(String(h.ip ?? '').toUpperCase()) ?? [];
         const worst = worstOf(findings);
         const ports = (h.open_ports || []).map((p: any) => p.port).join(';');
         const cveCount = (h.open_ports || [])

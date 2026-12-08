@@ -26,7 +26,7 @@ import IPy
 from scanner.cve_db import annotate_host_inferences
 from scanner.lan_credentials import DefaultCredentialMixin
 from scanner.lan_discovery import DiscoveryMixin, MAX_UDP_SWEEP_ADDRESSES
-from scanner.lan_host import HostIdentityMixin, OUI_DB
+from scanner.lan_host import HostIdentityMixin, MAX_SWEEP_PREFIX, OUI_DB
 from scanner.lan_probe import ServiceProbeMixin, MAX_PORT_PROBE_THREADS, TARGET_PORTS
 
 __all__ = [
@@ -82,6 +82,18 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             totals["in_range"] += in_range
             totals["probed"] += probed
             totals["subnets"] += 1
+
+    def _interface_network(self, cidr):
+        """The adapter's real network when `cidr` is a narrowed part of it."""
+        return (getattr(self, "narrowed_subnets", None) or {}).get(cidr)
+
+    def _with_narrowing(self, cidr, caveat):
+        real = self._interface_network(cidr)
+        if not real:
+            return caveat
+        return (f"The adapter is on {real}; this sweep covered {cidr}, the "
+                f"{2 ** (32 - MAX_SWEEP_PREFIX):,}-address block around this machine. "
+                f"The rest of {real} was not swept. " + caveat)
 
     def _sweep_summary(self, scan_id):
         with self._sweep_totals_lock:
@@ -511,7 +523,8 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             "discovery": ("ARP cache after a UDP ping sweep"
                           if scan_mode != "DEEP" or len(scan_ips) != len(ip_list)
                           else "full range (DEEP ignores the ARP pre-filter)"),
-            "caveat": caveat,
+            "interface_network": self._interface_network(target_cidr),
+            "caveat": self._with_narrowing(target_cidr, caveat),
         })
         
         q = queue.Queue()
@@ -682,9 +695,11 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 "skipped_by_arp_filter": max(0, len(ip_list) - len(probed)),
                 "scan_mode": scan_mode,
                 "discovery": "ARP cache from the primary subnet's sweep",
-                "caveat": ("Additional subnet. Addresses that did not answer "
-                           "ARP were not probed; absence here is not evidence "
-                           "that nothing is there."),
+                "interface_network": self._interface_network(target_cidr),
+                "caveat": self._with_narrowing(target_cidr, (
+                    "Additional subnet. Addresses that did not answer "
+                    "ARP were not probed; absence here is not evidence "
+                    "that nothing is there.")),
             })
             ip_list = probed
             for ip in ip_list:

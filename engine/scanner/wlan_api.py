@@ -305,6 +305,91 @@ def scan_networks() -> dict:
     return networks
 
 
+class WLAN_ASSOCIATION_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("dot11Ssid", DOT11_SSID),
+                ("dot11BssType", ctypes.c_int),
+                ("dot11Bssid", ctypes.c_ubyte * 6),
+                ("dot11PhyType", ctypes.c_int),
+                ("uDot11PhyIndex", wintypes.ULONG),
+                ("wlanSignalQuality", wintypes.ULONG),
+                ("ulRxRate", wintypes.ULONG),
+                ("ulTxRate", wintypes.ULONG)]
+
+
+class WLAN_CONNECTION_ATTRIBUTES(ctypes.Structure):
+    # wlanSecurityAttributes follows; nothing here reads it, and the struct is
+    # only ever read through a pointer the API allocated, so leaving it off
+    # cannot read past the end.
+    _fields_ = [("isState", ctypes.c_int),
+                ("wlanConnectionMode", ctypes.c_int),
+                ("strProfileName", ctypes.c_wchar * 256),
+                ("wlanAssociationAttributes", WLAN_ASSOCIATION_ATTRIBUTES)]
+
+
+_WLAN_INTERFACE_STATE_CONNECTED = 1
+_WLAN_INTF_OPCODE_CURRENT_CONNECTION = 7
+
+
+def guid_text(guid) -> str:
+    """A GUID as netsh prints it: lower case, no braces."""
+    d4 = bytes(guid.Data4)
+    return (f"{guid.Data1:08x}-{guid.Data2:04x}-{guid.Data3:04x}-"
+            f"{d4[:2].hex()}-{d4[2:].hex()}")
+
+
+def current_connections():
+    """Each wireless adapter's association, read without any localized text.
+
+    A list of {"guid", "description", "connected", "ssid", "bssid"}, or None
+    when the API cannot be asked at all -- which the caller must treat as
+    "unknown", never as "not connected".
+    """
+    dll = _load()
+    if dll is None:
+        return None
+    handle = wintypes.HANDLE()
+    negotiated = wintypes.DWORD()
+    if dll.WlanOpenHandle(2, None, ctypes.byref(negotiated), ctypes.byref(handle)) != 0:
+        return None
+    rows = []
+    iface_list = ctypes.POINTER(WLAN_INTERFACE_INFO_LIST)()
+    try:
+        if dll.WlanEnumInterfaces(handle, None, ctypes.byref(iface_list)) != 0:
+            return None
+        try:
+            count = iface_list.contents.dwNumberOfItems
+            infos = ctypes.cast(ctypes.addressof(iface_list.contents.InterfaceInfo),
+                                ctypes.POINTER(WLAN_INTERFACE_INFO))
+            for i in range(count):
+                info = infos[i]
+                row = {"guid": guid_text(info.InterfaceGuid),
+                       "description": info.strInterfaceDescription,
+                       "connected": info.isState == _WLAN_INTERFACE_STATE_CONNECTED,
+                       "ssid": None, "bssid": None}
+                if row["connected"]:
+                    size = wintypes.DWORD()
+                    data = ctypes.c_void_p()
+                    guid = info.InterfaceGuid
+                    rc = dll.WlanQueryInterface(handle, ctypes.byref(guid),
+                                                _WLAN_INTF_OPCODE_CURRENT_CONNECTION, None,
+                                                ctypes.byref(size), ctypes.byref(data), None)
+                    if rc == 0 and data.value:
+                        try:
+                            attrs = WLAN_CONNECTION_ATTRIBUTES.from_address(data.value)
+                            assoc = attrs.wlanAssociationAttributes
+                            n = min(assoc.dot11Ssid.uSSIDLength, 32)
+                            row["ssid"] = bytes(assoc.dot11Ssid.ucSSID[:n]).decode("utf-8", errors="replace")
+                            row["bssid"] = normalize_bssid(bytes(assoc.dot11Bssid).hex()) or None
+                        finally:
+                            dll.WlanFreeMemory(data)
+                rows.append(row)
+        finally:
+            dll.WlanFreeMemory(iface_list)
+    finally:
+        dll.WlanCloseHandle(handle, None)
+    return rows
+
+
 def _bss_rows(dll, handle, guid) -> dict:
     rows = {}
     bss_list = ctypes.c_void_p()

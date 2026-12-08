@@ -39,6 +39,8 @@ import { useEngineStore } from '../stores/engineStore';
 import { useMissionStore } from '../stores/missionStore';
 import { useIntrusionStore } from '../stores/intrusionStore';
 import { useReportStore } from '../stores/reportStore';
+import { usePassiveSigintStore } from '../stores/passiveSigintStore';
+import { completeSession } from './intrusionDB';
 import type { EngineMessage } from '../types/engine';
 import { mapEngineStatus } from '../types/engine';
 import { routerContext, type EngineRouterHooks } from './engineEvents/context';
@@ -140,7 +142,32 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
 
   const unsubDisc = engineIPC.on('disconnected', () => {
     setConnected(false);
-    showEngineToast('Engine disconnected. Attempting reconnection...', 'warning', 4000);
+    /*
+      Whatever the engine was running ended with it.
+
+      The replacement process knows nothing of the old one's sweep and never
+      sends `intrusion_complete`, so the LAN AUDIT page stayed on HALT SCAN with
+      its progress frozen, and the session row was never completed. The hosts
+      found so far are kept and marked as an interrupted sweep, the same as
+      after a reload; the passive capture is shown stopped.
+    */
+    const lan = useIntrusionStore.getState();
+    const sweepCut = lan.isActive;
+    if (sweepCut) {
+      if (lan.currentSessionId) {
+        completeSession(lan.currentSessionId, Object.keys(lan.hosts).length)
+          .catch(err => console.error('[DB] completeSession error:', err));
+      }
+      useIntrusionStore.setState({ isActive: false, interrupted: true });
+    }
+    if (usePassiveSigintStore.getState().isActive) {
+      usePassiveSigintStore.getState().setActive(false);
+    }
+    showEngineToast(
+      sweepCut
+        ? 'Engine disconnected; the LAN sweep in progress was cut short. Attempting reconnection...'
+        : 'Engine disconnected. Attempting reconnection...',
+      'warning', sweepCut ? 8000 : 4000);
   });
 
   const unsubError = engineIPC.on('error', (msg: EngineMessage) => {

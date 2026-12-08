@@ -639,6 +639,13 @@ const codeText = [
   readdirSync('scripts')
     .filter(f => f.endsWith('.mjs') && f !== 'check-docs.mjs')
     .map(f => readFileSync(`scripts/${f}`, 'utf8')).join(''),
+  // The workflows: INSTALL.md names the repository variables and the SignPath
+  // artifact configurations release.yml reads, and a reader types those names in.
+  existsSync('.github/workflows')
+    ? readdirSync('.github/workflows')
+        .filter(f => /\.ya?ml$/.test(f))
+        .map(f => readFileSync(`.github/workflows/${f}`, 'utf8')).join('')
+    : '',
 ].join('');
 
 const idents = new Set();

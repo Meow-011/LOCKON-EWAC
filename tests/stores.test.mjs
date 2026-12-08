@@ -266,6 +266,18 @@ test('a failed comparison clears the markers rather than leaving the old ones', 
   assert.deepEqual(st().disappearedDevices, []);
 });
 
+test('a new sweep starts with no hosts from the last one', () => {
+  // The page starts every sweep with no subnet, and hosts were only cleared on
+  // a change of subnet: site A's hosts were archived with site B's sweep.
+  const st = () => useIntrusionStore.getState();
+  st().reset();
+  st().startIntrusion(undefined, 'QUICK');
+  st().addHost({ ip: '10.0.0.5', open_ports: [] });
+  st().stopIntrusion();
+  st().startIntrusion(undefined, 'QUICK');
+  assert.deepEqual(st().hosts, {});
+});
+
 test('two subnets in one sweep both keep their NEW hosts', () => {
   const st = () => useIntrusionStore.getState();
   st().startIntrusion(undefined, 'QUICK');

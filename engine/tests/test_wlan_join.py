@@ -317,6 +317,76 @@ def test_joined_without_an_address_is_stated_and_not_undone():
     assert stages == ["profile", "connecting", "address"]
 
 
+# ── Which adapter, and whether its state was read ────────────────────────────
+
+GUID_A, GUID_B = "11111111-2222-3333-4444-555555555555", "66666666-7777-8888-9999-000000000000"
+
+TWO_RADIOS_DE = (
+    "\nEs gibt 2 Schnittstellen auf dem System:\n\n"
+    "    Name                   : WLAN\n"
+    "    Beschreibung           : Intel(R) Wi-Fi 6E AX211\n"
+    f"    GUID                   : {GUID_A}\n"
+    "    Status                 : Verbunden\n\n"
+    "    Name                   : WLAN 2\n"
+    "    Beschreibung           : USB dongle\n"
+    f"    GUID                   : {GUID_B}\n"
+    "    Status                 : Getrennt\n"
+)
+
+
+def test_adapter_guids_are_read_by_layout_in_any_language():
+    from scanner import netsh_wlan
+    assert netsh_wlan.interface_guids(TWO_RADIOS_DE) == {"WLAN": GUID_A, "WLAN 2": GUID_B}
+
+
+def test_the_state_of_the_adapter_that_joined_is_the_one_read():
+    """The built-in card is on the office network; the dongle joined the target.
+    The first connected adapter was read, the SSID never matched, and the join
+    'timed out' -- then deleted the profile the dongle had joined with."""
+    rows = [
+        {"guid": GUID_A, "connected": True, "ssid": "OFFICE", "bssid": "AA:AA:AA:AA:AA:AA"},
+        {"guid": GUID_B, "connected": True, "ssid": "Office-5G", "bssid": "AA:BB:CC:DD:EE:01"},
+    ]
+    state = wlan_join.connection_state("WLAN 2", "Office-5G", api=lambda: rows,
+                                       guids=lambda: {"WLAN": GUID_A, "WLAN 2": GUID_B})
+    assert state["read"] is True and state["ssid"] == "Office-5G", state
+
+    netsh = FakeNetsh()
+    clock = Clock()
+    result = wlan_join.join(dict(REQ), interface="WLAN 2", timeout=10, run=netsh,
+                            connection=lambda: wlan_join.connection_state(
+                                "WLAN 2", "Office-5G", api=lambda: rows,
+                                guids=lambda: {"WLAN": GUID_A, "WLAN 2": GUID_B}),
+                            ipv4=lambda _i: "10.0.0.5", sleep=clock.sleep, clock=clock.now)
+    assert result["ok"] is True, result
+    assert "delete" not in netsh.verbs()
+
+
+def test_an_unreadable_state_keeps_the_profile_and_says_it_was_not_verified():
+    """No WLAN API answer and netsh labels in another language: nothing was
+    read, so nothing is known -- the join is not called a wrong passphrase and
+    its profile is not deleted out from under a connection that may work."""
+    def unreadable():
+        return wlan_join.connection_state(None, "Office-5G", api=lambda: None,
+                                          netsh=lambda _i: {"state": None})
+    netsh = FakeNetsh()
+    result, _ = do_join(dict(REQ), netsh, unreadable, timeout=5)
+    assert result["ok"] is False and result.get("verified") is False
+    assert "passphrase" not in result["reason"].lower()
+    assert "delete" not in netsh.verbs()
+    assert result["profile_created"] is True and result["profile_name"]
+
+
+def test_a_read_state_that_never_joins_is_still_cleaned_up():
+    def not_joined():
+        return wlan_join.connection_state(None, "Office-5G", api=lambda: [
+            {"guid": GUID_A, "connected": False, "ssid": None, "bssid": None}])
+    netsh = FakeNetsh()
+    result, _ = do_join(dict(REQ), netsh, not_joined, timeout=5)
+    assert result["ok"] is False and "passphrase" in result["reason"]
+    assert netsh.verbs()[-1] == "delete"
+
+
 def test_every_netsh_call_is_an_argument_list_to_the_system32_binary():
     netsh = FakeNetsh()
     do_join(dict(REQ), netsh, connected("Office-5G"))

@@ -35,6 +35,8 @@ class PassiveAnalyzer:
         # Counts what the rate limit held back, so the summary can say so rather
         # than leaving the operator to infer it from a quiet feed.
         self._suppressed_events = 0
+        # MAC → DHCP hostname heard before the client had an address.
+        self._names_by_mac = {}
 
     def start(self, interface=None, duration=None):
         """Start passive traffic analysis.
@@ -52,6 +54,7 @@ class PassiveAnalyzer:
         # would suppress the opening sightings of this one.
         self._last_emit = {}
         self._suppressed_events = 0
+        self._names_by_mac = {}
         self.ipc.emit("passive_started", {"interface": interface, "duration": duration})
 
         def _analyze_loop():
@@ -74,7 +77,7 @@ class PassiveAnalyzer:
         link, where ``stop_filter`` alone would never be evaluated.
         """
         try:
-            from scapy.all import sniff, ARP, DHCP, DNS, IP, Ether
+            from scapy.all import sniff, ARP, BOOTP, DHCP, DNS, IP, Ether
         except ImportError:
             self.ipc.emit("passive_error", {
                 "message": "Scapy not available. Install with: pip install scapy"
@@ -127,16 +130,9 @@ class PassiveAnalyzer:
 
                     src_mac = pkt[Ether].src if pkt.haslayer(Ether) else None
                     src_ip = pkt[IP].src if pkt.haslayer(IP) else None
-
-                    if hostname and hostname.strip():
-                        self._register_host(
-                            ip=src_ip,
-                            mac=src_mac,
-                            hostname=hostname.strip(),
-                            source="DHCP",
-                            detail=f"Hostname: {hostname.strip()}",
-                            timestamp=now,
-                        )
+                    ciaddr = pkt[BOOTP].ciaddr if pkt.haslayer(BOOTP) else None
+                    self._dhcp_hostname(hostname, src_ip, options.get('requested_addr'),
+                                        ciaddr, src_mac, now)
                 except Exception:
                     pass
 
@@ -198,10 +194,42 @@ class PassiveAnalyzer:
                 })
                 return
 
+    def _dhcp_hostname(self, hostname, src_ip, requested_addr, ciaddr, mac, timestamp):
+        """Attribute a DHCP hostname (option 12) to an address.
+
+        The packets that carry it -- DISCOVER and REQUEST -- come from 0.0.0.0,
+        because the client has no address yet, and `_register_host` drops that
+        source. Keyed on it, almost every DHCP hostname was thrown away. The
+        address is the one the client asks for (option 50) or already holds
+        (ciaddr); with neither, the name is kept against the MAC and given to
+        that MAC's address when it is next seen.
+        """
+        hostname = (hostname or "").strip()
+        if not hostname:
+            return
+        ip = None
+        for candidate in (src_ip, requested_addr, ciaddr):
+            if candidate and not str(candidate).startswith("0.0.0") and candidate != "255.255.255.255":
+                ip = str(candidate)
+                break
+        if ip is None:
+            if mac:
+                with self._lock:
+                    self._names_by_mac[mac.lower()] = hostname
+                    known = next((i for i, e in self.discovered.items()
+                                  if (e.get("mac") or "").lower() == mac.lower()), None)
+                if known:
+                    self._register_host(known, mac, hostname, "DHCP",
+                                        f"Hostname: {hostname}", timestamp)
+            return
+        self._register_host(ip, mac, hostname, "DHCP", f"Hostname: {hostname}", timestamp)
+
     def _register_host(self, ip, mac, hostname, source, detail, timestamp):
         """Register or update a passively discovered host."""
         if not ip or ip.startswith("0.0.0") or ip == "255.255.255.255":
             return
+        if not hostname and mac:
+            hostname = self._names_by_mac.get(mac.lower())
 
         is_new = False
         with self._lock:

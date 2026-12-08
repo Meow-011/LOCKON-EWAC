@@ -181,12 +181,12 @@ class _FakeResponse:
 
 
 def _with_urlopen(fn):
-    original = ssl_check.urllib.request.urlopen
-    ssl_check.urllib.request.urlopen = fn
+    original = ssl_check.lan_http.urlopen
+    ssl_check.lan_http.urlopen = fn
     try:
         return ssl_check.check_hsts("10.0.0.1")
     finally:
-        ssl_check.urllib.request.urlopen = original
+        ssl_check.lan_http.urlopen = original
 
 
 def test_hsts_present_is_reported_with_its_value():

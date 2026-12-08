@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Report as IntelReport } from '../../stores/reportStore';
 import { createBaseline, listBaselines, type RetestDelta } from '../../lib/findingsDB';
-import { missionIdOf, sessionIdOf } from '../../lib/report/archive';
+import { assessReport, missionIdOf, sessionIdOf } from '../../lib/report/archive';
 import type { ShowNotification } from './useReportNotice';
 
 export function useBaselines(showNotification: ShowNotification) {
@@ -72,9 +72,12 @@ export function useBaselines(showNotification: ShowNotification) {
       // Scoped to this archive's own survey. `(report as any).missionId` was always
       // undefined -- the id lives in rawData -- so every baseline was rig-wide and
       // its delta counted other engagements' remediation.
+      // The archive's own findings, assessed now, are what later exports are
+      // compared against -- the same rule set the PDF applies to them.
       await createBaseline(label, {
         mission_id: missionIdOf(report),
         session_id: sessionIdOf(report),
+        findings: assessReport(report),
       });
       await refreshBaselines();
       showNotification(`BASELINE RECORDED — "${label}". Select it on a later export to show what changed.`);

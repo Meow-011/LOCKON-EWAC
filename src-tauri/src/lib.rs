@@ -346,6 +346,12 @@ pub fn run() {
             sql: include_str!("../migrations/021_mission_end_reason.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 22,
+            description: "per_mission_observations",
+            sql: include_str!("../migrations/022_per_mission_observations.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     // Before anything is spawned, so the engine and whatever it starts are

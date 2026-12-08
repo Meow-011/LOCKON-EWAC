@@ -561,7 +561,9 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
             <div class="text-[10px] font-mono text-gray-500">${escapeHtml(ap.bssid)}</div>
             <div class="flex items-center gap-2 mt-2 pt-2 border-t border-gray-700/50">
               <span class="text-[9px] px-1.5 py-0.5 bg-gray-800 rounded font-mono text-gray-300">${escapeHtml(ap.encryption)}</span>
-              <span class="text-[9px] font-mono ${signalTextClass(ap.rssi)}">${escapeHtml(ap.rssi)} dBm</span>
+              <span class="text-[9px] font-mono ${signalTextClass(ap.rssi)}">${
+                ap.rssi === undefined || ap.rssi === null ? 'n/r' : `${escapeHtml(ap.rssi)} dBm`
+              }</span>
             </div>
             <div class="text-[9px] font-mono text-gray-400 mt-1">${formatErrorRadius(ap.location_error_m)} (95%)</div>
             ${isMirrorAmbiguous(ap)

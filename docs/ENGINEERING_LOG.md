@@ -381,13 +381,117 @@ The window was milliseconds except during the one-time VACUUM after upgrading
 from v1. `tests/dbOpen.test.mjs` races a caller against the open, and
 fails on the old `getDb`.
 
+### The December 2026 review: what reached the report wrong
+
+A read of the frontend against the database found nine places where the
+document, the CSV or the page said something the survey did not.
+
+- **The retest delta was inverted.** A finding is one row per fingerprint, and
+  every later sighting moved it to the newer mission; the delta then looked
+  findings up by the baseline's mission. By retest time the issues still
+  present had left it, so STILL OPEN listed what had *not* been seen again,
+  NEWLY FOUND was always empty, and FIXED and REGRESSED needed a status nothing
+  in the app ever set. A baseline now keeps the findings of the archive it was
+  recorded from (`baseline_findings`, migration 022), and the delta compares
+  them with the findings of the archives being exported: STILL OPEN, NEWLY
+  FOUND, NO LONGER SEEN (the subject was surveyed again by a check that always
+  runs on it, and the issue was absent) and NOT RE-CHECKED (it was not, or the
+  check only runs on request). Nothing is called fixed. A baseline recorded
+  before 022 kept only a count, and the section says so instead of comparing.
+- **A replay showed another mission's access point.** `access_points` is one
+  row per BSSID; the upsert never touched the encryption, so the first sighting
+  ever recorded won, and the vulnerable and rogue flags were the maximum over
+  every mission. What a mission saw is now kept per mission
+  (`mission_access_points`), backfilled for existing missions from the shared
+  row, which is what they replayed as anyway. The shared row takes the freshest
+  security reading.
+- **A replayed simulator run archived as FIELD data.** The column is
+  `is_simulated` and everything reads `simulated`; `getMissionData` now sets it.
+- **Every LAN sweep carried the last one's hosts.** They were cleared only on a
+  change of subnet, and the page never passes one: SAVE INTEL archived site A's
+  hosts under site B's sweep. A sweep now starts empty.
+- **RE-SCAN never sent its subnet.** The engine swept whatever was local and
+  the page filtered the result to the historical range, showing nothing.
+- **The LAN CSV scored ports only.** What the inspections proved was CRITICAL in
+  the PDF and INFO in the CSV; rows now come from `assessReport`, as the PDF's do.
+- **A stop read as a GPS dropout.** Fixes were written only on movement and
+  coverage calls any 30 s gap a dropout. A stationary receiver now re-records
+  the position it is already at every 10 s, adding no step and no distance.
+- **An engine crash left a sweep running** on HALT SCAN with its session open.
+  The disconnect now ends it as interrupted, keeps what it found, completes the
+  session row and shows the passive capture stopped.
+- **PURGE left the archive list in memory,** and an export afterwards said its
+  digest was "(recorded)" about an UPDATE that matched nothing. The purge
+  clears the in-memory copies; `recordExport` fails on a row that is gone and
+  the toast says NOT RECORDED.
+
+### The December 2026 engine review
+
+Read end to end against the code; each fix has a test that fails on the old
+code.
+
+- **The LAN sweep had no subnet on a Windows not in English.** Subnets came
+  from the label "IPv4 Address" and the default route from the "Active Routes"
+  heading; on a German Windows both found nothing, and the fallback ran only on
+  an exception. `ipconfig` is read by position (an address line is followed by
+  its mask line) and `route print` by row shape. Subnets were always a /24; the
+  adapter's own mask is used now, and a network wider than /22 is swept as the
+  1,024-address block around this machine, with the scope event naming the
+  real network and saying the rest was not swept (`MAX_SWEEP_PREFIX`).
+- **CONNECT & AUDIT checked the wrong adapter and then deleted the join.** It
+  read the first connected adapter in English, so with a second radio, or on a
+  localized Windows, a join that had worked "timed out" and its profile was
+  deleted -- disconnecting it -- with "a wrong passphrase looks like this". The
+  state comes from the WLAN API for the adapter that joined
+  (`wlan_join.connection_state`); when nothing could be read the profile is
+  kept and the result says the join was not verified.
+- **Every mDNS responder was named `udp.local`.** The regex took whatever
+  preceded `\x05local`, which in a DNS-SD reply is `_udp`. The reply is parsed
+  as DNS (`mdns_host_name`): the A record for the sender, else an SRV target.
+- **Apache behind the Debian/Ubuntu default page lost its CVEs.** The title
+  "Apache2 Ubuntu Default Page" was read before the Server header and gave
+  version "2". The header comes first and a dotted version is required.
+- **SMB signing was asked only over SMB1**, which Windows 10 1709+ refuses, so
+  "enabled but not required" was never reported on a modern host. SMB2 first,
+  through `smb_enum`; SMB1 as the fallback.
+- **Passive DHCP hostnames were almost all dropped**: keyed on the source
+  address, which for DISCOVER and REQUEST is 0.0.0.0. Option 50, `ciaddr` or
+  the client's MAC carry the name now.
+- **Rogue-AP scoring compared each AP with the whole session**, across
+  missions. On a drive an SSID heard kilometres apart formed one group and a
+  fresh strong reading against a stale weak one reached LIKELY. Peers are APs
+  heard within 30 s (`PEER_WINDOW_S`), signal is compared within one cycle,
+  and Start clears the cache. Methodology version 3.
+- **A stopped survey's loops could outlive it.** Stop waited 2 s for loops that
+  sleep the whole interval; one asleep at Stop carried on after the next Start,
+  beside the new one. Loops are bound to their run and sleep on an event Stop
+  sets.
+- **WPS 2.0 access points read as "1.0"**: 0x104A is frozen at 0x10; the
+  version comes from the WFA vendor extension.
+- **The hardware test stole GPS sentences** from the running survey's port; it
+  reports the survey's last fix instead. **`get_methodology`** ran the
+  capability probe on the stdin thread, so Stop waited behind it.
+- **Checks that talk to a device went through the system proxy**, whose
+  `<local>` bypass does not cover private addresses: a corporate proxy's own
+  Server header was reported as the target's and Basic-auth headers were sent
+  to it. `engine/scanner/lan_http.py` opens without a proxy; the CVE feed keeps it.
+- **Every refused SSH login stayed open**, on this machine and on the target.
+  Each attempt is closed.
+
+Not verified on hardware: the WLAN API connection query was checked against
+`netsh` on one single-radio machine; the two-radio join and a localized
+Windows are exercised with recorded output only.
+
 ### Known gaps, stated plainly
 
-- **The v2.0 installer has been compiled, not installed.** The sidecar, `tauri
-  build` (MSI and NSIS) and the Inno installer are built and `check:sidecar`
-  passes. Migration 020 has been applied to a real v1 database (29 missions,
-  2,224 access points), and the reclaim brought the file from 134 MB to 125 MB.
-  The installer itself has not been run over an installed v1.
+- **The v2.0 uninstaller has not been run.** The Inno installer has: on
+  2026-12-08 it went over an installed 1.0.0 on a real machine with a silent
+  install. Programs and Features showed one entry, 2.0.0, under the same AppId;
+  1.x's `wordlists` directory was removed; the 37-mission database migrated to
+  022 (2,365 per-mission rows, SQLite quick check ok); and the engine started with
+  the app and exited when it closed. The interactive wizard pages and the
+  uninstall prompt that offers to delete the data directories were not
+  exercised.
 - **The live map is measured up to the worker, not on screen.** Building and
   sending features was measured with up to 10,000 access points (see *After the
   first build*); how the running WebView draws that many has not been profiled.

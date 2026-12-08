@@ -28,6 +28,35 @@ with open("_build_info.py", "w", encoding="utf-8") as _fh:
     _fh.write("GIT_DESCRIBE = %r\n" % _git())
 
 
+# A Windows version resource, so the executable's Properties name the product
+# it belongs to. Without one it carries no product name or version at all, and
+# a code-signing service that restricts what it signs by those fields (SignPath
+# does) has nothing to check. The version is read from package.json, the file
+# check:installer already holds the other three to, rather than written a fifth
+# time here.
+import json as _json
+import os as _os
+from PyInstaller.utils.win32 import versioninfo as _vi
+
+with open(_os.path.join(SPECPATH, "..", "package.json"), encoding="utf-8") as _fh:
+    _APP_VERSION = _json.load(_fh)["version"]
+_v4 = tuple(int(p) for p in (_APP_VERSION.split("-")[0].split(".") + ["0"] * 4)[:4])
+_VERSION_INFO = _vi.VSVersionInfo(
+    ffi=_vi.FixedFileInfo(filevers=_v4, prodvers=_v4),
+    kids=[
+        _vi.StringFileInfo([_vi.StringTable("040904B0", [
+            _vi.StringStruct("CompanyName", "LOCKON"),
+            _vi.StringStruct("FileDescription", "LOCKON EWAC engine"),
+            _vi.StringStruct("FileVersion", _APP_VERSION),
+            _vi.StringStruct("InternalName", "ewac-engine"),
+            _vi.StringStruct("OriginalFilename", "ewac-engine-x86_64-pc-windows-msvc.exe"),
+            _vi.StringStruct("ProductName", "LOCKON EWAC"),
+            _vi.StringStruct("ProductVersion", _APP_VERSION),
+        ])]),
+        _vi.VarFileInfo([_vi.VarStruct("Translation", [0x0409, 1200])]),
+    ],
+)
+
 
 from PyInstaller.utils.hooks import collect_data_files as _collect_data_files
 from PyInstaller.utils.hooks import copy_metadata as _copy_metadata
@@ -78,6 +107,9 @@ a = Analysis(
         # net_context is imported inside the IPC handler, the lazy pattern
         # PyInstaller misses; netsh_wlan is reached through both.
         'scanner.netsh_wlan', 'scanner.net_context',
+        # Imported inside the functions that talk to a device (direct HTTP) and
+        # inside the join's state check (WLAN API).
+        'scanner.lan_http', 'scanner.wlan_api',
         # The build stamp and the module it reads. `_build_info` is generated
         # above and imported inside a try/except, which analysis cannot see.
         'build_stamp', '_build_info',
@@ -132,6 +164,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    version=_VERSION_INFO,
 )
 
 coll = COLLECT(

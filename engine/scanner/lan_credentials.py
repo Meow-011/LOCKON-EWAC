@@ -62,16 +62,22 @@ class DefaultCredentialMixin:
             return None
 
         for user, pwd in self.DEFAULT_CREDS:
+            client = paramiko.SSHClient()
             try:
-                client = paramiko.SSHClient()
                 client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
                 client.connect(ip, port=port, username=user, password=pwd,
                                timeout=2, banner_timeout=2, auth_timeout=2,
                                allow_agent=False, look_for_keys=False)
-                client.close()
                 return {"username": user, "password": pwd}
             except Exception:
                 continue
+            finally:
+                # Every attempt, not only the one that worked. A refused login
+                # left its Transport thread and TCP session open: up to eight per
+                # host across a hundred workers on this machine, and on the target
+                # unauthenticated sessions counting against MaxStartups until its
+                # login grace time ran out.
+                client.close()
         return None
 
     def _try_ftp_creds(self, ip, port):
@@ -117,13 +123,14 @@ class DefaultCredentialMixin:
         import urllib.request
         import urllib.error
         import base64
+        from scanner import lan_http
 
         url = f"http://{ip}:{port}/"
 
         def _status_without_credentials():
             """The server's answer to an anonymous request, or None if it had none."""
             try:
-                return urllib.request.urlopen(
+                return lan_http.urlopen(
                     urllib.request.Request(url), timeout=2
                 ).status
             except urllib.error.HTTPError as e:
@@ -139,7 +146,7 @@ class DefaultCredentialMixin:
                 b64 = base64.b64encode(f"{user}:{pwd}".encode()).decode()
                 req = urllib.request.Request(url)
                 req.add_header("Authorization", f"Basic {b64}")
-                resp = urllib.request.urlopen(req, timeout=2)
+                resp = lan_http.urlopen(req, timeout=2)
                 # The anonymous request was challenged and this one was not.
                 if resp.status < 400:
                     return {"username": user, "password": pwd}

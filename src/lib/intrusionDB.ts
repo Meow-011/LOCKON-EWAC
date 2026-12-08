@@ -240,6 +240,7 @@ export async function deleteSession(id: string) {
     { sql: 'DELETE FROM intrusion_ports WHERE host_id IN (SELECT id FROM intrusion_hosts WHERE session_id = $1)', values: [id] },
     { sql: 'DELETE FROM intrusion_hosts WHERE session_id = $1', values: [id] },
     { sql: 'DELETE FROM findings WHERE session_id = $1', values: [id] },
+    { sql: 'DELETE FROM baseline_findings WHERE baseline_id IN (SELECT id FROM assessment_baselines WHERE session_id = $1)', values: [id] },
     { sql: 'DELETE FROM assessment_baselines WHERE session_id = $1', values: [id] },
     { sql: 'DELETE FROM evidence_files WHERE session_id = $1', values: [id] },
     { sql: 'DELETE FROM scan_sessions WHERE id = $1', values: [id] },
@@ -255,6 +256,7 @@ export async function deleteAllSessions() {
     { sql: 'DELETE FROM intrusion_ports' },
     { sql: 'DELETE FROM intrusion_hosts' },
     { sql: 'DELETE FROM findings WHERE session_id IS NOT NULL' },
+    { sql: 'DELETE FROM baseline_findings WHERE baseline_id IN (SELECT id FROM assessment_baselines WHERE session_id IS NOT NULL)' },
     { sql: 'DELETE FROM assessment_baselines WHERE session_id IS NOT NULL' },
     { sql: 'DELETE FROM scan_sessions' },
   ]);

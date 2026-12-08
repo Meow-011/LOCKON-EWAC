@@ -47,6 +47,98 @@ logger = logging.getLogger("ewac.lan")
 MAX_UDP_SWEEP_ADDRESSES = 1024
 
 
+def _dns_name(data, offset, depth=0):
+    """(name, offset after it) for a DNS name at `offset`, following
+    compression pointers. Raises ValueError on anything malformed."""
+    labels = []
+    jumped_to = None
+    while True:
+        if offset >= len(data) or depth > 16:
+            raise ValueError("truncated or looping name")
+        length = data[offset]
+        if length == 0:
+            offset += 1
+            break
+        if length & 0xC0 == 0xC0:
+            if offset + 1 >= len(data):
+                raise ValueError("truncated pointer")
+            pointer = ((length & 0x3F) << 8) | data[offset + 1]
+            if jumped_to is None:
+                jumped_to = offset + 2
+            offset, depth = pointer, depth + 1
+            continue
+        label = data[offset + 1:offset + 1 + length]
+        if len(label) < length:
+            raise ValueError("truncated label")
+        labels.append(label.decode("utf-8", errors="replace"))
+        offset += 1 + length
+    return ".".join(labels), (jumped_to if jumped_to is not None else offset)
+
+
+def _dns_records(data):
+    """Every resource record in a DNS message: (owner, type, rdata offset, rdata)."""
+    if len(data) < 12:
+        return []
+    qd, an, ns, ar = (int.from_bytes(data[i:i + 2], "big") for i in (4, 6, 8, 10))
+    offset = 12
+    for _ in range(qd):
+        _name, offset = _dns_name(data, offset)
+        offset += 4
+    records = []
+    for _ in range(an + ns + ar):
+        owner, offset = _dns_name(data, offset)
+        if offset + 10 > len(data):
+            break
+        rtype = int.from_bytes(data[offset:offset + 2], "big")
+        rdlength = int.from_bytes(data[offset + 8:offset + 10], "big")
+        start = offset + 10
+        records.append((owner, rtype, start, data[start:start + rdlength]))
+        offset = start + rdlength
+    return records
+
+
+def _host_label(name):
+    """`name` without `.local`, or None if it names a service rather than a host."""
+    name = (name or "").rstrip(".")
+    if not name.lower().endswith(".local"):
+        return None
+    host = name[:-len(".local")]
+    if not host or host.startswith("_") or "._" in host:
+        return None
+    return host
+
+
+def mdns_host_name(data, src_ip):
+    """The host name an mDNS reply gives for the machine that sent it, or None.
+
+    From an A record for `src_ip` (its owner is the host name), else from an
+    SRV record's target. Nothing else in the reply names the host: the query
+    asks which *services* exist, so its PTR answers are service types.
+
+    This was a regex for "<label>\\x05local", and the only literal "\\x05local"
+    in such a reply follows "\\x04_udp" in the repeated question -- every
+    Apple device, Chromecast and printer was named "udp.local", overriding its
+    real reverse-DNS name in the report.
+    """
+    try:
+        records = _dns_records(data)
+    except ValueError:
+        return None
+    srv_target = None
+    for owner, rtype, start, rdata in records:
+        if rtype == 1 and len(rdata) == 4 and socket.inet_ntoa(rdata) == src_ip:
+            host = _host_label(owner)
+            if host:
+                return host
+        elif rtype == 33 and srv_target is None and len(rdata) > 6:
+            try:
+                target, _ = _dns_name(data, start + 6)
+            except ValueError:
+                continue
+            srv_target = _host_label(target)
+    return srv_target
+
+
 class DiscoveryMixin:
     def _udp_ping_sweep(self, target_cidr):
         """
@@ -199,11 +291,11 @@ class DiscoveryMixin:
                 s.sendto(payload, ('224.0.0.251', 5353))
                 while self.scanning:
                     try:
-                        data, addr = s.recvfrom(1024)
+                        # A reply can exceed 1,024 bytes; a truncated one parses short.
+                        data, addr = s.recvfrom(9000)
                         ip = addr[0]
-                        matches = re.findall(b'([A-Za-z0-9-]{3,30})\x05local', data)
-                        if matches:
-                            name = matches[0].decode('utf-8', errors='ignore')
+                        name = mdns_host_name(data, ip)
+                        if name:
                             with self._intel_lock:
                                 if ip not in self.advanced_intel: self.advanced_intel[ip] = {}
                                 self.advanced_intel[ip]["mdns"] = name
