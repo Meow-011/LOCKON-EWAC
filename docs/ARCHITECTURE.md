@@ -171,6 +171,7 @@ LOCKON-EWAC/
 │   │   ├── lib.rs                # Plugins, migrations, commands, navigation guard
 │   │   ├── engine.rs             # Starts, feeds and stops the engine; the renderer cannot spawn
 │   │   ├── db.rs                 # db_transaction: a batch of statements in one transaction
+│   │   ├── sql_guard.rs          # SQLite authorizer: the page's SQL cannot ATTACH or VACUUM INTO a file
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (20), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
