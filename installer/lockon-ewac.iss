@@ -274,15 +274,33 @@ begin
                  SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
 end;
 
-function WebView2Installed(): Boolean;
+{
+  A `pv` that names a version, not merely a `pv` that exists.
+
+  Microsoft's detection guidance for the Evergreen runtime is that `pv` must be
+  present and neither empty nor 0.0.0.0: an uninstall can leave the value behind
+  in one of those forms. Counting any `pv` as installed reported "[ OK ] WebView2"
+  on exactly the machine where the window would open blank.
+}
+function WebView2VersionAt(const RootKey: Integer; const SubKey: String): Boolean;
 var
   Version: String;
+begin
+  Result := RegQueryStringValue(RootKey, SubKey, 'pv', Version);
+  if Result then
+  begin
+    Version := Trim(Version);
+    Result := (Version <> '') and (Version <> '0.0.0.0');
+  end;
+end;
+
+function WebView2Installed(): Boolean;
 begin
   { The Evergreen runtime registers itself per-machine or per-user. Windows 11
     and current Windows 10 ship it, but a stripped or offline image may not. }
   Result :=
-    RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version)
-    or RegQueryStringValue(HKCU, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', Version);
+    WebView2VersionAt(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}')
+    or WebView2VersionAt(HKCU, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}');
 end;
 
 {
