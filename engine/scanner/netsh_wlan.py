@@ -246,9 +246,11 @@ def adapter_ipv4(interface_name):
     `wireless.get("local_ip")`, a key no producer ever set, so the strong test never
     ran and `same_adapter` came out True on the weak one for essentially every route.
 
-    English-label parsing, like the rest of this module, and the module docstring
-    already records that as a deliberate limitation: on a localised Windows this returns
-    None, and the caller must treat None as "not established" rather than as agreement.
+    Read by layout, not by the "IP Address" label: the block lists DHCP state, then
+    the address, then the subnet prefix ("a.b.c.0/24 (mask ...)") and the gateway, so
+    the first value that is a bare dotted quad is the address in any language. The
+    label match found nothing on a localised Windows, which left a join that had
+    worked reporting that DHCP had not answered. None still means "not established".
     """
     if not interface_name:
         return None
@@ -260,20 +262,53 @@ def adapter_ipv4(interface_name):
         parsed = _field(raw.strip())
         if not parsed:
             continue
-        label, value = parsed
-        # "IP Address" on Windows 10/11; "IP-Address" has appeared in older builds.
-        if label.replace("-", " ") == "IP Address" and value.count(".") == 3:
+        _label, value = parsed
+        if re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", value):
             return value
     return None
 
 
-def connection_info() -> dict:
+_GUID = re.compile(r"^\{?[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\}?$")
+
+
+def interface_guids(text=None) -> dict:
+    """{adapter name: GUID} from `netsh wlan show interfaces`, read by layout.
+
+    Each adapter is an indented block whose first field is its name; the GUID
+    is recognised by its value. Neither depends on the labels, which Windows
+    translates. Used to find one adapter's state through the WLAN API, which
+    knows adapters by GUID and not by the name netsh is given.
+    """
+    if text is None:
+        text = _run([system_tool("netsh"), "wlan", "show", "interfaces"], timeout=6) or ""
+    out = {}
+    name = None
+    starts_block = True
+    for raw in text.splitlines():
+        if not raw.strip() or not raw[:1].isspace():
+            starts_block = True  # a blank line or an unindented heading
+            continue
+        parsed = _field(raw.strip())
+        if not parsed:
+            continue
+        _label, value = parsed
+        if starts_block:
+            name, starts_block = value, False
+        elif name and _GUID.match(value):
+            out[name] = value.strip("{}").lower()
+    return out
+
+
+def connection_info(interface=None) -> dict:
     """What the adapter is currently associated with, if anything.
 
     The connected BSSID is the one access point for which an IP address can
     honestly be reported: it is the network this machine is actually on. For
     every other access point in a scan there is no IP to know — a beacon frame
     carries no layer 3 address.
+
+    With `interface`, that adapter's block only: the first connected adapter
+    is a different question on a rig with two radios.
     """
     if not available():
         return dict(EMPTY_CONNECTION)
@@ -342,6 +377,8 @@ def connection_info() -> dict:
         elif label == "Transmit rate (Mbps)":
             info["tx_mbps"] = value
 
+    if interface:
+        blocks = [b for b in blocks if b.get("interface") == interface]
     if not blocks:
         return dict(EMPTY_CONNECTION)
     # The connected adapter, or the first one when none is connected -- so the result

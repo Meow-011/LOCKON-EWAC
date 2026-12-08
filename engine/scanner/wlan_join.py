@@ -260,15 +260,73 @@ def delete_profile(name: str, interface=None, run=_run) -> bool:
     return code == 0
 
 
+def connection_state(interface=None, ssid=None, api=None, guids=None, netsh=None) -> dict:
+    """The association of the adapter a join used, and whether it could be read.
+
+    `read` False means nothing could be established -- which must never be
+    taken for "not joined". This used to be `netsh_wlan.connection_info()`,
+    which answers for the first connected adapter (on a rig with two radios,
+    the built-in card on the office network rather than the dongle that joined)
+    and parses English labels (on any other Windows, nothing). Either way the
+    join "timed out", and the profile it had just connected with was deleted.
+
+    The WLAN API is asked first: it reports by GUID, in numbers, in any
+    language. With an adapter name the GUID comes from `interface_guids`; with
+    no name there is only one adapter to ask, or the one on `ssid`.
+    """
+    from scanner import wlan_api
+    api = api or wlan_api.current_connections
+    guids = guids or netsh_wlan.interface_guids
+    netsh = netsh or netsh_wlan.connection_info
+    unknown = {"read": False, "connected": None, "ssid": None, "bssid": None, "interface": interface}
+
+    try:
+        rows = api()
+    except Exception:  # noqa: BLE001 -- unknown, not "not connected"
+        rows = None
+    if rows:
+        chosen = None
+        if interface:
+            guid = (guids() or {}).get(interface)
+            chosen = next((r for r in rows if guid and r.get("guid") == guid), None)
+            if chosen is None and len(rows) == 1:
+                chosen = rows[0]
+        elif len(rows) == 1:
+            chosen = rows[0]
+        else:
+            chosen = next((r for r in rows if r.get("connected") and r.get("ssid") == ssid), None)
+            if chosen is None:
+                # Several radios, none on the network: each was read, and none joined.
+                return {"read": True, "connected": False, "ssid": None, "bssid": None,
+                        "interface": interface}
+        if chosen is not None:
+            return {"read": True, "connected": bool(chosen.get("connected")),
+                    "ssid": chosen.get("ssid"), "bssid": chosen.get("bssid"),
+                    "interface": interface}
+
+    try:
+        info = netsh(interface) or {}
+    except Exception:  # noqa: BLE001
+        return unknown
+    if info.get("state") is None:
+        return unknown
+    return {"read": True, "connected": bool(info.get("connected")), "ssid": info.get("ssid"),
+            "bssid": info.get("bssid"), "interface": info.get("interface") or interface}
+
+
 def join(data: dict, interface=None, progress=None, timeout=30.0,
-         run=_run, connection=netsh_wlan.connection_info,
+         run=_run, connection=None,
          ipv4=netsh_wlan.adapter_ipv4, sleep=time.sleep, clock=time.monotonic) -> dict:
     """Join the network in `data`. Returns a result dict; never includes the passphrase.
 
     `progress(stage)` is called with "profile", "connecting", "address".
+    `connection()` reports the adapter's association; see `connection_state`.
     """
     ssid, bssid, family, passphrase = validate(data)
     say = progress or (lambda _stage: None)
+    if connection is None:
+        def connection():
+            return connection_state(interface, ssid)
     result = {
         "ok": False, "ssid": ssid, "family": family,
         "bssid_requested": bssid, "bssid_joined": None, "bssid_matches": None,
@@ -312,12 +370,24 @@ def join(data: dict, interface=None, progress=None, timeout=30.0,
 
     deadline = clock() + timeout
     info = {}
+    state_was_read = False
     while clock() < deadline:
         info = connection() or {}
+        if info and info.get("read") is not False:
+            state_was_read = True
         if info.get("connected") and info.get("ssid") == ssid:
             break
         sleep(1.0)
     else:
+        if not state_was_read:
+            # Windows accepted the request and this could not see the outcome.
+            # Deleting the profile here would disconnect a join that may well
+            # have worked, so it stays; FORGET on LAN AUDIT removes it.
+            result["reason"] = ("Windows accepted the connection request, but this machine's "
+                                "Wi-Fi state could not be read, so the join could not be verified. "
+                                "Check the Wi-Fi status in Windows; the temporary profile was kept.")
+            result["verified"] = False
+            return result
         return give_up("The connection did not complete in time. A wrong passphrase looks like this.")
 
     joined = netsh_wlan.normalize_bssid(info.get("bssid") or "") or None

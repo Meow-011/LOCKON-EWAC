@@ -81,29 +81,23 @@ def default_route() -> dict:
         # fell through to a *configured* gateway and published it as the live one,
         # with `local_ip` None. `describe()` would then say this machine reaches a
         # gateway it has no route to.
-        in_active = False
+        #
+        # Rows are told apart by their shape, not by the section headings. The
+        # headings are translated ("Aktive Routen:", "Itinéraires actifs :"), and a
+        # parser that waited for "Active Routes" found nothing on any Windows not in
+        # English -- so the LAN sweep had no primary subnet. An active row has five
+        # columns with the interface address fourth; a persistent row has four and
+        # no interface, so it cannot match.
         best = None
         for line in text.splitlines():
-            stripped = line.strip()
-            lowered = stripped.lower()
-            if lowered.startswith("active routes"):
-                in_active = True
-                continue
-            # Any other section heading ends the active block: "Persistent Routes:",
-            # and on a dual-stack machine "IPv6 Route Table".
-            if in_active and lowered.endswith("routes:") and not lowered.startswith("active"):
-                break
-            if in_active and lowered.startswith("persistent"):
-                break
-            if not in_active:
-                continue
-
-            parts = stripped.split()
+            parts = line.strip().split()
             # "0.0.0.0  0.0.0.0  <gateway>  <interface>  <metric>"
-            if len(parts) < 5 or parts[0] != "0.0.0.0" or parts[1] != "0.0.0.0":
+            if len(parts) != 5 or parts[0] != "0.0.0.0" or parts[1] != "0.0.0.0":
                 continue
             gateway, local, metric_text = parts[2], parts[3], parts[4]
             if gateway.count(".") != 3 or gateway == "0.0.0.0":
+                continue
+            if local.count(".") != 3:
                 continue
             try:
                 metric = int(metric_text)

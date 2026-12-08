@@ -6,6 +6,7 @@ Part of `LANScanner` (`scanner/lan.py`), split out by subject. A mixin rather
 than functions so every call stays `self.<name>` and a test can still replace
 one method on one scanner.
 """
+import ipaddress
 import platform
 import re
 import socket
@@ -107,8 +108,77 @@ OUI_DB = {
 }
 
 
+#: The widest range one subnet sweep covers: 1,024 addresses, the same cap as
+#: the ARP-populating UDP sweep (`MAX_UDP_SWEEP_ADDRESSES`). An adapter on a
+#: /16 is swept as the /22 around this machine, and the scope event says so.
+#: Taking the real /16 would hand DEEP -- which probes every address when ARP
+#: comes back empty -- 65,534 hosts to port-scan.
+MAX_SWEEP_PREFIX = 22
+
+_IPV4_VALUE = re.compile(r"^[^:]*:\s*(\d{1,3}(?:\.\d{1,3}){3})\b")
+
+
+def _netmask_prefix(text):
+    """Prefix length of a contiguous dotted netmask, or None if it is not one."""
+    try:
+        return ipaddress.IPv4Network(f"0.0.0.0/{text}").prefixlen
+    except ValueError:
+        return None
+
+
+def parse_ipconfig_ipv4(text):
+    """(address, prefix length) for every IPv4 address `ipconfig` lists.
+
+    Read by position, not by label. The labels are translated -- "IPv4-Adresse",
+    "Adresse IPv4", "IPv4 アドレス" -- and matching the English "IPv4 Address"
+    found nothing on any other Windows, which left the LAN sweep with no subnet
+    at all. In every language an adapter's address line is followed directly by
+    its subnet mask line, and a mask is recognisable by its value alone.
+    """
+    values = []
+    for line in (text or "").splitlines():
+        m = _IPV4_VALUE.match(line)
+        values.append(m.group(1) if m else None)
+    found = []
+    for i, value in enumerate(values[:-1]):
+        if not value or values[i + 1] is None:
+            continue
+        if _netmask_prefix(value) is not None and value.startswith("255."):
+            continue  # a mask line itself
+        prefix = _netmask_prefix(values[i + 1])
+        if prefix is None or prefix == 0:
+            continue
+        try:
+            ipaddress.IPv4Address(value)
+        except ValueError:
+            continue
+        if (value, prefix) not in found:
+            found.append((value, prefix))
+    return found
+
+
+def sweep_network(ip, prefix):
+    """The CIDR a sweep covers for `ip` on a `/prefix` network, and the real
+    network when that had to be narrowed (else None)."""
+    real = ipaddress.ip_interface(f"{ip}/{prefix}").network
+    if prefix >= MAX_SWEEP_PREFIX:
+        return str(real), None
+    narrowed = ipaddress.ip_interface(f"{ip}/{MAX_SWEEP_PREFIX}").network
+    return str(narrowed), str(real)
+
+
+def _is_overlay(ip):
+    """VPN/overlay ranges that only add noise to a sweep."""
+    first, second = (int(x) for x in ip.split(".")[:2])
+    if first == 100 and second >= 64:
+        return True  # Tailscale CGNAT range (100.64.0.0/10)
+    if ip.startswith("172.31."):
+        return True  # WSL/Docker overlay
+    return False
+
+
 class HostIdentityMixin:
-        
+
     def get_local_ip(self):
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -130,11 +200,13 @@ class HostIdentityMixin:
         ip_parts = local_ip.split('.')
         return f"{ip_parts[0]}.{ip_parts[1]}.{ip_parts[2]}.0/24"
 
-    def _default_route_subnet(self):
-        """The /24 carrying this machine's default route, if it has one.
+    def _default_route_subnet(self, networks=None):
+        """The sweep CIDR carrying this machine's default route, if it has one.
 
         Used to decide which subnet a sweep treats as primary. Never fatal:
-        returns None and the caller falls back to interface order.
+        returns None and the caller falls back to interface order. `networks`
+        is the (address, prefix) list already read from ipconfig, so the route's
+        address gets its adapter's real mask; without a match it is a /24.
         """
         try:
             from . import net_context
@@ -143,11 +215,31 @@ class HostIdentityMixin:
             return None
         if not local_ip or local_ip.count(".") != 3:
             return None
+        for ip, prefix in networks or []:
+            if ip == local_ip:
+                return sweep_network(ip, prefix)[0]
         a, b, c, _d = local_ip.split(".")
         return f"{a}.{b}.{c}.0/24"
 
+    def _ipconfig_networks(self):
+        """(address, prefix) for each local IPv4 address. [] when unreadable."""
+        if platform.system().lower() == "windows":
+            result = subprocess.run([system_tool("ipconfig")], capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace", timeout=5,
+                                    creationflags=0x08000000)
+            return parse_ipconfig_ipv4(result.stdout)
+        result = subprocess.run(["hostname", "-I"], capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=5)
+        return [(ip, 24) for ip in result.stdout.strip().split() if ip.count(".") == 3]
+
     def get_all_subnets(self):
-        """Discover all active network interfaces and return their /24 subnets.
+        """Discover all active network interfaces and return their subnets.
+
+        Each is the adapter's own network as its mask states, narrowed to
+        MAX_SWEEP_PREFIX when wider; `self.narrowed_subnets` maps a narrowed
+        CIDR to the network it was taken from, so the scope event can say so.
+        It was always a /24, which on a /23 left half the network out of scope
+        and on a /25 swept the neighbouring segment.
 
         Ordered so the subnet carrying the default route comes first, because
         the caller sweeps `subnets[0]` as primary and hands the rest to
@@ -160,31 +252,24 @@ class HostIdentityMixin:
         hosts", which is true of the wrong subnet.
         """
         subnets = []
+        self.narrowed_subnets = {}
         try:
-            kwargs = {}
-            if platform.system().lower() == "windows":
-                kwargs["creationflags"] = 0x08000000
-                result = subprocess.run([system_tool("ipconfig")], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, **kwargs)
-                ips = re.findall(r'IPv4 Address[.\s]*:\s*(\d+\.\d+\.\d+\.\d+)', result.stdout)
-            else:
-                result = subprocess.run(["hostname", "-I"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
-                ips = result.stdout.strip().split()
-            
-            for ip in ips:
-                if ip.startswith('127.') or ip.startswith('169.254.'):
-                    continue
-                # Filter out VPN/overlay networks that produce noise
-                first_octet = int(ip.split('.')[0])
-                if first_octet == 100 and int(ip.split('.')[1]) >= 64:
-                    continue  # Tailscale CGNAT range (100.64.0.0/10)
-                if ip.startswith('172.') and 16 <= int(ip.split('.')[1]) <= 31:
-                    if ip.startswith('172.31.'):
-                        continue  # WSL/Docker overlay
-                parts = ip.split('.')
-                subnet = f"{parts[0]}.{parts[1]}.{parts[2]}.0/24"
-                if subnet not in subnets:
-                    subnets.append(subnet)
+            networks = self._ipconfig_networks()
         except Exception:
+            networks = []
+        for ip, prefix in networks:
+            if ip.startswith('127.') or ip.startswith('169.254.') or _is_overlay(ip):
+                continue
+            subnet, real = sweep_network(ip, prefix)
+            if real:
+                self.narrowed_subnets[subnet] = real
+            if subnet not in subnets:
+                subnets.append(subnet)
+
+        # Nothing read is a fallback case as much as an exception is. Only the
+        # exception used to reach here, so an ipconfig that ran fine in another
+        # language returned [] and the sweep stopped at "No local subnet detected".
+        if not subnets:
             fallback = self.get_subnet()
             if fallback:
                 subnets.append(fallback)
@@ -193,7 +278,7 @@ class HostIdentityMixin:
         # taps) answer ipconfig just as readily as the real NIC and often come
         # first, so interface order is not a statement about which network
         # matters.
-        primary = self._default_route_subnet()
+        primary = self._default_route_subnet(networks)
         if primary:
             if primary in subnets:
                 subnets.remove(primary)
@@ -237,15 +322,8 @@ class HostIdentityMixin:
         """Get all IPs assigned to local network interfaces."""
         local_ips = set()
         try:
-            if platform.system().lower() == "windows":
-                kwargs = {"creationflags": 0x08000000}
-                result = subprocess.run([system_tool("ipconfig")], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, **kwargs)
-                for match in re.findall(r'IPv4 Address[.\s]*:\s*(\d+\.\d+\.\d+\.\d+)', result.stdout):
-                    local_ips.add(match)
-            else:
-                result = subprocess.run(["hostname", "-I"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
-                for ip in result.stdout.strip().split():
-                    local_ips.add(ip)
+            for ip, _prefix in self._ipconfig_networks():
+                local_ips.add(ip)
         except Exception:
             pass
         local_ips.add(self.get_local_ip())
@@ -262,7 +340,10 @@ class HostIdentityMixin:
                 sections = re.split(r'\r?\n(?=\S)', result.stdout)
                 for section in sections:
                     if ip in section:
-                        mac_match = re.search(r'Physical Address[\s.]*:\s*([0-9A-Fa-f-]{17})', section)
+                        # By shape, not by the "Physical Address" label, which is
+                        # translated. Anchored to the line end so a DHCPv6 DUID,
+                        # which is longer, cannot match its first six octets.
+                        mac_match = re.search(r':\s*([0-9A-Fa-f]{2}(?:-[0-9A-Fa-f]{2}){5})\s*$', section, re.MULTILINE)
                         if mac_match:
                             return mac_match.group(1).replace('-', ':').lower()
             else:

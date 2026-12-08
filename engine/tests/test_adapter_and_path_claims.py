@@ -374,6 +374,101 @@ def test_an_unknown_akm_is_no_longer_called_wpa3():
         "UNKNOWN is no longer handled as its own case"
 
 
+# ── 6. Windows in another language ─────────────────────────────────────────
+#
+# The sweep found its subnets by the English labels "IPv4 Address" and "Active
+# Routes". On a German Windows both found nothing, the fallback ran only on an
+# exception, and every LAN sweep ended "No local subnet detected".
+
+IPCONFIG_DE = """
+Windows-IP-Konfiguration
+
+
+Ethernet-Adapter VMware Network Adapter VMnet8:
+
+   Verbindungsspezifisches DNS-Suffix:
+   Verbindungslokale IPv6-Adresse  . : fe80::1c2b:3d4e:5f60:7182%17
+   IPv4-Adresse  . . . . . . . . . . : 192.168.198.1
+   Subnetzmaske  . . . . . . . . . . : 255.255.255.0
+   Standardgateway . . . . . . . . . :
+
+Drahtlos-LAN-Adapter WLAN:
+
+   Verbindungsspezifisches DNS-Suffix: fritz.box
+   IPv4-Adresse  . . . . . . . . . . : 10.20.1.37
+   Subnetzmaske  . . . . . . . . . . : 255.255.254.0
+   Standardgateway . . . . . . . . . : fe80::1%9
+                                       10.20.0.1
+"""
+
+ROUTE_DE = """
+IPv4-Routentabelle
+===========================================================================
+Aktive Routen:
+     Netzwerkziel    Netzwerkmaske          Gateway    Schnittstelle Metrik
+          0.0.0.0          0.0.0.0        10.20.0.1       10.20.1.37     35
+===========================================================================
+Ständige Routen:
+  Netzwerkadresse          Netzmaske  Gatewayadresse  Metrik
+          0.0.0.0          0.0.0.0      10.250.32.1  Standard
+===========================================================================
+"""
+
+
+def test_a_translated_route_table_still_yields_the_default_route():
+    if sys.platform != "win32":
+        return
+    route = _route_from(ROUTE_DE)
+    assert route["gateway_ip"] == "10.20.0.1", route
+    assert route["local_ip"] == "10.20.1.37"
+
+
+def test_ipconfig_is_read_by_position_in_any_language():
+    from scanner.lan_host import parse_ipconfig_ipv4
+    assert parse_ipconfig_ipv4(IPCONFIG_DE) == [("192.168.198.1", 24), ("10.20.1.37", 23)]
+
+
+def _scanner_with(ipconfig_text, route):
+    from scanner.lan import LANScanner
+    s = LANScanner(None)
+    s._ipconfig_networks = lambda: __import__("scanner.lan_host", fromlist=["x"]).parse_ipconfig_ipv4(ipconfig_text)
+    original = net_context.default_route
+    net_context.default_route = lambda: route
+    return s, original
+
+
+def test_a_german_windows_still_has_subnets_to_sweep_and_the_real_mask():
+    s, original = _scanner_with(IPCONFIG_DE, {"local_ip": "10.20.1.37", "gateway_ip": "10.20.0.1"})
+    try:
+        subnets = s.get_all_subnets()
+    finally:
+        net_context.default_route = original
+    # The routed adapter first, with its /23 -- not a /24 that leaves out half of it.
+    assert subnets == ["10.20.0.0/23", "192.168.198.0/24"], subnets
+
+
+def test_nothing_read_falls_back_instead_of_sweeping_nothing():
+    s, original = _scanner_with("Unrecognisable output", {"local_ip": None})
+    s.get_subnet = lambda: "192.168.7.0/24"
+    try:
+        subnets = s.get_all_subnets()
+    finally:
+        net_context.default_route = original
+    assert subnets == ["192.168.7.0/24"], subnets
+
+
+def test_a_wide_network_is_narrowed_and_says_so():
+    text = IPCONFIG_DE.replace("255.255.254.0", "255.255.0.0")
+    s, original = _scanner_with(text, {"local_ip": "10.20.1.37"})
+    try:
+        subnets = s.get_all_subnets()
+    finally:
+        net_context.default_route = original
+    assert subnets[0] == "10.20.0.0/22", subnets
+    assert s._interface_network("10.20.0.0/22") == "10.20.0.0/16"
+    assert "10.20.0.0/16" in s._with_narrowing("10.20.0.0/22", "x")
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]
