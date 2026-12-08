@@ -33,6 +33,109 @@ TARGET_PORTS = {
 }
 
 
+#: Services that send a text greeting as soon as the connection opens.
+#: (1433 does not -- TDS waits for the client -- and simply yields nothing.)
+GREETING_PORTS = (21, 22, 23, 25, 110, 143, 1433)
+
+# What is read from the services the CVE table has advisories for, and why
+# these and not more.
+#
+# Banners used to be read only from the greeting ports above, so MySQL, Redis
+# and Elasticsearch came back with no version and none of their advisories
+# could match. Each is now read with the least the service needs to say what
+# it is, and nothing that changes it:
+#
+#   3306  MySQL/MariaDB  sends a handshake first; its server-version string is
+#                        read and the connection closed. Nothing is sent.
+#   6379  Redis          one `INFO server`, the read-only command the audit's
+#                        own Redis check already sends. A server that wants a
+#                        password answers -NOAUTH and yields no version.
+#   9200  Elasticsearch  one `GET /`, the same request every web port gets.
+#                        A secured cluster answers 401 and yields no version.
+#
+# Not collected, deliberately:
+#
+#   5432  PostgreSQL     discloses its version only after authentication; there
+#                        is nothing to read before it.
+#   27017 MongoDB        discloses its version only to a database command
+#                        (`buildInfo`), which goes beyond reading what the
+#                        service announces. Its advisories stay unmatched, and
+#                        the report's coverage note already says absence of a
+#                        CVE is not evidence of a patched host.
+
+
+def _mysql_server_version(data):
+    """The server-version string from a MySQL/MariaDB handshake packet, or None.
+
+    Packet: 3-byte length, 1-byte sequence, then protocol version 0x0a and a
+    NUL-terminated version string. 0xff there is an error packet -- typically
+    "Host ... is not allowed to connect" -- which carries no version.
+    """
+    if not data or len(data) < 6 or data[4] != 0x0a:
+        return None
+    end = data.find(b"\x00", 5)
+    if end <= 5:
+        return None
+    version = data[5:end].decode("ascii", errors="ignore").strip()
+    return version or None
+
+
+def _recv_all(sock, limit=8192):
+    """Read until the peer closes, `limit` bytes, or the socket's timeout."""
+    data = b""
+    while len(data) < limit:
+        try:
+            chunk = sock.recv(limit - len(data))
+        except (socket.timeout, OSError):
+            break
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def _redis_version_line(sock):
+    """`redis_version:x.y.z` from one `INFO server`, or "" if Redis would not say."""
+    sock.sendall(b"INFO server\r\n")
+    data = b""
+    while b"redis_version:" not in data or not data.endswith(b"\r\n"):
+        try:
+            chunk = sock.recv(2048)
+        except (socket.timeout, OSError):
+            break
+        if not chunk:
+            break
+        data += chunk
+        if data.startswith(b"-") or len(data) > 8192:
+            break   # an error reply (-NOAUTH, -DENIED) or more than INFO server is
+    m = re.search(rb"redis_version:([0-9][\w.\-]*)", data)
+    return f"redis_version:{m.group(1).decode('ascii', 'ignore')}" if m else ""
+
+
+def _elasticsearch_banner(sock, ip):
+    """'Elasticsearch 7.10.2' (or 'OpenSearch 2.11.0') from `GET /`, else the status line."""
+    import json
+    sock.sendall(f"GET / HTTP/1.0\r\nHost: {ip}\r\n\r\n".encode())
+    raw = _recv_all(sock)
+    head, _, body = raw.partition(b"\r\n\r\n")
+    status = head.split(b"\r\n", 1)[0].decode("utf-8", errors="ignore").strip()
+    try:
+        doc = json.loads(body.decode("utf-8", errors="ignore"))
+    except ValueError:
+        return status
+    version = doc.get("version") if isinstance(doc, dict) else None
+    number = version.get("number") if isinstance(version, dict) else None
+    if not isinstance(number, str) or not re.match(r"\d+\.\d+", number):
+        return status
+    # OpenSearch forked from Elasticsearch 7.10 and answers the same request in
+    # the same shape, with its own version numbers. Read as Elasticsearch, an
+    # OpenSearch 1.x would match Elasticsearch 1.x advisories.
+    if str(version.get("distribution", "")).lower() == "opensearch" or \
+            "opensearch" in str(doc.get("tagline", "")).lower():
+        return f"OpenSearch {number}"
+    return f"Elasticsearch {number}"
+
+
 class ServiceProbeMixin:
     def _port_probe_pool(self):
         """The shared probe pool, built on first use and kept for the process."""
@@ -103,8 +206,14 @@ class ServiceProbeMixin:
                             (s_ssl or raw_ssl).close()
                         except Exception:
                             pass
-                elif port in [22, 21, 23, 25, 110, 143, 1433]:
+                elif port in GREETING_PORTS:
                     banner = s.recv(256).decode('utf-8', errors='ignore').strip()
+                elif port == 3306:
+                    banner = _mysql_server_version(s.recv(256)) or ""
+                elif port == 6379:
+                    banner = _redis_version_line(s)
+                elif port == 9200:
+                    banner = _elasticsearch_banner(s, ip)
             except Exception:
                 pass
             
@@ -174,13 +283,30 @@ class ServiceProbeMixin:
         if ssl_match:
             return ssl_match.group(1), ssl_match.group(2)
 
-        # SMTP: "220 mail.example.com ESMTP Postfix" or "Microsoft ESMTP MAIL Service"
-        smtp_match = re.search(r'(Postfix|Exim|Sendmail|Microsoft ESMTP)', combined, re.I)
-        if smtp_match:
-            return smtp_match.group(1), None
+        # Redis, from the `INFO server` line scan_port collects.
+        redis_match = re.search(r'redis_version:(\d+\.\d+(?:\.\d+)*)', combined)
+        if redis_match:
+            return "Redis", redis_match.group(1)
 
-        # MySQL: "5.7.42-0ubuntu0.18.04.1"
+        # Elasticsearch / OpenSearch, as scan_port summarises `GET /`.
+        es_match = re.match(r'(Elasticsearch|OpenSearch) (\d+\.\d+(?:\.\d+)*)', banner or "")
+        if es_match:
+            return es_match.group(1), es_match.group(2)
+
+        # SMTP: "220 mx ESMTP Exim 4.94.2 ...", "220 mx ESMTP Sendmail 8.15.2/8.15.2",
+        # "220 mx ESMTP Postfix" (Postfix does not announce a version by default).
+        smtp_match = re.search(r'(Postfix|Exim|Sendmail|Microsoft ESMTP)(?:[\s/]+(\d+\.\d+(?:\.\d+)*))?',
+                               combined, re.I)
+        if smtp_match:
+            return smtp_match.group(1), smtp_match.group(2)
+
+        # MySQL / MariaDB: the handshake's version string, "5.7.42-0ubuntu0.18.04.1".
         if port == 3306:
+            # MariaDB announces itself to old clients as "5.5.5-10.6.12-MariaDB".
+            # Read as MySQL that is 5.5.5, below the 5.5.24 fix for CVE-2012-2122.
+            maria = re.search(r'(?:5\.5\.5-)?(\d+\.\d+\.\d+)-MariaDB', combined, re.I)
+            if maria:
+                return "MariaDB", maria.group(1)
             ver_match = re.search(r'([\d]+\.[\d]+\.[\d]+)', combined)
             if ver_match:
                 return "MySQL", ver_match.group(1)

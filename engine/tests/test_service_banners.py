@@ -1,0 +1,232 @@
+"""What `scan_port` actually collects from a service, through a real socket.
+
+    python engine/tests/test_service_banners.py
+
+Why this exists.
+
+The version parser was tested on banners the scanner never collected. `scan_port`
+read a greeting only on 21, 22, 23, 25, 110, 143 and 1433, so MySQL, Redis and
+Elasticsearch -- all of which have advisories in the CVE table -- came back with
+an empty banner, `_parse_service_version` returned (None, None), and its MySQL
+branch was unreachable. SMTP returned a product with no version, so Exim and
+Sendmail could never match an advisory either. The parser test passed
+throughout, with "5.7.33-log" as its MySQL input: a string nothing produced.
+
+So these run the collection path end to end. A fake service listens on an
+ephemeral port on 127.0.0.1 and speaks what the real one speaks; `scan_port` is
+pointed at the service's well-known port, and the connection is redirected to the
+fake one, so the code under test chooses its probe exactly as it would on a LAN.
+"""
+import os
+import socket
+import sys
+import threading
+import types
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from scanner import lan_probe  # noqa: E402
+from scanner.lan import LANScanner  # noqa: E402
+
+
+def _serve(handler):
+    """Listen on 127.0.0.1; run `handler(conn)` for each connection. Returns (port, stop)."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+    listener.settimeout(5)
+    received = []
+
+    def loop():
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            try:
+                conn.settimeout(3)
+                handler(conn, received)
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+    threading.Thread(target=loop, daemon=True).start()
+    return listener.getsockname()[1], listener.close, received
+
+
+def _redirecting_socket_module(real_port_for):
+    """A stand-in for `lan_probe.socket` that dials the fake service instead."""
+    class _Socket(socket.socket):
+        def connect_ex(self, addr):
+            return super().connect_ex((addr[0], real_port_for.get(addr[1], addr[1])))
+
+        def connect(self, addr):
+            return super().connect((addr[0], real_port_for.get(addr[1], addr[1])))
+
+    shim = types.SimpleNamespace(**{k: getattr(socket, k) for k in dir(socket) if not k.startswith("__")})
+    shim.socket = _Socket
+    return shim
+
+
+def _probe(service_port, handler):
+    """Run `scan_port` against `service_port`, served by `handler`. Returns the entry and what was sent."""
+    fake_port, stop, received = _serve(handler)
+    original = lan_probe.socket
+    lan_probe.socket = _redirecting_socket_module({service_port: fake_port})
+    try:
+        scanner = LANScanner(None)
+        scanner.timeout = 2
+        out = []
+        scanner.scan_port("127.0.0.1", service_port, out, threading.Lock())
+    finally:
+        lan_probe.socket = original
+        stop()
+    assert len(out) == 1, out
+    return out[0], received
+
+
+def _read_request(conn, received, until=b"\r\n"):
+    data = b""
+    while until not in data:
+        chunk = conn.recv(1024)
+        if not chunk:
+            break
+        data += chunk
+    received.append(data)
+    return data
+
+
+# -- Services that speak first -------------------------------------------------
+
+def _mysql_greeting(version):
+    payload = b"\x0a" + version.encode() + b"\x00" + b"\x08\x00\x00\x00" + b"abcdefgh\x00" + b"\xff\xf7"
+    return len(payload).to_bytes(3, "little") + b"\x00" + payload
+
+
+def test_a_mysql_greeting_yields_its_version():
+    entry, received = _probe(3306, lambda c, r: c.sendall(_mysql_greeting("5.5.20-log")))
+    assert entry["banner"] == "5.5.20-log", entry
+    assert (entry.get("service_name"), entry.get("service_version")) == ("MySQL", "5.5.20"), entry
+    assert "CVE-2012-2122" in [c["cve"] for c in entry.get("cves", [])], entry
+    assert received == [], "nothing is sent to a service that greets"
+
+
+def test_mariadb_is_not_read_as_mysql_5_5_5():
+    # MariaDB prefixes "5.5.5-" for old clients. Read as MySQL 5.5.5, it fell
+    # below the 5.5.24 fix for CVE-2012-2122 and would have been accused of it.
+    entry, _ = _probe(3306, lambda c, r: c.sendall(_mysql_greeting("5.5.5-10.6.12-MariaDB-0ubuntu0.22.04.1")))
+    assert (entry.get("service_name"), entry.get("service_version")) == ("MariaDB", "10.6.12"), entry
+    assert not entry.get("cves"), entry
+
+
+def test_a_mysql_refusal_packet_is_not_a_version():
+    def refuse(c, r):
+        msg = b"\xff\x6a\x04Host '10.0.0.9' is not allowed to connect to this MySQL server"
+        c.sendall(len(msg).to_bytes(3, "little") + b"\x00" + msg)
+    entry, _ = _probe(3306, refuse)
+    assert entry.get("service_version") is None, entry
+
+
+def test_an_exim_greeting_yields_its_version():
+    entry, _ = _probe(25, lambda c, r: c.sendall(
+        b"220 mx.example.lan ESMTP Exim 4.94.2 Tue, 08 Dec 2026 10:00:00 +0000\r\n"))
+    assert (entry.get("service_name"), entry.get("service_version")) == ("Exim", "4.94.2"), entry
+
+
+def test_a_postfix_greeting_without_a_version_is_named_only():
+    entry, _ = _probe(25, lambda c, r: c.sendall(b"220 mail.example.lan ESMTP Postfix (Ubuntu)\r\n"))
+    assert entry.get("service_name") == "Postfix" and entry.get("service_version") is None, entry
+
+
+# -- Services that answer one read-only request ----------------------------------
+
+def test_redis_reports_its_version_to_info_server():
+    def redis(c, r):
+        _read_request(c, r)
+        body = b"# Server\r\nredis_version:5.0.7\r\nredis_mode:standalone\r\n"
+        c.sendall(b"$" + str(len(body)).encode() + b"\r\n" + body + b"\r\n")
+    entry, received = _probe(6379, redis)
+    assert received == [b"INFO server\r\n"], received
+    assert (entry.get("service_name"), entry.get("service_version")) == ("Redis", "5.0.7"), entry
+    assert "CVE-2022-0543" in [c["cve"] for c in entry.get("cves", [])], entry
+
+
+def test_a_redis_that_wants_a_password_gives_no_version():
+    def redis(c, r):
+        _read_request(c, r)
+        c.sendall(b"-NOAUTH Authentication required.\r\n")
+    entry, _ = _probe(6379, redis)
+    assert entry.get("service_version") is None, entry
+
+
+_ES_BODY = (b'{\n  "name" : "node-1",\n  "cluster_name" : "logs",\n'
+            b'  "version" : {\n    "number" : "1.4.2",\n    "lucene_version" : "4.10.2"\n  },\n'
+            b'  "tagline" : "You Know, for Search"\n}\n')
+
+
+def _http(body, status=b"200 OK"):
+    def handler(c, r):
+        _read_request(c, r, until=b"\r\n\r\n")
+        head = (b"HTTP/1.0 " + status + b"\r\nContent-Type: application/json\r\n"
+                b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n")
+        # Header and body in separate segments, as a real server may send them.
+        c.sendall(head)
+        threading.Event().wait(0.05)
+        c.sendall(body)
+    return handler
+
+
+def test_elasticsearch_reports_its_version_on_get_root():
+    entry, received = _probe(9200, _http(_ES_BODY))
+    assert received and received[0].startswith(b"GET / HTTP/1.0\r\n"), received
+    assert (entry.get("service_name"), entry.get("service_version")) == ("Elasticsearch", "1.4.2"), entry
+    assert "CVE-2015-1427" in [c["cve"] for c in entry.get("cves", [])], entry
+
+
+def test_opensearch_is_not_reported_as_elasticsearch():
+    body = (b'{"name":"n","version":{"distribution":"opensearch","number":"1.4.0"},'
+            b'"tagline":"The OpenSearch Project: https://opensearch.org/"}')
+    entry, _ = _probe(9200, _http(body))
+    assert entry.get("service_name") == "OpenSearch", entry
+    assert not entry.get("cves"), entry
+
+
+def test_an_elasticsearch_that_wants_credentials_gives_no_version():
+    entry, _ = _probe(9200, _http(b'{"error":{"type":"security_exception"},"status":401}',
+                                  status=b"401 Unauthorized"))
+    assert entry.get("service_version") is None, entry
+
+
+# -- Distribution builds, through the collection path ------------------------------
+
+def test_a_distribution_ssh_build_is_qualified_in_the_port_entry():
+    from scanner.cve_db import lookup_cves
+    if not lookup_cves("OpenSSH", "8.2p1"):
+        return  # nothing keyed to 8.2 in force; the matcher tests cover the rule
+    entry, _ = _probe(22, lambda c, r: c.sendall(b"SSH-2.0-OpenSSH_8.2p1 Ubuntu-4ubuntu0.5\r\n"))
+    assert entry.get("service_version") == "8.2p1", entry
+    assert entry.get("cves"), entry
+    assert all(c.get("possibly_backported") for c in entry["cves"]), entry["cves"]
+
+
+def _main():
+    tests = [(n, f) for n, f in sorted(globals().items())
+             if n.startswith("test_") and callable(f)]
+    failed = []
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"  PASS  {name}")
+        except AssertionError as e:
+            failed.append(name)
+            print(f"  FAIL  {name}: {e or 'assertion failed'}")
+        except Exception as e:
+            failed.append(name)
+            print(f"  ERROR {name}: {type(e).__name__}: {e}")
+    print(f"\n{len(tests) - len(failed)}/{len(tests)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main())
