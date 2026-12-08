@@ -174,6 +174,17 @@ describe('what reaches the map at all', () => {
     const map = mountWith(AP({ latitude: 0, longitude: 0 }));
     const uncertainty = map.record.data.get('ap-uncertainty');
     expect(uncertainty?.features ?? []).toHaveLength(0);
+    /*
+      The marker too, not only its ring. The marker loop checked `!= null` and
+      `isNaN`, which 0, 0 passes, so the radio was drawn in the Gulf of Guinea
+      with no ring around it -- the one place the overlay agreed it was absent.
+    */
+    expect(map.record.data.get('aps-data')?.features ?? []).toHaveLength(0);
+  });
+
+  test('a latitude out of range is not a marker either', () => {
+    const map = mountWith(AP({ latitude: 95, longitude: 100.5 }));
+    expect(map.record.data.get('aps-data')?.features ?? []).toHaveLength(0);
   });
 });
 
