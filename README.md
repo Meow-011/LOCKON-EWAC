@@ -15,7 +15,7 @@
 
 **LOCKON EWAC** (Early Warning And Control) is a desktop application for auditing an organisation's own networks: Wi-Fi surveys ("wardriving"), LAN audits, and the reports that come out of them.
 
-Built with an ultra-responsive Next-Gen UI simulating a military command center, LOCKON combines the high-performance execution of **Rust (Tauri v2)**, the visual richness of **React 19 / Vite 7**, and the deep networking capabilities of **Python** - the engine frozen by **PyInstaller** and delivered with the app as one [`lockon-ewac-setup.exe`](https://github.com/Meow-011/LOCKON-EWAC/releases/latest)
+Built with an ultra-responsive Next-Gen UI simulating a military command center, LOCKON combines the high-performance execution of **Rust (Tauri v2)**, the visual richness of **React 19 / Vite 8**, and the deep networking capabilities of **Python** - the engine frozen by **PyInstaller** and delivered with the app as one [`lockon-ewac-setup.exe`](https://github.com/Meow-011/LOCKON-EWAC/releases/latest)
 built with **Inno Setup 7**. Nothing else is needed on the machine: no Python, no Node, no runtime to install first, no account, no cloud.
 
 **What the whole thing is built around: the report has to survive being
