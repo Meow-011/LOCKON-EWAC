@@ -102,14 +102,18 @@ test('ascii() folds the punctuation a field capture actually contains', () => {
   assert.equal(ascii('‘q’ “q” – • … →'), "'q' \"q\" - - ... ->");
 });
 
-test('ascii() replaces anything else with a question mark rather than dropping it', () => {
+test('ascii() keeps Thai, and replaces anything else with a question mark rather than dropping it', () => {
   // jsPDF's standard fonts are WinAnsi: an un-mapped glyph is silently lost, so a
-  // Thai or Cyrillic SSID would leave a blank cell that reads as "no SSID".
-  // Six code units, not five: the Thai vowel marks are separate characters, and
-  // each unmappable one becomes its own '?'. An SSID in Thai therefore reaches
-  // the page as a run of question marks rather than as an empty cell, which is
-  // the point — an empty cell reads as "this network has no name".
-  assert.equal(ascii('สวัสดี'), '??????');
+  // Cyrillic or Chinese SSID would leave a blank cell that reads as "no SSID".
+  // It reaches the page as a run of question marks instead, one per code unit,
+  // which is the point — an empty cell reads as "this network has no name".
+  // Thai is the exception: the report carries a Thai font and draws it, every
+  // vowel and tone mark included (it printed '??????' here before that).
+  assert.equal(ascii('สวัสดี'), 'สวัสดี');
+  assert.equal(ascii('ผู้ใช้ น้ำ ที่นี่ ปั๊ม ฿๑๒'), 'ผู้ใช้ น้ำ ที่นี่ ปั๊ม ฿๑๒');
+  // Code points in the Thai block that no font assigns a glyph to are not Thai.
+  assert.equal(ascii('\u0E00\u0E3B\u0E5C\u0E7F'), '????');
+  assert.equal(ascii('Привет 你好'), '?????? ??');
   assert.equal(ascii('café'), 'caf?');
   assert.equal(ascii(null), '');
   assert.equal(ascii(0), '0', 'a zero is a value, not an absent string');

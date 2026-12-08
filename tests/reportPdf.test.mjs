@@ -37,6 +37,9 @@ import {
   renderMethodAppendix,
   renderPageFooter,
   renderTableOfContents,
+  installThaiText,
+  plainThai,
+  THAI_FONT,
 } from '../.test-build/reportPdf.mjs';
 
 beforeEach(() => migrationFiles.reset?.());
@@ -52,7 +55,14 @@ const MARGIN = 16;
 /** The same half-millimetre of slack `check:margins` allows. */
 const SLACK = 0.5;
 
-/** Record every line drawn, with its page and horizontal extent in mm. */
+/**
+ * Record every line drawn, with its page, horizontal extent in mm and font.
+ *
+ * Installed *before* `installThaiText`, so it sits underneath the Thai
+ * wrapper and sees each line in the font it is actually drawn in. `raw` is the
+ * string as drawn, with any of the font's alternate glyphs for Thai marks;
+ * `text` is what it stands for.
+ */
 function record(doc) {
   const lines = [];
   const original = doc.text.bind(doc);
@@ -60,11 +70,12 @@ function record(doc) {
     const page = doc.internal.getCurrentPageInfo().pageNumber;
     const pageWidth = doc.internal.pageSize.getWidth();
     const align = opts && typeof opts === 'object' ? opts.align : undefined;
+    const { fontName: font, fontStyle: style } = doc.getFont();
     for (const raw of Array.isArray(text) ? text : String(text).split('\n')) {
       const s = String(raw);
       const w = doc.getTextWidth(s);
       const left = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x;
-      lines.push({ text: s, page, y, left, right: left + w, pageWidth, size: doc.getFontSize() });
+      lines.push({ text: plainThai(s), raw: s, page, y, left, right: left + w, pageWidth, size: doc.getFontSize(), font, style });
     }
     return original(text, x, y, opts, ...rest);
   };
@@ -104,10 +115,11 @@ const NO_FIGURE = {
  * The document in the order `useArchiveExports` draws it, minus the integrity
  * stamp and the save. Returns every line drawn.
  */
-async function renderDocument(reports, { surveyMap = NO_FIGURE } = {}) {
-  const data = await assembleReportData(reports, NO_BASELINE);
+async function renderDocument(reports, { surveyMap = NO_FIGURE, data: given, thai = true } = {}) {
+  const data = given ?? await assembleReportData(reports, NO_BASELINE);
   const doc = new jsPDF();
   const lines = record(doc);
+  if (thai) installThaiText(doc);
   const reportIdStr = reports.length > 1 ? 'MULTI-TEST' : reports[0].id;
   await renderCoverPage({ doc, data, reportIdStr });
   doc.addPage();
@@ -141,6 +153,7 @@ async function summaryOf(reports) {
   const data = await assembleReportData(reports, NO_BASELINE);
   const doc = new jsPDF();
   const lines = record(doc);
+  installThaiText(doc);
   const layout = createLayout(doc);
   renderExecutiveSummary(layout, data, { reportIdStr: 'R-TEST' });
   return { data, doc, lines };
@@ -222,28 +235,126 @@ test('no line of the executive summary runs past the right margin', async () => 
   assert.deepEqual(overrun(lines).map(l => `${l.text} -> ${l.right.toFixed(1)} mm`), []);
 });
 
-// ── A target name the font cannot draw ───────────────────────────────────────
+// ── Thai ─────────────────────────────────────────────────────────────────────
 
 const THAI = 'สำนักงานใหญ่';
+const hasThaiText = s => /[ก-๛]/.test(s);
 
-test('a Thai target name never reaches the page as text the font cannot encode', async () => {
+test('a Thai target name is printed in Thai, in the Thai font, bold where the line is bold', async () => {
   /*
-    The cover, the summary, the telemetry heading and the contents row printed
-    the name as typed. jsPDF's fonts are WinAnsi, and one character outside it
-    makes jsPDF re-encode the *whole string* as UTF-16 -- verified:
-    "TARGET: <Thai>" came out as "\0T\0A\0R...". The document has no font that
-    can draw Thai, so the name goes through `ascii()` like an SSID does.
+    jsPDF's fonts are WinAnsi, and one character outside it made jsPDF
+    re-encode the *whole string* as UTF-16 -- "TARGET: <Thai>" came out as
+    "\0T\0A\0R...". v2.0.1 put the name through `ascii()`, which printed every
+    Thai character as "?". The document now carries Sarabun and draws any line
+    containing Thai in it.
   */
   for (const reports of [
     [wifi([], { targetName: `TARGET ${THAI}` })],
     [wifi([], { targetName: `TARGET ${THAI}`, simulated: true }), lan({}, { targetName: `LAN ${THAI}` })],
   ]) {
     const { doc, lines } = await renderDocument(reports);
-    const bad = lines.filter(l => !encodable(l.text)).map(l => `page ${l.page}: ${l.text}`);
+    const thai = lines.filter(l => l.text.includes(THAI));
+    assert.ok(thai.length >= 3, `the name is printed in Thai on ${thai.length} line(s)`);
+    if (reports.length === 1) assert.ok(thai.some(l => l.page === 1), 'not on the cover');
+    assert.deepEqual(thai.filter(l => l.font !== THAI_FONT).map(l => `${l.font}: ${l.text}`), [],
+      'a line containing Thai was drawn in a font without Thai');
+    assert.ok(thai.some(l => l.style === 'bold') && thai.some(l => l.style === 'normal'),
+      'bold and regular Thai lines are not both drawn in their own style');
+    assert.ok(!lines.some(l => /\?{4}/.test(l.text)), 'the name still prints as question marks');
+    // Every line not in the Thai font is one the built-in fonts can encode.
+    const bad = lines.filter(l => l.font !== THAI_FONT && !encodable(l.text)).map(l => `page ${l.page}: ${l.text}`);
     assert.deepEqual(bad, [], 'text the font cannot encode was drawn');
-    // And the symptom itself: no string in the file was re-encoded as UTF-16.
     assert.ok(!/\0T\0A\0R\0G\0E\0T/.test(doc.output()), 'the target name was written as UTF-16');
   }
+});
+
+test('a line containing Thai stays inside the margin, measured in the Thai font', async () => {
+  /*
+    Sarabun is not Helvetica: the same Latin text is a different width in it.
+    A line wrapped or cut to the page in one font and drawn in the other is
+    how text ends up past the margin, so every measurement of a string with
+    Thai in it is made in Sarabun -- `record` measures each line in the font
+    it is drawn in, and the long name is cut on the cover and the headings
+    and wrapped in the summary.
+  */
+  const long = `${THAI} ${'อาคารเจ้าหน้าที่ฝ่ายบริการ '.repeat(12)}END`;
+  const ssid = 'ร้านกาแฟน้ำปั่นที่นี่';
+  const { lines } = await renderDocument([wifi([
+    { bssid: 'AA:BB:CC:DD:EE:01', ssid, encryption: 'WPA2', latitude: 13.75, longitude: 100.5, location_error_m: 30 },
+  ], { targetName: long })]);
+  const thai = lines.filter(l => hasThaiText(l.text));
+  assert.ok(thai.length > 5, `only ${thai.length} Thai line(s) drawn`);
+  assert.ok(thai.every(l => l.font === THAI_FONT), 'a Thai line was not drawn in the Thai font');
+  assert.ok(thai.some(l => l.text.endsWith('...')), 'the long Thai name was not cut anywhere');
+  assert.deepEqual(overrun(lines).map(l => `page ${l.page} (${l.font}): ${l.text.slice(0, 40)}... -> ${l.right.toFixed(1)} mm`), []);
+});
+
+test('the Thai font is embedded only in a report that draws Thai, and changes nothing else', async () => {
+  /*
+    jsPDF writes every font that was added to a document, used or not, so the
+    font is added the first time Thai is drawn rather than when the document
+    is made. A report with no Thai must be the same file it was before -- byte
+    for byte, with the creation date and file id pinned.
+  */
+  const pinned = doc => { doc.setCreationDate(new Date(Date.UTC(2026, 11, 8))); doc.setFileId('00'.repeat(16)); return doc.output(); };
+  const plain = [wifi([{ bssid: 'AA:BB:CC:DD:EE:01', ssid: 'OFFICE', encryption: 'WPA2' }])];
+  const data = await assembleReportData(plain, NO_BASELINE);
+  const before = pinned((await renderDocument(plain, { data, thai: false })).doc);
+  const after = pinned((await renderDocument(plain, { data })).doc);
+  assert.ok(!/Sarabun|FontFile2/.test(after), 'a report with no Thai carries the Thai font');
+  assert.ok(before === after, 'drawing a report with no Thai changed the file');
+
+  const { doc } = await renderDocument([wifi([], { targetName: `TARGET ${THAI}` })]);
+  assert.match(doc.output(), /\/FontFile2/, 'a report with Thai does not embed the font it drew it in');
+});
+
+test('a Thai SSID in a table cell is drawn in the Thai font and inside the cell column', async () => {
+  /*
+    Autotable measures a cell with `getTextWidth`/`splitTextToSize` and draws
+    it with `text`, on the same document, so a cell needs no hook of its own --
+    which is what this holds: the telemetry, rogue-AP and WPS tables each
+    print the SSID in Sarabun, and no cell runs past the margin.
+  */
+  const ssid = 'ผู้ใช้ที่นี่_5G';
+  const rogue = { rogue_verdict: 'LIKELY', rogue_indicators: [{ code: 'ENC_MISMATCH', weight: 40, detail: 'd' }], rogue_score: 60 };
+  const wps = { wps_enabled: true, wps_locked: false, wps_scanned_at: '2026-12-08 10:00:00' };
+  const { lines } = await renderDocument([wifi([
+    { bssid: 'AA:BB:CC:DD:EE:01', ssid, encryption: 'WPA2', latitude: 13.75, longitude: 100.5, location_error_m: 30, ...rogue, ...wps },
+  ])]);
+  const cells = lines.filter(l => l.text === ssid);
+  const tablePages = [];
+  for (const heading of ['ROGUE AP / EVIL TWIN ASSESSMENT', 'WPS EXPOSURE']) {
+    const page = lines.find(l => l.text === heading)?.page;
+    assert.ok(cells.some(l => l.page === page), `${heading}: the SSID is not printed whole in a cell`);
+    tablePages.push(page);
+  }
+  assert.ok(cells.length >= 3, `the SSID is printed whole in ${cells.length} place(s)`);
+  assert.deepEqual(cells.filter(l => l.font !== THAI_FONT).map(l => `page ${l.page}: ${l.font}`), []);
+  assert.deepEqual(overrun(lines).map(l => `page ${l.page}: ${l.text.slice(0, 40)} -> ${l.right.toFixed(1)} mm`), []);
+  assert.deepEqual(lines.rects.filter(r => tablePages.includes(r.page) && r.right > r.pageWidth - MARGIN + SLACK).map(r => r.right.toFixed(1)), []);
+});
+
+test('a tone mark over a vowel is drawn with the font\'s raised form, and copies out as typed', async () => {
+  /*
+    Drawn as plain characters, the tone mark of ที่ lands inside the vowel
+    under it and disappears -- the page reads ที -- and the tone mark of น้ำ
+    sits on the circle of sara am. A shaping renderer swaps in the font's
+    raised alternate; jsPDF does not shape, so `thaiFont.ts` does that swap.
+    The alternate is reached through a private-use code, which must not be
+    what a reader gets when they copy the name out of the PDF.
+  */
+  const name = 'ที่นี่ น้ำ ปั๊ม';
+  const { doc, lines } = await renderDocument([wifi([], { targetName: name })]);
+  const drawn = lines.filter(l => l.text.includes(name));
+  assert.ok(drawn.length > 0, 'the name was not drawn');
+  for (const l of drawn) {
+    assert.notEqual(l.raw, l.text, `drawn without its alternates: ${l.raw}`);
+    // Same length: one glyph per character, so widths and line breaks hold.
+    assert.equal(l.raw.length, l.text.length);
+  }
+  const cmaps = [...doc.output().matchAll(/beginbfchar\n([\s\S]*?)\nendbfchar/g)].map(m => m[1]).join('\n');
+  assert.ok(cmaps.includes('<0e48>'), 'the tone mark is missing from the text map');
+  assert.doesNotMatch(cmaps, /<f0[0-9a-f]{2}>/, 'a glyph copies out as a private-use character');
 });
 
 test('a long target name is cut to the page on the cover, the headings and the contents', async () => {

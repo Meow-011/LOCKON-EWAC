@@ -23,3 +23,4 @@ export { renderPageFooter } from '../../src/lib/report/sections/pageFooter';
 export { renderTableOfContents } from '../../src/lib/report/sections/tableOfContents';
 export { useEngineStore } from '../../src/stores/engineStore';
 export { keyFindingLines } from '../../src/lib/report/keyFindings';
+export { installThaiText, plainThai, THAI_FONT } from '../../src/lib/report/thaiFont';
