@@ -37,6 +37,8 @@
  */
 import * as maplibregl from 'maplibre-gl';
 import { REPORT_MAP_STYLE, REPORT_MAP_OFFLINE_STYLE } from '../constants';
+import { offlineArchiveForReport } from '../basemap';
+import { surveysCovered } from '../basemapStyle';
 import { severityRgb } from '../severityStyle';
 import { SEVERITY_LEVELS } from '../severityStyle';
 import { circlePolygon, isMirrorAmbiguous, isUnresolved, apMirror } from './archive';
@@ -86,8 +88,17 @@ export interface SurveyMapResult {
    * The basemap is a network resource. When it cannot load, MapLibre falls back
    * to a plain grid, and a grid that is not labelled as one reads as "there is
    * nothing there" rather than "we could not fetch the cartography".
+   *
+   * `offline-archive` is the PMTiles basemap installed on this machine, used
+   * when the online cartography will not load; the grid is the last resort.
    */
-  basemap: 'cartography' | 'offline-grid';
+  basemap: SurveyBasemap;
+  /**
+   * With `offline-archive`: how many plotted marks and route fixes fall inside
+   * the archive's bounds. An archive of one city is blank everywhere else, and
+   * the caption has to say so rather than let a blank read as empty ground.
+   */
+  basemapCover?: { covered: number; total: number };
   /** How many plotted access points sit at each severity, for the legend. */
   counts: Record<string, number>;
   /** Why there is no image, when there is none. */
@@ -116,6 +127,49 @@ export interface RouteSummary {
   breaks: number;
   /** Moving tracks with no fix times, so a dropout in them could not be found. */
   untimedMoving: number;
+}
+
+export type SurveyBasemap = 'cartography' | 'offline-archive' | 'offline-grid';
+
+/**
+ * The callout under the figure that says what the backdrop is, or null when it
+ * is the online cartography and needs no comment.
+ *
+ * Each claim is one the capture actually established: which backdrop loaded,
+ * and -- for the archive -- how much of the survey its bounds hold.
+ */
+export function basemapNote(
+  basemap: SurveyBasemap,
+  cover?: { covered: number; total: number },
+): { title: string; body: string; warn: boolean } | null {
+  const unaffected = 'The route and the access point positions are unaffected: they come from the survey, not from the basemap.';
+  if (basemap === 'cartography') return null;
+  if (basemap === 'offline-grid') {
+    return {
+      title: 'BASEMAP UNAVAILABLE - THIS IS A GRID, NOT CARTOGRAPHY',
+      body: 'The online basemap could not be fetched when this document was generated and no '
+        + 'offline basemap archive could be read on this machine, so the backdrop is the offline '
+        + 'grid. Street layout, buildings and landmarks are absent for that reason and not '
+        + `because the area has none. ${unaffected}`,
+      warn: true,
+    };
+  }
+  const outside = cover ? cover.total - cover.covered : 0;
+  return {
+    title: outside > 0
+      ? 'OFFLINE BASEMAP - PART OF THE SURVEY IS OUTSIDE IT'
+      : 'BASEMAP FROM THE OFFLINE ARCHIVE ON THIS MACHINE',
+    body: 'The online basemap could not be fetched when this document was generated, so the '
+      + 'backdrop is drawn from the offline basemap archive installed on this machine. It may '
+      + 'be older or less detailed than the online map. '
+      + (outside > 0
+        ? `${outside} of the ${cover!.total} plotted marks and route fixes lie outside the area `
+          + 'the archive covers, where the backdrop is blank: blank for that reason and not '
+          + 'because the area is empty. '
+        : '')
+      + unaffected,
+    warn: outside > 0,
+  };
 }
 
 export const EMPTY_ROUTE: RouteSummary = {
@@ -422,8 +476,9 @@ function bySeverity(fallback: string): any {
  *
  * The basemap is `REPORT_MAP_STYLE` and the operator's own map preference does
  * not apply — see the note on that constant for why a report figure is light
- * when the application is dark. The offline grid is used if it does not load,
- * and the result says which one the reader got.
+ * when the application is dark. If it does not load, the installed offline
+ * archive is used under a light theme, and the grid only when there is none;
+ * the result says which one the reader got.
  *
  * `severityFor` resolves a radio to the verdict already printed for it; pass the
  * report's own resolver so the figure and the tables cannot disagree.
@@ -454,7 +509,8 @@ export async function captureSurveyMap(
   document.body.appendChild(host);
 
   let map: maplibregl.Map | null = null;
-  let fellBack = false;
+  let basemap: SurveyBasemap = 'cartography';
+  let basemapCover: { covered: number; total: number } | undefined;
 
   const cleanup = () => {
     try { map?.remove(); } catch { /* already gone */ }
@@ -490,14 +546,38 @@ export async function captureSurveyMap(
       map!.once('error', () => done(false));
     });
 
+    /** Swap the style and wait for it: true on `load`, false on error or timeout. */
+    const swapTo = (style: unknown, ms: number) => new Promise<boolean>((resolve) => {
+      const done = (ok: boolean) => { clearTimeout(timer); resolve(ok); };
+      const timer = setTimeout(() => done(false), ms);
+      map!.once('load', () => done(true));
+      map!.once('error', () => done(false));
+      map!.setStyle(style as any);
+    });
+
     if (!styleReady) {
-      fellBack = true;
-      await new Promise<void>((resolve) => {
-        map!.once('load', () => resolve());
-        map!.once('error', () => resolve());
-        map!.setStyle(REPORT_MAP_OFFLINE_STYLE as any);
-        setTimeout(resolve, 4000);
-      });
+      /*
+        The installed archive before the grid.
+
+        The figure went from the online cartography straight to the flat grid
+        and printed "BASEMAP UNAVAILABLE" on a machine with an offline basemap
+        installed -- the case the archive exists for. It is tried first, under
+        a light theme, and the grid only if it cannot be read or will not load.
+      */
+      const archive = await offlineArchiveForReport(
+        (name, handler) => maplibregl.addProtocol(name, handler as any),
+      ).catch(() => null);
+      if (archive && await swapTo(archive.style, 8000)) {
+        basemap = 'offline-archive';
+        const marks = [
+          ...points.map(f => f.geometry.coordinates as [number, number]),
+          ...routeFixes,
+        ].map(([lon, lat]) => ({ lat, lon }));
+        basemapCover = surveysCovered(archive.bounds, marks);
+      } else {
+        basemap = 'offline-grid';
+        await swapTo(REPORT_MAP_OFFLINE_STYLE, 4000);
+      }
     }
 
     map.addSource('survey-rings', { type: 'geojson', data: { type: 'FeatureCollection', features: rings } as any });
@@ -598,7 +678,8 @@ export async function captureSurveyMap(
       routeSpanM: route.maxSpanM,
       routeFixes: route.fixes,
       route,
-      basemap: fellBack ? 'offline-grid' : 'cartography',
+      basemap,
+      basemapCover,
       counts,
     };
   } catch (err: any) {

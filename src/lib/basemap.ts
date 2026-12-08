@@ -151,6 +151,8 @@ export async function basemapCoverage(archive: PMTiles): Promise<{
  */
 let offlineStyle: unknown | null = null;
 let offlineStyleWork: Promise<unknown | null> | null = null;
+/** The resolved archive's header facts, alongside `offlineStyle`. */
+let offlineCoverage: { maxZoom: number; bounds: [number, number, number, number] } | null = null;
 
 export function offlineStyleIfReady(): unknown | null {
   return offlineStyle;
@@ -196,6 +198,7 @@ export async function resolveOfflineStyle(
     console.info(`[basemap] archive ready: z${coverage.minZoom}-z${coverage.maxZoom}`);
 
     const { offlineBasemapStyle } = await import('./basemapStyle');
+    offlineCoverage = { maxZoom: coverage.maxZoom, bounds: coverage.bounds };
     offlineStyle = offlineBasemapStyle(coverage.maxZoom);
     return offlineStyle;
   })();
@@ -219,9 +222,33 @@ export async function resolveOfflineStyle(
   return work;
 }
 
+/**
+ * The installed archive as the report figure draws it, or null when none can
+ * be read.
+ *
+ * The figure is light whatever the application's theme (see
+ * `REPORT_MAP_STYLE`), so this is the same archive under a light theme, with
+ * the archive's bounds so the caption can say which plotted points it covers.
+ * The report used to go from the online cartography straight to the flat grid
+ * and print "BASEMAP UNAVAILABLE" on a machine with a basemap installed.
+ */
+export async function offlineArchiveForReport(
+  addProtocol: Parameters<typeof registerBasemapProtocol>[0]
+): Promise<{ style: unknown; bounds: [number, number, number, number]; maxZoom: number } | null> {
+  const style = await resolveOfflineStyle(addProtocol);
+  if (!style || !offlineCoverage) return null;
+  const { offlineBasemapStyle } = await import('./basemapStyle');
+  return {
+    style: offlineBasemapStyle(offlineCoverage.maxZoom, { theme: 'light' }),
+    bounds: offlineCoverage.bounds,
+    maxZoom: offlineCoverage.maxZoom,
+  };
+}
+
 /** Forget the cached style. For tests, and after an archive is installed or removed. */
 export function resetOfflineStyle() {
   offlineStyle = null;
   offlineStyleWork = null;
+  offlineCoverage = null;
   registered = null;
 }

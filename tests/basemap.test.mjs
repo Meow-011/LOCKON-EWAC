@@ -292,3 +292,11 @@ test('an archive installed after the first look is used on the next one', async 
     resetInvokeStub();
   }
 });
+
+test('the light theme the report figure uses sits on a pale background, not the dark one', () => {
+  // An area the archive does not cover shows the background; under a light
+  // map a near-black one reads as a hole in the page.
+  const bg = s => s.layers.find(l => l.id === 'basemap-background').paint['background-color'];
+  assert.equal(bg(offlineBasemapStyle(12)), '#0b0f14');
+  assert.equal(bg(offlineBasemapStyle(12, { theme: 'light' })), '#f1f5f9');
+});

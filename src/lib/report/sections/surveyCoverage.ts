@@ -12,7 +12,7 @@ import { ascii } from '../archive';
 import { formatCoverage } from '../../coverageDB';
 import { SEVERITY_LEVELS, severityRgb } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
-import { describeRoute, type SurveyMapResult } from '../surveyMap';
+import { basemapNote, describeRoute, type SurveyMapResult } from '../surveyMap';
 import type { ReportData } from '../assemble';
 import { truncateToWidth, type PdfLayout } from '../layout';
 // `computed_at` is SQLite's datetime('now'): UTC with no zone. Printed raw it
@@ -299,20 +299,16 @@ export function renderSurveyCoverage(
           mapY, { size: 8, color: [110, 110, 110], lead: 3.4 }
         );
 
-        if (surveyMap.basemap === 'offline-grid') {
+        // Which backdrop the reader is looking at: the online cartography needs
+        // no comment; the installed archive and the grid each say what they are.
+        const note = basemapNote(surveyMap.basemap, surveyMap.basemapCover);
+        if (note) {
           mapY += 2;
-          callout(
-            mapY,
-            'BASEMAP UNAVAILABLE - THIS IS A GRID, NOT CARTOGRAPHY',
-            ascii(
-              'The basemap could not be fetched when this document was generated, so the '
-              + 'backdrop is the offline grid. Street layout, buildings and landmarks are '
-              + 'absent for that reason and not because the area has none. The route and '
-              + 'the access point positions are unaffected: they come from the survey, not '
-              + 'from the basemap.'
-            ),
-            [254, 252, 232], [234, 179, 8], [161, 98, 7]
-          );
+          if (note.warn) {
+            callout(mapY, note.title, ascii(note.body), [254, 252, 232], [234, 179, 8], [161, 98, 7]);
+          } else {
+            callout(mapY, note.title, ascii(note.body), [241, 245, 249], [148, 163, 184], [51, 65, 85]);
+          }
         }
       }
 }

@@ -80,6 +80,7 @@ import {
   plottedCount,
   routeSummary,
   describeRoute,
+  basemapNote,
   splitAtGaps,
   untimedPath,
   surveyTracksFor,
@@ -964,4 +965,31 @@ test('SMBv1 on two hosts is two findings, and segmentation and sweep TLS reach t
   assert.equal(findings.filter(f => f.title.startsWith('SMBv1')).length, 2);
   assert.equal(findings.filter(f => f.title.startsWith('TLS certificate has expired')).length, 1);
   assert.equal(findings.filter(f => f.subject_type === 'NETWORK' && f.subject_id === '10.0.0.0/24').length, 1);
+});
+
+// ── What the figure's backdrop is ───────────────────────────────────────────
+
+test('the figure names the installed archive as its backdrop, and what lies outside it', () => {
+  /*
+    The figure went from the online cartography straight to the flat grid, and
+    printed "BASEMAP UNAVAILABLE - THIS IS A GRID" on a machine with an offline
+    basemap installed. Each backdrop now says what it is.
+  */
+  assert.equal(basemapNote('cartography'), null);
+
+  const inside = basemapNote('offline-archive', { covered: 12, total: 12 });
+  assert.equal(inside.title, 'BASEMAP FROM THE OFFLINE ARCHIVE ON THIS MACHINE');
+  assert.match(inside.body, /offline basemap archive installed on this machine/);
+  assert.doesNotMatch(inside.body, /outside/);
+  assert.equal(inside.warn, false);
+
+  const part = basemapNote('offline-archive', { covered: 9, total: 12 });
+  assert.match(part.title, /OUTSIDE IT/);
+  assert.match(part.body, /3 of the 12 plotted marks and route fixes lie outside the area the archive covers/);
+  assert.equal(part.warn, true);
+
+  const grid = basemapNote('offline-grid');
+  assert.match(grid.title, /GRID, NOT CARTOGRAPHY/);
+  assert.match(grid.body, /no offline basemap archive could be read/);
+  for (const n of [inside, part, grid]) assert.match(n.body, /positions are unaffected/);
 });
