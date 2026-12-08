@@ -47,13 +47,21 @@ const defines = Object.fromEntries(
 /** A `Source:` with its `{#Define}`s substituted, which is what Inno actually installs. */
 const expand = (v) => v.replace(/\{#(\w+)\}/g, (_, k) => defines[k] ?? `{#${k}}`);
 
-// ── 1. One version, stated in four places ──────────────────────────────────
-const cargo = (readFileSync('src-tauri/Cargo.toml', 'utf8').match(/^version\s*=\s*"([^"]+)"/m) || [])[1];
+// ── 1. One version, stated in six places ───────────────────────────────────
+/*
+  The engine's `VERSION` (reported in its `ready` event and printed in the
+  report) and the page's `APP_VERSION` were not compared with the other four,
+  so a release could bump the installer and ship an engine still calling itself
+  the previous version.
+*/
+const read = (file, re) => (existsSync(file) ? (readFileSync(file, 'utf8').match(re) || [])[1] : undefined);
 const versions = {
   [ISS]: defines.AppVersion,
   'package.json': pkg.version,
   'tauri.conf.json': conf.version,
-  'Cargo.toml': cargo,
+  'Cargo.toml': read('src-tauri/Cargo.toml', /^version\s*=\s*"([^"]+)"/m),
+  'engine/build_stamp.py': read('engine/build_stamp.py', /^VERSION\s*=\s*"([^"]+)"/m),
+  'src/lib/constants.ts': read('src/lib/constants.ts', /APP_VERSION\s*=\s*['"]([^'"]+)['"]/),
 };
 const distinct = [...new Set(Object.values(versions))];
 if (distinct.length !== 1 || !distinct[0]) {
@@ -61,6 +69,22 @@ if (distinct.length !== 1 || !distinct[0]) {
     'the version disagrees across files: '
     + Object.entries(versions).map(([f, v]) => `${f}=${v ?? '(unreadable)'}`).join(', ')
   );
+}
+
+/*
+  `--tag v2.0.0`: the release workflow passes the tag it was started from, and a
+  tag that is not `v` + that version fails the build before anything is built.
+  Without it, pushing `v2.0.1` on a commit still saying 2.0.0 produced an
+  installer whose metadata, Programs-and-Features entry and engine all said
+  2.0.0 under a release named 2.0.1.
+*/
+const tagAt = process.argv.indexOf('--tag');
+const tag = tagAt === -1 ? null : process.argv[tagAt + 1];
+if (tagAt !== -1) {
+  if (!tag) problems.push('--tag was given without a tag');
+  else if (tag !== `v${distinct[0]}`) {
+    problems.push(`the tag ${tag} does not name the version these files state (${distinct.join(', ')}); expected v${distinct[0]}`);
+  }
 }
 
 /*
@@ -486,7 +510,8 @@ if (problems.length > 0) {
 }
 
 console.log(
-  `[installer] version ${distinct[0]} agrees across 4 files; `
+  `[installer] version ${distinct[0]} agrees across ${Object.keys(versions).length} files`
+  + (tag ? ` and with the tag ${tag}; ` : '; ')
   // printed on a pass, not only on a failure: the version this names is what a
   // reader will go and install, and the last two times it was wrong the cost was
   // that nobody ever saw it stated.

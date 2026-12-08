@@ -162,7 +162,8 @@ LOCKON-EWAC/
 │   ├── logging_setup.py          # File logging; stdout stays the IPC channel
 │   ├── winsys.py                 # Windows tools by their System32 path, never by bare name
 │   ├── requirements.txt          # Direct dependencies
-│   └── requirements.lock.txt     # The exact versions a release is built from
+│   ├── requirements.lock.txt     # The exact versions a release is built from, with hashes
+│   └── requirements-build.lock.txt  # PyInstaller and its dependencies, the same way
 ├── src-tauri/                    # Rust / Tauri Core
 │   ├── binaries/                 # Compiled Python sidecar - rebuild after engine changes
 │   │   └── ewac-engine/          # One directory: the exe plus _internal/ (must stay siblings)

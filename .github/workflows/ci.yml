@@ -123,7 +123,7 @@ jobs:
       - name: The Inno installer ships everything tauri.conf.json bundles
         # The .iss repeats Tauri's resource list by hand. Add a resource and
         # the release binary has it, the Inno build succeeds, and the installed
-        # app is missing a file with no error anywhere. Also pins the version across four files and checks the
+        # app is missing a file with no error anywhere. Also pins the version across six files and checks the
         # uninstall prompt names every directory it offers to delete.
         run: npm run check:installer
 
@@ -185,7 +185,7 @@ jobs:
       # built from, and a new upstream release cannot turn the badge red (or
       # green) without a commit that says so.
       - name: Install engine dependencies
-        run: python -m pip install -r engine/requirements.lock.txt
+        run: python -m pip install --require-hashes -r engine/requirements.lock.txt
 
       - name: Syntax check
         run: python -m compileall -q engine

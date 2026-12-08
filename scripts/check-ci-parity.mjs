@@ -144,6 +144,39 @@ if (existsSync(WORKFLOW_DIR)) {
   }
 }
 
+// ── 3. The release build stays pinned ─────────────────────────────────────
+/*
+  Each of these was missing from release.yml while the file's comments described
+  a build "from the commit it names and nothing else": the engine lock and
+  PyInstaller were installed by version but not by hash, `tauri build` let cargo
+  re-resolve a stale Cargo.lock, a tag build ran no tests and never compared the
+  tag with the version it was building, and Node, Python and Rust floated
+  ('22', '3.13', stable). A one-word edit undoes any of them, and nothing else
+  would notice.
+*/
+const RELEASE = join(WORKFLOW_DIR, 'release.yml');
+let releaseRules = 0;
+if (existsSync(RELEASE)) {
+  const yml = readFileSync(RELEASE, 'utf8');
+  const pins = [
+    [/pip install --require-hashes -r engine\/requirements\.lock\.txt -r engine\/requirements-build\.lock\.txt/,
+      'installs the engine and build locks with --require-hashes'],
+    [/tauri build -- --no-bundle -- --locked/, 'passes --locked through tauri build to cargo'],
+    [/check-installer\.mjs --tag /, 'checks the tag against the version files'],
+    [/run: npm test\b/, 'runs the frontend suites'],
+    [/run: python engine\/tests\/run_all\.py/, 'runs the engine suite'],
+    [/run: cargo test --locked/, 'runs the host tests'],
+    [/node-version: '\d+\.\d+\.\d+'/, 'pins Node to an exact version'],
+    [/python-version: '\d+\.\d+\.\d+'/, 'pins Python to an exact version'],
+    [/toolchain: '\d+\.\d+\.\d+'/, 'pins Rust to an exact version'],
+    [/SOURCE_DATE_EPOCH/, 'stamps the build with the commit time'],
+  ];
+  for (const [re, what] of pins) {
+    releaseRules++;
+    if (!re.test(yml)) problems.push(`${RELEASE} no longer ${what}`);
+  }
+}
+
 if (problems.length) {
   console.log('[ci] FAIL');
   for (const p of problems) console.log(`  - ${p}`);
@@ -151,5 +184,6 @@ if (problems.length) {
 }
 
 console.log('[ci] no source file is hidden from a fresh clone; '
-  + `${safeCaptures} exit-code capture(s) in the workflows survive \`-e\``);
+  + `${safeCaptures} exit-code capture(s) in the workflows survive \`-e\`; `
+  + `release.yml holds ${releaseRules} pin(s)`);
 console.log('[ci] PASS');

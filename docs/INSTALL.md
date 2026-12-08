@@ -36,10 +36,25 @@ If it does not match, do not run it. v1.0.0 is listed only so a copy already
 downloaded can be identified; it still contains the offensive modules v2.0
 removed, and is not supported.
 
-That digest is reproducible, which is worth stating because it is not true of every
-installer: compiling `installer/lockon-ewac.iss` twice from the same application and
-sidecar produced two files with **the same SHA-256**, so the number
-above identifies the inputs rather than the moment the build ran.
+**The digest identifies the published file, not the source.** Rebuilding the
+same commit gives a different SHA-256, and this page used to claim otherwise.
+The v2.0.0 asset (`fb6668b0…`) was built by a manual run of the release
+workflow on `main` at commit `11d1b5d`; the run started by the `v2.0.0` tag, on
+the same commit with the same Node, Python and Rust versions, produced
+`4cc4b3aa…`, which was not published. The difference is in what each build
+stamps into its output rather than in the code: the engine recorded its own
+build time, and other tools in the chain record times too (Inno Setup, for
+one, stores each file's modification time, and every file was just built). Compiling
+`installer/lockon-ewac.iss` twice from the *same* application and sidecar did
+give the same digest; building those inputs again does not.
+
+The release build now stamps the engine with the commit's time instead of the
+clock, pins Node, Python and Rust to exact versions, installs every Python
+package by hash and every crate by `Cargo.lock`, and leaves UPX off. That
+removes the differences that were cheap to remove. It has **not** been shown to
+make two builds byte-identical, so treat a published digest as the identity of
+that one file, and compare against this table rather than against a build of
+your own.
 
 ### Why the binary is not in the git repository
 
@@ -190,11 +205,12 @@ cd LOCKON-EWAC
 # 2. Install frontend dependencies
 npm install
 
-# 3. Set up Python engine (exact pins; requirements.txt holds the ranges)
+# 3. Set up Python engine (exact pins with hashes; requirements.txt holds the ranges;
+#    the second lock is PyInstaller, which builds the sidecar)
 cd engine
 python -m venv .venv
 .venv\Scripts\activate         # Windows
-pip install -r requirements.lock.txt
+pip install --require-hashes -r requirements.lock.txt -r requirements-build.lock.txt
 
 # 4. Build the sidecar binary
 .venv\Scripts\pyinstaller.exe ewac-engine-x86_64-pc-windows-msvc.spec --distpath ..\src-tauri\binaries --noconfirm
@@ -231,7 +247,7 @@ npm install
 cd engine
 python -m venv .venv
 .venv\Scripts\activate   # Windows
-pip install -r requirements.lock.txt
+pip install --require-hashes -r requirements.lock.txt -r requirements-build.lock.txt
 ```
 
 ### 2. Build the Python Sidecar
@@ -418,7 +434,9 @@ ISCC.exe installer\lockon-ewac.iss
 The same build runs on GitHub without any of this on your machine: **Actions →
 Release build → Run workflow**, or push a tag such as `v2.0.0`. It leaves
 `lockon-ewac-setup.exe` and its SHA-256 as a workflow artifact and publishes
-nothing; attaching them to a release is a separate, deliberate step.
+nothing; attaching them to a release is a separate, deliberate step. Attach the
+artifact of the **tag** run: only that run checks that the tag names the version
+in all six version files, and it runs the test suites first.
 
 ### Why `check:sidecar` is in that sequence
 
