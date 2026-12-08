@@ -186,6 +186,32 @@ def test_methodology_is_self_describing():
     assert any("transition" in s.lower() for s in m["limitations"])
 
 
+def test_aps_heard_far_apart_on_a_drive_are_not_peers():
+    """A chain's SSID heard kilometres apart formed one group: different
+    vendors, a randomised BSSID, and a strong fresh reading against a weak one
+    from elsewhere on the route added up to LIKELY -- an evil twin in the report."""
+    old = ap("AA:BB:CC:00:00:01", "CAFE-FREE", "OPEN", "Cisco", 1, -88)
+    old.update(_seen_at=0.0, _cycle=1)
+    new = ap("06:11:22:33:44:55", "CAFE-FREE", "OPEN", "Ruckus", 1, -40)
+    new.update(_seen_at=600.0, _cycle=200)
+    assert analyze([old, new])["06:11:22:33:44:55"]["is_evil_twin"] is True, \
+        "without the window the old behaviour is reproduced"
+    r = analyze([old, new], now=600.0)
+    assert r["06:11:22:33:44:55"]["verdict"] == "CLEAR", r["06:11:22:33:44:55"]
+
+
+def test_signal_is_compared_only_within_one_cycle():
+    a = ap("AA:BB:CC:00:00:01", "CORP", "WPA2", "Cisco", 1, -85)
+    a.update(_seen_at=95.0, _cycle=10)
+    b = ap("AA:BB:CC:00:00:02", "CORP", "WPA2", "Cisco", 6, -45)
+    b.update(_seen_at=100.0, _cycle=11)
+    codes = [i["code"] for i in analyze([a, b], now=100.0)["AA:BB:CC:00:00:02"]["indicators"]]
+    assert "signal_outlier" not in codes, codes
+    b["_cycle"] = 10
+    codes = [i["code"] for i in analyze([a, b], now=100.0)["AA:BB:CC:00:00:02"]["indicators"]]
+    assert "signal_outlier" in codes, "the same-cycle comparison still fires"
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

@@ -12,22 +12,24 @@ from datetime import datetime
 
 
 class GpsTrackMixin:
-    def _gps_loop(self):
-        """Background loop for reading Serial Port (see _wifi_loop on wrapping)."""
+    def _gps_loop(self, run=None, stop=None):
+        """Background loop for reading Serial Port (see _wifi_loop on wrapping
+        and on `run`, which ends a loop whose survey has been stopped)."""
         try:
-            self._gps_loop_inner()
+            self._gps_loop_inner(run, stop)
         except Exception as e:
-            self.emit("gps_error", {"message": f"GPS loop stopped: {e}"})
+            if self._run_live(run):
+                self.emit("gps_error", {"message": f"GPS loop stopped: {e}"})
 
-    def _gps_loop_inner(self):
-        while self.scanning:
+    def _gps_loop_inner(self, run=None, stop=None):
+        while self._run_live(run):
              if self.simulating:
                  # The vehicle actually moves, so the GPS trail on the map is a
                  # route rather than a single dot. A stationary trail cannot
                  # rehearse coverage, and localization needs the baseline that
                  # only movement provides.
                  if self.simulator is None:
-                     time.sleep(0.5)
+                     self._run_wait(stop, 0.5)
                      continue
                  sim_fix = self.simulator.fix()
                  valid_lat, valid_lon = self._validate_gps(
@@ -40,13 +42,13 @@ class GpsTrackMixin:
                          "longitude": valid_lon,
                          "simulated": True,
                      })
-                 time.sleep(1)
+                 self._run_wait(stop, 1)
                  continue
 
              # Hardware Mode
              if not self.gps.is_connected():
                  # Don't spam errors, just wait
-                 time.sleep(2)
+                 self._run_wait(stop, 2)
                  continue
                  
              # A receiver that stopped sending does not report an error — the
@@ -91,7 +93,7 @@ class GpsTrackMixin:
                              "longitude": valid_lon,
                          })
              else:
-                 time.sleep(0.1) # Small sleep to prevent CPU hogging if no data
+                 self._run_wait(stop, 0.1)  # Small sleep to prevent CPU hogging if no data
 
     #: Validated fixes kept, for placing a reading where it was heard. About two
     #: minutes at one fix a second; readings older than a few seconds are not
