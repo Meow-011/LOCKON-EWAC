@@ -230,6 +230,34 @@ describe('the vulnerability scan', () => {
     expect(screen.getByRole('button', { name: /ANALYZE VULNERABILITIES/i })).toBeTruthy();
   });
 
+  /*
+    The drawer printed `vuln_engine.py`'s own severity label while the report
+    scored the same observation through the rule set, so Telnet read MEDIUM on
+    screen and HIGH (85) in the PDF, and an outdated OpenSSH banner the other
+    way round.
+  */
+  test('each finding carries the rule set\'s severity, not the engine\'s label', async () => {
+    renderPage();
+    await openHost(WEB);
+    emit('vuln_scan_completed', {
+      target: WEB,
+      findings: [
+        { code: 'telnet_cleartext', vuln: 'TELNET CLEARTEXT', severity: 'MEDIUM', port: 23, description: 'telnet', cve: 'N/A' },
+        { code: 'ssh_openssh_outdated', vuln: 'OPENSSH OUTDATED', severity: 'HIGH', port: 22, description: 'ssh', cve: 'N/A' },
+        { code: 'mysql_exposed', vuln: 'MYSQL EXPOSED', severity: 'LOW', port: 3306, description: 'mysql', cve: 'N/A' },
+        { code: 'smb_signing', vuln: 'SMB SIGNING', severity: 'HIGH', port: 445, description: 'smb', cve: 'N/A' },
+      ],
+    });
+    const badge = async (title: string) => {
+      const heading = await screen.findByText(title);
+      return within(heading.parentElement as HTMLElement).getByText(/^(CRITICAL|HIGH|MEDIUM|LOW|INFO)$/).textContent;
+    };
+    expect(await badge('TELNET CLEARTEXT')).toBe('HIGH');
+    expect(await badge('OPENSSH OUTDATED')).toBe('MEDIUM');
+    expect(await badge('MYSQL EXPOSED')).toBe('MEDIUM');
+    expect(await badge('SMB SIGNING')).toBe('MEDIUM');
+  });
+
   test('an empty result names the ports it checked and the ones it could not', async () => {
     renderPage();
     await openHost(WEB);
