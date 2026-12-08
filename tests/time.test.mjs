@@ -48,7 +48,7 @@ test('local text is the same instant, Gregorian, 24-hour, with its zone', () => 
 
 test('the zone label matches the offset at that instant', () => {
   const d = new Date(Date.UTC(2026, 0, 1));
-  const off = -d.getTimezoneOffset();
+  const off = -d.getTimezoneOffset() + 0;   // + 0: in UTC this is -0, which strictEqual tells apart from 0
   const m = /^UTC([+-])(\d{2}):(\d{2})$/.exec(zoneLabel(d));
   assert.ok(m);
   assert.equal((m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])), off);

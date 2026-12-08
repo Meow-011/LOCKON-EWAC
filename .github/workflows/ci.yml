@@ -60,7 +60,7 @@ jobs:
       - name: Type check
         run: npx tsc --noEmit
 
-      - name: Unit tests (25 suites)
+      - name: Unit tests (27 suites)
         run: npm test
 
       # Must precede check:severity-css, which reads the built stylesheet: a
