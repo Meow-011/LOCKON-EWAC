@@ -41,6 +41,8 @@ import { severityRgb } from '../severityStyle';
 import { SEVERITY_LEVELS } from '../severityStyle';
 import { circlePolygon, isMirrorAmbiguous, isUnresolved, apMirror } from './archive';
 import { coordinatePair, finiteNumber } from '../numbers';
+import { GAP_THRESHOLD_SECONDS } from '../coverageDB';
+import type { SurveyTrack } from './surveyTracks';
 
 export interface SurveyMapResult {
   /** JPEG data URL, or null when a usable image could not be produced. */
@@ -68,13 +70,16 @@ export interface SurveyMapResult {
   /**
    * Whether a route was recorded *and the receiver actually went anywhere*.
    *
-   * Not the same as "there are coordinates". See `MIN_ROUTE_SPAN_M`.
+   * Not the same as "there are coordinates". See `MIN_ROUTE_SPAN_M`. True when
+   * any one archive's track moved; tracks are never measured together.
    */
   hasRoute: boolean;
-  /** How far the recorded track spans end to end, in metres. */
+  /** How far the widest single track spans end to end, in metres. */
   routeSpanM: number;
   /** How many fixes were recorded, however little ground they covered. */
   routeFixes: number;
+  /** Per-archive track counts and breaks, for the caption. See `RouteSummary`. */
+  route: RouteSummary;
   /**
    * What the reader is actually looking at underneath the data.
    *
@@ -89,9 +94,37 @@ export interface SurveyMapResult {
   reason?: string;
 }
 
+/**
+ * What the recorded tracks amount to, one archive at a time.
+ *
+ * The figure used to measure every archive's fixes as one track, so two
+ * stationary surveys 3 km apart read as a 3 km drive. Each archive is measured
+ * on its own here and the caption speaks about the tracks it actually has.
+ */
+export interface RouteSummary {
+  /** Archives with at least one fix. */
+  tracks: number;
+  /** Archives whose own track spans at least `MIN_ROUTE_SPAN_M`. */
+  moving: number;
+  /** Archives with several fixes that span less than that: the receiver stood still. */
+  stationary: number;
+  /** The widest single track, end to end, in metres. */
+  maxSpanM: number;
+  /** Fixes across every track. */
+  fixes: number;
+  /** GPS dropouts drawn as breaks in a line. */
+  breaks: number;
+  /** Moving tracks with no fix times, so a dropout in them could not be found. */
+  untimedMoving: number;
+}
+
+export const EMPTY_ROUTE: RouteSummary = {
+  tracks: 0, moving: 0, stationary: 0, maxSpanM: 0, fixes: 0, breaks: 0, untimedMoving: 0,
+};
+
 const EMPTY: SurveyMapResult = {
   image: null, width: 0, height: 0, plotted: 0, ambiguous: 0, ringsOmitted: 0,
-  hasRoute: false, routeSpanM: 0, routeFixes: 0, basemap: 'offline-grid', counts: {},
+  hasRoute: false, routeSpanM: 0, routeFixes: 0, route: EMPTY_ROUTE, basemap: 'offline-grid', counts: {},
   unresolved: 0, mirrorsDrawn: 0,
 };
 
@@ -155,6 +188,69 @@ function routeSpan(route: number[][]): number {
   return metresBetween(minLon, minLat, maxLon, maxLat);
 }
 
+/**
+ * Measure each archive's track on its own.
+ *
+ * A track's span is taken over all of its fixes, across its dropouts: the
+ * receiver was at both ends of a gap, so the baseline it had is the whole box.
+ * Two archives are never measured together -- that is the defect this replaced.
+ */
+export function routeSummary(tracks: SurveyTrack[]): RouteSummary {
+  const out: RouteSummary = { ...EMPTY_ROUTE };
+  for (const t of tracks) {
+    const fixes = t.segments.flat();
+    if (fixes.length === 0) continue;
+    out.tracks += 1;
+    out.fixes += fixes.length;
+    out.breaks += t.gaps;
+    const span = routeSpan(fixes);
+    if (span > out.maxSpanM) out.maxSpanM = span;
+    if (span >= MIN_ROUTE_SPAN_M) {
+      out.moving += 1;
+      if (!t.timed) out.untimedMoving += 1;
+    } else if (fixes.length > 1) {
+      out.stationary += 1;
+    }
+  }
+  return out;
+}
+
+/**
+ * The caption's sentence about the route, from the tracks the figure has.
+ *
+ * Exported so a test can hold the wording to the arithmetic. The old sentence
+ * was written for one track; given several joined together it described a
+ * drive between two buildings that nobody made.
+ */
+export function describeRoute(r: RouteSummary): string {
+  const stationaryExplanation =
+    'resolving which side of the receiver a transmitter sits on requires movement across a baseline, and there was none.';
+  if (r.fixes <= 1) return 'No GPS track was recorded, so no route is drawn.';
+
+  const breaks = r.breaks > 0
+    ? ` The line is broken at ${r.breaks} GPS dropout(s) longer than ${GAP_THRESHOLD_SECONDS}s: where the receiver went during a dropout was not recorded, so nothing is drawn across it.`
+    : '';
+  const untimed = r.untimedMoving > 0
+    ? ` ${r.untimedMoving === r.moving && r.moving === 1 ? 'This track carries' : `${r.untimedMoving} track(s) carry`} no fix times in this export, so a dropout in ${r.untimedMoving === 1 ? 'it' : 'them'} cannot be found and would appear as a straight line.`
+    : '';
+
+  if (r.tracks === 1) {
+    if (r.moving === 1) {
+      return `The route shown is the recorded GPS track, spanning ${Math.round(r.maxSpanM)} m end to end.${breaks}${untimed}`;
+    }
+    return `No route is drawn. ${r.fixes} GPS fixes were recorded but they span only ${r.maxSpanM.toFixed(1)} m end to end - the receiver did not move. These positions were therefore inferred from a stationary vantage point, which is why so many of them are mirror-ambiguous: ${stationaryExplanation}`;
+  }
+
+  if (r.moving === 0) {
+    return `No route is drawn. The ${r.tracks} archives in this figure recorded ${r.fixes} GPS fixes between them, but no single archive's track spans more than ${r.maxSpanM.toFixed(1)} m end to end - the receiver did not move during any of them. These positions were therefore inferred from stationary vantage points, which is why so many of them are mirror-ambiguous: ${stationaryExplanation}`;
+  }
+
+  const still = r.stationary > 0
+    ? ` ${r.stationary} other archive(s) recorded fixes spanning under ${MIN_ROUTE_SPAN_M} m - the receiver did not move during those - so positions from them were inferred from a stationary vantage point, which is why many of them are mirror-ambiguous.`
+    : '';
+  return `The routes shown are the recorded GPS tracks of ${r.moving} archive(s), each drawn on its own and never joined to another; the widest spans ${Math.round(r.maxSpanM)} m end to end.${breaks}${untimed}${still}`;
+}
+
 /*
   Exported for its own tests.
 
@@ -183,7 +279,7 @@ export function plottedCount(points: any[]): number {
 
 export function featuresFor(
   aps: any[],
-  pathCoords: any[],
+  tracks: SurveyTrack[],
   severityFor: (ap: any) => string,
 ) {
   const points: any[] = [];
@@ -283,11 +379,17 @@ export function featuresFor(
     }
   }
 
-  const route = (pathCoords || [])
-    .map((c: any) => (Array.isArray(c) ? c : [c?.lon ?? c?.lng, c?.lat]))
-    .filter((c: any[]) => finiteNumber(c[0]) !== null && finiteNumber(c[1]) !== null);
+  /*
+    One line per piece of track, never one line for everything.
 
-  return { points, rings, route, ambiguous, ringsOmitted, counts, unresolvedCount, mirrorsDrawn };
+    Each archive is its own track, and each track is already split at its GPS
+    dropouts, so a line is drawn only between fixes that were recorded in
+    sequence. A single fix cannot make a line and is left to the framing.
+  */
+  const routeLines = (tracks || []).flatMap(t => t.segments).filter(s => s.length > 1);
+  const routeFixes = (tracks || []).flatMap(t => t.segments.flat());
+
+  return { points, rings, routeLines, routeFixes, ambiguous, ringsOmitted, counts, unresolvedCount, mirrorsDrawn };
 }
 
 /**
@@ -328,7 +430,7 @@ function bySeverity(fallback: string): any {
  */
 export async function captureSurveyMap(
   aps: any[],
-  pathCoords: any[],
+  tracks: SurveyTrack[],
   opts?: {
     severityFor?: (ap: any) => string;
     width?: number; height?: number; timeoutMs?: number;
@@ -339,10 +441,10 @@ export async function captureSurveyMap(
   const TIMEOUT = opts?.timeoutMs ?? 20000;
 
   const severityFor = opts?.severityFor ?? (() => 'INFO');
-  const { points, rings, route, ambiguous, ringsOmitted, counts, unresolvedCount, mirrorsDrawn } =
-    featuresFor(aps, pathCoords, severityFor);
-  const span = routeSpan(route);
-  if (points.length === 0 && route.length === 0) {
+  const { points, rings, routeLines, routeFixes, ambiguous, ringsOmitted, counts, unresolvedCount, mirrorsDrawn } =
+    featuresFor(aps, tracks, severityFor);
+  const route = routeSummary(tracks);
+  if (points.length === 0 && routeFixes.length === 0) {
     return { ...EMPTY, reason: 'no positioned access points and no recorded route' };
   }
 
@@ -401,7 +503,9 @@ export async function captureSurveyMap(
     map.addSource('survey-rings', { type: 'geojson', data: { type: 'FeatureCollection', features: rings } as any });
     map.addSource('survey-route', {
       type: 'geojson',
-      data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: route } } as any,
+      // A MultiLineString: one line per archive and per stretch between
+      // dropouts, so nothing is drawn between two of them.
+      data: { type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: routeLines } } as any,
     });
     map.addSource('survey-aps', { type: 'geojson', data: { type: 'FeatureCollection', features: points } as any });
 
@@ -454,7 +558,7 @@ export async function captureSurveyMap(
     // Framed by the data, never by the UI.
     const bounds = new maplibregl.LngLatBounds();
     for (const f of points) bounds.extend(f.geometry.coordinates as [number, number]);
-    for (const c of route) bounds.extend(c as [number, number]);
+    for (const c of routeFixes) bounds.extend(c as [number, number]);
     if (!bounds.isEmpty()) {
       /*
         maxZoom 18, not 17. At 17 a survey confined to a few streets - which is
@@ -490,9 +594,10 @@ export async function captureSurveyMap(
       ringsOmitted,
       unresolved: unresolvedCount,
       mirrorsDrawn,
-      hasRoute: span >= MIN_ROUTE_SPAN_M,
-      routeSpanM: span,
-      routeFixes: route.length,
+      hasRoute: route.moving > 0,
+      routeSpanM: route.maxSpanM,
+      routeFixes: route.fixes,
+      route,
       basemap: fellBack ? 'offline-grid' : 'cartography',
       counts,
     };

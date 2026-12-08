@@ -30,7 +30,8 @@ import { renderExecutiveSummary } from '../../lib/report/sections/executiveSumma
 import { renderMethodAppendix } from '../../lib/report/sections/methodAppendix';
 import { renderPositionQuality } from '../../lib/report/sections/positionQuality';
 import { renderSweepCoverage } from '../../lib/report/sections/sweepCoverage';
-import { captureSurveyMap } from '../../lib/report/surveyMap';
+import { captureSurveyMap, EMPTY_ROUTE } from '../../lib/report/surveyMap';
+import { surveyTracksFor } from '../../lib/report/surveyTracks';
 import { apsOf, dedupeApsByBssid, downloadBlob, errText, isWirelessReport, stableSelectionId } from '../../lib/report/archive';
 import type { ShowNotification } from './useReportNotice';
 
@@ -296,13 +297,16 @@ export function useArchiveExports({ showNotification, baselineId, baselineDelta 
     // flatMap plotted the same radio once per archive and double-counted it in the
     // figure's KEY census.
     const surveyAps = dedupeApsByBssid(wirelessReports.flatMap(r => apsOf(r)));
-    const surveyPath = wirelessReports.flatMap(r => r.rawData?.pathCoords ?? []);
+    // One track per archive, split at GPS dropouts. A flatMap of every archive's
+    // path drew one line joining surveys that never touched, and measured it as
+    // one drive. See `surveyTracks.ts`.
+    const surveyTracks = await surveyTracksFor(wirelessReports);
     const surveyMap = wirelessReports.length > 0
       // `worstFor` is the report's own verdict for a radio, so the figure
       // colours a dot with exactly the severity the findings table prints for
       // it. Deriving a second opinion here is how a figure ends up contradicting
       // the table on the facing page.
-      ? await captureSurveyMap(surveyAps, surveyPath, {
+      ? await captureSurveyMap(surveyAps, surveyTracks, {
           /*
             `worstFor` answers INFO for two different situations: a radio that
             earned an INFO finding, and a radio that earned no finding at all.
@@ -319,7 +323,7 @@ export function useArchiveExports({ showNotification, baselineId, baselineDelta 
             return worst.confidence === null ? 'NONE' : worst.severity;
           },
         })
-      : { image: null, width: 0, height: 0, plotted: 0, ambiguous: 0, ringsOmitted: 0, hasRoute: false, routeSpanM: 0, routeFixes: 0, basemap: 'offline-grid' as const, counts: {}, unresolved: 0, mirrorsDrawn: 0, reason: 'no wireless report in this export' };
+      : { image: null, width: 0, height: 0, plotted: 0, ambiguous: 0, ringsOmitted: 0, hasRoute: false, routeSpanM: 0, routeFixes: 0, route: EMPTY_ROUTE, basemap: 'offline-grid' as const, counts: {}, unresolved: 0, mirrorsDrawn: 0, reason: 'no wireless report in this export' };
     if (!surveyMap.image && surveyMap.reason) {
       console.warn('[report] survey map not included:', surveyMap.reason);
     }

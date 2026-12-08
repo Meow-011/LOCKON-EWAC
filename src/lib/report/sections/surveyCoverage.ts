@@ -12,7 +12,7 @@ import { ascii } from '../archive';
 import { formatCoverage } from '../../coverageDB';
 import { SEVERITY_LEVELS, severityRgb } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
-import type { SurveyMapResult } from '../surveyMap';
+import { describeRoute, type SurveyMapResult } from '../surveyMap';
 import type { ReportData } from '../assemble';
 import type { PdfLayout } from '../layout';
 
@@ -198,11 +198,12 @@ export function renderSurveyCoverage(
           it as a route is not, and the distinction is the explanation for most of
           the position quality section.
         */
-        const routeSentence = surveyMap.hasRoute
-          ? `The route shown is the recorded GPS track, spanning ${Math.round(surveyMap.routeSpanM)} m end to end.`
-          : surveyMap.routeFixes > 1
-            ? `No route is drawn. ${surveyMap.routeFixes} GPS fixes were recorded but they span only ${surveyMap.routeSpanM.toFixed(1)} m end to end - the receiver did not move. These positions were therefore inferred from a stationary vantage point, which is why so many of them are mirror-ambiguous: resolving which side of the receiver a transmitter sits on requires movement across a baseline, and there was none.`
-            : 'No GPS track was recorded, so no route is drawn.';
+        /*
+          Measured one archive at a time. The figure used to join every
+          archive's fixes into one line and measure that, so two stationary
+          surveys 3 km apart read as a 3 km drive. See `describeRoute`.
+        */
+        const routeSentence = describeRoute(surveyMap.route);
 
         const presentLevels = [...SEVERITY_LEVELS, 'NONE' as const]
           .filter(l => (surveyMap.counts[l] ?? 0) > 0);
