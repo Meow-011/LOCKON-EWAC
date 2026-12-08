@@ -206,6 +206,37 @@ describe('a value that was not read', () => {
   });
 });
 
+/*
+  A row opened the access point's drawer on a mouse click only: it could not be
+  reached with Tab, Enter did nothing, and there was no focus to see.
+*/
+describe('opening a radio from the keyboard', () => {
+  test('a compact row is a focusable button that Enter and Space open', () => {
+    mount([AP({ bssid: 'AA:00:00:00:00:0A', ssid: 'KEYED' })]);
+    const row = screen.getByRole('button', { name: /KEYED/ });
+    expect(row.tabIndex).toBe(0);
+    expect(row.className).toMatch(/focus-visible:/);
+    fireEvent.keyDown(row, { key: 'Enter' });
+    expect(useUIStore.getState().selectedBssid).toBe('AA:00:00:00:00:0A');
+    useUIStore.setState({ selectedBssid: null } as any);
+    fireEvent.keyDown(row, { key: ' ' });
+    expect(useUIStore.getState().selectedBssid).toBe('AA:00:00:00:00:0A');
+  });
+
+  test('a table row is focusable and Enter and Space open it', () => {
+    mount([AP({ bssid: 'AA:00:00:00:00:0B', ssid: 'TABLED' })], { expanded: true });
+    const row = screen.getByText('TABLED').closest('tr')!;
+    expect(row.getAttribute('role')).toBe('row');
+    expect(row.tabIndex).toBe(0);
+    expect(row.className).toMatch(/focus-visible:/);
+    fireEvent.keyDown(row, { key: ' ' });
+    expect(useUIStore.getState().selectedBssid).toBe('AA:00:00:00:00:0B');
+    useUIStore.setState({ selectedBssid: null } as any);
+    fireEvent.keyDown(row, { key: 'Enter' });
+    expect(useUIStore.getState().selectedBssid).toBe('AA:00:00:00:00:0B');
+  });
+});
+
 describe('the other two flag filters', () => {
   test('WPS and EVIL TWIN filter on the observation, not on a verdict', () => {
     /*

@@ -129,6 +129,18 @@ export function ScanFeed() {
 
   const clearFilters = () => setFilters({ bands: [], security: [], flags: [] });
 
+  /**
+   * Enter or Space on a focused row opens its drawer, as a click does. Rows
+   * were mouse-only: not reachable with Tab, and no key opened them.
+   */
+  const openOnKey = (bssid: string) => (e: React.KeyboardEvent) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      setSelectedBssid(bssid);
+    }
+  };
+
   const rawEntries: FeedEntry[] = Array.from(accessPoints.values()).map((ap) => ({
     ap,
     rssi: finiteNumber(ap.rssi),
@@ -368,8 +380,12 @@ export function ScanFeed() {
                   return (
                     <tr
                       key={ap.bssid}
+                      role="row"
+                      tabIndex={0}
+                      aria-selected={selectedBssid === ap.bssid}
                       onClick={() => setSelectedBssid(ap.bssid)}
-                      className={`border-b border-space-500/10 cursor-pointer align-top transition-colors ${
+                      onKeyDown={openOnKey(ap.bssid)}
+                      className={`border-b border-space-500/10 cursor-pointer align-top transition-colors focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-neon-400 ${
                         selectedBssid === ap.bssid ? 'bg-space-600/40' : 'hover:bg-space-700/25'
                       }`}
                     >
@@ -526,12 +542,16 @@ export function ScanFeed() {
             {entries.slice(0, 100).map((entry) => (
             <motion.div
               key={entry.ap.bssid}
+              role="button"
+              tabIndex={0}
+              aria-pressed={selectedBssid === entry.ap.bssid}
               onClick={() => setSelectedBssid(entry.ap.bssid)}
+              onKeyDown={openOnKey(entry.ap.bssid)}
               initial={{ opacity: 0, x: 20 }}
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: -20 }}
               transition={{ duration: 0.2 }}
-              className={`flex items-center gap-3 px-4 py-2.5 border-b border-space-500/10 cursor-pointer transition-colors ${
+              className={`flex items-center gap-3 px-4 py-2.5 border-b border-space-500/10 cursor-pointer transition-colors focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-neon-400 ${
                 selectedBssid === entry.ap.bssid ? 'bg-space-600/50' : 'hover:bg-space-700/30'
               }`}
             >
