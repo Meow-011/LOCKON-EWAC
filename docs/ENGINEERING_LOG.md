@@ -518,12 +518,119 @@ defect.
   nobody is watching. The released installer then put 2.0.0 back per-machine, and
   the engine started with the app and exited when it closed.
 
+### The second December 2026 review
+
+A review of the whole tree after v2.0.0 found 47 defects. None crashed the
+application; most made a report say something false or leave something out,
+which for an audit tool is the failure that matters. Every one has a test that
+failed on the code before it.
+
+**What the LAN audit could not see.**
+- TLS expiry, issuer and self-signed status came from `getpeercert()`, which is
+  empty on an unverified connection — so they were missing for exactly the
+  self-signed appliances an audit meets. They are parsed from the DER now.
+- MySQL, Redis and Elasticsearch volunteer no version, and the sweep read banners
+  on seven ports only, so their CVE entries could never match. The MySQL
+  handshake, Redis `INFO server`, Elasticsearch `GET /` and SMTP greetings are
+  read now; MariaDB's `5.5.5-` prefix is not mistaken for MySQL 5.5.5.
+- `8.9p1` matched no OpenSSH entry, so no Linux SSH server ever did. Portable
+  suffixes compare as releases, and distribution builds are SUSPECTED, since
+  they may carry backported fixes.
+- EternalBlue and BlueKeep keyed on an OS string the sweep never produced. They
+  now use the Windows version in the NTLM challenge SMB sends (DEEP sweeps).
+- An FTP server that accepts any login was reported as accepting the factory
+  default, CRITICAL and CONFIRMED. A random login must now be refused first.
+- Any host ending in .1 or .254 was labelled the gateway; the routing table
+  decides now. Header checks followed redirects to other hosts and reported a
+  cloud portal's headers as the device's; they stay on the device.
+- The device diff compared every ARP entry with the last sweep of any network,
+  so changing site announced every device as new or gone. Passive discovery
+  named hosts after service types (`_googlecast._tcp`). The current Wi-Fi
+  association was read from localized `netsh` text and was "not associated" on
+  non-English Windows. The AP tracker survived from one survey into the next.
+  An NVD pull could drop a version range behind an exact entry for the same CVE.
+
+**What the report said.**
+- KEY CRITICAL FINDINGS listed six categories by name; an audit whose only
+  serious issue was an unauthenticated Redis printed CRITICAL + HIGH = 1 over an
+  empty box. Every HIGH category is listed now, and a test reads the categories
+  from the rule set.
+- One Thai character in a target name made jsPDF re-encode the whole line as
+  UTF-16 ("\0T\0A\0R…") on the cover and the contents. Names go through
+  `ascii()` and are cut to the page; Thai prints as "?" — no Thai font is
+  embedded.
+- The figure joined every archive's GPS track into one line, so two stationary
+  surveys 3 km apart read as a 3 km drive. Tracks are per archive, broken at
+  dropouts. It also ignored the offline archive, and a failed capture removed the
+  section silently.
+- The rogue-AP and WPS tables printed bare coordinates, "0.00000, 0.00000"
+  included; single-answer positions lost their estimator notes in the PDF only.
+  The contents note and four tables ran past the margin.
+- SQLite writes UTC with no zone and `new Date()` reads that as local, so stamps
+  were seven hours off in Bangkok, on screen and in the exports; the PDF printed
+  three clocks, one with a Buddhist year. `src/lib/time.ts` reads every stamp;
+  the PDF prints one zoned local clock and the exports ISO UTC.
+- The LAN AUDIT drawer showed the engine's severity label (Telnet MEDIUM) where
+  the report used the rule set's (HIGH), and the archive's HIGH RISK tile used a
+  rule of its own. Both use the rule set.
+
+**What the operator met.**
+- A disconnect left CONNECT & AUDIT on "CONNECTING…", and the inspections and
+  the CVE update on their spinners, until a restart. Every in-flight run ends on
+  `disconnected`, and the operator is told what was interrupted.
+- A TLS or segmentation result that arrived while LAN AUDIT was closed was lost,
+  from the screen and from SAVE INTEL. The router keeps them in a store.
+- A purge whose VACUUM failed said PURGE COMPLETE while the rows were still
+  readable in the file. It says PURGE INCOMPLETE, and it clears the browser-side
+  copies too. Scan History's PURGE ALL left evidence rows, and a per-session
+  delete had no confirmation and no error handling.
+- Replay used one location method whatever Settings said, and could be started
+  over a running mission, which detached it while the engine kept writing.
+- The archive's simulated flag came from the switch at the moment of archiving,
+  and RESUME used the switch rather than the mission, so one mission could mix
+  field and simulated data. The flag comes from the mission; the switch is locked
+  while one runs.
+- An offline basemap installed after launch was not used until a restart: the
+  "none installed" answer was cached. The scan feed filtered unknown security as
+  OPEN and unknown band as 2.4G. Its rows and the confirm dialog could not be used
+  from the keyboard.
+
+**Shell, installer and build.**
+- The page held `sql:default` and `allow-execute`: it could open a database at
+  any path, or `ATTACH` / `VACUUM INTO` a file anywhere — one script injection
+  past the CSP from a file in the Startup folder. The host now preloads `ewac.db`
+  and withholds `allow-load`, and `src-tauri/src/sql_guard.rs` puts an authorizer
+  on every SQLite connection that refuses both; `cargo test` proves it.
+- The installer ran `taskkill /F` before Restart Manager could ask, ending a
+  survey in progress — and every other user's copy. It asks first now, and
+  touches only its own session; a silent run still closes the app, as an
+  unattended upgrade must.
+- "Delete all" at uninstall left the WebView2 profile, whose tile cache shows
+  where surveys were done. It is named and deleted.
+- INSTALL.md said the installer defaults to per-user (it defaults to all users),
+  that the digest is reproducible (the tag build of v2.0.0's commit differs from
+  the published file), that Node 18 and Python 3.10 build the tree (22.13 and
+  3.12 do), and that the installer is 115 MB. The release build now has exact
+  toolchains, hash-pinned Python packages, `cargo --locked`, no UPX, a build
+  stamp from the commit time, and a tag that must match the version files and
+  pass every suite before anything is built. Tauri's MSI/NSIS bundles, which
+  carried no licence and no data prompt, are switched off.
+- The runtime harnesses killed every `lockon-ewac.exe` by name, an operator's
+  own copy included. They refuse to start beside one and stop only what they
+  launched.
+
 ### Known gaps, stated plainly
 
 - **The interactive install and uninstall have not been clicked through.** Both
   silent paths have run on a real machine (see *Closing the gaps the tests could
   not reach*); the wizard pages and the uninstall prompt that offers to delete
   the data directories were not exercised, and nor was the per-user install.
+- **The PDF cannot print Thai.** jsPDF's built-in fonts are Latin-only, so a
+  Thai target name or SSID prints as "?" (it used to garble the whole line).
+  Embedding a Thai font is the fix; it has not been done.
+- **The installer's new running-copy prompt and the tightened release workflow
+  have not been run.** The .iss compiles and `check:installer` / `check:ci` pass;
+  neither has been exercised end to end.
 - **The on-screen map figures are one machine's.** `check:map:onscreen` measured
   10,000 access points at 60 fps on a recent laptop's integrated graphics (Intel
   Arc 140T); an older or low-power field laptop has not been measured.
