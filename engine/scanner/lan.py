@@ -23,6 +23,7 @@ import subprocess  # noqa: F401
 
 import IPy
 
+from scanner import net_context
 from scanner.cve_db import annotate_host_inferences
 from scanner.lan_credentials import DefaultCredentialMixin
 from scanner.lan_discovery import DiscoveryMixin, MAX_UDP_SWEEP_ADDRESSES
@@ -73,6 +74,10 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         # path that reaches scan_host without going through _run_scan attempts
         # no logins.
         self._sweep_credentials_allowed = False
+        # The gateways this machine's active default routes point at, read once
+        # per run from the routing table. Empty means none could be read, and
+        # then no host is called a gateway.
+        self._gateways = frozenset()
 
     def _note_sweep(self, scan_id, in_range, probed):
         """Record what one subnet contributed to this run."""
@@ -299,7 +304,11 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 "vendor": vendor,
                 "open_ports": open_ports,
                 "timestamp": time.time() * 1000,
-                "isGateway": ip.endswith('.1') or ip.endswith('.254')
+                # A gateway is an address a default route points at. This was
+                # `ip.endswith('.1') or ip.endswith('.254')`, which called a
+                # printer at .254 a gateway, missed a router at .138, and
+                # reached the report as "[NETWORK GATEWAY]".
+                "isGateway": ip in self._gateways,
             }
 
             # Advisories that follow from the Windows version rather than from a
@@ -394,6 +403,13 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         # Whether this run may attempt default credentials, decided once. Only
         # DEEP reaches that code, and only when the operator opted in.
         self._sweep_credentials_allowed = self.credential_check_enabled(scan_mode, check_default_credentials)
+
+        # Which addresses are gateways, from the routing table. Read-only.
+        try:
+            self._gateways = frozenset(net_context.default_gateways())
+        except Exception:
+            logger.debug("default gateways could not be read", exc_info=True)
+            self._gateways = frozenset()
 
         # Multi-Subnet Auto Discovery
         extra_subnets = list(extra_subnets or [])

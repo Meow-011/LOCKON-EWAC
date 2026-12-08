@@ -63,51 +63,10 @@ def default_route() -> dict:
         text = _run([system_tool("route"), "print", "0.0.0.0"])
         if not text:
             return out
-        # Lowest metric wins, and only rows under "Active Routes".
-        #
-        # This took the first textually matching row and broke, while the docstring
-        # above claims "the routing table says which one traffic actually takes" --
-        # which selecting by print order does not implement. The metric column was
-        # named in the inline comment and never read. With concurrent VPN, VMware and
-        # Wi-Fi Direct default routes, the row this landed on was whichever Windows
-        # happened to print first, and `route print` does not contract an ordering
-        # within a destination.
-        #
-        # It had no section awareness either. `route print 0.0.0.0` ends with a
-        # "Persistent Routes:" block whose rows satisfy the same shape, and whose
-        # metric column reads "Default" rather than a number. Those were shadowed only
-        # because an Active Routes row usually appears first and broke the loop -- so
-        # with no active default route (adapter down, VPN dropped, no lease) the parser
-        # fell through to a *configured* gateway and published it as the live one,
-        # with `local_ip` None. `describe()` would then say this machine reaches a
-        # gateway it has no route to.
-        #
-        # Rows are told apart by their shape, not by the section headings. The
-        # headings are translated ("Aktive Routen:", "Itinéraires actifs :"), and a
-        # parser that waited for "Active Routes" found nothing on any Windows not in
-        # English -- so the LAN sweep had no primary subnet. An active row has five
-        # columns with the interface address fourth; a persistent row has four and
-        # no interface, so it cannot match.
         best = None
-        for line in text.splitlines():
-            parts = line.strip().split()
-            # "0.0.0.0  0.0.0.0  <gateway>  <interface>  <metric>"
-            if len(parts) != 5 or parts[0] != "0.0.0.0" or parts[1] != "0.0.0.0":
-                continue
-            gateway, local, metric_text = parts[2], parts[3], parts[4]
-            if gateway.count(".") != 3 or gateway == "0.0.0.0":
-                continue
-            if local.count(".") != 3:
-                continue
-            try:
-                metric = int(metric_text)
-            except ValueError:
-                # "Default", or anything else non-numeric, is not an active-route
-                # metric. Skipped rather than ranked as metric 0.
-                continue
+        for metric, gateway, local in _windows_default_rows(text):
             if best is None or metric < best[0]:
-                best = (metric, gateway, local if local.count(".") == 3 else None)
-
+                best = (metric, gateway, local)
         if best is not None:
             out["metric"], out["gateway_ip"], out["local_ip"] = best
         return out
@@ -122,6 +81,68 @@ def default_route() -> dict:
             if m:
                 out["gateway_ip"] = m.group(1)
     return out
+
+
+def default_gateways() -> set:
+    """Every gateway an active default route points at. Empty if none could be read.
+
+    Not only the lowest-metric one: a docked rig routes through Ethernet, Wi-Fi
+    and a VPN at once, and each of those gateways is a gateway on its own
+    subnet. Persistent (configured, not active) routes are not included.
+    """
+    if sys.platform == "win32":
+        text = _run([system_tool("route"), "print", "0.0.0.0"])
+        return {gw for _, gw, _ in _windows_default_rows(text or "")}
+    text = _run(["ip", "route", "show", "default"]) or ""
+    return set(re.findall(r"default via (\d+\.\d+\.\d+\.\d+)", text))
+
+
+def _windows_default_rows(text):
+    """Every active default route in `route print 0.0.0.0` as (metric, gateway, local)."""
+    rows = []
+    # Only rows under "Active Routes"; default_route() takes the lowest metric.
+    #
+    # This took the first textually matching row and broke, while default_route's
+    # docstring claims "the routing table says which one traffic actually takes" --
+    # which selecting by print order does not implement. The metric column was
+    # named in the inline comment and never read. With concurrent VPN, VMware and
+    # Wi-Fi Direct default routes, the row this landed on was whichever Windows
+    # happened to print first, and `route print` does not contract an ordering
+    # within a destination.
+    #
+    # It had no section awareness either. `route print 0.0.0.0` ends with a
+    # "Persistent Routes:" block whose rows satisfy the same shape, and whose
+    # metric column reads "Default" rather than a number. Those were shadowed only
+    # because an Active Routes row usually appears first and broke the loop -- so
+    # with no active default route (adapter down, VPN dropped, no lease) the parser
+    # fell through to a *configured* gateway and published it as the live one,
+    # with `local_ip` None. `describe()` would then say this machine reaches a
+    # gateway it has no route to.
+    #
+    # Rows are told apart by their shape, not by the section headings. The
+    # headings are translated ("Aktive Routen:", "Itinéraires actifs :"), and a
+    # parser that waited for "Active Routes" found nothing on any Windows not in
+    # English -- so the LAN sweep had no primary subnet. An active row has five
+    # columns with the interface address fourth; a persistent row has four and
+    # no interface, so it cannot match.
+    for line in text.splitlines():
+        parts = line.strip().split()
+        # "0.0.0.0  0.0.0.0  <gateway>  <interface>  <metric>"
+        if len(parts) != 5 or parts[0] != "0.0.0.0" or parts[1] != "0.0.0.0":
+            continue
+        gateway, local, metric_text = parts[2], parts[3], parts[4]
+        if gateway.count(".") != 3 or gateway == "0.0.0.0":
+            continue
+        if local.count(".") != 3:
+            continue
+        try:
+            metric = int(metric_text)
+        except ValueError:
+            # "Default", or anything else non-numeric, is not an active-route
+            # metric. Skipped rather than ranked as metric 0.
+            continue
+        rows.append((metric, gateway, local))
+    return rows
 
 
 def arp_lookup(ip: str):
