@@ -236,13 +236,19 @@ class SurveyMixin:
         went through a different publish path would not rehearse the verdicts,
         the position stamping or the batch shape the report is built from.
         """
-        now = time.time()
         for ap in results:
             # Stamp the position the reading was heard at, when the OS says when
             # that was (WLAN API). Otherwise the cycle's own fix, as before.
             # Frontend handles peak tracking to pin at closest approach.
+            #
+            # A fresh reading goes through the fix history too. It used to take
+            # the cycle's fix, which `get_position` hands back for up to eight
+            # seconds after the receiver stops: for the first eight seconds of a
+            # dropout every reading heard was placed at the last point before
+            # it, up to ~90 m behind the car at 40 km/h. The history places it
+            # only when a fix is within `_FIX_MATCH_S` of when it was heard.
             heard_at = ap.get('heard_at')
-            if not simulated and heard_at is not None and abs(now - heard_at) > self._FIX_MATCH_S:
+            if not simulated and heard_at is not None:
                 pos = self._position_at(heard_at)
                 ap['latitude'], ap['longitude'] = pos if pos else (None, None)
             else:

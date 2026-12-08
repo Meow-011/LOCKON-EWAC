@@ -152,10 +152,35 @@ def test_publish_stamps_a_late_reading_at_where_it_was_heard():
     legacy = {"bssid": "DD"}
     h._publish_aps([old, fresh, unplaceable, legacy], 13.004, 100.0, simulated=False)
     assert abs(old["latitude"] - 13.0005) < 1e-9
-    assert fresh["latitude"] == 13.004
+    # Interpolated like any other: 2.8 s into the 3 s between the last two fixes.
+    assert abs(fresh["latitude"] - (13.001 + 0.003 * 2.8 / 3.0)) < 1e-9
     assert unplaceable["latitude"] is None and unplaceable["longitude"] is None
     assert legacy["latitude"] == 13.004
     assert h.emitted[-1][0] == "aps_batch"
+
+
+def test_a_fresh_reading_in_a_dropout_is_not_placed_at_the_last_fix():
+    """The cycle's fix can be up to eight seconds old (`get_position`).
+
+    A reading heard just now, with the last fix six seconds behind it, used to
+    take that fix because it was "fresh". It is placed by the fix history like
+    every other reading, so it gets no position rather than a stale one.
+    """
+    h = _handler()
+    now = time.time()
+    h._record_fix(13.0, 100.0, when=now - 6.0)
+    fresh = {"bssid": "AA", "heard_at": now - 0.2}
+    h._publish_aps([fresh], 13.0, 100.0, simulated=False)
+    assert fresh["latitude"] is None and fresh["longitude"] is None
+
+
+def test_a_fresh_reading_with_a_current_fix_is_placed():
+    h = _handler()
+    now = time.time()
+    h._record_fix(13.0, 100.0, when=now - 0.8)
+    fresh = {"bssid": "AA", "heard_at": now - 0.1}
+    h._publish_aps([fresh], 13.0, 100.0, simulated=False)
+    assert (fresh["latitude"], fresh["longitude"]) == (13.0, 100.0)
 
 
 def test_the_simulator_is_stamped_as_before():

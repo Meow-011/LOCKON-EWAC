@@ -3,70 +3,89 @@ import Database from '@tauri-apps/plugin-sql';
 import { invoke } from '@tauri-apps/api/core';
 import { DB_NAME } from './constants';
 
-let db: Database | null = null;
+/*
+  The open is shared as a promise, not as the handle.
 
-export async function getDb(): Promise<Database> {
-  if (!db) {
-    db = await Database.load(DB_NAME);
+  The handle used to be stored as soon as `Database.load` resolved, before the
+  WAL switch, the post-migration VACUUM and `closeInterruptedMissions` had run.
+  A second caller in that window got the handle straight away: it could create
+  a new ACTIVE mission that the close then ended as INTERRUPTED, or query while
+  the VACUUM held the file. Callers that arrived before `load` resolved each
+  loaded the database again. Every caller now waits for the one open to finish.
+*/
+let dbPromise: Promise<Database> | null = null;
 
-    /*
-      Turn on WAL, from here rather than from a migration.
+export function getDb(): Promise<Database> {
+  if (!dbPromise) {
+    dbPromise = openDb().catch(err => {
+      // A failed open is retried by the next caller, not cached for ever.
+      dbPromise = null;
+      throw err;
+    });
+  }
+  return dbPromise;
+}
 
-      Migration 001 contains `PRAGMA journal_mode = WAL` and it has never done
-      anything. sqlx applies every migration inside a transaction, and SQLite
-      silently refuses a journal-mode change while a write transaction is open —
-      it returns the current mode and changes nothing. Verified by applying all
-      migrations to a fresh database exactly as sqlx does: `journal_mode` comes
-      out as `delete`. sqlx also does not set it on connect, so nothing else
-      recovered it.
+async function openDb(): Promise<Database> {
+  const db = await Database.load(DB_NAME);
 
-      Two things followed. Readers and writers blocked each other, so a `select`
-      for the map or the archive while a scan was inserting hit SQLITE_BUSY and
-      surfaced as "database is locked" or a stalled UI. And with a rollback
-      journal `synchronous` stays FULL, making every one of the app's many
-      single-row inserts its own fsync'd transaction — the hot paths here are
-      un-batched loops, one row per sighting and one per open port.
+  /*
+    Turn on WAL, from here rather than from a migration.
 
-      Unlike `secure_delete`, this works from a single connection: WAL is
-      recorded in the database file header, so setting it once is permanent and
-      applies to every connection in the pool from then on. That difference is
-      the whole reason this one can be fixed here and that one could not.
-    */
-    try {
-      const rows = await db.select<{ journal_mode: string }[]>('PRAGMA journal_mode = WAL');
-      const mode = rows?.[0]?.journal_mode?.toLowerCase();
-      if (mode && mode !== 'wal') {
-        // A network share or a read-only file cannot hold a WAL. Worth knowing
-        // about rather than silently running slowly.
-        console.warn(`[DB] WAL could not be enabled; journal_mode is '${mode}'. `
-          + 'Expect "database is locked" under concurrent access.');
-      }
-    } catch (err) {
-      console.warn('[DB] could not set journal_mode=WAL:', err);
+    Migration 001 contains `PRAGMA journal_mode = WAL` and it has never done
+    anything. sqlx applies every migration inside a transaction, and SQLite
+    silently refuses a journal-mode change while a write transaction is open —
+    it returns the current mode and changes nothing. Verified by applying all
+    migrations to a fresh database exactly as sqlx does: `journal_mode` comes
+    out as `delete`. sqlx also does not set it on connect, so nothing else
+    recovered it.
+
+    Two things followed. Readers and writers blocked each other, so a `select`
+    for the map or the archive while a scan was inserting hit SQLITE_BUSY and
+    surfaced as "database is locked" or a stalled UI. And with a rollback
+    journal `synchronous` stays FULL, making every one of the app's many
+    single-row inserts its own fsync'd transaction — the hot paths here are
+    un-batched loops, one row per sighting and one per open port.
+
+    Unlike `secure_delete`, this works from a single connection: WAL is
+    recorded in the database file header, so setting it once is permanent and
+    applies to every connection in the pool from then on. That difference is
+    the whole reason this one can be fixed here and that one could not.
+  */
+  try {
+    const rows = await db.select<{ journal_mode: string }[]>('PRAGMA journal_mode = WAL');
+    const mode = rows?.[0]?.journal_mode?.toLowerCase();
+    if (mode && mode !== 'wal') {
+      // A network share or a read-only file cannot hold a WAL. Worth knowing
+      // about rather than silently running slowly.
+      console.warn(`[DB] WAL could not be enabled; journal_mode is '${mode}'. `
+        + 'Expect "database is locked" under concurrent access.');
     }
+  } catch (err) {
+    console.warn('[DB] could not set journal_mode=WAL:', err);
+  }
 
-    // Best-effort only — see reclaimFreePages() for the guarantee.
-    //
-    // SQLite's secure_delete is per *connection*, and `tauri-plugin-sql` hands
-    // out an sqlx pool (10 connections by default), so this pragma lands on
-    // whichever connection happened to serve it and the others keep the default
-    // of off. It is set anyway because it costs nothing and narrows the window,
-    // but nothing may be built on top of it.
-    try {
-      await db.execute('PRAGMA secure_delete = ON');
-    } catch {
-      // A pragma that will not apply is not a reason to fail to open the app.
-    }
+  // Best-effort only — see reclaimFreePages() for the guarantee.
+  //
+  // SQLite's secure_delete is per *connection*, and `tauri-plugin-sql` hands
+  // out an sqlx pool (10 connections by default), so this pragma lands on
+  // whichever connection happened to serve it and the others keep the default
+  // of off. It is set anyway because it costs nothing and narrows the window,
+  // but nothing may be built on top of it.
+  try {
+    await db.execute('PRAGMA secure_delete = ON');
+  } catch {
+    // A pragma that will not apply is not a reason to fail to open the app.
+  }
 
-    await runPendingReclaim(db);
-    try {
-      const closed = await closeInterruptedMissions(db);
-      if (closed > 0) console.info(`[DB] closed ${closed} mission(s) left ACTIVE by an earlier session`);
-    } catch (err) {
-      // Never a reason not to open: the missions simply stay ACTIVE until the
-      // next start tries again.
-      console.warn('[DB] could not close interrupted missions:', err);
-    }
+  await runPendingReclaim(db);
+  try {
+    const closed = await closeInterruptedMissions(db);
+    if (closed > 0) console.info(`[DB] closed ${closed} mission(s) left ACTIVE by an earlier session`);
+  } catch (err) {
+    // Never a reason not to open: the missions simply stay ACTIVE until the
+    // next start tries again.
+    console.warn('[DB] could not close interrupted missions:', err);
   }
   return db;
 }

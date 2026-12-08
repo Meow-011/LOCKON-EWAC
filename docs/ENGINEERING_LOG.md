@@ -361,6 +361,25 @@ of it is something the report cannot raise. Seven of those, closed:
   for about 14% more readings, 2 s and 3 s gave the same, 5 s a fifth fewer.
   When netsh answers instead of the WLAN API, reading ages are unknown and
   the top bar says POSITIONS LESS PRECISE.
+- **A fresh reading no longer takes a stale fix.** Only readings heard more
+  than 1.5 s before the cycle went through the fix history; a fresher one took
+  the cycle's own fix, which `get_position` returns for up to eight seconds
+  after the receiver stops. For the first eight seconds of a dropout every
+  reading was placed at the last point before it, up to about 90 m behind the
+  car at 40 km/h. Every reading with a receive time is now placed by the
+  history. The netsh fallback, which has none, still takes the cycle's fix.
+
+### Opening the database once
+
+`getDb` stored the handle as soon as `Database.load` resolved, before the WAL
+switch, the post-020 VACUUM and `closeInterruptedMissions` had run. A caller in
+that window got the handle at once: a mission it created could be closed as
+INTERRUPTED by the open still in progress, and callers that arrived before the
+load resolved each loaded the database again. The open is now one shared
+promise every caller waits for, dropped on failure so the next caller retries.
+The window was milliseconds except during the one-time VACUUM after upgrading
+from v1. `tests/dbOpen.test.mjs` races a caller against the open, and
+fails on the old `getDb`.
 
 ### Known gaps, stated plainly
 
@@ -369,10 +388,9 @@ of it is something the report cannot raise. Seven of those, closed:
   passes. Migration 020 has been applied to a real v1 database (29 missions,
   2,224 access points), and the reclaim brought the file from 134 MB to 125 MB.
   The installer itself has not been run over an installed v1.
-- **Missions left ACTIVE by v1 stay ACTIVE.** Nothing closes them on start-up.
-- **The live map has not been profiled with thousands of access points.** The
-  review flagged that every batch rebuilds every feature and uncertainty ring;
-  that is plausible and unmeasured.
+- **The live map is measured up to the worker, not on screen.** Building and
+  sending features was measured with up to 10,000 access points (see *After the
+  first build*); how the running WebView draws that many has not been profiled.
 - **Offline cartography is proven to the data source and no further.** The
   archive is read and served end to end; that the style reaches the canvas has
   not been confirmed.

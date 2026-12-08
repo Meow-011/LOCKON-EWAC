@@ -60,7 +60,7 @@ jobs:
       - name: Type check
         run: npx tsc --noEmit
 
-      - name: Unit tests (22 suites)
+      - name: Unit tests (25 suites)
         run: npm test
 
       # Must precede check:severity-css, which reads the built stylesheet: a
@@ -241,5 +241,5 @@ jobs:
       # fails, which is what gates this step. The suite needs no wireless
       # adapter: the one test that reaches into scanner/wifi.py imports a pure
       # string function, and pywifi imports fine on a machine with no radio.
-      - name: Engine suite (29 files)
+      - name: Engine suite (33 files)
         run: python engine/tests/run_all.py
