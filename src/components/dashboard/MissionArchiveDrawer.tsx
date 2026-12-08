@@ -43,7 +43,11 @@ export function MissionArchiveDrawer() {
     try {
       setLoading(true);
       const data = await getMissionData(missionId);
-      loadArchive(missionId, data.aps, data.gpsPath);
+      // How the mission was recorded travels with the replay, so archiving it
+      // marks it by that and not by the override switch.
+      const recorded = missions.find(m => m.id === missionId);
+      loadArchive(missionId, data.aps, data.gpsPath,
+        recorded ? Number(recorded.is_simulated) === 1 : undefined);
       setShowMissionArchive(false);
     } catch (err) {
       console.error('Failed to load mission', err);

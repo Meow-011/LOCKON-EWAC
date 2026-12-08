@@ -312,6 +312,26 @@ test('a host found during a sweep is keyed by address, so a re-sighting is one h
   assert.equal(hosts['10.0.0.5'].hostname, 'nas-renamed', 'the later sighting wins');
 });
 
+test('a simulation run under a mission recorded as measured marks that mission simulated', async () => {
+  /*
+    The mission's record is what the report trusts. If the engine says it is
+    driving the simulator for a mission recorded as a field survey -- however
+    that came about -- the record is corrected, rather than a rehearsal being
+    archived as field evidence. `markMissionSimulated` existed for exactly this
+    and had no caller.
+  */
+  const id = await createMission('FIELD-THEN-SIM', false);
+  useMissionStore.getState().startMission({ id, name: 'FIELD-THEN-SIM', status: 'ACTIVE', is_simulated: 0 });
+  emit('simulation_started', { ap_count: 11, route_length_m: 900, aps: [] });
+  await flush();
+  const db = await getDb();
+  const [row] = await db.select('SELECT is_simulated FROM missions WHERE id = $1', [id]);
+  assert.equal(Number(row.is_simulated), 1);
+  assert.equal(useMissionStore.getState().activeMission.is_simulated, 1);
+  assert.equal(useMissionStore.getState().lastMissionSimulated, true);
+  useMissionStore.getState().reset();
+});
+
 // ── Inspection results that finish while LAN AUDIT is closed ───────────────
 
 /*

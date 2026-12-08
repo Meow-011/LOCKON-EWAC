@@ -26,6 +26,7 @@ import { useUIStore } from '../../src/stores/uiStore';
 import { useReportStore } from '../../src/stores/reportStore';
 import { useIntrusionStore } from '../../src/stores/intrusionStore';
 import { useAuditResultsStore } from '../../src/stores/auditResultsStore';
+import { useMissionStore } from '../../src/stores/missionStore';
 import { whenSql, resetSqlStub, sqlCalls } from './stubs/plugin-sql';
 import { whenInvoke } from './stubs/api-core';
 
@@ -234,6 +235,36 @@ describe('the purge', () => {
     await userEvent.click(await screen.findByRole('button', { name: /CANCEL/i }));
     expect(screen.queryByPlaceholderText('PURGE')).toBeNull();
     expect(sent.map(s => s.cmd)).not.toContain('purge_data');
+  });
+});
+
+describe('the simulation override', () => {
+  /*
+    The switch could be flipped mid-mission, and resume used it, so one
+    mission id could hold a field survey and a simulation. A mission keeps the
+    mode it was recorded in; the switch waits until it is ended.
+  */
+  test('is a switch with a name and a state, and flips the setting', async () => {
+    useMissionStore.setState({ activeMission: null } as any);
+    useEngineStore.setState({ config: { ...useEngineStore.getState().config, emulateHardware: false } } as any);
+    renderPage();
+    const sw = await screen.findByRole('switch', { name: /Simulation override/i });
+    expect(sw.getAttribute('aria-checked')).toBe('false');
+    await userEvent.click(sw);
+    expect(useEngineStore.getState().config.emulateHardware).toBe(true);
+    expect(sw.getAttribute('aria-checked')).toBe('true');
+  });
+
+  test('is locked while a mission is active or paused, and says why', async () => {
+    useMissionStore.setState({ activeMission: { id: 'M1', name: 'RUN', status: 'ACTIVE', is_simulated: 0 } } as any);
+    useEngineStore.setState({ config: { ...useEngineStore.getState().config, emulateHardware: false } } as any);
+    renderPage();
+    const sw = await screen.findByRole('switch', { name: /Simulation override/i }) as HTMLButtonElement;
+    expect(sw.disabled).toBe(true);
+    expect(screen.getByText(/Locked while a mission is running or paused/)).toBeTruthy();
+    await userEvent.click(sw);
+    expect(useEngineStore.getState().config.emulateHardware).toBe(false);
+    useMissionStore.setState({ activeMission: null } as any);
   });
 });
 

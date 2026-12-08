@@ -230,6 +230,15 @@ interface MissionState {
   /** Survives stopMission, so an archive taken afterwards can still be tied to
    *  its mission for coverage reporting. */
   lastMissionId: string | null;
+  /**
+   * Whether the mission `lastMissionId` names was recorded as simulated, or
+   * null when that is not known (no mission, or a replay that did not say).
+   *
+   * The archive used to read the Simulation Override switch instead, so a
+   * replayed field survey archived with the switch on was stamped SIMULATED,
+   * and a rehearsal archived with it off was not.
+   */
+  lastMissionSimulated: boolean | null;
   accessPoints: Map<string, AccessPoint>;
   recentLogs: ScanLog[];
   totalAPs: number;
@@ -262,7 +271,9 @@ interface MissionState {
   addScanLog: (log: ScanLog) => void;
   incrementElapsed: () => void;
   appendPathCoord: (coord: [number, number]) => void;
-  loadArchive: (missionId: string, aps: AccessPoint[], path: [number, number][]) => void;
+  loadArchive: (missionId: string, aps: AccessPoint[], path: [number, number][], simulated?: boolean) => void;
+  /** The running mission turned out to be driven by the simulator; see the router. */
+  markActiveSimulated: () => void;
   clearArchive: () => void;
   reset: () => void;
 }
@@ -272,6 +283,7 @@ const MAX_RECENT_LOGS = 50;
 const initialState = {
   activeMission: null as Mission | null,
   lastMissionId: null as string | null,
+  lastMissionSimulated: null as boolean | null,
   accessPoints: new Map<string, AccessPoint>(),
   recentLogs: [] as ScanLog[],
   totalAPs: 0,
@@ -289,6 +301,7 @@ export const useMissionStore = create<MissionState>((set) => ({
   startMission: (mission) => set({
     activeMission: mission,
     lastMissionId: mission.id,
+    lastMissionSimulated: Number(mission.is_simulated) === 1,
     accessPoints: new Map(),
     recentLogs: [],
     totalAPs: 0,
@@ -307,7 +320,14 @@ export const useMissionStore = create<MissionState>((set) => ({
   stopMission: () => set((state) => ({
     activeMission: null,
     lastMissionId: state.activeMission?.id ?? state.lastMissionId,
+    lastMissionSimulated: state.activeMission
+      ? Number(state.activeMission.is_simulated) === 1
+      : state.lastMissionSimulated,
   })),
+
+  markActiveSimulated: () => set((state) => state.activeMission
+    ? { activeMission: { ...state.activeMission, is_simulated: 1 }, lastMissionSimulated: true }
+    : {}),
 
   addAccessPoint: (ap) => set((state) => {
     const newMap = new Map(state.accessPoints);
@@ -651,7 +671,7 @@ export const useMissionStore = create<MissionState>((set) => ({
     pathCoords: [...state.pathCoords, coord],
   })),
 
-  loadArchive: (missionId, aps, path) => set(() => {
+  loadArchive: (missionId, aps, path, simulated) => set(() => {
     const newMap = new Map<string, AccessPoint>();
     let highRiskCount = 0;
     let openNetworks = 0;
@@ -677,6 +697,7 @@ export const useMissionStore = create<MissionState>((set) => ({
       // pointing at the last *recorded* mission, archiving a replay stored A's
       // access points under B's id with B's coverage frozen in.
       lastMissionId: missionId,
+      lastMissionSimulated: simulated ?? null,
       accessPoints: newMap,
       totalAPs: newMap.size,
       highRiskCount,

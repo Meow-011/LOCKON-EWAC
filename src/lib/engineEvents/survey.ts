@@ -6,7 +6,7 @@
  * documents the contract every handler here keeps.
  */
 import { engineIPC } from '../ipc';
-import { logGps, logAccessPoint, recordWpsMeasurements } from '../wardrivingDB';
+import { logGps, logAccessPoint, recordWpsMeasurements, markMissionSimulated } from '../wardrivingDB';
 import { metresBetween, gpsStepFloorM } from '../localization';
 import { isHighRiskAp } from '../apRisk';
 import { useEngineStore } from '../../stores/engineStore';
@@ -333,6 +333,18 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
   const unsubSimulation = engineIPC.on('simulation_started', (msg: EngineMessage) => {
     const scenario = msg.data as unknown as SimulationScenario;
     useEngineStore.setState({ simulation: scenario });
+    /*
+      The engine is driving the simulator under a mission recorded as a field
+      survey. Resume now runs a mission in its recorded mode and the switch is
+      locked while one runs, so this should not happen; if it does, the record
+      is corrected rather than a rehearsal being archived as field evidence.
+    */
+    const running = useMissionStore.getState().activeMission;
+    if (running && Number(running.is_simulated) !== 1) {
+      useMissionStore.getState().markActiveSimulated();
+      markMissionSimulated(running.id)
+        .catch(err => console.error('[DB] markMissionSimulated error:', err));
+    }
     showEngineToast(
       `Simulated survey: ${scenario.ap_count} access points along a ${Math.round(scenario.route_length_m)} m route. `
       + 'Nothing recorded from it is field evidence.',

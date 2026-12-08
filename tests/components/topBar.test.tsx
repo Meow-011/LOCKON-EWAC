@@ -318,6 +318,66 @@ describe('the archive button', () => {
   });
 });
 
+/*
+  Simulated or measured is a fact about how a mission was recorded, not about
+  the Simulation Override switch at the moment someone presses a button.
+
+  The archive was stamped simulated whenever the override happened to be on, so
+  a replayed field survey archived with the switch on became SIMULATED in its
+  PDF; and RESUME sent the switch's current value, so a paused field mission
+  resumed with the switch on carried on as a simulation under the same id.
+*/
+describe('simulated or measured', () => {
+  const AP = { bssid: 'AA:BB:CC:00:00:09', ssid: 'x', encryption: 'WPA2', simulated: false };
+  let stored: any[];
+
+  function archiveState(missionSimulated: boolean, overrideOn: boolean) {
+    stored = [];
+    useReportStore.setState({ reports: [], addReport: async (r: any) => { stored.push(r); } } as any);
+    useEngineStore.setState({
+      connected: true, scanning: false,
+      config: { ...useEngineStore.getState().config, emulateHardware: overrideOn },
+    } as any);
+    useMissionStore.setState({
+      activeMission: null, viewingMissionId: 'M-REPLAY', lastMissionId: 'M-REPLAY',
+      lastMissionSimulated: missionSimulated, totalAPs: 1,
+      accessPoints: new Map([[AP.bssid, AP]]), pathCoords: [],
+    } as any);
+  }
+
+  test('a replayed field survey archived with the override on stays field data', async () => {
+    archiveState(false, true);
+    render(<MemoryRouter><TopBar /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: /^Archive$/i }));
+    await vi.waitFor(() => expect(stored).toHaveLength(1));
+    expect(stored[0].simulated).toBe(false);
+  });
+
+  test('a mission recorded as simulated is archived as simulated with the override off', async () => {
+    archiveState(true, false);
+    render(<MemoryRouter><TopBar /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: /^Archive$/i }));
+    await vi.waitFor(() => expect(stored).toHaveLength(1));
+    expect(stored[0].simulated).toBe(true);
+  });
+
+  test('resume runs the mission the way it was recorded, and names it', () => {
+    useEngineStore.setState({ config: { ...useEngineStore.getState().config, emulateHardware: false } } as any);
+    mount({ scanning: false }, { id: 'M-SIM', name: 'REHEARSAL', is_simulated: 1 });
+    fireEvent.click(screen.getByRole('button', { name: /Resume/i }));
+    const start = sent.find(s => s.cmd === 'start_scan')!.data as any;
+    expect(start.simulate).toBe(true);
+    expect(start.mission_id).toBe('M-SIM');
+  });
+
+  test('a field mission resumed with the override on is still measured', () => {
+    useEngineStore.setState({ config: { ...useEngineStore.getState().config, emulateHardware: true } } as any);
+    mount({ scanning: false }, { id: 'M-FIELD', name: 'FIELD', is_simulated: 0 });
+    fireEvent.click(screen.getByRole('button', { name: /Resume/i }));
+    expect((sent.find(s => s.cmd === 'start_scan')!.data as any).simulate).toBe(false);
+  });
+});
+
 describe('the WPS scan control', () => {
   const REASON = "This adapter's driver supports managed mode only, not monitor mode.";
   const caps = (wps: Record<string, unknown>) => ({ features: { wps_scan: { requires: 'x', ...wps } } });
