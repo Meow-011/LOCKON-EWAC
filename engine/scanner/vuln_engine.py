@@ -372,7 +372,10 @@ class VulnEngine:
             ctx.verify_mode = ssl.CERT_NONE
             
             req = urllib.request.Request(f"{protocol}://{ip}:{port}/", headers={'User-Agent': 'Mozilla/5.0'})
-            with urllib.request.urlopen(req, timeout=3, context=ctx) as response:
+            # Not through the system proxy, whose own Server header would be
+            # reported as this host's (see scanner/lan_http.py).
+            from scanner import lan_http
+            with lan_http.urlopen(req, timeout=3, context=ctx) as response:
                 headers = dict(response.headers)
                 
                 server = headers.get("Server", "")

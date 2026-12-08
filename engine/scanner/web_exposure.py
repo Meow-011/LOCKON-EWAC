@@ -368,9 +368,10 @@ def _insecure_context():
 
 
 def _open(url: str, timeout: float, context):
-    """One GET with redirects disabled. Patched by tests."""
-    opener = urllib.request.build_opener(
-        _NoRedirect, urllib.request.HTTPSHandler(context=context))
+    """One GET with redirects disabled, never through the system proxy (which
+    answers every path itself, so a run read as complete). Patched by tests."""
+    from scanner import lan_http
+    opener = lan_http.opener(_NoRedirect, urllib.request.HTTPSHandler(context=context))
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     return opener.open(request, timeout=timeout)
 

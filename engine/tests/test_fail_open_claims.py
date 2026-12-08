@@ -62,13 +62,14 @@ def _http_scanner():
 
 
 def _with_urlopen(handler, fn):
-    """Run `fn` with `urllib.request.urlopen` replaced by `handler`."""
-    original = urllib.request.urlopen
-    urllib.request.urlopen = handler
+    """Run `fn` with the direct (proxy-free) `urlopen` replaced by `handler`."""
+    from scanner import lan_http
+    original = lan_http.urlopen
+    lan_http.urlopen = handler
     try:
         return fn()
     finally:
-        urllib.request.urlopen = original
+        lan_http.urlopen = original
 
 
 def _responder(anonymous, authenticated):
