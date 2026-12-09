@@ -30,7 +30,7 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { migrationFiles } from './stubs/plugin-sql-sqlite.mjs';
-import { assembleReportData, useEngineStore } from '../.test-build/db.mjs';
+import { assembleReportData, createBaseline, useEngineStore } from '../.test-build/db.mjs';
 
 beforeEach(() => migrationFiles.reset?.());
 
@@ -300,6 +300,37 @@ test('a delta the page already computed is used rather than recomputed', async (
     { baselineId: 7, baselineDelta: delta });
   assert.deepEqual(data.retest, delta);
   assert.equal(data.retestError, null);
+});
+
+test('a QUICK retest of a DEEP baseline does not call unprobed ports gone', async () => {
+  // Redis, UPnP and EternalBlue printed as NO LONGER SEEN: QUICK never looked.
+  const sweep = (mode, ports) => ({
+    id: `INT-${++seq}`, type: 'INTRUSION', targetName: '10.0.0.0/24', timestamp: Date.now(),
+    rawData: {
+      hosts: [{ ip: '10.0.0.5', open_ports: ports }],
+      ...(mode ? { sweepScopes: [{ subnet: '10.0.0.0/24', scanMode: mode }] } : {}),
+    },
+  });
+  const deep = sweep('DEEP', [
+    { port: 80 }, { port: 6379 }, { port: 1900, protocol: 'UDP' }, { port: 23 },
+    { port: 445, cves: [{ cve: 'CVE-2017-0144', severity: 'CRITICAL', inferred: true }] },
+  ]);
+  const base = await assembleReportData([deep], NO_BASELINE);
+  const baselineId = await createBaseline('deep', { findings: base.allFindings });
+
+  const quick = await assembleReportData([sweep('QUICK', [{ port: 80 }, { port: 445 }])],
+    { baselineId, baselineDelta: null });
+  assert.equal(quick.retestError, null);
+  assert.deepEqual(quick.retest.no_longer_seen.map(f => f.fingerprint), ['HOST|10.0.0.5|exposed_service|23']);
+  assert.deepEqual(quick.retest.not_rechecked.map(f => f.fingerprint).sort(), [
+    'HOST|10.0.0.5|exposed_service|6379',
+    'HOST|10.0.0.5|exposed_service|udp/1900',
+    'HOST|10.0.0.5|service_cve|445:CVE-2017-0144',
+  ]);
+
+  // An archive that does not record its mode claims nothing either way.
+  const unknown = await assembleReportData([sweep(null, [{ port: 80 }])], { baselineId, baselineDelta: null });
+  assert.deepEqual(unknown.retest.no_longer_seen, []);
 });
 
 test('the per-row label comes from the same rule as every other view', async () => {

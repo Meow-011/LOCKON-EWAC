@@ -143,12 +143,12 @@ export function renderRetestDelta(
           reY = deltaGroup(reY, 'NEWLY FOUND SINCE THE BASELINE', retest.newly_found, [37, 99, 235],
             'Nothing was observed that the baseline did not already hold.');
           reY = deltaGroup(reY, 'NO LONGER SEEN', retest.no_longer_seen, [13, 148, 136],
-            'No baseline finding was absent from a subject that was surveyed again.');
+            'No baseline finding was absent from a subject that was re-checked.');
           reY = deltaGroup(reY, 'NOT RE-CHECKED', retest.not_rechecked, [100, 116, 139],
             'Every baseline finding was either observed again or re-checked.');
 
           paragraph(
-            'NO LONGER SEEN means the subject was surveyed again, by a check that runs on every subject it sees (encryption, rogue access point scoring, exposed services, service CVEs), and the issue was not observed. That is evidence of remediation, not a record of it: confirm before closing. NOT RE-CHECKED means nothing in this document looked again -- the subject was not surveyed, or the finding came from a check that only runs on request (a WPS scan, an inspection, the default-login test) and was not repeated. Neither group is called fixed, because an access point that was switched off or out of range would otherwise look remediated.',
+            'NO LONGER SEEN means the subject was surveyed again by a check that would have raised the issue, and it was not observed: encryption and rogue access point scoring on an access point; on a host, an exposed service or service CVE only where the retest sweep probes that port (QUICK and STEALTH probe nine TCP ports; only DEEP probes the database, remote-access and UDP services and reads the Windows version the OS-inferred advisories rest on). That is evidence of remediation, not a record of it: confirm before closing. NOT RE-CHECKED means nothing in this document looked again -- the subject was not surveyed, the finding came from a check that only runs on request (a WPS scan, an inspection, the default-login test) and was not repeated, or the retest sweep did not probe that port or its mode is not recorded. Neither group is called fixed, because an access point that was switched off or out of range would otherwise look remediated.',
             fit(reY, 12), { size: 8, color: [110, 110, 110] }
           );
         }

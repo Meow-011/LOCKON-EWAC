@@ -52,6 +52,7 @@ import {
   isWirelessReport,
   missionIdOf,
   rogueVerdictOf,
+  sweepModeOf,
   toApInput,
   worstBySubject,
   wpsObserved,
@@ -381,7 +382,18 @@ export async function assembleReportData(
         ...apsOf(r).map((ap: any) => String(ap?.bssid ?? '')),
         ...hostsOf(r).map((h: any) => String(h?.ip ?? '')),
       ]).filter(Boolean);
-      retest = await compareToBaseline(baselineId, { findings: allFindings, observedSubjects });
+      // A missing port finding was re-checked only if a sweep that saw the host
+      // probes that port; the mode decides which ports those are.
+      const sweepModes = new Map<string, string[]>();
+      for (const r of reportsArray) {
+        const mode = sweepModeOf(r);
+        if (!mode) continue;
+        for (const h of hostsOf(r)) {
+          const ip = String(h?.ip ?? '').toUpperCase();
+          if (ip) sweepModes.set(ip, [...(sweepModes.get(ip) ?? []), mode]);
+        }
+      }
+      retest = await compareToBaseline(baselineId, { findings: allFindings, observedSubjects, sweepModes });
     } catch (err) {
       retestError = errText(err);
     }

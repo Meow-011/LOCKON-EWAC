@@ -365,6 +365,22 @@ export function sweepScopesOf(report: IntelReport): any[] {
 }
 
 /**
+ * The mode (QUICK, DEEP, STEALTH) the sweep in this archive ran in, or null.
+ *
+ * Read from the per-subnet scopes the engine reported, since that is the only
+ * place an archive records it. One sweep has one mode, so anything other than
+ * exactly one recorded value -- none (an older archive, a single-host export)
+ * or several -- is treated as unknown, which a retest reads as "not re-checked".
+ */
+export function sweepModeOf(report: IntelReport): string | null {
+  if (report.type !== 'INTRUSION') return null;
+  const modes = new Set(sweepScopesOf(report)
+    .map(s => String(s?.scanMode ?? '').trim().toUpperCase())
+    .filter(Boolean));
+  return modes.size === 1 ? [...modes][0] : null;
+}
+
+/**
  * Mission id, if the archive carries one. Coverage is computed per mission, so
  * an archive without one cannot have a coverage section — and the report says so
  * rather than dropping the section silently.
