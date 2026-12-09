@@ -98,7 +98,7 @@ class VulnEngine:
                 "code": "ftp_anonymous",
                 "severity": "HIGH",
                 "port": 21,
-                "description": "The FTP server allows unauthenticated 'anonymous' login. Attackers could read or write files to the server.",
+                "description": "The FTP server allows unauthenticated 'anonymous' login, so anyone on the network can list and read its files, and write them if the server permits uploads. Disable anonymous access unless it is intended.",
                 "cve": "CWE-284"
             }
         except Exception:
@@ -134,7 +134,7 @@ class VulnEngine:
                     "code": "ssh_protocol_v1",
                     "severity": "CRITICAL",
                     "port": 22,
-                    "description": f"SSH server supports deprecated protocol v1 which is vulnerable to MITM attacks. Banner: {banner}",
+                    "description": f"SSH server supports deprecated protocol version 1, whose design does not protect a session against interception or tampering. Disable protocol 1. Banner: {banner}",
                     "cve": "CWE-327"
                 }
             
@@ -149,7 +149,7 @@ class VulnEngine:
                             "code": "ssh_openssh_outdated",
                             "severity": "HIGH",
                             "port": 22,
-                            "description": f"OpenSSH version {ver_match.group(1)} is significantly outdated and may be vulnerable to username enumeration, authentication bypass, or other known exploits.",
+                            "description": f"OpenSSH version {ver_match.group(1)} is significantly outdated and may be affected by published vulnerabilities, including ones that disclose valid usernames or weaken authentication. Upgrade to a supported release.",
                             "cve": "CVE-2018-15473"
                         }
                     elif version < 8.0:
@@ -168,7 +168,7 @@ class VulnEngine:
                     "code": "ssh_dropbear",
                     "severity": "LOW",
                     "port": 22,
-                    "description": "Dropbear SSH is commonly used in embedded/IoT devices. These often have weak or default credentials.",
+                    "description": "Dropbear SSH is commonly used in embedded and IoT devices, which often ship with factory default credentials. Confirm the device's login has been changed from its default.",
                     "cve": "N/A"
                 }
             
@@ -192,7 +192,7 @@ class VulnEngine:
                     "code": "redis_no_auth",
                     "severity": "CRITICAL",
                     "port": 6379,
-                    "description": "Redis database does not require authentication. An attacker could execute arbitrary Lua scripts or write SSH keys.",
+                    "description": "Redis database does not require authentication, so anyone who can reach this port can read and change its data and its configuration. Enable authentication and limit which hosts can connect.",
                     "cve": "CWE-287"
                 }
         except Exception as e:
@@ -213,7 +213,7 @@ class VulnEngine:
                     "code": "mysql_exposed",
                     "severity": "LOW",
                     "port": 3306,
-                    "description": "MySQL database interface is publicly accessible. It is vulnerable to brute-force attacks.",
+                    "description": "The MySQL database service accepts connections from the network, so its accounts can be tried by anyone who can reach this port. Limit which hosts can connect and make sure every account has a strong password.",
                     "cve": "N/A"
                 }
         except Exception as e:
@@ -243,12 +243,12 @@ class VulnEngine:
         return None
 
     def check_smb_signing(self, ip):
-        """Check if SMB signing is not required (vulnerable to relay attacks).
+        """Check if SMB signing is not required (authentication relay is then accepted).
 
         SMB2 first, through `smb_enum`'s negotiate, which is verified against a
         live server. This used to speak only SMB1, which Windows 10 1709 and
         Server 2019 onwards refuse: the connection dropped, the check returned
-        None, and the most common relay-exploitable state on a modern network --
+        None, and the most common relay-permitting state on a modern network --
         signing enabled but not required -- was never reported, while 445 was
         listed as examined. SMB1 is kept for servers that speak nothing newer.
         """
@@ -267,7 +267,7 @@ class VulnEngine:
                 "code": "smb_signing",
                 "severity": "MEDIUM",
                 "port": 445,
-                "description": "SMB message signing is enabled but not required. This makes the host vulnerable to SMB relay attacks (e.g., ntlmrelayx) where an attacker can intercept and relay authentication to gain unauthorized access.",
+                "description": "SMB message signing is enabled but not required. Without required signing, the host cannot confirm that SMB traffic comes unaltered from the client it authenticated, so authentication relayed through another machine on the network is accepted. Require SMB signing on this host.",
                 "cve": "CWE-294"
             }
         return self._check_smb1_signing(ip)
@@ -333,7 +333,7 @@ class VulnEngine:
                     # exists to catch. A Windows member server or workstation
                     # defaults to SecurityMode = 0x07: user security, encrypted
                     # passwords, signing enabled but not required — precisely the
-                    # ntlmrelayx-exploitable state. `0x07 & 0x04` is truthy, so
+                    # state in which relayed authentication is accepted. `0x07 & 0x04` is truthy, so
                     # `signing_required` came out True, the guard below was
                     # skipped, and no finding was raised. Conversely 0x03
                     # (signatures off, encrypted passwords on) was downgraded
@@ -353,7 +353,7 @@ class VulnEngine:
                             "code": "smb_signing",
                             "severity": severity,
                             "port": 445,
-                            "description": f"SMB message signing is {status}. This makes the host vulnerable to SMB relay attacks (e.g., ntlmrelayx) where an attacker can intercept and relay authentication to gain unauthorized access.",
+                            "description": f"SMB message signing is {status}. Without required signing, the host cannot confirm that SMB traffic comes unaltered from the client it authenticated, so authentication relayed through another machine on the network is accepted. Require SMB signing on this host.",
                             "cve": "CWE-294"
                         }
         except Exception as e:
@@ -388,7 +388,7 @@ class VulnEngine:
                             "code": "http_server_version",
                             "severity": "LOW",
                             "port": port,
-                            "description": f"HTTP Server header reveals version: '{server}'. This helps attackers identify known vulnerabilities for this specific version.",
+                            "description": f"HTTP Server header reveals version: '{server}'. Publishing the exact version makes it easy to match the server against published vulnerabilities. Suppress the version in the header.",
                             "cve": "CWE-200"
                         })
                 
@@ -399,7 +399,7 @@ class VulnEngine:
                         "code": "http_powered_by",
                         "severity": "LOW",
                         "port": port,
-                        "description": f"X-Powered-By header reveals technology stack: '{powered_by}'. This helps attackers fingerprint the application framework.",
+                        "description": f"X-Powered-By header reveals technology stack: '{powered_by}'. It discloses the application framework, which is not needed by clients. Remove the header.",
                         "cve": "CWE-200"
                     })
                 
@@ -409,7 +409,7 @@ class VulnEngine:
                         "code": "http_missing_frame_options",
                         "severity": "LOW",
                         "port": port,
-                        "description": "Neither X-Frame-Options nor Content-Security-Policy frame-ancestors directive is set. The page may be vulnerable to clickjacking attacks.",
+                        "description": "Neither X-Frame-Options nor Content-Security-Policy frame-ancestors directive is set. Another site can display this page inside a frame, which can be used to mislead a user into clicking controls on it. Set one of these headers.",
                         "cve": "CWE-1021"
                     })
                     

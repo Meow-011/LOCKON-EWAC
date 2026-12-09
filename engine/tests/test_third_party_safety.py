@@ -204,6 +204,41 @@ def test_every_open_http_port_is_checked_not_only_the_first():
     assert found == [{"username": "admin", "password": "admin", "port": 8080, "service": "HTTP"}], found
 
 
+def _finding_descriptions(module_file):
+    """The literal text of every `"description": ...` value in a module's source."""
+    import ast
+    tree = ast.parse(open(module_file, encoding="utf-8").read())
+    out = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Dict):
+            continue
+        for key, value in zip(node.keys, node.values):
+            if isinstance(key, ast.Constant) and key.value == "description":
+                parts = value.values if isinstance(value, ast.JoinedStr) else [value]
+                out.append("".join(p.value for p in parts
+                                   if isinstance(p, ast.Constant) and isinstance(p.value, str)))
+    return out
+
+
+def test_service_findings_are_written_as_audit_language():
+    """
+    v2 is audit-only, and its findings say what is exposed and why it matters.
+
+    The service checks still carried v1's wording: "An attacker could ... write SSH
+    keys", "vulnerable to brute-force attacks", "SMB relay attacks (e.g.,
+    ntlmrelayx)". That names an attack tool and sketches how to use the weakness,
+    in a document handed to the organisation being audited.
+    """
+    import re
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "scanner", "vuln_engine.py")
+    descriptions = _finding_descriptions(path)
+    assert len(descriptions) >= 10, descriptions
+    banned = re.compile(r"attacker|attacks?\b|ntlmrelayx|brute|exploit|ssh keys|lua script", re.I)
+    offending = [d for d in descriptions if banned.search(d)]
+    assert not offending, offending
+
+
 def test_every_http_response_is_closed():
     _, seen, opened, closed = _http_result(
         lambda creds: 200 if creds == ("root", "root") else 401)
