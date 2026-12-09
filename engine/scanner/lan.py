@@ -61,6 +61,14 @@ SECONDARY_STOP_GRACE_SECONDS = 10.0
 #: backstop against one that does not, so a sweep cannot stay "running" forever.
 SECONDARY_STALL_SECONDS = 300.0
 
+#: What a scope caveat says when a failed ARP read cost a DEEP sweep nothing, and
+#: what `_stopped_scope` says instead once that sweep is stopped: kept, the
+#: sentence told the report reader the whole range was probed beside "stopped
+#: after 10 of 254".
+_WHOLE_RANGE_PROBED = "so the pre-filter was not used: the whole range was probed directly."
+_WHOLE_RANGE_STOPPED = ("so the pre-filter was not used: the whole range was to be probed "
+                        "directly, but the sweep stopped first.")
+
 
 def _sweep_range(cidr):
     """
@@ -666,9 +674,9 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             # failed read cost nothing here, and saying "fallback sample, re-run
             # in DEEP" described a full sweep as unsurveyed.
             caveat = (
-                f"The ARP table could not be read ({arp_error}), so the pre-filter was not "
-                "used: the whole range was probed directly. A host that is powered on but "
-                "firewalled or slow to answer may still be absent from these results.")
+                f"The ARP table could not be read ({arp_error}), {_WHOLE_RANGE_PROBED} "
+                "A host that is powered on but firewalled or slow to answer may still be "
+                "absent from these results.")
         elif arp_error:
             # The pre-filter decides what gets probed, so a failed read is the
             # most consequential failure in the sweep and the least visible: the
@@ -869,7 +877,10 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             out["aborted"] = True
             reason = (f"This subnet's sweep was stopped after {probed} of {planned} "
                       "planned address(es). The rest were never contacted.")
-        out["caveat"] = reason + (" " + scope["caveat"] if scope.get("caveat") else "")
+        # A caveat saying the whole range was probed described the plan; the sweep
+        # stopped before it got there.
+        caveat = (scope.get("caveat") or "").replace(_WHOLE_RANGE_PROBED, _WHOLE_RANGE_STOPPED)
+        out["caveat"] = reason + (" " + caveat if caveat else "")
         return out
 
     @staticmethod
@@ -1071,9 +1082,8 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             never_swept = max(0, len(ip_list) - len(probed))
             arp_error = getattr(self, "arp_read_error", None)
             if arp_error and len(probed) >= len(ip_list):
-                caveat = (
-                    f"Additional subnet. The ARP table could not be read ({arp_error}), so the "
-                    "pre-filter was not used: the whole range was probed directly.")
+                caveat = (f"Additional subnet. The ARP table could not be read ({arp_error}), "
+                          f"{_WHOLE_RANGE_PROBED}")
             elif arp_error:
                 caveat = (
                     f"Additional subnet. The ARP table could not be read ({arp_error}), so "

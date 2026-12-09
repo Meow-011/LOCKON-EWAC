@@ -182,7 +182,7 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
       return;
     }
     if (d.arp_read_error) arpToasted.add(arpKey);
-    if (d.arp_read_error && probedWholeRange(inRangeOrNull, probedOrNull, d.discovery)) {
+    if (d.arp_read_error && probedWholeRange(inRangeOrNull, probedOrNull, d.discovery, d.aborted === true)) {
       // DEEP probes the whole range directly, so the failure narrowed nothing.
       showEngineToast(
         `${d.subnet}: the ARP table could not be read (${d.arp_read_error}). The whole range was probed directly, so the coverage is unaffected; hardware addresses and the comparison with the previous sweep may be missing.`,

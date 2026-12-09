@@ -524,6 +524,32 @@ def test_deep_after_a_failed_arp_read_says_the_whole_range_was_probed():
     assert "could not be read" in scope["caveat"] and "whole range" in scope["caveat"], scope["caveat"]
 
 
+def test_a_stopped_deep_sweep_after_a_failed_arp_read_does_not_say_the_whole_range_was_probed():
+    """
+    The restatement prefixed "stopped after 10 of 254" to a caveat that went on to
+    say the whole range was probed directly.
+    """
+    lan, ipc, _ = _sweeper(stop_on_call=11)
+    _failed_arp(lan)
+    _run_primary(lan, ipc, mode="DEEP")
+    last = ipc.named("intrusion_scope")[-1]
+    assert last.get("aborted") is True and last["addresses_probed"] == 10, last
+    assert "stopped after 10 of 254" in last["caveat"], last["caveat"]
+    assert "whole range was probed directly" not in last["caveat"], last["caveat"]
+    assert "could not be read" in last["caveat"], last["caveat"]
+
+    # The same for an additional subnet.
+    lan, ipc, _ = _sweeper(stop_on_call=3)
+    _failed_arp(lan)
+    lan.run_scan = lambda *a, **k: None
+    lan.start(target_cidr="10.9.1.0/24", session_id="S")
+    lan.arp_cache = lan._read_arp_cache()
+    lan._scan_single_subnet("10.9.2.0/24", lan.current_scan_id, "DEEP")
+    last = ipc.named("intrusion_scope")[-1]
+    assert last.get("aborted") is True and last["addresses_probed"] == 2, last
+    assert "whole range was probed directly" not in last["caveat"], last["caveat"]
+
+
 def test_quick_after_a_failed_arp_read_still_says_fallback_sample():
     lan, ipc, _ = _sweeper()
     _failed_arp(lan)
