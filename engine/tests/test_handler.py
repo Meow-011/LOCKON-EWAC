@@ -490,6 +490,50 @@ def test_a_plausible_drive_is_accepted():
     assert result == (13.7005, 100.5)
 
 
+def test_the_jump_filter_is_not_fooled_by_the_wall_clock_being_stepped():
+    """
+    Windows steps its clock when it syncs, and that can happen mid-drive.
+
+    The speed check divided by wall-clock time. Stepped back an hour, the
+    interval went negative, which the check took as "too close to measure"
+    and accepted whatever jump came with it. Stepped back by a little less than
+    the interval, an ordinary move divided by a tiny interval looked like an
+    impossible speed and the fix was thrown away.
+    """
+    from ipc import gps_track
+
+    class _Clock:
+        wall, mono = 1.8e9, 5000.0
+
+        def time(self):
+            return self.wall
+
+        def monotonic(self):
+            return self.mono
+
+    clock = _Clock()
+    saved = gps_track.time
+    gps_track.time = clock
+    try:
+        h = make_handler()
+        assert h._validate_gps(13.7, 100.5, 1.0) == (13.7, 100.5)
+        clock.mono += 1.0
+        clock.wall -= 3600.0                    # stepped back an hour
+        # ~11 km in one real second.
+        assert h._validate_gps(13.8, 100.5, 1.0) == (None, None), \
+            "a jump was accepted because the wall clock went backwards"
+
+        h = make_handler()
+        assert h._validate_gps(13.7, 100.5, 1.0) == (13.7, 100.5)
+        clock.mono += 5.0
+        clock.wall += 0.5                       # five real seconds, stepped back 4.5
+        # ~55 m in five seconds: 40 km/h.
+        assert h._validate_gps(13.7005, 100.5, 1.0) == (13.7005, 100.5), \
+            "a valid move was rejected because the wall clock was stepped"
+    finally:
+        gps_track.time = saved
+
+
 def test_two_fixes_in_the_same_instant_are_not_divided_by_zero():
     h = make_handler()
     h._validate_gps(13.7, 100.5, 1.0)
@@ -963,6 +1007,54 @@ def test_a_loop_from_a_finished_run_ends_when_the_next_run_starts():
     alive = old.is_alive()
     h.scanning = False
     assert not alive, "the previous run's GPS loop kept running into the new one"
+
+
+def test_the_gps_loop_keeps_up_with_a_receiver_that_sends_more_than_fixes():
+    """
+    It pauses only when the port is empty, not after every line without a fix.
+
+    A receiver at 1 Hz sends one GGA and a dozen GSV/GSA lines each second. The
+    loop slept 0.1 s after each of those, so it read about ten lines a second
+    while the receiver sent thirteen: measured 3-6 s behind and growing, until
+    the serial buffer overflowed and dropped lines. Each fix was stamped when
+    it was parsed, so the staleness check never saw the lag; access points were
+    placed where the vehicle had been seconds earlier.
+    """
+    from gps.reader import GPSReader
+
+    gga = '$GPGGA,123519,1345.3780,N,10030.1080,E,1,09,0.9,10.0,M,46.9,M,,*71'
+    gsv = '$GPGSV,3,1,12,01,40,083,46,02,17,308,41,12,07,344,39,14,22,228,45*75'
+
+    class _Port:
+        is_open = True
+
+        def __init__(self, lines):
+            self.lines = [ln.encode('ascii') for ln in lines]
+
+        def readline(self):
+            return self.lines.pop(0) if self.lines else b''
+
+    epochs = 3
+    port = _Port(([gga] + [gsv] * 12) * epochs)
+    gps = GPSReader.__new__(GPSReader)
+    gps.last_fix, gps.satellites, gps.running, gps.serial = None, 0, True, port
+
+    h = make_handler()
+    h.gps = gps
+    h.scanning = True
+    paused_with_lines_waiting = []
+
+    def wait(stop, seconds):
+        paused_with_lines_waiting.append(len(port.lines))
+        if not port.lines:
+            h.scanning = False
+
+    h._run_wait = wait
+    h._gps_loop_inner(None, None)
+
+    assert len(events(h, "gps_update")) == epochs
+    assert paused_with_lines_waiting and all(n == 0 for n in paused_with_lines_waiting), \
+        f"the loop paused with lines still waiting on the port: {paused_with_lines_waiting}"
 
 
 def test_stop_wakes_a_loop_asleep_for_the_scan_interval():

@@ -274,12 +274,45 @@ def _load():
         return None
 
 
-def scan_networks() -> dict:
+def _guid_key(guid):
+    """A GUID given as text, braced or not, in `guid_text`'s form; None for none."""
+    text = str(guid or "").strip().strip("{}").lower()
+    return text or None
+
+
+def merge_newest(row_sets) -> dict:
+    """One row per BSSID from several adapters' lists: the most recently heard.
+
+    A row with a receive time beats one without; between two without, the
+    first listed is kept.
+    """
+    merged = {}
+    for rows in row_sets:
+        for bssid, row in rows.items():
+            have = merged.get(bssid)
+            heard = row.get("heard_at")
+            if have is None or (heard is not None and
+                                (have.get("heard_at") is None or heard > have["heard_at"])):
+                merged[bssid] = row
+    return merged
+
+
+def scan_networks(guid=None) -> dict:
     """Per-BSSID enrichment from the OS's scan cache, keyed like netsh's.
+
+    `guid` is the adapter the scan is running on. When it is given and listed,
+    only that adapter's cache is read: PyWiFi's readings come from it, so its
+    receive times and security are the ones that describe them. With two
+    adapters, every list used to be merged and the last adapter listed won each
+    BSSID -- often the idle built-in card, whose cached entry kept one old
+    receive time, so the selected adapter's fresh readings were skipped as
+    stale. Without a match, every adapter is read and the most recently heard
+    row is kept for each BSSID.
 
     Empty when the API is unavailable (no WLAN service, no adapter, not
     Windows), never partial: an entry is either read whole or skipped.
     """
+    selected = _guid_key(guid)
     dll = _load()
     if dll is None:
         return {}
@@ -296,8 +329,9 @@ def scan_networks() -> dict:
             count = iface_list.contents.dwNumberOfItems
             infos = ctypes.cast(ctypes.addressof(iface_list.contents.InterfaceInfo),
                                 ctypes.POINTER(WLAN_INTERFACE_INFO))
-            for i in range(count):
-                networks.update(_bss_rows(dll, handle, infos[i].InterfaceGuid))
+            guids = [infos[i].InterfaceGuid for i in range(count)]
+            chosen = [g for g in guids if selected and guid_text(g) == selected] or guids
+            networks = merge_newest(_bss_rows(dll, handle, g) for g in chosen)
         finally:
             dll.WlanFreeMemory(iface_list)
     finally:

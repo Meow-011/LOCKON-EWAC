@@ -438,6 +438,66 @@ def test_an_unknown_akm_is_no_longer_called_wpa3():
         "UNKNOWN is no longer handled as its own case"
 
 
+class _Profile:
+    """A profile as PyWiFi's Windows backend builds it: `akm` and `auth` are lists."""
+
+    def __init__(self, akm, auth, bssid="00:00:5e:00:53:10:"):
+        self.akm, self.auth = akm, auth
+        self.bssid, self.ssid, self.signal, self.freq = bssid, "CORP", -60, 2437000
+
+
+def test_the_fallback_never_calls_a_network_it_cannot_classify_open():
+    """
+    PyWiFi on Windows maps only TKIP and CCMP to an AKM.
+
+    WEP, GCMP, WPA3-SAE and WPA3-Enterprise 192-bit networks come back with an
+    empty AKM list, which left the default -- OPEN, vulnerable -- in place. And
+    `auth` is a list, so `auth == AUTH_ALG_SHARED` never matched and shared-key
+    WEP was never named either.
+    """
+    try:
+        from pywifi import const
+    except ImportError:
+        return  # the scanner module needs PyWiFi to import
+    from scanner.wifi import pywifi_security
+    open_, shared = [const.AUTH_ALG_OPEN], [const.AUTH_ALG_SHARED]
+    assert pywifi_security(_Profile([], shared)) == ("WEP", True)
+    # WEP with open-system auth, GCMP, SAE, Suite B: secured, but not nameable here.
+    assert pywifi_security(_Profile([], open_)) == (None, False)
+    assert pywifi_security(_Profile([], [])) == (None, False)
+    assert pywifi_security(_Profile([const.AKM_TYPE_NONE], open_)) == ("OPEN", True)
+    assert pywifi_security(_Profile([const.AKM_TYPE_WPA2PSK], open_)) == ("WPA2", False)
+    assert pywifi_security(_Profile([const.AKM_TYPE_WPAPSK], open_)) == ("WPA", True)
+
+
+def test_without_enrichment_a_wpa3_network_is_not_published_as_open():
+    try:
+        from pywifi import const
+        from scanner import wifi
+    except ImportError:
+        return  # the scanner module needs PyWiFi to import
+
+    class _Iface:
+        def scan_results(self):
+            return [_Profile([], [], "00:00:5e:00:53:11:"),                 # WPA3-SAE
+                    _Profile([], [const.AUTH_ALG_SHARED], "00:00:5e:00:53:12:")]  # WEP
+
+    s = object.__new__(wifi.WiFiScanner)
+    s.iface, s.running, s.tracker, s.last_error = _Iface(), True, wifi.ApTracker(), None
+    s._netsh_cache, s._netsh_cached_at, s.security_source = {}, 0.0, None
+    s._heard_at, s.stale_skipped = {}, 0
+    saved = (wifi.wlan_api.scan_networks, wifi.netsh_wlan.scan_networks)
+    wifi.wlan_api.scan_networks = lambda *a, **k: {}
+    wifi.netsh_wlan.scan_networks = lambda *a, **k: {}
+    try:
+        out = {r["bssid"]: r for r in s.get_results()}
+    finally:
+        wifi.wlan_api.scan_networks, wifi.netsh_wlan.scan_networks = saved
+    assert s.security_source == "none"
+    assert out["00:00:5E:00:53:11"]["encryption"] is None, out
+    assert out["00:00:5E:00:53:12"]["encryption"] == "WEP", out
+
+
 # ── 6. Windows in another language ─────────────────────────────────────────
 #
 # The sweep found its subnets by the English labels "IPv4 Address" and "Active

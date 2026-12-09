@@ -133,7 +133,7 @@ def _scanner(api_rows, netsh_rows):
     s = object.__new__(wifi.WiFiScanner)
     s._netsh_cache, s._netsh_cached_at, s.security_source = {}, 0.0, None
     orig = (wifi.wlan_api.scan_networks, wifi.netsh_wlan.scan_networks)
-    wifi.wlan_api.scan_networks = api_rows
+    wifi.wlan_api.scan_networks = lambda guid=None: api_rows()
     wifi.netsh_wlan.scan_networks = netsh_rows
     try:
         return s, s._netsh_enrichment()
@@ -156,6 +156,138 @@ def test_the_scanner_prefers_the_api_and_falls_back_to_netsh():
     assert rows == {"B": {}} and s._enrichment_source == "netsh"
     s, rows = _scanner(lambda: {}, lambda: {})
     assert rows == {} and s._enrichment_source is None
+
+
+# -- Two adapters: the selected one's readings are the ones read -------------
+#
+# Every adapter's BSS list was merged, and for each BSSID the last adapter
+# listed supplied `heard_at` (and cipher and auth). With a USB dongle selected
+# and the built-in card idle, the card's cached entry kept one old receive time;
+# the scanner saw it unchanged and skipped the dongle's fresh readings as stale.
+
+DONGLE = "1b2c3d4e-0000-1111-2222-333344445555"
+BUILTIN = "da6f1dbb-0ee2-484d-b30e-730b54ea35e6"
+AP = "AA:BB:CC:DD:EE:01"
+
+
+def _api_row(heard_at, cipher="CCMP"):
+    return {"encryption": "WPA2", "is_vulnerable": False, "auth_type": "WPA2-Personal",
+            "cipher": cipher, "heard_at": heard_at}
+
+
+def _with_adapters(adapters, fn):
+    """Run `fn` with wlanapi.dll replaced: `adapters` is [(guid, rows or callable)].
+
+    Returns (fn's result, the GUIDs whose BSS list was read, in order).
+    """
+    import ctypes
+    import uuid
+    from ctypes import wintypes
+
+    class _List(ctypes.Structure):
+        _fields_ = [("dwNumberOfItems", wintypes.DWORD), ("dwIndex", wintypes.DWORD),
+                    ("InterfaceInfo", wlan_api.WLAN_INTERFACE_INFO * len(adapters))]
+
+    buf = _List()
+    buf.dwNumberOfItems = len(adapters)
+    for i, (guid, _rows) in enumerate(adapters):
+        u, g = uuid.UUID(guid), buf.InterfaceInfo[i].InterfaceGuid
+        g.Data1, g.Data2, g.Data3 = u.fields[0], u.fields[1], u.fields[2]
+        g.Data4[:] = list(u.bytes[8:])
+
+    class _Dll:
+        def WlanOpenHandle(self, *a):
+            return 0
+
+        def WlanCloseHandle(self, *a):
+            return 0
+
+        def WlanFreeMemory(self, *a):
+            pass
+
+        def WlanEnumInterfaces(self, handle, reserved, out):
+            out._obj.contents = wlan_api.WLAN_INTERFACE_INFO_LIST.from_address(
+                ctypes.addressof(buf))
+            return 0
+
+    by_guid, read = dict(adapters), []
+
+    def bss_rows(dll, handle, guid):
+        key = wlan_api.guid_text(guid)
+        read.append(key)
+        rows = by_guid[key]
+        return dict(rows() if callable(rows) else rows)
+
+    saved = (wlan_api._load, wlan_api._bss_rows)
+    wlan_api._load, wlan_api._bss_rows = _Dll, bss_rows
+    try:
+        return fn(), read
+    finally:
+        wlan_api._load, wlan_api._bss_rows = saved
+
+
+def test_only_the_selected_adapter_is_read():
+    # The built-in card is listed last, so it used to win every BSSID.
+    adapters = [(DONGLE, {AP: _api_row(200.0)}), (BUILTIN, {AP: _api_row(155.0, "TKIP")})]
+    # PyWiFi holds the GUID as comtypes prints it: braced, upper case.
+    out, read = _with_adapters(adapters, lambda: wlan_api.scan_networks("{%s}" % DONGLE.upper()))
+    assert read == [DONGLE], read
+    assert out[AP]["heard_at"] == 200.0 and out[AP]["cipher"] == "CCMP", out
+
+
+def test_without_a_selected_adapter_the_newest_reading_wins():
+    adapters = [(DONGLE, {AP: _api_row(200.0)}), (BUILTIN, {AP: _api_row(155.0, "TKIP")})]
+    for guid in (None, "ffffffff-ffff-ffff-ffff-ffffffffffff"):   # none, or not listed
+        out, read = _with_adapters(adapters, lambda: wlan_api.scan_networks(guid))
+        assert read == [DONGLE, BUILTIN], read
+        assert out[AP]["heard_at"] == 200.0 and out[AP]["cipher"] == "CCMP", (guid, out)
+
+
+def test_merging_prefers_a_receive_time_and_keeps_every_bssid():
+    B = "AA:BB:CC:DD:EE:02"
+    merged = wlan_api.merge_newest([
+        {AP: {"heard_at": None, "n": 1}, B: {"heard_at": 10.0, "n": 1}},
+        {AP: {"heard_at": 5.0, "n": 2}, B: {"heard_at": 9.0, "n": 2}},
+        {AP: {"heard_at": None, "n": 3}},
+    ])
+    assert (merged[AP]["n"], merged[B]["n"]) == (2, 1), merged
+
+
+def test_the_selected_adapter_s_fresh_readings_are_not_skipped_as_stale():
+    """The field case, through the scanner: a dongle selected, the card idle."""
+    try:
+        from scanner import wifi
+    except ImportError:
+        return  # the scanner module needs PyWiFi to import
+
+    class _Profile:
+        def __init__(self, rssi):
+            self.bssid, self.ssid, self.signal, self.freq = AP.lower() + ":", "CORP", rssi, 2412000
+            self.akm, self.auth = [4], [0]
+
+    class _Iface:
+        # As PyWiFi's Windows backend builds it.
+        _raw_obj = {"guid": "{%s}" % DONGLE.upper(), "name": "USB dongle"}
+        cycle = 0
+
+        def scan_results(self):
+            return [_Profile(-80 + 5 * _Iface.cycle)]
+
+    def dongle_rows():
+        return {AP: _api_row(1000.0 + _Iface.cycle)}
+
+    s = object.__new__(wifi.WiFiScanner)
+    s.iface, s.running, s.tracker, s.last_error = _Iface(), True, wifi.ApTracker(), None
+    s._netsh_cache, s._netsh_cached_at, s.security_source = {}, 0.0, None
+    s._heard_at, s.stale_skipped = {}, 0
+    adapters = [(DONGLE, dongle_rows), (BUILTIN, {AP: _api_row(955.0)})]
+    published = []
+    for cycle in range(3):
+        _Iface.cycle = cycle
+        out, _read = _with_adapters(adapters, s.get_results)
+        published.append([r["rssi"] for r in out])
+        assert s.stale_skipped == 0, f"cycle {cycle}: the dongle's reading was skipped as stale"
+    assert all(len(p) == 1 for p in published), published
 
 
 # -- The current association, in any language --------------------------------
