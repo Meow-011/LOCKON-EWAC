@@ -198,7 +198,7 @@ export function TargetDrawer() {
             animate={{ x: 0 }}
             exit={{ x: '100%' }}
             transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-            className="fixed right-0 top-0 bottom-0 w-full md:w-96 bg-space-900 border-l border-space-500/30 shadow-2xl z-50 flex flex-col"
+            className="fixed right-0 top-0 bottom-0 w-full md:w-[34rem] bg-space-900 border-l border-space-500/30 shadow-2xl z-50 flex flex-col"
           >
             <div className="flex items-center justify-between p-4 border-b border-space-500/20 bg-space-800/50">
               <div className="flex items-center gap-3">

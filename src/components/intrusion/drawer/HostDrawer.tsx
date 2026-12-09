@@ -44,7 +44,7 @@ export function HostDrawer({ selectedHost, insp, portSeverity, onClose, onDismis
             animate={{ x: 0 }}
             exit={{ x: '100%' }}
             transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-            className="fixed top-0 right-0 bottom-0 w-full max-w-md bg-space-900 border-l border-space-500/30 z-[110] shadow-[-20px_0_50px_rgba(0,0,0,0.5)] flex flex-col"
+            className="fixed top-0 right-0 bottom-0 w-full max-w-[34rem] bg-space-900 border-l border-space-500/30 z-[110] shadow-[-20px_0_50px_rgba(0,0,0,0.5)] flex flex-col"
           >
             <div className="p-6 border-b border-space-500/20 bg-space-950/50 flex justify-between items-start">
               <div>

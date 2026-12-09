@@ -91,6 +91,18 @@ beforeEach(() => {
   });
 });
 
+describe('the host cards', () => {
+  test('sit in one grid, not a grid inside a grid', async () => {
+    // Two nested grids put the cards three-up inside a third of the page, so
+    // each card was a ninth of it and the address was cut to "19".
+    renderPage();
+    const card = (await screen.findByText(WEB)).closest('.grid')!;
+    expect(card).toBeTruthy();
+    expect(card.parentElement?.closest('.grid')).toBeNull();
+    expect(within(card as HTMLElement).getByText(SMB)).toBeTruthy();
+  });
+});
+
 describe('starting a sweep', () => {
   test('DEEP with the default-credential check sends both, and only DEEP can', async () => {
     renderPage();
