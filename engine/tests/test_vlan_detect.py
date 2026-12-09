@@ -350,5 +350,45 @@ def test_a_subnet_that_will_not_parse_stays_in_the_map_as_an_error():
     assert bad["gateway_alive"] is None
 
 
+def test_an_ipv6_or_junk_subnet_is_skipped_and_the_rest_still_analysed():
+    """The later checks split addresses on dots, so "fe80::/64" or "garbage"
+    raised inside the worker thread and `vlan_scan_completed` never came."""
+    emitted = []
+    det = VLANDetector(lambda ev, data: emitted.append((ev, data)))
+    det._ping_host = lambda ip, timeout=1: False
+    det._check_rogue_dhcp = lambda subnets: []
+
+    det.detect_vlans(["fe80::/64", "garbage", "10.0.0.0/24", "10.0.1.0/24", "10.0.2.0/24"],
+                     arp_cache={"10.0.0.1": "aa:bb:cc:dd:ee:ff"})
+    completed = [d for ev, d in emitted if ev == "vlan_scan_completed"]
+    assert len(completed) == 1, emitted
+    by_subnet = {e["subnet"]: e for e in completed[0]["vlan_map"]}
+    assert "IPv4" in by_subnet["fe80::/64"]["error"], by_subnet
+    assert by_subnet["fe80::/64"]["gateway_alive"] is None
+    assert "error" in by_subnet["garbage"]
+    assert by_subnet["10.0.1.0/24"]["vlan_id"] == 1
+    flat = [f for f in completed[0]["findings"] if f["type"] == "flat_network"]
+    assert flat and flat[0]["detail"]["subnets"] == ["10.0.0.0/24", "10.0.1.0/24", "10.0.2.0/24"]
+
+
+def test_a_worker_that_raises_still_ends_the_scan_with_an_error():
+    """The UI waits for `vlan_scan_completed`; without it the panel spins forever."""
+    emitted = []
+    det = VLANDetector(lambda ev, data: emitted.append((ev, data)))
+
+    def boom(subnets, arp_cache=None):
+        raise RuntimeError("adapter vanished")
+    det.detect_vlans = boom
+    det.start_detection(["10.0.0.0/24"])
+    import time
+    deadline = time.monotonic() + 5
+    while not any(ev == "vlan_scan_completed" for ev, _ in emitted) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    completed = [d for ev, d in emitted if ev == "vlan_scan_completed"]
+    assert len(completed) == 1, emitted
+    assert "adapter vanished" in completed[0]["error"], completed
+    assert completed[0]["vlan_map"] == [] and completed[0]["findings"][0]["type"] == "error"
+
+
 if __name__ == "__main__":
     sys.exit(_main())

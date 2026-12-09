@@ -723,6 +723,91 @@ def test_known_packaging_tags_are_recognised_and_nothing_else_is():
     assert distro_packager("") is None and distro_packager(None) is None
 
 
+def test_iis_advisories_match_only_the_releases_they_affect():
+    """IIS 6.0 matched nothing while 7.5 and 10.0 were accused.
+
+    CVE-2017-7269 is IIS 6.0 WebDAV only, and sat in an `iis` table that the
+    "microsoft-iis" lookup never reached. CVE-2021-31166 is HTTP.sys on two
+    Windows 10 releases, which "Microsoft-IIS/10.0" cannot identify.
+    """
+    with seed_only():
+        assert "CVE-2017-7269" in _ids(lookup_cves("Microsoft-IIS", "6.0"))
+        assert "CVE-2017-7269" not in _ids(lookup_cves("Microsoft-IIS", "7.5"))
+        assert "CVE-2021-31166" not in _ids(lookup_cves("Microsoft-IIS", "10.0"))
+
+
+def test_an_exact_service_key_does_not_hide_the_others_that_match():
+    # A snapshot written before `iis` was merged into `microsoft-iis` still has it.
+    with _with_snapshot({"iis": {"8.0": [{"cve": "CVE-TEST-0008", "severity": "HIGH",
+                                          "description": "d"}]}}):
+        assert "CVE-TEST-0008" in _ids(lookup_cves("Microsoft-IIS", "8.0"))
+
+
+def test_heartbleed_is_found_on_the_lettered_releases_it_affects():
+    """The key `1.0.1` matched only a bare "1.0.1"; every real banner says
+    "1.0.1e" or "1.0.1f", so Heartbleed was never reported from one."""
+    with seed_only():
+        for vulnerable in ("1.0.1", "1.0.1a", "1.0.1e", "1.0.1f", "1.0.1e-fips"):
+            assert "CVE-2014-0160" in _ids(lookup_cves("OpenSSL", vulnerable)), vulnerable
+        for patched in ("1.0.1g", "1.0.1u", "1.0.1t-fips", "1.0.2", "1.0.10"):
+            assert "CVE-2014-0160" not in _ids(lookup_cves("OpenSSL", patched)), patched
+        # The 1.0.2 advisory is bounded the same way now that letters reach it.
+        assert "CVE-2016-2107" in _ids(lookup_cves("OpenSSL", "1.0.2g"))
+        assert "CVE-2016-2107" not in _ids(lookup_cves("OpenSSL", "1.0.2k"))
+
+
+def test_a_release_letter_joins_a_line_only_for_products_that_use_them():
+    # Elsewhere a letter can mark a pre-release: "2.4.49b" is not Apache 2.4.49.
+    assert _version_match("1.0.1f", "1.0.1", letter_releases=True) == "version_prefix"
+    assert _version_match("1.0.1f", "1.0.1") is None
+    assert _version_match("1.0.10", "1.0.1", letter_releases=True) is None
+    with seed_only():
+        assert lookup_cves("Apache", "2.4.49b") == []
+
+
+def test_a_kibana_advisory_is_not_filed_against_elasticsearch():
+    with seed_only():
+        assert "CVE-2018-17246" not in _ids(lookup_cves("Elasticsearch", "6.4.2"))
+
+
+def test_a_distribution_packaging_flaw_is_inferred_not_asserted():
+    """CVE-2022-0543 exists only in Debian/Ubuntu's Redis packages, and Redis
+    INFO names no distribution, so a version match cannot establish it."""
+    with seed_only():
+        hit = next(c for c in lookup_cves("Redis", "5.0.7") if c["cve"] == "CVE-2022-0543")
+        assert hit["inferred"] is True, hit
+        assert "Debian" in hit["description"] and "Ubuntu" in hit["description"], hit
+        assert hit.get("basis"), hit
+        # A distro banner adds the backport caveat without losing that reason.
+        tagged = next(c for c in lookup_cves("Redis", "5.0.7", banner="redis 5.0.7 (Debian)")
+                      if c["cve"] == "CVE-2022-0543")
+        assert "packaging could not be established" in tagged["basis"], tagged["basis"]
+        assert "backport" in tagged["basis"], tagged["basis"]
+
+
+def test_no_finding_carries_exploit_instructions():
+    """An audit report states the flaw and its risk, not how to use it.
+
+    Findings used to carry an `exploit` block -- a Metasploit module and a
+    copy-ready attack command per CVE -- which the UI offered to copy to the
+    clipboard with the target's address filled in.
+    """
+    from scanner import cve_db
+    assert not hasattr(cve_db, "EXPLOIT_SUGGESTIONS")
+    assert not hasattr(cve_db, "lookup_exploits")
+    with seed_only():
+        seen = 0
+        for svc, table in active_matrix().items():
+            for key in table:
+                for hit in lookup_cves(svc, key, banner="Apache/2.4.41 (Ubuntu)"):
+                    assert "exploit" not in hit, (svc, key, hit)
+                    seen += 1
+        assert seen > 0
+    for port in (445, 3389):
+        for hit in cve_db.infer_os_cves("Windows 6.1 build 7601", port):
+            assert "exploit" not in hit, hit
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]
