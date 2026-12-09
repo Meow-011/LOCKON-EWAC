@@ -16,7 +16,7 @@ import { ipInCidr } from '../lib/cidr';
 import { sweepReport, nodeReport } from '../lib/report/sweepArchive';
 import { getSessions, createSession, type ScanSession } from '../lib/intrusionDB';
 import { PassiveSigintView } from '../components/intrusion/PassiveSigintView';
-import { AuditHeader, type ViewMode } from '../components/intrusion/AuditHeader';
+import { AuditHeader, type ViewMode, type ArchiveState } from '../components/intrusion/AuditHeader';
 import { ReconSummary, HostFilters, type FilterType } from '../components/intrusion/HostListControls';
 import { SegmentationPanel } from '../components/intrusion/SegmentationPanel';
 import { HostList } from '../components/intrusion/HostList';
@@ -67,7 +67,13 @@ export function IntrusionPage() {
 
   const [showHistory, setShowHistory] = useState(false);
   const [sessions, setSessions] = useState<ScanSession[]>([]);
-  const [saving, setSaving] = useState(false);
+  /*
+    SAVE INTEL's own state. It was a boolean set on click and cleared on a
+    timer, and the button read ARCHIVED whenever it was true -- while the write
+    was still in flight, and on the path where the write then failed. ARCHIVED
+    is now said only after `addReport` resolved.
+  */
+  const [archiveState, setArchiveState] = useState<ArchiveState>('IDLE');
   // The segmentation table, once opened, stays open for the session.
   const [vlanOpen, setVlanOpen] = useState(false);
 
@@ -234,7 +240,7 @@ export function IntrusionPage() {
       return;
     }
 
-    setSaving(true);
+    setArchiveState('SAVING');
 
     const report = sweepReport({
       hosts: Object.values(hosts),
@@ -271,7 +277,7 @@ export function IntrusionPage() {
     try {
       await addReport(report);
     } catch (err) {
-      setSaving(false);
+      setArchiveState('IDLE');
       console.error('[Intrusion] archive failed:', err);
       showToast(
         `ARCHIVE FAILED: this sweep was NOT stored (${err instanceof Error ? err.message : String(err)}). `
@@ -281,8 +287,9 @@ export function IntrusionPage() {
       return;
     }
 
+    setArchiveState('ARCHIVED');
     setTimeout(() => {
-      setSaving(false);
+      setArchiveState(s => (s === 'ARCHIVED' ? 'IDLE' : s));
     }, 1500);
   };
 
@@ -332,7 +339,7 @@ export function IntrusionPage() {
         isActive={isActive}
         progress={progress}
         hasHosts={Object.values(hosts).length > 0}
-        saving={saving}
+        archiveState={archiveState}
         onHistory={async () => {
           try {
             setSessions(await getSessions());

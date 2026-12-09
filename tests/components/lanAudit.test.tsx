@@ -511,6 +511,38 @@ describe('archiving', () => {
     expect(stored[0].summary.totalNodes).toBe(2);
   });
 
+  /*
+    The button flipped to ARCHIVED on click, keyed on "a save was started",
+    and stayed there while the write was in flight -- including when the write
+    then failed.
+  */
+  test('SAVE INTEL reads ARCHIVED only once the write has succeeded', async () => {
+    let finish!: () => void;
+    useReportStore.setState({
+      addReport: (r: any) => new Promise<void>(res => { finish = () => { stored.push(r); res(); }; }),
+    } as any);
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    expect(await screen.findByRole('button', { name: /SAVING/i })).toBeTruthy();
+    expect(screen.queryByText(/ARCHIVED/)).toBeNull();
+    finish();
+    expect(await screen.findByRole('button', { name: /ARCHIVED/i })).toBeTruthy();
+  });
+
+  test('a failed write never reads ARCHIVED', async () => {
+    let fail!: () => void;
+    useReportStore.setState({
+      addReport: () => new Promise<void>((_, rej) => { fail = () => rej(new Error('disk full')); }),
+    } as any);
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    expect(screen.queryByText(/ARCHIVED/)).toBeNull();
+    fail();
+    expect(await screen.findByText(/ARCHIVE FAILED: this sweep was NOT stored \(disk full\)/)).toBeTruthy();
+    expect(screen.queryByText(/^\s*ARCHIVED\s*$/)).toBeNull();
+    expect(screen.getByRole('button', { name: /SAVE INTEL/i })).toBeTruthy();
+  });
+
   test('a failed archive says nothing was stored', async () => {
     useReportStore.setState({ addReport: async () => { throw new Error('SQLITE_BUSY'); } } as any);
     renderPage();
