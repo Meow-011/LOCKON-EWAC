@@ -499,6 +499,35 @@ test('a gps_error says the receiver is absent instead of inventing a position', 
     'a GPS error must not leave a fabricated coordinate');
 });
 
+/*
+  Every gps_error unlocked the GPS, including the engine's own "GPS fix
+  recovered." and the notice that the reference position was rebuilt and
+  positions are being recorded again. The indicator went to NO FIX, under a
+  warning, at the moment the fix came back, until the 2 s poll put it right.
+*/
+test('a GPS recovery notice is news, not a lost fix', () => {
+  useEngineStore.getState().setGpsLocked(true);
+  emit('gps_error', { message: 'GPS fix recovered.', stale: false, recovered: true });
+  assert.equal(useEngineStore.getState().gpsLocked, true, 'a recovered fix was shown as lost');
+  assert.equal(toasts.at(-1).type, 'info');
+  assert.match(toasts.at(-1).message, /recovered/);
+
+  emit('gps_error', { message: '20 consecutive GPS fixes disagreed... Positions are being recorded again.', rebaselined: true });
+  assert.equal(useEngineStore.getState().gpsLocked, true, 'a rebuilt reference was shown as a lost fix');
+  assert.equal(toasts.at(-1).type, 'info');
+});
+
+test('a stale receiver and a GPS that failed still read as no fix', () => {
+  useEngineStore.getState().setGpsLocked(true);
+  emit('gps_error', { message: 'No GPS fix for 6.1s', stale: true, fix_age_seconds: 6.1 });
+  assert.equal(useEngineStore.getState().gpsLocked, false);
+  assert.equal(toasts.at(-1).type, 'warning');
+
+  useEngineStore.getState().setGpsLocked(true);
+  emit('gps_error', { message: 'GPS loop stopped: serial port closed' });
+  assert.equal(useEngineStore.getState().gpsLocked, false);
+});
+
 // ── Unsubscribing has to actually unsubscribe ──────────────────────────────
 
 test('the returned cleanup detaches every handler', () => {
