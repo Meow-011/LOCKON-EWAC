@@ -31,12 +31,18 @@ class VLANDetector:
             subnets: list of CIDR strings (e.g. ["192.168.1.0/24", "10.0.0.0/24"])
             arp_cache: dict of ip -> mac from the LAN scanner
         """
+        # A bare string is one subnet, not a list of characters.
+        subnets = [subnets] if isinstance(subnets, str) else list(subnets or [])
         self.emit("vlan_scan_started", {
             "message": f"Analyzing {len(subnets)} subnets for VLAN boundaries..."
         })
 
         findings = []
         vlan_map = []
+        # The IPv4 networks that parsed. Every later check splits addresses on
+        # dots, so an IPv6 or junk entry reaching one raised, the worker thread
+        # died, and `vlan_scan_completed` never came.
+        analysable = []
 
         # 1. Subnet-based VLAN inference
         #
@@ -69,9 +75,23 @@ class VLANDetector:
                     "broadcast": None,
                 })
                 continue
+            if net.version != 4:
+                vlan_map.append({
+                    "subnet": str(net),
+                    "error": "not an IPv4 network; this check reads IPv4 segments only",
+                    "vlan_id": None,
+                    "vlan_id_basis": None,
+                    "network_class": None,
+                    "gateway": None,
+                    "gateway_basis": None,
+                    "gateway_alive": None,
+                    "broadcast": None,
+                })
+                continue
+            analysable.append(str(net))
 
             parts = str(net.network_address).split('.')
-            vlan_id = self._guess_vlan_id(parts) if net.version == 4 else None
+            vlan_id = self._guess_vlan_id(parts)
 
             # The first usable address. Still a convention rather than an
             # observation -- nothing here asks the host which router it uses --
@@ -98,7 +118,7 @@ class VLANDetector:
                 "network_class": self._classify_network(parts),
                 "gateway": gateway,
                 "gateway_basis": "assumed: first usable address in the prefix" if gateway else None,
-                "broadcast": str(net.broadcast_address) if net.version == 4 and net.num_addresses > 2 else None,
+                "broadcast": str(net.broadcast_address) if net.num_addresses > 2 else None,
                 "prefix_length": net.prefixlen,
             }
 
@@ -109,8 +129,8 @@ class VLANDetector:
             vlan_map.append(vlan_info)
 
         # 2. Inter-VLAN routing detection
-        if len(subnets) >= 2:
-            inter_vlan = self._check_inter_vlan_routing(subnets)
+        if len(analysable) >= 2:
+            inter_vlan = self._check_inter_vlan_routing(analysable)
             if inter_vlan:
                 findings.append({
                     "type": "inter_vlan",
@@ -121,15 +141,15 @@ class VLANDetector:
 
         # 3. MAC-based VLAN analysis (if ARP data available)
         if arp_cache and len(arp_cache) > 0:
-            mac_analysis = self._analyze_mac_patterns(arp_cache, subnets)
+            mac_analysis = self._analyze_mac_patterns(arp_cache, analysable)
             findings.extend(mac_analysis)
 
         # 4. Check for common VLAN hopping indicators
-        vlan_hopping = self._check_vlan_hopping_vectors(subnets)
+        vlan_hopping = self._check_vlan_hopping_vectors(analysable)
         findings.extend(vlan_hopping)
 
         # 5. DHCP snooping check — test if multiple DHCP servers respond
-        dhcp_findings = self._check_rogue_dhcp(subnets)
+        dhcp_findings = self._check_rogue_dhcp(analysable)
         findings.extend(dhcp_findings)
 
         self.emit("vlan_scan_completed", {
@@ -507,11 +527,30 @@ class VLANDetector:
 
         return findings
 
+    def _detect_reporting_failure(self, subnets, arp_cache=None):
+        """`detect_vlans`, ending in `vlan_scan_completed` whatever happens.
+
+        The UI waits for that event. A worker that raised used to end with
+        nothing emitted, and the panel spun for the rest of the session.
+        """
+        try:
+            self.detect_vlans(subnets, arp_cache)
+        except Exception as e:  # noqa: BLE001 -- reported, not swallowed
+            logger.exception("VLAN detection failed")
+            message = f"The segmentation check could not complete: {type(e).__name__}: {e}"
+            self.emit("vlan_scan_completed", {
+                "subnets_analyzed": 0,
+                "vlan_map": [],
+                "findings": [{"type": "error", "severity": "INFO", "message": message}],
+                "error": message,
+            })
+
     def start_detection(self, subnets, arp_cache=None):
         """Run VLAN detection in a background thread."""
         t = threading.Thread(
-            target=self.detect_vlans,
+            target=self._detect_reporting_failure,
             args=(subnets, arp_cache),
             daemon=True
         )
         t.start()
+        return t
