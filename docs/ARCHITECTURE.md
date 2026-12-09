@@ -19,13 +19,13 @@ LOCKON utilizes a **"Decoupled Triple-Stack Architecture"**:
 │   high-frequency state updates (GPS ticks, AP batches) │
 │  Location: Likelihood Grid / Track Pos / Multilateration│
 └─────────────────────────┬──────────────────────────────┘
-                          │ IPC (stdout/stdin JSON)
+                          │ Tauri commands + engine:// events
 ┌─────────────────────────┴──────────────────────────────┐
 │  Core (Tauri v2 / Rust)                                │
 │  Owns the engine process (engine.rs), SQLite plugin +  │
 │  transactions (db.rs), navigation guard, basemap.rs    │
 └─────────────────────────┬──────────────────────────────┘
-                          │ Sidecar Process
+                          │ Sidecar process: JSON lines on stdin/stdout
 ┌─────────────────────────┴──────────────────────────────┐
 │  Engine (Python 3.13 - PyInstaller .exe)               │
 │  ├─ scanner/wifi.py     → PyWiFi + EMA + Trend Detect  │
@@ -41,10 +41,11 @@ LOCKON utilizes a **"Decoupled Triple-Stack Architecture"**:
 │  ├─ scanner/vuln_engine.py → Modular vulnerability scan│
 │  ├─ scanner/gpr_engine.py  → GPR Deep Analysis (scikit)│
 │  ├─ gps/reader.py       → NMEA 0183 + HDOP extraction  │
+│  │    └─ Port reopen (backoff 2 s, doubling to 30 s)   │
+│  ├─ ipc/gps_track.py    → GPS loop + fix checks        │
+│  │    ├─ HDOP Quality Filter (>5.0 = reject)           │
+│  │    └─ Haversine Speed Outlier (>200km/h = reject)   │
 │  └─ ipc/handler.py      → command router + event emit  │
-│       ├─ HDOP Quality Filter (>5.0 = reject)           │
-│       ├─ Haversine Speed Outlier (>200km/h = reject)   │
-│       └─ Auto-Reconnect (exponential backoff)          │
 └────────────────────────────────────────────────────────┘
 ```
 
@@ -63,22 +64,25 @@ LOCKON-EWAC/
 │   ├── components/
 │   │   ├── layout/               # AppShell, Sidebar, TopBar
 │   │   ├── dashboard/            # MapView, ScanFeed, KpiGrid, Drawers
-│   │   ├── intrusion/            # PassiveSigintView, TlsCertificatePanel
-│   │   ├── reports/              # ExportMenu (grouped export actions)
-│   │   └── common/               # ConfirmModal (shared UI components)
+│   │   ├── intrusion/            # LAN audit page: HostList, drawer/, PassiveSigintView, TlsCertificatePanel
+│   │   ├── reports/              # Archive list and table, ReportMap, ExportMenu, PdfPreviewModal
+│   │   ├── settings/             # The Settings cards, one file each
+│   │   └── common/               # ConfirmModal, ErrorBoundary (shared UI components)
 │   ├── hooks/                    # useKeyboardShortcuts
 │   ├── pages/                    # Dashboard, LAN Audit (IntrusionPage), Reports, Settings
-│   ├── stores/                   # Zustand state (6 stores; 2 use persist middleware)
+│   ├── stores/                   # Zustand state (7 stores; 4 use persist middleware)
 │   │   ├── engineStore.ts        # Engine config (persisted to localStorage)
 │   │   ├── missionStore.ts       # Wardriving APs & GPS trail
-│   │   ├── intrusionStore.ts     # LAN audit hosts & sessions
+│   │   ├── intrusionStore.ts     # LAN audit hosts & sessions (sessionStorage, survives a reload)
+│   │   ├── auditResultsStore.ts  # Finished LAN inspection results (sessionStorage)
 │   │   ├── reportStore.ts        # Intel reports (SQLite-synced)
 │   │   ├── passiveSigintStore.ts # Passive LAN discovery session state
-│   │   └── uiStore.ts            # UI preferences & visual settings
-│   ├── types/                    # TypeScript types (34 EngineCommands)
+│   │   ├── uiStore.ts            # UI preferences & visual settings (localStorage)
+│   │   └── sessionPersist.ts     # sessionStorage for persist, safe when storage fails
+│   ├── types/                    # TypeScript types (35 EngineCommands)
 │   └── lib/                      # IPC, engine routing, persistence, rules, report building
 │       ├── ipc.ts                # Engine IPC over the Rust host, with auto-reconnect
-│       ├── engineRouter.ts       # All 44 engine events -> stores (no React, no DOM); connection events + poll
+│       ├── engineRouter.ts       # 45 engine events -> stores (no React, no DOM); connection events + poll
 │       ├── engineEvents/         #   the rest, one registrar per subject
 │       │   ├── context.ts        #   store aliases + the hooks routing cannot do itself
 │       │   ├── survey.ts         #   APs, GPS, GPR, WPS, survey stop/error/simulation
@@ -87,12 +91,15 @@ LOCKON-EWAC/
 │       ├── database.ts           # SQLite helper (getDb, query, execute, executeTransaction)
 │       ├── wardrivingDB.ts       # Mission & AP persistence
 │       ├── intrusionDB.ts        # Scan session & host persistence
+│       ├── joinNetwork.ts        # Joining a network to audit: the engine's rules, mirrored for the drawer
+│       ├── sweepScope.ts         # Per-subnet scope readings the live notices and the report share
 │       ├── reportDB.ts           # Intel report CRUD + export stamping
 │       ├── findingsDB.ts         # Findings and retest baselines
 │       ├── coverageDB.ts         # Survey coverage, frozen into the archive
 │       ├── benchmarkDB.ts        # Antenna benchmark records
 │       ├── riskEngine.ts         # The one rule set behind every severity
 │       ├── localization.ts       # The AP position estimators
+│       ├── estimateFields.ts     # The AP fields an estimate fills, for the live and the replayed path
 │       ├── severityStyle.ts      # One colour per severity: screen and print
 │       ├── signalStyle.ts        # One set of RSSI bands (reception, never risk)
 │       ├── keyManagement.ts      # Personal / Enterprise / transition, from auth_type
@@ -100,6 +107,7 @@ LOCKON-EWAC/
 │       ├── numbers.ts            # Numeric reads that refuse to invent a measurement
 │       ├── cidr.ts               # Which range an address is in; not three octets of text
 │       ├── csv.ts                # RFC 4180 cells, neutralised against formula injection
+│       ├── time.ts               # Database timestamps read as UTC; printed Gregorian, 24-hour
 │       ├── constants.ts          # App and map constants (no thresholds; see the note in it)
 │       ├── cspReporter.ts        # Names a Content-Security-Policy violation
 │       ├── html.ts               # Escaping between an SSID and a map popup
@@ -109,7 +117,10 @@ LOCKON-EWAC/
 │       ├── map/
 │       │   ├── surveyLayers.ts   # The layers both maps draw, defined once
 │       │   ├── basemapFallback.ts # What both maps do when the basemap does not arrive
-│       │   └── popups.ts         # The access point popups both maps open
+│       │   ├── popups.ts         # The access point popups both maps open
+│       │   ├── mapFilter.ts      # MAP FILTER: which access points each button keeps, and how many
+│       │   ├── spread.ts         # SPREAD: an unlocated group fanned out in screen pixels
+│       │   └── featureDiff.ts    # Send a GeoJSON source only what changed
 │       ├── position.ts           # A position, what it is worth, and how to draw it
 │       ├── apRisk.ts             # Between a stored record and the one risk rule set
 │       └── report/
@@ -121,11 +132,15 @@ LOCKON-EWAC/
 │           ├── thaiFont.ts       # Thai in the PDF: Sarabun, switched in per line
 │           ├── surveyMap.ts      # The drive and its access points, rendered offscreen
 │           ├── kmz.ts            # A zip writer, so an exported map carries its own pins
+│           ├── keyFindings.ts    # The KEY CRITICAL FINDINGS box on the executive summary
+│           ├── surveyTracks.ts   # One GPS track per archive, broken at dropouts
+│           ├── sweepArchive.ts   # The records SAVE INTEL and EXPORT NODE REPORT write
 │           ├── sections/         # All 14 document sections, one module each
 │           └── exports/          # CSV, KML, GeoJSON: archive in, document text out
 ├── engine/                       # Python Backend (Sidecar)
 │   ├── scanner/
 │   │   ├── wifi.py               # 802.11 WiFi scanning (PyWiFi + EMA)
+│   │   ├── wlan_join.py          # Joins a network to audit under a temporary LOCKON-AUDIT- profile
 │   │   ├── oui.py                # OUI Vendor Lookup (35k+ manufacturers)
 │   │   ├── lan.py                # LAN sweep: run_scan, scan_host, what was and was not asked
 │   │   ├── lan_discovery.py      #   UDP sweep, ARP read, alive filter, SSDP/NetBIOS/mDNS
@@ -159,6 +174,9 @@ LOCKON-EWAC/
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop, GPR, WPS
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
 │   ├── tests/                    # 38 files, 827 tests; no third-party packages needed
+│   ├── models/                   # Pydantic data models
+│   ├── main.py                   # Sidecar entry point: logging, stdio encoding, the IPC loop
+│   ├── rf.py                     # Frequency and channel maths, shared by the scanner and the benchmark
 │   ├── capability.py             # What this hardware can actually do
 │   ├── cve_feed.py               # CVE snapshot: CPE-matched NVD pull, merged over the seed
 │   ├── build_stamp.py            # Which build this is: git describe, build time, dependency versions
@@ -172,12 +190,13 @@ LOCKON-EWAC/
 │   ├── binaries/                 # Compiled Python sidecar - rebuild after engine changes
 │   │   └── ewac-engine/          # One directory: the exe plus _internal/ (must stay siblings)
 │   ├── src/
+│   │   ├── main.rs               # Entry point; calls lib.rs
 │   │   ├── lib.rs                # Plugins, migrations, commands, navigation guard
 │   │   ├── engine.rs             # Starts, feeds and stops the engine; the renderer cannot spawn
 │   │   ├── db.rs                 # db_transaction: a batch of statements in one transaction
 │   │   ├── sql_guard.rs          # SQLite authorizer: the page's SQL cannot ATTACH or VACUUM INTO a file
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
-│   ├── migrations/               # SQLite database schemas (20), pinned to LF by .gitattributes
+│   ├── migrations/               # SQLite database schemas (22), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
 ├── tests/                        # 27 frontend suites (759 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
@@ -197,6 +216,8 @@ LOCKON-EWAC/
 │   ├── check-severity-classes.mjs # Every severity/signal class has a rule in the built CSS
 │   ├── check-sidecar-resources.mjs # Starts the frozen engine; the bundle is what was built
 │   ├── check-migration-eol.mjs   # Migrations are LF and registered; a CRLF one breaks startup
+│   ├── check-installer.mjs       # The Inno installer ships what tauri.conf.json bundles
+│   ├── check-card-icons.mjs      # Every Settings card heading carries an icon
 │   ├── check-risk-claims.mjs     # Only the rule set decides how bad something is
 │   ├── check-map-parity.mjs      # The two maps draw the same things the same way
 │   ├── check-no-glow.mjs         # No zero-offset shadows; offset ones are depth
@@ -209,6 +230,7 @@ LOCKON-EWAC/
 │   ├── refresh-fonts.mjs         # Re-fetches the self-hosted woff2 (needs a network)
 │   ├── fetch-basemap-glyphs.mjs  # Map label glyphs; fontstacks read from the theme
 │   ├── make-kml-icons.py         # Draws the two placemark pins, so none are borrowed
+│   ├── pin-python-hashes.mjs     # Adds PyPI's SHA-256 digests to the engine's lock files
 │   └── migrate-legacy-db.mjs     # Carries data forward from the older schema line
 └── public/                       # Served as-is at the web root
     ├── brand/                    # The LOCKON logo (sidebar, About, favicon)
@@ -252,10 +274,12 @@ track until it has passed all four.
      ✅ VALID POSITION
      ├─▶ Stamp on AP (scan loop)
      │
-     └─▶ ┌──────────────────────┐   moved < GPS_STEP_M (5 m)
+     └─▶ ┌──────────────────────┐   moved < gpsStepFloorM(hdop):
+         │                      │   GPS_STEP_M (5 m), or 5 m × HDOP
          │ Stage 3: is this a   │────── YES ──▶ ⏸ NOT RECORDED
          │ step, or scatter?    │              (stationary jitter)
-         │ (engineRouter.ts)    │
+         │ (engineEvents/       │
+         │  survey.ts)          │
          └────────┬─────────────┘
                   │ NO — real travel
                   ▼
@@ -285,17 +309,17 @@ them. See [§4d of the location methods encyclopedia](AP_LOCATION_METHODS.md).
 |---|---|---|
 | **Core** | [Tauri](https://tauri.app/) (Rust) | v2.0 |
 | **Frontend** | [React](https://react.dev/) | v19.1 |
-| **Build** | [Vite](https://vite.dev/) | v7.0 |
+| **Build** | [Vite](https://vite.dev/) | v8.4 |
 | **Styling** | [Tailwind CSS](https://tailwindcss.com/) | v4.2 |
 | **State** | [Zustand](https://zustand.docs.pmnd.rs/) | v5.0 |
-| **Animation** | [Framer Motion](https://motion.dev/) | v12.x |
-| **Maps** | [MapLibre GL JS](https://maplibre.org/) | v5.23 |
+| **Animation** | [Framer Motion](https://motion.dev/) | v15.0 |
+| **Maps** | [MapLibre GL JS](https://maplibre.org/) | v6.20 |
 | **Routing** | [React Router](https://reactrouter.com/) | v7.14 |
 | **Engine** | [Python](https://python.org/) (PyInstaller sidecar) | 3.13 |
 | **Machine Learning**| [scikit-learn](https://scikit-learn.org/) + [numpy](https://numpy.org/) + [scipy](https://scipy.org/) | `>=1.3.0` / `>=1.24.0` / `>=1.10.0` (see `engine/requirements.txt`) |
 | **WiFi** | [PyWiFi](https://github.com/awkman/pywifi) | v1.1 |
-| **Packets** | [Scapy](https://scapy.net/) | v2.7 |
+| **Packets** | [Scapy](https://scapy.net/) | v2.5 |
 | **GPS** | [PyNMEA2](https://github.com/Knio/pynmea2) + [PySerial](https://github.com/pyserial/pyserial) | v1.19 / v3.5 |
 | **SSH** | [Paramiko](https://www.paramiko.org/) | v3.0 |
 | **Database** | SQLite (via [Tauri SQL Plugin](https://v2.tauri.app/plugin/sql/)) | WAL mode |
-| **TypeScript** | [TypeScript](https://www.typescriptlang.org/) | v5.8 |
+| **TypeScript** | [TypeScript](https://www.typescriptlang.org/) | v7.0 |
