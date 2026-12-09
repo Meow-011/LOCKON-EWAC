@@ -723,6 +723,29 @@ def test_known_packaging_tags_are_recognised_and_nothing_else_is():
     assert distro_packager("") is None and distro_packager(None) is None
 
 
+def test_no_finding_carries_exploit_instructions():
+    """An audit report states the flaw and its risk, not how to use it.
+
+    Findings used to carry an `exploit` block -- a Metasploit module and a
+    copy-ready attack command per CVE -- which the UI offered to copy to the
+    clipboard with the target's address filled in.
+    """
+    from scanner import cve_db
+    assert not hasattr(cve_db, "EXPLOIT_SUGGESTIONS")
+    assert not hasattr(cve_db, "lookup_exploits")
+    with seed_only():
+        seen = 0
+        for svc, table in active_matrix().items():
+            for key in table:
+                for hit in lookup_cves(svc, key, banner="Apache/2.4.41 (Ubuntu)"):
+                    assert "exploit" not in hit, (svc, key, hit)
+                    seen += 1
+        assert seen > 0
+    for port in (445, 3389):
+        for hit in cve_db.infer_os_cves("Windows 6.1 build 7601", port):
+            assert "exploit" not in hit, hit
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]
