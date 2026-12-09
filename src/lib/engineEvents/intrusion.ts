@@ -15,10 +15,39 @@ import { useAuditResultsStore } from '../../stores/auditResultsStore';
 import type { EngineMessage } from '../../types/engine';
 import type { RouterContext } from './context';
 
+/**
+ * Whether an engine event belongs to a sweep other than the current one.
+ *
+ * The page sends its session id with `start_intrusion` and the engine echoes it
+ * on every event of that run. Without it, a DEEP sweep that was stopped and
+ * followed by a RE-SCAN of another subnet kept delivering hosts from workers
+ * still finishing their probes, and they were added to the new sweep, saved
+ * under its session and archived by SAVE INTEL as site B's. A late
+ * `intrusion_complete` from the old run also ended the new one.
+ *
+ * An event without a session id is accepted: the engine sends none for errors
+ * outside a run, and an older engine sends none at all.
+ */
+export function fromAnotherSweep(msg: EngineMessage): boolean {
+  const sid = (msg.data as any)?.session_id;
+  if (typeof sid !== 'string' || !sid) return false;
+  return sid !== useIntrusionStore.getState().currentSessionId;
+}
+
 export function registerIntrusionEvents(ctx: RouterContext): () => void {
   const { stopIntrusion, setProgress, addHost, showEngineToast } = ctx;
 
-  const unsubIntrusionProgress = engineIPC.on('intrusion_progress', (msg) => {
+  /** `engineIPC.on` for an event of one sweep: another sweep's is dropped. */
+  const onSweep = (event: Parameters<typeof engineIPC.on>[0], handler: (msg: EngineMessage) => void) =>
+    engineIPC.on(event, (msg: EngineMessage) => {
+      if (fromAnotherSweep(msg)) {
+        console.info(`[Intrusion] ${event} from an earlier sweep ignored`);
+        return;
+      }
+      handler(msg);
+    });
+
+  const unsubIntrusionProgress = onSweep('intrusion_progress', (msg) => {
     const { progress, scanned, total } = msg.data as any;
     setProgress(progress, scanned, total);
   });
@@ -30,7 +59,7 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
    * the first event that actually tells us what is being swept, so the session
    * row and the target subnet are established here.
    */
-  const unsubIntrusionSubnets = engineIPC.on('intrusion_subnets_found', (msg) => {
+  const unsubIntrusionSubnets = onSweep('intrusion_subnets_found', (msg) => {
     const foundSubnets: string[] = (msg.data as any).subnets || [];
     const store = useIntrusionStore.getState();
     store.setSubnets(foundSubnets);
@@ -65,7 +94,7 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
    * exactly the same as one that probed all of them, in the UI and in the
    * report, so a false negative was indistinguishable from a clean result.
    */
-  const unsubIntrusionScope = engineIPC.on('intrusion_scope', (msg) => {
+  const unsubIntrusionScope = onSweep('intrusion_scope', (msg) => {
     const d = msg.data as any;
     if (!d?.subnet) return;
     const inRange = Number(d.addresses_in_range) || 0;
@@ -120,7 +149,7 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
    * silently discarded. On a retest that is exactly the signal that matters:
    * a host that is gone may be the thing that was remediated.
    */
-  const unsubIntrusionDiff = engineIPC.on('intrusion_diff', (msg) => {
+  const unsubIntrusionDiff = onSweep('intrusion_diff', (msg) => {
     const data = msg.data as any;
 
     /*
@@ -155,7 +184,7 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
     }
   });
 
-  const unsubIntrusionHost = engineIPC.on('intrusion_host_found', (msg) => {
+  const unsubIntrusionHost = onSweep('intrusion_host_found', (msg) => {
     const hostData = msg.data as any;
     addHost(hostData);
     // Auto-persist to SQLite
@@ -282,7 +311,7 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
   const unsubVlan = engineIPC.on('vlan_scan_completed', (msg) => results().recordVlan(msg.data));
   const unsubTrace = engineIPC.on('traceroute_completed', (msg) => results().recordTrace(msg.data));
 
-  const unsubIntrusionComplete = engineIPC.on('intrusion_complete', () => {
+  const unsubIntrusionComplete = onSweep('intrusion_complete', () => {
     const sessionId = useIntrusionStore.getState().currentSessionId;
     const hostCount = Object.keys(useIntrusionStore.getState().hosts).length;
     if (sessionId) {
@@ -291,7 +320,7 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
     stopIntrusion();
   });
 
-  const unsubIntrusionError = engineIPC.on('intrusion_error', (msg: EngineMessage) => {
+  const unsubIntrusionError = onSweep('intrusion_error', (msg: EngineMessage) => {
     const data = msg.data as { message: string };
     showEngineToast(`INTRUSION: ${data.message}`, 'error');
     useIntrusionStore.getState().stopIntrusion();
