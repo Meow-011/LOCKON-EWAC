@@ -187,8 +187,21 @@ export function useInspections(notify: Notify) {
     });
     const unsubVlanDone = engineIPC.on('vlan_scan_completed', (msg) => {
       setVlanProgress(null);
+      /*
+        A check whose worker failed still ends here, carrying `error` and
+        nothing analysed (the engine used to die silently and leave this
+        spinning). Shown as the failure it is: "0 subnet(s)" would read as
+        a result, and a network nobody analysed is not a flat one.
+      */
+      const d = msg.data as any;
+      if (d?.error && !Number(d?.subnets_analyzed)) {
+        setVlanReport(null);
+        setVlanError(`The segmentation check failed — ${String(d.error)}. Nothing was analysed.`);
+        setVlanState('DONE');
+        return;
+      }
       setVlanError(null);
-      setVlanReport(msg.data as any);
+      setVlanReport(d);
       setVlanState('DONE');
     });
 

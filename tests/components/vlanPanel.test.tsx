@@ -334,3 +334,15 @@ describe('a result that survives the page closing', () => {
     expect((await screen.findByTestId('sweep-interrupted')).textContent).toMatch(/cut short by a reload/);
   });
 });
+
+describe('a check whose worker failed', () => {
+  test('says it could not be analysed, not "0 subnet(s)"', async () => {
+    // The engine used to die silently and leave the panel spinning; it now
+    // ends with a completion that carries the error.
+    renderPage();
+    await analyse({ subnets_analyzed: 0, vlan_map: [], error: 'boom',
+      findings: [{ type: 'error', severity: 'INFO', message: 'boom' }] });
+    expect(await screen.findByText(/could not be analysed/i)).toBeTruthy();
+    expect(screen.queryByText(/0 subnet\(s\)/)).toBeNull();
+  });
+});
