@@ -160,6 +160,64 @@ describe('starting a sweep', () => {
     await openHost(WEB);
     expect(screen.queryByText(/Exposed admin panel/)).toBeNull();
   });
+
+  /*
+    The reset nulled the reports and the owners but left every panel's state
+    where it was. With no owner recorded, every host "owned" the previous
+    sweep's SUCCESS: a host nobody had inspected read "Every check ran, and none
+    of them raised anything", "NO FINDING FROM THE CHECKS THAT RAN" and SCAN
+    COMPLETED, with the old segmentation table and an empty route trace above it.
+  */
+  test('a new sweep shows no inspection as having run on any host', async () => {
+    const TLS = '10.0.0.43';
+    useIntrusionStore.setState({
+      hosts: { [TLS]: host(TLS, [[443, 'https']]), [SMB]: host(SMB, [[445, 'smb']]) },
+    });
+    renderPage();
+    await openHost(TLS);
+    await openActions();
+    await userEvent.click(screen.getByRole('button', { name: /TLS \/ CERTIFICATE INSPECTION/i }));
+    emit('deep_ssl_scan_completed', { target: TLS, port: 443, cn: 'old.example', findings: [], inconclusive: [] });
+    emit('vuln_scan_completed', { target: TLS, findings: [], ports_examined: [443] });
+    await userEvent.click(screen.getByRole('button', { name: /^TRACE ROUTE$/i }));
+    emit('traceroute_completed', { target: TLS, ok: true, analysis: [] });
+    emit('vlan_scan_completed', { subnets_analyzed: 1, vlan_map: [], findings: [] });
+    expect(await screen.findByText(/Every check ran/)).toBeTruthy();
+    expect(screen.getByText(/NO FINDING FROM THE CHECKS THAT RAN/)).toBeTruthy();
+
+    // A new sweep, of the same network.
+    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+    await userEvent.click(screen.getByRole('button', { name: /START SWEEP/i }));
+    useIntrusionStore.setState({
+      isActive: false,
+      hosts: { [TLS]: host(TLS, [[443, 'https']]), [SMB]: host(SMB, [[445, 'smb']]) },
+    });
+
+    for (const ip of [TLS, SMB]) {
+      // The drawer is still open on the old host; the card is the one in the grid.
+      const card = [...document.querySelectorAll('.grid')]
+        .flatMap(g => within(g as HTMLElement).queryAllByText(ip))[0];
+      let node: HTMLElement | null = card ?? null;
+      let analyze: HTMLButtonElement | undefined;
+      while (node && !analyze) {
+        analyze = [...node.querySelectorAll('button')]
+          .find(b => /analyze node/i.test(b.textContent ?? '')) as HTMLButtonElement | undefined;
+        node = node.parentElement;
+      }
+      await userEvent.click(analyze!);
+      await waitFor(() => expect(screen.getAllByText(ip).length).toBeGreaterThan(1));
+      expect(screen.queryByText(/Every check ran/)).toBeNull();
+      expect(screen.queryByText(/NO FINDING FROM THE CHECKS THAT RAN/)).toBeNull();
+      expect(screen.queryByText(/SCAN COMPLETED/)).toBeNull();
+      expect(screen.queryByText(/ROUTE TRACE/)).toBeNull();
+      expect(screen.getByRole('button', { name: /ANALYZE VULNERABILITIES/i })).toBeTruthy();
+      expect(screen.getByRole('button', { name: /^TRACE ROUTE$/i })).toBeTruthy();
+      if (ip === TLS) {
+        expect(screen.getByRole('button', { name: /TLS \/ CERTIFICATE INSPECTION/i })).toBeTruthy();
+      }
+    }
+    expect(screen.getByRole('button', { name: /ANALYSE NETWORK SEGMENTATION/i })).toBeTruthy();
+  });
 });
 
 describe('the web exposure check', () => {

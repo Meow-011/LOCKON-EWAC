@@ -210,10 +210,13 @@ describe('every deep-scan listener records an owner', () => {
     expect(beforeStart).toBeLessThan(startCall);
   });
 
-  test('an unknown owner does not withhold a result', () => {
-    // `ownsResult` returns true when no owner was recorded. A result from an engine that
-    // sent no subject, or from a build before this existed, is shown rather than hidden:
-    // withholding a real finding is the worse of the two failures.
-    expect(hook).toContain('if (!owner || !ip) return true;');
+  test('a result with no owner belongs to no host', () => {
+    // `ownsResult` used to return true when no owner was recorded, so a result from an
+    // engine that sent no subject would still be shown. Every command now claims its
+    // owner when it starts, so the only ownerless finished state left was the one a new
+    // sweep's reset left behind -- and returning true put it under every host on the
+    // network. The behaviour is driven end to end in lanAudit.test.tsx ("a new sweep
+    // shows no inspection as having run on any host"); this pins the gate itself.
+    expect(hook).toContain('if (!owner || !ip) return false;');
   });
 });
