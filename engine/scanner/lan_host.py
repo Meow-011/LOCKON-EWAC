@@ -157,6 +157,42 @@ def parse_ipconfig_ipv4(text):
     return found
 
 
+#: A MAC as `ipconfig /all` prints it, alone at the end of its line. By shape,
+#: not by the "Physical Address" label, which is translated. Anchored to the
+#: line end so a DHCPv6 DUID, which is longer, cannot match its first six octets.
+_IPCONFIG_MAC = re.compile(r':\s*([0-9A-Fa-f]{2}(?:-[0-9A-Fa-f]{2}){5})\s*$', re.MULTILINE)
+
+
+def local_mac_from_ipconfig_all(text, ip):
+    """
+    The MAC of the adapter that holds `ip`, from `ipconfig /all`, or None.
+
+    This looked for `ip in section`, a substring of the whole adapter block:
+    10.1.1.2 matched an adapter on 10.1.1.25, or one whose gateway or DNS
+    server was 10.1.1.2, and this machine's own address was given that
+    adapter's MAC. Labels are translated, so the adapter's own address is
+    found by position as `parse_ipconfig_ipv4` finds it: the address line
+    directly followed by a subnet mask. Gateways and DNS servers have none.
+    Failing that, the address as a whole token anywhere in a block.
+    """
+    sections = re.split(r'\r?\n(?=\S)', text or "")
+
+    def mac_of(section):
+        m = _IPCONFIG_MAC.search(section)
+        return m.group(1).replace('-', ':').lower() if m else None
+
+    for section in sections:
+        if any(address == ip for address, _prefix in parse_ipconfig_ipv4(section)):
+            return mac_of(section)
+    token = re.compile(r"(?<![\d.])" + re.escape(ip) + r"(?![\d.])")
+    for section in sections:
+        if token.search(section):
+            mac = mac_of(section)
+            if mac:
+                return mac
+    return None
+
+
 def sweep_network(ip, prefix):
     """The CIDR a sweep covers for `ip` on a `/prefix` network, and the real
     network when that had to be narrowed (else None)."""
@@ -451,16 +487,7 @@ class HostIdentityMixin:
             if platform.system().lower() == "windows":
                 kwargs = {"creationflags": 0x08000000}
                 result = subprocess.run([system_tool("ipconfig"), "/all"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, **kwargs)
-                # Split by adapter sections (lines that start with non-whitespace character)
-                sections = re.split(r'\r?\n(?=\S)', result.stdout)
-                for section in sections:
-                    if ip in section:
-                        # By shape, not by the "Physical Address" label, which is
-                        # translated. Anchored to the line end so a DHCPv6 DUID,
-                        # which is longer, cannot match its first six octets.
-                        mac_match = re.search(r':\s*([0-9A-Fa-f]{2}(?:-[0-9A-Fa-f]{2}){5})\s*$', section, re.MULTILINE)
-                        if mac_match:
-                            return mac_match.group(1).replace('-', ':').lower()
+                return local_mac_from_ipconfig_all(result.stdout, ip)
             else:
                 import uuid
                 mac_int = uuid.getnode()

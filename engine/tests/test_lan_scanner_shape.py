@@ -76,6 +76,74 @@ def test_the_server_header_outranks_the_page_title():
     assert s.determine_os([dict(iis, banner="Pilot Console")]) == "Windows Server"
 
 
+# `ipconfig /all` with two adapters. The first has 10.1.1.25 as its address and
+# 10.1.1.2 as gateway and DNS server; the second actually holds 10.1.1.2.
+IPCONFIG_ALL = """
+Windows IP Configuration
+
+   Host Name . . . . . . . . . . . . : LAB-PC
+
+Ethernet adapter Ethernet:
+
+   Connection-specific DNS Suffix  . :
+   Physical Address. . . . . . . . . : AA-AA-AA-AA-AA-01
+   DHCP Enabled. . . . . . . . . . . : Yes
+   IPv4 Address. . . . . . . . . . . : 10.1.1.25(Preferred)
+   Subnet Mask . . . . . . . . . . . : 255.255.255.0
+   Default Gateway . . . . . . . . . : 10.1.1.2
+   DHCP Server . . . . . . . . . . . : 10.1.1.2
+   DNS Servers . . . . . . . . . . . : 10.1.1.2
+
+Wireless LAN adapter Wi-Fi:
+
+   Physical Address. . . . . . . . . : BB-BB-BB-BB-BB-02
+   IPv4 Address. . . . . . . . . . . : 10.1.1.2(Preferred)
+   Subnet Mask . . . . . . . . . . . : 255.255.255.0
+   Default Gateway . . . . . . . . . : 10.1.1.1
+"""
+
+# The same in German: every label translated, the shape unchanged.
+IPCONFIG_ALL_DE = """
+Ethernet-Adapter Ethernet:
+
+   Physische Adresse . . . . . . . . : AA-AA-AA-AA-AA-01
+   IPv4-Adresse  . . . . . . . . . . : 10.1.1.25(Bevorzugt)
+   Subnetzmaske  . . . . . . . . . . : 255.255.255.0
+   Standardgateway . . . . . . . . . : 10.1.1.2
+   DNS-Server  . . . . . . . . . . . : 10.1.1.2
+
+Drahtlos-LAN-Adapter WLAN:
+
+   Physische Adresse . . . . . . . . : BB-BB-BB-BB-BB-02
+   IPv4-Adresse  . . . . . . . . . . : 10.1.1.2(Bevorzugt)
+   Subnetzmaske  . . . . . . . . . . : 255.255.255.0
+"""
+
+
+def test_this_machines_mac_is_the_adapter_that_holds_the_address():
+    """`ip in section` matched 10.1.1.2 inside 10.1.1.25, and on the gateway and
+    DNS lines, so the address got the first adapter's MAC."""
+    from scanner.lan_host import local_mac_from_ipconfig_all
+    for text in (IPCONFIG_ALL, IPCONFIG_ALL_DE):
+        assert local_mac_from_ipconfig_all(text, "10.1.1.2") == "bb:bb:bb:bb:bb:02"
+        assert local_mac_from_ipconfig_all(text, "10.1.1.25") == "aa:aa:aa:aa:aa:01"
+        assert local_mac_from_ipconfig_all(text, "10.1.1.3") is None
+
+
+def test_the_scanner_looks_up_its_own_mac_by_whole_address():
+    import platform
+    import types
+    from scanner import lan_host
+    if platform.system().lower() != "windows":
+        return
+    saved = lan_host.subprocess.run
+    lan_host.subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout=IPCONFIG_ALL)
+    try:
+        assert _scanner()._get_local_mac_for_ip("10.1.1.2") == "bb:bb:bb:bb:bb:02"
+    finally:
+        lan_host.subprocess.run = saved
+
+
 def test_the_ttl_hint_is_a_coarse_family_and_nothing_without_a_ttl():
     s = _scanner()
     got = [s.ttl_to_os_hint(t) for t in (None, 64, 128, 255)]
