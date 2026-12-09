@@ -206,8 +206,11 @@ class ServiceProbeMixin:
                     else:
                         banner = resp.split('\r\n')[0] # Fallback to HTTP status/server line
                 elif port in [443, 8443, 9443, 5986, 6443]:
-                    import ssl
-                    context = ssl._create_unverified_context()
+                    # Permissive, so a legacy appliance's Server header -- and the
+                    # CVEs it names -- is read rather than lost to a handshake
+                    # Python's default cipher list would refuse.
+                    from scanner.lan_http import audit_tls_context
+                    context = audit_tls_context()
                     s_ssl = None
                     raw_ssl = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                     try:

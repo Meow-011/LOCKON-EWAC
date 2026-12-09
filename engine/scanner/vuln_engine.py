@@ -369,15 +369,13 @@ class VulnEngine:
         protocol = "https" if port in HTTPS_PORTS else "http"
         
         try:
-            import ssl
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            
-            req = urllib.request.Request(f"{protocol}://{ip}:{port}/", headers={'User-Agent': 'Mozilla/5.0'})
             # Not through the system proxy, whose own Server header would be
-            # reported as this host's (see scanner/lan_http.py).
+            # reported as this host's, and with a context that can complete a
+            # legacy appliance's handshake (see scanner/lan_http.py).
             from scanner import lan_http
+            ctx = lan_http.audit_tls_context()
+
+            req = urllib.request.Request(f"{protocol}://{ip}:{port}/", headers={'User-Agent': 'Mozilla/5.0'})
             with lan_http.urlopen(req, timeout=3, context=ctx) as response:
                 headers = dict(response.headers)
                 

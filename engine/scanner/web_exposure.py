@@ -25,7 +25,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-import ssl
 import threading
 import time
 import urllib.error
@@ -361,11 +360,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _insecure_context():
-    # The servers checked are internal appliances with self-signed certificates.
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    return ctx
+    # The servers checked are internal appliances with self-signed certificates,
+    # and often old ones whose suites Python's default client list refuses.
+    from scanner import lan_http
+    return lan_http.audit_tls_context()
 
 
 def _open(url: str, timeout: float, context):

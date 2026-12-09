@@ -444,6 +444,10 @@ def _check_with_unparseable_cert(version="TLSv1", cipher=("AES256-SHA", "TLSv1",
             self.check_hostname = False
             self.verify_mode = None
             self.minimum_version = None
+            self.options = 0
+
+        def set_ciphers(self, spec):
+            pass
 
         def load_default_certs(self):
             pass
@@ -626,6 +630,203 @@ def test_a_certificate_that_starts_in_the_future_is_not_yet_valid():
     info = _serve_and_check(_utc(days=5), _utc(days=400))
     assert info["not_yet_valid"] is True, info
     assert info["expired"] is False, info
+
+
+# -- A legacy appliance: TLS 1.2, RSA key exchange and CBC-SHA only ------------
+#
+# Python's default client list on OpenSSL 3 offers ECDHE/DHE key exchange only and
+# no SHA-1 suites, so every TLS read of such a device failed its handshake: the
+# certificate went unassessed and the Server header, with the CVEs it names, was
+# never read. The oldest devices on a network were exactly the ones skipped.
+
+_LEGACY_CIPHERS = "AES128-SHA:AES256-SHA"
+_LEGACY_RESPONSE = (b"HTTP/1.0 200 OK\r\nServer: Apache/2.4.49 (Unix)\r\n"
+                    b"Content-Type: text/html\r\n\r\n<title>printer</title>")
+
+
+class _LegacyTlsServer:
+    """
+    A TLS 1.2 server on 127.0.0.1 offering only `ciphers`, with an expired
+    self-signed RSA certificate, answering every connection with one HTTP reply.
+    """
+
+    def __init__(self, ciphers=_LEGACY_CIPHERS, response=_LEGACY_RESPONSE):
+        import socket
+        import ssl
+        import tempfile
+        import threading
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "printer.lan")])
+        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+                .public_key(key.public_key()).serial_number(1)
+                .not_valid_before(_utc(days=-800)).not_valid_after(_utc(days=-30))
+                .sign(key, hashes.SHA256()))
+        self._dir = tempfile.TemporaryDirectory()
+        certfile = os.path.join(self._dir.name, "c.pem")
+        keyfile = os.path.join(self._dir.name, "k.pem")
+        with open(certfile, "wb") as f:
+            f.write(cert.public_bytes(serialization.Encoding.PEM))
+        with open(keyfile, "wb") as f:
+            f.write(key.private_bytes(serialization.Encoding.PEM,
+                                      serialization.PrivateFormat.TraditionalOpenSSL,
+                                      serialization.NoEncryption()))
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(certfile, keyfile)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+        ctx.set_ciphers(ciphers + ":@SECLEVEL=0")
+        self._ctx, self._response = ctx, response
+        self._listener = socket.socket()
+        self._listener.bind(("127.0.0.1", 0))
+        self._listener.listen(50)
+        self.port = self._listener.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        import threading
+        while True:
+            try:
+                conn, _ = self._listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn):
+        try:
+            tls = self._ctx.wrap_socket(conn, server_side=True)
+            tls.settimeout(2)
+            try:
+                tls.recv(4096)
+            except OSError:
+                pass
+            tls.sendall(self._response)
+            tls.close()
+        except Exception:
+            conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self._listener.close()
+        self._dir.cleanup()
+        return False
+
+
+def test_a_legacy_servers_certificate_is_read():
+    with _LegacyTlsServer() as server:
+        info = ssl_check.check_certificate("127.0.0.1", server.port, timeout=5)
+    assert info["protocol"] == "TLSv1.2", info["findings"]
+    assert info["expired"] is True, info["findings"]
+    assert info["self_signed"] is True, info["findings"]
+
+
+def test_a_legacy_servers_deep_scan_assesses_the_certificate():
+    with _LegacyTlsServer() as server:
+        report = ssl_check.deep_ssl_scan("127.0.0.1", server.port, timeout=5)
+    assert "Certificate EXPIRED" in _findings_text(report), report["findings"]
+    assert not any(i["check"] == "certificate" for i in report["inconclusive"]), report["inconclusive"]
+    # The server answered, without the header: a measurement, not a failure.
+    assert report["hsts"]["enabled"] is False, report["hsts"]
+
+
+def test_a_legacy_servers_server_header_is_read_by_the_header_check():
+    from scanner import web_exposure
+    from scanner.vuln_engine import VulnEngine
+    with _LegacyTlsServer() as server:
+        saved = set(web_exposure.HTTPS_PORTS)
+        web_exposure.HTTPS_PORTS.add(server.port)
+        try:
+            findings = VulnEngine(lambda *a, **k: None).check_server_headers("127.0.0.1", server.port)
+        finally:
+            web_exposure.HTTPS_PORTS.clear()
+            web_exposure.HTTPS_PORTS.update(saved)
+    assert any(f.get("code") == "http_server_version" for f in findings), findings
+
+
+def test_a_legacy_server_is_reachable_by_the_web_exposure_check():
+    from scanner import web_exposure
+    with _LegacyTlsServer() as server:
+        with web_exposure._open(f"https://127.0.0.1:{server.port}/", 5,
+                                web_exposure._insecure_context()) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("Server", "").startswith("Apache/2.4.49")
+
+
+def test_a_legacy_servers_banner_is_read_by_the_sweep():
+    """The sweep's HTTPS banner grab, which is where Server-header CVEs come from."""
+    import socket
+    import threading
+    from scanner.lan import LANScanner
+
+    class _IPC:
+        def emit(self, *a, **k):
+            pass
+
+    with _LegacyTlsServer() as server:
+        # scan_port only takes the TLS branch for the fixed HTTPS ports, so 443 is
+        # pointed at the test server for the duration.
+        real_connect_ex, real_connect = socket.socket.connect_ex, socket.socket.connect
+
+        def connect_ex(self, addr):
+            return real_connect_ex(self, (addr[0], server.port) if addr[1] == 443 else addr)
+
+        def connect(self, addr):
+            return real_connect(self, (addr[0], server.port) if addr[1] == 443 else addr)
+
+        socket.socket.connect_ex, socket.socket.connect = connect_ex, connect
+        try:
+            lan = LANScanner(_IPC())
+            lan.timeout = 5
+            ports = []
+            lan.scan_port("127.0.0.1", 443, ports, threading.Lock())
+        finally:
+            socket.socket.connect_ex, socket.socket.connect = real_connect_ex, real_connect
+    [entry] = ports
+    assert entry.get("server_header", "").startswith("Apache/2.4.49"), entry
+    assert entry.get("cves"), entry
+
+
+def test_an_unread_certificate_is_named_as_not_assessed():
+    report = _stub_deep(cert={"findings": [{"severity": "HIGH", "finding": "SSL Error: handshake failure"}],
+                              "expires": None})
+    entries = [i for i in report["inconclusive"] if i["check"] == "certificate"]
+    assert entries and "handshake failure" in entries[0]["reason"], report["inconclusive"]
+
+
+def test_a_weak_family_the_server_accepts_is_found():
+    # NULL-SHA256 is offerable on OpenSSL 3; the server accepts only it. The
+    # negotiated-suite read alone could never see it, since the default list
+    # does not offer it.
+    with _LegacyTlsServer(ciphers="NULL-SHA256") as server:
+        audit = ssl_check.check_weak_ciphers("127.0.0.1", server.port, timeout=5)
+    assert "NULL" in audit["families_accepted"], audit
+    assert any(w["name"] == "NULL-SHA256" for w in audit["weak"]), audit
+
+
+def test_a_weak_family_this_client_cannot_offer_is_not_tested_rather_than_refused():
+    import ssl
+    unofferable = []
+    for family, spec in ssl_check.WEAK_CIPHER_FAMILIES:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        try:
+            ctx.set_ciphers(spec + ":@SECLEVEL=0")
+        except ssl.SSLError:
+            unofferable.append(family)
+    with _LegacyTlsServer() as server:
+        audit = ssl_check.check_weak_ciphers("127.0.0.1", server.port, timeout=5)
+    not_tested = {n["family"] for n in audit["families_not_tested"]}
+    for family in unofferable:
+        assert family in not_tested, (family, audit)
+        assert family not in audit["families_refused"], (family, audit)
+        assert family in audit["caveat"], audit["caveat"]
+    # And the ones it can offer, the legacy server refuses.
+    assert "NULL" in audit["families_refused"], audit
 
 
 def _main():
