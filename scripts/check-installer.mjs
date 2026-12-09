@@ -235,31 +235,48 @@ if (existsSync(BASEMAP_RS)) {
 */
 const SETUP = 'dist-installer/lockon-ewac-setup.exe';
 const installMd = existsSync('docs/INSTALL.md') ? readFileSync('docs/INSTALL.md', 'utf8') : '';
-const documentedSha = (installMd.match(/\|\s*SHA-256\s*\|\s*`([0-9a-f]{64})`/) || [])[1];
-const documentedSize = (() => {
-  const m = installMd.match(/\|\s*Size\s*\|\s*([\d,]+)\s*bytes/);
-  return m ? Number(m[1].replace(/,/g, '')) : null;
-})();
+/*
+  One row per release: `| v2.0.2 | 82,103,322 bytes (78.3 MiB) | \`<sha256>\` |`.
 
-let shaNote = 'no digest documented';
+  This read a two-row `| Size | ... |` / `| SHA-256 | ... |` table. INSTALL.md
+  became one row per release, nothing matched any more, and the check printed
+  "no digest documented" over four documented digests for three releases. A
+  table this cannot read is now a failure, and only the row for the version
+  being built is compared: the others describe installers that are not here.
+*/
+const digestRows = [...installMd.matchAll(
+  /^\|\s*v(\d+\.\d+\.\d+)\s*\|\s*([\d,]+)\s*bytes[^|]*\|\s*`([0-9a-f]{64})`\s*\|/gm)];
+if (/SHA-256/.test(installMd) && digestRows.length === 0) {
+  problems.push('docs/INSTALL.md has a SHA-256 table this check cannot read. '
+    + 'Expected rows like | v2.0.2 | 82,103,322 bytes (78.3 MiB) | `<sha256>` |');
+}
+const digestRow = digestRows.find(m => m[1] === defines.AppVersion);
+const documentedSha = digestRow ? digestRow[3] : undefined;
+const documentedSize = digestRow ? Number(digestRow[2].replace(/,/g, '')) : null;
+
+// The row is written after the release is built (it is the published file's
+// digest), so a version without one yet is reported, not failed.
+let shaNote = `no digest documented for v${defines.AppVersion} yet`;
 if (documentedSha || documentedSize !== null) {
   if (!existsSync(SETUP)) {
     shaNote = `digest NOT CHECKED (${SETUP} is not built here)`;
   } else {
     const bytes = readFileSync(SETUP);
     const actualSha = createHash('sha256').update(bytes).digest('hex');
-    if (documentedSize !== null && documentedSize !== bytes.length) {
-      problems.push(
-        `docs/INSTALL.md says the installer is ${documentedSize.toLocaleString()} bytes; `
-        + `${SETUP} is ${bytes.length.toLocaleString()}`);
-    }
-    if (documentedSha && documentedSha !== actualSha) {
-      problems.push(
-        `docs/INSTALL.md publishes a SHA-256 that is not this installer's. `
-        + `Documented ${documentedSha.slice(0, 16)}..., built ${actualSha.slice(0, 16)}... `
-        + '— rebuild the documentation or re-upload the release asset, but do not ship both.');
-    }
-    if (documentedSha === actualSha) shaNote = `digest matches ${SETUP}`;
+    /*
+      Reported, not failed. The row is the *published* file's digest and is
+      written after the release is built, so the only installer it can be
+      compared with here is a copy of that file. A local build of the same
+      version (a test build, or one from another machine; the build is not
+      byte-reproducible, see INSTALL.md) differs by construction, and failing
+      on it taught people to ignore this check. Saying which it is keeps the
+      check useful: verifying a downloaded release asset is what it is for.
+    */
+    shaNote = documentedSha === actualSha && documentedSize === bytes.length
+      ? `digest matches the published v${defines.AppVersion} (${SETUP})`
+      : `${SETUP} is NOT the published v${defines.AppVersion} installer `
+        + `(SHA-256 ${actualSha.slice(0, 16)}..., ${bytes.length.toLocaleString()} bytes; `
+        + `published ${documentedSha.slice(0, 16)}..., ${documentedSize.toLocaleString()} bytes)`;
   }
 }
 
