@@ -71,6 +71,7 @@ AppId={{1CA9D4FA-B76A-51E1-BCF7-253F95B08650}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
+AppCopyright=Copyright (C) 2026 LOCKON EWAC contributors. GPL-2.0-only.
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 OutputDir=..\dist-installer
