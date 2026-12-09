@@ -183,7 +183,8 @@ def _merge_matrix(seed, snapshot):
             curated = {e.get("cve") for e in existing}
             seen = set()
             for entry in entries or []:
-                claim = (entry.get("cve"), entry.get("fixed_in"), bool(entry.get("exact_version")))
+                claim = (entry.get("cve"), entry.get("fixed_in"), bool(entry.get("exact_version")),
+                         entry.get("affected_from"), bool(entry.get("affected_from_excluded")))
                 if entry.get("cve") in curated or claim in seen:
                     continue
                 existing.append(entry)
@@ -389,6 +390,24 @@ def _is_fixed(ver, fixed_in):
 _PORTABLE_SUFFIX = re.compile(r"p(\d+)")
 
 
+def _below_affected_range(ver, entry):
+    """True when `ver` is below the first release the entry affects.
+
+    `affected_from` is the lower bound of an NVD range (`cve_feed`), inclusive
+    unless `affected_from_excluded`. Entries without it -- the seed, and
+    snapshots written before it existed -- have no lower bound, as before.
+    """
+    start = entry.get("affected_from")
+    if not start:
+        return False
+    a = _version_tuple(ver)
+    b = _version_tuple(start)
+    width = max(len(a), len(b))
+    a = a + (0,) * (width - len(a))
+    b = b + (0,) * (width - len(b))
+    return a <= b if entry.get("affected_from_excluded") else a < b
+
+
 def _base_release(ver):
     """`ver` without an OpenSSH portable suffix: "8.9p1" -> "8.9". Else unchanged.
 
@@ -571,6 +590,9 @@ def lookup_cves(service_name, service_version, banner=None):
                 # A version at or past the fixing release is not vulnerable, even
                 # though it falls inside the keyed line.
                 if _is_fixed(ver, entry.get("fixed_in")):
+                    continue
+                # Nor is one older than the range's first affected release.
+                if _below_affected_range(ver, entry):
                     continue
                 matched.append((entry, kind))
 
