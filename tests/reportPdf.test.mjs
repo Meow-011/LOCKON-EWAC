@@ -34,7 +34,10 @@ import {
   renderWpsExposure,
   renderPositionQuality,
   renderPerReportDetail,
+  renderPrioritisedFindings,
   renderMethodAppendix,
+  assessmentScopeLines,
+  SNMP_COMMUNITIES,
   renderPageFooter,
   renderTableOfContents,
   installThaiText,
@@ -210,6 +213,23 @@ test('below HIGH a category stays out of the box, and provenance comes last', ()
   assert.deepEqual(keyFindingLines([medium], NO_PROVENANCE), []);
   const lines = keyFindingLines([highFinding('snmp')], { anySimulated: true, allSimulated: true, simulatedCount: 1 });
   assert.match(lines.at(-1), /PROVENANCE/);
+});
+
+test('the CVE line names both sources: banner matches and OS-inferred advisories', () => {
+  // It said "from banner version matching only" over EternalBlue inferred from
+  // the Windows version, which is SUSPECTED and not a banner match at all.
+  const cve = (confidence, n) => ({ ...highFinding('service_cve'), severity: 'CRITICAL', confidence, fingerprint: `HOST|10.0.0.5|service_cve|${n}` });
+  const [both] = keyFindingLines([cve('LIKELY', 1), cve('SUSPECTED', 2), cve('SUSPECTED', 3)], NO_PROVENANCE);
+  assert.doesNotMatch(both, /banner version matching only/);
+  assert.match(both, /3 HIGH or CRITICAL CVE match\(es\) on internal services: 1 from a service's banner version; 2 SUSPECTED only, inferred from the Windows version a host reported/);
+  const [inferredOnly] = keyFindingLines([cve('SUSPECTED', 1)], NO_PROVENANCE);
+  assert.doesNotMatch(inferredOnly, /banner/);
+});
+
+test('the rogue-AP line counts LIKELY verdicts, so its parts add up', () => {
+  const rogue = (confidence, n) => ({ ...highFinding('rogue_ap'), confidence, fingerprint: `AP|${n}|rogue_ap` });
+  const [line] = keyFindingLines([rogue('CONFIRMED', 1), rogue('LIKELY', 2), rogue('LIKELY', 3), rogue('SUSPECTED', 4)], NO_PROVENANCE);
+  assert.match(line, /4 possible rogue access point\(s\) flagged \(1 confirmed, 2 likely, 1 suspected only/);
 });
 
 test('an audit whose only serious issue is an unauthenticated Redis fills the box', async () => {
@@ -501,6 +521,46 @@ test('an export with nothing to draw prints no survey-map notice', async () => {
   assert.doesNotMatch(textOf(lines), /COULD NOT BE PRODUCED/);
 });
 
+test('an imported archive is tagged imported in TARGETS IN SCOPE, as in the Source column', async () => {
+  // The tag read `simulated` alone and called an imported file [FIELD DATA].
+  const { lines } = await summaryOf([
+    wifi([], { targetName: 'FROM A FILE', origin: 'IMPORTED' }),
+    wifi([], { targetName: 'DRIVEN TODAY' }),
+  ]);
+  const text = lines.map(l => l.text);
+  assert.ok(text.includes('[IMPORTED FILE - NOT GATHERED BY THIS RIG]'), JSON.stringify(text.filter(t => t.startsWith('['))));
+  assert.ok(text.includes('[LIVE HARDWARE - FIELD DATA]'));
+  assert.ok(!text.includes('[FIELD DATA]'));
+  assert.deepEqual(overrun(lines), []);
+});
+
+test("each archive's telemetry table labels its rows from that archive's own findings", async () => {
+  // The label came from the worst sighting in any archive: an access point
+  // OPEN before and WPA2 after printed CRITICAL in the after row.
+  const bssid = 'AA:00:00:00:00:01';
+  const { lines } = await renderDocument([
+    wifi([{ bssid, ssid: 'guest', encryption: 'OPEN' }], { targetName: 'BEFORE' }),
+    wifi([{ bssid, ssid: 'guest', encryption: 'WPA2PSK' }], { targetName: 'AFTER' }),
+  ]);
+  const pageOf = name => lines.find(l => l.text === `TELEMETRY: ${name}`).page;
+  const severities = page => lines.filter(l => l.page === page && /^(CRITICAL|HIGH|MEDIUM|LOW|INFO)\b/.test(l.text)).map(l => l.text);
+  assert.ok(severities(pageOf('BEFORE')).some(t => t.startsWith('CRITICAL')));
+  assert.ok(!severities(pageOf('AFTER')).some(t => t.startsWith('CRITICAL')), JSON.stringify(severities(pageOf('AFTER'))));
+});
+
+test('a WPS scan in a later archive is the WPS measurement for that radio', async () => {
+  // The section said WPS WAS NOT ASSESSED while the key findings said the radio advertised it.
+  const ap = { bssid: 'AA:BB:CC:00:00:01', ssid: 'corp', encryption: 'WPA2PSK' };
+  const { lines } = await renderDocument([
+    wifi([ap], { targetName: 'SURVEY' }),
+    wifi([{ ...ap, wps_enabled: true, wps_locked: false, wps_scanned_at: '2026-12-01 10:00:00' }], { targetName: 'WPS PASS' }),
+  ]);
+  const text = textOf(lines);
+  assert.doesNotMatch(text, /WPS WAS NOT ASSESSED/);
+  assert.match(text, /1 access point\(s\) advertise WPS/);
+  assert.match(text, /Of the 1 access point\(s\) in this archive, 1 were covered by a WPS scan/);
+});
+
 test('the table of archives in a consolidated summary keeps to the document margins', async () => {
   /*
     The one summary table with no `margin`: autotable's default is 14.1 mm a
@@ -514,4 +574,99 @@ test('the table of archives in a consolidated summary keeps to the document marg
   assert.deepEqual(overrun(lines.filter(l => l.page === summary[0].page)), []);
   const wide = lines.rects.filter(r => r.page === summary[0].page && r.right > r.pageWidth - MARGIN + SLACK);
   assert.deepEqual(wide.map(r => r.right.toFixed(1)), [], 'a table cell is drawn past the margin');
+});
+
+// ── What the appendix says was attempted ────────────────────────────────────
+//
+// Two fixed sentences said the default credential check was the only
+// authentication attempted and that wired infrastructure and application-layer
+// testing were out of scope -- beside a DEEP sweep that tried SNMP community
+// strings and web exposure results.
+
+const sweep = (mode, raw = {}) => lan({
+  hosts: [{ ip: '10.0.0.5', open_ports: [{ port: 21 }] }],
+  ...(mode ? { sweepScopes: [{ subnet: '10.0.0.0/24', scanMode: mode }] } : {}),
+  ...raw,
+});
+
+test('a wireless-only document says no authentication was attempted and no wired network assessed', () => {
+  const text = assessmentScopeLines([wifi([])]).join(' ');
+  assert.match(text, /No authentication of any kind was attempted/);
+  assert.match(text, /Wired infrastructure, application-layer testing, cloud services, physical security and social engineering were all out of scope/);
+});
+
+test('a DEEP sweep names the SNMP community strings it tried, and whether default logins were', () => {
+  const on = assessmentScopeLines([sweep('DEEP', { defaultCredentialCheck: true })]).join(' ');
+  assert.match(on, /SNMP community strings public, private, community, snmp, monitor, admin/);
+  assert.match(on, /default credential check .* was switched on for it\. No other authentication was attempted/);
+  assert.doesNotMatch(on, /only authentication attempted/i);
+  assert.doesNotMatch(on, /Wired infrastructure, /, 'a LAN sweep is not out-of-scope wired infrastructure');
+
+  const off = assessmentScopeLines([sweep('DEEP', { defaultCredentialCheck: false })]).join(' ');
+  assert.match(off, /default credential check was off for 1 DEEP sweep/);
+  assert.doesNotMatch(off, /was switched on/);
+
+  const old = assessmentScopeLines([sweep('DEEP')]).join(' ');
+  assert.match(old, /not recorded for 1 DEEP sweep/);
+  assert.doesNotMatch(old, /No other authentication/, 'not a claim it can make');
+});
+
+test('a QUICK sweep tried no login, and the inspections say what they tried', () => {
+  const quick = assessmentScopeLines([sweep('QUICK')]).join(' ');
+  assert.match(quick, /No authentication of any kind was attempted/);
+  assert.match(quick, /QUICK or STEALTH mode/);
+  assert.doesNotMatch(quick, /SNMP community strings public/);
+
+  const inspected = assessmentScopeLines([sweep('QUICK', {
+    serviceObservations: [
+      { target: '10.0.0.5', ports_examined: [21], findings: [] },
+      { target: '10.0.0.5', source: 'web_exposure', port: 80, findings: [], complete: true },
+    ],
+    smbEnums: [{ target: '10.0.0.6', shares: [] }],
+  })]).join(' ');
+  assert.match(inspected, /anonymous FTP login on 1 host/);
+  assert.match(inspected, /anonymous \(null\) session on 1 host/);
+  assert.match(inspected, /went no further than the web exposure check/);
+  assert.doesNotMatch(inspected, /application-layer testing, /);
+});
+
+test('a sweep whose mode is not recorded is said to be unknown, not assumed', () => {
+  const text = assessmentScopeLines([sweep(null)]).join(' ');
+  assert.match(text, /sweep mode of 1 LAN archive is not recorded/);
+  assert.doesNotMatch(text, /No authentication of any kind/);
+});
+
+test("the appendix's SNMP community list is the engine's", () => {
+  const src = readFileSync('engine/scanner/lan_probe.py', 'utf8');
+  const engine = [.../SNMP_COMMUNITIES = \[([^\]]*)\]/.exec(src)[1].matchAll(/"([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(SNMP_COMMUNITIES, engine);
+});
+
+test('the appendix scope lines stay inside the margin', async () => {
+  const { lines } = await renderDocument([
+    sweep('DEEP', { defaultCredentialCheck: true, smbEnums: [{ target: '10.0.0.5', shares: [] }] }),
+    wifi([]),
+  ]);
+  assert.match(textOf(lines), /Authentication attempted:/);
+  assert.deepEqual(overrun(lines), []);
+});
+
+test('PRIORITISED FINDINGS has no STATUS column, and still fills the content width', async () => {
+  // Owner decision: new and resolved are stated by the retest delta, against a
+  // chosen baseline, not by whatever the local finding history held.
+  const data = await assembleReportData([wifi([{ bssid: 'AA:00:00:00:00:01', ssid: 'guest', encryption: 'OPEN' }])], NO_BASELINE);
+  assert.equal('findingStatus' in data, false);
+  const doc = new jsPDF();
+  const lines = record(doc);
+  const layout = createLayout(doc);
+  renderPrioritisedFindings(layout, data);
+  const head = ['Severity', 'Score', 'Confidence', 'Finding', 'Why'];
+  for (const h of head) assert.ok(lines.some(l => l.text === h), `no ${h} heading`);
+  assert.ok(!lines.some(l => l.text === 'Status' || l.text === 'NEW'), 'a STATUS column was drawn');
+  assert.doesNotMatch(textOf(lines), /STATUS|REGRESSED/);
+  assert.deepEqual(overrun(lines), []);
+  const wide = lines.rects.filter(r => r.right > r.pageWidth - MARGIN + SLACK);
+  assert.deepEqual(wide.map(r => r.right.toFixed(1)), []);
+  const right = Math.max(...lines.rects.map(r => r.right));
+  assert.ok(Math.abs(right - (210 - MARGIN)) < SLACK, `the table ends at ${right.toFixed(1)} mm`);
 });

@@ -17,7 +17,7 @@ import type { PdfLayout } from '../layout';
 
 export function renderPrioritisedFindings(layout: PdfLayout, data: ReportData): void {
   const { doc, tocEntries, sectionHeading, paragraph, callout } = layout;
-  const { allFindings, findingStatus, methodology } = data;
+  const { allFindings, methodology } = data;
 
       // --- 7. PRIORITISED FINDINGS ---
       // Every severity in this document comes from here. One table, one rule set,
@@ -35,7 +35,7 @@ export function renderPrioritisedFindings(layout: PdfLayout, data: ReportData): 
         );
       } else {
         findY = paragraph(
-          ascii(`${allFindings.length} finding(s), highest first. SEVERITY is how serious the issue would be; CONFIDENCE is how sure this tool is that it is real. They are independent: a SUSPECTED rogue access point is a serious finding that has not been confirmed, and is reported as such rather than downgraded. STATUS is taken from the finding history where a previous run recorded one. WHY is a reference into the list of reasons printed after the table - findings raised by the same rule share a reason, so each one is written out once rather than repeated on every row.`),
+          ascii(`${allFindings.length} finding(s), highest first. SEVERITY is how serious the issue would be; CONFIDENCE is how sure this tool is that it is real. They are independent: a SUSPECTED rogue access point is a serious finding that has not been confirmed, and is reported as such rather than downgraded. WHY is a reference into the list of reasons printed after the table - findings raised by the same rule share a reason, so each one is written out once rather than repeated on every row.`),
           findY, { size: 9 }
         );
         findY += 3;
@@ -79,7 +79,6 @@ export function renderPrioritisedFindings(layout: PdfLayout, data: ReportData): 
               f.severity,
               String(f.risk_score),
               f.confidence,
-              findingStatus.get(f.fingerprint) ?? 'NEW',
               ascii(f.title),
               entry.code,
             ];
@@ -87,7 +86,7 @@ export function renderPrioritisedFindings(layout: PdfLayout, data: ReportData): 
 
         autoTable(doc, {
           startY: findY,
-          head: [['Severity', 'Score', 'Confidence', 'Status', 'Finding', 'Why']],
+          head: [['Severity', 'Score', 'Confidence', 'Finding', 'Why']],
           body: findingRows,
           theme: 'grid',
           headStyles: { fillColor: [30, 41, 59], textColor: 255, fontSize: 8 },
@@ -103,14 +102,16 @@ export function renderPrioritisedFindings(layout: PdfLayout, data: ReportData): 
             0: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
             1: { cellWidth: 13, halign: 'center', font: 'courier' },
             2: { cellWidth: 20, halign: 'center' },
-            3: { cellWidth: 17, halign: 'center' },
             /*
               The 64 mm the constant used to hold goes here, where it does work.
               `Finding` carries the issue and the radio that has it - the one cell
               that differs on every row - and at 45 mm it wrapped to three lines.
+              It also has the 17 mm of the STATUS column, removed because the
+              retest delta is where new and resolved are stated, against a
+              chosen baseline rather than whatever the local history held.
             */
-            4: { cellWidth: 94 },
-            5: { cellWidth: 16, halign: 'center', font: 'courier' },
+            3: { cellWidth: 111 },
+            4: { cellWidth: 16, halign: 'center', font: 'courier' },
           },
           margin: TABLE_MARGIN,
           didParseCell: (data) => {
@@ -120,10 +121,6 @@ export function renderPrioritisedFindings(layout: PdfLayout, data: ReportData): 
               if (SEVERITY_RGB[level]) {
                 data.cell.styles.textColor = SEVERITY_RGB[level];
               }
-            }
-            if (data.column.index === 3 && data.cell.text[0] === 'REGRESSED') {
-              data.cell.styles.textColor = [220, 38, 38];
-              data.cell.styles.fontStyle = 'bold';
             }
           }
         });
@@ -172,7 +169,7 @@ export function renderPrioritisedFindings(layout: PdfLayout, data: ReportData): 
 
         if (findY < PAGE_BOTTOM) {
           paragraph(
-            ascii(`Scores are 0-100 and map to levels through the bands printed in the method appendix. Rule set: ${methodology.id} version ${methodology.version}. A status of REGRESSED means this issue had previously been recorded as fixed or accepted and has been observed again.`),
+            ascii(`Scores are 0-100 and map to levels through the bands printed in the method appendix. Rule set: ${methodology.id} version ${methodology.version}.`),
             findY, { size: 8, color: [110, 110, 110] }
           );
         }

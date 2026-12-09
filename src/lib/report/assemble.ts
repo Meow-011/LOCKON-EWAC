@@ -20,8 +20,8 @@
  * output: same 101 text streams, same 16,129 strings, page for page.
  *
  * **Every read here is allowed to fail without taking the export down.** A
- * report that cannot be produced because the findings table is locked is worse
- * than one that prints "the findings history could not be read" — so each block records
+ * report that cannot be produced because a table is locked is worse than one
+ * that prints "the baseline comparison could not be made" — so each block records
  * its own error string and the document states it. Do not turn these into
  * throws; the section that renders each one knows how to say "unavailable", and
  * silence would be the only unacceptable outcome.
@@ -39,7 +39,6 @@ import {
 } from '../riskEngine';
 import {
   compareToBaseline,
-  getFindings,
   type RetestDelta,
 } from '../findingsDB';
 import { computeAndStoreCoverage, getCoverage, type CoverageRow } from '../coverageDB';
@@ -52,6 +51,7 @@ import {
   isWirelessReport,
   missionIdOf,
   rogueVerdictOf,
+  sweepModeOf,
   toApInput,
   worstBySubject,
   wpsObserved,
@@ -120,8 +120,6 @@ export interface ReportData {
   totalAPs: number;
   totalNodes: number;
   worstFor: ReturnType<typeof worstBySubject>;
-  findingStatus: Map<string, string>;
-  findingsDbError: string | null;
 
   // Rogue / WPS
   rogueEntries: RogueEntry[];
@@ -194,11 +192,16 @@ export async function assembleReportData(
    * The worst instance wins, so a later survey that saw an AP under better
    * conditions is the one that gets reported, and `occurrences` keeps the fact
    * that it was seen more than once from being lost.
+   *
+   * A LAN subject is keyed by its archive as well. A BSSID names one radio
+   * anywhere; an IP address names a host only within its network, and two
+   * sites both using 192.168.1.10 are two machines, not one seen twice.
    */
   const dedupedFindings: Finding[] = (() => {
     const best = new Map<string, Finding & { occurrences?: number }>();
-    for (const f of assessed.flatMap(a => a.findings)) {
-      const key = f.fingerprint || `${f.subject_type}|${f.subject_id}|${f.category}`;
+    for (const { report, f } of assessed.flatMap(a => a.findings.map(f => ({ report: a.report, f })))) {
+      const identity = f.fingerprint || `${f.subject_type}|${f.subject_id}|${f.category}`;
+      const key = isWirelessReport(report) ? identity : `${report.id}|${identity}`;
       const seen = best.get(key);
       if (!seen) {
         best.set(key, { ...f, occurrences: 1 });
@@ -214,7 +217,8 @@ export async function assembleReportData(
   const overall = summarise(allFindings);
 
   // Subjects are counted the same way, and for the same reason: one physical
-  // access point seen in two archives is one access point.
+  // access point seen in two archives is one access point. A host is counted
+  // once per archive, as its findings are above.
   const seenBssids = new Set<string>();
   const seenHostIps = new Set<string>();
   reportsArray.forEach(r => {
@@ -230,8 +234,9 @@ export async function assembleReportData(
       }
     } else {
       for (const h of hostsOf(r)) {
-        const id = String(h?.ip ?? '');
-        if (!id) { totalNodes++; continue; }
+        const ip = String(h?.ip ?? '');
+        if (!ip) { totalNodes++; continue; }
+        const id = `${r.id}|${ip}`;
         if (seenHostIps.has(id)) continue;
         seenHostIps.add(id);
         totalNodes++;
@@ -240,26 +245,13 @@ export async function assembleReportData(
   });
 
   /**
-   * Worst severity per subject id, for the per-row label in the telemetry
-   * tables — the same rule the on-screen table and the CSV/KML/GeoJSON
-   * exports use, so a row cannot carry one confidence label in the PDF and a
-   * different one in the CSV.
+   * Worst severity per subject id across the whole export, by the same rule
+   * the on-screen table and the CSV/KML/GeoJSON exports use. For views of the
+   * export as one estate (the survey map); a per-archive table labels its rows
+   * from that archive's own findings in `assessed`, or an access point fixed
+   * between two surveys would carry its earlier severity in the later one.
    */
   const worstFor = worstBySubject(allFindings);
-
-  /**
-   * Persisted status per fingerprint. A finding a previous run closed should
-   * not read as brand new, and a REGRESSED one has to be called that.
-   */
-  const findingStatus = new Map<string, string>();
-  let findingsDbError: string | null = null;
-  try {
-    for (const row of await getFindings({ limit: 4000 })) {
-      if (row.fingerprint) findingStatus.set(row.fingerprint, row.status);
-    }
-  } catch (err) {
-    findingsDbError = errText(err);
-  }
 
   // ── Rogue / evil twin and WPS ─────────────────────────────────────────────
   const rogueEntries: RogueEntry[] = [];
@@ -381,7 +373,18 @@ export async function assembleReportData(
         ...apsOf(r).map((ap: any) => String(ap?.bssid ?? '')),
         ...hostsOf(r).map((h: any) => String(h?.ip ?? '')),
       ]).filter(Boolean);
-      retest = await compareToBaseline(baselineId, { findings: allFindings, observedSubjects });
+      // A missing port finding was re-checked only if a sweep that saw the host
+      // probes that port; the mode decides which ports those are.
+      const sweepModes = new Map<string, string[]>();
+      for (const r of reportsArray) {
+        const mode = sweepModeOf(r);
+        if (!mode) continue;
+        for (const h of hostsOf(r)) {
+          const ip = String(h?.ip ?? '').toUpperCase();
+          if (ip) sweepModes.set(ip, [...(sweepModes.get(ip) ?? []), mode]);
+        }
+      }
+      retest = await compareToBaseline(baselineId, { findings: allFindings, observedSubjects, sweepModes });
     } catch (err) {
       retestError = errText(err);
     }
@@ -393,7 +396,7 @@ export async function assembleReportData(
     generatedAt: new Date(),
     simulatedReports, fieldReports, anySimulated, allSimulated, isMixedProvenance,
     assessed, allFindings, overall, totalAPs, totalNodes,
-    worstFor, findingStatus, findingsDbError,
+    worstFor,
     rogueEntries, wpsEntries,
     coverageSections,
     methodology, engineMethodology, cveData, capabilities, evilTwinMethod, appVersion, engineVersion,

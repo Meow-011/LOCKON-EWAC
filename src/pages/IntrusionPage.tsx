@@ -183,7 +183,7 @@ export function IntrusionPage() {
   const executeSweep = async () => {
     setShowConfig(false);
     insp.resetForNewSweep();
-    startIntrusion(rescanSubnet ?? undefined, scanMode);
+    startIntrusion(rescanSubnet ?? undefined, scanMode, scanMode === 'DEEP' && checkDefaultCreds);
 
     // Save new session to DB to satisfy foreign keys
     const currentSessionId = useIntrusionStore.getState().currentSessionId;
@@ -224,6 +224,7 @@ export function IntrusionPage() {
       targetSubnet,
       sessionId: useIntrusionStore.getState().currentSessionId ?? null,
       sweepScopes: Object.values(useIntrusionStore.getState().sweepScopes),
+      defaultCredentialCheck: useIntrusionStore.getState().currentDefaultCredentialCheck,
       inspections: {
         vulnByTarget: insp.vuln.byTarget,
         webExposure: insp.webExposure,

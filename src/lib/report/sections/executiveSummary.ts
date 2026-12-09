@@ -8,7 +8,7 @@
  */
 import autoTable from 'jspdf-autotable';
 
-import { ascii, isWirelessReport } from '../archive';
+import { ascii, isWirelessReport, PROVENANCE_LABEL, provenanceOf } from '../archive';
 import { SEVERITY_ORDER, type Severity } from '../../riskEngine';
 import { SEVERITY_RGB } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
@@ -27,11 +27,11 @@ export function renderExecutiveSummary(
   data: ReportData,
   { reportIdStr }: ExecutiveSummaryOptions,
 ): void {
-  const { doc, tocEntries, fit, paragraph, callout } = layout;
+  const { doc, tocEntries, fit, paragraph } = layout;
   const {
     reportsArray, isMulti, simulatedReports, fieldReports, anySimulated, allSimulated,
     isMixedProvenance, allFindings, overall, totalAPs, totalNodes,
-    findingsDbError, methodology,
+    methodology,
   } = data;
       // --- 3. EXECUTIVE SUMMARY PAGE ---
       doc.addPage();
@@ -84,7 +84,7 @@ export function renderExecutiveSummary(
             ascii(r.targetName),
             // The cover's clock: local, Gregorian, zone named.
             showDbTime(r.timestamp, { zone: true, fallback: 'not recorded' }),
-            r.origin === 'IMPORTED' ? 'IMPORTED FILE' : (r.simulated ? 'SIMULATOR' : 'live hardware'),
+            PROVENANCE_LABEL[provenanceOf(r)].short,
           ]),
           theme: 'grid',
           styles: { fontSize: 7.5, cellPadding: 2, overflow: 'linebreak', textColor: [0, 0, 0] },
@@ -93,7 +93,7 @@ export function renderExecutiveSummary(
           didParseCell: (data: any) => {
             if (data.section !== 'body' || data.column.index !== 4) return;
             const text = String(data.cell.raw ?? '');
-            if (text === 'IMPORTED FILE' || text === 'SIMULATOR') {
+            if (text !== PROVENANCE_LABEL.FIELD.short) {
               data.cell.styles.textColor = [161, 98, 7];
               data.cell.styles.fontStyle = 'bold';
             }
@@ -163,7 +163,10 @@ export function renderExecutiveSummary(
         doc.setTextColor(50, 50, 50);
         reportsArray.forEach((r, idx) => {
           currentY = fit(currentY, 6);
-          const tag = r.simulated ? '[SIMULATED - NOT FIELD-VERIFIED]' : '[FIELD DATA]';
+          // The same label the Source column and the exports give this archive:
+          // an imported one is not field data just because it is not simulated.
+          const kind = provenanceOf(r);
+          const tag = `[${PROVENANCE_LABEL[kind].text}]`;
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(10);
           const tagWidth = doc.getTextWidth(tag);
@@ -181,7 +184,7 @@ export function renderExecutiveSummary(
 
           const tagX = 18 + doc.getTextWidth(label) + 3;
           doc.setFont('helvetica', 'bold');
-          if (r.simulated) {
+          if (kind !== 'FIELD') {
             doc.setTextColor(161, 98, 7);
           } else {
             doc.setTextColor(13, 148, 136);
@@ -278,15 +281,6 @@ export function renderExecutiveSummary(
         summaryFinalY, { size: 9, color: [80, 80, 80] }
       );
       summaryFinalY += 4;
-
-      if (findingsDbError) {
-        summaryFinalY = callout(
-          summaryFinalY,
-          'FINDING HISTORY COULD NOT BE READ',
-          ascii(`The findings database could not be read, so this document cannot say which of these issues were already known, already closed, or have regressed since a previous visit. Error reported: ${findingsDbError}. The severities themselves are unaffected: they are computed from the archived observations by the rule set named above.`),
-          [254, 252, 232], [234, 179, 8], [161, 98, 7]
-        );
-      }
 
       // --- KEY CRITICAL FINDINGS ---
       // Driven off the rule set's own categories, so this list cannot say something

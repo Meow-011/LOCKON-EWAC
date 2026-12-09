@@ -47,16 +47,31 @@ const BESPOKE: { category: string; line: (findings: Finding[]) => string | null 
     category: 'rogue_ap',
     line: fs => {
       if (fs.length === 0) return null;
+      // All three levels, so the parts add up to the total.
       const confirmed = fs.filter(f => f.confidence === 'CONFIRMED').length;
+      const likely = fs.filter(f => f.confidence === 'LIKELY').length;
       const suspected = fs.filter(f => f.confidence === 'SUSPECTED').length;
-      return `${fs.length} possible rogue access point(s) flagged (${confirmed} confirmed, ${suspected} suspected only - see the rogue-AP section).`;
+      return `${fs.length} possible rogue access point(s) flagged (${confirmed} confirmed, ${likely} likely, ${suspected} suspected only - see the rogue-AP section).`;
     },
   },
   {
     category: 'service_cve',
     line: fs => {
-      const n = fs.filter(f => atLeast(f, 'HIGH')).length;
-      return n > 0 ? `${n} HIGH or CRITICAL CVE match(es) on internal services, from banner version matching only.` : null;
+      const high = fs.filter(f => atLeast(f, 'HIGH'));
+      if (high.length === 0) return null;
+      /*
+        Two sources, told apart by confidence. A banner version match is LIKELY;
+        an advisory inferred from the Windows version a host reported (EternalBlue,
+        BlueKeep) or from a distribution build that may carry the fix is
+        SUSPECTED. This said "from banner version matching only" over both.
+      */
+      const banner = high.filter(f => f.confidence !== 'SUSPECTED').length;
+      const inferred = high.length - banner;
+      const parts = [
+        banner ? `${banner} from a service's banner version` : '',
+        inferred ? `${inferred} SUSPECTED only, inferred from the Windows version a host reported or from a distribution build that may already carry the fix` : '',
+      ].filter(Boolean);
+      return `${high.length} HIGH or CRITICAL CVE match(es) on internal services: ${parts.join('; ')}.`;
     },
   },
   {

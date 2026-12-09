@@ -108,6 +108,22 @@ describe('starting a sweep', () => {
     expect(start.args.session_id).toMatch(/^SCAN-/);
   });
 
+  test('the archive records whether the sweep tried factory logins', async () => {
+    // The method appendix states which authentication was attempted, and a sweep
+    // that found no accepted login looks the same with the check on or off.
+    renderPage();
+    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+    await userEvent.click(screen.getByRole('button', { name: /DEEP SCAN/i }));
+    await userEvent.click(screen.getByTestId('default-creds-toggle'));
+    await userEvent.click(screen.getByRole('button', { name: /START SWEEP/i }));
+    await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
+
+    useIntrusionStore.setState({ hosts: { [WEB]: host(WEB, [[80, 'http']]) }, isActive: false });
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    expect(stored[0].rawData.defaultCredentialCheck).toBe(true);
+  });
+
   test('switching back to QUICK does not carry the credential check with it', async () => {
     renderPage();
     await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));

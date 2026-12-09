@@ -774,6 +774,22 @@ test('the first sighting is the one kept', () => {
   assert.equal(out[0].ssid, 'first');
 });
 
+test('a radio is WPS-measured if any sighting was, with the measured values', () => {
+  // The first sighting was kept whole, so a WPS scan in a later archive was lost
+  // and the WPS section said WPS was never assessed.
+  const out = dedupeApsByBssid([
+    { bssid: 'AA:BB:CC:00:00:01', ssid: 'survey', wps_enabled: 0, wps_locked: 0 },
+    { bssid: 'AA:BB:CC:00:00:01', ssid: 'wps pass', wps_enabled: true, wps_scanned_at: '2026-12-01 10:00:00', wps_version: '2.0' },
+    { bssid: 'AA:BB:CC:00:00:01', ssid: 'third', wps_enabled: 0, wps_scanned_at: '2026-12-02 10:00:00' },
+  ]);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].ssid, 'survey', 'everything else still comes from the first sighting');
+  assert.equal(wpsMeasured(out[0]), true);
+  assert.equal(out[0].wps_enabled, true);
+  assert.equal(out[0].wps_version, '2.0');
+  assert.equal('wps_locked' in out[0], false, 'an unscanned default does not outlive the measurement');
+});
+
 test('an access point with no BSSID is its own entry, not collapsed', () => {
   // Matching `totalAPs`: blanks cannot be deduplicated, and silently merging them
   // would erase real radios from the count.

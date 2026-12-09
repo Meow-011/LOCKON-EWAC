@@ -13,7 +13,7 @@
  */
 import type jsPDF from 'jspdf';
 
-import { ascii } from '../archive';
+import { ascii, provenanceOf } from '../archive';
 import { MARGIN_X } from '../geometry';
 import { truncateToWidth } from '../layout';
 import { formatLocal, formatLocalDate, formatLocalWithZone, zoneLabel } from '../../time';
@@ -277,7 +277,7 @@ export async function renderCoverPage(
         before the simulated branches because it is the broader statement: an
         imported file's contents cannot be vouched for at all, simulated or not.
       */
-      const importedReports = reportsArray.filter(r => r.origin === 'IMPORTED');
+      const importedReports = reportsArray.filter(r => provenanceOf(r) === 'IMPORTED');
       if (importedReports.length === reportsArray.length && reportsArray.length > 0) {
         doc.setTextColor(234, 179, 8); // amber
         doc.text('IMPORTED ARCHIVE [NOT FIELD DATA]', PANEL_VALUE_X, panelY);
