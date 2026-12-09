@@ -561,6 +561,27 @@ test('a disconnect mid-sweep keeps the last progress count as the primary probed
   assert.equal(s.sweepScopes['10.20.0.0/24'].addressesProbed, null, 'a plan was kept as probed');
 });
 
+test('a failed ARP read on a full-range DEEP sweep is not called a fallback sample', () => {
+  useIntrusionStore.getState().startIntrusion(undefined, 'DEEP');
+  const sid = useIntrusionStore.getState().currentSessionId;
+  emit('intrusion_scope', {
+    subnet: '10.0.0.0/24', addresses_in_range: 254, addresses_probed: 254, arp_read_error: 'arp -a timed out',
+    discovery: 'full range (DEEP ignores the ARP pre-filter)', scan_mode: 'DEEP', session_id: sid,
+  });
+  const said = toasts.filter(t => /10\.0\.0\.0\/24/.test(t.message));
+  assert.equal(said.length, 1);
+  assert.doesNotMatch(said[0].message, /unsurveyed|fallback sample/);
+  assert.match(said[0].message, /ARP table could not be read/);
+  assert.match(said[0].message, /whole range was probed directly/);
+
+  // A QUICK sweep's failure is still the fallback sample it was.
+  emit('intrusion_scope', {
+    subnet: '10.1.0.0/24', addresses_in_range: 254, addresses_probed: 2, arp_read_error: 'arp -a timed out',
+    discovery: 'ARP cache after a UDP ping sweep', scan_mode: 'QUICK', session_id: sid,
+  });
+  assert.ok(toasts.some(t => /10\.1\.0\.0\/24/.test(t.message) && /unsurveyed/.test(t.message)));
+});
+
 test('a sweep that finished is not marked stopped', () => {
   useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
   const sid = useIntrusionStore.getState().currentSessionId;

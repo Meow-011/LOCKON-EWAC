@@ -12,6 +12,7 @@ import { assessHost, assessServiceObservations, smbObservations } from '../riskE
 import { useEngineStore } from '../../stores/engineStore';
 import { useIntrusionStore } from '../../stores/intrusionStore';
 import { useAuditResultsStore } from '../../stores/auditResultsStore';
+import { probedWholeRange } from '../sweepScope';
 import type { EngineMessage } from '../../types/engine';
 import type { RouterContext } from './context';
 
@@ -144,7 +145,13 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
     // in a sweep and the least visible: the pre-filter decides what gets
     // probed, so a failed read silently narrows a /24 to two addresses and
     // the run still completes looking normal. It leads.
-    if (d.arp_read_error) {
+    if (d.arp_read_error && probedWholeRange(inRangeOrNull, probedOrNull, d.discovery)) {
+      // DEEP probes the whole range directly, so the failure narrowed nothing.
+      showEngineToast(
+        `${d.subnet}: the ARP table could not be read (${d.arp_read_error}). The whole range was probed directly, so the coverage is unaffected; hardware addresses and the comparison with the previous sweep may be missing.`,
+        'warning', 9000
+      );
+    } else if (d.arp_read_error) {
       showEngineToast(
         `${d.subnet}: the ARP table could not be read (${d.arp_read_error}). Only a fallback sample was probed — treat this subnet as unsurveyed, not quiet. DEEP mode ignores the pre-filter.`,
         'error', 12000

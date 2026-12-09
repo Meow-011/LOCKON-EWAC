@@ -830,6 +830,27 @@ test('a stopped subnet with no reached figure prints not recorded, no ratio, and
   assert.doesNotMatch(text, /79%/);
 });
 
+test('a failed ARP read on a subnet probed in full is not called a fallback sample', async () => {
+  const deep = await sweepCoverageText([scope({
+    subnet: '10.0.9.0/24', scanMode: 'DEEP', addressesProbed: 254, arpReadError: 'arp -a timed out',
+    discovery: 'full range (DEEP ignores the ARP pre-filter)',
+  })]);
+  assert.doesNotMatch(deep, /PRE-FILTER FAILED|fallback sample|describe the sample/);
+  assert.match(deep, /ARP TABLE COULD NOT BE READ/);
+  assert.match(deep, /whole range was probed directly/);
+
+  // A stopped DEEP sweep with no probed figure still says the range was not sampled.
+  const stopped = await sweepCoverageText([scope({
+    subnet: '10.0.9.0/24', scanMode: 'DEEP', addressesProbed: null, aborted: true, arpReadError: 'x',
+    discovery: 'full range (DEEP ignores the ARP pre-filter)',
+  })]);
+  assert.doesNotMatch(stopped, /fallback sample/);
+
+  const quick = await sweepCoverageText([scope({ subnet: '10.0.9.0/24', addressesProbed: 2, arpReadError: 'arp -a timed out' })]);
+  assert.match(quick, /PRE-FILTER FAILED/);
+  assert.match(quick, /fallback sample/);
+});
+
 test('a sweep stopped before any subnet reported its scope is archived as stopped', () => {
   const inspections = {
     vulnByTarget: {}, webExposure: {}, smbFindings: null, tlsReport: null, vlanReport: null, vlanError: null,
