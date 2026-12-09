@@ -187,6 +187,49 @@ def test_a_failed_secondary_subnet_keeps_its_range():
     assert "aborted" not in last, last
 
 
+# -- A secondary subnet's unprobed addresses were never asked ---------------------------
+
+def test_a_secondary_subnets_unprobed_addresses_are_never_swept_not_silent():
+    """
+    The ARP-populating UDP sweep covers the primary subnet only, so an address on an
+    additional subnet that the pre-filter dropped was never contacted. The scope did
+    not say so, and the report computes silent = in range - probed - never swept, so
+    every one of them was printed as "asked and stayed silent".
+    """
+    lan, ipc, _ = _sweeper()
+    lan._filter_alive_ips = lambda ips, mode: list(ips)[:3]
+    _secondary(lan)
+    [scope] = ipc.named("intrusion_scope")
+    assert scope["addresses_in_range"] == 254
+    assert scope["addresses_probed"] == 3
+    assert scope["addresses_never_swept"] == 251, scope
+    silent = scope["addresses_in_range"] - scope["addresses_probed"] - scope["addresses_never_swept"]
+    assert silent == 0
+
+
+def test_a_secondary_subnets_scope_carries_every_field_the_primarys_does():
+    lan, ipc, _ = _sweeper()
+    _run_primary(lan, ipc)
+    [primary] = ipc.named("intrusion_scope")
+
+    lan2, ipc2, _ = _sweeper()
+    _secondary(lan2)
+    [secondary] = ipc2.named("intrusion_scope")
+    missing = set(primary) - set(secondary)
+    assert not missing, sorted(missing)
+
+
+def test_a_secondary_subnet_says_when_the_arp_read_failed():
+    lan, ipc, _ = _sweeper()
+    lan._filter_alive_ips = lambda ips, mode: [ip for ip in ips if ip.endswith((".1", ".254"))]
+    lan.arp_read_error = "arp.exe exited 1"
+    _secondary(lan)
+    [scope] = ipc.named("intrusion_scope")
+    assert scope["arp_read_error"] == "arp.exe exited 1"
+    assert "could not be read" in scope["caveat"]
+    assert scope["addresses_never_swept"] == 252
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

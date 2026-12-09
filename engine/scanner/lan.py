@@ -919,18 +919,40 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             # terminal event described the primary subnet alone, so a report
             # could read "scanned 2 addresses, found 6 hosts".
             self._note_sweep(scan_id, len(ip_list), len(probed))
+            # The UDP sweep that populates the ARP table covers the primary subnet
+            # only. So an address here that the pre-filter dropped was never
+            # contacted by this run at all -- not asked and silent, never asked.
+            # This was not emitted, and the UI, defaulting it to 0, reported every
+            # unprobed address of an additional subnet as "asked, stayed silent".
+            never_swept = max(0, len(ip_list) - len(probed))
+            arp_error = getattr(self, "arp_read_error", None)
+            if arp_error:
+                caveat = (
+                    f"Additional subnet. The ARP table could not be read ({arp_error}), so "
+                    "the pre-filter had nothing to work from and only a fallback sample "
+                    "was probed. Treat this subnet as unsurveyed rather than quiet.")
+            else:
+                caveat = (
+                    "Additional subnet. This run's ARP-populating sweep covers the primary "
+                    "subnet only, so only addresses already in this machine's ARP table "
+                    "were probed here; the rest were never contacted. Absence here is not "
+                    "evidence that nothing is there.")
             scope = {
                 "subnet": target_cidr,
                 "addresses_in_range": len(ip_list),
                 "addresses_probed": len(probed),
                 "skipped_by_arp_filter": max(0, len(ip_list) - len(probed)),
+                "addresses_never_swept": never_swept,
+                "arp_read_error": arp_error,
+                # No UDP sweep is sent to an additional subnet.
+                "udp_sweep": None,
                 "scan_mode": scan_mode,
-                "discovery": "ARP cache from the primary subnet's sweep",
+                "default_credentials_checked": bool(self._sweep_credentials_allowed),
+                "discovery": ("ARP cache from the primary subnet's sweep"
+                              if scan_mode != "DEEP" or len(probed) != len(ip_list)
+                              else "full range (DEEP ignores the ARP pre-filter)"),
                 "interface_network": self._interface_network(target_cidr),
-                "caveat": self._with_narrowing(target_cidr, (
-                    "Additional subnet. Addresses that did not answer "
-                    "ARP were not probed; absence here is not evidence "
-                    "that nothing is there.")),
+                "caveat": self._with_narrowing(target_cidr, caveat),
             }
             self._emit_run(scan_id, "intrusion_scope", scope)
             ip_list = probed
