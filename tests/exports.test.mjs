@@ -223,7 +223,9 @@ test('every row carries the rule set\'s verdict, not a second opinion', () => {
   // WEP is CRITICAL in this rule set, not HIGH -- the export must report what the
   // rule set says rather than a severity chosen at the call site.
   assert.equal(rows[0].worst.severity, 'CRITICAL');
-  assert.equal(rows[0].verdict, 'CLEAR');
+  // This AP carries no rogue verdict: nothing scored it, and the export says
+  // so rather than CLEAR. See the NOT SCORED tests below.
+  assert.equal(rows[0].verdict, 'NOT SCORED');
 });
 
 test('a LAN row carries what the inspections found, as the PDF does', () => {
@@ -277,4 +279,62 @@ test('a stamp that is not a time is kept as written, and an absent one stays abs
   assert.equal(props.first_seen, 'garbled');
   assert.equal(props.last_seen, null);
   assert.ok(buildKml(report).includes('Last seen: n/r'));
+});
+
+// ── Not scored is not clear ──────────────────────────────────────────────────
+//
+// An AP the rogue scorer never assessed (an older or imported archive) exported
+// as ROGUE_VERDICT CLEAR in all three formats, while the PDF printed "-" for it.
+
+test('an AP nobody scored exports as NOT SCORED in every format', () => {
+  const report = wirelessReport([AP()]);
+  assert.match(buildCsv(report), /"NOT SCORED"/);
+  assert.match(buildKml(report), /Rogue-AP verdict: NOT SCORED/);
+  assert.equal(buildGeoJson(report).features[0].properties.rogue_verdict, 'NOT SCORED');
+});
+
+test('an AP the scorer cleared still exports as CLEAR', () => {
+  const rows = apExportRows(wirelessReport([AP({ rogue_verdict: 'CLEAR', rogue_score: 0 })]));
+  assert.equal(rows[0].verdict, 'CLEAR');
+});
+
+// ── Unresolved is not ambiguous ──────────────────────────────────────────────
+//
+// An estimate that could not place the AP at all also carries
+// geometry_ambiguous = 1. The exports read only that flag, so an AP heard while
+// parked was named "[CANDIDATE A OF 2]", described as on a straight route, and
+// pointed at a mirror position that was null.
+
+const parked = () => AP({ location_resolved: false, geometry_ambiguous: 1, location_mirror_lat: null, location_mirror_lon: null });
+
+test('an unresolved AP is not called one of two candidates in the KML', () => {
+  const kml = buildKml(wirelessReport([parked()]));
+  assert.doesNotMatch(kml, /CANDIDATE A OF 2/);
+  assert.doesNotMatch(kml, /ONE OF TWO CANDIDATES/);
+  assert.match(kml, /NO POSITION DERIVED/);
+});
+
+test('the GeoJSON says an unresolved position was not derived', () => {
+  const props = buildGeoJson(wirelessReport([parked()])).features[0].properties;
+  assert.equal(props.location_resolved, false);
+  assert.equal(props.geometry_ambiguous, 0);
+  assert.match(props.position_caveat, /NO POSITION DERIVED/);
+  assert.doesNotMatch(props.position_caveat, /mirror_latitude/);
+});
+
+// Every CSV cell is quoted; none of these fixtures puts a quote inside one.
+const csvCells = line => line.slice(1, -1).split('","');
+
+test('the CSV carries LOCATION_RESOLVED', () => {
+  const [header, row] = buildCsv(wirelessReport([parked()])).trim().split(/\r?\n/).filter(l => !l.startsWith('#'));
+  const cols = csvCells(header);
+  const at = cols.indexOf('LOCATION_RESOLVED');
+  assert.ok(at >= 0, 'no LOCATION_RESOLVED column');
+  assert.equal(csvCells(row)[at], '0');
+  assert.equal(csvCells(row)[cols.indexOf('GEOMETRY_AMBIGUOUS')], '0');
+});
+
+test('a resolved AP still reads LOCATION_RESOLVED 1', () => {
+  const [header, row] = buildCsv(wirelessReport([AP({ location_resolved: true })])).trim().split(/\r?\n/).filter(l => !l.startsWith('#'));
+  assert.equal(csvCells(row)[csvCells(header).indexOf('LOCATION_RESOLVED')], '1');
 });

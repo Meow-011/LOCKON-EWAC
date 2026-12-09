@@ -159,6 +159,11 @@ export function apMirror(ap: any): { lat: number; lon: number; distanceM: number
  * be null is precisely the failure this exists to prevent.
  */
 export function isMirrorAmbiguous(ap: any): boolean {
+  // An unresolved estimate also carries `geometry_ambiguous = 1` (its route has
+  // no width either), but it has no second candidate: no position was derived at
+  // all. Read as ambiguous, the exports called the operator's standing point
+  // "[CANDIDATE A OF 2]" and pointed at a mirror that was null.
+  if (isUnresolved(ap)) return false;
   if (finiteNumber(ap?.geometry_ambiguous) === 1) return true;
   return apMirror(ap) !== null;
 }
@@ -205,8 +210,13 @@ export function locationNotesOf(ap: any): string[] {
 }
 
 /** Every caveat that belongs with this position, including the mirror warning. */
+export const UNRESOLVED_CAVEAT =
+  'UNRESOLVED: the receiver did not move far enough past this access point for any position to be derived. '
+  + 'The coordinate is where the sightings were taken, not where the radio is; only the radius is a claim.';
+
 export function positionCaveats(ap: any): string[] {
   const notes = locationNotesOf(ap);
+  if (isUnresolved(ap)) return [UNRESOLVED_CAVEAT, ...notes];
   if (!isMirrorAmbiguous(ap)) return notes;
   const mirror = apMirror(ap);
   const separation = mirror?.distanceM;

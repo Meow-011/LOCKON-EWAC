@@ -13,7 +13,7 @@
  */
 import { csvRow } from '../../csv';
 import { assessReport, hostsOf, isWirelessReport } from '../archive';
-import { apMirror, formatLocationConfidence, isMirrorAmbiguous, positionCaveats } from '../../position';
+import { apMirror, formatLocationConfidence, isMirrorAmbiguous, isUnresolved, positionCaveats } from '../../position';
 import { toHostInput, worstOf, wpsLabel } from '../../apRisk';
 import { finiteNumber } from '../../numbers';
 import { apExportRows, exportTime } from './apRows';
@@ -39,7 +39,7 @@ export function buildCsv(report: IntelReport): string {
       csvContent += csvRow([
         'BSSID', 'SSID', 'VENDOR', 'ENCRYPTION', 'CHANNEL', 'FREQUENCY_MHZ', 'BAND', 'RADIO_TYPE',
         'RSSI_DBM', 'CONNECTED_STATIONS', 'CHANNEL_UTILIZATION_PCT',
-        'LATITUDE', 'LONGITUDE', 'LOCATION_ERROR_M', 'LOCATION_MODE_ERROR_M', 'LOCATION_METHOD', 'LOCATION_CONFIDENCE',
+        'LATITUDE', 'LONGITUDE', 'LOCATION_ERROR_M', 'LOCATION_MODE_ERROR_M', 'LOCATION_METHOD', 'LOCATION_RESOLVED', 'LOCATION_CONFIDENCE',
         'GEOMETRY_AMBIGUOUS', 'MIRROR_LATITUDE', 'MIRROR_LONGITUDE', 'MIRROR_SEPARATION_M',
         'GEOMETRY_CROSS_TRACK_M', 'GEOMETRY_ALONG_TRACK_M', 'POSITION_NOTES',
         'WPS', 'ROGUE_VERDICT', 'SEVERITY', 'CONFIDENCE', 'RISK_SCORE',
@@ -72,6 +72,8 @@ export function buildCsv(report: IntelReport): string {
           finiteNumber(ap.location_error_m) ?? '',
           finiteNumber(ap.location_mode_error_m) ?? '',
           ap.location_method ?? '',
+          // 0 when no position could be derived; see isUnresolved.
+          isUnresolved(ap) ? 0 : 1,
           formatLocationConfidence(ap.location_confidence),
           ambiguous ? 1 : 0,
           mirror ? mirror.lat.toFixed(6) : '',
