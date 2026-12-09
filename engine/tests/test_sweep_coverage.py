@@ -142,6 +142,72 @@ def test_a_finished_sweep_still_reports_its_whole_plan():
     assert len(ipc.named("intrusion_scope")) == 1
 
 
+# -- A sweep that fails after probing began --------------------------------------------
+#
+# The exception path sent `scanned_count: 0`, which the UI writes into the primary
+# scope's probed figure: the report then said no address was probed, above a list
+# of the hosts the sweep had found.
+
+def test_a_sweep_that_fails_after_probing_reports_what_it_probed():
+    lan, ipc, calls = _sweeper()
+
+    def boom(scan_id):
+        raise RuntimeError("diff table corrupt")
+
+    lan._emit_scan_diff = boom          # fails after every host was probed
+    complete = _run_primary(lan, ipc)
+    assert calls["n"] == 254
+    assert complete.get("aborted") is True, complete
+    assert complete["scanned_count"] == 254, complete
+    assert complete["addresses_in_range"] == 254, complete
+    assert "diff table corrupt" in complete.get("error", ""), complete
+    assert ipc.named("intrusion_error"), ipc.emitted
+
+
+def test_a_sweep_that_fails_part_way_reports_what_it_reached():
+    """
+    The OS refuses the second worker thread (100 of them in DEEP, beside the port
+    pool) after the first has probed a few hosts.
+    """
+    lan, ipc, calls = _sweeper()
+    lan.max_threads = 2
+    real_scan_host = lan.scan_host
+
+    def slow_host(ip, scan_mode="QUICK", scan_id=None):
+        real_scan_host(ip, scan_mode, scan_id)
+        time.sleep(0.01)
+
+    lan.scan_host = slow_host
+    real_thread = lanmod.threading.Thread
+    workers = {"n": 0}
+
+    class _Thread(real_thread):
+        def start(self):
+            if getattr(self, "_target", None) is not None and self._target.__name__ == "worker":
+                workers["n"] += 1
+                if workers["n"] == 2:
+                    deadline = time.monotonic() + 5
+                    while calls["n"] < 5 and time.monotonic() < deadline:
+                        time.sleep(0.005)
+                    raise RuntimeError("can't start new thread")
+            return super().start()
+
+    lanmod.threading.Thread = _Thread
+    try:
+        complete = _run_primary(lan, ipc)
+    finally:
+        lanmod.threading.Thread = real_thread
+    assert complete.get("aborted") is True, complete
+    assert "can't start new thread" in complete.get("error", ""), complete
+    assert 5 <= complete["scanned_count"] <= calls["n"] < 254, (complete, calls)
+    assert complete["addresses_planned"] == 254, complete
+    # The scope said 254 would be probed; it is restated with what was reached.
+    last = [d for d in ipc.named("intrusion_scope") if d["subnet"] == "10.9.1.0/24"][-1]
+    assert last["addresses_probed"] == complete["scanned_count"], last
+    assert last["addresses_not_reached"] == 254 - complete["scanned_count"], last
+    assert "can't start new thread" in last.get("error", ""), last
+
+
 # -- A secondary subnet cut short ------------------------------------------------------
 
 def _secondary(lan, cidr="10.9.2.0/24"):

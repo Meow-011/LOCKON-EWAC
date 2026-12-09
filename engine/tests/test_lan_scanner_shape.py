@@ -198,7 +198,7 @@ def test_every_name_the_scanner_is_reached_by_is_still_on_it():
         "DEFAULT_CREDS", "SNMP_COMMUNITIES", "UDP_SERVICE_MAP", "_HEADER_PRODUCT_RE",
         "_header_product_cves",
         "_RUN_SESSIONS_KEPT", "_build_snmp_get", "_default_route_subnet", "_devices_in",
-        "_emit_run", "_emit_scan_diff",
+        "_emit_run", "_emit_scan_diff", "_end_failed_run",
         "_swept_networks",
         "_emit_terminal", "_filter_alive_ips", "_get_all_local_ips", "_intel_runs",
         "_get_local_mac_for_ip", "_interface_network", "_ipconfig_networks",
