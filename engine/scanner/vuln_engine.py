@@ -251,26 +251,37 @@ class VulnEngine:
         None, and the most common relay-permitting state on a modern network --
         signing enabled but not required -- was never reported, while 445 was
         listed as examined. SMB1 is kept for servers that speak nothing newer.
+
+        `smb_enum` answers in three states, not "required or not": its SMB1
+        fallback for an SMB1-only host used to return only the required bit, so
+        signing switched off was reported here as "enabled but not required" at
+        MEDIUM, and the SMB1 check below, which tells them apart, was not reached.
         """
         try:
             from scanner.smb_enum import SMBEnumerator
-            required = SMBEnumerator(lambda *a, **k: None)._check_smb_signing(ip, 445)
+            state = SMBEnumerator(lambda *a, **k: None)._smb_signing_state(ip, 445)
         except Exception as e:
-            self.logger.debug("SMB2 signing check failed for %s: %s", ip, e)
-            required = None
-        if required is True:
+            self.logger.debug("SMB signing check failed for %s: %s", ip, e)
+            state = None
+        if state == "required":
             return None
-        if required is False:
-            # SMB2 has no "signing disabled": a server always supports it.
-            return {
-                "vuln": "SMB Signing Enabled But Not Required",
-                "code": "smb_signing",
-                "severity": "MEDIUM",
-                "port": 445,
-                "description": "SMB message signing is enabled but not required. Without required signing, the host cannot confirm that SMB traffic comes unaltered from the client it authenticated, so authentication relayed through another machine on the network is accepted. Require SMB signing on this host.",
-                "cve": "CWE-294"
-            }
+        if state in ("enabled", "disabled"):
+            return self._smb_signing_finding(state == "enabled")
         return self._check_smb1_signing(ip)
+
+    @staticmethod
+    def _smb_signing_finding(signing_enabled):
+        """The `smb_signing` finding: MEDIUM when enabled but not required, HIGH when off."""
+        severity = "MEDIUM" if signing_enabled else "HIGH"
+        status = "enabled but not required" if signing_enabled else "disabled"
+        return {
+            "vuln": f"SMB Signing {status.title()}",
+            "code": "smb_signing",
+            "severity": severity,
+            "port": 445,
+            "description": f"SMB message signing is {status}. Without required signing, the host cannot confirm that SMB traffic comes unaltered from the client it authenticated, so authentication relayed through another machine on the network is accepted. Require SMB signing on this host.",
+            "cve": "CWE-294"
+        }
 
     def _check_smb1_signing(self, ip):
         """The SMBv1 NEGOTIATE, for servers that answer nothing newer."""
@@ -346,16 +357,7 @@ class VulnEngine:
                     signing_required = bool(security_mode & 0x08)
                     
                     if not signing_required:
-                        severity = "HIGH" if not signing_enabled else "MEDIUM"
-                        status = "disabled" if not signing_enabled else "enabled but not required"
-                        return {
-                            "vuln": f"SMB Signing {status.title()}",
-                            "code": "smb_signing",
-                            "severity": severity,
-                            "port": 445,
-                            "description": f"SMB message signing is {status}. Without required signing, the host cannot confirm that SMB traffic comes unaltered from the client it authenticated, so authentication relayed through another machine on the network is accepted. Require SMB signing on this host.",
-                            "cve": "CWE-294"
-                        }
+                        return self._smb_signing_finding(signing_enabled)
         except Exception as e:
             self.logger.debug("SMB signing check failed for %s: %s", ip, e)
         return None
