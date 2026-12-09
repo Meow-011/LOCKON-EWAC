@@ -30,6 +30,7 @@ import {
   renderCoverPage,
   renderExecutiveSummary,
   renderSurveyCoverage,
+  renderSweepCoverage,
   renderRogueAssessment,
   renderWpsExposure,
   renderPositionQuality,
@@ -130,6 +131,7 @@ async function renderDocument(reports, { surveyMap = NO_FIGURE, data: given, tha
   const layout = createLayout(doc);
   renderExecutiveSummary(layout, data, { reportIdStr });
   renderSurveyCoverage(layout, data, { surveyMap });
+  renderSweepCoverage(layout, data);
   renderRogueAssessment(layout, data);
   renderWpsExposure(layout, data);
   renderPositionQuality(layout, data);
@@ -416,6 +418,37 @@ test('a single-answer position prints the notes its estimator wrote', async () =
   assert.ok(lines.some(l => l.text.startsWith('estimator notes:')), 'the telemetry row does not point to them');
 });
 
+test('an unresolved position is stated as unresolved, not counted well constrained', async () => {
+  /*
+    `isMirrorAmbiguous` is false for `location_resolved === false`, and "well
+    constrained" was positioned minus ambiguous. So a parked survey's access
+    point -- whose coordinate is where the operator stood -- was counted as one
+    whose route geometry "was good enough to determine which side of it the
+    radio sits on", under a green NO MIRROR-AMBIGUOUS POSITION box that said
+    every coordinate was a single candidate. UNRESOLVED appeared nowhere.
+  */
+  const parked = {
+    bssid: 'AA:BB:CC:00:00:01', ssid: 'OFFICE', encryption: 'WPA2', latitude: 13.75, longitude: 100.5,
+    location_method: 'bayesian_grid', location_error_m: 80, location_confidence: 20,
+    geometry_ambiguous: 1, location_resolved: false,
+  };
+  const { lines } = await renderDocument([wifi([parked])]);
+  const text = textOf(lines);
+
+  const at = lines.findIndex(l => l.text === 'Well constrained');
+  assert.ok(at >= 0, 'no Well constrained row');
+  assert.equal(lines[at + 1].text, '0', 'the unresolved position was counted well constrained');
+  assert.ok(lines.some(l => l.text === 'Unresolved'), 'POSITION QUALITY has no Unresolved row');
+  assert.ok(!text.includes('NO MIRROR-AMBIGUOUS POSITION'),
+    'the green box says every coordinate is a single candidate');
+  assert.match(text, /COULD NOT BE RESOLVED/);
+
+  // The telemetry row carries the flag beside its method, inside its column.
+  const annexe = lines.filter(l => l.pageWidth > 250);
+  assert.ok(annexe.some(l => l.text === 'UNRESOLVED'), 'the telemetry row is not flagged UNRESOLVED');
+  assert.deepEqual(overrun(lines), []);
+});
+
 // ── Positions in the rogue-AP and WPS tables ─────────────────────────────────
 
 test('the rogue-AP and WPS tables print a position the way the telemetry table does', async () => {
@@ -687,4 +720,160 @@ test('only the Wi-Fi telemetry annexe is landscape; what follows it is portrait 
   const after = lines.filter(l => l.page > pageOf('TELEMETRY: SITE A') && /^TELEMETRY: OFFICE LAN|^APPENDIX/.test(l.text));
   assert.ok(after.length >= 1, 'a section follows the annexe');
   for (const l of after) assert.equal(landscape(l.page), false, `${l.text} on page ${l.page} is landscape`);
+});
+
+// ── The summary describes an audit, in audit language ───────────────────────
+
+test('the summary and cover say what was assessed, and claim no external scanning', async () => {
+  /*
+    The consolidated summary said the sweeps were run "to passively and actively
+    map the external and internal attack surfaces". The tool never scans
+    anything external. The single-archive one opened "This Tactical
+    Intelligence Report" on a "wireless network reconnaissance" or a "local
+    network intrusion sweep", and the cover labelled the target CLASSIFIED.
+  */
+  const v1 = /intelligence report|reconnaissance|intrusion sweep|attack surface|external|classified/i;
+  const docs = {
+    lan: [lan({ hosts: [{ ip: '10.0.0.5', open_ports: [] }] })],
+    wifi: [wifi([])],
+    multi: [lan({ hosts: [] }), wifi([]), wifi([])],
+  };
+  for (const [name, reports] of Object.entries(docs)) {
+    const { lines } = await renderDocument(reports);
+    const coverAndSummary = lines.filter(l => l.page <= lines.find(t => t.text === 'EXECUTIVE SUMMARY').page);
+    const text = textOf(coverAndSummary);
+    assert.doesNotMatch(text, v1, `${name}: ${text.match(v1)?.[0]}`);
+    if (name === 'lan') assert.match(text, /audit of the hosts in OFFICE LAN/);
+    if (name === 'wifi') assert.match(text, /wireless survey of FIELD SCAN/);
+    if (name === 'multi') assert.match(text, /3 archives: 2 wireless surveys and 1 LAN audit/);
+  }
+});
+
+// ── Sweep coverage: every subnet, and nothing read into a missing figure ────
+
+const scope = (over = {}) => ({
+  subnet: '10.0.0.0/24', addressesInRange: 254, addressesProbed: 254, skippedByArpFilter: 0,
+  addressesNeverSwept: 0, arpReadError: null, scanMode: 'QUICK', discovery: 'arp', caveat: '', ...over,
+});
+
+/** The SUBNET SWEEP COVERAGE section's text, up to the next section. */
+async function sweepCoverageText(sweepScopes, raw = {}) {
+  const { lines } = await renderDocument([lan({ sweepScopes, ...raw })]);
+  const start = lines.findIndex(l => l.text === 'SUBNET SWEEP COVERAGE' && l.size > 12);
+  assert.ok(start >= 0, 'no SUBNET SWEEP COVERAGE section');
+  const end = lines.findIndex((l, i) => i > start && /^TELEMETRY: |^NETWORK (PATH|SEGMENTATION)/.test(l.text) && l.size > 12);
+  return textOf(lines.slice(start, end < 0 ? undefined : end));
+}
+
+test('every subnet\'s engine caveat is printed, against its subnet', async () => {
+  // Only `scopes[0].caveat` was printed, so a second subnet's caveat -- which
+  // can say something different, such as that its ARP read fell back -- was lost.
+  const text = await sweepCoverageText([
+    scope({ subnet: '10.0.0.0/24', caveat: 'First subnet caveat.' }),
+    scope({ subnet: '10.0.1.0/24', caveat: 'Second subnet caveat.' }),
+  ]);
+  assert.match(text, /10\.0\.0\.0\/24[^.]*: First subnet caveat\./);
+  assert.match(text, /10\.0\.1\.0\/24[^.]*: Second subnet caveat\./);
+});
+
+test('a range whose size was not recorded is not read as 0, and is not called complete', async () => {
+  /*
+    `Number(undefined) || 0` printed "In range 0", and the ratio defaulted to 1,
+    so a subnet nobody had measured suppressed the "did not cover every
+    address" callout and the row read as a sweep of nothing.
+  */
+  const text = await sweepCoverageText([scope({ subnet: '10.0.5.0/24', addressesInRange: undefined, addressesProbed: 3 })]);
+  assert.match(text, /10\.0\.5\.0\/24 QUICK not recorded 3 /);
+  assert.match(text, /SIZE OF .* NOT RECORDED/);
+});
+
+test('a scope with no never-contacted figure does not call the remainder silent', async () => {
+  // In range - probed was printed as "asked, silent" with the never-contacted
+  // count taken as 0, when the archive did not say how many were never asked.
+  const text = await sweepCoverageText([scope({ subnet: '10.0.6.0/24', addressesProbed: 2, addressesNeverSwept: undefined })]);
+  assert.match(text, /10\.0\.6\.0\/24 QUICK 254 2 not recorded not recorded 1%/);
+  assert.doesNotMatch(text, /252 were asked and stayed silent/);
+  assert.match(text, /2 of 254 addresses were probed/);
+});
+
+test('a sweep that was stopped says so, and that the figures are what was probed before the stop', async () => {
+  const text = await sweepCoverageText([scope({ subnet: '10.0.7.0/24', addressesProbed: 40, aborted: true })]);
+  assert.match(text, /STOPPED BEFORE IT FINISHED/);
+  assert.match(text, /10\.0\.7\.0\/24/);
+  assert.match(text, /before the stop/);
+  const whole = await sweepCoverageText([scope()], { aborted: true });
+  assert.match(whole, /STOPPED BEFORE IT FINISHED/);
+  assert.doesNotMatch(await sweepCoverageText([scope()]), /STOPPED/);
+});
+
+// ── Segmentation: the rule set's severity, not the engine's ─────────────────
+
+test('a segmentation finding carries the rule set severity, or none', async () => {
+  /*
+    The context section printed `[${f.severity}]` from the engine, which sends
+    rogue DHCP as HIGH. The rule set scores it 60, MEDIUM / SUSPECTED, and that
+    is what PRIORITISED FINDINGS prints -- so one PDF said both. An engine label
+    on a type the rule set does not score (inter-VLAN reachability, a probe
+    that could not run) was printed as though it were a verdict.
+  */
+  const segmentation = {
+    vlan_map: [{ subnet: '10.0.0.0/24', vlan_id: 0, vlan_id_basis: 'third octet', gateway: '10.0.0.1', gateway_alive: true }],
+    findings: [
+      { type: 'rogue_dhcp', severity: 'HIGH', inconclusive: false, message: '2 DHCP servers answered on this link',
+        detail: { servers: ['10.0.0.1', '10.0.0.9'] } },
+      { type: 'inter_vlan', severity: 'INFO', message: 'This host reached the assumed gateway of another subnet' },
+      { type: 'rogue_dhcp', severity: 'INFO', inconclusive: true, message: 'Rogue DHCP check failed' },
+    ],
+  };
+  const { lines } = await renderDocument([lan({ segmentation })]);
+  const text = textOf(lines);
+  assert.match(text, /\[MEDIUM \/ SUSPECTED\] 2 DHCP servers answered/);
+  assert.ok(!text.includes('[HIGH]'), "the engine's HIGH is printed");
+  assert.ok(!text.includes('[INFO]'), "the engine's label is printed for a type the rule set does not score");
+  assert.ok(text.includes('This host reached the assumed gateway'), 'an unscored finding is still printed');
+});
+
+// ── A document says nothing about a kind of survey it does not contain ───────
+
+/** The two figures under ACCESS POINTS and LAN NODES in the summary's tiles. */
+function tileValues(lines) {
+  const at = lines.findIndex(l => l.text === 'ACCESS POINTS');
+  assert.ok(at >= 0, 'no ACCESS POINTS tile');
+  // Head: ACCESS POINTS, LAN NODES, FINDINGS RAISED, CRITICAL + HIGH; then the body.
+  return { aps: lines[at + 4].text, nodes: lines[at + 5].text };
+}
+
+test('a LAN-only document prints no wireless section and makes no wireless claim', async () => {
+  /*
+    The rogue-AP and WPS sections rendered unconditionally. A LAN sweep's PDF
+    carried a green "NO ROGUE-AP INDICATORS ABOVE THE REPORTING THRESHOLD" and
+    "WPS WAS NOT ASSESSED ... any of the 0 access point(s)" with advice to run a
+    WPS scan, and its appendix described evil-twin scoring, position estimation
+    and 802.11 adapter features for a survey that never happened.
+  */
+  const { lines } = await renderDocument([lan({ hosts: [{ ip: '10.0.0.5', open_ports: [] }] })]);
+  const text = textOf(lines);
+  for (const heading of ['ROGUE AP / EVIL TWIN ASSESSMENT', 'WPS EXPOSURE', 'POSITION QUALITY']) {
+    assert.ok(!lines.some(l => l.text.includes(heading)), `${heading} is printed, or listed in the contents`);
+  }
+  for (const claim of [
+    'NO ROGUE-AP INDICATORS', 'WPS WAS NOT ASSESSED', 'No access point in this export',
+    'ROGUE AP / EVIL TWIN METHODOLOGY', 'POSITION ESTIMATION', 'SIGNAL MODEL AND UNCERTAINTY',
+    '802.11', 'Wi-Fi observation is passive', 'not beaconing during the survey', 'survey coverage section',
+    'BSS Load element',
+  ]) {
+    assert.ok(!text.includes(claim), `a LAN-only document says "${claim}"`);
+  }
+  // The tile for a kind of survey that is not in the document is not a count.
+  assert.deepEqual(tileValues(lines), { aps: 'N/A', nodes: '1' });
+});
+
+test('a Wi-Fi-only document makes no LAN claim', async () => {
+  const { lines } = await renderDocument([wifi([{ bssid: 'AA:00:00:00:00:01', ssid: 'corp', encryption: 'WPA2' }])]);
+  const text = textOf(lines);
+  assert.ok(lines.some(l => l.text === 'ROGUE AP / EVIL TWIN ASSESSMENT'), 'the wireless sections are still printed');
+  assert.ok(!text.includes('CVE DATA VINTAGE'), 'a survey with no host is told the vintage of its CVE matches');
+  assert.ok(!text.includes('CVE findings are matched from service banners'), 'the appendix explains CVE matching');
+  assert.ok(text.includes('BSS Load element'), 'the wireless limitations are still stated');
+  assert.deepEqual(tileValues(lines), { aps: '1', nodes: 'N/A' });
 });

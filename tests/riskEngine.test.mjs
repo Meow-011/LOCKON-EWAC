@@ -43,6 +43,7 @@ import {
   dirbusterObservations,
   hostOfUrl,
   assessSegmentation,
+  segmentationFindingRating,
   dedupeFindings,
 } from '../.test-build/riskEngine.mjs';
 
@@ -1278,6 +1279,20 @@ test('rogue DHCP is a finding only when measured; a flat network is LOW and SUSP
   assert.equal(flat.severity, 'LOW');
   assert.equal(flat.confidence, 'SUSPECTED');
   assert.deepEqual(assessSegmentation('x', null), []);
+});
+
+test("a segmentation finding's label is the rule set's, and null where it scores nothing", () => {
+  // The engine sends rogue DHCP as HIGH; the screen and the report printed that
+  // beside the rule set's MEDIUM for the same finding.
+  assert.deepEqual(
+    segmentationFindingRating({ type: 'rogue_dhcp', severity: 'HIGH', inconclusive: false, detail: { servers: ['10.0.0.1', '10.0.0.9'] } }),
+    { severity: 'MEDIUM', confidence: 'SUSPECTED' });
+  assert.deepEqual(
+    segmentationFindingRating({ type: 'flat_network', severity: 'LOW', detail: {} }),
+    { severity: 'LOW', confidence: 'SUSPECTED' });
+  assert.equal(segmentationFindingRating({ type: 'inter_vlan', severity: 'INFO' }), null);
+  assert.equal(segmentationFindingRating({ type: 'rogue_dhcp', severity: 'INFO', inconclusive: true }), null);
+  assert.equal(segmentationFindingRating(null), null);
 });
 
 test('a login over plain HTTP and a missing HTTPS redirect are scored, not unassessed', () => {

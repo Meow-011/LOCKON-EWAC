@@ -20,8 +20,59 @@
 import autoTable from 'jspdf-autotable';
 import { ascii, dirbusterOf, isWirelessReport, smbEnumsOf, segmentationOf, sweepScopesOf, tlsInspectionsOf, traceroutePathsOf } from '../archive';
 import { type Report as IntelReport } from '../../../stores/reportStore';
+import { segmentationFindingRating } from '../../riskEngine';
 import type { ReportData } from '../assemble';
 import { truncateToWidth, type PdfLayout } from '../layout';
+
+/**
+ * One subnet's coverage figures, with `null` for a figure the archive does not
+ * record.
+ *
+ * Read as `Number(x) || 0`, a missing figure became a measured zero: a range of
+ * unrecorded size printed "In range 0", and with the never-contacted count
+ * absent every unprobed address was labelled "asked, silent". A count is read
+ * from the stored camelCase key, or the engine's snake_case one in an archive
+ * that kept the event as sent.
+ */
+export interface SweepFigures {
+  subnet: string;
+  mode: string;
+  inRange: number | null;
+  probed: number | null;
+  neverSwept: number | null;
+  /** In range, minus probed, minus never contacted; null unless all three are known. */
+  silent: number | null;
+  /** Probed over in range; null unless both are known and the range is not empty. */
+  ratio: number | null;
+  aborted: boolean;
+}
+
+function countOf(s: any, camel: string, snake: string): number | null {
+  for (const raw of [s?.[camel], s?.[snake]]) {
+    if (raw === null || raw === undefined || raw === '') continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) return n;
+  }
+  return null;
+}
+
+export function scopeFigures(s: any): SweepFigures {
+  const inRange = countOf(s, 'addressesInRange', 'addresses_in_range');
+  const probed = countOf(s, 'addressesProbed', 'addresses_probed');
+  const neverSwept = countOf(s, 'addressesNeverSwept', 'addresses_never_swept');
+  return {
+    subnet: String(s?.subnet ?? 'unknown'),
+    mode: String(s?.scanMode ?? s?.scan_mode ?? ''),
+    inRange, probed, neverSwept,
+    silent: inRange !== null && probed !== null && neverSwept !== null
+      ? Math.max(0, inRange - probed - neverSwept) : null,
+    ratio: inRange !== null && probed !== null && inRange > 0 ? probed / inRange : null,
+    aborted: s?.aborted === true,
+  };
+}
+
+/** A figure for a table cell: the number, or "not recorded". Never 0 for absent. */
+const shown = (n: number | null) => (n === null ? 'not recorded' : String(n));
 
 export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
   const { doc, tocEntries, fit, sectionHeading, paragraph, callout } = layout;
@@ -57,6 +108,29 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
       doc.text(truncateToWidth(doc, ascii(`OPERATION: ${r.targetName}`).toUpperCase(), layout.contentWidth()), layout.left(), swY);
       swY += 6;
 
+      /*
+        A sweep the operator stopped, said before any figure.
+
+        Its figures are what was probed before the stop, and an address the
+        sweep had not reached yet is not an address that was asked and stayed
+        silent. Recorded per subnet on the scope (`aborted: true`), or for the
+        whole sweep on the archive.
+      */
+      const stoppedScopes = scopes.filter((s: any) => s?.aborted === true);
+      const sweepStopped = (r.rawData as any)?.aborted === true;
+      if (stoppedScopes.length > 0 || sweepStopped) {
+        const which = stoppedScopes.length > 0
+          ? `The sweep of ${stoppedScopes.map((s: any) => String(s?.subnet ?? 'an unnamed subnet')).join(', ')} was stopped`
+          : 'This sweep was stopped';
+        swY = callout(
+          swY,
+          'THE SWEEP WAS STOPPED BEFORE IT FINISHED',
+          ascii(`${which} before it finished. The coverage figures below are what had been probed before the stop, and the host count describes those addresses only. An address the sweep had not reached was never examined, so no statement in this report -- including the absence of findings -- applies to it. Re-run the sweep to completion before treating the range as assessed.`),
+          [254, 242, 242], [220, 38, 38], [220, 38, 38]
+        );
+        swY += 4;
+      }
+
       if (scopes.length === 0) {
         // Older archives predate the recording. Saying so is the point: an
         // absent measurement must not read as a complete sweep.
@@ -70,6 +144,8 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
         continue;
       }
 
+      const figures = scopes.map(scopeFigures);
+
       autoTable(doc, {
         startY: swY,
         margin: { left: layout.left(), right: layout.left() },
@@ -78,21 +154,15 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
         // weak observation; one that was never asked is not an observation at
         // all, and only the second kind can be caused by the sweep's own cap.
         head: [['Subnet', 'Mode', 'In range', 'Probed', 'Asked, silent', 'Never contacted', '% probed']],
-        body: scopes.map((s: any) => {
-          const inRange = Number(s.addressesInRange) || 0;
-          const probed = Number(s.addressesProbed) || 0;
-          const neverSwept = Number(s.addressesNeverSwept) || 0;
-          const silent = Math.max(0, inRange - probed - neverSwept);
-          return [
-            ascii(String(s.subnet ?? 'unknown')),
-            ascii(String(s.scanMode ?? '')),
-            String(inRange),
-            String(probed),
-            String(silent),
-            String(neverSwept),
-            inRange > 0 ? `${Math.round((probed / inRange) * 100)}%` : 'n/r',
-          ];
-        }),
+        body: figures.map(f => [
+          ascii(String(f.subnet)),
+          ascii(f.mode),
+          shown(f.inRange),
+          shown(f.probed),
+          shown(f.silent),
+          shown(f.neverSwept),
+          f.ratio !== null ? `${Math.round(f.ratio * 100)}%` : 'n/r',
+        ]),
         theme: 'grid',
         styles: { fontSize: 8, cellPadding: 2 },
         headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold', fontSize: 8 },
@@ -133,26 +203,39 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
         swY += 4;
       }
 
-      const worst = scopes.reduce((acc: any, s: any) => {
-        const inRange = Number(s.addressesInRange) || 0;
-        const probed = Number(s.addressesProbed) || 0;
-        // Carried through, because the callout has to separate them. See below.
-        const neverSwept = Number(s.addressesNeverSwept) || 0;
-        const silent = Math.max(0, inRange - probed - neverSwept);
-        const ratio = inRange > 0 ? probed / inRange : 1;
-        return ratio < acc.ratio
-          ? { ratio, subnet: s.subnet, inRange, probed, neverSwept, silent }
-          : acc;
-      }, { ratio: 1, subnet: '', inRange: 0, probed: 0, neverSwept: 0, silent: 0 });
+      /*
+        A range whose size or probe count was not recorded cannot be given a
+        coverage figure at all. It was read as 0 in range, and the ratio
+        defaulted to 1 -- so the one subnet nobody had measured was the one
+        that could never trigger the callout below.
+      */
+      const unmeasured = figures.filter(f => f.ratio === null);
+      if (unmeasured.length > 0) {
+        swY = callout(
+          swY,
+          'THE SIZE OF A SWEPT RANGE OR ITS PROBE COUNT WAS NOT RECORDED',
+          ascii(`This archive does not record how many addresses were in range, or how many were probed, for ${unmeasured.map(f => f.subnet).join(', ')}. `
+            + 'How much of that range the sweep covered cannot be stated, and the host count for it must not be read as a complete picture of the subnet.'),
+          [254, 252, 232], [234, 179, 8], [161, 98, 7]
+        );
+        swY += 4;
+      }
 
-      if (worst.ratio < 1) {
+      const worst = figures
+        .filter((f): f is SweepFigures & { ratio: number; inRange: number; probed: number } => f.ratio !== null)
+        .reduce<(SweepFigures & { ratio: number; inRange: number; probed: number }) | null>(
+          (acc, f) => (f.ratio < (acc?.ratio ?? 1) ? f : acc), null);
+
+      if (worst) {
         swY = callout(
           swY,
           worst.probed === 0
             ? 'AT LEAST ONE SUBNET WAS NOT PROBED AT ALL'
             : 'THIS SWEEP DID NOT COVER EVERY ADDRESS',
           ascii(worst.probed === 0
-            ? `No address in ${worst.subnet} was probed: nothing answered ARP within the settle window. This is also what a failed ARP read looks like from here. Nothing in this report describes what is present on that subnet.`
+            ? (worst.aborted
+              ? `No address in ${worst.subnet} was probed before the sweep was stopped. Nothing in this report describes what is present on that subnet.`
+              : `No address in ${worst.subnet} was probed: nothing answered ARP within the settle window. This is also what a failed ARP read looks like from here. Nothing in this report describes what is present on that subnet.`)
             /*
               The remainder is broken out rather than summed.
 
@@ -167,25 +250,50 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
               one claim this section exists to prevent.
             */
             : `${worst.subnet} was the narrowest sweep in this export: ${worst.probed} of ${worst.inRange} addresses were probed`
-              + (worst.silent > 0
-                  ? `, ${worst.silent} were asked and stayed silent`
-                  : '')
-              + (worst.neverSwept > 0
-                  ? `, and ${worst.neverSwept} were never contacted at all`
-                  : '')
+              /*
+                Where the never-contacted figure was not recorded, the remainder
+                is not split at all: calling it "asked and stayed silent" would
+                assert that every one of them was asked.
+              */
+              + (worst.neverSwept === null
+                  ? `; for the other ${worst.inRange - worst.probed}, this archive does not record how many were asked and stayed silent and how many were never contacted`
+                  : (worst.silent ? `, ${worst.silent} were asked and stayed silent` : '')
+                    + (worst.neverSwept > 0 ? `, and ${worst.neverSwept} were never contacted at all` : ''))
               + `. No statement in this report — including the absence of findings — applies to the ${worst.inRange - worst.probed} that were not probed.`),
           [254, 252, 232], [234, 179, 8], [161, 98, 7]
         );
         swY += 4;
       }
 
-      swY = paragraph(
-        ascii(scopes[0]?.caveat
-          ? `Engine caveat, recorded at scan time: ${scopes[0].caveat}`
-          : 'Addresses that did not answer ARP in time were not probed.'),
-        swY, { size: 8, color: [110, 110, 110] }
-      );
-      swY += 6;
+      /*
+        Every subnet's caveat, against its subnet.
+
+        Only the first scope's was printed, so a second subnet's caveat --
+        which can say something different -- never reached the document. Two
+        subnets with the same caveat share one line rather than repeating it.
+      */
+      const caveats = new Map<string, string[]>();
+      for (const s of scopes) {
+        const text = typeof s?.caveat === 'string' ? s.caveat.trim() : '';
+        if (!text) continue;
+        const subnets = caveats.get(text);
+        if (subnets) subnets.push(String(s?.subnet ?? 'unknown'));
+        else caveats.set(text, [String(s?.subnet ?? 'unknown')]);
+      }
+      if (caveats.size === 0) {
+        swY = paragraph(
+          'Addresses that did not answer ARP in time were not probed.',
+          swY, { size: 8, color: [110, 110, 110] }
+        );
+      }
+      for (const [text, subnets] of caveats) {
+        swY = paragraph(
+          ascii(`Engine caveat for ${subnets.join(', ')}, recorded at scan time: ${text}`),
+          swY, { size: 8, color: [110, 110, 110] }
+        );
+        swY += 1;
+      }
+      swY += 5;
 
       /*
         The same question for directory enumeration: was the wordlist
@@ -476,8 +584,17 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
         doc.setTextColor(60, 60, 60);
         for (const f of findings) {
           sgY = fit(sgY, 10);
+          /*
+            The rule set's severity, never the engine's. `vlan_detect.py` sends
+            rogue DHCP as HIGH; the rule set scores it MEDIUM / SUSPECTED, which
+            is what PRIORITISED FINDINGS prints, so this line contradicted the
+            table in the same document. A type the rule set does not score
+            (inter-VLAN reachability, a probe that could not run) carries no
+            label at all rather than the engine's.
+          */
+          const rating = segmentationFindingRating(f);
           sgY = paragraph(
-            ascii(`[${String(f?.severity ?? 'INFO')}] ${String(f?.message ?? 'no message')}`),
+            ascii(`${rating ? `[${rating.severity} / ${rating.confidence}] ` : ''}${String(f?.message ?? 'no message')}`),
             sgY, { size: 9 }
           );
         }

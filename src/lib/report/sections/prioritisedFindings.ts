@@ -7,7 +7,7 @@
  * before and after to confirm the document says exactly what it said.
  */
 import autoTable from 'jspdf-autotable';
-import { ascii } from '../archive';
+import { ascii, surveyKindsOf } from '../archive';
 import { type Severity } from '../../riskEngine';
 import { SEVERITY_RGB } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
@@ -27,15 +27,21 @@ export function renderPrioritisedFindings(layout: PdfLayout, data: ReportData): 
       let findY = sectionHeading('PRIORITISED FINDINGS');
 
       if (allFindings.length === 0) {
+        // Points at the coverage section this document actually has.
+        const { wireless, lan } = surveyKindsOf(data.reportsArray);
+        const coverage = [
+          wireless ? 'the survey coverage section for where the survey went' : '',
+          lan ? 'the subnet sweep coverage section for how many addresses were probed' : '',
+        ].filter(Boolean).join(', ');
         findY = callout(
           findY,
           'NO FINDINGS WERE RAISED',
-          'The rule set raised no finding against anything in this export. That is a statement about what was observed, not about the security of the environment: see the survey coverage section for where the survey went and the method appendix for what this hardware was able to test.',
+          `The rule set raised no finding against anything in this export. That is a statement about what was observed, not about the security of the environment: see ${coverage ? `${coverage} and ` : ''}the method appendix for what this ${wireless ? 'hardware' : 'tool'} was able to test.`,
           [240, 253, 244], [16, 185, 129], [13, 148, 136]
         );
       } else {
         findY = paragraph(
-          ascii(`${allFindings.length} finding(s), highest first. SEVERITY is how serious the issue would be; CONFIDENCE is how sure this tool is that it is real. They are independent: a SUSPECTED rogue access point is a serious finding that has not been confirmed, and is reported as such rather than downgraded. WHY is a reference into the list of reasons printed after the table - findings raised by the same rule share a reason, so each one is written out once rather than repeated on every row.`),
+          ascii(`${allFindings.length} finding(s), highest first. SEVERITY is how serious the issue would be; CONFIDENCE is how sure this tool is that it is real. They are independent: ${surveyKindsOf(data.reportsArray).wireless ? 'a SUSPECTED rogue access point' : 'a SUSPECTED advisory inferred from a reported Windows version'} is a serious finding that has not been confirmed, and is reported as such rather than downgraded. WHY is a reference into the list of reasons printed after the table - findings raised by the same rule share a reason, so each one is written out once rather than repeated on every row.`),
           findY, { size: 9 }
         );
         findY += 3;

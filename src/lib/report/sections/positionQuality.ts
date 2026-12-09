@@ -25,11 +25,13 @@ import {
   formatErrorRadius,
   formatMetres,
   isMirrorAmbiguous,
+  isUnresolved,
   isWirelessReport,
   locationMethodLabel,
   locationNotesOf,
   summarisePositions,
 } from '../archive';
+import { UNRESOLVED_CAVEAT } from '../../position';
 import { coordinatePair, finiteNumber } from '../../numbers';
 import { type Report as IntelReport } from '../../../stores/reportStore';
 import type { ReportData } from '../assemble';
@@ -110,6 +112,11 @@ export function renderPositionQuality(layout: PdfLayout, data: ReportData): void
           'Positioned, but the route past them was effectively a straight line. Two positions, one on each side of that line, fit the measurements equally well. These are listed individually below.',
         ],
         [
+          'Unresolved',
+          String(quality.unresolved),
+          'Carrying a coordinate, but no position could be derived: the receiver did not move far enough past them. The coordinate is where the sightings were taken, not where the radio is, and only the radius is a claim. Counted in the second row and excluded from every well-constrained figure. Listed individually below.',
+        ],
+        [
           'Median 95% radius (all positioned)',
           quality.medianErrorM !== null ? formatMetres(quality.medianErrorM) : 'n/a',
           'Half the positioned access points have a tighter radius than this, half wider. Mirror-ambiguous radii are widened to cover both candidates and pull this figure up, which is correct.',
@@ -117,7 +124,7 @@ export function renderPositionQuality(layout: PdfLayout, data: ReportData): void
         [
           'Median 95% radius (well constrained only)',
           quality.medianWellConstrainedM !== null ? formatMetres(quality.medianWellConstrainedM) : 'n/a',
-          'The same figure over the unambiguous positions alone.',
+          'The same figure over the well-constrained positions alone: neither mirror-ambiguous nor unresolved.',
         ],
         [
           'Widest 95% radius',
@@ -153,7 +160,55 @@ export function renderPositionQuality(layout: PdfLayout, data: ReportData): void
       posY += 3;
     }
 
-    if (ambiguousEntries.length === 0) {
+    /*
+      Unresolved positions, stated before anything that reads as a clean result.
+
+      They were counted as well constrained and fell under the green box below,
+      which says every coordinate here is a single candidate. An unresolved
+      coordinate is not a candidate at all: it is where the operator stood.
+    */
+    const unresolvedEntries = positionAps.filter(e =>
+      coordinatePair(e.ap?.latitude, e.ap?.longitude) !== null && isUnresolved(e.ap));
+    if (unresolvedEntries.length > 0) {
+      posY = callout(
+        posY,
+        `${unresolvedEntries.length} POSITION(S) COULD NOT BE RESOLVED`,
+        ascii(
+          UNRESOLVED_CAVEAT.replace(/^UNRESOLVED: /, '').replace(/^./, c => c.toUpperCase())
+          + ' These rows are flagged UNRESOLVED in every table of this document, and none of them is counted as well constrained. Surveying past these access points along a route that moves away from them gives the estimator something to work with.'
+        ),
+        [254, 252, 232], [234, 179, 8], [161, 98, 7]
+      );
+      autoTable(doc, {
+        startY: posY,
+        head: [['SSID', 'BSSID', 'Where the sightings were taken', '95% radius']],
+        body: unresolvedEntries.map(({ ap }) => [
+          ascii(ap.ssid || '<hidden>'),
+          ascii(ap.bssid || 'unknown'),
+          ascii(formatCoord(ap.latitude, ap.longitude)),
+          ascii(formatErrorRadius(ap.location_error_m).replace('+/- ', '')),
+        ]),
+        theme: 'grid',
+        headStyles: { fillColor: [161, 98, 7], textColor: 255, fontSize: 7.5 },
+        styles: { fontSize: 7.5, cellPadding: 1.8, overflow: 'linebreak', textColor: [0, 0, 0] },
+        columnStyles: {
+          0: { cellWidth: 50 },
+          1: { cellWidth: 40, font: 'courier' },
+          2: { cellWidth: 60, font: 'courier' },
+          3: { cellWidth: 28, halign: 'center' },
+        },
+        margin: TABLE_MARGIN,
+      });
+      posY = (doc as any).lastAutoTable.finalY + 6;
+    }
+
+    if (ambiguousEntries.length === 0 && unresolvedEntries.length > 0) {
+      posY = paragraph(
+        'No resolved position in this document is mirror-ambiguous.',
+        posY, { size: 8.5, color: [80, 80, 80] }
+      );
+      posY += 3;
+    } else if (ambiguousEntries.length === 0) {
       posY = callout(
         posY,
         'NO MIRROR-AMBIGUOUS POSITION IN THIS EXPORT',

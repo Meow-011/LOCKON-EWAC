@@ -13,6 +13,8 @@
  * values so this cannot drift apart from what the numbers actually are.
  */
 import { ipInCidr } from '../../lib/cidr';
+import { SEVERITY_ORDER, segmentationFindingRating } from '../../lib/riskEngine';
+import { severityClasses } from '../../lib/severityStyle';
 import type { DiscoveredHost, SweepScope } from '../../stores/intrusionStore';
 import type { Inspections } from './useInspections';
 
@@ -70,7 +72,19 @@ export function SegmentationPanel({ vlan, open, onToggleOpen, onStart, onDismiss
         const findings = Array.isArray(vlan.report?.findings) ? vlan.report.findings : [];
         const answered = rows.filter((v: any) => v?.gateway_alive === true).length;
         const routed = findings.find((f: any) => f?.type === 'inter_vlan');
-        const worst = findings.find((f: any) => f?.severity === 'HIGH');
+        /*
+          Rated by the rule set, never by the engine's own label.
+
+          `vlan_detect.py` sends rogue DHCP as HIGH, and this panel printed that
+          in red while the report's findings table printed the rule set's
+          MEDIUM / SUSPECTED for the same finding. A type the rule set does not
+          score carries no label at all.
+        */
+        const rated: { f: any; rating: ReturnType<typeof segmentationFindingRating> }[] =
+          findings.map((f: any) => ({ f, rating: segmentationFindingRating(f) }));
+        const worst = rated
+          .filter(r => r.rating && SEVERITY_ORDER[r.rating.severity] >= SEVERITY_ORDER.MEDIUM)
+          .sort((a, b) => SEVERITY_ORDER[b.rating!.severity] - SEVERITY_ORDER[a.rating!.severity])[0];
 
         // The engine's own words for why a value is what it is. Collected
         // rather than assumed, so a future basis reaches the footnote
@@ -95,10 +109,12 @@ export function SegmentationPanel({ vlan, open, onToggleOpen, onStart, onDismiss
         const statsFor = (cidr: string) => {
           const scope = sweepScopes[cidr];
           if (!scope) return null;
+          // A figure the engine did not send is "n/r", never 0 or "null".
+          const figure = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? String(v) : 'n/r');
           return {
             found: Object.values(hosts).filter(h => ipInCidr(h.ip, cidr)).length,
-            probed: scope.addressesProbed,
-            inRange: scope.addressesInRange,
+            probed: figure(scope.addressesProbed),
+            inRange: figure(scope.addressesInRange),
           };
         };
 
@@ -126,7 +142,7 @@ export function SegmentationPanel({ vlan, open, onToggleOpen, onStart, onDismiss
                   <span className="text-[10px] font-mono text-gray-400 truncate">
                     {rows.length} subnet(s) · {answered} gateway(s) answered
                     {routed && <span className="text-risk-medium"> · inter-VLAN routing</span>}
-                    {worst && <span className="text-risk-high"> · {String(worst.message ?? 'HIGH finding').slice(0, 48)}</span>}
+                    {worst && <span className={severityClasses(worst.rating!.severity).text}> · {String(worst.f?.message ?? `${worst.rating!.severity} finding`).slice(0, 48)}</span>}
                   </span>
                 )}
               </button>
@@ -151,14 +167,17 @@ export function SegmentationPanel({ vlan, open, onToggleOpen, onStart, onDismiss
                 ) : (
                   <>
                     {/* The findings first: they are the result, the table is the evidence. */}
-                    {findings.length > 0 && (
+                    {rated.length > 0 && (
                       <div className="space-y-1 mb-2">
-                        {findings.map((f: any, i: number) => (
+                        {rated.map(({ f, rating }, i: number) => (
                           <div key={i} className={`text-[10px] font-mono leading-relaxed rounded px-2 py-1 border ${
-                            f.severity === 'HIGH' ? 'bg-risk-high/10 border-risk-high/40 text-risk-high'
+                            rating && SEVERITY_ORDER[rating.severity] >= SEVERITY_ORDER.MEDIUM
+                              ? severityClasses(rating.severity).chip
                               : 'bg-space-900/60 border-space-500/20 text-gray-400'
                           }`}>
-                            <span className="font-bold">{String(f?.severity ?? 'INFO')}</span> — {String(f?.message ?? 'no message')}
+                            {rating
+                              ? <><span className="font-bold">{rating.severity} / {rating.confidence}</span> — {String(f?.message ?? 'no message')}</>
+                              : String(f?.message ?? 'no message')}
                           </div>
                         ))}
                       </div>

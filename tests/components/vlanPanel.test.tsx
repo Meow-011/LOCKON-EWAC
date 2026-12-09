@@ -53,7 +53,8 @@ const REPORT = {
   ],
   findings: [
     { type: 'inter_vlan', severity: 'INFO', message: 'This host reached the assumed gateway of another subnet.' },
-    { type: 'rogue_dhcp', severity: 'HIGH', message: 'Two DHCP servers answered one discover.' },
+    { type: 'rogue_dhcp', severity: 'HIGH', inconclusive: false, message: 'Two DHCP servers answered one discover.',
+      detail: { servers: ['10.20.0.1', '10.20.0.66'] } },
   ],
 };
 
@@ -111,7 +112,7 @@ describe('the summary line', () => {
     expect(screen.queryByText(/not read from any switch/i)).toBeNull();
   });
 
-  test('a HIGH finding is surfaced in the collapsed line', async () => {
+  test('a rated finding is surfaced in the collapsed line', async () => {
     // A rogue DHCP server is the one measured result this check produces, and it
     // must not be something you have to expand a table to discover.
     renderPage();
@@ -119,6 +120,27 @@ describe('the summary line', () => {
 
     const line = await screen.findByText(/subnet\(s\) ·/i);
     expect(line.textContent).toMatch(/Two DHCP servers answered/i);
+  });
+
+  test("each finding carries the rule set's severity, never the engine's", async () => {
+    /*
+      `vlan_detect.py` sends rogue DHCP as HIGH; the rule set scores it MEDIUM /
+      SUSPECTED, and that is what the report's findings table prints. The panel
+      printed the engine's HIGH in red. A type the rule set does not score
+      (inter-VLAN reachability) printed the engine's INFO as if it were a verdict.
+    */
+    renderPage();
+    await analyse();
+    await userEvent.click(await screen.findByRole('button', { name: /SEGMENTATION/i }));
+
+    const dhcp = (await screen.findAllByText(/Two DHCP servers answered/i))
+      .map(el => el.closest('div'))
+      .find(el => el?.textContent?.includes('—'));
+    expect(dhcp?.textContent).toMatch(/^MEDIUM \/ SUSPECTED — /);
+    expect(dhcp?.textContent).not.toMatch(/HIGH/);
+
+    const routed = screen.getByText(/reached the assumed gateway of another subnet/i);
+    expect(routed.textContent).not.toMatch(/INFO/);
   });
 });
 
