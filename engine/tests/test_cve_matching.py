@@ -723,6 +723,26 @@ def test_known_packaging_tags_are_recognised_and_nothing_else_is():
     assert distro_packager("") is None and distro_packager(None) is None
 
 
+def test_iis_advisories_match_only_the_releases_they_affect():
+    """IIS 6.0 matched nothing while 7.5 and 10.0 were accused.
+
+    CVE-2017-7269 is IIS 6.0 WebDAV only, and sat in an `iis` table that the
+    "microsoft-iis" lookup never reached. CVE-2021-31166 is HTTP.sys on two
+    Windows 10 releases, which "Microsoft-IIS/10.0" cannot identify.
+    """
+    with seed_only():
+        assert "CVE-2017-7269" in _ids(lookup_cves("Microsoft-IIS", "6.0"))
+        assert "CVE-2017-7269" not in _ids(lookup_cves("Microsoft-IIS", "7.5"))
+        assert "CVE-2021-31166" not in _ids(lookup_cves("Microsoft-IIS", "10.0"))
+
+
+def test_an_exact_service_key_does_not_hide_the_others_that_match():
+    # A snapshot written before `iis` was merged into `microsoft-iis` still has it.
+    with _with_snapshot({"iis": {"8.0": [{"cve": "CVE-TEST-0008", "severity": "HIGH",
+                                          "description": "d"}]}}):
+        assert "CVE-TEST-0008" in _ids(lookup_cves("Microsoft-IIS", "8.0"))
+
+
 def test_no_finding_carries_exploit_instructions():
     """An audit report states the flaw and its risk, not how to use it.
 

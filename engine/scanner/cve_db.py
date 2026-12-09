@@ -66,20 +66,13 @@ CVE_MATRIX = {
             {"cve": "CVE-2016-2107", "severity": "HIGH", "description": "AES-NI CBC MAC check padding oracle vulnerability."}
         ],
     },
+    # Keyed as the Server header names it ("Microsoft-IIS/6.0"). Only 6.0 has
+    # WebDAV CVE-2017-7269. CVE-2021-31166 is an HTTP.sys flaw in Windows 10 /
+    # Server 2004 and 20H2 only; "Microsoft-IIS/10.0" is every IIS since 2015
+    # and cannot tell those builds apart, so it is not matched from the banner.
     "microsoft-iis": {
-        "7.5": [
-            {"cve": "CVE-2017-7269", "severity": "CRITICAL", "description": "IIS 6.0/7.5 WebDAV ScStoragePathFromUrl buffer overflow (RCE)."}
-        ],
-        "10.0": [
-            {"cve": "CVE-2021-31166", "severity": "CRITICAL", "description": "HTTP Protocol Stack Remote Code Execution (wormable)."}
-        ],
-    },
-    "iis": {
         "6.0": [
-            {"cve": "CVE-2017-7269", "severity": "CRITICAL", "description": "IIS 6.0 WebDAV buffer overflow allowing remote code execution."}
-        ],
-        "7.5": [
-            {"cve": "CVE-2017-7269", "severity": "CRITICAL", "description": "IIS WebDAV ScStoragePathFromUrl buffer overflow."}
+            {"cve": "CVE-2017-7269", "severity": "CRITICAL", "description": "IIS 6.0 WebDAV ScStoragePathFromUrl buffer overflow allowing remote code execution."}
         ],
     },
     "samba": {
@@ -473,10 +466,15 @@ def _service_keys(matrix, svc):
     "apache" all describe the same daemon — so a substring test on the *service*
     is kept deliberately. It only widens which version table is consulted; the
     version itself still has to match, which is where the precision has to be.
+
+    Every matching key, not only an exact one. An exact hit used to end the
+    search, so "microsoft-iis" never reached the `iis` table that held IIS 6.0
+    and the one IIS version with a seeded RCE matched nothing. A snapshot built
+    before the two were merged still carries an `iis` table.
     """
-    if svc in matrix:
-        return [svc]
-    return [known for known in matrix if known in svc]
+    keys = [svc] if svc in matrix else []
+    keys += [known for known in matrix if known != svc and known in svc]
+    return keys
 
 
 def lookup_cves(service_name, service_version, banner=None):
