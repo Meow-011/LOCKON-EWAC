@@ -86,6 +86,9 @@ beforeEach(() => {
       [SMB]: host(SMB, [[445, 'smb']]),
     },
     targetSubnet: '10.0.0.0/24',
+    subnets: [],
+    sweepScopes: {},
+    sweepAborted: false,
     currentSessionId: 'S-LAN',
     isActive: false,
   });
@@ -159,6 +162,140 @@ describe('starting a sweep', () => {
     useIntrusionStore.setState({ isActive: false });
     await openHost(WEB);
     expect(screen.queryByText(/Exposed admin panel/)).toBeNull();
+  });
+
+  /*
+    The reset nulled the reports and the owners but left every panel's state
+    where it was. With no owner recorded, every host "owned" the previous
+    sweep's SUCCESS: a host nobody had inspected read "Every check ran, and none
+    of them raised anything", "NO FINDING FROM THE CHECKS THAT RAN" and SCAN
+    COMPLETED, with the old segmentation table and an empty route trace above it.
+  */
+  test('a new sweep shows no inspection as having run on any host', async () => {
+    const TLS = '10.0.0.43';
+    useIntrusionStore.setState({
+      hosts: { [TLS]: host(TLS, [[443, 'https']]), [SMB]: host(SMB, [[445, 'smb']]) },
+    });
+    renderPage();
+    await openHost(TLS);
+    await openActions();
+    await userEvent.click(screen.getByRole('button', { name: /TLS \/ CERTIFICATE INSPECTION/i }));
+    emit('deep_ssl_scan_completed', { target: TLS, port: 443, cn: 'old.example', findings: [], inconclusive: [] });
+    emit('vuln_scan_completed', { target: TLS, findings: [], ports_examined: [443] });
+    await userEvent.click(screen.getByRole('button', { name: /^TRACE ROUTE$/i }));
+    emit('traceroute_completed', { target: TLS, ok: true, analysis: [] });
+    emit('vlan_scan_completed', { subnets_analyzed: 1, vlan_map: [], findings: [] });
+    expect(await screen.findByText(/Every check ran/)).toBeTruthy();
+    expect(screen.getByText(/NO FINDING FROM THE CHECKS THAT RAN/)).toBeTruthy();
+
+    // A new sweep, of the same network.
+    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+    await userEvent.click(screen.getByRole('button', { name: /START SWEEP/i }));
+    useIntrusionStore.setState({
+      isActive: false,
+      hosts: { [TLS]: host(TLS, [[443, 'https']]), [SMB]: host(SMB, [[445, 'smb']]) },
+    });
+
+    for (const ip of [TLS, SMB]) {
+      // The drawer is still open on the old host; the card is the one in the grid.
+      const card = [...document.querySelectorAll('.grid')]
+        .flatMap(g => within(g as HTMLElement).queryAllByText(ip))[0];
+      let node: HTMLElement | null = card ?? null;
+      let analyze: HTMLButtonElement | undefined;
+      while (node && !analyze) {
+        analyze = [...node.querySelectorAll('button')]
+          .find(b => /analyze node/i.test(b.textContent ?? '')) as HTMLButtonElement | undefined;
+        node = node.parentElement;
+      }
+      await userEvent.click(analyze!);
+      await waitFor(() => expect(screen.getAllByText(ip).length).toBeGreaterThan(1));
+      expect(screen.queryByText(/Every check ran/)).toBeNull();
+      expect(screen.queryByText(/NO FINDING FROM THE CHECKS THAT RAN/)).toBeNull();
+      expect(screen.queryByText(/SCAN COMPLETED/)).toBeNull();
+      expect(screen.queryByText(/ROUTE TRACE/)).toBeNull();
+      expect(screen.getByRole('button', { name: /ANALYZE VULNERABILITIES/i })).toBeTruthy();
+      expect(screen.getByRole('button', { name: /^TRACE ROUTE$/i })).toBeTruthy();
+      if (ip === TLS) {
+        expect(screen.getByRole('button', { name: /TLS \/ CERTIFICATE INSPECTION/i })).toBeTruthy();
+      }
+    }
+    expect(screen.getByRole('button', { name: /ANALYSE NETWORK SEGMENTATION/i })).toBeTruthy();
+  });
+});
+
+describe('a sweep stopped before it finished', () => {
+  /*
+    HALT ended the sweep exactly as finishing did: the page and the archive
+    then described what it had reached as the sweep.
+  */
+  test('HALT says so, and the archive carries it on every subnet record', async () => {
+    useIntrusionStore.setState({
+      isActive: true,
+      sweepAborted: false,
+      sweepScopes: {
+        '10.0.0.0/24': {
+          subnet: '10.0.0.0/24', addressesInRange: 254, addressesProbed: 40, skippedByArpFilter: 214,
+          addressesNeverSwept: 0, arpReadError: null, scanMode: 'QUICK', discovery: 'ARP', caveat: '',
+        },
+      },
+    });
+    renderPage();
+    await userEvent.click(screen.getByRole('button', { name: /HALT SCAN/i }));
+    expect(sent.map(s => s.cmd)).toContain('stop_intrusion');
+    expect(await screen.findByTestId('sweep-stopped')).toBeTruthy();
+
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    const scopes = stored[0].rawData.sweepScopes;
+    expect(scopes).toHaveLength(1);
+    expect(scopes[0].aborted).toBe(true);
+    expect(scopes[0].addressesInRange).toBe(254);
+  });
+
+  test('a sweep that ran to its end shows no such notice', async () => {
+    useIntrusionStore.setState({ sweepAborted: false });
+    renderPage();
+    await screen.findByText(WEB);
+    expect(screen.queryByTestId('sweep-stopped')).toBeNull();
+  });
+});
+
+describe('the subnet shown', () => {
+  /*
+    The page took the first subnet it was told about and never let go: the
+    effect set it only while it was still empty. Sweep network A, then B --
+    CONNECT & AUDIT, or just a new sweep after moving -- and every one of B's
+    hosts was filtered out under A's subnet: NO TARGETS DETECTED, every count 0.
+  */
+  test('follows the sweep to another network', async () => {
+    useIntrusionStore.setState({ subnets: ['10.0.0.0/24'] });
+    renderPage();
+    expect(await screen.findByText(WEB)).toBeTruthy();
+
+    const B = '192.168.50.20';
+    useIntrusionStore.setState({
+      subnets: ['192.168.50.0/24'],
+      targetSubnet: '192.168.50.0/24',
+      hosts: { [B]: host(B, [[80, 'http']]) },
+    });
+    expect(await screen.findByText(B)).toBeTruthy();
+    expect(screen.getByText('1 Nodes')).toBeTruthy();
+  });
+
+  test('keeps the subnet the operator picked while it is still one of the sweep\'s', async () => {
+    const OTHER = '10.0.1.7';
+    useIntrusionStore.setState({
+      subnets: ['10.0.0.0/24', '10.0.1.0/24'],
+      hosts: { [WEB]: host(WEB, [[80, 'http']]), [OTHER]: host(OTHER, [[22, 'ssh']]) },
+    });
+    renderPage();
+    expect(await screen.findByText(WEB)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '10.0.1.0/24' }));
+    expect(await screen.findByText(OTHER)).toBeTruthy();
+    // The list is re-announced with the same members: the choice stands.
+    useIntrusionStore.setState({ subnets: ['10.0.0.0/24', '10.0.1.0/24'] });
+    await waitFor(() => expect(screen.queryByText(WEB)).toBeNull());
+    expect(screen.getByText(OTHER)).toBeTruthy();
   });
 });
 
@@ -396,6 +533,53 @@ describe('archiving', () => {
     const raw = stored[0].rawData;
     expect(raw.tlsInspections.map((x: any) => `${x.target}:${x.port}`)).toEqual([`${WEB}:443`]);
     expect(raw.segmentation?.subnets_analyzed).toBe(1);
+  });
+
+  /*
+    The early return counted the hosts the filter and the search left on
+    screen, while the archive is built from every host of the sweep. A search
+    that matched nothing turned SAVE INTEL into a button that did nothing.
+  */
+  test('SAVE INTEL archives the sweep when the search hides every host', async () => {
+    renderPage();
+    expect(await screen.findByText('2 Nodes')).toBeTruthy();
+    await userEvent.type(screen.getByPlaceholderText(/Search IP/), 'no-such-host');
+    expect(screen.getByText('0 Nodes')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    expect(stored[0].summary.totalNodes).toBe(2);
+  });
+
+  /*
+    The button flipped to ARCHIVED on click, keyed on "a save was started",
+    and stayed there while the write was in flight -- including when the write
+    then failed.
+  */
+  test('SAVE INTEL reads ARCHIVED only once the write has succeeded', async () => {
+    let finish!: () => void;
+    useReportStore.setState({
+      addReport: (r: any) => new Promise<void>(res => { finish = () => { stored.push(r); res(); }; }),
+    } as any);
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    expect(await screen.findByRole('button', { name: /SAVING/i })).toBeTruthy();
+    expect(screen.queryByText(/ARCHIVED/)).toBeNull();
+    finish();
+    expect(await screen.findByRole('button', { name: /ARCHIVED/i })).toBeTruthy();
+  });
+
+  test('a failed write never reads ARCHIVED', async () => {
+    let fail!: () => void;
+    useReportStore.setState({
+      addReport: () => new Promise<void>((_, rej) => { fail = () => rej(new Error('disk full')); }),
+    } as any);
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    expect(screen.queryByText(/ARCHIVED/)).toBeNull();
+    fail();
+    expect(await screen.findByText(/ARCHIVE FAILED: this sweep was NOT stored \(disk full\)/)).toBeTruthy();
+    expect(screen.queryByText(/^\s*ARCHIVED\s*$/)).toBeNull();
+    expect(screen.getByRole('button', { name: /SAVE INTEL/i })).toBeTruthy();
   });
 
   test('a failed archive says nothing was stored', async () => {

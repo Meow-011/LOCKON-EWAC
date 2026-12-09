@@ -16,9 +16,15 @@ export function InspectionActions({ selectedHost, insp, open, onToggle, onExport
   onToggle: () => void;
   onExportNode: () => void;
 }) {
-  const { state: vulnScanState } = insp.vuln;
-  const { state: tracerouteState, hops: tracerouteHops } = insp.trace;
-  const { startVulnScan, toggleTraceroute } = insp;
+  const { startVulnScan, toggleTraceroute, ownsResult } = insp;
+  /*
+    A finished scan reads as finished only on the host it ran on. The labels
+    followed the state alone, so after scanning one host every other host's
+    button read SCAN COMPLETED and TRACE AGAIN for checks never run on it.
+  */
+  const vulnScanState = insp.vuln.state === 'SUCCESS' && !ownsResult('vuln', selectedHost.ip) ? 'IDLE' : insp.vuln.state;
+  const tracerouteState = insp.trace.state === 'DONE' && !ownsResult('traceroute', selectedHost.ip) ? 'IDLE' : insp.trace.state;
+  const tracerouteHops = insp.trace.hops;
   return (
     <div className="border-t border-space-500/20 bg-space-950/80">
       <button

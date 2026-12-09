@@ -7,6 +7,8 @@ import { motion } from 'framer-motion';
 import { forgetProfile } from '../../lib/joinNetwork';
 
 export type ViewMode = 'ACTIVE' | 'PASSIVE';
+/** SAVE INTEL: nothing in hand, the write in flight, or the write done. */
+export type ArchiveState = 'IDLE' | 'SAVING' | 'ARCHIVED';
 
 function phaseText(progress: number) {
   if (progress < 30) return 'PHASE 1: HOST DISCOVERY (ICMP/ARP PROBING)';
@@ -17,8 +19,8 @@ function phaseText(progress: number) {
 export function AuditHeader({
   viewMode, onViewMode,
   activeSsid, subnets, targetSubnet, activeSubnet, onSubnet,
-  sweepInterrupted, auditProfiles,
-  isActive, progress, hasHosts, saving,
+  sweepInterrupted, sweepStopped, auditProfiles,
+  isActive, progress, hasHosts, archiveState,
   onHistory, onArchive, onToggle,
 }: {
   viewMode: ViewMode;
@@ -29,11 +31,13 @@ export function AuditHeader({
   activeSubnet: string | null;
   onSubnet: (subnet: string) => void;
   sweepInterrupted: boolean;
+  /** The last sweep was stopped (HALT, or the engine said aborted) before it finished. */
+  sweepStopped: boolean;
   auditProfiles: string[] | null;
   isActive: boolean;
   progress: number;
   hasHosts: boolean;
-  saving: boolean;
+  archiveState: ArchiveState;
   onHistory: () => void;
   onArchive: () => void;
   onToggle: () => void;
@@ -98,6 +102,15 @@ export function AuditHeader({
           </p>
         )}
 
+        {/* HALT, or a sweep the engine says it tore down: the same partial
+            result, said for as long as it is on screen. */}
+        {sweepStopped && !sweepInterrupted && !isActive && (
+          <p data-testid="sweep-stopped" className="mt-2 text-[10px] font-mono text-risk-high leading-relaxed max-w-xl">
+            The last sweep was stopped before it finished: the hosts below are what it had reached by then,
+            and an address it never probed says nothing about what is there.
+          </p>
+        )}
+
         {/* The profile CONNECT & AUDIT added stays in Windows until removed
             here, set to connect manually. Removing it is the "afterwards"
             the join promised; Windows then rejoins its usual network. Not
@@ -150,20 +163,23 @@ export function AuditHeader({
             {hasHosts && (
               <button
                 onClick={onArchive}
-                disabled={saving}
-                className={`px-4 py-2 rounded text-sm font-tactical uppercase tracking-wider transition-colors border flex items-center gap-2 ${saving
+                disabled={archiveState !== 'IDLE'}
+                className={`px-4 py-2 rounded text-sm font-tactical uppercase tracking-wider transition-colors border flex items-center gap-2 ${archiveState === 'ARCHIVED'
                   ? 'bg-risk-info/20 border-risk-info/50 text-risk-info cursor-default'
-                  : 'bg-space-800 border-space-500/30 text-gray-300 hover:bg-space-700 hover:text-white'
+                  : archiveState === 'SAVING'
+                    ? 'bg-space-800 border-space-500/30 text-gray-400 cursor-wait animate-pulse'
+                    : 'bg-space-800 border-space-500/30 text-gray-300 hover:bg-space-700 hover:text-white'
                   }`}
               >
                 <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  {saving ? (
+                  {archiveState === 'ARCHIVED' ? (
                     <polyline points="20 6 9 17 4 12" />
                   ) : (
                     <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
                   )}
                 </svg>
-                {saving ? 'ARCHIVED' : 'SAVE INTEL'}
+                {/* ARCHIVED only once the write resolved; SAVING… while it is in flight. */}
+                {archiveState === 'ARCHIVED' ? 'ARCHIVED' : archiveState === 'SAVING' ? 'SAVING…' : 'SAVE INTEL'}
               </button>
             )}
           </div>

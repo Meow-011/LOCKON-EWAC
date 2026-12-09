@@ -47,8 +47,13 @@ export interface DiscoveredHost {
  */
 export interface SweepScope {
   subnet: string;
-  addressesInRange: number;
-  addressesProbed: number;
+  /*
+    The three address counts are null when the engine never sent them. They
+    were read as `Number(x) || 0`, so a figure nobody measured was stored as a
+    measured 0 and the report could not say "not recorded". A real 0 stays 0.
+  */
+  addressesInRange: number | null;
+  addressesProbed: number | null;
   skippedByArpFilter: number;
   /**
    * Addresses the ARP-populating sweep never contacted at all.
@@ -59,7 +64,14 @@ export interface SweepScope {
    * subnet to avoid flooding the segment with ARP broadcasts, so on a range
    * larger than that cap this is where the uncovered addresses are counted.
    */
-  addressesNeverSwept: number;
+  addressesNeverSwept: number | null;
+  /**
+   * On a stopped subnet: how many addresses the sweep had planned to probe, and
+   * how many of those it never reached (planned - probed). Null when the engine
+   * did not send them, which is every subnet of a sweep that ran to its end.
+   */
+  addressesPlanned?: number | null;
+  addressesNotReached?: number | null;
   /**
    * Why the ARP table could not be read, when it could not.
    *
@@ -72,7 +84,24 @@ export interface SweepScope {
   scanMode: string;
   discovery: string;
   caveat: string;
+  /**
+   * The sweep this subnet belongs to was stopped before it finished: the
+   * operator pressed HALT, or the engine's completion said `aborted: true`.
+   * Absent for a sweep that ran to its end. The figures above then describe
+   * what was reached, not the subnet: a secondary subnet's own stop notice
+   * replaces `addressesProbed` with what it actually probed, and the primary
+   * subnet's is replaced by the completion's `scanned_count`.
+   */
+  aborted?: boolean;
 }
+
+/** The address counts, which are null until an event measures them. */
+const COUNTS = new Set([
+  'addressesInRange', 'addressesProbed', 'addressesNeverSwept', 'addressesPlanned', 'addressesNotReached',
+]);
+
+/** One scope event's worth of a subnet's record: only the fields it carried. */
+export type SweepScopeUpdate = Partial<SweepScope> & { subnet: string };
 
 interface IntrusionState {
   isActive: boolean;
@@ -107,12 +136,20 @@ interface IntrusionState {
    * then -- the page says so instead of presenting them as a complete sweep.
    */
   interrupted: boolean;
+  /**
+   * The current sweep was stopped before it finished (HALT, or an aborted
+   * completion). Kept beside `interrupted`, which is the reload case; both
+   * mean the hosts shown are partial.
+   */
+  sweepAborted: boolean;
 
   // Actions
   startIntrusion: (subnet?: string, scanMode?: string, defaultCredentialCheck?: boolean) => void;
   stopIntrusion: () => void;
   setProgress: (progress: number, scanned: number, total: number) => void;
-  recordSweepScope: (scope: SweepScope) => void;
+  recordSweepScope: (scope: SweepScopeUpdate) => void;
+  /** Mark the current sweep, and every subnet record of it, as stopped before it finished. */
+  markSweepAborted: () => void;
   addHost: (host: DiscoveredHost) => void;
   setSubnets: (subnets: string[]) => void;
   setNewDevices: (devices: string[]) => void;
@@ -130,6 +167,7 @@ interface IntrusionState {
 export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
   isActive: false,
   interrupted: false,
+  sweepAborted: false,
   progress: 0,
   scannedCount: 0,
   totalCount: 0,
@@ -174,12 +212,42 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
       hosts: {},
       hasScanned: true,
       interrupted: false,
+      sweepAborted: false,
     };
   }),
   stopIntrusion: () => set({ isActive: false }),
   setProgress: (progress, scanned, total) => set({ progress, scannedCount: scanned, totalCount: total }),
-  recordSweepScope: (scope) => set((state) => ({
-    sweepScopes: { ...state.sweepScopes, [scope.subnet]: scope },
+  /*
+    Merged into the subnet's record, not put in its place.
+
+    A secondary subnet whose sweep was cut short says so in a second scope
+    event carrying only what changed -- the addresses it actually probed and a
+    new caveat. Replacing the record with that wiped `addressesInRange`, the
+    ARP figures and the discovery method, so the report read "0 of 0".
+    Fields the event did not carry keep their values; a subnet seen for the
+    first time starts from zeroes, as it always did.
+  */
+  recordSweepScope: (update) => set((state) => {
+    const prev: SweepScope = state.sweepScopes[update.subnet] ?? {
+      subnet: update.subnet, addressesInRange: null, addressesProbed: null, skippedByArpFilter: 0,
+      addressesNeverSwept: null, addressesPlanned: null, addressesNotReached: null,
+      arpReadError: null, scanMode: '', discovery: '', caveat: '',
+    };
+    const next: SweepScope = { ...prev };
+    for (const [k, v] of Object.entries(update)) {
+      if (v === undefined) continue;
+      // A count the event did not have never erases one an earlier event measured.
+      if (v === null && COUNTS.has(k)) continue;
+      (next as unknown as Record<string, unknown>)[k] = v;
+    }
+    // A notice arriving after the stop belongs to the stopped sweep.
+    if (state.sweepAborted) next.aborted = true;
+    return { sweepScopes: { ...state.sweepScopes, [update.subnet]: next } };
+  }),
+  markSweepAborted: () => set((state) => ({
+    sweepAborted: true,
+    sweepScopes: Object.fromEntries(
+      Object.entries(state.sweepScopes).map(([k, v]) => [k, { ...v, aborted: true }])),
   })),
   addHost: (host) => set((state) => ({ 
     hosts: { ...state.hosts, [host.ip]: host } 
@@ -216,6 +284,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
     disappearedDevices: [],
     hasScanned: false,
     interrupted: false,
+    sweepAborted: false,
   })
 }), {
   name: 'lockon-lan-audit',
@@ -227,6 +296,8 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
     disappearedDevices: s.disappearedDevices, hasScanned: s.hasScanned,
     // Kept only to tell, on the way back in, whether a sweep was cut short.
     isActive: s.isActive, interrupted: s.interrupted,
+    // So a stopped sweep still reads as stopped after a reload.
+    sweepAborted: s.sweepAborted,
   }),
   merge: (persisted, current) => {
     const p = (persisted ?? {}) as Partial<IntrusionState>;
