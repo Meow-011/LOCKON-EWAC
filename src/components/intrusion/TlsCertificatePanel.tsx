@@ -27,7 +27,7 @@
  */
 
 import { severityClasses } from '../../lib/severityStyle';
-import { tlsRows } from './tlsRows';
+import { tlsFindingCounts, tlsRows } from './tlsRows';
 
 export function TlsCertificatePanel({ cert }: { cert: any }) {
 
@@ -38,13 +38,29 @@ export function TlsCertificatePanel({ cert }: { cert: any }) {
         the PDF called it MEDIUM.
       */
       const rows = tlsRows('host', cert);
-    const highCount = rows.filter(r => r.severity === 'CRITICAL' || r.severity === 'HIGH').length;
-    const medCount = rows.filter(r => r.severity === 'MEDIUM').length;
+    // Counted per rule, not per line: the engine reports one finding in
+    // several sentences, and every one of them is still listed below.
+    const { high: highCount, medium: medCount } = tlsFindingCounts(rows);
     const isClean = rows.length > 0 && rows.every(r => r.ok);
+
+    /*
+      A certificate that was never read is not graded.
+
+      An engine line that matches no rule ("SSL Error: ...", "Self-signed or
+      untrusted certificate (cannot verify)") has no severity and is not an OK,
+      so a card whose handshake failed fell through to a green A. With no expiry
+      read, the engine naming the certificate check inconclusive, or an SSL
+      error, none of the certificate checks ran: the card says so instead.
+    */
+    const inconclusive: any[] = Array.isArray(cert?.inconclusive) ? cert.inconclusive : [];
+    const notAssessed = !cert?.expires
+      || inconclusive.some(v => (v && typeof v === 'object' ? v.check : v) === 'certificate')
+      || (Array.isArray(cert?.findings) && cert.findings.some((f: any) => /^SSL Error/i.test(String(f?.finding ?? ''))));
 
     // Compute SSL Grade
     let grade = 'A+', gradeColor = 'text-signal-strong', gradeBg = 'bg-signal-strong/10 border-signal-strong/30';
-    if (highCount >= 2) { grade = 'D'; gradeColor = 'text-risk-critical'; gradeBg = 'bg-risk-critical/10 border-risk-critical/30'; }
+    if (notAssessed) { grade = 'NOT ASSESSED'; gradeColor = 'text-gray-400'; gradeBg = 'bg-space-900 border-space-500/30'; }
+    else if (highCount >= 2) { grade = 'D'; gradeColor = 'text-risk-critical'; gradeBg = 'bg-risk-critical/10 border-risk-critical/30'; }
     else if (highCount >= 1) { grade = 'C'; gradeColor = 'text-risk-high'; gradeBg = 'bg-risk-high/10 border-risk-high/30'; }
     else if (medCount >= 3) { grade = 'C'; gradeColor = 'text-amber-400'; gradeBg = 'bg-amber-400/10 border-amber-400/30'; }
     else if (medCount >= 1) { grade = 'B'; gradeColor = 'text-amber-300'; gradeBg = 'bg-amber-300/10 border-amber-300/30'; }
@@ -64,7 +80,7 @@ export function TlsCertificatePanel({ cert }: { cert: any }) {
             SSL/TLS CERTIFICATE
           </h4>
           <div className={`${gradeBg} border rounded-md px-2.5 py-1 flex items-center gap-1.5`}>
-            <span className={`text-lg font-mono font-bold leading-none ${gradeColor}`}>{grade}</span>
+            <span data-tls-grade className={`${notAssessed ? 'text-[10px] font-tactical' : 'text-lg font-mono font-bold'} leading-none ${gradeColor}`}>{grade}</span>
             <span className="text-[7px] font-tactical text-gray-500 leading-tight">SSL<br/>GRADE</span>
           </div>
         </div>

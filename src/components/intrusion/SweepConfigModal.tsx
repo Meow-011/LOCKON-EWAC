@@ -103,7 +103,7 @@ export function SweepConfigModal({
                       <div className={`font-tactical tracking-wider ${scanMode === 'DEEP' ? 'text-white' : 'text-gray-300'}`}>DEEP SCAN</div>
                       <span className="text-[9px] font-mono text-gray-600 bg-space-950/50 px-1.5 py-0.5 rounded">43 PORTS</span>
                     </div>
-                    <div className="text-xs font-mono text-gray-500 mt-1">36 TCP + 7 UDP ports. Includes databases, APIs, AD/Kerberos, SNMP and SSL analysis. Default-credential check is optional, below.</div>
+                    <div className="text-xs font-mono text-gray-500 mt-1">36 TCP + 7 UDP ports. Includes databases, APIs, AD/Kerberos and SSL analysis. SNMP is read with six common community strings (public, private …), which a monitored device may log as failed authentications. Default-credential check is optional, below.</div>
                   </div>
                 </button>
 

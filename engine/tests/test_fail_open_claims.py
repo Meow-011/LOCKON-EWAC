@@ -277,13 +277,15 @@ def test_signing_enabled_without_encryption_is_still_only_medium():
 
 
 def _signing_with_smb2(answer, smb1_mode=0x07):
+    """`answer` is SMB2's `signing_required`: True, False, or None (no SMB2)."""
     from scanner import smb_enum
-    original = smb_enum.SMBEnumerator._check_smb_signing
-    smb_enum.SMBEnumerator._check_smb_signing = lambda self, ip, port: answer
+    original = smb_enum.SMBEnumerator._smb_signing_state
+    state = {True: "required", False: "enabled", None: None}[answer]
+    smb_enum.SMBEnumerator._smb_signing_state = lambda self, ip, port: state
     try:
         return _signing_result(smb1_mode)
     finally:
-        smb_enum.SMBEnumerator._check_smb_signing = original
+        smb_enum.SMBEnumerator._smb_signing_state = original
 
 
 def test_a_modern_windows_is_asked_over_smb2():

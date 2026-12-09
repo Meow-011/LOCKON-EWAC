@@ -36,6 +36,7 @@
  */
 import { engineIPC } from './ipc';
 import { ENGINE_LOG_PATH } from './constants';
+import { ipInCidr } from './cidr';
 import { useEngineStore } from '../stores/engineStore';
 import { useMissionStore } from '../stores/missionStore';
 import { useIntrusionStore } from '../stores/intrusionStore';
@@ -165,6 +166,21 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
       // Cut short is stopped as far as coverage goes: what was probed before
       // the disconnect is all there is, and the archive has to say so.
       useIntrusionStore.getState().markSweepAborted();
+      /*
+        No restated scope and no completion will come, so every planned figure
+        stays "not recorded" -- except the primary subnet's, which the last
+        progress event counted. That count is what had been probed by then.
+      */
+      const primary = lan.targetSubnet;
+      // Not below the hosts it found there: progress is sent in steps, so the
+      // last count can trail the hosts already listed.
+      const found = primary ? Object.values(lan.hosts).filter(h => ipInCidr(h.ip, primary)).length : 0;
+      if (primary && lan.sweepScopes[primary] && lan.totalCount > 0 && lan.scannedCount > 0
+          && lan.scannedCount >= found) {
+        useIntrusionStore.getState().recordSweepScope({
+          subnet: primary, addressesProbed: lan.scannedCount, aborted: true,
+        });
+      }
     }
     if (usePassiveSigintStore.getState().isActive) {
       usePassiveSigintStore.getState().setActive(false);

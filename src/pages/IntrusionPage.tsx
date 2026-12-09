@@ -31,6 +31,7 @@ export function IntrusionPage() {
   const isActive = useIntrusionStore(s => s.isActive);
   const hasScanned = useIntrusionStore(s => s.hasScanned);
   const progress = useIntrusionStore(s => s.progress);
+  const allSubnetsProgress = useIntrusionStore(s => s.allSubnetsProgress);
   const targetSubnet = useIntrusionStore(s => s.targetSubnet);
   const activeSsid = useIntrusionStore(s => s.activeSsid);
   const subnets = useIntrusionStore(s => s.subnets);
@@ -317,7 +318,7 @@ export function IntrusionPage() {
       );
       return;
     }
-    showToast("Node Report exported to Archives!", 'success');
+    showToast("Sweep saved to INTEL ARCHIVE.", 'success');
   };
 
   /*
@@ -349,6 +350,7 @@ export function IntrusionPage() {
         auditProfiles={auditProfiles}
         isActive={isActive}
         progress={progress}
+        allSubnetsProgress={allSubnetsProgress}
         hasHosts={Object.values(hosts).length > 0}
         archiveState={archiveState}
         onHistory={async () => {

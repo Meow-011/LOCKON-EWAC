@@ -16,6 +16,27 @@ If you just want to run it, this is the whole procedure: download
 run it. Nothing else is required on the machine — no Python, no Node, no runtime,
 no account.
 
+### Before you run it
+
+- **64-bit Windows 10 or 11.** The installer refuses anything older rather than
+  letting you find out from a blank window: WebView2 is a hard requirement and
+  nothing here is tested below Windows 10.
+- **It installs for all users by default, which asks for administrator rights.**
+  Setup opens by asking **Install for all users** (the default: `%ProgramFiles%`,
+  a UAC prompt) or **Install for me only** (`%LOCALAPPDATA%\Programs`, no
+  elevation). The application itself runs as a normal user either way, and no
+  feature of v2 needs administrator rights.
+- **Do not run a per-user install elevated.** Its folder is writable by your
+  account without elevation, so anything running as you could put a program
+  beside the engine, and an elevated app would then run it with administrator
+  rights. Under `%ProgramFiles%`, the all-users default, only an administrator
+  can change those files.
+- **SmartScreen will warn you.** The installer is not signed yet, so you will
+  need **More info → Run anyway**. See [the note below](#known-gap-the-installer-is-not-signed);
+  the fix is a certificate, not something an installer should talk you past.
+- **Uninstalling keeps your surveys** and asks before removing them. See
+  [What an uninstall keeps](#what-an-uninstall-keeps).
+
 ### Check what you downloaded
 
 The installer carries a Wi-Fi scanner, a LAN scanner and a packet capture path.
@@ -66,25 +87,6 @@ reason that matters never depended on the size: git keeps every version of every
 and an installer that is rebuilt for each release would add its whole size to the
 clone every time, permanently. A release asset is downloaded by the people who want
 it and costs nothing to everybody who clones to read the source.
-
-- **64-bit Windows 10 or 11.** The installer refuses anything older rather than
-  letting you find out from a blank window: WebView2 is a hard requirement and
-  nothing here is tested below Windows 10.
-- **It installs for all users by default, which asks for administrator rights.**
-  Setup opens by asking **Install for all users** (the default: `%ProgramFiles%`,
-  a UAC prompt) or **Install for me only** (`%LOCALAPPDATA%\Programs`, no
-  elevation). The application itself runs as a normal user either way, and no
-  feature of v2 needs administrator rights.
-- **Do not run a per-user install elevated.** Its folder is writable by your
-  account without elevation, so anything running as you could put a program
-  beside the engine, and an elevated app would then run it with administrator
-  rights. Under `%ProgramFiles%`, the all-users default, only an administrator
-  can change those files.
-- **SmartScreen will warn you.** The installer is not signed yet, so you will
-  need **More info → Run anyway**. See [the note below](#known-gap-the-installer-is-not-signed);
-  the fix is a certificate, not something an installer should talk you past.
-- **Uninstalling keeps your surveys** and asks before removing them. See
-  [What an uninstall keeps](#what-an-uninstall-keeps).
 
 ## What it needs from the machine
 

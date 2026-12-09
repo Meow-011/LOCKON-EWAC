@@ -1,8 +1,8 @@
 [package]
 name = "lockon-ewac"
-version = "2.0.2"
-description = "A Tauri App"
-authors = ["you"]
+version = "2.0.3"
+description = "LOCKON EWAC: Wi-Fi survey and LAN audit for networks you own or may assess"
+authors = ["LOCKON EWAC contributors"]
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

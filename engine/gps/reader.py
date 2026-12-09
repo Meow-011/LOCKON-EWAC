@@ -27,6 +27,26 @@ logger = logging.getLogger("ewac.gps")
 #: the rest of the drive with the spot where the receiver died.
 STALE_FIX_SECONDS = 8.0
 
+#: Consecutive failed reads after which the port is taken as gone and closed.
+#: After a USB or Bluetooth receiver is unplugged, pyserial's handle stays open
+#: and every readline() raises; one failure can be a glitch, a run of them is
+#: the device no longer being there.
+READ_FAILURES_BEFORE_DROP = 3
+
+#: A port dropped within this many seconds of being opened has not come back:
+#: it opens, and every read fails. Without a wait the loop reopened it about
+#: three times a second, logging each time. Each such drop doubles the wait
+#: before the next reopen, from REOPEN_BACKOFF_FIRST_SECONDS up to
+#: REOPEN_BACKOFF_MAX_SECONDS; a port that stays up longer than this starts over.
+REOPEN_SETTLE_SECONDS = 10.0
+REOPEN_BACKOFF_FIRST_SECONDS = 2.0
+REOPEN_BACKOFF_MAX_SECONDS = 30.0
+
+
+def _now() -> float:
+    """The clock the reopen backoff is measured on."""
+    return time.monotonic()
+
 def describe_serial_error(port: str, error: Exception) -> str:
     """Turn a serial exception into something an operator can act on.
 
@@ -94,9 +114,21 @@ class GPSReader:
         self.baudrate = baudrate
         self.running = True
         self.last_error = None
+        self._lost = False
+        self._read_failures = 0
+        # A new survey has no fix yet. The previous survey's last fix was kept,
+        # so when this port failed to open the GPS loop found that fix stale and
+        # reported "No GPS fix for 900s, the receiver has stopped sending" for a
+        # receiver that had never been opened.
+        self.last_fix = None
+        self._fix_clock = None
+        self._reopen_wait = 0.0
+        self._next_reopen_at = 0.0
+        self._opened_at = None
 
         try:
             self.serial = serial.Serial(self.port, self.baudrate, timeout=1)
+            self._opened_at = _now()
             return True, f"Opened {port} at {baudrate} baud."
         except Exception as e:
             self.serial = None
@@ -113,22 +145,103 @@ class GPSReader:
     def is_connected(self) -> bool:
         return self.serial is not None and self.serial.is_open
 
+    def _read_failed(self, error):
+        """Count a failed read; past a few in a row, close the port as gone.
+
+        Closing it makes `is_connected()` false, which the GPS loop sees and
+        answers with `reconnect()` every couple of seconds.
+        """
+        self._read_failures = getattr(self, "_read_failures", 0) + 1
+        # Not describe_serial_error: its "permission" case means "held by another
+        # program" when opening, while a read on an unplugged receiver raises a
+        # PermissionError too.
+        self.last_error = (
+            f"{self.port or 'The GPS port'} stopped answering reads. The receiver may have been "
+            f"unplugged or lost power. ({error})"
+        )
+        logger.debug("GPS read failed (%d in a row): %s", self._read_failures, error)
+        if self._read_failures < READ_FAILURES_BEFORE_DROP:
+            return
+        now = _now()
+        opened_at = getattr(self, "_opened_at", None)
+        previous_wait = getattr(self, "_reopen_wait", 0.0)
+        if opened_at is not None and now - opened_at < REOPEN_SETTLE_SECONDS:
+            # Opened and failing again straight away: wait longer before the next
+            # reopen. Logged once per step, so a port stuck this way goes quiet
+            # once the wait reaches its ceiling.
+            wait = min(REOPEN_BACKOFF_MAX_SECONDS, max(REOPEN_BACKOFF_FIRST_SECONDS, previous_wait * 2))
+            if wait != previous_wait:
+                logger.warning("GPS port %s failed again %.0fs after it was opened; closing it and "
+                               "waiting %.0fs before reopening: %s",
+                               self.port, now - opened_at, wait, error)
+        else:
+            wait = 0.0
+            logger.warning("GPS port %s stopped answering reads; closing it: %s", self.port, error)
+        self._reopen_wait = wait
+        self._next_reopen_at = now + wait
+        try:
+            self.serial.close()
+        except Exception:
+            pass
+        self.serial = None
+        self._lost = True
+
+    def reconnect(self) -> bool:
+        """Reopen a port that was dropped mid-run because its reads kept failing.
+
+        Does nothing for a port that never opened: that was reported when the
+        survey started. Nor while the wait set after a port that failed again
+        straight after opening (`_read_failed`) has not run out. True when the
+        port is open again.
+        """
+        if not self.running or not getattr(self, "_lost", False) or not self.port:
+            return False
+        if _now() < getattr(self, "_next_reopen_at", 0.0):
+            return False
+        try:
+            self.serial = serial.Serial(self.port, self.baudrate, timeout=1)
+        except Exception as e:
+            self.serial = None
+            self.last_error = describe_serial_error(self.port, e)
+            return False
+        self._opened_at = _now()
+        self._lost = False
+        self._read_failures = 0
+        self.last_error = None
+        # Said the first time. While the port keeps failing again straight away,
+        # the drop's own line says each step of the wait.
+        if getattr(self, "_reopen_wait", 0.0):
+            logger.debug("GPS port %s reopened", self.port)
+        else:
+            logger.info("GPS port %s reopened", self.port)
+        return True
+
     def update(self):
         """Read a line from the serial port and parse NMEA.
         This should be called periodically in a background thread.
 
         True when the line was a usable fix, False when a line was read but
         held no fix (GSV, GSA, VTG, a no-fix GGA, a garbled line), and None
-        when there was nothing to read. The caller pauses only on None: a
-        multi-constellation receiver sends a dozen sentences a second with no
-        fix in them, and pausing after each one left the reader seconds behind
-        the port.
+        when there was nothing to read -- including a read that failed. The
+        caller pauses only on None: a multi-constellation receiver sends a
+        dozen sentences a second with no fix in them, and pausing after each
+        one left the reader seconds behind the port. A failed read used to
+        come back as False with the parse errors, so an unplugged receiver,
+        whose handle stays open and whose every read raises, had the loop
+        calling readline() flat out at 100% of a core.
         """
         if not self.is_connected() or not self.running:
             return None
 
         try:
-            line = self.serial.readline().decode('ascii', errors='ignore').strip()
+            raw = self.serial.readline()
+        except Exception as e:
+            self._read_failed(e)
+            return None
+        self._read_failures = 0
+
+        try:
+            line = raw.decode('ascii', errors='ignore').strip()
             if not line:
                 return None
 

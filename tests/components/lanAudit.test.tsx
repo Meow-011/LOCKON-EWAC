@@ -91,6 +91,7 @@ beforeEach(() => {
     sweepAborted: false,
     currentSessionId: 'S-LAN',
     isActive: false,
+    allSubnetsProgress: null,
   });
 });
 
@@ -250,6 +251,17 @@ describe('a sweep stopped before it finished', () => {
     expect(scopes).toHaveLength(1);
     expect(scopes[0].aborted).toBe(true);
     expect(scopes[0].addressesInRange).toBe(254);
+  });
+
+  test('while additional subnets are swept the bar stays full and says so', async () => {
+    useIntrusionStore.setState({
+      isActive: true, progress: 100, scannedCount: 10, totalCount: 10,
+      allSubnetsProgress: { scanned: 34, total: 264 },
+    });
+    renderPage();
+    expect(screen.getByText('[100%]')).toBeTruthy();
+    expect((await screen.findByTestId('additional-subnets')).textContent)
+      .toMatch(/ADDITIONAL SUBNETS: 34 OF 264/);
   });
 
   test('a sweep that ran to its end shows no such notice', async () => {
@@ -597,7 +609,7 @@ describe('archiving', () => {
     await waitFor(() => expect(stored).toHaveLength(1));
     expect(stored[0].id).toMatch(/^NODE-10-0-0-45-/);
     expect(stored[0].rawData.hosts.map((h: any) => h.ip)).toEqual([SMB]);
-    expect(await screen.findByText(/Node Report exported to Archives!/)).toBeTruthy();
+    expect(await screen.findByText(/Sweep saved to INTEL ARCHIVE\./)).toBeTruthy();
   });
 });
 

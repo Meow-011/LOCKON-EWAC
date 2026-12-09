@@ -839,6 +839,59 @@ defect below has a test that failed on the code before.
   and SAVE INTEL then did nothing; it also read ARCHIVED before the write had
   finished. A GPS recovery notice showed the GPS as unlocked.
 
+### The final December 2026 review
+
+A last read before release, aimed at the fifth review's own changes, found ten
+defects, four of them introduced by those changes. Each has a test that failed
+on the code before.
+
+- The GPS reader's fix for falling behind the vehicle made an unplugged
+  receiver spin a core at 100%: a read that raised was reported as "a line
+  with no fix", which no longer pauses. A failed read pauses now, a port that
+  keeps failing is closed, and the reader reopens it when it comes back.
+- A sweep archived straight after HALT printed its planned count as probed,
+  under a callout saying the figures were what had been probed before the
+  stop; after a disconnect or a reload it stayed that way. A stopped subnet's
+  probed figure is now not recorded until the engine restates it.
+- A DEEP sweep whose ARP read failed probes the whole range since the fifth
+  review, but its caveat, the report and a toast still called it a fallback
+  sample to be treated as unsurveyed. They say the whole range was probed.
+- Additional subnets went on being probed after `intrusion_complete`, so the
+  sweep looked finished, SAVE INTEL archived it as fully probed, and the
+  session's host count was written early. The engine now completes the sweep
+  only after every subnet has finished, with a bounded wait; the progress bar
+  counts every subnet while it waits.
+- The certificate card graded a certificate it could not read A, in green, and
+  counted one finding several times when the engine described it in several
+  lines. It says NOT ASSESSED, and grades by distinct rule-set findings.
+- An SMB1-only host with signing switched off was described as "enabled but
+  not required"; a sweep that never started was called stopped; an engine
+  error mid-sweep reported no address probed above a list of probed hosts; and
+  the engine's restatement after a stop re-fired scope notices with a false
+  reason.
+
+### The last read before v2.0.3
+
+A last read aimed at the final review's own changes found six more defects,
+two of them common.
+
+- HALT erased the probed figure of an additional subnet that had already
+  finished, because the engine restated only a subnet it had cut short; the
+  report then said that figure was not recorded. A subnet that finishes now
+  says so, and keeps its figure through a stop.
+- While the engine waited for additional subnets, its progress counted every
+  subnet, so the bar fell from 100% and a disconnect recorded the all-subnet
+  count as the primary's. The bar stays the primary's, and a line under it
+  counts what the other subnets have left.
+- A stopped DEEP sweep whose ARP read failed was described as having probed
+  the whole range beside a figure that said otherwise.
+- A sweep that failed after its additional subnets started waited up to five
+  minutes for them while the page had already ended it. A failure now stops
+  them like HALT, and its completion carries the error.
+- A GPS port that never opened was reported as a receiver that had stopped
+  sending, from the previous survey's fix; and a port that opened but could not
+  be read was reopened three times a second. It now backs off to 30 s.
+
 ### Known gaps, stated plainly
 
 - **The interactive install and uninstall have not been clicked through.** Both
@@ -852,9 +905,9 @@ defect below has a test that failed on the code before.
   than a shaper: a tone mark over a vowel on ป ฝ ฟ sits a little right of where
   a shaping renderer puts it, and it has been checked by eye in one PDF viewer
   (MuPDF), not in Acrobat or on paper.
-- **The installer's new running-copy prompt and the tightened release workflow
-  have not been run.** The .iss compiles and `check:installer` / `check:ci` pass;
-  neither has been exercised end to end.
+- **The installer's running-copy prompt has not been exercised end to end.**
+  The .iss compiles and `check:installer` / `check:ci` pass. The tightened
+  release workflow has since built the published v2.0.1 and v2.0.2 assets.
 - **The on-screen map figures are one machine's.** `check:map:onscreen` measured
   10,000 access points at 60 fps on a recent laptop's integrated graphics (Intel
   Arc 140T); an older or low-power field laptop has not been measured.
@@ -870,8 +923,9 @@ defect below has a test that failed on the code before.
   then reports inconclusive. With no WlanHelper it stays unknown.
 - **The localization accuracy figures come from the simulator**, whose radio
   model is the estimator's own inverse.
-- **The LAN sweep only probes what answers ARP**, capped at 1,024 addresses per
-  subnet; both are reported per subnet.
+- **The LAN sweep probes what answers ARP**, capped at 1,024 addresses per
+  subnet. When the ARP table cannot be read, DEEP probes the whole range and
+  QUICK a fallback sample. What was probed is reported per subnet.
 - **The null-session share enumeration's success path** has been exercised
   against a scripted server, not a real one that accepts anonymous sessions.
 - **Nothing checks where things appear on screen.** jsdom has no layout engine.

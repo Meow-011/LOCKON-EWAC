@@ -88,11 +88,18 @@ export interface SweepScope {
    * The sweep this subnet belongs to was stopped before it finished: the
    * operator pressed HALT, or the engine's completion said `aborted: true`.
    * Absent for a sweep that ran to its end. The figures above then describe
-   * what was reached, not the subnet: a secondary subnet's own stop notice
-   * replaces `addressesProbed` with what it actually probed, and the primary
-   * subnet's is replaced by the completion's `scanned_count`.
+   * what was reached, not the subnet: on the stop `addressesProbed` (until then
+   * the plan) becomes not recorded, and is filled again only by the engine's
+   * restated scope for the subnet or, for the primary subnet, by the aborted
+   * completion's `scanned_count` (or the last progress count on a disconnect).
    */
   aborted?: boolean;
+  /**
+   * The engine said this subnet probed every address it planned
+   * (`finished: true`). Its figures are final: a later stop of the sweep does
+   * not touch them, and the subnet is not counted among those stopped.
+   */
+  finished?: boolean;
 }
 
 /** The address counts, which are null until an event measures them. */
@@ -103,11 +110,56 @@ const COUNTS = new Set([
 /** One scope event's worth of a subnet's record: only the fields it carried. */
 export type SweepScopeUpdate = Partial<SweepScope> & { subnet: string };
 
+/**
+ * Whether a subnet record, or an update to one, describes what a stopped sweep
+ * actually reached: the engine's restatement after a stop carries
+ * `addresses_not_reached` (and `aborted`, unless it stopped on an error), and
+ * the aborted completion's figure is recorded with `aborted: true`.
+ */
+function describesTheStop(s: Partial<SweepScope>): boolean {
+  return s.aborted === true || (s.addressesNotReached !== null && s.addressesNotReached !== undefined);
+}
+
+/**
+ * A subnet record once its sweep has been stopped.
+ *
+ * Until the engine restates a subnet after a stop, its `addressesProbed` is the
+ * plan from the first scope event -- every address the sweep meant to probe.
+ * Kept as it was, a DEEP sweep halted ten addresses in was archived as "Probed
+ * 200 / 79%" under a callout saying the figures were what had been probed
+ * before the stop. The plan moves to `addressesPlanned` and the probed figure
+ * becomes not recorded, until a restated scope or the aborted completion says
+ * what was reached. A record the engine has already restated keeps its figure,
+ * and a planned 0 cannot overstate anything. A subnet that had finished before
+ * the stop is left as it is: it was not stopped.
+ */
+export function stoppedScope(s: SweepScope): SweepScope {
+  if (s.finished === true) return s;
+  if (describesTheStop(s) || s.addressesProbed === null || s.addressesProbed === 0) {
+    return { ...s, aborted: true };
+  }
+  return {
+    ...s,
+    aborted: true,
+    addressesPlanned: s.addressesPlanned ?? s.addressesProbed,
+    addressesProbed: null,
+  };
+}
+
 interface IntrusionState {
   isActive: boolean;
   progress: number;
   scannedCount: number;
   totalCount: number;
+  /**
+   * Once the primary subnet has drained, the run waits for its additional
+   * subnets and reports progress across all of them. Kept apart from the three
+   * figures above, which stay the primary's: written into them, the bar fell
+   * from 100% back to 12%, and a disconnect then recorded the all-subnet count
+   * as the primary's probed figure. Null when no such progress has arrived.
+   */
+  allSubnetsProgress: { scanned: number; total: number } | null;
+  setAllSubnetsProgress: (scanned: number, total: number) => void;
   /** Per-subnet sweep coverage, keyed by subnet. */
   sweepScopes: Record<string, SweepScope>;
   targetSubnet: string | null;
@@ -171,6 +223,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
   progress: 0,
   scannedCount: 0,
   totalCount: 0,
+  allSubnetsProgress: null,
   sweepScopes: {},
   targetSubnet: null,
   activeSsid: null,
@@ -189,6 +242,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
       progress: 0,
       scannedCount: 0,
       totalCount: 0,
+      allSubnetsProgress: null,
       // Coverage belongs to one run; a previous run's figures must never be
       // read as describing this one.
       sweepScopes: {},
@@ -217,6 +271,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
   }),
   stopIntrusion: () => set({ isActive: false }),
   setProgress: (progress, scanned, total) => set({ progress, scannedCount: scanned, totalCount: total }),
+  setAllSubnetsProgress: (scanned, total) => set({ allSubnetsProgress: { scanned, total } }),
   /*
     Merged into the subnet's record, not put in its place.
 
@@ -228,6 +283,9 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
     first time starts from zeroes, as it always did.
   */
   recordSweepScope: (update) => set((state) => {
+    // A subnet that finished is final: the stopped sweep's completion or a
+    // disconnect has nothing to add to it.
+    if (state.sweepScopes[update.subnet]?.finished === true) return {};
     const prev: SweepScope = state.sweepScopes[update.subnet] ?? {
       subnet: update.subnet, addressesInRange: null, addressesProbed: null, skippedByArpFilter: 0,
       addressesNeverSwept: null, addressesPlanned: null, addressesNotReached: null,
@@ -240,14 +298,24 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
       if (v === null && COUNTS.has(k)) continue;
       (next as unknown as Record<string, unknown>)[k] = v;
     }
-    // A notice arriving after the stop belongs to the stopped sweep.
-    if (state.sweepAborted) next.aborted = true;
+    // A notice arriving after the stop belongs to the stopped sweep -- and a
+    // probed figure in one that does not describe the stop is still a plan --
+    // unless it is the subnet saying it had finished, which is authoritative.
+    if (update.finished === true) {
+      delete next.aborted;
+    } else if (state.sweepAborted) {
+      if (!describesTheStop(update) && typeof update.addressesProbed === 'number' && update.addressesProbed > 0) {
+        next.addressesPlanned = prev.addressesPlanned ?? update.addressesProbed;
+        next.addressesProbed = prev.addressesProbed;
+      }
+      next.aborted = true;
+    }
     return { sweepScopes: { ...state.sweepScopes, [update.subnet]: next } };
   }),
   markSweepAborted: () => set((state) => ({
     sweepAborted: true,
     sweepScopes: Object.fromEntries(
-      Object.entries(state.sweepScopes).map(([k, v]) => [k, { ...v, aborted: true }])),
+      Object.entries(state.sweepScopes).map(([k, v]) => [k, stoppedScope(v)])),
   })),
   addHost: (host) => set((state) => ({ 
     hosts: { ...state.hosts, [host.ip]: host } 
@@ -270,6 +338,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
     progress: 0,
     scannedCount: 0,
     totalCount: 0,
+    allSubnetsProgress: null,
     sweepScopes: {},
     targetSubnet: null,
     // The audited network's name is collected data too; it outlived a purge in
@@ -310,12 +379,13 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
       ...(cut ? {
         sweepAborted: true,
         sweepScopes: Object.fromEntries(Object.entries(p.sweepScopes ?? {})
-          .map(([k, v]) => [k, { ...(v as SweepScope), aborted: true as const }])),
+          .map(([k, v]) => [k, stoppedScope(v as SweepScope)])),
       } : {}),
       isActive: false,
       progress: 0,
       scannedCount: 0,
       totalCount: 0,
+      allSubnetsProgress: null,
       interrupted: !!p.isActive || !!p.interrupted,
     };
   },

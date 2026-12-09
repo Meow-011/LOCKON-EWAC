@@ -22,6 +22,9 @@ class GpsTrackMixin:
                 self.emit("gps_error", {"message": f"GPS loop stopped: {e}"})
 
     def _gps_loop_inner(self, run=None, stop=None):
+        # Each survey's loop starts with nothing said: a stale fix reported in the
+        # last one would otherwise be followed here by "GPS fix recovered."
+        self._gps_stale_reported = False
         while self._run_live(run):
              if self.simulating:
                  # The vehicle actually moves, so the GPS trail on the map is a
@@ -46,16 +49,13 @@ class GpsTrackMixin:
                  continue
 
              # Hardware Mode
-             if not self.gps.is_connected():
-                 # Don't spam errors, just wait
-                 self._run_wait(stop, 2)
-                 continue
-                 
+             #
              # A receiver that stopped sending does not report an error — the
-             # serial handle stays open, so is_connected() above is still true.
-             # Say it once per transition rather than every loop, and say it
-             # plainly: a silent GPS is why a whole drive can end up pinned to
-             # one coordinate.
+             # serial handle stays open. Say it once per transition rather than
+             # every loop, and say it plainly: a silent GPS is why a whole drive
+             # can end up pinned to one coordinate. Checked before the connection
+             # below, so it is also said when the reader has closed a port whose
+             # reads kept failing (an unplugged receiver).
              if self.gps.is_stale():
                  if not getattr(self, "_gps_stale_reported", False):
                      self._gps_stale_reported = True
@@ -76,6 +76,14 @@ class GpsTrackMixin:
                      "stale": False,
                      "recovered": True,
                  })
+
+             if not self.gps.is_connected():
+                 # Don't spam errors, just wait. A port the reader dropped
+                 # mid-run is tried again each time round, so a receiver plugged
+                 # back in resumes the track.
+                 if not self.gps.reconnect():
+                     self._run_wait(stop, 2)
+                 continue
 
              # True: a fix. False: a line with no fix in it. None: nothing to read.
              got = self.gps.update()

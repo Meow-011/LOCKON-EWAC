@@ -143,8 +143,11 @@ def test_a_failed_run_reports_its_error_under_its_session():
 
     s._run_scan = boom
     LANScanner.run_scan(s, "10.0.0.0/24", s.current_scan_id)
-    assert [d.get("session_id") for d in ipc.named("intrusion_error")] == ["sess-1"], ipc.emitted
-    assert [d.get("session_id") for d in ipc.named("intrusion_complete")] == ["sess-1"], ipc.emitted
+    # The completion carries the error; no separate fatal error ends the sweep first.
+    assert not ipc.named("intrusion_error"), ipc.emitted
+    [complete] = ipc.named("intrusion_complete")
+    assert complete.get("session_id") == "sess-1", ipc.emitted
+    assert "adapter vanished" in complete.get("error", ""), complete
 
 
 def test_a_secondary_subnets_scope_carries_the_session():

@@ -798,6 +798,64 @@ def test_an_smb1_only_host_reports_signing_from_its_smb1_negotiate():
     assert "signing_required" not in result["inconclusive"]
 
 
+def _vuln_signing(security_mode):
+    """`VulnEngine.check_smb_signing` against an SMB1-only host on loopback.
+
+    The check dials port 445; the socket class is swapped for one that sends that
+    to the test server instead.
+    """
+    import socket as _socket
+    from scanner import vuln_engine
+    server = _Smb1OnlyServer(security_mode=security_mode)
+    real = _socket.socket
+
+    class _Redirect(real):
+        def connect(self, addr):
+            host, port = addr
+            return super().connect((host, server.port if port == 445 else port))
+
+    _socket.socket = _Redirect
+    try:
+        return vuln_engine.VulnEngine(lambda *a, **k: None).check_smb_signing("127.0.0.1")
+    finally:
+        _socket.socket = real
+        server.close()
+
+
+def test_an_smb1_only_host_with_signing_disabled_is_reported_as_disabled():
+    """
+    SecurityMode 0x03: no signing bits at all. smb_enum's SMB1 fallback answered
+    only "not required", and vuln_engine took that as SMB2's answer and reported
+    "enabled but not required" at MEDIUM -- its own SMB1 check, which tells the two
+    apart, was no longer reached for an SMB1-only host.
+    """
+    result = _vuln_signing(0x03)
+    assert result is not None and result["code"] == "smb_signing", result
+    assert result["severity"] == "HIGH", result
+    assert "disabled" in result["vuln"].lower() and "disabled" in result["description"], result
+
+
+def test_an_smb1_only_host_with_signing_enabled_is_reported_as_not_required():
+    result = _vuln_signing(0x07)
+    assert result is not None and result["code"] == "smb_signing", result
+    assert result["severity"] == "MEDIUM", result
+    assert "not required" in result["vuln"].lower(), result
+
+
+def test_an_smb1_only_host_requiring_signing_raises_nothing():
+    assert _vuln_signing(0x0F) is None
+
+
+def test_an_smb1_only_host_with_signing_disabled_still_reads_not_required_in_smb_enum():
+    # The enumerator's own field keeps its meaning: required or not.
+    server = _Smb1OnlyServer(security_mode=0x03)
+    try:
+        result = _enumerate(server)
+    finally:
+        server.close()
+    assert result["signing_required"] is False
+
+
 def test_an_smb1_only_host_reports_its_windows_version():
     """
     The read the EternalBlue/BlueKeep inference depends on, over SMB1.

@@ -30,8 +30,8 @@
  * EVIDENCE` while it runs, so a reader of these images is not being shown a field
  * result dressed as one.
  *
- * The two pages that have nothing to simulate — INTRUSION and DECRYPTOR — are
- * captured in their resting state rather than against a real LAN sweep.
+ * The page that has nothing to simulate — LAN AUDIT — is
+ * captured in its resting state rather than against a real LAN sweep.
  *
  * ── One thing is redacted, and the README says so ──────────────────────────
  *
@@ -240,8 +240,7 @@ async function main() {
     })()`;
 
     for (const [nav, file, settle] of [
-      ['INTRUSION', 'intrusion', 2000],
-      ['DECRYPTOR', 'decryptor', 2000],
+      ['LAN AUDIT', 'intrusion', 2000],
       ['Settings', 'settings', 2000],
     ]) {
       log(`--- ${nav}`);

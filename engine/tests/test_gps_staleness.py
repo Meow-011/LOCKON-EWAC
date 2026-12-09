@@ -201,6 +201,313 @@ def test_a_timestamp_in_the_future_is_not_negative_age():
     assert r.get_position() is not None
 
 
+# ── A receiver unplugged mid-run ───────────────────────────────────────────
+#
+# After a USB or Bluetooth receiver goes away, pyserial's handle stays `is_open`
+# and every readline() raises SerialException. update() caught that with the
+# parse errors and returned False ("a line with no fix"), the GPS loop pauses
+# only on None, and is_connected() stayed true: the loop called readline() in a
+# tight loop at 100% of a core for the rest of the drive.
+
+class _DeadPort:
+    """pyserial after the receiver is unplugged: still open, every read raises."""
+    is_open = True
+
+    def __init__(self):
+        self.reads = 0
+
+    def readline(self):
+        import serial
+        self.reads += 1
+        raise serial.SerialException(
+            "ClearCommError failed (PermissionError(13, 'The device does not recognize the command.', None, 22))")
+
+    def close(self):
+        self.is_open = False
+
+
+def _dead_reader():
+    r = GPSReader()
+    r.port, r.running, r.serial = "COM250", True, _DeadPort()
+    return r
+
+
+def test_a_failed_read_is_nothing_to_read_not_a_line_without_a_fix():
+    r = _dead_reader()
+    assert r.update() is None, "a read that raised was reported as a line that was read"
+
+
+def test_a_garbled_line_is_still_a_line_without_a_fix():
+    class _Garbled:
+        is_open = True
+
+        def readline(self):
+            return b'$GPGGA,this,is,not,nmea*00'
+
+    r = GPSReader()
+    r.running, r.serial = True, _Garbled()
+    assert r.update() is False
+
+
+def test_a_port_that_keeps_failing_is_dropped_and_reported():
+    r = _dead_reader()
+    for _ in range(10):
+        r.update()
+    assert not r.is_connected(), "a port whose every read fails still reads as connected"
+    assert r.last_error and "COM250" in r.last_error, r.last_error
+
+
+def test_a_dropped_port_is_reopened_when_the_receiver_comes_back():
+    import serial
+    from gps import reader as reader_module
+    r = _dead_reader()
+    for _ in range(10):
+        r.update()
+    assert not r.is_connected()
+
+    opened = []
+
+    class _Back:
+        is_open = True
+
+        def readline(self):
+            return GGA_FIX.encode('ascii')
+
+    saved = reader_module.serial.Serial
+    try:
+        def gone(*a, **k):
+            raise serial.SerialException("could not open port 'COM250': FileNotFoundError")
+        reader_module.serial.Serial = gone
+        assert r.reconnect() is False and not r.is_connected()
+
+        def back(port, baudrate, timeout=None):
+            opened.append(port)
+            return _Back()
+        reader_module.serial.Serial = back
+        assert r.reconnect() is True
+    finally:
+        reader_module.serial.Serial = saved
+    assert opened == ["COM250"] and r.is_connected()
+    assert r.update() is True and r.last_error is None
+
+
+def test_reconnect_does_nothing_for_a_port_that_was_never_lost():
+    # A port that failed to open at start is reported then; the loop must not
+    # start retrying it behind the operator's back.
+    r = GPSReader()
+    r.port, r.running, r.serial = "COM250", True, None
+    assert r.reconnect() is False
+
+
+def test_the_gps_loop_does_not_spin_on_an_unplugged_receiver():
+    import threading
+    import time as _time
+    from ipc.gps_track import GpsTrackMixin
+
+    class _H(GpsTrackMixin):
+        scanning = True
+        simulating = False
+
+        def __init__(self):
+            self.gps = _dead_reader()
+            self.events = []
+
+        def emit(self, e, d=None):
+            self.events.append((e, d))
+
+        def _run_live(self, run):
+            return self.scanning
+
+        @staticmethod
+        def _run_wait(stop, s):
+            stop.wait(s)
+
+    h = _H()
+    h.gps.last_fix = _fix(age_seconds=60)   # the last fix before the unplug
+    port = h.gps.serial
+    stop = threading.Event()
+    t = threading.Thread(target=h._gps_loop_inner, args=(None, stop), daemon=True)
+    t.start()
+    _time.sleep(1.0)
+    h.scanning = False
+    stop.set()
+    t.join(3)
+    assert not t.is_alive()
+    # One read every 0.1 s at most, until the port is dropped.
+    assert port.reads <= 15, f"readline() called {port.reads} times in one second"
+    # The operator is still told, once, after the reader has closed the port.
+    stale = [d for e, d in h.events if e == "gps_error" and d.get("stale")]
+    assert len(stale) == 1, h.events
+
+
+def _loop_handler(reader):
+    from ipc.gps_track import GpsTrackMixin
+
+    class _H(GpsTrackMixin):
+        scanning = True
+        simulating = False
+
+        def __init__(self):
+            self.gps = reader
+            self.events = []
+
+        def emit(self, e, d=None):
+            self.events.append((e, d))
+
+        def _run_live(self, run):
+            return self.scanning
+
+        @staticmethod
+        def _run_wait(stop, s):
+            stop.wait(s)
+
+    return _H()
+
+
+def _run_loop(h, seconds):
+    import threading
+    import time as _time
+    stop = threading.Event()
+    t = threading.Thread(target=h._gps_loop_inner, args=(None, stop), daemon=True)
+    t.start()
+    _time.sleep(seconds)
+    h.scanning = False
+    stop.set()
+    t.join(3)
+    assert not t.is_alive()
+
+
+def test_a_port_that_never_opened_is_not_said_to_have_stopped_sending():
+    """
+    The previous survey's last fix survived `start()`. When the next survey's port
+    failed to open, the GPS loop found that fix stale and reported "No GPS fix for
+    900.0s -- the receiver has stopped sending" about a receiver never opened.
+    """
+    import serial
+    from gps import reader as reader_module
+    r = GPSReader()
+    r.last_fix = _fix(age_seconds=900)       # the last survey's
+    saved = reader_module.serial.Serial
+
+    def gone(*a, **k):
+        raise serial.SerialException("could not open port 'COM250': FileNotFoundError")
+
+    reader_module.serial.Serial = gone
+    try:
+        ok, _ = r.start("COM250", 9600)
+    finally:
+        reader_module.serial.Serial = saved
+    assert ok is False
+    assert r.last_fix is None and r.get_position() is None and not r.is_stale()
+    h = _loop_handler(r)
+    h._gps_stale_reported = True              # said in the last survey
+    _run_loop(h, 0.3)
+    said = [d.get("message", "") for e, d in h.events if e == "gps_error"]
+    assert not any("stopped sending" in m or "recovered" in m for m in said), said
+
+
+# ── A port that opens but never reads ──────────────────────────────────────
+#
+# Reopened at once after every drop, a port that opens but whose every read
+# fails went reopen, three failed reads, close, reopen: about three times a
+# second, with two log lines each time, for as long as the survey ran.
+
+def _drive(r, seconds, clock, step=0.1):
+    """The GPS loop's calls on the reader, `seconds` of them, on a fake clock."""
+    for _ in range(int(seconds / step)):
+        if r.is_connected():
+            r.update()
+        else:
+            r.reconnect()
+        clock[0] += step
+
+
+def test_a_port_that_opens_but_never_reads_is_reopened_less_and_less_often():
+    import logging
+    import serial
+    from gps import reader as reader_module
+
+    opens = []
+    clock = [1000.0]
+
+    class _Flaky:
+        is_open = True
+
+        def readline(self):
+            raise serial.SerialException("ClearCommError failed")
+
+        def close(self):
+            self.is_open = False
+
+    logs = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            if record.levelno > logging.DEBUG:
+                logs.append(record.getMessage())
+
+    log = logging.getLogger("ewac.gps")
+    handler, level = _Capture(), log.level
+    log.addHandler(handler)
+    log.setLevel(logging.DEBUG)
+    saved = (reader_module.serial.Serial, getattr(reader_module, "_now", None))
+    reader_module.serial.Serial = lambda port, baudrate, timeout=None: (opens.append(clock[0]), _Flaky())[1]
+    reader_module._now = lambda: clock[0]
+    try:
+        r = GPSReader()
+        assert r.start("COM250", 9600)[0] is True
+        _drive(r, 120, clock)
+        opened_in_two_minutes, logged = len(opens), len(logs)
+        _drive(r, 120, clock)
+    finally:
+        reader_module.serial.Serial, reader_module._now = saved
+        log.removeHandler(handler)
+        log.setLevel(level)
+    assert opened_in_two_minutes <= 8, f"{opened_in_two_minutes} opens in two minutes"
+    gaps = [b - a for a, b in zip(opens, opens[1:])]
+    assert gaps == sorted(gaps), gaps
+    assert gaps[-1] <= reader_module.REOPEN_BACKOFF_MAX_SECONDS + 3, gaps
+    # Once per step of the wait, and then nothing more at its ceiling.
+    assert logged <= 7, logs
+    assert len(logs) == logged, logs[logged:]
+
+
+def test_a_port_that_stayed_up_is_reopened_at_once_when_it_drops():
+    import serial
+    from gps import reader as reader_module
+    clock = [1000.0]
+    state = {"dead": False}
+    opens = []
+
+    class _Port:
+        is_open = True
+
+        def readline(self):
+            if state["dead"]:
+                raise serial.SerialException("ClearCommError failed")
+            return b''
+
+        def close(self):
+            self.is_open = False
+
+    saved = (reader_module.serial.Serial, getattr(reader_module, "_now", None))
+    reader_module.serial.Serial = lambda port, baudrate, timeout=None: (opens.append(clock[0]), _Port())[1]
+    reader_module._now = lambda: clock[0]
+    try:
+        r = GPSReader()
+        r.start("COM250", 9600)
+        _drive(r, 60, clock)                  # a minute of a working port
+        state["dead"] = True
+        for _ in range(reader_module.READ_FAILURES_BEFORE_DROP):
+            r.update()
+        assert not r.is_connected()
+        state["dead"] = False
+        assert r.reconnect() is True, "a port that had been up for a minute waited to be reopened"
+    finally:
+        reader_module.serial.Serial, reader_module._now = saved
+    assert len(opens) == 2
+
+
 # ── The window itself ──────────────────────────────────────────────────────
 
 def test_the_window_is_short_enough_to_bound_the_error_and_long_enough_to_survive_a_hiccup():

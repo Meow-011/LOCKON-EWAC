@@ -47,13 +47,14 @@ class LanAuditMixin:
                     "message": f"Not swept ({len(rejected)}): {listed}",
                     "fatal": False, **tag})
             if not subnets:
-                self.emit("intrusion_complete", {"aborted": True, "host_count": 0, **tag})
+                self._intrusion_not_started(
+                    "None of the requested subnets can be swept, so no sweep was started.", tag)
                 return
         else:
             subnets = self.lan.get_all_subnets()
         if not subnets:
             self.emit("intrusion_error", {"message": "No local subnet detected — nothing to sweep.", **tag})
-            self.emit("intrusion_complete", {"aborted": True, "host_count": 0, **tag})
+            self._intrusion_not_started("No local subnet was detected, so no sweep was started.", tag)
             return
 
         self.lan.start(
@@ -65,6 +66,18 @@ class LanAuditMixin:
             session_id=session_id,
             narrowed_subnets=narrowed or None,
         )
+
+    def _intrusion_not_started(self, reason, tag):
+        """
+        The terminal event for a sweep that never began.
+
+        It was `aborted: true`, which the UI reports as a sweep the operator
+        stopped, with an archive row and coverage figures for a run that probed
+        nothing. `not_started` says what happened instead.
+        """
+        self.emit("intrusion_complete", {
+            "aborted": False, "not_started": True, "scanned_count": 0, "host_count": 0,
+            "reason": reason, **tag})
 
     def _handle_stop_intrusion(self, data):
         self.lan.stop()

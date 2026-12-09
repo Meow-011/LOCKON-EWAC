@@ -33,6 +33,13 @@ export interface TlsRow {
   detail?: string;
   /** The rule set's severity, or null where the rule set scores nothing. */
   severity: Severity | null;
+  /**
+   * The rule the row reports, when the rule set raised it. Several of the
+   * engine's lines can report one rule ("Weak protocol: TLSv1" and each
+   * "Deprecated ... accepted" are all `tls_deprecated_version`), so anything
+   * that counts findings counts distinct codes, not rows.
+   */
+  code?: string;
   /** The engine reported this check as passed (its own "OK"); not a severity. */
   ok?: boolean;
 }
@@ -70,10 +77,27 @@ export function tlsRows(target: string, report: any): TlsRow[] {
     rows.push({
       key: `e${i}`, text, detail: f?.detail ? String(f.detail) : undefined,
       severity: rule?.severity ?? null, ok: f?.severity === 'OK' && !rule,
+      ...(rule && code ? { code } : {}),
     });
   });
   for (const [code, rule] of raised) {
-    if (!shown.has(code)) rows.push({ key: `r-${code}`, text: rule.title, severity: rule.severity });
+    if (!shown.has(code)) rows.push({ key: `r-${code}`, text: rule.title, severity: rule.severity, code });
   }
   return rows;
+}
+
+/**
+ * How many distinct rule-set findings the rows carry at each severity.
+ *
+ * One TLSv1 server with a 3DES suite produced six MEDIUM lines for three
+ * findings, and the card graded on the lines.
+ */
+export function tlsFindingCounts(rows: TlsRow[]): { high: number; medium: number } {
+  const byCode = new Map<string, Severity>();
+  for (const r of rows) if (r.code && r.severity) byCode.set(r.code, r.severity);
+  const all = [...byCode.values()];
+  return {
+    high: all.filter(s => s === 'CRITICAL' || s === 'HIGH').length,
+    medium: all.filter(s => s === 'MEDIUM').length,
+  };
 }

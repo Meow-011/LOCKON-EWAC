@@ -20,7 +20,7 @@ export function AuditHeader({
   viewMode, onViewMode,
   activeSsid, subnets, targetSubnet, activeSubnet, onSubnet,
   sweepInterrupted, sweepStopped, auditProfiles,
-  isActive, progress, hasHosts, archiveState,
+  isActive, progress, allSubnetsProgress = null, hasHosts, archiveState,
   onHistory, onArchive, onToggle,
 }: {
   viewMode: ViewMode;
@@ -36,6 +36,12 @@ export function AuditHeader({
   auditProfiles: string[] | null;
   isActive: boolean;
   progress: number;
+  /**
+   * Progress across every subnet, once the primary has drained and the run is
+   * waiting for the additional subnets. Said beside the bar, which stays the
+   * primary's and so never goes backwards.
+   */
+  allSubnetsProgress?: { scanned: number; total: number } | null;
   hasHosts: boolean;
   archiveState: ArchiveState;
   onHistory: () => void;
@@ -64,7 +70,7 @@ export function AuditHeader({
           {modeButton('ACTIVE', 'ACTIVE RECON')}
           {modeButton('PASSIVE', 'PASSIVE SIGINT')}
         </div>
-        {viewMode === 'ACTIVE' && <p className="text-sm text-gray-500 font-mono mt-2">Deep scanning local subnet layers for active vulnerable nodes.</p>}
+        {viewMode === 'ACTIVE' && <p className="text-sm text-gray-500 font-mono mt-2">Audits the hosts and services on the networks this machine is joined to.</p>}
 
         {/* Subnet Selector */}
         {(subnets.length > 0 || targetSubnet || activeSsid) && (
@@ -149,6 +155,11 @@ export function AuditHeader({
                 animate={{ width: `${progress}%` }}
               />
             </div>
+            {allSubnetsProgress && (
+              <div data-testid="additional-subnets" className="text-[10px] font-mono text-gray-400 mt-1.5">
+                PRIMARY SUBNET DONE. STILL SWEEPING ADDITIONAL SUBNETS: {allSubnetsProgress.scanned} OF {allSubnetsProgress.total} ADDRESSES PROBED ACROSS ALL SUBNETS
+              </div>
+            )}
           </div>
         ) : (
           <div className="flex gap-3">
