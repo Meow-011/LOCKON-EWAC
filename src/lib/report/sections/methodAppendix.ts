@@ -21,7 +21,7 @@ import autoTable from 'jspdf-autotable';
 import { describeLocalizationMethodology, radiusToConfidence } from '../../localization';
 import {
   LOCATION_METHOD_LABEL, LOCATION_METHOD_NOTE, SEVERITY_RGB, ascii, dirbusterOf, hostsOf, isWirelessReport,
-  serviceObservationsOf, smbEnumsOf, sweepModeOf,
+  serviceObservationsOf, smbEnumsOf, surveyKindsOf, sweepModeOf,
 } from '../archive';
 import { defaultCredsOf } from '../../apRisk';
 import type { Report as IntelReport } from '../../../stores/reportStore';
@@ -82,7 +82,7 @@ export function assessmentScopeLines(reports: IntelReport[]): string[] {
 
   const attempted: string[] = [];
   if (deep.length) {
-    attempted.push(`${the(deep.length, 'DEEP sweep')} tried the SNMP community strings ${SNMP_COMMUNITIES.join(', ')} against every host that answered on UDP 161, and on port 445 began an SMB session setup without credentials, only to read the Windows version from the server's reply (no login completes)`);
+    attempted.push(`${the(deep.length, 'DEEP sweep')} sent an SNMP request with each of the community strings ${SNMP_COMMUNITIES.join(', ')} to UDP 161 on every host it probed, so an agent that answers only to a community other than "public" is found, and on port 445 began an SMB session setup without credentials, only to read the Windows version from the server's reply (no login completes)`);
     if (credsOn.length) {
       attempted.push(`the default credential check (a short list of factory logins against SSH, FTP and HTTP Basic auth) was switched on for ${credsOn.length === deep.length ? (deep.length === 1 ? 'it' : 'all of them') : `${credsOn.length} of them`}`);
     }
@@ -138,6 +138,13 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
     engineMethodology, engineVersion, evilTwinMethod, methodology,
     reportsArray, simulatedReports,
   } = data;
+  /*
+    Which kinds of survey this document holds. The rogue-AP method, position
+    estimation and the 802.11 feature list describe a wireless survey, and the
+    CVE vintage describes matches against LAN hosts; each printed in a document
+    that held none of either, as though the measurement had been taken.
+  */
+  const kinds = surveyKindsOf(reportsArray);
 
   // This is what makes every severity above auditable. A label a reader cannot
   // trace to a rule is not evidence.
@@ -280,178 +287,182 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
   });
   appY = (doc as any).lastAutoTable.finalY + 8;
 
-  // -- Evil twin methodology --
-  appY = fit(appY, 20);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.setTextColor(0, 0, 0);
-  doc.text('ROGUE AP / EVIL TWIN METHODOLOGY', layout.left(), appY);
-  appY += 5;
+  // -- Evil twin methodology, and every position in the document (wireless only) --
+  if (kinds.wireless) {
+    appY = fit(appY, 20);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(0, 0, 0);
+    doc.text('ROGUE AP / EVIL TWIN METHODOLOGY', layout.left(), appY);
+    appY += 5;
 
-  if (evilTwinMethod) {
-    const thresholds = evilTwinMethod.thresholds ?? {};
-    appY = paragraph(
-      ascii(
-        `Access points sharing a non-hidden SSID are grouped, and each is scored for how far it deviates from the rest of its group. Indicator weights are summed; the verdict thresholds are `
-        + Object.entries(thresholds).map(([k, v]) => `${k} at ${v}`).join(', ')
-        + `. An access point is reported as an evil twin at ${evilTwinMethod.reported_as_evil_twin_at ?? 'LIKELY'} or above. Indicator weights used in this build: `
-        + Object.entries(evilTwinMethod.weights ?? {}).map(([k, v]) => `${k}=${v}`).join(', ') + '.'
-      ),
-      appY, { size: 8.5 }
-    );
-    appY += 3;
-
-    if (evilTwinMethod.legitimate_encryption_pairs?.length) {
+    if (evilTwinMethod) {
+      const thresholds = evilTwinMethod.thresholds ?? {};
       appY = paragraph(
-        ascii(`Encryption combinations treated as legitimate and scored at zero: ${evilTwinMethod.legitimate_encryption_pairs.map(pair => pair.join(' + ')).join('; ')}. These are normal transition and mixed-mode deployments and must not be reported as rogue activity.`),
+        ascii(
+          `Access points sharing a non-hidden SSID are grouped, and each is scored for how far it deviates from the rest of its group. Indicator weights are summed; the verdict thresholds are `
+          + Object.entries(thresholds).map(([k, v]) => `${k} at ${v}`).join(', ')
+          + `. An access point is reported as an evil twin at ${evilTwinMethod.reported_as_evil_twin_at ?? 'LIKELY'} or above. Indicator weights used in this build: `
+          + Object.entries(evilTwinMethod.weights ?? {}).map(([k, v]) => `${k}=${v}`).join(', ') + '.'
+        ),
+        appY, { size: 8.5 }
+      );
+      appY += 3;
+
+      if (evilTwinMethod.legitimate_encryption_pairs?.length) {
+        appY = paragraph(
+          ascii(`Encryption combinations treated as legitimate and scored at zero: ${evilTwinMethod.legitimate_encryption_pairs.map(pair => pair.join(' + ')).join('; ')}. These are normal transition and mixed-mode deployments and must not be reported as rogue activity.`),
+          appY, { size: 8.5, color: [80, 80, 80] }
+        );
+        appY += 3;
+      }
+
+      const limits = evilTwinMethod.limitations ?? [];
+      if (limits.length) {
+        appY = paragraph('Stated limitations of this detection:', appY, { size: 8.5, bold: true, color: [0, 0, 0] });
+        appY += 1;
+        for (const limit of limits) {
+          appY = paragraph(ascii(`- ${limit}`), appY, { size: 8.5, color: [80, 80, 80] });
+        }
+        appY += 3;
+      }
+    } else {
+      appY = paragraph(
+        'The engine was not reachable when this report was generated, so its rogue-AP indicator weights and thresholds could not be printed here. The verdicts in the rogue-AP section were read from the archived observations as recorded at scan time. A reader who needs the exact weights should re-export with the engine running.',
+        appY, { size: 8.5, color: [161, 98, 7] }
+      );
+      appY += 3;
+      appY = paragraph(
+        'What can be stated without the engine: the analysis is beacon-only, with no client-side or over-the-air authentication check; WPA2/WPA3 transition mode and legacy mixed mode are treated as legitimate; a clone that matches vendor, channel and signal profile can score below the reporting threshold; and hidden or blank SSIDs are excluded from twin grouping entirely.',
         appY, { size: 8.5, color: [80, 80, 80] }
       );
       appY += 3;
     }
 
-    const limits = evilTwinMethod.limitations ?? [];
-    if (limits.length) {
-      appY = paragraph('Stated limitations of this detection:', appY, { size: 8.5, bold: true, color: [0, 0, 0] });
-      appY += 1;
-      for (const limit of limits) {
-        appY = paragraph(ascii(`- ${limit}`), appY, { size: 8.5, color: [80, 80, 80] });
-      }
-      appY += 3;
-    }
-  } else {
+    // -- Position estimation --
+    appY = fit(appY, 20);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(0, 0, 0);
+    doc.text('POSITION ESTIMATION', layout.left(), appY);
+    appY += 5;
     appY = paragraph(
-      'The engine was not reachable when this report was generated, so its rogue-AP indicator weights and thresholds could not be printed here. The verdicts in the rogue-AP section were read from the archived observations as recorded at scan time. A reader who needs the exact weights should re-export with the engine running.',
-      appY, { size: 8.5, color: [161, 98, 7] }
+      'No coordinate in this document is a surveyed position. An access point is never observed directly: what is recorded is where the operator was and how strong the signal was there, and a position is inferred from that. The estimators used in this build are:',
+      appY, { size: 8.5 }
+    );
+    appY += 2;
+    for (const key of Object.keys(LOCATION_METHOD_LABEL)) {
+      appY = paragraph(ascii(`- ${LOCATION_METHOD_LABEL[key]}: ${LOCATION_METHOD_NOTE[key]}`), appY, { size: 8, color: [80, 80, 80] });
+    }
+    appY += 2;
+    appY = paragraph(
+      'Each access point row states which estimator produced its position, the radius containing roughly 95% of the posterior for that position, and a display confidence figure. The radius is the number to read. The confidence figure is derived from it and is not a probability.',
+      appY, { size: 8.5, color: [80, 80, 80] }
+    );
+    appY += 4;
+
+    // -- The model behind every radius in this document --
+    const loc = describeLocalizationMethodology();
+    appY = fit(appY, 20);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(0, 0, 0);
+    doc.text('SIGNAL MODEL AND UNCERTAINTY', layout.left(), appY);
+    appY += 5;
+    appY = paragraph(
+      'Range is inferred from received power using a log-distance path loss model. Its constants, which every radius in this document depends on, are:',
+      appY, { size: 8.5 }
+    );
+    appY += 1;
+    for (const line of [
+      `Reference power at 1 m, 2.4 GHz: ${loc.reference_power_2g4_dbm} dBm`,
+      `Path loss exponent: ${loc.path_loss_exponent}`,
+      `Shadowing sigma: ${loc.shadowing_sigma_db} dB`,
+      `Band correction: ${loc.band_correction}`,
+      `Route is treated as a line, and the position as mirror-ambiguous, below a cross-track / along-track ratio of ${loc.linearity_ambiguous_below}.`,
+      `Error radius: ${loc.error_radius_meaning}`,
+      'Confidence figure: a display value derived from the error radius alone, clamped to 1-99. It is not a probability.',
+    ]) {
+      appY = paragraph(ascii(`- ${line}`), appY, { size: 8, color: [80, 80, 80], lead: 3.4 });
+    }
+    appY += 2;
+    appY = paragraph(
+      ascii(
+        'Every confidence figure in this document can therefore be read back as a distance. The mapping below was produced by calling the same function that generated those figures, so it is exact for this build:'
+      ),
+      appY, { size: 8, color: [80, 80, 80], lead: 3.4 }
+    );
+    appY += 1;
+    appY = paragraph(
+      ascii('   ' + [2, 5, 10, 25, 50, 100, 250, 500]
+        .map(r => `${r} m -> ${radiusToConfidence(r)}`).join('     ')),
+      appY, { size: 8, color: [80, 80, 80], lead: 3.4 }
+    );
+    appY = paragraph(
+      ascii('Two positions with the same figure are not equally likely to be correct; they merely have the same radius. Where a position is mirror-ambiguous the radius covers both candidates, so the figure is low by design and must not be read as a poor measurement.'),
+      appY, { size: 8, color: [80, 80, 80], lead: 3.4 }
     );
     appY += 3;
+
+    appY = fit(appY, 18);
     appY = paragraph(
-      'What can be stated without the engine: the analysis is beacon-only, with no client-side or over-the-air authentication check; WPA2/WPA3 transition mode and legacy mixed mode are treated as legitimate; a clone that matches vendor, channel and signal profile can score below the reporting threshold; and hidden or blank SSIDs are excluded from twin grouping entirely.',
+      ascii(
+        'Gaussian-process regression, specifically: it smooths the measured signal field over the surveyed track and reports the location of the modelled maximum. That maximum lies on or near the path the operator drove by construction, because that is where the measurements are - the method has no information about anywhere else and cannot place a transmitter off the route. It is a description of the signal field, not a transmitter fix, and where the engine returns one it also returns an error radius, the distance to the nearest measurement and its own notes, which are carried into this document.'
+      ),
       appY, { size: 8.5, color: [80, 80, 80] }
     );
     appY += 3;
+
+    appY = fit(appY, 18);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(0, 0, 0);
+    doc.text('LIMITATIONS OF THESE POSITIONS', layout.left(), appY);
+    appY += 5;
+    for (const limitation of loc.limitations) {
+      appY = paragraph(ascii(`- ${limitation}`), appY, { size: 8, color: [80, 80, 80], lead: 3.4 });
+    }
+    appY += 4;
   }
 
-  // -- Position estimation --
-  appY = fit(appY, 20);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.setTextColor(0, 0, 0);
-  doc.text('POSITION ESTIMATION', layout.left(), appY);
-  appY += 5;
-  appY = paragraph(
-    'No coordinate in this document is a surveyed position. An access point is never observed directly: what is recorded is where the operator was and how strong the signal was there, and a position is inferred from that. The estimators used in this build are:',
-    appY, { size: 8.5 }
-  );
-  appY += 2;
-  for (const key of Object.keys(LOCATION_METHOD_LABEL)) {
-    appY = paragraph(ascii(`- ${LOCATION_METHOD_LABEL[key]}: ${LOCATION_METHOD_NOTE[key]}`), appY, { size: 8, color: [80, 80, 80] });
-  }
-  appY += 2;
-  appY = paragraph(
-    'Each access point row states which estimator produced its position, the radius containing roughly 95% of the posterior for that position, and a display confidence figure. The radius is the number to read. The confidence figure is derived from it and is not a probability.',
-    appY, { size: 8.5, color: [80, 80, 80] }
-  );
-  appY += 4;
+  // -- CVE data vintage (LAN only: no wireless check matches a CVE) --
+  if (kinds.lan) {
+    appY = fit(appY, 20);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(0, 0, 0);
+    doc.text('CVE DATA VINTAGE', layout.left(), appY);
+    appY += 5;
 
-  // -- The model behind every radius in this document --
-  const loc = describeLocalizationMethodology();
-  appY = fit(appY, 20);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.setTextColor(0, 0, 0);
-  doc.text('SIGNAL MODEL AND UNCERTAINTY', layout.left(), appY);
-  appY += 5;
-  appY = paragraph(
-    'Range is inferred from received power using a log-distance path loss model. Its constants, which every radius in this document depends on, are:',
-    appY, { size: 8.5 }
-  );
-  appY += 1;
-  for (const line of [
-    `Reference power at 1 m, 2.4 GHz: ${loc.reference_power_2g4_dbm} dBm`,
-    `Path loss exponent: ${loc.path_loss_exponent}`,
-    `Shadowing sigma: ${loc.shadowing_sigma_db} dB`,
-    `Band correction: ${loc.band_correction}`,
-    `Route is treated as a line, and the position as mirror-ambiguous, below a cross-track / along-track ratio of ${loc.linearity_ambiguous_below}.`,
-    `Error radius: ${loc.error_radius_meaning}`,
-    'Confidence figure: a display value derived from the error radius alone, clamped to 1-99. It is not a probability.',
-  ]) {
-    appY = paragraph(ascii(`- ${line}`), appY, { size: 8, color: [80, 80, 80], lead: 3.4 });
-  }
-  appY += 2;
-  appY = paragraph(
-    ascii(
-      'Every confidence figure in this document can therefore be read back as a distance. The mapping below was produced by calling the same function that generated those figures, so it is exact for this build:'
-    ),
-    appY, { size: 8, color: [80, 80, 80], lead: 3.4 }
-  );
-  appY += 1;
-  appY = paragraph(
-    ascii('   ' + [2, 5, 10, 25, 50, 100, 250, 500]
-      .map(r => `${r} m -> ${radiusToConfidence(r)}`).join('     ')),
-    appY, { size: 8, color: [80, 80, 80], lead: 3.4 }
-  );
-  appY = paragraph(
-    ascii('Two positions with the same figure are not equally likely to be correct; they merely have the same radius. Where a position is mirror-ambiguous the radius covers both candidates, so the figure is low by design and must not be read as a poor measurement.'),
-    appY, { size: 8, color: [80, 80, 80], lead: 3.4 }
-  );
-  appY += 3;
-
-  appY = fit(appY, 18);
-  appY = paragraph(
-    ascii(
-      'Gaussian-process regression, specifically: it smooths the measured signal field over the surveyed track and reports the location of the modelled maximum. That maximum lies on or near the path the operator drove by construction, because that is where the measurements are - the method has no information about anywhere else and cannot place a transmitter off the route. It is a description of the signal field, not a transmitter fix, and where the engine returns one it also returns an error radius, the distance to the nearest measurement and its own notes, which are carried into this document.'
-    ),
-    appY, { size: 8.5, color: [80, 80, 80] }
-  );
-  appY += 3;
-
-  appY = fit(appY, 18);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.setTextColor(0, 0, 0);
-  doc.text('LIMITATIONS OF THESE POSITIONS', layout.left(), appY);
-  appY += 5;
-  for (const limitation of loc.limitations) {
-    appY = paragraph(ascii(`- ${limitation}`), appY, { size: 8, color: [80, 80, 80], lead: 3.4 });
-  }
-  appY += 4;
-
-  // -- CVE data vintage --
-  appY = fit(appY, 20);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.setTextColor(0, 0, 0);
-  doc.text('CVE DATA VINTAGE', layout.left(), appY);
-  appY += 5;
-
-  if (cveData) {
-    const ageDays = cveData.age_days ?? null;
-    const stale = !!cveData.stale;
-    appY = callout(
-      appY,
-      stale ? 'CVE DATA IS STALE - FINDINGS REFLECT AN OLD VINTAGE' : 'CVE DATA VINTAGE',
-      ascii(
-        `The CVE matches in this document were produced against a data set generated ${cveData.generated_at ?? 'at an unrecorded time'}`
-        + (ageDays !== null ? `, which was ${ageDays} day(s) old when this report was generated` : '')
-        + `. It holds ${cveData.entry_count ?? 'an unrecorded number of'} entr(ies)`
-        + (cveData.source ? ` and came from ${cveData.source}` : '') + '. '
-        + (cveData.coverage_note ? `${cveData.coverage_note} ` : '')
-        + 'Findings therefore reflect that vintage and nothing later: a vulnerability published after that date cannot appear in this report, however serious it is, and an entry later withdrawn or rescored may still appear here. '
-        + (stale
-          ? 'This data set is past its freshness threshold. Update it and re-run before treating the absence of a CVE finding as meaningful.'
-          : 'Re-run against updated data before treating the absence of a CVE finding as meaningful.')
-      ),
-      stale ? [254, 242, 242] : [239, 246, 255],
-      stale ? [220, 38, 38] : [37, 99, 235],
-      stale ? [220, 38, 38] : [37, 99, 235]
-    );
-  } else {
-    appY = callout(
-      appY,
-      'CVE DATA VINTAGE UNKNOWN',
-      'The age and provenance of the CVE data could not be established when this report was generated, because the engine was not reachable and no vintage was cached. Any CVE finding in this document is therefore of unknown vintage and the absence of a CVE finding says nothing at all. Re-export with the engine running to record the vintage.',
-      [254, 252, 232], [234, 179, 8], [161, 98, 7]
-    );
+    if (cveData) {
+      const ageDays = cveData.age_days ?? null;
+      const stale = !!cveData.stale;
+      appY = callout(
+        appY,
+        stale ? 'CVE DATA IS STALE - FINDINGS REFLECT AN OLD VINTAGE' : 'CVE DATA VINTAGE',
+        ascii(
+          `The CVE matches in this document were produced against a data set generated ${cveData.generated_at ?? 'at an unrecorded time'}`
+          + (ageDays !== null ? `, which was ${ageDays} day(s) old when this report was generated` : '')
+          + `. It holds ${cveData.entry_count ?? 'an unrecorded number of'} entr(ies)`
+          + (cveData.source ? ` and came from ${cveData.source}` : '') + '. '
+          + (cveData.coverage_note ? `${cveData.coverage_note} ` : '')
+          + 'Findings therefore reflect that vintage and nothing later: a vulnerability published after that date cannot appear in this report, however serious it is, and an entry later withdrawn or rescored may still appear here. '
+          + (stale
+            ? 'This data set is past its freshness threshold. Update it and re-run before treating the absence of a CVE finding as meaningful.'
+            : 'Re-run against updated data before treating the absence of a CVE finding as meaningful.')
+        ),
+        stale ? [254, 242, 242] : [239, 246, 255],
+        stale ? [220, 38, 38] : [37, 99, 235],
+        stale ? [220, 38, 38] : [37, 99, 235]
+      );
+    } else {
+      appY = callout(
+        appY,
+        'CVE DATA VINTAGE UNKNOWN',
+        'The age and provenance of the CVE data could not be established when this report was generated, because the engine was not reachable and no vintage was cached. Any CVE finding in this document is therefore of unknown vintage and the absence of a CVE finding says nothing at all. Re-export with the engine running to record the vintage.',
+        [254, 252, 232], [234, 179, 8], [161, 98, 7]
+      );
+    }
   }
 
   // -- Hardware capability --
@@ -504,62 +515,68 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
     });
     appY = (doc as any).lastAutoTable.finalY + 8;
 
-    const unavailable: string[] = Array.isArray(caps.unavailable_features) ? caps.unavailable_features : [];
-    if (unavailable.length > 0) {
-      const features = caps.features && typeof caps.features === 'object' ? caps.features : {};
-      appY = callout(
-        appY,
-        `${unavailable.length} 802.11 FEATURE(S) WERE UNAVAILABLE - A COVERAGE LIMITATION`,
-        ascii(
-          'The following capabilities could not run on this rig during this engagement: '
-          + unavailable.map(name => {
-            const requires = features[name]?.requires;
-            return `${name}${requires ? ` (requires ${requires})` : ''}`;
-          }).join('; ')
-          + '. A test that could not be performed produces a result indistinguishable from a clean one, so read every absence in this document against this list. It is a limit of the equipment and privilege level, not evidence that the targets are secure.'
-        ),
-        [254, 252, 232], [234, 179, 8], [161, 98, 7]
-      );
-    } else if (Array.isArray(caps.unconfirmed_features) && caps.unconfirmed_features.length > 0) {
-      /*
-        Not "every capability was available". A feature that could start but
-        whose precondition was never verified is a limitation of the same kind,
-        and the sentence below used to be printed above a paragraph saying
-        monitor mode was unknown.
-      */
-      const features = caps.features && typeof caps.features === 'object' ? caps.features : {};
-      appY = paragraph(
-        ascii(
-          'No 802.11 capability was blocked on this rig, but the following could run without their precondition being confirmed: '
-          + caps.unconfirmed_features.map((name: string) => {
-            const requires = features[name]?.requires;
-            return `${name}${requires ? ` (requires ${requires})` : ''}`;
-          }).join('; ')
-          + '. A result from these that found nothing is reported as inconclusive, not as a clean result.'
-        ),
-        appY, { size: 8.5, color: [161, 98, 7] }
-      );
-      appY += 3;
-    } else {
-      appY = paragraph(
-        'Every 802.11 capability this build probes for was available on this rig, so no finding in this document is limited by adapter capability.',
-        appY, { size: 8.5, color: [13, 148, 136] }
-      );
-      appY += 3;
-    }
+    // The 802.11 features limit a wireless survey and nothing else; the probe
+    // above (packet library, capture driver, raw socket) is what a sweep uses.
+    if (kinds.wireless) {
+      const unavailable: string[] = Array.isArray(caps.unavailable_features) ? caps.unavailable_features : [];
+      if (unavailable.length > 0) {
+        const features = caps.features && typeof caps.features === 'object' ? caps.features : {};
+        appY = callout(
+          appY,
+          `${unavailable.length} 802.11 FEATURE(S) WERE UNAVAILABLE - A COVERAGE LIMITATION`,
+          ascii(
+            'The following capabilities could not run on this rig during this engagement: '
+            + unavailable.map(name => {
+              const requires = features[name]?.requires;
+              return `${name}${requires ? ` (requires ${requires})` : ''}`;
+            }).join('; ')
+            + '. A test that could not be performed produces a result indistinguishable from a clean one, so read every absence in this document against this list. It is a limit of the equipment and privilege level, not evidence that the targets are secure.'
+          ),
+          [254, 252, 232], [234, 179, 8], [161, 98, 7]
+        );
+      } else if (Array.isArray(caps.unconfirmed_features) && caps.unconfirmed_features.length > 0) {
+        /*
+          Not "every capability was available". A feature that could start but
+          whose precondition was never verified is a limitation of the same kind,
+          and the sentence below used to be printed above a paragraph saying
+          monitor mode was unknown.
+        */
+        const features = caps.features && typeof caps.features === 'object' ? caps.features : {};
+        appY = paragraph(
+          ascii(
+            'No 802.11 capability was blocked on this rig, but the following could run without their precondition being confirmed: '
+            + caps.unconfirmed_features.map((name: string) => {
+              const requires = features[name]?.requires;
+              return `${name}${requires ? ` (requires ${requires})` : ''}`;
+            }).join('; ')
+            + '. A result from these that found nothing is reported as inconclusive, not as a clean result.'
+          ),
+          appY, { size: 8.5, color: [161, 98, 7] }
+        );
+        appY += 3;
+      } else {
+        appY = paragraph(
+          'Every 802.11 capability this build probes for was available on this rig, so no finding in this document is limited by adapter capability.',
+          appY, { size: 8.5, color: [13, 148, 136] }
+        );
+        appY += 3;
+      }
 
-    if (monitorSupported === null || monitorSupported === undefined) {
-      appY = paragraph(
-        ascii(`Monitor-mode support could not be determined on this platform${caps.monitor_mode?.reason ? ` (${caps.monitor_mode.reason})` : ''}, and is reported as unknown rather than guessed. The WPS scan is the one check here that depends on it: it reads beacon frames, and without monitor mode it is reported inconclusive rather than as an absence of WPS.`),
-        appY, { size: 8.5, color: [161, 98, 7] }
-      );
-      appY += 3;
+      if (monitorSupported === null || monitorSupported === undefined) {
+        appY = paragraph(
+          ascii(`Monitor-mode support could not be determined on this platform${caps.monitor_mode?.reason ? ` (${caps.monitor_mode.reason})` : ''}, and is reported as unknown rather than guessed. The WPS scan is the one check here that depends on it: it reads beacon frames, and without monitor mode it is reported inconclusive rather than as an absence of WPS.`),
+          appY, { size: 8.5, color: [161, 98, 7] }
+        );
+        appY += 3;
+      }
     }
   } else {
     appY = callout(
       appY,
       'HARDWARE CAPABILITY NOT RECORDED',
-      'No capability probe was available when this report was generated, so this document cannot state which 802.11 features the rig could actually exercise. Any absence of a capture-based finding is therefore unexplained: it may mean the target was sound, or it may mean the adapter could never have produced the result. Re-export with the engine running to record the capability report.',
+      kinds.wireless
+        ? 'No capability probe was available when this report was generated, so this document cannot state which 802.11 features the rig could actually exercise. Any absence of a capture-based finding is therefore unexplained: it may mean the target was sound, or it may mean the adapter could never have produced the result. Re-export with the engine running to record the capability report.'
+        : 'No capability probe was available when this report was generated, so this document cannot state whether the packet library, capture driver and raw sockets the sweep relies on were available. Re-export with the engine running to record the capability report.',
       [254, 252, 232], [234, 179, 8], [161, 98, 7]
     );
   }
@@ -573,13 +590,29 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
   appY += 5;
 
   const notCovered: string[] = [
-    ...methodology.limitations,
-    'No passphrase was cracked, no traffic was intercepted and no network was disrupted to produce this document. This tool surveys and inspects; it does not attack.',
+    // The rule set's own list carries a wireless-only line (the BSS Load
+    // station count) and LAN-only lines (CVE matching, inferred advisories,
+    // service configuration); each says nothing about a document without that
+    // kind of survey.
+    ...methodology.limitations.filter(l =>
+      (kinds.wireless || !/access point/i.test(l)) && (kinds.lan || !/CVE|advisor|service/i.test(l))),
+    kinds.wireless
+      ? 'No passphrase was cracked, no traffic was intercepted and no network was disrupted to produce this document. This tool surveys and inspects; it does not attack.'
+      : 'No password was cracked, no traffic was intercepted and no network was disrupted to produce this document. This tool surveys and inspects; it does not attack.',
     ...assessmentScopeLines(reportsArray),
-    'Anything outside the surveyed area and the observation window was not assessed. See the survey coverage section for the extent that was.',
-    'Access points that were switched off, out of range, or not beaconing during the survey do not appear anywhere in this document.',
-    'Severity here is a property of what is observable over the radio and the network. It does not account for the value of the asset behind an access point, nor for compensating controls that are invisible from outside.',
-    'Findings are not filtered by ownership. Wi-Fi observation is passive and sees every access point in range, so a neighbouring organisation’s access point can appear in this report; confirm which assets are yours before acting on a finding.',
+    ...(kinds.wireless ? [
+      'Anything outside the surveyed area and the observation window was not assessed. See the survey coverage section for the extent that was.',
+      'Access points that were switched off, out of range, or not beaconing during the survey do not appear anywhere in this document.',
+    ] : []),
+    ...(kinds.lan ? [
+      'Addresses outside the swept ranges, and hosts that were off or did not answer during the sweep, were not assessed. See the subnet sweep coverage section for how much of each range was probed.',
+    ] : []),
+    kinds.wireless
+      ? 'Severity here is a property of what is observable over the radio and the network. It does not account for the value of the asset behind an access point, nor for compensating controls that are invisible from outside.'
+      : 'Severity here is a property of what is observable over the network. It does not account for the value of the asset behind a host, nor for compensating controls that are invisible from outside.',
+    ...(kinds.wireless ? [
+      'Findings are not filtered by ownership. Wi-Fi observation is passive and sees every access point in range, so a neighbouring organisation’s access point can appear in this report; confirm which assets are yours before acting on a finding.',
+    ] : []),
   ];
   if (anySimulated) {
     notCovered.unshift(

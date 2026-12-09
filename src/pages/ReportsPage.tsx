@@ -128,7 +128,7 @@ export function ReportsPage() {
   };
 
   return (
-    <div className="h-full flex flex-col p-4 overflow-hidden">
+    <div className="h-full flex flex-col p-4 overflow-hidden [&_p:not(.text-center)]:text-justify [&_p]:hyphens-auto">
       <div className="mb-6">
         <h2 className="text-2xl font-bold text-white text-tactical tracking-wider flex items-center gap-3">
           <svg xmlns="http://www.w3.org/2000/svg" className="w-6 h-6 text-risk-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

@@ -779,6 +779,66 @@ reads until an approver does. Every defect has a test that failed before.
   allow-list; the README listed the removed evil-twin heuristic. The uninstall
   prompt now says to copy `ewac.db` out before answering Yes.
 
+### The fifth December 2026 review
+
+Two reviewers read the tree after the fourth review's fixes, one on the engine
+and one on the interface and report, with the earlier reviews and this log in
+hand. Eight engine defects were reproduced with scripts before any fix; every
+defect below has a test that failed on the code before.
+
+**What the report or the screen said beyond the data.**
+- A stopped LAN sweep was recorded as fully probed: the completion event sent
+  the planned count and progress 100, and a stopped additional subnet's scope
+  record lost its range, so the report showed "In range 0" and no callout. The
+  engine now reports what was probed, marks the run `aborted`, and restates
+  each stopped subnet's scope; the interface merges scope updates instead of
+  replacing them, stores an unsent figure as not recorded rather than 0, and
+  marks a sweep cut short by HALT, an engine disconnect or a reload as stopped.
+  Addresses that answered ARP but were not reached before the stop are counted
+  apart from "asked, silent". An additional subnet's never-contacted addresses
+  were also printed as asked and silent.
+- Positions that could not be resolved were counted as "well constrained" in
+  the PDF, which never said UNRESOLVED; the CSV, KML and GeoJSON did.
+- A LAN-only PDF printed a green rogue-AP verdict and WPS advice for a wireless
+  survey that was never done. Wireless and LAN sections now print only when
+  the document holds that kind of archive.
+- Starting a new sweep left the previous sweep's TLS, vulnerability, VLAN and
+  trace results on screen, owned by every host, reading as clean.
+- The TLS panels, the sweep's certificate card and the segmentation panel
+  showed the engine's severities (an expired certificate HIGH, rogue DHCP
+  HIGH) while the report scored the same observations MEDIUM.
+- The executive summary said the sweeps mapped "the external and internal
+  attack surfaces", and service findings named relay tools. Both are plain
+  audit language now.
+
+**What the audit missed.**
+- A host that speaks only SMB1 was never reported as having SMBv1 enabled:
+  the SMB1 probe ran only after an SMB2 negotiate succeeded. Signing and the
+  Windows version are now read over SMB1 too.
+- TLS reads used Python's default client cipher list, so a server offering only
+  RSA key exchange failed the handshake: its certificate went unassessed and
+  its Server header (and the CVEs in it) unread. They use one permissive audit
+  context now, and cipher families this build cannot offer are reported as not
+  tested rather than as refused.
+- When the ARP read failed, this machine's own address counted as a live host,
+  so neither fallback ran and the sweep probed only itself, while advising a
+  DEEP re-run that would do the same.
+- SNMP was detected only through community "public"; the default-credential
+  check stopped at the first open HTTP port.
+
+**In the field.**
+- The GPS reader slept after every sentence without a fix, so a
+  multi-constellation receiver fell seconds behind the vehicle and every
+  access point was placed back along the route. It sleeps only when the port
+  has nothing to read.
+- With two Wi-Fi adapters, the other adapter's cached row shadowed the selected
+  one's, and the selected adapter's new readings were dropped as stale.
+- The fallback parser labelled WEP and unclassifiable networks OPEN; the GPS
+  jump filter timed itself on the wall clock.
+- LAN AUDIT stayed filtered to the previous network's subnet after a new sweep,
+  and SAVE INTEL then did nothing; it also read ARCHIVED before the write had
+  finished. A GPS recovery notice showed the GPS as unlocked.
+
 ### Known gaps, stated plainly
 
 - **The interactive install and uninstall have not been clicked through.** Both

@@ -72,7 +72,7 @@ def _run(s, ctx, profiles):
     rows = next(cycles)
     s.iface = _Iface(profiles)
     orig = wifi.wlan_api.scan_networks
-    wifi.wlan_api.scan_networks = lambda: rows
+    wifi.wlan_api.scan_networks = lambda guid=None: rows
     try:
         return s.get_results()
     finally:

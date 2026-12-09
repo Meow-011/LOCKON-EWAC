@@ -7,7 +7,7 @@
  * before and after to confirm the document says exactly what it said.
  */
 import autoTable from 'jspdf-autotable';
-import { apsOf, ascii, dedupeApsByBssid, isWirelessReport, markPositionCell, positionCell } from '../archive';
+import { apsOf, ascii, dedupeApsByBssid, isWirelessReport, markPositionCell, positionCell, surveyKindsOf } from '../archive';
 import { wpsLabel, wpsMeasured } from '../../apRisk';
 import { type Severity } from '../../riskEngine';
 import { SEVERITY_RGB } from '../../severityStyle';
@@ -20,6 +20,9 @@ export function renderWpsExposure(layout: PdfLayout, data: ReportData): void {
   const { doc, tocEntries, sectionHeading, paragraph, callout } = layout;
   const { reportsArray, wpsEntries } = data;
       // --- 9. WPS EXPOSURE ---
+      // Only where there is a wireless survey. A LAN-only document said WPS was
+      // not assessed for "any of the 0 access point(s)" and advised a WPS scan.
+      if (!surveyKindsOf(reportsArray).wireless) return;
       doc.addPage('a4', 'portrait');
       tocEntries.push({ title: 'WPS EXPOSURE', page: (doc as any).internal.getNumberOfPages() });
       let wpsY = sectionHeading('WPS EXPOSURE');

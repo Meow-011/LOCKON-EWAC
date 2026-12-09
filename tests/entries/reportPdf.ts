@@ -14,6 +14,7 @@ export { assembleReportData } from '../../src/lib/report/assemble';
 export { renderCoverPage } from '../../src/lib/report/sections/coverPage';
 export { renderExecutiveSummary } from '../../src/lib/report/sections/executiveSummary';
 export { renderSurveyCoverage } from '../../src/lib/report/sections/surveyCoverage';
+export { renderSweepCoverage } from '../../src/lib/report/sections/sweepCoverage';
 export { renderRogueAssessment } from '../../src/lib/report/sections/rogueAssessment';
 export { renderWpsExposure } from '../../src/lib/report/sections/wpsExposure';
 export { renderPositionQuality } from '../../src/lib/report/sections/positionQuality';
@@ -25,3 +26,4 @@ export { renderTableOfContents } from '../../src/lib/report/sections/tableOfCont
 export { useEngineStore } from '../../src/stores/engineStore';
 export { keyFindingLines } from '../../src/lib/report/keyFindings';
 export { installThaiText, plainThai, THAI_FONT } from '../../src/lib/report/thaiFont';
+export { sweepReport } from '../../src/lib/report/sweepArchive';

@@ -530,6 +530,22 @@ test('well constrained means one side of the road was determined, and is counted
   assert.equal(q.ambiguousAps.length, 1);
 });
 
+test('an unresolved position is counted apart, and is not well constrained', () => {
+  // `isMirrorAmbiguous` is false for an unresolved estimate, so "positioned and
+  // not ambiguous" put the operator's standing point among the well-constrained
+  // positions -- and its radius into their median.
+  const q = summarisePositions([
+    ap({ latitude: 13.7, longitude: 100.5, location_error_m: 10 }),
+    ap({ latitude: 13.8, longitude: 100.6, location_error_m: 80, geometry_ambiguous: 1, location_resolved: false }),
+  ]);
+  assert.equal(q.positioned, 2);
+  assert.equal(q.unresolved, 1);
+  assert.equal(q.ambiguous, 0);
+  assert.equal(q.wellConstrained, 1);
+  assert.equal(q.medianWellConstrainedM, 10);
+  assert.equal(q.unresolvedAps.length, 1);
+});
+
 test('an empty survey reports nulls, not zeroes', () => {
   const q = summarisePositions([]);
   assert.equal(q.medianErrorM, null);

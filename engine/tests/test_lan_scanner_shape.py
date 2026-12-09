@@ -202,7 +202,7 @@ def test_every_name_the_scanner_is_reached_by_is_still_on_it():
         "_swept_networks",
         "_emit_terminal", "_filter_alive_ips", "_get_all_local_ips", "_intel_runs",
         "_get_local_mac_for_ip", "_interface_network", "_ipconfig_networks",
-        "_lookup_vendor", "_note_sweep", "_with_narrowing",
+        "_lookup_vendor", "_note_reached", "_note_sweep", "_stopped_scope", "_with_narrowing",
         "_parse_service_version", "_parse_snmp_value", "_port_probe_pool",
         "_quick_credential_check", "_read_arp_cache", "_reverse_dns",
         "_run_is_current", "_run_scan", "_scan_single_subnet", "_scan_udp_port",

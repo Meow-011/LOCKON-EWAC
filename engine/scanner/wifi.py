@@ -57,6 +57,56 @@ def repair_ssid(ssid: str) -> str:
         # the bytes we have are the best available answer.
         return ssid
 
+def pywifi_security(profile):
+    """(encryption, is_vulnerable) from PyWiFi's profile alone: the fallback.
+
+    PyWiFi's Windows backend derives the AKM from the default cipher, and names
+    only two: TKIP becomes WPA-PSK and CCMP becomes WPA2-PSK. Any other secured
+    network -- WEP, GCMP, WPA3-SAE, WPA3-Enterprise 192-bit -- comes back with
+    an empty AKM list, and an open one with `[AKM_TYPE_NONE]`. The empty list
+    used to leave the default in place, which was OPEN and vulnerable: a WPA3
+    network published as open. `auth` is a list there too, so the WEP check
+    below compared a list with an int and never fired.
+
+    What this cannot tell is unknown: `None`, which the risk rules read as
+    "not assessed", the exports print as "Unknown", and the store never lets
+    overwrite a security it already measured.
+    """
+    akm_types = list(getattr(profile, "akm", None) or [])
+    auth = getattr(profile, "auth", None)
+    auth_algs = auth if isinstance(auth, (list, tuple)) else [auth]
+
+    # Shared-key authentication exists only for WEP.
+    if const.AUTH_ALG_SHARED in auth_algs:
+        return "WEP", True
+
+    # SAE (6) and OWE (8) are WPA3. pywifi defines neither.
+    #
+    # `pywifi.const` goes up to `AKM_TYPE_UNKNOWN = 5` and stops, so 6 and 8
+    # can never appear and the only one of the three literals that could ever
+    # match was the UNKNOWN sentinel -- which this branch mapped to
+    # `encryption = "WPA3", is_vulnerable = False`, conceding in its own comment
+    # that it was a guess ("often maps to WPA3"). So every AKM the backend could
+    # not classify was published as the strongest security this tool
+    # recognises, and as not vulnerable, into the report and the rogue-AP
+    # scorer.
+    #
+    # UNKNOWN is now what it says it is: unknown. It is checked after the
+    # recognised AKMs, so one of those in the same list wins.
+    if 6 in akm_types or 8 in akm_types:
+        return "WPA3", False
+    if const.AKM_TYPE_WPA2PSK in akm_types or const.AKM_TYPE_WPA2 in akm_types:
+        return "WPA2", False
+    if const.AKM_TYPE_WPAPSK in akm_types or const.AKM_TYPE_WPA in akm_types:
+        return "WPA", True   # WPA1 is considered vulnerable
+    if const.AKM_TYPE_UNKNOWN in akm_types:
+        return None, False
+    if akm_types and all(a == const.AKM_TYPE_NONE for a in akm_types):
+        return "OPEN", True
+    # Secured with something PyWiFi does not name, or no AKM reported at all.
+    return None, False
+
+
 class WiFiScanner:
     """Captures nearby WiFi access points using native OS scan.
     
@@ -139,6 +189,17 @@ class WiFiScanner:
 
     NETSH_TTL_SECONDS = 2.0
 
+    def _iface_guid(self):
+        """The scanned adapter's GUID as PyWiFi holds it, or None.
+
+        PyWiFi's Windows backend keeps it in `_raw_obj["guid"]` (a comtypes
+        GUID, printed braced). The WLAN API is read for this adapter only, so
+        its receive times describe the readings PyWiFi returned.
+        """
+        raw = getattr(getattr(self, "iface", None), "_raw_obj", None)
+        guid = raw.get("guid") if isinstance(raw, dict) else None
+        return str(guid) if guid is not None else None
+
     def _netsh_enrichment(self) -> dict:
         """Per-BSSID data PyWiFi does not provide, refreshed on a short TTL.
 
@@ -159,7 +220,9 @@ class WiFiScanner:
                 and now - self._netsh_cached_at < self.NETSH_TTL_SECONDS):
             return self._netsh_cache
         rows = {}
-        for source, read in (("wlanapi", wlan_api.scan_networks), ("netsh", netsh_wlan.scan_networks)):
+        guid = self._iface_guid()
+        for source, read in (("wlanapi", lambda: wlan_api.scan_networks(guid)),
+                             ("netsh", netsh_wlan.scan_networks)):
             try:
                 rows = read()
             except Exception as e:  # noqa: BLE001 -- the next source is tried
@@ -206,54 +269,9 @@ class WiFiScanner:
         parsed_results = []
         self.stale_skipped = 0
         for profile in results:
-            # Map PyWiFi AKM to Lockon Encryption display
-            encryption = "OPEN"
-            is_vulnerable = True
-
-            if hasattr(profile, "akm") and profile.akm:
-                akm_types = profile.akm
-
-                # SAE (6) and OWE (8) are WPA3. pywifi defines neither.
-                #
-                # `pywifi.const` goes up to `AKM_TYPE_UNKNOWN = 5` and stops, so
-                # 6 and 8 can never appear and the only one of the three literals
-                # that could ever match was the UNKNOWN sentinel -- which this
-                # branch mapped to `encryption = "WPA3", is_vulnerable = False`,
-                # conceding in its own comment that it was a guess ("often maps
-                # to WPA3").
-                #
-                # So every AKM the backend could not classify was published as
-                # the strongest security this tool recognises, and as not
-                # vulnerable, into `tracker.build` and from there into the report
-                # and the rogue-AP scorer. A fail-open misclassification, and the
-                # netsh override that was the only thing able to correct it
-                # matches English labels only -- on a Thai or German Windows it
-                # yields no `encryption` at all and the guess stood unmoderated.
-                #
-                # UNKNOWN is now what it says it is: unknown. It is checked last,
-                # so a recognised AKM in the same list wins -- it used to lose,
-                # because UNKNOWN was tested first.
-                if 6 in akm_types or 8 in akm_types:
-                    encryption = "WPA3"
-                    is_vulnerable = False
-                elif const.AKM_TYPE_WPA2PSK in akm_types or const.AKM_TYPE_WPA2 in akm_types:
-                    encryption = "WPA2"
-                    is_vulnerable = False
-                elif const.AKM_TYPE_WPAPSK in akm_types or const.AKM_TYPE_WPA in akm_types:
-                    encryption = "WPA" # WPA1 is considered vulnerable
-                    is_vulnerable = True
-                elif const.AKM_TYPE_UNKNOWN in akm_types:
-                    # Not WPA3, not OPEN, and not assessable. `None` is what the
-                    # risk rule set reads as "unread", which raises nothing rather
-                    # than manufacturing a label from absence -- and the netsh
-                    # override, where it works, replaces it with a measurement.
-                    encryption = None
-                    is_vulnerable = False
-            
-            # WEP check (often represented by NONE akm but SHARED auth)
-            if hasattr(profile, "auth") and profile.auth == const.AUTH_ALG_SHARED:
-                encryption = "WEP"
-                is_vulnerable = True
+            # PyWiFi's own answer; the WLAN API or netsh row below replaces it
+            # when either resolved a family.
+            encryption, is_vulnerable = pywifi_security(profile)
 
             # Normalize BSSID format (upper case, colon separated).
             #

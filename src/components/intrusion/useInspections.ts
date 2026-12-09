@@ -139,13 +139,18 @@ export function useInspections(notify: Notify) {
     smb: saved.smb?.owner, vuln: saved.vuln?.owner,
     traceroute: saved.traceroute?.owner, ssl: saved.ssl?.owner,
   }));
-  /** True when a deep-scan result on screen belongs to the host being shown. */
+  /**
+   * True when a deep-scan result on screen belongs to the host being shown.
+   *
+   * A result with no recorded owner belongs to no host. This used to return
+   * true for it, on the reasoning that withholding a real result was the worse
+   * failure -- but every command claims its owner when it starts, so an
+   * ownerless finished state is never a real result: it is what a reset left
+   * behind, and returning true put it under every host on the network.
+   */
   const ownsResult = (kind: ResultKind, ip?: string | null) => {
     const owner = resultOwner[kind];
-    // No recorded owner means the result predates this change or the engine sent
-    // none; showing it is the previous behaviour and withholding it would hide a
-    // real result, so it is shown and the mismatch case is the one that is gated.
-    if (!owner || !ip) return true;
+    if (!owner || !ip) return false;
     return owner === ip;
   };
 
@@ -364,16 +369,33 @@ export function useInspections(notify: Notify) {
     Per-host inspection results belong to the sweep they were run in. They were
     left in place, so a new sweep's archive carried the previous sweep's SMB,
     TLS, VLAN, web exposure, traceroute and vulnerability results.
+
+    Every panel goes back to not run, not only its data. The reports were
+    nulled here and the states were not, so the previous sweep's SUCCESS / DONE
+    stayed with no owner and no content -- and every host of the new sweep read
+    "Every check ran, and none of them raised anything" for a TLS inspection
+    nobody ran on it, "NO FINDING FROM THE CHECKS THAT RAN" and SCAN COMPLETED
+    for the vulnerability scan, the old segmentation table and an empty route
+    trace. A check still running when the sweep starts is let go as well: its
+    answer belongs to the sweep that asked.
   */
   const resetForNewSweep = () => {
+    if (smbTimeoutRef.current) { clearTimeout(smbTimeoutRef.current); smbTimeoutRef.current = null; }
     setSmbEnumState('IDLE');
     setSmbEnumFindings(null);
+    setSslScanState('IDLE');
     setSslScanReport(null);
+    setSslScanError(null);
+    setVlanState('IDLE');
     setVlanReport(null);
+    setVlanError(null);
+    setVlanProgress(null);
+    setVulnScanState('IDLE');
     setVulnScanFindings([]);
     useAuditResultsStore.getState().save({
       vulnByTarget: {}, smbByTarget: {}, tlsByTarget: {}, traceByTarget: {}, webExposure: {},
     });
+    setTracerouteState('IDLE');
     setTracerouteHops([]);
     setTracerouteAnalysis([]);
     setTracerouteTarget(null);

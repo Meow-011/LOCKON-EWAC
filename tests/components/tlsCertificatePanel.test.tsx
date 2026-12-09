@@ -33,7 +33,6 @@ const CERT = (over = {}) => ({
   ...over,
 });
 
-const finding = (severity: string) => ({ severity, title: `a ${severity} finding`, detail: 'detail' });
 
 describe('the grade', () => {
   test('a clean certificate is not graded down', () => {
@@ -41,26 +40,34 @@ describe('the grade', () => {
     expect(screen.getByText('A+')).toBeTruthy();
   });
 
-  test('one HIGH finding is a C and two are a D', () => {
+  test("graded by the rule set's severity, not the label the engine attached", () => {
     /*
-      The bands are the panel's own judgement and nothing else states them, so
-      they are pinned here. A grade that silently drifts is worse than no grade:
-      it is a summary a reader trusts without opening the findings underneath it.
+      ssl_check.py labels an expired certificate HIGH; the rule set, which the
+      report uses, scores it 60, MEDIUM. The card graded C from the engine's
+      label while the PDF said MEDIUM. One MEDIUM is a B.
     */
-    const { unmount } = render(<TlsCertificatePanel cert={CERT({ findings: [finding('HIGH')] })} />);
-    expect(screen.getByText('C')).toBeTruthy();
-    unmount();
-
-    render(<TlsCertificatePanel cert={CERT({ findings: [finding('HIGH'), finding('HIGH')] })} />);
-    expect(screen.getByText('D')).toBeTruthy();
+    render(<TlsCertificatePanel cert={CERT({
+      expired: true,
+      findings: [{ severity: 'HIGH', finding: 'Certificate EXPIRED on 2026-01-01' }],
+    })} />);
+    expect(screen.getByText('B')).toBeTruthy();
+    const row = document.querySelector('[data-tls-finding]')!;
+    expect(row.textContent).toMatch(/MEDIUM — Certificate EXPIRED/);
+    expect(row.textContent).not.toMatch(/HIGH/);
   });
 
   test('MEDIUM findings degrade the grade in two steps', () => {
-    const { unmount } = render(<TlsCertificatePanel cert={CERT({ findings: [finding('MEDIUM')] })} />);
+    // No TLS rule reaches HIGH, so the C and D bands for HIGH findings cannot
+    // be reached from a TLS payload; three MEDIUM findings are a C.
+    const { unmount } = render(<TlsCertificatePanel cert={CERT({ expired: true })} />);
     expect(screen.getByText('B')).toBeTruthy();
     unmount();
 
-    render(<TlsCertificatePanel cert={CERT({ findings: [finding('MEDIUM'), finding('MEDIUM'), finding('MEDIUM')] })} />);
+    render(<TlsCertificatePanel cert={CERT({
+      expired: true,
+      deprecated_tls: { accepted: [{ version: 'TLSv1.0' }] },
+      cipher_audit: { weak: [{ name: 'DES-CBC3-SHA' }], strong: [] },
+    })} />);
     expect(screen.getByText('C')).toBeTruthy();
   });
 
@@ -104,7 +111,7 @@ describe('HSTS and ciphers', () => {
     unmount();
 
     render(<TlsCertificatePanel cert={CERT({ hsts: { enabled: false } })} />);
-    expect(screen.getByText(/HSTS/)).toBeTruthy();
+    expect(screen.getAllByText(/HSTS/).length).toBeGreaterThan(0);
   });
 
   test('a weak cipher is counted and flagged', () => {

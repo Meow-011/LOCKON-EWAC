@@ -164,13 +164,15 @@ export async function renderCoverPage(
 
       doc.setFontSize(10);
       doc.setTextColor(LABEL[0], LABEL[1], LABEL[2]);
-      doc.text(isMulti ? 'CLASSIFIED TARGETS:' : 'CLASSIFIED TARGET:', PANEL_LABEL_X, panelY);
+      // "CLASSIFIED TARGET" was v1's framing: nothing here is classified, and
+      // "N NETWORKS" counted archives, which may be several of one network.
+      doc.text(isMulti ? 'TARGETS:' : 'TARGET:', PANEL_LABEL_X, panelY);
       panelY += 10;
       doc.setFontSize(14);
       doc.setTextColor(VALUE[0], VALUE[1], VALUE[2]);
       doc.setFont('helvetica', 'bold');
       if (isMulti) {
-        doc.text(`${reportsArray.length} NETWORKS CONSOLIDATED`, PANEL_LABEL_X, panelY);
+        doc.text(`${reportsArray.length} ARCHIVES CONSOLIDATED`, PANEL_LABEL_X, panelY);
       } else {
         /*
           Transliterated and cut to the panel, like every other free text here.

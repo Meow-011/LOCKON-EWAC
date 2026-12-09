@@ -7,15 +7,19 @@
  * before and after to confirm the document says exactly what it said.
  */
 import autoTable from 'jspdf-autotable';
-import { ascii, markPositionCell, positionCell } from '../archive';
+import { ascii, markPositionCell, positionCell, surveyKindsOf } from '../archive';
 import { TABLE_MARGIN } from '../geometry';
 import type { ReportData } from '../assemble';
 import type { PdfLayout } from '../layout';
 
 export function renderRogueAssessment(layout: PdfLayout, data: ReportData): void {
   const { doc, tocEntries, fit, sectionHeading, paragraph, callout } = layout;
-  const { rogueEntries } = data;
+  const { rogueEntries, reportsArray } = data;
       // --- 8. ROGUE ACCESS POINT / EVIL TWIN ASSESSMENT ---
+      // Only where there is a wireless survey to assess. A LAN-only document
+      // printed this section with a green "no rogue-AP indicators" box, which
+      // reads as a result of a survey that never happened.
+      if (!surveyKindsOf(reportsArray).wireless) return;
       doc.addPage('a4', 'portrait');
       tocEntries.push({ title: 'ROGUE AP / EVIL TWIN ASSESSMENT', page: (doc as any).internal.getNumberOfPages() });
       let rogueY = sectionHeading('ROGUE AP / EVIL TWIN ASSESSMENT');

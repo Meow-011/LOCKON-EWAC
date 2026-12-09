@@ -260,6 +260,8 @@ test('a disconnect mid-sweep ends the sweep as interrupted instead of leaving it
   const s = useIntrusionStore.getState();
   assert.equal(s.isActive, false);
   assert.equal(s.interrupted, true);
+  // Its coverage is what was probed before the disconnect: archived as stopped.
+  assert.equal(s.sweepAborted, true);
   assert.ok(s.hosts['10.0.0.5'], 'what it had found is kept');
   assert.equal(usePassiveSigintStore.getState().isActive, false);
   const [row] = await db.select("SELECT completed_at, host_count FROM scan_sessions WHERE id = 'S-CUT'");
@@ -375,6 +377,134 @@ test('an earlier sweep finishing does not end the current one', () => {
   assert.equal(useIntrusionStore.getState().isActive, true);
   emit('intrusion_complete', { host_count: 0, session_id: useIntrusionStore.getState().currentSessionId });
   assert.equal(useIntrusionStore.getState().isActive, false);
+});
+
+/*
+  A stopped sweep must not look complete.
+
+  The completion event says `aborted: true` when the run was torn down before
+  it finished, and nothing read it: the sweep ended exactly as a finished one
+  did, and its archive described it as one. A secondary subnet that was cut
+  short says so in a second scope event carrying only what changed, and that
+  event replaced the first, so `addresses_in_range` and the rest read 0.
+*/
+test('a later scope event for a subnet updates its record instead of replacing it', () => {
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  const sid = useIntrusionStore.getState().currentSessionId;
+  emit('intrusion_scope', {
+    subnet: '10.20.0.0/24', addresses_in_range: 253, addresses_probed: 40,
+    skipped_by_arp_filter: 213, scan_mode: 'QUICK', discovery: 'ARP cache from the primary subnet\'s sweep',
+    caveat: 'Additional subnet.', session_id: sid,
+  });
+  emit('intrusion_scope', {
+    subnet: '10.20.0.0/24', addresses_probed: 12, scan_mode: 'QUICK',
+    caveat: "This subnet's sweep was stopped after 12 of 40 planned address(es).", session_id: sid,
+  });
+  const scope = useIntrusionStore.getState().sweepScopes['10.20.0.0/24'];
+  assert.equal(scope.addressesInRange, 253, 'the range was wiped by the stop notice');
+  assert.equal(scope.skippedByArpFilter, 213);
+  assert.equal(scope.discovery, "ARP cache from the primary subnet's sweep");
+  assert.equal(scope.addressesProbed, 12, 'the stop notice is what was actually probed');
+  assert.match(scope.caveat, /stopped after 12 of 40/);
+});
+
+/*
+  A figure the engine did not send was stored as `Number(undefined) || 0`: a
+  measured zero. The report reads a count as recorded only when it is a number,
+  so it could never say "not recorded".
+*/
+test('a count the engine did not send is stored as not recorded, and a real 0 stays 0', () => {
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  const sid = useIntrusionStore.getState().currentSessionId;
+  // A secondary subnet that failed before its first scope event: only what it reached.
+  emit('intrusion_scope', { subnet: '10.40.0.0/24', addresses_probed: 0, error: 'OSError: x', caveat: 'stopped early', session_id: sid });
+  const failed = useIntrusionStore.getState().sweepScopes['10.40.0.0/24'];
+  assert.equal(failed.addressesProbed, 0, 'a real 0 was lost');
+  assert.equal(failed.addressesInRange, null, 'an unsent range was stored as a measured 0');
+  assert.equal(failed.addressesNeverSwept, null, 'an unsent never-swept count was stored as a measured 0');
+
+  emit('intrusion_scope', {
+    subnet: '10.50.0.0/24', addresses_in_range: 254, addresses_probed: 0, addresses_never_swept: 0, session_id: sid,
+  });
+  const quiet = useIntrusionStore.getState().sweepScopes['10.50.0.0/24'];
+  assert.equal(quiet.addressesInRange, 254);
+  assert.equal(quiet.addressesProbed, 0);
+  assert.equal(quiet.addressesNeverSwept, 0);
+
+  // A later partial event, including an explicit null, never erases a known count.
+  emit('intrusion_scope', { subnet: '10.50.0.0/24', addresses_in_range: null, addresses_probed: 3, session_id: sid });
+  const after = useIntrusionStore.getState().sweepScopes['10.50.0.0/24'];
+  assert.equal(after.addressesInRange, 254);
+  assert.equal(after.addressesNeverSwept, 0);
+  assert.equal(after.addressesProbed, 3);
+});
+
+test('a stopped subnet\'s second scope event records what was planned and never reached', () => {
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  const sid = useIntrusionStore.getState().currentSessionId;
+  emit('intrusion_scope', {
+    subnet: '10.60.0.0/24', addresses_in_range: 254, addresses_probed: 40, skipped_by_arp_filter: 214,
+    addresses_never_swept: 0, scan_mode: 'QUICK', caveat: 'first', session_id: sid,
+  });
+  const first = useIntrusionStore.getState().sweepScopes['10.60.0.0/24'];
+  assert.equal(first.addressesPlanned, null, 'a finished subnet has no planned figure');
+  assert.equal(first.addressesNotReached, null);
+  assert.ok(!first.aborted);
+
+  emit('intrusion_scope', {
+    subnet: '10.60.0.0/24', addresses_in_range: 254, addresses_probed: 12, skipped_by_arp_filter: 214,
+    addresses_never_swept: 0, addresses_planned: 40, addresses_not_reached: 28, aborted: true,
+    scan_mode: 'QUICK', caveat: 'stopped after 12 of 40', session_id: sid,
+  });
+  const s = useIntrusionStore.getState().sweepScopes['10.60.0.0/24'];
+  assert.equal(s.addressesProbed, 12);
+  assert.equal(s.addressesPlanned, 40);
+  assert.equal(s.addressesNotReached, 28);
+  assert.equal(s.aborted, true);
+  assert.equal(s.addressesInRange, 254);
+
+  // An error event for the subnet afterwards, with no range and no `aborted`, keeps both.
+  emit('intrusion_scope', { subnet: '10.60.0.0/24', addresses_in_range: null, addresses_probed: 12, error: 'x', session_id: sid });
+  const after = useIntrusionStore.getState().sweepScopes['10.60.0.0/24'];
+  assert.equal(after.addressesInRange, 254);
+  assert.equal(after.aborted, true);
+  assert.equal(after.addressesNotReached, 28);
+});
+
+test('an aborted completion marks every scope record of the sweep, and says so', () => {
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  useIntrusionStore.setState({ targetSubnet: '10.0.0.0/24' });
+  const sid = useIntrusionStore.getState().currentSessionId;
+  emit('intrusion_scope', { subnet: '10.0.0.0/24', addresses_in_range: 254, addresses_probed: 30, session_id: sid });
+  emit('intrusion_scope', { subnet: '10.20.0.0/24', addresses_in_range: 253, addresses_probed: 9, session_id: sid });
+  emit('intrusion_complete', { aborted: true, scanned_count: 11, addresses_in_range: 254, session_id: sid });
+
+  const s = useIntrusionStore.getState();
+  assert.equal(s.isActive, false);
+  assert.equal(s.sweepAborted, true);
+  for (const scope of Object.values(s.sweepScopes)) {
+    assert.equal(scope.aborted, true, `${scope.subnet} reads as a finished sweep`);
+  }
+  // The primary subnet's figure becomes what was actually probed before the stop.
+  assert.equal(s.sweepScopes['10.0.0.0/24'].addressesProbed, 11);
+  assert.equal(s.sweepScopes['10.0.0.0/24'].addressesInRange, 254);
+  assert.ok(toasts.some(t => /stopped before it finished/i.test(t.message)), 'the operator was not told');
+
+  // A secondary subnet's own stop notice arriving afterwards belongs to the same stopped sweep.
+  emit('intrusion_scope', { subnet: '10.30.0.0/24', addresses_probed: 0, caveat: 'x', session_id: sid });
+  assert.equal(useIntrusionStore.getState().sweepScopes['10.30.0.0/24'].aborted, true);
+});
+
+test('a sweep that finished is not marked stopped', () => {
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  const sid = useIntrusionStore.getState().currentSessionId;
+  emit('intrusion_scope', { subnet: '10.0.0.0/24', addresses_in_range: 254, addresses_probed: 30, session_id: sid });
+  emit('intrusion_complete', { scanned_count: 30, session_id: sid });
+  const s = useIntrusionStore.getState();
+  assert.equal(s.sweepAborted, false);
+  assert.ok(!s.sweepScopes['10.0.0.0/24'].aborted);
+  assert.equal(s.sweepScopes['10.0.0.0/24'].addressesProbed, 30);
+  assert.ok(!toasts.some(t => /stopped before it finished/i.test(t.message)));
 });
 
 test('a subnet the engine refused does not end the sweep of the others', () => {
@@ -497,6 +627,35 @@ test('a gps_error says the receiver is absent instead of inventing a position', 
   const s = useEngineStore.getState();
   assert.ok(s.latitude === null || typeof s.latitude === 'number',
     'a GPS error must not leave a fabricated coordinate');
+});
+
+/*
+  Every gps_error unlocked the GPS, including the engine's own "GPS fix
+  recovered." and the notice that the reference position was rebuilt and
+  positions are being recorded again. The indicator went to NO FIX, under a
+  warning, at the moment the fix came back, until the 2 s poll put it right.
+*/
+test('a GPS recovery notice is news, not a lost fix', () => {
+  useEngineStore.getState().setGpsLocked(true);
+  emit('gps_error', { message: 'GPS fix recovered.', stale: false, recovered: true });
+  assert.equal(useEngineStore.getState().gpsLocked, true, 'a recovered fix was shown as lost');
+  assert.equal(toasts.at(-1).type, 'info');
+  assert.match(toasts.at(-1).message, /recovered/);
+
+  emit('gps_error', { message: '20 consecutive GPS fixes disagreed... Positions are being recorded again.', rebaselined: true });
+  assert.equal(useEngineStore.getState().gpsLocked, true, 'a rebuilt reference was shown as a lost fix');
+  assert.equal(toasts.at(-1).type, 'info');
+});
+
+test('a stale receiver and a GPS that failed still read as no fix', () => {
+  useEngineStore.getState().setGpsLocked(true);
+  emit('gps_error', { message: 'No GPS fix for 6.1s', stale: true, fix_age_seconds: 6.1 });
+  assert.equal(useEngineStore.getState().gpsLocked, false);
+  assert.equal(toasts.at(-1).type, 'warning');
+
+  useEngineStore.getState().setGpsLocked(true);
+  emit('gps_error', { message: 'GPS loop stopped: serial port closed' });
+  assert.equal(useEngineStore.getState().gpsLocked, false);
 });
 
 // ── Unsubscribing has to actually unsubscribe ──────────────────────────────

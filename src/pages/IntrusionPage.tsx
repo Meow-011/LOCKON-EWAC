@@ -16,7 +16,7 @@ import { ipInCidr } from '../lib/cidr';
 import { sweepReport, nodeReport } from '../lib/report/sweepArchive';
 import { getSessions, createSession, type ScanSession } from '../lib/intrusionDB';
 import { PassiveSigintView } from '../components/intrusion/PassiveSigintView';
-import { AuditHeader, type ViewMode } from '../components/intrusion/AuditHeader';
+import { AuditHeader, type ViewMode, type ArchiveState } from '../components/intrusion/AuditHeader';
 import { ReconSummary, HostFilters, type FilterType } from '../components/intrusion/HostListControls';
 import { SegmentationPanel } from '../components/intrusion/SegmentationPanel';
 import { HostList } from '../components/intrusion/HostList';
@@ -38,6 +38,7 @@ export function IntrusionPage() {
   const hosts = useIntrusionStore(s => s.hosts);
   const sweepScopes = useIntrusionStore(s => s.sweepScopes);
   const sweepInterrupted = useIntrusionStore(s => s.interrupted);
+  const sweepStopped = useIntrusionStore(s => s.sweepAborted);
   const startIntrusion = useIntrusionStore(s => s.startIntrusion);
   const stopIntrusion = useIntrusionStore(s => s.stopIntrusion);
   const addReport = useReportStore(s => s.addReport);
@@ -67,7 +68,13 @@ export function IntrusionPage() {
 
   const [showHistory, setShowHistory] = useState(false);
   const [sessions, setSessions] = useState<ScanSession[]>([]);
-  const [saving, setSaving] = useState(false);
+  /*
+    SAVE INTEL's own state. It was a boolean set on click and cleared on a
+    timer, and the button read ARCHIVED whenever it was true -- while the write
+    was still in flight, and on the path where the write then failed. ARCHIVED
+    is now said only after `addReport` resolved.
+  */
+  const [archiveState, setArchiveState] = useState<ArchiveState>('IDLE');
   // The segmentation table, once opened, stays open for the session.
   const [vlanOpen, setVlanOpen] = useState(false);
 
@@ -114,11 +121,20 @@ export function IntrusionPage() {
     }
   }, []);
 
+  /*
+    The subnet shown follows the sweep.
+
+    It was set only while still empty, so the first network swept held the
+    filter for good: sweep network A, then B (CONNECT & AUDIT, or a new sweep
+    after moving), and every one of B's hosts was filtered out under A's
+    subnet -- NO TARGETS DETECTED, every count 0. It now moves whenever the
+    subnet it names is no longer one the sweep reports, and is left alone
+    while it still is, so a subnet the operator picked stays picked.
+  */
   useEffect(() => {
-    if (subnets.length > 0 && !activeSubnet) {
-      setActiveSubnet(subnets[0]);
-    } else if (targetSubnet && !activeSubnet) {
-      setActiveSubnet(targetSubnet);
+    const available = subnets.length > 0 ? subnets : targetSubnet ? [targetSubnet] : [];
+    if (available.length > 0 && (!activeSubnet || !available.includes(activeSubnet))) {
+      setActiveSubnet(available[0]);
     }
   }, [subnets, targetSubnet]);
 
@@ -174,6 +190,14 @@ export function IntrusionPage() {
     if (isActive) {
       engineIPC.send('stop_intrusion').catch(console.error);
       stopIntrusion();
+      /*
+        A halted sweep is a partial one, and is recorded as such: on the sweep
+        and on every subnet record of it, which the archive carries. It ended
+        exactly as a finished sweep did, so the page and the report described
+        what it had reached as the sweep.
+      */
+      useIntrusionStore.getState().markSweepAborted();
+      showToast('Sweep stopped before it finished: the hosts listed are what it had reached.', 'info');
     } else {
       setRescanSubnet(null);
       setShowConfig(true);
@@ -215,9 +239,17 @@ export function IntrusionPage() {
 
   // ── Archiving ───────────────────────────────────────────────────────
   const handleArchive = async () => {
-    if (hostList.length === 0) return;
+    /*
+      Gated on the sweep's hosts, which are what is archived -- not on
+      `hostList`, which is what the subnet, filter and search leave on screen.
+      A search matching nothing made the click do nothing at all.
+    */
+    if (Object.keys(hosts).length === 0) {
+      showToast('Nothing to archive: this sweep has found no hosts.', 'info');
+      return;
+    }
 
-    setSaving(true);
+    setArchiveState('SAVING');
 
     const report = sweepReport({
       hosts: Object.values(hosts),
@@ -225,6 +257,7 @@ export function IntrusionPage() {
       sessionId: useIntrusionStore.getState().currentSessionId ?? null,
       sweepScopes: Object.values(useIntrusionStore.getState().sweepScopes),
       defaultCredentialCheck: useIntrusionStore.getState().currentDefaultCredentialCheck,
+      aborted: useIntrusionStore.getState().sweepAborted,
       inspections: {
         vulnByTarget: insp.vuln.byTarget,
         webExposure: insp.webExposure,
@@ -254,7 +287,7 @@ export function IntrusionPage() {
     try {
       await addReport(report);
     } catch (err) {
-      setSaving(false);
+      setArchiveState('IDLE');
       console.error('[Intrusion] archive failed:', err);
       showToast(
         `ARCHIVE FAILED: this sweep was NOT stored (${err instanceof Error ? err.message : String(err)}). `
@@ -264,8 +297,9 @@ export function IntrusionPage() {
       return;
     }
 
+    setArchiveState('ARCHIVED');
     setTimeout(() => {
-      setSaving(false);
+      setArchiveState(s => (s === 'ARCHIVED' ? 'IDLE' : s));
     }, 1500);
   };
 
@@ -311,11 +345,12 @@ export function IntrusionPage() {
         activeSubnet={activeSubnet}
         onSubnet={setActiveSubnet}
         sweepInterrupted={sweepInterrupted}
+        sweepStopped={sweepStopped}
         auditProfiles={auditProfiles}
         isActive={isActive}
         progress={progress}
         hasHosts={Object.values(hosts).length > 0}
-        saving={saving}
+        archiveState={archiveState}
         onHistory={async () => {
           try {
             setSessions(await getSessions());

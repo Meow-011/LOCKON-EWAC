@@ -204,11 +204,9 @@ def check_certificate(ip, port=443, timeout=3):
     }
 
     try:
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        # Enable all protocols to detect weak ones
-        ctx.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+        # Every protocol and suite this build can offer, so a legacy appliance's
+        # certificate is read rather than skipped (see lan_http.audit_tls_context).
+        ctx = lan_http.audit_tls_context()
 
         with socket.create_connection((ip, port), timeout=timeout) as sock:
             with ctx.wrap_socket(sock, server_hostname=ip) as ssock:
@@ -332,33 +330,30 @@ def check_certificate(ip, port=443, timeout=3):
 WEAK_CIPHER_KEYWORDS = ["RC4", "DES", "3DES", "NULL", "EXPORT", "anon", "MD5", "RC2"]
 
 def check_weak_ciphers(ip, port=443, timeout=3):
-    """The cipher suite this client and server actually negotiated.
+    """The negotiated suite, and which weak suite families the server accepts.
 
-    **Not** an enumeration, despite what the name and the old docstring
-    promised. It opens one connection and reads `ssock.cipher()`, which is the
-    single suite the two sides agreed on — the server's preferred one, chosen
-    from what this Python's OpenSSL was willing to offer. A server that still
-    accepts RC4 but prefers AES-GCM reports `weak: []`.
+    **Not** a full enumeration. It used to open one connection and read
+    `ssock.cipher()`, the single suite the two sides agreed on, so a server that
+    still accepts RC4 but prefers AES-GCM reported `weak: []`. `enumerated` stays
+    False, and `error` carries the reason when no connection happened at all.
 
-    So the result now says what it is. `enumerated` is False, and `error`
-    carries the reason when no connection happened at all — which used to be
-    logged at debug level and returned as `{"weak": [], "strong": []}`, a value
-    indistinguishable from "audited, nothing weak found".
-
-    A real enumeration means one handshake per suite with `set_ciphers()`, and
-    it cannot cover suites this OpenSSL build has compiled out. Until that
-    exists, the report must not claim the ciphers were audited.
+    Beyond the negotiated suite, each weak
+    family in `WEAK_CIPHER_FAMILIES` is then offered *on its own*, capped at TLS
+    1.2 (OpenSSL always offers its TLS 1.3 suites, which `set_ciphers` does not
+    touch): a server that completes that handshake accepts the family. A family
+    this OpenSSL build cannot offer at all -- RC4, single DES, 3DES and EXPORT on a
+    current OpenSSL 3 -- is listed in `families_not_tested` rather than implied
+    absent, because a client that cannot ask cannot hear a refusal.
     """
     weak = []
     strong = []
     error = None
+    connected = False
     try:
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        ctx.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+        ctx = lan_http.audit_tls_context()
 
         with socket.create_connection((ip, port), timeout=timeout) as sock:
+            connected = True
             with ctx.wrap_socket(sock, server_hostname=ip) as ssock:
                 cipher = ssock.cipher()
                 if cipher:
@@ -374,16 +369,92 @@ def check_weak_ciphers(ip, port=443, timeout=3):
     except Exception as e:
         error = f"{type(e).__name__}: {str(e)[:120]}"
         logger.debug("Cipher scan failed for %s:%d: %s", ip, port, e)
+
+    accepted, refused, not_tested = [], [], []
+    for family, spec in WEAK_CIPHER_FAMILIES:
+        if not connected:
+            # The host was not reached; six more timeouts would say nothing new.
+            not_tested.append({"family": family, "reason": f"the host was not reached ({error})"})
+            continue
+        outcome = _offer_only(ip, port, timeout, spec)
+        if outcome[0] == "accepted":
+            accepted.append(family)
+            name, bits = outcome[1]
+            if not any(w["name"] == name for w in weak):
+                weak.append({"name": name, "bits": bits, "family": family})
+        elif outcome[0] == "refused":
+            refused.append(family)
+        else:
+            not_tested.append({"family": family, "reason": outcome[1]})
+
+    unoffered = [n["family"] for n in not_tested]
+    caveat = ("Weak suite families were offered one at a time: "
+              + ", ".join(f for f, _ in WEAK_CIPHER_FAMILIES) + ". ")
+    if unoffered:
+        caveat += ("Not tested: " + ", ".join(unoffered) + " -- this client could not offer "
+                   "them or the host was not reached, so their absence here is not evidence "
+                   "that the server refuses them. ")
+    caveat += ("Other suites the server accepts were not enumerated; only the one it "
+               "negotiated was observed.")
     return {
         "weak": weak,
         "strong": strong,
         "enumerated": False,
-        "negotiated_only": True,
+        "negotiated_only": not (accepted or refused),
+        "families_accepted": accepted,
+        "families_refused": refused,
+        "families_not_tested": not_tested,
         "error": error,
-        "caveat": "Only the suite this client and server negotiated was observed. "
-                  "Suites the server would also accept were not tested, so an empty "
-                  "'weak' list is not evidence that none are enabled.",
+        "caveat": caveat,
     }
+
+
+#: Weak suite families offered one at a time: (label, OpenSSL cipher string).
+WEAK_CIPHER_FAMILIES = (
+    ("RC4", "RC4"),
+    ("3DES", "3DES"),
+    ("DES", "DES"),
+    ("EXPORT", "EXP"),
+    ("NULL", "eNULL"),
+    ("anonymous", "aNULL"),
+)
+
+
+def _offer_only(ip, port, timeout, spec):
+    """
+    Offer only the suites `spec` names, at TLS 1.2 or below.
+
+    `("accepted", (name, bits))`, `("refused", detail)`, or `("not_tested", reason)`.
+    """
+    ctx = lan_http.audit_tls_context()
+    try:
+        ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+        ctx.set_ciphers(spec + ":@SECLEVEL=0")
+        if not [c for c in ctx.get_ciphers() if c.get("protocol") != "TLSv1.3"]:
+            raise ssl.SSLError("No cipher can be selected.")
+    except (ValueError, ssl.SSLError) as e:
+        return "not_tested", f"this client's OpenSSL build cannot offer them ({str(e)[:60]})"
+    try:
+        sock = socket.create_connection((ip, port), timeout=timeout)
+    except OSError as e:
+        return "not_tested", f"could not connect ({type(e).__name__}: {str(e)[:60]})"
+    try:
+        with ctx.wrap_socket(sock, server_hostname=ip) as ssock:
+            sock = None
+            cipher = ssock.cipher()
+            if not cipher:
+                return "not_tested", "the handshake reported no cipher suite"
+            return "accepted", (cipher[0], cipher[2])
+    except ssl.SSLError as e:
+        return "refused", str(e)[:80]
+    except OSError as e:
+        return "not_tested", f"connection dropped during handshake ({type(e).__name__})"
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
 
 
 # ── Phase 7: Deprecated TLS Version Probing ──
@@ -416,9 +487,7 @@ def check_deprecated_tls(ip, port=443, timeout=3):
     for proto_name, proto_ver in [("TLSv1.0", ssl.TLSVersion.TLSv1), ("TLSv1.1", ssl.TLSVersion.TLSv1_1)]:
         sock = None
         try:
-            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
+            ctx = lan_http.audit_tls_context()
             try:
                 ctx.minimum_version = proto_ver
                 ctx.maximum_version = proto_ver
@@ -493,9 +562,7 @@ def check_hsts(ip, port=443, timeout=3):
     invented out of a failed measurement.
     """
     try:
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
+        ctx = lan_http.audit_tls_context()
         req = urllib.request.Request(
             f"https://{ip}:{port}/",
             headers={"User-Agent": "Mozilla/5.0"}
@@ -533,6 +600,18 @@ def deep_ssl_scan(ip, port=443, timeout=3):
     # letting their silence read as a pass.
     inconclusive = []
 
+    # The certificate itself. When its dates were never read -- no handshake, no
+    # certificate, or one that would not parse -- none of the certificate checks
+    # ran, and that was said nowhere: the report simply had no certificate
+    # findings, which reads as a certificate with nothing wrong with it.
+    if report.get("expires") is None:
+        why = next((f.get("finding") for f in report.get("findings", [])
+                    if f.get("severity") != "OK" and f.get("finding")), None)
+        inconclusive.append({
+            "check": "certificate",
+            "reason": "the certificate was not assessed" + (f" ({why})" if why else ""),
+        })
+
     tls = report["deprecated_tls"]
     for dep in tls.get("accepted", []):
         report["findings"].append({
@@ -548,11 +627,17 @@ def deep_ssl_scan(ip, port=443, timeout=3):
 
     audit = report["cipher_audit"]
     for wc in audit.get("weak", []):
+        how = "accepted" if wc.get("family") else "negotiated"
         report["findings"].append({
             "severity": "MEDIUM",
-            "finding": f"Weak cipher negotiated: {wc['name']} ({wc['bits']}-bit)",
+            "finding": f"Weak cipher {how}: {wc['name']} ({wc['bits']}-bit)",
             "detail": "Disable this suite in the server configuration."
         })
+    if not audit.get("error"):
+        # Per family only when the host was reached; otherwise the one entry
+        # below says why nothing was tested.
+        for miss in audit.get("families_not_tested", []):
+            inconclusive.append({"check": f"cipher_audit/{miss['family']}", "reason": miss["reason"]})
     if audit.get("error"):
         inconclusive.append({"check": "cipher_audit", "reason": audit["error"]})
     else:

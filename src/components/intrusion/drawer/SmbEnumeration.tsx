@@ -3,8 +3,10 @@ import type { DiscoveredHost } from '../../../stores/intrusionStore';
 import { SMB_PORTS, type Inspections } from '../useInspections';
 
 export function SmbEnumeration({ selectedHost, insp }: { selectedHost: DiscoveredHost; insp: Inspections }) {
-  const { state: smbEnumState, findings: smbEnumFindings } = insp.smb;
+  const { findings: smbEnumFindings } = insp.smb;
   const { ownsResult, startSmbEnum, dismissSmb } = insp;
+  // Another host's finished result is not this host's: here it was never run.
+  const smbEnumState = insp.smb.state === 'SUCCESS' && !ownsResult('smb', selectedHost.ip) ? 'IDLE' : insp.smb.state;
   return (
     <>
       {/* SMB / AD ENUM BUTTON */}

@@ -63,12 +63,13 @@ class SMBEnumerator:
             # landed in the exception handler.
             results["smbv1_enabled"], results["smbv1_note"] =                 self._check_smbv1(target_ip, port)
             
-            # 2. Extract NTLM Info (Computer Name, Domain, OS) via SMB2
+            # 2. Extract NTLM Info (Computer Name, Domain, OS) via SMB2, or SMB1 for a
+            #    host that does not speak SMB2
             ntlm_info = self._get_ntlm_info(target_ip, port)
             if ntlm_info:
                 results.update(ntlm_info)
 
-            # 3. SMB Signing Check via SMB2 Negotiate
+            # 3. SMB Signing Check via SMB2 Negotiate, or SMB1 for an SMB1-only host
             results["signing_required"] = self._check_smb_signing(target_ip, port)
 
             # 4. Null Session Share Enumeration
@@ -157,14 +158,17 @@ class SMBEnumerator:
         the verdict, because "false" on its own does not say whether the host refused or
         the probe was never answered -- and this reading is strong evidence, not proof:
         a middlebox can reset a connection too.
-        """
-        if not self._speaks_smb2(ip, port):
-            return None, (
-                "SMBv1 could not be determined: this host did not complete an SMB2 "
-                "negotiate either, so there is no evidence that an SMB service was "
-                "reachable to refuse it."
-            )
 
+        **The SMB2 check qualifies a refusal only.** It used to run first and gate the
+        whole check, so a host that speaks *only* SMB1 -- Windows XP, Server 2003, an old
+        Samba or NAS, exactly the hosts this finding exists for -- dropped the SMB2
+        negotiate, was reported "could not be determined", and was never sent the SMB1
+        probe that would have answered it. An accepted NT LM 0.12 dialect is the server
+        itself answering, and needs no corroboration.
+        """
+        # Set when the host closed or reset without answering, which is the one outcome
+        # that needs the SMB2 qualification below.
+        refusal = None
         sock = None
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -175,42 +179,34 @@ class SMBEnumerator:
             response = _read_message(sock, min_length=33)
 
             if response is None:
-                return False, (
-                    "SMBv1 is not available: the server closed the connection without "
-                    "answering an SMB_COM_NEGOTIATE, while answering SMB2 on the same "
-                    "port. (A middlebox resetting the connection would look the same.)"
-                )
-
-            if response[:4] == b"\xfeSMB":
+                refusal = ("the server closed the connection without answering an "
+                           "SMB_COM_NEGOTIATE")
+            elif response[:4] == b"\xfeSMB":
                 # It replied in SMB2 to an SMB1 request, which is a refusal with a
                 # return address.
                 return False, (
                     "SMBv1 is not available: the server answered an SMB1 negotiate with "
                     "an SMB2 header."
                 )
-
-            index = _smb1_dialect_index(response)
-            if index is None:
-                return None, (
-                    "SMBv1 could not be determined: the reply to SMB_COM_NEGOTIATE was "
-                    "not a form this check reads."
+            else:
+                index = _smb1_dialect_index(response)
+                if index is None:
+                    return None, (
+                        "SMBv1 could not be determined: the reply to SMB_COM_NEGOTIATE was "
+                        "not a form this check reads."
+                    )
+                if index == _SMB1_DIALECT_REFUSED:
+                    return False, (
+                        "SMBv1 is not available: the server accepted the negotiate and "
+                        "refused the NT LM 0.12 dialect."
+                    )
+                return True, (
+                    "SMBv1 is ENABLED: the server accepted the NT LM 0.12 dialect "
+                    "(index %d). This is the protocol EternalBlue targets." % index
                 )
-            if index == _SMB1_DIALECT_REFUSED:
-                return False, (
-                    "SMBv1 is not available: the server accepted the negotiate and "
-                    "refused the NT LM 0.12 dialect."
-                )
-            return True, (
-                "SMBv1 is ENABLED: the server accepted the NT LM 0.12 dialect "
-                "(index %d). This is the protocol EternalBlue targets." % index
-            )
 
         except ConnectionResetError:
-            return False, (
-                "SMBv1 is not available: the server reset the connection on an "
-                "SMB_COM_NEGOTIATE, while answering SMB2 on the same port. (A middlebox "
-                "resetting the connection would look the same.)"
-            )
+            refusal = "the server reset the connection on an SMB_COM_NEGOTIATE"
         except socket.timeout:
             return None, (
                 "SMBv1 could not be determined: the SMB_COM_NEGOTIATE timed out, which "
@@ -228,6 +224,19 @@ class SMBEnumerator:
                     sock.close()
                 except Exception:
                     pass
+
+        # A close or a reset with no answer. Only a host shown to be running an SMB
+        # service can be said to have refused.
+        if not self._speaks_smb2(ip, port):
+            return None, (
+                "SMBv1 could not be determined: %s, and this host did not complete an "
+                "SMB2 negotiate either, so there is no evidence that an SMB service was "
+                "reachable to refuse it." % refusal
+            )
+        return False, (
+            "SMBv1 is not available: %s, while answering SMB2 on the same port. (A "
+            "middlebox resetting the connection would look the same.)" % refusal
+        )
 
     def _get_ntlm_info(self, ip, port):
         """
@@ -247,51 +256,69 @@ class SMBEnumerator:
 
         It builds the request from `_negotiate_request()` now, which is verified against
         a live server and asserted against the specification by test.
+
+        **A host that does not speak SMB2 is asked over SMB1.** This read was SMB2-only,
+        so the hosts the version inference matters most for -- Windows 2000, XP and
+        Server 2003, which answer only SMB1 -- could never report a version, and the
+        EternalBlue/BlueKeep inference for them could never fire. The SMB1 exchange is
+        the same question in the older framing: SMB_COM_NEGOTIATE, then one
+        SESSION_SETUP_ANDX carrying the same NTLMSSP NEGOTIATE_MESSAGE. The SMB1 leg is
+        driven from planted bytes in the tests, not verified against a live server. An
+        old release that omits the challenge's Version block still reports no version,
+        which is the honest answer.
         """
-        info = {}
+        challenged, spoke_smb2 = self._ntlm_challenge(ip, port, smb1=False)
+        if challenged is None and not spoke_smb2:
+            challenged, _ = self._ntlm_challenge(ip, port, smb1=True)
+        if challenged is None:
+            return {}
+        return self._ntlm_challenge_info(challenged)
+
+    def _ntlm_challenge(self, ip, port, smb1):
+        """
+        `(message, negotiated)`: the session-setup reply carrying an NTLMSSP challenge,
+        or None, and whether the negotiate in that dialect family succeeded.
+        """
         sock = None
+        negotiated_ok = False
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(4)
             sock.connect((ip, port))
 
-            sock.sendall(_negotiate_request())
-            negotiated = _read_message(sock)
-            if not negotiated or _status_of(negotiated) != _STATUS_SUCCESS:
-                return info
-
-            sock.sendall(_session_setup_request(1, _ntlm_negotiate()))
-            challenged = _read_message(sock)
-            if not challenged:
-                return info
+            if smb1:
+                sock.sendall(_smb1_negotiate_request())
+                negotiated = _read_message(sock, min_length=33)
+                index = _smb1_dialect_index(negotiated) if negotiated else None
+                if index is None or index == _SMB1_DIALECT_REFUSED:
+                    return None, False
+                negotiated_ok = True
+                sock.sendall(_smb1_session_setup_request(_ntlm_negotiate()))
+                challenged = _read_message(sock, min_length=33)
+                if not challenged or challenged[:4] != b"\xffSMB":
+                    return None, True
+                status = _smb1_status_of(challenged)
+            else:
+                sock.sendall(_negotiate_request())
+                negotiated = _read_message(sock)
+                if not negotiated or _status_of(negotiated) != _STATUS_SUCCESS:
+                    return None, False
+                negotiated_ok = True
+                sock.sendall(_session_setup_request(1, _ntlm_negotiate()))
+                challenged = _read_message(sock)
+                if not challenged:
+                    return None, True
+                status = _status_of(challenged)
             # STATUS_MORE_PROCESSING_REQUIRED is the expected answer: the server is
             # asking for a credential, and the challenge it sends to do so is what
             # carries the identity fields.
-            if _status_of(challenged) != _STATUS_MORE_PROCESSING_REQUIRED:
-                return info
-
-            blob_start = challenged.find(b"NTLMSSP\x00")
-            if blob_start < 0:
-                return info
-            blob = challenged[blob_start:]
-            if len(blob) < 48 or struct.unpack("<I", blob[8:12])[0] != 2:
-                return info
-
-            # MS-NLMP 2.2.1.2: TargetInfo length and offset are at 40 and 44, both
-            # relative to the start of the NTLMSSP message.
-            ti_len, _, ti_off = struct.unpack("<HHI", blob[40:48])
-            if ti_len and ti_off + ti_len <= len(blob):
-                info.update(self._parse_target_info(blob[ti_off:ti_off + ti_len]))
-
-            # MS-NLMP 2.2.2.10: the Version block sits at offset 48 when
-            # NTLMSSP_NEGOTIATE_VERSION (0x02000000) is set in the challenge's flags.
-            flags = struct.unpack("<I", blob[20:24])[0]
-            if flags & 0x02000000 and len(blob) >= 56:
-                major, minor, build = struct.unpack("<BBH", blob[48:52])
-                info["os_version"] = "Windows %d.%d build %d" % (major, minor, build)
+            if status != _STATUS_MORE_PROCESSING_REQUIRED:
+                return None, True
+            return challenged, True
 
         except Exception as e:
-            logger.debug("NTLM info probe failed for %s:%s: %s", ip, port, e)
+            logger.debug("NTLM info probe failed for %s:%s (smb1=%s): %s", ip, port, smb1, e)
+            return None, negotiated_ok
         finally:
             if sock is not None:
                 try:
@@ -299,6 +326,28 @@ class SMBEnumerator:
                 except Exception:
                     pass
 
+    def _ntlm_challenge_info(self, challenged):
+        """Computer name, domain and OS version from a message carrying a CHALLENGE."""
+        info = {}
+        blob_start = challenged.find(b"NTLMSSP\x00")
+        if blob_start < 0:
+            return info
+        blob = challenged[blob_start:]
+        if len(blob) < 48 or struct.unpack("<I", blob[8:12])[0] != 2:
+            return info
+
+        # MS-NLMP 2.2.1.2: TargetInfo length and offset are at 40 and 44, both
+        # relative to the start of the NTLMSSP message.
+        ti_len, _, ti_off = struct.unpack("<HHI", blob[40:48])
+        if ti_len and ti_off + ti_len <= len(blob):
+            info.update(self._parse_target_info(blob[ti_off:ti_off + ti_len]))
+
+        # MS-NLMP 2.2.2.10: the Version block sits at offset 48 when
+        # NTLMSSP_NEGOTIATE_VERSION (0x02000000) is set in the challenge's flags.
+        flags = struct.unpack("<I", blob[20:24])[0]
+        if flags & 0x02000000 and len(blob) >= 56:
+            major, minor, build = struct.unpack("<BBH", blob[48:52])
+            info["os_version"] = "Windows %d.%d build %d" % (major, minor, build)
         return info
 
     def _parse_target_info(self, data):
@@ -349,7 +398,40 @@ class SMBEnumerator:
         The request comes from `_negotiate_request()` now, which is verified against a
         live server, and `SecurityMode` is read from the response body where MS-SMB2
         2.2.4 puts it rather than from an offset counted by hand.
+
+        A host that does not answer SMB2 is asked over SMB1, whose negotiate response
+        carries the same two bits. Without that an SMB1-only host -- the oldest, least
+        maintained machines on a network -- always reported signing as undetermined.
         """
+        required = self._smb2_signing_required(ip, port)
+        if required is None:
+            required = self._smb1_signing_required(ip, port)
+        return required
+
+    def _smb1_signing_required(self, ip, port):
+        """SMB1 SecurityMode, MS-CIFS 2.2.4.52.2: 0x08 signatures required. Or None."""
+        sock = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(4)
+            sock.connect((ip, port))
+            sock.sendall(_smb1_negotiate_request())
+            response = _read_message(sock, min_length=33)
+            if not response:
+                return None
+            return _smb1_signing_required_of(response)
+        except Exception as e:
+            logger.debug("SMB1 signing check failed for %s:%s: %s", ip, port, e)
+            return None
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+
+    def _smb2_signing_required(self, ip, port):
+        """SMB2 SecurityMode: True, False, or None if the SMB2 negotiate did not answer."""
         sock = None
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -812,3 +894,60 @@ def _smb1_dialect_index(message):
     if message[32] == 0:          # WordCount 0: an error response carries no body
         return None
     return struct.unpack("<H", message[33:35])[0]
+
+
+def _smb1_status_of(message):
+    """The 32-bit status from an SMB1 header (after Protocol and Command)."""
+    return struct.unpack("<I", message[5:9])[0]
+
+
+def _smb1_signing_required_of(message):
+    """
+    Whether an SMB1 negotiate response says signing is required, or None.
+
+    Only the NT LM 0.12 form (WordCount 17) carries SecurityMode, right after
+    DialectIndex: 0x04 signatures enabled, 0x08 signatures required.
+    """
+    index = _smb1_dialect_index(message)
+    if index is None or index == _SMB1_DIALECT_REFUSED or message[32] != 17:
+        return None
+    if len(message) < 36:
+        return None
+    return bool(message[35] & 0x08)
+
+
+#: CAP_UNICODE | CAP_NT_SMBS | CAP_STATUS32 | CAP_EXTENDED_SECURITY. MS-CIFS 2.2.4.52.2.
+_SMB1_SESSION_CAPABILITIES = 0x00000004 | 0x00000010 | 0x00000040 | 0x80000000
+
+
+def _smb1_session_setup_request(blob):
+    """
+    SMB_COM_SESSION_SETUP_ANDX, extended-security form (MS-SMB 2.2.4.6.1).
+
+    WordCount 12, then the security blob and empty NativeOS / NativeLanMan. The blob
+    is the same NTLMSSP NEGOTIATE_MESSAGE the SMB2 path sends; nothing in it is a
+    credential.
+    """
+    header = struct.pack(
+        _SMB1_HEADER,
+        b"\xffSMB", 0x73, 0, 0x18, 0xC853, 0, b"\x00" * 8, 0, 0xFFFF, 0xFEFF, 0, 1,
+    )
+    words = struct.pack(
+        "<BBBHHHHIHII",
+        12,                         # WordCount
+        0xFF, 0, 0,                 # AndXCommand (none), AndXReserved, AndXOffset
+        0xFFFF,                     # MaxBufferSize
+        2,                          # MaxMpxCount
+        0,                          # VcNumber
+        0,                          # SessionKey
+        len(blob),                  # SecurityBlobLength
+        0,                          # Reserved
+        _SMB1_SESSION_CAPABILITIES,
+    )
+    assert len(words) == 25, "session setup words are %d, must be 25" % len(words)
+    data = blob
+    # Unicode strings are 2-byte aligned from the start of the SMB header.
+    if (len(header) + len(words) + 2 + len(data)) % 2:
+        data += b"\x00"
+    data += b"\x00\x00" + b"\x00\x00"   # NativeOS, NativeLanMan: empty
+    return _nb_frame(header + words + struct.pack("<H", len(data)) + data)

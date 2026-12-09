@@ -1,10 +1,16 @@
 /** The TLS / certificate inspection of the host's TLS port, and what it could not establish. */
 import type { DiscoveredHost } from '../../../stores/intrusionStore';
 import { TLS_PORTS, type Inspections } from '../useInspections';
+import { tlsRows } from '../tlsRows';
+import { severityClasses } from '../../../lib/severityStyle';
 
 export function TlsInspection({ selectedHost, insp }: { selectedHost: DiscoveredHost; insp: Inspections }) {
-  const { state: sslScanState, report: sslScanReport, error: sslScanError } = insp.tls;
+  const { report: sslScanReport, error: sslScanError } = insp.tls;
   const { ownsResult, startTlsScan, dismissTls } = insp;
+  // Another host's finished result is not this host's: here it was never run.
+  const sslScanState = insp.tls.state === 'SUCCESS' && !ownsResult('ssl', selectedHost.ip) ? 'IDLE' : insp.tls.state;
+  const rows = sslScanState === 'SUCCESS' && sslScanReport
+    ? tlsRows(String(sslScanReport.target ?? selectedHost.ip), sslScanReport) : [];
   return (
     <>
       {/* ───────────────────────── TLS INSPECTION ─────────────────────────
@@ -67,18 +73,20 @@ export function TlsInspection({ selectedHost, insp }: { selectedHost: Discovered
                     <div><span className="text-gray-600">PROTOCOL</span><div className="text-gray-300">{sslScanReport?.protocol || 'not reported'}{sslScanReport?.cipher_name ? ` · ${sslScanReport.cipher_name}` : ''}</div></div>
                   </div>
 
-                  {Array.isArray(sslScanReport?.findings) && sslScanReport.findings.length > 0 && (
+                  {rows.length > 0 && (
                     <div className="space-y-1 pt-1">
-                      {sslScanReport.findings.map((f: any, i: number) => (
-                        <div key={i} className={`rounded px-2 py-1.5 border leading-relaxed ${
-                          f.severity === 'HIGH' ? 'bg-risk-high/10 border-risk-high/40 text-risk-high'
-                            : f.severity === 'MEDIUM' ? 'bg-risk-medium/10 border-risk-medium/40 text-risk-medium'
-                            : 'bg-space-800 border-space-500/30 text-gray-300'
-                        }`}>
-                          <span className="font-bold">{f.severity}</span> — {f.finding}
-                          {f.detail && <div className="text-gray-400 mt-0.5">{f.detail}</div>}
-                        </div>
-                      ))}
+                      {rows.map(row => {
+                        const style = row.severity ? severityClasses(row.severity) : null;
+                        return (
+                          <div key={row.key} data-tls-finding className={`rounded px-2 py-1.5 border leading-relaxed ${
+                            style ? `${style.bg} ${style.border} ${style.text}` : 'bg-space-800 border-space-500/30 text-gray-300'
+                          }`}>
+                            {row.severity && <><span className="font-bold">{row.severity}</span>{' — '}</>}
+                            <span>{row.text}</span>
+                            {row.detail && <div className="text-gray-400 mt-0.5">{row.detail}</div>}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
 
@@ -106,7 +114,8 @@ export function TlsInspection({ selectedHost, insp }: { selectedHost: Discovered
                     </div>
                   )}
 
-                  {(!sslScanReport?.findings || sslScanReport.findings.length === 0)
+                  {/* Only over a report: with none, nothing ran and nothing can be said to have passed. */}
+                  {sslScanReport && rows.length === 0
                     && (!sslScanReport?.inconclusive || sslScanReport.inconclusive.length === 0) && (
                     <div className="text-signal-strong bg-signal-strong/10 border border-signal-strong/30 rounded px-2 py-1.5 leading-relaxed">
                       Every check ran, and none of them raised anything on this port.

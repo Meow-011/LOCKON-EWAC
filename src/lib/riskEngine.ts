@@ -1230,6 +1230,22 @@ export function assessSegmentation(
 }
 
 /**
+ * The rule set's rating for one segmentation finding as the engine sent it, or
+ * `null` for a type (or an inconclusive probe) the rule set does not score.
+ *
+ * The engine labels its own findings -- rogue DHCP arrives as HIGH -- and the
+ * screen and the report's context section printed that label while the findings
+ * table printed the rule set's MEDIUM / SUSPECTED for the same thing. Read
+ * through `assessSegmentation`, so the two cannot drift apart.
+ */
+export function segmentationFindingRating(
+  finding: unknown,
+): { severity: Severity; confidence: Confidence } | null {
+  const [scored] = assessSegmentation('network', { findings: [finding] });
+  return scored ? { severity: scored.severity, confidence: scored.confidence } : null;
+}
+
+/**
  * `dirbuster_finding` events as service observations.
  *
  * One per responding path. The status code travels in the rationale because it

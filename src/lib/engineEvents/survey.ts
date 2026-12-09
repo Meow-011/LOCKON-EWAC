@@ -309,10 +309,33 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     showEngineToast(`SCAN: ${data.message}`, 'error');
   });
 
+  /*
+    Not every gps_error means the fix is gone.
+
+    The engine sends its recovery notices on this event too: "GPS fix
+    recovered." (`recovered: true`, `stale: false`) and the notice that the
+    reference position was rebuilt and positions are recorded again
+    (`rebaselined: true`). Every one of them used to unlock the GPS, so the
+    indicator went to NO FIX under a warning at the moment the fix came back,
+    until the next poll corrected it. Those are said as news and leave the lock
+    alone. A run of fixes rejected as impossible jumps (`implied_speed_kmh`) is
+    a warning about the positions, not a lost receiver, and leaves it alone too.
+    A stale receiver and every plain error -- a port that would not open, a
+    loop that died -- are a lost fix.
+  */
   const unsubGpsError = engineIPC.on('gps_error', (msg: EngineMessage) => {
-    const data = msg.data as { message: string };
-    showEngineToast(`GPS: ${data.message}`, 'warning');
-    useEngineStore.getState().setGpsLocked(false);
+    const data = (msg.data ?? {}) as {
+      message?: string; stale?: boolean; recovered?: boolean; rebaselined?: boolean; implied_speed_kmh?: number;
+    };
+    const text = `GPS: ${data.message ?? 'receiver error'}`;
+    if (data.recovered === true || data.rebaselined === true) {
+      showEngineToast(text, 'info');
+      return;
+    }
+    showEngineToast(text, 'warning');
+    if (data.stale === true || (data.stale === undefined && data.implied_speed_kmh === undefined)) {
+      useEngineStore.getState().setGpsLocked(false);
+    }
   });
 
   const unsubScanStopped = engineIPC.on('scan_stopped', (msg: EngineMessage) => {
