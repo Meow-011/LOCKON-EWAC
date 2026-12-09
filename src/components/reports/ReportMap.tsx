@@ -38,6 +38,7 @@ import {
   addTerrain,
   addTrackLayers,
 } from '../../lib/map/surveyLayers';
+import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap, type BasemapFallback } from '../../lib/map/basemapFallback';
 import { useEngineStore } from '../../stores/engineStore';
 import type { Report as IntelReport } from '../../stores/reportStore';
 
@@ -74,7 +75,8 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
    * The panel says so, because an operator screenshotting an empty-looking map
    * for a report has to be able to tell "no networks here" from "no basemap".
    */
-  const [basemapDegraded, setBasemapDegraded] = useState(false);
+  const [basemapFault, setBasemapFault] = useState<string | null>(null);
+  const basemapDegraded = basemapFault !== null;
   const degradedRef = useRef(false);
   /**
    * How many markers on this map have a second, equally good candidate position.
@@ -97,11 +99,22 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
     }
 
     degradedRef.current = false;
-    setBasemapDegraded(false);
+    setBasemapFault(null);
+
+    // The same start and the same fallback as the dashboard map: see
+    // basemapFallback.ts. This used to drop to the grid for good on any error,
+    // one failed terrain tile included, and never used an installed archive.
+    const addProtocol = (name: string, handler: any) => maplibregl.addProtocol(name, handler as any);
+    prefetchOfflineBasemap(addProtocol);
+    const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+    const startOffline = isRemoteMapStyle(mapStyle) && !online;
+    const initial = initialBasemap(MAP_STYLES[mapStyle], startOffline);
+    degradedRef.current = startOffline;
+    setBasemapFault(initial.fault);
 
     const map = new maplibregl.Map({
       container: mapContainer.current,
-      style: MAP_STYLES[mapStyle] as any,
+      style: initial.style as any,
       center: MAP_DEFAULT_CENTER,
       zoom: 15,
       attributionControl: false,
@@ -218,7 +231,7 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
       // 3D terrain, skipped once the basemap has degraded: the terrain tiles are
       // remote too, so requesting them when the network is already known to be
       // unavailable only produces more failed requests.
-      if (enable3DBuildings && !degradedRef.current) addTerrain(map);
+      if (enable3DBuildings && !fallback.isActive()) addTerrain(map);
 
       if (enableHeatmap) addHeatmapLayer(map, 'ap-uncertainty-fill');
 
@@ -314,6 +327,7 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
         hoverBound = true;
       }
 
+      fallback.layersRegistered();
       // Tell the data effects to push the report back onto the new style.
       setLayersEpoch(e => e + 1);
     };
@@ -325,28 +339,26 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
     // below. Registration is idempotent, so running twice is harmless.
     map.on('styledata', registerLayers);
 
-    /**
-     * A style that never loads leaves MapLibre silent: no `load`, no layers, no
-     * markers, no message. Fall back to the bundled offline style so the access
-     * points and the GPS track still render on a plain backdrop, and say plainly
-     * that the basemap is missing.
-     */
-    map.on('error', (e: any) => {
-      console.error('[ReportMap] MapLibre error:', e?.error ?? e);
-      if (degradedRef.current) return;
-      if (!isRemoteMapStyle(mapStyle)) return;
-      degradedRef.current = true;
-      setBasemapDegraded(true);
-      try {
-        map.setStyle(MAP_STYLES.OFFLINE as any);
-      } catch (err) {
-        console.error('[ReportMap] offline style fallback failed:', err);
-      }
+    const fallback: BasemapFallback = attachBasemapFallback(map, {
+      styleName: mapStyle,
+      startOffline,
+      online,
+      sentinelSource: 'aps-data',
+      onFault: message => {
+        // A patchy basemap under intact layers is reported in the console, not
+        // on the panel: the banner below is for a basemap that is not there.
+        const replaced = fallback.isActive();
+        degradedRef.current = replaced;
+        setBasemapFault(replaced ? message : null);
+      },
+      addProtocol,
+      tag: 'ReportMap',
     });
 
     mapRef.current = map;
 
     return () => {
+      fallback.dispose();
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
@@ -585,9 +597,9 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
           map that reads as "nothing was found in this area". */}
       {basemapDegraded && (
         <div className="absolute top-3 left-3 z-20 max-w-[420px] bg-amber-400/15 border border-amber-400/50 rounded px-3 py-2 backdrop-blur-sm">
-          <div className="text-[10px] font-tactical tracking-widest text-amber-300 mb-0.5">BASEMAP UNAVAILABLE - OFFLINE GRID</div>
+          <div className="text-[10px] font-tactical tracking-widest text-amber-300 mb-0.5">BASEMAP OFFLINE</div>
           <div className="text-[10px] font-mono text-amber-200/90 leading-snug">
-            The map tiles could not be fetched, so a plain offline backdrop is shown. The access point markers and the GPS track below are complete and unaffected. Do not read the missing streets as missing coverage, and do not use this view as a coverage screenshot.
+            {basemapFault} The online map tiles could not be fetched. The access point markers and the GPS track below are complete and unaffected. Do not read missing streets as missing coverage, and do not use this view as a coverage screenshot.
           </div>
         </div>
       )}

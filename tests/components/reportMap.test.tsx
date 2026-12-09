@@ -16,8 +16,8 @@
  * is the data: which access points reach the source, with what properties, under
  * which filter. That is what this covers.
  */
-import { describe, expect, test, beforeEach } from 'vitest';
-import { act, render } from '@testing-library/react';
+import { describe, expect, test, beforeEach, afterEach, vi } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
 
 import { ReportMap } from '../../src/components/reports/ReportMap';
 import { instances, resetMapStub } from './stubs/maplibre-gl';
@@ -54,8 +54,28 @@ const apFeatures = (map: any) => map.record.data.get('aps-data')?.features ?? []
 const overlay = (map: any) => map.record.data.get('ap-uncertainty')?.features ?? [];
 const mirrors = (map: any) => map.record.data.get('ap-mirror')?.features ?? [];
 
+/*
+  The installed offline archive, when a test wants one; null leaves the real
+  module. Only *when* the style arrives matters here, as in basemapFallback.
+*/
+const archive = vi.hoisted(() => ({ style: null as unknown }));
+vi.mock('../../src/lib/basemap', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/lib/basemap')>();
+  return {
+    ...real,
+    resolveOfflineStyle: (async (...a: Parameters<typeof real.resolveOfflineStyle>) =>
+      archive.style ?? real.resolveOfflineStyle(...a)) as typeof real.resolveOfflineStyle,
+  };
+});
+
 beforeEach(() => {
+  archive.style = null;
   resetMapStub();
+  Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('what reaches the map', () => {
@@ -141,5 +161,69 @@ describe('the track', () => {
     const map = mount([AP()]);
     const path = map.record.data.get('gps-path');
     expect(path.geometry.coordinates).toHaveLength(2);
+  });
+});
+
+/*
+  The basemap, on this map as on the dashboard's.
+
+  This map had its own error handler, which switched to the flat grid for good
+  on any error, one failed terrain tile included, and never looked for the
+  installed archive. With an offline basemap and no network the dashboard and
+  the PDF figure showed streets and this panel a black grid. Both maps now use
+  src/lib/map/basemapFallback.ts.
+*/
+describe('when the basemap does not arrive', () => {
+  const mountUnloaded = () => {
+    render(<ReportMap report={report([AP()])} focusBssid={null} />);
+    return instances[0];
+  };
+  const currentStyle = (map: any) => map.record.styles[map.record.styles.length - 1];
+
+  test('one failed tile does not drop a basemap that then loads', () => {
+    vi.useFakeTimers();
+    const map = mountUnloaded();
+    const before = map.record.styles.length;
+
+    act(() => { map.emit('error', { sourceId: 'terrain-dem', error: new Error('tile 503') }); });
+    act(() => { vi.advanceTimersByTime(1000); });
+    act(() => { map.emit('load'); });
+    act(() => { vi.advanceTimersByTime(2000); });
+
+    expect(map.record.styles.length).toBe(before);
+    expect(screen.queryByText(/BASEMAP OFFLINE/)).toBeNull();
+  });
+
+  test('a tile error once the layers are drawn leaves the basemap alone', () => {
+    const map = mount([AP()]);
+    const before = map.record.styles.length;
+    act(() => { map.emit('error', { sourceId: 'carto', error: new Error('tile 503') }); });
+    expect(map.record.styles.length).toBe(before);
+    expect(screen.queryByText(/BASEMAP OFFLINE/)).toBeNull();
+  });
+
+  test('a style that cannot load falls back to the installed archive', async () => {
+    archive.style = { version: 8, name: 'installed archive', sources: {}, layers: [] };
+    const map = mountUnloaded();
+    act(() => { map.emit('error', { error: new Error('style 404') }); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(currentStyle(map)).toBe(archive.style);
+    expect(screen.getByText(/using the installed offline basemap/i)).toBeTruthy();
+  });
+
+  test('a start with no network uses the archive, not the grid', async () => {
+    Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
+    archive.style = { version: 8, name: 'installed archive', sources: {}, layers: [] };
+    const map = mountUnloaded();
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(currentStyle(map)).toBe(archive.style);
+  });
+
+  test('with nothing installed, the grid is stated on the panel', () => {
+    const map = mountUnloaded();
+    act(() => { map.emit('error', { error: new Error('style 404') }); });
+    expect(screen.getByText(/BASEMAP OFFLINE/)).toBeTruthy();
+    expect(screen.getByText(/offline grid in use/)).toBeTruthy();
   });
 });

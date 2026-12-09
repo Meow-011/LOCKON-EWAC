@@ -3,7 +3,7 @@ import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { MAP_DEFAULT_CENTER, MAP_DEFAULT_ZOOM, MAP_STYLES } from '../../lib/constants';
 import { addApLayers, addApSource, addHeatmapLayer, addTerrain, addTrackLayers } from '../../lib/map/surveyLayers';
-import { offlineStyleIfReady, resolveOfflineStyle } from '../../lib/basemap';
+import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap } from '../../lib/map/basemapFallback';
 import { escapeHtml, HIDDEN_SSID_LABEL } from '../../lib/html';
 import { RING_LIMIT_M, uncertaintyCaveat, uncertaintyFeatures, type UncertaintyFeatures } from '../../lib/mapUncertainty';
 import { apMirror, formatErrorRadius, formatMetres, isMirrorAmbiguous, locationMethodLabel } from '../../lib/position';
@@ -401,33 +401,17 @@ export function MapView() {
     const startOffline =
       !forceRemote && typeof navigator !== 'undefined' && navigator.onLine === false;
 
-    /*
-      Start reading the archive now, whether or not it is needed yet.
-
-      The expensive moment is the first tile error on a rig that has just lost
-      its connection -- the operator is already looking at a broken map. Reading
-      the header at mount means the style is usually resolved by then, and the
-      swap is immediate. It costs a handful of range reads against a local file
-      on a path that does nothing otherwise, and it is a no-op when no archive is
-      installed.
-    */
-    void resolveOfflineStyle((name, handler) => maplibregl.addProtocol(name, handler as any))
-      .catch(() => { /* reported by the Settings card, not by a map toast */ });
-    let offlineFallbackActive = startOffline;
+    // The installed archive is read now, so a later fallback can swap to it at
+    // once. See basemapFallback.ts, which both maps share.
+    const addProtocol = (name: string, handler: any) => maplibregl.addProtocol(name, handler as any);
+    prefetchOfflineBasemap(addProtocol);
     let disposed = false;
-    const archiveReadyAtStart = startOffline ? offlineStyleIfReady() : null;
-
-    setBasemapFault(
-      startOffline
-        ? (archiveReadyAtStart
-            ? 'No network detected at startup — using the installed offline basemap.'
-            : 'No network detected at startup — offline grid basemap in use.')
-        : null
-    );
+    const initial = initialBasemap(MAP_STYLES[mapStyle], startOffline);
+    setBasemapFault(initial.fault);
 
     const map = new maplibregl.Map({
       container: mapContainer.current,
-      style: (startOffline ? (archiveReadyAtStart ?? MAP_STYLES.OFFLINE) : MAP_STYLES[mapStyle]) as any,
+      style: initial.style as any,
       // `coordinatePair`, not `lat && lon`. A truthiness test treats latitude 0 or
       // longitude 0 as no fix, and this project already has one rule for that:
       // the equator and the prime meridian are real places, only exactly 0, 0 is
@@ -572,7 +556,7 @@ export function MapView() {
       // 3D terrain, skipped while the basemap is degraded — the terrain tiles
       // are remote too, so asking for them when the network is already known to
       // be unavailable only produces more failed requests.
-      if (enable3DBuildings && !offlineFallbackActive) addTerrain(map);
+      if (enable3DBuildings && !fallback.isActive()) addTerrain(map);
 
       if (enableHeatmap) addHeatmapLayer(map, 'ap-uncertainty-ring');
 
@@ -584,14 +568,6 @@ export function MapView() {
      * 'aps-data' is used as the sentinel for "our layers exist on this style".
      */
     let registering = false;
-    let graceTimer: ReturnType<typeof setTimeout> | null = null;
-    let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
-    const clearTimers = () => {
-      if (graceTimer) clearTimeout(graceTimer);
-      if (watchdogTimer) clearTimeout(watchdogTimer);
-      graceTimer = null;
-      watchdogTimer = null;
-    };
 
     const ensureDataLayers = () => {
       if (disposed || registering) return;
@@ -600,7 +576,7 @@ export function MapView() {
       registering = true;
       try {
         registerDataLayers();
-        clearTimers();
+        fallback.layersRegistered();
         // Tell the data effects to re-apply the current track + contacts.
         setLayersReady(v => v + 1);
       } catch (err) {
@@ -610,113 +586,17 @@ export function MapView() {
       }
     };
 
-    /**
-     * Replace the flat grid with the installed archive once its header is read.
-     *
-     * The second of two steps (see fallbackToOfflineStyle), and needed on both
-     * roads to the offline map. It used to live only inside the fallback, so a
-     * launch with no network -- which starts on the grid and marks the fallback
-     * active before the archive has been read -- never reached it: the grid
-     * stayed up for the whole session, over an installed basemap, until the
-     * operator left the dashboard and came back. That is how a rig is opened in
-     * the field.
-     */
-    const adoptArchiveWhenRead = () => {
-      void resolveOfflineStyle((name, handler) => maplibregl.addProtocol(name, handler as any))
-        .then(style => {
-          // `disposed` and the fallback flag are both re-checked: an operator
-          // who pressed RETRY in the meantime is back on the remote basemap, and
-          // swapping it out from under them would undo it.
-          if (style && !disposed && offlineFallbackActive) {
-            map.setStyle(style as any, { diff: false });
-            setBasemapFault('No network — using the installed offline basemap.');
-          }
-        })
-        .catch(err => console.error('[MapView] Offline basemap could not be loaded:', err));
-    };
-
-    /** Swap to the bundled offline style so the data layers still get a home. */
-    const fallbackToOfflineStyle = (reason: string) => {
-      if (disposed || offlineFallbackActive) return;
-      offlineFallbackActive = true;
-      clearTimers();
-      setBasemapFault(reason);
-      try {
-        /*
-          The installed archive if there is one, and the flat grid if not.
-
-          Applied in two steps because reading the archive's header is a disk
-          read and this path is reached from a tile error, where the map is
-          already broken and the operator is already waiting. The grid goes up
-          immediately so the markers and the track have a home, and the real
-          basemap replaces it when the header has been read. If nothing is
-          installed the second step never happens and the behaviour is exactly
-          what it was.
-        */
-        const ready = offlineStyleIfReady();
-        // The failed style never fired `load`; setStyle gives us a fresh chance,
-        // and `styledata` below re-registers the sources onto the new style.
-        map.setStyle((ready ?? MAP_STYLES.OFFLINE) as any, { diff: false });
-        if (!ready) adoptArchiveWhenRead();
-      } catch (err) {
-        console.error('[MapView] Offline basemap fallback failed:', err);
-      }
-    };
-
-    // Started with no network, on the grid because the archive was not read yet.
-    if (startOffline && !archiveReadyAtStart) adoptArchiveWhenRead();
-
-    // Surface every MapLibre error — never swallow it.
-    map.on('error', (e: any) => {
-      const err = e?.error ?? e;
-      console.error('[MapView] MapLibre error:', err?.message ?? err, e?.sourceId ?? '');
-      if (disposed) return;
-
-      if (map.getSource('aps-data')) {
-        // Our layers are already registered, so this is a tile / sprite / glyph
-        // failure: the basemap will be patchy but the tactical data is intact.
-        if (!offlineFallbackActive) {
-          setBasemapFault('Basemap tiles unavailable — imagery may be incomplete.');
-        }
-        return;
-      }
-
-      if (!e?.sourceId) {
-        // No sourceId => style document / sprite / glyph level failure. The style
-        // will never load, so `load` will never fire: fall back immediately.
-        fallbackToOfflineStyle(
-          `Basemap "${mapStyle}" could not be loaded${isOnline ? '' : ' (no network)'} — offline grid in use.`
-        );
-        return;
-      }
-
-      // A source-level failure before our layers exist (e.g. an unreachable
-      // TileJSON) also blocks `load`. Give the style a brief grace period so a
-      // single bad tile does not needlessly drop a working basemap.
-      if (!graceTimer) {
-        graceTimer = setTimeout(() => {
-          graceTimer = null;
-          if (!disposed && !map.getSource('aps-data')) {
-            fallbackToOfflineStyle(
-              `Basemap sources for "${mapStyle}" are unreachable — offline grid in use.`
-            );
-          }
-        }, 1500);
-      }
+    // A style that fails, a source that keeps failing, a request that hangs:
+    // the same handling as the Reports map. See basemapFallback.ts.
+    const fallback = attachBasemapFallback(map, {
+      styleName: mapStyle,
+      startOffline,
+      online: isOnline,
+      sentinelSource: 'aps-data',
+      onFault: setBasemapFault,
+      addProtocol,
+      tag: 'MapView',
     });
-
-    // Captive portals and dead spots can hang the request instead of failing it,
-    // in which case no error ever arrives and `load` never fires.
-    if (!startOffline) {
-      watchdogTimer = setTimeout(() => {
-        watchdogTimer = null;
-        if (!disposed && !map.getSource('aps-data')) {
-          fallbackToOfflineStyle(
-            'Basemap request timed out (dead spot or captive portal) — offline grid in use.'
-          );
-        }
-      }, 8000);
-    }
 
     map.on('load', ensureDataLayers);
     map.on('styledata', ensureDataLayers);
@@ -812,7 +692,7 @@ export function MapView() {
 
     return () => {
       disposed = true;
-      clearTimers();
+      fallback.dispose();
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
