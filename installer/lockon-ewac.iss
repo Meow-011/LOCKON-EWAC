@@ -87,9 +87,8 @@ WizardStyle=modern
 ; Files, a UAC prompt) and which offers "Install for me only" (per-user, into
 ; %LOCALAPPDATA%\Programs, no elevation). Admin stays the default because Program
 ; Files is writable only by administrators, which is what keeps a binary from
-; being planted beside the engine (src-tauri/src/engine.rs), and because an
-; operator who uses the two features that need elevation needs an administrator
-; account in any case. The application itself runs as a normal user either way.
+; being planted beside the engine (src-tauri/src/engine.rs). The application
+; itself runs as a normal user either way; no feature of v2 needs elevation.
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -392,7 +391,7 @@ begin
            + 'recording and every report are unaffected.' + #13#10
            + 'It is not shipped because the right extract depends on where you' + #13#10
            + 'work - a city is a few megabytes, the planet is tens of gigabytes.' + #13#10
-           + 'Settings > Offline Basemap shows the exact path and what a file' + #13#10
+           + 'Settings > Local Data > Offline basemap shows the exact path and what a file' + #13#10
            + 'you put there was found to cover.' + #13#10
            + 'This wizard looked for' + #13#10
            + '  ' + BasemapPath() + #13#10
@@ -693,7 +692,9 @@ begin
     + 'Delete all of it now?' #13#10 #13#10
     + 'Choose No to keep it. If you are passing this machine on, choose Yes -' #13#10
     + 'the database holds the networks and hosts you surveyed, and the map' #13#10
-    + 'cache shows where.',
+    + 'cache shows where.' #13#10 #13#10
+    + 'To keep a copy, copy ewac.db out of ' + AppDataDir + ' now,' #13#10
+    + 'before you answer. Yes deletes it, and anything else in that folder.',
     mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
   begin
     DelTree(DataDir, True, True, True);

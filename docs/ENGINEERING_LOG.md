@@ -719,6 +719,66 @@ dashboard's handling moved to `src/lib/map/basemapFallback.ts` and both maps use
 it; their four copies of the access point popup moved to `src/lib/map/popups.ts`,
 which also gave the Reports popups the unresolved-position statement they lacked.
 
+### The fourth December 2026 review
+
+A fourth read of the tree after the third review's fixes found that the report
+could still state things the data did not support, that four features did not
+do what they said, and that v1's attack framing survived in places nobody
+reads until an approver does. Every defect has a test that failed before.
+
+**What reached the report wrong.**
+- CVE-2017-7269, an IIS 6.0 flaw, was asserted for IIS 7.5, while the 6.0
+  entry sat in a separate `iis` table a "Microsoft-IIS" banner never reached.
+  CVE-2021-31166, an HTTP.sys flaw in two Windows releases, was matched from
+  the "Microsoft-IIS/10.0" banner every IIS since 2015 sends. The tables are
+  merged with 6.0 alone, the lookup reads every matching key, and
+  CVE-2021-31166 is no longer matched from a banner.
+- An NVD range kept only its upper bound, so a release before the affected
+  range was reported. `affected_from` is kept and honoured.
+- Elasticsearch carried a Kibana CVE; Redis CVE-2022-0543 (a Debian packaging
+  flaw) was reported as a banner match. One is gone, the other is inferred.
+- Heartbleed was missed on OpenSSL letter releases (`1.0.1f`) and on an OpenSSL
+  token in a Server header. Both are read now, and CVE-2016-2107 is bounded so
+  the letter matching does not flag patched 1.0.2 releases.
+- A retest called a port "no longer seen" when the retest's sweep mode never
+  probed that port. It is only said for ports the retest probed.
+- Imported archives were exported as field data in the CSV, GeoJSON and KML;
+  two sites sharing 192.168.1.0/24 merged their hosts; a Wi-Fi archive's rows
+  took their severity from the worst sighting in any archive; a later
+  archive's WPS scan was discarded; the appendix described the authentication
+  a sweep attempted from the current settings, not the archive. Each now reads
+  the archive's own record. LAN hosts are keyed by archive and address, so two
+  sweeps of one LAN in one document list a host twice, once per sweep.
+- PRIORITISED FINDINGS had a STATUS column that only ever said OPEN; it is gone.
+- After the landscape Wi-Fi telemetry annexe every later section page was
+  landscape too, because jsPDF's `addPage()` repeats the last orientation.
+
+**What did not work.**
+- CONNECT & AUDIT read the IPv4 address of whichever adapter came first, not
+  the one the join used.
+- The segmentation check analysed every adapter's subnet with side effects,
+  not the subnets the sweep covered, and a crashed worker left the panel
+  spinning. It ends with a completion that carries the error, shown as such.
+- GPS rebaselines did not say how many fixes had been rejected first.
+- A stopped Npcap service was reported available because its DLL was present.
+- When the engine could not be restarted the banner stayed on "Reconnecting
+  (attempt 10)" and pointed at a log card that cannot load while offline. It
+  now says to restart and where the log file is.
+- `check:installer` printed "no digest documented" over the per-release digest
+  table it could no longer read.
+
+**What v1 left behind.**
+- The About card described "an advanced agentic network warfare platform"
+  with PMKID capture and Hashcat. It describes the audit tool now.
+- The host drawer offered an EXPLOIT SUGGESTION under a CVE: a Metasploit
+  module and a ready-to-run command with the host's address filled in. The
+  engine no longer attaches one and the drawer shows none.
+- INSTALL.md and the installer still said two features need elevation; the
+  documents named a "Settings > Offline Basemap" card that does not exist;
+  TROUBLESHOOTING gave v1's start-up time and a dev-checkout path to
+  allow-list; the README listed the removed evil-twin heuristic. The uninstall
+  prompt now says to copy `ewac.db` out before answering Yes.
+
 ### Known gaps, stated plainly
 
 - **The interactive install and uninstall have not been clicked through.** Both

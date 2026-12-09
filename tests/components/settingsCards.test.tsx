@@ -228,3 +228,19 @@ describe('the hardware test terminal', () => {
     }
   });
 });
+
+describe('the engine log while the engine is offline', () => {
+  test('says where the log file is, since the engine cannot send it', async () => {
+    /*
+      LOAD LOG asks the engine for its log, so it is disabled while the engine
+      is offline -- which is when the log is wanted. The top bar sent the
+      operator here "to see why it is offline" and the card said nothing.
+    */
+    scriptBaseline();
+    whenInvoke('basemap_status', () => ({ installed: false }));
+    (engineIPC as unknown as { send: unknown }).send = async () => undefined;
+    useEngineStore.setState({ connected: false } as any);
+    render(<SettingsPage />);
+    expect(await screen.findByText(/LOCKON-EWAC\\logs\\ewac-engine\.log/)).toBeTruthy();
+  });
+});

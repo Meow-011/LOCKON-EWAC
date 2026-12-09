@@ -30,7 +30,7 @@ def _no_window_kwargs():
 
 
 def is_admin() -> bool:
-    """Elevation state. Raw injection and IP forwarding need it on Windows."""
+    """Elevation state, reported for context. No audit feature requires it."""
     try:
         if sys.platform == "win32":
             import ctypes
@@ -97,7 +97,10 @@ def check_npcap() -> dict:
     # never read by anything. So a stopped Npcap, or a leftover WinPcap
     # `wpcap.dll` from an old install, reported `npcap.available: true`.
     service_running = bool(service_state and "RUNNING" in service_state.upper())
-    available = bool(found_files) or service_running
+    # Then `bool(found_files) or service_running`, which the driver files alone
+    # satisfy, so a stopped Npcap still reported available. Where the service
+    # exists its state decides; the files speak only when it cannot be asked.
+    available = service_running if service_present else bool(found_files)
     out = {
         "available": available,
         "driver_files": found_files,
@@ -167,7 +170,7 @@ def check_raw_socket(interface: str = None) -> dict:
                 "probed_interface": interface or str(getattr(_scapy_conf(), "iface", None) or ""),
                 "hint": ("Raw layer-2 capture is unavailable on "
                          f"{interface or 'the default interface'}. "
-                         "Usually Npcap missing, the wrong adapter selected, or LOCKON not elevated.")}
+                         "Usually Npcap is missing or the wrong adapter is selected.")}
 
 
 def _interface_present(name: str) -> bool:
@@ -435,7 +438,7 @@ def probe(interface: str = None) -> dict:
         "unavailable_features": blocking,
         "unconfirmed_features": unconfirmed,
         "summary": (
-            f"{len(blocking)} feature(s) unavailable on this hardware/privilege level." if blocking
+            f"{len(blocking)} feature(s) unavailable on this machine." if blocking
             else f"{len(unconfirmed)} feature(s) can run but their precondition could not be confirmed."
             if unconfirmed
             else "Every feature this probe can check is available."

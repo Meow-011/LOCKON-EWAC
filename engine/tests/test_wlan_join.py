@@ -387,6 +387,26 @@ def test_a_read_state_that_never_joins_is_still_cleaned_up():
     assert netsh.verbs()[-1] == "delete"
 
 
+def test_a_join_with_no_adapter_named_reads_the_address_of_the_one_that_joined():
+    """With no adapter chosen, the state came back with interface None and the
+    address wait asked for the IPv4 of no adapter -- so every join from a
+    disconnected state ended "Joined, but no IPv4 address"."""
+    rows = [{"guid": GUID_B, "connected": True, "ssid": "Office-5G", "bssid": "AA:BB:CC:DD:EE:01"}]
+    guids = {"WLAN": GUID_A, "WLAN 2": GUID_B}
+    state = wlan_join.connection_state(None, "Office-5G", api=lambda: rows, guids=lambda: guids)
+    assert state["interface"] == "WLAN 2", state
+
+    asked = []
+
+    def ipv4(name):
+        asked.append(name)
+        return "10.0.0.5" if name == "WLAN 2" else None
+    result, _ = do_join(dict(REQ), FakeNetsh(), lambda: wlan_join.connection_state(
+        None, "Office-5G", api=lambda: rows, guids=lambda: guids), ipv4=ipv4)
+    assert result["ip"] == "10.0.0.5" and result["reason"] is None, result
+    assert asked == ["WLAN 2"], asked
+
+
 def test_every_netsh_call_is_an_argument_list_to_the_system32_binary():
     netsh = FakeNetsh()
     do_join(dict(REQ), netsh, connected("Office-5G"))

@@ -444,13 +444,11 @@ def _keys_for_match(version, match):
       * a range becomes the line of its lower bound plus a `fixed_in` from its
         upper bound, which is exactly what this matrix already expresses.
 
-    Two limits worth stating because they are deliberate. A range spanning more
-    than one line (`1.3.0` to `2.4.52`) is narrowed to the line of its lower
-    bound, so older lines are missed — this matcher errs toward missing, and
-    `coverage_note` already says absence is not evidence. And an *exclusive*
-    lower bound (`> 2.4.0`) widens to its line, which includes the boundary
-    release the range excludes; the overstatement is one release, and the matrix
-    has no way to express a lower bound.
+    A range spanning more than one line (`1.3.0` to `2.4.52`) is narrowed to the
+    line of its lower bound, so later lines are missed -- deliberate: this
+    matcher errs toward missing, and `coverage_note` already says absence is not
+    evidence. The lower bound itself is not returned here; `entries_from_cve`
+    stores it on the entry (see `_affected_from`).
     """
     if version not in ("*", "-", ""):
         # Marked exact, because the matrix keys *lines*.
@@ -488,6 +486,21 @@ def _keys_for_match(version, match):
     # Not exact: a range-derived key genuinely names a line, which is what the
     # matrix's prefix matching is for.
     return [(key, fixed_in, False)]
+
+
+def _affected_from(match):
+    """`(version, inclusive)` for a range's lower bound, or None.
+
+    The key only names the bound's *line*, so without this a range starting
+    inside the line covered the whole of it: CVE-2019-0211 (Apache 2.4.17 to
+    2.4.38) was keyed `2.4` and asserted for 2.4.10. `cve_db.lookup_cves` skips
+    an entry for a version below it.
+    """
+    if match.get("versionStartIncluding"):
+        return match["versionStartIncluding"], True
+    if match.get("versionStartExcluding"):
+        return match["versionStartExcluding"], False
+    return None
 
 
 def _severity_of(cve):
@@ -537,12 +550,13 @@ def entries_from_cve(item, cpe_products):
                 if f"{vendor}:{product}".lower() not in cpe_products:
                     continue
                 for key, fixed_in, exact in _keys_for_match(version, match):
+                    lower = None if exact else _affected_from(match)
                     # `exact` is part of the identity: the same key can arrive once
                     # as a concrete version and once as the lower bound of a range,
                     # and those are different claims about the same line.
-                    if (key, fixed_in, exact) in seen:
+                    if (key, fixed_in, exact, lower) in seen:
                         continue
-                    seen.add((key, fixed_in, exact))
+                    seen.add((key, fixed_in, exact, lower))
                     entry = {
                         "cve": cve_id,
                         "severity": severity,
@@ -551,6 +565,12 @@ def entries_from_cve(item, cpe_products):
                     }
                     if fixed_in:
                         entry["fixed_in"] = fixed_in
+                    if lower:
+                        entry["affected_from"] = lower[0]
+                        if not lower[1]:
+                            # Absent means inclusive, so a snapshot written
+                            # with only `affected_from` reads the common case.
+                            entry["affected_from_excluded"] = True
                     if exact:
                         # Read by `cve_db.lookup_cves`, which otherwise treats every
                         # key as a line and would extend this one over all of it.
@@ -560,10 +580,11 @@ def entries_from_cve(item, cpe_products):
 
 
 def _claim(entry):
-    """What an entry asserts about its key: the CVE, its upper bound, and whether
+    """What an entry asserts about its key: the CVE, its bounds, and whether
     it names that one release or the whole line. Two entries differing in any of
     these are different claims, even for the same CVE."""
-    return (entry.get("cve"), entry.get("fixed_in"), bool(entry.get("exact_version")))
+    return (entry.get("cve"), entry.get("fixed_in"), bool(entry.get("exact_version")),
+            entry.get("affected_from"), bool(entry.get("affected_from_excluded")))
 
 
 def fetch_from_nvd(emit=None, api_key: str = None, products=None) -> dict:

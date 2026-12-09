@@ -294,10 +294,12 @@ class GpsTrackMixin:
                     })
 
                 if self._gps_rejects >= self._GPS_REJECTS_BEFORE_REBASELINE:
+                    # Read before the reset zeroes it, or the message says "0".
+                    rejected = self._gps_rejects
                     self._reset_gps_baseline(lat, lon, now)
                     self.emit("gps_error", {
                         "message": (
-                            f"{self._gps_rejects} consecutive GPS fixes disagreed with the stored "
+                            f"{rejected} consecutive GPS fixes disagreed with the stored "
                             "reference position, so the reference has been rebuilt from the "
                             "current fix. Positions are being recorded again. Access points found "
                             "while this was happening have no position and are reported as "

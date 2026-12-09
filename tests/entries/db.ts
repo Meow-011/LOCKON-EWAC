@@ -17,6 +17,10 @@ export {
   setFindingStatus,
   getFindingsSummary,
   listBaselines,
+  SWEEP_TCP_PORTS,
+  DEEP_TCP_PORTS,
+  DEEP_UDP_PORTS,
+  OS_INFERRED_CVE_IDS,
 } from '../../src/lib/findingsDB';
 export * from '../../src/lib/intrusionDB';
 export * from '../../src/lib/reportDB';

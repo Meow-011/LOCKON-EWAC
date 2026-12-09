@@ -12,7 +12,7 @@
  * cell beginning `=` is a program to a spreadsheet.
  */
 import { csvRow } from '../../csv';
-import { assessReport, hostsOf, isWirelessReport } from '../archive';
+import { assessReport, hostsOf, isWirelessReport, PROVENANCE_LABEL, provenanceOf } from '../archive';
 import { apMirror, formatLocationConfidence, isMirrorAmbiguous, isUnresolved, positionCaveats } from '../../position';
 import { toHostInput, worstOf, wpsLabel } from '../../apRisk';
 import { finiteNumber } from '../../numbers';
@@ -90,7 +90,7 @@ export function buildCsv(report: IntelReport): string {
           findings.map(f => f.title).join(' | '),
           exportTime(ap.first_seen) ?? '',
           exportTime(ap.last_seen) ?? '',
-          report.simulated ? 'SIMULATED' : 'FIELD',
+          PROVENANCE_LABEL[provenanceOf(report)].code,
         ]);
       }
     } else {
@@ -131,7 +131,7 @@ export function buildCsv(report: IntelReport): string {
           worst.confidence ?? '',
           findings.length ? Math.max(...findings.map(f => f.risk_score)) : 0,
           findings.map(f => f.title).join(' | '),
-          report.simulated ? 'SIMULATED' : 'FIELD',
+          PROVENANCE_LABEL[provenanceOf(report)].code,
         ]);
       }
     }

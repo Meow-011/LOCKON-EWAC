@@ -26,11 +26,13 @@ export interface SweepInspections {
   traceByTarget?: Record<string, TracePath>;
 }
 
-export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, inspections, now = Date.now() }: {
+export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, defaultCredentialCheck = null, inspections, now = Date.now() }: {
   hosts: DiscoveredHost[];
   targetSubnet: string | null;
   sessionId: string | null;
   sweepScopes: SweepScope[];
+  /** Whether the sweep was asked to try factory logins; null when not known. */
+  defaultCredentialCheck?: boolean | null;
   inspections: SweepInspections;
   now?: number;
 }) {
@@ -115,6 +117,10 @@ export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, inspe
       // which were never contacted", and those are very different statements to
       // put in front of a manager.
       sweepScopes,
+      // Which authentication the sweep attempted, for the method appendix. A
+      // sweep that found no accepted login looks the same with the check on or
+      // off, so this cannot be inferred from the hosts.
+      defaultCredentialCheck,
     },
   };
 }

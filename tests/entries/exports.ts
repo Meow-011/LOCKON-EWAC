@@ -10,3 +10,4 @@ export { apExportRows, positionedRows, exportBaseName } from '../../src/lib/repo
 export { buildCsv } from '../../src/lib/report/exports/csv';
 export { buildKml } from '../../src/lib/report/exports/kml';
 export { buildGeoJson } from '../../src/lib/report/exports/geojson';
+export { PROVENANCE_LABEL, provenanceOf } from '../../src/lib/report/archive';

@@ -381,7 +381,7 @@ export function TopBar() {
                 // then, so every failed start left a mission ACTIVE for ever.
                 if (!engineIPC.connected) {
                   window.dispatchEvent(new CustomEvent('lockon:toast', {
-                    detail: { message: 'Could not start scan: the engine is not connected. Wait for READY, or open Settings to see why it is offline.', type: 'error' }
+                    detail: { message: 'Could not start scan: the engine is not connected. Wait for READY; if it stays offline, restart LOCKON EWAC.', type: 'error' }
                   }));
                   return;
                 }

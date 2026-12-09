@@ -7,7 +7,7 @@
  * before and after to confirm the document says exactly what it said.
  */
 import autoTable from 'jspdf-autotable';
-import { apsOf, ascii, hostsOf, isWirelessReport, positionCell, summarisePositions } from '../archive';
+import { apsOf, ascii, hostsOf, isWirelessReport, positionCell, summarisePositions, worstBySubject } from '../archive';
 import { defaultCredsOf, rogueVerdictOf, wpsObserved } from '../../apRisk';
 import { AMBIGUOUS_FLAG, apMirror, formatLocationConfidence, formatMetres, isMirrorAmbiguous, locationMethodLabel, locationMethodNote, locationNotesOf } from '../../position';
 import { coordinatePair } from '../../numbers';
@@ -20,11 +20,15 @@ import { truncateToWidth, type PdfLayout } from '../layout';
 
 export function renderPerReportDetail(layout: PdfLayout, data: ReportData): void {
   const { doc, tocEntries, paragraph } = layout;
-  const { reportsArray, isMixedProvenance, worstFor } = data;
+  const { reportsArray, isMixedProvenance, assessed } = data;
       // --- 10. LOOP THROUGH REPORTS ---
       for (let i = 0; i < reportsArray.length; i++) {
         const r = reportsArray[i];
         const isWifi = isWirelessReport(r);
+        // This archive's own verdicts. The export-wide lookup took the worst
+        // sighting from any archive, so an AP OPEN in an earlier survey and WPA2
+        // in this one printed CRITICAL here, and two sites' 192.168.1.10 shared one.
+        const worstFor = worstBySubject(assessed[i].findings);
 
         // Each target starts its own page: the scope and audit sections now sit
         // between the summary and the telemetry, so there is no summary tail to
@@ -43,7 +47,16 @@ export function renderPerReportDetail(layout: PdfLayout, data: ReportData): void
           not hold a 17-character MAC at 6.5 pt and was wrapping them mid-address.
           So the annexe turns sideways and the rest of the document does not.
         */
-        if (isWifi) doc.addPage('a4', 'landscape'); else doc.addPage();
+        /*
+          Every section page names its orientation. jsPDF's addPage() with no
+          arguments repeats the orientation of the last page added, so after
+          this annexe the next archive's section, the retest comparison and the
+          method appendix all came out landscape: a portrait layout on a 210 mm
+          tall page, which autotable reported as "could not fit page". Page
+          breaks inside a section (layout.ts, autotable) still take no
+          arguments, so they continue the page they break from.
+        */
+        if (isWifi) doc.addPage('a4', 'landscape'); else doc.addPage('a4', 'portrait');
         const telemetryGeo = geometry(doc);
 
         // Through `ascii()` and cut to the column: a Thai name made jsPDF

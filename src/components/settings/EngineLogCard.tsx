@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { useEngineStore } from '../../stores/engineStore';
 import { engineIPC } from '../../lib/ipc';
+import { ENGINE_LOG_PATH } from '../../lib/constants';
 import type { EngineMessage } from '../../types/engine';
 
 export function EngineLogCard() {
@@ -46,10 +47,16 @@ export function EngineLogCard() {
                 ))}
           </div>
         </>
+      ) : connected ? (
+        <p className="text-xs font-mono text-gray-500">
+          The engine writes a rotating log file. Load it here when something went wrong in the field.
+        </p>
       ) : (
+        /* Offline is when the log matters most and when the engine cannot send
+           it, so the button is disabled. Say where the file is instead. */
         <div className="text-xs font-mono text-gray-500">
-          The engine now writes a rotating log file. Load it here when something went wrong in the
-          field — previously failures left no artifact at all.
+          <p>The engine is offline, so it cannot send its log. Open the file directly:</p>
+          <div className="mt-1 text-gray-300 break-all select-all">{ENGINE_LOG_PATH}</div>
         </div>
       )}
     </div>

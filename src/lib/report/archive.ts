@@ -242,7 +242,7 @@ export function summarisePositions(aps: any[]): PositionQuality {
 // Bound here as well as re-exported below: a bare `export ... from` re-exports
 // without binding the names in this module's own scope, and three of them are
 // called by functions that stayed.
-import { toApInput, toHostInput, worstOf } from '../apRisk';
+import { toApInput, toHostInput, worstOf, wpsMeasured } from '../apRisk';
 
 export {
   wpsMeasured,
@@ -309,6 +309,34 @@ export function isWirelessReport(report: IntelReport): boolean {
   return report.type !== 'INTRUSION';
 }
 
+/**
+ * Where one archive's data came from, as every output names it.
+ *
+ * The CSV, GeoJSON and KML read `simulated` alone, so an imported archive left
+ * as FIELD / "live hardware" while the PDF cover said it was not gathered by
+ * this rig. Imported wins over simulated, as on the cover: nothing in a file
+ * can vouch for how it was produced, the simulator flag included.
+ */
+export type Provenance = 'IMPORTED' | 'SIMULATED' | 'FIELD';
+
+export const PROVENANCE_LABEL: Record<Provenance, {
+  /** For a machine-read column or property. */
+  code: string;
+  /** For a narrow table cell. */
+  short: string;
+  /** For a sentence or a tag a reader sees. */
+  text: string;
+}> = {
+  IMPORTED: { code: 'IMPORTED', short: 'IMPORTED FILE', text: 'IMPORTED FILE - NOT GATHERED BY THIS RIG' },
+  SIMULATED: { code: 'SIMULATED', short: 'SIMULATOR', text: 'HARDWARE SIMULATOR - NOT FIELD-VERIFIED' },
+  FIELD: { code: 'FIELD', short: 'live hardware', text: 'LIVE HARDWARE - FIELD DATA' },
+};
+
+export function provenanceOf(report: Pick<IntelReport, 'origin' | 'simulated'>): Provenance {
+  if (report.origin === 'IMPORTED') return 'IMPORTED';
+  return report.simulated ? 'SIMULATED' : 'FIELD';
+}
+
 /** Every AP row an archive might carry, under either key the engine has used. */
 export function apsOf(report: IntelReport): any[] {
   const raw = report.rawData?.accessPoints ?? report.rawData?.aps ?? [];
@@ -333,16 +361,32 @@ export function apsOf(report: IntelReport): any[] {
  * An AP with no BSSID cannot be deduplicated, so it is kept as its own entry rather
  * than silently collapsed with every other blank one — the same choice `totalAPs`
  * makes, for the same reason.
+ *
+ * A WPS scan is a separate pass, so it is often only a later archive that
+ * measured a radio. Keeping the first sighting whole lost that measurement: the
+ * WPS section said WPS was never assessed while the key findings, read from
+ * every archive, said the same radio advertises it. So a radio is measured if
+ * any sighting was, and its `wps_*` values come from the first one that was.
  */
 export function dedupeApsByBssid(aps: any[]): any[] {
-  const seen = new Set<string>();
+  const at = new Map<string, number>();
   const out: any[] = [];
   for (const ap of aps) {
     const id = String(ap?.bssid ?? '').toUpperCase();
     if (!id) { out.push(ap); continue; }
-    if (seen.has(id)) continue;
-    seen.add(id);
-    out.push(ap);
+    const i = at.get(id);
+    if (i === undefined) {
+      at.set(id, out.length);
+      out.push(ap);
+    } else if (!wpsMeasured(out[i]) && wpsMeasured(ap)) {
+      // Every WPS field from the measured sighting and none from the other, so
+      // an unscanned default (wps_locked 0) cannot outlive the measurement.
+      const isWps = ([k]: [string, unknown]) => k.startsWith('wps_');
+      out[i] = Object.fromEntries([
+        ...Object.entries(out[i]).filter(e => !isWps(e)),
+        ...Object.entries(ap).filter(isWps),
+      ]);
+    }
   }
   return out;
 }
@@ -362,6 +406,22 @@ export function hostsOf(report: IntelReport): any[] {
 export function sweepScopesOf(report: IntelReport): any[] {
   const raw = (report.rawData as any)?.sweepScopes ?? [];
   return Array.isArray(raw) ? raw : [];
+}
+
+/**
+ * The mode (QUICK, DEEP, STEALTH) the sweep in this archive ran in, or null.
+ *
+ * Read from the per-subnet scopes the engine reported, since that is the only
+ * place an archive records it. One sweep has one mode, so anything other than
+ * exactly one recorded value -- none (an older archive, a single-host export)
+ * or several -- is treated as unknown, which a retest reads as "not re-checked".
+ */
+export function sweepModeOf(report: IntelReport): string | null {
+  if (report.type !== 'INTRUSION') return null;
+  const modes = new Set(sweepScopesOf(report)
+    .map(s => String(s?.scanMode ?? '').trim().toUpperCase())
+    .filter(Boolean));
+  return modes.size === 1 ? [...modes][0] : null;
 }
 
 /**

@@ -91,6 +91,18 @@ beforeEach(() => {
   });
 });
 
+describe('the host cards', () => {
+  test('sit in one grid, not a grid inside a grid', async () => {
+    // Two nested grids put the cards three-up inside a third of the page, so
+    // each card was a ninth of it and the address was cut to "19".
+    renderPage();
+    const card = (await screen.findByText(WEB)).closest('.grid')!;
+    expect(card).toBeTruthy();
+    expect(card.parentElement?.closest('.grid')).toBeNull();
+    expect(within(card as HTMLElement).getByText(SMB)).toBeTruthy();
+  });
+});
+
 describe('starting a sweep', () => {
   test('DEEP with the default-credential check sends both, and only DEEP can', async () => {
     renderPage();
@@ -106,6 +118,22 @@ describe('starting a sweep', () => {
     expect(start.args.scan_mode).toBe('DEEP');
     expect(start.args.check_default_credentials).toBe(true);
     expect(start.args.session_id).toMatch(/^SCAN-/);
+  });
+
+  test('the archive records whether the sweep tried factory logins', async () => {
+    // The method appendix states which authentication was attempted, and a sweep
+    // that found no accepted login looks the same with the check on or off.
+    renderPage();
+    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+    await userEvent.click(screen.getByRole('button', { name: /DEEP SCAN/i }));
+    await userEvent.click(screen.getByTestId('default-creds-toggle'));
+    await userEvent.click(screen.getByRole('button', { name: /START SWEEP/i }));
+    await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
+
+    useIntrusionStore.setState({ hosts: { [WEB]: host(WEB, [[80, 'http']]) }, isActive: false });
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    expect(stored[0].rawData.defaultCredentialCheck).toBe(true);
   });
 
   test('switching back to QUICK does not carry the credential check with it', async () => {

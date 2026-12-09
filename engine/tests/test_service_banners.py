@@ -198,6 +198,20 @@ def test_an_elasticsearch_that_wants_credentials_gives_no_version():
     assert entry.get("service_version") is None, entry
 
 
+def test_every_product_in_the_server_header_is_looked_up():
+    """The version parser stops at the first product, so the OpenSSL token in
+    this header was never looked up and Heartbleed went unreported."""
+    def handler(c, r):
+        _read_request(c, r, until=b"\r\n\r\n")
+        c.sendall(b"HTTP/1.0 200 OK\r\nServer: Apache/2.2.22 (Ubuntu) OpenSSL/1.0.1f\r\n"
+                  b"Content-Length: 0\r\n\r\n")
+    entry, _ = _probe(80, handler)
+    assert (entry.get("service_name"), entry.get("service_version")) == ("Apache", "2.2.22"), entry
+    hits = {c["cve"]: c for c in entry.get("cves", [])}
+    assert "CVE-2014-0160" in hits, entry
+    assert hits["CVE-2014-0160"]["matched_product"] == "OpenSSL 1.0.1f"
+
+
 # -- Distribution builds, through the collection path ------------------------------
 
 def test_a_distribution_ssh_build_is_qualified_in_the_port_entry():

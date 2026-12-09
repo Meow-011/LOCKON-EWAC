@@ -851,6 +851,65 @@ test('an issue from an on-request check is NOT RE-CHECKED even on a surveyed sub
   assert.deepEqual(delta.not_rechecked.map(f => f.fingerprint), ['AP|AA:01|wps']);
 });
 
+// A DEEP baseline retested with a QUICK sweep printed Redis, UPnP and
+// EternalBlue as NO LONGER SEEN: QUICK probes nine TCP ports, no UDP, and never
+// reads the SMB version the OS-inferred advisories rest on.
+const hostFinding = (category, key) => finding({
+  subject_id: '10.0.0.5', category, fingerprint: `HOST|10.0.0.5|${category}|${key}`, title: key,
+});
+const deepBaseline = () => [
+  hostFinding('exposed_service', '445'),
+  hostFinding('exposed_service', '6379'),
+  hostFinding('exposed_service', 'udp/1900'),
+  hostFinding('service_cve', '445:CVE-2017-0144'),
+  hostFinding('service_cve', '22:CVE-2023-38408'),
+];
+
+test('a QUICK retest re-checks only the ports a QUICK sweep probes', async () => {
+  const baseline = await createBaseline('deep', { findings: deepBaseline() });
+  const delta = await compareToBaseline(baseline, {
+    findings: [], observedSubjects: ['10.0.0.5'], sweepModes: new Map([['10.0.0.5', ['QUICK']]]),
+  });
+  assert.deepEqual(delta.no_longer_seen.map(f => f.title).sort(), ['22:CVE-2023-38408', '445']);
+  assert.deepEqual(delta.not_rechecked.map(f => f.title).sort(),
+    ['445:CVE-2017-0144', '6379', 'udp/1900'], 'never probed is not gone');
+});
+
+test('a DEEP retest re-checks the DEEP ports, UDP and the OS-inferred advisories', async () => {
+  const baseline = await createBaseline('deep', { findings: deepBaseline() });
+  const delta = await compareToBaseline(baseline, {
+    findings: [], observedSubjects: ['10.0.0.5'], sweepModes: new Map([['10.0.0.5', ['QUICK', 'DEEP']]]),
+  });
+  assert.equal(delta.no_longer_seen.length, 5);
+  assert.deepEqual(delta.not_rechecked, []);
+});
+
+test('a host seen by a sweep whose mode is not recorded re-checks nothing', async () => {
+  const baseline = await createBaseline('deep', { findings: deepBaseline() });
+  const delta = await compareToBaseline(baseline, { findings: [], observedSubjects: ['10.0.0.5'] });
+  assert.deepEqual(delta.no_longer_seen, []);
+  assert.equal(delta.not_rechecked.length, 5);
+});
+
+test("the retest's port lists match what the engine probes", async () => {
+  // The coverage rule mirrors the engine; this fails when the engine changes.
+  const { readFileSync } = await import('node:fs');
+  const { SWEEP_TCP_PORTS, DEEP_TCP_PORTS, DEEP_UDP_PORTS, OS_INFERRED_CVE_IDS } = await import('../.test-build/db.mjs');
+  const read = p => readFileSync(new URL(`../engine/scanner/${p}`, import.meta.url), 'utf8');
+  const keys = block => [...block.matchAll(/(\d+)\s*:/g)].map(m => Number(m[1])).sort((a, b) => a - b);
+  const sorted = xs => [...xs].sort((a, b) => a - b);
+
+  const probe = read('lan_probe.py');
+  assert.deepEqual(sorted(SWEEP_TCP_PORTS), keys(/TARGET_PORTS = \{([^}]*)\}/.exec(probe)[1]));
+  const lan = read('lan.py');
+  assert.deepEqual(sorted(DEEP_TCP_PORTS), keys(/target_ports\.update\(\{([^}]*)\}\)/.exec(lan)[1]));
+  assert.deepEqual(sorted(DEEP_UDP_PORTS),
+    sorted(/for uport in \[([^\]]*)\]/.exec(lan)[1].split(',').map(Number)));
+  const cves = [...read('cve_db.py').split('OS_INFERRED_CVES = {')[1].split('\n}\n')[0]
+    .matchAll(/"cve":\s*"([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual([...OS_INFERRED_CVE_IDS].sort(), cves.sort());
+});
+
 test('a baseline recorded before its findings were kept says so rather than comparing', async () => {
   await raw().execute(
     "INSERT INTO assessment_baselines (label, finding_count) VALUES ('old', 4)");

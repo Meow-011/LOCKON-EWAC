@@ -728,6 +728,9 @@ def test_the_rebuild_is_announced_rather_than_done_quietly():
 
     rebaselined = [d for e, d in h.emitted if e == "gps_error" and d.get("rebaselined")]
     assert rebaselined, "the reference was rebuilt without saying so"
+    # The count was read after the reset zeroed it: "0 consecutive GPS fixes".
+    assert rebaselined[0]["message"].startswith(f"{h._GPS_REJECTS_BEFORE_REBASELINE} consecutive"), \
+        rebaselined[0]["message"]
 
 
 def test_the_reference_can_be_seeded_directly():
@@ -1095,6 +1098,44 @@ def test_methodology_does_not_block_the_command_loop():
         capability.probe = saved
     assert returned_in < 1, f"the handler held the command loop for {returned_in:.1f}s"
     assert events(h, "methodology"), "the reply still arrives"
+
+
+# ── The segmentation check analyses what was swept ──────────────────────────
+
+class _SweptLan:
+    """A LAN scanner mid-sweep. Rediscovering adapters is an error here."""
+
+    def __init__(self, swept, discovered=()):
+        self._swept_subnets = list(swept)
+        self.narrowed_subnets = {"10.20.0.0/22": "10.20.0.0/16"}
+        self.arp_cache = {}
+        self.discovered = list(discovered)
+
+    def get_all_subnets(self):
+        raise AssertionError("get_all_subnets resets the running sweep's narrowing record")
+
+    def discover_subnets(self):
+        return list(self.discovered), {"ignored": "ignored"}
+
+
+def test_the_segmentation_check_uses_the_subnets_the_sweep_covered():
+    """It re-read every adapter -- VMnet included -- and reset `narrowed_subnets`,
+    so a sweep still running lost its "rest of X was not swept" caveat."""
+    h = make_handler()
+    h.lan = _SweptLan(["10.20.0.0/22"], discovered=["10.20.0.0/22", "192.168.198.0/24"])
+    h.handle({"cmd": "start_vlan_detect", "data": {}})
+    args, _kwargs = h.vlan_detector.last("start_detection")
+    assert args[0] == ["10.20.0.0/22"], args
+    assert h.lan.narrowed_subnets == {"10.20.0.0/22": "10.20.0.0/16"}
+
+
+def test_before_any_sweep_the_adapters_are_read_without_side_effects():
+    h = make_handler()
+    h.lan = _SweptLan([], discovered=["192.168.1.0/24"])
+    h.handle({"cmd": "start_vlan_detect", "data": {}})
+    args, _kwargs = h.vlan_detector.last("start_detection")
+    assert args[0] == ["192.168.1.0/24"], args
+    assert h.lan.narrowed_subnets == {"10.20.0.0/22": "10.20.0.0/16"}
 
 
 def _main():

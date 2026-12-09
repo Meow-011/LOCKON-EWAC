@@ -33,6 +33,8 @@ import {
   buildCsv,
   buildKml,
   buildGeoJson,
+  PROVENANCE_LABEL,
+  provenanceOf,
 } from '../.test-build/exports.mjs';
 
 const AP = (over = {}) => ({
@@ -337,4 +339,48 @@ test('the CSV carries LOCATION_RESOLVED', () => {
 test('a resolved AP still reads LOCATION_RESOLVED 1', () => {
   const [header, row] = buildCsv(wirelessReport([AP({ location_resolved: true })])).trim().split(/\r?\n/).filter(l => !l.startsWith('#'));
   assert.equal(csvCells(row)[csvCells(header).indexOf('LOCATION_RESOLVED')], '1');
+});
+
+// ── Provenance ──────────────────────────────────────────────────────────────
+//
+// The exports read `simulated` alone, so an imported archive left as FIELD and
+// "live hardware" while the PDF cover called it imported, not gathered by this
+// rig. One rule now names it in every output.
+
+const sourceOf = (report) => {
+  const [header, row] = buildCsv(report).trim().split(/\r?\n/).filter(l => !l.startsWith('#'));
+  const geo = buildGeoJson(report);
+  return {
+    csv: csvCells(row)[csvCells(header).indexOf('DATA_SOURCE')],
+    feature: geo.features[0].properties.data_source,
+    collection: geo.properties.data_source,
+    kml: (buildKml(report).match(/Data source: ([^\n&<]*)/) || [])[1],
+  };
+};
+
+test('an imported archive is not exported as field data', () => {
+  const report = wirelessReport([AP()], { origin: 'IMPORTED' });
+  assert.deepEqual(sourceOf(report), {
+    csv: 'IMPORTED', feature: 'IMPORTED', collection: 'IMPORTED',
+    kml: 'IMPORTED FILE - NOT GATHERED BY THIS RIG',
+  });
+  assert.match(buildKml(report), /\[IMPORTED\]<\/name>/);
+});
+
+test('every export names simulated, imported and field data by the one rule', () => {
+  for (const [over, kind] of [
+    [{}, 'FIELD'], [{ simulated: true }, 'SIMULATED'],
+    [{ origin: 'IMPORTED' }, 'IMPORTED'], [{ origin: 'IMPORTED', simulated: true }, 'IMPORTED'],
+  ]) {
+    const report = wirelessReport([AP()], over);
+    assert.equal(provenanceOf(report), kind);
+    assert.deepEqual(sourceOf(report), {
+      csv: PROVENANCE_LABEL[kind].code, feature: PROVENANCE_LABEL[kind].code,
+      collection: PROVENANCE_LABEL[kind].code, kml: PROVENANCE_LABEL[kind].text,
+    });
+  }
+  const lan = { id: 'INT-1', type: 'INTRUSION', targetName: 'LAN', timestamp: 0, origin: 'IMPORTED',
+    rawData: { hosts: [{ ip: '10.0.0.5', open_ports: [{ port: 23 }] }] } };
+  const [header, row] = buildCsv(lan).trim().split(/\r?\n/).filter(l => !l.startsWith('#'));
+  assert.equal(csvCells(row)[csvCells(header).indexOf('DATA_SOURCE')], 'IMPORTED');
 });

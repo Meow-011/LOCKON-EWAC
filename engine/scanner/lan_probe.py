@@ -262,11 +262,41 @@ class ServiceProbeMixin:
                 # possibly backported rather than as a plain version match.
                 cve_hits = lookup_cves(svc_name, svc_version,
                                        banner=f"{server_header} {banner}".strip())
+                cve_hits += self._header_product_cves(server_header, svc_name, svc_version, cve_hits)
                 if cve_hits:
                     port_entry["cves"] = cve_hits
                 
                 open_ports.append(port_entry)
         s.close()
+
+    #: Products a Server header names as "Name/version", besides the first.
+    _HEADER_PRODUCT_RE = re.compile(
+        r'(?<![\w-])(Apache|nginx|Microsoft-IIS|lighttpd|LiteSpeed|Caddy|Tomcat|Jetty|OpenSSL)'
+        r'/(\d+\.\d+(?:\.\d+)*[a-z]{0,2})', re.I)
+
+    def _header_product_cves(self, server_header, svc_name, svc_version, already):
+        """Advisories for the other products the Server header names.
+
+        "Apache/2.2.22 (Ubuntu) OpenSSL/1.0.1f" describes two products, and the
+        version parser returns only the first. The OpenSSL token was never
+        looked up, so the header that announces a Heartbleed-vulnerable build
+        produced Apache's advisories alone. Each extra hit is tagged with the
+        product it matched, since the port entry is named for the first.
+        """
+        seen = {c.get("cve") for c in already}
+        primary = ((svc_name or "").lower(), (svc_version or "").lower())
+        out = []
+        for m in self._HEADER_PRODUCT_RE.finditer(server_header or ""):
+            name, version = m.group(1), m.group(2)
+            if (name.lower(), version.lower()) == primary:
+                continue
+            for hit in lookup_cves(name, version, banner=server_header):
+                if hit.get("cve") in seen:
+                    continue
+                seen.add(hit.get("cve"))
+                hit["matched_product"] = f"{name} {version}"
+                out.append(hit)
+        return out
 
     def _parse_service_version(self, port, banner, server_header=""):
         """Extract structured service name and version from banner/header."""

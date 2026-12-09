@@ -20,7 +20,7 @@ export function renderWpsExposure(layout: PdfLayout, data: ReportData): void {
   const { doc, tocEntries, sectionHeading, paragraph, callout } = layout;
   const { reportsArray, wpsEntries } = data;
       // --- 9. WPS EXPOSURE ---
-      doc.addPage();
+      doc.addPage('a4', 'portrait');
       tocEntries.push({ title: 'WPS EXPOSURE', page: (doc as any).internal.getNumberOfPages() });
       let wpsY = sectionHeading('WPS EXPOSURE');
 

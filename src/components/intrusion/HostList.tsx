@@ -78,7 +78,12 @@ export function HostList({
       )
     )}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      {/*
+        One grid. There were two, nested, since the page was split into
+        components: the cards were laid out three-up inside the outer grid's
+        first column, a third of the page, so each card was a ninth of it and
+        the address, hostname and service badges were cut off.
+      */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         <AnimatePresence>
           {hostList.map((host) => {
@@ -163,7 +168,6 @@ export function HostList({
             );
           })}
         </AnimatePresence>
-      </div>
       </div>
     </div>
   );

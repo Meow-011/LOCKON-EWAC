@@ -71,7 +71,7 @@ export function renderPositionQuality(layout: PdfLayout, data: ReportData): void
   }
 
   if (positionAps.length > 0) {
-    doc.addPage();
+    doc.addPage('a4', 'portrait');
     tocEntries.push({ title: 'POSITION QUALITY', page: (doc as any).internal.getNumberOfPages() });
     let posY = sectionHeading('POSITION QUALITY');
 

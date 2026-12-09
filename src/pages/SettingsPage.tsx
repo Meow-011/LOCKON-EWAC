@@ -46,7 +46,7 @@ export function SettingsPage() {
 
   return (
     <div
-      className="w-full py-6 px-6 pb-20 relative h-full overflow-y-auto no-scrollbar select-none"
+      className="w-full py-6 px-6 pb-20 relative h-full overflow-y-auto no-scrollbar select-none [&_p]:text-justify [&_p]:hyphens-auto"
       style={{ WebkitTapHighlightColor: 'transparent' }}
     >
       <motion.div

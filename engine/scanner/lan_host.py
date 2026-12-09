@@ -386,9 +386,19 @@ class HostIdentityMixin:
     def get_all_subnets(self):
         """Discover all active network interfaces and return their subnets.
 
+        Also records which were narrowed, for the sweep about to run; see
+        `discover_subnets` for a read with no side effect.
+        """
+        subnets, narrowed = self.discover_subnets()
+        self.narrowed_subnets = narrowed
+        return subnets
+
+    def discover_subnets(self):
+        """`(subnets, narrowed)`: every active interface's sweep CIDR, and which were narrowed.
+
         Each is the adapter's own network as its mask states, narrowed to
-        MAX_SWEEP_PREFIX when wider; `self.narrowed_subnets` maps a narrowed
-        CIDR to the network it was taken from, so the scope event can say so.
+        MAX_SWEEP_PREFIX when wider; `narrowed` maps a narrowed CIDR to the
+        network it was taken from, so the scope event can say so.
         It was always a /24, which on a /23 left half the network out of scope
         and on a /25 swept the neighbouring segment.
 
@@ -401,9 +411,13 @@ class HostIdentityMixin:
         empty 192.168.198.0/24 while the network the operator was actually on
         was scanned as an afterthought. The result read as "swept the subnet, 0
         hosts", which is true of the wrong subnet.
+
+        Reads only. A caller outside a sweep (the segmentation check) used
+        `get_all_subnets`, which reset `narrowed_subnets` under a running sweep
+        and dropped the "rest of X was not swept" caveat from its later events.
         """
         subnets = []
-        self.narrowed_subnets = {}
+        narrowed = {}
         try:
             networks = self._ipconfig_networks()
         except Exception:
@@ -413,7 +427,7 @@ class HostIdentityMixin:
                 continue
             subnet, real = sweep_network(ip, prefix)
             if real:
-                self.narrowed_subnets[subnet] = real
+                narrowed[subnet] = real
             if subnet not in subnets:
                 subnets.append(subnet)
 
@@ -434,7 +448,7 @@ class HostIdentityMixin:
             if primary in subnets:
                 subnets.remove(primary)
             subnets.insert(0, primary)
-        return subnets
+        return subnets, narrowed
 
     def probe_ttl(self, ip):
         """Probe TTL via a single ICMP ping to guess OS."""

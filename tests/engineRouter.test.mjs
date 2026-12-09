@@ -351,6 +351,14 @@ test('a host found during a sweep is keyed by address, so a re-sighting is one h
   old run ended the new one. The engine now echoes the session id the page sent
   with start_intrusion, and the router drops what does not match.
 */
+test('when the retries run out, the banner says what to do next', () => {
+  // It stayed on "Reconnecting... (attempt 10)" for good, with no next step.
+  emit('reconnect_failed', { attempts: 10 });
+  const last = connErrors.at(-1) ?? '';
+  assert.match(last, /Restart LOCKON EWAC/);
+  assert.match(last, /ewac-engine\.log/);
+});
+
 test('a host from an earlier sweep does not land in the current one', () => {
   useIntrusionStore.getState().startIntrusion(undefined, 'DEEP');
   const current = useIntrusionStore.getState().currentSessionId;

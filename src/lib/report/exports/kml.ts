@@ -14,7 +14,7 @@
  * placemark is the same transmitter in the place the survey geometry cannot rule
  * out, and a document that draws only one of the two is asserting a coin flip.
  */
-import { xmlEscape } from '../archive';
+import { PROVENANCE_LABEL, provenanceOf, xmlEscape } from '../archive';
 import { apMirror, formatCoord, formatErrorRadius, formatMetres, isMirrorAmbiguous, isUnresolved, locationMethodLabel, positionCaveats } from '../../position';
 import { formatLocationConfidence } from '../../position';
 import { wpsLabel } from '../../apRisk';
@@ -113,7 +113,7 @@ export function buildKml(report: IntelReport): string | null {
         'This position is an estimate derived from signal observations along the survey route, not a surveyed location.',
         `First seen: ${exportTime(ap.first_seen) ?? 'n/r'}`,
         `Last seen: ${exportTime(ap.last_seen) ?? 'n/r'}`,
-        `Data source: ${report.simulated ? 'HARDWARE SIMULATOR - NOT FIELD-VERIFIED' : 'live hardware'}`,
+        `Data source: ${PROVENANCE_LABEL[provenanceOf(report)].text}`,
       ].join('\n');
 
       const primary = [
@@ -168,7 +168,7 @@ export function buildKml(report: IntelReport): string | null {
       '<?xml version="1.0" encoding="UTF-8"?>',
       '<kml xmlns="http://www.opengis.net/kml/2.2">',
       '<Document>',
-      `  <name>${xmlEscape(`LOCKON EWAC ${report.targetName}${report.simulated ? ' [SIMULATED]' : ''}`)}</name>`,
+      `  <name>${xmlEscape(`LOCKON EWAC ${report.targetName}${report.origin === 'IMPORTED' ? ' [IMPORTED]' : ''}${report.simulated ? ' [SIMULATED]' : ''}`)}</name>`,
       `  <description>${xmlEscape(
         `${rows.length} positioned access point(s) from report ${report.id}, exported ${toIsoUtc(new Date())}. `
         + 'Positions are estimates produced from received-signal observations along the surveyed route; they are not surveyed locations. '
@@ -181,6 +181,7 @@ export function buildKml(report: IntelReport): string | null {
               : '')
             + 'Re-driving with at least one turn in the route resolves them. '
           : 'No access point in this file is mirror-ambiguous; the route geometry was sufficient to determine which side of it each radio sits on. ')
+        + (report.origin === 'IMPORTED' ? 'THIS DATA WAS IMPORTED FROM A FILE AND WAS NOT GATHERED BY THIS RIG; ITS PROVENANCE CANNOT BE ESTABLISHED FROM IT. ' : '')
         + (report.simulated ? 'THIS DATA CAME FROM THE HARDWARE SIMULATOR AND IS NOT FIELD-VERIFIED.' : '')
       )}</description>`,
       styles,

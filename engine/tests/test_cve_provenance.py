@@ -293,6 +293,54 @@ def test_a_range_with_only_a_lower_bound_keeps_no_upper_bound():
     assert "fixed_in" not in entry
 
 
+def _lookup_with(matrix, product, version):
+    from scanner import cve_db
+    original = cve_feed.load_snapshot
+    cve_feed.load_snapshot = lambda force=False: {"matrix": matrix}
+    cve_db._ACTIVE_CACHE["snapshot"] = None
+    try:
+        return [c["cve"] for c in cve_db.lookup_cves(product, version)]
+    finally:
+        cve_feed.load_snapshot = original
+        cve_db._ACTIVE_CACHE["snapshot"] = None
+
+
+def test_a_release_before_a_range_starts_is_not_reported():
+    """CVE-2019-0211 affects Apache 2.4.17 to 2.4.38. The key names only the
+    line, 2.4, and the lower bound was dropped, so 2.4.10 was reported."""
+    item = _cve("CVE-2019-0211", [{"cpeMatch": [
+        _match("cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*",
+               versionStartIncluding="2.4.17", versionEndIncluding="2.4.38"),
+    ]}])
+    (_, entry), = cve_feed.entries_from_cve(item, APACHE)
+    assert entry["affected_from"] == "2.4.17"
+    assert not entry.get("affected_from_excluded")
+    matrix = _pulled([item])
+    assert "CVE-2019-0211" not in _lookup_with(matrix, "Apache", "2.4.10")
+    assert "CVE-2019-0211" in _lookup_with(matrix, "Apache", "2.4.17")
+    assert "CVE-2019-0211" in _lookup_with(matrix, "Apache", "2.4.38")
+    assert "CVE-2019-0211" not in _lookup_with(matrix, "Apache", "2.4.39")
+
+
+def test_an_exclusive_lower_bound_excludes_the_boundary_release():
+    item = _cve("CVE-2099-0002", [{"cpeMatch": [
+        _match("cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*",
+               versionStartExcluding="2.4.20", versionEndExcluding="2.4.30"),
+    ]}])
+    (_, entry), = cve_feed.entries_from_cve(item, APACHE)
+    assert entry["affected_from_excluded"] is True
+    matrix = _pulled([item])
+    assert "CVE-2099-0002" not in _lookup_with(matrix, "Apache", "2.4.20")
+    assert "CVE-2099-0002" in _lookup_with(matrix, "Apache", "2.4.21")
+
+
+def test_a_snapshot_without_lower_bounds_still_matches_its_line():
+    # Written before `affected_from` existed: no bound, the line match stands.
+    matrix = {"apache": {"2.4": [{"cve": "CVE-2099-0003", "severity": "HIGH",
+                                  "description": "d", "fixed_in": "2.4.30"}]}}
+    assert "CVE-2099-0003" in _lookup_with(matrix, "Apache", "2.4.1")
+
+
 def test_an_unbounded_product_wide_match_is_skipped():
     """Affecting "all versions" cannot be pinned to a build, so it is not a
     finding anyone could check. The old code skipped these too — correctly."""
