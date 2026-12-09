@@ -40,7 +40,12 @@ export interface SweepFigures {
   inRange: number | null;
   probed: number | null;
   neverSwept: number | null;
-  /** In range, minus probed, minus never contacted; null unless all three are known. */
+  /**
+   * Planned but not probed because the sweep was stopped: these answered ARP
+   * and were never port-probed, so they are neither silent nor never contacted.
+   */
+  notReached: number | null;
+  /** In range, minus probed, never contacted and not reached; null unless all are known. */
   silent: number | null;
   /** Probed over in range; null unless both are known and the range is not empty. */
   ratio: number | null;
@@ -60,14 +65,19 @@ export function scopeFigures(s: any): SweepFigures {
   const inRange = countOf(s, 'addressesInRange', 'addresses_in_range');
   const probed = countOf(s, 'addressesProbed', 'addresses_probed');
   const neverSwept = countOf(s, 'addressesNeverSwept', 'addresses_never_swept');
+  const aborted = s?.aborted === true;
+  // Absent on a sweep that ran to its end (nothing was left unreached); on a
+  // stopped one an absent figure is unknown, and so is the silent remainder.
+  const notReachedRecorded = countOf(s, 'addressesNotReached', 'addresses_not_reached');
+  const notReached = notReachedRecorded ?? (aborted ? null : 0);
   return {
     subnet: String(s?.subnet ?? 'unknown'),
     mode: String(s?.scanMode ?? s?.scan_mode ?? ''),
-    inRange, probed, neverSwept,
-    silent: inRange !== null && probed !== null && neverSwept !== null
-      ? Math.max(0, inRange - probed - neverSwept) : null,
+    inRange, probed, neverSwept, notReached,
+    silent: inRange !== null && probed !== null && neverSwept !== null && notReached !== null
+      ? Math.max(0, inRange - probed - neverSwept - notReached) : null,
     ratio: inRange !== null && probed !== null && inRange > 0 ? probed / inRange : null,
-    aborted: s?.aborted === true,
+    aborted,
   };
 }
 
@@ -122,10 +132,16 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
         const which = stoppedScopes.length > 0
           ? `The sweep of ${stoppedScopes.map((s: any) => String(s?.subnet ?? 'an unnamed subnet')).join(', ')} was stopped`
           : 'This sweep was stopped';
+        const unreached = stoppedScopes
+          .map(scopeFigures)
+          .reduce((n: number | null, f: SweepFigures) => (n === null || f.notReached === null ? null : n + f.notReached), 0);
+        const unreachedLine = stoppedScopes.length > 0 && unreached !== null && unreached > 0
+          ? ` ${unreached} address(es) had answered ARP and were waiting to be probed when it stopped; they are counted neither as silent nor as never contacted.`
+          : '';
         swY = callout(
           swY,
           'THE SWEEP WAS STOPPED BEFORE IT FINISHED',
-          ascii(`${which} before it finished. The coverage figures below are what had been probed before the stop, and the host count describes those addresses only. An address the sweep had not reached was never examined, so no statement in this report -- including the absence of findings -- applies to it. Re-run the sweep to completion before treating the range as assessed.`),
+          ascii(`${which} before it finished. The coverage figures below are what had been probed before the stop, and the host count describes those addresses only.${unreachedLine} An address the sweep had not reached was never examined, so no statement in this report -- including the absence of findings -- applies to it. Re-run the sweep to completion before treating the range as assessed.`),
           [254, 242, 242], [220, 38, 38], [220, 38, 38]
         );
         swY += 4;

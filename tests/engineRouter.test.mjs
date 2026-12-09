@@ -260,6 +260,8 @@ test('a disconnect mid-sweep ends the sweep as interrupted instead of leaving it
   const s = useIntrusionStore.getState();
   assert.equal(s.isActive, false);
   assert.equal(s.interrupted, true);
+  // Its coverage is what was probed before the disconnect: archived as stopped.
+  assert.equal(s.sweepAborted, true);
   assert.ok(s.hosts['10.0.0.5'], 'what it had found is kept');
   assert.equal(usePassiveSigintStore.getState().isActive, false);
   const [row] = await db.select("SELECT completed_at, host_count FROM scan_sessions WHERE id = 'S-CUT'");

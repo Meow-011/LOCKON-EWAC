@@ -82,7 +82,7 @@ export function assessmentScopeLines(reports: IntelReport[]): string[] {
 
   const attempted: string[] = [];
   if (deep.length) {
-    attempted.push(`${the(deep.length, 'DEEP sweep')} tried the SNMP community strings ${SNMP_COMMUNITIES.join(', ')} against every host that answered on UDP 161, and on port 445 began an SMB session setup without credentials, only to read the Windows version from the server's reply (no login completes)`);
+    attempted.push(`${the(deep.length, 'DEEP sweep')} sent an SNMP request with each of the community strings ${SNMP_COMMUNITIES.join(', ')} to UDP 161 on every host it probed, so an agent that answers only to a community other than "public" is found, and on port 445 began an SMB session setup without credentials, only to read the Windows version from the server's reply (no login completes)`);
     if (credsOn.length) {
       attempted.push(`the default credential check (a short list of factory logins against SSH, FTP and HTTP Basic auth) was switched on for ${credsOn.length === deep.length ? (deep.length === 1 ? 'it' : 'all of them') : `${credsOn.length} of them`}`);
     }

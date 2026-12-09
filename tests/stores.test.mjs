@@ -413,6 +413,7 @@ test('the hosts of a finished sweep come back after a reload, as a finished swee
   assert.equal(s.currentScanMode, 'DEEP');
   assert.equal(s.isActive, false);
   assert.equal(s.interrupted, false, 'it finished, so it is not called cut short');
+  assert.equal(s.sweepAborted, false, 'nor archived as stopped');
 });
 
 test('a sweep remembers whether it was asked to try factory logins, through a reload', async () => {
@@ -439,11 +440,15 @@ test('a sweep running at the reload comes back as cut short, not as running', as
   useIntrusionStore.getState().startIntrusion('192.168.1.0/24', 'QUICK');
   useIntrusionStore.getState().addHost(HOST);
   useIntrusionStore.getState().setProgress(40, 100, 254);
+  useIntrusionStore.getState().recordSweepScope({ subnet: '192.168.1.0/24', addressesInRange: 254, addressesProbed: 40 });
 
   await useIntrusionStore.persist.rehydrate();
   const s = useIntrusionStore.getState();
   assert.equal(s.isActive, false);
   assert.equal(s.interrupted, true);
+  // Its coverage is what was probed before the reload, so it is archived as stopped.
+  assert.equal(s.sweepAborted, true);
+  assert.equal(s.sweepScopes['192.168.1.0/24'].aborted, true);
   assert.equal(s.progress, 0, 'progress described a run the reload ended');
   assert.ok(s.hosts['192.168.1.20'], 'what it had found is kept');
 

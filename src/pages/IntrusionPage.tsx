@@ -257,6 +257,7 @@ export function IntrusionPage() {
       sessionId: useIntrusionStore.getState().currentSessionId ?? null,
       sweepScopes: Object.values(useIntrusionStore.getState().sweepScopes),
       defaultCredentialCheck: useIntrusionStore.getState().currentDefaultCredentialCheck,
+      aborted: useIntrusionStore.getState().sweepAborted,
       inspections: {
         vulnByTarget: insp.vuln.byTarget,
         webExposure: insp.webExposure,

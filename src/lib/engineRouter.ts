@@ -162,6 +162,9 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
           .catch(err => console.error('[DB] completeSession error:', err));
       }
       useIntrusionStore.setState({ isActive: false, interrupted: true });
+      // Cut short is stopped as far as coverage goes: what was probed before
+      // the disconnect is all there is, and the archive has to say so.
+      useIntrusionStore.getState().markSweepAborted();
     }
     if (usePassiveSigintStore.getState().isActive) {
       usePassiveSigintStore.getState().setActive(false);

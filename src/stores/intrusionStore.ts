@@ -301,9 +301,17 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
   }),
   merge: (persisted, current) => {
     const p = (persisted ?? {}) as Partial<IntrusionState>;
+    // A sweep that was running when the page reloaded did not finish: its
+    // coverage is what was probed before, as for one the operator stopped.
+    const cut = !!p.isActive;
     return {
       ...current,
       ...p,
+      ...(cut ? {
+        sweepAborted: true,
+        sweepScopes: Object.fromEntries(Object.entries(p.sweepScopes ?? {})
+          .map(([k, v]) => [k, { ...(v as SweepScope), aborted: true as const }])),
+      } : {}),
       isActive: false,
       progress: 0,
       scannedCount: 0,

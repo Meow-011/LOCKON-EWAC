@@ -26,13 +26,19 @@ export interface SweepInspections {
   traceByTarget?: Record<string, TracePath>;
 }
 
-export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, defaultCredentialCheck = null, inspections, now = Date.now() }: {
+export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, defaultCredentialCheck = null, aborted = false, inspections, now = Date.now() }: {
   hosts: DiscoveredHost[];
   targetSubnet: string | null;
   sessionId: string | null;
   sweepScopes: SweepScope[];
   /** Whether the sweep was asked to try factory logins; null when not known. */
   defaultCredentialCheck?: boolean | null;
+  /**
+   * The sweep was stopped before it finished. Also set per subnet on its scope
+   * record, but a sweep stopped before any subnet reported its scope has no
+   * record to carry it, and its archive would otherwise read as complete.
+   */
+  aborted?: boolean;
   inspections: SweepInspections;
   now?: number;
 }) {
@@ -55,6 +61,7 @@ export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, defau
     },
     rawData: {
       subnet: targetSubnet,
+      ...(aborted ? { aborted: true } : {}),
       // So a retest baseline taken from this archive is scoped to this sweep.
       sessionId,
       hosts,

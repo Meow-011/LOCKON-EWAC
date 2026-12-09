@@ -31,6 +31,7 @@ import {
   renderExecutiveSummary,
   renderSurveyCoverage,
   renderSweepCoverage,
+  sweepReport,
   renderRogueAssessment,
   renderWpsExposure,
   renderPositionQuality,
@@ -630,7 +631,7 @@ test('a wireless-only document says no authentication was attempted and no wired
 
 test('a DEEP sweep names the SNMP community strings it tried, and whether default logins were', () => {
   const on = assessmentScopeLines([sweep('DEEP', { defaultCredentialCheck: true })]).join(' ');
-  assert.match(on, /SNMP community strings public, private, community, snmp, monitor, admin/);
+  assert.match(on, /community strings public, private, community, snmp, monitor, admin to UDP 161 on every host it probed/);
   assert.match(on, /default credential check .* was switched on for it\. No other authentication was attempted/);
   assert.doesNotMatch(on, /only authentication attempted/i);
   assert.doesNotMatch(on, /Wired infrastructure, /, 'a LAN sweep is not out-of-scope wired infrastructure');
@@ -648,7 +649,7 @@ test('a QUICK sweep tried no login, and the inspections say what they tried', ()
   const quick = assessmentScopeLines([sweep('QUICK')]).join(' ');
   assert.match(quick, /No authentication of any kind was attempted/);
   assert.match(quick, /QUICK or STEALTH mode/);
-  assert.doesNotMatch(quick, /SNMP community strings public/);
+  assert.doesNotMatch(quick, /community strings public/);
 
   const inspected = assessmentScopeLines([sweep('QUICK', {
     serviceObservations: [
@@ -804,6 +805,29 @@ test('a sweep that was stopped says so, and that the figures are what was probed
   const whole = await sweepCoverageText([scope()], { aborted: true });
   assert.match(whole, /STOPPED BEFORE IT FINISHED/);
   assert.doesNotMatch(await sweepCoverageText([scope()]), /STOPPED/);
+});
+
+test('addresses a stopped sweep had not reached are neither silent nor never contacted', async () => {
+  // The engine reports them as `addresses_not_reached`: they answered ARP and
+  // were waiting to be probed. Read as in range minus probed, they were 214
+  // addresses "asked, silent".
+  const text = await sweepCoverageText([scope({ addressesProbed: 40, addressesNotReached: 100, aborted: true })]);
+  assert.match(text, /100 address\(es\) had answered ARP and were waiting to be probed/);
+  assert.match(text, /114 were asked and stayed silent/);
+  assert.doesNotMatch(text, /214 were asked/);
+  // Stopped, with the figure not recorded: the remainder cannot be split.
+  const unknown = await sweepCoverageText([scope({ addressesProbed: 40, aborted: true })]);
+  assert.doesNotMatch(unknown, /were asked and stayed silent/);
+});
+
+test('a sweep stopped before any subnet reported its scope is archived as stopped', () => {
+  const inspections = {
+    vulnByTarget: {}, webExposure: {}, smbFindings: null, tlsReport: null, vlanReport: null, vlanError: null,
+    trace: { hops: [], analysis: [], target: null },
+  };
+  const base = { hosts: [], targetSubnet: '10.0.0.0/24', sessionId: 'S', sweepScopes: [], inspections };
+  assert.equal(sweepReport({ ...base, aborted: true }).rawData.aborted, true);
+  assert.equal('aborted' in sweepReport(base).rawData, false);
 });
 
 // ── Segmentation: the rule set's severity, not the engine's ─────────────────
