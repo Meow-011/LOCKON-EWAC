@@ -249,6 +249,34 @@ def test_a_sweep_carries_the_default_credential_opt_in():
     assert kwargs["check_default_credentials"] is True, kwargs
 
 
+def test_a_sweep_carries_the_callers_session_id():
+    # The UI drops events whose session_id is not the sweep it is showing, so
+    # the engine has to know it to echo it.
+    h = make_handler()
+    h.handle({"cmd": "start_intrusion", "data": {
+        "subnets": ["10.0.0.0/24"], "scan_mode": "QUICK", "session_id": "sess-42",
+    }})
+    _args, kwargs = h.lan.last("start")
+    assert kwargs["session_id"] == "sess-42", kwargs
+
+
+def test_a_session_id_that_is_not_an_id_is_none():
+    for value in ({"a": 1}, [1], True, 1.5):
+        h = make_handler()
+        h.handle({"cmd": "start_intrusion", "data": {
+            "subnets": ["10.0.0.0/24"], "session_id": value}})
+        _args, kwargs = h.lan.last("start")
+        assert kwargs["session_id"] is None, (value, kwargs)
+
+
+def test_a_sweep_with_nothing_to_sweep_aborts_under_its_session():
+    h = make_handler()
+    h.lan.get_all_subnets = lambda: []
+    h.handle({"cmd": "start_intrusion", "data": {"session_id": "sess-42"}})
+    assert [d.get("session_id") for d in events(h, "intrusion_error")] == ["sess-42"], h.emitted
+    assert [d.get("session_id") for d in events(h, "intrusion_complete")] == ["sess-42"], h.emitted
+
+
 def test_an_smb_port_outside_the_range_falls_back_to_445():
     # Optional with a sensible default, unlike the two above, so clamping is the
     # right behaviour: the caller did not name this as the target, the IP did.

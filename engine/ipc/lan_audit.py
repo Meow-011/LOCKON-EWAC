@@ -23,11 +23,18 @@ class LanAuditMixin:
         of a sweep that authenticates to somebody else's machine.
         """
         scan_mode = data.get("scan_mode", "QUICK")
+        # The UI's id for this sweep, echoed as `session_id` on every event the
+        # run emits so it can drop a stopped run's stragglers. Passed through
+        # unchanged when it is a plain id; anything else is no id at all.
+        session_id = data.get("session_id")
+        if isinstance(session_id, bool) or not isinstance(session_id, (str, int)):
+            session_id = None
+        tag = {} if session_id is None else {"session_id": session_id}
 
         subnets = data.get("subnets") or self.lan.get_all_subnets()
         if not subnets:
-            self.emit("intrusion_error", {"message": "No local subnet detected — nothing to sweep."})
-            self.emit("intrusion_complete", {"aborted": True, "host_count": 0})
+            self.emit("intrusion_error", {"message": "No local subnet detected — nothing to sweep.", **tag})
+            self.emit("intrusion_complete", {"aborted": True, "host_count": 0, **tag})
             return
 
         self.lan.start(
@@ -36,6 +43,7 @@ class LanAuditMixin:
             scan_mode=scan_mode,
             # Strictly a JSON true: a string such as "false" must not opt in.
             check_default_credentials=data.get("check_default_credentials") is True,
+            session_id=session_id,
         )
 
     def _handle_stop_intrusion(self, data):

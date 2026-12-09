@@ -80,6 +80,29 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         # per run from the routing table. Empty means none could be read, and
         # then no host is called a gateway.
         self._gateways = frozenset()
+        # The UI's session id for each run, by scan id, echoed on that run's
+        # events. See `_emit_run`.
+        self._run_sessions = {}
+
+    #: How many runs' session ids are remembered. A stopped run's workers can
+    #: still be finishing a DEEP host after several restarts, and their events
+    #: must keep naming their own session, so this is generous.
+    _RUN_SESSIONS_KEPT = 64
+
+    def _emit_run(self, scan_id, event, payload):
+        """
+        Emit an event that belongs to run `scan_id`, tagged with its session.
+
+        Workers outlive Stop: a DEEP host takes seconds, and the UI may already
+        have started the next sweep. Without an identity on each event the UI
+        filed a stopped run's late hosts, progress and completion under the new
+        session. `session_id` is the one the caller passed to `start`; absent
+        when it gave none.
+        """
+        session = getattr(self, "_run_sessions", {}).get(scan_id) if scan_id is not None else None
+        if session is not None:
+            payload = {**payload, "session_id": session}
+        self.ipc.emit(event, payload)
 
     def _note_sweep(self, scan_id, in_range, probed):
         """Record what one subnet contributed to this run."""
@@ -294,7 +317,10 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 # SSH, FTP and HTTP Basic auth. Real login attempts, so only when
                 # the operator opted this run in.
                 default_creds = None
-                if self._sweep_credentials_allowed:
+                # Not after Stop: a stopped run has no business logging in to
+                # anything, whatever this host's worker was in the middle of.
+                if self._sweep_credentials_allowed and (
+                        scan_id is None or self._run_is_current(scan_id)):
                     default_creds = self._quick_credential_check(ip, open_ports)
 
             # Emit finding
@@ -330,7 +356,13 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                     emit_data["snmp_communities"] = snmp_communities
                 if default_creds:
                     emit_data["default_creds"] = default_creds
-            self.ipc.emit("intrusion_host_found", emit_data)
+            # Checked again here, at the end. A DEEP host takes seconds of
+            # probes, so a worker that picked it up before Stop finishes after
+            # it, and its host used to land in whichever sweep the UI had moved
+            # on to. A caller outside a run (no scan id) is not filtered.
+            if scan_id is not None and not self._run_is_current(scan_id):
+                return
+            self._emit_run(scan_id, "intrusion_host_found", emit_data)
 
     def _emit_terminal(self, scan_id, total_ips, aborted=False, range_size=None):
         """Emit exactly one terminal event (progress 100 + intrusion_complete) per run.
@@ -353,7 +385,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         self._terminated_scans.add(scan_id)
 
         # Release the UI progress bar before the completion event
-        self.ipc.emit("intrusion_progress", {"progress": 100, "scanned": total_ips, "total": total_ips})
+        self._emit_run(scan_id, "intrusion_progress", {"progress": 100, "scanned": total_ips, "total": total_ips})
         payload = {"scanned_count": total_ips}
         # The size of the range this was drawn from, so "scanned 6" can never be
         # read as "the subnet holds 6 addresses".
@@ -373,7 +405,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 0, summary["in_range"] - summary["probed"])
         if aborted:
             payload["aborted"] = True
-        self.ipc.emit("intrusion_complete", payload)
+        self._emit_run(scan_id, "intrusion_complete", payload)
 
     def run_scan(self, target_cidr=None, scan_id=None, scan_mode="QUICK", extra_subnets=None,
                  check_default_credentials=False):
@@ -382,7 +414,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             self._run_scan(target_cidr, scan_id, scan_mode, extra_subnets,
                            check_default_credentials)
         except Exception as e:
-            self.ipc.emit("intrusion_error", {"message": f"Scan failed: {e}"})
+            self._emit_run(scan_id, "intrusion_error", {"message": f"Scan failed: {e}"})
             self.scanning = False
             self._emit_terminal(scan_id, 0, aborted=True)
 
@@ -419,7 +451,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             subnets = self.get_all_subnets()
             if subnets:
                 # Emit all discovered subnets info
-                self.ipc.emit("intrusion_subnets_found", {"subnets": subnets})
+                self._emit_run(scan_id, "intrusion_subnets_found", {"subnets": subnets})
                 target_cidr = subnets[0]  # Primary subnet
                 # Scanned in background threads once the ARP cache exists (see below)
                 extra_subnets = subnets[1:]
@@ -430,7 +462,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             # the UI learns which subnet a session is against, and skipping it
             # on this path left archived intrusion reports labelled
             # 'UNKNOWN SUBNET' — the same defect the event was added to fix.
-            self.ipc.emit("intrusion_subnets_found", {
+            self._emit_run(scan_id, "intrusion_subnets_found", {
                 "subnets": [target_cidr] + extra_subnets,
             })
 
@@ -475,7 +507,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         try:
             ips = IPy.IP(target_cidr)
         except Exception as e:
-            self.ipc.emit("intrusion_error", {"message": f"Invalid CIDR: {e}"})
+            self._emit_run(scan_id, "intrusion_error", {"message": f"Invalid CIDR: {e}"})
             self.scanning = False
             # Still emit a terminal event, otherwise the UI stays "active" forever
             self._emit_terminal(scan_id, 0, aborted=True)
@@ -542,7 +574,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                       "Nothing in this result describes those addresses. Of the rest, any that "
                       "did not answer ARP in time were also not probed.")
 
-        self.ipc.emit("intrusion_scope", {
+        self._emit_run(scan_id, "intrusion_scope", {
             "subnet": target_cidr,
             "addresses_in_range": len(ip_list),
             "addresses_probed": len(scan_ips),
@@ -570,7 +602,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
 
         # Emit initial progress
         if getattr(self, 'current_scan_id', None) == scan_id:
-            self.ipc.emit("intrusion_progress", {"progress": 0, "scanned": 0, "total": probed_count})
+            self._emit_run(scan_id, "intrusion_progress", {"progress": 0, "scanned": 0, "total": probed_count})
         
         # Adjust threads based on mode
         actual_threads = self.max_threads
@@ -598,7 +630,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 if done % max(1, progress_total // 20) == 0 or done == probed_count:
                     progress = int((done / progress_total) * 100)
                     if getattr(self, 'current_scan_id', None) == scan_id:
-                        self.ipc.emit("intrusion_progress", {"progress": progress, "scanned": done, "total": probed_count})
+                        self._emit_run(scan_id, "intrusion_progress", {"progress": progress, "scanned": done, "total": probed_count})
                 q.task_done()
                 
                 # STEALTH: Randomized inter-host delay to avoid burst patterns
@@ -653,7 +685,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         # of silent diff detection paid for one failed read.
         arp_failed = getattr(self, 'arp_read_error', None) is not None
         if arp_failed:
-            self.ipc.emit("intrusion_diff", {
+            self._emit_run(scan_id, "intrusion_diff", {
                 "type": "unavailable",
                 "devices": [],
                 "count": 0,
@@ -687,7 +719,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                                        and not set(previous_network["gateway_macs"])
                                        & set(network["gateway_macs"]))
                 if not common or gateway_changed:
-                    self.ipc.emit("intrusion_diff", {
+                    self._emit_run(scan_id, "intrusion_diff", {
                         "type": "unavailable",
                         "devices": [],
                         "count": 0,
@@ -705,13 +737,13 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                     new_devices = sorted(now - before)
                     disappeared_devices = sorted(before - now)
                     if new_devices:
-                        self.ipc.emit("intrusion_diff", {
+                        self._emit_run(scan_id, "intrusion_diff", {
                             "type": "new",
                             "devices": new_devices,
                             "count": len(new_devices)
                         })
                     if disappeared_devices:
-                        self.ipc.emit("intrusion_diff", {
+                        self._emit_run(scan_id, "intrusion_diff", {
                             "type": "disappeared",
                             "devices": disappeared_devices,
                             "count": len(disappeared_devices)
@@ -787,7 +819,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             # terminal event described the primary subnet alone, so a report
             # could read "scanned 2 addresses, found 6 hosts".
             self._note_sweep(scan_id, len(ip_list), len(probed))
-            self.ipc.emit("intrusion_scope", {
+            self._emit_run(scan_id, "intrusion_scope", {
                 "subnet": target_cidr,
                 "addresses_in_range": len(ip_list),
                 "addresses_probed": len(probed),
@@ -810,7 +842,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 probed_here += 1
         except Exception as e:
             logger.exception("secondary subnet sweep failed for %s", target_cidr)
-            self.ipc.emit("intrusion_scope", {
+            self._emit_run(scan_id, "intrusion_scope", {
                 "subnet": target_cidr,
                 "addresses_probed": probed_here,
                 "scan_mode": scan_mode,
@@ -827,7 +859,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         # Said plainly when the run was cut short rather than finishing. The figures
         # emitted before the loop describe what was planned.
         if probed_here < len(ip_list):
-            self.ipc.emit("intrusion_scope", {
+            self._emit_run(scan_id, "intrusion_scope", {
                 "subnet": target_cidr,
                 "addresses_probed": probed_here,
                 "scan_mode": scan_mode,
@@ -838,16 +870,30 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             })
 
     def start(self, target_cidr=None, scan_mode="QUICK", extra_subnets=None,
-              check_default_credentials=False):
+              check_default_credentials=False, session_id=None):
         """
         Begin a sweep.
 
         `target_cidr` / `extra_subnets` let the caller decide what is swept.
         Leaving both None keeps auto-discovery. See `_run_scan` for why the
         caller's choice has to be carried rather than rediscovered here.
+
+        `session_id` is the caller's name for this run, echoed on its events.
         """
         self.scanning = False # Signal any old threads to die
-        self.current_scan_id = time.time() # Unique ID for this run
+        # Unique ID for this run. Strictly increasing: two starts inside one
+        # clock tick would otherwise share an id, and with it a session.
+        scan_id = time.time()
+        last = getattr(self, "_last_scan_id", None)
+        if last is not None and scan_id <= last:
+            scan_id = last + 1e-6
+        self._last_scan_id = self.current_scan_id = scan_id
+        sessions =getattr(self, "_run_sessions", None)
+        if sessions is None:
+            sessions = self._run_sessions = {}
+        sessions[self.current_scan_id] = session_id
+        while len(sessions) > self._RUN_SESSIONS_KEPT:
+            del sessions[next(iter(sessions))]
         self.scanning = True
 
         t = threading.Thread(
