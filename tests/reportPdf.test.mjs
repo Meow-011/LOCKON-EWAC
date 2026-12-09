@@ -528,6 +528,19 @@ test("each archive's telemetry table labels its rows from that archive's own fin
   assert.ok(!severities(pageOf('AFTER')).some(t => t.startsWith('CRITICAL')), JSON.stringify(severities(pageOf('AFTER'))));
 });
 
+test('a WPS scan in a later archive is the WPS measurement for that radio', async () => {
+  // The section said WPS WAS NOT ASSESSED while the key findings said the radio advertised it.
+  const ap = { bssid: 'AA:BB:CC:00:00:01', ssid: 'corp', encryption: 'WPA2PSK' };
+  const { lines } = await renderDocument([
+    wifi([ap], { targetName: 'SURVEY' }),
+    wifi([{ ...ap, wps_enabled: true, wps_locked: false, wps_scanned_at: '2026-12-01 10:00:00' }], { targetName: 'WPS PASS' }),
+  ]);
+  const text = textOf(lines);
+  assert.doesNotMatch(text, /WPS WAS NOT ASSESSED/);
+  assert.match(text, /1 access point\(s\) advertise WPS/);
+  assert.match(text, /Of the 1 access point\(s\) in this archive, 1 were covered by a WPS scan/);
+});
+
 test('the table of archives in a consolidated summary keeps to the document margins', async () => {
   /*
     The one summary table with no `margin`: autotable's default is 14.1 mm a

@@ -242,7 +242,7 @@ export function summarisePositions(aps: any[]): PositionQuality {
 // Bound here as well as re-exported below: a bare `export ... from` re-exports
 // without binding the names in this module's own scope, and three of them are
 // called by functions that stayed.
-import { toApInput, toHostInput, worstOf } from '../apRisk';
+import { toApInput, toHostInput, worstOf, wpsMeasured } from '../apRisk';
 
 export {
   wpsMeasured,
@@ -361,16 +361,32 @@ export function apsOf(report: IntelReport): any[] {
  * An AP with no BSSID cannot be deduplicated, so it is kept as its own entry rather
  * than silently collapsed with every other blank one — the same choice `totalAPs`
  * makes, for the same reason.
+ *
+ * A WPS scan is a separate pass, so it is often only a later archive that
+ * measured a radio. Keeping the first sighting whole lost that measurement: the
+ * WPS section said WPS was never assessed while the key findings, read from
+ * every archive, said the same radio advertises it. So a radio is measured if
+ * any sighting was, and its `wps_*` values come from the first one that was.
  */
 export function dedupeApsByBssid(aps: any[]): any[] {
-  const seen = new Set<string>();
+  const at = new Map<string, number>();
   const out: any[] = [];
   for (const ap of aps) {
     const id = String(ap?.bssid ?? '').toUpperCase();
     if (!id) { out.push(ap); continue; }
-    if (seen.has(id)) continue;
-    seen.add(id);
-    out.push(ap);
+    const i = at.get(id);
+    if (i === undefined) {
+      at.set(id, out.length);
+      out.push(ap);
+    } else if (!wpsMeasured(out[i]) && wpsMeasured(ap)) {
+      // Every WPS field from the measured sighting and none from the other, so
+      // an unscanned default (wps_locked 0) cannot outlive the measurement.
+      const isWps = ([k]: [string, unknown]) => k.startsWith('wps_');
+      out[i] = Object.fromEntries([
+        ...Object.entries(out[i]).filter(e => !isWps(e)),
+        ...Object.entries(ap).filter(isWps),
+      ]);
+    }
   }
   return out;
 }
