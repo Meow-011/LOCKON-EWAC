@@ -22,7 +22,7 @@ export function renderPrioritisedFindings(layout: PdfLayout, data: ReportData): 
       // --- 7. PRIORITISED FINDINGS ---
       // Every severity in this document comes from here. One table, one rule set,
       // each row carrying its own reason.
-      doc.addPage();
+      doc.addPage('a4', 'portrait');
       tocEntries.push({ title: 'PRIORITISED FINDINGS', page: (doc as any).internal.getNumberOfPages() });
       let findY = sectionHeading('PRIORITISED FINDINGS');
 
@@ -138,7 +138,7 @@ export function renderPrioritisedFindings(layout: PdfLayout, data: ReportData): 
         // Don't strand the heading at the foot of a page with its first entry
         // overleaf; a key that starts on the next page reads as a new section.
         if (findY > findGeo.bottom - 24) {
-          doc.addPage();
+          doc.addPage('a4', 'portrait');
           findY = findGeo.top;
         }
         doc.setFont('helvetica', 'bold');
@@ -152,7 +152,7 @@ export function renderPrioritisedFindings(layout: PdfLayout, data: ReportData): 
 
         for (const [text, { code, count }] of rationaleCodes) {
           if (findY > findGeo.bottom - 10) {
-            doc.addPage();
+            doc.addPage('a4', 'portrait');
             findY = findGeo.top;
           }
           doc.setFont('courier', 'bold');

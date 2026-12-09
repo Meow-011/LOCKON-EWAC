@@ -34,7 +34,7 @@ export function renderExecutiveSummary(
     methodology,
   } = data;
       // --- 3. EXECUTIVE SUMMARY PAGE ---
-      doc.addPage();
+      doc.addPage('a4', 'portrait');
       tocEntries.push({ title: 'EXECUTIVE SUMMARY', page: (doc as any).internal.getNumberOfPages() });
 
       doc.setFont('helvetica', 'bold');

@@ -47,7 +47,7 @@ export function renderSurveyCoverage(
       // north side" cannot be distinguished from "never drove the north side", and
       // that is the first hole a sceptical reader finds in a wardrive report.
       if (coverageSections.length > 0) {
-        doc.addPage();
+        doc.addPage('a4', 'portrait');
         tocEntries.push({ title: 'SURVEY COVERAGE', page: (doc as any).internal.getNumberOfPages() });
         let covY = sectionHeading('SURVEY COVERAGE');
 
@@ -156,7 +156,7 @@ export function renderSurveyCoverage(
           would have been. It used to be skipped exactly like a LAN export's, so
           the reader could not tell a failed render from a survey with no map.
         */
-        doc.addPage();
+        doc.addPage('a4', 'portrait');
         tocEntries.push({ title: 'SURVEY MAP', page: (doc as any).internal.getNumberOfPages() });
         const failY = sectionHeading('SURVEY MAP');
         callout(
@@ -174,7 +174,7 @@ export function renderSurveyCoverage(
       }
 
       if (surveyMap.image) {
-        doc.addPage();
+        doc.addPage('a4', 'portrait');
         tocEntries.push({ title: 'SURVEY MAP', page: (doc as any).internal.getNumberOfPages() });
         let mapY = sectionHeading('SURVEY MAP');
 

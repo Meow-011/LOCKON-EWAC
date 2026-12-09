@@ -16,7 +16,7 @@ export function renderRogueAssessment(layout: PdfLayout, data: ReportData): void
   const { doc, tocEntries, fit, sectionHeading, paragraph, callout } = layout;
   const { rogueEntries } = data;
       // --- 8. ROGUE ACCESS POINT / EVIL TWIN ASSESSMENT ---
-      doc.addPage();
+      doc.addPage('a4', 'portrait');
       tocEntries.push({ title: 'ROGUE AP / EVIL TWIN ASSESSMENT', page: (doc as any).internal.getNumberOfPages() });
       let rogueY = sectionHeading('ROGUE AP / EVIL TWIN ASSESSMENT');
 

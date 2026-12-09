@@ -39,7 +39,7 @@ export function renderRetestDelta(
       // The "did the fixes work" answer. Only printed when a baseline was chosen,
       // because inventing a comparison point would be worse than omitting one.
       if (baselineId !== null) {
-        doc.addPage();
+        doc.addPage('a4', 'portrait');
         tocEntries.push({ title: 'RETEST / REMEDIATION DELTA', page: (doc as any).internal.getNumberOfPages() });
         let reY = sectionHeading('RETEST / REMEDIATION DELTA');
 

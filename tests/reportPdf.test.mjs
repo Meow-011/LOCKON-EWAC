@@ -670,3 +670,21 @@ test('PRIORITISED FINDINGS has no STATUS column, and still fills the content wid
   const right = Math.max(...lines.rects.map(r => r.right));
   assert.ok(Math.abs(right - (210 - MARGIN)) < SLACK, `the table ends at ${right.toFixed(1)} mm`);
 });
+
+test('only the Wi-Fi telemetry annexe is landscape; what follows it is portrait again', async () => {
+  // jsPDF's addPage() repeats the last page's orientation, so a LAN archive
+  // after a Wi-Fi one, and the appendix after both, came out landscape.
+  const { doc, lines } = await renderDocument([
+    wifi([{ bssid: 'AA:00:00:00:00:09', ssid: 'corp', encryption: 'WPA2PSK' }], { targetName: 'SITE A' }),
+    lan({ hosts: [{ ip: '10.0.0.5', open_ports: [] }] }, { targetName: 'OFFICE LAN' }),
+  ]);
+  const landscape = page => {
+    const box = doc.internal.getPageInfo(page).pageContext.mediaBox;
+    return box.topRightX - box.bottomLeftX > box.topRightY - box.bottomLeftY;
+  };
+  const pageOf = text => lines.find(l => l.text === text)?.page;
+  assert.equal(landscape(pageOf('TELEMETRY: SITE A')), true);
+  const after = lines.filter(l => l.page > pageOf('TELEMETRY: SITE A') && /^TELEMETRY: OFFICE LAN|^APPENDIX/.test(l.text));
+  assert.ok(after.length >= 1, 'a section follows the annexe');
+  for (const l of after) assert.equal(landscape(l.page), false, `${l.text} on page ${l.page} is landscape`);
+});

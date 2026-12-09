@@ -38,7 +38,7 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
   // document, and a narrow sweep read exactly like a thorough one.
   const lanReports = reportsArray.filter(r => !isWirelessReport(r));
   if (lanReports.length > 0) {
-    doc.addPage();
+    doc.addPage('a4', 'portrait');
     tocEntries.push({ title: 'SUBNET SWEEP COVERAGE', page: (doc as any).internal.getNumberOfPages() });
     let swY = sectionHeading('SUBNET SWEEP COVERAGE');
 
@@ -297,7 +297,7 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
     .flatMap(r => traceroutePathsOf(r).map(path => ({ report: r, path })));
 
   if (pathReports.length > 0) {
-    doc.addPage();
+    doc.addPage('a4', 'portrait');
     tocEntries.push({ title: 'NETWORK PATH CONTEXT', page: (doc as any).internal.getNumberOfPages() });
     let ptY = sectionHeading('NETWORK PATH CONTEXT');
 
@@ -408,7 +408,7 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
     .filter((e): e is { report: IntelReport; seg: NonNullable<ReturnType<typeof segmentationOf>> } => !!e.seg);
 
   if (segReports.length > 0) {
-    doc.addPage();
+    doc.addPage('a4', 'portrait');
     tocEntries.push({ title: 'NETWORK SEGMENTATION CONTEXT', page: (doc as any).internal.getNumberOfPages() });
     let sgY = sectionHeading('NETWORK SEGMENTATION CONTEXT');
 

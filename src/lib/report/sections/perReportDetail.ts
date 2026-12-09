@@ -47,7 +47,16 @@ export function renderPerReportDetail(layout: PdfLayout, data: ReportData): void
           not hold a 17-character MAC at 6.5 pt and was wrapping them mid-address.
           So the annexe turns sideways and the rest of the document does not.
         */
-        if (isWifi) doc.addPage('a4', 'landscape'); else doc.addPage();
+        /*
+          Every section page names its orientation. jsPDF's addPage() with no
+          arguments repeats the orientation of the last page added, so after
+          this annexe the next archive's section, the retest comparison and the
+          method appendix all came out landscape: a portrait layout on a 210 mm
+          tall page, which autotable reported as "could not fit page". Page
+          breaks inside a section (layout.ts, autotable) still take no
+          arguments, so they continue the page they break from.
+        */
+        if (isWifi) doc.addPage('a4', 'landscape'); else doc.addPage('a4', 'portrait');
         const telemetryGeo = geometry(doc);
 
         // Through `ascii()` and cut to the column: a Thai name made jsPDF

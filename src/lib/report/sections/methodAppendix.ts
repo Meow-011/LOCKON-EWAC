@@ -141,7 +141,7 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
 
   // This is what makes every severity above auditable. A label a reader cannot
   // trace to a rule is not evidence.
-  doc.addPage();
+  doc.addPage('a4', 'portrait');
   tocEntries.push({ title: 'APPENDIX: METHOD AND LIMITATIONS', page: (doc as any).internal.getNumberOfPages() });
   let appY = sectionHeading('APPENDIX: METHOD AND LIMITATIONS');
 
