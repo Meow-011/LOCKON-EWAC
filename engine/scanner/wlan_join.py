@@ -300,9 +300,19 @@ def connection_state(interface=None, ssid=None, api=None, guids=None, netsh=None
                 return {"read": True, "connected": False, "ssid": None, "bssid": None,
                         "interface": interface}
         if chosen is not None:
+            name = interface
+            if name is None and chosen.get("connected"):
+                # The join reads this adapter's IPv4 next, by name. Returned as
+                # None, a join from a disconnected state asked for the address
+                # of no adapter and always reported "no IPv4 address".
+                try:
+                    name = next((n for n, g in (guids() or {}).items()
+                                 if g and g == chosen.get("guid")), None)
+                except Exception:  # noqa: BLE001 -- unnamed, not a failed join
+                    name = None
             return {"read": True, "connected": bool(chosen.get("connected")),
                     "ssid": chosen.get("ssid"), "bssid": chosen.get("bssid"),
-                    "interface": interface}
+                    "interface": name}
 
     try:
         info = netsh(interface) or {}
