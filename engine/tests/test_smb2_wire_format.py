@@ -661,6 +661,174 @@ def test_a_closed_connection_without_a_reply_is_a_refusal():
     assert "closed the connection" in note
 
 
+def test_an_smb1_only_host_that_accepts_the_dialect_is_the_finding():
+    """
+    The host this finding exists for, which the check used to give up on.
+
+    XP, Server 2003 and old Samba drop an SMB2 negotiate. `_check_smbv1` asked SMB2
+    first and returned "could not be determined" before sending the SMB1 probe, so the
+    machines most likely to have SMBv1 on were never reported as having it.
+    """
+    verdict, note = _smbv1_verdict(
+        _ScriptedSocket([_smb1_response(dialect_index=0)]), speaks_smb2=False)
+    assert verdict is True, note
+    assert "ENABLED" in note
+
+
+def test_an_smb1_answer_is_not_gated_on_smb2():
+    # A refusal the server states in SMB1 is its own answer too.
+    verdict, _ = _smbv1_verdict(
+        _ScriptedSocket([_smb1_response(dialect_index=0xFFFF)]), speaks_smb2=False)
+    assert verdict is False
+
+
+def _ntlm_challenge_blob(major, minor, build, computer="XPBOX", domain="WORKGROUP"):
+    """An NTLMSSP CHALLENGE_MESSAGE with TargetInfo and a Version block."""
+    av = b""
+    for av_id, text in ((1, computer), (2, domain)):
+        value = text.encode("utf-16-le")
+        av += struct.pack("<HH", av_id, len(value)) + value
+    av += struct.pack("<HH", 0, 0)
+    flags = 0x00000001 | 0x00000200 | 0x00800000 | 0x02000000   # ..., TARGET_INFO, VERSION
+    head = struct.pack("<8sI", b"NTLMSSP\x00", 2)
+    head += struct.pack("<HHI", 0, 0, 56)            # TargetName: empty
+    head += struct.pack("<I", flags)
+    head += b"\x11" * 8 + b"\x00" * 8                  # ServerChallenge, Reserved
+    head += struct.pack("<HHI", len(av), len(av), 56)
+    head += struct.pack("<BBHBBBB", major, minor, build, 0, 0, 0, 15)
+    assert len(head) == 56
+    return head + av
+
+
+class _Smb1OnlyServer:
+    """
+    A loopback SMB1-only host: drops SMB2, accepts NT LM 0.12, and answers a
+    SESSION_SETUP_ANDX with an NTLM challenge. What Windows XP / Server 2003 does.
+    """
+
+    def __init__(self, security_mode=0x0F, version=(5, 2, 3790)):
+        import socket as _socket
+        import threading as _threading
+        self.security_mode = security_mode
+        self.version = version
+        self._ls = _socket.socket()
+        self._ls.bind(("127.0.0.1", 0))
+        self._ls.listen(20)
+        self.port = self._ls.getsockname()[1]
+        _threading.Thread(target=self._serve, daemon=True).start()
+
+    def _reply(self, conn, command, status, words, data=b""):
+        hdr = struct.pack(smb_enum._SMB1_HEADER, b"\xffSMB", command, status, 0x98, 0xC853,
+                          0, b"\x00" * 8, 0, 0xFFFF, 0xFEFF, 0, 0)
+        msg = hdr + words + struct.pack("<H", len(data)) + data
+        conn.sendall(b"\x00" + len(msg).to_bytes(3, "big") + msg)
+
+    def _handle(self, conn):
+        try:
+            while True:
+                head = conn.recv(4)
+                if len(head) < 4:
+                    return
+                n = int.from_bytes(head[1:4], "big")
+                body = b""
+                while len(body) < n:
+                    chunk = conn.recv(n - len(body))
+                    if not chunk:
+                        return
+                    body += chunk
+                if body[:4] != b"\xffSMB":
+                    return                      # SMB2: dropped, as XP does
+                if body[4] == 0x72:             # NEGOTIATE
+                    words = struct.pack("<BHB", 17, 0, self.security_mode) + b"\x00" * 31
+                    self._reply(conn, 0x72, 0, words)
+                elif body[4] == 0x73:           # SESSION_SETUP_ANDX
+                    blob = _ntlm_challenge_blob(*self.version)
+                    words = struct.pack("<BBBHHH", 4, 0xFF, 0, 0, 0, len(blob))
+                    self._reply(conn, 0x73, 0xC0000016, words, blob)
+                else:
+                    return
+        except Exception:
+            pass
+        finally:
+            conn.close()
+
+    def _serve(self):
+        import threading as _threading
+        while True:
+            try:
+                conn, _ = self._ls.accept()
+            except Exception:
+                return
+            _threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def close(self):
+        self._ls.close()
+
+
+def _enumerate(server):
+    events = []
+    SMBEnumerator(lambda ev, d=None: events.append((ev, d)))._run_enum("127.0.0.1", server.port)
+    return [d for ev, d in events if ev == "smb_enum_completed"][0]
+
+
+def test_an_smb1_only_host_is_reported_with_smbv1_enabled():
+    server = _Smb1OnlyServer()
+    try:
+        result = _enumerate(server)
+    finally:
+        server.close()
+    assert result["smbv1_enabled"] is True, result["smbv1_note"]
+    assert "smbv1_enabled" not in result["inconclusive"]
+
+
+def test_an_smb1_only_host_reports_signing_from_its_smb1_negotiate():
+    # SecurityMode 0x0F: signatures enabled and required.
+    server = _Smb1OnlyServer(security_mode=0x0F)
+    try:
+        assert _enumerate(server)["signing_required"] is True
+    finally:
+        server.close()
+    # 0x07: enabled, not required -- the finding.
+    server = _Smb1OnlyServer(security_mode=0x07)
+    try:
+        result = _enumerate(server)
+    finally:
+        server.close()
+    assert result["signing_required"] is False
+    assert "signing_required" not in result["inconclusive"]
+
+
+def test_an_smb1_only_host_reports_its_windows_version():
+    """
+    The read the EternalBlue/BlueKeep inference depends on, over SMB1.
+
+    It was SMB2-only, so the Windows 2000 / XP / 2003 rows in `_NT_RELEASES` could
+    never match anything a sweep read.
+    """
+    server = _Smb1OnlyServer(version=(5, 2, 3790))
+    try:
+        result = _enumerate(server)
+    finally:
+        server.close()
+    assert result["os_version"] == "Windows 5.2 build 3790", result["os_version"]
+    assert result["computer_name"] == "XPBOX"
+    from scanner.cve_db import infer_os_cves
+    assert [c["cve"] for c in infer_os_cves(result["os_version"], 445)] == ["CVE-2017-0144"]
+
+
+def test_the_smb1_session_setup_is_framed_and_counted_correctly():
+    packet = smb_enum._smb1_session_setup_request(smb_enum._ntlm_negotiate())
+    declared, message = _unframe(packet)
+    assert declared == len(message)
+    assert message[:4] == b"\xffSMB" and message[4] == 0x73
+    assert message[32] == 12                                  # WordCount
+    blob_len = struct.unpack("<H", message[32 + 15:32 + 17])[0]
+    assert blob_len == 32
+    byte_count = struct.unpack("<H", message[57:59])[0]
+    assert byte_count == len(message) - 59
+    assert message[59:59 + 8] == b"NTLMSSP\x00"
+
+
 def test_every_verdict_carries_its_reason():
     # A bare boolean does not say whether the host refused or was never asked, and the
     # report prints the reason beside the result.
