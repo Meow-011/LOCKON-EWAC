@@ -71,6 +71,32 @@ describe('the grade', () => {
     expect(screen.getByText('C')).toBeTruthy();
   });
 
+  test('a certificate that could not be read is not assessed, not an A', () => {
+    /*
+      The engine's lines for a failed read match no rule, so they carried no
+      severity and no OK, and the grade fell through to a green A.
+    */
+    const grade = () => document.querySelector('[data-tls-grade]')!;
+    const cases = [
+      // The handshake failed.
+      { findings: [{ severity: 'HIGH', finding: 'SSL Error: [SSL: WRONG_VERSION_NUMBER] wrong version number' }], expires: null },
+      // The bytes would not parse.
+      { cn: '(Certificate present — could not be parsed)', expires: null,
+        findings: [{ severity: 'MEDIUM', finding: 'Self-signed or untrusted certificate (cannot verify)' }] },
+      // The engine said so, whatever else is present.
+      { inconclusive: [{ check: 'certificate', reason: 'the certificate was not assessed' }] },
+      // An SSL error line alone is enough.
+      { findings: [{ severity: 'HIGH', finding: 'SSL Error: handshake failure' }] },
+    ];
+    for (const over of cases) {
+      const { unmount } = render(<TlsCertificatePanel cert={CERT(over)} />);
+      for (const letter of ['A+', 'A', 'B', 'C', 'D']) expect(screen.queryByText(letter)).toBeNull();
+      expect(grade().textContent).toMatch(/not assessed/i);
+      expect(grade().className).not.toMatch(/signal-strong|risk-|amber/);
+      unmount();
+    }
+  });
+
   test('a scan that raised nothing at all is not the same as a clean one', () => {
     /*
       `isClean` requires a single explicit OK finding. An empty list means the
