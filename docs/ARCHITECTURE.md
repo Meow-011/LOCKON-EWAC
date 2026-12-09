@@ -29,7 +29,7 @@ LOCKON utilizes a **"Decoupled Triple-Stack Architecture"**:
 ┌─────────────────────────┴──────────────────────────────┐
 │  Engine (Python 3.13 - PyInstaller .exe)               │
 │  ├─ scanner/wifi.py     → PyWiFi + EMA + Trend Detect  │
-│  ├─ scanner/oui.py      → Scapy Manufdb (35k+ mfg)     │
+│  ├─ scanner/oui.py      → Scapy Manufdb (50k+ mfg)     │
 │  ├─ scanner/lan.py      → LAN Recon (ARP, Ports, TTL)  │
 │  ├─ scanner/smb_enum.py → NTLMSSP & EternalBlue checks │
 │  ├─ scanner/ssl_check.py→ TLS Certificate Deep Scan    │
@@ -141,7 +141,7 @@ LOCKON-EWAC/
 │   ├── scanner/
 │   │   ├── wifi.py               # 802.11 WiFi scanning (PyWiFi + EMA)
 │   │   ├── wlan_join.py          # Joins a network to audit under a temporary LOCKON-AUDIT- profile
-│   │   ├── oui.py                # OUI Vendor Lookup (35k+ manufacturers)
+│   │   ├── oui.py                # OUI Vendor Lookup (50k+ manufacturers)
 │   │   ├── lan.py                # LAN sweep: run_scan, scan_host, what was and was not asked
 │   │   ├── lan_discovery.py      #   UDP sweep, ARP read, alive filter, SSDP/NetBIOS/mDNS
 │   │   ├── lan_host.py           #   addresses, MAC + vendor, TTL, the OS guess
@@ -318,8 +318,8 @@ them. See [§4d of the location methods encyclopedia](AP_LOCATION_METHODS.md).
 | **Engine** | [Python](https://python.org/) (PyInstaller sidecar) | 3.13 |
 | **Machine Learning**| [scikit-learn](https://scikit-learn.org/) + [numpy](https://numpy.org/) + [scipy](https://scipy.org/) | `>=1.3.0` / `>=1.24.0` / `>=1.10.0` (see `engine/requirements.txt`) |
 | **WiFi** | [PyWiFi](https://github.com/awkman/pywifi) | v1.1 |
-| **Packets** | [Scapy](https://scapy.net/) | v2.5 |
+| **Packets** | [Scapy](https://scapy.net/) | v2.8 |
 | **GPS** | [PyNMEA2](https://github.com/Knio/pynmea2) + [PySerial](https://github.com/pyserial/pyserial) | v1.19 / v3.5 |
-| **SSH** | [Paramiko](https://www.paramiko.org/) | v3.0 |
+| **SSH** | [Paramiko](https://www.paramiko.org/) | v5.1 |
 | **Database** | SQLite (via [Tauri SQL Plugin](https://v2.tauri.app/plugin/sql/)) | WAL mode |
 | **TypeScript** | [TypeScript](https://www.typescriptlang.org/) | v7.0 |

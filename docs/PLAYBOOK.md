@@ -33,7 +33,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
 4. **WiFi Signal Processing (`engine/scanner/ap_track.py`)**:
    - **EMA Smoothing**: Raw RSSI values are smoothed using Exponential Moving Average (`EMA_ALPHA = 0.6`) to reduce jitter from Windows WiFi cache.
    - **Trend Detection**: An AP's first sighting is `NEW`; after that it is classified as `RISING`, `FALLING`, `STABLE`, or `PEAK` based on consecutive EMA deltas.
-   - **OUI Vendor Lookup** (`engine/scanner/oui.py`): The BSSID is matched against Scapy's built-in `manufdb`, providing offline lookup for over 35,000+ IEEE MAC manufacturer assignments. Capable of detecting Randomized MACs.
+   - **OUI Vendor Lookup** (`engine/scanner/oui.py`): The BSSID is matched against Scapy's built-in `manufdb`, providing offline lookup for over 50,000 MAC manufacturer prefixes. Capable of detecting Randomized MACs.
    - **Timestamps**: `first_seen` and `last_seen` ISO timestamps are tracked per AP.
 5. **Data Pipeline**:
    - WiFi results (BSSID, SSID, RSSI, Encryption, Vendor, Trend, Timestamps) and validated GPS coordinates are merged in `engine/ipc/survey.py` (`_publish_aps`).

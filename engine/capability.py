@@ -2,8 +2,8 @@
 
 Why this exists.
 
-The capture-based modules (passive LAN discovery, the WPS beacon scan, VLAN
-detection) need Npcap, and the WPS scan needs an adapter that can enter monitor
+The capture-based modules (passive LAN discovery and the WPS beacon scan)
+need Npcap, and the WPS scan needs an adapter that can enter monitor
 mode. "Can I import scapy" succeeds on a machine with no Npcap at all, so it is
 not a precondition worth anything.
 

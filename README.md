@@ -54,7 +54,7 @@ against a simulated survey.
 - **WPS Detection:** a 12-second capture, started with **Scan WPS** in the top bar, that reads WPS state, lock and version from 802.11 beacon tags. It needs a monitor-mode adapter; without one the scan reports inconclusive rather than "no WPS found".
 - **Tactical Map Replay:** MapLibre-GL integration that tracks NMEA GPS signals and visualizes network density overlays along your driving route.
 - **AP Location Estimators** (`src/lib/localization.ts`, regression-tested against simulated ground truth — see *Localization Accuracy* below):
-  - **Likelihood Grid** *(default)* — grid search for the position that best explains every reading, so it can place a transmitter **off** the surveyed path. Most accurate of the three on every route measured, and the only one that still works from a single straight pass. Reports an error radius in metres and flags a mirrored candidate when the route cannot rule one out.
+  - **Likelihood Grid** *(default)* — grid search for the position that best explains every reading, so it can place a transmitter **off** the surveyed path. Most accurate of the three on most simulated routes, and the only one that still works from a single straight pass. Reports an error radius in metres and flags a mirrored candidate when the route cannot rule one out.
   - **Track Position** — signal-weighted average of the sighting positions. A convex combination of points you drove through, so it **cannot leave the path that was driven**. Fast; a sanity baseline, not a transmitter fix.
   - **Multilateration** — least-squares fit of modelled ranges, solved to convergence. Can leave the path, but needs more sightings and a route with real shape before it beats the grid.
   - **None of the three runs without a baseline.** Below `MIN_ALONG_TRACK_M` (25 m of travel) `estimateLocation` refuses *before* dispatching to any method and returns a position marked unresolved, because no search can recover a position the geometry does not contain. Until v1.0.0 the estimators ran anyway, and the result was not merely imprecise but unstable — a few dB of fading moved it tens of metres, so access points visibly crawled around the map. A stationary survey now groups them into one counted marker per place the operator stood, and says to drive past them. **SPREAD** (beside MAP FILTER) fans each group out into dashed dots, one per radio, on rings measured in screen pixels rather than metres — so each can be clicked for its details without the ring being read as positions.
@@ -224,7 +224,7 @@ what it says.
 
 #### Route geometry decides what is possible
 
-With every sighting on one straight line the likelihood is symmetric about that line, so **which side the transmitter is on cannot be determined**. Measured over five noise seeds per route:
+With every sighting on one straight line the likelihood is symmetric about that line, so **which side the transmitter is on cannot be determined**. Measured in simulation, not in the field, over five noise seeds per route:
 
 | route | median error | wrong side |
 |---|---|---|
@@ -248,7 +248,7 @@ Same harness, median absolute error over five noise seeds:
 | one turn (L-shape) | **15 m** | 23 m | 43 m | 43 m |
 | loop around the block | **16 m** | 19 m | 20 m | 64 m |
 
-The grid wins or ties on every route, which is why it is the default. It used
+The grid is best on four of the five routes and a metre behind on the fifth, which is why it is the default. It used
 not to be: a fresh install defaulted to Track Position — the method whose own
 description says it cannot leave the surveyed path and is "a sanity baseline,
 not a transmitter fix" — so an operator who never opened Settings got exactly

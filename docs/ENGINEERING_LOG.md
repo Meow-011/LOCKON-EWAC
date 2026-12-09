@@ -894,10 +894,12 @@ two of them common.
 
 ### Known gaps, stated plainly
 
-- **The interactive install and uninstall have not been clicked through.** Both
-  silent paths have run on a real machine (see *Closing the gaps the tests could
-  not reach*); the wizard pages and the uninstall prompt that offers to delete
-  the data directories were not exercised, and nor was the per-user install.
+- **Most of the interactive install and uninstall has not been clicked through.**
+  Both silent paths have run on a real machine (see *Closing the gaps the tests
+  could not reach*). The interactive uninstall has run once, in December 2026,
+  answered Yes: it deleted all three data directories as designed, the database
+  included. The wizard pages, the No answer and the per-user install have not
+  been exercised.
 - **The PDF prints Latin and Thai, and nothing else.** A Thai target name or
   SSID is drawn in the bundled Sarabun (see *Thai in the report*); Cyrillic,
   CJK, Arabic and accented Latin still print as "?", one per character, because
