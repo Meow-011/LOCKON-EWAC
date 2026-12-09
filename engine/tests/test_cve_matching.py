@@ -743,6 +743,26 @@ def test_an_exact_service_key_does_not_hide_the_others_that_match():
         assert "CVE-TEST-0008" in _ids(lookup_cves("Microsoft-IIS", "8.0"))
 
 
+def test_a_kibana_advisory_is_not_filed_against_elasticsearch():
+    with seed_only():
+        assert "CVE-2018-17246" not in _ids(lookup_cves("Elasticsearch", "6.4.2"))
+
+
+def test_a_distribution_packaging_flaw_is_inferred_not_asserted():
+    """CVE-2022-0543 exists only in Debian/Ubuntu's Redis packages, and Redis
+    INFO names no distribution, so a version match cannot establish it."""
+    with seed_only():
+        hit = next(c for c in lookup_cves("Redis", "5.0.7") if c["cve"] == "CVE-2022-0543")
+        assert hit["inferred"] is True, hit
+        assert "Debian" in hit["description"] and "Ubuntu" in hit["description"], hit
+        assert hit.get("basis"), hit
+        # A distro banner adds the backport caveat without losing that reason.
+        tagged = next(c for c in lookup_cves("Redis", "5.0.7", banner="redis 5.0.7 (Debian)")
+                      if c["cve"] == "CVE-2022-0543")
+        assert "packaging could not be established" in tagged["basis"], tagged["basis"]
+        assert "backport" in tagged["basis"], tagged["basis"]
+
+
 def test_no_finding_carries_exploit_instructions():
     """An audit report states the flaw and its risk, not how to use it.
 

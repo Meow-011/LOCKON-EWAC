@@ -101,9 +101,6 @@ CVE_MATRIX = {
         "1.4": [
             {"cve": "CVE-2015-1427", "severity": "CRITICAL", "fixed_in": "1.4.3", "description": "Elasticsearch Groovy scripting engine sandbox bypass (RCE)."}
         ],
-        "6.4": [
-            {"cve": "CVE-2018-17246", "severity": "HIGH", "description": "Kibana Local File Inclusion via Timelion/Console plugins."}
-        ],
     },
     "jenkins": {
         "2.0": [
@@ -127,8 +124,12 @@ CVE_MATRIX = {
         ],
     },
     "redis": {
+        # A Debian/Ubuntu packaging flaw, not an upstream one, and Redis INFO
+        # names no distribution. So it is inferred (SUSPECTED), never asserted.
         "5.0": [
-            {"cve": "CVE-2022-0543", "severity": "CRITICAL", "description": "Redis Lua sandbox escape allowing arbitrary command execution."}
+            {"cve": "CVE-2022-0543", "severity": "CRITICAL", "inferred": True,
+             "description": "Redis Lua sandbox escape allowing arbitrary command execution. Applies only to Redis as packaged by Debian and Ubuntu, whose builds load the system Lua library; upstream Redis is not affected.",
+             "basis": "Redis does not report who packaged it, so whether this is a Debian or Ubuntu build cannot be read. The flaw exists only in those distributions' packages: the version matched, the packaging could not be established."}
         ],
     },
 }
@@ -450,12 +451,15 @@ def distro_packager(text):
 def _qualify_distro_build(cve_entry, packager, service_name, service_version):
     cve_entry["inferred"] = True
     cve_entry["possibly_backported"] = True
-    cve_entry["basis"] = (
+    backport = (
         f"The banner reports {service_name} {service_version} as packaged by {packager}. "
         f"{packager} backports security fixes without changing the upstream version, so "
         "this build may already carry the fix: the version matched, the patch level "
         "could not be read."
     )
+    # A seed entry that is already an inference keeps its own reason too.
+    prior = cve_entry.get("basis")
+    cve_entry["basis"] = f"{prior} {backport}" if prior else backport
 
 
 def _service_keys(matrix, svc):
