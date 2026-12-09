@@ -17,18 +17,10 @@ import { useEffect, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 
 import { MAP_DEFAULT_CENTER, MAP_STYLES, isRemoteMapStyle } from '../../lib/constants';
-import { escapeHtml, HIDDEN_SSID_LABEL } from '../../lib/html';
 import { coordinatePair, finiteNumber } from '../../lib/numbers';
-import { signalTextClass } from '../../lib/signalStyle';
 import { assessAccessPoint } from '../../lib/riskEngine';
 import { isHighRiskAp, toApInput, worstOf } from '../../lib/apRisk';
-import {
-  apMirror,
-  formatCoord,
-  formatErrorRadius,
-  formatMetres,
-  isMirrorAmbiguous,
-} from '../../lib/position';
+import { apMirror, isMirrorAmbiguous } from '../../lib/position';
 import { uncertaintyFeatures } from '../../lib/mapUncertainty';
 import { apsOf, isWirelessReport } from '../../lib/report/archive';
 import {
@@ -38,6 +30,8 @@ import {
   addTerrain,
   addTrackLayers,
 } from '../../lib/map/surveyLayers';
+import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap, type BasemapFallback } from '../../lib/map/basemapFallback';
+import { apPopupFacts, apPopupHtml, mirrorPopupHtml } from '../../lib/map/popups';
 import { useEngineStore } from '../../stores/engineStore';
 import type { Report as IntelReport } from '../../stores/reportStore';
 
@@ -74,7 +68,8 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
    * The panel says so, because an operator screenshotting an empty-looking map
    * for a report has to be able to tell "no networks here" from "no basemap".
    */
-  const [basemapDegraded, setBasemapDegraded] = useState(false);
+  const [basemapFault, setBasemapFault] = useState<string | null>(null);
+  const basemapDegraded = basemapFault !== null;
   const degradedRef = useRef(false);
   /**
    * How many markers on this map have a second, equally good candidate position.
@@ -97,11 +92,22 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
     }
 
     degradedRef.current = false;
-    setBasemapDegraded(false);
+    setBasemapFault(null);
+
+    // The same start and the same fallback as the dashboard map: see
+    // basemapFallback.ts. This used to drop to the grid for good on any error,
+    // one failed terrain tile included, and never used an installed archive.
+    const addProtocol = (name: string, handler: any) => maplibregl.addProtocol(name, handler as any);
+    prefetchOfflineBasemap(addProtocol);
+    const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+    const startOffline = isRemoteMapStyle(mapStyle) && !online;
+    const initial = initialBasemap(MAP_STYLES[mapStyle], startOffline);
+    degradedRef.current = startOffline;
+    setBasemapFault(initial.fault);
 
     const map = new maplibregl.Map({
       container: mapContainer.current,
-      style: MAP_STYLES[mapStyle] as any,
+      style: initial.style as any,
       center: MAP_DEFAULT_CENTER,
       zoom: 15,
       attributionControl: false,
@@ -218,7 +224,7 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
       // 3D terrain, skipped once the basemap has degraded: the terrain tiles are
       // remote too, so requesting them when the network is already known to be
       // unavailable only produces more failed requests.
-      if (enable3DBuildings && !degradedRef.current) addTerrain(map);
+      if (enable3DBuildings && !fallback.isActive()) addTerrain(map);
 
       if (enableHeatmap) addHeatmapLayer(map, 'ap-uncertainty-fill');
 
@@ -235,43 +241,7 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
           coords[0] += e.lngLat.lng > coords[0] ? 360 : -360;
         }
 
-        const isHighRisk = props.isHighRisk;
-        const content = `
-          <div class="px-2 py-1 min-w-[150px]">
-            <div class="text-[11px] font-tactical tracking-wider ${isHighRisk ? 'text-risk-critical' : 'text-risk-low'} mb-1">${escapeHtml(props.ssid || HIDDEN_SSID_LABEL)}</div>
-            <div class="text-[10px] font-mono text-gray-500">${escapeHtml(props.bssid)}</div>
-            <div class="flex items-center gap-2 mt-2 pt-2 border-t border-gray-700/50">
-              <span class="text-[9px] px-1.5 py-0.5 bg-gray-800 rounded font-mono text-gray-300">${escapeHtml(props.encryption)}</span>
-              <span class="text-[9px] font-mono ${signalTextClass(props.rssi)}">${
-                props.rssi === undefined || props.rssi === null ? 'n/r' : `${escapeHtml(props.rssi)} dBm`
-              }</span>
-              <span class="text-[9px] font-tactical ${isHighRisk ? 'text-risk-critical' : 'text-gray-400'}">${escapeHtml(props.severity ?? 'INFO')}</span>
-            </div>
-            <div class="text-[9px] font-mono text-gray-400 mt-1">${escapeHtml(props.errorRadius ?? 'no stated radius')} (95%)</div>
-            ${/*
-                 Two corrections the live map's popup already had.
-
-                 The reading printed as `${escapeHtml(props.rssi)} dBm`, and
-                 `escapeHtml` maps null to the empty string -- so an access point
-                 with no reading showed " dBm", a blank where a measurement goes.
-                 It is `n/r` above now, as everywhere else in this project.
-
-                 And the ambiguity said how many candidates there were without
-                 saying how far apart they are, which is the number that tells a
-                 reader what the ambiguity actually costs.
-               */ ''}
-            ${props.ambiguous === true || props.ambiguous === 'true'
-            ? `<div class="text-[9px] font-tactical text-amber-300 mt-1">AMBIGUOUS - 1 of 2 candidates${
-              typeof props.mirrorDistanceM === 'number'
-                ? `, ${escapeHtml(formatMetres(props.mirrorDistanceM))} apart`
-                : ''
-            }</div>`
-            : ''}
-            <div class="text-[8px] font-mono text-gray-500 mt-1">estimated position, not a surveyed one</div>
-          </div>
-        `;
-
-        popupRef.current.setLngLat(coords as [number, number]).setHTML(content).addTo(map);
+        popupRef.current.setLngLat(coords as [number, number]).setHTML(apPopupHtml(props)).addTo(map);
       };
 
       const handleMouseLeave = () => {
@@ -286,22 +256,7 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
         if (!e.features || e.features.length === 0 || !popupRef.current) return;
         const props = e.features[0].properties;
         const coords = e.features[0].geometry.coordinates.slice();
-        const content = `
-          <div class="px-2 py-1 min-w-[170px]">
-            <div class="text-[11px] font-tactical tracking-wider text-amber-300 mb-1">ALTERNATIVE POSITION</div>
-            <div class="text-[10px] font-mono text-gray-300">${escapeHtml(props.ssid || HIDDEN_SSID_LABEL)}</div>
-            <div class="text-[10px] font-mono text-gray-500">${escapeHtml(props.bssid)}</div>
-            <div class="text-[9px] font-mono text-gray-400 mt-2 pt-2 border-t border-gray-700/50 leading-snug">
-              Fits the measurements as well as ${escapeHtml(
-                typeof props.primaryLat === 'number' && typeof props.primaryLon === 'number'
-                  ? formatCoord(props.primaryLat, props.primaryLon)
-                  : 'the other pin'
-              )}, about ${escapeHtml(formatMetres(props.distanceM))} away.
-              The route here was effectively straight, so which side the radio is on cannot be determined. One turn in a re-drive resolves it.
-            </div>
-          </div>
-        `;
-        popupRef.current.setLngLat(coords as [number, number]).setHTML(content).addTo(map);
+        popupRef.current.setLngLat(coords as [number, number]).setHTML(mirrorPopupHtml(props)).addTo(map);
       };
 
       if (!hoverBound) {
@@ -314,6 +269,7 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
         hoverBound = true;
       }
 
+      fallback.layersRegistered();
       // Tell the data effects to push the report back onto the new style.
       setLayersEpoch(e => e + 1);
     };
@@ -325,28 +281,26 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
     // below. Registration is idempotent, so running twice is harmless.
     map.on('styledata', registerLayers);
 
-    /**
-     * A style that never loads leaves MapLibre silent: no `load`, no layers, no
-     * markers, no message. Fall back to the bundled offline style so the access
-     * points and the GPS track still render on a plain backdrop, and say plainly
-     * that the basemap is missing.
-     */
-    map.on('error', (e: any) => {
-      console.error('[ReportMap] MapLibre error:', e?.error ?? e);
-      if (degradedRef.current) return;
-      if (!isRemoteMapStyle(mapStyle)) return;
-      degradedRef.current = true;
-      setBasemapDegraded(true);
-      try {
-        map.setStyle(MAP_STYLES.OFFLINE as any);
-      } catch (err) {
-        console.error('[ReportMap] offline style fallback failed:', err);
-      }
+    const fallback: BasemapFallback = attachBasemapFallback(map, {
+      styleName: mapStyle,
+      startOffline,
+      online,
+      sentinelSource: 'aps-data',
+      onFault: message => {
+        // A patchy basemap under intact layers is reported in the console, not
+        // on the panel: the banner below is for a basemap that is not there.
+        const replaced = fallback.isActive();
+        degradedRef.current = replaced;
+        setBasemapFault(replaced ? message : null);
+      },
+      addProtocol,
+      tag: 'ReportMap',
     });
 
     mapRef.current = map;
 
     return () => {
+      fallback.dispose();
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
@@ -418,14 +372,9 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
                 // Whether there is a reading at all, for the heatmap's filter.
                 // `rssi` is nullable and the weight expression cannot say so.
                 hasReading: finiteNumber(ap.rssi) !== null,
-                encryption: ap.encryption,
-                severity,
-                isHighRisk,
-                errorRadius: formatErrorRadius(ap.location_error_m),
+                // The popup's facts, under the names src/lib/map/popups.ts reads.
+                ...apPopupFacts(ap, !!report.simulated, severity),
                 ambiguous,
-                // So the popup can state what the ambiguity costs rather than
-                // only that there is one.
-                mirrorDistanceM: apMirror(ap)?.distanceM ?? null,
               },
               geometry: {
                 type: 'Point',
@@ -554,24 +503,13 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
       });
 
       if (popupRef.current) {
-        const isHighRisk = isHighRiskAp(ap, !!report.simulated);
-        const content = `
-          <div class="px-2 py-1 min-w-[150px]">
-            <div class="text-[11px] font-tactical tracking-wider ${isHighRisk ? 'text-risk-critical' : 'text-risk-low'} mb-1">${escapeHtml(ap.ssid || HIDDEN_SSID_LABEL)}</div>
-            <div class="text-[10px] font-mono text-gray-500">${escapeHtml(ap.bssid)}</div>
-            <div class="flex items-center gap-2 mt-2 pt-2 border-t border-gray-700/50">
-              <span class="text-[9px] px-1.5 py-0.5 bg-gray-800 rounded font-mono text-gray-300">${escapeHtml(ap.encryption)}</span>
-              <span class="text-[9px] font-mono ${signalTextClass(ap.rssi)}">${
-                ap.rssi === undefined || ap.rssi === null ? 'n/r' : `${escapeHtml(ap.rssi)} dBm`
-              }</span>
-            </div>
-            <div class="text-[9px] font-mono text-gray-400 mt-1">${formatErrorRadius(ap.location_error_m)} (95%)</div>
-            ${isMirrorAmbiguous(ap)
-            ? `<div class="text-[9px] font-tactical text-amber-300 mt-1">AMBIGUOUS - 1 of 2 candidates${apMirror(ap) ? `, ${formatMetres(apMirror(ap)!.distanceM)} apart` : ''}</div>`
-            : ''}
-          </div>
-        `;
-        popupRef.current.setLngLat([ap.longitude, ap.latitude]).setHTML(content).addTo(mapRef.current);
+        // The hover popup's builder, so focusing a row and hovering its mark say
+        // the same things, the unresolved case included.
+        const severity = worstOf(assessAccessPoint(toApInput(ap, !!report.simulated))).severity;
+        popupRef.current
+          .setLngLat([focus.lon, focus.lat])
+          .setHTML(apPopupHtml(apPopupFacts(ap, !!report.simulated, severity)))
+          .addTo(mapRef.current);
       }
     }
   }, [focusBssid, report, layersEpoch]);
@@ -585,9 +523,9 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
           map that reads as "nothing was found in this area". */}
       {basemapDegraded && (
         <div className="absolute top-3 left-3 z-20 max-w-[420px] bg-amber-400/15 border border-amber-400/50 rounded px-3 py-2 backdrop-blur-sm">
-          <div className="text-[10px] font-tactical tracking-widest text-amber-300 mb-0.5">BASEMAP UNAVAILABLE - OFFLINE GRID</div>
+          <div className="text-[10px] font-tactical tracking-widest text-amber-300 mb-0.5">BASEMAP OFFLINE</div>
           <div className="text-[10px] font-mono text-amber-200/90 leading-snug">
-            The map tiles could not be fetched, so a plain offline backdrop is shown. The access point markers and the GPS track below are complete and unaffected. Do not read the missing streets as missing coverage, and do not use this view as a coverage screenshot.
+            {basemapFault} The online map tiles could not be fetched. The access point markers and the GPS track below are complete and unaffected. Do not read missing streets as missing coverage, and do not use this view as a coverage screenshot.
           </div>
         </div>
       )}

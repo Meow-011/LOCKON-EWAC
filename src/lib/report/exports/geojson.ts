@@ -12,7 +12,7 @@
  */
 import { describeLocalizationMethodology } from '../../localization';
 import { describeMethodology } from '../../riskEngine';
-import { apMirror, isMirrorAmbiguous, positionCaveats } from '../../position';
+import { apMirror, isMirrorAmbiguous, isUnresolved, positionCaveats } from '../../position';
 import { wpsLabel } from '../../apRisk';
 import { finiteNumber } from '../../numbers';
 import { exportTime, positionedRows } from './apRows';
@@ -30,6 +30,7 @@ export function buildGeoJson(report: IntelReport): Record<string, unknown> | nul
       .map(({ ap, findings, worst, verdict }) => {
         const mirror = apMirror(ap);
         const ambiguous = isMirrorAmbiguous(ap);
+        const unresolved = isUnresolved(ap);
         return {
         type: 'Feature' as const,
         geometry: { type: 'Point' as const, coordinates: [Number(ap.longitude), Number(ap.latitude)] },
@@ -49,6 +50,7 @@ export function buildGeoJson(report: IntelReport): Record<string, unknown> | nul
           risk_score: findings.length ? Math.max(...findings.map(f => f.risk_score)) : 0,
           findings: findings.map(f => ({ title: f.title, severity: f.severity, confidence: f.confidence, rationale: f.rationale })),
           location_method: ap.location_method ?? null,
+          location_resolved: !unresolved,
           location_confidence: ap.location_confidence ?? null,
           location_confidence_note: 'A display figure derived from location_error_m. It is not a probability.',
           location_error_m: finiteNumber(ap.location_error_m),
@@ -61,7 +63,9 @@ export function buildGeoJson(report: IntelReport): Record<string, unknown> | nul
           mirror_longitude: mirror ? mirror.lon : null,
           mirror_distance_m: mirror ? mirror.distanceM : null,
           position_notes: positionCaveats(ap),
-          position_caveat: ambiguous
+          position_caveat: unresolved
+            ? 'NO POSITION DERIVED. The receiver did not move far enough past this access point for any estimator to place it; the point is where the sightings were taken, not where the radio is. Only location_error_m is a claim.'
+            : ambiguous
             ? 'TWO EQUALLY GOOD POSITIONS. The survey route past this access point was effectively straight, so the measurements fit a position on either side of it equally well; mirror_latitude/mirror_longitude hold the alternative. Which side is correct cannot be determined from this data. Re-driving with at least one turn in the route resolves it.'
             : 'Estimated from received-signal observations along the surveyed route; not a surveyed location.',
           first_seen: exportTime(ap.first_seen),

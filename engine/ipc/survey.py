@@ -338,11 +338,10 @@ class SurveyMixin:
         # the ceiling is 160,000. 10,000 would have been a hundred million.
         grid_res = self._bounded_int(data.get("grid_resolution"), 100, 10, 400)
 
-        if not bssid or not measurements:
+        if not bssid or not measurements or not isinstance(measurements, list):
             self.emit("gpr_error", {"message": "Missing BSSID or measurements"})
             return
 
-        import threading
         def run():
             from scanner.gpr_engine import calculate_gpr_location
             try:
@@ -356,7 +355,36 @@ class SurveyMixin:
             except Exception as e:
                 self.emit("gpr_error", {"bssid": bssid, "message": str(e)})
 
-        threading.Thread(target=run, daemon=True).start()
+        self._gpr_jobs().put(run)
+
+    _gpr_jobs_lock = threading.Lock()
+
+    def _gpr_jobs(self):
+        """
+        The queue of GPR fits, worked through one at a time by a single thread.
+
+        Each request had a thread of its own, and the UI asks for up to twenty
+        APs at once: twenty fits, each cubic in its readings and using every
+        core numpy has, fighting each other and the survey loops for the CPU.
+        One after another they finish sooner in total, and the survey keeps
+        its share of the machine.
+        """
+        with self._gpr_jobs_lock:
+            jobs = getattr(self, "_gpr_queue", None)
+            if jobs is None:
+                import queue
+                jobs = self._gpr_queue = queue.Queue()
+
+                def work():
+                    while True:
+                        job = jobs.get()
+                        try:
+                            job()  # reports its own errors
+                        except Exception:
+                            logger.exception("GPR job failed")
+
+                threading.Thread(target=work, daemon=True, name="gpr").start()
+            return jobs
 
     def _handle_scan_wps(self, data):
         """Scan nearby beacons for WPS Information Elements."""

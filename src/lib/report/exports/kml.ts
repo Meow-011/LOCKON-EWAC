@@ -15,7 +15,7 @@
  * out, and a document that draws only one of the two is asserting a coin flip.
  */
 import { xmlEscape } from '../archive';
-import { apMirror, formatCoord, formatErrorRadius, formatMetres, isMirrorAmbiguous, locationMethodLabel, positionCaveats } from '../../position';
+import { apMirror, formatCoord, formatErrorRadius, formatMetres, isMirrorAmbiguous, isUnresolved, locationMethodLabel, positionCaveats } from '../../position';
 import { formatLocationConfidence } from '../../position';
 import { wpsLabel } from '../../apRisk';
 import { type Severity } from '../../riskEngine';
@@ -102,7 +102,9 @@ export function buildKml(report: IntelReport): string | null {
         ...(finiteNumber(ap.location_mode_error_m) !== null
           ? [`Spread about this position alone: ${formatMetres(ap.location_mode_error_m)}`]
           : []),
-        ambiguous
+        isUnresolved(ap)
+          ? 'NO POSITION DERIVED: the receiver did not move far enough past this access point to place it. This pin marks where the sightings were taken, not the radio.'
+          : ambiguous
           ? `POSITION IS ONE OF TWO CANDIDATES: ${mirror
             ? `the other is ${formatCoord(mirror.lat, mirror.lon)}, about ${formatMetres(mirror.distanceM)} away, carried in this file as a separate placemark named "[CANDIDATE B OF 2 - MIRROR]"`
             : 'the other candidate was not recorded'}. The route was effectively straight, so which side of it the radio sits on cannot be determined.`

@@ -2,6 +2,7 @@ import { getDb, reclaimFreePages, executeTransaction } from './database';
 import type { Mission, AccessPoint } from '../types/models';
 import { estimateLocation, mergeObservation, type Observation } from './localization';
 import { isHighRiskAp } from './apRisk';
+import { estimateFields } from './estimateFields';
 
 /**
  * Create a mission.
@@ -553,28 +554,15 @@ export async function getMissionData(missionId: string, locationMethod: 'bayesia
 
       // Refine the location, and keep everything the estimate says about how
       // much it is worth. Storing only the point is what let a coin-flip
-      // position be presented as a fact.
+      // position be presented as a fact. `location_resolved` in particular:
+      // without it the report redraws an unresolved position as a resolved one.
       const estimate = estimateLocation(history, locationMethod);
       ap.latitude = estimate.lat;
       ap.longitude = estimate.lon;
-      ap.location_method = estimate.method;
-      // Carried into the archive, not just held in the live store. Without it
-      // the report redraws an unresolved position as a resolved one: the notes
-      // still say the receiver never moved, but every structured consumer --
-      // the survey map, the position-quality table -- sees a coordinate like
-      // any other. A caveat that only exists in prose is one a figure can
-      // contradict.
-      ap.location_resolved = estimate.resolved !== false;
-      ap.location_confidence = estimate.confidence;
-      ap.location_error_m = estimate.errorRadiusM;
-      ap.location_mode_error_m = estimate.modeRadiusM ?? null;
-      ap.location_mirror_lat = estimate.mirrorCandidate?.lat ?? null;
-      ap.location_mirror_lon = estimate.mirrorCandidate?.lon ?? null;
-      ap.location_mirror_distance_m = estimate.mirrorDistanceM ?? null;
-      ap.geometry_cross_track_m = estimate.geometry.crossTrackM;
-      ap.geometry_along_track_m = estimate.geometry.alongTrackM;
-      ap.geometry_ambiguous = estimate.geometry.mirrorAmbiguous ? 1 : 0;
-      ap.location_notes = JSON.stringify(estimate.notes);
+      // Every field the estimate fills, from the one list the live store uses
+      // too (see estimateFields). This kept its own list, and so did the store,
+      // and the two disagreed about what a survey's report contained.
+      Object.assign(ap, estimateFields(estimate));
     }
   }
 

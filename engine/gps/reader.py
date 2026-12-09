@@ -160,6 +160,7 @@ class GPSReader:
                         "position_from": "GGA",
                         "timestamp": datetime.now().isoformat()
                     })
+                    self._note_fix_clock()
                     return True
             elif line.startswith('$GPRMC') or line.startswith('$GNRMC'):
                 msg = pynmea2.parse(line)
@@ -199,11 +200,26 @@ class GPSReader:
                         "position_from": "RMC",
                         "timestamp": datetime.now().isoformat()
                     })
+                    self._note_fix_clock()
                     return True
         except Exception as e:
             logger.debug("GPS line could not be parsed: %s", e)
 
         return False
+
+    def _note_fix_clock(self):
+        """
+        Record, beside the fix, when it arrived on the monotonic clock.
+
+        Staleness is measured on that clock. The fix's `timestamp` is wall-clock
+        time, which Windows steps when it syncs: stepped back, a dead receiver's
+        last fix had a negative age, clamped to zero, and looked current until
+        the wall clock caught up again. The timestamp stays for display and the
+        record. Kept outside the fix dict, which is emitted to the UI as is, and
+        paired with the timestamp so it is only ever used for that fix.
+        """
+        fix = self.last_fix or {}
+        self._fix_clock = (fix.get("timestamp"), time.monotonic())
 
     def get_position(self) -> dict | None:
         """
@@ -253,6 +269,11 @@ class GPSReader:
         raw = fix.get("timestamp")
         if not raw:
             return float("inf")
+        clock = getattr(self, "_fix_clock", None)
+        if clock and clock[0] == raw:
+            return max(0.0, time.monotonic() - clock[1])
+        # A fix that did not come through `update()` (planted, or restored):
+        # only its wall-clock timestamp says how old it is.
         try:
             stamped = datetime.fromisoformat(str(raw))
         except (TypeError, ValueError):

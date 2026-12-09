@@ -6,6 +6,7 @@ Part of `LANScanner` (`scanner/lan.py`), split out by subject.
 """
 import re
 import socket
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from scanner.cve_db import lookup_cves
@@ -80,29 +81,52 @@ def _mysql_server_version(data):
     return version or None
 
 
-def _recv_all(sock, limit=8192):
-    """Read until the peer closes, `limit` bytes, or the socket's timeout."""
+#: The longest one banner read may take overall, in seconds. The socket timeout
+#: bounds each receive, not the read: a service trickling a byte every couple of
+#: seconds held a worker for as many receives as the limit allowed.
+RECV_DEADLINE_S = 5.0
+
+
+def _recv_before(sock, n, deadline):
+    """
+    One `recv(n)`, waiting no later than `deadline` (monotonic). b"" when the
+    deadline has passed, the peer closed, or the receive timed out or failed.
+    """
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return b""
+    previous = sock.gettimeout()
+    try:
+        sock.settimeout(remaining if previous is None else min(previous, remaining))
+        return sock.recv(n)
+    except (socket.timeout, OSError):
+        return b""
+    finally:
+        try:
+            sock.settimeout(previous)
+        except OSError:
+            pass
+
+
+def _recv_all(sock, limit=8192, deadline_s=RECV_DEADLINE_S):
+    """Read until the peer closes, `limit` bytes, a receive times out, or `deadline_s` passes."""
+    deadline = time.monotonic() + deadline_s
     data = b""
     while len(data) < limit:
-        try:
-            chunk = sock.recv(limit - len(data))
-        except (socket.timeout, OSError):
-            break
+        chunk = _recv_before(sock, limit - len(data), deadline)
         if not chunk:
             break
         data += chunk
     return data
 
 
-def _redis_version_line(sock):
+def _redis_version_line(sock, deadline_s=RECV_DEADLINE_S):
     """`redis_version:x.y.z` from one `INFO server`, or "" if Redis would not say."""
     sock.sendall(b"INFO server\r\n")
+    deadline = time.monotonic() + deadline_s
     data = b""
     while b"redis_version:" not in data or not data.endswith(b"\r\n"):
-        try:
-            chunk = sock.recv(2048)
-        except (socket.timeout, OSError):
-            break
+        chunk = _recv_before(sock, 2048, deadline)
         if not chunk:
             break
         data += chunk

@@ -1,0 +1,149 @@
+"""A service that answers one byte at a time cannot hold a worker indefinitely.
+
+    python engine/tests/test_read_deadlines.py
+
+Why this exists.
+
+The banner reads (`lan_probe._recv_all`, the Redis INFO read) and the web
+exposure body read were bounded per receive by the socket timeout, and in bytes,
+but not in total time. A server sending one byte every two seconds -- inside
+every per-receive timeout -- held the worker for 8,192 receives: over four hours,
+for one port of one host.
+
+Each read now has an overall deadline. These run a trickling server on
+127.0.0.1 and check the read gives up on time with what it had.
+"""
+import os
+import socket
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from scanner import lan_probe, web_exposure  # noqa: E402
+
+
+def _trickle_server(prefix=b"", interval=0.2, total=4000):
+    """Accept one connection, send `prefix`, then one byte per `interval`. Returns (port, stop)."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(5)
+    stopped = threading.Event()
+
+    def serve():
+        try:
+            conn, _ = listener.accept()
+        except OSError:
+            return
+        try:
+            conn.settimeout(1)
+            try:
+                conn.recv(4096)     # whatever request was sent, if any
+            except OSError:
+                pass
+            conn.sendall(prefix)
+            for _ in range(total):
+                if stopped.wait(interval):
+                    break
+                conn.sendall(b"x")
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+
+    def stop():
+        stopped.set()
+        listener.close()
+
+    return listener.getsockname()[1], stop
+
+
+def _connected(port, timeout=1.0):
+    s = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    s.sendall(b"hello\r\n")
+    return s
+
+
+def test_a_trickled_banner_read_stops_at_its_deadline():
+    port, stop = _trickle_server()
+    s = _connected(port)
+    try:
+        started = time.monotonic()
+        data = lan_probe._recv_all(s, deadline_s=1.0)
+        took = time.monotonic() - started
+    finally:
+        s.close()
+        stop()
+    assert took < 2.5, f"read for {took:.1f}s against a 1s deadline"
+    assert 0 < len(data) < 50, data   # what had arrived, not nothing
+
+
+def test_a_trickled_redis_reply_stops_at_its_deadline():
+    port, stop = _trickle_server()
+    s = _connected(port)
+    try:
+        started = time.monotonic()
+        line = lan_probe._redis_version_line(s, deadline_s=1.0)
+        took = time.monotonic() - started
+    finally:
+        s.close()
+        stop()
+    assert took < 2.5, f"read for {took:.1f}s against a 1s deadline"
+    assert line == ""
+
+
+def test_the_socket_timeout_is_left_as_it_was():
+    port, stop = _trickle_server()
+    s = _connected(port, timeout=0.7)
+    try:
+        lan_probe._recv_all(s, deadline_s=0.3)
+        assert s.gettimeout() == 0.7, s.gettimeout()
+    finally:
+        s.close()
+        stop()
+
+
+def test_a_trickled_web_body_stops_at_its_deadline():
+    head = (b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+            b"Content-Length: 4000\r\n\r\n")
+    port, stop = _trickle_server(prefix=head)
+    try:
+        started = time.monotonic()
+        with web_exposure._open(f"http://127.0.0.1:{port}/", 1, None) as response:
+            body = web_exposure._read_body(response, deadline_s=1.0)
+        took = time.monotonic() - started
+    finally:
+        stop()
+    assert took < 2.5, f"read for {took:.1f}s against a 1s deadline"
+    assert 0 < len(body) < 50, body
+
+
+def test_the_default_deadlines_are_seconds_not_hours():
+    assert 0 < lan_probe.RECV_DEADLINE_S <= 10
+    assert 0 < web_exposure.READ_DEADLINE_S <= 10
+
+
+def _main():
+    tests = [(n, f) for n, f in sorted(globals().items())
+             if n.startswith("test_") and callable(f)]
+    failed = []
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"  PASS  {name}")
+        except AssertionError as e:
+            failed.append(name)
+            print(f"  FAIL  {name}: {e or 'assertion failed'}")
+        except Exception as e:
+            failed.append(name)
+            print(f"  ERROR {name}: {type(e).__name__}: {e}")
+    print(f"\n{len(tests) - len(failed)}/{len(tests)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main())

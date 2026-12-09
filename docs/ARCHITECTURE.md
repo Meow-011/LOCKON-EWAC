@@ -107,7 +107,9 @@ LOCKON-EWAC/
 │       ├── basemapStyle.ts       # The offline style; names no host, which a test enforces
 │       ├── mapUncertainty.ts     # The radius and the second candidate, on the live map too
 │       ├── map/
-│       │   └── surveyLayers.ts   # The layers both maps draw, defined once
+│       │   ├── surveyLayers.ts   # The layers both maps draw, defined once
+│       │   ├── basemapFallback.ts # What both maps do when the basemap does not arrive
+│       │   └── popups.ts         # The access point popups both maps open
 │       ├── position.ts           # A position, what it is worth, and how to draw it
 │       ├── apRisk.ts             # Between a stored record and the one risk rule set
 │       └── report/
@@ -156,11 +158,12 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop, GPR, WPS
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 34 files, 690 tests; no third-party packages needed
+│   ├── tests/                    # 37 files, 740 tests; no third-party packages needed
 │   ├── capability.py             # What this hardware can actually do
 │   ├── cve_feed.py               # CVE snapshot: CPE-matched NVD pull, merged over the seed
 │   ├── build_stamp.py            # Which build this is: git describe, build time, dependency versions
 │   ├── logging_setup.py          # File logging; stdout stays the IPC channel
+│   ├── runctl.py                 # One stop signal per run, so a restart cannot revive the last one
 │   ├── winsys.py                 # Windows tools by their System32 path, never by bare name
 │   ├── requirements.txt          # Direct dependencies
 │   ├── requirements.lock.txt     # The exact versions a release is built from, with hashes
@@ -176,10 +179,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (20), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 27 frontend suites (686 tests)
+├── tests/                        # 27 frontend suites (701 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 24 files, 262 tests: vitest + jsdom against real components
+│   └── components/               # 24 files, 270 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

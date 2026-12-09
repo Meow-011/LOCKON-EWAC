@@ -249,6 +249,95 @@ def test_a_sweep_carries_the_default_credential_opt_in():
     assert kwargs["check_default_credentials"] is True, kwargs
 
 
+def test_a_sweep_carries_the_callers_session_id():
+    # The UI drops events whose session_id is not the sweep it is showing, so
+    # the engine has to know it to echo it.
+    h = make_handler()
+    h.handle({"cmd": "start_intrusion", "data": {
+        "subnets": ["10.0.0.0/24"], "scan_mode": "QUICK", "session_id": "sess-42",
+    }})
+    _args, kwargs = h.lan.last("start")
+    assert kwargs["session_id"] == "sess-42", kwargs
+
+
+def test_a_session_id_that_is_not_an_id_is_none():
+    for value in ({"a": 1}, [1], True, 1.5):
+        h = make_handler()
+        h.handle({"cmd": "start_intrusion", "data": {
+            "subnets": ["10.0.0.0/24"], "session_id": value}})
+        _args, kwargs = h.lan.last("start")
+        assert kwargs["session_id"] is None, (value, kwargs)
+
+
+def test_a_sweep_with_nothing_to_sweep_aborts_under_its_session():
+    h = make_handler()
+    h.lan.get_all_subnets = lambda: []
+    h.handle({"cmd": "start_intrusion", "data": {"session_id": "sess-42"}})
+    assert [d.get("session_id") for d in events(h, "intrusion_error")] == ["sess-42"], h.emitted
+    assert [d.get("session_id") for d in events(h, "intrusion_complete")] == ["sess-42"], h.emitted
+
+
+# ── The subnets a caller asks to sweep ──────────────────────────────────────
+#
+# Swept as given, they were expanded by `IPy.IP(cidr)` into a list of every
+# address: a /8 is sixteen million strings before the first probe, an IPv6 /64
+# never finishes, and a bare string was indexed one character at a time.
+
+def _sweep_request(subnets, **extra):
+    h = make_handler()
+    h.handle({"cmd": "start_intrusion", "data": {"subnets": subnets, **extra}})
+    return h
+
+
+def test_a_wide_caller_subnet_is_narrowed_like_an_adapter():
+    h = _sweep_request(["10.20.30.40/8"])
+    _args, kwargs = h.lan.last("start")
+    assert kwargs["target_cidr"] == "10.20.28.0/22", kwargs
+    assert kwargs["narrowed_subnets"] == {"10.20.28.0/22": "10.0.0.0/8"}, kwargs
+
+
+def test_a_caller_subnet_with_host_bits_is_swept_as_its_network():
+    h = _sweep_request(["192.168.1.77/24"])
+    _args, kwargs = h.lan.last("start")
+    assert kwargs["target_cidr"] == "192.168.1.0/24", kwargs
+    assert not events(h, "intrusion_error"), h.emitted
+
+
+def test_unsweepable_subnets_are_reported_and_the_rest_swept():
+    h = _sweep_request(["fe80::/64", "10.0.0.0/24", "not a cidr", 42, "10.0.0.9/32"],
+                       session_id="s1")
+    _args, kwargs = h.lan.last("start")
+    assert kwargs["target_cidr"] == "10.0.0.0/24" and kwargs["extra_subnets"] == [], kwargs
+    [error] = events(h, "intrusion_error")
+    assert "fe80::/64" in error["message"] and "not a cidr" in error["message"], error
+    assert error["session_id"] == "s1", error
+    # The rest is still swept, so the UI must not end the sweep on this error.
+    assert error["fatal"] is False, error
+    assert not events(h, "intrusion_complete"), h.emitted
+
+
+def test_a_sweep_with_no_sweepable_subnet_aborts_cleanly():
+    for subnets in (["2001:db8::/32"], "10.0.0.0/24", {"a": "10.0.0.0/24"}, ["garbage"]):
+        h = _sweep_request(subnets, session_id="s1")
+        assert not h.lan.called("start"), (subnets, h.lan.calls)
+        assert events(h, "intrusion_error"), (subnets, h.emitted)
+        assert events(h, "intrusion_complete") == [
+            {"aborted": True, "host_count": 0, "session_id": "s1"}], (subnets, h.emitted)
+
+
+def test_the_sweep_itself_refuses_a_range_wider_than_the_cap():
+    # The last line, behind the handler: nothing reaches the address expansion
+    # wider than MAX_SWEEP_PREFIX allows.
+    from scanner.lan import _sweep_range
+    assert _sweep_range("10.0.0.0/22").len() == 1024
+    for cidr in ("10.0.0.0/8", "10.0.0.0/21", "2001:db8::/120"):
+        try:
+            _sweep_range(cidr)
+        except ValueError:
+            continue
+        raise AssertionError(f"{cidr} was accepted")
+
+
 def test_an_smb_port_outside_the_range_falls_back_to_445():
     # Optional with a sensible default, unlike the two above, so clamping is the
     # right behaviour: the caller did not name this as the target, the IP did.
@@ -297,6 +386,54 @@ def test_a_gpr_grid_cannot_be_asked_for_a_hundred_million_cells():
         gpr_engine.calculate_gpr_location = original
 
     assert seen["grid_resolution"] == 400, seen
+
+
+def test_gpr_requests_are_fitted_one_at_a_time():
+    # The UI asks for up to twenty APs at once, and each request had a thread of
+    # its own: twenty cubic-time fits fighting for the CPU together.
+    import threading
+    import time
+    import scanner.gpr_engine as gpr_engine
+
+    state = {"running": 0, "peak": 0, "threads": set()}
+    lock = threading.Lock()
+
+    def slow(measurements, grid_resolution=None, **kwargs):
+        with lock:
+            state["running"] += 1
+            state["peak"] = max(state["peak"], state["running"])
+            state["threads"].add(threading.get_ident())
+        time.sleep(0.05)
+        with lock:
+            state["running"] -= 1
+        return {"peak_rssi": -60.0, "lat": 13.1, "lon": 100.1}
+
+    original = gpr_engine.calculate_gpr_location
+    gpr_engine.calculate_gpr_location = slow
+    try:
+        h = make_handler()
+        for i in range(6):
+            h.handle({"cmd": "run_gpr", "data": {
+                "bssid": f"AA:BB:CC:DD:EE:0{i}",
+                "measurements": [{"lat": 13.1, "lon": 100.1, "rssi": -55}] * 3,
+            }})
+        deadline = time.monotonic() + 10
+        while len(events(h, "gpr_result")) < 6 and time.monotonic() < deadline:
+            time.sleep(0.02)
+    finally:
+        gpr_engine.calculate_gpr_location = original
+
+    results = events(h, "gpr_result")
+    assert [r["bssid"] for r in results] == [f"AA:BB:CC:DD:EE:0{i}" for i in range(6)], results
+    assert state["peak"] == 1, f"{state['peak']} fits ran at once"
+    assert len(state["threads"]) == 1, state["threads"]
+
+
+def test_a_gpr_request_whose_measurements_are_not_a_list_is_refused():
+    h = make_handler()
+    h.handle({"cmd": "run_gpr", "data": {"bssid": "AA:BB:CC:DD:EE:FF",
+                                         "measurements": {"lat": 13.1}}})
+    assert events(h, "gpr_error")
 
 
 def test_a_gpr_request_with_no_measurements_is_refused():

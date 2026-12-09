@@ -1,0 +1,57 @@
+/**
+ * The access-point fields a location estimate fills, in one place.
+ *
+ * A survey reaches an archive two ways: live, from `missionStore`, and replayed
+ * from SQLite by `wardrivingDB.getMissionData`. Each used to copy the fields off
+ * the estimate by hand, and the two lists drifted three times: first
+ * `location_mode_error_m` and the mirror candidate, then `location_resolved`,
+ * then `location_notes` and the along/cross-track spread, which only the replay
+ * set. Each time one mission produced two different documents depending on
+ * which way it was read. A live archive printed no position caveats at all
+ * ("only 2 sightings", "this position is a lower bound") because the notes never
+ * left the estimate.
+ *
+ * Both paths now spread this, so a field added here reaches both.
+ */
+import type { LocationEstimate } from './localization';
+
+export interface EstimateFields {
+  location_method: LocationEstimate['method'] | undefined;
+  location_resolved: boolean;
+  location_confidence: number | null;
+  location_error_m: number | null;
+  location_mode_error_m: number | null;
+  location_mirror_lat: number | null;
+  location_mirror_lon: number | null;
+  location_mirror_distance_m: number | null;
+  geometry_cross_track_m: number | null;
+  geometry_along_track_m: number | null;
+  geometry_ambiguous: 0 | 1;
+  location_notes: string | null;
+}
+
+/**
+ * The fields for `estimate`, or the "never estimated" values for null.
+ *
+ * Null is an access point with no positioned sighting yet: nothing was
+ * estimated, so nothing is claimed unresolved either.
+ */
+export function estimateFields(estimate: LocationEstimate | null): EstimateFields {
+  return {
+    location_method: estimate?.method ?? undefined,
+    // False only when the geometry could not constrain a position at all. The
+    // map and the report draw those differently rather than letting an
+    // unconstrained guess sit among measured positions looking like them.
+    location_resolved: estimate ? estimate.resolved !== false : true,
+    location_confidence: estimate?.confidence ?? null,
+    location_error_m: estimate?.errorRadiusM ?? null,
+    location_mode_error_m: estimate?.modeRadiusM ?? null,
+    location_mirror_lat: estimate?.mirrorCandidate?.lat ?? null,
+    location_mirror_lon: estimate?.mirrorCandidate?.lon ?? null,
+    location_mirror_distance_m: estimate?.mirrorDistanceM ?? null,
+    geometry_cross_track_m: estimate?.geometry.crossTrackM ?? null,
+    geometry_along_track_m: estimate?.geometry.alongTrackM ?? null,
+    geometry_ambiguous: estimate?.geometry.mirrorAmbiguous ? 1 : 0,
+    location_notes: estimate ? JSON.stringify(estimate.notes) : null,
+  };
+}

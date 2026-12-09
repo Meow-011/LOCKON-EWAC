@@ -14,6 +14,7 @@ import threading
 
 import IPy
 
+from runctl import RunControl
 from winsys import system_tool
 
 #: `_read_arp_cache`'s `except Exception` handler called `logger.debug` with no
@@ -229,32 +230,67 @@ class DiscoveryMixin:
 
         return stats
 
+    def _intel_runs(self):
+        """The RunControl for the discovery listeners, made on first use."""
+        with self._intel_lock:
+            runs = getattr(self, "_intel_run_control", None)
+            if runs is None:
+                runs = self._intel_run_control = RunControl()
+            return runs
+
+    def stop_advanced_intel(self):
+        """Stop the current discovery listeners within one receive timeout."""
+        self._intel_runs().stop()
+
     def start_advanced_intel(self, subnet_prefix, broadcast=None):
+        """
+        Listen for SSDP, NetBIOS and mDNS answers while the sweep runs.
+
+        The listeners looped on `self.scanning`, which a restart sets again: a
+        Stop then Start left the old run's three listeners going beside the new
+        run's, sockets open, until both sweeps had finished. Each set now has
+        its own token, stopped by the next start and by `stop()`, and closes
+        its socket on the way out.
+        """
+        runs = self._intel_runs()
+        token = runs.start()
         with self._intel_lock:
             self.advanced_intel = {}
 
+        def listening():
+            return self.scanning and runs.is_current(token)
+
+        def record(ip, key, value):
+            with self._intel_lock:
+                if not runs.is_current(token):
+                    return  # a replaced run's answers are not this run's
+                self.advanced_intel.setdefault(ip, {})[key] = value
+
         def run_ssdp():
+            s = None
             try:
                 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 s.settimeout(2)
                 msg = b'M-SEARCH * HTTP/1.1\r\nHost: 239.255.255.250:1900\r\nMan: "ssdp:all"\r\nST: ssdp:all\r\nMX: 1\r\n\r\n'
                 s.sendto(msg, ('239.255.255.250', 1900))
-                while self.scanning:
+                while listening():
                     try:
                         data, addr = s.recvfrom(1024)
                         ip = addr[0]
                         text = data.decode('utf-8', errors='ignore')
                         server_match = re.search(r'(?i)Server:\s*(.+)', text)
                         if server_match:
-                            with self._intel_lock:
-                                if ip not in self.advanced_intel: self.advanced_intel[ip] = {}
-                                self.advanced_intel[ip]["ssdp"] = server_match.group(1).strip()
+                            record(ip, "ssdp", server_match.group(1).strip())
                     except socket.timeout:
                         pass
             except Exception:
                 pass
+            finally:
+                if s is not None:
+                    s.close()
                 
         def run_netbios():
+            s = None
             try:
                 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
@@ -268,41 +304,44 @@ class DiscoveryMixin:
                 # broadcast addresses, so the query reached a fraction of the
                 # segment. The caller now computes it from the CIDR.
                 s.sendto(payload, (broadcast or f"{subnet_prefix}.255", 137))
-                while self.scanning:
+                while listening():
                     try:
                         data, addr = s.recvfrom(1024)
                         ip = addr[0]
                         if len(data) > 57:
                             name = data[57:57+15].decode('ascii', errors='ignore').strip()
                             if name and all(c.isalnum() or c in '-_' for c in name):
-                                with self._intel_lock:
-                                    if ip not in self.advanced_intel: self.advanced_intel[ip] = {}
-                                    self.advanced_intel[ip]["netbios"] = name
+                                record(ip, "netbios", name)
                     except socket.timeout:
                         pass
             except Exception:
                 pass
+            finally:
+                if s is not None:
+                    s.close()
                 
         def run_mdns():
+            s = None
             try:
                 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 s.settimeout(2)
                 payload = b'\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x09_services\x07_dns-sd\x04_udp\x05local\x00\x00\x0c\x00\x01'
                 s.sendto(payload, ('224.0.0.251', 5353))
-                while self.scanning:
+                while listening():
                     try:
                         # A reply can exceed 1,024 bytes; a truncated one parses short.
                         data, addr = s.recvfrom(9000)
                         ip = addr[0]
                         name = mdns_host_name(data, ip)
                         if name:
-                            with self._intel_lock:
-                                if ip not in self.advanced_intel: self.advanced_intel[ip] = {}
-                                self.advanced_intel[ip]["mdns"] = name
+                            record(ip, "mdns", name)
                     except socket.timeout:
                         pass
             except Exception:
                 pass
+            finally:
+                if s is not None:
+                    s.close()
                 
         t1 = threading.Thread(target=run_ssdp, daemon=True)
         t2 = threading.Thread(target=run_netbios, daemon=True)

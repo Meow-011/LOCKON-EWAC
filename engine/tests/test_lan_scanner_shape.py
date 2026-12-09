@@ -54,6 +54,96 @@ def test_the_os_guess_reads_banners_ports_vendor_and_ttl():
         assert s.determine_os(*args) == expected, (args, expected)
 
 
+def test_an_os_keyword_inside_another_word_is_not_a_match():
+    """Substring matching: "boa" in "dashboard", "axis" in "praxis" and "maxis",
+    "ilo" in "pilot". A page titled "Dashboard" was a router."""
+    s = _scanner()
+    for title in ("Dashboard", "Praxis Portal", "Maxis Home", "Pilot Console"):
+        assert s.determine_os(_ports(8081, banner=title)) == "Unknown", title
+    # The words themselves still count.
+    assert s.determine_os(_ports(80, server_header="Boa/0.94.14rc21")) == "Network Router"
+    assert s.determine_os(_ports(80, banner="AXIS M3045-V Network Camera")) == "IP Camera / NVR"
+    assert s.determine_os(_ports(443, banner="HP iLO 5")) == "Server Management (IPMI/iLO)"
+    assert s.determine_os(_ports(443, banner="iDRAC9 Login")) == "Server Management (IPMI/iLO)"
+    assert s.determine_os(_ports(80, banner="TL-WR841N")) != "Unknown"
+
+
+def test_the_server_header_outranks_the_page_title():
+    s = _scanner()
+    iis = dict(port=80, server_header="Microsoft-IIS/10.0")
+    assert s.determine_os([dict(iis, banner="Dashboard")]) == "Windows Server"
+    assert s.determine_os([dict(iis, banner="Boa Router Setup")]) == "Windows Server"
+    assert s.determine_os([dict(iis, banner="Pilot Console")]) == "Windows Server"
+
+
+# `ipconfig /all` with two adapters. The first has 10.1.1.25 as its address and
+# 10.1.1.2 as gateway and DNS server; the second actually holds 10.1.1.2.
+IPCONFIG_ALL = """
+Windows IP Configuration
+
+   Host Name . . . . . . . . . . . . : LAB-PC
+
+Ethernet adapter Ethernet:
+
+   Connection-specific DNS Suffix  . :
+   Physical Address. . . . . . . . . : AA-AA-AA-AA-AA-01
+   DHCP Enabled. . . . . . . . . . . : Yes
+   IPv4 Address. . . . . . . . . . . : 10.1.1.25(Preferred)
+   Subnet Mask . . . . . . . . . . . : 255.255.255.0
+   Default Gateway . . . . . . . . . : 10.1.1.2
+   DHCP Server . . . . . . . . . . . : 10.1.1.2
+   DNS Servers . . . . . . . . . . . : 10.1.1.2
+
+Wireless LAN adapter Wi-Fi:
+
+   Physical Address. . . . . . . . . : BB-BB-BB-BB-BB-02
+   IPv4 Address. . . . . . . . . . . : 10.1.1.2(Preferred)
+   Subnet Mask . . . . . . . . . . . : 255.255.255.0
+   Default Gateway . . . . . . . . . : 10.1.1.1
+"""
+
+# The same in German: every label translated, the shape unchanged.
+IPCONFIG_ALL_DE = """
+Ethernet-Adapter Ethernet:
+
+   Physische Adresse . . . . . . . . : AA-AA-AA-AA-AA-01
+   IPv4-Adresse  . . . . . . . . . . : 10.1.1.25(Bevorzugt)
+   Subnetzmaske  . . . . . . . . . . : 255.255.255.0
+   Standardgateway . . . . . . . . . : 10.1.1.2
+   DNS-Server  . . . . . . . . . . . : 10.1.1.2
+
+Drahtlos-LAN-Adapter WLAN:
+
+   Physische Adresse . . . . . . . . : BB-BB-BB-BB-BB-02
+   IPv4-Adresse  . . . . . . . . . . : 10.1.1.2(Bevorzugt)
+   Subnetzmaske  . . . . . . . . . . : 255.255.255.0
+"""
+
+
+def test_this_machines_mac_is_the_adapter_that_holds_the_address():
+    """`ip in section` matched 10.1.1.2 inside 10.1.1.25, and on the gateway and
+    DNS lines, so the address got the first adapter's MAC."""
+    from scanner.lan_host import local_mac_from_ipconfig_all
+    for text in (IPCONFIG_ALL, IPCONFIG_ALL_DE):
+        assert local_mac_from_ipconfig_all(text, "10.1.1.2") == "bb:bb:bb:bb:bb:02"
+        assert local_mac_from_ipconfig_all(text, "10.1.1.25") == "aa:aa:aa:aa:aa:01"
+        assert local_mac_from_ipconfig_all(text, "10.1.1.3") is None
+
+
+def test_the_scanner_looks_up_its_own_mac_by_whole_address():
+    import platform
+    import types
+    from scanner import lan_host
+    if platform.system().lower() != "windows":
+        return
+    saved = lan_host.subprocess.run
+    lan_host.subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout=IPCONFIG_ALL)
+    try:
+        assert _scanner()._get_local_mac_for_ip("10.1.1.2") == "bb:bb:bb:bb:bb:02"
+    finally:
+        lan_host.subprocess.run = saved
+
+
 def test_the_ttl_hint_is_a_coarse_family_and_nothing_without_a_ttl():
     s = _scanner()
     got = [s.ttl_to_os_hint(t) for t in (None, 64, 128, 255)]
@@ -106,9 +196,10 @@ def test_the_snmp_get_is_the_same_bytes():
 def test_every_name_the_scanner_is_reached_by_is_still_on_it():
     expected = {
         "DEFAULT_CREDS", "SNMP_COMMUNITIES", "UDP_SERVICE_MAP",
-        "_build_snmp_get", "_default_route_subnet", "_devices_in", "_emit_scan_diff",
+        "_RUN_SESSIONS_KEPT", "_build_snmp_get", "_default_route_subnet", "_devices_in",
+        "_emit_run", "_emit_scan_diff",
         "_swept_networks",
-        "_emit_terminal", "_filter_alive_ips", "_get_all_local_ips",
+        "_emit_terminal", "_filter_alive_ips", "_get_all_local_ips", "_intel_runs",
         "_get_local_mac_for_ip", "_interface_network", "_ipconfig_networks",
         "_lookup_vendor", "_note_sweep", "_with_narrowing",
         "_parse_service_version", "_parse_snmp_value", "_port_probe_pool",
@@ -119,7 +210,7 @@ def test_every_name_the_scanner_is_reached_by_is_still_on_it():
         "credential_check_enabled", "determine_os", "get_all_subnets",
         "get_local_ip", "get_mac_and_vendor", "get_subnet", "probe_ttl",
         "run_scan", "scan_host", "scan_port", "start", "start_advanced_intel",
-        "stop", "ttl_to_os_hint",
+        "stop", "stop_advanced_intel", "ttl_to_os_hint",
     }
     have = {n for n in dir(LANScanner) if not n.startswith("__")}
     assert have == expected, (sorted(expected - have), sorted(have - expected))

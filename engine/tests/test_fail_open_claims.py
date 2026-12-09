@@ -55,6 +55,9 @@ class _Resp:
     def __init__(self, status):
         self.status = status
 
+    def close(self):
+        pass
+
 
 def _http_scanner():
     """A scanner with no emit side effects; only `_try_http_creds` is exercised."""
@@ -122,8 +125,21 @@ def test_an_unauthenticated_server_is_never_even_offered_a_password():
 
 
 def test_a_challenged_server_that_accepts_the_password_is_a_finding():
-    """The true positive still has to be reported, or the fix is just a mute."""
-    handler = _responder(anonymous=_http_error(401), authenticated=200)
+    """The true positive still has to be reported, or the fix is just a mute.
+
+    Only the factory pair is accepted: a server that lets every Authorization
+    header through is not checking passwords, and the random account the check
+    tries first is how it tells the two apart.
+    """
+    import base64
+    factory = "Basic " + base64.b64encode(b"admin:admin").decode()
+    refusing = _responder(anonymous=_http_error(401), authenticated=_http_error(401))
+
+    def handler(req, timeout=None):
+        if req.get_header("Authorization") == factory:
+            return _Resp(200)
+        return refusing(req, timeout)
+
     cred = _with_urlopen(handler, lambda: _http_scanner()._try_http_creds("10.0.0.5", 80))
     assert cred == {"username": "admin", "password": "admin"}
 

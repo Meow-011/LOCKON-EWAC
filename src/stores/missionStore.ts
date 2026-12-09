@@ -3,6 +3,7 @@ import { create } from 'zustand';
 import { useEngineStore } from './engineStore';
 import type { Mission, AccessPoint, ScanLog } from '../types/models';
 import { isHighRiskAp } from '../lib/apRisk';
+import { estimateFields } from '../lib/estimateFields';
 
 /**
  * Location estimation lives in src/lib/localization.ts.
@@ -225,6 +226,120 @@ function mergeEngineFields(existing: any, ap: any): Record<string, unknown> {
   };
 }
 
+/** Fields the store keeps on each AP for its own bookkeeping, never archived. */
+interface LiveFields {
+  _peakRssi: number | null;
+  _history: Observation[];
+  _lastEstimateAt: number;
+  _lastEstimateCount: number;
+  _estimate: LocationEstimate | null;
+}
+type LiveAccessPoint = AccessPoint & Partial<LiveFields>;
+
+/**
+ * Merge one engine sighting onto the AP already held for its BSSID.
+ *
+ * The only copy of this. `addAccessPoint` and `addAccessPoints` each had one,
+ * about 150 lines apiece, and they drifted: `location_resolved` was set in one
+ * and not the other, and neither set `location_notes`, which the replay did.
+ */
+function mergeSighting(existing: LiveAccessPoint | undefined, ap: AccessPoint, method: LocationMethod): AccessPoint {
+  const reading = readingOf(ap);
+  const incomingHasLocation = ap.latitude != null && ap.longitude != null;
+  const sighting: Observation | null = incomingHasLocation && reading !== null
+    ? { lat: ap.latitude!, lon: ap.longitude!, rssi: reading, frequency: ap.frequency ?? null }
+    : null;
+
+  if (!existing) {
+    // First sighting. No reading, no observation: see readingOf.
+    return {
+      ...ap,
+      _peakRssi: reading,
+      _history: sighting ? [sighting] : [],
+      _lastEstimateAt: 0,
+      _lastEstimateCount: 0,
+      _estimate: null,
+    } as LiveAccessPoint;
+  }
+
+  const existingHasLocation = existing.latitude != null && existing.longitude != null;
+  const peakRssi = existing._peakRssi ?? null;
+  const lastEstimateAt = existing._lastEstimateAt ?? 0;
+  const lastEstimateCount = existing._lastEstimateCount ?? 0;
+
+  // A position needs a signal to be estimated from, so a sighting without a
+  // reading is not added to the history at all.
+  const history = sighting
+    ? mergeObservation(existing._history ?? [], sighting, LIVE_HISTORY_CAP)
+    : (existing._history ?? []);
+
+  let newLat = existing.latitude;
+  let newLon = existing.longitude;
+  let estimate = existing._estimate ?? null;
+  let estimatedAt = lastEstimateAt;
+  let estimatedCount = lastEstimateCount;
+  const newPeak = reading !== null && (peakRssi === null || reading > peakRssi) ? reading : peakRssi;
+
+  if (history.length === 0) {
+    // Nothing positioned yet; keep whatever we had.
+  } else if (shouldReestimate(method, history.length, lastEstimateCount, lastEstimateAt)) {
+    estimate = runEstimate(history, method);
+    estimatedAt = Date.now();
+    estimatedCount = history.length;
+    newLat = estimate.lat;
+    newLon = estimate.lon;
+  } else if (estimate) {
+    newLat = estimate.lat;
+    newLon = estimate.lon;
+  } else if (sighting && (!existingHasLocation || peakRssi === null || reading! >= peakRssi)) {
+    newLat = sighting.lat;
+    newLon = sighting.lon;
+  }
+
+  return {
+    ...existing,
+    ...mergeEngineFields(existing, ap),
+    latitude: newLat,
+    longitude: newLon,
+    ...estimateFields(estimate),
+    _estimate: estimate,
+    _lastEstimateAt: estimatedAt,
+    _lastEstimateCount: estimatedCount,
+    _peakRssi: newPeak,
+    _history: history,
+  } as LiveAccessPoint;
+}
+
+/** The dashboard's counters, recomputed from the map so they cannot drift. */
+function countsOf(aps: Map<string, AccessPoint>) {
+  let highRiskCount = 0;
+  let openNetworks = 0;
+  let evilTwinCount = 0;
+  for (const ap of aps.values()) {
+    if (isHighRiskAp(ap, !!(ap as any).simulated)) highRiskCount++;
+    if (ap.encryption === 'OPEN') openNetworks++;
+    if (ap.is_evil_twin) evilTwinCount++;
+  }
+  return { totalAPs: aps.size, highRiskCount, openNetworks, evilTwinCount };
+}
+
+/**
+ * An AP as it belongs in an archive.
+ *
+ * `rssi` on a live record is the latest reading, which is what the dashboard
+ * should show. A report prints it as "Strongest RSSI", and a replayed mission
+ * sets it to the peak of the sightings, so a live archive printed a different
+ * number for the same survey. The archive takes the peak.
+ *
+ * The bookkeeping fields stay behind: up to 60 sightings and an estimate object
+ * per AP were stored in every archive's raw_data, which every start of the app
+ * loads, and nothing read them back.
+ */
+export function archivedAccessPoint(ap: AccessPoint): AccessPoint {
+  const { _peakRssi, _history, _lastEstimateAt, _lastEstimateCount, _estimate, ...rest } = ap as LiveAccessPoint;
+  return typeof _peakRssi === 'number' ? { ...rest, rssi: _peakRssi } : rest;
+}
+
 interface MissionState {
   activeMission: Mission | null;
   /** Survives stopMission, so an archive taken afterwards can still be tied to
@@ -295,7 +410,7 @@ const initialState = {
   viewingMissionId: null as string | null,
 };
 
-export const useMissionStore = create<MissionState>((set) => ({
+export const useMissionStore = create<MissionState>((set, get) => ({
   ...initialState,
 
   startMission: (mission) => set({
@@ -329,126 +444,9 @@ export const useMissionStore = create<MissionState>((set) => ({
     ? { activeMission: { ...state.activeMission, is_simulated: 1 }, lastMissionSimulated: true }
     : {}),
 
-  addAccessPoint: (ap) => set((state) => {
-    const newMap = new Map(state.accessPoints);
-    const existing = newMap.get(ap.bssid);
-
-    if (!existing) {
-      // First sighting. The running power-weighted sums this used to keep are
-      // gone: they implemented the centroid that could never leave the driven
-      // path, and the estimators now work from the sighting history directly.
-      const hasGps = ap.latitude != null && ap.longitude != null;
-      // No reading, no observation. See readingOf.
-      const reading = readingOf(ap);
-      newMap.set(ap.bssid, {
-        ...ap,
-        _peakRssi: reading,
-        _history: hasGps && reading !== null
-          ? [{ lat: ap.latitude!, lon: ap.longitude!, rssi: reading, frequency: ap.frequency ?? null }]
-          : [],
-        _lastEstimateAt: 0,
-        _lastEstimateCount: 0,
-        _estimate: null,
-      } as any);
-    } else {
-      const incomingHasLocation = ap.latitude != null && ap.longitude != null;
-      const existingHasLocation = existing.latitude != null && existing.longitude != null;
-      // @ts-ignore  null until this AP has produced a real reading.
-      const peakRssi: number | null = existing._peakRssi ?? null;
-      const reading = readingOf(ap);
-      const method = useEngineStore.getState().config.locationMethod;
-
-      // @ts-ignore
-      let history: Observation[] = existing._history || [];
-      // @ts-ignore
-      const lastEstimateAt: number = existing._lastEstimateAt ?? 0;
-      // @ts-ignore
-      const lastEstimateCount: number = existing._lastEstimateCount ?? 0;
-
-      // A position needs a signal to be estimated from, so a sighting without a
-      // reading is not added to the history at all.
-      if (incomingHasLocation && reading !== null) {
-        history = mergeObservation(
-          history,
-          { lat: ap.latitude!, lon: ap.longitude!, rssi: reading, frequency: ap.frequency ?? null },
-          LIVE_HISTORY_CAP
-        );
-      }
-
-      let newLat = existing.latitude;
-      let newLon = existing.longitude;
-      let newPeak = peakRssi;
-      // @ts-ignore
-      let estimate: LocationEstimate | null = existing._estimate ?? null;
-      let estimatedAt = lastEstimateAt;
-      let estimatedCount = lastEstimateCount;
-
-      if (reading !== null && (peakRssi === null || reading > peakRssi)) newPeak = reading;
-
-      if (history.length === 0) {
-        // Nothing positioned yet; leave whatever we had.
-      } else if (shouldReestimate(method, history.length, lastEstimateCount, lastEstimateAt)) {
-        estimate = runEstimate(history, method);
-        estimatedAt = Date.now();
-        estimatedCount = history.length;
-        newLat = estimate.lat;
-        newLon = estimate.lon;
-      } else if (estimate) {
-        newLat = estimate.lat;
-        newLon = estimate.lon;
-      } else if (
-        incomingHasLocation && reading !== null
-        && (!existingHasLocation || peakRssi === null || reading >= peakRssi)
-      ) {
-        newLat = ap.latitude!;
-        newLon = ap.longitude!;
-      }
-
-      newMap.set(ap.bssid, {
-        ...existing,
-        ...mergeEngineFields(existing, ap),
-        latitude: newLat,
-        longitude: newLon,
-        // @ts-ignore
-        _estimate: estimate,
-        // @ts-ignore
-        _lastEstimateAt: estimatedAt,
-        // @ts-ignore
-        _lastEstimateCount: estimatedCount,
-        location_method: estimate?.method ?? undefined,
-        // False only when the geometry could not constrain a position at all.
-        // The map draws those differently rather than letting an unconstrained
-        // guess sit among measured positions looking identical to them.
-        location_resolved: estimate ? estimate.resolved !== false : true,
-        location_confidence: estimate?.confidence ?? null,
-        location_error_m: estimate?.errorRadiusM ?? null,
-        location_mode_error_m: estimate?.modeRadiusM ?? null,
-        geometry_ambiguous: estimate?.geometry.mirrorAmbiguous ? 1 : 0,
-        location_mirror_lat: estimate?.mirrorCandidate?.lat ?? null,
-        location_mirror_lon: estimate?.mirrorCandidate?.lon ?? null,
-        location_mirror_distance_m: estimate?.mirrorDistanceM ?? null,
-        // @ts-ignore
-        _peakRssi: newPeak,
-        // @ts-ignore
-        _history: history,
-      } as any);
-    }
-
-    let highRiskCount = 0;
-    let openNetworks = 0;
-    for (const a of newMap.values()) {
-      if (isHighRiskAp(a, !!(a as any).simulated)) highRiskCount++;
-      if (a.encryption === 'OPEN') openNetworks++;
-    }
-
-    return {
-      accessPoints: newMap,
-      totalAPs: newMap.size,
-      highRiskCount,
-      openNetworks,
-      evilTwinCount: state.evilTwinCount,
-    };
-  }),
+  // One sighting is a batch of one. This had its own copy of the merge, which
+  // fell behind the batch path more than once; see mergeSighting.
+  addAccessPoint: (ap) => get().addAccessPoints([ap]),
 
   applyWpsMeasurements: (measurements, measuredAt) => set((state) => {
     if (!measurements?.length) return state;
@@ -475,188 +473,15 @@ export const useMissionStore = create<MissionState>((set) => ({
   }),
 
   addAccessPoints: (aps) => set((state) => {
-    const newMap = new Map(state.accessPoints);
-    let newHighRisk = 0;
-    let newOpen = 0;
-    
-    // Ensure aps is an iterable array (in case Python returns None/null)
+    // The engine sends `aps_batch` as a list; Python can still send None.
     if (!Array.isArray(aps)) return state;
-
+    const newMap = new Map(state.accessPoints);
+    const method = useEngineStore.getState().config.locationMethod;
     for (const ap of aps) {
       if (!ap || !ap.bssid) continue;
-      
-      const existing = newMap.get(ap.bssid);
-      
-      if (!existing) {
-        // First sighting in a batch.
-        const hasGps = ap.latitude != null && ap.longitude != null;
-        // No reading, no observation. See readingOf.
-        const reading = readingOf(ap);
-        newMap.set(ap.bssid, {
-          ...ap,
-          _peakRssi: reading,
-          _history: hasGps && reading !== null
-            ? [{ lat: ap.latitude!, lon: ap.longitude!, rssi: reading, frequency: ap.frequency ?? null }]
-            : [],
-          _lastEstimateAt: 0,
-          _lastEstimateCount: 0,
-          _estimate: null,
-        } as any);
-        if (ap.is_vulnerable) newHighRisk++;
-        if (ap.encryption === 'OPEN') newOpen++;
-      } else {
-        const incomingHasLocation = ap.latitude != null && ap.longitude != null;
-        const existingHasLocation = existing.latitude != null && existing.longitude != null;
-        // @ts-ignore  null until this AP has produced a real reading.
-        const peakRssi: number | null = existing._peakRssi ?? null;
-        const reading = readingOf(ap);
-
-        // Read location method from engine config
-        const method = useEngineStore.getState().config.locationMethod;
-
-        // @ts-ignore
-        let history: Observation[] = existing._history || [];
-        // @ts-ignore
-        const lastEstimateAt: number = existing._lastEstimateAt ?? 0;
-        // @ts-ignore
-        const lastEstimateCount: number = existing._lastEstimateCount ?? 0;
-
-        // A position needs a signal to be estimated from, so a sighting without
-        // a reading is not added to the history at all.
-        if (incomingHasLocation && reading !== null) {
-          history = mergeObservation(
-            history,
-            { lat: ap.latitude!, lon: ap.longitude!, rssi: reading, frequency: ap.frequency ?? null },
-            LIVE_HISTORY_CAP
-          );
-        }
-
-        // Compute location using the shared estimators, throttled for the
-        // expensive ones. See shouldReestimate above.
-        let newLat = existing.latitude;
-        let newLon = existing.longitude;
-        let newPeak = peakRssi;
-        // @ts-ignore
-        let estimate: LocationEstimate | null = existing._estimate ?? null;
-        let estimatedAt = lastEstimateAt;
-        let estimatedCount = lastEstimateCount;
-
-        if (reading !== null && (peakRssi === null || reading > peakRssi)) newPeak = reading;
-
-        if (history.length === 0) {
-          // Nothing positioned yet; keep whatever we had.
-        } else if (shouldReestimate(method, history.length, lastEstimateCount, lastEstimateAt)) {
-          estimate = runEstimate(history, method);
-          estimatedAt = Date.now();
-          estimatedCount = history.length;
-          newLat = estimate.lat;
-          newLon = estimate.lon;
-        } else if (estimate) {
-          newLat = estimate.lat;
-          newLon = estimate.lon;
-        } else if (
-          incomingHasLocation && reading !== null
-          && (!existingHasLocation || peakRssi === null || reading >= peakRssi)
-        ) {
-          newLat = ap.latitude!;
-          newLon = ap.longitude!;
-        }
-
-        newMap.set(ap.bssid, {
-          ...existing,
-          ...mergeEngineFields(existing, ap),
-          latitude: newLat,
-          longitude: newLon,
-          // @ts-ignore
-          _estimate: estimate,
-          // @ts-ignore
-          _lastEstimateAt: estimatedAt,
-          // @ts-ignore
-          _lastEstimateCount: estimatedCount,
-          location_method: estimate?.method ?? undefined,
-          location_confidence: estimate?.confidence ?? null,
-          location_error_m: estimate?.errorRadiusM ?? null,
-          /*
-            The two columns the estimator fills and the store used to drop.
-
-            `wardrivingDB` writes both, so a mission replayed from SQLite printed
-            the per-mode spread and the separation between the two candidates; a
-            live survey exported from memory printed `n/r` for each. The same
-            mission, read two ways, produced two different documents — the defect
-            immediately below this, in a second place.
-
-            What a reader saw: "AMBIGUOUS - 1 of 2 candidates, n/r apart" on the
-            map and in the KML, and `n/r` down the whole Per-mode column of the
-            position-quality table, under a heading explaining what the column
-            means. The numbers existed; nothing carried them here.
-          */
-          location_mode_error_m: estimate?.modeRadiusM ?? null,
-          geometry_ambiguous: estimate?.geometry.mirrorAmbiguous ? 1 : 0,
-          location_mirror_lat: estimate?.mirrorCandidate?.lat ?? null,
-          location_mirror_lon: estimate?.mirrorCandidate?.lon ?? null,
-          location_mirror_distance_m: estimate?.mirrorDistanceM ?? null,
-          /*
-            Written here as well as in `addAccessPoint`.
-
-            Six fields were taken off the same `estimate` and this was not one of
-            them, and that mattered more than it looks: the engine has no
-            `ap_found` emitter at all — `handler.py` only ever sends `aps_batch` —
-            so `addAccessPoint` is dead code and this is the path every live
-            survey takes. `isUnresolved` in `report/archive.ts` reads
-            `location_resolved === false`, which was therefore permanently false
-            for a live archive.
-
-            The consequence was a document that overstated itself: an access point
-            the receiver never moved far enough to place was drawn on the survey
-            map as an ordinary measured fix, indistinguishable from a constrained
-            one. A mission *replayed* from SQLite showed the caveat correctly,
-            because `wardrivingDB` sets the field — so one mission produced two
-            different documents depending on which way it was read.
-          */
-          location_resolved: estimate ? estimate.resolved !== false : true,
-          // @ts-ignore
-          _peakRssi: newPeak,
-          // @ts-ignore
-          _history: history,
-        } as any);
-      }
+      newMap.set(ap.bssid, mergeSighting(newMap.get(ap.bssid), ap, method));
     }
-
-    /**
-     * Rogue-AP verdicts come from the engine (engine/scanner/evil_twin.py) and
-     * are not recomputed here.
-     *
-     * This used to hold its own heuristic — "same SSID seen with two encryption
-     * types, flag every AP in the group" — which overwrote whatever the engine
-     * said. It had three problems: WPA2/WPA3 transition mode is a correct modern
-     * configuration and would have been reported as an evil twin in every
-     * organisation mid-rollout; it accused the legitimate AP alongside the
-     * impostor; and it could not detect a clone that matched the encryption and
-     * differed only in hardware. The engine scores seven weighted indicators,
-     * attributes them to the deviating AP, and only raises the flag at LIKELY or
-     * above — and it carries the reasons, which is what makes the finding usable
-     * in a report.
-     */
-    let evilTwinCount = 0;
-    for (const ap of newMap.values()) {
-      if (ap.is_evil_twin) evilTwinCount++;
-    }
-
-    // Dynamically compute KPIs to prevent state drift
-    let highRiskCount = 0;
-    let openNetworks = 0;
-    for (const ap of newMap.values()) {
-      if (isHighRiskAp(ap, !!(ap as any).simulated)) highRiskCount++;
-      if (ap.encryption === 'OPEN') openNetworks++;
-    }
-
-    return {
-      accessPoints: newMap,
-      totalAPs: newMap.size,
-      highRiskCount,
-      openNetworks,
-      evilTwinCount,
-    };
+    return { accessPoints: newMap, ...countsOf(newMap) };
   }),
 
   addScanLog: (log) => set((state) => ({

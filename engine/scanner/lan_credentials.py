@@ -55,22 +55,35 @@ class DefaultCredentialMixin:
         return findings if findings else None
 
     def _try_ssh_creds(self, ip, port):
-        """Test SSH default credentials using paramiko."""
+        """
+        Test SSH default credentials using paramiko.
+
+        As with FTP and HTTP, a credential is only demonstrated if the server
+        refuses a login it should refuse. Some SSH servers (honeypots, embedded
+        shells with auth disabled, keyboard-interactive that lets anyone in)
+        accept any username and password, and the first factory pair was then
+        reported as a recovered login. So a random account is tried first, and
+        unless it is refused as an authentication failure nothing is claimed.
+        """
+        import secrets
         try:
             import paramiko
         except ImportError:
             return None
 
-        for user, pwd in self.DEFAULT_CREDS:
+        def _login(user, pwd):
+            """True if accepted, False if refused as bad auth, None for anything else."""
             client = paramiko.SSHClient()
             try:
                 client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
                 client.connect(ip, port=port, username=user, password=pwd,
                                timeout=2, banner_timeout=2, auth_timeout=2,
                                allow_agent=False, look_for_keys=False)
-                return {"username": user, "password": pwd}
+                return True
+            except paramiko.AuthenticationException:
+                return False
             except Exception:
-                continue
+                return None
             finally:
                 # Every attempt, not only the one that worked. A refused login
                 # left its Transport thread and TCP session open: up to eight per
@@ -78,6 +91,14 @@ class DefaultCredentialMixin:
                 # unauthenticated sessions counting against MaxStartups until its
                 # login grace time ran out.
                 client.close()
+
+        baseline_user = "ewac-" + secrets.token_hex(6)
+        if _login(baseline_user, secrets.token_urlsafe(12)) is not False:
+            return None
+
+        for user, pwd in self.DEFAULT_CREDS:
+            if _login(user, pwd) is True:
+                return {"username": user, "password": pwd}
         return None
 
     def _try_ftp_creds(self, ip, port):
@@ -160,41 +181,51 @@ class DefaultCredentialMixin:
         connection error — means there is no Basic auth gate here to defeat, and
         the honest result is None rather than a guess.
         """
+        import base64
+        import secrets
         import urllib.request
         import urllib.error
-        import base64
         from scanner import lan_http
 
         url = f"http://{ip}:{port}/"
 
-        def _status_without_credentials():
-            """The server's answer to an anonymous request, or None if it had none."""
+        def _status(user=None, pwd=None):
+            """
+            The server's status for `/`, with Basic credentials if given, or None
+            if it gave no answer. The response is closed either way: it used to
+            hold its socket until garbage collection, once per attempt per host.
+            """
+            req = urllib.request.Request(url)
+            if user is not None:
+                b64 = base64.b64encode(f"{user}:{pwd}".encode()).decode()
+                req.add_header("Authorization", f"Basic {b64}")
             try:
-                return lan_http.urlopen(
-                    urllib.request.Request(url), timeout=2
-                ).status
+                resp = lan_http.urlopen(req, timeout=2)
             except urllib.error.HTTPError as e:
+                e.close()
                 return e.code
             except Exception:
                 return None
+            try:
+                return resp.status
+            finally:
+                resp.close()
 
-        if _status_without_credentials() != 401:
+        if _status() != 401:
+            return None
+
+        # A server that challenges anonymous requests but lets any Basic
+        # credential through is not checking passwords at all, so nothing it
+        # accepts afterwards is a factory default. A random account must be
+        # refused with the same 401 before the factory pairs mean anything.
+        if _status("ewac-" + secrets.token_hex(6), secrets.token_urlsafe(12)) != 401:
             return None
 
         for user, pwd in self.DEFAULT_CREDS:
-            try:
-                b64 = base64.b64encode(f"{user}:{pwd}".encode()).decode()
-                req = urllib.request.Request(url)
-                req.add_header("Authorization", f"Basic {b64}")
-                resp = lan_http.urlopen(req, timeout=2)
-                # The anonymous request was challenged and this one was not.
-                if resp.status < 400:
-                    return {"username": user, "password": pwd}
-            except urllib.error.HTTPError:
-                # 401 again is a rejected password; anything else is a server
-                # that stopped answering the way it did a moment ago. Neither is
-                # a demonstrated login.
-                continue
-            except Exception:
-                continue
+            status = _status(user, pwd)
+            # The anonymous request was challenged and this one was not. 401
+            # again is a rejected password; an error, or a server that stopped
+            # answering the way it did a moment ago, is not a demonstrated login.
+            if status is not None and status < 400:
+                return {"username": user, "password": pwd}
         return None

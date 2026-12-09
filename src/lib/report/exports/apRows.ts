@@ -43,6 +43,9 @@ export interface ApExportRow {
   fix: { lat: number; lon: number } | null;
 }
 
+/** The verdict exported for an AP the rogue scorer never assessed. */
+export const NOT_SCORED = 'NOT SCORED';
+
 /** Base name for any file exported from one archive. */
 export function exportBaseName(report: IntelReport): string {
   return `${report.targetName.replace(/[^A-Za-z0-9_-]+/g, '_')}_${report.id}`;
@@ -58,7 +61,9 @@ export function apExportRows(report: IntelReport): ApExportRow[] {
     const findings = assessAccessPoint(toApInput(ap, simulated));
     const worst = worstOf(findings);
     const { verdict } = rogueVerdictOf(ap);
-    return { ap, findings, worst, verdict: verdict ?? 'CLEAR', fix: coordinatePair(ap.latitude, ap.longitude) };
+    // An AP the rogue scorer never assessed (an older or imported archive) is
+    // NOT SCORED, as the PDF prints it, not CLEAR: not measured is not absent.
+    return { ap, findings, worst, verdict: verdict ?? NOT_SCORED, fix: coordinatePair(ap.latitude, ap.longitude) };
   });
 }
 

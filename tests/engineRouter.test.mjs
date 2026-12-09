@@ -342,6 +342,48 @@ test('a host found during a sweep is keyed by address, so a re-sighting is one h
   assert.equal(hosts['10.0.0.5'].hostname, 'nas-renamed', 'the later sighting wins');
 });
 
+/*
+  Events from a sweep that is no longer the current one.
+
+  A DEEP sweep's workers finish their probes seconds after STOP. A RE-SCAN of
+  another subnet started meanwhile received those hosts, saved them under its
+  own session and archived them as site B's; a late intrusion_complete from the
+  old run ended the new one. The engine now echoes the session id the page sent
+  with start_intrusion, and the router drops what does not match.
+*/
+test('a host from an earlier sweep does not land in the current one', () => {
+  useIntrusionStore.getState().startIntrusion(undefined, 'DEEP');
+  const current = useIntrusionStore.getState().currentSessionId;
+  emit('intrusion_host_found', { ip: '10.9.9.9', open_ports: [], session_id: 'SCAN-1' });
+  emit('intrusion_host_found', { ip: '10.0.0.7', open_ports: [], session_id: current });
+  const hosts = useIntrusionStore.getState().hosts;
+  assert.equal(hosts['10.9.9.9'], undefined, 'a host from the stopped sweep was added');
+  assert.ok(hosts['10.0.0.7'], 'a host from the current sweep was dropped');
+});
+
+test('an earlier sweep finishing does not end the current one', () => {
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  emit('intrusion_complete', { aborted: true, host_count: 3, session_id: 'SCAN-1' });
+  assert.equal(useIntrusionStore.getState().isActive, true);
+  emit('intrusion_complete', { host_count: 0, session_id: useIntrusionStore.getState().currentSessionId });
+  assert.equal(useIntrusionStore.getState().isActive, false);
+});
+
+test('a subnet the engine refused does not end the sweep of the others', () => {
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  emit('intrusion_error', { message: "Not swept (1): 'fe80::/64': IPv6 ranges are not swept", fatal: false });
+  assert.equal(useIntrusionStore.getState().isActive, true);
+  emit('intrusion_error', { message: 'scan failed' });
+  assert.equal(useIntrusionStore.getState().isActive, false);
+});
+
+test('an event with no session id is still accepted', () => {
+  // Errors outside a run carry none, and neither does an older engine.
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  emit('intrusion_host_found', { ip: '10.0.0.8', open_ports: [] });
+  assert.ok(useIntrusionStore.getState().hosts['10.0.0.8']);
+});
+
 test('a simulation run under a mission recorded as measured marks that mission simulated', async () => {
   /*
     The mission's record is what the report trusts. If the engine says it is

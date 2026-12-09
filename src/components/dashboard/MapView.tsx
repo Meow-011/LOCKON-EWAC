@@ -3,10 +3,10 @@ import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { MAP_DEFAULT_CENTER, MAP_DEFAULT_ZOOM, MAP_STYLES } from '../../lib/constants';
 import { addApLayers, addApSource, addHeatmapLayer, addTerrain, addTrackLayers } from '../../lib/map/surveyLayers';
-import { offlineStyleIfReady, resolveOfflineStyle } from '../../lib/basemap';
-import { escapeHtml, HIDDEN_SSID_LABEL } from '../../lib/html';
+import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap } from '../../lib/map/basemapFallback';
+import { apPopupFacts, apPopupHtml, mirrorPopupHtml } from '../../lib/map/popups';
 import { RING_LIMIT_M, uncertaintyCaveat, uncertaintyFeatures, type UncertaintyFeatures } from '../../lib/mapUncertainty';
-import { apMirror, formatErrorRadius, formatMetres, isMirrorAmbiguous, locationMethodLabel } from '../../lib/position';
+import { apMirror, isMirrorAmbiguous } from '../../lib/position';
 import { coordinatePair, finiteNumber } from '../../lib/numbers';
 import { isHighRiskAp } from '../../lib/apRisk';
 import { useEngineStore } from '../../stores/engineStore';
@@ -19,84 +19,15 @@ import { RouteAdvice } from './RouteAdvice';
 
 // Jitter removed as per user request to show exact real locations
 
-/**
- * How much a mark on the map is actually claiming.
- *
- * The popup named the radio and its signal and said nothing about the position,
- * while the report printed a radius and an AMBIGUOUS flag for the same row.
- * During a survey this is the more useful of the two: it is what tells the
- * operator the geometry is not yet good enough and they should turn a corner
- * rather than drive the same street again.
- *
- * At module scope rather than inside the map effect because *two* popups describe
- * the same access point -- one on hover, one when a target is selected from the
- * scan feed -- and they said different things about it. One function, so they
- * cannot drift apart again.
- *
- * A missing radius is printed as such. `formatErrorRadius` returns "no stated
- * radius" for null, which is the one thing that must not be quietly rendered as a
- * tight number or omitted into blank space.
- */
-function positionQualifier(props: {
-  locationMethod?: unknown;
-  locationErrorM?: unknown;
-  ambiguous?: unknown;
-  mirrorDistanceM?: unknown;
-  resolved?: unknown;
-}): string {
-  const method = props.locationMethod
-    ? `<span class="text-gray-500">${escapeHtml(locationMethodLabel(String(props.locationMethod)))}</span>`
-    : '<span class="text-gray-500">estimator not recorded</span>';
-  const radiusM = typeof props.locationErrorM === 'number' ? props.locationErrorM : null;
-  const radius = escapeHtml(formatErrorRadius(radiusM));
-  // MapLibre serialises feature properties through the style, so a boolean can
-  // arrive as the string "true". Both forms are accepted rather than one of them
-  // silently reading as false.
-  const ambiguous = props.ambiguous === true || props.ambiguous === 'true';
-
-  /*
-    An access point no estimator could place.
-
-    Selecting one from the scan feed flew the camera to its stored coordinate --
-    which is the receiver's own position -- and opened a popup that looked exactly
-    like a located transmitter. There is not even a dot there: unresolved marks are
-    grouped into counted markers instead. So the popup was the only thing on screen
-    at that coordinate, and it asserted a position the tool had explicitly refused
-    to state.
-  */
-  if (props.resolved === false) {
-    return `
-      <div class="mt-1.5 pt-1.5 border-t border-space-500/30 text-[9px] font-mono leading-snug">
-        <div class="text-amber-400/90">POSITION UNRESOLVED</div>
-        <div class="text-gray-400 mt-0.5">
-          The receiver did not travel far enough for any estimator to run. This mark is
-          where it was heard from, not where it is. Drive or walk past it to resolve.
-        </div>
-      </div>
-    `;
-  }
-
-  return `
-    <div class="mt-1.5 pt-1.5 border-t border-space-500/30 text-[9px] font-mono leading-snug">
-      <div class="flex items-center justify-between gap-2">
-        ${method}
-        <span class="${radiusM !== null ? 'text-gray-300' : 'text-amber-400/90'}">${radius}</span>
-      </div>
-      ${ambiguous ? `<div class="text-amber-400/90 mt-0.5">1 of 2 positions that fit${
-        typeof props.mirrorDistanceM === 'number'
-          ? `, ${escapeHtml(formatMetres(props.mirrorDistanceM))} apart`
-          : ''
-      }</div>` : ''}
-    </div>
-  `;
-}
+// The popups, and `positionQualifier` with them, are in src/lib/map/popups.ts,
+// shared with the Reports map.
 
 /**
  * One row of the map key per thing the map actually draws.
  *
- * At module scope so the swatches are not rebuilt on every render, and so the
- * list sits next to `positionQualifier` -- the two are the same subject said two
- * ways, one in a panel and one in a popup.
+ * At module scope so the swatches are not rebuilt on every render. It is the
+ * same subject as `positionQualifier` in src/lib/map/popups.ts, said in a panel
+ * rather than a popup.
  *
  * The colours and dash patterns are the layer paint values repeated literally. A
  * swatch that only approximates the mark it describes is worse than none: the
@@ -401,33 +332,17 @@ export function MapView() {
     const startOffline =
       !forceRemote && typeof navigator !== 'undefined' && navigator.onLine === false;
 
-    /*
-      Start reading the archive now, whether or not it is needed yet.
-
-      The expensive moment is the first tile error on a rig that has just lost
-      its connection -- the operator is already looking at a broken map. Reading
-      the header at mount means the style is usually resolved by then, and the
-      swap is immediate. It costs a handful of range reads against a local file
-      on a path that does nothing otherwise, and it is a no-op when no archive is
-      installed.
-    */
-    void resolveOfflineStyle((name, handler) => maplibregl.addProtocol(name, handler as any))
-      .catch(() => { /* reported by the Settings card, not by a map toast */ });
-    let offlineFallbackActive = startOffline;
+    // The installed archive is read now, so a later fallback can swap to it at
+    // once. See basemapFallback.ts, which both maps share.
+    const addProtocol = (name: string, handler: any) => maplibregl.addProtocol(name, handler as any);
+    prefetchOfflineBasemap(addProtocol);
     let disposed = false;
-    const archiveReadyAtStart = startOffline ? offlineStyleIfReady() : null;
-
-    setBasemapFault(
-      startOffline
-        ? (archiveReadyAtStart
-            ? 'No network detected at startup — using the installed offline basemap.'
-            : 'No network detected at startup — offline grid basemap in use.')
-        : null
-    );
+    const initial = initialBasemap(MAP_STYLES[mapStyle], startOffline);
+    setBasemapFault(initial.fault);
 
     const map = new maplibregl.Map({
       container: mapContainer.current,
-      style: (startOffline ? (archiveReadyAtStart ?? MAP_STYLES.OFFLINE) : MAP_STYLES[mapStyle]) as any,
+      style: initial.style as any,
       // `coordinatePair`, not `lat && lon`. A truthiness test treats latitude 0 or
       // longitude 0 as no fix, and this project already has one rule for that:
       // the equator and the prime meridian are real places, only exactly 0, 0 is
@@ -572,7 +487,7 @@ export function MapView() {
       // 3D terrain, skipped while the basemap is degraded — the terrain tiles
       // are remote too, so asking for them when the network is already known to
       // be unavailable only produces more failed requests.
-      if (enable3DBuildings && !offlineFallbackActive) addTerrain(map);
+      if (enable3DBuildings && !fallback.isActive()) addTerrain(map);
 
       if (enableHeatmap) addHeatmapLayer(map, 'ap-uncertainty-ring');
 
@@ -584,14 +499,6 @@ export function MapView() {
      * 'aps-data' is used as the sentinel for "our layers exist on this style".
      */
     let registering = false;
-    let graceTimer: ReturnType<typeof setTimeout> | null = null;
-    let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
-    const clearTimers = () => {
-      if (graceTimer) clearTimeout(graceTimer);
-      if (watchdogTimer) clearTimeout(watchdogTimer);
-      graceTimer = null;
-      watchdogTimer = null;
-    };
 
     const ensureDataLayers = () => {
       if (disposed || registering) return;
@@ -600,7 +507,7 @@ export function MapView() {
       registering = true;
       try {
         registerDataLayers();
-        clearTimers();
+        fallback.layersRegistered();
         // Tell the data effects to re-apply the current track + contacts.
         setLayersReady(v => v + 1);
       } catch (err) {
@@ -610,113 +517,17 @@ export function MapView() {
       }
     };
 
-    /**
-     * Replace the flat grid with the installed archive once its header is read.
-     *
-     * The second of two steps (see fallbackToOfflineStyle), and needed on both
-     * roads to the offline map. It used to live only inside the fallback, so a
-     * launch with no network -- which starts on the grid and marks the fallback
-     * active before the archive has been read -- never reached it: the grid
-     * stayed up for the whole session, over an installed basemap, until the
-     * operator left the dashboard and came back. That is how a rig is opened in
-     * the field.
-     */
-    const adoptArchiveWhenRead = () => {
-      void resolveOfflineStyle((name, handler) => maplibregl.addProtocol(name, handler as any))
-        .then(style => {
-          // `disposed` and the fallback flag are both re-checked: an operator
-          // who pressed RETRY in the meantime is back on the remote basemap, and
-          // swapping it out from under them would undo it.
-          if (style && !disposed && offlineFallbackActive) {
-            map.setStyle(style as any, { diff: false });
-            setBasemapFault('No network — using the installed offline basemap.');
-          }
-        })
-        .catch(err => console.error('[MapView] Offline basemap could not be loaded:', err));
-    };
-
-    /** Swap to the bundled offline style so the data layers still get a home. */
-    const fallbackToOfflineStyle = (reason: string) => {
-      if (disposed || offlineFallbackActive) return;
-      offlineFallbackActive = true;
-      clearTimers();
-      setBasemapFault(reason);
-      try {
-        /*
-          The installed archive if there is one, and the flat grid if not.
-
-          Applied in two steps because reading the archive's header is a disk
-          read and this path is reached from a tile error, where the map is
-          already broken and the operator is already waiting. The grid goes up
-          immediately so the markers and the track have a home, and the real
-          basemap replaces it when the header has been read. If nothing is
-          installed the second step never happens and the behaviour is exactly
-          what it was.
-        */
-        const ready = offlineStyleIfReady();
-        // The failed style never fired `load`; setStyle gives us a fresh chance,
-        // and `styledata` below re-registers the sources onto the new style.
-        map.setStyle((ready ?? MAP_STYLES.OFFLINE) as any, { diff: false });
-        if (!ready) adoptArchiveWhenRead();
-      } catch (err) {
-        console.error('[MapView] Offline basemap fallback failed:', err);
-      }
-    };
-
-    // Started with no network, on the grid because the archive was not read yet.
-    if (startOffline && !archiveReadyAtStart) adoptArchiveWhenRead();
-
-    // Surface every MapLibre error — never swallow it.
-    map.on('error', (e: any) => {
-      const err = e?.error ?? e;
-      console.error('[MapView] MapLibre error:', err?.message ?? err, e?.sourceId ?? '');
-      if (disposed) return;
-
-      if (map.getSource('aps-data')) {
-        // Our layers are already registered, so this is a tile / sprite / glyph
-        // failure: the basemap will be patchy but the tactical data is intact.
-        if (!offlineFallbackActive) {
-          setBasemapFault('Basemap tiles unavailable — imagery may be incomplete.');
-        }
-        return;
-      }
-
-      if (!e?.sourceId) {
-        // No sourceId => style document / sprite / glyph level failure. The style
-        // will never load, so `load` will never fire: fall back immediately.
-        fallbackToOfflineStyle(
-          `Basemap "${mapStyle}" could not be loaded${isOnline ? '' : ' (no network)'} — offline grid in use.`
-        );
-        return;
-      }
-
-      // A source-level failure before our layers exist (e.g. an unreachable
-      // TileJSON) also blocks `load`. Give the style a brief grace period so a
-      // single bad tile does not needlessly drop a working basemap.
-      if (!graceTimer) {
-        graceTimer = setTimeout(() => {
-          graceTimer = null;
-          if (!disposed && !map.getSource('aps-data')) {
-            fallbackToOfflineStyle(
-              `Basemap sources for "${mapStyle}" are unreachable — offline grid in use.`
-            );
-          }
-        }, 1500);
-      }
+    // A style that fails, a source that keeps failing, a request that hangs:
+    // the same handling as the Reports map. See basemapFallback.ts.
+    const fallback = attachBasemapFallback(map, {
+      styleName: mapStyle,
+      startOffline,
+      online: isOnline,
+      sentinelSource: 'aps-data',
+      onFault: setBasemapFault,
+      addProtocol,
+      tag: 'MapView',
     });
-
-    // Captive portals and dead spots can hang the request instead of failing it,
-    // in which case no error ever arrives and `load` never fires.
-    if (!startOffline) {
-      watchdogTimer = setTimeout(() => {
-        watchdogTimer = null;
-        if (!disposed && !map.getSource('aps-data')) {
-          fallbackToOfflineStyle(
-            'Basemap request timed out (dead spot or captive portal) — offline grid in use.'
-          );
-        }
-      }, 8000);
-    }
 
     map.on('load', ensureDataLayers);
     map.on('styledata', ensureDataLayers);
@@ -736,32 +547,7 @@ export function MapView() {
         coords[0] += e.lngLat.lng > coords[0] ? 360 : -360;
       }
 
-      const isHighRisk = props.isHighRisk;
-      /*
-        RSSI prints "n/r" when there is no reading.
-
-        It was interpolated as `props.rssi || -90`, so a reading that does not
-        exist rendered as "-90 dBm" -- the display-side twin of the `rssi ?? -90`
-        write bug the signal-band tests exist to hold: a reading that was never
-        taken is not the bottom of the scale. `||` is worse than `??` here, since
-        it discards a genuine 0 as well.
-      */
-      const content = `
-        <div class="px-3 py-2 min-w-[160px] pointer-events-none">
-          <div class="text-xs font-bold text-white mb-0.5 truncate max-w-[200px]">${escapeHtml(props.ssid || HIDDEN_SSID_LABEL)}</div>
-          <div class="flex items-center justify-between mt-1.5 border-b border-space-500/30 pb-1.5">
-            <span class="text-[10px] text-gray-400 font-mono">${escapeHtml(props.bssid)}</span>
-            <span class="text-[11px] font-mono font-bold ${isHighRisk ? 'text-risk-critical' : 'text-signal-strong'}">${props.rssi === undefined || props.rssi === null ? 'n/r' : `${escapeHtml(props.rssi)} dBm`}</span>
-          </div>
-          <div class="flex items-center justify-between mt-1.5">
-            <span class="text-[9px] text-gray-500 font-tactical uppercase tracking-wider">${escapeHtml(props.vendor || 'UNKNOWN')}</span>
-            <span class="text-[9px] font-mono uppercase bg-space-800 px-1 rounded ${isHighRisk ? 'text-risk-high' : 'text-gray-400'}">${escapeHtml(props.encryption)}</span>
-          </div>
-          ${positionQualifier(props)}
-        </div>
-      `;
-
-      popupRef.current.setLngLat(coords as [number, number]).setHTML(content).addTo(map);
+      popupRef.current.setLngLat(coords as [number, number]).setHTML(apPopupHtml(props)).addTo(map);
     };
 
     const handleMouseLeave = () => {
@@ -781,21 +567,7 @@ export function MapView() {
       if (!e.features || e.features.length === 0 || !popupRef.current) return;
       const props = e.features[0].properties;
       const coords = e.features[0].geometry.coordinates.slice();
-      popupRef.current.setLngLat(coords as [number, number]).setHTML(`
-        <div class="px-3 py-2 max-w-[240px] pointer-events-none">
-          <div class="text-[10px] font-tactical tracking-widest text-amber-400">SECOND CANDIDATE</div>
-          <div class="text-xs font-bold text-white mt-0.5 truncate">${escapeHtml(props.ssid || HIDDEN_SSID_LABEL)}</div>
-          <div class="text-[10px] font-mono text-gray-400">${escapeHtml(props.bssid)}</div>
-          <div class="text-[10px] font-mono text-gray-300 mt-1.5 leading-snug">
-            The same transmitter. This position and the filled mark fit the
-            measurements equally well${
-              typeof props.distanceM === 'number'
-                ? `, and they are ${escapeHtml(formatMetres(props.distanceM))} apart`
-                : ''
-            }. Drive a route with a turn in it to rule one out.
-          </div>
-        </div>
-      `).addTo(map);
+      popupRef.current.setLngLat(coords as [number, number]).setHTML(mirrorPopupHtml(props)).addTo(map);
     };
     map.on('mouseenter', 'ap-uncertainty-mirror', handleMirrorEnter);
     map.on('mouseleave', 'ap-uncertainty-mirror', handleMouseLeave);
@@ -812,7 +584,7 @@ export function MapView() {
 
     return () => {
       disposed = true;
-      clearTimers();
+      fallback.dispose();
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
@@ -1178,40 +950,12 @@ export function MapView() {
 
       // Auto-open Popup to highlight selection
       if (popupRef.current) {
-        const isHighRisk = isHighRiskAp(ap, !!ap.simulated);
-        const content = `
-          <div class="px-3 py-2 min-w-[160px] pointer-events-none">
-            <div class="text-xs font-bold text-white mb-0.5 truncate max-w-[200px]">${escapeHtml(ap.ssid || HIDDEN_SSID_LABEL)}</div>
-            <div class="flex items-center justify-between mt-1.5 border-b border-space-500/30 pb-1.5">
-              <span class="text-[10px] text-gray-400 font-mono">${escapeHtml(selectedBssid)}</span>
-              <span class="text-[11px] font-mono font-bold ${isHighRisk ? 'text-risk-critical' : 'text-signal-strong'}">${ap.rssi === undefined || ap.rssi === null ? 'n/r' : `${escapeHtml(ap.rssi)} dBm`}</span>
-            </div>
-            <div class="flex items-center justify-between mt-1.5">
-              <span class="text-[9px] text-gray-500 font-tactical uppercase tracking-wider">${escapeHtml(ap.vendor || 'UNKNOWN')}</span>
-              <span class="text-[9px] font-mono uppercase bg-space-800 px-1 rounded ${isHighRisk ? 'text-risk-high' : 'text-gray-400'}">${escapeHtml(ap.encryption)}</span>
-            </div>
-            ${/*
-                The same qualifier the hover popup uses.
-
-                These two popups describe the same access point and said different
-                things about it: hovering the dot stated the estimator, the radius
-                and the ambiguity, while selecting the row from the scan feed --
-                which is how an operator usually arrives at a specific radio --
-                showed none of it. And for an unresolved access point the selection
-                popup was worse than incomplete: there is no dot at that coordinate
-                at all, so the popup was the only thing on screen there, asserting a
-                position the tool had refused to state.
-              */ ''}
-            ${positionQualifier({
-              locationMethod: ap.location_method ?? null,
-              locationErrorM: finiteNumber(ap.location_error_m),
-              ambiguous: isMirrorAmbiguous(ap),
-              mirrorDistanceM: apMirror(ap)?.distanceM ?? null,
-              resolved: ap.location_resolved !== false,
-            })}
-          </div>
-        `;
-        popupRef.current.setLngLat([target.lon, target.lat]).setHTML(content).addTo(mapRef.current);
+        // The hover popup's builder: selecting a row from the scan feed, which
+        // is how an operator usually arrives at a radio, says the same things.
+        popupRef.current
+          .setLngLat([target.lon, target.lat])
+          .setHTML(apPopupHtml(apPopupFacts(ap, !!ap.simulated)))
+          .addTo(mapRef.current);
       }
     }
   }, [selectedBssid]);

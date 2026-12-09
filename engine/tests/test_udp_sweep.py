@@ -549,17 +549,18 @@ def _passive_hosts_from(dns_bytes, src_ip="192.168.1.40", src_mac="aa:bb:cc:00:0
     wire = bytes(Ether(src=src_mac, dst="01:00:5e:00:00:fb") / IP(src=src_ip, dst="224.0.0.251")
                  / UDP(sport=5353, dport=5353) / Raw(dns_bytes))
     pkt = Ether(wire)   # dissected, so the DNS layer is parsed as on the wire
+    from runctl import RunToken
     p = PassiveAnalyzer(_FakeIPC())
     original = scapy_all.sniff
+    token = RunToken()
 
     def fake_sniff(prn=None, **_kw):
         prn(pkt)
-        p.analyzing = False
+        token.stop()
 
     scapy_all.sniff = fake_sniff
     try:
-        p.analyzing = True
-        p._run_analysis()
+        p._run_analysis(token=token)
     finally:
         scapy_all.sniff = original
     return p.discovered
