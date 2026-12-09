@@ -98,7 +98,6 @@ fn confine_descendants_to_job() {
 
         if let Err(e) = AssignProcessToJobObject(job, GetCurrentProcess()) {
             eprintln!("[lifecycle] could not assign process to job: {e}");
-            return;
         }
 
         // The handle is intentionally left open for the process lifetime.
