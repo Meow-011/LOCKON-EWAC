@@ -258,6 +258,127 @@ def test_a_working_arp_read_still_drives_the_filter():
     assert set(probed) == {"192.168.1.7", "192.168.1.50"}, probed
 
 
+# -- A run with secondary subnets ends when they do -------------------------------------
+#
+# Secondary subnets were probed on threads nobody joined, so `intrusion_complete` went
+# out when the primary drained. The UI ended the sweep, offered SAVE INTEL and wrote
+# the session's host count while the secondary's hosts were still arriving, and
+# `addresses_probed_all_subnets` claimed the secondary's whole plan as probed.
+
+def _two_subnets(secondary_host=None):
+    """A scanner whose primary is instant and whose secondary runs `secondary_host`."""
+    lan, ipc, _ = _sweeper()
+    probes = {"primary": 0, "secondary": 0}
+    lock = threading.Lock()
+
+    def scan_host(ip, scan_mode="QUICK", scan_id=None):
+        side = "secondary" if ip.startswith("10.9.2.") else "primary"
+        with lock:
+            probes[side] += 1
+            n = probes[side]
+        if side == "secondary" and secondary_host:
+            secondary_host(n)
+
+    lan.scan_host = scan_host
+    seen_at_complete = {}
+    real_emit = ipc.emit
+
+    def emit(event, data=None):
+        if event == "intrusion_complete":
+            with lock:
+                seen_at_complete.update(probes)
+        real_emit(event, data)
+
+    ipc.emit = emit
+    return lan, ipc, probes, seen_at_complete
+
+
+def test_completion_waits_for_the_secondary_subnets():
+    lan, ipc, probes, at_complete = _two_subnets(lambda n: time.sleep(0.004))
+    complete = _run_primary(lan, ipc, extra=["10.9.2.0/24"])
+    assert at_complete["secondary"] == 254, \
+        f"intrusion_complete sent with {at_complete['secondary']} of 254 secondary addresses probed"
+    assert "aborted" not in complete, complete
+    assert complete["addresses_probed_all_subnets"] == 508, complete
+    assert complete["addresses_planned_all_subnets"] == 508, complete
+    assert complete["subnets_swept"] == 2, complete
+
+
+def test_progress_keeps_flowing_while_the_secondaries_finish():
+    lan, ipc, _, _ = _two_subnets(lambda n: time.sleep(0.004))
+    _run_primary(lan, ipc, extra=["10.9.2.0/24"])
+    run_wide = [d for d in ipc.named("intrusion_progress") if d.get("total") == 508]
+    assert run_wide, ipc.named("intrusion_progress")[-3:]
+    assert all(d["scanned"] <= 508 and 0 <= d["progress"] <= 100 for d in run_wide), run_wide
+
+
+def test_a_halt_stops_the_secondaries_and_completes_promptly():
+    lan, ipc = None, None
+
+    def host(n):
+        if n == 6:
+            lan.stop()
+        time.sleep(0.05)
+
+    lan, ipc, probes, at_complete = _two_subnets(host)
+    started = time.monotonic()
+    complete = _run_primary(lan, ipc, extra=["10.9.2.0/24"])
+    assert time.monotonic() - started < 5
+    assert complete.get("aborted") is True, complete
+    assert complete["addresses_probed_all_subnets"] == 254 + 5, complete
+    time.sleep(0.3)
+    assert probes["secondary"] == 6, "the secondary kept probing after HALT"
+    # The secondary's "stopped after" restatement arrives before the completion.
+    order = [(e, d) for e, d in ipc.emitted if e in ("intrusion_scope", "intrusion_complete")]
+    restated = [i for i, (e, d) in enumerate(order)
+                if e == "intrusion_scope" and d["subnet"] == "10.9.2.0/24" and d.get("aborted")]
+    done = [i for i, (e, _) in enumerate(order) if e == "intrusion_complete"]
+    assert restated and restated[0] < done[0], order
+
+
+def test_a_host_stopped_during_its_port_probes_skips_the_deep_checks():
+    # A DEEP host spends seconds on TLS, UDP, SNMP and SMB after its ports, and its
+    # result is dropped after Stop anyway; HALT waited for all of it.
+    lan, ipc, _ = _sweeper()
+    del lan.scan_host                      # the real one
+    lan.run_scan = lambda *a, **k: None
+    lan.start(target_cidr="10.9.1.0/24", session_id="S")
+    scan_id = lan.current_scan_id
+
+    def scan_port(ip, port, open_ports, lock, timeout=None):
+        if port == 443:
+            lan.stop()
+            with lock:
+                open_ports.append({"port": 443, "state": "open"})
+
+    after_ports = []
+    lan.scan_port = scan_port
+    lan.get_mac_and_vendor = lambda ip: after_ports.append("mac") or (None, None)
+    lan._scan_udp_port = lambda *a: after_ports.append("udp")
+    lan.scan_host("10.9.1.5", "DEEP", scan_id)
+    assert not after_ports, after_ports
+    assert not ipc.named("intrusion_host_found")
+
+
+def test_a_secondary_that_hangs_does_not_hold_completion_forever():
+    release = threading.Event()
+
+    def host(n):
+        if n == 3:
+            release.wait(30)
+
+    lan, ipc, _, _ = _two_subnets(host)
+    saved = lanmod.SECONDARY_STALL_SECONDS
+    lanmod.SECONDARY_STALL_SECONDS = 0.5
+    try:
+        complete = _run_primary(lan, ipc, extra=["10.9.2.0/24"])
+    finally:
+        lanmod.SECONDARY_STALL_SECONDS = saved
+        release.set()
+    # What was done, not the plan.
+    assert complete["addresses_probed_all_subnets"] == 254 + 2, complete
+
+
 # -- What the caveat says after a failed ARP read --------------------------------------
 #
 # DEEP after a failed read probes the whole range (above), but the caveat still said
