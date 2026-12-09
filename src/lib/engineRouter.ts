@@ -35,6 +35,7 @@
  * per subject: `survey.ts`, `intrusion.ts`, `network.ts`.
  */
 import { engineIPC } from './ipc';
+import { ENGINE_LOG_PATH } from './constants';
 import { useEngineStore } from '../stores/engineStore';
 import { useMissionStore } from '../stores/missionStore';
 import { useIntrusionStore } from '../stores/intrusionStore';
@@ -211,7 +212,13 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     syncEngineState();
   });
 
+  /*
+    The retries are spent. The banner used to stay on "Reconnecting... (attempt
+    10)" for good, behind a six-second toast, and nothing said what to do next.
+    It now says: restart, and where the log is if that fails too.
+  */
   const unsubReconnectFailed = engineIPC.on('reconnect_failed', () => {
+    setConnError(`The engine could not be started. Restart LOCKON EWAC; if it fails again, its log is at ${ENGINE_LOG_PATH}`);
     window.dispatchEvent(new CustomEvent('lockon:toast', {
       detail: { message: 'ENGINE CONNECTION LOST - MAX RETRIES REACHED', type: 'error' }
     }));
@@ -219,7 +226,7 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
 
   const unsubSpawnFailed = engineIPC.on('spawn_failed', (msg: EngineMessage) => {
     const data = msg.data as { message: string };
-    setConnError(`Engine failed to start: ${data.message}`);
+    setConnError(`Engine failed to start: ${data.message}. Restart LOCKON EWAC; log: ${ENGINE_LOG_PATH}`);
   });
 
   /**

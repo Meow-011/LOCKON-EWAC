@@ -131,3 +131,11 @@ export const NAV_ITEMS = [
   { id: 'reports', label: 'Reports', icon: 'file-text', path: '/reports' },
   { id: 'settings', label: 'Settings', icon: 'settings', path: '/settings' },
 ] as const;
+
+/**
+ * Where the engine writes its log on Windows (engine/logging_setup.py).
+ *
+ * Stated wherever the engine is offline, because that is exactly when it cannot
+ * send the log itself: the Engine Log card loads it through the engine.
+ */
+export const ENGINE_LOG_PATH = '%LOCALAPPDATA%\\LOCKON-EWAC\\logs\\ewac-engine.log';
