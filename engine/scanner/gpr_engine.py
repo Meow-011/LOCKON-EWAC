@@ -68,6 +68,48 @@ def reference_power_dbm(frequency_mhz=None):
     return REFERENCE_POWER_DBM - 20.0 * math.log10(mhz / REF_FREQ_MHZ)
 
 
+#: The most readings one fit is given. A GP fit is O(n^3) in time and O(n^2) in
+#: memory, repeated for every optimizer restart, and the UI sends every reading
+#: of an AP it has: a long drive past one AP is thousands, and a request can name
+#: twenty APs at once. 500 fits in seconds and is far denser than the RF field
+#: varies (the kernel's length scale starts at 20 m).
+MAX_GPR_POINTS = 500
+
+
+def thin_measurements(measurements, max_points=MAX_GPR_POINTS):
+    """
+    At most `max_points` of `measurements`: the strongest reading per square cell.
+
+    Cells start at 1 m and double until few enough are occupied. The strongest
+    reading in a cell is kept, not the mean, because the peak of the field is
+    what the fit is asked for and a cell's strongest sample is the closest
+    observation of it there. Readings taken in one spot (a parked receiver)
+    collapse to a cell or two, and then an even stride through them is kept
+    instead, so the fit still has its three points.
+    """
+    if len(measurements) <= max_points:
+        return list(measurements)
+    lat0 = float(np.mean([m["lat"] for m in measurements]))
+    lon0 = float(np.mean([m["lon"] for m in measurements]))
+    m_lon = _m_per_deg_lon(lat0)
+    cell = 1.0
+    while True:
+        best = {}
+        for m in measurements:
+            key = (math.floor((m["lat"] - lat0) * M_PER_DEG_LAT / cell),
+                   math.floor((m["lon"] - lon0) * m_lon / cell))
+            kept = best.get(key)
+            if kept is None or float(m["rssi"]) > float(kept["rssi"]):
+                best[key] = m
+        if len(best) <= max_points:
+            break
+        cell *= 2.0
+    if len(best) >= 3:
+        return list(best.values())
+    stride = math.ceil(len(measurements) / max_points)
+    return list(measurements[::stride])
+
+
 def calculate_gpr_location(measurements, grid_resolution=100):
     """
     Smooth the measured RSSI field and return its peak.
@@ -83,6 +125,10 @@ def calculate_gpr_location(measurements, grid_resolution=100):
     if len(measurements) < 3:
         logger.warning("[GPR] Not enough measurements. Need at least 3 points.")
         return None
+
+    # Bounded before anything is fitted; see MAX_GPR_POINTS.
+    received = len(measurements)
+    measurements = thin_measurements(measurements)
 
     # Work in metres on a local tangent plane rather than in degrees. A degree of
     # longitude is shorter than a degree of latitude by cos(lat), so a single
@@ -181,6 +227,11 @@ def calculate_gpr_location(measurements, grid_resolution=100):
             f"The peak is {nearest_measurement_m:.0f} m from the nearest actual measurement, "
             f"so it is an extrapolation rather than an observation."
         )
+    if len(measurements) < received:
+        notes.append(
+            f"Fitted to {len(measurements)} of the {received} readings: the strongest in "
+            f"each patch of ground, so that one fit stays within seconds."
+        )
 
     logger.info("[GPR] Peak at %.6f, %.6f (+/-%.0f m, %.0f%%)",
                 best_lat, best_lon, error_radius_m, confidence)
@@ -193,7 +244,7 @@ def calculate_gpr_location(measurements, grid_resolution=100):
         "peak_rssi": best_rssi,
         "predictive_sigma_db": uncertainty,
         "nearest_measurement_m": nearest_measurement_m,
-        "measurement_count": len(measurements),
+        "measurement_count": received,
         "kernel_params": str(gp.kernel_),
         "notes": notes,
         "method_note": (

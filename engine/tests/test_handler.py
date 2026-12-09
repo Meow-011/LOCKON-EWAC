@@ -386,6 +386,54 @@ def test_a_gpr_grid_cannot_be_asked_for_a_hundred_million_cells():
     assert seen["grid_resolution"] == 400, seen
 
 
+def test_gpr_requests_are_fitted_one_at_a_time():
+    # The UI asks for up to twenty APs at once, and each request had a thread of
+    # its own: twenty cubic-time fits fighting for the CPU together.
+    import threading
+    import time
+    import scanner.gpr_engine as gpr_engine
+
+    state = {"running": 0, "peak": 0, "threads": set()}
+    lock = threading.Lock()
+
+    def slow(measurements, grid_resolution=None, **kwargs):
+        with lock:
+            state["running"] += 1
+            state["peak"] = max(state["peak"], state["running"])
+            state["threads"].add(threading.get_ident())
+        time.sleep(0.05)
+        with lock:
+            state["running"] -= 1
+        return {"peak_rssi": -60.0, "lat": 13.1, "lon": 100.1}
+
+    original = gpr_engine.calculate_gpr_location
+    gpr_engine.calculate_gpr_location = slow
+    try:
+        h = make_handler()
+        for i in range(6):
+            h.handle({"cmd": "run_gpr", "data": {
+                "bssid": f"AA:BB:CC:DD:EE:0{i}",
+                "measurements": [{"lat": 13.1, "lon": 100.1, "rssi": -55}] * 3,
+            }})
+        deadline = time.monotonic() + 10
+        while len(events(h, "gpr_result")) < 6 and time.monotonic() < deadline:
+            time.sleep(0.02)
+    finally:
+        gpr_engine.calculate_gpr_location = original
+
+    results = events(h, "gpr_result")
+    assert [r["bssid"] for r in results] == [f"AA:BB:CC:DD:EE:0{i}" for i in range(6)], results
+    assert state["peak"] == 1, f"{state['peak']} fits ran at once"
+    assert len(state["threads"]) == 1, state["threads"]
+
+
+def test_a_gpr_request_whose_measurements_are_not_a_list_is_refused():
+    h = make_handler()
+    h.handle({"cmd": "run_gpr", "data": {"bssid": "AA:BB:CC:DD:EE:FF",
+                                         "measurements": {"lat": 13.1}}})
+    assert events(h, "gpr_error")
+
+
 def test_a_gpr_request_with_no_measurements_is_refused():
     h = make_handler()
     h.handle({"cmd": "run_gpr", "data": {"bssid": "AA:BB:CC:DD:EE:FF", "measurements": []}})

@@ -193,6 +193,64 @@ def test_too_few_points_returns_none():
     assert calculate_gpr_location([{"lat": AP_LAT, "lon": AP_LON, "rssi": -50}]) is None
 
 
+# -- Bounded input -----------------------------------------------------------------
+#
+# The UI sends every reading it has of an AP, with no limit, and a GP fit is
+# cubic in that number. Two thousand readings is a long drive past one AP.
+
+def _long_drive(n=2000, seed=3):
+    obs = simulate_drive(n=n, span_m=600.0, seed=seed)
+    assert len(obs) > 1000, len(obs)
+    return obs
+
+
+def test_a_long_drive_is_fitted_on_a_bounded_number_of_readings():
+    import scanner.gpr_engine as gpr_engine
+    fitted = []
+    real = gpr_engine.GaussianProcessRegressor
+
+    class _Recording(real):
+        def fit(self, X, y):
+            fitted.append(len(X))
+            return super().fit(X, y)
+
+    gpr_engine.GaussianProcessRegressor = _Recording
+    try:
+        obs = _long_drive()
+        r = calculate_gpr_location(obs, grid_resolution=40)
+    finally:
+        gpr_engine.GaussianProcessRegressor = real
+    assert fitted and fitted[0] <= gpr_engine.MAX_GPR_POINTS, fitted
+    assert r is not None
+    # The same result shape, counting what the operator supplied.
+    small = calculate_gpr_location(simulate_drive(), grid_resolution=40)
+    assert set(r) == set(small), (set(r) ^ set(small))
+    assert r["measurement_count"] == len(obs), r["measurement_count"]
+    assert any("Fitted to" in n for n in r["notes"]), r["notes"]
+
+
+def test_thinning_keeps_the_strongest_reading_of_each_patch():
+    from scanner.gpr_engine import thin_measurements
+    obs = _long_drive()
+    kept = thin_measurements(obs, max_points=200)
+    assert 3 <= len(kept) <= 200, len(kept)
+    assert max(m["rssi"] for m in kept) == max(m["rssi"] for m in obs)
+    assert all(any(m is o for o in obs) for m in kept), "readings are kept, not invented"
+
+
+def test_thinning_leaves_a_small_survey_alone():
+    from scanner.gpr_engine import thin_measurements
+    obs = simulate_drive()
+    assert thin_measurements(obs) == obs
+
+
+def test_a_parked_receiver_still_has_three_points_to_fit():
+    from scanner.gpr_engine import thin_measurements
+    obs = [{"lat": AP_LAT, "lon": AP_LON, "rssi": -60 - (i % 7)} for i in range(1200)]
+    kept = thin_measurements(obs, max_points=500)
+    assert 3 <= len(kept) <= 500, len(kept)
+
+
 def _main():
     if not GPR_AVAILABLE:
         print("  SKIP  scikit-learn not installed; GPR tests skipped.")
