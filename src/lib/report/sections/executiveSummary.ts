@@ -27,11 +27,11 @@ export function renderExecutiveSummary(
   data: ReportData,
   { reportIdStr }: ExecutiveSummaryOptions,
 ): void {
-  const { doc, tocEntries, fit, paragraph, callout } = layout;
+  const { doc, tocEntries, fit, paragraph } = layout;
   const {
     reportsArray, isMulti, simulatedReports, fieldReports, anySimulated, allSimulated,
     isMixedProvenance, allFindings, overall, totalAPs, totalNodes,
-    findingsDbError, methodology,
+    methodology,
   } = data;
       // --- 3. EXECUTIVE SUMMARY PAGE ---
       doc.addPage();
@@ -281,15 +281,6 @@ export function renderExecutiveSummary(
         summaryFinalY, { size: 9, color: [80, 80, 80] }
       );
       summaryFinalY += 4;
-
-      if (findingsDbError) {
-        summaryFinalY = callout(
-          summaryFinalY,
-          'FINDING HISTORY COULD NOT BE READ',
-          ascii(`The findings database could not be read, so this document cannot say which of these issues were already known, already closed, or have regressed since a previous visit. Error reported: ${findingsDbError}. The severities themselves are unaffected: they are computed from the archived observations by the rule set named above.`),
-          [254, 252, 232], [234, 179, 8], [161, 98, 7]
-        );
-      }
 
       // --- KEY CRITICAL FINDINGS ---
       // Driven off the rule set's own categories, so this list cannot say something

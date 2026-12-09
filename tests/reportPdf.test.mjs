@@ -34,6 +34,7 @@ import {
   renderWpsExposure,
   renderPositionQuality,
   renderPerReportDetail,
+  renderPrioritisedFindings,
   renderMethodAppendix,
   assessmentScopeLines,
   SNMP_COMMUNITIES,
@@ -631,4 +632,24 @@ test('the appendix scope lines stay inside the margin', async () => {
   ]);
   assert.match(textOf(lines), /Authentication attempted:/);
   assert.deepEqual(overrun(lines), []);
+});
+
+test('PRIORITISED FINDINGS has no STATUS column, and still fills the content width', async () => {
+  // Owner decision: new and resolved are stated by the retest delta, against a
+  // chosen baseline, not by whatever the local finding history held.
+  const data = await assembleReportData([wifi([{ bssid: 'AA:00:00:00:00:01', ssid: 'guest', encryption: 'OPEN' }])], NO_BASELINE);
+  assert.equal('findingStatus' in data, false);
+  const doc = new jsPDF();
+  const lines = record(doc);
+  const layout = createLayout(doc);
+  renderPrioritisedFindings(layout, data);
+  const head = ['Severity', 'Score', 'Confidence', 'Finding', 'Why'];
+  for (const h of head) assert.ok(lines.some(l => l.text === h), `no ${h} heading`);
+  assert.ok(!lines.some(l => l.text === 'Status' || l.text === 'NEW'), 'a STATUS column was drawn');
+  assert.doesNotMatch(textOf(lines), /STATUS|REGRESSED/);
+  assert.deepEqual(overrun(lines), []);
+  const wide = lines.rects.filter(r => r.right > r.pageWidth - MARGIN + SLACK);
+  assert.deepEqual(wide.map(r => r.right.toFixed(1)), []);
+  const right = Math.max(...lines.rects.map(r => r.right));
+  assert.ok(Math.abs(right - (210 - MARGIN)) < SLACK, `the table ends at ${right.toFixed(1)} mm`);
 });

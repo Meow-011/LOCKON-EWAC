@@ -18,6 +18,7 @@ export { renderRogueAssessment } from '../../src/lib/report/sections/rogueAssess
 export { renderWpsExposure } from '../../src/lib/report/sections/wpsExposure';
 export { renderPositionQuality } from '../../src/lib/report/sections/positionQuality';
 export { renderPerReportDetail } from '../../src/lib/report/sections/perReportDetail';
+export { renderPrioritisedFindings } from '../../src/lib/report/sections/prioritisedFindings';
 export { renderMethodAppendix, assessmentScopeLines, SNMP_COMMUNITIES } from '../../src/lib/report/sections/methodAppendix';
 export { renderPageFooter } from '../../src/lib/report/sections/pageFooter';
 export { renderTableOfContents } from '../../src/lib/report/sections/tableOfContents';

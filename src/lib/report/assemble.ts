@@ -20,8 +20,8 @@
  * output: same 101 text streams, same 16,129 strings, page for page.
  *
  * **Every read here is allowed to fail without taking the export down.** A
- * report that cannot be produced because the findings table is locked is worse
- * than one that prints "the findings history could not be read" — so each block records
+ * report that cannot be produced because a table is locked is worse than one
+ * that prints "the baseline comparison could not be made" — so each block records
  * its own error string and the document states it. Do not turn these into
  * throws; the section that renders each one knows how to say "unavailable", and
  * silence would be the only unacceptable outcome.
@@ -39,7 +39,6 @@ import {
 } from '../riskEngine';
 import {
   compareToBaseline,
-  getFindings,
   type RetestDelta,
 } from '../findingsDB';
 import { computeAndStoreCoverage, getCoverage, type CoverageRow } from '../coverageDB';
@@ -121,8 +120,6 @@ export interface ReportData {
   totalAPs: number;
   totalNodes: number;
   worstFor: ReturnType<typeof worstBySubject>;
-  findingStatus: Map<string, string>;
-  findingsDbError: string | null;
 
   // Rogue / WPS
   rogueEntries: RogueEntry[];
@@ -255,20 +252,6 @@ export async function assembleReportData(
    * between two surveys would carry its earlier severity in the later one.
    */
   const worstFor = worstBySubject(allFindings);
-
-  /**
-   * Persisted status per fingerprint. A finding a previous run closed should
-   * not read as brand new, and a REGRESSED one has to be called that.
-   */
-  const findingStatus = new Map<string, string>();
-  let findingsDbError: string | null = null;
-  try {
-    for (const row of await getFindings({ limit: 4000 })) {
-      if (row.fingerprint) findingStatus.set(row.fingerprint, row.status);
-    }
-  } catch (err) {
-    findingsDbError = errText(err);
-  }
 
   // ── Rogue / evil twin and WPS ─────────────────────────────────────────────
   const rogueEntries: RogueEntry[] = [];
@@ -413,7 +396,7 @@ export async function assembleReportData(
     generatedAt: new Date(),
     simulatedReports, fieldReports, anySimulated, allSimulated, isMixedProvenance,
     assessed, allFindings, overall, totalAPs, totalNodes,
-    worstFor, findingStatus, findingsDbError,
+    worstFor,
     rogueEntries, wpsEntries,
     coverageSections,
     methodology, engineMethodology, cveData, capabilities, evilTwinMethod, appVersion, engineVersion,
