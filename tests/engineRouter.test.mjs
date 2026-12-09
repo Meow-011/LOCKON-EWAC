@@ -582,6 +582,46 @@ test('a failed ARP read on a full-range DEEP sweep is not called a fallback samp
   assert.ok(toasts.some(t => /10\.1\.0\.0\/24/.test(t.message) && /unsurveyed/.test(t.message)));
 });
 
+test('the restated scope after a stop does not re-fire the scope notices with a false reason', () => {
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  const sid = useIntrusionStore.getState().currentSessionId;
+  emit('intrusion_scope', { subnet: '10.2.0.0/24', addresses_in_range: 254, addresses_probed: 40, addresses_never_swept: 0, session_id: sid });
+  emit('intrusion_scope', {
+    subnet: '10.3.0.0/24', addresses_in_range: 254, addresses_probed: 2, arp_read_error: 'arp -a timed out',
+    discovery: 'ARP cache after a UDP ping sweep', session_id: sid,
+  });
+  const before = toasts.length;
+
+  // HALT. The engine restates each subnet with what it reached.
+  useIntrusionStore.getState().markSweepAborted();
+  emit('intrusion_scope', {
+    subnet: '10.2.0.0/24', addresses_in_range: 254, addresses_probed: 0, addresses_never_swept: 0,
+    addresses_planned: 40, addresses_not_reached: 40, aborted: true, session_id: sid,
+  });
+  emit('intrusion_scope', {
+    subnet: '10.3.0.0/24', addresses_in_range: 254, addresses_probed: 1, arp_read_error: 'arp -a timed out',
+    addresses_planned: 2, addresses_not_reached: 1, aborted: true, session_id: sid,
+  });
+  const after = toasts.slice(before).map(t => t.message);
+  assert.deepEqual(after, [], `a stop re-fired: ${after.join(' | ')}`);
+
+  // A plain repeat of an ARP failure for a subnet already told is not said twice.
+  emit('intrusion_scope', {
+    subnet: '10.3.0.0/24', addresses_in_range: 254, addresses_probed: 2, arp_read_error: 'arp -a timed out', session_id: sid,
+  });
+  assert.equal(toasts.filter(t => /10\.3\.0\.0\/24/.test(t.message)).length, 1);
+
+  // A subnet that stopped on an error says so.
+  emit('intrusion_scope', {
+    subnet: '10.4.0.0/24', addresses_in_range: 254, addresses_probed: 3, addresses_planned: 10,
+    addresses_not_reached: 7, error: 'OSError: network unreachable', session_id: sid,
+  });
+  const failed = toasts.filter(t => /10\.4\.0\.0\/24/.test(t.message));
+  assert.equal(failed.length, 1);
+  assert.match(failed[0].message, /OSError: network unreachable/);
+  assert.doesNotMatch(failed[0].message, /answer(ed)? ARP/);
+});
+
 test('a sweep that finished is not marked stopped', () => {
   useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
   const sid = useIntrusionStore.getState().currentSessionId;

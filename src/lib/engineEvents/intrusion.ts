@@ -95,6 +95,8 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
    * exactly the same as one that probed all of them, in the UI and in the
    * report, so a false negative was indistinguishable from a clean result.
    */
+  /** Sweep and subnet pairs whose ARP read failure has already been said. */
+  const arpToasted = new Set<string>();
   const unsubIntrusionScope = onSweep('intrusion_scope', (msg) => {
     const d = msg.data as any;
     if (!d?.subnet) return;
@@ -145,6 +147,28 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
     // in a sweep and the least visible: the pre-filter decides what gets
     // probed, so a failed read silently narrows a /24 to two addresses and
     // the run still completes looking normal. It leads.
+    //
+    // Not for the engine's restatement of a subnet after a stop: it repeats the
+    // first event's fields with what was reached, so the notices below fired
+    // again with a reason that was not the reason -- "no address answered ARP",
+    // "hosts that did not answer ARP were never contacted" -- when the operator
+    // had pressed HALT, and the ARP failure was said twice. A subnet that
+    // stopped on an error says that instead.
+    const restated = d.aborted === true || count(d.addresses_not_reached) !== null;
+    if (restated) {
+      if (d.error) {
+        showEngineToast(
+          `${d.subnet}: the sweep of this subnet stopped early (${String(d.error)}) after ${probedOrNull ?? 'an unrecorded number of'} address(es). The rest were never contacted.`,
+          'error', 9000
+        );
+      }
+      return;
+    }
+    const arpKey = `${useIntrusionStore.getState().currentSessionId ?? ''}|${d.subnet}`;
+    if (d.arp_read_error && arpToasted.has(arpKey)) {
+      return;
+    }
+    if (d.arp_read_error) arpToasted.add(arpKey);
     if (d.arp_read_error && probedWholeRange(inRangeOrNull, probedOrNull, d.discovery)) {
       // DEEP probes the whole range directly, so the failure narrowed nothing.
       showEngineToast(
