@@ -35,6 +35,8 @@ import {
   renderPositionQuality,
   renderPerReportDetail,
   renderMethodAppendix,
+  assessmentScopeLines,
+  SNMP_COMMUNITIES,
   renderPageFooter,
   renderTableOfContents,
   installThaiText,
@@ -554,4 +556,79 @@ test('the table of archives in a consolidated summary keeps to the document marg
   assert.deepEqual(overrun(lines.filter(l => l.page === summary[0].page)), []);
   const wide = lines.rects.filter(r => r.page === summary[0].page && r.right > r.pageWidth - MARGIN + SLACK);
   assert.deepEqual(wide.map(r => r.right.toFixed(1)), [], 'a table cell is drawn past the margin');
+});
+
+// ── What the appendix says was attempted ────────────────────────────────────
+//
+// Two fixed sentences said the default credential check was the only
+// authentication attempted and that wired infrastructure and application-layer
+// testing were out of scope -- beside a DEEP sweep that tried SNMP community
+// strings and web exposure results.
+
+const sweep = (mode, raw = {}) => lan({
+  hosts: [{ ip: '10.0.0.5', open_ports: [{ port: 21 }] }],
+  ...(mode ? { sweepScopes: [{ subnet: '10.0.0.0/24', scanMode: mode }] } : {}),
+  ...raw,
+});
+
+test('a wireless-only document says no authentication was attempted and no wired network assessed', () => {
+  const text = assessmentScopeLines([wifi([])]).join(' ');
+  assert.match(text, /No authentication of any kind was attempted/);
+  assert.match(text, /Wired infrastructure, application-layer testing, cloud services, physical security and social engineering were all out of scope/);
+});
+
+test('a DEEP sweep names the SNMP community strings it tried, and whether default logins were', () => {
+  const on = assessmentScopeLines([sweep('DEEP', { defaultCredentialCheck: true })]).join(' ');
+  assert.match(on, /SNMP community strings public, private, community, snmp, monitor, admin/);
+  assert.match(on, /default credential check .* was switched on for it\. No other authentication was attempted/);
+  assert.doesNotMatch(on, /only authentication attempted/i);
+  assert.doesNotMatch(on, /Wired infrastructure, /, 'a LAN sweep is not out-of-scope wired infrastructure');
+
+  const off = assessmentScopeLines([sweep('DEEP', { defaultCredentialCheck: false })]).join(' ');
+  assert.match(off, /default credential check was off for 1 DEEP sweep/);
+  assert.doesNotMatch(off, /was switched on/);
+
+  const old = assessmentScopeLines([sweep('DEEP')]).join(' ');
+  assert.match(old, /not recorded for 1 DEEP sweep/);
+  assert.doesNotMatch(old, /No other authentication/, 'not a claim it can make');
+});
+
+test('a QUICK sweep tried no login, and the inspections say what they tried', () => {
+  const quick = assessmentScopeLines([sweep('QUICK')]).join(' ');
+  assert.match(quick, /No authentication of any kind was attempted/);
+  assert.match(quick, /QUICK or STEALTH mode/);
+  assert.doesNotMatch(quick, /SNMP community strings public/);
+
+  const inspected = assessmentScopeLines([sweep('QUICK', {
+    serviceObservations: [
+      { target: '10.0.0.5', ports_examined: [21], findings: [] },
+      { target: '10.0.0.5', source: 'web_exposure', port: 80, findings: [], complete: true },
+    ],
+    smbEnums: [{ target: '10.0.0.6', shares: [] }],
+  })]).join(' ');
+  assert.match(inspected, /anonymous FTP login on 1 host/);
+  assert.match(inspected, /anonymous \(null\) session on 1 host/);
+  assert.match(inspected, /went no further than the web exposure check/);
+  assert.doesNotMatch(inspected, /application-layer testing, /);
+});
+
+test('a sweep whose mode is not recorded is said to be unknown, not assumed', () => {
+  const text = assessmentScopeLines([sweep(null)]).join(' ');
+  assert.match(text, /sweep mode of 1 LAN archive is not recorded/);
+  assert.doesNotMatch(text, /No authentication of any kind/);
+});
+
+test("the appendix's SNMP community list is the engine's", () => {
+  const src = readFileSync('engine/scanner/lan_probe.py', 'utf8');
+  const engine = [.../SNMP_COMMUNITIES = \[([^\]]*)\]/.exec(src)[1].matchAll(/"([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(SNMP_COMMUNITIES, engine);
+});
+
+test('the appendix scope lines stay inside the margin', async () => {
+  const { lines } = await renderDocument([
+    sweep('DEEP', { defaultCredentialCheck: true, smbEnums: [{ target: '10.0.0.5', shares: [] }] }),
+    wifi([]),
+  ]);
+  assert.match(textOf(lines), /Authentication attempted:/);
+  assert.deepEqual(overrun(lines), []);
 });

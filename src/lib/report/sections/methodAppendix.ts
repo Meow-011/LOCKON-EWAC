@@ -19,12 +19,109 @@
  */
 import autoTable from 'jspdf-autotable';
 import { describeLocalizationMethodology, radiusToConfidence } from '../../localization';
-import { LOCATION_METHOD_LABEL, LOCATION_METHOD_NOTE, SEVERITY_RGB, ascii } from '../archive';
+import {
+  LOCATION_METHOD_LABEL, LOCATION_METHOD_NOTE, SEVERITY_RGB, ascii, dirbusterOf, hostsOf, isWirelessReport,
+  serviceObservationsOf, smbEnumsOf, sweepModeOf,
+} from '../archive';
+import { defaultCredsOf } from '../../apRisk';
+import type { Report as IntelReport } from '../../../stores/reportStore';
 import type { Severity } from '../../riskEngine';
 import type { ReportData } from '../assemble';
 import { TABLE_MARGIN } from '../geometry';
 import type { PdfLayout } from '../layout';
 import { formatLocalWithZone } from '../../time';
+
+/** The community strings a DEEP sweep tries; engine/scanner/lan_probe.py `SNMP_COMMUNITIES`. */
+export const SNMP_COMMUNITIES = ['public', 'private', 'community', 'snmp', 'monitor', 'admin'];
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** "the DEEP sweep" or "the 3 DEEP sweeps". */
+const the = (n: number, one: string) => n === 1 ? `the ${one}` : `the ${n} ${one}s`;
+const andList = (xs: string[]) => xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`;
+
+/**
+ * What authentication was attempted, and what was out of scope, for the
+ * archives actually in this document.
+ *
+ * These were two fixed sentences: "the only authentication attempted is the
+ * default credential check" (every DEEP sweep also tries SNMP community
+ * strings, and the inspections try anonymous FTP and SMB null sessions) and
+ * "wired infrastructure ... and application-layer testing were out of scope"
+ * in documents holding a LAN sweep and web exposure results.
+ */
+export function assessmentScopeLines(reports: IntelReport[]): string[] {
+  const lan = reports.filter(r => !isWirelessReport(r));
+  const wireless = reports.length - lan.length;
+  const outOfScope = ['cloud services', 'physical security', 'social engineering'];
+
+  if (lan.length === 0) {
+    return [
+      'No authentication of any kind was attempted. Every archive in this document is a wireless survey, which listens to what access points broadcast and does not connect to or log in to any of them.',
+      `${andList(['Wired infrastructure', 'application-layer testing', ...outOfScope])} were all out of scope.`,
+    ];
+  }
+
+  const modeOf = new Map(lan.map(r => [r, sweepModeOf(r)]));
+  const deep = lan.filter(r => modeOf.get(r) === 'DEEP');
+  const light = lan.filter(r => modeOf.get(r) === 'QUICK' || modeOf.get(r) === 'STEALTH');
+  const unknown = lan.filter(r => !modeOf.get(r));
+  // Recorded since the archive kept it; before that, an accepted login is the
+  // only proof the check ran, and nothing proves it did not.
+  const credsOn = deep.filter(r => (r.rawData as any)?.defaultCredentialCheck === true
+    || hostsOf(r).some(h => defaultCredsOf(h).length > 0));
+  const credsOff = deep.filter(r => !credsOn.includes(r) && (r.rawData as any)?.defaultCredentialCheck === false);
+  const credsUnrecorded = deep.length - credsOn.length - credsOff.length;
+
+  const observations = lan.flatMap(r => serviceObservationsOf(r));
+  const ftpHosts = new Set(observations
+    .filter(o => o?.source !== 'web_exposure' && Array.isArray(o?.ports_examined) && o.ports_examined.includes(21))
+    .map(o => String(o.target)));
+  const smbHosts = new Set(lan.flatMap(r => smbEnumsOf(r)).map(s => String(s?.target ?? '')));
+  const webRuns = observations.filter(o => o?.source === 'web_exposure').length;
+  const dirHits = lan.some(r => dirbusterOf(r).hits.length > 0);
+
+  const attempted: string[] = [];
+  if (deep.length) {
+    attempted.push(`${the(deep.length, 'DEEP sweep')} tried the SNMP community strings ${SNMP_COMMUNITIES.join(', ')} against every host that answered on UDP 161, and on port 445 began an SMB session setup without credentials, only to read the Windows version from the server's reply (no login completes)`);
+    if (credsOn.length) {
+      attempted.push(`the default credential check (a short list of factory logins against SSH, FTP and HTTP Basic auth) was switched on for ${credsOn.length === deep.length ? (deep.length === 1 ? 'it' : 'all of them') : `${credsOn.length} of them`}`);
+    }
+  }
+  if (ftpHosts.size) attempted.push(`the service inspection tried an anonymous FTP login on ${plural(ftpHosts.size, 'host')}`);
+  if (smbHosts.size) attempted.push(`the SMB enumeration opened an anonymous (null) session on ${plural(smbHosts.size, 'host')}`);
+
+  const lines: string[] = [];
+  // "Nothing else" is a claim only when every sweep's settings are known.
+  const complete = credsUnrecorded === 0 && unknown.length === 0;
+  if (attempted.length) {
+    lines.push(`Authentication attempted: ${attempted.join('; ')}.${complete ? ' No other authentication was attempted.' : ''}`);
+  } else if (complete) {
+    lines.push('No authentication of any kind was attempted: the LAN sweeps here connect to a fixed set of ports and read what the services announce, and no login was tried.');
+  }
+  if (light.length) {
+    lines.push(`${plural(light.length, 'LAN sweep')} ran in QUICK or STEALTH mode, which probes nine TCP ports, tries no SNMP community string and no login, and says nothing about default credentials.`);
+  }
+  if (credsOff.length) {
+    lines.push(`The default credential check was off for ${plural(credsOff.length, 'DEEP sweep')}, so ${credsOff.length === 1 ? 'it says' : 'they say'} nothing about default credentials.`);
+  }
+  if (credsUnrecorded > 0) {
+    lines.push(`Whether the default credential check was switched on is not recorded for ${plural(credsUnrecorded, 'DEEP sweep')} (archived before this was kept) and no factory login was accepted there; if it ran, it tried a short list of factory logins against SSH, FTP and HTTP Basic auth.`);
+  }
+  if (unknown.length) {
+    lines.push(`The sweep mode of ${plural(unknown.length, 'LAN archive')} is not recorded, so whether SNMP community strings or the default credential check were tried there cannot be stated.`);
+  }
+
+  const app = webRuns || dirHits
+    ? `Application-layer testing went no further than ${webRuns ? `the web exposure check (requests for a fixed list of files a web server should never serve, on ${plural(webRuns, 'port')})` : 'directory enumeration'}: no application logic, session handling or input validation was tested.`
+    : null;
+  if (!app) outOfScope.unshift('application-layer testing');
+  lines.push(
+    `Wired infrastructure was assessed only as far as ${the(lan.length, 'LAN archive')} in this document ${lan.length === 1 ? 'reaches' : 'reach'}, from the network position of the machine that ran ${lan.length === 1 ? 'it' : 'them'}${wireless ? `; ${the(wireless, 'wireless survey')} assessed no wired network` : ''}.`,
+    ...(app ? [app] : []),
+    `${andList(outOfScope).replace(/^./, c => c.toUpperCase())} were all out of scope.`,
+  );
+  return lines;
+}
 
 /**
  * Write the appendix onto the document.
@@ -478,8 +575,7 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
   const notCovered: string[] = [
     ...methodology.limitations,
     'No passphrase was cracked, no traffic was intercepted and no network was disrupted to produce this document. This tool surveys and inspects; it does not attack.',
-    'The only authentication attempted is the default credential check, and only when it was switched on for a DEEP sweep: a short list of factory logins against SSH, FTP and HTTP Basic auth. A sweep run without it says nothing about default credentials.',
-    'Wired infrastructure, cloud services, physical security, social engineering and application-layer testing were all out of scope.',
+    ...assessmentScopeLines(reportsArray),
     'Anything outside the surveyed area and the observation window was not assessed. See the survey coverage section for the extent that was.',
     'Access points that were switched off, out of range, or not beaconing during the survey do not appear anywhere in this document.',
     'Severity here is a property of what is observable over the radio and the network. It does not account for the value of the asset behind an access point, nor for compensating controls that are invisible from outside.',
