@@ -15,7 +15,7 @@ export function AboutCard() {
 
       <div className="flex-grow flex flex-col items-center md:items-start text-center md:text-left">
         <h2 className="text-3xl font-bold text-white text-tactical tracking-widest mb-1">LOCKON EWAC</h2>
-        <div className="text-[11px] font-mono text-gray-400 mb-5 uppercase tracking-wider">Early Warning & Control - Active Reconnaissance</div>
+        <div className="text-[11px] font-mono text-gray-400 mb-5 uppercase tracking-wider">Early Warning & Control - Network Audit</div>
 
         <div className="flex flex-wrap items-center justify-center md:justify-start gap-2 mb-6">
           <span className="px-2 py-1 bg-risk-critical/10 border border-risk-critical/30 rounded text-[9px] font-tactical text-risk-critical tracking-widest">CORE: RUST / TAURI</span>
@@ -64,14 +64,24 @@ export function AboutCard() {
         </div>
 
         <div className="text-[11px] text-gray-400 font-mono leading-relaxed border-t border-space-500/20 pt-5 w-full space-y-3">
+          {/*
+            What an IT approver reads first on this screen. It described v1 --
+            "agentic network warfare", "an autonomous offensive kill-chain ...
+            PMKID capture, and offline Hashcat ... for red team operations" --
+            for a version from which every one of those was removed, and said
+            "operating strictly off-grid" while the online map fetches tiles.
+          */}
           <p>
-            <strong className="text-neon-400 font-tactical tracking-wide">LOCKON EWAC</strong> is an advanced agentic network warfare and threat intelligence platform designed for deep reconnaissance and tactical auditing.
+            <strong className="text-neon-400 font-tactical tracking-wide">LOCKON EWAC</strong> audits an organisation's own networks: Wi-Fi surveys across <strong>2.4, 5 and 6 GHz</strong>, LAN audits, and the reports that come out of them.
           </p>
           <p>
-            Operating strictly off-grid, it provides high-fidelity, real-time spatial awareness across <strong>2.4GHz, 5GHz, and 6GHz</strong> 802.11 environments. The system incorporates an autonomous offensive kill-chain—featuring WPS auditing, PMKID capture, and offline Hashcat integration—engineered for advanced red team operations.
+            It surveys, inspects and reports. It does not attack: no deauthentication, no traffic interception, no brute force, no handshake capture or cracking. Every estimated position carries its error radius, and every coverage figure says what it did not reach.
+          </p>
+          <p>
+            Everything it records stays on this machine. It reaches the internet only for online map tiles (the offline basemap replaces them when there is no network) and for a CVE update, when you ask for one.
           </p>
           <p className="text-risk-high text-[10px] mt-2 border-l-2 border-risk-high pl-2">
-            AUTHORIZED USE ONLY. OPERATOR DISCRETION IS STRICTLY ADVISED.
+            Audit only networks you are authorised to assess.
           </p>
         </div>
       </div>
