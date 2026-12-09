@@ -79,7 +79,7 @@ screenshots predate v2.0, where that screen was still labelled INTRUSION.
   - **Movement threshold** — a fix joins the track only once it is `GPS_STEP_M` (5 m) from the last one. Not cosmetic: the track **is** the baseline the estimators trilaterate from, so recording stationary scatter as travel hands them a survey geometry that does not exist.
 - **OUI Vendor Identification:** Built-in Scapy `manufdb` integration providing offline lookup for over 35,000+ IEEE MAC manufacturer assignments. Capable of detecting Randomized (Locally Administered) MAC addresses.
 - **Sonar Audio System:** Configurable synthetic audio telemetry (Web Audio API) delivering sonar pings to alert operators of nearby targets without requiring line of sight to the dashboard.
-- **Rogue AP / Evil Twin Scoring:** each access point is scored against the others broadcasting its SSID on seven weighted indicators (an open clone of a secured SSID, a vendor mismatch, an encryption downgrade, and others), and the reasons reach the report. WPA2/WPA3 transition mode is recognised as legitimate. See [Rogue AP / Evil Twin Detection](#rogue-ap--evil-twin-detection).
+- **Rogue AP / Evil Twin Scoring:** each access point is scored against the others broadcasting its SSID on seven weighted indicators (an open clone of a secured SSID, a vendor mismatch, an encryption downgrade, and others), and the reasons reach the report. WPA2/WPA3 transition mode is recognised as legitimate. Described under "Rogue AP / Evil Twin Detection" below.
 
 <img src="img/for-readme/Wardriving%20Module.jpg" alt="Wardriving Module" width="100%">
 
