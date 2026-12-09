@@ -27,7 +27,7 @@
  */
 
 import { severityClasses } from '../../lib/severityStyle';
-import { tlsRows } from './tlsRows';
+import { tlsFindingCounts, tlsRows } from './tlsRows';
 
 export function TlsCertificatePanel({ cert }: { cert: any }) {
 
@@ -38,8 +38,9 @@ export function TlsCertificatePanel({ cert }: { cert: any }) {
         the PDF called it MEDIUM.
       */
       const rows = tlsRows('host', cert);
-    const highCount = rows.filter(r => r.severity === 'CRITICAL' || r.severity === 'HIGH').length;
-    const medCount = rows.filter(r => r.severity === 'MEDIUM').length;
+    // Counted per rule, not per line: the engine reports one finding in
+    // several sentences, and every one of them is still listed below.
+    const { high: highCount, medium: medCount } = tlsFindingCounts(rows);
     const isClean = rows.length > 0 && rows.every(r => r.ok);
 
     /*
