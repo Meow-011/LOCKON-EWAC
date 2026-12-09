@@ -246,7 +246,7 @@ class IPCHandler(NetworkMixin, LanAuditMixin, HardwareMixin, SurveyMixin, GpsTra
             self.emit("error", {"message": f"Unknown command: {cmd}"})
 
     def _handle_check_capabilities(self, data):
-        """Report what this hardware and privilege level can actually do.
+        """Report what this adapter and driver stack can actually do.
 
         The UI gates the 802.11 controls on this. A capture that cannot succeed
         returns a null result indistinguishable from "the target is secure", so
