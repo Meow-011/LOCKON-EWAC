@@ -195,11 +195,16 @@ export async function assembleReportData(
    * The worst instance wins, so a later survey that saw an AP under better
    * conditions is the one that gets reported, and `occurrences` keeps the fact
    * that it was seen more than once from being lost.
+   *
+   * A LAN subject is keyed by its archive as well. A BSSID names one radio
+   * anywhere; an IP address names a host only within its network, and two
+   * sites both using 192.168.1.10 are two machines, not one seen twice.
    */
   const dedupedFindings: Finding[] = (() => {
     const best = new Map<string, Finding & { occurrences?: number }>();
-    for (const f of assessed.flatMap(a => a.findings)) {
-      const key = f.fingerprint || `${f.subject_type}|${f.subject_id}|${f.category}`;
+    for (const { report, f } of assessed.flatMap(a => a.findings.map(f => ({ report: a.report, f })))) {
+      const identity = f.fingerprint || `${f.subject_type}|${f.subject_id}|${f.category}`;
+      const key = isWirelessReport(report) ? identity : `${report.id}|${identity}`;
       const seen = best.get(key);
       if (!seen) {
         best.set(key, { ...f, occurrences: 1 });
@@ -215,7 +220,8 @@ export async function assembleReportData(
   const overall = summarise(allFindings);
 
   // Subjects are counted the same way, and for the same reason: one physical
-  // access point seen in two archives is one access point.
+  // access point seen in two archives is one access point. A host is counted
+  // once per archive, as its findings are above.
   const seenBssids = new Set<string>();
   const seenHostIps = new Set<string>();
   reportsArray.forEach(r => {
@@ -231,8 +237,9 @@ export async function assembleReportData(
       }
     } else {
       for (const h of hostsOf(r)) {
-        const id = String(h?.ip ?? '');
-        if (!id) { totalNodes++; continue; }
+        const ip = String(h?.ip ?? '');
+        if (!ip) { totalNodes++; continue; }
+        const id = `${r.id}|${ip}`;
         if (seenHostIps.has(id)) continue;
         seenHostIps.add(id);
         totalNodes++;
@@ -241,10 +248,11 @@ export async function assembleReportData(
   });
 
   /**
-   * Worst severity per subject id, for the per-row label in the telemetry
-   * tables — the same rule the on-screen table and the CSV/KML/GeoJSON
-   * exports use, so a row cannot carry one confidence label in the PDF and a
-   * different one in the CSV.
+   * Worst severity per subject id across the whole export, by the same rule
+   * the on-screen table and the CSV/KML/GeoJSON exports use. For views of the
+   * export as one estate (the survey map); a per-archive table labels its rows
+   * from that archive's own findings in `assessed`, or an access point fixed
+   * between two surveys would carry its earlier severity in the later one.
    */
   const worstFor = worstBySubject(allFindings);
 

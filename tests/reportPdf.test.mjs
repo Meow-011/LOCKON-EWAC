@@ -514,6 +514,20 @@ test('an imported archive is tagged imported in TARGETS IN SCOPE, as in the Sour
   assert.deepEqual(overrun(lines), []);
 });
 
+test("each archive's telemetry table labels its rows from that archive's own findings", async () => {
+  // The label came from the worst sighting in any archive: an access point
+  // OPEN before and WPA2 after printed CRITICAL in the after row.
+  const bssid = 'AA:00:00:00:00:01';
+  const { lines } = await renderDocument([
+    wifi([{ bssid, ssid: 'guest', encryption: 'OPEN' }], { targetName: 'BEFORE' }),
+    wifi([{ bssid, ssid: 'guest', encryption: 'WPA2PSK' }], { targetName: 'AFTER' }),
+  ]);
+  const pageOf = name => lines.find(l => l.text === `TELEMETRY: ${name}`).page;
+  const severities = page => lines.filter(l => l.page === page && /^(CRITICAL|HIGH|MEDIUM|LOW|INFO)\b/.test(l.text)).map(l => l.text);
+  assert.ok(severities(pageOf('BEFORE')).some(t => t.startsWith('CRITICAL')));
+  assert.ok(!severities(pageOf('AFTER')).some(t => t.startsWith('CRITICAL')), JSON.stringify(severities(pageOf('AFTER'))));
+});
+
 test('the table of archives in a consolidated summary keeps to the document margins', async () => {
   /*
     The one summary table with no `margin`: autotable's default is 14.1 mm a

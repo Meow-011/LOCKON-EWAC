@@ -84,6 +84,21 @@ test('a BSSID differing only in case is the same radio', async () => {
   assert.equal(data.totalAPs, 1);
 });
 
+test('one address at two sites is two hosts, each with its own findings', async () => {
+  // Hosts were keyed by IP alone, so two sites' 192.168.1.10 merged: LAN NODES
+  // 2 instead of 3, and one Telnet finding "seen twice".
+  const lan = (id, hosts) => ({ id, type: 'INTRUSION', targetName: '192.168.1.0/24', timestamp: Date.now(), rawData: { hosts } });
+  const telnet = { ip: '192.168.1.10', open_ports: [{ port: 23 }] };
+  const data = await assembleReportData([
+    lan('INT-SITE-A', [telnet]),
+    lan('INT-SITE-B', [telnet, { ip: '192.168.1.1', open_ports: [{ port: 80 }] }]),
+  ], NO_BASELINE);
+  assert.equal(data.totalNodes, 3);
+  assert.equal(data.allFindings.length, 2);
+  assert.deepEqual(data.allFindings.map(f => f.occurrences), [1, 1]);
+  assert.equal(data.overall.significant, 2);
+});
+
 test('an access point with no BSSID is counted as its own row', async () => {
   // Blank identifiers cannot be deduplicated. Collapsing them would report three
   // unnamed access points as one, which understates the survey.
