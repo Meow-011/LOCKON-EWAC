@@ -403,13 +403,25 @@ class SMBEnumerator:
         carries the same two bits. Without that an SMB1-only host -- the oldest, least
         maintained machines on a network -- always reported signing as undetermined.
         """
-        required = self._smb2_signing_required(ip, port)
-        if required is None:
-            required = self._smb1_signing_required(ip, port)
-        return required
+        state = self._smb_signing_state(ip, port)
+        return None if state is None else state == "required"
 
-    def _smb1_signing_required(self, ip, port):
-        """SMB1 SecurityMode, MS-CIFS 2.2.4.52.2: 0x08 signatures required. Or None."""
+    def _smb_signing_state(self, ip, port):
+        """
+        "required", "enabled" (but not required), "disabled", or None if unknown.
+
+        SMB2 first; it has no "disabled", a server always supports signing. Then
+        SMB1, whose SecurityMode tells all three apart. `vuln_engine` reports from
+        this, so an SMB1-only host with signing off is not described as "enabled
+        but not required".
+        """
+        required = self._smb2_signing_required(ip, port)
+        if required is not None:
+            return "required" if required else "enabled"
+        return self._smb1_signing_state(ip, port)
+
+    def _smb1_signing_state(self, ip, port):
+        """SMB1 SecurityMode, MS-CIFS 2.2.4.52.2, as `_smb_signing_state` states it. Or None."""
         sock = None
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -419,7 +431,7 @@ class SMBEnumerator:
             response = _read_message(sock, min_length=33)
             if not response:
                 return None
-            return _smb1_signing_required_of(response)
+            return _smb1_signing_state_of(response)
         except Exception as e:
             logger.debug("SMB1 signing check failed for %s:%s: %s", ip, port, e)
             return None
@@ -901,9 +913,9 @@ def _smb1_status_of(message):
     return struct.unpack("<I", message[5:9])[0]
 
 
-def _smb1_signing_required_of(message):
+def _smb1_signing_state_of(message):
     """
-    Whether an SMB1 negotiate response says signing is required, or None.
+    "required", "enabled", "disabled" from an SMB1 negotiate response, or None.
 
     Only the NT LM 0.12 form (WordCount 17) carries SecurityMode, right after
     DialectIndex: 0x04 signatures enabled, 0x08 signatures required.
@@ -913,7 +925,10 @@ def _smb1_signing_required_of(message):
         return None
     if len(message) < 36:
         return None
-    return bool(message[35] & 0x08)
+    mode = message[35]
+    if mode & 0x08:
+        return "required"
+    return "enabled" if mode & 0x04 else "disabled"
 
 
 #: CAP_UNICODE | CAP_NT_SMBS | CAP_STATUS32 | CAP_EXTENDED_SECURITY. MS-CIFS 2.2.4.52.2.

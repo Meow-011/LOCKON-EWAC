@@ -316,13 +316,35 @@ def test_unsweepable_subnets_are_reported_and_the_rest_swept():
     assert not events(h, "intrusion_complete"), h.emitted
 
 
-def test_a_sweep_with_no_sweepable_subnet_aborts_cleanly():
+def _not_started(complete):
+    """A sweep that never started is not a stopped one: the UI reported it as stopped."""
+    reason = complete.pop("reason", None)
+    assert isinstance(reason, str) and reason, complete
+    return complete
+
+
+def test_a_sweep_with_no_sweepable_subnet_is_reported_as_not_started():
     for subnets in (["2001:db8::/32"], "10.0.0.0/24", {"a": "10.0.0.0/24"}, ["garbage"]):
         h = _sweep_request(subnets, session_id="s1")
         assert not h.lan.called("start"), (subnets, h.lan.calls)
         assert events(h, "intrusion_error"), (subnets, h.emitted)
-        assert events(h, "intrusion_complete") == [
-            {"aborted": True, "host_count": 0, "session_id": "s1"}], (subnets, h.emitted)
+        [complete] = events(h, "intrusion_complete")
+        assert _not_started(dict(complete)) == {
+            "aborted": False, "not_started": True, "scanned_count": 0, "host_count": 0,
+            "session_id": "s1"}, (subnets, h.emitted)
+
+
+def test_a_sweep_with_no_local_subnet_is_reported_as_not_started():
+    h = make_handler()
+    h.lan = Recorder()
+    h.lan.get_all_subnets = lambda: []
+    h._handle_start_intrusion({"session_id": "s2"})
+    assert not h.lan.called("start"), h.lan.calls
+    assert events(h, "intrusion_error"), h.emitted
+    [complete] = events(h, "intrusion_complete")
+    assert _not_started(dict(complete)) == {
+        "aborted": False, "not_started": True, "scanned_count": 0, "host_count": 0,
+        "session_id": "s2"}, h.emitted
 
 
 def test_the_sweep_itself_refuses_a_range_wider_than_the_cap():
