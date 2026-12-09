@@ -128,7 +128,15 @@ export {
 // Bound here as well as re-exported above: a bare `export ... from` re-exports
 // without binding the names in this module's own scope, and these are called
 // by functions that stayed.
-import { isMirrorAmbiguous, formatCoord, formatErrorRadius, AMBIGUOUS_FLAG } from '../position';
+import { isMirrorAmbiguous, isUnresolved, formatCoord, formatErrorRadius, AMBIGUOUS_FLAG } from '../position';
+
+/**
+ * The flag a table prints beside a position no estimator could derive.
+ *
+ * Distinct from `AMBIGUOUS_FLAG`: an ambiguous row has two real candidates, an
+ * unresolved one has none, and its coordinate is where the sightings were taken.
+ */
+export const UNRESOLVED_FLAG = 'UNRESOLVED';
 
 /**
  * A position as a report table prints it: the coordinate, the 95% radius under
@@ -146,6 +154,7 @@ export function positionCell(ap: any, opts: { flag?: boolean } = {}): string {
   if (!pair) return 'no fix';
   const lines = [formatCoord(pair.lat, pair.lon), formatErrorRadius(ap?.location_error_m)];
   if (opts.flag && isMirrorAmbiguous(ap)) lines.push(AMBIGUOUS_FLAG);
+  if (opts.flag && isUnresolved(ap)) lines.push(UNRESOLVED_FLAG);
   return lines.join('\n');
 }
 
@@ -156,7 +165,7 @@ export function positionCell(ap: any, opts: { flag?: boolean } = {}): string {
  */
 export function markPositionCell(data: { cell: { text: string[]; styles: any } }): void {
   const text = data.cell.text.join('\n');
-  if (text.includes(AMBIGUOUS_FLAG)) {
+  if (text.includes(AMBIGUOUS_FLAG) || text.includes(UNRESOLVED_FLAG)) {
     data.cell.styles.textColor = [161, 98, 7];
     data.cell.styles.fontStyle = 'bold';
   } else if (text.includes('no stated radius')) {
@@ -178,6 +187,11 @@ export interface PositionQuality {
   total: number;
   positioned: number;
   ambiguous: number;
+  /**
+   * Positioned rows whose estimator could not run (`location_resolved === false`).
+   * They carry a coordinate, but it is where the sightings were taken.
+   */
+  unresolved: number;
   wellConstrained: number;
   radiusStated: number;
   radiusMissing: number;
@@ -185,26 +199,33 @@ export interface PositionQuality {
   medianWellConstrainedM: number | null;
   worstErrorM: number | null;
   ambiguousAps: any[];
+  unresolvedAps: any[];
   methods: Map<string, number>;
 }
 
 /**
  * Position quality across a set of access point rows.
  *
- * "Well constrained" means positioned and not mirror-ambiguous. It does not mean
- * accurate: it means the geometry of the drive was good enough to pick one side
- * of the road, and the stated radius still applies.
+ * "Well constrained" means positioned, resolved and not mirror-ambiguous. It does
+ * not mean accurate: it means the geometry of the drive was good enough to pick
+ * one side of the road, and the stated radius still applies.
+ *
+ * Unresolved rows are counted apart. `isMirrorAmbiguous` is deliberately false
+ * for them (there is no second candidate), so "positioned minus ambiguous" used
+ * to count the operator's standing point as a well-constrained position and put
+ * its radius into the well-constrained median.
  */
 export function summarisePositions(aps: any[]): PositionQuality {
   // Checked as a pair and range-checked: a row with no fix must not be counted
   // as positioned, and 0, 0 is a legal coordinate no survey here will produce.
   const positionedAps = aps.filter(ap => coordinatePair(ap?.latitude, ap?.longitude) !== null);
   const ambiguousAps = positionedAps.filter(isMirrorAmbiguous);
+  const unresolvedAps = positionedAps.filter(isUnresolved);
   const radii = positionedAps
     .map(ap => finiteNumber(ap?.location_error_m))
     .filter((v): v is number => v !== null && v >= 0);
   const wellConstrainedRadii = positionedAps
-    .filter(ap => !isMirrorAmbiguous(ap))
+    .filter(ap => !isMirrorAmbiguous(ap) && !isUnresolved(ap))
     .map(ap => finiteNumber(ap?.location_error_m))
     .filter((v): v is number => v !== null && v >= 0);
   const methods = new Map<string, number>();
@@ -216,13 +237,15 @@ export function summarisePositions(aps: any[]): PositionQuality {
     total: aps.length,
     positioned: positionedAps.length,
     ambiguous: ambiguousAps.length,
-    wellConstrained: positionedAps.length - ambiguousAps.length,
+    unresolved: unresolvedAps.length,
+    wellConstrained: positionedAps.length - ambiguousAps.length - unresolvedAps.length,
     radiusStated: radii.length,
     radiusMissing: positionedAps.length - radii.length,
     medianErrorM: medianOf(radii),
     medianWellConstrainedM: medianOf(wellConstrainedRadii),
     worstErrorM: radii.length ? Math.max(...radii) : null,
     ambiguousAps,
+    unresolvedAps,
     methods,
   };
 }

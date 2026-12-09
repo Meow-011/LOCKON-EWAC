@@ -416,6 +416,37 @@ test('a single-answer position prints the notes its estimator wrote', async () =
   assert.ok(lines.some(l => l.text.startsWith('estimator notes:')), 'the telemetry row does not point to them');
 });
 
+test('an unresolved position is stated as unresolved, not counted well constrained', async () => {
+  /*
+    `isMirrorAmbiguous` is false for `location_resolved === false`, and "well
+    constrained" was positioned minus ambiguous. So a parked survey's access
+    point -- whose coordinate is where the operator stood -- was counted as one
+    whose route geometry "was good enough to determine which side of it the
+    radio sits on", under a green NO MIRROR-AMBIGUOUS POSITION box that said
+    every coordinate was a single candidate. UNRESOLVED appeared nowhere.
+  */
+  const parked = {
+    bssid: 'AA:BB:CC:00:00:01', ssid: 'OFFICE', encryption: 'WPA2', latitude: 13.75, longitude: 100.5,
+    location_method: 'bayesian_grid', location_error_m: 80, location_confidence: 20,
+    geometry_ambiguous: 1, location_resolved: false,
+  };
+  const { lines } = await renderDocument([wifi([parked])]);
+  const text = textOf(lines);
+
+  const at = lines.findIndex(l => l.text === 'Well constrained');
+  assert.ok(at >= 0, 'no Well constrained row');
+  assert.equal(lines[at + 1].text, '0', 'the unresolved position was counted well constrained');
+  assert.ok(lines.some(l => l.text === 'Unresolved'), 'POSITION QUALITY has no Unresolved row');
+  assert.ok(!text.includes('NO MIRROR-AMBIGUOUS POSITION'),
+    'the green box says every coordinate is a single candidate');
+  assert.match(text, /COULD NOT BE RESOLVED/);
+
+  // The telemetry row carries the flag beside its method, inside its column.
+  const annexe = lines.filter(l => l.pageWidth > 250);
+  assert.ok(annexe.some(l => l.text === 'UNRESOLVED'), 'the telemetry row is not flagged UNRESOLVED');
+  assert.deepEqual(overrun(lines), []);
+});
+
 // ── Positions in the rogue-AP and WPS tables ─────────────────────────────────
 
 test('the rogue-AP and WPS tables print a position the way the telemetry table does', async () => {
