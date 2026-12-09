@@ -131,6 +131,26 @@ def test_a_void_rmc_cannot_overwrite_speed_and_heading():
     assert r.last_fix['speed'] == before['speed']
 
 
+# -- Nothing to read is not the same as a sentence without a fix ---------------
+
+GSV = '$GPGSV,3,1,12,01,40,083,46,02,17,308,41,12,07,344,39,14,22,228,45*75'
+
+
+def test_an_empty_read_is_told_apart_from_a_sentence_without_a_fix():
+    """
+    The GPS loop pauses on the first and must not pause on the second.
+
+    A multi-constellation receiver sends a dozen GSV/GSA/VTG lines a second
+    beside its one GGA. When `update()` said False for those and for an empty
+    port alike, the loop slept 0.1 s after each, fell seconds behind the port,
+    and placed every reading where the vehicle had been.
+    """
+    assert _reader('').update() is None
+    assert _reader(GSV).update() is False
+    assert _reader(GGA_NO_FIX).update() is False
+    assert _reader(GGA_FIX).update() is True
+
+
 # -- A quality that was never measured must not read as an ideal one ---------
 
 """

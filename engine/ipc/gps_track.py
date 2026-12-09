@@ -77,7 +77,9 @@ class GpsTrackMixin:
                      "recovered": True,
                  })
 
-             if self.gps.update(): # Returns True if new NMEA was parsed
+             # True: a fix. False: a line with no fix in it. None: nothing to read.
+             got = self.gps.update()
+             if got:
                  fix = self.gps.get_position()
                  if fix:
                      # Apply quality + outlier detection to GPS trail too
@@ -92,8 +94,14 @@ class GpsTrackMixin:
                              "latitude": valid_lat,
                              "longitude": valid_lon,
                          })
-             else:
-                 self._run_wait(stop, 0.1)  # Small sleep to prevent CPU hogging if no data
+             elif got is None:
+                 # Pause only when the port had nothing. Pausing after every
+                 # sentence without a fix (GSV, GSA, VTG: over ten a second on a
+                 # multi-constellation receiver) let the reader fall seconds
+                 # behind the port, and each fix was stamped when it was parsed,
+                 # so the lag never showed as staleness: positions were placed
+                 # where the vehicle had been, until the buffer overflowed.
+                 self._run_wait(stop, 0.1)
 
     #: Validated fixes kept, for placing a reading where it was heard. About two
     #: minutes at one fix a second; readings older than a few seconds are not

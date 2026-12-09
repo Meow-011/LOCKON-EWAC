@@ -116,14 +116,21 @@ class GPSReader:
     def update(self):
         """Read a line from the serial port and parse NMEA.
         This should be called periodically in a background thread.
+
+        True when the line was a usable fix, False when a line was read but
+        held no fix (GSV, GSA, VTG, a no-fix GGA, a garbled line), and None
+        when there was nothing to read. The caller pauses only on None: a
+        multi-constellation receiver sends a dozen sentences a second with no
+        fix in them, and pausing after each one left the reader seconds behind
+        the port.
         """
         if not self.is_connected() or not self.running:
-            return False
+            return None
 
         try:
             line = self.serial.readline().decode('ascii', errors='ignore').strip()
             if not line:
-                return False
+                return None
 
             if line.startswith('$GPGGA') or line.startswith('$GNGGA'):
                 msg = pynmea2.parse(line)
