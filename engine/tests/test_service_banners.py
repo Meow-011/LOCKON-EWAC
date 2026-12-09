@@ -224,6 +224,79 @@ def test_a_distribution_ssh_build_is_qualified_in_the_port_entry():
     assert all(c.get("possibly_backported") for c in entry["cves"]), entry["cves"]
 
 
+# -- SNMP on UDP 161 -------------------------------------------------------------
+
+def _tlv(tag, value):
+    return bytes([tag, len(value)]) + value
+
+
+def _snmp_response(community, sys_descr):
+    """A minimal SNMPv1 GET-RESPONSE carrying sysDescr.0."""
+    oid = _tlv(0x06, bytes([0x2b, 6, 1, 2, 1, 1, 1, 0]))
+    varbind = _tlv(0x30, oid + _tlv(0x04, sys_descr))
+    pdu = _tlv(0xa2, b"\x02\x01\x01" + b"\x02\x01\x00" + b"\x02\x01\x00" + _tlv(0x30, varbind))
+    return _tlv(0x30, b"\x02\x01\x00" + _tlv(0x04, community) + pdu)
+
+
+def _snmp_agent(community):
+    """A UDP agent on 127.0.0.1 that answers only GETs carrying `community`."""
+    agent = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    agent.bind(("127.0.0.1", 0))
+
+    def loop():
+        while True:
+            try:
+                data, addr = agent.recvfrom(4096)
+            except OSError:
+                return
+            if _tlv(0x04, community) in data:
+                agent.sendto(_snmp_response(community, b"Office Printer"), addr)
+
+    threading.Thread(target=loop, daemon=True).start()
+    return agent.getsockname()[1], agent.close
+
+
+def _udp_probe_161(community):
+    port, stop = _snmp_agent(community)
+
+    class _Socket(socket.socket):
+        def sendto(self, data, addr):
+            return super().sendto(data, (addr[0], port) if addr[1] == 161 else addr)
+
+    shim = types.SimpleNamespace(**{k: getattr(socket, k) for k in dir(socket) if not k.startswith("__")})
+    shim.socket = _Socket
+    original = lan_probe.socket
+    lan_probe.socket = shim
+    try:
+        out = []
+        LANScanner(None)._scan_udp_port("127.0.0.1", 161, out, threading.Lock())
+    finally:
+        lan_probe.socket = original
+        stop()
+    return out
+
+
+def test_an_snmp_agent_with_a_non_public_community_is_found():
+    """
+    UDP 161 was marked open only if a GET with "public" was answered. An agent
+    ignores a community it does not know, so a device on "private" read as closed,
+    and the community test -- which runs only for an open 161 -- never asked it.
+    """
+    out = _udp_probe_161(b"private")
+    assert [e["port"] for e in out] == [161], out
+    assert out[0]["banner"] == "Office Printer", out
+
+
+def test_an_snmp_agent_on_public_is_still_found():
+    out = _udp_probe_161(b"public")
+    assert [e["port"] for e in out] == [161], out
+
+
+def test_snmp_detection_uses_only_the_documented_list():
+    out = _udp_probe_161(b"s3cret-not-in-the-list")
+    assert out == [], out
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]
