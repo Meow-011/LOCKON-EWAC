@@ -79,7 +79,7 @@ screenshots predate v2.0, where that screen was still labelled INTRUSION.
   - **Movement threshold** — a fix joins the track only once it is `GPS_STEP_M` (5 m) from the last one. Not cosmetic: the track **is** the baseline the estimators trilaterate from, so recording stationary scatter as travel hands them a survey geometry that does not exist.
 - **OUI Vendor Identification:** Built-in Scapy `manufdb` integration providing offline lookup for over 35,000+ IEEE MAC manufacturer assignments. Capable of detecting Randomized (Locally Administered) MAC addresses.
 - **Sonar Audio System:** Configurable synthetic audio telemetry (Web Audio API) delivering sonar pings to alert operators of nearby targets without requiring line of sight to the dashboard.
-- **Evil Twin Detection:** Heuristic-based detection of SSIDs broadcasting with conflicting encryption types.
+- **Rogue AP / Evil Twin Scoring:** each access point is scored against the others broadcasting its SSID on seven weighted indicators (an open clone of a secured SSID, a vendor mismatch, an encryption downgrade, and others), and the reasons reach the report. WPA2/WPA3 transition mode is recognised as legitimate. See [Rogue AP / Evil Twin Detection](#rogue-ap--evil-twin-detection).
 
 <img src="img/for-readme/Wardriving%20Module.jpg" alt="Wardriving Module" width="100%">
 
@@ -378,7 +378,7 @@ Previously every source and layer was registered inside MapLibre's `load` event,
 
 **Nothing is fetched at startup any more.** The four interface typefaces are carried in the build rather than requested from Google: a security tool that opens a connection to a third party every time it starts is making a request somebody eventually has to explain, and the tool used to look like one application on a desk and a different one in the field. The shipped policy now names no font host at all.
 
-**Cartography can be carried too.** Install a PMTiles archive and the offline map is a real map — coastline, roads and place names, read straight off the disk with no tile server. It is not shipped, because the right extract depends on where the work is: the planet is tens of gigabytes and a city is a few. **Settings → Offline Basemap** shows the path, whether the file was readable, and what it covers; [INSTALL.md](docs/INSTALL.md#the-offline-basemap-optional-and-worth-it) has the one command that produces one. Without an archive the offline style is still a plain backdrop with your markers and track on it.
+**Cartography can be carried too.** Install a PMTiles archive and the offline map is a real map — coastline, roads and place names, read straight off the disk with no tile server. It is not shipped, because the right extract depends on where the work is: the planet is tens of gigabytes and a city is a few. **Settings → Local Data → Offline basemap** shows the path, whether the file was readable, and what it covers; [INSTALL.md](docs/INSTALL.md#the-offline-basemap-optional-and-worth-it) has the one command that produces one. Without an archive the offline style is still a plain backdrop with your markers and track on it.
 
 <img src="img/for-readme/Offline%20Field%20Operation.jpg" alt="Offline Field Operation" width="100%">
 

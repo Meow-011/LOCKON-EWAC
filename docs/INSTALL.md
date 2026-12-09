@@ -73,14 +73,13 @@ it and costs nothing to everybody who clones to read the source.
 - **It installs for all users by default, which asks for administrator rights.**
   Setup opens by asking **Install for all users** (the default: `%ProgramFiles%`,
   a UAC prompt) or **Install for me only** (`%LOCALAPPDATA%\Programs`, no
-  elevation). The application itself runs as a normal user either way — only
-  two of its features need elevation, and they say so at the moment you reach
-  them rather than failing quietly.
+  elevation). The application itself runs as a normal user either way, and no
+  feature of v2 needs administrator rights.
 - **Do not run a per-user install elevated.** Its folder is writable by your
   account without elevation, so anything running as you could put a program
   beside the engine, and an elevated app would then run it with administrator
-  rights. If you need the two elevated features, install for all users: under
-  `%ProgramFiles%` only an administrator can change those files.
+  rights. Under `%ProgramFiles%`, the all-users default, only an administrator
+  can change those files.
 - **SmartScreen will warn you.** The installer is not signed yet, so you will
   need **More info → Run anyway**. See [the note below](#known-gap-the-installer-is-not-signed);
   the fix is a certificate, not something an installer should talk you past.
@@ -374,7 +373,7 @@ nothing to unpack.
 
 It is **not shipped**, because the right extract depends on where you work: the
 whole planet is tens of gigabytes, and a country or a city is a few megabytes to
-a few hundred. **Settings -> Offline Basemap** shows the exact path to put one at
+a few hundred. **Settings -> Local Data -> Offline basemap** shows the exact path to put one at
 and whether the one you put there was readable.
 
 ### Getting an archive
@@ -561,7 +560,9 @@ Keeping it is the default and the right one: this tool produces evidence, and an
 uninstall is not a request to destroy a survey. The uninstaller now _says_ so and
 offers to remove it, because the database is a map of the networks surveyed and
 their weaknesses, and anyone passing the machine on needs telling. **Yes** removes
-all four rows above. The WebView2 profile was not among them until this was
+all four rows above, and everything else in those folders: the offline basemap
+(`basemap.pmtiles`, beside `ewac.db`) and any backup you made there. To keep a
+copy, copy `ewac.db` somewhere else before answering; the prompt waits, and says so. The WebView2 profile was not among them until this was
 fixed: it is a separate directory from the database's (local rather than roaming
 app data), and its tile cache shows where the surveys were done.
 
