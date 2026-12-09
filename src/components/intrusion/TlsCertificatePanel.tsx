@@ -27,13 +27,20 @@
  */
 
 import { severityClasses } from '../../lib/severityStyle';
+import { tlsRows } from './tlsRows';
 
 export function TlsCertificatePanel({ cert }: { cert: any }) {
 
-      const findings: any[] = cert.findings || [];
-    const highCount = findings.filter((f: any) => f.severity === 'HIGH').length;
-    const medCount = findings.filter((f: any) => f.severity === 'MEDIUM').length;
-    const isClean = findings.length === 1 && findings[0]?.severity === 'OK';
+      /*
+        Graded and labelled by the rule set, as the report scores the same
+        `ssl_cert`. This counted `ssl_check.py`'s own labels, so an expired
+        certificate (HIGH there, MEDIUM in the report) graded the card C while
+        the PDF called it MEDIUM.
+      */
+      const rows = tlsRows('host', cert);
+    const highCount = rows.filter(r => r.severity === 'CRITICAL' || r.severity === 'HIGH').length;
+    const medCount = rows.filter(r => r.severity === 'MEDIUM').length;
+    const isClean = rows.length > 0 && rows.every(r => r.ok);
 
     // Compute SSL Grade
     let grade = 'A+', gradeColor = 'text-signal-strong', gradeBg = 'bg-signal-strong/10 border-signal-strong/30';
@@ -128,19 +135,20 @@ export function TlsCertificatePanel({ cert }: { cert: any }) {
         )}
 
         {/* Security Findings with Detail */}
-        {findings.length > 0 && (
+        {rows.length > 0 && (
           <div className="px-4 pb-4 pt-3 border-t border-space-500/10 space-y-2">
             <div className="text-[9px] font-mono text-gray-600 uppercase tracking-wider">Security Findings</div>
-            {findings.map((f: any, idx: number) => (
-              <div key={idx} className={`text-[10px] font-mono flex items-start gap-1.5 ${
-                f.severity === 'OK' ? 'text-signal-strong'
-                  : f.severity === 'HIGH' || f.severity === 'MEDIUM' ? severityClasses(f.severity).text
+            {rows.map(r => (
+              <div key={r.key} data-tls-finding className={`text-[10px] font-mono flex items-start gap-1.5 ${
+                r.ok ? 'text-signal-strong'
+                  : r.severity ? severityClasses(r.severity).text
                     : 'text-gray-400'
               }`}>
-                <span className="mt-0.5 shrink-0">{f.severity === 'OK' ? '✓' : f.severity === 'HIGH' ? '✗' : '•'}</span>
+                <span className="mt-0.5 shrink-0">{r.ok ? '✓' : r.severity === 'CRITICAL' || r.severity === 'HIGH' ? '✗' : '•'}</span>
                 <div>
-                  <span>{f.finding}</span>
-                  {f.detail && <div className="text-[9px] text-gray-600 mt-0.5 pl-0.5">↳ {f.detail}</div>}
+                  {r.severity && <><span className="font-bold">{r.severity}</span>{' — '}</>}
+                  <span>{r.text}</span>
+                  {r.detail && <div className="text-[9px] text-gray-600 mt-0.5 pl-0.5">↳ {r.detail}</div>}
                 </div>
               </div>
             ))}
