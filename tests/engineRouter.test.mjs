@@ -622,6 +622,39 @@ test('the restated scope after a stop does not re-fire the scope notices with a 
   assert.doesNotMatch(failed[0].message, /answer(ed)? ARP/);
 });
 
+test('a sweep that never started is ended, not called stopped', () => {
+  useIntrusionStore.getState().reset();
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  let sid = useIntrusionStore.getState().currentSessionId;
+  emit('intrusion_complete', {
+    aborted: false, not_started: true, scanned_count: 0,
+    reason: 'No local subnet detected — nothing to sweep.', session_id: sid,
+  });
+  let s = useIntrusionStore.getState();
+  assert.equal(s.isActive, false);
+  assert.equal(s.sweepAborted, false, 'a sweep that never began was called stopped');
+  assert.ok(toasts.some(t => /No local subnet detected/.test(t.message)), 'the reason was not shown');
+  assert.ok(!toasts.some(t => /stopped before it finished/i.test(t.message)));
+
+  // An older engine: aborted, with nothing scoped, probed or found.
+  toasts = [];
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  sid = useIntrusionStore.getState().currentSessionId;
+  emit('intrusion_error', { message: 'No local subnet detected — nothing to sweep.', session_id: sid });
+  emit('intrusion_complete', { aborted: true, host_count: 0, session_id: sid });
+  s = useIntrusionStore.getState();
+  assert.equal(s.isActive, false);
+  assert.equal(s.sweepAborted, false);
+  assert.ok(!toasts.some(t => /stopped before it finished/i.test(t.message)));
+
+  // HALT pressed before anything was scoped is still a stop.
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  sid = useIntrusionStore.getState().currentSessionId;
+  useIntrusionStore.getState().markSweepAborted();
+  emit('intrusion_complete', { aborted: true, scanned_count: 0, session_id: sid });
+  assert.equal(useIntrusionStore.getState().sweepAborted, true);
+});
+
 test('a sweep that finished is not marked stopped', () => {
   useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
   const sid = useIntrusionStore.getState().currentSessionId;

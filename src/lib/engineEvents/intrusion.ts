@@ -387,6 +387,29 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
     if (sessionId) {
       completeSession(sessionId, hostCount).catch(err => console.error('[DB] completeSession error:', err));
     }
+    /*
+      A sweep that never started is not a stopped one.
+
+      With no subnet found, or every requested subnet rejected, the engine ends
+      the run before probing anything. It said `aborted: true`, so the page
+      showed "The last sweep was stopped before it finished" over a sweep that
+      had not begun. It now sends `not_started: true` and a reason; an older
+      engine's `aborted: true` with nothing scoped, probed or found -- and no
+      HALT or error to explain it -- is read the same way.
+    */
+    const scannedNone = d.scanned_count === undefined || d.scanned_count === null || d.scanned_count === 0;
+    const legacyNotStarted = d.aborted === true && !d.error && !store.sweepAborted && scannedNone
+      && Object.keys(store.sweepScopes).length === 0 && hostCount === 0;
+    if (d.not_started === true || legacyNotStarted) {
+      if (d.not_started === true) {
+        showEngineToast(
+          `The sweep did not start: ${String(d.reason || 'the engine found nothing it could sweep.')}`,
+          'error', 9000,
+        );
+      }
+      stopIntrusion();
+      return;
+    }
     if (d.aborted === true) {
       const alreadySaid = store.sweepAborted;
       const primary = store.targetSubnet;
