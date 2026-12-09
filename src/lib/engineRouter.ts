@@ -36,6 +36,7 @@
  */
 import { engineIPC } from './ipc';
 import { ENGINE_LOG_PATH } from './constants';
+import { ipInCidr } from './cidr';
 import { useEngineStore } from '../stores/engineStore';
 import { useMissionStore } from '../stores/missionStore';
 import { useIntrusionStore } from '../stores/intrusionStore';
@@ -171,7 +172,11 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
         progress event counted. That count is what had been probed by then.
       */
       const primary = lan.targetSubnet;
-      if (primary && lan.sweepScopes[primary] && lan.totalCount > 0 && lan.scannedCount > 0) {
+      // Not below the hosts it found there: progress is sent in steps, so the
+      // last count can trail the hosts already listed.
+      const found = primary ? Object.values(lan.hosts).filter(h => ipInCidr(h.ip, primary)).length : 0;
+      if (primary && lan.sweepScopes[primary] && lan.totalCount > 0 && lan.scannedCount > 0
+          && lan.scannedCount >= found) {
         useIntrusionStore.getState().recordSweepScope({
           subnet: primary, addressesProbed: lan.scannedCount, aborted: true,
         });

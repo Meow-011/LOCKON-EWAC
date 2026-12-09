@@ -655,6 +655,43 @@ test('a sweep that never started is ended, not called stopped', () => {
   assert.equal(useIntrusionStore.getState().sweepAborted, true);
 });
 
+test('a sweep that failed says why, and its 0 never sits above a list of probed hosts', () => {
+  const run = () => {
+    useIntrusionStore.getState().reset();
+    useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+    useIntrusionStore.setState({ targetSubnet: '10.0.0.0/24' });
+    const sid = useIntrusionStore.getState().currentSessionId;
+    emit('intrusion_scope', { subnet: '10.0.0.0/24', addresses_in_range: 254, addresses_probed: 200, session_id: sid });
+    emit('intrusion_host_found', { ip: '10.0.0.5', open_ports: [], session_id: sid });
+    emit('intrusion_host_found', { ip: '10.0.0.6', open_ports: [], session_id: sid });
+    return sid;
+  };
+
+  let sid = run();
+  emit('intrusion_error', { message: 'Scan failed: RuntimeError: boom', session_id: sid });
+  emit('intrusion_complete', { aborted: true, scanned_count: 0, error: 'RuntimeError: boom', session_id: sid });
+  let scope = useIntrusionStore.getState().sweepScopes['10.0.0.0/24'];
+  assert.notEqual(scope.addressesProbed, 0, 'no address probed, above two probed hosts');
+  assert.equal(scope.addressesProbed, null);
+  assert.equal(scope.aborted, true);
+  const said = toasts.filter(t => /RuntimeError: boom/.test(t.message) && /before it finished/.test(t.message));
+  assert.equal(said.length, 1, 'the error was not given as the reason the sweep ended');
+
+  // A restated figure is not lowered by the completion's 0.
+  sid = run();
+  emit('intrusion_scope', {
+    subnet: '10.0.0.0/24', addresses_in_range: 254, addresses_probed: 12, addresses_planned: 200,
+    addresses_not_reached: 188, session_id: sid,
+  });
+  emit('intrusion_complete', { aborted: true, scanned_count: 0, error: 'RuntimeError: boom', session_id: sid });
+  assert.equal(useIntrusionStore.getState().sweepScopes['10.0.0.0/24'].addressesProbed, 12);
+
+  // The engine's actual figure is kept when it accounts for the hosts.
+  sid = run();
+  emit('intrusion_complete', { aborted: true, scanned_count: 7, error: 'RuntimeError: boom', session_id: sid });
+  assert.equal(useIntrusionStore.getState().sweepScopes['10.0.0.0/24'].addressesProbed, 7);
+});
+
 test('a sweep that finished is not marked stopped', () => {
   useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
   const sid = useIntrusionStore.getState().currentSessionId;

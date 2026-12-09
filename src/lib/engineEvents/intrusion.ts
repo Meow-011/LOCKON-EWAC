@@ -13,6 +13,7 @@ import { useEngineStore } from '../../stores/engineStore';
 import { useIntrusionStore } from '../../stores/intrusionStore';
 import { useAuditResultsStore } from '../../stores/auditResultsStore';
 import { probedWholeRange } from '../sweepScope';
+import { ipInCidr } from '../cidr';
 import type { EngineMessage } from '../../types/engine';
 import type { RouterContext } from './context';
 
@@ -417,13 +418,35 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
       // Marked first: the stop turns every planned figure into "not recorded",
       // and the completion's figure for the primary subnet is what replaces it.
       store.markSweepAborted();
+      /*
+        Never a figure below what is already known. A run that failed on an
+        exception reported `scanned_count: 0` whatever it had reached, and the
+        report then said no address was probed above a list of probed hosts. The
+        larger of the restated figure and the completion's is kept, and a figure
+        smaller than the hosts found on the subnet is not recorded at all.
+      */
+      let probed: number | null = null;
       if (primary && reached !== null && store.sweepScopes[primary]) {
-        store.recordSweepScope({ subnet: primary, addressesProbed: reached, aborted: true });
+        const known = useIntrusionStore.getState().sweepScopes[primary]?.addressesProbed ?? null;
+        const figure = known !== null ? Math.max(known, reached) : reached;
+        const found = Object.values(store.hosts).filter(h => ipInCidr(h.ip, primary)).length;
+        if (figure >= found) {
+          store.recordSweepScope({ subnet: primary, addressesProbed: figure, aborted: true });
+          probed = figure;
+        }
       }
-      if (!alreadySaid) {
+      const probedLine = probed !== null
+        ? ` (${probed} address${probed === 1 ? '' : 'es'} probed on ${primary ?? 'the primary subnet'})` : '';
+      if (d.error) {
+        // The reason, not only the fact: a sweep that failed is not one the operator stopped.
         showEngineToast(
-          'The sweep was stopped before it finished'
-          + (reached !== null ? ` (${reached} address${reached === 1 ? '' : 'es'} probed on ${primary ?? 'the primary subnet'})` : '')
+          `The sweep failed before it finished: ${String(d.error)}${probedLine}. `
+          + 'The hosts listed are what it reached; an address it never probed says nothing about what is there.',
+          'error', 12000,
+        );
+      } else if (!alreadySaid) {
+        showEngineToast(
+          `The sweep was stopped before it finished${probedLine}`
           + '. The hosts listed are what it reached; an address it never probed says nothing about what is there.',
           'warning', 9000,
         );
