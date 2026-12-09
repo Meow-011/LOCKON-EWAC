@@ -164,7 +164,38 @@ def test_a_sweep_that_fails_after_probing_reports_what_it_probed():
     assert complete["scanned_count"] == 254, complete
     assert complete["addresses_in_range"] == 254, complete
     assert "diff table corrupt" in complete.get("error", ""), complete
-    assert ipc.named("intrusion_error"), ipc.emitted
+    # Said once, by the completion; a fatal error before it ended the sweep early.
+    assert not ipc.named("intrusion_error"), ipc.named("intrusion_error")
+
+
+def test_a_failed_run_stops_its_secondaries_instead_of_waiting_for_them():
+    """
+    The failed run waited for its secondaries as long as they kept finishing hosts,
+    up to SECONDARY_STALL_SECONDS, after a fatal `intrusion_error` had already ended
+    the sweep in the UI: SAVE INTEL in that window archived planned figures as probed.
+    """
+    lan, ipc, probes, _ = _two_subnets(lambda n: time.sleep(0.05))   # ~13 s of secondary
+    real_filter = lan._filter_alive_ips
+
+    def filter_alive(ips, mode):
+        if ips and ips[0].startswith("10.9.1."):
+            time.sleep(0.2)                       # the secondary is under way
+            raise RuntimeError("adapter vanished")
+        return real_filter(ips, mode)
+
+    lan._filter_alive_ips = filter_alive
+    started = time.monotonic()
+    complete = _run_primary(lan, ipc, extra=["10.9.2.0/24"])
+    assert time.monotonic() - started < 5, "the failed run waited for its secondary"
+    assert complete.get("aborted") is True and "adapter vanished" in complete.get("error", ""), complete
+    assert probes["secondary"] < 254, probes
+    assert not ipc.named("intrusion_error"), ipc.named("intrusion_error")
+    # The secondary says it was stopped, before the completion.
+    order = [(e, d) for e, d in ipc.emitted if e in ("intrusion_scope", "intrusion_complete")]
+    stopped = [i for i, (e, d) in enumerate(order)
+               if e == "intrusion_scope" and d["subnet"] == "10.9.2.0/24" and d.get("aborted")]
+    done = [i for i, (e, _) in enumerate(order) if e == "intrusion_complete"]
+    assert stopped and stopped[0] < done[0], order
 
 
 def test_a_sweep_that_fails_part_way_reports_what_it_reached():
@@ -202,7 +233,9 @@ def test_a_sweep_that_fails_part_way_reports_what_it_reached():
         lanmod.threading.Thread = real_thread
     assert complete.get("aborted") is True, complete
     assert "can't start new thread" in complete.get("error", ""), complete
-    assert 5 <= complete["scanned_count"] <= calls["n"] < 254, (complete, calls)
+    # Four hosts had finished when the failure struck; the one in flight is
+    # dropped, as after a HALT, since the failed run is ended as a stop is.
+    assert 4 <= complete["scanned_count"] <= calls["n"] < 254, (complete, calls)
     assert complete["addresses_planned"] == 254, complete
     # The scope said 254 would be probed; it is restated with what was reached.
     last = [d for d in ipc.named("intrusion_scope") if d["subnet"] == "10.9.1.0/24"][-1]

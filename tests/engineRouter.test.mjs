@@ -796,6 +796,36 @@ test('a sweep that failed says why, and its 0 never sits above a list of probed 
   assert.equal(useIntrusionStore.getState().sweepScopes['10.0.0.0/24'].addressesProbed, 7);
 });
 
+/*
+  A failed run no longer sends a fatal intrusion_error ahead of its completion:
+  that ended the sweep while the engine was still waiting on its secondaries,
+  with the sweep not marked stopped, so SAVE INTEL archived planned figures as
+  probed. The completion alone ends it, stopped, and says why once.
+*/
+test('a failed run ends on its completion, marked stopped, with the error said once', () => {
+  useIntrusionStore.getState().reset();
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  useIntrusionStore.setState({ targetSubnet: '10.0.0.0/24' });
+  const sid = useIntrusionStore.getState().currentSessionId;
+  emit('intrusion_scope', { subnet: '10.0.0.0/24', addresses_in_range: 254, addresses_probed: 200, session_id: sid });
+  emit('intrusion_scope', { subnet: '172.20.0.0/24', addresses_in_range: 254, addresses_probed: 40, session_id: sid });
+  // The secondary is stopped; the engine restates it, then completes.
+  emit('intrusion_scope', {
+    subnet: '172.20.0.0/24', addresses_in_range: 254, addresses_probed: 3, addresses_planned: 40,
+    addresses_not_reached: 37, aborted: true, session_id: sid,
+  });
+  assert.equal(useIntrusionStore.getState().isActive, true, 'the sweep ended before its completion');
+  emit('intrusion_complete', {
+    aborted: true, scanned_count: 12, error: 'RuntimeError: adapter vanished', session_id: sid,
+  });
+  const s = useIntrusionStore.getState();
+  assert.equal(s.isActive, false);
+  assert.equal(s.sweepAborted, true);
+  assert.equal(s.sweepScopes['10.0.0.0/24'].addressesProbed, 12);
+  assert.equal(s.sweepScopes['172.20.0.0/24'].addressesProbed, 3);
+  assert.equal(toasts.filter(t => /adapter vanished/.test(t.message)).length, 1);
+});
+
 test('a sweep that finished is not marked stopped', () => {
   useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
   const sid = useIntrusionStore.getState().currentSessionId;

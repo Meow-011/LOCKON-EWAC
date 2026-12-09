@@ -494,8 +494,15 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                            check_default_credentials)
         except Exception as e:
             logger.exception("LAN sweep failed")
-            self._emit_run(scan_id, "intrusion_error", {"message": f"Scan failed: {e}"})
-            self._end_failed_run(scan_id, f"{type(e).__name__}: {e}")
+            # No separate `intrusion_error`: the completion carries the error. Sent
+            # first, it ended the sweep in the UI while this run was still waiting
+            # for its secondary subnets, so SAVE INTEL archived the plan as probed.
+            # Only a run that cannot say how it ended falls back to it.
+            try:
+                self._end_failed_run(scan_id, f"{type(e).__name__}: {e}")
+            except Exception:
+                logger.exception("the failed LAN sweep could not be ended")
+                self._emit_run(scan_id, "intrusion_error", {"message": f"Scan failed: {e}"})
         finally:
             self._runs.pop(scan_id, None)
 
@@ -506,13 +513,17 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         This sent `scanned_count: 0` whatever had happened before the exception, and
         the UI writes that into the primary subnet's probed figure: the report said
         no address was probed, above a list of the hosts the sweep had found.
+
+        The run is ended as a stop is. Left current, its secondary subnets kept
+        probing and this waited for them up to SECONDARY_STALL_SECONDS, minutes in
+        which the UI had already been told the sweep was over.
         """
         run = self._runs.get(scan_id) or {}
-        # Workers already running stop after their host once `scanning` is
-        # cleared; wait for them, and for the secondary subnets, so the count is
-        # final. Bounded, like `_wait_for_secondaries`.
+        # Workers and secondaries stop after their current host once the run is
+        # no longer current; wait for them so the count is final. Bounded by the
+        # stop grace, like a HALT.
         if self._run_is_current(scan_id):
-            self.scanning = False
+            self.stop()
         deadline = time.monotonic() + SECONDARY_STOP_GRACE_SECONDS
         for t in run.get("workers", []):
             t.join(max(0.0, deadline - time.monotonic()))
@@ -622,11 +633,9 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         try:
             ips = _sweep_range(target_cidr)
         except Exception as e:
-            self._emit_run(scan_id, "intrusion_error", {"message": f"Invalid CIDR: {e}"})
-            self._wait_for_secondaries(scan_id, secondaries)
-            self.scanning = False
-            # Still emit a terminal event, otherwise the UI stays "active" forever
-            self._emit_terminal(scan_id, 0, aborted=True, error=f"Invalid CIDR: {e}")
+            # Ended as a failed run: the secondaries are stopped, and the terminal
+            # event, which the UI waits for, carries the error.
+            self._end_failed_run(scan_id, f"Invalid CIDR: {e}")
             return
 
         ip_list = [str(ip) for ip in ips][1:-1] # Exclude network and broadcast
