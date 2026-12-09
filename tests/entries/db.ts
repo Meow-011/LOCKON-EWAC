@@ -44,7 +44,7 @@ export { useEngineStore } from '../../src/stores/engineStore';
   `AppShell`'s closure.
 */
 export { registerEngineHandlers } from '../../src/lib/engineRouter';
-export { useMissionStore } from '../../src/stores/missionStore';
+export { useMissionStore, archivedAccessPoint } from '../../src/stores/missionStore';
 export { useIntrusionStore } from '../../src/stores/intrusionStore';
 export { useAuditResultsStore, finishedWebExposure } from '../../src/stores/auditResultsStore';
 export { liveChildren, resetShellStub } from '../stubs/engine-host.mjs';

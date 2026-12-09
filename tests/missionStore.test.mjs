@@ -30,7 +30,7 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { useMissionStore } from '../.test-build/db.mjs';
+import { useMissionStore, archivedAccessPoint } from '../.test-build/db.mjs';
 
 const add = ap => useMissionStore.getState().addAccessPoint(ap);
 const get = bssid => useMissionStore.getState().accessPoints.get(bssid);
@@ -292,4 +292,60 @@ test('a real drive-past is resolved', () => {
 test('location_resolved is a boolean, never a truthy estimate object', () => {
   for (const ap of driving(14)) addBatch([ap]);
   assert.equal(typeof get(BSSID).location_resolved, 'boolean');
+});
+
+// ── What a live survey's archive carries ────────────────────────────────────
+//
+// The live store and the replay each copied the estimate's fields by hand, and
+// the live copy never set `location_notes` or the along/cross-track spread. An
+// archive taken at End Mission therefore printed no position caveats in the
+// PDF, CSV, KML or GeoJSON, while the same mission replayed from SQLite did.
+
+test('a live survey keeps the estimate notes the report prints as caveats', () => {
+  for (const ap of stationary(14)) addBatch([ap]);
+  const ap = get(BSSID);
+  assert.equal(typeof ap.location_notes, 'string', 'location_notes was never set on the live path');
+  const notes = JSON.parse(ap.location_notes);
+  assert.ok(Array.isArray(notes) && notes.length > 0,
+    'an unresolved position reached the archive with no note saying why');
+});
+
+test('a live survey keeps the route geometry the CSV and GeoJSON export', () => {
+  for (const ap of driving(14)) addBatch([ap]);
+  const ap = get(BSSID);
+  assert.equal(typeof ap.geometry_cross_track_m, 'number');
+  assert.equal(typeof ap.geometry_along_track_m, 'number');
+});
+
+test('the archive records the strongest reading, not the latest', () => {
+  // `driving` peaks in the middle of the pass and ends weaker. The report
+  // labels this column "Strongest RSSI"; a replay sets it to the peak.
+  const sightings = driving(14);
+  for (const ap of sightings) addBatch([ap]);
+  const peak = Math.max(...sightings.map(s => s.rssi));
+  const latest = sightings.at(-1).rssi;
+  assert.notEqual(peak, latest, 'fixture must end below its peak to test anything');
+  assert.equal(get(BSSID).rssi, latest, 'the live record shows the latest reading on the dashboard');
+  assert.equal(archivedAccessPoint(get(BSSID)).rssi, peak);
+});
+
+test('the archive leaves the store bookkeeping behind', () => {
+  for (const ap of driving(14)) addBatch([ap]);
+  const archived = archivedAccessPoint(get(BSSID));
+  for (const key of ['_history', '_estimate', '_peakRssi', '_lastEstimateAt', '_lastEstimateCount']) {
+    assert.equal(key in archived, false, `${key} was stored in the archive`);
+  }
+  assert.equal(typeof archived.location_notes, 'string');
+});
+
+test('one sighting and a batch of one are merged the same way', () => {
+  // addAccessPoint had its own copy of the merge, which fell behind.
+  for (const ap of driving(14)) add(ap);
+  const single = get(BSSID);
+  useMissionStore.getState().reset();
+  for (const ap of driving(14)) addBatch([ap]);
+  const batch = get(BSSID);
+  for (const key of ['location_resolved', 'location_notes', 'geometry_ambiguous', 'location_mode_error_m']) {
+    assert.deepEqual(single[key], batch[key], key);
+  }
 });

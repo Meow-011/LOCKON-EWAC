@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useEngineStore } from '../../stores/engineStore';
-import { useMissionStore } from '../../stores/missionStore';
+import { useMissionStore, archivedAccessPoint } from '../../stores/missionStore';
 import { useUIStore } from '../../stores/uiStore';
 import { formatFix } from '../../lib/numbers';
 import { StatusBadge } from '../common/StatusBadge';
@@ -235,7 +235,8 @@ export function TopBar() {
                   const { accessPoints, highRiskCount, pathCoords } = useMissionStore.getState();
                   const { addReport, reports } = (await import('../../stores/reportStore')).useReportStore.getState();
 
-                  const aps = Array.from(accessPoints.values());
+                  // See archivedAccessPoint: the peak reading, without the store's bookkeeping.
+                  const aps = Array.from(accessPoints.values(), archivedAccessPoint);
 
                   /*
                     The same survey, archived twice. The label went back to
