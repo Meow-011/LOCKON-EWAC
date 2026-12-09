@@ -157,6 +157,42 @@ def parse_ipconfig_ipv4(text):
     return found
 
 
+#: A MAC as `ipconfig /all` prints it, alone at the end of its line. By shape,
+#: not by the "Physical Address" label, which is translated. Anchored to the
+#: line end so a DHCPv6 DUID, which is longer, cannot match its first six octets.
+_IPCONFIG_MAC = re.compile(r':\s*([0-9A-Fa-f]{2}(?:-[0-9A-Fa-f]{2}){5})\s*$', re.MULTILINE)
+
+
+def local_mac_from_ipconfig_all(text, ip):
+    """
+    The MAC of the adapter that holds `ip`, from `ipconfig /all`, or None.
+
+    This looked for `ip in section`, a substring of the whole adapter block:
+    10.1.1.2 matched an adapter on 10.1.1.25, or one whose gateway or DNS
+    server was 10.1.1.2, and this machine's own address was given that
+    adapter's MAC. Labels are translated, so the adapter's own address is
+    found by position as `parse_ipconfig_ipv4` finds it: the address line
+    directly followed by a subnet mask. Gateways and DNS servers have none.
+    Failing that, the address as a whole token anywhere in a block.
+    """
+    sections = re.split(r'\r?\n(?=\S)', text or "")
+
+    def mac_of(section):
+        m = _IPCONFIG_MAC.search(section)
+        return m.group(1).replace('-', ':').lower() if m else None
+
+    for section in sections:
+        if any(address == ip for address, _prefix in parse_ipconfig_ipv4(section)):
+            return mac_of(section)
+    token = re.compile(r"(?<![\d.])" + re.escape(ip) + r"(?![\d.])")
+    for section in sections:
+        if token.search(section):
+            mac = mac_of(section)
+            if mac:
+                return mac
+    return None
+
+
 def sweep_network(ip, prefix):
     """The CIDR a sweep covers for `ip` on a `/prefix` network, and the real
     network when that had to be narrowed (else None)."""
@@ -165,6 +201,121 @@ def sweep_network(ip, prefix):
         return str(real), None
     narrowed = ipaddress.ip_interface(f"{ip}/{MAX_SWEEP_PREFIX}").network
     return str(narrowed), str(real)
+
+
+def caller_sweep_targets(subnets):
+    """
+    Check the subnets a caller asked to sweep: (targets, narrowed, rejected).
+
+    `targets` are IPv4 network CIDRs, each narrowed by `sweep_network` exactly as
+    a discovered adapter is; `narrowed` maps a narrowed CIDR to what was asked;
+    `rejected` lists (value, reason) for every entry that cannot be swept.
+
+    The list arrives over IPC and was swept as given. `IPy.IP(cidr)` expands
+    its argument into a Python list of every address, so a /8 was sixteen
+    million strings before the first probe and an IPv6 /64 never finished; a
+    string where a list belonged was indexed character by character.
+    """
+    if not isinstance(subnets, list):
+        return [], {}, [(subnets, "the subnet selection must be a list of IPv4 CIDRs")]
+    targets, narrowed, rejected = [], {}, []
+    for value in subnets:
+        if not isinstance(value, str) or "/" not in value:
+            rejected.append((value, "not an IPv4 CIDR such as 192.168.1.0/24"))
+            continue
+        address, _, _prefix = value.strip().partition("/")
+        try:
+            network = ipaddress.ip_network(value.strip(), strict=False)
+        except ValueError:
+            rejected.append((value, "not an IPv4 CIDR such as 192.168.1.0/24"))
+            continue
+        if network.version != 4:
+            rejected.append((value, "IPv6 ranges are not swept"))
+            continue
+        if network.prefixlen > 30:
+            rejected.append((value, "a /31 or /32 has no host addresses to sweep"))
+            continue
+        # Narrowed around the address given, as an adapter's network is narrowed
+        # around the adapter's own address.
+        subnet, real = sweep_network(address, network.prefixlen)
+        if real:
+            narrowed[subnet] = real
+        if subnet not in targets:
+            targets.append(subnet)
+    return targets, narrowed, rejected
+
+
+def _mentions(text, *words):
+    """
+    Whether `text` names any of `words` as a word of its own, not inside
+    another one: "boa" is not in "dashboard", "axis" not in "praxis", "ilo"
+    not in "pilot". A word may carry a version number straight after it
+    ("idrac9", "ilo4"), and one that ends in punctuation ("tl-") is a prefix.
+    """
+    for word in words:
+        before = r"(?<![a-z0-9])" if word[0].isalnum() else ""
+        after = r"\d*(?![a-z0-9])" if word[-1].isalnum() else ""
+        if re.search(before + re.escape(word) + after, text):
+            return True
+    return False
+
+
+def _os_from_text(text):
+    """The OS family a service's own words name, or None. `text` is lowercase."""
+    if _mentions(text, "docker", "container"):
+        return "Docker Container"
+    if _mentions(text, "kubernetes", "k8s"):
+        return "Kubernetes Node"
+    if _mentions(text, "esxi", "vmware esx"):
+        return "Hypervisor (ESXi)"
+    if _mentions(text, "proxmox", "pve"):
+        return "Hypervisor (Proxmox)"
+    # Firewall appliances
+    if _mentions(text, "pfsense", "opnsense", "freebsd"):
+        return "Firewall (pfSense/BSD)"
+    if _mentions(text, "fortinet", "fortigate"):
+        return "Firewall (FortiGate)"
+    if _mentions(text, "mikrotik", "routeros"):
+        return "Network Router (MikroTik)"
+    # Microsoft before the router rules: IIS is never a router.
+    if _mentions(text, "microsoft-iis") or (_mentions(text, "windows") and _mentions(text, "server")):
+        return "Windows Server"
+    # Router / Gateway — FIX A1: require router-like context, not just "gateway" keyword
+    if _mentions(text, "openwrt", "boa", "lighttpd"):
+        return "Network Router"
+    if _mentions(text, "asus") and _mentions(text, "router", "firmware", "wrt"):
+        return "Network Router"
+    if _mentions(text, "tp-link") and _mentions(text, "router", "firmware", "tl-"):
+        return "Network Router"
+    if _mentions(text, "router") and not _mentions(text, "api", "payment"):
+        return "Network Router"
+    # Linux Distros
+    if _mentions(text, "ubuntu", "debian", "centos", "alpine", "fedora", "arch linux",
+                 "rocky", "almalinux"):
+        return "Linux Server"
+    if _mentions(text, "windows"):
+        return "Windows"
+    if _mentions(text, "nginx") and not _mentions(text, "kubernetes"):
+        return "Linux Server (nginx)"
+    if _mentions(text, "android"):
+        return "Android Device"
+    # IP Camera / NVR / DVR
+    if _mentions(text, "camera", "nvr", "dvr", "hikvision", "dahua", "webcam", "axis", "amcrest"):
+        return "IP Camera / NVR"
+    if _mentions(text, "nas", "synology", "qnap", "freenas", "truenas"):
+        return "Storage / NAS"
+    if _mentions(text, "elasticsearch"):
+        return "Linux Server (Elasticsearch)"
+    if _mentions(text, "jupyter"):
+        return "Linux Server (Jupyter)"
+    if _mentions(text, "sonos"):
+        return "Smart Speaker (Sonos)"
+    if _mentions(text, "alexa", "amazon echo"):
+        return "Smart Speaker (Alexa)"
+    # IPMI / iLO / iDRAC
+    if _mentions(text, "ilo", "idrac", "ipmi", "supermicro"):
+        return "Server Management (IPMI/iLO)"
+    return None
 
 
 def _is_overlay(ip):
@@ -336,16 +487,7 @@ class HostIdentityMixin:
             if platform.system().lower() == "windows":
                 kwargs = {"creationflags": 0x08000000}
                 result = subprocess.run([system_tool("ipconfig"), "/all"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, **kwargs)
-                # Split by adapter sections (lines that start with non-whitespace character)
-                sections = re.split(r'\r?\n(?=\S)', result.stdout)
-                for section in sections:
-                    if ip in section:
-                        # By shape, not by the "Physical Address" label, which is
-                        # translated. Anchored to the line end so a DHCPv6 DUID,
-                        # which is longer, cannot match its first six octets.
-                        mac_match = re.search(r':\s*([0-9A-Fa-f]{2}(?:-[0-9A-Fa-f]{2}){5})\s*$', section, re.MULTILINE)
-                        if mac_match:
-                            return mac_match.group(1).replace('-', ':').lower()
+                return local_mac_from_ipconfig_all(result.stdout, ip)
             else:
                 import uuid
                 mac_int = uuid.getnode()
@@ -424,71 +566,16 @@ class HostIdentityMixin:
         # ──────────────────────────────────────────────
         # 0. Banner / Header / Version Based (Highest Accuracy)
         # ──────────────────────────────────────────────
-
-        # Docker / Container
-        if "docker" in combined_intel or "container" in combined_intel:
-            return "Docker Container"
-
-        # Kubernetes
-        if "kubernetes" in combined_intel or "k8s" in combined_intel:
-            return "Kubernetes Node"
-
-        # Hypervisor
-        if "esxi" in combined_intel or "vmware esx" in combined_intel:
-            return "Hypervisor (ESXi)"
-        if "proxmox" in combined_intel or "pve" in combined_intel:
-            return "Hypervisor (Proxmox)"
-
-        # Firewall appliances
-        if "pfsense" in combined_intel or "opnsense" in combined_intel or "freebsd" in combined_intel:
-            return "Firewall (pfSense/BSD)"
-        if "fortinet" in combined_intel or "fortigate" in combined_intel:
-            return "Firewall (FortiGate)"
-        if "mikrotik" in combined_intel or "routeros" in combined_intel:
-            return "Network Router (MikroTik)"
-
-        # Router / Gateway — FIX A1: require router-like context, not just "gateway" keyword
-        if "openwrt" in combined_intel or "boa" in combined_intel or "lighttpd" in combined_intel:
-            return "Network Router"
-        if "asus" in combined_intel and any(kw in combined_intel for kw in ["router", "firmware", "wrt"]):
-            return "Network Router"
-        if "tp-link" in combined_intel and any(kw in combined_intel for kw in ["router", "firmware", "tl-"]):
-            return "Network Router"
-        if "router" in combined_intel and "api" not in combined_intel and "payment" not in combined_intel:
-            return "Network Router"
-
-        # Linux Distros
-        if "ubuntu" in combined_intel or "debian" in combined_intel or "centos" in combined_intel or "alpine" in combined_intel or "fedora" in combined_intel or "arch linux" in combined_intel or "rocky" in combined_intel or "almalinux" in combined_intel:
-            return "Linux Server"
-        if "microsoft-iis" in combined_intel or ("windows" in combined_intel and "server" in combined_intel):
-            return "Windows Server"
-        if "windows" in combined_intel:
-            return "Windows"
-        if "nginx" in combined_intel and "kubernetes" not in combined_intel:
-            return "Linux Server (nginx)"
-        if "android" in combined_intel:
-            return "Android Device"
-
-        # IP Camera / NVR / DVR
-        if "camera" in combined_intel or "nvr" in combined_intel or "dvr" in combined_intel or "hikvision" in combined_intel or "dahua" in combined_intel or "webcam" in combined_intel or "axis" in combined_intel or "amcrest" in combined_intel:
-            return "IP Camera / NVR"
-        # NAS
-        if "nas" in combined_intel or "synology" in combined_intel or "qnap" in combined_intel or "freenas" in combined_intel or "truenas" in combined_intel:
-            return "Storage / NAS"
-        # Elasticsearch
-        if "elasticsearch" in combined_intel:
-            return "Linux Server (Elasticsearch)"
-        # Jupyter
-        if "jupyter" in combined_intel:
-            return "Linux Server (Jupyter)"
-        # Smart Speaker
-        if "sonos" in combined_intel:
-            return "Smart Speaker (Sonos)"
-        if "alexa" in combined_intel or "amazon echo" in combined_intel:
-            return "Smart Speaker (Alexa)"
-        # IPMI / iLO / iDRAC
-        if "ilo" in combined_intel or "idrac" in combined_intel or "ipmi" in combined_intel or "supermicro" in combined_intel:
-            return "Server Management (IPMI/iLO)"
+        # The Server header and parsed versions first: they are the service
+        # describing itself. For HTTP the banner is the page's <title>, which
+        # is whatever the page author wrote, so a "Dashboard" titled page on IIS
+        # was a router (by "boa") before the IIS header was ever looked at.
+        guess = _os_from_text(server_headers + " " + svc_versions)
+        if guess:
+            return guess
+        guess = _os_from_text(combined_intel)
+        if guess:
+            return guess
 
         # ──────────────────────────────────────────────
         # 1. Vendor Based Heuristics

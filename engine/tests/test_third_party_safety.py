@@ -59,6 +59,25 @@ def test_every_refused_ssh_login_is_closed():
     """A failed `connect` left its Transport thread and TCP session open: up to
     eight per host on this machine, and unauthenticated sessions held on the
     target until its login grace time ran out."""
+    result, attempts, closed = _ssh_result(lambda user, pwd: False)
+    assert result is None
+    # The random baseline account, then every factory pair.
+    assert len(attempts) == 1 + len(LANScanner.DEFAULT_CREDS), attempts
+    assert len(closed) == len(attempts), f"{len(attempts)} attempts, {len(closed)} closed"
+
+
+# ── SSH: a server that accepts any login has no factory credential ──────────
+#
+# The FTP check below learned this first: some servers let anyone in. SSH
+# honeypots and embedded shells with auth switched off do the same, and the first
+# factory pair came back as a recovered login at CRITICAL/CONFIRMED.
+
+class _AuthFailed(Exception):
+    pass
+
+
+def _ssh_result(accept, connect_error=None):
+    """Run `_try_ssh_creds` against a fake paramiko. Returns (result, attempts, closed)."""
     import types
     closed, attempts = [], []
 
@@ -67,24 +86,109 @@ def test_every_refused_ssh_login_is_closed():
             pass
 
         def connect(self, *a, **k):
-            attempts.append(k.get("username"))
-            raise RuntimeError("Authentication failed.")
+            attempts.append((k.get("username"), k.get("password")))
+            if connect_error is not None:
+                raise connect_error
+            if not accept(k.get("username"), k.get("password")):
+                raise _AuthFailed("Authentication failed.")
 
         def close(self):
             closed.append(True)
 
-    fake = types.SimpleNamespace(SSHClient=_Client, AutoAddPolicy=lambda: None)
+    fake = types.SimpleNamespace(SSHClient=_Client, AutoAddPolicy=lambda: None,
+                                 AuthenticationException=_AuthFailed)
     saved = sys.modules.get("paramiko")
     sys.modules["paramiko"] = fake
     try:
-        assert LANScanner(None)._try_ssh_creds("10.0.0.5", 22) is None
+        return LANScanner(None)._try_ssh_creds("10.0.0.5", 22), attempts, closed
     finally:
         if saved is None:
             sys.modules.pop("paramiko", None)
         else:
             sys.modules["paramiko"] = saved
-    assert len(attempts) == len(LANScanner.DEFAULT_CREDS)
-    assert len(closed) == len(attempts), f"{len(attempts)} attempts, {len(closed)} closed"
+
+
+def test_an_ssh_server_that_accepts_any_login_yields_no_credential():
+    result, attempts, _ = _ssh_result(lambda user, pwd: True)
+    assert result is None, f"reported a factory login for a server that accepts anything: {result}"
+    assert len(attempts) == 1, f"the baseline answered the question; tried {attempts}"
+    assert attempts[0][0] not in {u for u, _ in LANScanner.DEFAULT_CREDS}, attempts
+
+
+def test_an_ssh_server_with_a_real_factory_login_is_still_reported():
+    result, attempts, _ = _ssh_result(lambda user, pwd: (user, pwd) == ("root", "root"))
+    assert result == {"username": "root", "password": "root"}, (result, attempts)
+
+
+def test_an_ssh_server_that_cannot_be_reached_is_not_guessed_at():
+    # No baseline, no claim -- and no eight more connection attempts either.
+    result, attempts, _ = _ssh_result(lambda u, p: False, connect_error=OSError("timed out"))
+    assert result is None
+    assert len(attempts) == 1, attempts
+
+
+# ── HTTP Basic: the same baseline, and every response closed ───────────────
+
+def _http_result(answer):
+    """
+    Run `_try_http_creds` with `lan_http.urlopen` answering `answer(auth_header)`
+    as a status code. Returns (result, statuses, opened, closed).
+    """
+    import base64
+    import io
+    import urllib.error
+    from scanner import lan_http
+    opened, closed, seen = [], [], []
+
+    class _Resp(io.BytesIO):
+        def __init__(self, status):
+            super().__init__(b"")
+            self.status = status
+            opened.append(self)
+
+        def close(self):
+            closed.append(self)
+            super().close()
+
+    def fake_urlopen(request, timeout, context=None):
+        header = request.get_header("Authorization")
+        creds = None
+        if header:
+            creds = tuple(base64.b64decode(header.split()[1]).decode().split(":", 1))
+        seen.append(creds)
+        status = answer(creds)
+        if status >= 400:
+            fp = _Resp(status)
+            raise urllib.error.HTTPError(request.full_url, status, "x", {}, fp)
+        return _Resp(status)
+
+    saved = lan_http.urlopen
+    lan_http.urlopen = fake_urlopen
+    try:
+        return LANScanner(None)._try_http_creds("10.0.0.7", 80), seen, opened, closed
+    finally:
+        lan_http.urlopen = saved
+
+
+def test_a_web_server_that_lets_any_basic_login_through_yields_no_credential():
+    result, seen, _, _ = _http_result(lambda creds: 401 if creds is None else 200)
+    assert result is None, f"reported a factory login for a server that accepts anything: {result}"
+    assert len(seen) == 2, f"the baseline answered the question; tried {seen}"
+    assert seen[1][0] not in {u for u, _ in LANScanner.DEFAULT_CREDS}, seen
+
+
+def test_a_web_server_with_a_real_factory_login_is_still_reported():
+    result, seen, _, _ = _http_result(
+        lambda creds: 200 if creds == ("admin", "password") else 401)
+    assert result == {"username": "admin", "password": "password"}, (result, seen)
+
+
+def test_every_http_response_is_closed():
+    _, seen, opened, closed = _http_result(
+        lambda creds: 200 if creds == ("root", "root") else 401)
+    assert len(opened) == len(seen) > 2, (len(opened), seen)
+    unclosed = [r for r in opened if not any(r is c for c in closed)]
+    assert not unclosed, f"{len(unclosed)} of {len(opened)} responses left open"
 
 
 # ── FTP: a login that proves nothing is not a recovered credential ──────────

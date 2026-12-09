@@ -130,6 +130,69 @@ def test_an_unparseable_timestamp_is_treated_as_infinitely_old():
     assert r.get_position() is None
 
 
+# ── A wall-clock step does not revive a dead receiver ──────────────────────
+#
+# Age was `datetime.now() - timestamp`. Windows steps the wall clock when it
+# syncs; stepped back, the last fix of a receiver that had since died had a
+# negative age, clamped to zero, and read as current until the clock caught up.
+
+GGA_FIX = '$GPGGA,123519,1345.3780,N,10030.1080,E,1,09,0.9,10.0,M,46.9,M,,*71'
+
+
+class _FakeSerial:
+    is_open = True
+
+    def readline(self):
+        return GGA_FIX.encode('ascii')
+
+
+def test_a_clock_stepped_back_does_not_make_a_dead_receivers_fix_current():
+    import time as _time
+    import types
+    from gps import reader as reader_module
+
+    r = GPSReader.__new__(GPSReader)
+    r.last_fix = None
+    r.satellites = 0
+    r.running = True
+    r.serial = _FakeSerial()
+    assert r.update() is True and r.get_position() is not None
+
+    # The receiver dies; 20 s pass; meanwhile the wall clock is stepped back an hour.
+    real_datetime, real_time = reader_module.datetime, reader_module.time
+
+    class _SteppedBack(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime.now(tz) - timedelta(hours=1)
+
+    later = _time.monotonic() + 20
+    reader_module.datetime = _SteppedBack
+    reader_module.time = types.SimpleNamespace(monotonic=lambda: later, time=_time.time)
+    try:
+        age = r.fix_age_seconds()
+        position = r.get_position()
+        stale = r.is_stale()
+    finally:
+        reader_module.datetime, reader_module.time = real_datetime, real_time
+    assert age >= 19, f"a 20 s old fix read as {age:.1f} s old"
+    assert position is None
+    assert stale is True
+
+
+def test_the_fix_keeps_its_wall_clock_timestamp_and_nothing_else_leaks():
+    r = GPSReader.__new__(GPSReader)
+    r.last_fix = None
+    r.satellites = 0
+    r.running = True
+    r.serial = _FakeSerial()
+    assert r.update() is True
+    fix = r.get_position()
+    datetime.fromisoformat(fix["timestamp"])
+    # The dict is emitted to the UI as is (`gps_update`).
+    assert not any("monotonic" in k or "clock" in k for k in fix), fix
+
+
 def test_a_timestamp_in_the_future_is_not_negative_age():
     # A receiver or a clock adjustment can produce this; age must not go below
     # zero and accidentally look fresh forever.

@@ -27,6 +27,7 @@ import logging
 import re
 import ssl
 import threading
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -376,11 +377,38 @@ def _open(url: str, timeout: float, context):
     return opener.open(request, timeout=timeout)
 
 
+#: The longest one body may take to read, in seconds. The socket timeout only
+#: bounds each receive, so a server sending one byte every two seconds held a
+#: worker for READ_LIMIT receives -- over four hours for 8 KiB.
+READ_DEADLINE_S = 6.0
+
+
+def _read_body(response, limit=READ_LIMIT, deadline_s=READ_DEADLINE_S):
+    """
+    Up to `limit` bytes of `response`, stopping at `deadline_s` overall.
+
+    `read1` returns what one receive delivered, so the deadline is checked
+    between receives; the last one can still take a socket timeout. A body cut
+    short by the deadline is returned as far as it got.
+    """
+    read_some = getattr(response, "read1", None)
+    if read_some is None:
+        return response.read(limit) or b""
+    deadline = time.monotonic() + deadline_s
+    data = b""
+    while len(data) < limit and time.monotonic() < deadline:
+        chunk = read_some(limit - len(data))
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
 def _fetch(url, context):
     """(status, body bytes) for an answered request, or raises for no answer."""
     try:
         with _open(url, TIMEOUT_S, context) as response:
-            return response.getcode(), response.read(READ_LIMIT) or b""
+            return response.getcode(), _read_body(response)
     except urllib.error.HTTPError as e:
         return e.code, b""
 
@@ -390,7 +418,7 @@ def _fetch_page(url, context):
     try:
         with _open(url, TIMEOUT_S, context) as response:
             headers = getattr(response, "headers", None) or {}
-            return response.getcode(), headers.get("Location"), response.read(READ_LIMIT) or b""
+            return response.getcode(), headers.get("Location"), _read_body(response)
     except urllib.error.HTTPError as e:
         headers = getattr(e, "headers", None) or {}
         return e.code, headers.get("Location"), b""
