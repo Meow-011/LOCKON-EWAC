@@ -369,6 +369,14 @@ test('an earlier sweep finishing does not end the current one', () => {
   assert.equal(useIntrusionStore.getState().isActive, false);
 });
 
+test('a subnet the engine refused does not end the sweep of the others', () => {
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  emit('intrusion_error', { message: "Not swept (1): 'fe80::/64': IPv6 ranges are not swept", fatal: false });
+  assert.equal(useIntrusionStore.getState().isActive, true);
+  emit('intrusion_error', { message: 'scan failed' });
+  assert.equal(useIntrusionStore.getState().isActive, false);
+});
+
 test('an event with no session id is still accepted', () => {
   // Errors outside a run carry none, and neither does an older engine.
   useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');

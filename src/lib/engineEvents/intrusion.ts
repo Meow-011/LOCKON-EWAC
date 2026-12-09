@@ -321,9 +321,10 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
   });
 
   const unsubIntrusionError = onSweep('intrusion_error', (msg: EngineMessage) => {
-    const data = msg.data as { message: string };
+    const data = msg.data as { message: string; fatal?: boolean };
     showEngineToast(`INTRUSION: ${data.message}`, 'error');
-    useIntrusionStore.getState().stopIntrusion();
+    // Some subnets refused while the rest are swept: said, but not the end.
+    if (data.fatal !== false) useIntrusionStore.getState().stopIntrusion();
   });
 
   return () => {

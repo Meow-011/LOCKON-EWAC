@@ -41,8 +41,11 @@ class LanAuditMixin:
             subnets, narrowed, rejected = caller_sweep_targets(requested)
             if rejected:
                 listed = "; ".join(f"{value!r}: {reason}" for value, reason in rejected[:10])
+                # Not fatal: the subnets that were valid are still swept, and
+                # the UI ends a sweep on an error unless told otherwise.
                 self.emit("intrusion_error", {
-                    "message": f"Not swept ({len(rejected)}): {listed}", **tag})
+                    "message": f"Not swept ({len(rejected)}): {listed}",
+                    "fatal": False, **tag})
             if not subnets:
                 self.emit("intrusion_complete", {"aborted": True, "host_count": 0, **tag})
                 return

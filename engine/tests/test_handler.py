@@ -311,6 +311,8 @@ def test_unsweepable_subnets_are_reported_and_the_rest_swept():
     [error] = events(h, "intrusion_error")
     assert "fe80::/64" in error["message"] and "not a cidr" in error["message"], error
     assert error["session_id"] == "s1", error
+    # The rest is still swept, so the UI must not end the sweep on this error.
+    assert error["fatal"] is False, error
     assert not events(h, "intrusion_complete"), h.emitted
 
 
