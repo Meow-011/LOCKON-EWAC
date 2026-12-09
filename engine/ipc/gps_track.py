@@ -235,7 +235,11 @@ class GpsTrackMixin:
         if hdop is not None and hdop > 5.0:
             return None, None
 
-        now = time.time()
+        # Elapsed time on the monotonic clock. The wall clock is stepped when
+        # Windows syncs it: stepped back mid-drive, the interval went negative
+        # and any jump was accepted as "too close to measure"; stepped back by
+        # a little less than the interval, a valid move looked impossibly fast.
+        now = time.monotonic()
 
         with self._gps_state_lock:
             # First valid reading: accept and initialize tracking

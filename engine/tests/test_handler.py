@@ -490,6 +490,50 @@ def test_a_plausible_drive_is_accepted():
     assert result == (13.7005, 100.5)
 
 
+def test_the_jump_filter_is_not_fooled_by_the_wall_clock_being_stepped():
+    """
+    Windows steps its clock when it syncs, and that can happen mid-drive.
+
+    The speed check divided by wall-clock time. Stepped back an hour, the
+    interval went negative, which the check took as "too close to measure"
+    and accepted whatever jump came with it. Stepped back by a little less than
+    the interval, an ordinary move divided by a tiny interval looked like an
+    impossible speed and the fix was thrown away.
+    """
+    from ipc import gps_track
+
+    class _Clock:
+        wall, mono = 1.8e9, 5000.0
+
+        def time(self):
+            return self.wall
+
+        def monotonic(self):
+            return self.mono
+
+    clock = _Clock()
+    saved = gps_track.time
+    gps_track.time = clock
+    try:
+        h = make_handler()
+        assert h._validate_gps(13.7, 100.5, 1.0) == (13.7, 100.5)
+        clock.mono += 1.0
+        clock.wall -= 3600.0                    # stepped back an hour
+        # ~11 km in one real second.
+        assert h._validate_gps(13.8, 100.5, 1.0) == (None, None), \
+            "a jump was accepted because the wall clock went backwards"
+
+        h = make_handler()
+        assert h._validate_gps(13.7, 100.5, 1.0) == (13.7, 100.5)
+        clock.mono += 5.0
+        clock.wall += 0.5                       # five real seconds, stepped back 4.5
+        # ~55 m in five seconds: 40 km/h.
+        assert h._validate_gps(13.7005, 100.5, 1.0) == (13.7005, 100.5), \
+            "a valid move was rejected because the wall clock was stepped"
+    finally:
+        gps_track.time = saved
+
+
 def test_two_fixes_in_the_same_instant_are_not_divided_by_zero():
     h = make_handler()
     h._validate_gps(13.7, 100.5, 1.0)
