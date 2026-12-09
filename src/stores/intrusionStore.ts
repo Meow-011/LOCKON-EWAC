@@ -151,6 +151,15 @@ interface IntrusionState {
   progress: number;
   scannedCount: number;
   totalCount: number;
+  /**
+   * Once the primary subnet has drained, the run waits for its additional
+   * subnets and reports progress across all of them. Kept apart from the three
+   * figures above, which stay the primary's: written into them, the bar fell
+   * from 100% back to 12%, and a disconnect then recorded the all-subnet count
+   * as the primary's probed figure. Null when no such progress has arrived.
+   */
+  allSubnetsProgress: { scanned: number; total: number } | null;
+  setAllSubnetsProgress: (scanned: number, total: number) => void;
   /** Per-subnet sweep coverage, keyed by subnet. */
   sweepScopes: Record<string, SweepScope>;
   targetSubnet: string | null;
@@ -214,6 +223,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
   progress: 0,
   scannedCount: 0,
   totalCount: 0,
+  allSubnetsProgress: null,
   sweepScopes: {},
   targetSubnet: null,
   activeSsid: null,
@@ -232,6 +242,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
       progress: 0,
       scannedCount: 0,
       totalCount: 0,
+      allSubnetsProgress: null,
       // Coverage belongs to one run; a previous run's figures must never be
       // read as describing this one.
       sweepScopes: {},
@@ -260,6 +271,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
   }),
   stopIntrusion: () => set({ isActive: false }),
   setProgress: (progress, scanned, total) => set({ progress, scannedCount: scanned, totalCount: total }),
+  setAllSubnetsProgress: (scanned, total) => set({ allSubnetsProgress: { scanned, total } }),
   /*
     Merged into the subnet's record, not put in its place.
 
@@ -326,6 +338,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
     progress: 0,
     scannedCount: 0,
     totalCount: 0,
+    allSubnetsProgress: null,
     sweepScopes: {},
     targetSubnet: null,
     // The audited network's name is collected data too; it outlived a purge in
@@ -372,6 +385,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
       progress: 0,
       scannedCount: 0,
       totalCount: 0,
+      allSubnetsProgress: null,
       interrupted: !!p.isActive || !!p.interrupted,
     };
   },

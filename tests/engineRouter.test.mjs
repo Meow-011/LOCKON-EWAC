@@ -634,6 +634,37 @@ test('a primary that finished keeps its figure through a HALT or a disconnect', 
   }
 });
 
+/*
+  While the run waits for its additional subnets the engine reports progress
+  across all of them. Read as the primary's, the bar fell from 100% to 12%, and
+  a disconnect recorded the all-subnet count as the primary's probed figure: 34
+  probed of a plan of 10.
+*/
+test('progress across all subnets never moves the bar back or becomes the primary figure', () => {
+  useIntrusionStore.getState().reset();
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  useIntrusionStore.setState({ targetSubnet: '10.0.0.0/24' });
+  const sid = useIntrusionStore.getState().currentSessionId;
+  emit('intrusion_scope', { subnet: '10.0.0.0/24', addresses_in_range: 254, addresses_probed: 10, session_id: sid });
+  emit('intrusion_scope', { subnet: '172.20.0.0/24', addresses_in_range: 254, addresses_probed: 254, session_id: sid });
+  emit('intrusion_progress', { progress: 100, scanned: 10, total: 10, session_id: sid });
+  emit('intrusion_progress', { progress: 12, scanned: 34, total: 264, all_subnets: true, session_id: sid });
+  let s = useIntrusionStore.getState();
+  assert.equal(s.progress, 100, 'the bar went backwards');
+  assert.equal(s.scannedCount, 10);
+  assert.equal(s.totalCount, 10);
+  assert.deepEqual(s.allSubnetsProgress, { scanned: 34, total: 264 });
+
+  emit('disconnected');
+  s = useIntrusionStore.getState();
+  assert.equal(s.sweepScopes['10.0.0.0/24'].addressesProbed, 10, 'the all-subnet count became the primary figure');
+  assert.equal(s.sweepScopes['172.20.0.0/24'].addressesProbed, null);
+
+  // A new sweep starts with none.
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  assert.equal(useIntrusionStore.getState().allSubnetsProgress, null);
+});
+
 test('a failed ARP read on a full-range DEEP sweep is not called a fallback sample', () => {
   useIntrusionStore.getState().startIntrusion(undefined, 'DEEP');
   const sid = useIntrusionStore.getState().currentSessionId;

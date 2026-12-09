@@ -808,7 +808,11 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         Wait for this run's secondary subnets to finish. True when they all did.
 
         Progress keeps flowing meanwhile, for the whole run: the primary's own
-        progress reached 100 when it drained. Bounded either way: after Stop by
+        progress reached 100 when it drained. It is tagged `all_subnets: true`,
+        because its `scanned`/`total` count every subnet: sent untagged, the UI
+        read it as the primary's and its bar fell from 100% to 12%, and a
+        disconnect then recorded the all-subnet count as the primary's probed
+        figure (34 of a plan of 10). Bounded either way: after Stop by
         SECONDARY_STOP_GRACE_SECONDS, otherwise by SECONDARY_STALL_SECONDS with no
         host finished. A secondary given up on is still running; the terminal
         event then counts only what it reached.
@@ -834,7 +838,8 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 if planned:
                     done = min(reached, planned)
                     self._emit_run(scan_id, "intrusion_progress", {
-                        "progress": int(done * 100 / planned), "scanned": done, "total": planned})
+                        "progress": int(done * 100 / planned), "scanned": done, "total": planned,
+                        "all_subnets": True})
             elif now - moved_at >= SECONDARY_STALL_SECONDS:
                 logger.warning("secondary subnet finished no host in %.0fs; completing without it",
                                now - moved_at)

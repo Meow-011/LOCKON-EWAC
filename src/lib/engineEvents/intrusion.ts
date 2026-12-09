@@ -50,7 +50,17 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
     });
 
   const unsubIntrusionProgress = onSweep('intrusion_progress', (msg) => {
-    const { progress, scanned, total } = msg.data as any;
+    const { progress, scanned, total, all_subnets } = msg.data as any;
+    /*
+      Progress across every subnet, sent while the run waits for its
+      additional subnets once the primary has drained. Kept apart: the bar and
+      the counts stay the primary's, so the bar never falls back from 100%, and
+      a disconnect never records the all-subnet count as the primary's figure.
+    */
+    if (all_subnets === true) {
+      useIntrusionStore.getState().setAllSubnetsProgress(Number(scanned) || 0, Number(total) || 0);
+      return;
+    }
     setProgress(progress, scanned, total);
   });
 

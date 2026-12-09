@@ -419,9 +419,14 @@ def test_completion_waits_for_the_secondary_subnets():
 def test_progress_keeps_flowing_while_the_secondaries_finish():
     lan, ipc, _, _ = _two_subnets(lambda n: time.sleep(0.004))
     _run_primary(lan, ipc, extra=["10.9.2.0/24"])
-    run_wide = [d for d in ipc.named("intrusion_progress") if d.get("total") == 508]
-    assert run_wide, ipc.named("intrusion_progress")[-3:]
+    progress = ipc.named("intrusion_progress")
+    run_wide = [d for d in progress if d.get("total") == 508]
+    assert run_wide, progress[-3:]
     assert all(d["scanned"] <= 508 and 0 <= d["progress"] <= 100 for d in run_wide), run_wide
+    # Said to count every subnet, so it is never read as the primary's own.
+    assert all(d.get("all_subnets") is True for d in run_wide), run_wide
+    primary = [d for d in progress if not d.get("all_subnets")]
+    assert all(d["total"] == 254 for d in primary), primary
 
 
 def test_a_halt_stops_the_secondaries_and_completes_promptly():
