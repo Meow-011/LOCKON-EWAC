@@ -75,12 +75,12 @@ def _sweeper(stop_on_call=None, raise_on_call=None):
     return lan, ipc, calls
 
 
-def _run_primary(lan, ipc, cidr="10.9.1.0/24"):
+def _run_primary(lan, ipc, cidr="10.9.1.0/24", mode="QUICK", extra=None):
     saved = (lanmod.ARP_SETTLE_SECONDS, lanmod.net_context.default_gateways)
     lanmod.ARP_SETTLE_SECONDS = 0
     lanmod.net_context.default_gateways = lambda: []
     try:
-        lan.start(target_cidr=cidr, extra_subnets=[], scan_mode="QUICK", session_id="S")
+        lan.start(target_cidr=cidr, extra_subnets=list(extra or []), scan_mode=mode, session_id="S")
         deadline = time.monotonic() + 20
         while not ipc.named("intrusion_complete") and time.monotonic() < deadline:
             time.sleep(0.02)
@@ -256,6 +256,56 @@ def test_quick_falls_back_to_the_key_addresses_when_arp_found_only_this_machine(
 def test_a_working_arp_read_still_drives_the_filter():
     probed = _filter("DEEP", {"192.168.1.7": "00:11:22:33:44:55"})
     assert set(probed) == {"192.168.1.7", "192.168.1.50"}, probed
+
+
+# -- What the caveat says after a failed ARP read --------------------------------------
+#
+# DEEP after a failed read probes the whole range (above), but the caveat still said
+# the sweep "covered only a fallback sample" and told the operator to re-run in DEEP:
+# a full sweep described as unsurveyed, with advice to repeat what had just been done.
+
+def _failed_arp(lan):
+    def read():
+        lan.arp_read_error = ("the ARP table was read successfully but contained no entries "
+                              "the parser recognised")
+        return {}
+    lan._read_arp_cache = read
+    lan._local_ips_cache = {"10.9.1.20", "10.9.2.20"}   # this machine is on both subnets
+    del lan._filter_alive_ips                          # the real pre-filter
+
+
+def test_deep_after_a_failed_arp_read_says_the_whole_range_was_probed():
+    lan, ipc, calls = _sweeper()
+    _failed_arp(lan)
+    _run_primary(lan, ipc, mode="DEEP")
+    [scope] = ipc.named("intrusion_scope")
+    assert calls["n"] == scope["addresses_probed"] == scope["addresses_in_range"] == 254, scope
+    assert scope["arp_read_error"], scope
+    assert "fallback sample" not in scope["caveat"], scope["caveat"]
+    assert "re-run" not in scope["caveat"].lower(), scope["caveat"]
+    assert "could not be read" in scope["caveat"] and "whole range" in scope["caveat"], scope["caveat"]
+
+
+def test_quick_after_a_failed_arp_read_still_says_fallback_sample():
+    lan, ipc, _ = _sweeper()
+    _failed_arp(lan)
+    _run_primary(lan, ipc, mode="QUICK")
+    [scope] = ipc.named("intrusion_scope")
+    assert scope["addresses_probed"] < scope["addresses_in_range"], scope
+    assert "fallback sample" in scope["caveat"], scope["caveat"]
+
+
+def test_a_deep_secondary_after_a_failed_arp_read_says_the_whole_range_was_probed():
+    lan, ipc, calls = _sweeper()
+    _failed_arp(lan)
+    lan.run_scan = lambda *a, **k: None
+    lan.start(target_cidr="10.9.1.0/24", session_id="S")
+    lan.arp_cache = lan._read_arp_cache()     # what the primary's run did before this
+    lan._scan_single_subnet("10.9.2.0/24", lan.current_scan_id, "DEEP")
+    [scope] = ipc.named("intrusion_scope")
+    assert calls["n"] == scope["addresses_probed"] == 254, scope
+    assert "fallback sample" not in scope["caveat"], scope["caveat"]
+    assert "whole range" in scope["caveat"], scope["caveat"]
 
 
 def _main():

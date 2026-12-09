@@ -600,7 +600,15 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                   "A host that is powered on but silent, firewalled against "
                   "ARP, or simply slow will be absent from these results — "
                   "absence here is not evidence that nothing is there.")
-        if arp_error:
+        if arp_error and len(scan_ips) >= len(ip_list):
+            # DEEP falls back to the whole range when ARP found nothing, so the
+            # failed read cost nothing here, and saying "fallback sample, re-run
+            # in DEEP" described a full sweep as unsurveyed.
+            caveat = (
+                f"The ARP table could not be read ({arp_error}), so the pre-filter was not "
+                "used: the whole range was probed directly. A host that is powered on but "
+                "firewalled or slow to answer may still be absent from these results.")
+        elif arp_error:
             # The pre-filter decides what gets probed, so a failed read is the
             # most consequential failure in the sweep and the least visible: the
             # fallback quietly narrows 253 addresses to two and the run
@@ -926,7 +934,11 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             # unprobed address of an additional subnet as "asked, stayed silent".
             never_swept = max(0, len(ip_list) - len(probed))
             arp_error = getattr(self, "arp_read_error", None)
-            if arp_error:
+            if arp_error and len(probed) >= len(ip_list):
+                caveat = (
+                    f"Additional subnet. The ARP table could not be read ({arp_error}), so the "
+                    "pre-filter was not used: the whole range was probed directly.")
+            elif arp_error:
                 caveat = (
                     f"Additional subnet. The ARP table could not be read ({arp_error}), so "
                     "the pre-filter had nothing to work from and only a fallback sample "
