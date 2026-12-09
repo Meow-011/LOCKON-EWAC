@@ -167,6 +167,48 @@ def sweep_network(ip, prefix):
     return str(narrowed), str(real)
 
 
+def caller_sweep_targets(subnets):
+    """
+    Check the subnets a caller asked to sweep: (targets, narrowed, rejected).
+
+    `targets` are IPv4 network CIDRs, each narrowed by `sweep_network` exactly as
+    a discovered adapter is; `narrowed` maps a narrowed CIDR to what was asked;
+    `rejected` lists (value, reason) for every entry that cannot be swept.
+
+    The list arrives over IPC and was swept as given. `IPy.IP(cidr)` expands
+    its argument into a Python list of every address, so a /8 was sixteen
+    million strings before the first probe and an IPv6 /64 never finished; a
+    string where a list belonged was indexed character by character.
+    """
+    if not isinstance(subnets, list):
+        return [], {}, [(subnets, "the subnet selection must be a list of IPv4 CIDRs")]
+    targets, narrowed, rejected = [], {}, []
+    for value in subnets:
+        if not isinstance(value, str) or "/" not in value:
+            rejected.append((value, "not an IPv4 CIDR such as 192.168.1.0/24"))
+            continue
+        address, _, _prefix = value.strip().partition("/")
+        try:
+            network = ipaddress.ip_network(value.strip(), strict=False)
+        except ValueError:
+            rejected.append((value, "not an IPv4 CIDR such as 192.168.1.0/24"))
+            continue
+        if network.version != 4:
+            rejected.append((value, "IPv6 ranges are not swept"))
+            continue
+        if network.prefixlen > 30:
+            rejected.append((value, "a /31 or /32 has no host addresses to sweep"))
+            continue
+        # Narrowed around the address given, as an adapter's network is narrowed
+        # around the adapter's own address.
+        subnet, real = sweep_network(address, network.prefixlen)
+        if real:
+            narrowed[subnet] = real
+        if subnet not in targets:
+            targets.append(subnet)
+    return targets, narrowed, rejected
+
+
 def _is_overlay(ip):
     """VPN/overlay ranges that only add noise to a sweep."""
     first, second = (int(x) for x in ip.split(".")[:2])

@@ -8,6 +8,8 @@ table there routes to these methods by name.
 """
 import logging
 
+from scanner.lan_host import caller_sweep_targets
+
 logger = logging.getLogger('ewac.ipc')
 
 
@@ -31,7 +33,21 @@ class LanAuditMixin:
             session_id = None
         tag = {} if session_id is None else {"session_id": session_id}
 
-        subnets = data.get("subnets") or self.lan.get_all_subnets()
+        requested = data.get("subnets")
+        narrowed = None
+        if requested:
+            # Checked and narrowed like a discovered adapter: IPv4 only, at most
+            # MAX_SWEEP_PREFIX wide. What cannot be swept is said, not dropped.
+            subnets, narrowed, rejected = caller_sweep_targets(requested)
+            if rejected:
+                listed = "; ".join(f"{value!r}: {reason}" for value, reason in rejected[:10])
+                self.emit("intrusion_error", {
+                    "message": f"Not swept ({len(rejected)}): {listed}", **tag})
+            if not subnets:
+                self.emit("intrusion_complete", {"aborted": True, "host_count": 0, **tag})
+                return
+        else:
+            subnets = self.lan.get_all_subnets()
         if not subnets:
             self.emit("intrusion_error", {"message": "No local subnet detected — nothing to sweep.", **tag})
             self.emit("intrusion_complete", {"aborted": True, "host_count": 0, **tag})
@@ -44,6 +60,7 @@ class LanAuditMixin:
             # Strictly a JSON true: a string such as "false" must not opt in.
             check_default_credentials=data.get("check_default_credentials") is True,
             session_id=session_id,
+            narrowed_subnets=narrowed or None,
         )
 
     def _handle_stop_intrusion(self, data):

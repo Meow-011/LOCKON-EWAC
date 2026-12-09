@@ -277,6 +277,65 @@ def test_a_sweep_with_nothing_to_sweep_aborts_under_its_session():
     assert [d.get("session_id") for d in events(h, "intrusion_complete")] == ["sess-42"], h.emitted
 
 
+# ── The subnets a caller asks to sweep ──────────────────────────────────────
+#
+# Swept as given, they were expanded by `IPy.IP(cidr)` into a list of every
+# address: a /8 is sixteen million strings before the first probe, an IPv6 /64
+# never finishes, and a bare string was indexed one character at a time.
+
+def _sweep_request(subnets, **extra):
+    h = make_handler()
+    h.handle({"cmd": "start_intrusion", "data": {"subnets": subnets, **extra}})
+    return h
+
+
+def test_a_wide_caller_subnet_is_narrowed_like_an_adapter():
+    h = _sweep_request(["10.20.30.40/8"])
+    _args, kwargs = h.lan.last("start")
+    assert kwargs["target_cidr"] == "10.20.28.0/22", kwargs
+    assert kwargs["narrowed_subnets"] == {"10.20.28.0/22": "10.0.0.0/8"}, kwargs
+
+
+def test_a_caller_subnet_with_host_bits_is_swept_as_its_network():
+    h = _sweep_request(["192.168.1.77/24"])
+    _args, kwargs = h.lan.last("start")
+    assert kwargs["target_cidr"] == "192.168.1.0/24", kwargs
+    assert not events(h, "intrusion_error"), h.emitted
+
+
+def test_unsweepable_subnets_are_reported_and_the_rest_swept():
+    h = _sweep_request(["fe80::/64", "10.0.0.0/24", "not a cidr", 42, "10.0.0.9/32"],
+                       session_id="s1")
+    _args, kwargs = h.lan.last("start")
+    assert kwargs["target_cidr"] == "10.0.0.0/24" and kwargs["extra_subnets"] == [], kwargs
+    [error] = events(h, "intrusion_error")
+    assert "fe80::/64" in error["message"] and "not a cidr" in error["message"], error
+    assert error["session_id"] == "s1", error
+    assert not events(h, "intrusion_complete"), h.emitted
+
+
+def test_a_sweep_with_no_sweepable_subnet_aborts_cleanly():
+    for subnets in (["2001:db8::/32"], "10.0.0.0/24", {"a": "10.0.0.0/24"}, ["garbage"]):
+        h = _sweep_request(subnets, session_id="s1")
+        assert not h.lan.called("start"), (subnets, h.lan.calls)
+        assert events(h, "intrusion_error"), (subnets, h.emitted)
+        assert events(h, "intrusion_complete") == [
+            {"aborted": True, "host_count": 0, "session_id": "s1"}], (subnets, h.emitted)
+
+
+def test_the_sweep_itself_refuses_a_range_wider_than_the_cap():
+    # The last line, behind the handler: nothing reaches the address expansion
+    # wider than MAX_SWEEP_PREFIX allows.
+    from scanner.lan import _sweep_range
+    assert _sweep_range("10.0.0.0/22").len() == 1024
+    for cidr in ("10.0.0.0/8", "10.0.0.0/21", "2001:db8::/120"):
+        try:
+            _sweep_range(cidr)
+        except ValueError:
+            continue
+        raise AssertionError(f"{cidr} was accepted")
+
+
 def test_an_smb_port_outside_the_range_falls_back_to_445():
     # Optional with a sensible default, unlike the two above, so clamping is the
     # right behaviour: the caller did not name this as the target, the IP did.

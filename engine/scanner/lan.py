@@ -52,6 +52,21 @@ ARP_SETTLE_SECONDS = 1.5
 STEALTH_TIMEOUT = 1.5
 
 
+def _sweep_range(cidr):
+    """
+    `IPy.IP(cidr)` for a range a sweep may cover, else ValueError.
+
+    The handler narrows what a caller asks for (`caller_sweep_targets`); this is
+    the last check before the range is expanded into a list of every address,
+    which for a /8 is sixteen million strings and for IPv6 never ends.
+    """
+    ips = IPy.IP(cidr)
+    if ips.version() != 4 or ips.len() > 2 ** (32 - MAX_SWEEP_PREFIX):
+        raise ValueError(f"{cidr} is not an IPv4 range of at most "
+                         f"{2 ** (32 - MAX_SWEEP_PREFIX):,} addresses")
+    return ips
+
+
 class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCredentialMixin):
     def __init__(self, ipc_handler):
         self.ipc = ipc_handler
@@ -505,7 +520,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
 
         # 3. Queue IPs for port scanning
         try:
-            ips = IPy.IP(target_cidr)
+            ips = _sweep_range(target_cidr)
         except Exception as e:
             self._emit_run(scan_id, "intrusion_error", {"message": f"Invalid CIDR: {e}"})
             self.scanning = False
@@ -810,7 +825,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         """
         probed_here = 0
         try:
-            ips = IPy.IP(target_cidr)
+            ips = _sweep_range(target_cidr)
             ip_list = [str(ip) for ip in ips][1:-1]
             # Same ARP pre-filter as the primary path — scanning all 254 addresses
             # sequentially turns a QUICK scan on a second NIC into hours of work
@@ -870,7 +885,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             })
 
     def start(self, target_cidr=None, scan_mode="QUICK", extra_subnets=None,
-              check_default_credentials=False, session_id=None):
+              check_default_credentials=False, session_id=None, narrowed_subnets=None):
         """
         Begin a sweep.
 
@@ -879,7 +894,12 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         caller's choice has to be carried rather than rediscovered here.
 
         `session_id` is the caller's name for this run, echoed on its events.
+        `narrowed_subnets` maps a caller's CIDR that was narrowed to the range it
+        asked for, so the scope caveat says what was left out.
         """
+        if narrowed_subnets:
+            self.narrowed_subnets = {**(getattr(self, "narrowed_subnets", None) or {}),
+                                     **narrowed_subnets}
         self.scanning = False # Signal any old threads to die
         # Unique ID for this run. Strictly increasing: two starts inside one
         # clock tick would otherwise share an id, and with it a session.
