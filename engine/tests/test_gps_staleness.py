@@ -340,6 +340,72 @@ def test_the_gps_loop_does_not_spin_on_an_unplugged_receiver():
     assert len(stale) == 1, h.events
 
 
+def _loop_handler(reader):
+    from ipc.gps_track import GpsTrackMixin
+
+    class _H(GpsTrackMixin):
+        scanning = True
+        simulating = False
+
+        def __init__(self):
+            self.gps = reader
+            self.events = []
+
+        def emit(self, e, d=None):
+            self.events.append((e, d))
+
+        def _run_live(self, run):
+            return self.scanning
+
+        @staticmethod
+        def _run_wait(stop, s):
+            stop.wait(s)
+
+    return _H()
+
+
+def _run_loop(h, seconds):
+    import threading
+    import time as _time
+    stop = threading.Event()
+    t = threading.Thread(target=h._gps_loop_inner, args=(None, stop), daemon=True)
+    t.start()
+    _time.sleep(seconds)
+    h.scanning = False
+    stop.set()
+    t.join(3)
+    assert not t.is_alive()
+
+
+def test_a_port_that_never_opened_is_not_said_to_have_stopped_sending():
+    """
+    The previous survey's last fix survived `start()`. When the next survey's port
+    failed to open, the GPS loop found that fix stale and reported "No GPS fix for
+    900.0s -- the receiver has stopped sending" about a receiver never opened.
+    """
+    import serial
+    from gps import reader as reader_module
+    r = GPSReader()
+    r.last_fix = _fix(age_seconds=900)       # the last survey's
+    saved = reader_module.serial.Serial
+
+    def gone(*a, **k):
+        raise serial.SerialException("could not open port 'COM250': FileNotFoundError")
+
+    reader_module.serial.Serial = gone
+    try:
+        ok, _ = r.start("COM250", 9600)
+    finally:
+        reader_module.serial.Serial = saved
+    assert ok is False
+    assert r.last_fix is None and r.get_position() is None and not r.is_stale()
+    h = _loop_handler(r)
+    h._gps_stale_reported = True              # said in the last survey
+    _run_loop(h, 0.3)
+    said = [d.get("message", "") for e, d in h.events if e == "gps_error"]
+    assert not any("stopped sending" in m or "recovered" in m for m in said), said
+
+
 # ── The window itself ──────────────────────────────────────────────────────
 
 def test_the_window_is_short_enough_to_bound_the_error_and_long_enough_to_survive_a_hiccup():

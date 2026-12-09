@@ -102,6 +102,12 @@ class GPSReader:
         self.last_error = None
         self._lost = False
         self._read_failures = 0
+        # A new survey has no fix yet. The previous survey's last fix was kept,
+        # so when this port failed to open the GPS loop found that fix stale and
+        # reported "No GPS fix for 900s, the receiver has stopped sending" for a
+        # receiver that had never been opened.
+        self.last_fix = None
+        self._fix_clock = None
 
         try:
             self.serial = serial.Serial(self.port, self.baudrate, timeout=1)
