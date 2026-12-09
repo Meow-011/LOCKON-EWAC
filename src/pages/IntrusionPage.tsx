@@ -318,7 +318,7 @@ export function IntrusionPage() {
       );
       return;
     }
-    showToast("Node Report exported to Archives!", 'success');
+    showToast("Sweep saved to INTEL ARCHIVE.", 'success');
   };
 
   /*

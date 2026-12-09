@@ -609,7 +609,7 @@ describe('archiving', () => {
     await waitFor(() => expect(stored).toHaveLength(1));
     expect(stored[0].id).toMatch(/^NODE-10-0-0-45-/);
     expect(stored[0].rawData.hosts.map((h: any) => h.ip)).toEqual([SMB]);
-    expect(await screen.findByText(/Node Report exported to Archives!/)).toBeTruthy();
+    expect(await screen.findByText(/Sweep saved to INTEL ARCHIVE\./)).toBeTruthy();
   });
 });
 

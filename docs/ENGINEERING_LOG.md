@@ -870,6 +870,28 @@ on the code before.
   the engine's restatement after a stop re-fired scope notices with a false
   reason.
 
+### The last read before v2.0.3
+
+A last read aimed at the final review's own changes found six more defects,
+two of them common.
+
+- HALT erased the probed figure of an additional subnet that had already
+  finished, because the engine restated only a subnet it had cut short; the
+  report then said that figure was not recorded. A subnet that finishes now
+  says so, and keeps its figure through a stop.
+- While the engine waited for additional subnets, its progress counted every
+  subnet, so the bar fell from 100% and a disconnect recorded the all-subnet
+  count as the primary's. The bar stays the primary's, and a line under it
+  counts what the other subnets have left.
+- A stopped DEEP sweep whose ARP read failed was described as having probed
+  the whole range beside a figure that said otherwise.
+- A sweep that failed after its additional subnets started waited up to five
+  minutes for them while the page had already ended it. A failure now stops
+  them like HALT, and its completion carries the error.
+- A GPS port that never opened was reported as a receiver that had stopped
+  sending, from the previous survey's fix; and a port that opened but could not
+  be read was reopened three times a second. It now backs off to 30 s.
+
 ### Known gaps, stated plainly
 
 - **The interactive install and uninstall have not been clicked through.** Both

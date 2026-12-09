@@ -70,7 +70,7 @@ export function AuditHeader({
           {modeButton('ACTIVE', 'ACTIVE RECON')}
           {modeButton('PASSIVE', 'PASSIVE SIGINT')}
         </div>
-        {viewMode === 'ACTIVE' && <p className="text-sm text-gray-500 font-mono mt-2">Deep scanning local subnet layers for active vulnerable nodes.</p>}
+        {viewMode === 'ACTIVE' && <p className="text-sm text-gray-500 font-mono mt-2">Audits the hosts and services on the networks this machine is joined to.</p>}
 
         {/* Subnet Selector */}
         {(subnets.length > 0 || targetSubnet || activeSsid) && (
