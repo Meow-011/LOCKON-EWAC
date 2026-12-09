@@ -665,6 +665,60 @@ HarfBuzz nudges it, over the tail rather than beside it; and in autotable's
 tight cell leading a raised tone mark on a wrapped second line can touch a
 descender on the line above. Both are legible.
 
+### The third December 2026 review
+
+A fresh read of the whole tree after v2.0.2, by two reviewers who were given the
+earlier reviews and this log so as not to repeat them, found thirteen defects and
+three structural causes. Every defect has a test that failed on the code before.
+
+**What reached the report wrong.**
+- A survey archived at End Mission printed no position caveats. The live store
+  and the replay each copied the estimate's fields by hand, and the live copy
+  never set `location_notes` or the along/cross-track spread, so the PDF's
+  position-quality notes, the CSV's `POSITION_NOTES` and the KML caveats were
+  empty for a live archive and present for the same mission replayed. Its
+  "Strongest RSSI" was the last reading. Both paths now take their fields from
+  `estimateFields()` (`src/lib/estimateFields.ts`); the archive takes the peak
+  reading and no longer stores the store's sighting history in `raw_data`.
+- An access point heard only while parked was exported as "[CANDIDATE A OF 2]"
+  beside "a straight route", with null mirror coordinates. An unresolved
+  estimate carries `geometry_ambiguous = 1` too, and only the PDF figure read
+  `location_resolved`. `isMirrorAmbiguous()` is false for it now; the CSV has
+  `LOCATION_RESOLVED` and the KML and GeoJSON say no position was derived.
+- An AP the rogue scorer never assessed exported as CLEAR. It is NOT SCORED.
+- An SSH server or a Basic-auth page that accepts any login was reported as a
+  default credential, risk 100. FTP already tried a random account first; SSH and
+  HTTP do now, and the HTTP responses are closed.
+- A DEEP sweep stopped and followed by a RE-SCAN of another subnet filed the
+  first site's late hosts under the second, and the old run's completion ended
+  the new one. The engine checks the run is current before it reports a host and
+  echoes the page's session id on every sweep event; the router drops the rest.
+- The OS guess matched substrings: "Dashboard" on IIS was a router (by "boa"),
+  "Praxis" a camera, "Pilot" an iLO. Words match whole, and the Server header is
+  read before the page title. This machine's own MAC was found by `ip in section`,
+  so 10.1.1.2 matched 10.1.1.25.
+
+**What could stall the laptop.**
+- GPR fitted every reading of up to twenty access points at once: about a
+  gigabyte each on a two-hour survey. It fits at most 500 readings, one request
+  at a time.
+- Stop then Start within one sniff slice left the old passive or WPS loop
+  running beside the new one, and its cleanup then ended the new run. Each run
+  has its own stop signal (`engine/runctl.py`), as the survey already did.
+- A server sending a byte every two seconds held a probe worker indefinitely;
+  banner and web-exposure reads have an overall deadline.
+- GPS fix age used the wall clock, so a clock stepped back made a dead receiver
+  current. It uses the monotonic clock.
+- `start_intrusion` swept whatever subnets it was given: a /8 was sixteen million
+  strings, an IPv6 range never finished. Caller subnets are IPv4, narrowed like a
+  discovered adapter; what cannot be swept is reported, and the rest is swept.
+
+**The Reports map.** It fell back to the flat grid for good on any error, one
+terrain tile included, and never used the installed offline archive. The
+dashboard's handling moved to `src/lib/map/basemapFallback.ts` and both maps use
+it; their four copies of the access point popup moved to `src/lib/map/popups.ts`,
+which also gave the Reports popups the unresolved-position statement they lacked.
+
 ### Known gaps, stated plainly
 
 - **The interactive install and uninstall have not been clicked through.** Both
