@@ -743,6 +743,28 @@ def test_an_exact_service_key_does_not_hide_the_others_that_match():
         assert "CVE-TEST-0008" in _ids(lookup_cves("Microsoft-IIS", "8.0"))
 
 
+def test_heartbleed_is_found_on_the_lettered_releases_it_affects():
+    """The key `1.0.1` matched only a bare "1.0.1"; every real banner says
+    "1.0.1e" or "1.0.1f", so Heartbleed was never reported from one."""
+    with seed_only():
+        for vulnerable in ("1.0.1", "1.0.1a", "1.0.1e", "1.0.1f", "1.0.1e-fips"):
+            assert "CVE-2014-0160" in _ids(lookup_cves("OpenSSL", vulnerable)), vulnerable
+        for patched in ("1.0.1g", "1.0.1u", "1.0.1t-fips", "1.0.2", "1.0.10"):
+            assert "CVE-2014-0160" not in _ids(lookup_cves("OpenSSL", patched)), patched
+        # The 1.0.2 advisory is bounded the same way now that letters reach it.
+        assert "CVE-2016-2107" in _ids(lookup_cves("OpenSSL", "1.0.2g"))
+        assert "CVE-2016-2107" not in _ids(lookup_cves("OpenSSL", "1.0.2k"))
+
+
+def test_a_release_letter_joins_a_line_only_for_products_that_use_them():
+    # Elsewhere a letter can mark a pre-release: "2.4.49b" is not Apache 2.4.49.
+    assert _version_match("1.0.1f", "1.0.1", letter_releases=True) == "version_prefix"
+    assert _version_match("1.0.1f", "1.0.1") is None
+    assert _version_match("1.0.10", "1.0.1", letter_releases=True) is None
+    with seed_only():
+        assert lookup_cves("Apache", "2.4.49b") == []
+
+
 def test_a_kibana_advisory_is_not_filed_against_elasticsearch():
     with seed_only():
         assert "CVE-2018-17246" not in _ids(lookup_cves("Elasticsearch", "6.4.2"))

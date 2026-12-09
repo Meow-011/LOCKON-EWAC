@@ -195,7 +195,8 @@ def test_the_snmp_get_is_the_same_bytes():
 
 def test_every_name_the_scanner_is_reached_by_is_still_on_it():
     expected = {
-        "DEFAULT_CREDS", "SNMP_COMMUNITIES", "UDP_SERVICE_MAP",
+        "DEFAULT_CREDS", "SNMP_COMMUNITIES", "UDP_SERVICE_MAP", "_HEADER_PRODUCT_RE",
+        "_header_product_cves",
         "_RUN_SESSIONS_KEPT", "_build_snmp_get", "_default_route_subnet", "_devices_in",
         "_emit_run", "_emit_scan_diff",
         "_swept_networks",

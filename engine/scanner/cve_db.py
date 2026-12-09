@@ -59,11 +59,14 @@ CVE_MATRIX = {
         ]
     },
     "openssl": {
+        # OpenSSL patch releases are letters, and each key covers its lettered
+        # releases (see `_LETTER_RELEASE_PRODUCTS`): Heartbleed is 1.0.1
+        # through 1.0.1f.
         "1.0.1": [
-            {"cve": "CVE-2014-0160", "severity": "CRITICAL", "description": "Heartbleed Bug - TLS heartbeat read overrun."}
+            {"cve": "CVE-2014-0160", "severity": "CRITICAL", "fixed_in": "1.0.1g", "description": "Heartbleed Bug - TLS heartbeat read overrun."}
         ],
         "1.0.2": [
-            {"cve": "CVE-2016-2107", "severity": "HIGH", "description": "AES-NI CBC MAC check padding oracle vulnerability."}
+            {"cve": "CVE-2016-2107", "severity": "HIGH", "fixed_in": "1.0.2h", "description": "AES-NI CBC MAC check padding oracle vulnerability."}
         ],
     },
     # Keyed as the Server header names it ("Microsoft-IIS/6.0"). Only 6.0 has
@@ -348,12 +351,14 @@ def _version_tuple(value):
             # OpenSSH's portable release number: 9.3p2 follows 9.3p1, and a
             # fix shipped in 9.3p2 must not be credited to 9.3p1.
             parts.append(int(portable.group(1)))
-        # Only a pure-alphabetic tail is a release letter. Anything containing a
+        # A tail of letters is a release letter, and so is one followed by a
+        # packaging tag ("1.0.1e-fips"): dropping the letter there would put a
+        # vulnerable 1.0.1e level with 1.0.1. A tail that starts with a
         # separator ("-Debian", "+deb11u1", "~rc1") is packaging, and dropped.
-        elif rest and rest.isalpha():
+        elif rest and _RELEASE_LETTERS.match(rest):
             # a=1 .. z=26, so an absent letter (0) sorts first.
             ordinal = 0
-            for ch in rest.lower():
+            for ch in _RELEASE_LETTERS.match(rest).group(1).lower():
                 ordinal = ordinal * 27 + (ord(ch) - ord('a') + 1)
             parts.append(ordinal)
         else:
@@ -389,6 +394,14 @@ def _is_fixed(ver, fixed_in):
 #: OpenSSH's portable-release suffix: the "p1" in "8.9p1".
 _PORTABLE_SUFFIX = re.compile(r"p(\d+)")
 
+#: A release letter, optionally followed by a packaging tag: "g", "e-fips".
+_RELEASE_LETTERS = re.compile(r"([A-Za-z]+)(?:[-+~_].*)?$")
+
+#: Products that number patch releases with letters after the version
+#: ("1.0.1f"), so a key names its lettered releases too. Only these: elsewhere
+#: a letter can mark a pre-release ("2.0b"), which is not in the line.
+_LETTER_RELEASE_PRODUCTS = frozenset({"openssl"})
+
 
 def _below_affected_range(ver, entry):
     """True when `ver` is below the first release the entry affects.
@@ -421,7 +434,7 @@ def _base_release(ver):
     return f"{head}.{m.group(1)}" if m else ver
 
 
-def _version_match(ver, known_ver):
+def _version_match(ver, known_ver, letter_releases=False):
     """
     How `ver` matches a matrix key, or None if it does not.
 
@@ -429,6 +442,10 @@ def _version_match(ver, known_ver):
     not match "5.09" — and must never match "6.5.0", which is what the removed
     substring test did. A portable release ("8.9p1") matches as its base
     release ("8.9"); a key that itself carries the suffix still matches exactly.
+
+    With `letter_releases`, "1.0.1f" is in the "1.0.1" line. Without it the
+    key matched only a bare "1.0.1", which no real OpenSSL banner reports, so
+    Heartbleed was never found on the releases it affects.
     """
     for candidate in dict.fromkeys((ver, _base_release(ver))):
         if candidate == known_ver:
@@ -436,6 +453,9 @@ def _version_match(ver, known_ver):
     for candidate in dict.fromkeys((ver, _base_release(ver))):
         if candidate.startswith(known_ver + "."):
             return "version_prefix"
+    if (letter_releases and known_ver[-1:].isdigit() and ver.startswith(known_ver)
+            and re.fullmatch(r"[a-z]{1,2}(?:[-+~_][^.]*)?", ver[len(known_ver):], re.I)):
+        return "version_prefix"
     return None
 
 
@@ -564,8 +584,9 @@ def lookup_cves(service_name, service_version, banner=None):
         # below keeps the exact match's `version_match` label when a CVE appears
         # at both.
         candidates = []
+        letters = known_svc in _LETTER_RELEASE_PRODUCTS
         for known_ver in table:
-            kind = _version_match(ver, known_ver)
+            kind = _version_match(ver, known_ver, letter_releases=letters)
             if kind is not None:
                 candidates.append((0 if kind == "exact" else 1, -len(known_ver),
                                    known_ver, kind))
