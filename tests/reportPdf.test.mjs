@@ -820,6 +820,37 @@ test('addresses a stopped sweep had not reached are neither silent nor never con
   assert.doesNotMatch(unknown, /were asked and stayed silent/);
 });
 
+test('a stopped subnet with no reached figure prints not recorded, no ratio, and says why', async () => {
+  // Archived right after HALT: the plan of 200 is held as planned, not probed.
+  const text = await sweepCoverageText([scope({ subnet: '10.0.8.0/24', addressesProbed: null, addressesPlanned: 200, aborted: true })]);
+  assert.match(text, /STOPPED BEFORE IT FINISHED/);
+  assert.match(text, /10\.0\.8\.0\/24 QUICK 254 not recorded not recorded 0 n\/r/);
+  assert.match(text, /probed before the stop was not recorded for 10\.0\.8\.0\/24/);
+  assert.doesNotMatch(text, /\b200\b/);
+  assert.doesNotMatch(text, /79%/);
+});
+
+test('a failed ARP read on a subnet probed in full is not called a fallback sample', async () => {
+  const deep = await sweepCoverageText([scope({
+    subnet: '10.0.9.0/24', scanMode: 'DEEP', addressesProbed: 254, arpReadError: 'arp -a timed out',
+    discovery: 'full range (DEEP ignores the ARP pre-filter)',
+  })]);
+  assert.doesNotMatch(deep, /PRE-FILTER FAILED|fallback sample|describe the sample/);
+  assert.match(deep, /ARP TABLE COULD NOT BE READ/);
+  assert.match(deep, /whole range was probed directly/);
+
+  // A stopped DEEP sweep with no probed figure still says the range was not sampled.
+  const stopped = await sweepCoverageText([scope({
+    subnet: '10.0.9.0/24', scanMode: 'DEEP', addressesProbed: null, aborted: true, arpReadError: 'x',
+    discovery: 'full range (DEEP ignores the ARP pre-filter)',
+  })]);
+  assert.doesNotMatch(stopped, /fallback sample/);
+
+  const quick = await sweepCoverageText([scope({ subnet: '10.0.9.0/24', addressesProbed: 2, arpReadError: 'arp -a timed out' })]);
+  assert.match(quick, /PRE-FILTER FAILED/);
+  assert.match(quick, /fallback sample/);
+});
+
 test('a sweep stopped before any subnet reported its scope is archived as stopped', () => {
   const inspections = {
     vulnByTarget: {}, webExposure: {}, smbFindings: null, tlsReport: null, vlanReport: null, vlanError: null,

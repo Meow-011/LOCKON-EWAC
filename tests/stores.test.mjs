@@ -449,6 +449,9 @@ test('a sweep running at the reload comes back as cut short, not as running', as
   // Its coverage is what was probed before the reload, so it is archived as stopped.
   assert.equal(s.sweepAborted, true);
   assert.equal(s.sweepScopes['192.168.1.0/24'].aborted, true);
+  // The 40 was the plan: nothing after the reload says how many were reached.
+  assert.equal(s.sweepScopes['192.168.1.0/24'].addressesProbed, null);
+  assert.equal(s.sweepScopes['192.168.1.0/24'].addressesPlanned, 40);
   assert.equal(s.progress, 0, 'progress described a run the reload ended');
   assert.ok(s.hosts['192.168.1.20'], 'what it had found is kept');
 

@@ -71,6 +71,55 @@ describe('the grade', () => {
     expect(screen.getByText('C')).toBeTruthy();
   });
 
+  test('one finding reported in several lines is graded once, and every line is still shown', () => {
+    /*
+      A TLSv1 server accepting 3DES: "Weak protocol", two "Deprecated ...
+      accepted" and two "Weak cipher" lines are two rule-set findings. Graded on
+      the lines, four MEDIUM rows made a C; two findings are a B.
+    */
+    render(<TlsCertificatePanel cert={CERT({
+      protocol: 'TLSv1',
+      deprecated_tls: { accepted: [{ version: 'TLSv1.0' }, { version: 'TLSv1.1' }] },
+      cipher_audit: { weak: [{ name: 'DES-CBC3-SHA' }], strong: [] },
+      findings: [
+        { severity: 'HIGH', finding: 'Weak protocol: TLSv1' },
+        { severity: 'HIGH', finding: 'Deprecated TLSv1.0 accepted' },
+        { severity: 'HIGH', finding: 'Deprecated TLSv1.1 accepted' },
+        { severity: 'MEDIUM', finding: 'Weak cipher: DES-CBC3-SHA (112-bit)' },
+        { severity: 'MEDIUM', finding: 'Weak cipher accepted: DES-CBC3-SHA (112-bit)' },
+      ],
+    })} />);
+    expect(screen.getByText('B')).toBeTruthy();
+    expect(screen.queryByText('C')).toBeNull();
+    expect(document.querySelectorAll('[data-tls-finding]').length).toBe(5);
+  });
+
+  test('a certificate that could not be read is not assessed, not an A', () => {
+    /*
+      The engine's lines for a failed read match no rule, so they carried no
+      severity and no OK, and the grade fell through to a green A.
+    */
+    const grade = () => document.querySelector('[data-tls-grade]')!;
+    const cases = [
+      // The handshake failed.
+      { findings: [{ severity: 'HIGH', finding: 'SSL Error: [SSL: WRONG_VERSION_NUMBER] wrong version number' }], expires: null },
+      // The bytes would not parse.
+      { cn: '(Certificate present — could not be parsed)', expires: null,
+        findings: [{ severity: 'MEDIUM', finding: 'Self-signed or untrusted certificate (cannot verify)' }] },
+      // The engine said so, whatever else is present.
+      { inconclusive: [{ check: 'certificate', reason: 'the certificate was not assessed' }] },
+      // An SSL error line alone is enough.
+      { findings: [{ severity: 'HIGH', finding: 'SSL Error: handshake failure' }] },
+    ];
+    for (const over of cases) {
+      const { unmount } = render(<TlsCertificatePanel cert={CERT(over)} />);
+      for (const letter of ['A+', 'A', 'B', 'C', 'D']) expect(screen.queryByText(letter)).toBeNull();
+      expect(grade().textContent).toMatch(/not assessed/i);
+      expect(grade().className).not.toMatch(/signal-strong|risk-|amber/);
+      unmount();
+    }
+  });
+
   test('a scan that raised nothing at all is not the same as a clean one', () => {
     /*
       `isClean` requires a single explicit OK finding. An empty list means the
