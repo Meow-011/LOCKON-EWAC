@@ -749,6 +749,63 @@ test('the summary and cover say what was assessed, and claim no external scannin
   }
 });
 
+// ── Sweep coverage: every subnet, and nothing read into a missing figure ────
+
+const scope = (over = {}) => ({
+  subnet: '10.0.0.0/24', addressesInRange: 254, addressesProbed: 254, skippedByArpFilter: 0,
+  addressesNeverSwept: 0, arpReadError: null, scanMode: 'QUICK', discovery: 'arp', caveat: '', ...over,
+});
+
+/** The SUBNET SWEEP COVERAGE section's text, up to the next section. */
+async function sweepCoverageText(sweepScopes, raw = {}) {
+  const { lines } = await renderDocument([lan({ sweepScopes, ...raw })]);
+  const start = lines.findIndex(l => l.text === 'SUBNET SWEEP COVERAGE' && l.size > 12);
+  assert.ok(start >= 0, 'no SUBNET SWEEP COVERAGE section');
+  const end = lines.findIndex((l, i) => i > start && /^TELEMETRY: |^NETWORK (PATH|SEGMENTATION)/.test(l.text) && l.size > 12);
+  return textOf(lines.slice(start, end < 0 ? undefined : end));
+}
+
+test('every subnet\'s engine caveat is printed, against its subnet', async () => {
+  // Only `scopes[0].caveat` was printed, so a second subnet's caveat -- which
+  // can say something different, such as that its ARP read fell back -- was lost.
+  const text = await sweepCoverageText([
+    scope({ subnet: '10.0.0.0/24', caveat: 'First subnet caveat.' }),
+    scope({ subnet: '10.0.1.0/24', caveat: 'Second subnet caveat.' }),
+  ]);
+  assert.match(text, /10\.0\.0\.0\/24[^.]*: First subnet caveat\./);
+  assert.match(text, /10\.0\.1\.0\/24[^.]*: Second subnet caveat\./);
+});
+
+test('a range whose size was not recorded is not read as 0, and is not called complete', async () => {
+  /*
+    `Number(undefined) || 0` printed "In range 0", and the ratio defaulted to 1,
+    so a subnet nobody had measured suppressed the "did not cover every
+    address" callout and the row read as a sweep of nothing.
+  */
+  const text = await sweepCoverageText([scope({ subnet: '10.0.5.0/24', addressesInRange: undefined, addressesProbed: 3 })]);
+  assert.match(text, /10\.0\.5\.0\/24 QUICK not recorded 3 /);
+  assert.match(text, /SIZE OF .* NOT RECORDED/);
+});
+
+test('a scope with no never-contacted figure does not call the remainder silent', async () => {
+  // In range - probed was printed as "asked, silent" with the never-contacted
+  // count taken as 0, when the archive did not say how many were never asked.
+  const text = await sweepCoverageText([scope({ subnet: '10.0.6.0/24', addressesProbed: 2, addressesNeverSwept: undefined })]);
+  assert.match(text, /10\.0\.6\.0\/24 QUICK 254 2 not recorded not recorded 1%/);
+  assert.doesNotMatch(text, /252 were asked and stayed silent/);
+  assert.match(text, /2 of 254 addresses were probed/);
+});
+
+test('a sweep that was stopped says so, and that the figures are what was probed before the stop', async () => {
+  const text = await sweepCoverageText([scope({ subnet: '10.0.7.0/24', addressesProbed: 40, aborted: true })]);
+  assert.match(text, /STOPPED BEFORE IT FINISHED/);
+  assert.match(text, /10\.0\.7\.0\/24/);
+  assert.match(text, /before the stop/);
+  const whole = await sweepCoverageText([scope()], { aborted: true });
+  assert.match(whole, /STOPPED BEFORE IT FINISHED/);
+  assert.doesNotMatch(await sweepCoverageText([scope()]), /STOPPED/);
+});
+
 // ── Segmentation: the rule set's severity, not the engine's ─────────────────
 
 test('a segmentation finding carries the rule set severity, or none', async () => {

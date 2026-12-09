@@ -109,10 +109,12 @@ export function SegmentationPanel({ vlan, open, onToggleOpen, onStart, onDismiss
         const statsFor = (cidr: string) => {
           const scope = sweepScopes[cidr];
           if (!scope) return null;
+          // A figure the engine did not send is "n/r", never 0 or "null".
+          const figure = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? String(v) : 'n/r');
           return {
             found: Object.values(hosts).filter(h => ipInCidr(h.ip, cidr)).length,
-            probed: scope.addressesProbed,
-            inRange: scope.addressesInRange,
+            probed: figure(scope.addressesProbed),
+            inRange: figure(scope.addressesInRange),
           };
         };
 
