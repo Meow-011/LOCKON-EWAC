@@ -501,6 +501,19 @@ test('an export with nothing to draw prints no survey-map notice', async () => {
   assert.doesNotMatch(textOf(lines), /COULD NOT BE PRODUCED/);
 });
 
+test('an imported archive is tagged imported in TARGETS IN SCOPE, as in the Source column', async () => {
+  // The tag read `simulated` alone and called an imported file [FIELD DATA].
+  const { lines } = await summaryOf([
+    wifi([], { targetName: 'FROM A FILE', origin: 'IMPORTED' }),
+    wifi([], { targetName: 'DRIVEN TODAY' }),
+  ]);
+  const text = lines.map(l => l.text);
+  assert.ok(text.includes('[IMPORTED FILE - NOT GATHERED BY THIS RIG]'), JSON.stringify(text.filter(t => t.startsWith('['))));
+  assert.ok(text.includes('[LIVE HARDWARE - FIELD DATA]'));
+  assert.ok(!text.includes('[FIELD DATA]'));
+  assert.deepEqual(overrun(lines), []);
+});
+
 test('the table of archives in a consolidated summary keeps to the document margins', async () => {
   /*
     The one summary table with no `margin`: autotable's default is 14.1 mm a

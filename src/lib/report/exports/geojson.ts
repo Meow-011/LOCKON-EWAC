@@ -17,6 +17,7 @@ import { wpsLabel } from '../../apRisk';
 import { finiteNumber } from '../../numbers';
 import { exportTime, positionedRows } from './apRows';
 import { toIsoUtc } from '../../time';
+import { PROVENANCE_LABEL, provenanceOf } from '../archive';
 import type { Report as IntelReport } from '../../../stores/reportStore';
 
 /**
@@ -70,7 +71,7 @@ export function buildGeoJson(report: IntelReport): Record<string, unknown> | nul
             : 'Estimated from received-signal observations along the surveyed route; not a surveyed location.',
           first_seen: exportTime(ap.first_seen),
           last_seen: exportTime(ap.last_seen),
-          data_source: report.simulated ? 'HARDWARE_SIMULATOR' : 'FIELD',
+          data_source: PROVENANCE_LABEL[provenanceOf(report)].code,
         },
         };
       });
@@ -89,6 +90,7 @@ export function buildGeoJson(report: IntelReport): Record<string, unknown> | nul
         // weigh the radii without having the application to hand.
         localization: describeLocalizationMethodology(),
         simulated: !!report.simulated,
+        data_source: PROVENANCE_LABEL[provenanceOf(report)].code,
       },
       features,
     };

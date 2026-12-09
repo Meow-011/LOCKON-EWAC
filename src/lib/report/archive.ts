@@ -309,6 +309,34 @@ export function isWirelessReport(report: IntelReport): boolean {
   return report.type !== 'INTRUSION';
 }
 
+/**
+ * Where one archive's data came from, as every output names it.
+ *
+ * The CSV, GeoJSON and KML read `simulated` alone, so an imported archive left
+ * as FIELD / "live hardware" while the PDF cover said it was not gathered by
+ * this rig. Imported wins over simulated, as on the cover: nothing in a file
+ * can vouch for how it was produced, the simulator flag included.
+ */
+export type Provenance = 'IMPORTED' | 'SIMULATED' | 'FIELD';
+
+export const PROVENANCE_LABEL: Record<Provenance, {
+  /** For a machine-read column or property. */
+  code: string;
+  /** For a narrow table cell. */
+  short: string;
+  /** For a sentence or a tag a reader sees. */
+  text: string;
+}> = {
+  IMPORTED: { code: 'IMPORTED', short: 'IMPORTED FILE', text: 'IMPORTED FILE - NOT GATHERED BY THIS RIG' },
+  SIMULATED: { code: 'SIMULATED', short: 'SIMULATOR', text: 'HARDWARE SIMULATOR - NOT FIELD-VERIFIED' },
+  FIELD: { code: 'FIELD', short: 'live hardware', text: 'LIVE HARDWARE - FIELD DATA' },
+};
+
+export function provenanceOf(report: Pick<IntelReport, 'origin' | 'simulated'>): Provenance {
+  if (report.origin === 'IMPORTED') return 'IMPORTED';
+  return report.simulated ? 'SIMULATED' : 'FIELD';
+}
+
 /** Every AP row an archive might carry, under either key the engine has used. */
 export function apsOf(report: IntelReport): any[] {
   const raw = report.rawData?.accessPoints ?? report.rawData?.aps ?? [];

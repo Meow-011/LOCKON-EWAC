@@ -8,7 +8,7 @@
  */
 import autoTable from 'jspdf-autotable';
 
-import { ascii, isWirelessReport } from '../archive';
+import { ascii, isWirelessReport, PROVENANCE_LABEL, provenanceOf } from '../archive';
 import { SEVERITY_ORDER, type Severity } from '../../riskEngine';
 import { SEVERITY_RGB } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
@@ -84,7 +84,7 @@ export function renderExecutiveSummary(
             ascii(r.targetName),
             // The cover's clock: local, Gregorian, zone named.
             showDbTime(r.timestamp, { zone: true, fallback: 'not recorded' }),
-            r.origin === 'IMPORTED' ? 'IMPORTED FILE' : (r.simulated ? 'SIMULATOR' : 'live hardware'),
+            PROVENANCE_LABEL[provenanceOf(r)].short,
           ]),
           theme: 'grid',
           styles: { fontSize: 7.5, cellPadding: 2, overflow: 'linebreak', textColor: [0, 0, 0] },
@@ -93,7 +93,7 @@ export function renderExecutiveSummary(
           didParseCell: (data: any) => {
             if (data.section !== 'body' || data.column.index !== 4) return;
             const text = String(data.cell.raw ?? '');
-            if (text === 'IMPORTED FILE' || text === 'SIMULATOR') {
+            if (text !== PROVENANCE_LABEL.FIELD.short) {
               data.cell.styles.textColor = [161, 98, 7];
               data.cell.styles.fontStyle = 'bold';
             }
@@ -163,7 +163,10 @@ export function renderExecutiveSummary(
         doc.setTextColor(50, 50, 50);
         reportsArray.forEach((r, idx) => {
           currentY = fit(currentY, 6);
-          const tag = r.simulated ? '[SIMULATED - NOT FIELD-VERIFIED]' : '[FIELD DATA]';
+          // The same label the Source column and the exports give this archive:
+          // an imported one is not field data just because it is not simulated.
+          const kind = provenanceOf(r);
+          const tag = `[${PROVENANCE_LABEL[kind].text}]`;
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(10);
           const tagWidth = doc.getTextWidth(tag);
@@ -181,7 +184,7 @@ export function renderExecutiveSummary(
 
           const tagX = 18 + doc.getTextWidth(label) + 3;
           doc.setFont('helvetica', 'bold');
-          if (r.simulated) {
+          if (kind !== 'FIELD') {
             doc.setTextColor(161, 98, 7);
           } else {
             doc.setTextColor(13, 148, 136);
