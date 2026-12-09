@@ -418,6 +418,52 @@ def test_a_registered_but_stopped_npcap_service_is_not_available():
     del _sp
 
 
+def _npcap_with(state_line, files_exist, sc_raises=False):
+    class _Result:
+        returncode = 0
+        stdout = f"SERVICE_NAME: npcap\n        STATE              : {state_line}\n"
+
+    def run(*a, **k):
+        if sc_raises:
+            raise OSError("sc.exe unavailable")
+        return _Result()
+    original_run = capability.subprocess.run
+    original_exists = capability.os.path.exists
+    original_platform = capability.sys.platform
+    capability.subprocess.run = run
+    capability.os.path.exists = lambda p: files_exist
+    capability.sys.platform = "win32"
+    try:
+        return capability.check_npcap()
+    finally:
+        capability.subprocess.run = original_run
+        capability.os.path.exists = original_exists
+        capability.sys.platform = original_platform
+
+
+def test_a_stopped_npcap_is_not_available_even_with_its_driver_files_present():
+    """`bool(found_files) or service_running` was true whenever npcap.sys
+    existed, so the stopped-service fix above only held with no files."""
+    out = _npcap_with("1  STOPPED", files_exist=True)
+    assert out["driver_files"] and out["service_running"] is False
+    assert out["available"] is False, "a stopped service was reported as available"
+    assert _npcap_with("4  RUNNING", files_exist=True)["available"] is True
+    # No service state to read: the driver files are the evidence there is.
+    assert _npcap_with("", files_exist=True, sc_raises=True)["available"] is True
+
+
+def test_a_capture_failure_does_not_tell_the_operator_to_elevate():
+    # Audit-only, and nothing in it needs elevation; the hint said otherwise.
+    original = capability._interface_present
+    capability._interface_present = lambda name: True
+    try:
+        result, _, _default = _probe_with_fake_socket("NO-SUCH-ADAPTER")
+    finally:
+        capability._interface_present = original
+    assert result["available"] is False and not result.get("missing")
+    assert "elevat" not in result["hint"].lower(), result["hint"]
+
+
 def test_a_wps_2_access_point_is_not_reported_as_wps_1():
     """WPS 2.0 fixes attribute 0x104A at 0x10 and states its real version in
     the Wi-Fi Alliance vendor extension (0x1049, sub-element 0x00)."""
