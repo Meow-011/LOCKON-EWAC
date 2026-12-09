@@ -894,10 +894,12 @@ two of them common.
 
 ### Known gaps, stated plainly
 
-- **The interactive install and uninstall have not been clicked through.** Both
-  silent paths have run on a real machine (see *Closing the gaps the tests could
-  not reach*); the wizard pages and the uninstall prompt that offers to delete
-  the data directories were not exercised, and nor was the per-user install.
+- **Most of the interactive install and uninstall has not been clicked through.**
+  Both silent paths have run on a real machine (see *Closing the gaps the tests
+  could not reach*). The interactive uninstall has run once, in December 2026,
+  answered Yes: it deleted all three data directories as designed, the database
+  included. The wizard pages, the No answer and the per-user install have not
+  been exercised.
 - **The PDF prints Latin and Thai, and nothing else.** A Thai target name or
   SSID is drawn in the bundled Sarabun (see *Thai in the report*); Cyrillic,
   CJK, Arabic and accented Latin still print as "?", one per character, because
@@ -907,7 +909,8 @@ two of them common.
   (MuPDF), not in Acrobat or on paper.
 - **The installer's running-copy prompt has not been exercised end to end.**
   The .iss compiles and `check:installer` / `check:ci` pass. The tightened
-  release workflow has since built the published v2.0.1 and v2.0.2 assets.
+  release workflow has since built the published v2.0.1, v2.0.2 and v2.0.3
+  assets.
 - **The on-screen map figures are one machine's.** `check:map:onscreen` measured
   10,000 access points at 60 fps on a recent laptop's integrated graphics (Intel
   Arc 140T); an older or low-power field laptop has not been measured.
@@ -926,6 +929,20 @@ two of them common.
 - **The LAN sweep probes what answers ARP**, capped at 1,024 addresses per
   subnet. When the ARP table cannot be read, DEEP probes the whole range and
   QUICK a fallback sample. What was probed is reported per subnet.
+- **A host probe that raises on the primary subnet is lost from the sweep's
+  record.** The primary's worker threads call `scan_host` with no `try`, so an
+  exception ends that worker. The engine's thread hook logs it and the page shows
+  an "Engine fault" toast, but the sweep itself says nothing: the host is not
+  reported, the rest of the queue goes to the other workers, and the
+  completion's `scanned_count` still counts the primary's whole plan as probed. An additional subnet catches the same
+  failure and restates its scope with the error; the primary does not.
+- **An additional subnet that is given up on can still send events.**
+  `_wait_for_secondaries` stops waiting 10 s after a HALT, or after 300 s with no
+  host finished, and the sweep completes without it. Its thread is not stopped.
+  After a HALT it emits one more `intrusion_scope`; after a stall the run is
+  still current, so it goes on emitting `intrusion_host_found` and a final scope
+  after `intrusion_complete`. Both carry the sweep's own session id, so the page
+  accepts them.
 - **The null-session share enumeration's success path** has been exercised
   against a scripted server, not a real one that accepts anonymous sessions.
 - **Nothing checks where things appear on screen.** jsdom has no layout engine.

@@ -15,24 +15,25 @@ This playbook documents the internal architecture, data flow, and logic sequence
 ### Flow Sequence
 1. **Trigger (`TopBar.tsx`)**: 
    - User clicks **"Start Scan"**.
-   - `startMission` is called in `missionStore.ts` to initialize a new SQLite Mission record.
-   - IPC payload `{"cmd": "start_scan"}` is sent via `engineIPC`.
+   - `createMission` (`src/lib/wardrivingDB.ts`) writes the SQLite mission record; `startMission` in `missionStore.ts` then puts it in state.
+   - IPC payload `{"cmd": "start_scan", "data": {"mission_id", "simulate", "com_port", "baud_rate", "interface_name", "scan_interval"}}` is sent via `engineIPC`.
 2. **Backend Execution (`engine/ipc/survey.py`)**:
-   - Python spawns two background daemon threads: `_wifi_loop` and `_gps_loop` (in `engine/ipc/gps_track.py`).
-   - `engine/scanner/wifi.py` continuously triggers active/passive scans on the Wi-Fi adapter via `pywifi`.
+   - Python spawns two background daemon threads: `_wifi_loop` (in `survey.py`) and `_gps_loop` (in `engine/ipc/gps_track.py`).
+   - `engine/scanner/wifi.py` triggers a scan on the Wi-Fi adapter via `pywifi` every scan interval and reads the results, filling in fields `pywifi` lacks from the Windows WLAN API first and `netsh` second. A reading the OS has not heard again since the last cycle is skipped rather than re-reported.
+   - **Scan interval**: 3 s by default. The engine accepts 0.5–300 s; the Settings slider (RF Tuning → SCAN INTERVAL) offers 1–10 s and recommends 2–3 s. A change while a scan is running is sent as `set_scan_interval` and takes effect without restarting.
    - `engine/gps/reader.py` continuously parses NMEA 0183 sentences from the Serial COM port (e.g., U-blox receiver), extracting lat, lon, altitude, HDOP, satellites, speed, and heading.
 3. **GPS Quality Pipeline (`reader.py`, then `engine/ipc/gps_track.py` → `_validate_gps`)**:
    - Four stages, each of which exists because it was once missing and something wrong was drawn on the map:
      - **Stage 0: Fix validity** (`engine/gps/reader.py`) — GGA's `gps_qual` (0 = no fix) and RMC's `status` ('V' = void) are read. Nothing read them until v1.0.0, and both sentences still carry a latitude and a course when they are saying the position is unusable. A receiver that *loses* lock keeps emitting them and overwrote the last good fix each time, which is where a parked vehicle got both a moving track and a heading.
      - **Stage 1: HDOP Quality Filter** — Rejects readings with HDOP > 5.0 (poor satellite geometry). HDOP of 0 ("not reported") is accepted, which is why Stage 0 matters: a receiver with no fix often reports no HDOP either.
-     - **Stage 2: Speed Outlier Detection** — Uses Haversine distance to calculate implied speed between consecutive valid readings. Rejects readings implying > 200 km/h (GPS multipath/jump).
-     - **Stage 3: Movement threshold** (`src/lib/engineEvents/survey.ts`) — a validated fix joins the **track** only once it is `GPS_STEP_M` (5 m) from the last recorded one. Consumer GPS scatters several metres while stationary, and one archived survey holds 280 fixes spanning 9.9 m end to end.
+     - **Stage 2: Speed Outlier Detection** — Uses Haversine distance to calculate implied speed between consecutive valid readings. Rejects readings implying > 200 km/h (GPS multipath/jump). After 20 rejections in a row (`_GPS_REJECTS_BEFORE_REBASELINE`) the reference position is rebuilt from the current fix and a `gps_error` says so, so a stale reference (the rig was moved, or the simulator ran first) cannot reject every fix for the rest of the drive.
+     - **Stage 3: Movement threshold** (`src/lib/engineEvents/survey.ts`) — a validated fix joins the **track** only once it is `gpsStepFloorM` from the last recorded one: `GPS_STEP_M` (5 m), or 5 m × HDOP when that is larger. Consumer GPS scatters several metres while stationary, and one archived survey holds 280 fixes spanning 9.9 m end to end.
    - Only validated GPS coordinates are stamped onto AP results and emitted to the map trail.
    - **Stage 3 is not cosmetic, and operators should understand why.** The track is the baseline the estimators trilaterate from. Recording scatter as travel does not merely draw a messy line — it hands the localizer a survey geometry that does not exist.
-4. **WiFi Signal Processing (`engine/scanner/wifi.py`)**:
-   - **EMA Smoothing**: Raw RSSI values are smoothed using Exponential Moving Average (`EMA_ALPHA = 0.6`, in `engine/scanner/ap_track.py`) to reduce jitter from Windows WiFi cache.
-   - **Trend Detection**: Each AP is classified as `RISING`, `FALLING`, `STABLE`, or `PEAK` based on consecutive EMA deltas.
-   - **OUI Vendor Lookup** (`engine/scanner/oui.py`): The BSSID is matched against Scapy's built-in `manufdb`, providing offline lookup for over 35,000+ IEEE MAC manufacturer assignments. Capable of detecting Randomized MACs.
+4. **WiFi Signal Processing (`engine/scanner/ap_track.py`)**:
+   - **EMA Smoothing**: Raw RSSI values are smoothed using Exponential Moving Average (`EMA_ALPHA = 0.6`) to reduce jitter from Windows WiFi cache.
+   - **Trend Detection**: An AP's first sighting is `NEW`; after that it is classified as `RISING`, `FALLING`, `STABLE`, or `PEAK` based on consecutive EMA deltas.
+   - **OUI Vendor Lookup** (`engine/scanner/oui.py`): The BSSID is matched against Scapy's built-in `manufdb`, providing offline lookup for over 50,000 MAC manufacturer prefixes. Capable of detecting Randomized MACs.
    - **Timestamps**: `first_seen` and `last_seen` ISO timestamps are tracked per AP.
 5. **Data Pipeline**:
    - WiFi results (BSSID, SSID, RSSI, Encryption, Vendor, Trend, Timestamps) and validated GPS coordinates are merged in `engine/ipc/survey.py` (`_publish_aps`).
@@ -79,17 +80,19 @@ This playbook documents the internal architecture, data flow, and logic sequence
    - Refused during a sweep or a passive capture, and for Enterprise, WEP, WPA1 and hidden networks, each with the reason. With no passphrase it reuses the profile Windows already saved for the SSID, creating nothing.
    - On a join that landed on this radio with an address, the drawer goes straight to LAN AUDIT. The page lists the `LOCKON-AUDIT-` profiles Windows still holds (`list_audit_profiles` → `audit_profiles`) with **FORGET** (`forget_network`, which deletes only that prefix).
 1. **Trigger (`IntrusionPage.tsx`, `SweepConfigModal.tsx`)**: 
-   - User clicks **"INITIATE SWEEP"**.
+   - User clicks **"INITIATE SWEEP"**, which opens the **SWEEP CONFIGURATOR**: QUICK SWEEP, DEEP SCAN or STEALTH MODE, and for DEEP only an opt-in **CHECK DEFAULT CREDENTIALS** box (SSH, FTP, HTTP Basic; off by default). **START SWEEP** begins it.
    - `startIntrusion` updates `intrusionStore` to an active state, generating a unique `SCAN-[timestamp]` Session ID.
-   - IPC payload `{"cmd": "start_intrusion", "scan_mode": "QUICK"}` is sent.
+   - IPC payload `{"cmd": "start_intrusion", "data": {"scan_mode": "QUICK", "session_id", "check_default_credentials"}}` is sent; a RE-SCAN from history adds `"subnets": [subnet]`. `check_default_credentials` is true only for DEEP with the box ticked.
 2. **Backend Execution (`engine/scanner/lan.py`, with discovery in `engine/scanner/lan_discovery.py` and probes in `engine/scanner/lan_probe.py`)**:
    - **Phase 0 (Which subnet)**: `get_all_subnets()` promotes the subnet carrying the **default route** to primary; the rest are swept in background threads. Interface order alone used to decide this, which on a machine with VMware adapters gave the full sweep to an empty `192.168.198.0/24` while the operator's real network was scanned as an afterthought — reported as "swept the subnet, 0 hosts", true of the wrong subnet.
-   - **Phase 1 (Host Discovery)**: Fires a UDP datagram at each address in the range (port 53) to force ARP resolution — not ICMP, which needs admin on Windows — then waits `ARP_SETTLE_SECONDS` (1.5 s) and reads the OS ARP table. Only addresses in that table are probed.
+   - **Phase 1 (Host Discovery)**: Fires a UDP datagram at each address in the range (port 53) to force ARP resolution — not ICMP, which needs admin on Windows — then waits `ARP_SETTLE_SECONDS` (1.5 s) and reads the OS ARP table. Only addresses in that table are probed. If ARP finds no host other than this machine, DEEP probes the whole range; QUICK and STEALTH probe only `.1`, `.254` and this machine's own addresses.
+     - **An adapter network wider than /22 is narrowed** to the /22 around this machine (`MAX_SWEEP_PREFIX`).
      - **The range is the CIDR, not an assumed /24.** `_udp_ping_sweep` enumerates the actual network. It previously took the first three octets and swept 1-254 regardless of prefix length, which sent datagrams *outside* a `/25` and covered 254 of 65,534 addresses on a `/16`.
      - **Capped at `MAX_UDP_SWEEP_ADDRESSES` (1,024) per subnet.** Each datagram to an unused address causes an ARP broadcast the whole segment must process, so sweeping a `/16` in full would degrade the network under assessment. Addresses beyond the cap are never contacted.
      - **This narrows the sweep, and it is reported.** On a wireless guest network 254 addresses routinely reduce to 2. The engine emits `intrusion_scope` per subnet with `addresses_in_range`, `addresses_probed`, `skipped_by_arp_filter` and `addresses_never_swept`, plus the raw `udp_sweep` counters; `intrusion_complete` carries the totals across every subnet. Two different caveats, kept apart on purpose: a host that is powered on but silent, firewalled against ARP, or slow is **asked and absent**, while an address past the cap was **never asked**. Only the first is even a weak observation, and **absence in either case is not evidence that nothing is there**.
    - **Phase 2 (Service Enumeration)**: TCP connect scans against the live hosts. **QUICK and STEALTH = 9 ports** (`TARGET_PORTS`); **DEEP = 36 TCP + 7 UDP**. Grabs service banners and HTTP `<title>` tags for context. The counts shown in the Sweep Configurator have to match these lists — they describe the scope of the sweep in the report, and they drifted once already.
-     - Probes run through one shared pool capped at `MAX_PORT_PROBE_THREADS` (128). DEEP runs 100 host workers and each host used to spawn a thread per port, so the scanner could ask the OS for roughly 3,600 threads at once.
+     - **DEEP also does, per host:** TLS inspection (`deep_ssl_scan`) on the first open port of 443, 8443, 9443, 5986, 6443; UDP probes of 53, 123, 137, 161, 500, 1900 and 5353; if SNMP answered, the six default communities (`public`, `private`, `community`, `snmp`, `monitor`, `admin`); the Windows version from the SMB NTLM challenge when 445 is open; and the default credential check only if it was ticked.
+     - Probes run through one shared pool capped at `MAX_PORT_PROBE_THREADS` (128). Host workers: 50 for QUICK, 100 for DEEP, 10 for STEALTH. DEEP's 100 workers used to spawn a thread per port each, so the scanner could ask the OS for roughly 3,600 threads at once.
      - **STEALTH** shuffles the port order, probes one port at a time with a 0.1-0.5 s gap and 0.5-2.0 s between hosts, and uses a longer per-connection timeout. It is quieter and far less bursty than a normal sweep — but a full-subnet scan is still a pattern an IDS correlates. Describe it as lower-noise, never as evasion. Its timeout is passed to `scan_port` as a parameter: it used to be assigned to `self.timeout` while ten workers raced, which could leave the scanner permanently slow.
    - **Phase 3 (OS Fingerprinting)**: Analyzes ICMP TTL return values (e.g., `128` = Windows, `64` = Linux/Unix, `255` = Cisco/Router) and retrieves MAC OUI by stripping Locally-Administered bits.
 3. **Vulnerability Mapping & UI Polish**:
@@ -108,7 +111,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
    started by the operator rather than run automatically, because every one of
    them talks to the target.
 
-   - **Per host, behind ACTIONS in the drawer:** vulnerability scan, SMB
+   - **Per host, under INSPECTION & ACTIONS in the drawer:** vulnerability scan, SMB
      enumeration, the web exposure check, route trace, and **TLS /
      certificate inspection**. The TLS panel is offered on whichever implicit-TLS
      port the sweep actually found open — 443, 8443, 465, 636, 993, 995 — and
@@ -126,8 +129,11 @@ This playbook documents the internal architecture, data flow, and logic sequence
      that found nothing wrong.
 
    - **Per network, beside the recon summary: ANALYSE NETWORK SEGMENTATION.**
-     Reads every subnet the sweep found and probes for inter-VLAN reachability,
-     shared gateway MACs and rogue DHCP.
+     Reads every subnet the sweep found, pings each one's assumed gateway for
+     inter-VLAN reachability, compares gateway MACs already in the ARP cache, and
+     broadcasts one DHCP discover to count the servers that answer. The DHCP part has to bind UDP 68, which normally needs
+     elevation and is held by the Windows DHCP client, so it usually reports that
+     it could not run.
    - **Most of what it reports is inferred, and it says which.** A VLAN id here is
      the third octet of the range and a gateway is the first usable address by
      convention; only the gateway's reachability is measured. The engine ships
@@ -155,14 +161,17 @@ This playbook documents the internal architecture, data flow, and logic sequence
    - User clicks **"RUN BENCHMARK"**.
    - IPC payload `{"cmd": "run_benchmark"}` is sent.
 2. **Backend Execution (`engine/ipc/hardware.py`)**:
-   - Performs a Multi-Pass Sweep (e.g., 3 passes, 4 seconds each) across all 2.4GHz, 5GHz, and 6GHz channels to ensure it captures beacon frames from sleeping/hidden APs.
-   - Heuristically determines the frequency/channel and retains only the *absolute highest RSSI* per BSSID seen across all passes.
+   - Refuses if the selected adapter is not connected.
+   - Asks the OS for three ordinary scans through `pywifi`, waiting 4 seconds after each, and reads what the adapter reports on whatever bands it supports. It does not tune channels or capture beacons itself.
+   - Keeps only the *strongest RSSI* per BSSID seen across all passes, with its channel.
 3. **Data Return**: 
-   - Emits `benchmark_result` containing an array of RSSI values and channel distributions.
+   - Emits `benchmark_progress` (`aps_found`) after each pass, then `benchmark_result` with `interface`, `rssi_values`, `channels`, `total_aps` and `duration_ms`. The frontend gives up after 5 minutes.
 4. **Visualization (`src/components/settings/BenchmarkCard.tsx`, bands counted in `useHardwareRuns.ts`)**: 
-   - Frontend parses the data and renders the breakdown inline (no charting library is used; `recharts` is not a dependency):
-     - **Signal Distribution (Histogram)**: Groups RSSI into buckets (e.g., -40dBm to -90dBm) to visualize overall antenna gain.
-     - **Spectrum Density (Scatter Plot)**: Maps the density of networks across Wi-Fi channels to detect interference zones.
+   - Frontend renders the breakdown inline (no charting library is used; `recharts` is not a dependency):
+     - **Score, APs detected, strongest / weakest / average signal and duration.**
+     - **Signal Distribution**: one stacked bar of Excellent (≥ -50 dBm), Good (-51 to -60), Fair (-61 to -70) and Weak (< -70).
+     - **Band breakdown**: 2.4 / 5 / 6 GHz counts, plus networks whose band was not reported.
+     - **Comparison History**: earlier runs, with a side-by-side comparison of two.
 
 ---
 
@@ -172,19 +181,20 @@ This playbook documents the internal architecture, data flow, and logic sequence
 ### Components
 1. **Zustand Stores (Real-time State)**:
    - `missionStore.ts` — Wardriving AP state and sighting history. The estimator maths lives in `src/lib/localization.ts`; a state container is the wrong place for numerical code that needs testing.
-   - `engineStore.ts` — GPS position, config (locationMethod, scanInterval, HDOP threshold), hardware status. **Uses `persist` middleware** to save user config (COM port, map style, etc.) across app restarts.
+   - `engineStore.ts` — GPS position, config (locationMethod, scanInterval, COM port and baud rate, map style, operator name), hardware status. **Uses `persist` middleware** to save that config across app restarts. There is no HDOP setting: the 5.0 limit is fixed in the engine.
    - `intrusionStore.ts` — LAN audit state.
+   - `auditResultsStore.ts` — finished per-host inspection results, kept in `sessionStorage` so they survive a reload or a move to another screen.
    - `reportStore.ts` — Intel reports with full SQLite synchronization (add, delete, rename, **clearAll**).
    - `passiveSigintStore.ts` — passive LAN discovery session state (kept across navigation).
    - `uiStore.ts` — UI preferences (vehicle icon, visual toggles).
    - This decouples the UI from the database overhead. React components only subscribe to specific slices of the state to minimize re-renders.
 2. **SQLite via Tauri Plugin (Persistent Database)**:
    - Built on `tauri-plugin-sql` and managed via `wardrivingDB.ts` / `intrusionDB.ts` / `benchmarkDB.ts`.
-   - **Wardriving Tables**: `missions`, `access_points`, `scan_logs` (every AP observation), `gps_logs` (GPS trail points).
+   - **Wardriving Tables**: `missions`, `access_points` (one row per BSSID, across missions), `mission_access_points` (what each mission observed of each AP), `scan_logs` (every AP observation), `gps_logs` (GPS trail points), `mission_coverage`.
    - **Intrusion Tables**: `scan_sessions`, `intrusion_hosts`, `intrusion_ports`.
    - **Benchmark Table**: `antenna_benchmarks` (antenna performance records).
    - **Intel Tables**: `intel_reports` (generated PDF reports with metadata).
-   - **Findings**: `findings` (one row per issue, with a stable fingerprint) and `assessment_baselines` (retest snapshots).
+   - **Findings**: `findings` (one row per issue, with a stable fingerprint), `assessment_baselines` (retest snapshots) and `baseline_findings` (the findings each baseline recorded).
    - Multi-statement writes go through `executeTransaction` (`src/lib/database.ts`), which runs them in one transaction on the host (`src-tauri/src/db.rs`).
    - Data is explicitly flushed to the DB at strategic intervals (e.g., `completeMission()` when stopping a scan, or `createSession()` when archiving a sweep).
    - This ensures that if the app crashes, the UI reloads gracefully without losing archived intelligence.
@@ -198,10 +208,10 @@ This playbook documents the internal architecture, data flow, and logic sequence
 1. **Tauri Shell Plugin (Sidecar)**:
    - The Python engine (`ewac-engine.exe`) is spawned by Rust as a sidecar process.
 2. **Standard I/O JSON Protocol**:
-   - React sends commands via `engineIPC.send()`: e.g., `{"cmd": "start_scan"}`.
-   - Every command is typed via the `EngineCommand` union in `src/types/engine.ts` for compile-time safety. The union and the `handlers` dict in `engine/ipc/handler.py` currently hold the same **34** keys, and every one has a caller in the UI; `engine/tests/test_handler_routing.py` holds which method each reaches.
+   - React sends commands via `engineIPC.send()`: e.g., `{"cmd": "start_scan", "data": {...}}`.
+   - Every command is typed via the `EngineCommand` union in `src/types/engine.ts` for compile-time safety. The union and the `handlers` dict in `engine/ipc/handler.py` currently hold the same **35** keys, and every one has a caller in the UI; `engine/tests/test_handler_routing.py` holds which method each reaches.
    - Rust forwards this to Python's `stdin`.
-   - Python processes the command and emits data back via `stdout`: e.g., `{"event": "aps_batch", "payload": [...]}`.
+   - Python processes the command and emits data back via `stdout`: e.g., `{"event": "aps_batch", "data": {"aps": [...], "total": n}, "ts": ...}`.
    - **Auto-Reconnect**: If the sidecar crashes, the IPC layer automatically retries with exponential backoff, emitting `reconnecting`/`reconnected`/`reconnect_failed` events.
 3. **Simulator Mode** (`engine/scanner/simulator.py`):
    - Drives a scenario: a vehicle moving along a route past 11 access points at known positions, with RSSI from the same path-loss model `src/lib/localization.ts` inverts, plus 6 dB log-normal shadowing.
@@ -219,9 +229,9 @@ This playbook documents the internal architecture, data flow, and logic sequence
 ### Logic (inline in `src/components/layout/AppShell.tsx`)
 
 > There is no `AudioEngine.ts`. `playSonarPing` is defined and called inside `AppShell.tsx`.
-- Uses the HTML5 Web Audio API to synthesize sine/triangle waves dynamically.
-- The `playSonarPing` function alters its pitch and playback frequency based on the surrounding threat landscape.
-- **Dynamic Scaling**: If the `highRiskCount` (from `missionStore`) increases, the interval between pings decreases (faster beeping), simulating the tension of a Geiger counter or submarine sonar detecting an imminent threat.
+- Uses the HTML5 Web Audio API to synthesize the tone.
+- `playSonarPing` plays once per newly seen access point (once per batch when several arrive together), called from `src/lib/engineEvents/survey.ts`. An AP already seen does not ping again.
+- **Two tones**: a 600 Hz sine for an ordinary AP, and a square wave sweeping 880 → 440 Hz when the new AP is high risk by `isHighRiskAp`. There is no rate scaling: the ping does not speed up as high-risk APs accumulate.
 
 ---
 
@@ -248,8 +258,8 @@ Ports and CVE identifiers are inputs to those rules, not a scale of their own. R
 
 ### The Sidecar Process
 - Tauri officially supports "Sidecars" (embedding external binaries). We leverage this to package our Python engine.
-- **PyInstaller Pipeline**: Before building the React/Tauri app, the Python code in `engine/` is compiled into a standalone Windows `.exe` using PyInstaller.
-- **File Placement**: The resulting `.exe` must be placed in `src-tauri/binaries/` and named to match the target triple (e.g., `ewac-engine-x86_64-pc-windows-msvc.exe`).
+- **PyInstaller Pipeline**: Before building the React/Tauri app, the Python code in `engine/` is built with PyInstaller in **onedir** mode from `engine/ewac-engine-x86_64-pc-windows-msvc.spec`, with `--distpath ../src-tauri/binaries`.
+- **File Placement**: The output is the folder `src-tauri/binaries/ewac-engine/`, holding the executable named for the target triple (`ewac-engine-x86_64-pc-windows-msvc.exe`) and its `_internal/` folder beside it. The two must stay siblings: `tauri.conf.json` ships the executable as the sidecar (`binaries/ewac-engine/ewac-engine`) and `_internal` as a resource next to it.
 - **CRITICAL DEV NOTE**: Changes to the `engine/` python scripts will **NOT** reflect in the Tauri app until you re-run PyInstaller. The Tauri Dev server only hot-reloads the React frontend and Rust backend.
 
 ---
@@ -259,9 +269,10 @@ Ports and CVE identifiers are inputs to those rules, not a scale of their own. R
 
 ### Privilege Mapping
 - **Passive Wardriving & Quick LAN Scans**: Requires **No Administrator Privileges**. The app uses standard user-level APIs (`arp -a`, `ipconfig`, standard TCP connect sockets) to gather intelligence. This makes deployment highly frictionless.
-- **Passive LAN discovery, the WPS scan and VLAN detection**:
+- **Passive LAN discovery and the WPS scan**:
   - Require **Npcap**, installed with administrator-only access **off** (the engine runs as a standard user) and raw 802.11 support **on**. WinPcap compatibility mode is not needed.
   - The WPS scan reads beacon frames, so it needs a **monitor-mode capable adapter**; on a managed-mode adapter it reports itself inconclusive rather than "no WPS".
+- **The segmentation check** needs no Npcap: it uses `ping`, the ARP cache and an ordinary UDP socket. Its rogue DHCP part must bind UDP 68, which the Windows DHCP client holds and which normally needs elevation; without it that part reports "could not run" rather than a pass.
 - **Nothing requires Administrator.** v1's deauthentication and interception did; both were removed in v2.0.
 
 ---
@@ -276,8 +287,9 @@ Ports and CVE identifiers are inputs to those rules, not a scale of their own. R
 ### Relational Structure
 
 **Wardriving Module:**
-- `missions` (1) ↔ (N) `access_points`: Every Wardriving session is a unique mission. APs discovered during that session are linked via `mission_id`.
-- `missions` (1) ↔ (N) `scan_logs`: Every individual AP observation is archived with RSSI, GPS coordinates, and timestamp. Used for archive replay with the corrected MAX(rssi) subquery.
+- `access_points` is keyed by BSSID and holds one row per radio across all missions; it has no `mission_id`.
+- `missions` (1) ↔ (N) `mission_access_points`: what each mission observed of each AP (encryption, rogue verdict, first and last seen), so one mission's view does not overwrite another's.
+- `missions` (1) ↔ (N) `scan_logs`: Every individual AP observation is archived with RSSI, GPS coordinates, and timestamp. Archive replay reads all of a mission's sightings and runs the estimator again over them.
 - `missions` (1) ↔ (N) `gps_logs`: GPS trail points are stored for route reconstruction on the tactical map.
 
 **Intrusion Module:**
@@ -296,7 +308,7 @@ Ports and CVE identifiers are inputs to those rules, not a scale of their own. R
 
 ### The `useRef` Optimization (`MapView.tsx`)
 - The MapLibre instance is stored in a React `useRef` hook.
-- **Access points are not DOM markers.** They are a single `geojson` source updated with `source.setData(...)`, which is what keeps a dense spectrum cheap to draw. The only DOM `Marker` in this file is the **ego marker** (the vehicle), which is moved imperatively with `setLngLat()`.
+- **Access points are not DOM markers.** They are a single `geojson` source updated with `source.setData(...)`, which is what keeps a dense spectrum cheap to draw. The DOM `Marker`s in this file are the **ego marker** (the vehicle), which is moved imperatively with `setLngLat()`, and the counted markers for access points that could not be placed (§1, step 7), grouped on a ~30 m grid.
 - Either way the React render cycle is bypassed for position updates.
 - This creates an ultra-smooth map panning and marker updating experience, essential for high-speed vehicular Wardriving operations.
 - **Null-safe filtering**: GeoJSON sources filter out APs with null coordinates to prevent rendering errors.
@@ -306,14 +318,15 @@ Ports and CVE identifiers are inputs to those rules, not a scale of their own. R
 ## 12. 5GHz/6GHz SPECTRUM AWARENESS
 **Objective:** Detect and visualize advanced Wi-Fi frequency bands (5GHz and Wi-Fi 6E/6GHz) alongside traditional 2.4GHz networks.
 
-### Logic (`wifi.py`)
-- Extracts the native `frequency` attribute from the PyWiFi profile.
-- **Kilohertz Normalization:** Windows Native API often returns frequencies in kHz (e.g., `2412000`). The engine divides any value > `10000` by `1000` to normalize to MHz.
-- **Band Classification:**
+### Logic (`engine/rf.py`, called from `engine/scanner/ap_track.py`)
+- Takes the `frequency` the scan reported for the AP.
+- **Unit Normalization (`normalize_freq`):** Windows Native API often returns frequencies in kHz (e.g., `2412000`), and some drivers report Hz. The value is divided by 1000 until it is at most 7250 (up to four times); anything still outside 2000–7250 MHz is treated as unknown (`None`), not guessed.
+- **Band Classification (`freq_to_band`):**
   - `freq >= 5925` → `6G`
   - `freq >= 4900` → `5G`
-  - `freq < 4900` → `2.4G`
-- **Channel Derivation:** Calculates the exact Wi-Fi channel mathematically from the frequency (e.g., `(freq - 5000) // 5` for 5GHz bands).
+  - otherwise → `2.4G`
+  - unknown frequency → no band
+- **Channel Derivation (`freq_to_channel`):** Calculates the Wi-Fi channel from the frequency (e.g., `(freq - 5000) // 5` for 5GHz, the 802.11ax anchors for 6GHz), or `None` when it cannot be placed.
 - The frontend dynamically displays purple (`5G`) and pink (`6G`) badges on the Scan Feed.
 
 ---
@@ -330,10 +343,12 @@ Ports and CVE identifiers are inputs to those rules, not a scale of their own. R
 
 ### Detection (`engine/scanner/evil_twin.py`)
 
-Scoring is done in the engine over the **whole session cache**, not per scan batch:
-a twin is only visible relative to its peers, so a per-batch view would miss a
-pair split across two scans. This is why a verdict can be upgraded on a later
-cycle than the first sighting.
+Scoring is done in the engine over the access points heard in the **last 30
+seconds** (`PEER_WINDOW_S`), not per scan batch and not the whole session: a twin
+is only visible relative to its peers, so a per-batch view would miss a pair split
+across two scans, while a whole-session view grouped a chain's SSID heard
+kilometres apart and scored the branches as clones of each other. This is why a
+verdict can be upgraded on a later cycle than the first sighting.
 
 **Seven weighted indicators**, kept explicit so the report can quote the
 methodology instead of presenting a black-box verdict:
@@ -370,9 +385,9 @@ in `riskEngine.ts` on why this one rule lets the verdict scale severity as well 
 ### Flow Sequence
 1. **Trigger (`PassiveSigintView.tsx`)**:
    - User clicks **INITIATE SIGINT** in the passive view.
-   - One IPC payload is sent: `{"cmd": "start_passive", "data": {"interface": "..."}}`.
+   - One IPC payload is sent: `{"cmd": "start_passive", "data": {"duration": null, "interface": "..."}}` (no duration means it runs until stopped).
 2. **Backend Execution (`engine/scanner/passive.py`)**:
-   - Initializes a raw packet sniffer using Scapy (`sniff(store=0)`).
+   - Initializes a raw packet sniffer using Scapy (`sniff(store=False)`, BPF filter `arp or port 67 or port 68 or port 5353`), in one-second slices so a stop takes effect promptly.
    - **LAN Host Discovery**: Inspects `ARP`, `DHCP` (UDP 67/68), and `mDNS` (UDP 5353) packets. Extracts IPs, MACs, Hostnames, and Vendors.
    - Emits `passive_started`, then `passive_host` per discovered host, and
      `passive_stopped` or `passive_error` when it ends.
@@ -386,20 +401,20 @@ in `riskEngine.ts` on why this one rule lets the verdict scale severity as well 
 
 ### Flow Sequence
 1. **Trigger (`src/components/intrusion/drawer/SmbEnumeration.tsx`)**:
-   - User clicks **"SMB DEEP ENUMERATION"** on a host with port 445 open.
-   - IPC payload `{"cmd": "start_smb_enum", "target_ip": "..."}` is sent.
-   - **Frontend Guard**: A 15-second `setTimeout` is initialized to prevent UI locking. If the engine hangs on a heavily firewalled target, the UI gracefully aborts and resets state.
-2. **Backend Execution (`engine/scanner/smb_enum.py`)**:
-   - **NTLMSSP Challenge**: Connects to port 445, negotiates SMB dialects, and sends an NTLM Negotiate request.
-   - Parses the server's NTLM Challenge response to extract the exact `Windows OS Build`, `Domain Name`, and `DNS Hostname`.
-   - **Null Session Test**: Attempts to bind to `IPC$` anonymously.
-   - **EternalBlue Check**: Checks if the server accepts the SMBv1 dialect `NT LM 0.12`.
-   - **SecurityMode & Signing**: Evaluates the `SecurityMode` flag in the SMB2 Negotiate Protocol Response to determine if SMB Signing is `Required` (Safe) or `Not Required` (Relay Risk).
-   - **Share Discovery**: If the Null Session is established, it iterates through a list of 10 common administrative and public share names (e.g., `C$`, `ADMIN$`, `Users`, `public`). It issues a `Tree Connect` request for each to determine access levels (`OPEN` vs `ACCESS DENIED`).
+   - User clicks **"SMB DEEP ENUMERATION"**, offered on a host with port 139 or 445 open. The engine connects on 445.
+   - IPC payload `{"cmd": "start_smb_enum", "data": {"target_ip": "..."}}` is sent.
+   - **Frontend Guard**: A 90-second watchdog starts when the engine reports `smb_enum_started`. An enumeration can legitimately take about a minute; the watchdog only resets the panel if the engine dies without answering.
+2. **Backend Execution (`engine/scanner/smb_enum.py`)**, in this order:
+   - **SMBv1 Check (EternalBlue indicator)**: Checks whether the server accepts the SMBv1 dialect `NT LM 0.12`. Three states: accepted (the finding), refused (also a measurement), or could not be asked; `smbv1_note` says which.
+   - **NTLMSSP Challenge**: Negotiates over SMB2 (SMB1 for a host that does not speak SMB2) and sends an anonymous NTLM Negotiate. Parses the server's Challenge to extract the computer name, domain and Windows version.
+   - **SecurityMode & Signing**: Reads `SecurityMode` from the SMB2 Negotiate response, or the SMB1 one for an SMB1-only host, to decide whether SMB signing is required (safe) or not required (relay risk).
+   - **Null Session & Share Discovery**: Attempts an anonymous session. If one is established, it issues a `Tree Connect` for each of 10 common share names (`IPC$`, `C$`, `ADMIN$`, `D$`, `NETLOGON`, `SYSVOL`, `Users`, `Public`, `print$`, `Share`) and reads whether each is reachable, refused, or absent. A server refusing the null session outright is recorded as such, with `shares_note`.
 3. **Data Return**:
    - Emits `smb_enum_completed` with the extracted metadata, share lists, and
-     signing status. The payload names its own target, so the result cannot be
-     labelled with whichever host happens to be selected when it arrives.
+     signing status, plus an `inconclusive` list naming any of SMBv1, signing and
+     shares that could not be answered. The payload names its own target, so the
+     result cannot be labelled with whichever host happens to be selected when it
+     arrives.
 
 ---
 
@@ -412,8 +427,9 @@ scanner.
 
 ### Flow Sequence
 1. **Trigger:** In the LAN AUDIT host drawer, **CHECK WEB EXPOSURE — PORT n** for
-   each web port the sweep found open; a DEEP vulnerability scan runs the same
-   check on every web port.
+   each web port the sweep found open; the vulnerability scan (**ANALYZE
+   VULNERABILITIES**, §17) runs the same check on every open web port. The DEEP
+   sweep itself does not run it.
 2. **Baseline:** `engine/scanner/web_exposure.py` first requests a random path.
    A 200 there means the server answers everything, and any later body identical
    to that baseline is discarded.
@@ -436,17 +452,19 @@ scanner.
 ### Flow Sequence
 1. **Trigger (`src/components/intrusion/drawer/InspectionActions.tsx`)**:
    - User clicks **"ANALYZE VULNERABILITIES"** on a scanned host.
-   - IPC payload `{"cmd": "start_vuln_scan", "target_ip": "...", "open_ports": [21, 80, 3306...]}` is sent.
+   - IPC payload `{"cmd": "start_vuln_scan", "data": {"target_ip": "...", "open_ports": [21, 80, 3306...]}}` is sent.
 2. **Backend Execution (`engine/scanner/vuln_engine.py`)**:
    - The engine iterates through the `open_ports` list and fires specific modular tests:
      - **Port 21 (FTP):** Uses Python's `ftplib` to test `anonymous` login.
+     - **Port 22 (SSH):** Reads the banner: protocol v1, OpenSSH older than 7.4 or 8.0, and Dropbear (common on embedded devices with default logins).
      - **Port 6379 (Redis):** Sends raw `INFO` command over socket to check for `NOAUTH` exposure.
-     - **Port 3306 (MySQL):** Analyzes the raw connection banner for native password exposure.
+     - **Port 3306 (MySQL):** Reads the greeting; a server that offers a password plugin to anyone who connects is reported as an exposed interface (LOW).
      - **Port 23 (Telnet):** Connects and checks for a cleartext login prompt.
-     - **Web Secrets (HTTP/HTTPS):** Checks for leaked configurations by probing for `/.env`, `/.git/config`, `/docker-compose.yml`, and `/config.json`, analyzing the returned payloads to prevent false-positives from generic 404 pages.
+     - **Port 445 (SMB):** Whether signing is required, over SMB2 or SMB1.
+     - **Web ports (HTTP/HTTPS):** The full web exposure check (§16) plus the response headers: server version disclosure, `X-Powered-By`, and missing clickjacking protection.
 3. **Result Mapping**:
-   - Returns a structured array of findings containing the `vuln` name, `description`, `severity` (CRITICAL/HIGH/MEDIUM/LOW), and `cve`.
-   - The UI parses these findings and prominently displays them in the "Advanced Intel Blocks" of the Target Drawer, styling the borders based on severity.
+   - Emits `vuln_scan_completed` with `findings` (each with `vuln`, `code`, `severity`, `port`, `description` and `cve`), `ports_examined`, `ports_without_a_check` and a `caveat`: a check that could not reach its service looks the same as one that found nothing, so an empty result is not a clean bill of health.
+   - The drawer shows them under **VULNERABILITY SCAN FINDINGS**, with the severity the rule set gives each finding rather than the engine's own label.
 
 ---
 
@@ -456,12 +474,12 @@ scanner.
 ### Flow Sequence & Features
 1. **Dynamic Context Population (`intrusionDB.ts`)**:
    - Scans triggered via "Auto-detect" initialize their database record as `Auto-detecting...`.
-   - Once the Rust backend resolves the active subnet and connected Wi-Fi SSID (e.g., `192.168.1.0/24 [Starbucks_WiFi]`), `updateSessionSubnet()` is called to dynamically rename the historical record in the background.
+   - Once the Python engine reports the subnet it resolved (`intrusion_subnets_found`), `updateSessionSubnet()` renames the historical record in the background to that subnet plus the connected Wi-Fi SSID (e.g., `192.168.1.0/24 [Starbucks_WiFi]`).
 2. **Tactical UI Rendering (`src/components/intrusion/ScanHistoryDrawer.tsx`)**:
    - **Zero-Node Dimming**: Sweeps that returned 0 hosts are visually deprioritized (`opacity-50 grayscale`) to draw the operator's eye towards successful reconnaissance data.
    - **Inline Accordions**: Clicking a session fetches the associated `intrusion_hosts` via `getSessionHosts()`. Instead of scrolling to a separate panel, the discovered nodes animate open inline directly beneath the session card using `framer-motion`.
    - **Quick Re-Scan**: A dedicated `RE-SCAN` button strips the SSID context, loads the original scan parameters (e.g., `DEEP` mode), and immediately primes the Sweep Configurator for re-engagement.
-   - **Purge All**: Allows bulk deletion of the `scan_sessions` table for OPSEC clearing.
+   - **Delete one, or PURGE all**: each session has a delete button, and **PURGE** clears every recorded sweep (`deleteAllSessions`). Both ask first in a confirm modal (**DELETE** / **PURGE ALL**), and deleting a sweep removes its hosts, ports and findings with it.
 
 ---
 
@@ -487,22 +505,23 @@ scanner.
    - Users can multi-select any combination of Wardriving Missions and LAN Recon Sweeps using the global archive checklist.
    - The engine iterates through the `reportsArray` and seamlessly constructs a unified document containing all targeted intelligence.
 2. **Interactive Table of Contents**:
-   - For multi-mission exports, the PDF generator dynamically builds a Table of Contents (TOC).
-   - Uses `jspdf` internal link annotations (`doc.link()`) mapped to specific page coordinates, allowing stakeholders to click a TOC entry and jump instantly to the respective mission debrief.
-3. **Executive Summary Branding**:
-   - The cover page is styled using a "Dark Tactical" palette, mapping to the LOCKON (White) and EWAC (Blue/Pink) aesthetics.
-   - A multi-paragraph operational summary details the attack surface, confidentiality protocols, and tactical findings.
+   - Every PDF export reserves page 2 for a Table of Contents (TOC) and fills it once the sections are drawn (`src/lib/report/sections/tableOfContents.ts`).
+   - Uses `jspdf` internal link annotations (`doc.link()`) mapped to specific page coordinates, allowing stakeholders to click a TOC entry and jump to that section.
+3. **Cover and Executive Summary**:
+   - The cover is supplied artwork carrying the title; the identification panel over it (target, report id, prepared by, data source) is real text. If the artwork cannot be read, a plain dark cover with a red rule is drawn instead so the document is still complete.
+   - The **EXECUTIVE SUMMARY** page states what was assessed, the counts by severity, the key critical findings and an actionable remediation matrix.
 4. **Two controls.** The header row is an `EXPORT` menu
-   (`src/components/reports/ExportMenu.tsx`, grouped DOCUMENT / DATA / SPATIAL,
-   plus the retest baseline) and `PURGE`. `PURGE` is outside the menu because it is
+   (`src/components/reports/ExportMenu.tsx`, grouped DOCUMENT (PDF) / DATA (CSV,
+   JSON to clipboard) / SPATIAL (KMZ, GeoJSON; disabled for a LAN sweep), plus the
+   retest baseline under COMPARE AGAINST) and `PURGE`. `PURGE` is outside the menu because it is
    irreversible, and a destructive action one row below "JSON to clipboard" in
    a list of exports is how an engagement gets deleted by someone who meant to
    send it. The menu panel is rendered through a portal: the card it sits in is
    `overflow-hidden`, so an absolutely positioned dropdown is clipped at the
    card edge and how much survives depends on the window height.
 5. **In-App PDF Viewer (Modal Overlay)**:
-   - When a PDF export completes, instead of forcing the user into restrictive OS-level PDF viewer flows (which are often blocked by Tauri's webview sandbox), the application captures the `blob:` URL.
-   - The notification toast becomes fully interactive. Clicking the popup triggers a full-screen `iframe`-based modal, rendering the generated PDF natively within the React interface.
+   - When a PDF export completes, instead of forcing the user into restrictive OS-level PDF viewer flows (which are often blocked by Tauri's webview sandbox), the application keeps a `blob:` URL of the document.
+   - The notification ("PDF WRITTEN … CLICK TO VIEW") is clickable for 8 seconds. Clicking it opens the **PDF REPORT PREVIEW** modal (`PdfPreviewModal.tsx`), which shows the PDF in an `iframe`. If saving to disk failed, the same notification offers the in-app view of the document that was built.
 
 ---
 
@@ -510,15 +529,15 @@ scanner.
 **Objective:** Audit the cryptographic posture of HTTPS services by inspecting certificate metadata, cipher suites, and protocol versions.
 
 ### Flow Sequence
-1. **Trigger (`src/components/intrusion/drawer/TlsInspection.tsx`)**: User clicks **"SSL/TLS SCAN"** on a host with port 443/8443 open.
+1. **Trigger (`src/components/intrusion/drawer/TlsInspection.tsx`)**: User clicks **"TLS / CERTIFICATE INSPECTION"** on a host with any of 443, 465, 636, 993, 995 or 8443 open. The lowest of those open ports is scanned: `{"cmd": "start_deep_ssl_scan", "data": {"target_ip", "port"}}`. A DEEP sweep also runs the same scan on its own (§2, phase 2).
 2. **Backend Execution (`engine/scanner/ssl_check.py`)**:
-   - **Certificate Inspection**: Connects via `ssl.SSLContext` with `CERT_NONE` and reads the server's own (leaf) certificate. Nothing verifies a chain or trusts an issuer.
+   - **Certificate Inspection**: Connects through `audit_tls_context()` (`CERT_NONE`, no hostname check) and reads the server's own (leaf) certificate. Nothing verifies a chain or trusts an issuer.
    - Extracts: Common Name (CN), Subject Alternative Names (SANs), Issuer, Expiry Date, Protocol Version, Cipher Name & Bit Strength.
-   - **Self-Signed Detection**: Compares Issuer CN to Subject CN.
-   - **Weak Cipher Audit (`check_weak_ciphers`)**: Enumerates all server-supported ciphers and flags those containing `RC4`, `DES`, `NULL`, `EXPORT`, or `MD5`, or with < 128-bit key length.
+   - **Self-Signed Detection**: Compares the full Issuer name to the full Subject name.
+   - **Weak Cipher Audit (`check_weak_ciphers`)**: **Not** a full enumeration. Reads the negotiated suite, then offers each weak family on its own (capped at TLS 1.2) to see whether the server accepts it. Flags names containing `RC4`, `DES`, `3DES`, `NULL`, `EXPORT`, `anon`, `MD5` or `RC2`, or a key under 128 bits. A family this OpenSSL build cannot offer is listed in `families_not_tested`, not reported as absent.
    - **Deprecated TLS Probing (`check_deprecated_tls`)**: Attempts handshakes with `TLS 1.0` and `TLS 1.1` to verify if the server accepts them.
    - **HSTS Check (`check_hsts`)**: Inspects the `Strict-Transport-Security` response header.
-3. **Combined Report (`deep_ssl_scan`)**: Aggregates all findings into a unified report with severity-tagged entries.
+3. **Combined Report (`deep_ssl_scan`)**: Aggregates all findings into one report with severity-tagged entries, plus an `inconclusive` list of the checks that could not run (shown as **NOT ESTABLISHED** in the panel). Emitted as `deep_ssl_scan_completed`, or `ssl_scan_error`.
 
 ---
 
@@ -526,23 +545,24 @@ scanner.
 **Objective:** Map the network path to a target host with hop-by-hop latency and TTL analysis.
 
 ### Flow Sequence
-1. **Trigger (`src/components/intrusion/drawer/InspectionActions.tsx`)**: User clicks **"TRACEROUTE"** on a discovered host.
+1. **Trigger (`src/components/intrusion/drawer/InspectionActions.tsx`)**: User clicks **"TRACE ROUTE"** on a discovered host: `{"cmd": "start_traceroute", "data": {"target_ip"}}`. Clicking again while it runs stops it (`stop_traceroute`).
 2. **Backend Execution (`engine/scanner/traceroute.py`)**:
-   - Sends ICMP Echo Requests with incrementing TTL values (1 → 30).
-   - Measures round-trip latency for each hop.
-   - Resolves hostnames via reverse DNS where available.
-3. **Real-time Streaming**: Each hop is emitted as a `traceroute_hop` event, rendered progressively in the UI.
+   - Runs the OS `tracert -d` with at most 30 hops and a 2-second wait per hop (the engine accepts 1–64 hops and 1–10 s).
+   - Reads the round-trip latency of each hop from its output.
+   - Resolves hostnames via reverse DNS where available, within a 3-second budget shared by all hops (`RDNS_BUDGET_SECONDS`).
+3. **Data Return**: Emits `traceroute_started`. The hops are parsed once `tracert` exits, so the `traceroute_hop` events arrive together at the end rather than live, followed by `traceroute_completed` with the hops, an `ok` flag and a path analysis. A failed or timed-out trace emits `traceroute_error` first, and the completion still carries any hops it reached.
 
 ---
 
 ## 22. VLAN DETECTION
-**Objective:** Describe how the subnets a sweep covered are separated. See §4 for what is inferred and what is measured.
+**Objective:** Describe how the subnets a sweep covered are separated. See §2, step 4 for what is inferred and what is measured.
 
 ### Flow Sequence
-1. **Trigger (`src/components/intrusion/SegmentationPanel.tsx`)**: User clicks **"ANALYSE NETWORK SEGMENTATION"** above the host list.
+1. **Trigger (`src/components/intrusion/SegmentationPanel.tsx`)**: User clicks **"ANALYSE NETWORK SEGMENTATION"** above the host list: `{"cmd": "start_vlan_detect", "data": {}}`. The engine uses the subnets of the last sweep.
 2. **Backend Execution (`engine/scanner/vlan_detect.py`)**:
    - Takes the VLAN id from the third octet of each range and the gateway from its first usable address, and labels both as inferred (`vlan_id_basis`, `gateway_basis`).
-   - Measures whether each gateway answers, and whether more than one DHCP server answers a single discover.
+   - Measures whether each gateway answers one ping (a reply must carry a TTL to count).
+   - Findings it can raise: `inter_vlan` (this machine reached another subnet's assumed gateway), `shared_gateway` (two subnets' gateways share a MAC in the ARP cache), `flat_network` (three or more subnets inside one /16), and `rogue_dhcp` (more than one DHCP server answered a single discover). The DHCP part must bind UDP 68; when it cannot, it says it could not run rather than reporting a pass.
    - Sends no 802.1Q tagged frames.
 3. **Data Return**: Emits `vlan_scan_started`, then `vlan_scan_completed`. The result is carried in the report as context; a rogue DHCP server is the one finding.
 
@@ -555,19 +575,20 @@ scanner.
 1. **Engine Auto-Reconnect (`src/lib/ipc.ts`)**:
    - If the Python sidecar crashes or becomes unresponsive, the IPC layer automatically attempts reconnection using exponential backoff, `min(1000 * 2^n, 30000)` ms over at most 10 attempts — 1s, 2s, 4s, 8s, 16s, then capped at 30s.
    - Emits `reconnecting`, `reconnected`, and `reconnect_failed` events to the frontend.
-   - `AppShell.tsx` displays an animated banner during reconnection and a toast on success/failure.
+   - `AppShell.tsx` displays a pulsing banner while the engine is disconnected and a toast on success/failure; the routing of those events lives in `src/lib/engineRouter.ts`.
 2. **Config Persistence (`engineStore.ts`)**:
-   - Uses Zustand's `persist` middleware with `partialize` to save only the `config` object (COM port, baud rate, map style, location method, 3D/heatmap toggles) to `localStorage`.
+   - Uses Zustand's `persist` middleware with `partialize` to save only the `config` object (COM port, baud rate, scan interval, map style, location method, operator name, 3D/heatmap toggles) to `localStorage`.
    - Runtime state (GPS coordinates, connection status) is explicitly excluded from persistence.
 3. **Tactical Confirm Modal (`src/components/common/ConfirmModal.tsx`)**:
    - Replaces all native `window.confirm()` calls with a branded, animated modal supporting `danger`, `warning`, and `info` variants.
    - Uses Framer Motion for spring-based entrance/exit animations with a blurred backdrop.
-4. **Error Boundary (`App.tsx`)**:
+   - `onConfirm` may be async: the modal stays open until it settles, and shows the error if it throws, so a purge that failed does not look like one that worked.
+4. **Error Boundary (`src/components/common/ErrorBoundary.tsx`, wrapped around the routes in `App.tsx`)**:
    - React ErrorBoundary wrapper prevents white-screen crashes by catching component-level errors and displaying a recovery UI.
 5. **Non-Blocking Toast System (`AppShell.tsx`)**:
-   - Engine errors, disconnections, and reconnection events use color-coded toasts (red/amber/green) that auto-dismiss after 3-5 seconds.
+   - Engine errors, disconnections, and reconnection events use color-coded toasts (red for errors, orange for warnings, purple otherwise). Engine toasts last 5 seconds by default, toasts raised elsewhere in the app 4 seconds (6 for errors), and "Engine reconnected" 3 seconds.
 6. **Type-Safe IPC (`src/types/engine.ts`)**:
-   - All 58 engine commands are mapped to the `EngineCommand` union type, ensuring compile-time safety for every IPC call.
+   - All 35 engine commands are mapped to the `EngineCommand` union type, ensuring compile-time safety for every IPC call.
 7. **Report DB Sync (`reportStore.ts` + `reportDB.ts`)**:
    - `clearAll()` action now executes `DELETE FROM intel_reports` before clearing UI state, preventing zombie reports on reload.
 
@@ -588,7 +609,11 @@ scanner.
 | `Ctrl + 2` | Navigate to LAN Audit |
 | `Ctrl + 3` | Navigate to Reports |
 | `Ctrl + 4` | Navigate to Settings |
-| `Escape` | Close active drawer/modal (dispatches `lockon:escape` event) |
+| `Ctrl + ,` | Open Settings |
+| `Ctrl + B` | Collapse or expand the sidebar |
+| `Ctrl + S` | Start or stop the scan (creates a mission if none is active; does nothing while the engine is disconnected) |
+| `F11` | Toggle fullscreen |
+| `Escape` | Dispatches the `lockon:escape` event. `AppShell.tsx` closes the first of: the mission archive, the selected access point, the dashboard focus. |
 
 ---
 

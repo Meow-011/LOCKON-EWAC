@@ -244,5 +244,5 @@ jobs:
       # fails, which is what gates this step. The suite needs no wireless
       # adapter: the one test that reaches into scanner/wifi.py imports a pure
       # string function, and pywifi imports fine on a machine with no radio.
-      - name: Engine suite (33 files)
+      - name: Engine suite (38 files)
         run: python engine/tests/run_all.py

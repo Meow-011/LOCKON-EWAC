@@ -178,7 +178,7 @@ export function RfTuningCard({ updateConfig }: {
             onSelect={updateConfig} tone="text-risk-high" border="border-risk-high" dot="bg-risk-high animate-pulse"
             badge="RECOMMENDED"
           >
-            Searches a grid for the position that best explains every RSSI reading, so it can place a transmitter <span className="text-gray-300">off</span> the surveyed path. Most accurate on every route measured, and the only method that still works from a single straight pass. Reports an error radius in metres, and flags a mirrored candidate when the route cannot rule one out.
+            Searches a grid for the position that best explains every RSSI reading, so it can place a transmitter <span className="text-gray-300">off</span> the surveyed path. Most accurate on most simulated routes, and the only method that still works from a single straight pass. Reports an error radius in metres, and flags a mirrored candidate when the route cannot rule one out.
           </MethodCard>
 
           <details className="mt-3 group" open={config.locationMethod !== 'bayesian_grid'}>

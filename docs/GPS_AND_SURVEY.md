@@ -63,9 +63,9 @@ survey, and it outranks spending more on the module.
 ### Refresh rate
 
 1 Hz is adequate for urban surveying: at 40 km/h you cover about 11 m per
-second, comfortably above the 5 m movement threshold. A 5 Hz or 10 Hz module
-helps at highway speed, where 1 Hz leaves roughly 25 m between consecutive
-points.
+second, above the movement threshold (5 m, or 5 m × HDOP when that is larger;
+see the gates below). A 5 Hz or 10 Hz module helps at highway speed, where 1 Hz
+leaves roughly 25 m between consecutive points.
 
 ### Wait for the fix before scanning
 
@@ -73,6 +73,23 @@ A cold start takes 30–60 seconds, and longer from a cold boot in an unfamiliar
 city. Access points seen before the first valid fix carry no position. The
 status readout shows the live satellite count and HDOP — start when it is
 reporting a fix, not when the app has finished loading.
+
+Each survey starts with no fix. The engine drops the last survey's fix when a
+survey starts, so no position from that survey is used for this one.
+
+### If the receiver stops sending
+
+* **A fix older than 8 seconds is not used.** Access points heard after that
+  are recorded with no position rather than with the last known one. The app
+  says so once ("No GPS fix for … s") and again when the fix comes back.
+* **An unplugged receiver is closed and reopened.** After 3 failed reads in a
+  row the engine closes the port and tries to reopen it about every 2 seconds.
+  Plug the receiver back in and the track resumes, with no need to restart the
+  survey. If the port opens and fails again within 10 seconds, the engine waits
+  before the next try: 2 seconds, then doubling up to 30 seconds.
+* **A port that could not be opened at the start is not retried.** The survey
+  carries on without positions and says why. Fix the port or the cable, then
+  stop and start the survey.
 
 ---
 
@@ -85,9 +102,9 @@ wrong was drawn on the map — see
 | Gate | Threshold | What a failure looks like to you |
 |---|---|---|
 | **Fix validity** | GGA `gps_qual` > 0, RMC `status` = `A` | No position recorded. A receiver with no lock still emits sentences carrying a stale latitude, and those are refused rather than plotted |
-| **Satellite geometry** | HDOP ≤ 5.0 | Access points recorded with **no coordinates**. They are in the scan and cannot be mapped |
-| **Plausibility** | Implied speed ≤ 200 km/h between fixes | A multipath jump is dropped rather than drawn as travel |
-| **Movement** | ≥ `GPS_STEP_M` (5 m) since the last recorded point | Nothing is added to the track while you are stationary |
+| **Satellite geometry** | HDOP ≤ 5.0 | Access points recorded with **no coordinates**. They are in the scan and cannot be mapped. A receiver that sends only RMC reports no HDOP, and its fixes are accepted |
+| **Plausibility** | Implied speed ≤ 200 km/h between fixes | A multipath jump is dropped rather than drawn as travel. After 20 rejected fixes in a row the reference position is taken to be the wrong one and is rebuilt from the current fix |
+| **Movement** | ≥ `GPS_STEP_M` (5 m), or 5 m × HDOP when that is larger, since the last recorded point | Nothing is added to the track while you are stationary. On a poor fix the marker holds still longer |
 
 A receiver that cannot hold HDOP ≤ 5 does not give you *worse* positions. It
 gives you **none**, quietly, and you discover it when the report says the access
@@ -97,11 +114,17 @@ points could not be placed.
 
 ## How to drive so positions can be resolved
 
-### 1. Move at least 25 m past each access point
+### 1. Drive at least 45 m within range of each access point
 
-Below `MIN_ALONG_TRACK_M` no estimator runs at all. `estimateLocation` refuses
-before dispatching to any method and reports the position as unresolved, marking
-where you stood instead of inventing a transmitter location — because solving
+Below `MIN_ALONG_TRACK_M` (25 m) no estimator runs at all. That 25 m is a
+spread, not a distance driven: twice the standard deviation of the sighting
+positions along the route. Sightings spread evenly along a straight stretch
+reach it at about 43 m of travel, so plan on 45 m or more while the access point
+is in range.
+
+Below it, `estimateLocation` refuses before dispatching to any method and
+reports the position as unresolved, marking where you stood instead of inventing
+a transmitter location — because solving
 for a transmitter a hundred metres away from a cluster of sightings ten metres
 across is ill-conditioned, and a few dB of fading moves the answer by tens of
 metres.
@@ -112,8 +135,11 @@ one counted marker per place you stopped rather than pretending otherwise.
 ### 2. Turn a corner — do not drive the same street twice
 
 With every sighting on one straight line the likelihood is symmetric about that
-line, so **which side the transmitter is on cannot be determined**. Measured over
-five noise seeds per route, transmitter 40 m off the road:
+line, so **which side the transmitter is on cannot be determined**. Measured in
+simulation, not in the field: five noise seeds per route, a transmitter 40 m off
+the road, and RSSI drawn from the same path-loss model the estimator inverts.
+Real streets add walls and vehicles the model does not have, so field errors
+will differ from these, by an amount nobody has measured:
 
 | route | median error | wrong side |
 |---|---|---|
@@ -124,17 +150,30 @@ five noise seeds per route, transmitter 40 m off the road:
 | loop around the block | 14 m | 0 of 5 |
 
 **A second pass down the same street is the one thing that reliably makes it
-worse** — it reinforces the symmetry rather than breaking it. One turn takes the
-median error from 31 m to 5 m and removes the ambiguity entirely.
+worse** — it reinforces the symmetry rather than breaking it. In that
+simulation one turn took the median error from 31 m to 5 m and removed the
+ambiguity entirely.
 
 If you can only do one thing differently, do this one.
 
 ### 3. Keep moving, at a steady moderate speed
 
-The scan interval is 1.5 s, about 16 m at 40 km/h — dense enough to catch an
-access point from several positions. Much faster and each radio gets a handful
-of sightings spread too thinly. Stopped, you get many sightings from one place,
-which is the case that cannot be solved at all.
+The scan interval defaults to 3 s. Settings → RF Tuning sets it from 1 to
+10 s, and recommends 2–3 s. Each cycle asks the adapter to scan, waits the
+interval, reads the GPS and the results, then pauses half a second, so at the
+default a cycle takes about 3.5 s, roughly 40 m at 40 km/h. Much faster and
+each radio gets a handful of sightings spread too thinly. Stopped, you get many
+sightings from one place, which is the case that cannot be solved at all.
+
+A reading is placed where it was heard, not where the car was when the cycle
+ended. Windows' WLAN API stamps each reading with when it received the beacon,
+and the engine places it on the track at that moment: between the two fixes
+either side when they are at most 3 s apart, or at a single fix within 1.5 s of
+it. A reading with no fix that close gets no position. A reading the adapter
+has not heard again since the last cycle is skipped rather than published a
+second time at the new position. When there is no receive time (the WLAN API
+did not answer and `netsh` was used, or neither did), the cycle's own fix is
+used.
 
 ### 4. Watch HDOP, not the satellite count
 

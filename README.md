@@ -51,10 +51,10 @@ against a simulated survey.
 - **Real-time AP Discovery:** Passive 802.11 Access Point scanning with instantaneous vulnerability assessments (OPEN / WEP / WPA downgrades / WPA3 identification) and 5 GHz / 6 GHz spectrum awareness.
 - **Driver-accurate security fields (Windows):** authentication string, pairwise cipher, 802.11 generation and **associated-station counts** come from `netsh wlan show networks mode=bssid`, because PyWiFi's Windows backend reports cipher as `NONE` for every network and calls a WPA3-Personal AP "WPA2". `cipher` and `auth_type` had been declared in the schema and the types all along and were never once populated; WPA3 networks were being understated as WPA2 in the report and fed to the rogue-AP scorer as such. Station counts are a client census with no monitor mode. Localized `netsh` output yields nothing rather than a half-filled record — gaps scattered through a scan look like findings.
 - **Expanded scan feed:** the compact card beside the map is for glancing at while driving; expanded, it becomes a table carrying signal trend, cipher and authentication, band/channel/radio, client count, estimated distance, first/last seen, and **the reasons behind a risk verdict** rather than an orange chip. Only the access point this machine is associated with carries an address — a beacon is layer 2 and has no IP, so every other row says so instead of showing a blank that reads like missing data.
-- **WPS Detection:** Automatic extraction of WPS lock state and version directly from 802.11 beacon tags.
+- **WPS Detection:** a 12-second capture, started with **Scan WPS** in the top bar, that reads WPS state, lock and version from 802.11 beacon tags. It needs a monitor-mode adapter; without one the scan reports inconclusive rather than "no WPS found".
 - **Tactical Map Replay:** MapLibre-GL integration that tracks NMEA GPS signals and visualizes network density overlays along your driving route.
 - **AP Location Estimators** (`src/lib/localization.ts`, regression-tested against simulated ground truth — see *Localization Accuracy* below):
-  - **Likelihood Grid** *(default)* — grid search for the position that best explains every reading, so it can place a transmitter **off** the surveyed path. Most accurate of the three on every route measured, and the only one that still works from a single straight pass. Reports an error radius in metres and flags a mirrored candidate when the route cannot rule one out.
+  - **Likelihood Grid** *(default)* — grid search for the position that best explains every reading, so it can place a transmitter **off** the surveyed path. Most accurate of the three on most simulated routes, and the only one that still works from a single straight pass. Reports an error radius in metres and flags a mirrored candidate when the route cannot rule one out.
   - **Track Position** — signal-weighted average of the sighting positions. A convex combination of points you drove through, so it **cannot leave the path that was driven**. Fast; a sanity baseline, not a transmitter fix.
   - **Multilateration** — least-squares fit of modelled ranges, solved to convergence. Can leave the path, but needs more sightings and a route with real shape before it beats the grid.
   - **None of the three runs without a baseline.** Below `MIN_ALONG_TRACK_M` (25 m of travel) `estimateLocation` refuses *before* dispatching to any method and returns a position marked unresolved, because no search can recover a position the geometry does not contain. Until v1.0.0 the estimators ran anyway, and the result was not merely imprecise but unstable — a few dB of fading moved it tens of metres, so access points visibly crawled around the map. A stationary survey now groups them into one counted marker per place the operator stood, and says to drive past them. **SPREAD** (beside MAP FILTER) fans each group out into dashed dots, one per radio, on rings measured in screen pixels rather than metres — so each can be clicked for its details without the ring being read as positions.
@@ -64,9 +64,9 @@ against a simulated survey.
   - **Fix validity** — GGA's `gps_qual` and RMC's `status` are read, which nothing did until v1.0.0. A receiver with no fix still emits sentences and still fills in a latitude, and one that *loses* lock keeps emitting them and overwriting the last good position. That is where a parked vehicle got both a moving track and a heading.
   - **HDOP Filter** — Rejects readings with poor satellite geometry (HDOP > 5.0).
   - **Speed Outlier Detection** — Haversine-based filter rejecting GPS jumps exceeding 200 km/h.
-  - **Movement threshold** — a fix joins the track only once it is `GPS_STEP_M` (5 m) from the last one. Not cosmetic: the track **is** the baseline the estimators trilaterate from, so recording stationary scatter as travel hands them a survey geometry that does not exist.
-- **OUI Vendor Identification:** Built-in Scapy `manufdb` integration providing offline lookup for over 35,000+ IEEE MAC manufacturer assignments. Capable of detecting Randomized (Locally Administered) MAC addresses.
-- **Sonar Audio System:** Configurable synthetic audio telemetry (Web Audio API) delivering sonar pings to alert operators of nearby targets without requiring line of sight to the dashboard.
+  - **Movement threshold** — a fix joins the track only once it is `GPS_STEP_M` (5 m) from the last one, or HDOP × 5 m when the fix reports a poorer HDOP, so a receiver standing still under a weak fix does not draw its scatter as travel (`gpsStepFloorM`). Not cosmetic: the track **is** the baseline the estimators trilaterate from, so recording stationary scatter as travel hands them a survey geometry that does not exist.
+- **OUI Vendor Identification:** Built-in Scapy `manufdb` integration providing offline lookup for over 50,000 MAC manufacturer prefixes. Capable of detecting Randomized (Locally Administered) MAC addresses.
+- **Sonar Audio:** a short Web Audio ping when a new access point is heard, and a harsher one when it is high risk, so the operator does not have to watch the screen while driving.
 - **Rogue AP / Evil Twin Scoring:** each access point is scored against the others broadcasting its SSID on seven weighted indicators (an open clone of a secured SSID, a vendor mismatch, an encryption downgrade, and others), and the reasons reach the report. WPA2/WPA3 transition mode is recognised as legitimate. Described under "Rogue AP / Evil Twin Detection" below.
 
 <img src="img/for-readme/Wardriving%20Module.jpg" alt="Wardriving Module" width="100%">
@@ -74,20 +74,20 @@ against a simulated survey.
 ---
 
 ### LAN Audit Module
-- **CONNECT & AUDIT:** join the network an access point belongs to straight from the target drawer, instead of leaving the app for Windows. OPEN, WPA2-Personal and WPA3-Personal; Enterprise (802.1X), WEP and hidden networks are refused with the reason. It adds a temporary `LOCKON-AUDIT-` profile set to connect manually, hands the passphrase to Windows once through a file deleted immediately (never logged, echoed or stored by the app), and **reports which radio Windows actually joined** — it joins by SSID, so with several access points on one network it may pick another, which for a suspected evil twin is the whole question. The LAN AUDIT page lists any temporary profile left in Windows with a FORGET button; Windows then rejoins its usual network.
+- **CONNECT & AUDIT:** join the network an access point belongs to straight from the target drawer, instead of leaving the app for Windows. OPEN, WPA2-Personal and WPA3-Personal; Enterprise (802.1X), WEP, WPA1 and hidden networks are refused with the reason. It adds a temporary `LOCKON-AUDIT-` profile set to connect manually, hands the passphrase to Windows once through a file deleted immediately (never logged, echoed or stored by the app), and **reports which radio Windows actually joined** — it joins by SSID, so with several access points on one network it may pick another, which for a suspected evil twin is the whole question. The LAN AUDIT page lists any temporary profile left in Windows with a FORGET button; Windows then rejoins its usual network.
 - **Multi-Subnet Auto Discovery:** Automatically detects all active network interfaces (Wi-Fi, VMware, Hyper-V, Mobile Hotspot) and parallelizes scans across all subnets simultaneously.
 - **ARP-Based Host Validation:** Pre-filters alive hosts via ARP cache before port scanning - eliminates false positives from NAT/ICS ghost responses.
-- **Smart Port Scanning:** three modes — `QUICK` (9 ports), `DEEP` (36 TCP + 7 UDP, plus SSL analysis, and an SNMP read with each of six common community strings — `public`, `private`, `community`, `snmp`, `monitor`, `admin` — which a monitored device may log as failed authentications), `STEALTH` (shuffled order, one port at a time, randomized gaps — useful for checking whether your own IDS notices a slow, spread-out sweep). Every probe goes through a shared pool capped at 128 concurrent sockets. The sweep reports how much of the range it actually probed: the ARP pre-filter can reduce a /24 to a handful of addresses, and `intrusion_scope` states `addresses_in_range` against `addresses_probed` so a narrow sweep is never read as a clean result.
+- **Smart Port Scanning:** three modes — `QUICK` (9 ports), `DEEP` (36 TCP + 7 UDP, plus SSL analysis, and an SNMP read with each of six common community strings — `public`, `private`, `community`, `snmp`, `monitor`, `admin` — which a monitored device may log as failed authentications), `STEALTH` (shuffled order, one port at a time, randomized gaps — useful for checking whether your own IDS notices a slow, spread-out sweep). Every QUICK and DEEP probe goes through a shared pool capped at 128 concurrent sockets. The sweep reports how much of the range it actually probed: the ARP pre-filter can reduce a /24 to a handful of addresses, and `intrusion_scope` states `addresses_in_range` against `addresses_probed` so a narrow sweep is never read as a clean result.
 - **TTL-Based OS Fingerprinting:** Analyzes ICMP TTL values to classify hosts as Windows / Linux / Router without admin privileges.
 - **Web Title Grabbing:** Extracts HTML `<title>` from HTTP/HTTPS services for intelligent device identification (routers, NVRs, IoT gear).
 - **MAC Address & Hardware Vendor Resolution:** Retrieves MAC via `ipconfig /all` (local NICs) and ARP cache (remote hosts), with Locally-Administered bit stripping for accurate OUI vendor lookup.
 - **Scan History Diff Detection:** Compares current vs. previous scan results to detect newly appeared and disappeared devices in real-time.
-- **Context-Aware Vulnerability Matrix:** Port-to-CVE mapping that factors in OS version and service banner - only flags EternalBlue on legacy Windows 7, and BlueKeep only as suspected on Windows 7 / Server 2008 R2 and earlier — a patched host or one enforcing NLA is not affected, and that cannot be told from outside.
+- **Context-Aware Vulnerability Matrix:** Port-to-CVE mapping that factors in OS version and service banner. EternalBlue (445) and BlueKeep (3389) are flagged only as suspected, and only when a DEEP sweep reads a Windows version of 7 / Server 2008 R2 or earlier from the host's SMB service — a patched host, or for BlueKeep one enforcing NLA, is not affected, and that cannot be told from outside.
 - **Offline CVE Intelligence Engine:** A localized, high-speed vulnerability lookup engine that maps raw service banners (e.g., Apache 2.4.49, vsftpd 2.3.4) against a curated matrix of high-impact Common Vulnerabilities and Exposures (CVEs) without requiring internet access.
 - **Intelligent Risk Scoring:** Dynamically styles UI elements (IP colors, port badges) based on the calculated threat level from the CVE database rather than generic open ports.
 - **VPN/Overlay Filtering:** Automatically excludes Tailscale (CGNAT 100.64+), WSL/Docker (172.31.x) subnets from auto-discovery to reduce scan noise.
 - **Default credential check (opt-in):** a DEEP sweep can try a short list of factory logins (admin/admin, root/root …) on SSH, FTP and HTTP Basic auth. Off by default and switched on per sweep, because these are real login attempts that appear in device logs. An accepted login is reported per service, by account name, as demonstrated access.
-- **Web Exposure Check:** about forty files a web server should never hand out — `.env`, `.git/config`, database dumps, private keys, Spring Boot actuator endpoints, `phpinfo()` — each proven from the body it returned, never from a status code. A server that answers 200 for every URL is detected and discounted; secret values are never copied into a finding.
+- **Web Exposure Check:** about forty-five files a web server should never hand out — `.env`, `.git/config`, database dumps, private keys, Spring Boot actuator endpoints, `phpinfo()` — each proven from the body it returned, never from a status code. A server that answers 200 for every URL is detected and discounted; secret values are never copied into a finding.
 - **SSL/TLS Deep Scan:** inspection of the server's own certificate (the chain is not validated) covering expiry, self-signed detection, weak cipher audit, deprecated TLS 1.0/1.1 probing, and HSTS verification.
 - **Visual Traceroute:** hop-by-hop path to a host via the platform's `tracert`, with per-hop latency, reverse DNS, and an analysis pass that flags a NAT boundary, a run of filtered hops, a latency spike, and whether the target answered at all. It carries into the report as a *Network Path Context* section rather than as findings — a NAT boundary describes the route, not a weakness in it. There is no TTL readout and no geolocation; both were claimed here and neither exists.
 - **Segmentation check:** for each subnet the sweep covered, whether its gateway answers and whether two DHCP servers answer one request. The VLAN id is inferred from the address range and says so; no tagged frames are sent.
@@ -98,10 +98,11 @@ against a simulated survey.
 - **Exports are one grouped menu.** PDF, CSV, JSON, KMZ and GeoJSON live under a single `EXPORT` menu grouped by what the reader of the file will do with it. The map export is a KMZ rather than a KML because the two placemark icons travel inside it: as hrefs they were fetched from Google over plain HTTP, which meant a cleartext request leaving the client's machine at the moment they opened the assessment. `PURGE` sits outside the menu, behind a divider, because it is irreversible. Spatial exports are disabled with the reason shown for a LAN sweep, which has no coordinates in it, rather than accepting the click and answering with a toast.
 - **Persistent Asset Database:** Native SQLite persistence layer (`ewac.db`) for all intel reports, findings, and host discovery state. Prevents `QuotaExceededError` from local storage limitations and ensures enterprise-scale data integrity.
 - **Gaussian Process Regression (GPR) Smoothing:** An optional `scikit-learn` post-processing pass over an archived mission. It fits a smooth surface through the RSSI values that were *measured* and returns its peak, which suppresses the noise spikes that make a raw peak-RSSI position jump around. **It is a de-noised "where was the signal strongest", not a transmitter fix** — every measurement comes from wherever the operator drove, so the fitted surface only exists over that path and its maximum can only lie on or near it. It reports an error radius in metres, and is reported alongside the position estimate rather than saved over it. See *Localization Accuracy*.
-- **Comprehensive Intelligence Reports:** Select multiple missions across both Wardriving and LAN Recon to aggregate them into a single, massive PDF deliverable, complete with an **Interactive Clickable Table of Contents**.
+- **Comprehensive Intelligence Reports:** Select multiple archives across both wardriving surveys and LAN audits to combine them into a single PDF, complete with an **Interactive Clickable Table of Contents**.
+- **Archive import:** IMPORT on the INTEL ARCHIVE page loads an archive from a JSON file. It is marked as imported on screen ("IMPORTED — NOT THIS RIG") and in the PDF, because this installation cannot vouch for where it came from.
 - **In-App PDF Viewer:** Exported PDF reports can be previewed immediately within the app via a full-screen modal overlay, providing seamless intelligence review without relying on external PDF viewers.
 - **Dynamic Network Context:** Automatically captures and appends Wi-Fi SSID context to subnet archives in the background, making historical analysis significantly easier.
-- **Tactical Intelligence Archive (Scan History):** A fully-featured archive UI with inline accordion details, session filtering, Quick Re-Scan actions, and visual dimming of empty sweeps to prioritize high-value targets.
+- **Scan History (LAN AUDIT):** a drawer listing every recorded sweep, with inline details, a filter, a RE-SCAN button that reopens the sweep setup on that subnet and mode, and empty sweeps dimmed.
 - **Mission Debriefing:** Structured report generation with risk scoring, remediation guidance, and a PREPARED BY line taken from Settings → Report.
 - **Offline-First Privacy:** All recon data, GPS logs, and network footprints are stored strictly on the local SQLite database, and nothing about a survey or an audit is sent anywhere — no telemetry, no account. Two things do reach the internet, and both can be avoided: the online map loads its tiles from CARTO, Esri and Amazon S3, which see the area being viewed (install an offline basemap and it needs none), and a CVE refresh asks the NVD, only when the operator presses the button.
 
@@ -123,7 +124,7 @@ The output of this tool is a report someone acts on, so the data behind it has t
 - **Simulator runs are flagged.** `is_simulated` is recorded on missions, access points, scan logs, sessions and reports. The PDF marks it on the cover, in the executive summary, in the targets list and in every page footer, and a mixed export names which operations were which. On screen, the top bar reads SIMULATED SURVEY while one runs, and SIMULATION ON while the override is set.
 - **No fabricated measurements.** The dashboard's satellite count and every position, coverage and signal figure are read from real sources. Where a value is unavailable the UI shows a dash instead of a placeholder.
 - **No secrets in a finding.** The web exposure check reports that an `.env` is readable by naming its keys, never its values; an accepted default login is reported by account name and service.
-- **The exported report carries its own digest.** The PDF's SHA-256 is computed at export, stored on the report row with who exported it and when, and printed in the document.
+- **The exported report carries a digest.** A digest cannot appear inside the bytes it measures, so there are two. Every page of the PDF prints the first 16 characters of the SHA-256 of the document as built, before that stamp was added. The SHA-256 of the file as saved is stored on the report row with who exported it and when.
 
 ---
 
@@ -223,7 +224,7 @@ what it says.
 
 #### Route geometry decides what is possible
 
-With every sighting on one straight line the likelihood is symmetric about that line, so **which side the transmitter is on cannot be determined**. Measured over five noise seeds per route:
+With every sighting on one straight line the likelihood is symmetric about that line, so **which side the transmitter is on cannot be determined**. Measured in simulation, not in the field, over five noise seeds per route:
 
 | route | median error | wrong side |
 |---|---|---|
@@ -247,7 +248,7 @@ Same harness, median absolute error over five noise seeds:
 | one turn (L-shape) | **15 m** | 23 m | 43 m | 43 m |
 | loop around the block | **16 m** | 19 m | 20 m | 64 m |
 
-The grid wins or ties on every route, which is why it is the default. It used
+The grid is best on four of the five routes and a metre behind on the fifth, which is why it is the default. It used
 not to be: a fresh install defaulted to Track Position — the method whose own
 description says it cannot leave the surveyed path and is "a sanity baseline,
 not a transmitter fix" — so an operator who never opened Settings got exactly
@@ -270,8 +271,10 @@ not enough for anything.
 The two are deliberately separate. A dead-straight 165 m drive has zero
 cross-track spread and plenty of baseline: it is mirror-ambiguous, not
 stationary, and telling that operator to "drive past the access point" when they
-just did would be worse than silence. Settings shows three states —
-**STATIONARY**, **STILL A LINE**, **SHAPED** — and says which applies.
+just did would be worse than silence. The live preview in Settings → RF Tuning
+reads the geometry as *stationary*, *straight — side unknown* or *shaped*, and
+during a survey the map shows STATIONARY or how many access points could be on
+either side.
 
 #### And below the baseline, nothing is estimated at all
 
@@ -416,7 +419,7 @@ the full dependency inventory are in
 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
 
 This is not a preference, it is what the build requires. The engine imports
-**scapy** in 9 places and PyInstaller bundles it into the `ewac-engine`
+**scapy** in four modules and PyInstaller bundles it into the `ewac-engine`
 executable that ships with the installer. scapy is `GPL-2.0-only` — version 2
 with no "or later" clause — so the distributed binary is a combined work that
 must carry GPLv2, and GPLv3 is not available to upgrade to. Licensing the source
@@ -426,7 +429,9 @@ made the project state one thing while shipping another.
 v1's one recorded tension — `requests`, Apache-2.0, which the FSF considers
 incompatible with GPLv2 — went with the brute-force module that used it, and the
 bundled wordlists whose redistribution terms were unestablished are no longer
-shipped.
+shipped. The same question is still open for two packages the engine bundles
+through paramiko, bcrypt and PyNaCl, which are also Apache-2.0; the notices file
+lists them.
 
 This is not legal advice. Before distributing publicly, have the combination
 reviewed by someone qualified.

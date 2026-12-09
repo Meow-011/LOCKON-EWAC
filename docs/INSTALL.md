@@ -31,7 +31,7 @@ no account.
   beside the engine, and an elevated app would then run it with administrator
   rights. Under `%ProgramFiles%`, the all-users default, only an administrator
   can change those files.
-- **SmartScreen will warn you.** The installer is not signed yet, so you will
+- **SmartScreen will warn you.** The installer is not signed, so you will
   need **More info → Run anyway**. See [the note below](#known-gap-the-installer-is-not-signed);
   the fix is a certificate, not something an installer should talk you past.
 - **Uninstalling keeps your surveys** and asks before removing them. See
@@ -193,7 +193,7 @@ relies on is still doing its work.
 Disk is not the resource you are short of while sitting in a car waiting for a
 scan to start. About 27 MB of that 205 MB is not even reachable: PyInstaller's
 scikit-learn hook pulls in `matplotlib` (13.9 MB) and `PIL` (12.8 MB) as optional
-plotting dependencies, the spec excludes nothing, and the engine imports neither —
+plotting dependencies, the spec excludes only Tcl/Tk, and the engine imports neither —
 `import sklearn` and `import sklearn.gaussian_process` both leave them out of
 `sys.modules`. They cost download and disk and never memory.
 
@@ -236,10 +236,11 @@ npm run tauri dev
 
 **Prerequisites:**
 
-- Node.js 22.13 or later (24 also works; CI and releases use 22). That is a
-  floor, not a preference: Vite 8 needs 20.19+, vitest 5 and jsdom need 22.12+
-  or 22.13+, and `npm run test:db` uses `node:sqlite`, which needs no flag only
-  from 22.13. `package.json` states it under `engines`.
+- Node.js 22.13 or later on the 22 line, 24, or 26 and later (CI and releases
+  use 22). 23 and 25 are outside the range. That is a floor, not a preference:
+  Vite 8 needs 20.19+, vitest 5 and jsdom need 22.12+ or 22.13+, and
+  `npm run test:db` uses `node:sqlite`, which needs no flag only from 22.13.
+  `package.json` states the range under `engines`.
 - Rust & Cargo, stable (release builds pin the version in `release.yml`)
 - Python 3.12 or later (CI and releases use 3.13). The lock file is the floor:
   it pins numpy 2.5.5 and scipy 1.18.1, which require Python 3.12.
@@ -431,6 +432,8 @@ this project used to let it, but those are not equivalent and are switched off
   running copy.
 
 ```bash
+# The sidecar first (step 2 above): the installer takes the engine from
+# src-tauri\binaries\ewac-engine\, where PyInstaller writes it.
 npm run tauri build
 npm run check:sidecar     # do not skip this; see below
 # Inno Setup 7. A machine-wide install puts ISCC.exe under Program Files,
@@ -445,7 +448,8 @@ Release build → Run workflow**, or push a tag such as `v2.0.0`. It leaves
 `lockon-ewac-setup.exe` and its SHA-256 as a workflow artifact and publishes
 nothing; attaching them to a release is a separate, deliberate step. Attach the
 artifact of the **tag** run: only that run checks that the tag names the version
-in all six version files, and it runs the test suites first.
+all eight version files state. Every run, by hand or by tag, runs the type check
+and the unit, component, engine and host test suites before it builds anything.
 
 ### Why `check:sidecar` is in that sequence
 
@@ -569,6 +573,9 @@ copy, copy `ewac.db` somewhere else before answering; the prompt waits, and says
 fixed: it is a separate directory from the database's (local rather than roaming
 app data), and its tile cache shows where the surveys were done.
 
+A silent uninstall (`/SILENT` or `/VERYSILENT`) does not ask, and keeps all of
+it.
+
 Note those paths resolve for whoever runs the uninstaller. On a per-machine
 install removed by a different account, that account's data is what the prompt
 would delete — which is why it asks rather than assuming.
@@ -602,5 +609,5 @@ continue to see a warning. EV establishes reputation immediately.
 
 ## Supported hardware
 
-- **GPS Modules:** Fully compatible with **NMEA 0183** serial GPS trackers (e.g., U-blox 7/8/9 USB dongles). Configurable COM port and baud rate. Supports **GPGGA** (fix quality, satellites, HDOP, altitude) and **GPRMC** (speed, heading) sentences.
+- **GPS Modules:** Fully compatible with **NMEA 0183** serial GPS trackers (e.g., U-blox 7/8/9 USB dongles). Configurable COM port and baud rate. Supports **GGA** (fix quality, satellites, HDOP, altitude) and **RMC** (speed, heading) sentences, with the GPS-only `$GP` or the multi-constellation `$GN` talker ID.
 - **Wi-Fi Adapters:** Supports standard Windows native wireless cards for the survey and the LAN audit. A monitor-mode adapter (e.g., Alfa AWUS036ACH) is needed only for the WPS scan.

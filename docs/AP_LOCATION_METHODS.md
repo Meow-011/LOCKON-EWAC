@@ -11,10 +11,21 @@ Estimating the physical location of an AP from a moving vehicle is a complex mat
 
 This document serves as an encyclopedia of the various geolocation algorithms developed and tested during the creation of **LOCKON EWAC**, detailing their mathematical theories, strengths, and weaknesses.
 
+> **Every accuracy figure in this document comes from simulation.** Errors in
+> metres, how often a stated radius covered the truth, wrong-side counts: all of
+> them were measured against a transmitter at a known position in a simulated
+> drive, with RSSI drawn from the same log-distance model the estimators invert,
+> plus Gaussian shadowing (`tests/localization.test.mjs`, and
+> `engine/tests/test_gpr.py` for GPR). None has been checked against real access
+> points at surveyed positions. Walls, vehicles, antenna patterns and real
+> transmit powers are not in the model, so field accuracy will differ from these
+> figures, by an amount nobody has measured. Read them as a comparison between
+> methods, not as the accuracy of a real survey.
+
 ---
 
 ## 1. The "Highest RSSI" Method (The Naive Approach)
-**Status:** Active as the fallback only — used when there are too few sightings for anything better, and the estimate says so
+**Status:** Kept in the code, not used for any position the app reports. Nothing in Settings selects it. Fewer than three sightings always falls below the baseline gate, so `estimateLocation` reports those as unresolved (§4d) before any estimator runs. The grid's and multilateration's own peak fallbacks are reached only when those estimators are called directly. It stays as the baseline every other method has to beat (§4b)
 
 The simplest method used by many early wardriving tools (like older versions of WiGLE/Kismet clients). 
 It simply records every signal ping, and whatever GPS coordinate had the strongest RSSI (e.g., `-45 dBm`), it assumes the AP is standing exactly at that GPS coordinate.
@@ -27,7 +38,7 @@ if current_rssi > highest_recorded_rssi:
 
 ### The Flaw:
 - **The "Drive-By" Error:** APs are almost never in the middle of the street. If you drive past a house, the strongest signal is on the road directly in front of the house. This method will ALWAYS place the AP in the middle of the road, never inside the building where it actually belongs.
-- **It used to understate its own error threefold.** LOCKON keeps this method as the fallback when there are too few sightings for anything better, and it reported the modelled distance to the AP *as* its error radius: 14 m of claimed uncertainty against 42 m of measured error, printed in the report as if it were a confidence bound. A distance derived from one reading carries the shadowing spread of that reading, so the radius is now multiplied by `SINGLE_READING_DISTANCE_FACTOR_95 = 10^(2*sigma / (10*n))` — about 3.0x at 6 dB and an exponent of 2.5. Derived from the model rather than written down, so it follows if either changes. Measured agreement after the fix: 42/44, 64/69 and 39/36 m.
+- **It used to understate its own error threefold.** It reported the modelled distance to the AP *as* its error radius: 14 m of claimed uncertainty against 42 m of measured error, printed in the report as if it were a confidence bound. A distance derived from one reading carries the shadowing spread of that reading, so the radius is now multiplied by `SINGLE_READING_DISTANCE_FACTOR_95 = 10^(2*sigma / (10*n))` — about 3.0x at 6 dB and an exponent of 2.5. Derived from the model rather than written down, so it follows if either changes. Agreement after the fix, measured in simulation: 42/44, 64/69 and 39/36 m.
 
 ---
 
@@ -56,7 +67,7 @@ The weight is **inverse modelled distance** — `W = 1 / max(1, rssiToDistanceM(
 ### Strengths & Weaknesses:
 - ✅ **Ultra-Fast:** Extremely lightweight (~0.02 ms per AP). Perfect for real-time MapGL rendering.
 - ✅ **Stable:** Doesn't jump around erratically.
-- ❌ **It cannot leave the path you drove. This is not a flaw to be tuned out — it is what the operation is.** A weighted average is a *convex combination* of the sighting positions, so the result is always inside their hull. If every sighting is on one road, the answer is on that road. Measured off-track displacement with the AP 40 m from the road: **0.0 m in every trial**.
+- ❌ **It cannot leave the path you drove. This is not a flaw to be tuned out — it is what the operation is.** A weighted average is a *convex combination* of the sighting positions, so the result is always inside their hull. If every sighting is on one road, the answer is on that road. Off-track displacement with the AP 40 m from the road, measured in simulation: **0.0 m in every trial**.
 - ❌ **The original weighting made it worse.** `W = 10^(RSSI/10)` puts a 10,000:1 ratio between a −40 and a −80 dBm reading, so the single strongest sample swamped everything and the result was peak RSSI under another name. The app now weights by inverse modelled distance, which keeps the other samples in play.
 - 🚧 **None of this runs without a baseline.** Below `MIN_ALONG_TRACK_M` the gate in `estimateLocation` returns an unresolved position before any estimator is reached — see §4d. This is not a limitation of this method; it applies to all three equally, because no search can recover a position the geometry does not contain.
 - 🎯 **Use it as** a fast sanity baseline, and read the Likelihood Grid when you need a position off the surveyed track.
@@ -112,7 +123,7 @@ A statistical approach that divides the map into a grid and calculates, for each
 6. Refine around the winner for sub-cell resolution, then derive the error radius from the shape of the likelihood surface.
 
 ### Strengths & Weaknesses:
-- ✅ **Most accurate of the three** on every route measured (see the comparison below), and the only one that still produces a useful answer from a single straight pass.
+- ✅ **Best overall of the three in simulation** (see the comparison below): best on a straight pass, the same street twice and a loop, and within 3 m of the best where the route has a turn or a parallel street. The only one that still produces a useful answer from a single straight pass.
 - ✅ **Can place a transmitter off the surveyed path** — it searches positions, it does not average the ones you drove through.
 - ✅ **Reports its own uncertainty:** an error radius in metres, plus a mirrored candidate when the route geometry cannot rule one out.
 - ❌ **The most expensive of the three.** Cost is grid cells x sightings, so the sighting set is capped at `GRID_SEARCH_MAX_POINTS = 40` chosen by `selectDiverse` — which keeps the geometry and the full signal range rather than just the strongest readings. Live scanning is bounded by a per-second budget; archive post-processing runs uncapped and yields to the event loop.
@@ -123,9 +134,9 @@ A statistical approach that divides the map into a grid and calculates, for each
 
 ## 4b. What the three selectable methods actually score
 
-Measured, not estimated. A simulated transmitter 40 m off the road, 6 dB
-log-normal shadowing, 40 noise seeds per route, median absolute error in
-metres. Reproduce with the harness in `tests/localization.test.mjs`.
+Measured in simulation, not in the field. A simulated transmitter 40 m off the
+road, 6 dB log-normal shadowing, 40 noise seeds per route, median absolute
+error in metres. Reproduce with the harness in `tests/localization.test.mjs`.
 
 | Route driven | Likelihood Grid | Multilateration | Track Position | Peak RSSI |
 |---|---|---|---|---|
@@ -156,10 +167,14 @@ the honest outcome, not a defect — see §4c.
 
 Reading it:
 
-- **The grid wins or ties everywhere**, and is the only method that still works
-  from a single straight pass. That is why it is the default.
-- **Multilateration only beats it where the route has real shape.** It needs
-  more sightings than the others and a geometry that constrains the ranges.
+- **The grid is best on three of the five routes and within 3 m of the best on
+  the other two.** It is the only method that still works from a single
+  straight pass. That is why it is the default.
+- **Multilateration beats it where the route has real shape**: by about 3 m
+  with one turn and 1 m on two parallel streets, where Track Position is 2 m
+  better than the grid too. Multilateration needs more sightings than the
+  others and a geometry that constrains the ranges, and without that it is no
+  better than peak RSSI.
 - **Track Position is a convex combination of the sighting positions**, so it
   cannot leave the path. On a straight pass its error is essentially the
   distance from the road to the transmitter — it is measuring the road, not the
@@ -173,7 +188,7 @@ Reading it:
 ## 4b-ii. Is the stated radius worth anything?
 
 An error radius is only useful if it discriminates a good fix from a poor one.
-Measured over ten seeds per route — median ratio of stated radius to true error,
+Measured in simulation over ten seeds per route — median ratio of stated radius to true error,
 and how often the radius actually covered the error:
 
 | route | Likelihood Grid | Multilateration |
@@ -241,8 +256,9 @@ so 2 sigma covers **86.5%**, not 95%. `RADIUS_95_SIGMA = sqrt(-2 ln 0.05)` =
 
 **What is deliberately not "fixed":** the peak-RSSI fallback covers only about
 5 runs in 10 when measured against sixty sightings. That measurement exercises a
-path the app never takes — the fallback is reachable only when there are fewer
-than three sightings, where the bias is negligible. The bias is real, though:
+path the app never takes: `estimateLocation` does not reach the peak estimator
+at all, because fewer than three sightings is reported unresolved (§4d), and the
+unresolved estimate carries its own correction. The bias is real, though:
 the *strongest* of N noisy readings is the luckiest one, so its implied distance
 is short by roughly `sqrt(2 ln N)` sigma. Inflating the constant to satisfy a
 benchmark of a path that does not run would make the real path wildly
@@ -263,8 +279,8 @@ survey has no way to tell which one it is looking at.
 The consequence is not a wider answer, it is a **moved** one. Every modelled
 distance scales by `10^(D / 10n)` for a power error of `D` dB, so at `n = 2.5`
 a 6 dB error scales every range by 1.74x, and the fit slides the transmitter
-toward or away from the road to absorb it. Measured on the L-shaped route, 200
-trials per row:
+toward or away from the road to absorb it. Measured in simulation on the
+L-shaped route, 200 trials per row:
 
 | real power vs assumed | median error | stated radius covered the truth |
 |---|---|---|
@@ -370,8 +386,16 @@ The two conditions are deliberately **not** merged. `insufficientBaseline` is
 the along-track test alone: a dead-straight 165 m drive has zero cross-track
 spread and plenty of baseline. It is mirror-ambiguous, not stationary, and
 telling that operator to "drive past the access point" when they just did would
-be worse than saying nothing. The Settings panel therefore has three states —
-**STATIONARY**, **STILL A LINE**, and **SHAPED** — and names which one applies.
+be worse than saying nothing. The survey map therefore tells them apart while a
+survey runs, from the last minute or so of track (`src/lib/routeAdvice.ts`): it
+shows **STATIONARY** when that stretch has no baseline, and **n/m EITHER SIDE**
+with a turn or a parallel street as the advice when positions are
+mirror-ambiguous. It shows nothing when there is nothing to do.
+
+Both spans are spreads, not distances driven: twice the standard deviation of
+the sighting positions along and across the dominant axis. Sightings spread
+evenly along a straight stretch reach the 25 m along-track span at about 43 m of
+travel.
 
 ---
 
@@ -424,7 +448,7 @@ that is tighter than one sample by roughly `sqrt(2 ln n)`. The result covered
 100% of the time at a median radius **4.2x** the error it was covering — a
 circle 1.4 km across for a transmitter 279 m away. True, and not a finding
 anyone can act on. `peakSpreadFactor95` uses the max-of-n spread: measured over
-400 parked surveys, **99.5% coverage at 2.3x**, against a field documented as
+400 simulated parked surveys, **99.5% coverage at 2.3x**, against a field documented as
 "roughly 95%".
 
 Both sides are asserted in `tests/localization.test.mjs`, because they pull
@@ -495,10 +519,10 @@ Instead of guessing distance based on signal strength (which is highly unreliabl
 RSSI is a terrible metric for distance. Modern Wi-Fi standards (IEEE 802.11mc) introduced FTM to fix this.
 - **How it works:** The scanner and the AP exchange precisely timestamped packets. By measuring the Round Trip Time (RTT) of the packet at the nanosecond level, the exact distance is calculated using the speed of light ($c$).
 - **Accuracy:** Often within 1 to 2 meters, completely immune to the "Urban Canyon" attenuation problems that plague FSPL.
-- **Limitation:** The target AP *must* explicitly support and enable 802.11mc FTM protocols, making it useless for non-consensual hostile recon (Wardriving against legacy/unsupported routers).
+- **Limitation:** The target AP *must* explicitly support and enable 802.11mc FTM protocols, making it useless against access points that do not. It is also an exchange of frames with the access point, not something a passive survey can overhear.
 
 ### C. Dynamic Path Loss Exponent (PLE) Estimation
-In our standard FSPL model, we assume a constant Path Loss Exponent (usually $n = 2.0$ for free space, or $n = 2.7$ for urban). 
+LOCKON's model is log-distance rather than free-space, and it assumes one constant Path Loss Exponent for every access point: $n = 2.5$ (`PATH_LOSS_EXPONENT`; $n = 2.0$ is free space, and 2.5 to 3.5 is typical outdoors in a city).
 - **The Concept:** Instead of using a hardcoded environment variable, a mathematical model dynamically estimates the specific PLE of the current street by analyzing how fast the signal decays as the vehicle drives away. 
 - **Why it matters:** Driving past a wooden house has a different signal decay curve than driving past a concrete bank. Dynamically adjusting the PLE per-AP would theoretically improve Trilateration accuracy significantly.
 
