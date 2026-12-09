@@ -138,10 +138,19 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
         const unreachedLine = stoppedScopes.length > 0 && unreached !== null && unreached > 0
           ? ` ${unreached} address(es) had answered ARP and were waiting to be probed when it stopped; they are counted neither as silent nor as never contacted.`
           : '';
+        /*
+          A stopped subnet whose probed figure was never restated after the stop
+          has none: the figure it had was the plan. Said, rather than left to the
+          "not recorded" in its row.
+        */
+        const unknownProbed = stoppedScopes.filter((s: any) => scopeFigures(s).probed === null);
+        const unknownLine = unknownProbed.length > 0
+          ? ` How many addresses had been probed before the stop was not recorded for ${unknownProbed.map((s: any) => String(s?.subnet ?? 'an unnamed subnet')).join(', ')}, so no coverage figure is given for ${unknownProbed.length === 1 ? 'it' : 'them'}.`
+          : '';
         swY = callout(
           swY,
           'THE SWEEP WAS STOPPED BEFORE IT FINISHED',
-          ascii(`${which} before it finished. The coverage figures below are what had been probed before the stop, and the host count describes those addresses only.${unreachedLine} An address the sweep had not reached was never examined, so no statement in this report -- including the absence of findings -- applies to it. Re-run the sweep to completion before treating the range as assessed.`),
+          ascii(`${which} before it finished. The coverage figures below are what had been probed before the stop, and the host count describes those addresses only.${unknownLine}${unreachedLine} An address the sweep had not reached was never examined, so no statement in this report -- including the absence of findings -- applies to it. Re-run the sweep to completion before treating the range as assessed.`),
           [254, 242, 242], [220, 38, 38], [220, 38, 38]
         );
         swY += 4;

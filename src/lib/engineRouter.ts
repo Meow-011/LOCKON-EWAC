@@ -165,6 +165,17 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
       // Cut short is stopped as far as coverage goes: what was probed before
       // the disconnect is all there is, and the archive has to say so.
       useIntrusionStore.getState().markSweepAborted();
+      /*
+        No restated scope and no completion will come, so every planned figure
+        stays "not recorded" -- except the primary subnet's, which the last
+        progress event counted. That count is what had been probed by then.
+      */
+      const primary = lan.targetSubnet;
+      if (primary && lan.sweepScopes[primary] && lan.totalCount > 0 && lan.scannedCount > 0) {
+        useIntrusionStore.getState().recordSweepScope({
+          subnet: primary, addressesProbed: lan.scannedCount, aborted: true,
+        });
+      }
     }
     if (usePassiveSigintStore.getState().isActive) {
       usePassiveSigintStore.getState().setActive(false);

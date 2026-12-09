@@ -360,10 +360,12 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
       const alreadySaid = store.sweepAborted;
       const primary = store.targetSubnet;
       const reached = typeof d.scanned_count === 'number' && Number.isFinite(d.scanned_count) ? d.scanned_count : null;
-      if (primary && reached !== null && store.sweepScopes[primary]) {
-        store.recordSweepScope({ subnet: primary, addressesProbed: reached });
-      }
+      // Marked first: the stop turns every planned figure into "not recorded",
+      // and the completion's figure for the primary subnet is what replaces it.
       store.markSweepAborted();
+      if (primary && reached !== null && store.sweepScopes[primary]) {
+        store.recordSweepScope({ subnet: primary, addressesProbed: reached, aborted: true });
+      }
       if (!alreadySaid) {
         showEngineToast(
           'The sweep was stopped before it finished'
