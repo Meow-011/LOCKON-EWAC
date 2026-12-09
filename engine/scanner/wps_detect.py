@@ -9,6 +9,8 @@ import threading
 import time
 import logging
 
+from runctl import RunControl
+
 logger = logging.getLogger(__name__)
 
 # WPS OUI: Microsoft WPS (00:50:F2 type 4)
@@ -104,9 +106,15 @@ class WPSDetector:
 
     def __init__(self, emit_fn):
         self.emit = emit_fn
-        self.scanning = False
+        # One token per scan; see runctl. `scanning` reads it.
+        self._runs = RunControl()
         self._thread = None
         self._results = {}  # bssid -> wps_info
+
+    @property
+    def scanning(self):
+        """Whether a scan is under way (and not stopped)."""
+        return self._runs.active
 
     def scan(self, interface=None, duration=8):
         """
@@ -134,15 +142,17 @@ class WPSDetector:
             duration = 8.0
         duration = max(1.0, min(120.0, duration))
 
-        self.scanning = True
-        self._results = {}
+        token = self._runs.start()
+        # This scan's own results: `self._results` is rebound by the next scan,
+        # and a stopped scan's summary used to report the new one's.
+        results = self._results = {}
 
         def _scan_worker():
             try:
                 from scapy.all import sniff, Dot11, Dot11Beacon, Dot11Elt
             except ImportError:
-                self.emit("wps_error", {"message": "Scapy not available. Install Npcap."})
-                self.scanning = False
+                if self._runs.finish(token):
+                    self.emit("wps_error", {"message": "Scapy not available. Install Npcap."})
                 return
 
             self.emit("wps_scan_started", {"duration": duration})
@@ -151,7 +161,7 @@ class WPSDetector:
             stats = {"frames": 0, "beacons": 0}
 
             def _handle_packet(pkt):
-                if not self.scanning:
+                if token.stopped:
                     return True  # Stop sniffing
 
                 stats["frames"] += 1
@@ -166,7 +176,7 @@ class WPSDetector:
                     bssid = bssid.upper()
                     
                     # Skip if we already have WPS info for this BSSID
-                    if bssid in self._results:
+                    if bssid in results:
                         return
                     
                     # Extract SSID
@@ -190,7 +200,7 @@ class WPSDetector:
                                 wps_info = _parse_wps_ie(ie_data[4:])
                                 wps_info["bssid"] = bssid
                                 wps_info["ssid"] = ssid
-                                self._results[bssid] = wps_info
+                                results[bssid] = wps_info
                                 self.emit("wps_ap_found", wps_info)
                                 wps_found = True
                                 break
@@ -203,8 +213,8 @@ class WPSDetector:
                             break
                     
                     # If no WPS IE found, this AP doesn't have WPS
-                    if not wps_found and bssid not in self._results:
-                        self._results[bssid] = {
+                    if not wps_found and bssid not in results:
+                        results[bssid] = {
                             "bssid": bssid,
                             "ssid": ssid,
                             "wps_enabled": False,
@@ -227,27 +237,31 @@ class WPSDetector:
                 # blocked for the full duration. `passive.py` already solved this
                 # the same way.
                 deadline = time.monotonic() + duration
-                while self.scanning and time.monotonic() < deadline:
+                while token.live and time.monotonic() < deadline:
                     slice_s = min(1.0, deadline - time.monotonic())
                     if slice_s <= 0:
                         break
                     sniff(
                         iface=interface,
                         prn=_handle_packet,
-                        stop_filter=lambda _: not self.scanning,
+                        stop_filter=lambda _: token.stopped,
                         timeout=slice_s,
                         store=0
                     )
             except Exception as e:
                 sniff_error = str(e)
-                self.emit("wps_error", {"message": f"Sniff failed: {sniff_error}"})
+                if self._runs.is_current(token):
+                    self.emit("wps_error", {"message": f"Sniff failed: {sniff_error}"})
             finally:
-                self.scanning = False
+                # A scan replaced by a newer one ends without a word (below):
+                # the UI is showing that one, and this summary would read as
+                # its result.
+                still_current = self._runs.finish(token)
                 wps_enabled_count = sum(
-                    1 for r in self._results.values() if r.get("wps_enabled")
+                    1 for r in results.values() if r.get("wps_enabled")
                 )
                 wps_locked_count = sum(
-                    1 for r in self._results.values()
+                    1 for r in results.values()
                     if r.get("wps_enabled") and r.get("wps_locked")
                 )
                 # An access point is only *measured* for WPS if its beacon was
@@ -257,10 +271,10 @@ class WPSDetector:
                 # that never saw an access point at all.
                 inconclusive = stats["beacons"] == 0
                 payload = {
-                    "total_aps": len(self._results),
+                    "total_aps": len(results),
                     "wps_enabled": wps_enabled_count,
                     "wps_locked": wps_locked_count,
-                    "results": list(self._results.values()),
+                    "results": list(results.values()),
                     "frames_seen": stats["frames"],
                     "beacons_seen": stats["beacons"],
                     "inconclusive": inconclusive,
@@ -280,18 +294,19 @@ class WPSDetector:
                     )
                 else:
                     payload["caveat"] = (
-                        f"{len(self._results)} access point(s) had a beacon parsed and are the only "
+                        f"{len(results)} access point(s) had a beacon parsed and are the only "
                         "ones this result covers. An access point whose beacon was not captured in "
                         "this window is unmeasured, not WPS-free."
                     )
-                self.emit("wps_scan_complete", payload)
+                if still_current:
+                    self.emit("wps_scan_complete", payload)
 
         self._thread = threading.Thread(target=_scan_worker, daemon=True)
         self._thread.start()
 
     def stop(self):
         """Stop the WPS scan."""
-        self.scanning = False
+        self._runs.stop()
 
     def get_results(self) -> dict:
         """Return current WPS detection results."""

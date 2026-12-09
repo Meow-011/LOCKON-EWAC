@@ -8,6 +8,8 @@ import threading
 import time
 from datetime import datetime
 
+from runctl import RunControl
+
 
 #: Shortest gap between two `passive_host` events for the same host, in seconds.
 #:
@@ -22,11 +24,29 @@ from datetime import datetime
 #: always emits regardless of this interval.
 _HOST_EVENT_MIN_INTERVAL_S = 2.0
 
+#: The longest capture a caller may ask for, in seconds: a day. The value
+#: arrives over IPC; a string raised TypeError inside the capture thread.
+MAX_DURATION_S = 86400
+
+
+def _duration_or_none(value):
+    """A capture length in whole seconds within 1..MAX_DURATION_S, or None (until stopped)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    if seconds != seconds or seconds <= 0:  # NaN, zero, negative
+        return None
+    return int(min(max(seconds, 1), MAX_DURATION_S))
+
 
 class PassiveAnalyzer:
     def __init__(self, ipc_handler):
         self.ipc = ipc_handler
-        self.analyzing = False
+        # One token per capture; see runctl. `analyzing` reads it.
+        self._runs = RunControl()
         self.analysis_thread = None
         self.discovered = {}    # IP → {"mac": str, "hostname": str, "source": str, "first_seen": str}
         self._lock = threading.Lock()
@@ -38,18 +58,27 @@ class PassiveAnalyzer:
         # MAC → DHCP hostname heard before the client had an address.
         self._names_by_mac = {}
 
+    @property
+    def analyzing(self):
+        """Whether a capture is under way (and not stopped)."""
+        return self._runs.active
+
     def start(self, interface=None, duration=None):
         """Start passive traffic analysis.
         
         Args:
             interface: Network interface to sniff on (None = default)
-            duration: How long to sniff in seconds (None = until stopped)
+            duration: How long to sniff in seconds (None = until stopped).
+                Anything that is not a positive number means until stopped.
         """
         if self.analyzing:
             return
 
-        self.analyzing = True
-        self.discovered = {}
+        duration = _duration_or_none(duration)
+        token = self._runs.start()
+        # This run's own record, so its completion counts its own hosts even
+        # if a newer capture has started and replaced `self.discovered`.
+        discovered = self.discovered = {}
         # Reset alongside `discovered`, or a previous run's rate-limit timers
         # would suppress the opening sightings of this one.
         self._last_emit = {}
@@ -59,23 +88,29 @@ class PassiveAnalyzer:
 
         def _analyze_loop():
             try:
-                self._run_analysis(interface, duration)
+                self._run_analysis(interface, duration, token)
             finally:
-                # Single terminal event on every path (success, error, abort)
-                self.analyzing = False
-                self.ipc.emit("passive_stopped", {
-                    "total_hosts": len(self.discovered)
-                })
+                # Single terminal event on every path (success, error, abort),
+                # unless a newer capture has replaced this one: the UI is then
+                # showing that one, and this stop would read as its end.
+                if self._runs.finish(token):
+                    self.ipc.emit("passive_stopped", {
+                        "total_hosts": len(discovered)
+                    })
 
         self.analysis_thread = threading.Thread(target=_analyze_loop, daemon=True)
         self.analysis_thread.start()
 
-    def _run_analysis(self, interface=None, duration=None):
+    def _run_analysis(self, interface=None, duration=None, token=None):
         """Sniff broadcast traffic in short slices until stopped or expired.
 
         Bounded slices mean ``stop()`` is honoured within ~1s even on a silent
-        link, where ``stop_filter`` alone would never be evaluated.
+        link, where ``stop_filter`` alone would never be evaluated. The loop
+        watches its own run's `token`, so a Start straight after Stop cannot
+        revive it.
         """
+        if token is None:
+            token = self._runs.start()
         try:
             from scapy.all import sniff, ARP, BOOTP, DHCP, DNS, IP, Ether
         except ImportError:
@@ -85,7 +120,7 @@ class PassiveAnalyzer:
             return
 
         def _handle_packet(pkt):
-            if not self.analyzing:
+            if token.stopped:
                 return
 
             now = datetime.now().isoformat()
@@ -146,10 +181,10 @@ class PassiveAnalyzer:
                     pass
 
         # Sniff in short slices so stop() is honoured promptly on a quiet link
-        deadline = (time.time() + duration) if duration else None
-        while self.analyzing:
+        deadline = (time.monotonic() + duration) if duration else None
+        while token.live:
             if deadline is not None:
-                remaining = deadline - time.time()
+                remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return
                 slice_timeout = min(1, remaining)
@@ -159,7 +194,7 @@ class PassiveAnalyzer:
                 sniff(
                     iface=interface,
                     prn=_handle_packet,
-                    stop_filter=lambda p: not self.analyzing,
+                    stop_filter=lambda p: token.stopped,
                     store=False,
                     timeout=slice_timeout,
                     filter="arp or port 67 or port 68 or port 5353",
@@ -299,7 +334,7 @@ class PassiveAnalyzer:
 
     def stop(self):
         """Stop passive analysis."""
-        self.analyzing = False
+        self._runs.stop()
 
     def get_summary(self):
         """

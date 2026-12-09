@@ -927,6 +927,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         
     def stop(self):
         self.scanning = False
+        self.stop_advanced_intel()
         # Remember who was torn down so run_scan can still emit its terminal event
         self.stopped_scan_id = getattr(self, 'current_scan_id', None)
         self.current_scan_id = None
