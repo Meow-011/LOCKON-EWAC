@@ -20,7 +20,7 @@
  * prove is that an operator looking at the screen can tell which happened.
  */
 import { describe, expect, test, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { IntrusionPage } from '../../src/pages/IntrusionPage';
@@ -199,6 +199,7 @@ describe('what the panel does with an answer it did not get', () => {
     await startTlsScan();
     emit('deep_ssl_scan_completed', {
       target: HOST, port: 8443, expired: true, expires: '2024-01-01',
+      deprecated_tls: { accepted: [{ version: 'TLSv1' }] },
       findings: [{ severity: 'HIGH', finding: 'Deprecated TLSv1 accepted', detail: 'PCI-DSS and NIST require TLS 1.2 as a minimum.' }],
       inconclusive: [],
     });
@@ -206,7 +207,69 @@ describe('what the panel does with an answer it did not get', () => {
     expect(await screen.findByText(/Deprecated TLSv1 accepted/i)).toBeTruthy();
     expect(screen.getByText(/PCI-DSS and NIST/i)).toBeTruthy();
     // The expiry is shown as expired rather than as a date the reader must check.
-    expect(screen.getByText(/EXPIRED/i)).toBeTruthy();
+    expect(screen.getByText(/\(EXPIRED\)/)).toBeTruthy();
+    // The engine sent no sentence for the expiry; the rule set raises it from
+    // `expired`, so it is on screen in the rule set's words.
+    expect(screen.getByText(/TLS certificate has expired/)).toBeTruthy();
+  });
+});
+
+describe('the severity on each finding', () => {
+  /*
+    The panel printed the label `ssl_check.py` attaches to each finding, while
+    the report scores the same measurement through the rule set: an expired
+    certificate read HIGH here and MEDIUM (60) in the PDF, a deprecated protocol
+    HIGH against MEDIUM (65), a SHA-1 signature HIGH against MEDIUM (55), and a
+    missing HSTS header MEDIUM against LOW (25).
+  */
+  async function badge(text: RegExp) {
+    const el = await screen.findByText(text);
+    const row = (el.closest('[data-tls-finding]') ?? el) as HTMLElement;
+    return within(row).queryByText(/^(CRITICAL|HIGH|MEDIUM|LOW|INFO)$/)?.textContent ?? null;
+  }
+
+  test('is the rule set\'s, and a check the rule set does not score carries none', async () => {
+    renderPage();
+    await openHost(HOST);
+    await startTlsScan();
+    // Shaped as `deep_ssl_scan` sends it: the sentences and the fields they came from.
+    emit('deep_ssl_scan_completed', {
+      target: HOST, port: 8443, cn: '*.corp.example', issuer: '*.corp.example',
+      expired: true, expires: '2024-01-01', days_until_expiry: -300,
+      signature_algorithm: 'sha1WithRSAEncryption',
+      deprecated_tls: { accepted: [{ version: 'TLSv1' }], untested: [] },
+      cipher_audit: { weak: [] },
+      hsts: { enabled: false },
+      findings: [
+        { severity: 'HIGH', finding: 'Certificate EXPIRED', detail: 'Expired: 2024-01-01' },
+        { severity: 'INFO', finding: 'Wildcard certificate: *.corp.example' },
+        { severity: 'HIGH', finding: 'Certificate signed with SHA-1 (sha1WithRSAEncryption)', detail: 'Re-issue with SHA-256.' },
+        { severity: 'HIGH', finding: 'Deprecated TLSv1 accepted', detail: 'PCI-DSS and NIST require TLS 1.2 as a minimum.' },
+        { severity: 'MEDIUM', finding: 'HSTS not enabled', detail: 'No Strict-Transport-Security header.' },
+      ],
+      inconclusive: [],
+    });
+
+    expect(await badge(/Certificate EXPIRED/)).toBe('MEDIUM');
+    expect(await badge(/signed with SHA-1/)).toBe('MEDIUM');
+    expect(await badge(/Deprecated TLSv1 accepted/)).toBe('MEDIUM');
+    expect(await badge(/HSTS not enabled/)).toBe('LOW');
+    expect(await badge(/Wildcard certificate/)).toBeNull();
+  });
+
+  test('a finding the rule set raises is shown even if the engine worded it differently', async () => {
+    // The fields decide what the rule set raises; the sentence is only the
+    // engine's. A reworded sentence must not lose the finding from the screen.
+    renderPage();
+    await openHost(HOST);
+    await startTlsScan();
+    emit('deep_ssl_scan_completed', {
+      target: HOST, port: 8443, hsts: { enabled: false },
+      findings: [{ severity: 'MEDIUM', finding: 'Strict-Transport-Security header missing' }],
+      inconclusive: [],
+    });
+    expect(await badge(/HSTS not enabled/)).toBe('LOW');
+    expect(await badge(/Strict-Transport-Security header missing/)).toBeNull();
   });
 });
 

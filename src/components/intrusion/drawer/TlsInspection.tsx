@@ -1,12 +1,84 @@
 /** The TLS / certificate inspection of the host's TLS port, and what it could not establish. */
 import type { DiscoveredHost } from '../../../stores/intrusionStore';
 import { TLS_PORTS, type Inspections } from '../useInspections';
+import { assessServiceObservations, tlsObservations, type Severity } from '../../../lib/riskEngine';
+import { severityClasses } from '../../../lib/severityStyle';
+
+/*
+  Which rule each of `ssl_check.py`'s sentences reports.
+
+  Used only to put the rule set's label on the engine's own sentence. What the
+  rule set raises is decided from the payload's fields (`tlsObservations`), as
+  the report decides it; a sentence matched to no rule here gets no label, and a
+  finding the rule set raised whose sentence matched nothing is still shown, in
+  the rule set's words. A reworded sentence therefore loses a label at worst,
+  never a finding, and never borrows the engine's severity.
+*/
+const SENTENCE_RULES: [RegExp, string][] = [
+  [/^Certificate EXPIRED/i, 'tls_certificate_expired'],
+  [/^Certificate expires in/i, 'tls_certificate_expiring'],
+  [/not valid yet/i, 'tls_certificate_not_yet_valid'],
+  [/^Self-signed certificate$/i, 'tls_certificate_self_signed'],
+  [/^Deprecated .* accepted/i, 'tls_deprecated_version'],
+  [/^Weak protocol:/i, 'tls_deprecated_version'],
+  [/^Weak cipher/i, 'tls_weak_cipher'],
+  [/^HSTS not enabled/i, 'tls_no_hsts'],
+  [/signed with SHA-1/i, 'tls_signature_sha1'],
+];
+
+interface TlsRow {
+  key: string;
+  text: string;
+  detail?: string;
+  /** The rule set's severity, or null where the rule set scores nothing. */
+  severity: Severity | null;
+}
+
+/*
+  The panel's findings, labelled by the rule set.
+
+  This printed `f.severity`, the label `ssl_check.py` attaches for its own
+  screen, while the report scores the same measurement through the rule set: an
+  expired certificate read HIGH here and MEDIUM (60) in the PDF, a deprecated
+  protocol HIGH against MEDIUM (65), SHA-1 HIGH against MEDIUM (55), no HSTS
+  MEDIUM against LOW (25). The same call the report makes decides the label now.
+*/
+function tlsRows(target: string, report: any): TlsRow[] {
+  const observations = tlsObservations(report ?? {});
+  const scored = assessServiceObservations(target || 'host', observations);
+  // One finding per observation, in order.
+  const raised = new Map<string, { severity: Severity; title: string }>();
+  observations.forEach((o, i) => {
+    const f = scored[i];
+    if (f && o.code) {
+      const cut = f.title.lastIndexOf(' — ');
+      raised.set(o.code, { severity: f.severity, title: cut > 0 ? f.title.slice(0, cut) : f.title });
+    }
+  });
+
+  const shown = new Set<string>();
+  const rows: TlsRow[] = [];
+  const sentences: any[] = Array.isArray(report?.findings) ? report.findings : [];
+  sentences.forEach((f, i) => {
+    const text = String(f?.finding ?? '');
+    const code = SENTENCE_RULES.find(([re]) => re.test(text))?.[1];
+    const rule = code ? raised.get(code) : undefined;
+    if (rule && code) shown.add(code);
+    rows.push({ key: `e${i}`, text, detail: f?.detail ? String(f.detail) : undefined, severity: rule?.severity ?? null });
+  });
+  for (const [code, rule] of raised) {
+    if (!shown.has(code)) rows.push({ key: `r-${code}`, text: rule.title, severity: rule.severity });
+  }
+  return rows;
+}
 
 export function TlsInspection({ selectedHost, insp }: { selectedHost: DiscoveredHost; insp: Inspections }) {
   const { report: sslScanReport, error: sslScanError } = insp.tls;
   const { ownsResult, startTlsScan, dismissTls } = insp;
   // Another host's finished result is not this host's: here it was never run.
   const sslScanState = insp.tls.state === 'SUCCESS' && !ownsResult('ssl', selectedHost.ip) ? 'IDLE' : insp.tls.state;
+  const rows = sslScanState === 'SUCCESS' && sslScanReport
+    ? tlsRows(String(sslScanReport.target ?? selectedHost.ip), sslScanReport) : [];
   return (
     <>
       {/* ───────────────────────── TLS INSPECTION ─────────────────────────
@@ -69,18 +141,20 @@ export function TlsInspection({ selectedHost, insp }: { selectedHost: Discovered
                     <div><span className="text-gray-600">PROTOCOL</span><div className="text-gray-300">{sslScanReport?.protocol || 'not reported'}{sslScanReport?.cipher_name ? ` · ${sslScanReport.cipher_name}` : ''}</div></div>
                   </div>
 
-                  {Array.isArray(sslScanReport?.findings) && sslScanReport.findings.length > 0 && (
+                  {rows.length > 0 && (
                     <div className="space-y-1 pt-1">
-                      {sslScanReport.findings.map((f: any, i: number) => (
-                        <div key={i} className={`rounded px-2 py-1.5 border leading-relaxed ${
-                          f.severity === 'HIGH' ? 'bg-risk-high/10 border-risk-high/40 text-risk-high'
-                            : f.severity === 'MEDIUM' ? 'bg-risk-medium/10 border-risk-medium/40 text-risk-medium'
-                            : 'bg-space-800 border-space-500/30 text-gray-300'
-                        }`}>
-                          <span className="font-bold">{f.severity}</span> — {f.finding}
-                          {f.detail && <div className="text-gray-400 mt-0.5">{f.detail}</div>}
-                        </div>
-                      ))}
+                      {rows.map(row => {
+                        const style = row.severity ? severityClasses(row.severity) : null;
+                        return (
+                          <div key={row.key} data-tls-finding className={`rounded px-2 py-1.5 border leading-relaxed ${
+                            style ? `${style.bg} ${style.border} ${style.text}` : 'bg-space-800 border-space-500/30 text-gray-300'
+                          }`}>
+                            {row.severity && <><span className="font-bold">{row.severity}</span>{' — '}</>}
+                            <span>{row.text}</span>
+                            {row.detail && <div className="text-gray-400 mt-0.5">{row.detail}</div>}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
 
@@ -109,7 +183,7 @@ export function TlsInspection({ selectedHost, insp }: { selectedHost: Discovered
                   )}
 
                   {/* Only over a report: with none, nothing ran and nothing can be said to have passed. */}
-                  {sslScanReport && (!sslScanReport.findings || sslScanReport.findings.length === 0)
+                  {sslScanReport && rows.length === 0
                     && (!sslScanReport?.inconclusive || sslScanReport.inconclusive.length === 0) && (
                     <div className="text-signal-strong bg-signal-strong/10 border border-signal-strong/30 rounded px-2 py-1.5 leading-relaxed">
                       Every check ran, and none of them raised anything on this port.
