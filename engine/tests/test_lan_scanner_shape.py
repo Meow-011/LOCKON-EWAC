@@ -54,6 +54,28 @@ def test_the_os_guess_reads_banners_ports_vendor_and_ttl():
         assert s.determine_os(*args) == expected, (args, expected)
 
 
+def test_an_os_keyword_inside_another_word_is_not_a_match():
+    """Substring matching: "boa" in "dashboard", "axis" in "praxis" and "maxis",
+    "ilo" in "pilot". A page titled "Dashboard" was a router."""
+    s = _scanner()
+    for title in ("Dashboard", "Praxis Portal", "Maxis Home", "Pilot Console"):
+        assert s.determine_os(_ports(8081, banner=title)) == "Unknown", title
+    # The words themselves still count.
+    assert s.determine_os(_ports(80, server_header="Boa/0.94.14rc21")) == "Network Router"
+    assert s.determine_os(_ports(80, banner="AXIS M3045-V Network Camera")) == "IP Camera / NVR"
+    assert s.determine_os(_ports(443, banner="HP iLO 5")) == "Server Management (IPMI/iLO)"
+    assert s.determine_os(_ports(443, banner="iDRAC9 Login")) == "Server Management (IPMI/iLO)"
+    assert s.determine_os(_ports(80, banner="TL-WR841N")) != "Unknown"
+
+
+def test_the_server_header_outranks_the_page_title():
+    s = _scanner()
+    iis = dict(port=80, server_header="Microsoft-IIS/10.0")
+    assert s.determine_os([dict(iis, banner="Dashboard")]) == "Windows Server"
+    assert s.determine_os([dict(iis, banner="Boa Router Setup")]) == "Windows Server"
+    assert s.determine_os([dict(iis, banner="Pilot Console")]) == "Windows Server"
+
+
 def test_the_ttl_hint_is_a_coarse_family_and_nothing_without_a_ttl():
     s = _scanner()
     got = [s.ttl_to_os_hint(t) for t in (None, 64, 128, 255)]
