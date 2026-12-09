@@ -512,7 +512,7 @@ scanner.
 ### Flow Sequence
 1. **Trigger (`src/components/intrusion/drawer/TlsInspection.tsx`)**: User clicks **"SSL/TLS SCAN"** on a host with port 443/8443 open.
 2. **Backend Execution (`engine/scanner/ssl_check.py`)**:
-   - **Certificate Inspection**: Connects via `ssl.SSLContext` with `CERT_NONE` mode to retrieve the full certificate chain without validation.
+   - **Certificate Inspection**: Connects via `ssl.SSLContext` with `CERT_NONE` and reads the server's own (leaf) certificate. Nothing verifies a chain or trusts an issuer.
    - Extracts: Common Name (CN), Subject Alternative Names (SANs), Issuer, Expiry Date, Protocol Version, Cipher Name & Bit Strength.
    - **Self-Signed Detection**: Compares Issuer CN to Subject CN.
    - **Weak Cipher Audit (`check_weak_ciphers`)**: Enumerates all server-supported ciphers and flags those containing `RC4`, `DES`, `NULL`, `EXPORT`, or `MD5`, or with < 128-bit key length.
@@ -536,17 +536,15 @@ scanner.
 ---
 
 ## 22. VLAN DETECTION
-**Objective:** Discover 802.1Q VLAN tagging on the local network segment.
+**Objective:** Describe how the subnets a sweep covered are separated. See §4 for what is inferred and what is measured.
 
 ### Flow Sequence
 1. **Trigger (`src/components/intrusion/SegmentationPanel.tsx`)**: User clicks **"ANALYSE NETWORK SEGMENTATION"** above the host list.
 2. **Backend Execution (`engine/scanner/vlan_detect.py`)**:
-   - Sends crafted 802.1Q tagged frames and analyzes responses.
-   - Identifies VLAN IDs, trunk ports, and cross-segment access opportunities.
-3. **Data Return**: Emits `vlan_scan_started`, then `vlan_scan_completed` with
-   the discovered VLAN topology. Nothing in the UI sends `vlan` yet, so this
-   path is unrouted — see the known-gaps list in
-   [ENGINEERING_LOG.md](ENGINEERING_LOG.md#known-gaps-stated-plainly).
+   - Takes the VLAN id from the third octet of each range and the gateway from its first usable address, and labels both as inferred (`vlan_id_basis`, `gateway_basis`).
+   - Measures whether each gateway answers, and whether more than one DHCP server answers a single discover.
+   - Sends no 802.1Q tagged frames.
+3. **Data Return**: Emits `vlan_scan_started`, then `vlan_scan_completed`. The result is carried in the report as context; a rogue DHCP server is the one finding.
 
 ---
 

@@ -28,6 +28,8 @@
   },
   "bundle": {
     "active": false,
+    "publisher": "LOCKON",
+    "copyright": "Copyright (C) 2026 LOCKON EWAC contributors. GPL-2.0-only.",
     "targets": "all",
     "externalBin": [
       "binaries/ewac-engine/ewac-engine"

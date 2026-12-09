@@ -30,28 +30,16 @@ were removed from the engine — not hidden — along with the wordlists and the
 credential vault. What remains surveys, inspects and reports. See the
 [engineering log](docs/ENGINEERING_LOG.md#v20-an-audit-tool-not-an-attack-tool).
 
-## The four screens
+## Screenshots
 
-<p align="center">
-  <a href="docs/images/dashboard.png"><img src="docs/images/dashboard.png" alt="Dashboard" width="24%" /></a>
-  <a href="docs/images/reports.png"><img src="docs/images/reports.png" alt="Reports" width="24%" /></a>
-  <a href="docs/images/intrusion.png"><img src="docs/images/intrusion.png" alt="LAN AUDIT" width="24%" /></a>
-  <a href="docs/images/settings.png"><img src="docs/images/settings.png" alt="Settings" width="24%" /></a>
-</p>
-
-<p align="center">
-  <sub>Dashboard&nbsp;·&nbsp;Reports&nbsp;·&nbsp;LAN AUDIT&nbsp;·&nbsp;Settings — click any for full size</sub>
-</p>
-
-Taken from the running application by `npm run previews`, not drawn. The survey is
-simulated — `SIMULATION OVERRIDE` drives invented access points along a route from
-a fixed public coordinate, so no real network or location appears. The joined-network
-chip on LAN AUDIT reads `[network name redacted]`; nothing else was altered. The
-screenshots predate v2.0, where that screen was still labelled INTRUSION.
+The screenshots that used to be here were taken from v1 and showed attack
+features v2.0 removed, so they were taken down rather than left to describe a
+different program. `npm run previews` retakes them from the running application
+against a simulated survey.
 
 **[Install and build →](docs/INSTALL.md)** · **[What it does →](#key-capabilities)**
 
-> **Lore & Origin:** The designation **EWAC** is heavily inspired by the highly-specialized "Reconnaissance Mobile Suits" of the *Mobile Suit Gundam* universe. Across various factions from the Earth Federation's **RGM-79EW EWAC GM** and **EWAC Jegan** to the Principality of Zeon's **MS-06E Zaku Reconnaissance Type**, these units operate in the shadows. Equipped with massive radomes and passive radar systems, they gather critical intelligence on enemy disposition without giving away their own positions. Much like its namesakes, LOCKON serves as a tactical data-gathering platform, sweeping the local area for unseen network signals and vulnerabilities before a strike.
+> **Lore & Origin:** The designation **EWAC** is heavily inspired by the highly-specialized "Reconnaissance Mobile Suits" of the *Mobile Suit Gundam* universe. Across various factions from the Earth Federation's **RGM-79EW EWAC GM** and **EWAC Jegan** to the Principality of Zeon's **MS-06E Zaku Reconnaissance Type**, these units operate in the shadows. Equipped with massive radomes and passive radar systems, they gather critical intelligence on enemy disposition without giving away their own positions. Much like its namesakes, LOCKON serves as a tactical data-gathering platform, sweeping the local area for unseen network signals and weaknesses so that they can be fixed.
 
 <div align="center">
   <img src="img/for-readme/Jegan_banner.gif" alt="Another JEGAN" />
@@ -89,22 +77,20 @@ screenshots predate v2.0, where that screen was still labelled INTRUSION.
 - **CONNECT & AUDIT:** join the network an access point belongs to straight from the target drawer, instead of leaving the app for Windows. OPEN, WPA2-Personal and WPA3-Personal; Enterprise (802.1X), WEP and hidden networks are refused with the reason. It adds a temporary `LOCKON-AUDIT-` profile set to connect manually, hands the passphrase to Windows once through a file deleted immediately (never logged, echoed or stored by the app), and **reports which radio Windows actually joined** — it joins by SSID, so with several access points on one network it may pick another, which for a suspected evil twin is the whole question. The LAN AUDIT page lists any temporary profile left in Windows with a FORGET button; Windows then rejoins its usual network.
 - **Multi-Subnet Auto Discovery:** Automatically detects all active network interfaces (Wi-Fi, VMware, Hyper-V, Mobile Hotspot) and parallelizes scans across all subnets simultaneously.
 - **ARP-Based Host Validation:** Pre-filters alive hosts via ARP cache before port scanning - eliminates false positives from NAT/ICS ghost responses.
-- **Smart Port Scanning:** three modes — `QUICK` (9 ports), `DEEP` (36 TCP + 7 UDP, plus SSL analysis and SNMP community testing), `STEALTH` (shuffled order, one port at a time, randomized gaps — useful for checking whether your own IDS notices a slow, spread-out sweep). Every probe goes through a shared pool capped at 128 concurrent sockets. The sweep reports how much of the range it actually probed: the ARP pre-filter can reduce a /24 to a handful of addresses, and `intrusion_scope` states `addresses_in_range` against `addresses_probed` so a narrow sweep is never read as a clean result.
+- **Smart Port Scanning:** three modes — `QUICK` (9 ports), `DEEP` (36 TCP + 7 UDP, plus SSL analysis, and an SNMP read with each of six common community strings — `public`, `private`, `community`, `snmp`, `monitor`, `admin` — which a monitored device may log as failed authentications), `STEALTH` (shuffled order, one port at a time, randomized gaps — useful for checking whether your own IDS notices a slow, spread-out sweep). Every probe goes through a shared pool capped at 128 concurrent sockets. The sweep reports how much of the range it actually probed: the ARP pre-filter can reduce a /24 to a handful of addresses, and `intrusion_scope` states `addresses_in_range` against `addresses_probed` so a narrow sweep is never read as a clean result.
 - **TTL-Based OS Fingerprinting:** Analyzes ICMP TTL values to classify hosts as Windows / Linux / Router without admin privileges.
 - **Web Title Grabbing:** Extracts HTML `<title>` from HTTP/HTTPS services for intelligent device identification (routers, NVRs, IoT gear).
 - **MAC Address & Hardware Vendor Resolution:** Retrieves MAC via `ipconfig /all` (local NICs) and ARP cache (remote hosts), with Locally-Administered bit stripping for accurate OUI vendor lookup.
 - **Scan History Diff Detection:** Compares current vs. previous scan results to detect newly appeared and disappeared devices in real-time.
-- **Context-Aware Vulnerability Matrix:** Port-to-CVE mapping that factors in OS version and service banner - only flags EternalBlue on legacy Windows 7, only flags BlueKeep on pre-NLA systems.
+- **Context-Aware Vulnerability Matrix:** Port-to-CVE mapping that factors in OS version and service banner - only flags EternalBlue on legacy Windows 7, and BlueKeep only as suspected on Windows 7 / Server 2008 R2 and earlier — a patched host or one enforcing NLA is not affected, and that cannot be told from outside.
 - **Offline CVE Intelligence Engine:** A localized, high-speed vulnerability lookup engine that maps raw service banners (e.g., Apache 2.4.49, vsftpd 2.3.4) against a curated matrix of high-impact Common Vulnerabilities and Exposures (CVEs) without requiring internet access.
 - **Intelligent Risk Scoring:** Dynamically styles UI elements (IP colors, port badges) based on the calculated threat level from the CVE database rather than generic open ports.
 - **VPN/Overlay Filtering:** Automatically excludes Tailscale (CGNAT 100.64+), WSL/Docker (172.31.x) subnets from auto-discovery to reduce scan noise.
 - **Default credential check (opt-in):** a DEEP sweep can try a short list of factory logins (admin/admin, root/root …) on SSH, FTP and HTTP Basic auth. Off by default and switched on per sweep, because these are real login attempts that appear in device logs. An accepted login is reported per service, by account name, as demonstrated access.
 - **Web Exposure Check:** about forty files a web server should never hand out — `.env`, `.git/config`, database dumps, private keys, Spring Boot actuator endpoints, `phpinfo()` — each proven from the body it returned, never from a status code. A server that answers 200 for every URL is detected and discounted; secret values are never copied into a finding.
-- **SSL/TLS Deep Scan:** Full certificate chain analysis including expiry, self-signed detection, weak cipher audit, deprecated TLS 1.0/1.1 probing, and HSTS verification.
+- **SSL/TLS Deep Scan:** inspection of the server's own certificate (the chain is not validated) covering expiry, self-signed detection, weak cipher audit, deprecated TLS 1.0/1.1 probing, and HSTS verification.
 - **Visual Traceroute:** hop-by-hop path to a host via the platform's `tracert`, with per-hop latency, reverse DNS, and an analysis pass that flags a NAT boundary, a run of filtered hops, a latency spike, and whether the target answered at all. It carries into the report as a *Network Path Context* section rather than as findings — a NAT boundary describes the route, not a weakness in it. There is no TTL readout and no geolocation; both were claimed here and neither exists.
-- **VLAN Detection:** 802.1Q tagged frame analysis to discover network segmentation and identify cross-VLAN access opportunities.
-
-<img src="img/for-readme/INTRUSION%20and%20LAN%20Recon%20Module.jpg" alt="LAN Audit Module" width="100%">
+- **Segmentation check:** for each subnet the sweep covered, whether its gateway answers and whether two DHCP servers answer one request. The VLAN id is inferred from the address range and says so; no tagged frames are sent.
 
 ---
 
@@ -127,8 +113,6 @@ screenshots predate v2.0, where that screen was still labelled INTRUSION.
 - **Zero emission:** maps active hosts on the joined network without sending a packet.
 - **LAN Host Discovery:** Analyzes ARP, DHCP, and mDNS broadcast packets to identify hosts, IP addresses, and hostnames.
 - **No device tracking.** v1 also recorded nearby phones' Wi-Fi probe requests (MAC and SSID history). That is personal data an infrastructure audit does not need, and it was removed in v2.0.
-
-<img src="img/for-readme/Passive%20SIGINT%20Radar.jpg" alt="Passive LAN Discovery" width="100%">
 
 ---
 
@@ -396,8 +380,6 @@ Previously every source and layer was registered inside MapLibre's `load` event,
 - **One instance per machine.** Two copies of LOCKON open one SQLite file through two sqlx pools and two sidecars, and all three consequences are bad: on a fresh profile both run the migrations and race `_sqlx_migrations`, so one loses with a checksum error nobody caused by editing anything; two engines send commands to one adapter, so a capture started in one window cannot be stopped from the other; and both write `access_points` and `scan_logs` for the same mission, so the rows interleave and a report built afterwards cannot tell which sighting came from which drive. The second launch focuses the existing window instead of exiting silently — an operator who double-clicks the icon wants the app, and a launcher that appears to do nothing is the reason they click again.
 - **The engine says which build it is.** `ready` carries a build stamp — compiled-or-source, build time, `git describe`, Python version — and Settings shows it, flagged amber when it was built from a dirty working tree. This existed because a `UnicodeDecodeError` already fixed in the source went on being reported from the field for two days: the engine reported a hardcoded `"0.1.0"` that has never changed, the frontend store's `engineVersion` field was declared and never written, and nothing anywhere could say the running `.exe` predated the fix. The stamp is also what an exported report's provenance records, because a severity traced to a rule set is only auditable if the software that applied it can be named. **Rebuild the sidecar after every change to `engine/`** — the badge in Settings is how you check.
 
-<img src="img/for-readme/System%20Hardening%20%26%20UX.jpg" alt="System Hardening & UX" width="100%">
-
 ---
 
 ## Documentation
@@ -412,7 +394,7 @@ for one thing does not have to scroll past the other nine.
 | **[Operational playbook](docs/PLAYBOOK.md)** | How SCAN, LAN AUDIT, the web exposure check and the antenna benchmark execute, step by step |
 | **[GPS and survey technique](docs/GPS_AND_SURVEY.md)** | Which receiver, where to put the antenna, and how to drive so positions can be resolved at all — the one part where what *you* do decides whether the output is usable |
 | **[AP location methods](docs/AP_LOCATION_METHODS.md)** | The maths behind wardriving position estimates — track position, multilateration, the likelihood grid and GPR — and what each one measured |
-| **[Testing](docs/TESTING.md)** | Every check, and what each of the 66 test files is holding in place. Most rows name a defect that reached a document before the test existed |
+| **[Testing](docs/TESTING.md)** | Every check, and what each test file is holding in place. Most rows name a defect that reached a document before the test existed |
 | **[Troubleshooting](docs/TROUBLESHOOTING.md)** | Symptoms, causes, and what to do — including the limits that are the platform's rather than this tool's |
 | **[Engineering log](docs/ENGINEERING_LOG.md)** | What was built and in what order, and the known gaps, stated plainly |
 | **[Contributing](CONTRIBUTING.md)** | How to set up, what to run before a pull request, and the traps that have already bitten — the compiled sidecar, Tailwind classes built from variables, `Number()` on a measurement |
@@ -450,7 +432,7 @@ This is not legal advice. Before distributing publicly, have the combination
 reviewed by someone qualified.
 
 ## Security Notice
-LOCKON EWAC is built for **auditing networks you own or are permitted to assess** — an organisation's own Wi-Fi and LAN, academic research, and defensive fleet management. It contains no attack capability; even so, scanning a network that is not yours may be unlawful where you are. The developers hold no liability for misuse.
+LOCKON EWAC is built for **auditing networks you own or are permitted to assess** — an organisation's own Wi-Fi and LAN, and academic research. It contains no attack capability; even so, scanning a network that is not yours may be unlawful where you are. The developers hold no liability for misuse.
 
 ## Acknowledgements
 - **Desktop Framework:** [Tauri](https://tauri.app/) — Ultra-lightweight Rust-based desktop runtime.

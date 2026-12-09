@@ -47,12 +47,14 @@ const defines = Object.fromEntries(
 /** A `Source:` with its `{#Define}`s substituted, which is what Inno actually installs. */
 const expand = (v) => v.replace(/\{#(\w+)\}/g, (_, k) => defines[k] ?? `{#${k}}`);
 
-// ── 1. One version, stated in six places ───────────────────────────────────
+// ── 1. One version, stated in eight places ─────────────────────────────────
 /*
   The engine's `VERSION` (reported in its `ready` event and printed in the
   report) and the page's `APP_VERSION` were not compared with the other four,
   so a release could bump the installer and ship an engine still calling itself
-  the previous version.
+  the previous version. The two lock files are compared too: the release
+  workflow builds with `npm ci` and `cargo --locked`, so a lock file still
+  naming the previous version fails the tag run halfway, after the tests.
 */
 const read = (file, re) => (existsSync(file) ? (readFileSync(file, 'utf8').match(re) || [])[1] : undefined);
 const versions = {
@@ -62,6 +64,9 @@ const versions = {
   'Cargo.toml': read('src-tauri/Cargo.toml', /^version\s*=\s*"([^"]+)"/m),
   'engine/build_stamp.py': read('engine/build_stamp.py', /^VERSION\s*=\s*"([^"]+)"/m),
   'src/lib/constants.ts': read('src/lib/constants.ts', /APP_VERSION\s*=\s*['"]([^'"]+)['"]/),
+  'package-lock.json': read('package-lock.json', /^\s*"version":\s*"([^"]+)"/m),
+  'package-lock.json (root package)': read('package-lock.json', /"packages":\s*\{\s*"":\s*\{[^}]*?"version":\s*"([^"]+)"/),
+  'Cargo.lock': read('src-tauri/Cargo.lock', /name = "lockon-ewac"\s*\nversion = "([^"]+)"/),
 };
 const distinct = [...new Set(Object.values(versions))];
 if (distinct.length !== 1 || !distinct[0]) {

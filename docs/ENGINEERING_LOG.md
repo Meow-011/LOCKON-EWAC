@@ -883,9 +883,9 @@ on the code before.
   than a shaper: a tone mark over a vowel on ป ฝ ฟ sits a little right of where
   a shaping renderer puts it, and it has been checked by eye in one PDF viewer
   (MuPDF), not in Acrobat or on paper.
-- **The installer's new running-copy prompt and the tightened release workflow
-  have not been run.** The .iss compiles and `check:installer` / `check:ci` pass;
-  neither has been exercised end to end.
+- **The installer's running-copy prompt has not been exercised end to end.**
+  The .iss compiles and `check:installer` / `check:ci` pass. The tightened
+  release workflow has since built the published v2.0.1 and v2.0.2 assets.
 - **The on-screen map figures are one machine's.** `check:map:onscreen` measured
   10,000 access points at 60 fps on a recent laptop's integrated graphics (Intel
   Arc 140T); an older or low-power field laptop has not been measured.
@@ -901,8 +901,9 @@ on the code before.
   then reports inconclusive. With no WlanHelper it stays unknown.
 - **The localization accuracy figures come from the simulator**, whose radio
   model is the estimator's own inverse.
-- **The LAN sweep only probes what answers ARP**, capped at 1,024 addresses per
-  subnet; both are reported per subnet.
+- **The LAN sweep probes what answers ARP**, capped at 1,024 addresses per
+  subnet. When the ARP table cannot be read, DEEP probes the whole range and
+  QUICK a fallback sample. What was probed is reported per subnet.
 - **The null-session share enumeration's success path** has been exercised
   against a scripted server, not a real one that accepts anonymous sessions.
 - **Nothing checks where things appear on screen.** jsdom has no layout engine.

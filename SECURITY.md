@@ -49,7 +49,9 @@ no attack capability: deauthentication, interception, brute force, spraying,
 handshake capture and cracking were removed from the engine, not hidden in the
 interface. What it still does actively is ordinary audit traffic — a port sweep,
 banner reads, TLS handshakes, requests for files a web server should not serve,
-and, only when the operator ticks it for a DEEP sweep, a short list of factory
+a DEEP sweep's SNMP read with six common community strings (`public`,
+`private`, `community`, `snmp`, `monitor`, `admin`), which a monitored device
+may log as failed authentications, and, only when the operator ticks it for a DEEP sweep, a short list of factory
 default logins.
 
 Even that is unwelcome on a network that is not yours, and may be unlawful
