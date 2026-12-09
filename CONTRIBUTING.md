@@ -64,7 +64,8 @@ npm run check:cleartext       # no third party over plain HTTP
 npm run check:kmz             # every KMZ icon is packed
 ```
 
-CI runs all of the above. Four more are manual because they need the built
+CI runs all of the above except `check:risk-claims`, `check:map` and
+`check:glow`, so run those three yourself. Four more are manual because they need the built
 application — run them if you touched the report, the CSP, or the sidecar:
 
 ```bash

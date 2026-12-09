@@ -10,9 +10,10 @@ has drifted from the lockfile is worse than none.
 
 ## Why GPL-2.0-only
 
-The Python engine imports **scapy** in 17 places (802.11 frame handling, EAPOL
-capture, passive sniffing, WPS beacon parsing) and PyInstaller bundles it into
-the single `ewac-engine` executable that ships with the installer.
+The Python engine imports **scapy** in four modules (passive LAN discovery, WPS
+beacon parsing, the OUI vendor lookup and the hardware capability probe) and
+PyInstaller bundles it into the `ewac-engine` executable that ships with the
+installer.
 
 scapy is **`GPL-2.0-only`** — version 2, with no "or later" clause. So:
 
@@ -36,6 +37,11 @@ removed the module that needed it (the directory brute forcer); the remaining
 HTTP checks use `urllib.request` from the standard library, and `requests` is no
 longer a dependency.
 
+The same question is still open for two packages that come in with paramiko:
+**bcrypt** and **PyNaCl** are Apache-2.0 only, and both are in the built engine.
+(**cryptography** is Apache-2.0 *or* BSD-3-Clause, so it can be taken under the
+BSD licence.) They are listed below rather than left out of the table.
+
 **This is not legal advice.** If this project is going to be distributed
 publicly, have the combination reviewed by someone qualified.
 
@@ -58,6 +64,33 @@ publicly, have the combination reviewed by someone qualified.
 Versions are the pins in `engine/requirements.lock.txt`, which is what a release
 is built from.
 
+The lock also pins what those packages depend on, and PyInstaller bundles these
+too:
+
+| Package | Version | Licence | Comes with |
+|---|---|---|---|
+| bcrypt | 5.1.0 | **Apache-2.0** | paramiko |
+| PyNaCl | 1.6.2 | **Apache-2.0** | paramiko |
+| cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause | paramiko |
+| cffi | 2.1.1 | MIT-0 | paramiko |
+| pycparser | 3.12 | BSD-3-Clause | paramiko |
+| invoke | 3.0.3 | BSD-2-Clause | paramiko |
+| joblib | 1.6.0 | BSD-3-Clause | scikit-learn |
+| threadpoolctl | 3.8.0 | BSD-3-Clause | scikit-learn |
+| narwhals | 2.30.0 | MIT | scikit-learn |
+| cloudpickle | 3.1.3 | BSD-3-Clause | joblib |
+| typing_extensions | 4.16.0 | PSF-2.0 | several of the above |
+
+Two entries in the lock are not in the built engine, because nothing the engine
+runs imports them. `pyflakes` is there only for CI. **pydantic** is declared in
+`engine/requirements.txt`, but the one module that uses it,
+`engine/models/schemas.py`, is imported by nothing, so PyInstaller leaves out
+pydantic and its own dependencies (pydantic_core, annotated-types,
+typing-inspection) and copies only its version metadata. The build itself also carries the CPython 3.13 runtime
+(PSF-2.0), the OpenSSL 3 libraries its `ssl` module uses (Apache-2.0) and
+PyInstaller's bootloader (GPL-2.0-or-later, with an exception that allows
+distributing what it builds).
+
 `paramiko` is LGPL-2.1. Bundling it statically (which is what PyInstaller does)
 carries the LGPL's relinking obligation: recipients must be able to replace it
 with their own build. Shipping the engine's source, which GPLv2 already
@@ -72,6 +105,7 @@ Declared in `src-tauri/Cargo.toml`; the full resolved tree with licences is in
 |---|---|
 | tauri, tauri-plugin-{sql,shell,single-instance} | MIT OR Apache-2.0 |
 | sqlx | MIT OR Apache-2.0 |
+| libsqlite3-sys | MIT; it compiles in the SQLite library itself, which is public domain |
 | tokio | MIT |
 | serde, serde_json | MIT OR Apache-2.0 |
 | sysinfo | MIT |
@@ -239,6 +273,22 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
+The interface typefaces are bundled too, as the `latin` and `latin-ext` subsets
+Google Fonts serves (`npm run fonts:refresh` fetches them into
+`src/assets/fonts/`). Each file names the SIL Open Font License in its own
+metadata, and the licence text above applies to each:
+
+| Family | Files | Copyright |
+|---|---|---|
+| Inter | `inter-latin*.woff2` | 2016 The Inter Project Authors |
+| JetBrains Mono | `jetbrains-mono-latin*.woff2` | 2020 The JetBrains Mono Project Authors |
+| Rajdhani (500, 600, 700) | `rajdhani-*-latin*.woff2` | 2014 Indian Type Foundry |
+| Share Tech Mono | `share-tech-mono-latin.woff2` | 2012 Carrois Type Design, Ralph du Carrois, with Reserved Font Name "Share" |
+
+The offline basemap's labels are drawn from glyph files in `public/map/glyphs/`,
+rendered from **Noto Sans** and **Noto Sans Devanagari** (SIL Open Font License
+1.1) and fetched from Protomaps' basemaps-assets by `npm run basemap:glyphs`.
+
 ## Runtime tools that are *not* bundled
 
 These are invoked if present and are never redistributed, so their licences do
@@ -253,6 +303,6 @@ not affect this project's:
 v1.x shipped eight credential, passphrase and directory wordlists under
 `engine/wordlists/`, whose per-entry provenance could not be fully established.
 v2.0 ships none. The default credential check carries its own short list of
-factory logins in `engine/scanner/lan.py`, and the web exposure check its own
-list of about forty paths in `engine/scanner/web_exposure.py`; both are written
+factory logins in `engine/scanner/lan_credentials.py`, and the web exposure check its own
+list of about forty-five paths in `engine/scanner/web_exposure.py`; both are written
 by this project.
