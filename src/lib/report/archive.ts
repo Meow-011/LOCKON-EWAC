@@ -333,6 +333,21 @@ export function isWirelessReport(report: IntelReport): boolean {
 }
 
 /**
+ * Which kinds of survey a document holds.
+ *
+ * A section about a kind of survey the document does not contain has nothing
+ * to report, and anything it prints is a claim about a measurement that was
+ * never taken: a LAN sweep's PDF carried a green "no rogue-AP indicators" box
+ * and advice to run a WPS scan over "0 access point(s)".
+ */
+export function surveyKindsOf(reports: IntelReport[]): { wireless: boolean; lan: boolean } {
+  return {
+    wireless: reports.some(isWirelessReport),
+    lan: reports.some(r => !isWirelessReport(r)),
+  };
+}
+
+/**
  * Where one archive's data came from, as every output names it.
  *
  * The CSV, GeoJSON and KML read `simulated` alone, so an imported archive left

@@ -719,3 +719,48 @@ test('only the Wi-Fi telemetry annexe is landscape; what follows it is portrait 
   assert.ok(after.length >= 1, 'a section follows the annexe');
   for (const l of after) assert.equal(landscape(l.page), false, `${l.text} on page ${l.page} is landscape`);
 });
+
+// ── A document says nothing about a kind of survey it does not contain ───────
+
+/** The two figures under ACCESS POINTS and LAN NODES in the summary's tiles. */
+function tileValues(lines) {
+  const at = lines.findIndex(l => l.text === 'ACCESS POINTS');
+  assert.ok(at >= 0, 'no ACCESS POINTS tile');
+  // Head: ACCESS POINTS, LAN NODES, FINDINGS RAISED, CRITICAL + HIGH; then the body.
+  return { aps: lines[at + 4].text, nodes: lines[at + 5].text };
+}
+
+test('a LAN-only document prints no wireless section and makes no wireless claim', async () => {
+  /*
+    The rogue-AP and WPS sections rendered unconditionally. A LAN sweep's PDF
+    carried a green "NO ROGUE-AP INDICATORS ABOVE THE REPORTING THRESHOLD" and
+    "WPS WAS NOT ASSESSED ... any of the 0 access point(s)" with advice to run a
+    WPS scan, and its appendix described evil-twin scoring, position estimation
+    and 802.11 adapter features for a survey that never happened.
+  */
+  const { lines } = await renderDocument([lan({ hosts: [{ ip: '10.0.0.5', open_ports: [] }] })]);
+  const text = textOf(lines);
+  for (const heading of ['ROGUE AP / EVIL TWIN ASSESSMENT', 'WPS EXPOSURE', 'POSITION QUALITY']) {
+    assert.ok(!lines.some(l => l.text.includes(heading)), `${heading} is printed, or listed in the contents`);
+  }
+  for (const claim of [
+    'NO ROGUE-AP INDICATORS', 'WPS WAS NOT ASSESSED', 'No access point in this export',
+    'ROGUE AP / EVIL TWIN METHODOLOGY', 'POSITION ESTIMATION', 'SIGNAL MODEL AND UNCERTAINTY',
+    '802.11', 'Wi-Fi observation is passive', 'not beaconing during the survey', 'survey coverage section',
+    'BSS Load element',
+  ]) {
+    assert.ok(!text.includes(claim), `a LAN-only document says "${claim}"`);
+  }
+  // The tile for a kind of survey that is not in the document is not a count.
+  assert.deepEqual(tileValues(lines), { aps: 'N/A', nodes: '1' });
+});
+
+test('a Wi-Fi-only document makes no LAN claim', async () => {
+  const { lines } = await renderDocument([wifi([{ bssid: 'AA:00:00:00:00:01', ssid: 'corp', encryption: 'WPA2' }])]);
+  const text = textOf(lines);
+  assert.ok(lines.some(l => l.text === 'ROGUE AP / EVIL TWIN ASSESSMENT'), 'the wireless sections are still printed');
+  assert.ok(!text.includes('CVE DATA VINTAGE'), 'a survey with no host is told the vintage of its CVE matches');
+  assert.ok(!text.includes('CVE findings are matched from service banners'), 'the appendix explains CVE matching');
+  assert.ok(text.includes('BSS Load element'), 'the wireless limitations are still stated');
+  assert.deepEqual(tileValues(lines), { aps: '1', nodes: 'N/A' });
+});

@@ -8,7 +8,7 @@
  */
 import autoTable from 'jspdf-autotable';
 
-import { ascii, isWirelessReport, PROVENANCE_LABEL, provenanceOf } from '../archive';
+import { ascii, isWirelessReport, PROVENANCE_LABEL, provenanceOf, surveyKindsOf } from '../archive';
 import { SEVERITY_ORDER, type Severity } from '../../riskEngine';
 import { SEVERITY_RGB } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
@@ -200,14 +200,17 @@ export function renderExecutiveSummary(
       // Asset counts. Deliberately no "vulnerable" column here: a single number
       // cannot carry a five-level scale, and the old one disagreed with the table
       // it sat above.
+      // A kind of survey the document does not contain is N/A, not 0: "0 access
+      // points" under a LAN sweep reads as a wireless survey that found none.
+      const kinds = surveyKindsOf(reportsArray);
       currentY = fit(currentY, 30);
       autoTable(doc, {
         startY: currentY,
         margin: TABLE_MARGIN,
         head: [['ACCESS POINTS', 'LAN NODES', 'FINDINGS RAISED', 'CRITICAL + HIGH']],
         body: [[
-          totalAPs.toString(),
-          totalNodes.toString(),
+          kinds.wireless ? totalAPs.toString() : 'N/A',
+          kinds.lan ? totalNodes.toString() : 'N/A',
           overall.total.toString(),
           overall.significant.toString(),
         ]],
@@ -429,8 +432,16 @@ export function renderExecutiveSummary(
         doc.setFont('helvetica', 'bold');
         doc.text('No finding reached HIGH or CRITICAL under the rule set named above.', 18, summaryFinalY + 9);
         summaryFinalY += 20;
+        // Points at the coverage sections this document actually has.
+        const readWith = [
+          kinds.wireless ? 'the survey coverage section, which states where the operator actually went' : '',
+          kinds.lan ? 'the subnet sweep coverage section, which states how many addresses were actually probed' : '',
+          kinds.wireless
+            ? 'the method appendix, which states which 802.11 features this hardware could exercise at all'
+            : 'the method appendix, which states what each sweep tried',
+        ].filter(Boolean);
         summaryFinalY = paragraph(
-          'This is not a statement that the environment is secure. It means nothing observed during this operation met the HIGH threshold. Read it together with the survey coverage section, which states where the operator actually went, and with the method appendix, which states which 802.11 features this hardware could exercise at all.',
+          `This is not a statement that the environment is secure. It means nothing observed during this operation met the HIGH threshold. Read it together with ${readWith.slice(0, -1).join(', ')} and with ${readWith[readWith.length - 1]}.`,
           summaryFinalY, { size: 9, color: [80, 80, 80] }
         );
         summaryFinalY += 5;
