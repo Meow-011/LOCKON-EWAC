@@ -230,6 +230,34 @@ def test_a_secondary_subnet_says_when_the_arp_read_failed():
     assert scope["addresses_never_swept"] == 252
 
 
+# -- A failed ARP read must not narrow the sweep to this machine ------------------------
+
+def _filter(mode, arp_cache):
+    lan = LANScanner(_IPC())
+    lan._get_all_local_ips = lambda: {"192.168.1.50"}   # this machine, on the swept subnet
+    lan.arp_cache = arp_cache
+    return lan._filter_alive_ips([f"192.168.1.{i}" for i in range(1, 255)], mode)
+
+
+def test_deep_probes_the_full_range_when_arp_found_only_this_machine():
+    """
+    This machine's own address counted as alive, so the "nothing found by ARP"
+    fallback never ran and a DEEP sweep probed one address: its own. The caveat
+    told the operator to re-run in DEEP, which would have done the same.
+    """
+    assert len(_filter("DEEP", {})) == 254
+
+
+def test_quick_falls_back_to_the_key_addresses_when_arp_found_only_this_machine():
+    probed = _filter("QUICK", {})
+    assert set(probed) == {"192.168.1.1", "192.168.1.254", "192.168.1.50"}, probed
+
+
+def test_a_working_arp_read_still_drives_the_filter():
+    probed = _filter("DEEP", {"192.168.1.7": "00:11:22:33:44:55"})
+    assert set(probed) == {"192.168.1.7", "192.168.1.50"}, probed
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]
