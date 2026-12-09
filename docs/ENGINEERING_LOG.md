@@ -839,6 +839,37 @@ defect below has a test that failed on the code before.
   and SAVE INTEL then did nothing; it also read ARCHIVED before the write had
   finished. A GPS recovery notice showed the GPS as unlocked.
 
+### The final December 2026 review
+
+A last read before release, aimed at the fifth review's own changes, found ten
+defects, four of them introduced by those changes. Each has a test that failed
+on the code before.
+
+- The GPS reader's fix for falling behind the vehicle made an unplugged
+  receiver spin a core at 100%: a read that raised was reported as "a line
+  with no fix", which no longer pauses. A failed read pauses now, a port that
+  keeps failing is closed, and the reader reopens it when it comes back.
+- A sweep archived straight after HALT printed its planned count as probed,
+  under a callout saying the figures were what had been probed before the
+  stop; after a disconnect or a reload it stayed that way. A stopped subnet's
+  probed figure is now not recorded until the engine restates it.
+- A DEEP sweep whose ARP read failed probes the whole range since the fifth
+  review, but its caveat, the report and a toast still called it a fallback
+  sample to be treated as unsurveyed. They say the whole range was probed.
+- Additional subnets went on being probed after `intrusion_complete`, so the
+  sweep looked finished, SAVE INTEL archived it as fully probed, and the
+  session's host count was written early. The engine now completes the sweep
+  only after every subnet has finished, with a bounded wait; the progress bar
+  counts every subnet while it waits.
+- The certificate card graded a certificate it could not read A, in green, and
+  counted one finding several times when the engine described it in several
+  lines. It says NOT ASSESSED, and grades by distinct rule-set findings.
+- An SMB1-only host with signing switched off was described as "enabled but
+  not required"; a sweep that never started was called stopped; an engine
+  error mid-sweep reported no address probed above a list of probed hosts; and
+  the engine's restatement after a stop re-fired scope notices with a false
+  reason.
+
 ### Known gaps, stated plainly
 
 - **The interactive install and uninstall have not been clicked through.** Both
