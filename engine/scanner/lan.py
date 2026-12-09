@@ -120,13 +120,26 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         self.ipc.emit(event, payload)
 
     def _note_sweep(self, scan_id, in_range, probed):
-        """Record what one subnet contributed to this run."""
+        """Record what one subnet contributed to this run: its range and its plan."""
         with self._sweep_totals_lock:
             totals = self._sweep_totals.setdefault(
-                scan_id, {"in_range": 0, "probed": 0, "subnets": 0})
+                scan_id, {"in_range": 0, "probed": 0, "subnets": 0, "reached": 0})
             totals["in_range"] += in_range
             totals["probed"] += probed
             totals["subnets"] += 1
+
+    def _note_reached(self, scan_id):
+        """
+        Count one address actually probed for this run, on any subnet.
+
+        `_note_sweep` records the plan. A stopped run needs what was done, which is
+        this: only hosts finished while the run was still current, because a host
+        finished after Stop is dropped unreported (see `scan_host`).
+        """
+        with self._sweep_totals_lock:
+            totals = self._sweep_totals.setdefault(
+                scan_id, {"in_range": 0, "probed": 0, "subnets": 0, "reached": 0})
+            totals["reached"] += 1
 
     def _interface_network(self, cidr):
         """The adapter's real network when `cidr` is a narrowed part of it."""
@@ -379,13 +392,22 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 return
             self._emit_run(scan_id, "intrusion_host_found", emit_data)
 
-    def _emit_terminal(self, scan_id, total_ips, aborted=False, range_size=None):
-        """Emit exactly one terminal event (progress 100 + intrusion_complete) per run.
+    def _emit_terminal(self, scan_id, total_ips, aborted=False, range_size=None, probed=None):
+        """Emit exactly one terminal event (progress + intrusion_complete) per run.
 
         Only the scan being torn down speaks: either we are still the active scan
         (normal completion) or stop() explicitly killed us (aborted). A scan that
         was superseded by a newer one stays silent — the newer scan emits instead.
+
+        `total_ips` is what the primary subnet planned to probe; `probed` is what it
+        actually probed, and defaults to the plan. They differ only on a stopped
+        run, and the stopped run used to report the plan: `scanned_count`, progress
+        100 and `addresses_probed_all_subnets` all claimed every planned address was
+        probed when the operator had stopped it a tenth of the way through, so the
+        report described addresses nobody had contacted as swept and quiet.
         """
+        if probed is None:
+            probed = total_ips
         current = getattr(self, 'current_scan_id', None)
         is_current = current == scan_id
         # Stopped by the user: only speak if no newer scan has taken over meanwhile
@@ -399,9 +421,15 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             return
         self._terminated_scans.add(scan_id)
 
-        # Release the UI progress bar before the completion event
-        self._emit_run(scan_id, "intrusion_progress", {"progress": 100, "scanned": total_ips, "total": total_ips})
-        payload = {"scanned_count": total_ips}
+        # Release the UI progress bar before the completion event. A stopped run
+        # reports where it got to, not 100.
+        progress = {"progress": 100, "scanned": probed, "total": total_ips}
+        if aborted:
+            progress["aborted"] = True
+            if total_ips:
+                progress["progress"] = int(probed * 100 / total_ips)
+        self._emit_run(scan_id, "intrusion_progress", progress)
+        payload = {"scanned_count": probed, "addresses_planned": total_ips}
         # The size of the range this was drawn from, so "scanned 6" can never be
         # read as "the subnet holds 6 addresses".
         if range_size is not None:
@@ -414,7 +442,12 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         summary = self._sweep_summary(scan_id)
         if summary:
             payload["subnets_swept"] = summary["subnets"]
-            payload["addresses_probed_all_subnets"] = summary["probed"]
+            payload["addresses_planned_all_subnets"] = summary["probed"]
+            # What was done, on a stopped run; the plan otherwise. A normal
+            # completion does not wait for background subnets, which are still
+            # working through their plan when this is sent.
+            payload["addresses_probed_all_subnets"] = (
+                min(summary["reached"], summary["probed"]) if aborted else summary["probed"])
             payload["addresses_in_range_all_subnets"] = summary["in_range"]
             payload["skipped_by_arp_filter_all_subnets"] = max(
                 0, summary["in_range"] - summary["probed"])
@@ -589,7 +622,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                       "Nothing in this result describes those addresses. Of the rest, any that "
                       "did not answer ARP in time were also not probed.")
 
-        self._emit_run(scan_id, "intrusion_scope", {
+        scope = {
             "subnet": target_cidr,
             "addresses_in_range": len(ip_list),
             "addresses_probed": len(scan_ips),
@@ -606,13 +639,18 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                           else "full range (DEEP ignores the ARP pre-filter)"),
             "interface_network": self._interface_network(target_cidr),
             "caveat": self._with_narrowing(target_cidr, caveat),
-        })
-        
+        }
+        self._emit_run(scan_id, "intrusion_scope", scope)
+
         q = queue.Queue()
         for ip in scan_ips:
             q.put(ip)
-            
+
         completed = 0
+        # Hosts finished while this run was still current: what a stopped run
+        # actually covered. `completed` also counts a host finished after Stop,
+        # whose result `scan_host` drops.
+        reached = 0
         completed_lock = threading.Lock()
 
         # Emit initial progress
@@ -627,7 +665,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             actual_threads = 10 # Slow down stealth scan
             
         def worker():
-            nonlocal completed
+            nonlocal completed, reached
             import random as _rnd
             while self.scanning and getattr(self, 'current_scan_id', None) == scan_id:
                 # Blocking get with a timeout — a `not q.empty()` pre-check is
@@ -637,9 +675,14 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 except queue.Empty:
                     break
                 self.scan_host(ip, scan_mode, scan_id)
+                still_current = getattr(self, 'current_scan_id', None) == scan_id
                 with completed_lock:
                     completed += 1
                     done = completed
+                    if still_current:
+                        reached += 1
+                if still_current:
+                    self._note_reached(scan_id)
 
                 # Emit progress frequently
                 if done % max(1, progress_total // 20) == 0 or done == probed_count:
@@ -667,9 +710,43 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             self.scanning = False
 
         # Terminal event: normal completion, or aborted if stop() tore us down
-        self._emit_terminal(scan_id, probed_count,
-                            aborted=getattr(self, 'current_scan_id', None) != scan_id,
-                            range_size=len(ip_list))
+        aborted = getattr(self, 'current_scan_id', None) != scan_id
+        with completed_lock:
+            probed_done = reached if aborted else probed_count
+        if aborted and probed_done < probed_count:
+            # The scope emitted above described the plan, and the UI keeps one
+            # scope per subnet -- so it is restated with what was reached.
+            self._emit_run(scan_id, "intrusion_scope",
+                           self._stopped_scope(scope, probed_done, probed_count))
+        self._emit_terminal(scan_id, probed_count, aborted=aborted,
+                            range_size=len(ip_list), probed=probed_done)
+
+    @staticmethod
+    def _stopped_scope(scope, probed, planned, error=None):
+        """
+        `scope` restated for a subnet whose sweep ended before its plan did.
+
+        Every field of the original is kept -- the UI replaces a subnet's scope with
+        the latest one, so a restatement that dropped `addresses_in_range` read as a
+        subnet with nothing in it. `addresses_probed` becomes what was actually
+        probed, `addresses_planned` keeps the plan, and `addresses_not_reached` is
+        the difference: addresses that were due to be probed and never were.
+        """
+        out = dict(scope)
+        out["addresses_probed"] = probed
+        out["addresses_planned"] = planned
+        out["addresses_not_reached"] = max(0, planned - probed)
+        if error:
+            out["error"] = error
+            reason = (f"This subnet's sweep stopped early after {probed} of {planned} "
+                      f"planned address(es): {error}. The rest were never contacted, and "
+                      "no absence of findings among them means anything.")
+        else:
+            out["aborted"] = True
+            reason = (f"This subnet's sweep was stopped after {probed} of {planned} "
+                      "planned address(es). The rest were never contacted.")
+        out["caveat"] = reason + (" " + scope["caveat"] if scope.get("caveat") else "")
+        return out
 
     def _emit_scan_diff(self, scan_id):
         """
@@ -824,29 +901,60 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         indistinguishable from one that was swept clean.
         """
         probed_here = 0
+        # What is known about the subnet when something goes wrong. The error event
+        # restates it rather than dropping it: the UI keeps one scope per subnet, and
+        # one without `addresses_in_range` read as a subnet with no addresses in it.
+        scope = {"subnet": target_cidr, "addresses_in_range": None, "addresses_probed": 0,
+                 "scan_mode": scan_mode, "caveat": ""}
+        planned = 0
         try:
             ips = _sweep_range(target_cidr)
             ip_list = [str(ip) for ip in ips][1:-1]
+            scope["addresses_in_range"] = len(ip_list)
             # Same ARP pre-filter as the primary path — scanning all 254 addresses
             # sequentially turns a QUICK scan on a second NIC into hours of work
             probed = self._filter_alive_ips(ip_list, scan_mode)
+            planned = len(probed)
             # Background subnets count toward the run too. Without this the
             # terminal event described the primary subnet alone, so a report
             # could read "scanned 2 addresses, found 6 hosts".
             self._note_sweep(scan_id, len(ip_list), len(probed))
-            self._emit_run(scan_id, "intrusion_scope", {
+            # The UDP sweep that populates the ARP table covers the primary subnet
+            # only. So an address here that the pre-filter dropped was never
+            # contacted by this run at all -- not asked and silent, never asked.
+            # This was not emitted, and the UI, defaulting it to 0, reported every
+            # unprobed address of an additional subnet as "asked, stayed silent".
+            never_swept = max(0, len(ip_list) - len(probed))
+            arp_error = getattr(self, "arp_read_error", None)
+            if arp_error:
+                caveat = (
+                    f"Additional subnet. The ARP table could not be read ({arp_error}), so "
+                    "the pre-filter had nothing to work from and only a fallback sample "
+                    "was probed. Treat this subnet as unsurveyed rather than quiet.")
+            else:
+                caveat = (
+                    "Additional subnet. This run's ARP-populating sweep covers the primary "
+                    "subnet only, so only addresses already in this machine's ARP table "
+                    "were probed here; the rest were never contacted. Absence here is not "
+                    "evidence that nothing is there.")
+            scope = {
                 "subnet": target_cidr,
                 "addresses_in_range": len(ip_list),
                 "addresses_probed": len(probed),
                 "skipped_by_arp_filter": max(0, len(ip_list) - len(probed)),
+                "addresses_never_swept": never_swept,
+                "arp_read_error": arp_error,
+                # No UDP sweep is sent to an additional subnet.
+                "udp_sweep": None,
                 "scan_mode": scan_mode,
-                "discovery": "ARP cache from the primary subnet's sweep",
+                "default_credentials_checked": bool(self._sweep_credentials_allowed),
+                "discovery": ("ARP cache from the primary subnet's sweep"
+                              if scan_mode != "DEEP" or len(probed) != len(ip_list)
+                              else "full range (DEEP ignores the ARP pre-filter)"),
                 "interface_network": self._interface_network(target_cidr),
-                "caveat": self._with_narrowing(target_cidr, (
-                    "Additional subnet. Addresses that did not answer "
-                    "ARP were not probed; absence here is not evidence "
-                    "that nothing is there.")),
-            })
+                "caveat": self._with_narrowing(target_cidr, caveat),
+            }
+            self._emit_run(scan_id, "intrusion_scope", scope)
             ip_list = probed
             for ip in ip_list:
                 # `current_scan_id` only. `self.scanning` is cleared by whichever
@@ -854,35 +962,23 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 if getattr(self, 'current_scan_id', None) != scan_id:
                     break
                 self.scan_host(ip, scan_mode, scan_id)
+                # A host finished after Stop is dropped unreported by `scan_host`,
+                # so it is not counted as probed either.
+                if getattr(self, 'current_scan_id', None) != scan_id:
+                    break
                 probed_here += 1
+                self._note_reached(scan_id)
         except Exception as e:
             logger.exception("secondary subnet sweep failed for %s", target_cidr)
-            self._emit_run(scan_id, "intrusion_scope", {
-                "subnet": target_cidr,
-                "addresses_probed": probed_here,
-                "scan_mode": scan_mode,
-                "error": f"{type(e).__name__}: {e}",
-                "caveat": (
-                    f"This subnet's sweep stopped early after {probed_here} address(es): "
-                    f"{type(e).__name__}: {e}. The coverage figures reported for it above "
-                    "describe what was planned, not what was reached, and no absence of "
-                    "findings in it means anything."
-                ),
-            })
+            self._emit_run(scan_id, "intrusion_scope", self._stopped_scope(
+                scope, probed_here, planned, error=f"{type(e).__name__}: {e}"))
             return
 
         # Said plainly when the run was cut short rather than finishing. The figures
         # emitted before the loop describe what was planned.
         if probed_here < len(ip_list):
-            self._emit_run(scan_id, "intrusion_scope", {
-                "subnet": target_cidr,
-                "addresses_probed": probed_here,
-                "scan_mode": scan_mode,
-                "caveat": (
-                    f"This subnet's sweep was stopped after {probed_here} of "
-                    f"{len(ip_list)} planned address(es). The rest were never contacted."
-                ),
-            })
+            self._emit_run(scan_id, "intrusion_scope",
+                           self._stopped_scope(scope, probed_here, len(ip_list)))
 
     def start(self, target_cidr=None, scan_mode="QUICK", extra_subnets=None,
               check_default_credentials=False, session_id=None, narrowed_subnets=None):

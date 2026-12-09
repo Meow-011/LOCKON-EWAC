@@ -206,8 +206,11 @@ class ServiceProbeMixin:
                     else:
                         banner = resp.split('\r\n')[0] # Fallback to HTTP status/server line
                 elif port in [443, 8443, 9443, 5986, 6443]:
-                    import ssl
-                    context = ssl._create_unverified_context()
+                    # Permissive, so a legacy appliance's Server header -- and the
+                    # CVEs it names -- is read rather than lost to a handshake
+                    # Python's default cipher list would refuse.
+                    from scanner.lan_http import audit_tls_context
+                    context = audit_tls_context()
                     s_ssl = None
                     raw_ssl = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                     try:
@@ -419,8 +422,18 @@ class ServiceProbeMixin:
                 probe = (b'\x82\x28\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00'
                          b'\x20\x43\x4b' + b'\x41' * 30 + b'\x00\x00\x21\x00\x01')
             elif port == 161:
-                # SNMPv1 GET sysDescr.0 with community "public"
-                probe = self._build_snmp_get("public", [1, 3, 6, 1, 2, 1, 1, 1, 0])
+                # SNMPv1 GET sysDescr.0, once per community in the documented
+                # list, and the port is open if any of them is answered.
+                #
+                # This asked with "public" alone, and an agent ignores a GET whose
+                # community it does not know -- so a device configured with
+                # "private" or "monitor" read as UDP 161 closed, and
+                # `_test_snmp_communities`, which only runs for an open 161, never
+                # asked it about the very strings it exists to find.
+                probe = None
+                for community in self.SNMP_COMMUNITIES:
+                    s.sendto(self._build_snmp_get(community, [1, 3, 6, 1, 2, 1, 1, 1, 0]),
+                             (ip, port))
             elif port == 500:
                 # IKE SA_INIT (minimal probe)
                 probe = b'\x00' * 28
@@ -437,7 +450,8 @@ class ServiceProbeMixin:
             else:
                 probe = b'\x00'
 
-            s.sendto(probe, (ip, port))
+            if probe is not None:
+                s.sendto(probe, (ip, port))
             data, _ = s.recvfrom(1024)
 
             # We got a response — port is open

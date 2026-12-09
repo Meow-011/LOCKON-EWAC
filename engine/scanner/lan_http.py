@@ -20,11 +20,45 @@ LAN. A redirect to the same host on another path, port or scheme is followed;
 one to another host is not, and the 3xx answer, which is the device's own, is
 what the caller reads (urllib raises it as an HTTPError).
 """
+import ssl
 import urllib.parse
 import urllib.request
 
 #: An empty mapping, not None: None means "read the environment and registry".
 NO_PROXY = urllib.request.ProxyHandler({})
+
+
+def audit_tls_context():
+    """
+    A TLS client context that can read a legacy appliance, for observation only.
+
+    Every TLS read of a device on the audited network uses this: the certificate
+    check, the sweep's HTTPS banner grab, the HSTS check, the web exposure check and
+    the Server-header check. They used Python's default client cipher list, which on
+    OpenSSL 3 offers only ECDHE/DHE key exchange and no SHA-1 suites -- so a TLS 1.2
+    printer, switch or UPS offering only RSA key exchange or CBC-SHA failed the
+    handshake. Its certificate was then not assessed and its Server header, with
+    the CVEs it names, never read: the oldest devices were the ones skipped.
+
+    Verification is off, as it already was for all of these: a LAN appliance's
+    certificate is self-signed or internal-CA, and it is read here, not trusted.
+    The lowest protocol version and security level the local OpenSSL build allows
+    are enabled, plus connecting to servers without RFC 5746 renegotiation support.
+    Nothing sent changes; only what this client will accept from a server widens.
+    """
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        ctx.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+    except (ValueError, ssl.SSLError):
+        pass
+    try:
+        ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+    except ssl.SSLError:
+        pass
+    ctx.options |= getattr(ssl, "OP_LEGACY_SERVER_CONNECT", 0x4)
+    return ctx
 
 
 class StayOnHost(urllib.request.HTTPRedirectHandler):

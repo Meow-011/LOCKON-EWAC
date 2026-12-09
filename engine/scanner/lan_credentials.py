@@ -44,13 +44,19 @@ class DefaultCredentialMixin:
             if cred:
                 findings.append({**cred, "port": 21, "service": "FTP"})
 
-        # HTTP Basic Auth (port 80/8080)
+        # HTTP Basic Auth, on each open HTTP port. Each has its own baseline:
+        # `_try_http_creds` tries nothing unless that port challenges an
+        # anonymous request and refuses a random login.
+        #
+        # This stopped after the first open port whatever it found, so a device
+        # with an unauthenticated page on 80 and its Basic-auth admin console on
+        # 8080 -- a common layout -- never had the console checked, and the
+        # report's empty credential column read as "checked, none found".
         for http_port in [80, 8080, 8000]:
             if http_port in tcp_ports:
                 cred = self._try_http_creds(ip, http_port)
                 if cred:
                     findings.append({**cred, "port": http_port, "service": "HTTP"})
-                break  # Only test one HTTP port
 
         return findings if findings else None
 

@@ -419,18 +419,28 @@ class DiscoveryMixin:
         if not hasattr(self, '_local_ips_cache'):
             self._local_ips_cache = self._get_all_local_ips()
 
-        arp_cache = getattr(self, 'arp_cache', {})
+        arp_cache = getattr(self, 'arp_cache', {}) or {}
+        local = self._local_ips_cache
         alive_ips = []
         for ip in ip_list:
-            if ip in arp_cache or ip in self._local_ips_cache:
+            if ip in arp_cache or ip in local:
                 alive_ips.append(ip)
 
-        # If no alive hosts found via ARP, fall back to scanning a small sample
-        # (this can happen if the network is truly empty or ARP didn't populate)
-        if not alive_ips and scan_mode == "DEEP":
+        # If ARP found no other host, fall back (this can happen if the network
+        # is truly empty or ARP didn't populate).
+        #
+        # Decided on ARP hits alone. This machine's own address was counted as
+        # alive too, and it is in the swept range whenever the subnet is this
+        # machine's own -- so when the ARP read failed `alive_ips` still held
+        # that one address, neither fallback ran, and the sweep probed only this
+        # machine. The scope caveat's advice to re-run in DEEP, "which ignores
+        # the pre-filter", was then false: DEEP probed only this machine too.
+        found_by_arp = any(ip in arp_cache and ip not in local for ip in ip_list)
+        if not found_by_arp and scan_mode == "DEEP":
             alive_ips = ip_list  # Deep scan forces full range
-        elif not alive_ips:
-            # Try pinging a few key addresses (gateway, DHCP range start)
-            alive_ips = [ip for ip in ip_list if ip.endswith('.1') or ip.endswith('.254')]
+        elif not found_by_arp:
+            # Try a few key addresses (gateway, DHCP range start), and this machine
+            alive_ips = [ip for ip in ip_list
+                         if ip.endswith('.1') or ip.endswith('.254') or ip in local]
 
         return alive_ips
