@@ -97,19 +97,45 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
   const unsubIntrusionScope = onSweep('intrusion_scope', (msg) => {
     const d = msg.data as any;
     if (!d?.subnet) return;
-    const inRange = Number(d.addresses_in_range) || 0;
-    const probed = Number(d.addresses_probed) || 0;
-    const neverSwept = Number(d.addresses_never_swept) || 0;
+    /*
+      A count is a count only when the engine sent one. `Number(x) || 0` made a
+      figure the event did not carry a measured 0, so the report could never
+      say "not recorded"; it is null here (left out of the update) instead.
+    */
+    const count = (v: unknown): number | null => {
+      if (v === null || v === undefined || v === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    };
+    const inRangeOrNull = count(d.addresses_in_range);
+    const probedOrNull = count(d.addresses_probed);
+    const neverSweptOrNull = count(d.addresses_never_swept);
+    // For the notices below, which only fire on figures that were sent.
+    const inRange = inRangeOrNull ?? 0;
+    const probed = probedOrNull ?? 0;
+    const neverSwept = neverSweptOrNull ?? 0;
+    /*
+      Only the fields this event carried. A secondary subnet that was cut short
+      sends a second event with the addresses it actually probed and a new
+      caveat, and nothing else; written as a whole record it read every other
+      figure as 0 and wiped what the first event had said.
+    */
+    const has = (k: string) => k in d && d[k] !== undefined;
     useIntrusionStore.getState().recordSweepScope({
       subnet: String(d.subnet),
-      addressesInRange: inRange,
-      addressesProbed: probed,
-      skippedByArpFilter: Number(d.skipped_by_arp_filter) || 0,
-      addressesNeverSwept: neverSwept,
-      arpReadError: d.arp_read_error ? String(d.arp_read_error) : null,
-      scanMode: String(d.scan_mode ?? ''),
-      discovery: String(d.discovery ?? ''),
-      caveat: String(d.caveat ?? ''),
+      ...(inRangeOrNull !== null ? { addressesInRange: inRangeOrNull } : {}),
+      ...(probedOrNull !== null ? { addressesProbed: probedOrNull } : {}),
+      ...(has('skipped_by_arp_filter') ? { skippedByArpFilter: Number(d.skipped_by_arp_filter) || 0 } : {}),
+      ...(neverSweptOrNull !== null ? { addressesNeverSwept: neverSweptOrNull } : {}),
+      // A stopped subnet's second event: what was planned, and what of it was never reached.
+      ...(count(d.addresses_planned) !== null ? { addressesPlanned: count(d.addresses_planned) } : {}),
+      ...(count(d.addresses_not_reached) !== null ? { addressesNotReached: count(d.addresses_not_reached) } : {}),
+      // Only ever set, never cleared: a later notice for the subnet does not un-stop it.
+      ...(d.aborted === true ? { aborted: true } : {}),
+      ...(has('arp_read_error') ? { arpReadError: d.arp_read_error ? String(d.arp_read_error) : null } : {}),
+      ...(has('scan_mode') ? { scanMode: String(d.scan_mode ?? '') } : {}),
+      ...(has('discovery') ? { discovery: String(d.discovery ?? '') } : {}),
+      ...(has('caveat') ? { caveat: String(d.caveat ?? '') } : {}),
     });
     // Surface a materially narrow sweep at the moment it happens, not only in
     // the export. Probing nothing at all is the case that most needs saying:
@@ -123,7 +149,7 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
         `${d.subnet}: the ARP table could not be read (${d.arp_read_error}). Only a fallback sample was probed — treat this subnet as unsurveyed, not quiet. DEEP mode ignores the pre-filter.`,
         'error', 12000
       );
-    } else if (inRange > 0 && probed === 0) {
+    } else if (inRange > 0 && probedOrNull === 0) {
       showEngineToast(
         `${d.subnet}: nothing was probed — no address answered ARP. This says nothing about what is on that subnet.`,
         'error', 9000
@@ -135,7 +161,7 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
         `${d.subnet}: ${neverSwept} of ${inRange} addresses were never contacted — the ARP sweep is capped per subnet. Nothing in this result describes them.`,
         'warning', 9000
       );
-    } else if (inRange > 0 && probed < inRange / 4) {
+    } else if (inRange > 0 && probedOrNull !== null && probed < inRange / 4) {
       showEngineToast(
         `${d.subnet}: probed ${probed} of ${inRange} addresses. Hosts that did not answer ARP were never contacted.`,
         'warning', 7000
@@ -311,11 +337,41 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
   const unsubVlan = engineIPC.on('vlan_scan_completed', (msg) => results().recordVlan(msg.data));
   const unsubTrace = engineIPC.on('traceroute_completed', (msg) => results().recordTrace(msg.data));
 
-  const unsubIntrusionComplete = onSweep('intrusion_complete', () => {
-    const sessionId = useIntrusionStore.getState().currentSessionId;
-    const hostCount = Object.keys(useIntrusionStore.getState().hosts).length;
+  /*
+    The end of a sweep -- or of a sweep that was stopped.
+
+    `aborted: true` was in this payload and nothing read it, so a sweep torn
+    down part way ended on screen exactly as a finished one did and archived as
+    one. It now marks the sweep and every subnet record of it as stopped (the
+    archive carries `sweepScopes`, so the report can say so), takes the primary
+    subnet's probed figure from the completion's `scanned_count` -- what was
+    reached, where the scope event said what was planned -- and tells the
+    operator. A HALT has already said all of that; it is not said twice.
+  */
+  const unsubIntrusionComplete = onSweep('intrusion_complete', (msg) => {
+    const d = (msg.data ?? {}) as any;
+    const store = useIntrusionStore.getState();
+    const sessionId = store.currentSessionId;
+    const hostCount = Object.keys(store.hosts).length;
     if (sessionId) {
       completeSession(sessionId, hostCount).catch(err => console.error('[DB] completeSession error:', err));
+    }
+    if (d.aborted === true) {
+      const alreadySaid = store.sweepAborted;
+      const primary = store.targetSubnet;
+      const reached = typeof d.scanned_count === 'number' && Number.isFinite(d.scanned_count) ? d.scanned_count : null;
+      if (primary && reached !== null && store.sweepScopes[primary]) {
+        store.recordSweepScope({ subnet: primary, addressesProbed: reached });
+      }
+      store.markSweepAborted();
+      if (!alreadySaid) {
+        showEngineToast(
+          'The sweep was stopped before it finished'
+          + (reached !== null ? ` (${reached} address${reached === 1 ? '' : 'es'} probed on ${primary ?? 'the primary subnet'})` : '')
+          + '. The hosts listed are what it reached; an address it never probed says nothing about what is there.',
+          'warning', 9000,
+        );
+      }
     }
     stopIntrusion();
   });

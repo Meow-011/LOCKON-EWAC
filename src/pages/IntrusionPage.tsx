@@ -38,6 +38,7 @@ export function IntrusionPage() {
   const hosts = useIntrusionStore(s => s.hosts);
   const sweepScopes = useIntrusionStore(s => s.sweepScopes);
   const sweepInterrupted = useIntrusionStore(s => s.interrupted);
+  const sweepStopped = useIntrusionStore(s => s.sweepAborted);
   const startIntrusion = useIntrusionStore(s => s.startIntrusion);
   const stopIntrusion = useIntrusionStore(s => s.stopIntrusion);
   const addReport = useReportStore(s => s.addReport);
@@ -189,6 +190,14 @@ export function IntrusionPage() {
     if (isActive) {
       engineIPC.send('stop_intrusion').catch(console.error);
       stopIntrusion();
+      /*
+        A halted sweep is a partial one, and is recorded as such: on the sweep
+        and on every subnet record of it, which the archive carries. It ended
+        exactly as a finished sweep did, so the page and the report described
+        what it had reached as the sweep.
+      */
+      useIntrusionStore.getState().markSweepAborted();
+      showToast('Sweep stopped before it finished: the hosts listed are what it had reached.', 'info');
     } else {
       setRescanSubnet(null);
       setShowConfig(true);
@@ -335,6 +344,7 @@ export function IntrusionPage() {
         activeSubnet={activeSubnet}
         onSubnet={setActiveSubnet}
         sweepInterrupted={sweepInterrupted}
+        sweepStopped={sweepStopped}
         auditProfiles={auditProfiles}
         isActive={isActive}
         progress={progress}

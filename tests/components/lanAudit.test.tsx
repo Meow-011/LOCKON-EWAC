@@ -87,6 +87,8 @@ beforeEach(() => {
     },
     targetSubnet: '10.0.0.0/24',
     subnets: [],
+    sweepScopes: {},
+    sweepAborted: false,
     currentSessionId: 'S-LAN',
     isActive: false,
   });
@@ -218,6 +220,43 @@ describe('starting a sweep', () => {
       }
     }
     expect(screen.getByRole('button', { name: /ANALYSE NETWORK SEGMENTATION/i })).toBeTruthy();
+  });
+});
+
+describe('a sweep stopped before it finished', () => {
+  /*
+    HALT ended the sweep exactly as finishing did: the page and the archive
+    then described what it had reached as the sweep.
+  */
+  test('HALT says so, and the archive carries it on every subnet record', async () => {
+    useIntrusionStore.setState({
+      isActive: true,
+      sweepAborted: false,
+      sweepScopes: {
+        '10.0.0.0/24': {
+          subnet: '10.0.0.0/24', addressesInRange: 254, addressesProbed: 40, skippedByArpFilter: 214,
+          addressesNeverSwept: 0, arpReadError: null, scanMode: 'QUICK', discovery: 'ARP', caveat: '',
+        },
+      },
+    });
+    renderPage();
+    await userEvent.click(screen.getByRole('button', { name: /HALT SCAN/i }));
+    expect(sent.map(s => s.cmd)).toContain('stop_intrusion');
+    expect(await screen.findByTestId('sweep-stopped')).toBeTruthy();
+
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    const scopes = stored[0].rawData.sweepScopes;
+    expect(scopes).toHaveLength(1);
+    expect(scopes[0].aborted).toBe(true);
+    expect(scopes[0].addressesInRange).toBe(254);
+  });
+
+  test('a sweep that ran to its end shows no such notice', async () => {
+    useIntrusionStore.setState({ sweepAborted: false });
+    renderPage();
+    await screen.findByText(WEB);
+    expect(screen.queryByTestId('sweep-stopped')).toBeNull();
   });
 });
 

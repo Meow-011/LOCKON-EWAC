@@ -19,7 +19,7 @@ function phaseText(progress: number) {
 export function AuditHeader({
   viewMode, onViewMode,
   activeSsid, subnets, targetSubnet, activeSubnet, onSubnet,
-  sweepInterrupted, auditProfiles,
+  sweepInterrupted, sweepStopped, auditProfiles,
   isActive, progress, hasHosts, archiveState,
   onHistory, onArchive, onToggle,
 }: {
@@ -31,6 +31,8 @@ export function AuditHeader({
   activeSubnet: string | null;
   onSubnet: (subnet: string) => void;
   sweepInterrupted: boolean;
+  /** The last sweep was stopped (HALT, or the engine said aborted) before it finished. */
+  sweepStopped: boolean;
   auditProfiles: string[] | null;
   isActive: boolean;
   progress: number;
@@ -97,6 +99,15 @@ export function AuditHeader({
           <p data-testid="sweep-interrupted" className="mt-2 text-[10px] font-mono text-risk-high leading-relaxed max-w-xl">
             The last sweep was cut short by a reload: the hosts below are what it had found by then.
             Start the sweep again for a complete result.
+          </p>
+        )}
+
+        {/* HALT, or a sweep the engine says it tore down: the same partial
+            result, said for as long as it is on screen. */}
+        {sweepStopped && !sweepInterrupted && !isActive && (
+          <p data-testid="sweep-stopped" className="mt-2 text-[10px] font-mono text-risk-high leading-relaxed max-w-xl">
+            The last sweep was stopped before it finished: the hosts below are what it had reached by then,
+            and an address it never probed says nothing about what is there.
           </p>
         )}
 
