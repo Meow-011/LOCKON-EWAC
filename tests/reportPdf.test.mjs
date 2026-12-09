@@ -30,6 +30,7 @@ import {
   renderCoverPage,
   renderExecutiveSummary,
   renderSurveyCoverage,
+  renderSweepCoverage,
   renderRogueAssessment,
   renderWpsExposure,
   renderPositionQuality,
@@ -130,6 +131,7 @@ async function renderDocument(reports, { surveyMap = NO_FIGURE, data: given, tha
   const layout = createLayout(doc);
   renderExecutiveSummary(layout, data, { reportIdStr });
   renderSurveyCoverage(layout, data, { surveyMap });
+  renderSweepCoverage(layout, data);
   renderRogueAssessment(layout, data);
   renderWpsExposure(layout, data);
   renderPositionQuality(layout, data);
@@ -718,6 +720,33 @@ test('only the Wi-Fi telemetry annexe is landscape; what follows it is portrait 
   const after = lines.filter(l => l.page > pageOf('TELEMETRY: SITE A') && /^TELEMETRY: OFFICE LAN|^APPENDIX/.test(l.text));
   assert.ok(after.length >= 1, 'a section follows the annexe');
   for (const l of after) assert.equal(landscape(l.page), false, `${l.text} on page ${l.page} is landscape`);
+});
+
+// ── Segmentation: the rule set's severity, not the engine's ─────────────────
+
+test('a segmentation finding carries the rule set severity, or none', async () => {
+  /*
+    The context section printed `[${f.severity}]` from the engine, which sends
+    rogue DHCP as HIGH. The rule set scores it 60, MEDIUM / SUSPECTED, and that
+    is what PRIORITISED FINDINGS prints -- so one PDF said both. An engine label
+    on a type the rule set does not score (inter-VLAN reachability, a probe
+    that could not run) was printed as though it were a verdict.
+  */
+  const segmentation = {
+    vlan_map: [{ subnet: '10.0.0.0/24', vlan_id: 0, vlan_id_basis: 'third octet', gateway: '10.0.0.1', gateway_alive: true }],
+    findings: [
+      { type: 'rogue_dhcp', severity: 'HIGH', inconclusive: false, message: '2 DHCP servers answered on this link',
+        detail: { servers: ['10.0.0.1', '10.0.0.9'] } },
+      { type: 'inter_vlan', severity: 'INFO', message: 'This host reached the assumed gateway of another subnet' },
+      { type: 'rogue_dhcp', severity: 'INFO', inconclusive: true, message: 'Rogue DHCP check failed' },
+    ],
+  };
+  const { lines } = await renderDocument([lan({ segmentation })]);
+  const text = textOf(lines);
+  assert.match(text, /\[MEDIUM \/ SUSPECTED\] 2 DHCP servers answered/);
+  assert.ok(!text.includes('[HIGH]'), "the engine's HIGH is printed");
+  assert.ok(!text.includes('[INFO]'), "the engine's label is printed for a type the rule set does not score");
+  assert.ok(text.includes('This host reached the assumed gateway'), 'an unscored finding is still printed');
 });
 
 // ── A document says nothing about a kind of survey it does not contain ───────

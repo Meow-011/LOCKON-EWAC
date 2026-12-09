@@ -20,6 +20,7 @@
 import autoTable from 'jspdf-autotable';
 import { ascii, dirbusterOf, isWirelessReport, smbEnumsOf, segmentationOf, sweepScopesOf, tlsInspectionsOf, traceroutePathsOf } from '../archive';
 import { type Report as IntelReport } from '../../../stores/reportStore';
+import { segmentationFindingRating } from '../../riskEngine';
 import type { ReportData } from '../assemble';
 import { truncateToWidth, type PdfLayout } from '../layout';
 
@@ -476,8 +477,17 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
         doc.setTextColor(60, 60, 60);
         for (const f of findings) {
           sgY = fit(sgY, 10);
+          /*
+            The rule set's severity, never the engine's. `vlan_detect.py` sends
+            rogue DHCP as HIGH; the rule set scores it MEDIUM / SUSPECTED, which
+            is what PRIORITISED FINDINGS prints, so this line contradicted the
+            table in the same document. A type the rule set does not score
+            (inter-VLAN reachability, a probe that could not run) carries no
+            label at all rather than the engine's.
+          */
+          const rating = segmentationFindingRating(f);
           sgY = paragraph(
-            ascii(`[${String(f?.severity ?? 'INFO')}] ${String(f?.message ?? 'no message')}`),
+            ascii(`${rating ? `[${rating.severity} / ${rating.confidence}] ` : ''}${String(f?.message ?? 'no message')}`),
             sgY, { size: 9 }
           );
         }
