@@ -722,6 +722,33 @@ test('only the Wi-Fi telemetry annexe is landscape; what follows it is portrait 
   for (const l of after) assert.equal(landscape(l.page), false, `${l.text} on page ${l.page} is landscape`);
 });
 
+// ── The summary describes an audit, in audit language ───────────────────────
+
+test('the summary and cover say what was assessed, and claim no external scanning', async () => {
+  /*
+    The consolidated summary said the sweeps were run "to passively and actively
+    map the external and internal attack surfaces". The tool never scans
+    anything external. The single-archive one opened "This Tactical
+    Intelligence Report" on a "wireless network reconnaissance" or a "local
+    network intrusion sweep", and the cover labelled the target CLASSIFIED.
+  */
+  const v1 = /intelligence report|reconnaissance|intrusion sweep|attack surface|external|classified/i;
+  const docs = {
+    lan: [lan({ hosts: [{ ip: '10.0.0.5', open_ports: [] }] })],
+    wifi: [wifi([])],
+    multi: [lan({ hosts: [] }), wifi([]), wifi([])],
+  };
+  for (const [name, reports] of Object.entries(docs)) {
+    const { lines } = await renderDocument(reports);
+    const coverAndSummary = lines.filter(l => l.page <= lines.find(t => t.text === 'EXECUTIVE SUMMARY').page);
+    const text = textOf(coverAndSummary);
+    assert.doesNotMatch(text, v1, `${name}: ${text.match(v1)?.[0]}`);
+    if (name === 'lan') assert.match(text, /audit of the hosts in OFFICE LAN/);
+    if (name === 'wifi') assert.match(text, /wireless survey of FIELD SCAN/);
+    if (name === 'multi') assert.match(text, /3 archives: 2 wireless surveys and 1 LAN audit/);
+  }
+});
+
 // ── Segmentation: the rule set's severity, not the engine's ─────────────────
 
 test('a segmentation finding carries the rule set severity, or none', async () => {

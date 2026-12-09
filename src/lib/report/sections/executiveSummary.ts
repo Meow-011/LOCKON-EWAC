@@ -53,9 +53,32 @@ export function renderExecutiveSummary(
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(11);
       doc.setTextColor(50, 50, 50);
+      /*
+        What was assessed, in the words of an audit.
+
+        The consolidated paragraph said the sweeps were run "to passively and
+        actively map the external and internal attack surfaces". This tool never
+        scans anything external: a wireless survey listens to what is in radio
+        range, and a LAN audit probes the address ranges it was given from the
+        machine it ran on. The single-archive one called itself a "Tactical
+        Intelligence Report" on a "reconnaissance" or an "intrusion sweep",
+        which is v1's framing and describes a different kind of tool.
+      */
+      const wirelessCount = reportsArray.filter(isWirelessReport).length;
+      const lanCount = reportsArray.length - wirelessCount;
+      const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+      const closing = 'The findings below are rated by the rule set named in the method appendix and are intended for the people responsible for these networks, to decide what to fix first. Handle this document as confidential.';
       const execText = isMulti
-        ? `This document serves as a Comprehensive Intelligence Report, consolidating data from ${reportsArray.length} independent reconnaissance operations conducted by the LOCKON Early Warning And Control (EWAC) system. The primary objective of these automated sweeps was to passively and actively map the external and internal attack surfaces, identify misconfigurations, and highlight critical vulnerabilities across multiple operational domains.\n\nThe findings detailed below are intended for authorized security personnel to facilitate immediate risk assessment, patch management, and infrastructure hardening. Data within this report must be handled in accordance with strict confidentiality protocols.`
-        : `This Tactical Intelligence Report details the findings of an automated ${isWirelessReport(reportsArray[0]) ? 'wireless network reconnaissance (WLAN)' : 'local network intrusion sweep (LAN)'} executed by the LOCKON Early Warning And Control (EWAC) system against the designated target: ${ascii(reportsArray[0].targetName)}.\n\nThe objective of this operation was to assess the security posture of the target environment, identify exposed assets, and detect potential vulnerabilities. The telemetry and analysis provided below are intended for authorized personnel to guide immediate remediation efforts.`;
+        ? `This report consolidates ${reportsArray.length} archives: ${[
+            wirelessCount ? count(wirelessCount, 'wireless survey') : '',
+            lanCount ? count(lanCount, 'LAN audit') : '',
+          ].filter(Boolean).join(' and ')}, recorded with LOCKON EWAC. `
+          + (wirelessCount ? 'A wireless survey records what the access points in radio range broadcast and assesses their configuration from that; it does not connect to or log in to any of them. ' : '')
+          + (lanCount ? 'A LAN audit probes the hosts in the address ranges it was given, from the machine it ran on, and assesses the services they expose. ' : '')
+          + `Nothing outside ${wirelessCount && lanCount ? 'those surveys and address ranges' : wirelessCount ? 'the surveyed area' : 'those address ranges'} was assessed, and this document says nothing about how the organisation appears from the internet.\n\n${closing}`
+        : isWirelessReport(reportsArray[0])
+          ? `This report sets out the results of a wireless survey of ${ascii(reportsArray[0].targetName)}, recorded with LOCKON EWAC. The survey recorded what the access points in radio range broadcast, assessed their configuration from that, and estimated where each one is; it did not connect to or log in to any of them.\n\n${closing}`
+          : `This report sets out the results of an audit of the hosts in ${ascii(reportsArray[0].targetName)}, recorded with LOCKON EWAC from the machine it ran on. The audit looked for hosts in the address ranges it was given and probed the ones it found for the services they expose; nothing outside those ranges was assessed, and the subnet sweep coverage section states how much of each range was probed.\n\n${closing}`;
       const splitText = doc.splitTextToSize(execText, 180);
       let currentY = 40;
       doc.text(splitText, 14, currentY);
