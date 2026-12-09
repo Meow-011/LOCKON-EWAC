@@ -21,7 +21,7 @@ import autoTable from 'jspdf-autotable';
 import { ascii, dirbusterOf, isWirelessReport, smbEnumsOf, segmentationOf, sweepScopesOf, tlsInspectionsOf, traceroutePathsOf } from '../archive';
 import { type Report as IntelReport } from '../../../stores/reportStore';
 import { segmentationFindingRating } from '../../riskEngine';
-import { probedWholeRange } from '../../sweepScope';
+import { probedWholeRange, skippedPrefilter } from '../../sweepScope';
 import type { ReportData } from '../assemble';
 import { truncateToWidth, type PdfLayout } from '../layout';
 
@@ -218,13 +218,19 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
       // Unless the sweep never used the pre-filter: a DEEP sweep probes the
       // whole range directly, so its ARP failure narrowed nothing, and calling
       // a subnet probed 254 of 254 "only a fallback sample" contradicted the row.
+      //
+      // And a DEEP sweep that skipped the pre-filter but did not probe the whole
+      // range -- stopped, or its probe count not recorded -- is neither: the
+      // failure narrowed nothing, and "the whole range was probed directly"
+      // would contradict the "Probed 10 of 254" in its row.
       const arpFailuresAll = scopes.filter((s: any) => s.arpReadError);
       const wholeRange = (s: any) => {
         const f = scopeFigures(s);
-        return probedWholeRange(f.inRange, f.probed, s?.discovery);
+        return probedWholeRange(f.inRange, f.probed, s?.discovery, f.aborted);
       };
-      const arpFailures = arpFailuresAll.filter((s: any) => !wholeRange(s));
+      const arpFailures = arpFailuresAll.filter((s: any) => !wholeRange(s) && !skippedPrefilter(s?.discovery));
       const arpFailuresCovered = arpFailuresAll.filter(wholeRange);
+      const arpFailuresUnfinished = arpFailuresAll.filter((s: any) => !wholeRange(s) && skippedPrefilter(s?.discovery));
       if (arpFailures.length > 0) {
         swY = callout(
           swY,
@@ -245,6 +251,19 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
           ascii(`The ARP table could not be read for ${arpFailuresCovered.map((s: any) => s.subnet).join(', ')} `
             + `(${arpFailuresCovered[0].arpReadError}). The whole range was probed directly rather than through the ARP pre-filter, `
             + 'so the failure did not narrow the coverage shown above. Hardware addresses, and any comparison with the previous sweep, '
+            + 'may be missing for those subnets.'),
+          [254, 252, 232], [234, 179, 8], [161, 98, 7]
+        );
+        swY += 4;
+      }
+      if (arpFailuresUnfinished.length > 0) {
+        swY = callout(
+          swY,
+          'THE ARP TABLE COULD NOT BE READ',
+          ascii(`The ARP table could not be read for ${arpFailuresUnfinished.map((s: any) => s.subnet).join(', ')} `
+            + `(${arpFailuresUnfinished[0].arpReadError}). Those sweeps did not use the ARP pre-filter, so the failure did not narrow what they set out to probe. `
+            + 'They did not probe the whole range, though: each was stopped before it finished, or its probe count was not recorded, '
+            + 'so the coverage is only what is shown above. Hardware addresses, and any comparison with the previous sweep, '
             + 'may be missing for those subnets.'),
           [254, 252, 232], [234, 179, 8], [161, 98, 7]
         );

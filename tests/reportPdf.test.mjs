@@ -851,6 +851,29 @@ test('a failed ARP read on a subnet probed in full is not called a fallback samp
   assert.match(quick, /fallback sample/);
 });
 
+test('a DEEP sweep stopped after a failed ARP read is not said to have probed the whole range', async () => {
+  // The `discovery` label is the plan. Read regardless of the figures, it put
+  // "the whole range was probed directly" beside "THE SWEEP WAS STOPPED" and
+  // "Probed 10 of 254".
+  const text = await sweepCoverageText([scope({
+    subnet: '10.0.9.0/24', scanMode: 'DEEP', addressesProbed: 10, addressesPlanned: 254,
+    addressesNotReached: 244, aborted: true, arpReadError: 'arp -a timed out',
+    discovery: 'full range (DEEP ignores the ARP pre-filter)',
+  })]);
+  assert.match(text, /STOPPED BEFORE IT FINISHED/);
+  assert.match(text, /ARP TABLE COULD NOT BE READ/);
+  assert.doesNotMatch(text, /whole range was probed directly/);
+  assert.doesNotMatch(text, /fallback sample/);
+  assert.match(text, /did not probe the whole range/);
+
+  // Probed short of the range without a stop is not the whole range either.
+  const short = await sweepCoverageText([scope({
+    subnet: '10.0.9.0/24', scanMode: 'DEEP', addressesProbed: 10, arpReadError: 'arp -a timed out',
+    discovery: 'full range (DEEP ignores the ARP pre-filter)',
+  })]);
+  assert.doesNotMatch(short, /whole range was probed directly/);
+});
+
 test('a sweep stopped before any subnet reported its scope is archived as stopped', () => {
   const inspections = {
     vulnByTarget: {}, webExposure: {}, smbFindings: null, tlsReport: null, vlanReport: null, vlanError: null,

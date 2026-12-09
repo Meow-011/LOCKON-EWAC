@@ -22,6 +22,9 @@ class GpsTrackMixin:
                 self.emit("gps_error", {"message": f"GPS loop stopped: {e}"})
 
     def _gps_loop_inner(self, run=None, stop=None):
+        # Each survey's loop starts with nothing said: a stale fix reported in the
+        # last one would otherwise be followed here by "GPS fix recovered."
+        self._gps_stale_reported = False
         while self._run_live(run):
              if self.simulating:
                  # The vehicle actually moves, so the GPS trail on the map is a
