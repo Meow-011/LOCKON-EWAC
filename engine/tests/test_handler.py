@@ -728,6 +728,9 @@ def test_the_rebuild_is_announced_rather_than_done_quietly():
 
     rebaselined = [d for e, d in h.emitted if e == "gps_error" and d.get("rebaselined")]
     assert rebaselined, "the reference was rebuilt without saying so"
+    # The count was read after the reset zeroed it: "0 consecutive GPS fixes".
+    assert rebaselined[0]["message"].startswith(f"{h._GPS_REJECTS_BEFORE_REBASELINE} consecutive"), \
+        rebaselined[0]["message"]
 
 
 def test_the_reference_can_be_seeded_directly():
