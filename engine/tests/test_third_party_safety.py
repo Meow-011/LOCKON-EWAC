@@ -183,6 +183,27 @@ def test_a_web_server_with_a_real_factory_login_is_still_reported():
     assert result == {"username": "admin", "password": "password"}, (result, seen)
 
 
+def test_every_open_http_port_is_checked_not_only_the_first():
+    """
+    The loop stopped after the first open HTTP port whatever it found. A device
+    with an open page on 80 and its Basic-auth console on 8080 never had the
+    console checked.
+    """
+    scanner = LANScanner(None)
+    asked = []
+
+    def try_http(ip, port):
+        asked.append(port)
+        return {"username": "admin", "password": "admin"} if port == 8080 else None
+
+    scanner._try_http_creds = try_http
+    scanner._try_ssh_creds = scanner._try_ftp_creds = lambda ip, port: None
+    found = scanner._quick_credential_check(
+        "10.0.0.5", [{"port": 80}, {"port": 8080}, {"port": 8000}])
+    assert asked == [80, 8080, 8000], asked
+    assert found == [{"username": "admin", "password": "admin", "port": 8080, "service": "HTTP"}], found
+
+
 def test_every_http_response_is_closed():
     _, seen, opened, closed = _http_result(
         lambda creds: 200 if creds == ("root", "root") else 401)
