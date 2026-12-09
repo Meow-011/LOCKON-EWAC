@@ -17,18 +17,10 @@ import { useEffect, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 
 import { MAP_DEFAULT_CENTER, MAP_STYLES, isRemoteMapStyle } from '../../lib/constants';
-import { escapeHtml, HIDDEN_SSID_LABEL } from '../../lib/html';
 import { coordinatePair, finiteNumber } from '../../lib/numbers';
-import { signalTextClass } from '../../lib/signalStyle';
 import { assessAccessPoint } from '../../lib/riskEngine';
 import { isHighRiskAp, toApInput, worstOf } from '../../lib/apRisk';
-import {
-  apMirror,
-  formatCoord,
-  formatErrorRadius,
-  formatMetres,
-  isMirrorAmbiguous,
-} from '../../lib/position';
+import { apMirror, isMirrorAmbiguous } from '../../lib/position';
 import { uncertaintyFeatures } from '../../lib/mapUncertainty';
 import { apsOf, isWirelessReport } from '../../lib/report/archive';
 import {
@@ -39,6 +31,7 @@ import {
   addTrackLayers,
 } from '../../lib/map/surveyLayers';
 import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap, type BasemapFallback } from '../../lib/map/basemapFallback';
+import { apPopupFacts, apPopupHtml, mirrorPopupHtml } from '../../lib/map/popups';
 import { useEngineStore } from '../../stores/engineStore';
 import type { Report as IntelReport } from '../../stores/reportStore';
 
@@ -248,43 +241,7 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
           coords[0] += e.lngLat.lng > coords[0] ? 360 : -360;
         }
 
-        const isHighRisk = props.isHighRisk;
-        const content = `
-          <div class="px-2 py-1 min-w-[150px]">
-            <div class="text-[11px] font-tactical tracking-wider ${isHighRisk ? 'text-risk-critical' : 'text-risk-low'} mb-1">${escapeHtml(props.ssid || HIDDEN_SSID_LABEL)}</div>
-            <div class="text-[10px] font-mono text-gray-500">${escapeHtml(props.bssid)}</div>
-            <div class="flex items-center gap-2 mt-2 pt-2 border-t border-gray-700/50">
-              <span class="text-[9px] px-1.5 py-0.5 bg-gray-800 rounded font-mono text-gray-300">${escapeHtml(props.encryption)}</span>
-              <span class="text-[9px] font-mono ${signalTextClass(props.rssi)}">${
-                props.rssi === undefined || props.rssi === null ? 'n/r' : `${escapeHtml(props.rssi)} dBm`
-              }</span>
-              <span class="text-[9px] font-tactical ${isHighRisk ? 'text-risk-critical' : 'text-gray-400'}">${escapeHtml(props.severity ?? 'INFO')}</span>
-            </div>
-            <div class="text-[9px] font-mono text-gray-400 mt-1">${escapeHtml(props.errorRadius ?? 'no stated radius')} (95%)</div>
-            ${/*
-                 Two corrections the live map's popup already had.
-
-                 The reading printed as `${escapeHtml(props.rssi)} dBm`, and
-                 `escapeHtml` maps null to the empty string -- so an access point
-                 with no reading showed " dBm", a blank where a measurement goes.
-                 It is `n/r` above now, as everywhere else in this project.
-
-                 And the ambiguity said how many candidates there were without
-                 saying how far apart they are, which is the number that tells a
-                 reader what the ambiguity actually costs.
-               */ ''}
-            ${props.ambiguous === true || props.ambiguous === 'true'
-            ? `<div class="text-[9px] font-tactical text-amber-300 mt-1">AMBIGUOUS - 1 of 2 candidates${
-              typeof props.mirrorDistanceM === 'number'
-                ? `, ${escapeHtml(formatMetres(props.mirrorDistanceM))} apart`
-                : ''
-            }</div>`
-            : ''}
-            <div class="text-[8px] font-mono text-gray-500 mt-1">estimated position, not a surveyed one</div>
-          </div>
-        `;
-
-        popupRef.current.setLngLat(coords as [number, number]).setHTML(content).addTo(map);
+        popupRef.current.setLngLat(coords as [number, number]).setHTML(apPopupHtml(props)).addTo(map);
       };
 
       const handleMouseLeave = () => {
@@ -299,22 +256,7 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
         if (!e.features || e.features.length === 0 || !popupRef.current) return;
         const props = e.features[0].properties;
         const coords = e.features[0].geometry.coordinates.slice();
-        const content = `
-          <div class="px-2 py-1 min-w-[170px]">
-            <div class="text-[11px] font-tactical tracking-wider text-amber-300 mb-1">ALTERNATIVE POSITION</div>
-            <div class="text-[10px] font-mono text-gray-300">${escapeHtml(props.ssid || HIDDEN_SSID_LABEL)}</div>
-            <div class="text-[10px] font-mono text-gray-500">${escapeHtml(props.bssid)}</div>
-            <div class="text-[9px] font-mono text-gray-400 mt-2 pt-2 border-t border-gray-700/50 leading-snug">
-              Fits the measurements as well as ${escapeHtml(
-                typeof props.primaryLat === 'number' && typeof props.primaryLon === 'number'
-                  ? formatCoord(props.primaryLat, props.primaryLon)
-                  : 'the other pin'
-              )}, about ${escapeHtml(formatMetres(props.distanceM))} away.
-              The route here was effectively straight, so which side the radio is on cannot be determined. One turn in a re-drive resolves it.
-            </div>
-          </div>
-        `;
-        popupRef.current.setLngLat(coords as [number, number]).setHTML(content).addTo(map);
+        popupRef.current.setLngLat(coords as [number, number]).setHTML(mirrorPopupHtml(props)).addTo(map);
       };
 
       if (!hoverBound) {
@@ -430,14 +372,9 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
                 // Whether there is a reading at all, for the heatmap's filter.
                 // `rssi` is nullable and the weight expression cannot say so.
                 hasReading: finiteNumber(ap.rssi) !== null,
-                encryption: ap.encryption,
-                severity,
-                isHighRisk,
-                errorRadius: formatErrorRadius(ap.location_error_m),
+                // The popup's facts, under the names src/lib/map/popups.ts reads.
+                ...apPopupFacts(ap, !!report.simulated, severity),
                 ambiguous,
-                // So the popup can state what the ambiguity costs rather than
-                // only that there is one.
-                mirrorDistanceM: apMirror(ap)?.distanceM ?? null,
               },
               geometry: {
                 type: 'Point',
@@ -566,24 +503,13 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
       });
 
       if (popupRef.current) {
-        const isHighRisk = isHighRiskAp(ap, !!report.simulated);
-        const content = `
-          <div class="px-2 py-1 min-w-[150px]">
-            <div class="text-[11px] font-tactical tracking-wider ${isHighRisk ? 'text-risk-critical' : 'text-risk-low'} mb-1">${escapeHtml(ap.ssid || HIDDEN_SSID_LABEL)}</div>
-            <div class="text-[10px] font-mono text-gray-500">${escapeHtml(ap.bssid)}</div>
-            <div class="flex items-center gap-2 mt-2 pt-2 border-t border-gray-700/50">
-              <span class="text-[9px] px-1.5 py-0.5 bg-gray-800 rounded font-mono text-gray-300">${escapeHtml(ap.encryption)}</span>
-              <span class="text-[9px] font-mono ${signalTextClass(ap.rssi)}">${
-                ap.rssi === undefined || ap.rssi === null ? 'n/r' : `${escapeHtml(ap.rssi)} dBm`
-              }</span>
-            </div>
-            <div class="text-[9px] font-mono text-gray-400 mt-1">${formatErrorRadius(ap.location_error_m)} (95%)</div>
-            ${isMirrorAmbiguous(ap)
-            ? `<div class="text-[9px] font-tactical text-amber-300 mt-1">AMBIGUOUS - 1 of 2 candidates${apMirror(ap) ? `, ${formatMetres(apMirror(ap)!.distanceM)} apart` : ''}</div>`
-            : ''}
-          </div>
-        `;
-        popupRef.current.setLngLat([ap.longitude, ap.latitude]).setHTML(content).addTo(mapRef.current);
+        // The hover popup's builder, so focusing a row and hovering its mark say
+        // the same things, the unresolved case included.
+        const severity = worstOf(assessAccessPoint(toApInput(ap, !!report.simulated))).severity;
+        popupRef.current
+          .setLngLat([focus.lon, focus.lat])
+          .setHTML(apPopupHtml(apPopupFacts(ap, !!report.simulated, severity)))
+          .addTo(mapRef.current);
       }
     }
   }, [focusBssid, report, layersEpoch]);

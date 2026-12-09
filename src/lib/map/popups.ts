@@ -1,0 +1,181 @@
+/**
+ * The popups both survey maps open on an access point.
+ *
+ * Four copies of one popup lived in two components: the dashboard's hover and
+ * selection popups, and the Reports map's hover and focus popups. They drifted
+ * the way copies do. The Reports popup printed " dBm" for a missing reading
+ * until it was fixed there by hand, stated an ambiguity without the distance
+ * that says what it costs, and never said that an unresolved position was not
+ * a position at all; the dashboard's selection popup once said less than its
+ * hover popup about the same radio.
+ *
+ * One builder now, fed the same facts from a record or from a map feature.
+ * Everything interpolated goes through `escapeHtml`: MapLibre's `setHTML`
+ * assigns to innerHTML, and an SSID is chosen by whoever owns the access point.
+ */
+import { escapeHtml, HIDDEN_SSID_LABEL } from '../html';
+import { finiteNumber } from '../numbers';
+import { isHighRiskAp } from '../apRisk';
+import {
+  apMirror,
+  formatCoord,
+  formatErrorRadius,
+  formatMetres,
+  isMirrorAmbiguous,
+  locationMethodLabel,
+} from '../position';
+
+/**
+ * What a popup says about one access point.
+ *
+ * Also the property names a map feature carries, so a hover handler can pass
+ * `feature.properties` straight in. MapLibre serialises feature properties
+ * through the style: an absent key and a null one look the same on the way out,
+ * and a boolean can come back as the string "true".
+ */
+export interface ApPopupFacts {
+  ssid?: unknown;
+  bssid?: unknown;
+  rssi?: unknown;
+  vendor?: unknown;
+  encryption?: unknown;
+  isHighRisk?: unknown;
+  /** The rule set's worst severity, where the map has it. */
+  severity?: unknown;
+  locationMethod?: unknown;
+  locationErrorM?: unknown;
+  ambiguous?: unknown;
+  mirrorDistanceM?: unknown;
+  resolved?: unknown;
+}
+
+const truthy = (v: unknown) => v === true || v === 'true';
+
+/** The facts for an archived or live AP record. */
+export function apPopupFacts(ap: any, simulated: boolean, severity?: string): ApPopupFacts {
+  return {
+    ssid: ap?.ssid,
+    bssid: ap?.bssid,
+    rssi: ap?.rssi,
+    vendor: ap?.vendor,
+    encryption: ap?.encryption,
+    isHighRisk: isHighRiskAp(ap, simulated),
+    severity,
+    locationMethod: ap?.location_method ?? null,
+    locationErrorM: finiteNumber(ap?.location_error_m),
+    ambiguous: isMirrorAmbiguous(ap),
+    mirrorDistanceM: apMirror(ap)?.distanceM ?? null,
+    resolved: ap?.location_resolved !== false,
+  };
+}
+
+/**
+ * The estimator, the radius and the ambiguity, or the statement that there is no
+ * position.
+ *
+ * A missing radius is printed as such: `formatErrorRadius` returns "no stated
+ * radius" for null, which must not be rendered as a tight number or as a gap.
+ */
+export function positionQualifier(props: ApPopupFacts): string {
+  /*
+    An access point no estimator could place. Its coordinate is the receiver's
+    own position, so a popup that looked like any other asserted a position the
+    tool had refused to state.
+  */
+  if (props.resolved === false || props.resolved === 'false') {
+    return `
+      <div class="mt-1.5 pt-1.5 border-t border-space-500/30 text-[9px] font-mono leading-snug">
+        <div class="text-amber-400/90">POSITION UNRESOLVED</div>
+        <div class="text-gray-400 mt-0.5">
+          The receiver did not travel far enough for any estimator to run. This mark is
+          where it was heard from, not where it is. Drive or walk past it to resolve.
+        </div>
+      </div>
+    `;
+  }
+
+  const method = props.locationMethod
+    ? `<span class="text-gray-500">${escapeHtml(locationMethodLabel(String(props.locationMethod)))}</span>`
+    : '<span class="text-gray-500">estimator not recorded</span>';
+  const radiusM = typeof props.locationErrorM === 'number' ? props.locationErrorM : null;
+  const radius = escapeHtml(formatErrorRadius(radiusM));
+
+  return `
+    <div class="mt-1.5 pt-1.5 border-t border-space-500/30 text-[9px] font-mono leading-snug">
+      <div class="flex items-center justify-between gap-2">
+        ${method}
+        <span class="${radiusM !== null ? 'text-gray-300' : 'text-amber-400/90'}">${radius}</span>
+      </div>
+      ${truthy(props.ambiguous) ? `<div class="text-amber-400/90 mt-0.5">1 of 2 positions that fit${
+        typeof props.mirrorDistanceM === 'number'
+          ? `, ${escapeHtml(formatMetres(props.mirrorDistanceM))} apart`
+          : ''
+      }</div>` : ''}
+      <div class="text-gray-500 mt-0.5">estimated position, not a surveyed one</div>
+    </div>
+  `;
+}
+
+/** The popup for one access point's mark. */
+export function apPopupHtml(props: ApPopupFacts): string {
+  const isHighRisk = truthy(props.isHighRisk);
+  /*
+    "n/r" when there is no reading. It was `props.rssi || -90` once, which drew
+    a reading that does not exist as the bottom of the scale.
+  */
+  const rssi = props.rssi === undefined || props.rssi === null || props.rssi === ''
+    ? 'n/r'
+    : `${escapeHtml(props.rssi)} dBm`;
+  const severity = typeof props.severity === 'string' && props.severity
+    ? `<span class="text-[9px] font-tactical ${isHighRisk ? 'text-risk-critical' : 'text-gray-400'}">${escapeHtml(props.severity)}</span>`
+    : '';
+  return `
+    <div class="px-3 py-2 min-w-[160px] pointer-events-none">
+      <div class="text-xs font-bold text-white mb-0.5 truncate max-w-[200px]">${escapeHtml(props.ssid || HIDDEN_SSID_LABEL)}</div>
+      <div class="flex items-center justify-between mt-1.5 border-b border-space-500/30 pb-1.5">
+        <span class="text-[10px] text-gray-400 font-mono">${escapeHtml(props.bssid)}</span>
+        <span class="text-[11px] font-mono font-bold ${isHighRisk ? 'text-risk-critical' : 'text-signal-strong'}">${rssi}</span>
+      </div>
+      <div class="flex items-center justify-between gap-2 mt-1.5">
+        <span class="text-[9px] text-gray-500 font-tactical uppercase tracking-wider">${escapeHtml(props.vendor || 'UNKNOWN')}</span>
+        ${severity}
+        <span class="text-[9px] font-mono uppercase bg-space-800 px-1 rounded ${isHighRisk ? 'text-risk-high' : 'text-gray-400'}">${escapeHtml(props.encryption)}</span>
+      </div>
+      ${positionQualifier(props)}
+    </div>
+  `;
+}
+
+/**
+ * The popup for the hollow second-candidate mark.
+ *
+ * Unlabelled, an amber circle some metres from a dot reads as another access
+ * point, which is the opposite of the truth: it is the same transmitter, in the
+ * place the survey geometry cannot rule out.
+ */
+export function mirrorPopupHtml(props: {
+  ssid?: unknown;
+  bssid?: unknown;
+  distanceM?: unknown;
+  primaryLat?: unknown;
+  primaryLon?: unknown;
+}): string {
+  const other = typeof props.primaryLat === 'number' && typeof props.primaryLon === 'number'
+    ? `the filled mark at ${escapeHtml(formatCoord(props.primaryLat, props.primaryLon))}`
+    : 'the filled mark';
+  return `
+    <div class="px-3 py-2 max-w-[240px] pointer-events-none">
+      <div class="text-[10px] font-tactical tracking-widest text-amber-400">SECOND CANDIDATE</div>
+      <div class="text-xs font-bold text-white mt-0.5 truncate">${escapeHtml(props.ssid || HIDDEN_SSID_LABEL)}</div>
+      <div class="text-[10px] font-mono text-gray-400">${escapeHtml(props.bssid)}</div>
+      <div class="text-[10px] font-mono text-gray-300 mt-1.5 leading-snug">
+        The same transmitter. This position and ${other} fit the
+        measurements equally well${
+          typeof props.distanceM === 'number'
+            ? `, and they are ${escapeHtml(formatMetres(props.distanceM))} apart`
+            : ''
+        }. The route was effectively straight; drive one with a turn in it to rule one out.
+      </div>
+    </div>
+  `;
+}

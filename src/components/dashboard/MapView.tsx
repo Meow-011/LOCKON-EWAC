@@ -4,9 +4,9 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import { MAP_DEFAULT_CENTER, MAP_DEFAULT_ZOOM, MAP_STYLES } from '../../lib/constants';
 import { addApLayers, addApSource, addHeatmapLayer, addTerrain, addTrackLayers } from '../../lib/map/surveyLayers';
 import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap } from '../../lib/map/basemapFallback';
-import { escapeHtml, HIDDEN_SSID_LABEL } from '../../lib/html';
+import { apPopupFacts, apPopupHtml, mirrorPopupHtml } from '../../lib/map/popups';
 import { RING_LIMIT_M, uncertaintyCaveat, uncertaintyFeatures, type UncertaintyFeatures } from '../../lib/mapUncertainty';
-import { apMirror, formatErrorRadius, formatMetres, isMirrorAmbiguous, locationMethodLabel } from '../../lib/position';
+import { apMirror, isMirrorAmbiguous } from '../../lib/position';
 import { coordinatePair, finiteNumber } from '../../lib/numbers';
 import { isHighRiskAp } from '../../lib/apRisk';
 import { useEngineStore } from '../../stores/engineStore';
@@ -19,84 +19,15 @@ import { RouteAdvice } from './RouteAdvice';
 
 // Jitter removed as per user request to show exact real locations
 
-/**
- * How much a mark on the map is actually claiming.
- *
- * The popup named the radio and its signal and said nothing about the position,
- * while the report printed a radius and an AMBIGUOUS flag for the same row.
- * During a survey this is the more useful of the two: it is what tells the
- * operator the geometry is not yet good enough and they should turn a corner
- * rather than drive the same street again.
- *
- * At module scope rather than inside the map effect because *two* popups describe
- * the same access point -- one on hover, one when a target is selected from the
- * scan feed -- and they said different things about it. One function, so they
- * cannot drift apart again.
- *
- * A missing radius is printed as such. `formatErrorRadius` returns "no stated
- * radius" for null, which is the one thing that must not be quietly rendered as a
- * tight number or omitted into blank space.
- */
-function positionQualifier(props: {
-  locationMethod?: unknown;
-  locationErrorM?: unknown;
-  ambiguous?: unknown;
-  mirrorDistanceM?: unknown;
-  resolved?: unknown;
-}): string {
-  const method = props.locationMethod
-    ? `<span class="text-gray-500">${escapeHtml(locationMethodLabel(String(props.locationMethod)))}</span>`
-    : '<span class="text-gray-500">estimator not recorded</span>';
-  const radiusM = typeof props.locationErrorM === 'number' ? props.locationErrorM : null;
-  const radius = escapeHtml(formatErrorRadius(radiusM));
-  // MapLibre serialises feature properties through the style, so a boolean can
-  // arrive as the string "true". Both forms are accepted rather than one of them
-  // silently reading as false.
-  const ambiguous = props.ambiguous === true || props.ambiguous === 'true';
-
-  /*
-    An access point no estimator could place.
-
-    Selecting one from the scan feed flew the camera to its stored coordinate --
-    which is the receiver's own position -- and opened a popup that looked exactly
-    like a located transmitter. There is not even a dot there: unresolved marks are
-    grouped into counted markers instead. So the popup was the only thing on screen
-    at that coordinate, and it asserted a position the tool had explicitly refused
-    to state.
-  */
-  if (props.resolved === false) {
-    return `
-      <div class="mt-1.5 pt-1.5 border-t border-space-500/30 text-[9px] font-mono leading-snug">
-        <div class="text-amber-400/90">POSITION UNRESOLVED</div>
-        <div class="text-gray-400 mt-0.5">
-          The receiver did not travel far enough for any estimator to run. This mark is
-          where it was heard from, not where it is. Drive or walk past it to resolve.
-        </div>
-      </div>
-    `;
-  }
-
-  return `
-    <div class="mt-1.5 pt-1.5 border-t border-space-500/30 text-[9px] font-mono leading-snug">
-      <div class="flex items-center justify-between gap-2">
-        ${method}
-        <span class="${radiusM !== null ? 'text-gray-300' : 'text-amber-400/90'}">${radius}</span>
-      </div>
-      ${ambiguous ? `<div class="text-amber-400/90 mt-0.5">1 of 2 positions that fit${
-        typeof props.mirrorDistanceM === 'number'
-          ? `, ${escapeHtml(formatMetres(props.mirrorDistanceM))} apart`
-          : ''
-      }</div>` : ''}
-    </div>
-  `;
-}
+// The popups, and `positionQualifier` with them, are in src/lib/map/popups.ts,
+// shared with the Reports map.
 
 /**
  * One row of the map key per thing the map actually draws.
  *
- * At module scope so the swatches are not rebuilt on every render, and so the
- * list sits next to `positionQualifier` -- the two are the same subject said two
- * ways, one in a panel and one in a popup.
+ * At module scope so the swatches are not rebuilt on every render. It is the
+ * same subject as `positionQualifier` in src/lib/map/popups.ts, said in a panel
+ * rather than a popup.
  *
  * The colours and dash patterns are the layer paint values repeated literally. A
  * swatch that only approximates the mark it describes is worse than none: the
@@ -616,32 +547,7 @@ export function MapView() {
         coords[0] += e.lngLat.lng > coords[0] ? 360 : -360;
       }
 
-      const isHighRisk = props.isHighRisk;
-      /*
-        RSSI prints "n/r" when there is no reading.
-
-        It was interpolated as `props.rssi || -90`, so a reading that does not
-        exist rendered as "-90 dBm" -- the display-side twin of the `rssi ?? -90`
-        write bug the signal-band tests exist to hold: a reading that was never
-        taken is not the bottom of the scale. `||` is worse than `??` here, since
-        it discards a genuine 0 as well.
-      */
-      const content = `
-        <div class="px-3 py-2 min-w-[160px] pointer-events-none">
-          <div class="text-xs font-bold text-white mb-0.5 truncate max-w-[200px]">${escapeHtml(props.ssid || HIDDEN_SSID_LABEL)}</div>
-          <div class="flex items-center justify-between mt-1.5 border-b border-space-500/30 pb-1.5">
-            <span class="text-[10px] text-gray-400 font-mono">${escapeHtml(props.bssid)}</span>
-            <span class="text-[11px] font-mono font-bold ${isHighRisk ? 'text-risk-critical' : 'text-signal-strong'}">${props.rssi === undefined || props.rssi === null ? 'n/r' : `${escapeHtml(props.rssi)} dBm`}</span>
-          </div>
-          <div class="flex items-center justify-between mt-1.5">
-            <span class="text-[9px] text-gray-500 font-tactical uppercase tracking-wider">${escapeHtml(props.vendor || 'UNKNOWN')}</span>
-            <span class="text-[9px] font-mono uppercase bg-space-800 px-1 rounded ${isHighRisk ? 'text-risk-high' : 'text-gray-400'}">${escapeHtml(props.encryption)}</span>
-          </div>
-          ${positionQualifier(props)}
-        </div>
-      `;
-
-      popupRef.current.setLngLat(coords as [number, number]).setHTML(content).addTo(map);
+      popupRef.current.setLngLat(coords as [number, number]).setHTML(apPopupHtml(props)).addTo(map);
     };
 
     const handleMouseLeave = () => {
@@ -661,21 +567,7 @@ export function MapView() {
       if (!e.features || e.features.length === 0 || !popupRef.current) return;
       const props = e.features[0].properties;
       const coords = e.features[0].geometry.coordinates.slice();
-      popupRef.current.setLngLat(coords as [number, number]).setHTML(`
-        <div class="px-3 py-2 max-w-[240px] pointer-events-none">
-          <div class="text-[10px] font-tactical tracking-widest text-amber-400">SECOND CANDIDATE</div>
-          <div class="text-xs font-bold text-white mt-0.5 truncate">${escapeHtml(props.ssid || HIDDEN_SSID_LABEL)}</div>
-          <div class="text-[10px] font-mono text-gray-400">${escapeHtml(props.bssid)}</div>
-          <div class="text-[10px] font-mono text-gray-300 mt-1.5 leading-snug">
-            The same transmitter. This position and the filled mark fit the
-            measurements equally well${
-              typeof props.distanceM === 'number'
-                ? `, and they are ${escapeHtml(formatMetres(props.distanceM))} apart`
-                : ''
-            }. Drive a route with a turn in it to rule one out.
-          </div>
-        </div>
-      `).addTo(map);
+      popupRef.current.setLngLat(coords as [number, number]).setHTML(mirrorPopupHtml(props)).addTo(map);
     };
     map.on('mouseenter', 'ap-uncertainty-mirror', handleMirrorEnter);
     map.on('mouseleave', 'ap-uncertainty-mirror', handleMouseLeave);
@@ -1058,40 +950,12 @@ export function MapView() {
 
       // Auto-open Popup to highlight selection
       if (popupRef.current) {
-        const isHighRisk = isHighRiskAp(ap, !!ap.simulated);
-        const content = `
-          <div class="px-3 py-2 min-w-[160px] pointer-events-none">
-            <div class="text-xs font-bold text-white mb-0.5 truncate max-w-[200px]">${escapeHtml(ap.ssid || HIDDEN_SSID_LABEL)}</div>
-            <div class="flex items-center justify-between mt-1.5 border-b border-space-500/30 pb-1.5">
-              <span class="text-[10px] text-gray-400 font-mono">${escapeHtml(selectedBssid)}</span>
-              <span class="text-[11px] font-mono font-bold ${isHighRisk ? 'text-risk-critical' : 'text-signal-strong'}">${ap.rssi === undefined || ap.rssi === null ? 'n/r' : `${escapeHtml(ap.rssi)} dBm`}</span>
-            </div>
-            <div class="flex items-center justify-between mt-1.5">
-              <span class="text-[9px] text-gray-500 font-tactical uppercase tracking-wider">${escapeHtml(ap.vendor || 'UNKNOWN')}</span>
-              <span class="text-[9px] font-mono uppercase bg-space-800 px-1 rounded ${isHighRisk ? 'text-risk-high' : 'text-gray-400'}">${escapeHtml(ap.encryption)}</span>
-            </div>
-            ${/*
-                The same qualifier the hover popup uses.
-
-                These two popups describe the same access point and said different
-                things about it: hovering the dot stated the estimator, the radius
-                and the ambiguity, while selecting the row from the scan feed --
-                which is how an operator usually arrives at a specific radio --
-                showed none of it. And for an unresolved access point the selection
-                popup was worse than incomplete: there is no dot at that coordinate
-                at all, so the popup was the only thing on screen there, asserting a
-                position the tool had refused to state.
-              */ ''}
-            ${positionQualifier({
-              locationMethod: ap.location_method ?? null,
-              locationErrorM: finiteNumber(ap.location_error_m),
-              ambiguous: isMirrorAmbiguous(ap),
-              mirrorDistanceM: apMirror(ap)?.distanceM ?? null,
-              resolved: ap.location_resolved !== false,
-            })}
-          </div>
-        `;
-        popupRef.current.setLngLat([target.lon, target.lat]).setHTML(content).addTo(mapRef.current);
+        // The hover popup's builder: selecting a row from the scan feed, which
+        // is how an operator usually arrives at a radio, says the same things.
+        popupRef.current
+          .setLngLat([target.lon, target.lat])
+          .setHTML(apPopupHtml(apPopupFacts(ap, !!ap.simulated)))
+          .addTo(mapRef.current);
       }
     }
   }, [selectedBssid]);

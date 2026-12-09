@@ -17,10 +17,10 @@
  * which filter. That is what this covers.
  */
 import { describe, expect, test, beforeEach, afterEach, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 
 import { ReportMap } from '../../src/components/reports/ReportMap';
-import { instances, resetMapStub } from './stubs/maplibre-gl';
+import { instances, popups, resetMapStub } from './stubs/maplibre-gl';
 
 const AP = (over: Record<string, unknown> = {}) => ({
   bssid: 'AA:BB:CC:DD:EE:01',
@@ -225,5 +225,45 @@ describe('when the basemap does not arrive', () => {
     act(() => { map.emit('error', { error: new Error('style 404') }); });
     expect(screen.getByText(/BASEMAP OFFLINE/)).toBeTruthy();
     expect(screen.getByText(/offline grid in use/)).toBeTruthy();
+  });
+});
+
+/*
+  The popups. Four copies of one popup lived in the two maps, and the Reports
+  copies never said that an unresolved position is not a position; focusing a
+  row and hovering its mark said different things. Both maps now build them in
+  src/lib/map/popups.ts.
+*/
+describe('the popups', () => {
+  const hover = (map: any) => {
+    const feature = apFeatures(map)[0];
+    act(() => {
+      map.emit('mouseenter:aps-low-risk', { features: [feature], lngLat: { lng: 100.5, lat: 13.75 } });
+      map.emit('mouseenter:aps-high-risk', { features: [feature], lngLat: { lng: 100.5, lat: 13.75 } });
+    });
+    return popups[popups.length - 1].html;
+  };
+
+  test('an unresolved position says it is not one', () => {
+    const map = mount([AP({ location_resolved: false, geometry_ambiguous: 1 })]);
+    const html = hover(map);
+    expect(html).toContain('POSITION UNRESOLVED');
+    expect(html).not.toMatch(/1 of 2/);
+  });
+
+  test('hovering a mark and focusing its row say the same thing', () => {
+    const ap = AP({ location_error_m: 42, location_method: 'bayesian_grid', vendor: 'Acme' });
+    const map = mount([ap]);
+    const hovered = hover(map);
+    cleanup();
+    resetMapStub();
+    const focused = mount([ap], ap.bssid as string);
+    expect(focused).toBeTruthy();
+    expect(popups[popups.length - 1].html).toBe(hovered);
+  });
+
+  test('an SSID cannot close a tag', () => {
+    const html = hover(mount([AP({ ssid: '</div><script>x</script>' })]));
+    expect(html).not.toContain('<script>');
   });
 });
