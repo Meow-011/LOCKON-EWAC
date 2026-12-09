@@ -86,6 +86,7 @@ beforeEach(() => {
       [SMB]: host(SMB, [[445, 'smb']]),
     },
     targetSubnet: '10.0.0.0/24',
+    subnets: [],
     currentSessionId: 'S-LAN',
     isActive: false,
   });
@@ -217,6 +218,45 @@ describe('starting a sweep', () => {
       }
     }
     expect(screen.getByRole('button', { name: /ANALYSE NETWORK SEGMENTATION/i })).toBeTruthy();
+  });
+});
+
+describe('the subnet shown', () => {
+  /*
+    The page took the first subnet it was told about and never let go: the
+    effect set it only while it was still empty. Sweep network A, then B --
+    CONNECT & AUDIT, or just a new sweep after moving -- and every one of B's
+    hosts was filtered out under A's subnet: NO TARGETS DETECTED, every count 0.
+  */
+  test('follows the sweep to another network', async () => {
+    useIntrusionStore.setState({ subnets: ['10.0.0.0/24'] });
+    renderPage();
+    expect(await screen.findByText(WEB)).toBeTruthy();
+
+    const B = '192.168.50.20';
+    useIntrusionStore.setState({
+      subnets: ['192.168.50.0/24'],
+      targetSubnet: '192.168.50.0/24',
+      hosts: { [B]: host(B, [[80, 'http']]) },
+    });
+    expect(await screen.findByText(B)).toBeTruthy();
+    expect(screen.getByText('1 Nodes')).toBeTruthy();
+  });
+
+  test('keeps the subnet the operator picked while it is still one of the sweep\'s', async () => {
+    const OTHER = '10.0.1.7';
+    useIntrusionStore.setState({
+      subnets: ['10.0.0.0/24', '10.0.1.0/24'],
+      hosts: { [WEB]: host(WEB, [[80, 'http']]), [OTHER]: host(OTHER, [[22, 'ssh']]) },
+    });
+    renderPage();
+    expect(await screen.findByText(WEB)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: '10.0.1.0/24' }));
+    expect(await screen.findByText(OTHER)).toBeTruthy();
+    // The list is re-announced with the same members: the choice stands.
+    useIntrusionStore.setState({ subnets: ['10.0.0.0/24', '10.0.1.0/24'] });
+    await waitFor(() => expect(screen.queryByText(WEB)).toBeNull());
+    expect(screen.getByText(OTHER)).toBeTruthy();
   });
 });
 
@@ -454,6 +494,21 @@ describe('archiving', () => {
     const raw = stored[0].rawData;
     expect(raw.tlsInspections.map((x: any) => `${x.target}:${x.port}`)).toEqual([`${WEB}:443`]);
     expect(raw.segmentation?.subnets_analyzed).toBe(1);
+  });
+
+  /*
+    The early return counted the hosts the filter and the search left on
+    screen, while the archive is built from every host of the sweep. A search
+    that matched nothing turned SAVE INTEL into a button that did nothing.
+  */
+  test('SAVE INTEL archives the sweep when the search hides every host', async () => {
+    renderPage();
+    expect(await screen.findByText('2 Nodes')).toBeTruthy();
+    await userEvent.type(screen.getByPlaceholderText(/Search IP/), 'no-such-host');
+    expect(screen.getByText('0 Nodes')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    expect(stored[0].summary.totalNodes).toBe(2);
   });
 
   test('a failed archive says nothing was stored', async () => {

@@ -114,11 +114,20 @@ export function IntrusionPage() {
     }
   }, []);
 
+  /*
+    The subnet shown follows the sweep.
+
+    It was set only while still empty, so the first network swept held the
+    filter for good: sweep network A, then B (CONNECT & AUDIT, or a new sweep
+    after moving), and every one of B's hosts was filtered out under A's
+    subnet -- NO TARGETS DETECTED, every count 0. It now moves whenever the
+    subnet it names is no longer one the sweep reports, and is left alone
+    while it still is, so a subnet the operator picked stays picked.
+  */
   useEffect(() => {
-    if (subnets.length > 0 && !activeSubnet) {
-      setActiveSubnet(subnets[0]);
-    } else if (targetSubnet && !activeSubnet) {
-      setActiveSubnet(targetSubnet);
+    const available = subnets.length > 0 ? subnets : targetSubnet ? [targetSubnet] : [];
+    if (available.length > 0 && (!activeSubnet || !available.includes(activeSubnet))) {
+      setActiveSubnet(available[0]);
     }
   }, [subnets, targetSubnet]);
 
@@ -215,7 +224,15 @@ export function IntrusionPage() {
 
   // ── Archiving ───────────────────────────────────────────────────────
   const handleArchive = async () => {
-    if (hostList.length === 0) return;
+    /*
+      Gated on the sweep's hosts, which are what is archived -- not on
+      `hostList`, which is what the subnet, filter and search leave on screen.
+      A search matching nothing made the click do nothing at all.
+    */
+    if (Object.keys(hosts).length === 0) {
+      showToast('Nothing to archive: this sweep has found no hosts.', 'info');
+      return;
+    }
 
     setSaving(true);
 
