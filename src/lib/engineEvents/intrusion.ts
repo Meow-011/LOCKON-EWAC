@@ -136,6 +136,8 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
       ...(count(d.addresses_not_reached) !== null ? { addressesNotReached: count(d.addresses_not_reached) } : {}),
       // Only ever set, never cleared: a later notice for the subnet does not un-stop it.
       ...(d.aborted === true ? { aborted: true } : {}),
+      // The subnet probed its whole plan: final, whether or not the sweep is stopped later.
+      ...(d.finished === true ? { finished: true } : {}),
       ...(has('arp_read_error') ? { arpReadError: d.arp_read_error ? String(d.arp_read_error) : null } : {}),
       ...(has('scan_mode') ? { scanMode: String(d.scan_mode ?? '') } : {}),
       ...(has('discovery') ? { discovery: String(d.discovery ?? '') } : {}),
@@ -154,8 +156,8 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
     // again with a reason that was not the reason -- "no address answered ARP",
     // "hosts that did not answer ARP were never contacted" -- when the operator
     // had pressed HALT, and the ARP failure was said twice. A subnet that
-    // stopped on an error says that instead.
-    const restated = d.aborted === true || count(d.addresses_not_reached) !== null;
+    // stopped on an error says that instead. Nor for a subnet saying it finished.
+    const restated = d.aborted === true || d.finished === true || count(d.addresses_not_reached) !== null;
     if (restated) {
       if (d.error) {
         showEngineToast(

@@ -773,6 +773,14 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         for t in threads:
             t.join()
 
+        # Said as soon as the primary has probed its whole plan, for the reason
+        # `_finished_scope` gives: a HALT or a disconnect while the secondaries
+        # are still going must not cost this subnet its figure.
+        with completed_lock:
+            primary_finished = run["reached"] >= probed_count
+        if primary_finished:
+            self._emit_run(scan_id, "intrusion_scope", self._finished_scope(scope, probed_count))
+
         # The run is not over until its secondary subnets are: completing here
         # let the UI close the sweep, save it and count its hosts while the
         # secondaries were still finding more.
@@ -857,6 +865,25 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             reason = (f"This subnet's sweep was stopped after {probed} of {planned} "
                       "planned address(es). The rest were never contacted.")
         out["caveat"] = reason + (" " + scope["caveat"] if scope.get("caveat") else "")
+        return out
+
+    @staticmethod
+    def _finished_scope(scope, probed):
+        """
+        `scope` restated for a subnet whose sweep probed every address it planned.
+
+        The first scope event's `addresses_probed` is the plan. On a HALT the UI
+        keeps no plan as a probed figure until the engine says what was reached,
+        and only a subnet cut short was ever restated -- so a secondary that had
+        finished before the HALT kept no figure at all, and the report said its
+        probed count was not recorded. This is the subnet saying it finished:
+        `finished: true`, the plan as probed, nothing left unreached.
+        """
+        out = dict(scope)
+        out["addresses_probed"] = probed
+        out["addresses_planned"] = probed
+        out["addresses_not_reached"] = 0
+        out["finished"] = True
         return out
 
     def _emit_scan_diff(self, scan_id):
@@ -1091,10 +1118,13 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             return
 
         # Said plainly when the run was cut short rather than finishing. The figures
-        # emitted before the loop describe what was planned.
+        # emitted before the loop describe what was planned. A subnet that finished
+        # says that too (`_finished_scope`).
         if probed_here < len(ip_list):
             self._emit_run(scan_id, "intrusion_scope",
                            self._stopped_scope(scope, probed_here, len(ip_list)))
+        else:
+            self._emit_run(scan_id, "intrusion_scope", self._finished_scope(scope, probed_here))
 
     def start(self, target_cidr=None, scan_mode="QUICK", extra_subnets=None,
               check_default_credentials=False, session_id=None, narrowed_subnets=None):

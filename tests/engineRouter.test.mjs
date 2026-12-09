@@ -561,6 +561,79 @@ test('a disconnect mid-sweep keeps the last progress count as the primary probed
   assert.equal(s.sweepScopes['10.20.0.0/24'].addressesProbed, null, 'a plan was kept as probed');
 });
 
+/*
+  A subnet that had finished before a HALT lost its figure for good: the stop
+  nulls every planned probed figure until the engine restates it, and the
+  engine restated only subnets cut short. It now says a finished subnet
+  finished (`finished: true`), and that is kept whether it lands before or
+  after the HALT, and whatever the stopped sweep's completion says after it.
+*/
+test('a subnet that finished before a HALT keeps its figure and is not called stopped', () => {
+  const finished = (subnet, n, sid) => ({
+    subnet, addresses_in_range: 254, addresses_probed: n, addresses_planned: n,
+    addresses_not_reached: 0, finished: true, session_id: sid,
+  });
+  useIntrusionStore.getState().reset();
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  useIntrusionStore.setState({ targetSubnet: '10.0.0.0/24' });
+  const sid = useIntrusionStore.getState().currentSessionId;
+  emit('intrusion_scope', { subnet: '10.0.0.0/24', addresses_in_range: 254, addresses_probed: 200, session_id: sid });
+  emit('intrusion_scope', { subnet: '172.20.0.0/24', addresses_in_range: 254, addresses_probed: 2, session_id: sid });
+  emit('intrusion_scope', { subnet: '172.21.0.0/24', addresses_in_range: 254, addresses_probed: 3, session_id: sid });
+  // One secondary finished before the HALT.
+  emit('intrusion_scope', finished('172.20.0.0/24', 2, sid));
+  const before = toasts.length;
+
+  useIntrusionStore.getState().stopIntrusion();
+  useIntrusionStore.getState().markSweepAborted();
+  // The other's notice was already on its way when HALT was pressed.
+  emit('intrusion_scope', finished('172.21.0.0/24', 3, sid));
+  emit('intrusion_scope', {
+    subnet: '10.0.0.0/24', addresses_in_range: 254, addresses_probed: 50, addresses_planned: 200,
+    addresses_not_reached: 150, aborted: true, session_id: sid,
+  });
+  emit('intrusion_complete', { aborted: true, scanned_count: 50, session_id: sid });
+
+  const s = useIntrusionStore.getState().sweepScopes;
+  for (const [subnet, n] of [['172.20.0.0/24', 2], ['172.21.0.0/24', 3]]) {
+    assert.equal(s[subnet].addressesProbed, n, `${subnet} lost its probed figure`);
+    assert.equal(s[subnet].addressesNotReached, 0);
+    assert.equal(s[subnet].finished, true);
+    assert.ok(!s[subnet].aborted, `${subnet} finished and was called stopped`);
+  }
+  assert.equal(s['10.0.0.0/24'].addressesProbed, 50);
+  assert.equal(s['10.0.0.0/24'].aborted, true);
+  assert.ok(!toasts.slice(before).some(t => /172\.2[01]/.test(t.message)), 'a finished subnet fired a scope notice');
+});
+
+test('a primary that finished keeps its figure through a HALT or a disconnect', () => {
+  for (const end of ['halt', 'disconnect']) {
+    useIntrusionStore.getState().reset();
+    useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+    useIntrusionStore.setState({ targetSubnet: '10.0.0.0/24' });
+    const sid = useIntrusionStore.getState().currentSessionId;
+    emit('intrusion_scope', { subnet: '10.0.0.0/24', addresses_in_range: 254, addresses_probed: 10, session_id: sid });
+    emit('intrusion_scope', { subnet: '172.20.0.0/24', addresses_in_range: 254, addresses_probed: 254, session_id: sid });
+    emit('intrusion_progress', { progress: 100, scanned: 10, total: 10, session_id: sid });
+    emit('intrusion_scope', {
+      subnet: '10.0.0.0/24', addresses_in_range: 254, addresses_probed: 10, addresses_planned: 10,
+      addresses_not_reached: 0, finished: true, session_id: sid,
+    });
+    if (end === 'halt') {
+      useIntrusionStore.getState().stopIntrusion();
+      useIntrusionStore.getState().markSweepAborted();
+      emit('intrusion_complete', { aborted: true, scanned_count: 10, session_id: sid });
+    } else {
+      emit('disconnected');
+    }
+    const p = useIntrusionStore.getState().sweepScopes['10.0.0.0/24'];
+    assert.equal(p.addressesProbed, 10, end);
+    assert.equal(p.finished, true, end);
+    assert.ok(!p.aborted, `${end}: a finished primary was called stopped`);
+    assert.equal(useIntrusionStore.getState().sweepScopes['172.20.0.0/24'].addressesProbed, null, end);
+  }
+});
+
 test('a failed ARP read on a full-range DEEP sweep is not called a fallback sample', () => {
   useIntrusionStore.getState().startIntrusion(undefined, 'DEEP');
   const sid = useIntrusionStore.getState().currentSessionId;

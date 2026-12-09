@@ -94,6 +94,12 @@ export interface SweepScope {
    * completion's `scanned_count` (or the last progress count on a disconnect).
    */
   aborted?: boolean;
+  /**
+   * The engine said this subnet probed every address it planned
+   * (`finished: true`). Its figures are final: a later stop of the sweep does
+   * not touch them, and the subnet is not counted among those stopped.
+   */
+  finished?: boolean;
 }
 
 /** The address counts, which are null until an event measures them. */
@@ -124,9 +130,11 @@ function describesTheStop(s: Partial<SweepScope>): boolean {
  * before the stop. The plan moves to `addressesPlanned` and the probed figure
  * becomes not recorded, until a restated scope or the aborted completion says
  * what was reached. A record the engine has already restated keeps its figure,
- * and a planned 0 cannot overstate anything.
+ * and a planned 0 cannot overstate anything. A subnet that had finished before
+ * the stop is left as it is: it was not stopped.
  */
 export function stoppedScope(s: SweepScope): SweepScope {
+  if (s.finished === true) return s;
   if (describesTheStop(s) || s.addressesProbed === null || s.addressesProbed === 0) {
     return { ...s, aborted: true };
   }
@@ -263,6 +271,9 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
     first time starts from zeroes, as it always did.
   */
   recordSweepScope: (update) => set((state) => {
+    // A subnet that finished is final: the stopped sweep's completion or a
+    // disconnect has nothing to add to it.
+    if (state.sweepScopes[update.subnet]?.finished === true) return {};
     const prev: SweepScope = state.sweepScopes[update.subnet] ?? {
       subnet: update.subnet, addressesInRange: null, addressesProbed: null, skippedByArpFilter: 0,
       addressesNeverSwept: null, addressesPlanned: null, addressesNotReached: null,
@@ -276,8 +287,11 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
       (next as unknown as Record<string, unknown>)[k] = v;
     }
     // A notice arriving after the stop belongs to the stopped sweep -- and a
-    // probed figure in one that does not describe the stop is still a plan.
-    if (state.sweepAborted) {
+    // probed figure in one that does not describe the stop is still a plan --
+    // unless it is the subnet saying it had finished, which is authoritative.
+    if (update.finished === true) {
+      delete next.aborted;
+    } else if (state.sweepAborted) {
       if (!describesTheStop(update) && typeof update.addressesProbed === 'number' && update.addressesProbed > 0) {
         next.addressesPlanned = prev.addressesPlanned ?? update.addressesProbed;
         next.addressesProbed = prev.addressesProbed;
