@@ -208,7 +208,7 @@ def test_every_name_the_scanner_is_reached_by_is_still_on_it():
         "_run_is_current", "_run_scan", "_scan_single_subnet", "_scan_udp_port",
         "_sweep_summary", "_test_snmp_communities", "_try_ftp_creds",
         "_try_http_creds", "_try_ssh_creds", "_udp_ping_sweep",
-        "credential_check_enabled", "determine_os", "get_all_subnets",
+        "credential_check_enabled", "determine_os", "discover_subnets", "get_all_subnets",
         "get_local_ip", "get_mac_and_vendor", "get_subnet", "probe_ttl",
         "run_scan", "scan_host", "scan_port", "start", "start_advanced_intel",
         "stop", "stop_advanced_intel", "ttl_to_os_hint",

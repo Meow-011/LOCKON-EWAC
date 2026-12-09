@@ -166,8 +166,15 @@ class LanAuditMixin:
         subnets = data.get("subnets", [])
         arp_cache = data.get("arp_cache")
         if not subnets:
-            # Auto-detect subnets from LAN scanner
-            subnets = self.lan.get_all_subnets()
+            # The subnets the last sweep covered. Rediscovering every adapter
+            # analysed VMnet and other unswept networks as segments of the
+            # one audited, and reset the running sweep's narrowing record.
+            swept = getattr(self.lan, "_swept_subnets", None)
+            subnets = list(swept) if isinstance(swept, (list, tuple)) else []
+        if not subnets:
+            # Nothing swept yet: read the adapters, without side effects.
+            found = self.lan.discover_subnets()
+            subnets = list(found[0]) if found else []
         if not subnets:
             self.emit("vlan_scan_completed", {
                 "subnets_analyzed": 0,
