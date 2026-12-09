@@ -139,6 +139,17 @@ class WiFiScanner:
 
     NETSH_TTL_SECONDS = 2.0
 
+    def _iface_guid(self):
+        """The scanned adapter's GUID as PyWiFi holds it, or None.
+
+        PyWiFi's Windows backend keeps it in `_raw_obj["guid"]` (a comtypes
+        GUID, printed braced). The WLAN API is read for this adapter only, so
+        its receive times describe the readings PyWiFi returned.
+        """
+        raw = getattr(getattr(self, "iface", None), "_raw_obj", None)
+        guid = raw.get("guid") if isinstance(raw, dict) else None
+        return str(guid) if guid is not None else None
+
     def _netsh_enrichment(self) -> dict:
         """Per-BSSID data PyWiFi does not provide, refreshed on a short TTL.
 
@@ -159,7 +170,9 @@ class WiFiScanner:
                 and now - self._netsh_cached_at < self.NETSH_TTL_SECONDS):
             return self._netsh_cache
         rows = {}
-        for source, read in (("wlanapi", wlan_api.scan_networks), ("netsh", netsh_wlan.scan_networks)):
+        guid = self._iface_guid()
+        for source, read in (("wlanapi", lambda: wlan_api.scan_networks(guid)),
+                             ("netsh", netsh_wlan.scan_networks)):
             try:
                 rows = read()
             except Exception as e:  # noqa: BLE001 -- the next source is tried
