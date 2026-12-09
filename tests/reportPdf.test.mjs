@@ -215,6 +215,23 @@ test('below HIGH a category stays out of the box, and provenance comes last', ()
   assert.match(lines.at(-1), /PROVENANCE/);
 });
 
+test('the CVE line names both sources: banner matches and OS-inferred advisories', () => {
+  // It said "from banner version matching only" over EternalBlue inferred from
+  // the Windows version, which is SUSPECTED and not a banner match at all.
+  const cve = (confidence, n) => ({ ...highFinding('service_cve'), severity: 'CRITICAL', confidence, fingerprint: `HOST|10.0.0.5|service_cve|${n}` });
+  const [both] = keyFindingLines([cve('LIKELY', 1), cve('SUSPECTED', 2), cve('SUSPECTED', 3)], NO_PROVENANCE);
+  assert.doesNotMatch(both, /banner version matching only/);
+  assert.match(both, /3 HIGH or CRITICAL CVE match\(es\) on internal services: 1 from a service's banner version; 2 SUSPECTED only, inferred from the Windows version a host reported/);
+  const [inferredOnly] = keyFindingLines([cve('SUSPECTED', 1)], NO_PROVENANCE);
+  assert.doesNotMatch(inferredOnly, /banner/);
+});
+
+test('the rogue-AP line counts LIKELY verdicts, so its parts add up', () => {
+  const rogue = (confidence, n) => ({ ...highFinding('rogue_ap'), confidence, fingerprint: `AP|${n}|rogue_ap` });
+  const [line] = keyFindingLines([rogue('CONFIRMED', 1), rogue('LIKELY', 2), rogue('LIKELY', 3), rogue('SUSPECTED', 4)], NO_PROVENANCE);
+  assert.match(line, /4 possible rogue access point\(s\) flagged \(1 confirmed, 2 likely, 1 suspected only/);
+});
+
 test('an audit whose only serious issue is an unauthenticated Redis fills the box', async () => {
   const { data, lines } = await summaryOf([lan({
     serviceObservations: [{ target: '10.0.0.5', findings: [{ code: 'redis_no_auth', port: 6379 }] }],
