@@ -11,6 +11,7 @@ import { useEffect, useState } from 'react';
 import { useIntrusionStore, type DiscoveredHost } from '../stores/intrusionStore';
 import { useReportStore, type Report } from '../stores/reportStore';
 import { useEngineStore } from '../stores/engineStore';
+import { usePassiveSigintStore } from '../stores/passiveSigintStore';
 import { engineIPC } from '../lib/ipc';
 import { ipInCidr } from '../lib/cidr';
 import { sweepReport, nodeReport } from '../lib/report/sweepArchive';
@@ -20,6 +21,7 @@ import { AuditHeader, type ViewMode, type ArchiveState } from '../components/int
 import { ReconSummary, HostFilters, type FilterType } from '../components/intrusion/HostListControls';
 import { SegmentationPanel } from '../components/intrusion/SegmentationPanel';
 import { HostList } from '../components/intrusion/HostList';
+import { GoneDevices } from '../components/intrusion/GoneDevices';
 import { SweepConfigModal, type ScanMode } from '../components/intrusion/SweepConfigModal';
 import { ArchiveNextSteps } from '../components/common/ArchiveNextSteps';
 import { HostDrawer } from '../components/intrusion/drawer/HostDrawer';
@@ -39,6 +41,7 @@ export function IntrusionPage() {
   const activeSsid = useIntrusionStore(s => s.activeSsid);
   const subnets = useIntrusionStore(s => s.subnets);
   const newDevices = useIntrusionStore(s => s.newDevices);
+  const disappearedDevices = useIntrusionStore(s => s.disappearedDevices);
   const hosts = useIntrusionStore(s => s.hosts);
   const sweepScopes = useIntrusionStore(s => s.sweepScopes);
   const sweepInterrupted = useIntrusionStore(s => s.interrupted);
@@ -46,6 +49,7 @@ export function IntrusionPage() {
   const startIntrusion = useIntrusionStore(s => s.startIntrusion);
   const stopIntrusion = useIntrusionStore(s => s.stopIntrusion);
   const addReport = useReportStore(s => s.addReport);
+  const passiveHostCount = usePassiveSigintStore(s => s.passiveHosts.length);
 
   const { toast, showToast } = usePageToast();
   const insp = useInspections(showToast);
@@ -249,7 +253,9 @@ export function IntrusionPage() {
       `hostList`, which is what the subnet, filter and search leave on screen.
       A search matching nothing made the click do nothing at all.
     */
-    if (Object.keys(hosts).length === 0) {
+    // A passive capture alone is worth keeping too: it reached no archive before.
+    const passiveState = usePassiveSigintStore.getState();
+    if (Object.keys(hosts).length === 0 && passiveState.passiveHosts.length === 0) {
       showToast('Nothing to archive: this sweep has found no hosts.', 'info');
       return;
     }
@@ -272,6 +278,12 @@ export function IntrusionPage() {
         vlanError: insp.vlan.error,
         trace: insp.trace,
         ...insp.archive,
+      },
+      passive: {
+        hosts: passiveState.passiveHosts,
+        startedAt: passiveState.startTime,
+        interface: useEngineStore.getState().config.interfaceName || null,
+        dropped: passiveState.droppedHosts,
       },
     });
 
@@ -359,7 +371,7 @@ export function IntrusionPage() {
         scannedCount={scannedCount}
         totalCount={totalCount}
         allSubnetsProgress={allSubnetsProgress}
-        hasHosts={Object.values(hosts).length > 0}
+        hasHosts={Object.values(hosts).length > 0 || passiveHostCount > 0}
         archiveState={archiveState}
         onHistory={async () => {
           try {
@@ -380,6 +392,12 @@ export function IntrusionPage() {
       ) : (
         <>
           <ReconSummary totalHosts={totalHosts} vulnerableHosts={vulnerableHosts} criticalHosts={criticalHosts} totalPorts={totalPorts} />
+
+          {!isActive && (
+            // Not one the sweep found anyway: the diff is the ARP table's, and a
+            // host can answer a probe while missing from it.
+            <GoneDevices ips={disappearedDevices.filter(ip => !hosts[ip] && (!activeSubnet || ipInCidr(ip, activeSubnet)))} />
+          )}
 
           {subnetHosts.length > 0 && (
             <SegmentationPanel
@@ -411,6 +429,7 @@ export function IntrusionPage() {
             newDevices={newDevices}
             riskStyle={riskStyle}
             portSeverity={portSeverity}
+            hostFindings={hostFindings}
             onAnalyze={setSelectedHostIp}
           />
         </>
@@ -435,6 +454,7 @@ export function IntrusionPage() {
         selectedHost={selectedHost}
         insp={insp}
         portSeverity={portSeverity}
+        hostFindings={hostFindings}
         onClose={() => setSelectedHostIp(null)}
         onDismiss={() => { setSelectedHostIp(null); insp.clearTraceroute(); }}
         onExportNode={exportNode}

@@ -19,6 +19,7 @@ import { IntrusionPage } from '../../src/pages/IntrusionPage';
 import { engineIPC } from '../../src/lib/ipc';
 import { useIntrusionStore } from '../../src/stores/intrusionStore';
 import { useReportStore } from '../../src/stores/reportStore';
+import { usePassiveSigintStore } from '../../src/stores/passiveSigintStore';
 import { whenSql, resetSqlStub } from './stubs/plugin-sql';
 import { whenInvoke, invoked } from './stubs/api-core';
 import { attachLanAuditRouting } from './routing';
@@ -93,7 +94,9 @@ beforeEach(() => {
     currentSessionId: 'S-LAN',
     isActive: false,
     allSubnetsProgress: null,
+    disappearedDevices: [],
   });
+  usePassiveSigintStore.getState().reset();
 });
 
 describe('the host cards', () => {
@@ -822,6 +825,110 @@ describe('what the page claims', () => {
     const controls = (await screen.findByRole('button', { name: /SCAN HISTORY/i })).closest('.shrink-0');
     expect(controls?.className).toMatch(/whitespace-nowrap/);
     expect(within(controls as HTMLElement).getByRole('button', { name: /INITIATE SWEEP/i })).toBeTruthy();
+  });
+});
+
+/*
+  What the page already had and did not show: the rule set's findings in words,
+  the devices that answered last time and not this time, and the passive
+  capture, which no archive kept.
+*/
+describe('what the rule set raised, on screen', () => {
+  test('a card names its worst finding, without the host suffix the report needs', async () => {
+    renderPage();
+    const card = (await screen.findAllByTestId('card-finding'));
+    // Only the SMB host raises anything; the HTTP-only host has no line.
+    expect(card).toHaveLength(1);
+    expect(card[0].textContent).toBe('MEDIUMSMB exposed on port 445');
+    expect(card[0].textContent).not.toContain(SMB);
+  });
+
+  test('the drawer lists each finding with why, and what to do', async () => {
+    renderPage();
+    await openHost(SMB);
+    const list = await screen.findByTestId('host-findings');
+    expect(within(list).getByText(/Findings from the sweep \(1\)/i)).toBeTruthy();
+    expect(within(list).getByText('SMB exposed on port 445')).toBeTruthy();
+    expect(within(list).getByText(/primary lateral-movement path/)).toBeTruthy();
+    expect(within(list).getByText(/enforce signing, and disable SMBv1/)).toBeTruthy();
+  });
+
+  test('a host the rule set raised nothing about says so, and points at the checks', async () => {
+    renderPage();
+    await openHost(WEB);
+    expect((await screen.findByTestId('host-findings')).textContent).toMatch(/raised nothing.*The checks below look further/);
+  });
+
+  test('a credential finding keeps the service it names', async () => {
+    const { findingHeadline } = await import('../../src/components/intrusion/hostAssessment');
+    expect(findingHeadline({ title: 'Factory default login accepted — SSH (port 22) on cam (10.0.0.9)' }, '10.0.0.9'))
+      .toBe('Factory default login accepted — SSH (port 22)');
+    expect(findingHeadline({ title: 'Telnet exposed on port 23 — 10.0.0.9' }, '10.0.0.9')).toBe('Telnet exposed on port 23');
+    expect(findingHeadline({ title: 'No host in this title' }, '10.0.0.9')).toBe('No host in this title');
+  });
+});
+
+describe('devices not seen this sweep', () => {
+  test('are listed once the sweep is over, within the subnet shown, less any host the sweep found', async () => {
+    useIntrusionStore.setState({
+      subnets: ['10.0.0.0/24'],
+      disappearedDevices: ['10.0.0.31', '10.0.0.9', SMB, '192.168.9.9'],
+    });
+    renderPage();
+    const gone = await screen.findByTestId('gone-devices');
+    expect(gone.textContent).toMatch(/NOT SEEN THIS SWEEP \(2\)/);
+    expect(within(gone).getByText('10.0.0.9')).toBeTruthy();
+    expect(within(gone).getByText('10.0.0.31')).toBeTruthy();
+    // On another subnet, or found by the sweep anyway: not listed.
+    expect(within(gone).queryByText('192.168.9.9')).toBeNull();
+    expect(within(gone).queryByText(SMB)).toBeNull();
+    expect(gone.textContent).toMatch(/cannot tell which/);
+  });
+
+  test('nothing is drawn when the diff named none, or while a sweep runs', async () => {
+    useIntrusionStore.setState({ disappearedDevices: [] });
+    const { unmount } = renderPage();
+    await screen.findByText(WEB);
+    expect(screen.queryByTestId('gone-devices')).toBeNull();
+    unmount();
+    useIntrusionStore.setState({ disappearedDevices: ['10.0.0.9'], isActive: true });
+    renderPage();
+    await screen.findByText(WEB);
+    expect(screen.queryByTestId('gone-devices')).toBeNull();
+  });
+});
+
+describe('the passive capture', () => {
+  const heard = (ip: string) => ({ ip, mac: `aa:bb:${ip}`, hostname: null, source: 'ARP', timestamp: '2026-12-10T10:00:00Z' });
+
+  test('SAVE INTEL keeps it beside the sweep, with when it started', async () => {
+    usePassiveSigintStore.setState({ passiveHosts: [heard('10.0.0.77')], startTime: 1700000000000, droppedHosts: 0 });
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    const cap = stored[0].rawData.passiveCapture;
+    expect(cap.hosts.map((h: any) => h.ip)).toEqual(['10.0.0.77']);
+    expect(cap.startedAt).toBe(1700000000000);
+    // Never merged into the probed hosts.
+    expect(stored[0].rawData.hosts.map((h: any) => h.ip).sort()).toEqual([SMB, WEB].sort());
+  });
+
+  test('a capture with no sweep behind it can be saved, and is named for what it is', async () => {
+    useIntrusionStore.setState({ hosts: {}, targetSubnet: null });
+    usePassiveSigintStore.setState({ passiveHosts: [heard('10.0.0.77')], startTime: 1, droppedHosts: 0 });
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    expect(stored[0].targetName).toBe('PASSIVE CAPTURE');
+    expect(stored[0].rawData.hosts).toEqual([]);
+  });
+
+  test('a capture that heard nothing adds nothing to the archive', async () => {
+    usePassiveSigintStore.setState({ passiveHosts: [], droppedHosts: 0 });
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    expect('passiveCapture' in stored[0].rawData).toBe(false);
   });
 });
 

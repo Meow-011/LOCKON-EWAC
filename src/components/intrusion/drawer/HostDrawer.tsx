@@ -11,16 +11,18 @@ import type { DiscoveredHost } from '../../../stores/intrusionStore';
 import type { HostAssessment } from '../hostAssessment';
 import type { Inspections } from '../useInspections';
 import { SightingHistory } from './SightingHistory';
+import { HostFindings } from './HostFindings';
 import { VulnerabilityMatrix } from './VulnerabilityMatrix';
 import { RouteTrace } from './RouteTrace';
 import { HostEvidence } from './HostEvidence';
 import { VulnScanResults } from './VulnScanResults';
 import { InspectionActions } from './InspectionActions';
 
-export function HostDrawer({ selectedHost, insp, portSeverity, onClose, onDismiss, onExportNode }: {
+export function HostDrawer({ selectedHost, insp, portSeverity, hostFindings, onClose, onDismiss, onExportNode }: {
   selectedHost: DiscoveredHost | null;
   insp: Inspections;
   portSeverity: HostAssessment['portSeverity'];
+  hostFindings: HostAssessment['hostFindings'];
   /** The close button. */
   onClose: () => void;
   /** A click on the backdrop, which also clears the route trace on screen. */
@@ -84,6 +86,8 @@ export function HostDrawer({ selectedHost, insp, portSeverity, onClose, onDismis
                   </div>
                 </div>
               </div>
+
+              <HostFindings selectedHost={selectedHost} hostFindings={hostFindings} />
 
               {selectedHost.mac && <SightingHistory mac={selectedHost.mac} />}
 

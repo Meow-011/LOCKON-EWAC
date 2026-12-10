@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { engineIPC } from '../../lib/ipc';
 import { useEngineStore } from '../../stores/engineStore';
-import { usePassiveSigintStore } from '../../stores/passiveSigintStore';
+import { MAX_PASSIVE_HOSTS, usePassiveSigintStore } from '../../stores/passiveSigintStore';
 
 /**
  * Shapes as the engine actually emits them.
@@ -30,6 +30,7 @@ export function PassiveSigintView() {
   const passiveHosts = usePassiveSigintStore(s => s.passiveHosts);
   const startTime = usePassiveSigintStore(s => s.startTime);
   const feedStats = usePassiveSigintStore(s => s.feedStats);
+  const droppedHosts = usePassiveSigintStore(s => s.droppedHosts);
   const applyPassiveSummary = usePassiveSigintStore(s => s.applyPassiveSummary);
   const setActive = usePassiveSigintStore(s => s.setActive);
   const addPassiveHost = usePassiveSigintStore(s => s.addPassiveHost);
@@ -336,8 +337,12 @@ export function PassiveSigintView() {
             <div className="px-2 pb-1 text-[9px] font-mono text-gray-500 leading-relaxed">
               {feedStats.suppressed_repeat_events.toLocaleString()} repeat sighting(s) held back by the
               {feedStats.min_interval_seconds ? ` ${feedStats.min_interval_seconds}s` : ''} per-host feed
-              limit. Every one was a host already listed here — the list is complete, the traffic is
-              heavier than it looks.
+              limit. Every one was a host already listed here, so the traffic is heavier than it looks.
+            </div>
+          )}
+          {droppedHosts > 0 && (
+            <div data-testid="passive-dropped" className="px-2 pb-1 text-[9px] font-mono text-risk-high leading-relaxed">
+              {droppedHosts.toLocaleString()} older row(s) were dropped to keep the list at {MAX_PASSIVE_HOSTS.toLocaleString()}: the list is not complete.
             </div>
           )}
 

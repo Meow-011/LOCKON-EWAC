@@ -17,6 +17,61 @@ import { SEVERITY_RGB } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
 import type { ReportData } from '../assemble';
 import { truncateToWidth, type PdfLayout } from '../layout';
+import { formatLocal, formatLocalWithZone } from '../../time';
+
+/**
+ * What PASSIVE SIGINT heard, under the sweep it was saved with: stations seen in
+ * ARP, DHCP and mDNS broadcasts and never contacted.
+ *
+ * A table of its own, after the probed hosts, and never folded into them. A row
+ * here establishes that a station was on the link; with no probe, nothing is
+ * known about its services, and it carries no severity because nothing was
+ * assessed. Stations the sweep also probed are counted, not repeated.
+ */
+export function renderPassiveCapture(layout: PdfLayout, r: any): void {
+  const { doc, paragraph } = layout;
+  const cap = r?.rawData?.passiveCapture;
+  const heard: any[] = Array.isArray(cap?.hosts) ? cap.hosts : [];
+  if (heard.length === 0) return;
+  const probed = new Set(hostsOf(r).map((h: any) => String(h.ip)));
+  const only = heard
+    .filter(h => !probed.has(String(h.ip)))
+    .sort((a, b) => String(a.ip).localeCompare(String(b.ip), undefined, { numeric: true }));
+  const alsoProbed = heard.length - only.length;
+  const started = typeof cap.startedAt === 'number' ? formatLocalWithZone(new Date(cap.startedAt)) : 'not recorded';
+  const heardAt = (ts: unknown) => {
+    const d = new Date(String(ts ?? ''));
+    return isNaN(d.getTime()) ? ascii(String(ts ?? '-')) : formatLocal(d);
+  };
+
+  let y = (doc as any).lastAutoTable.finalY + 8;
+  y = paragraph('HEARD PASSIVELY, NOT PROBED', y, { size: 11, bold: true, color: [0, 0, 0] });
+  y = paragraph(ascii(
+    `PASSIVE SIGINT listened on ${cap.interface ? `adapter ${cap.interface}` : "the engine's default adapter"} from ${started}, `
+    + `and heard ${heard.length} station(s) in ARP, DHCP and mDNS broadcasts. Nothing was sent to them. `
+    + (alsoProbed > 0 ? `${alsoProbed} of them were also probed and are listed above. ` : '')
+    + 'A row below establishes only that the station was on the link: with no probe, nothing is known about its services, so it carries no severity.'
+    + (cap.dropped > 0 ? ` The capture dropped ${cap.dropped} older row(s) past its list limit, so this list is not complete.` : '')
+  ), y + 1, { size: 8, color: [90, 90, 90], lead: 3.6 });
+  if (only.length === 0) return;
+
+  autoTable(doc, {
+    startY: y + 2,
+    head: [['IP Address', 'MAC', 'Hostname', 'Heard via', 'Last heard']],
+    body: only.map(h => [
+      ascii(String(h.ip || 'unknown')),
+      ascii(String(h.mac || '-').toUpperCase()),
+      ascii(h.hostname || '-'),
+      ascii([h.source, h.detail].filter(Boolean).join(': ') || '-'),
+      heardAt(h.timestamp),
+    ]),
+    theme: 'grid',
+    headStyles: { fillColor: [30, 41, 59], textColor: 255, fontSize: 9 },
+    styles: { fontSize: 8.5, cellPadding: 2.5, overflow: 'linebreak', textColor: [0, 0, 0] },
+    columnStyles: { 1: { font: 'courier' } },
+    margin: TABLE_MARGIN,
+  });
+}
 
 export function renderPerReportDetail(layout: PdfLayout, data: ReportData): void {
   const { doc, tocEntries, paragraph } = layout;
@@ -242,6 +297,8 @@ ${KEY_MANAGEMENT_SHORT[keyManagementOf(ap)]}`),
             }
           }
         });
+
+        if (!isWifi) renderPassiveCapture(layout, r);
 
         // One line explaining how the coordinates in this table were arrived at.
         // A latitude and longitude with no method attached invites a reader to
