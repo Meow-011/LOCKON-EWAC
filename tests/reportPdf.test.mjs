@@ -820,6 +820,22 @@ test('addresses a stopped sweep had not reached are neither silent nor never con
   assert.doesNotMatch(unknown, /were asked and stayed silent/);
 });
 
+test('addresses whose probe failed are named, and counted neither as probed nor as silent', async () => {
+  // The engine's `addresses_failed` / `failed_hosts`, on a subnet that finished.
+  const text = await sweepCoverageText([scope({
+    subnet: '10.0.9.0/24', addressesProbed: 250, addressesPlanned: 254, addressesNotReached: 4,
+    addressesFailed: 4, finished: true, addressesNeverSwept: 0,
+    failedHosts: [
+      { ip: '10.0.9.3', error: 'OSError: socket table full' }, { ip: '10.0.9.7', error: 'x' },
+      { ip: '10.0.9.11', error: 'x' },
+    ],
+  })]);
+  assert.match(text, /SOME ADDRESSES COULD NOT BE PROBED/);
+  assert.match(text, /10\.0\.9\.0\/24: 4 -- 10\.0\.9\.3, 10\.0\.9\.7, 10\.0\.9\.11 and 1 more \(OSError: socket table full\)/);
+  assert.doesNotMatch(text, /STOPPED BEFORE IT FINISHED/);
+  assert.doesNotMatch(await sweepCoverageText([scope()]), /COULD NOT BE PROBED/);
+});
+
 test('a stopped subnet with no reached figure prints not recorded, no ratio, and says why', async () => {
   // Archived right after HALT: the plan of 200 is held as planned, not probed.
   const text = await sweepCoverageText([scope({ subnet: '10.0.8.0/24', addressesProbed: null, addressesPlanned: 200, aborted: true })]);

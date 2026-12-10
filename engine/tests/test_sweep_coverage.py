@@ -321,15 +321,109 @@ def test_a_primary_that_finished_before_a_halt_keeps_its_figure():
 
 
 def test_a_failed_secondary_subnet_keeps_its_range():
-    lan, ipc, _ = _sweeper(raise_on_call=3)
+    # Something other than a host probe raises part-way: the subnet ends on it.
+    lan, ipc, _ = _sweeper()
+    real_note = lan._note_reached
+    noted = {"n": 0}
+
+    def note_reached(scan_id):
+        noted["n"] += 1
+        if noted["n"] == 3:
+            raise RuntimeError("adapter vanished")
+        real_note(scan_id)
+
+    lan._note_reached = note_reached
     _secondary(lan)
     last = ipc.named("intrusion_scope")[-1]
     assert last["addresses_in_range"] == 254, last
-    assert last["addresses_probed"] == 2, last
+    assert last["addresses_probed"] == 3, last          # the third was probed, then this
     assert last["addresses_planned"] == 254, last
-    assert last["addresses_not_reached"] == 252, last
+    assert last["addresses_not_reached"] == 251, last
     assert "adapter vanished" in last["error"], last
     assert "aborted" not in last, last
+
+
+# -- A host whose probe raises ---------------------------------------------------------
+#
+# The primary's workers called `scan_host` with no `try`: an exception ended the worker
+# and lost the host, and the completion still counted the whole plan as probed. A
+# secondary ended the whole subnet on one host's exception.
+
+def test_a_host_whose_probe_fails_is_named_and_not_counted_as_probed():
+    lan, ipc, calls = _sweeper(raise_on_call=5)
+    complete = _run_primary(lan, ipc)
+    assert calls["n"] == 254, calls                       # the sweep went on
+    assert "aborted" not in complete and "error" not in complete, complete
+    assert complete["scanned_count"] == 253, complete
+    assert complete["addresses_probed_all_subnets"] == 253, complete
+    assert ipc.named("intrusion_progress")[-1]["progress"] == 100
+    last = [d for d in ipc.named("intrusion_scope") if d["subnet"] == "10.9.1.0/24"][-1]
+    assert last["finished"] is True, last
+    assert last["addresses_probed"] == 253 and last["addresses_planned"] == 254, last
+    assert last["addresses_not_reached"] == 1, last
+    assert last["addresses_failed"] == 1, last
+    [failed] = last["failed_hosts"]
+    assert failed["ip"] == "10.9.1.5" and "adapter vanished" in failed["error"], failed
+    assert "10.9.1.5" in last["caveat"] and "neither as probed nor as silent" in last["caveat"]
+
+
+def test_a_failed_host_does_not_cost_the_sweep_a_worker():
+    lan, ipc, calls = _sweeper()
+    lan.max_threads = 4
+    lock = threading.Lock()
+
+    def scan_host(ip, scan_mode="QUICK", scan_id=None):
+        with lock:
+            calls["n"] += 1
+        if ip.endswith((".3", ".7", ".11", ".15")):
+            raise RuntimeError("socket table full")    # one per worker, were it per worker
+        time.sleep(0.001)
+
+    lan.scan_host = scan_host
+    complete = _run_primary(lan, ipc)
+    assert calls["n"] == 254, calls
+    assert complete["scanned_count"] == 250, complete
+    last = [d for d in ipc.named("intrusion_scope") if d["subnet"] == "10.9.1.0/24"][-1]
+    assert last["addresses_failed"] == 4, last
+    assert sorted(f["ip"] for f in last["failed_hosts"]) == sorted(
+        f"10.9.1.{n}" for n in (3, 7, 11, 15)), last
+
+
+def test_a_scope_names_at_most_twenty_failed_hosts_but_counts_them_all():
+    lan, ipc, _ = _sweeper()
+
+    def scan_host(ip, scan_mode="QUICK", scan_id=None):
+        if int(ip.rsplit(".", 1)[1]) <= 30:
+            raise RuntimeError("probe broke")
+
+    lan.scan_host = scan_host
+    _run_primary(lan, ipc)
+    last = ipc.named("intrusion_scope")[-1]
+    assert last["addresses_failed"] == 30, last
+    assert len(last["failed_hosts"]) == lanmod.FAILED_HOSTS_NAMED == 20
+    assert "and 10 more" in last["caveat"], last["caveat"]
+
+
+def test_a_stopped_sweep_with_a_failed_host_names_it_too():
+    lan, ipc, _ = _sweeper(raise_on_call=2, stop_on_call=6)
+    _run_primary(lan, ipc)
+    last = [d for d in ipc.named("intrusion_scope") if d["subnet"] == "10.9.1.0/24"][-1]
+    assert last.get("aborted") is True, last
+    assert last["addresses_probed"] == 4 and last["addresses_failed"] == 1, last
+    assert last["addresses_not_reached"] == 250, last
+    assert "stopped after 4 of 254" in last["caveat"], last["caveat"]
+
+
+def test_a_secondary_subnet_goes_on_past_a_failed_host():
+    lan, ipc, calls = _sweeper(raise_on_call=3)
+    _secondary(lan)
+    assert calls["n"] == 254, calls
+    last = ipc.named("intrusion_scope")[-1]
+    assert last["finished"] is True and "error" not in last, last
+    assert last["addresses_probed"] == 253 and last["addresses_not_reached"] == 1, last
+    assert last["failed_hosts"] == [{"ip": "10.9.2.3", "error": "RuntimeError: adapter vanished"}]
+    summary = lan._sweep_summary(lan.current_scan_id)
+    assert summary["reached"] == 253 and summary["failed"] == 1, summary
 
 
 # -- A secondary subnet's unprobed addresses were never asked ---------------------------
@@ -527,6 +621,79 @@ def test_a_secondary_that_hangs_does_not_hold_completion_forever():
         release.set()
     # What was done, not the plan.
     assert complete["addresses_probed_all_subnets"] == 254 + 2, complete
+
+
+# -- A secondary given up on says nothing after the completion --------------------------
+#
+# `_wait_for_secondaries` stopped waiting and the sweep completed, but the subnet's
+# thread was not stopped. After a stall it went on sending hosts and a final scope
+# after `intrusion_complete`, under the sweep's own session, so the page took them.
+
+def _after_complete(ipc):
+    events = list(ipc.emitted)
+    done = next(i for i, (e, _) in enumerate(events) if e == "intrusion_complete")
+    return events[done + 1:]
+
+
+def test_a_stalled_secondary_is_restated_and_then_silent():
+    release = threading.Event()
+
+    def host(n):
+        if n == 3:
+            release.wait(30)
+
+    lan, ipc, probes, _ = _two_subnets(host)
+    saved = lanmod.SECONDARY_STALL_SECONDS
+    lanmod.SECONDARY_STALL_SECONDS = 0.5
+    try:
+        _run_primary(lan, ipc, extra=["10.9.2.0/24"])
+    finally:
+        lanmod.SECONDARY_STALL_SECONDS = saved
+        release.set()
+    time.sleep(0.3)                                  # the hung host returns
+    assert not _after_complete(ipc), _after_complete(ipc)
+    assert probes["secondary"] == 3, "the secondary went on probing after it was given up on"
+    order = [(e, d) for e, d in ipc.emitted if e in ("intrusion_scope", "intrusion_complete")]
+    restated = [i for i, (e, d) in enumerate(order)
+                if e == "intrusion_scope" and d["subnet"] == "10.9.2.0/24" and d.get("error")]
+    done = [i for i, (e, _) in enumerate(order) if e == "intrusion_complete"]
+    assert restated and restated[0] < done[0], order
+    last = order[restated[0]][1]
+    assert last["addresses_probed"] == 2 and last["addresses_not_reached"] == 252, last
+    assert "completed without the rest of this subnet" in last["error"], last
+
+
+def test_a_secondary_hung_past_a_halt_is_restated_and_then_silent():
+    release = threading.Event()
+    lan, ipc = None, None
+
+    def host(n):
+        if n == 3:
+            lan.stop()
+            release.wait(30)
+
+    lan, ipc, probes, _ = _two_subnets(host)
+    saved = lanmod.SECONDARY_STOP_GRACE_SECONDS
+    lanmod.SECONDARY_STOP_GRACE_SECONDS = 0.3
+    try:
+        complete = _run_primary(lan, ipc, extra=["10.9.2.0/24"])
+    finally:
+        lanmod.SECONDARY_STOP_GRACE_SECONDS = saved
+        release.set()
+    time.sleep(0.3)
+    assert complete.get("aborted") is True, complete
+    assert not _after_complete(ipc), _after_complete(ipc)
+    secondary = [d for d in ipc.named("intrusion_scope") if d["subnet"] == "10.9.2.0/24"]
+    assert secondary[-1].get("aborted") is True and secondary[-1]["addresses_probed"] == 2, secondary
+    assert len([d for d in secondary if d.get("aborted")]) == 1, secondary
+
+
+def test_nothing_of_a_run_is_sent_after_its_completion():
+    lan, ipc, _ = _sweeper()
+    _run_primary(lan, ipc)
+    scan_id = lan._last_scan_id
+    lan._emit_run(scan_id, "intrusion_host_found", {"ip": "10.9.1.9"})
+    assert not _after_complete(ipc)
 
 
 # -- What the caveat says after a failed ARP read --------------------------------------

@@ -144,6 +144,13 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
       // A stopped subnet's second event: what was planned, and what of it was never reached.
       ...(count(d.addresses_planned) !== null ? { addressesPlanned: count(d.addresses_planned) } : {}),
       ...(count(d.addresses_not_reached) !== null ? { addressesNotReached: count(d.addresses_not_reached) } : {}),
+      // Hosts whose probe failed: tried, and nothing is known about them.
+      ...(count(d.addresses_failed) !== null ? { addressesFailed: count(d.addresses_failed) } : {}),
+      ...(Array.isArray(d.failed_hosts) ? {
+        failedHosts: d.failed_hosts
+          .filter((f: any) => f && f.ip)
+          .map((f: any) => ({ ip: String(f.ip), error: String(f.error ?? '') })),
+      } : {}),
       // Only ever set, never cleared: a later notice for the subnet does not un-stop it.
       ...(d.aborted === true ? { aborted: true } : {}),
       // The subnet probed its whole plan: final, whether or not the sweep is stopped later.
@@ -169,6 +176,13 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
     // stopped on an error says that instead. Nor for a subnet saying it finished.
     const restated = d.aborted === true || d.finished === true || count(d.addresses_not_reached) !== null;
     if (restated) {
+      const failed = count(d.addresses_failed);
+      if (failed) {
+        showEngineToast(
+          `${d.subnet}: ${failed} address(es) could not be probed — the probe failed (${String(d.failed_hosts?.[0]?.error ?? 'error not recorded')}). They are counted neither as probed nor as silent.`,
+          'warning', 9000
+        );
+      }
       if (d.error) {
         showEngineToast(
           `${d.subnet}: the sweep of this subnet stopped early (${String(d.error)}) after ${probedOrNull ?? 'an unrecorded number of'} address(es). The rest were never contacted.`,
