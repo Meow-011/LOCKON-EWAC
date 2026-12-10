@@ -937,8 +937,14 @@ the two listed the same BSSIDs with the same signal and SSID.
 
 The real loop on the real adapter, standing still, 45 s a run: the old one
 cycled every 3.9–4.2 s for 196–235 fresh readings a minute; the new one every
-3.0–3.1 s for 248–315. At a 2 s interval the cycle is the scan itself, 2.8 s,
-for 365 a minute. Not yet measured on a drive.
+3.0–3.1 s for 248–315.
+
+Across intervals, two rounds in opposite order: 1 s, 2 s and 3 s all cycled
+in 2.9–3.1 s (20–23 scans a minute) for the same readings, 335–404 a minute,
+because the loop does not ask for a scan before the last one ends; 5 s gave
+about a fifth fewer. The *WHY 2–3 s* text in Settings → RF Tuning says so now.
+It had said 1 s ran 35 scans a minute for 14% more readings, which described
+the old loop. Not yet measured on a drive.
 
 ### Known gaps, stated plainly
 

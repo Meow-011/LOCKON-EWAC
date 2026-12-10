@@ -142,23 +142,26 @@ export function RfTuningCard({ updateConfig }: {
             {scanning ? 'A change applies to the scan now running.' : 'A change also applies to a scan already running.'}
           </p>
           {/*
-            Why 2-3 s, from a measurement rather than a feeling: 20 s at each
-            interval through the real scanner, on a laptop adapter, stationary,
-            14-19 access points in range.
+            Why 2-3 s, from a measurement rather than a feeling: the real survey
+            loop on the real adapter (Intel BE200), stationary, 52-70 access
+            points in range, 45 s per run, two rounds in opposite order.
 
-              interval   scans/min   new readings/s
-                 1 s        35           1.55
-                 2 s        22           1.32
-                 3 s        16           1.36
-                 5 s        10           1.08
+              interval   cycle    scans/min   fresh readings/min
+                 1 s     2.9-3.0     ~23         335 / 404
+                 2 s     2.9-3.1     ~21         361 / 397
+                 3 s     3.0         ~20         385 / 383
+                 5 s     5.0         ~12         275 / 312
 
-            Below 2 s the probe traffic more than doubles for a few percent more
-            readings; the adapter hears each access point only so often. Above
-            3 s the readings thin out.
+            The loop reads each scan as it ends and does not ask for the next
+            before then, and a scan takes about 3 s, so below 3 s the interval
+            changes almost nothing. Above it the readings thin out.
+
+            The earlier loop slept the interval whatever the scan was doing: 1 s
+            then ran 35 scans a minute against 16 at 3 s for 14% more readings.
           */}
           <p data-testid="scan-interval-why" className="text-[10px] text-gray-500 font-mono leading-relaxed mt-2">
             <span className="text-signal-strong font-tactical tracking-wider mr-2">WHY {recLo}–{recHi}s:</span>
-            Measured on a laptop adapter: 1 s ran 35 scans a minute against 16 at 3 s, more than twice the probe requests, for about 14% more readings, because the adapter only hears each access point so often. 2 s and 3 s gave the same number of readings. At 5 s readings fell by about a fifth. Measured standing still with 14–19 access points in range; a busy street may shift this.
+            Measured on a laptop adapter: a scan takes about 3 s, and the next one is not asked for until the last has ended, so 1 s, 2 s and 3 s all ran 20–23 scans a minute, with about the same probe requests, and gave the same number of readings. At 5 s readings fell by about a fifth. Measured standing still with 52–70 access points in range; another adapter, or a busy street, may shift this.
           </p>
         </div>
 
