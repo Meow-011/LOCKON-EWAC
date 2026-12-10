@@ -32,6 +32,8 @@ export function IntrusionPage() {
   const isActive = useIntrusionStore(s => s.isActive);
   const hasScanned = useIntrusionStore(s => s.hasScanned);
   const progress = useIntrusionStore(s => s.progress);
+  const scannedCount = useIntrusionStore(s => s.scannedCount);
+  const totalCount = useIntrusionStore(s => s.totalCount);
   const allSubnetsProgress = useIntrusionStore(s => s.allSubnetsProgress);
   const targetSubnet = useIntrusionStore(s => s.targetSubnet);
   const activeSsid = useIntrusionStore(s => s.activeSsid);
@@ -354,6 +356,8 @@ export function IntrusionPage() {
         auditProfiles={auditProfiles}
         isActive={isActive}
         progress={progress}
+        scannedCount={scannedCount}
+        totalCount={totalCount}
         allSubnetsProgress={allSubnetsProgress}
         hasHosts={Object.values(hosts).length > 0}
         archiveState={archiveState}

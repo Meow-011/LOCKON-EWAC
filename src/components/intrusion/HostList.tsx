@@ -47,7 +47,9 @@ export function HostList({
               </li>
               <li className="flex gap-2">
                 <span className="text-neon-500 mt-0.5">»</span>
-                <div><strong className="text-gray-300">Firewall / Stealth Mode:</strong> Targets may be dropping ICMP (Ping) and ARP probes entirely. Try running a <span className="text-neon-400">DEEP SCAN</span> to bypass basic filters.</div>
+                {/* What DEEP does differently, not a promise to get past anything:
+                    it probes the whole range when no address answered ARP. */}
+                <div><strong className="text-gray-300">No ARP answers:</strong> QUICK and STEALTH probe only the addresses that answered ARP. If none did, a <span className="text-neon-400">DEEP SCAN</span> probes the whole range directly. A host that drops every probe still will not show.</div>
               </li>
               <li className="flex gap-2">
                 <span className="text-neon-500 mt-0.5">»</span>
@@ -154,7 +156,7 @@ export function HostList({
                       })}
                     </div>
                   ) : (
-                    <span className="text-xs font-mono text-gray-600 block">No open target ports detected.</span>
+                    <span className="text-xs font-mono text-gray-600 block">None of the ports probed is open.</span>
                   )}
                 </div>
 

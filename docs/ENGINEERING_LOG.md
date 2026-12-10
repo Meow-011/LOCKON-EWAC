@@ -1064,6 +1064,36 @@ points had been heard by then.
 
 Not done: exporting the replay as a video file.
 
+### LAN AUDIT says only what the sweep established
+
+A review of the LAN AUDIT page found five places where the screen said more
+than the sweep knew.
+
+- **A randomised MAC was drawn as Android.** The engine labels such a host
+  "Mobile Phone (Random MAC)", and the icon table sent that to Android, so an
+  iPhone with private addressing showed the Android robot. It now gets a plain
+  phone (`Mobile.svg`). Apple and Android are named only when the sweep found
+  the platform itself.
+- **The progress line named phases from the percentage.** Under 30% it said
+  HOST DISCOVERY, under 85% PORT SCANNING, and above that VULNERABILITY
+  ASSESSMENT. The engine's percentage is hosts probed out of hosts planned, and
+  each host is discovered, scanned and assessed in one pass. The line now says
+  `PROBING HOSTS: n OF m`. Before the first count it says it is reading ARP,
+  which is the one stage that really does come first.
+- **"Node appears secure."** This was a verdict on 9 ports when the sweep was
+  QUICK. The drawer now names the ports the mode probes and says the rest were
+  not checked.
+- **`XX:XX:XX:XX:XX:XX` for a MAC that was never seen.** That reads as a masked
+  address. The drawer now says no ARP entry was found, and why that happens.
+- **The empty state offered DEEP "to bypass basic filters".** That is the
+  wrong register for an audit tool, and it is not what DEEP does. It now says
+  what DEEP does differently: when nothing answers ARP, it probes the whole
+  range.
+
+The header also kept SCAN HISTORY and SAVE INTEL from wrapping onto two lines
+when there are many subnet chips. The controls now keep their own width, and
+the chips wrap in the space left.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

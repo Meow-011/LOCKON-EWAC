@@ -10,17 +10,27 @@ export type ViewMode = 'ACTIVE' | 'PASSIVE';
 /** SAVE INTEL: nothing in hand, the write in flight, or the write done. */
 export type ArchiveState = 'IDLE' | 'SAVING' | 'ARCHIVED';
 
-function phaseText(progress: number) {
-  if (progress < 30) return 'PHASE 1: HOST DISCOVERY (ICMP/ARP PROBING)';
-  if (progress < 85) return 'PHASE 2: SERVICE ENUMERATION (PORT SCANNING)';
-  return 'PHASE 3: VULNERABILITY ASSESSMENT';
+/*
+  What the sweep is doing, from the engine's own counts.
+
+  This named a phase from the percentage alone -- under 30% "HOST DISCOVERY",
+  under 85% "PORT SCANNING", above it "VULNERABILITY ASSESSMENT" -- but the
+  engine's percentage is hosts probed out of hosts planned, and each host is
+  discovered, port-scanned and assessed in one go. At 90% the engine was still
+  port-scanning the last tenth of the hosts while the bar claimed a third phase.
+  Before the first count arrives the engine is filling and reading the ARP
+  table, which is the one phase that really does come first.
+*/
+export function sweepStatusText(scanned: number, total: number) {
+  if (total <= 0) return 'FINDING LIVE ADDRESSES (ARP)';
+  return `PROBING HOSTS: ${scanned} OF ${total}`;
 }
 
 export function AuditHeader({
   viewMode, onViewMode,
   activeSsid, subnets, targetSubnet, activeSubnet, onSubnet,
   sweepInterrupted, sweepStopped, auditProfiles,
-  isActive, progress, allSubnetsProgress = null, hasHosts, archiveState,
+  isActive, progress, scannedCount = 0, totalCount = 0, allSubnetsProgress = null, hasHosts, archiveState,
   onHistory, onArchive, onToggle,
 }: {
   viewMode: ViewMode;
@@ -36,6 +46,9 @@ export function AuditHeader({
   auditProfiles: string[] | null;
   isActive: boolean;
   progress: number;
+  /** Hosts the engine has probed, and planned to, on the primary subnet. */
+  scannedCount?: number;
+  totalCount?: number;
   /**
    * Progress across every subnet, once the primary has drained and the run is
    * waiting for the additional subnets. Said beside the bar, which stays the
@@ -58,8 +71,14 @@ export function AuditHeader({
   );
 
   return (
-    <div className="flex justify-between items-end mb-4">
-      <div>
+    /*
+      The left side takes what is left and wraps inside it; the controls keep
+      their own width. Both sides were content-sized, so five subnet chips
+      pushed against the buttons and SCAN HISTORY and SAVE INTEL broke onto two
+      lines each.
+    */
+    <div className="flex justify-between items-end gap-6 mb-4">
+      <div className="min-w-0 flex-1">
         <h2 className="text-2xl font-bold text-white text-tactical tracking-wider flex items-center gap-3">
           <svg xmlns="http://www.w3.org/2000/svg" className="w-6 h-6 text-neon-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
@@ -141,11 +160,11 @@ export function AuditHeader({
         )}
       </div>
 
-      <div className="flex gap-4 items-center">
+      <div className="flex gap-4 items-center shrink-0 whitespace-nowrap">
         {isActive ? (
           <div className="text-right mr-4">
             <div className="text-[10px] font-mono text-neon-400 mb-1.5 flex items-center justify-end gap-2">
-              <span className="animate-pulse">{phaseText(progress)}</span>
+              <span data-testid="sweep-status" className="animate-pulse">{sweepStatusText(scannedCount, totalCount)}</span>
               <span className="text-white">[{progress.toFixed(0)}%]</span>
             </div>
             <div className="w-64 h-1.5 bg-space-800 rounded overflow-hidden relative border border-space-500/30">
@@ -156,7 +175,7 @@ export function AuditHeader({
               />
             </div>
             {allSubnetsProgress && (
-              <div data-testid="additional-subnets" className="text-[10px] font-mono text-gray-400 mt-1.5">
+              <div data-testid="additional-subnets" className="text-[10px] font-mono text-gray-400 mt-1.5 whitespace-normal max-w-64 ml-auto">
                 PRIMARY SUBNET DONE. STILL SWEEPING ADDITIONAL SUBNETS: {allSubnetsProgress.scanned} OF {allSubnetsProgress.total} ADDRESSES PROBED ACROSS ALL SUBNETS
               </div>
             )}
