@@ -111,7 +111,7 @@ def test_a_row_has_the_shape_netsh_rows_have():
     row = wlan_api.row_from_bss(b"\x00\x00\x5e\x00\x53\x01", b"Office", 8, 5_180_000, 0x11, _rsn([1]))
     assert set(row) == {"ssid", "auth_type", "cipher", "encryption", "is_vulnerable", "radio_type",
                         "band", "channel", "connected_stations", "channel_utilization_pct", "source",
-                        "heard_at", "rssi"}
+                        "heard_at", "rssi", "frequency"}
     assert row["encryption"] == "WPA2" and row["is_vulnerable"] is False
     assert row["auth_type"] == "WPA2-Enterprise"
     assert (row["band"], row["channel"], row["radio_type"]) == ("5 GHz", 36, "802.11ac")

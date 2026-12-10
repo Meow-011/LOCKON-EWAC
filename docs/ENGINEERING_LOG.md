@@ -913,6 +913,39 @@ Both were listed below as known gaps; both overstated what a sweep covered.
   host. Once `intrusion_complete` is sent, `_emit_run` drops anything else from
   that run.
 
+### A Wi-Fi survey cycle of 3 s, not 4
+
+Measured first, from a copy of the database of the two December 2026 surveys
+(15,520 readings): the gap between one access point's readings was 4–5 s in
+most cases, and 8–9 s or 12–13 s in about a fifth, where a scan missed it. In
+the driven survey 386 of 764 access points were heard once. A cycle was the
+scan interval (3 s), the read, and a half-second pause.
+
+Then on the machine. On its Intel BE200 a scan took 2.2–3.3 s from request to
+the WLAN service's scan-complete notice, and `pywifi`'s `scan_results()` took
+0.5–0.7 s a call where the WLAN API read the same cache in 0.03 s. Side by side
+the two listed the same BSSIDs with the same signal and SSID.
+
+- The loop reads as soon as the scan is done (`ScanNotifier`, on
+  `wlan_notification_acm_scan_complete`), and the interval is the gap between
+  scan requests rather than a sleep before every read. The half second is gone.
+  Until the adapter has sent one notice the wait is the interval, so a driver
+  that sends none loses nothing.
+- Readings are built from the WLAN API's rows when it answered for the scanned
+  adapter with signal and frequency (`_readings_from_wlanapi`); `pywifi` is
+  read only otherwise.
+
+The real loop on the real adapter, standing still, 45 s a run: the old one
+cycled every 3.9–4.2 s for 196–235 fresh readings a minute; the new one every
+3.0–3.1 s for 248–315.
+
+Across intervals, two rounds in opposite order: 1 s, 2 s and 3 s all cycled
+in 2.9–3.1 s (20–23 scans a minute) for the same readings, 335–404 a minute,
+because the loop does not ask for a scan before the last one ends; 5 s gave
+about a fifth fewer. The *WHY 2–3 s* text in Settings → RF Tuning says so now.
+It had said 1 s ran 35 scans a minute for 14% more readings, which described
+the old loop. Not yet measured on a drive.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
