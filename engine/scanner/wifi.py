@@ -254,6 +254,11 @@ class WiFiScanner:
         if not self.iface or not self.running:
             return []
 
+        enrichment = self._netsh_enrichment()
+        direct = self._readings_from_wlanapi(enrichment)
+        if direct is not None:
+            return direct
+
         try:
             results = self.iface.scan_results()
         except Exception as e:
@@ -263,7 +268,6 @@ class WiFiScanner:
             logger.debug("scan_results() failed: %s", e)
             return []
 
-        enrichment = self._netsh_enrichment()
         if results:
             self.security_source = getattr(self, "_enrichment_source", None) if enrichment else "none"
         parsed_results = []
@@ -334,12 +338,8 @@ class WiFiScanner:
             # measurement several times. Skipped once the OS's own receive
             # timestamp shows it has not been heard since.
             heard_at = netsh_row.get("heard_at") if netsh_row else None
-            if heard_at is not None:
-                key = netsh_wlan.normalize_bssid(bssid)
-                if self._heard_at.get(key) == heard_at:
-                    self.stale_skipped += 1
-                    continue
-                self._heard_at[key] = heard_at
+            if self._read_again(netsh_wlan.normalize_bssid(bssid), heard_at):
+                continue
 
             extra = None
             if netsh_row:
@@ -369,6 +369,72 @@ class WiFiScanner:
             parsed_results.append(ap_data)
 
         return parsed_results
+
+    def _read_again(self, key, heard_at) -> bool:
+        """
+        Whether this reading is the one already published, read again.
+
+        Windows keeps each access point's last beacon between scans and returns
+        it unchanged; its receive time is what tells the two apart. Counted in
+        `stale_skipped`. A reading with no receive time is never called stale.
+        """
+        if heard_at is None:
+            return False
+        if self._heard_at.get(key) == heard_at:
+            self.stale_skipped += 1
+            return True
+        self._heard_at[key] = heard_at
+        return False
+
+    def _readings_from_wlanapi(self, rows):
+        """
+        The cycle's readings built from the WLAN API's rows, or None to use PyWiFi.
+
+        PyWiFi's `scan_results()` took 0.5-0.7 s a call on the BE200, against
+        0.03 s for the WLAN API reading the same cache, and that came after every
+        scan -- most of what kept a cycle above the scan interval once the loop
+        read on the scan-complete notice. Measured side by side, the two listed
+        the same BSSIDs with the same signal and SSID; PyWiFi only repeated some.
+        So when the API answered for this adapter with everything a reading needs,
+        PyWiFi is not asked at all. Anything missing, and the PyWiFi path runs as
+        it always did.
+        """
+        if getattr(self, "_enrichment_source", None) != "wlanapi" or not rows:
+            return None
+        # Without this adapter's GUID the API merged every adapter's cache, and
+        # another adapter's access points would be published as this one's.
+        if self._iface_guid() is None:
+            return None
+        if not all(isinstance(r.get("rssi"), int) and r.get("frequency") for r in rows.values()):
+            return None
+        self.security_source = "wlanapi"
+        self.stale_skipped = 0
+        readings = []
+        for key, row in rows.items():
+            if self._read_again(key, row.get("heard_at")):
+                continue
+            # A hidden network's name is sent as NULs, or as nothing.
+            ssid = (row.get("ssid") or "").split("\x00", 1)[0].strip()
+            encryption = row.get("encryption")
+            is_vulnerable = bool(row.get("is_vulnerable")) if encryption else False
+            readings.append(self.tracker.build(
+                bssid=key,
+                ssid=ssid,
+                vendor=lookup_vendor(key),
+                encryption=encryption,
+                is_vulnerable=is_vulnerable,
+                rssi=row["rssi"],
+                frequency=row["frequency"],
+                extra={
+                    "cipher": row.get("cipher"),
+                    "auth_type": row.get("auth_type"),
+                    "radio_type": row.get("radio_type"),
+                    "connected_stations": row.get("connected_stations"),
+                    "channel_utilization_pct": row.get("channel_utilization_pct"),
+                    "heard_at": row.get("heard_at"),
+                },
+            ))
+        return readings
 
     @property
     def discovered_aps(self) -> dict:

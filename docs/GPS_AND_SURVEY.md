@@ -159,9 +159,13 @@ If you can only do one thing differently, do this one.
 ### 3. Keep moving, at a steady moderate speed
 
 The scan interval defaults to 3 s. Settings → RF Tuning sets it from 1 to
-10 s, and recommends 2–3 s. Each cycle asks the adapter to scan, waits the
-interval, reads the GPS and the results, then pauses half a second, so at the
-default a cycle takes about 3.5 s, roughly 40 m at 40 km/h. Much faster and
+10 s, and recommends 2–3 s. It is the gap between scan requests. Each cycle
+asks the adapter to scan, reads the GPS and the results as soon as Windows says
+the scan is done, and asks for the next scan once the interval has passed — at
+once, if the scan itself took longer. A scan took 2.2–3.3 s on the laptop
+adapter this was measured on, so at the default a cycle takes about 3 s, roughly
+35 m at 40 km/h (it used to take about 4 s). An adapter whose driver does
+not say when a scan is done is read on the interval instead. Much faster and
 each radio gets a handful of sightings spread too thinly. Stopped, you get many
 sightings from one place, which is the case that cannot be solved at all.
 

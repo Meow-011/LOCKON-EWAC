@@ -23,8 +23,11 @@ fallback, and the vocabulary matches netsh's English strings so stored values
 mean the same thing whichever source wrote them.
 """
 import ctypes
+import logging
 import struct
 import sys
+import threading
+import time
 from ctypes import wintypes
 
 from rf import freq_to_channel
@@ -209,6 +212,9 @@ def row_from_bss(bssid_bytes: bytes, ssid_bytes: bytes, phy: int, freq_khz: int,
         "channel_utilization_pct": util,
         "heard_at": filetime_to_unix(host_timestamp),
         "rssi": rssi,
+        # kHz, as PyWiFi reports it, so a reading built from this row
+        # (`WiFiScanner._readings_from_wlanapi`) matches one built from PyWiFi.
+        "frequency": freq_khz or None,
         "source": "wlanapi",
     }
 
@@ -451,3 +457,121 @@ def _bss_rows(dll, handle, guid) -> dict:
     finally:
         dll.WlanFreeMemory(bss_list)
     return rows
+
+
+# ── When a scan has finished ────────────────────────────────────────────────
+
+logger = logging.getLogger("ewac.wifi")
+
+_WLAN_NOTIFICATION_SOURCE_NONE = 0
+_WLAN_NOTIFICATION_SOURCE_ACM = 0x08
+#: `wlan_notification_acm_scan_complete` and `_scan_fail` (wlanapi.h).
+_ACM_SCAN_COMPLETE = 7
+_ACM_SCAN_FAIL = 8
+
+
+class WLAN_NOTIFICATION_DATA(ctypes.Structure):
+    _fields_ = [("NotificationSource", wintypes.DWORD),
+                ("NotificationCode", wintypes.DWORD),
+                ("InterfaceGuid", GUID),
+                ("dwDataSize", wintypes.DWORD),
+                ("pData", ctypes.c_void_p)]
+
+
+_NOTIFY_CALLBACK = (ctypes.WINFUNCTYPE(None, ctypes.POINTER(WLAN_NOTIFICATION_DATA), ctypes.c_void_p)
+                    if sys.platform == "win32" else None)
+
+
+class ScanNotifier:
+    """
+    Says when the adapter has finished a scan, from the WLAN service's own notice.
+
+    The survey loop asked for a scan, slept the scan interval, read the results,
+    then slept another half second: on the December 2026 surveys a cycle took
+    about 4 s, so at 35 km/h an access point was heard once every ~40 m at best.
+    Waiting for `wlan_notification_acm_scan_complete` instead lets the loop read
+    as soon as the scan is done and never ask for a new scan in the middle of
+    one. Nothing here transmits; registering only listens.
+
+    `open()` is False when the notice cannot be had (not Windows, no WLAN
+    service, registration refused); the caller then waits the interval, as it
+    always did. A scan that fails (`_scan_fail`) also ends the wait: the cache
+    holds what it holds, and reading it is no worse than waiting longer.
+    """
+
+    def __init__(self, guid=None):
+        self._selected = _guid_key(guid)
+        self._event = threading.Event()
+        #: Notices for this adapter since `open()`; 0 means none has been seen.
+        self.heard = 0
+        self.failed = 0
+        self._dll = None
+        self._handle = None
+        self._callback = None
+
+    def open(self) -> bool:
+        dll = _load()
+        if dll is None or _NOTIFY_CALLBACK is None:
+            return False
+        handle = wintypes.HANDLE()
+        negotiated = wintypes.DWORD()
+        if dll.WlanOpenHandle(2, None, ctypes.byref(negotiated), ctypes.byref(handle)) != 0:
+            return False
+        # Kept on self for as long as the registration lives: a callback object
+        # collected while Windows still holds its address is a crash.
+        callback = _NOTIFY_CALLBACK(self._on_notification)
+        previous = wintypes.DWORD()
+        rc = dll.WlanRegisterNotification(handle, _WLAN_NOTIFICATION_SOURCE_ACM, True, callback,
+                                          None, None, ctypes.byref(previous))
+        if rc != 0:
+            logger.debug("WlanRegisterNotification failed: %s", rc)
+            dll.WlanCloseHandle(handle, None)
+            return False
+        self._dll, self._handle, self._callback = dll, handle, callback
+        return True
+
+    def _on_notification(self, data, _context):
+        # On a WLAN service thread: nothing may raise out of here.
+        try:
+            d = data.contents
+            self.notice(d.NotificationSource, d.NotificationCode, guid_text(d.InterfaceGuid))
+        except Exception:  # noqa: BLE001
+            logger.debug("scan notification not understood", exc_info=True)
+
+    def notice(self, source, code, guid):
+        """One notification. Only a scan ending on the selected adapter counts."""
+        if source != _WLAN_NOTIFICATION_SOURCE_ACM or code not in (_ACM_SCAN_COMPLETE, _ACM_SCAN_FAIL):
+            return
+        if self._selected and _guid_key(guid) != self._selected:
+            return
+        if code == _ACM_SCAN_FAIL:
+            self.failed += 1
+        self.heard += 1
+        self._event.set()
+
+    def arm(self):
+        """Forget an earlier scan's notice. Called just before asking for a scan."""
+        self._event.clear()
+
+    def wait(self, timeout, stop=None) -> bool:
+        """True when a scan ended within `timeout`; False on timeout or `stop`."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            if stop is not None and stop.is_set():
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            if self._event.wait(min(remaining, 0.1)):
+                return True
+
+    def close(self):
+        if self._handle is None:
+            return
+        try:
+            self._dll.WlanRegisterNotification(self._handle, _WLAN_NOTIFICATION_SOURCE_NONE, True,
+                                               None, None, None, None)
+        finally:
+            self._dll.WlanCloseHandle(self._handle, None)
+            self._handle = None
+            self._callback = None

@@ -113,6 +113,90 @@ def test_without_a_receive_time_every_reading_is_published_as_before():
     assert len(_run(s, ctx, [_Profile(A, -60)])) == 1
 
 
+# ── Read from the WLAN API when it has everything ──────────────────────────
+#
+# PyWiFi's scan_results() took 0.5-0.7 s a call against 0.03 s for the WLAN API
+# reading the same cache, and listed the same BSSIDs with the same values.
+
+class _GuidIface:
+    """An adapter with a GUID whose PyWiFi read must not be needed."""
+
+    _raw_obj = {"guid": "{DA6F1DBB-0EE2-484D-B30E-730B54EA35E6}"}
+
+    def __init__(self):
+        self.asked = 0
+
+    def scan_results(self):
+        self.asked += 1
+        return [_Profile("00:00:5E:00:53:99:", -80)]
+
+
+def _full_row(heard_at, rssi=-55, ssid="Office", freq=2437000):
+    return dict(_row(heard_at), rssi=rssi, ssid=ssid, frequency=freq,
+                radio_type="802.11ax", connected_stations=3, channel_utilization_pct=12)
+
+
+def _direct(s, ctx, iface):
+    wifi, cycles = ctx
+    rows = next(cycles)
+    s.iface = iface
+    orig = wifi.wlan_api.scan_networks
+    wifi.wlan_api.scan_networks = lambda guid=None: rows
+    try:
+        return s.get_results()
+    finally:
+        wifi.wlan_api.scan_networks = orig
+
+
+def test_readings_come_from_the_wlan_api_without_asking_pywifi():
+    A, B = "00:00:5E:00:53:01", "00:00:5E:00:53:02"
+    s, ctx = _scanner([
+        {A: _full_row(100.0), B: _full_row(100.2, ssid="\x00\x00\x00", rssi=-71, freq=5180000)},
+        {A: _full_row(100.0), B: _full_row(101.9, rssi=-70, freq=5180000)},
+    ])
+    if s is None:
+        return
+    iface = _GuidIface()
+    first = _direct(s, ctx, iface)
+    assert iface.asked == 0, "PyWiFi was asked although the WLAN API had every reading"
+    by = {r["bssid"]: r for r in first}
+    assert set(by) == {A, B}, by
+    assert by[A]["ssid"] == "Office" and by[A]["rssi"] == -55 and by[A]["encryption"] == "WPA2"
+    assert by[A]["cipher"] == "CCMP" and by[A]["heard_at"] == 100.0
+    assert by[B]["ssid"] == "", "a hidden network's NULs are not a name"
+    assert by[B]["band"] == "5G" and by[B]["channel"] == 36, by[B]
+    assert s.security_source == "wlanapi"
+    second = _direct(s, ctx, iface)
+    assert [r["bssid"] for r in second] == [B] and s.stale_skipped == 1
+
+
+def test_pywifi_is_still_read_when_a_row_lacks_what_a_reading_needs():
+    A = "00:00:5E:00:53:01"
+    s, ctx = _scanner([{A: _row(100.0)}])          # no signal, no frequency
+    if s is None:
+        return
+    iface = _GuidIface()
+    _direct(s, ctx, iface)
+    assert iface.asked == 1
+
+
+def test_pywifi_is_still_read_when_the_adapter_has_no_guid():
+    # The API then merged every adapter's cache: not this adapter's readings.
+    A = "00:00:5E:00:53:01"
+    s, ctx = _scanner([{A: _full_row(100.0)}])
+    if s is None:
+        return
+    iface = _Iface([_Profile(A + ":", -60)])
+    _direct(s, ctx, iface)
+    assert s.iface is iface and s._iface_guid() is None
+
+
+def test_a_bss_row_carries_its_frequency_in_khz():
+    row = wlan_api.row_from_bss(bytes(6), b"Office", 7, 5180000, 0, b"")
+    assert row["frequency"] == 5180000 and row["band"] == "5 GHz"
+    assert wlan_api.row_from_bss(bytes(6), b"x", 7, 0, 0, b"")["frequency"] is None
+
+
 # ── Placed where it was heard ──────────────────────────────────────────────
 
 def _handler():
@@ -217,6 +301,148 @@ def test_the_interval_of_a_running_scan_can_be_changed_and_stays_bounded():
     assert h.scan_interval == 0.5
     h._handle_set_scan_interval({})
     assert h.scan_interval == 0.5, "a missing value keeps the current one"
+
+
+# ── Read when the scan is done ─────────────────────────────────────────────
+#
+# The loop asked for a scan, slept the interval, read, then slept another half
+# second: about 4 s a cycle at the default 3 s on the December 2026 surveys,
+# while the BE200 finishes a scan in 2.2-3.3 s. It now reads on the adapter's
+# scan-complete notice, and keeps the interval as the gap between scan requests.
+
+import threading  # noqa: E402
+
+from ipc import survey  # noqa: E402
+
+
+class _Radio:
+    """PyWiFi stand-in: a scan 'finishes' `scan_s` after it is asked for."""
+
+    def __init__(self, notifier=None, scan_s=0.05):
+        self.notifier, self.scan_s = notifier, scan_s
+        self.asked, self.read = [], []
+        self.last_error = None
+
+    def has_interface(self):
+        return True
+
+    def trigger_scan(self):
+        self.asked.append(time.monotonic())
+        if self.notifier is not None and self.scan_s is not None:
+            threading.Timer(self.scan_s, self.notifier.notice,
+                            args=(wlan_api._WLAN_NOTIFICATION_SOURCE_ACM,
+                                  wlan_api._ACM_SCAN_COMPLETE, None)).start()
+
+    def get_results(self):
+        self.read.append(time.monotonic())
+        return []
+
+
+def _cycles(radio, notifier, interval, scans=4, stop_after=None):
+    h = _handler()
+    h.wifi = radio
+    h.gps = type("G", (), {"get_position": lambda self: None})()
+    h._validate_gps = lambda *a: (None, None)
+    h.scanning, h.simulating, h._scan_run, h.scan_interval = True, False, 1, interval
+    stop = threading.Event()
+    loop = threading.Thread(target=h._wifi_cycles, args=(1, stop, notifier), daemon=True)
+    started = time.monotonic()
+    loop.start()
+    deadline = started + (stop_after if stop_after is not None else 10)
+    while len(radio.asked) < scans and time.monotonic() < deadline:
+        time.sleep(0.01)
+    if stop_after is not None:
+        while time.monotonic() < deadline:
+            time.sleep(0.01)
+    stop.set()
+    h.scanning = False
+    stopped = time.monotonic()
+    loop.join(2)
+    return loop, time.monotonic() - stopped
+
+
+def _gaps(times):
+    return [b - a for a, b in zip(times, times[1:])]
+
+
+def test_results_are_read_as_soon_as_the_scan_is_done():
+    n = wlan_api.ScanNotifier()
+    radio = _Radio(n, scan_s=0.05)
+    _cycles(radio, n, interval=0.4)
+    waits = [r - a for a, r in zip(radio.asked, radio.read)]
+    assert waits and all(w < 0.3 for w in waits), waits
+
+
+def test_the_interval_is_the_gap_between_scan_requests():
+    n = wlan_api.ScanNotifier()
+    radio = _Radio(n, scan_s=0.05)
+    _cycles(radio, n, interval=0.4)
+    gaps = _gaps(radio.asked)
+    # No more often than the interval, and no half second on top of it.
+    assert gaps and all(0.38 <= g < 0.7 for g in gaps), gaps
+
+
+def test_a_scan_longer_than_the_interval_is_not_asked_for_again_before_it_ends():
+    # Once the adapter has been seen to send notices; before that the wait is
+    # the interval, as it always was (the test below).
+    n = wlan_api.ScanNotifier()
+    n.heard = 1
+    radio = _Radio(n, scan_s=0.4)
+    _cycles(radio, n, interval=0.05)
+    gaps = _gaps(radio.asked)
+    assert gaps and all(g >= 0.38 for g in gaps), gaps
+    assert all(g < 0.8 for g in gaps), gaps      # and at once after it does
+
+
+def test_without_notices_the_loop_reads_on_the_interval_without_the_extra_half_second():
+    radio = _Radio(None)
+    _cycles(radio, None, interval=0.3)
+    waits = [r - a for a, r in zip(radio.asked, radio.read)]
+    assert waits and all(w >= 0.28 for w in waits), waits
+    gaps = _gaps(radio.asked)
+    assert gaps and all(g < 0.6 for g in gaps), gaps
+
+
+def test_an_adapter_that_never_sends_a_notice_costs_no_more_than_the_interval():
+    n = wlan_api.ScanNotifier()                    # opened, but the driver says nothing
+    radio = _Radio(n, scan_s=None)
+    _cycles(radio, n, interval=0.3)
+    waits = [r - a for a, r in zip(radio.asked, radio.read)]
+    assert waits and all(w < 0.6 for w in waits), waits
+    assert n.heard == 0
+
+
+def test_stop_wakes_a_loop_waiting_for_a_scan_to_end():
+    n = wlan_api.ScanNotifier()
+    n.heard = 1                                    # notices work: it waits up to 4 s
+    radio = _Radio(n, scan_s=None)
+    loop, took = _cycles(radio, n, interval=3.0, scans=1, stop_after=0.3)
+    assert not loop.is_alive() and took < 1.0, took
+    assert survey.SCAN_COMPLETE_TIMEOUT_S == 4.0
+
+
+def test_only_a_scan_ending_on_the_scanned_adapter_counts():
+    guid = "da6f1dbb-0ee2-484d-b30e-730b54ea35e6"
+    n = wlan_api.ScanNotifier("{" + guid.upper() + "}")
+    acm = wlan_api._WLAN_NOTIFICATION_SOURCE_ACM
+    n.notice(acm, wlan_api._ACM_SCAN_COMPLETE, "00000000-0000-0000-0000-000000000000")
+    n.notice(acm, 21, guid)                        # some other ACM notice
+    n.notice(0x10, wlan_api._ACM_SCAN_COMPLETE, guid)  # another source
+    assert n.heard == 0 and not n.wait(0.05)
+    n.notice(acm, wlan_api._ACM_SCAN_FAIL, guid)
+    assert n.heard == 1 and n.failed == 1 and n.wait(0.05)
+    n.arm()
+    assert not n.wait(0.05), "arm() forgets the earlier scan's notice"
+
+
+def test_no_notifier_where_the_wlan_api_cannot_be_loaded():
+    saved = wlan_api._load
+    wlan_api._load = lambda: None
+    try:
+        assert wlan_api.ScanNotifier().open() is False
+    finally:
+        wlan_api._load = saved
+    wlan_api.ScanNotifier().close()                # closing one never opened is harmless
 
 
 def _main():

@@ -13,6 +13,11 @@ from scanner import evil_twin
 
 logger = logging.getLogger('ewac.ipc')
 
+#: How long to wait for the adapter to say a scan has finished, once it has been
+#: seen to say so. Windows requires a driver to complete a scan within 4 s
+#: (`WlanScan`); the BE200 this was measured on took 2.2-3.3 s.
+SCAN_COMPLETE_TIMEOUT_S = 4.0
+
 
 class SurveyMixin:
     # _handle_status is defined below (after _gps_loop) with full GPS/WiFi status
@@ -161,13 +166,53 @@ class SurveyMixin:
             self.emit("scan_stopped", {"total_aps": len(self.wifi.get_discovered_aps()), "aborted": True})
 
     def _wifi_loop_inner(self, run=None, stop=None):
+        notifier = None
         if not self.simulating:
             # FIX: Initialize PyWiFi inside the thread context to avoid Windows COM threading issues!
             import pywifi
             self.wifi.wifi = pywifi.PyWiFi()
             self.wifi.set_interface(getattr(self, 'target_interface_name', None))
             self.wifi.start()
+            notifier = self._open_scan_notifier()
+        try:
+            self._wifi_cycles(run, stop, notifier)
+        finally:
+            if notifier is not None:
+                try:
+                    notifier.close()
+                except Exception:
+                    logger.debug("scan notifier did not close", exc_info=True)
 
+    def _open_scan_notifier(self):
+        """The scanned adapter's scan-complete notices, or None to wait the interval."""
+        try:
+            from scanner.wlan_api import ScanNotifier
+            guid_of = getattr(self.wifi, "_iface_guid", None)
+            notifier = ScanNotifier(guid_of() if callable(guid_of) else None)
+            if notifier.open():
+                return notifier
+        except Exception:
+            logger.debug("scan notifier unavailable", exc_info=True)
+        logger.info("Wi-Fi: no scan-complete notices; reading on the scan interval")
+        return None
+
+    def _wait_for_scan(self, notifier, stop, interval):
+        """
+        Wait for the scan just asked for to finish. True when the adapter said so.
+
+        It slept the whole interval, then another half second after reading: about
+        4 s a cycle at the default 3 s, while a scan takes 2-3 s. Now the results
+        are read as soon as the adapter says the scan is done. Until it has said so
+        once, this waits no longer than the interval, as before, so an adapter whose
+        driver sends no notice loses nothing.
+        """
+        if notifier is None:
+            self._run_wait(stop, interval)
+            return False
+        timeout = SCAN_COMPLETE_TIMEOUT_S if notifier.heard else interval
+        return notifier.wait(timeout, stop)
+
+    def _wifi_cycles(self, run, stop, notifier):
         while self._run_live(run):
             if self.simulating:
                 # The scenario drives both position and signal. Fixes go through
@@ -201,8 +246,14 @@ class SurveyMixin:
                 self._run_wait(stop, 5)
                 continue
 
+            # The interval is the gap between scan requests -- what the probe
+            # traffic costs, as Settings says -- not a sleep before every read.
+            interval = getattr(self, 'scan_interval', 3.0)
+            asked_at = time.monotonic()
+            if notifier is not None:
+                notifier.arm()
             self.wifi.trigger_scan()
-            self._run_wait(stop, getattr(self, 'scan_interval', 1.5))  # 1.5s = ~16m at 40km/h (was 3s = ~33m)
+            self._wait_for_scan(notifier, stop, interval)
             if not self._run_live(run):
                 break
             
@@ -252,7 +303,9 @@ class SurveyMixin:
             if self._run_live(run) and results:
                 self._publish_aps(results, lat, lon, simulated=False)
 
-            self._run_wait(stop, 0.5)
+            # The next scan once the interval since this one was asked for has
+            # passed; at once when the scan itself took longer.
+            self._run_wait(stop, max(0.0, interval - (time.monotonic() - asked_at)))
 
     def _handle_set_scan_interval(self, data):
         """Change the interval of a running scan.
