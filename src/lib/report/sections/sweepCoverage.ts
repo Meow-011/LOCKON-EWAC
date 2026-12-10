@@ -212,6 +212,32 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
       });
       swY = (doc as any).lastAutoTable.finalY + 6;
 
+      /*
+        Hosts whose probe failed with an error. They answered ARP and were tried,
+        so they are neither silent nor never contacted, and the table counts them
+        nowhere but in what it leaves out of "Probed". Named, with the first error,
+        so the reader can re-check them.
+      */
+      const withFailures = scopes.filter((s: any) => (countOf(s, 'addressesFailed', 'addresses_failed') ?? 0) > 0);
+      if (withFailures.length > 0) {
+        const lines = withFailures.map((s: any) => {
+          const n = countOf(s, 'addressesFailed', 'addresses_failed') ?? 0;
+          const hosts: { ip: string; error: string }[] = Array.isArray(s.failedHosts ?? s.failed_hosts)
+            ? (s.failedHosts ?? s.failed_hosts) : [];
+          const named = hosts.map(h => h.ip).join(', ');
+          const more = n > hosts.length ? ` and ${n - hosts.length} more` : '';
+          const why = hosts[0]?.error ? ` (${hosts[0].error})` : '';
+          return `${s.subnet}: ${n}${named ? ` -- ${named}${more}` : ''}${why}.`;
+        });
+        swY = callout(
+          swY,
+          'SOME ADDRESSES COULD NOT BE PROBED',
+          ascii(`The probe of these addresses failed with an error, so nothing is known about them: they are counted neither as probed nor as silent, and no absence of findings applies to them. ${lines.join(' ')} Re-run the sweep, or check these hosts by hand, before treating the range as assessed.`),
+          [254, 252, 232], [234, 179, 8], [161, 98, 7]
+        );
+        swY += 4;
+      }
+
       // A failed ARP read is not a coverage figure — it invalidates the
       // figures. Said before them, not after.
       //

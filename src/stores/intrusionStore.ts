@@ -73,6 +73,13 @@ export interface SweepScope {
   addressesPlanned?: number | null;
   addressesNotReached?: number | null;
   /**
+   * Addresses whose probe failed with an error (`addresses_failed`), and the
+   * first twenty of them with the error (`failed_hosts`). They are counted in
+   * `addressesNotReached`: tried, but nothing is known about them.
+   */
+  addressesFailed?: number | null;
+  failedHosts?: { ip: string; error: string }[];
+  /**
    * Why the ARP table could not be read, when it could not.
    *
    * The pre-filter that decides which addresses get probed is built from that
@@ -105,6 +112,7 @@ export interface SweepScope {
 /** The address counts, which are null until an event measures them. */
 const COUNTS = new Set([
   'addressesInRange', 'addressesProbed', 'addressesNeverSwept', 'addressesPlanned', 'addressesNotReached',
+  'addressesFailed',
 ]);
 
 /** One scope event's worth of a subnet's record: only the fields it carried. */

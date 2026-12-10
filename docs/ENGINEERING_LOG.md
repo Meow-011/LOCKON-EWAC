@@ -892,6 +892,27 @@ two of them common.
   sending, from the previous survey's fix; and a port that opened but could not
   be read was reopened three times a second. It now backs off to 30 s.
 
+### Two LAN sweep gaps closed after v2.0.3
+
+Both were listed below as known gaps; both overstated what a sweep covered.
+
+- **A host whose probe raised was lost.** The primary subnet's workers called
+  `scan_host` with no `try`, so an exception ended that worker, the host was
+  not reported, and the completion still counted the whole plan as probed. An
+  additional subnet ended entirely on one host's exception. Both now go
+  through `_probe_host`: the host is skipped, the sweep goes on, and the
+  subnet's final scope names it (`addresses_failed`, and the first twenty in
+  `failed_hosts` with their errors). It is counted in `addresses_not_reached`,
+  neither as probed nor as silent. The page shows one toast per subnet, and the
+  PDF's SUBNET SWEEP COVERAGE prints SOME ADDRESSES COULD NOT BE PROBED with
+  the addresses.
+- **An additional subnet that was given up on went on sending.** When
+  `_wait_for_secondaries` stops waiting (10 s after a HALT, or 300 s with no
+  host finished), `_give_up_secondaries` now restates the subnet with what it
+  had reached, before the completion, and the subnet's thread stops at its next
+  host. Once `intrusion_complete` is sent, `_emit_run` drops anything else from
+  that run.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
@@ -929,20 +950,10 @@ two of them common.
 - **The LAN sweep probes what answers ARP**, capped at 1,024 addresses per
   subnet. When the ARP table cannot be read, DEEP probes the whole range and
   QUICK a fallback sample. What was probed is reported per subnet.
-- **A host probe that raises on the primary subnet is lost from the sweep's
-  record.** The primary's worker threads call `scan_host` with no `try`, so an
-  exception ends that worker. The engine's thread hook logs it and the page shows
-  an "Engine fault" toast, but the sweep itself says nothing: the host is not
-  reported, the rest of the queue goes to the other workers, and the
-  completion's `scanned_count` still counts the primary's whole plan as probed. An additional subnet catches the same
-  failure and restates its scope with the error; the primary does not.
-- **An additional subnet that is given up on can still send events.**
-  `_wait_for_secondaries` stops waiting 10 s after a HALT, or after 300 s with no
-  host finished, and the sweep completes without it. Its thread is not stopped.
-  After a HALT it emits one more `intrusion_scope`; after a stall the run is
-  still current, so it goes on emitting `intrusion_host_found` and a final scope
-  after `intrusion_complete`. Both carry the sweep's own session id, so the page
-  accepts them.
+- **A host given up on keeps its socket until its probe returns.** A thread
+  cannot be killed in Python, so an additional subnet that the sweep stopped
+  waiting for finishes the host it is on before it stops. Nothing it finds is
+  sent, but the probe's own traffic still goes out.
 - **The null-session share enumeration's success path** has been exercised
   against a scripted server, not a real one that accepts anonymous sessions.
 - **Nothing checks where things appear on screen.** jsdom has no layout engine.

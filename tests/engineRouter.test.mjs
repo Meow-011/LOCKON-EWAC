@@ -1084,6 +1084,27 @@ test('registering twice and cleaning up both leaves no listener behind', () => {
 
 // ── Malformed input from a process we do not control ────────────────────────
 
+test('a subnet that finished with failed hosts records them and says so once', () => {
+  useIntrusionStore.getState().reset();
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  const sid = useIntrusionStore.getState().currentSessionId;
+  emit('intrusion_scope', { subnet: '10.0.0.0/24', addresses_in_range: 254, addresses_probed: 254, session_id: sid });
+  toasts = [];
+  emit('intrusion_scope', {
+    subnet: '10.0.0.0/24', addresses_in_range: 254, addresses_probed: 253, addresses_planned: 254,
+    addresses_not_reached: 1, addresses_failed: 1, finished: true, session_id: sid,
+    failed_hosts: [{ ip: '10.0.0.5', error: 'RuntimeError: adapter vanished' }, null],
+  });
+  const s = useIntrusionStore.getState().sweepScopes['10.0.0.0/24'];
+  assert.equal(s.addressesProbed, 253);
+  assert.equal(s.addressesFailed, 1);
+  assert.deepEqual(s.failedHosts, [{ ip: '10.0.0.5', error: 'RuntimeError: adapter vanished' }]);
+  assert.equal(s.finished, true);
+  assert.equal(toasts.length, 1, toasts.map(t => t.message).join(' | '));
+  assert.match(toasts[0].message, /1 address\(es\) could not be probed.*adapter vanished/);
+  assert.doesNotMatch(toasts[0].message, /stopped early/);
+});
+
 test('an event with no data does not take the router down', () => {
   // The sidecar is a separate process and its output is not a contract this
   // module can enforce. A handler that throws would break the whole event loop
