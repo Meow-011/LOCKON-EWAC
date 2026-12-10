@@ -10,7 +10,7 @@ import { showDbTime } from '../../lib/time';
 export function ArchiveList({
   reports, selectedReportId, setSelectedReportId,
   fileInputRef, handleFileChange, handleImportClick,
-  handleExportPDF, exportState,
+  handleExportPDF, exportState, initialMultiIds,
 }: {
   reports: IntelReport[];
   selectedReportId: string | null;
@@ -20,10 +20,12 @@ export function ArchiveList({
   handleImportClick: () => void;
   handleExportPDF: (reports: IntelReport[]) => Promise<void>;
   exportState: ExportState;
+  /** Open in MULTI with these ticked: COMBINE in a next-steps panel sent the operator here to merge them. */
+  initialMultiIds?: string[];
 }) {
   // Multi-select state
-  const [isMultiSelect, setIsMultiSelect] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [isMultiSelect, setIsMultiSelect] = useState(() => !!initialMultiIds?.length);
+  const [selectedIds, setSelectedIds] = useState<string[]>(() => initialMultiIds ?? []);
 
   return (
     <div className="w-72 lg:w-80 shrink-0 flex flex-col glass-card border-space-500/20 overflow-hidden relative">

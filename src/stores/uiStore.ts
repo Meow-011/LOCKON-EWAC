@@ -5,6 +5,17 @@ import { persist } from 'zustand/middleware';
 /** `null` means the normal split view: map beside feed, KPI row below. */
 export type DashboardFocus = 'map' | 'feed' | null;
 
+/**
+ * What INTEL ARCHIVE should show when it next opens, set by the panels that
+ * send the operator there after saving: one archive selected, several ticked
+ * under MULTI for a merge, and whether to start the PDF straight away. Read and
+ * cleared by the page as it mounts.
+ */
+export interface ReportsIntent {
+  select: string[];
+  exportPdf?: boolean;
+}
+
 interface UIState {
   sidebarCollapsed: boolean;
   /**
@@ -20,6 +31,7 @@ interface UIState {
   selectedBssid: string | null;
   egoVehicle: string;
   showMissionArchive: boolean;
+  reportsIntent: ReportsIntent | null;
 
   // Actions
   toggleSidebar: () => void;
@@ -30,6 +42,7 @@ interface UIState {
   setSelectedBssid: (bssid: string | null) => void;
   setEgoVehicle: (vehicle: string) => void;
   setShowMissionArchive: (show: boolean) => void;
+  setReportsIntent: (intent: ReportsIntent | null) => void;
 }
 
 export const useUIStore = create<UIState>()(
@@ -41,6 +54,7 @@ export const useUIStore = create<UIState>()(
       selectedBssid: null,
       egoVehicle: 'car1.svg',
       showMissionArchive: false,
+      reportsIntent: null,
 
       toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
       toggleDashboardFocus: (panel) =>
@@ -50,6 +64,7 @@ export const useUIStore = create<UIState>()(
       setSelectedBssid: (bssid) => set({ selectedBssid: bssid }),
       setEgoVehicle: (vehicle) => set({ egoVehicle: vehicle }),
       setShowMissionArchive: (show) => set({ showMissionArchive: show }),
+      setReportsIntent: (intent) => set({ reportsIntent: intent }),
     }),
     {
       name: 'lockon-uistore-storage',
