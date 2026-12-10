@@ -73,8 +73,9 @@ async function openHost(ip: string) {
   await userEvent.click(button!);
 }
 
+/** The drawer's CHECKS, which are in its body now rather than folded away at its foot. */
 async function openActions() {
-  await userEvent.click(await screen.findByRole('button', { name: /INSPECTION & ACTIONS/i }));
+  await screen.findByTestId('host-checks');
 }
 
 beforeEach(() => {
@@ -929,6 +930,125 @@ describe('the passive capture', () => {
     await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
     await waitFor(() => expect(stored).toHaveLength(1));
     expect('passiveCapture' in stored[0].rawData).toBe(false);
+  });
+});
+
+/*
+  Triage: what is worst comes first, the filters are severities, the checks are
+  in view, Esc closes what it should, and two sweeps can be compared.
+*/
+describe('triage', () => {
+  const TELNET = '10.0.0.200';
+  const three = () => useIntrusionStore.setState({ hosts: {
+    [WEB]: host(WEB, [[80, 'http']]),
+    [SMB]: host(SMB, [[445, 'smb']]),
+    [TELNET]: host(TELNET, [[23, 'telnet']]),
+  } });
+  const order = () => [...document.querySelectorAll('.grid h3')].map(h => h.textContent);
+
+  test('cards come worst first, and SORT puts them in address order', async () => {
+    three();
+    renderPage();
+    await screen.findByText(TELNET);
+    // Telnet is HIGH, SMB MEDIUM, plain HTTP nothing. By address, .200 was last.
+    expect(order()).toEqual([TELNET, SMB, WEB]);
+    await userEvent.click(screen.getByRole('button', { name: /SORT: WORST FIRST/ }));
+    expect(order()).toEqual([SMB, WEB, TELNET]);
+  });
+
+  test('the filters are severities, each with its count', async () => {
+    three();
+    renderPage();
+    await screen.findByText(TELNET);
+    expect(screen.getByRole('button', { name: 'CRITICAL 0' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^WINDOWS/ })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'HIGH 1' }));
+    await waitFor(() => expect(order()).toEqual([TELNET]));
+    await userEvent.click(screen.getByRole('button', { name: 'NONE 1' }));
+    await waitFor(() => expect(order()).toEqual([WEB]));
+    expect(screen.getByText('1 Nodes')).toBeTruthy();
+  });
+
+  test('the checks are in the drawer\'s body, not behind a fold', async () => {
+    renderPage();
+    await openHost(WEB);
+    const checks = await screen.findByTestId('host-checks');
+    expect(within(checks).getByRole('button', { name: /ANALYZE VULNERABILITIES/i })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /INSPECTION & ACTIONS/i })).toBeNull();
+    // The node report stays at the foot, outside the checks.
+    expect(within(checks).queryByRole('button', { name: /EXPORT NODE REPORT/i })).toBeNull();
+    expect(screen.getByRole('button', { name: /EXPORT NODE REPORT/i })).toBeTruthy();
+  });
+
+  test('Esc closes the host drawer', async () => {
+    renderPage();
+    await openHost(WEB);
+    await screen.findByTestId('host-checks');
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByTestId('host-checks')).toBeNull());
+  });
+
+  test('Esc closes the history drawer, but over a dialog it closes only the dialog', async () => {
+    const S = [
+      { id: 'S1', subnet: '10.0.0.0/24', scan_mode: 'QUICK', started_at: '2026-12-01 10:00:00', completed_at: '2026-12-01 10:05:00', host_count: 1 },
+    ];
+    renderPage(S);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    await screen.findByText('1 sessions recorded');
+    await userEvent.click(screen.getByRole('button', { name: 'Delete session 10.0.0.0/24' }));
+    await screen.findByRole('dialog', { name: /DELETE SESSION/i });
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByText('1 sessions recorded')).toBeTruthy();
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByText('1 sessions recorded')).toBeNull());
+  });
+
+  test('two sweeps compared: hosts that came and went, ports that opened and closed', async () => {
+    const S = [
+      { id: 'NEW', subnet: '10.0.0.0/24 [Office]', scan_mode: 'QUICK', started_at: '2026-12-08 10:00:00', completed_at: '2026-12-08 10:05:00', host_count: 2 },
+      { id: 'OLD', subnet: '10.0.0.0/24 [Office]', scan_mode: 'QUICK', started_at: '2026-12-01 10:00:00', completed_at: '2026-12-01 10:05:00', host_count: 2 },
+    ];
+    const HOSTS: Record<string, any[]> = {
+      OLD: [{ id: 1, ip: '10.0.0.5' }, { id: 2, ip: '10.0.0.9' }],
+      NEW: [{ id: 3, ip: '10.0.0.5' }, { id: 4, ip: '10.0.0.12' }],
+    };
+    const PORTS: Record<string, any[]> = {
+      OLD: [{ host_id: 1, port: 22, service: 'ssh', banner: null }, { host_id: 1, port: 23, service: 'telnet', banner: null }],
+      NEW: [{ host_id: 3, port: 22, service: 'ssh', banner: null }, { host_id: 3, port: 3389, service: 'rdp', banner: null }],
+    };
+    whenSql({ match: 'FROM intrusion_hosts WHERE session_id', rows: args => HOSTS[String(args[0])] ?? [] });
+    whenSql({ match: 'FROM intrusion_ports p', rows: args => PORTS[String(args[0])] ?? [] });
+    renderPage(S);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    await screen.findByText('2 sessions recorded');
+    // Picked newest first: the panel still reads older → newer.
+    await userEvent.click(screen.getAllByRole('button', { name: 'Compare session 10.0.0.0/24 [Office]', pressed: false })[0]);
+    expect(screen.getByText(/Pick one more sweep/)).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: 'Compare session 10.0.0.0/24 [Office]', pressed: false }));
+
+    const panel = await screen.findByTestId('sweep-comparison');
+    await within(panel).findByText(/NEW HOSTS \(1\)/);
+    expect(panel.textContent).toMatch(/2026-12-01.*→.*2026-12-08/);
+    expect(within(panel).getByText('10.0.0.12')).toBeTruthy();
+    expect(within(panel).getByText(/GONE \(1\)/)).toBeTruthy();
+    expect(within(panel).getByText('10.0.0.9')).toBeTruthy();
+    expect(within(panel).getByText('10.0.0.5 :3389 rdp')).toBeTruthy();
+    expect(within(panel).getByText('10.0.0.5 :23 telnet')).toBeTruthy();
+    expect(within(panel).queryByText(/:22 ssh/)).toBeNull();
+  });
+
+  test('sweeps of different modes are compared only on the ports both probe, and say so', async () => {
+    const { compareSweeps } = await import('../../src/lib/sweepCompare');
+    const d = compareSweeps(
+      { subnet: '10.0.0.0/24', scan_mode: 'DEEP', completed_at: 'x', hosts: [{ ip: '10.0.0.5', ports: [{ port: 3306, service: 'mysql' }, { port: 23, service: 'telnet' }] }] },
+      { subnet: '10.0.0.0/24', scan_mode: 'QUICK', completed_at: null, hosts: [{ ip: '10.0.0.5', ports: [] }] },
+    );
+    // 3306 is not in QUICK's 9 ports: its absence says nothing.
+    expect(d.closed.map(p => p.port)).toEqual([23]);
+    expect(d.comparedPorts).toHaveLength(9);
+    expect(d.caveats.join(' ')).toMatch(/only the 9 ports both probe/);
+    expect(d.caveats.join(' ')).toMatch(/did not complete/);
   });
 });
 

@@ -1126,6 +1126,32 @@ dropped the oldest without a word, under a note that called the list complete.
 It now keeps 4,096, counts any row dropped beyond that, and says so on screen
 and in the report.
 
+### LAN AUDIT triage
+
+- **Worst first.** Cards were sorted by address, so a CRITICAL host at `.200`
+  sat below a hundred quiet ones. They now sort by worst severity, then score,
+  then address. SORT switches to address order.
+- **Severity filters.** WINDOWS and LINUX/UNIX matched a substring of an OS
+  guess. The chips are now ALL, CRITICAL, HIGH, MEDIUM, LOW (which includes
+  INFO) and NONE, each with its count. An empty chip stays visible, dimmed,
+  because "0 CRITICAL" is itself a result. The OS can still be searched.
+- **Checks in view.** The drawer's checks were folded shut at its foot under
+  INSPECTION & ACTIONS. They are now a CHECKS section in the body, just under
+  the findings. EXPORT NODE REPORT is the footer.
+- **Esc.** Esc now closes the host and history drawers (`useEscapeToClose`).
+  If a dialog is open over a drawer, the drawer leaves Esc to the dialog, so one
+  press closes one layer.
+- **Comparing two sweeps.** COMPARE on two sessions in SCAN HISTORY lists new
+  hosts, hosts gone, and ports opened and closed, oldest to newest
+  (`src/lib/sweepCompare.ts`). It compares only what both sweeps could have
+  seen:
+  - When the modes differ, only the ports both probe are compared. A DEEP
+    sweep's 3306 missing from a QUICK sweep is a question the second sweep
+    never asked.
+  - Different targets and an incomplete sweep are flagged.
+  - `intrusion_ports` keeps no protocol, so TCP and UDP on the same number
+    count as one port.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
