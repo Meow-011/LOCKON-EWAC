@@ -4,7 +4,26 @@
  * report states.
  */
 
-export type FilterType = 'ALL' | 'WINDOWS' | 'LINUX/UNIX' | 'VULNERABLE';
+/*
+  Filtered by what the rule set says, not by operating system.
+
+  WINDOWS and LINUX/UNIX matched a substring of a fingerprint that is a guess in
+  the first place, and answered a question nobody triaging an audit asks first.
+  The question is "what is worst": each chip is a host's worst severity, with
+  how many hosts it holds. LOW takes INFO with it, and NONE is a host the rule
+  set raised nothing about. The OS is still searchable.
+*/
+export type FilterType = 'ALL' | 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'NONE';
+export const FILTERS: FilterType[] = ['ALL', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'NONE'];
+
+/** Worst first, or by address. */
+export type SortType = 'RISK' | 'ADDRESS';
+
+/** Which chip a host with this worst severity belongs under. */
+export function filterOf(worst: string | null): Exclude<FilterType, 'ALL'> {
+  if (worst === 'CRITICAL' || worst === 'HIGH' || worst === 'MEDIUM') return worst;
+  return worst ? 'LOW' : 'NONE';
+}
 
 export function ReconSummary({ totalHosts, vulnerableHosts, criticalHosts, totalPorts }: {
   totalHosts: number;
@@ -43,10 +62,14 @@ export function ReconSummary({ totalHosts, vulnerableHosts, criticalHosts, total
   );
 }
 
-export function HostFilters({ show, filterType, onFilterType, searchQuery, onSearchQuery, shownCount }: {
+export function HostFilters({ show, filterType, onFilterType, counts, sortType, onSortType, searchQuery, onSearchQuery, shownCount }: {
   show: boolean;
   filterType: FilterType;
   onFilterType: (f: FilterType) => void;
+  /** Hosts under each chip, before the search. */
+  counts: Record<FilterType, number>;
+  sortType: SortType;
+  onSortType: (s: SortType) => void;
   searchQuery: string;
   onSearchQuery: (q: string) => void;
   shownCount: number;
@@ -55,18 +78,31 @@ export function HostFilters({ show, filterType, onFilterType, searchQuery, onSea
     <>
       {show && (
         <div className="flex items-center gap-2 mb-4 border-b border-space-500/20 pb-3">
-          {(['ALL', 'WINDOWS', 'LINUX/UNIX', 'VULNERABLE'] as FilterType[]).map((f) => (
-            <button
-              key={f}
-              onClick={() => onFilterType(f)}
-              className={`px-4 py-1.5 rounded-sm text-[10px] font-tactical tracking-wider border transition-colors whitespace-nowrap ${filterType === f
-                ? 'bg-space-700 text-white border-space-400'
-                : 'bg-transparent text-gray-500 border-space-500/30 hover:bg-space-800 hover:text-gray-300'
-                }`}
-            >
-              {f}
-            </button>
-          ))}
+          {FILTERS.map((f) => {
+            // A severity no host has is shown, dimmed: "0 CRITICAL" is a result.
+            const empty = f !== 'ALL' && counts[f] === 0;
+            return (
+              <button
+                key={f}
+                onClick={() => onFilterType(f)}
+                aria-pressed={filterType === f}
+                className={`px-3 py-1.5 rounded-sm text-[10px] font-tactical tracking-wider border transition-colors whitespace-nowrap ${filterType === f
+                  ? 'bg-space-700 text-white border-space-400'
+                  : `bg-transparent border-space-500/30 hover:bg-space-800 hover:text-gray-300 ${empty ? 'text-gray-600' : 'text-gray-500'}`
+                  }`}
+              >
+                {f} <span className="opacity-70">{counts[f]}</span>
+              </button>
+            );
+          })}
+
+          <button
+            onClick={() => onSortType(sortType === 'RISK' ? 'ADDRESS' : 'RISK')}
+            title="Change the order of the cards"
+            className="px-3 py-1.5 rounded-sm text-[10px] font-tactical tracking-wider border border-space-500/30 text-gray-400 hover:bg-space-800 hover:text-gray-200 whitespace-nowrap"
+          >
+            SORT: {sortType === 'RISK' ? 'WORST FIRST' : 'ADDRESS'}
+          </button>
 
           {/* Search — fills remaining space */}
           <div className="relative flex-1 ml-1">

@@ -16,7 +16,8 @@ type Row = Record<string, unknown>;
 interface Scripted {
   /** Matched against the SQL with `includes`, first match wins. */
   match: string;
-  rows?: Row[];
+  /** The rows, or a function of the query's arguments for an answer that depends on them. */
+  rows?: Row[] | ((args: unknown[]) => Row[]);
   /** For `execute`. */
   result?: { rowsAffected: number; lastInsertId?: number };
   throws?: string;
@@ -47,7 +48,7 @@ function answer(kind: 'select' | 'execute', sql: string, args: unknown[]) {
   }
   if (hit.throws) throw new Error(hit.throws);
   return kind === 'select'
-    ? (hit.rows ?? [])
+    ? (typeof hit.rows === 'function' ? hit.rows(args) : (hit.rows ?? []))
     : (hit.result ?? { rowsAffected: 0 });
 }
 

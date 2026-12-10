@@ -18,7 +18,8 @@ import { sweepReport, nodeReport } from '../lib/report/sweepArchive';
 import { getSessions, createSession, type ScanSession } from '../lib/intrusionDB';
 import { PassiveSigintView } from '../components/intrusion/PassiveSigintView';
 import { AuditHeader, type ViewMode, type ArchiveState } from '../components/intrusion/AuditHeader';
-import { ReconSummary, HostFilters, type FilterType } from '../components/intrusion/HostListControls';
+import { ReconSummary, HostFilters, FILTERS, filterOf, type FilterType, type SortType } from '../components/intrusion/HostListControls';
+import { SEVERITY_ORDER } from '../lib/riskEngine';
 import { SegmentationPanel } from '../components/intrusion/SegmentationPanel';
 import { HostList } from '../components/intrusion/HostList';
 import { GoneDevices } from '../components/intrusion/GoneDevices';
@@ -57,6 +58,7 @@ export function IntrusionPage() {
 
   const [viewMode, setViewMode] = useState<ViewMode>('ACTIVE');
   const [filterType, setFilterType] = useState<FilterType>('ALL');
+  const [sortType, setSortType] = useState<SortType>('RISK');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSubnet, setActiveSubnet] = useState<string | null>(null);
   const [selectedHostIp, setSelectedHostIp] = useState<string | null>(null);
@@ -174,17 +176,30 @@ export function IntrusionPage() {
         const matchesPort = h.open_ports.some(p => p.port.toString().includes(q) || p.service.toLowerCase().includes(q));
         if (!matchesIp && !matchesHostname && !matchesMac && !matchesOs && !matchesPort) return false;
       }
-      // Type filter
+      // Severity filter: the host's worst finding, from the rule set the report uses.
       if (filterType === 'ALL') return true;
-      if (filterType === 'WINDOWS') return h.os.includes('Windows');
-      if (filterType === 'LINUX/UNIX') return h.os.includes('Linux') || h.os.includes('Unix');
-      // "Vulnerable" means the rule set raised something, which is what the
-      // VULNERABLE tile counts and what the report lists. It used to mean "has one
-      // of six ports open", so the filter and the number beside it could disagree.
-      if (filterType === 'VULNERABLE') return hostFindings(h).length > 0;
-      return true;
+      return filterOf(hostSeverity(h)) === filterType;
     })
-    .sort((a, b) => a.ip.localeCompare(b.ip, undefined, { numeric: true }));
+    /*
+      Worst first by default. Ordered by address alone, a CRITICAL host at .200
+      sat below a hundred quiet ones. Within a severity, the higher score first,
+      then the address, so the order is stable as hosts arrive.
+    */
+    .sort((a, b) => {
+      const byIp = a.ip.localeCompare(b.ip, undefined, { numeric: true });
+      if (sortType === 'ADDRESS') return byIp;
+      const rank = (h: DiscoveredHost) => {
+        const sev = hostSeverity(h);
+        return sev ? SEVERITY_ORDER[sev] * 1000 + Math.max(0, ...hostFindings(h).map(f => f.risk_score)) : -1;
+      };
+      return (rank(b) - rank(a)) || byIp;
+    });
+
+  const filterCounts = Object.fromEntries(FILTERS.map(f => [f, 0])) as Record<FilterType, number>;
+  for (const h of subnetHosts) {
+    filterCounts.ALL++;
+    filterCounts[filterOf(hostSeverity(h))]++;
+  }
 
   // Auto-refresh scan history when scan completes
   useEffect(() => {
@@ -415,6 +430,9 @@ export function IntrusionPage() {
             show={subnetHosts.length > 0}
             filterType={filterType}
             onFilterType={setFilterType}
+            counts={filterCounts}
+            sortType={sortType}
+            onSortType={setSortType}
             searchQuery={searchQuery}
             onSearchQuery={setSearchQuery}
             shownCount={hostList.length}

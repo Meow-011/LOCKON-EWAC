@@ -1,20 +1,35 @@
 /**
- * INSPECTION & ACTIONS, at the foot of the host drawer: every check that can be
- * run against this host, and the node report.
+ * CHECKS, in the body of the host drawer: every check that can be run against
+ * this host. The node report is the drawer's footer (`ExportNodeButton`).
+ *
+ * These sat in a panel folded shut at the foot of the drawer, under a header
+ * reading INSPECTION & ACTIONS. Nothing in the drawer said the checks were
+ * there, so an operator who did not think to unfold it never ran one -- and the
+ * drawer's own findings text points at "the checks below".
  */
-import { motion, AnimatePresence } from 'framer-motion';
 import type { DiscoveredHost } from '../../../stores/intrusionStore';
 import type { Inspections } from '../useInspections';
 import { WebExposureCheck } from './WebExposureCheck';
 import { TlsInspection } from './TlsInspection';
 import { SmbEnumeration } from './SmbEnumeration';
 
-export function InspectionActions({ selectedHost, insp, open, onToggle, onExportNode }: {
+export function ExportNodeButton({ onExportNode }: { onExportNode: () => void }) {
+  return (
+    <div className="p-4 border-t border-space-500/20 bg-space-950/80">
+      <button
+        onClick={onExportNode}
+        className="w-full py-3 bg-space-800 hover:bg-space-700 text-gray-300 text-xs font-tactical tracking-widest rounded transition-colors border border-space-500/30 flex items-center justify-center gap-2"
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
+        EXPORT NODE REPORT
+      </button>
+    </div>
+  );
+}
+
+export function InspectionActions({ selectedHost, insp }: {
   selectedHost: DiscoveredHost;
   insp: Inspections;
-  open: boolean;
-  onToggle: () => void;
-  onExportNode: () => void;
 }) {
   const { startVulnScan, toggleTraceroute, ownsResult } = insp;
   /*
@@ -26,27 +41,9 @@ export function InspectionActions({ selectedHost, insp, open, onToggle, onExport
   const tracerouteState = insp.trace.state === 'DONE' && !ownsResult('traceroute', selectedHost.ip) ? 'IDLE' : insp.trace.state;
   const tracerouteHops = insp.trace.hops;
   return (
-    <div className="border-t border-space-500/20 bg-space-950/80">
-      <button
-        onClick={onToggle}
-        className="w-full p-4 flex items-center justify-between text-xs font-tactical tracking-wider text-gray-400 hover:text-white hover:bg-space-800/30 transition-colors focus:outline-none"
-      >
-        <span className="flex items-center gap-2">
-          <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4 text-neon-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
-          INSPECTION & ACTIONS
-        </span>
-        <svg xmlns="http://www.w3.org/2000/svg" className={`w-4 h-4 transition-transform duration-300 ${open ? 'rotate-180 text-neon-400' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
-      </button>
-      <AnimatePresence initial={false}>
-        {open && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.3, ease: 'easeInOut' }}
-            className="overflow-hidden"
-          >
-            <div className="p-4 pt-0 space-y-2">
+    <div data-testid="host-checks">
+      <h3 className="text-[10px] font-mono text-gray-500 mb-3 uppercase tracking-wider">Checks</h3>
+            <div className="space-y-2">
               {/* VULN SCAN BUTTON */}
               <button
                 onClick={() => startVulnScan(selectedHost)}
@@ -111,18 +108,7 @@ export function InspectionActions({ selectedHost, insp, open, onToggle, onExport
 
               {/* SMB / AD ENUM */}
               <SmbEnumeration selectedHost={selectedHost} insp={insp} />
-
-              <button
-                onClick={onExportNode}
-                className="w-full py-3 bg-space-800 hover:bg-space-700 text-gray-300 text-xs font-tactical tracking-widest rounded transition-colors border border-space-500/30 flex items-center justify-center gap-2"
-              >
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-                EXPORT NODE REPORT
-              </button>
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
     </div>
   );
 }

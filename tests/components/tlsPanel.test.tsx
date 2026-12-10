@@ -66,15 +66,13 @@ async function openHost(ip: string) {
 }
 
 /**
- * Expand the drawer's deep-scan section.
+ * Wait for the drawer's CHECKS section.
  *
- * The TLS, SMB, dirbuster and traceroute controls sit behind this disclosure;
- * only the vulnerability scan is offered directly. A test that skipped it would
- * fail looking for a button that is present in the tree and merely not rendered,
- * which is a confusing way to be told the right thing.
+ * The checks sat behind an INSPECTION & ACTIONS disclosure that had to be
+ * unfolded first; they are now in the drawer's body, always shown.
  */
 async function openModules() {
-  await userEvent.click(await screen.findByRole('button', { name: /INSPECTION & ACTIONS/i }));
+  await screen.findByTestId('host-checks');
 }
 
 async function startTlsScan() {

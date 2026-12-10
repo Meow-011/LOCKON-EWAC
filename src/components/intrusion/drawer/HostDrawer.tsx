@@ -2,11 +2,11 @@
  * The host drawer: everything known about one host, and every check that can be
  * run against it.
  *
- * Always mounted, with the animation inside, so what the operator opened in it
- * (the action panel) stays open from one host to the next, as it always did.
+ * Always mounted, with the animation inside. Esc closes it, as a click on the
+ * backdrop does.
  */
-import { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { useEscapeToClose } from '../../common/useEscapeToClose';
 import type { DiscoveredHost } from '../../../stores/intrusionStore';
 import type { HostAssessment } from '../hostAssessment';
 import type { Inspections } from '../useInspections';
@@ -16,7 +16,7 @@ import { VulnerabilityMatrix } from './VulnerabilityMatrix';
 import { RouteTrace } from './RouteTrace';
 import { HostEvidence } from './HostEvidence';
 import { VulnScanResults } from './VulnScanResults';
-import { InspectionActions } from './InspectionActions';
+import { ExportNodeButton, InspectionActions } from './InspectionActions';
 
 export function HostDrawer({ selectedHost, insp, portSeverity, hostFindings, onClose, onDismiss, onExportNode }: {
   selectedHost: DiscoveredHost | null;
@@ -29,7 +29,7 @@ export function HostDrawer({ selectedHost, insp, portSeverity, hostFindings, onC
   onDismiss: () => void;
   onExportNode: (host: DiscoveredHost) => void;
 }) {
-  const [showActionPanel, setShowActionPanel] = useState(false);
+  useEscapeToClose(selectedHost !== null, onDismiss);
   return (
     <AnimatePresence>
       {selectedHost && (
@@ -89,6 +89,8 @@ export function HostDrawer({ selectedHost, insp, portSeverity, hostFindings, onC
 
               <HostFindings selectedHost={selectedHost} hostFindings={hostFindings} />
 
+              <InspectionActions selectedHost={selectedHost} insp={insp} />
+
               {selectedHost.mac && <SightingHistory mac={selectedHost.mac} />}
 
               <VulnerabilityMatrix selectedHost={selectedHost} portSeverity={portSeverity} />
@@ -105,13 +107,7 @@ export function HostDrawer({ selectedHost, insp, portSeverity, hostFindings, onC
               )}
             </div>
 
-            <InspectionActions
-              selectedHost={selectedHost}
-              insp={insp}
-              open={showActionPanel}
-              onToggle={() => setShowActionPanel(o => !o)}
-              onExportNode={() => onExportNode(selectedHost)}
-            />
+            <ExportNodeButton onExportNode={() => onExportNode(selectedHost)} />
           </motion.div>
         </>
       )}
