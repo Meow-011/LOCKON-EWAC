@@ -2,13 +2,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useEngineStore } from '../../stores/engineStore';
-import { useMissionStore, archivedAccessPoint } from '../../stores/missionStore';
+import { useMissionStore } from '../../stores/missionStore';
 import { useUIStore } from '../../stores/uiStore';
 import { formatFix } from '../../lib/numbers';
 import { StatusBadge } from '../common/StatusBadge';
 import { engineIPC } from '../../lib/ipc';
 import { createMission, completeMission } from '../../lib/wardrivingDB';
 import type { Mission } from '../../types/models';
+import type { Report } from '../../stores/reportStore';
+import { archiveCurrentSurvey } from '../../lib/archiveSurvey';
+import { debriefOf, type MissionDebrief } from '../../lib/missionDebrief';
+import { EndMissionModal } from './EndMissionModal';
+import { ArchiveNextSteps } from '../common/ArchiveNextSteps';
 
 function formatTime(seconds: number): string {
   const h = Math.floor(seconds / 3600).toString().padStart(2, '0');
@@ -61,6 +66,10 @@ export function TopBar() {
   // DOM, and cleared on unmount.
   const [archiveState, setArchiveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [wpsScanning, setWpsScanning] = useState(false);
+  // The end-of-mission panel: open while this holds what it summarises.
+  const [endDebrief, setEndDebrief] = useState<MissionDebrief | null>(null);
+  // What was just saved, and the panel that says what to do with it.
+  const [nextSteps, setNextSteps] = useState<{ report: Report; already: boolean } | null>(null);
   const archiveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
     if (archiveTimer.current) clearTimeout(archiveTimer.current);
@@ -206,13 +215,8 @@ export function TopBar() {
                   Resume
                 </button>
                 <button 
-                  onClick={() => {
-                    const { stopMission } = useMissionStore.getState();
-                    if (activeMission) {
-                      completeMission(activeMission.id).catch(err => console.error('[DB] completeMission error:', err));
-                    }
-                    stopMission();
-                  }}
+                  // Asks first: see EndMissionModal.
+                  onClick={() => setEndDebrief(debriefOf(useMissionStore.getState()))}
                   className="text-xs px-2.5 py-1 rounded bg-risk-critical/20 text-risk-critical hover:bg-risk-critical/40 transition-colors uppercase font-tactical"
                 >
                   End Mission
@@ -228,115 +232,22 @@ export function TopBar() {
                   // The label used to be set to "SAVED" by writing innerHTML on a
                   // React-managed node, before the insert had even been attempted.
                   // It is React state now, and it only says SAVED once the write
-                  // resolved.
+                  // resolved. The write itself is shared with END & SAVE.
                   if (archiveState === 'saving') return;
                   setArchiveState('saving');
-
-                  const { accessPoints, highRiskCount, pathCoords } = useMissionStore.getState();
-                  const { addReport, reports } = (await import('../../stores/reportStore')).useReportStore.getState();
-
-                  // See archivedAccessPoint: the peak reading, without the store's bookkeeping.
-                  const aps = Array.from(accessPoints.values(), archivedAccessPoint);
-
-                  /*
-                    The same survey, archived twice. The label went back to
-                    ARCHIVE 2.5 s after SAVED, and a second press then wrote a
-                    second identical report -- two found in a real database,
-                    two seconds apart. Two copies of one survey in INTEL
-                    ARCHIVE invite merging them into one PDF, which counts
-                    every access point twice. Same mission, same access
-                    points, same route: it is already there, so say so.
-                  */
-                  const archiveMissionId = useMissionStore.getState().activeMission?.id
-                    ?? useMissionStore.getState().viewingMissionId
-                    ?? useMissionStore.getState().lastMissionId;
-                  const already = archiveMissionId
-                    ? reports.find(r => r.rawData?.missionId === archiveMissionId
-                        && Array.isArray(r.rawData?.accessPoints) && r.rawData.accessPoints.length === aps.length
-                        && (r.rawData?.pathCoords?.length ?? 0) === pathCoords.length)
-                    : undefined;
-                  if (already) {
-                    setArchiveState('saved');
-                    window.dispatchEvent(new CustomEvent('lockon:toast', {
-                      detail: { message: `Already archived as "${already.targetName}"; nothing has changed since.`, type: 'info' }
-                    }));
-                    if (archiveTimer.current) clearTimeout(archiveTimer.current);
-                    archiveTimer.current = setTimeout(() => {
-                      archiveTimer.current = null;
-                      setArchiveState('idle');
-                    }, 2500);
-                    return;
-                  }
-                  const report = {
-                    id: `WIFI-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-                    type: 'WIFI_WARDRIVE' as const,
-                    targetName: `FIELD SCAN ${new Date().toLocaleTimeString()}`,
-                    timestamp: Date.now(),
-                    // Carried onto the report so the PDF can mark it. An archive
-                    // of a simulator run must never read as field evidence.
-                    // `is_simulated` as well: a replay read from SQLite carries
-                    // the column's name, and missing it archived a replayed
-                    // simulator run as FIELD data.
-                    //
-                    // The rest comes from how the mission was recorded, never
-                    // from the Simulation Override switch: reading the switch
-                    // stamped a replayed field survey SIMULATED whenever it
-                    // happened to be on at archive time.
-                    simulated: aps.some(ap => ap.simulated || Number((ap as any).is_simulated) === 1)
-                      || useMissionStore.getState().lastMissionSimulated === true,
-                    summary: {
-                      totalAPs: accessPoints.size,
-                      vulnerableAPs: highRiskCount,
-                    },
-                    rawData: {
-                      // The mission id has to travel with the archive: survey
-                      // coverage (distance, duration, GPS dropouts, per-band
-                      // counts) is keyed on it, and without it the report can
-                      // only say it could not establish what was surveyed.
-                      missionId: useMissionStore.getState().activeMission?.id
-                                 ?? useMissionStore.getState().viewingMissionId
-                                 ?? useMissionStore.getState().lastMissionId,
-                      accessPoints: aps,
-                      pathCoords: pathCoords,
-                      /*
-                        Survey coverage, frozen into the archive.
-
-                        `mission_coverage` is declared `REFERENCES missions(id)
-                        ON DELETE CASCADE`, so deleting a mission destroys the
-                        coverage record — which defeats the reason migration 009
-                        gives for computing and freezing it: "because the source
-                        rows can be purged while the report must remain
-                        defensible". The report then cannot say what was
-                        surveyed, and "no vulnerable networks on the north side"
-                        becomes indistinguishable from "never drove the north
-                        side" again.
-
-                        Carrying a copy here means the archive holds its own
-                        answer. The export prefers this and falls back to the
-                        table, so an archive written before this still works.
-                      */
-                      coverage: await (async () => {
-                        const missionId = useMissionStore.getState().activeMission?.id
-                                       ?? useMissionStore.getState().viewingMissionId
-                                       ?? useMissionStore.getState().lastMissionId;
-                        if (!missionId) return null;
-                        try {
-                          const { computeAndStoreCoverage } = await import('../../lib/coverageDB');
-                          return await computeAndStoreCoverage(missionId);
-                        } catch (err) {
-                          console.error('[Archive] coverage snapshot failed:', err);
-                          return null;
-                        }
-                      })(),
-                    }
-                  };
-
                   try {
-                    await addReport(report);
+                    const outcome = await archiveCurrentSurvey();
                     setArchiveState('saved');
-                    window.dispatchEvent(new CustomEvent('lockon:toast', {
-                      detail: { message: `Archived ${aps.length} AP(s) to Intel Reports`, type: 'success' }
-                    }));
+                    if (outcome.status === 'already') {
+                      window.dispatchEvent(new CustomEvent('lockon:toast', {
+                        detail: { message: `Already archived as "${outcome.report.targetName}"; nothing has changed since.`, type: 'info' }
+                      }));
+                    } else {
+                      window.dispatchEvent(new CustomEvent('lockon:toast', {
+                        detail: { message: `Archived ${outcome.report.rawData.accessPoints.length} AP(s) to Intel Reports`, type: 'success' }
+                      }));
+                      setNextSteps({ report: outcome.report, already: false });
+                    }
                   } catch (err) {
                     console.error('[DB] archive error:', err);
                     setArchiveState('error');
@@ -521,6 +432,44 @@ export function TopBar() {
           </span>
         </div>
       </div>
+
+      <EndMissionModal
+        open={!!endDebrief}
+        debrief={endDebrief}
+        onKeepSurveying={() => setEndDebrief(null)}
+        onEndOnly={async () => {
+          await endMission();
+          setEndDebrief(null);
+          window.dispatchEvent(new CustomEvent('lockon:toast', {
+            detail: { message: 'Mission ended. It is in MISSION ARCHIVE; ARCHIVE in the top bar saves it to INTEL ARCHIVE.', type: 'info' }
+          }));
+        }}
+        onEndAndSave={async () => {
+          await endMission();
+          const outcome = await archiveCurrentSurvey();
+          setEndDebrief(null);
+          setNextSteps({ report: outcome.report, already: outcome.status === 'already' });
+        }}
+      />
+      <ArchiveNextSteps
+        saved={nextSteps?.report ?? null}
+        already={nextSteps?.already}
+        onClose={() => setNextSteps(null)}
+      />
     </header>
   );
+}
+
+/**
+ * Close the mission's row and stop it in the store. The row is written first so
+ * the coverage an archive computes straight after has the mission's end. A
+ * failed write is logged and the mission still stops, as the button always
+ * did: the app closes an unended mission at its next start.
+ */
+async function endMission(): Promise<void> {
+  const { activeMission, stopMission } = useMissionStore.getState();
+  if (activeMission) {
+    await completeMission(activeMission.id).catch(err => console.error('[DB] completeMission error:', err));
+  }
+  stopMission();
 }

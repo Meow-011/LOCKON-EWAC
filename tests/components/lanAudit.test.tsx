@@ -14,6 +14,7 @@ import { describe, expect, test, beforeEach, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
+import { MemoryRouter } from 'react-router-dom';
 import { IntrusionPage } from '../../src/pages/IntrusionPage';
 import { engineIPC } from '../../src/lib/ipc';
 import { useIntrusionStore } from '../../src/stores/intrusionStore';
@@ -56,7 +57,7 @@ function renderPage(sessions: Record<string, unknown>[] = []) {
   (engineIPC as unknown as { send: unknown }).send = async (cmd: string, args?: unknown) => {
     sent.push({ cmd, args });
   };
-  return render(<IntrusionPage />);
+  return render(<MemoryRouter><IntrusionPage /></MemoryRouter>);
 }
 
 async function openHost(ip: string) {

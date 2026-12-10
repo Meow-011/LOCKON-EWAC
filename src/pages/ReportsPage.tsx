@@ -8,9 +8,10 @@
  * the list, the header with its exports, the summary, the data views, and the
  * hooks for exports, import, baselines and the notice.
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { useReportStore } from '../stores/reportStore';
+import { useUIStore } from '../stores/uiStore';
 import { summarise, SEVERITY_ORDER, type Finding } from '../lib/riskEngine';
 import { apsOf, assessReport, hostsOf, worstBySubject } from '../lib/report/archive';
 import { ArchiveList } from '../components/reports/ArchiveList';
@@ -28,7 +29,19 @@ import { useArchiveImport } from '../components/reports/useArchiveImport';
 export function ReportsPage() {
   const { reports, deleteReport } = useReportStore();
 
+  /*
+    Where a panel that saved something sent the operator: the archive it saved,
+    or it and another ticked for a merge. Read once, as the page opens.
+  */
+  const [intent] = useState(() => {
+    const it = useUIStore.getState().reportsIntent;
+    if (!it) return null;
+    const select = it.select.filter(id => reports.some(r => r.id === id));
+    return select.length ? { ...it, select } : null;
+  });
+
   const [selectedReportId, setSelectedReportId] = useState<string | null>(() => {
+    if (intent) return intent.select[0];
     return reports.length > 0 ? reports[0].id : null;
   });
 
@@ -43,6 +56,18 @@ export function ReportsPage() {
     showNotification, baselineId: baselines.baselineId, baselineDelta: baselines.baselineDelta,
   });
   const { fileInputRef, handleImportClick, handleFileChange } = useArchiveImport({ showNotification, setSelectedReportId });
+
+  // Consumed once. The ref keeps a second effect run from exporting twice.
+  const intentDone = useRef(false);
+  useEffect(() => {
+    if (intentDone.current) return;
+    intentDone.current = true;
+    useUIStore.getState().setReportsIntent(null);
+    if (intent?.exportPdf) {
+      exports.handleExportPDF(reports.filter(r => intent.select.includes(r.id))).catch(console.error);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const selectedReport = reports.find(r => r.id === selectedReportId) || null;
 
@@ -151,6 +176,7 @@ export function ReportsPage() {
           handleImportClick={handleImportClick}
           handleExportPDF={exports.handleExportPDF}
           exportState={exports.exportState}
+          initialMultiIds={intent && intent.select.length > 1 ? intent.select : undefined}
         />
 
     {/* Right Column: Report Details */}

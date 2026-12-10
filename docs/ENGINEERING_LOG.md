@@ -971,6 +971,33 @@ Checked by rendering the component against the app's stylesheet at 1400 × 900
 and 1100 × 700 for each mode. The running app was in use, so it was not
 relaunched for this.
 
+### END MISSION asks, and says what comes next
+
+END MISSION ended the mission on the click and said nothing more. The survey
+reached INTEL ARCHIVE, where reports are made, only if the operator found
+ARCHIVE in the top bar. A LAN audit was saved from another page as another
+archive, and the only way to put both in one PDF was MULTI in INTEL ARCHIVE,
+which nothing named. Ending by mistake could not be taken back.
+
+- **The END MISSION panel** opens instead. It shows the duration, the route
+  length, the access points and the high-risk count. When access points have no
+  position (the receiver did not move far enough), it says how many, while
+  driving on can still fix that. Its buttons are KEEP SURVEYING (focused),
+  END ONLY and END & SAVE. END & SAVE writes the mission's end before the
+  archive, so the coverage frozen into the archive has the mission's end.
+- **The next-steps panel** opens after END & SAVE, after ARCHIVE, and after
+  SAVE INTEL on the LAN audit page. It offers OPEN REPORT and EXPORT PDF. It
+  also offers COMBINE for an archive of the other kind saved within 12 hours,
+  and says plainly how the two are put together. INTEL ARCHIVE then opens with
+  that archive selected, or with the two ticked under MULTI, through
+  `reportsIntent` in the UI store, which the page reads once.
+- **One archive writer.** The ARCHIVE button's body became
+  `archiveCurrentSurvey` (`src/lib/archiveSurvey.ts`), so the button and
+  END & SAVE cannot write different archives of one survey.
+- **`Dialog` renders into document.body.** The top bar's backdrop filter makes
+  it the containing block for fixed children, which would have laid the panel
+  out inside a 48-pixel bar.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

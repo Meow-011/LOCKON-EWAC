@@ -9,7 +9,7 @@
  */
 import { useEffect, useState } from 'react';
 import { useIntrusionStore, type DiscoveredHost } from '../stores/intrusionStore';
-import { useReportStore } from '../stores/reportStore';
+import { useReportStore, type Report } from '../stores/reportStore';
 import { useEngineStore } from '../stores/engineStore';
 import { engineIPC } from '../lib/ipc';
 import { ipInCidr } from '../lib/cidr';
@@ -21,6 +21,7 @@ import { ReconSummary, HostFilters, type FilterType } from '../components/intrus
 import { SegmentationPanel } from '../components/intrusion/SegmentationPanel';
 import { HostList } from '../components/intrusion/HostList';
 import { SweepConfigModal, type ScanMode } from '../components/intrusion/SweepConfigModal';
+import { ArchiveNextSteps } from '../components/common/ArchiveNextSteps';
 import { HostDrawer } from '../components/intrusion/drawer/HostDrawer';
 import { ScanHistoryDrawer } from '../components/intrusion/ScanHistoryDrawer';
 import { PageToast, usePageToast } from '../components/intrusion/PageToast';
@@ -239,6 +240,7 @@ export function IntrusionPage() {
   };
 
   // ── Archiving ───────────────────────────────────────────────────────
+  const [savedSweep, setSavedSweep] = useState<Report | null>(null);
   const handleArchive = async () => {
     /*
       Gated on the sweep's hosts, which are what is archived -- not on
@@ -299,6 +301,8 @@ export function IntrusionPage() {
     }
 
     setArchiveState('ARCHIVED');
+    // What it became and what can be done with it, as after a Wi-Fi survey.
+    setSavedSweep(report);
     setTimeout(() => {
       setArchiveState(s => (s === 'ARCHIVED' ? 'IDLE' : s));
     }, 1500);
@@ -407,6 +411,8 @@ export function IntrusionPage() {
           />
         </>
       )}
+
+      <ArchiveNextSteps saved={savedSweep} onClose={() => setSavedSweep(null)} />
 
       <SweepConfigModal
         open={showConfig}

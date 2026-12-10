@@ -24,6 +24,7 @@ import { describe, expect, test, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
+import { MemoryRouter } from 'react-router-dom';
 import { IntrusionPage } from '../../src/pages/IntrusionPage';
 import { engineIPC } from '../../src/lib/ipc';
 import { useIntrusionStore } from '../../src/stores/intrusionStore';
@@ -62,7 +63,7 @@ function renderPage() {
   whenSql({ match: 'FROM intel_reports', rows: [] });
   whenSql({ match: 'intel_reports', rows: [] });
   (engineIPC as unknown as { send: unknown }).send = async () => undefined;
-  return render(<IntrusionPage />);
+  return render(<MemoryRouter><IntrusionPage /></MemoryRouter>);
 }
 
 /**
