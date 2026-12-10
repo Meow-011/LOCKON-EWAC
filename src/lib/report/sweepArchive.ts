@@ -159,6 +159,26 @@ export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, defau
   };
 }
 
+/**
+ * Whether `stored` already holds exactly what `fresh` would write.
+ *
+ * SAVE INTEL wrote a new archive on every press, so pressing it twice put the
+ * same sweep in INTEL ARCHIVE twice, and merging the two into one PDF counted
+ * every host twice. The survey's ARCHIVE has refused that since the same thing
+ * happened there. Compared as JSON because that is how `raw_data` is stored: an
+ * archive read back from the database and one still in memory serialise alike.
+ * Anything that changed since, a host, an inspection, a passive row, makes it a
+ * different archive, and it is written.
+ */
+export function sameSweepArchive(
+  stored: { type: string; targetName: string; rawData: unknown },
+  fresh: { targetName: string; rawData: unknown },
+): boolean {
+  return stored.type === 'INTRUSION'
+    && stored.targetName === fresh.targetName
+    && JSON.stringify(stored.rawData) === JSON.stringify(fresh.rawData);
+}
+
 /** The map's values, with `latest` added under its key when the map lacks it. */
 function mergeLatest<T>(byKey: Record<string, T> | undefined, latest: T | null | undefined, keyOf: (v: T) => string): T[] {
   const out: Record<string, T> = { ...(byKey ?? {}) };

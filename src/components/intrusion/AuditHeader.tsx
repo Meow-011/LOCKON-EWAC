@@ -5,6 +5,7 @@
  */
 import { motion } from 'framer-motion';
 import { forgetProfile } from '../../lib/joinNetwork';
+import { formatLocal } from '../../lib/time';
 
 export type ViewMode = 'ACTIVE' | 'PASSIVE';
 /** SAVE INTEL: nothing in hand, the write in flight, or the write done. */
@@ -26,11 +27,17 @@ export function sweepStatusText(scanned: number, total: number) {
   return `PROBING HOSTS: ${scanned} OF ${total}`;
 }
 
+/** "19:42", local, 24-hour; empty when not known. */
+function savedLabel(at: number | null | undefined): string {
+  if (at == null || !Number.isFinite(at)) return '';
+  return formatLocal(new Date(at)).slice(11);
+}
+
 export function AuditHeader({
   viewMode, onViewMode,
   activeSsid, subnets, targetSubnet, activeSubnet, onSubnet,
   sweepInterrupted, sweepStopped, auditProfiles,
-  isActive, progress, scannedCount = 0, totalCount = 0, allSubnetsProgress = null, hasHosts, archiveState,
+  isActive, progress, scannedCount = 0, totalCount = 0, allSubnetsProgress = null, hasHosts, archiveState, savedAt = null,
   onHistory, onArchive, onToggle,
 }: {
   viewMode: ViewMode;
@@ -57,6 +64,8 @@ export function AuditHeader({
   allSubnetsProgress?: { scanned: number; total: number } | null;
   hasHosts: boolean;
   archiveState: ArchiveState;
+  /** When the archive the page still matches was written, epoch ms. */
+  savedAt?: number | null;
   onHistory: () => void;
   onArchive: () => void;
   onToggle: () => void;
@@ -193,9 +202,13 @@ export function AuditHeader({
             {hasHosts && (
               <button
                 onClick={onArchive}
-                disabled={archiveState !== 'IDLE'}
+                // Pressed again while SAVED, it writes nothing and shows where the archive is.
+                disabled={archiveState === 'SAVING'}
+                title={archiveState === 'ARCHIVED'
+                  ? `In INTEL ARCHIVE since ${savedLabel(savedAt)}. Nothing on this page has changed since; press to see what can be done with it.`
+                  : undefined}
                 className={`px-4 py-2 rounded text-sm font-tactical uppercase tracking-wider transition-colors border flex items-center gap-2 ${archiveState === 'ARCHIVED'
-                  ? 'bg-risk-info/20 border-risk-info/50 text-risk-info cursor-default'
+                  ? 'bg-risk-info/20 border-risk-info/50 text-risk-info hover:bg-risk-info/30'
                   : archiveState === 'SAVING'
                     ? 'bg-space-800 border-space-500/30 text-gray-400 cursor-wait animate-pulse'
                     : 'bg-space-800 border-space-500/30 text-gray-300 hover:bg-space-700 hover:text-white'
@@ -208,8 +221,8 @@ export function AuditHeader({
                     <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
                   )}
                 </svg>
-                {/* ARCHIVED only once the write resolved; SAVING… while it is in flight. */}
-                {archiveState === 'ARCHIVED' ? 'ARCHIVED' : archiveState === 'SAVING' ? 'SAVING…' : 'SAVE INTEL'}
+                {/* SAVED only once the write resolved; SAVING… while it is in flight. */}
+                {archiveState === 'ARCHIVED' ? `SAVED ${savedLabel(savedAt)}`.trim() : archiveState === 'SAVING' ? 'SAVING…' : 'SAVE INTEL'}
               </button>
             )}
           </div>

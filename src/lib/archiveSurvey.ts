@@ -6,8 +6,24 @@
  * body of the ARCHIVE button's click handler; the comments that explain each
  * field came with it.
  */
-import { useMissionStore, archivedAccessPoint } from '../stores/missionStore';
+import { useMissionStore, archivedAccessPoint, labelOf, type MissionLabel } from '../stores/missionStore';
 import type { Report } from '../stores/reportStore';
+import { parseDbTime, formatLocal } from './time';
+
+/**
+ * What the archive is called: the mission's own name and the time it started,
+ * as the top bar showed it ("WARDESK-2026-12-10 18:05").
+ *
+ * It was "FIELD SCAN 7:31:03 PM", the time of the save, which matched nothing
+ * else on screen. The start time stays in because the mission name is one per
+ * day: two drives on the same day would otherwise share a name. With no mission
+ * known it says when it was saved, on a 24-hour clock like every other stamp.
+ */
+export function surveyArchiveName(label: MissionLabel | null, now: Date = new Date()): string {
+  if (!label?.name) return `FIELD SCAN ${formatLocal(now)}`;
+  const start = parseDbTime(label.startTime);
+  return start ? `${label.name} ${formatLocal(start).slice(11)}` : label.name;
+}
 
 export type ArchiveOutcome =
   /** Written now. */
@@ -49,7 +65,9 @@ export async function archiveCurrentSurvey(): Promise<ArchiveOutcome> {
   const report: Report = {
     id: `WIFI-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     type: 'WIFI_WARDRIVE',
-    targetName: `FIELD SCAN ${new Date().toLocaleTimeString()}`,
+    targetName: surveyArchiveName(useMissionStore.getState().activeMission
+      ? labelOf(useMissionStore.getState().activeMission!)
+      : useMissionStore.getState().lastMissionLabel),
     timestamp: Date.now(),
     // Carried onto the report so the PDF can mark it. An archive of a simulator
     // run must never read as field evidence. `is_simulated` as well: a replay

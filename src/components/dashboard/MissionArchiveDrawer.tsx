@@ -72,7 +72,8 @@ export function MissionArchiveDrawer() {
       // marks it by that and not by the override switch.
       const recorded = missions.find(m => m.id === missionId);
       loadArchive(missionId, data.aps, data.gpsPath,
-        recorded ? Number(recorded.is_simulated) === 1 : undefined);
+        recorded ? Number(recorded.is_simulated) === 1 : undefined,
+        recorded ? { name: recorded.name, startTime: recorded.start_time ?? null } : undefined);
       setShowMissionArchive(false);
     } catch (err) {
       console.error('Failed to load mission', err);

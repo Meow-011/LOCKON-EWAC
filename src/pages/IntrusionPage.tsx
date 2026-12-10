@@ -14,7 +14,7 @@ import { useEngineStore } from '../stores/engineStore';
 import { usePassiveSigintStore } from '../stores/passiveSigintStore';
 import { engineIPC } from '../lib/ipc';
 import { ipInCidr } from '../lib/cidr';
-import { sweepReport, nodeReport } from '../lib/report/sweepArchive';
+import { sweepReport, nodeReport, sameSweepArchive } from '../lib/report/sweepArchive';
 import { getSessions, createSession, type ScanSession } from '../lib/intrusionDB';
 import { PassiveSigintView } from '../components/intrusion/PassiveSigintView';
 import { AuditHeader, type ViewMode, type ArchiveState } from '../components/intrusion/AuditHeader';
@@ -50,7 +50,9 @@ export function IntrusionPage() {
   const startIntrusion = useIntrusionStore(s => s.startIntrusion);
   const stopIntrusion = useIntrusionStore(s => s.stopIntrusion);
   const addReport = useReportStore(s => s.addReport);
-  const passiveHostCount = usePassiveSigintStore(s => s.passiveHosts.length);
+  const reports = useReportStore(s => s.reports);
+  const passiveHosts = usePassiveSigintStore(s => s.passiveHosts);
+  const passiveHostCount = passiveHosts.length;
 
   const { toast, showToast } = usePageToast();
   const insp = useInspections(showToast);
@@ -83,8 +85,24 @@ export function IntrusionPage() {
     timer, and the button read ARCHIVED whenever it was true -- while the write
     was still in flight, and on the path where the write then failed. ARCHIVED
     is now said only after `addReport` resolved.
+
+    And it stays said. It went back to SAVE INTEL after a second and a half,
+    so nothing on the page told the operator this sweep was already in the
+    archive, and pressing it again wrote a second copy. It now reads SAVED
+    with the time for as long as the archive exists and nothing it holds has
+    changed on the page: a new host, an inspection result or a passive row
+    turns it back into SAVE INTEL.
   */
-  const [archiveState, setArchiveState] = useState<ArchiveState>('IDLE');
+  const [saving, setSaving] = useState(false);
+  const [lastSaved, setLastSaved] = useState<{ id: string; at: number } | null>(null);
+  useEffect(() => { setLastSaved(null); }, [
+    hosts, passiveHosts, sweepScopes, sweepStopped, targetSubnet,
+    insp.vuln.byTarget, insp.webExposure, insp.smb.findings, insp.tls.report,
+    insp.vlan.report, insp.vlan.error, insp.trace.hops, insp.trace.analysis,
+    insp.archive.smbByTarget, insp.archive.tlsByTarget, insp.archive.traceByTarget,
+  ]);
+  const savedNow = lastSaved && reports.some(r => r.id === lastSaved.id) ? lastSaved : null;
+  const archiveState: ArchiveState = saving ? 'SAVING' : savedNow ? 'ARCHIVED' : 'IDLE';
   // The segmentation table, once opened, stays open for the session.
   const [vlanOpen, setVlanOpen] = useState(false);
 
@@ -261,7 +279,7 @@ export function IntrusionPage() {
   };
 
   // ── Archiving ───────────────────────────────────────────────────────
-  const [savedSweep, setSavedSweep] = useState<Report | null>(null);
+  const [savedSweep, setSavedSweep] = useState<{ report: Report; already: boolean } | null>(null);
   const handleArchive = async () => {
     /*
       Gated on the sweep's hosts, which are what is archived -- not on
@@ -274,8 +292,6 @@ export function IntrusionPage() {
       showToast('Nothing to archive: this sweep has found no hosts.', 'info');
       return;
     }
-
-    setArchiveState('SAVING');
 
     const report = sweepReport({
       hosts: Object.values(hosts),
@@ -302,6 +318,16 @@ export function IntrusionPage() {
       },
     });
 
+    // Already in the archive, unchanged: say so and where it is, write nothing.
+    const already = useReportStore.getState().reports.find(r => sameSweepArchive(r, report));
+    if (already) {
+      setLastSaved({ id: already.id, at: Number(already.timestamp) });
+      setSavedSweep({ report: already, already: true });
+      return;
+    }
+
+    setSaving(true);
+
     /*
       Awaited, and a failure is reported.
 
@@ -319,7 +345,7 @@ export function IntrusionPage() {
     try {
       await addReport(report);
     } catch (err) {
-      setArchiveState('IDLE');
+      setSaving(false);
       console.error('[Intrusion] archive failed:', err);
       showToast(
         `ARCHIVE FAILED: this sweep was NOT stored (${err instanceof Error ? err.message : String(err)}). `
@@ -329,12 +355,10 @@ export function IntrusionPage() {
       return;
     }
 
-    setArchiveState('ARCHIVED');
+    setSaving(false);
+    setLastSaved({ id: report.id, at: report.timestamp });
     // What it became and what can be done with it, as after a Wi-Fi survey.
-    setSavedSweep(report);
-    setTimeout(() => {
-      setArchiveState(s => (s === 'ARCHIVED' ? 'IDLE' : s));
-    }, 1500);
+    setSavedSweep({ report, already: false });
   };
 
   const exportNode = async (host: DiscoveredHost) => {
@@ -388,6 +412,7 @@ export function IntrusionPage() {
         allSubnetsProgress={allSubnetsProgress}
         hasHosts={Object.values(hosts).length > 0 || passiveHostCount > 0}
         archiveState={archiveState}
+        savedAt={savedNow?.at ?? null}
         onHistory={async () => {
           try {
             setSessions(await getSessions());
@@ -454,7 +479,7 @@ export function IntrusionPage() {
         </>
       )}
 
-      <ArchiveNextSteps saved={savedSweep} onClose={() => setSavedSweep(null)} />
+      <ArchiveNextSteps saved={savedSweep?.report ?? null} already={savedSweep?.already} onClose={() => setSavedSweep(null)} />
 
       <SweepConfigModal
         open={showConfig}
