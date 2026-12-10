@@ -946,7 +946,7 @@ about a fifth fewer. The *WHY 2–3 s* text in Settings → RF Tuning says so no
 It had said 1 s ran 35 scans a minute for 14% more readings, which described
 the old loop. Not yet measured on a drive.
 
-### The Sweep Configurator in two columns
+### v2.0.5: the Sweep Configurator in two columns
 
 The panel grew with its text and was centred in the page, with no height limit
 and no scroll. With DEEP or STEALTH selected on a short window, the title and
@@ -971,7 +971,7 @@ Checked by rendering the component against the app's stylesheet at 1400 × 900
 and 1100 × 700 for each mode. The running app was in use, so it was not
 relaunched for this.
 
-### END MISSION asks, and says what comes next
+### v2.0.5: END MISSION asks, and says what comes next
 
 END MISSION ended the mission on the click and said nothing more. The survey
 reached INTEL ARCHIVE, where reports are made, only if the operator found
@@ -998,7 +998,7 @@ which nothing named. Ending by mistake could not be taken back.
   it the containing block for fixed children, which would have laid the panel
   out inside a 48-pixel bar.
 
-### The report's survey map, readable on a survey that did not move
+### v2.0.5: the report's survey map, readable on a survey that did not move
 
 On a stationary survey the report's SURVEY MAP looked broken. Several causes
 added up:
@@ -1031,7 +1031,7 @@ Headless Edge would not run MapLibre's WebGL rendering here. The DOM parts
 (notes, circles, end markers) were checked on screen; the arrow geometry is
 checked by the tests only.
 
-### Replaying a survey's route
+### v2.0.5: replaying a survey's route
 
 The report's SURVEY MAP has a REPLAY control. It plays the route from start
 to end at 1×, 10× or 60×, with a scrubber, the clock, and how many access
@@ -1064,7 +1064,7 @@ points had been heard by then.
 
 Not done: exporting the replay as a video file.
 
-### LAN AUDIT says only what the sweep established
+### v2.0.5: LAN AUDIT says only what the sweep established
 
 A review of the LAN AUDIT page found five places where the screen said more
 than the sweep knew.
@@ -1094,7 +1094,7 @@ The header also kept SCAN HISTORY and SAVE INTEL from wrapping onto two lines
 when there are many subnet chips. The controls now keep their own width, and
 the chips wrap in the space left.
 
-### LAN AUDIT shows what it already had
+### v2.0.5: LAN AUDIT shows what it already had
 
 Three things the LAN audit had in hand and never put on screen.
 
@@ -1126,7 +1126,7 @@ dropped the oldest without a word, under a note that called the list complete.
 It now keeps 4,096, counts any row dropped beyond that, and says so on screen
 and in the report.
 
-### LAN AUDIT triage
+### v2.0.5: LAN AUDIT triage
 
 - **Worst first.** Cards were sorted by address, so a CRITICAL host at `.200`
   sat below a hundred quiet ones. They now sort by worst severity, then score,
@@ -1152,7 +1152,7 @@ and in the report.
   - `intrusion_ports` keeps no protocol, so TCP and UDP on the same number
     count as one port.
 
-### LAN AUDIT polish
+### v2.0.5: LAN AUDIT polish
 
 - **The segmentation check's start button sits in the RECON SUMMARY row.** It
   was a full-width bar holding one button, about 50 px of the host list's
@@ -1167,7 +1167,7 @@ real page and made-up hosts. That covered the header beside five subnet chips,
 the cards, the drawer with and without findings, and the progress line during a
 sweep.
 
-### Saving: one archive per sweep, named for what it is
+### v2.0.5: one archive per sweep, named for what it is
 
 - **SAVE INTEL wrote a copy on every press.** It went back to reading SAVE
   INTEL after a second and a half, so nothing on the page said the sweep was
