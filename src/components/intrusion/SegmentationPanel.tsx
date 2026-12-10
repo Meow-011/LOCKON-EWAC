@@ -18,7 +18,26 @@ import { severityClasses } from '../../lib/severityStyle';
 import type { DiscoveredHost, SweepScope } from '../../stores/intrusionStore';
 import type { Inspections } from './useInspections';
 
-export function SegmentationPanel({ vlan, open, onToggleOpen, onStart, onDismiss, hosts, sweepScopes }: {
+/**
+ * The way into the check, at the end of the RECON SUMMARY row.
+ *
+ * It was a bar the width of the page holding one button, 50px of the host
+ * list's height before the check had run at all. The panel takes that space
+ * once there is a result to show.
+ */
+export function SegmentationStartButton({ onStart }: { onStart: () => void }) {
+  return (
+    <button
+      onClick={onStart}
+      className="ml-auto px-3 py-1 bg-space-900/60 hover:bg-space-800 border border-space-500/20 hover:border-indigo-500/40 text-gray-400 hover:text-indigo-300 text-[10px] font-tactical tracking-wider rounded transition-all flex items-center gap-2 whitespace-nowrap"
+    >
+      <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="2" y="2" width="8" height="8" rx="1" /><rect x="14" y="2" width="8" height="8" rx="1" /><rect x="2" y="14" width="8" height="8" rx="1" /><rect x="14" y="14" width="8" height="8" rx="1" /></svg>
+      ANALYSE NETWORK SEGMENTATION
+    </button>
+  );
+}
+
+export function SegmentationPanel({ vlan, open, onToggleOpen, onDismiss, hosts, sweepScopes }: {
   vlan: Inspections['vlan'];
   /**
    * Collapsed by default once a scan completes. The summary line carries the
@@ -28,22 +47,14 @@ export function SegmentationPanel({ vlan, open, onToggleOpen, onStart, onDismiss
    */
   open: boolean;
   onToggleOpen: () => void;
-  onStart: () => void;
   onDismiss: () => void;
   hosts: Record<string, DiscoveredHost>;
   sweepScopes: Record<string, SweepScope>;
 }) {
+  // Not run yet: the start button lives in the RECON SUMMARY row (below).
+  if (vlan.state === 'IDLE') return null;
   return (
     <div className="mb-3">
-      {vlan.state === 'IDLE' && (
-        <button
-          onClick={onStart}
-          className="w-full py-2 bg-space-900/60 hover:bg-space-800 border border-space-500/20 hover:border-indigo-500/40 text-gray-400 hover:text-indigo-300 text-[10px] font-tactical tracking-wider rounded transition-all flex items-center justify-center gap-2"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="2" y="2" width="8" height="8" rx="1" /><rect x="14" y="2" width="8" height="8" rx="1" /><rect x="2" y="14" width="8" height="8" rx="1" /><rect x="14" y="14" width="8" height="8" rx="1" /></svg>
-          ANALYSE NETWORK SEGMENTATION
-        </button>
-      )}
 
       {vlan.state === 'SCANNING' && (
         <div className="w-full flex items-center justify-center gap-2 py-2 bg-space-900/60 border border-indigo-500/40 rounded">

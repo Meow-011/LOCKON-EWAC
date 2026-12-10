@@ -9,6 +9,11 @@ import { severityClasses } from '../../lib/severityStyle';
 import type { DiscoveredHost } from '../../stores/intrusionStore';
 import { byConcern, deviceIcon, findingHeadline, type HostAssessment } from './hostAssessment';
 
+/** Short enough to sit inside a port badge. */
+const SEVERITY_SHORT: Record<string, string> = {
+  CRITICAL: 'CRIT', HIGH: 'HIGH', MEDIUM: 'MED', LOW: 'LOW', INFO: 'INFO',
+};
+
 export function HostList({
   hostList, anyHostInSubnet, isActive, hasScanned, targetSubnet, newDevices,
   riskStyle, portSeverity, hostFindings, onAnalyze,
@@ -170,9 +175,12 @@ export function HostList({
                           : 'bg-gray-400';
 
                         return (
-                          <span key={`${p.port}-${i}`} className={`text-xs font-mono border px-2 py-0.5 rounded flex items-center gap-1.5 transition-colors cursor-default ${badgeStyle}`}>
+                          <span key={`${p.port}-${i}`} title={sev ? `${sev}: raised by the rule set` : 'Open; the rule set raises nothing for it'} className={`text-xs font-mono border px-2 py-0.5 rounded flex items-center gap-1.5 transition-colors cursor-default ${badgeStyle}`}>
                             <span className={`w-1.5 h-1.5 rounded-full ${dotStyle}`} />
                             {p.port} {p.service}
+                            {/* In words as well as in colour: amber and red are
+                                one colour to a red-green colour-blind reader. */}
+                            {sev && <span data-testid="port-severity" className="text-[9px] font-tactical tracking-wider opacity-90">{SEVERITY_SHORT[sev]}</span>}
                           </span>
                         );
                       })}

@@ -20,7 +20,7 @@ import { PassiveSigintView } from '../components/intrusion/PassiveSigintView';
 import { AuditHeader, type ViewMode, type ArchiveState } from '../components/intrusion/AuditHeader';
 import { ReconSummary, HostFilters, FILTERS, filterOf, type FilterType, type SortType } from '../components/intrusion/HostListControls';
 import { SEVERITY_ORDER } from '../lib/riskEngine';
-import { SegmentationPanel } from '../components/intrusion/SegmentationPanel';
+import { SegmentationPanel, SegmentationStartButton } from '../components/intrusion/SegmentationPanel';
 import { HostList } from '../components/intrusion/HostList';
 import { GoneDevices } from '../components/intrusion/GoneDevices';
 import { SweepConfigModal, type ScanMode } from '../components/intrusion/SweepConfigModal';
@@ -406,7 +406,9 @@ export function IntrusionPage() {
         </div>
       ) : (
         <>
-          <ReconSummary totalHosts={totalHosts} vulnerableHosts={vulnerableHosts} criticalHosts={criticalHosts} totalPorts={totalPorts} />
+          <ReconSummary totalHosts={totalHosts} vulnerableHosts={vulnerableHosts} criticalHosts={criticalHosts} totalPorts={totalPorts}>
+            {insp.vlan.state === 'IDLE' && <SegmentationStartButton onStart={insp.startVlanDetect} />}
+          </ReconSummary>
 
           {!isActive && (
             // Not one the sweep found anyway: the diff is the ARP table's, and a
@@ -419,7 +421,6 @@ export function IntrusionPage() {
               vlan={insp.vlan}
               open={vlanOpen}
               onToggleOpen={() => setVlanOpen(o => !o)}
-              onStart={insp.startVlanDetect}
               onDismiss={insp.dismissVlan}
               hosts={hosts}
               sweepScopes={sweepScopes}

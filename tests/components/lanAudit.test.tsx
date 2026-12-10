@@ -1052,4 +1052,24 @@ describe('triage', () => {
   });
 });
 
+describe('layout', () => {
+  test('the segmentation check starts from the RECON SUMMARY row, not a bar of its own', async () => {
+    renderPage();
+    const start = await screen.findByRole('button', { name: /ANALYSE NETWORK SEGMENTATION/i });
+    expect(start.parentElement?.textContent).toMatch(/RECON SUMMARY/);
+    await userEvent.click(start);
+    expect(await screen.findByText(/PROBING SEGMENT BOUNDARIES/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /ANALYSE NETWORK SEGMENTATION/i })).toBeNull();
+  });
+
+  test('a port badge says its severity in words, not only in colour', async () => {
+    renderPage();
+    await screen.findByText(SMB);
+    const labels = screen.getAllByTestId('port-severity');
+    // Only the SMB port raises anything; the HTTP port's badge carries no word.
+    expect(labels.map(l => l.textContent)).toEqual(['MED']);
+    expect(labels[0].parentElement?.textContent).toMatch(/^445 smbMED$/);
+  });
+});
+
 vi.setConfig({ testTimeout: 15000 });

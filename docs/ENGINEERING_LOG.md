@@ -1152,6 +1152,21 @@ and in the report.
   - `intrusion_ports` keeps no protocol, so TCP and UDP on the same number
     count as one port.
 
+### LAN AUDIT polish
+
+- **The segmentation check's start button sits in the RECON SUMMARY row.** It
+  was a full-width bar holding one button, about 50 px of the host list's
+  height before the check had run. The panel takes that space once it has a
+  result.
+- **Port badges say their severity in words** (`CRIT`, `HIGH`, `MED`, `LOW`)
+  as well as in colour. Amber and red are one colour to a red-green colour-blind
+  reader.
+
+All four LAN AUDIT changes were checked on screen in headless Edge, with the
+real page and made-up hosts. That covered the header beside five subnet chips,
+the cards, the drawer with and without findings, and the progress line during a
+sweep.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
