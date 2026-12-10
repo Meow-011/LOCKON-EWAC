@@ -946,6 +946,31 @@ about a fifth fewer. The *WHY 2–3 s* text in Settings → RF Tuning says so no
 It had said 1 s ran 35 scans a minute for 14% more readings, which described
 the old loop. Not yet measured on a drive.
 
+### The Sweep Configurator in two columns
+
+The panel grew with its text and was centred in the page, with no height limit
+and no scroll. With DEEP or STEALTH selected on a short window, the title and
+START SWEEP were pushed off the top and bottom edges.
+
+- The modes and the credential box are on the left; the selected mode is
+  explained on the right. The explanation covers the ports probed, how the sweep
+  runs, what the hosts see, and when to use it. The panel is held inside the
+  page: the header and buttons stay put, and each column scrolls on its own.
+- The credential warning stays beside its checkbox, not only in the
+  explanation, because ticking it means real login attempts. The estimate moved
+  into the button row so the left column stays short enough to show that box on
+  a 1100 × 700 window.
+- Everything the explanation states about the engine lives in
+  `sweepModes.ts`: ports, hosts at a time, STEALTH spacing, SNMP communities and
+  default credentials. `sweepConfig.test.tsx` reads each of these back out of the
+  engine source, and the card counts are computed from the lists, so the
+  9 / 43 / 9 the report repeats cannot drift from what is probed.
+- The estimate is drawn in the mono face: Rajdhani drew its `~` as a dash.
+
+Checked by rendering the component against the app's stylesheet at 1400 × 900
+and 1100 × 700 for each mode. The running app was in use, so it was not
+relaunched for this.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
