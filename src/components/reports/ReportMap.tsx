@@ -20,7 +20,7 @@ import { MAP_DEFAULT_CENTER, MAP_STYLES, isRemoteMapStyle } from '../../lib/cons
 import { coordinatePair, finiteNumber } from '../../lib/numbers';
 import { assessAccessPoint } from '../../lib/riskEngine';
 import { isHighRiskAp, toApInput, worstOf } from '../../lib/apRisk';
-import { apMirror, isMirrorAmbiguous } from '../../lib/position';
+import { apMirror, isMirrorAmbiguous, isUnresolved } from '../../lib/position';
 import { uncertaintyFeatures } from '../../lib/mapUncertainty';
 import { apsOf, isWirelessReport } from '../../lib/report/archive';
 import {
@@ -30,10 +30,16 @@ import {
   addTerrain,
   addTrackLayers,
 } from '../../lib/map/surveyLayers';
+import { groupUnresolved, unresolvedGroupElement } from '../../lib/map/unresolvedGroups';
+import { trackArrows, trackEndElement, trackEnds } from '../../lib/map/trackDecor';
+import { formatDistance, routeLengthM } from '../../lib/missionDebrief';
 import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap, type BasemapFallback } from '../../lib/map/basemapFallback';
 import { apPopupFacts, apPopupHtml, mirrorPopupHtml } from '../../lib/map/popups';
 import { useEngineStore } from '../../stores/engineStore';
 import type { Report as IntelReport } from '../../stores/reportStore';
+
+/** A route shorter than this is a survey taken standing still. */
+const STATIONARY_ROUTE_M = 50;
 
 export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBssid: string | null }) {
   const mapContainer = useRef<HTMLDivElement>(null);
@@ -77,6 +83,14 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
    * read a two-answer position as one pin.
    */
   const [ambiguousOnMap, setAmbiguousOnMap] = useState(0);
+  /** Unlocated access points drawn as counted groups, and of how many plotted. */
+  const [unresolvedOnMap, setUnresolvedOnMap] = useState({ unresolved: 0, of: 0 });
+  /** The position note, folded to its first line unless the reader opens it. */
+  const [noteOpen, setNoteOpen] = useState(false);
+  /** The route's length as drawn, for the unlocated note. */
+  const [routeM, setRouteM] = useState(0);
+  /** DOM markers: the unlocated groups and the two ends of the route. */
+  const markersRef = useRef<maplibregl.Marker[]>([]);
 
   const mapStyle = useEngineStore(s => s.config.mapStyle) || 'DARK';
   const enable3DBuildings = useEngineStore(s => s.config.enable3DBuildings);
@@ -144,6 +158,18 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
       }
 
       addTrackLayers(map);
+      // Which way the route went. See src/lib/map/trackDecor.ts.
+      if (!map.getSource('gps-path-arrows')) map.addSource('gps-path-arrows', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] }
+      });
+      if (!map.getLayer('gps-path-arrows')) map.addLayer({
+        id: 'gps-path-arrows',
+        type: 'line',
+        source: 'gps-path-arrows',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#e0f2fe', 'line-width': 2.5, 'line-opacity': 0.95 }
+      });
 
       addApSource(map);
 
@@ -300,6 +326,8 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
     mapRef.current = map;
 
     return () => {
+      for (const m of markersRef.current) m.remove();
+      markersRef.current = [];
       fallback.dispose();
       if (mapRef.current) {
         mapRef.current.remove();
@@ -334,6 +362,12 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
       keeps `RING_LIMIT_M`.
     */
     const plotted: any[] = [];
+    // One filter for the dots and the unlocated groups, so the two cannot keep
+    // different sets.
+    const passes = (ap: any, highRisk: boolean) =>
+      mapFilter === 'HIGH_RISK' ? highRisk
+      : mapFilter === 'OPEN' ? ap.encryption === 'OPEN'
+      : true;
 
     if (isWirelessReport(report)) {
       apsOf(report).forEach((ap: any) => {
@@ -345,6 +379,11 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
           const lat = pair.lat;
           const lon = pair.lon;
 
+          // Grouped below instead. Every unlocated estimate sits on the
+          // receiver, so plotting them one by one stacked a whole stationary
+          // survey into one pile that still read as N separate places.
+          if (isUnresolved(ap)) return;
+
           // Risk on this map comes from the same rule set as the tables and the
           // PDF, so a marker's colour and its row's severity cannot disagree.
           const severity = worstOf(assessAccessPoint(toApInput(ap, !!report.simulated))).severity;
@@ -352,11 +391,7 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
           // out again -- it was spelled out twice in this file alone.
           const isHighRisk = isHighRiskAp(ap, !!report.simulated);
 
-          let show = true;
-          if (mapFilter === 'HIGH_RISK' && !isHighRisk) show = false;
-          if (mapFilter === 'OPEN' && ap.encryption !== 'OPEN') show = false;
-
-          if (show) {
+          if (passes(ap, isHighRisk)) {
             hasPoints = true;
             bounds.extend([lon, lat]);
 
@@ -443,8 +478,42 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
       });
     }
 
-    if (!bounds.isEmpty() && (hasPoints || (report.rawData?.pathCoords && report.rawData.pathCoords.length > 0))) {
-      map.fitBounds(bounds, { padding: 50, maxZoom: 18 });
+    // The DOM markers: counted groups for the unlocated, and the route's ends.
+    for (const m of markersRef.current) m.remove();
+    markersRef.current = [];
+    const simulated = !!report.simulated;
+    const groups = isWirelessReport(report)
+      ? groupUnresolved(apsOf(report), ap => isHighRiskAp(ap, simulated), passes)
+      : [];
+    for (const g of groups) {
+      hasPoints = true;
+      bounds.extend([g.lon, g.lat]);
+      markersRef.current.push(
+        new maplibregl.Marker({ element: unresolvedGroupElement(g) }).setLngLat([g.lon, g.lat]).addTo(map)
+      );
+    }
+    const unresolved = groups.reduce((s, g) => s + g.n, 0);
+    setUnresolvedOnMap({ unresolved, of: plotted.length + unresolved });
+
+    const route = report.rawData?.pathCoords || [];
+    const ends = trackEnds(route);
+    if (ends) {
+      const put = (kind: 'start' | 'end' | 'both', at: readonly [number, number]) => markersRef.current.push(
+        new maplibregl.Marker({ element: trackEndElement(kind) }).setLngLat([at[0], at[1]]).addTo(map)
+      );
+      if (ends.sameSpot) put('both', ends.start);
+      else { put('end', ends.end); put('start', ends.start); }
+    }
+    (map.getSource('gps-path-arrows') as maplibregl.GeoJSONSource | undefined)?.setData(trackArrows(route) as any);
+    setRouteM(routeLengthM(route.filter((c: any) => Array.isArray(c))));
+
+    /*
+      Zoom 17 at most. A survey whose marks all sit within a few metres -- a
+      stationary one, or one access point -- was framed at 18, which left a
+      single street and nothing to say where it was.
+    */
+    if (!bounds.isEmpty() && (hasPoints || route.length > 0)) {
+      map.fitBounds(bounds, { padding: 60, maxZoom: 17 });
     }
   };
 
@@ -518,34 +587,75 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
     <div className="w-full h-full relative group bg-space-950">
       <div ref={mapContainer} className="w-full h-full" />
 
-      {/* A degraded basemap must be stated on the panel itself. An operator who
-          screenshots this view for a report would otherwise hand over an empty
-          map that reads as "nothing was found in this area". */}
-      {basemapDegraded && (
-        <div className="absolute top-3 left-3 z-20 max-w-[420px] bg-amber-400/15 border border-amber-400/50 rounded px-3 py-2 backdrop-blur-sm">
-          <div className="text-[10px] font-tactical tracking-widest text-amber-300 mb-0.5">BASEMAP OFFLINE</div>
-          <div className="text-[10px] font-mono text-amber-200/90 leading-snug">
-            {basemapFault} The online map tiles could not be fetched. The access point markers and the GPS track below are complete and unaffected. Do not read missing streets as missing coverage, and do not use this view as a coverage screenshot.
+      {/* The top-left notes, stacked in one column so the basemap notice, whose
+          height depends on its message, cannot slide under the position note. */}
+      <div className="absolute top-3 left-3 z-20 max-w-[440px] flex flex-col gap-2">
+        {/* A degraded basemap must be stated on the panel itself. An operator who
+            screenshots this view for a report would otherwise hand over an empty
+            map that reads as "nothing was found in this area". */}
+        {basemapDegraded && (
+          <div className="bg-amber-400/15 border border-amber-400/50 rounded px-3 py-2 backdrop-blur-sm">
+            <div className="text-[10px] font-tactical tracking-widest text-amber-300 mb-0.5">BASEMAP OFFLINE</div>
+            <div className="text-[10px] font-mono text-amber-200/90 leading-snug">
+              {basemapFault} The online map tiles could not be fetched. The access point markers and the GPS track below are complete and unaffected. Do not read missing streets as missing coverage, and do not use this view as a coverage screenshot.
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* A dashed ring is the radius the marker at its centre is entitled to, and
-          a hollow amber circle is a second position that fits the measurements
-          just as well as the pin it is joined to. Neither means anything to a
-          viewer who is not told, and a screenshot carries no tooltips. */}
-      <div className={`absolute z-20 max-w-[420px] rounded px-3 py-2 backdrop-blur-sm border ${basemapDegraded ? 'top-[92px]' : 'top-3'} left-3 ${ambiguousOnMap > 0 ? 'bg-amber-400/15 border-amber-400/50' : 'bg-space-900/80 border-space-500/40'}`}>
-        <div className={`text-[10px] font-tactical tracking-widest mb-0.5 ${ambiguousOnMap > 0 ? 'text-amber-300' : 'text-gray-400'}`}>
-          POSITION UNCERTAINTY
-        </div>
-        <div className={`text-[10px] font-mono leading-snug ${ambiguousOnMap > 0 ? 'text-amber-200/90' : 'text-gray-400'}`}>
-          Hovering a marker draws the radius containing roughly 95% of that estimate; the figure is in the popup either way, and UNCERTAINTY RING switches between the hovered one, all of them, and none. Markers are estimates from signal measurements, not surveyed locations.
-          {ambiguousOnMap > 0 && (
-            <> {' '}<span className="text-amber-300">{ambiguousOnMap} access point{ambiguousOnMap === 1 ? ' has' : 's have'} TWO equally good positions</span> - the hollow amber circle joined to a pin by a dashed line is the alternative, not a separate network. The route past them was straight, so which side the radio is on cannot be determined. One turn in a re-drive resolves it.</>
-          )}
-        </div>
+        {/*
+          A dashed ring is the radius the marker at its centre is entitled to, a
+          hollow amber circle is a second position that fits the measurements as
+          well as the pin it is joined to, and a counted circle is radios that
+          have no position at all. None of it means anything to a viewer who is
+          not told, and a screenshot carries no tooltips.
+
+          Folded to one line by default: open, it covered about a third of the
+          map. What a screenshot must not lose stays on the panel either way --
+          that markers are estimates, and how many have two answers or none.
+        */}
+        {(() => {
+          const warn = ambiguousOnMap > 0 || unresolvedOnMap.unresolved > 0;
+          const { unresolved, of } = unresolvedOnMap;
+          return (
+            <div data-testid="position-note" className={`rounded px-3 py-1.5 backdrop-blur-sm border ${warn ? 'bg-amber-400/15 border-amber-400/50' : 'bg-space-900/80 border-space-500/40'}`}>
+              <button
+                type="button"
+                onClick={() => setNoteOpen(o => !o)}
+                aria-expanded={noteOpen}
+                className={`w-full flex items-center gap-2 text-left text-[10px] font-mono leading-snug ${warn ? 'text-amber-200/90' : 'text-gray-400'}`}
+              >
+                <span className={`font-tactical tracking-widest ${warn ? 'text-amber-300' : 'text-gray-300'}`}>POSITIONS</span>
+                <span className="flex-1">Estimates from signal measurements, not surveyed locations.</span>
+                <span className="font-tactical text-gray-500">{noteOpen ? 'LESS' : 'MORE'}</span>
+              </button>
+              {unresolved > 0 && (
+                <div data-testid="unresolved-note" className="mt-1 text-[10px] font-mono leading-snug text-amber-200/90">
+                  <span className="text-amber-300">
+                    {unresolved === of ? `None of the ${of} access points has a position` : `${unresolved} of the ${of} access points have no position`}:
+                  </span>{' '}
+                  {routeM < STATIONARY_ROUTE_M
+                    ? `the route is ${formatDistance(routeM)}, too short to place any of them.`
+                    : 'the receiver did not move far enough past them.'}
+                  {' '}Each dashed circle counts those heard from one spot.
+                </div>
+              )}
+              {ambiguousOnMap > 0 && (
+                <div className="mt-1 text-[10px] font-mono leading-snug text-amber-200/90">
+                  <span className="text-amber-300">{ambiguousOnMap} access point{ambiguousOnMap === 1 ? ' has' : 's have'} TWO equally good positions</span>: the hollow amber circle on a dashed line is the alternative, not another network.
+                </div>
+              )}
+              {noteOpen && (
+                <div className="mt-1.5 pt-1.5 border-t border-space-500/30 text-[10px] font-mono leading-snug text-gray-400 space-y-1">
+                  <p>Hovering a marker draws the radius containing roughly 95% of that estimate; the figure is in the popup either way, and UNCERTAINTY RING switches between the hovered one, all of them, and none.</p>
+                  {ambiguousOnMap > 0 && <p>Two positions: the route past those radios was straight, so which side they are on cannot be determined. One turn in a re-drive resolves it.</p>}
+                  {unresolved > 0 && <p>No position: the receiver did not move far enough past them for any estimator to run. They are listed in the table and the report; driving or walking past them places them.</p>}
+                  <p>The green S is where the route started and E where it ended; the arrows on the line point the way it went.</p>
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
-
       {/* Map Controls Container */}
       <div className="absolute bottom-4 right-4 z-20 flex items-end gap-3">
         {/*

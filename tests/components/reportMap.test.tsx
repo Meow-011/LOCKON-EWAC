@@ -20,7 +20,7 @@ import { describe, expect, test, beforeEach, afterEach, vi } from 'vitest';
 import { act, cleanup, render, screen } from '@testing-library/react';
 
 import { ReportMap } from '../../src/components/reports/ReportMap';
-import { instances, popups, resetMapStub } from './stubs/maplibre-gl';
+import { instances, markers, popups, resetMapStub } from './stubs/maplibre-gl';
 
 const AP = (over: Record<string, unknown> = {}) => ({
   bssid: 'AA:BB:CC:DD:EE:01',
@@ -162,6 +162,97 @@ describe('the track', () => {
     const path = map.record.data.get('gps-path');
     expect(path.geometry.coordinates).toHaveLength(2);
   });
+
+  /*
+    A line said where the receiver was and nothing about the order: on a drive
+    that came back along the street it left by, the start and the end could
+    not be told apart.
+  */
+  test('the start and the end are marked, and arrows point the way it went', () => {
+    const map = mount([AP()]);
+    const ends = markers.filter(m => m.added && /track-/.test(m.element?.dataset.testid ?? ''));
+    const at = (id: string) => ends.find(m => m.element?.dataset.testid === id)?.lngLat;
+    expect(at('track-start')).toEqual([100.5, 13.75]);
+    expect(at('track-end')).toEqual([100.51, 13.76]);
+
+    const arrows = map.record.data.get('gps-path-arrows').features;
+    expect(arrows.length).toBe(10);
+    // The tip is the middle vertex; the route runs north-east, so each tip is
+    // north-east of both its arms.
+    for (const a of arrows) {
+      const [arm1, tip, arm2] = a.geometry.coordinates;
+      for (const arm of [arm1, arm2]) {
+        expect(tip[0]).toBeGreaterThan(arm[0] - 1e-9);
+        expect(tip[1]).toBeGreaterThan(arm[1] - 1e-9);
+      }
+    }
+  });
+
+  test('a route that ends where it began has one marker for both, and no arrows when it barely moved', () => {
+    render(<ReportMap report={{ ...report([AP()]), rawData: { accessPoints: [AP()], pathCoords: [[100.5, 13.75], [100.50002, 13.75001]] } }} focusBssid={null} />);
+    const map = instances[0];
+    act(() => { map.emit('load'); });
+    const ids = markers.filter(m => m.added).map(m => m.element?.dataset.testid);
+    expect(ids).toContain('track-both');
+    expect(ids).not.toContain('track-start');
+    expect(map.record.data.get('gps-path-arrows').features).toHaveLength(0);
+  });
+
+  test('a survey framed on one spot is not zoomed down to a single street', () => {
+    const map = mount([AP()]);
+    expect(map.record.fitted.at(-1).options.maxZoom).toBeLessThanOrEqual(17);
+  });
+});
+
+/*
+  A survey that did not move cannot place anything: every estimate sits on the
+  receiver. This map plotted them one by one, so a 75-radio stationary survey
+  was one pile of overlapping red dots, read as 75 places. The live map had
+  grouped them for a long time; both now use src/lib/map/unresolvedGroups.ts.
+*/
+describe('a survey that did not move', () => {
+  const unlocated = (i: number, lat: number, extra: Record<string, unknown> = {}) =>
+    AP({ bssid: `AA:BB:CC:DD:EE:1${i}`, location_resolved: false, latitude: lat, longitude: 100.5018, ...extra });
+
+  test('unlocated access points become one counted circle per spot, not dots', () => {
+    // Two stops about 330 m apart, and one access point that was placed.
+    const map = mount([unlocated(1, 13.7563), unlocated(2, 13.75631, { encryption: 'OPEN' }), unlocated(3, 13.7593), AP()]);
+    expect(apFeatures(map).map((f: any) => f.properties.bssid)).toEqual(['AA:BB:CC:DD:EE:01']);
+    const groups = markers.filter(m => m.added && m.element?.dataset.testid === 'unresolved-group');
+    expect(groups.map(g => g.element?.textContent).sort()).toEqual(['1', '2']);
+    const note = screen.getByTestId('unresolved-note').textContent;
+    expect(note).toMatch(/3 of the 4 access points have no position/);
+    // The fixture's route is about 1.5 km: these were missed at a stop, not by
+    // a survey that never moved, and the note must not blame the route.
+    expect(note).toMatch(/did not move far enough past them/);
+    expect(note).not.toMatch(/too short/);
+  });
+
+  test('a survey that stood still says the route was too short', () => {
+    const aps = [unlocated(1, 13.7563), unlocated(2, 13.75631)];
+    render(<ReportMap report={{ ...report(aps), rawData: { accessPoints: aps, pathCoords: [[100.5018, 13.7563], [100.50182, 13.75631]] } }} focusBssid={null} />);
+    act(() => { instances[0].emit('load'); });
+    expect(screen.getByTestId('unresolved-note').textContent)
+      .toMatch(/None of the 2 access points has a position: the route is 2 m, too short to place any of them/);
+  });
+
+  test('the filter applies to the circles as it does to the dots', () => {
+    mount([unlocated(1, 13.7563), unlocated(2, 13.75631, { encryption: 'OPEN' })]);
+    expect(screen.getByTestId('unresolved-note').textContent).toMatch(/None of the 2 access points has a position/);
+    act(() => { screen.getByRole('button', { name: 'OPEN' }).click(); });
+    const groups = markers.filter(m => m.added && m.element?.dataset.testid === 'unresolved-group');
+    expect(groups.map(g => g.element?.textContent)).toEqual(['1']);
+  });
+
+  test('the position note is one line until it is opened, and the warning is not folded away', () => {
+    mount([unlocated(1, 13.7563)]);
+    const note = screen.getByTestId('position-note');
+    expect(note.textContent).toMatch(/not surveyed locations/);
+    expect(note.textContent).not.toMatch(/roughly 95%/);
+    expect(screen.getByTestId('unresolved-note')).toBeTruthy();
+    act(() => { screen.getByRole('button', { name: /POSITIONS/ }).click(); });
+    expect(note.textContent).toMatch(/roughly 95%/);
+  });
 });
 
 /*
@@ -245,8 +336,11 @@ describe('the popups', () => {
   };
 
   test('an unresolved position says it is not one', () => {
-    const map = mount([AP({ location_resolved: false, geometry_ambiguous: 1 })]);
-    const html = hover(map);
+    // It has no dot to hover (see 'a survey that did not move'); its row in
+    // the table focuses it, and that popup is the one that has to say so.
+    const ap = AP({ location_resolved: false, geometry_ambiguous: 1 });
+    mount([ap], ap.bssid as string);
+    const html = popups[popups.length - 1].html;
     expect(html).toContain('POSITION UNRESOLVED');
     expect(html).not.toMatch(/1 of 2/);
   });

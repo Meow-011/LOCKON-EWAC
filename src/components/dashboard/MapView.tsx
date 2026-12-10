@@ -14,6 +14,7 @@ import { useMissionStore } from '../../stores/missionStore';
 import { useUIStore } from '../../stores/uiStore';
 import { FeatureLedger } from '../../lib/map/featureDiff';
 import { spreadOffsets, spreadRadius } from '../../lib/map/spread';
+import { groupUnresolved, unresolvedGroupElement } from '../../lib/map/unresolvedGroups';
 import { mapFilterCounts, passesMapFilter, type MapFilter } from '../../lib/map/mapFilter';
 import { RouteAdvice } from './RouteAdvice';
 
@@ -841,82 +842,31 @@ export function MapView() {
     };
 
     /*
-      One marker per place the operator stood, not one per access point.
-
-      A survey taken without moving cannot place anything: every estimate
-      collapses onto the receiver, so N access points become N identical marks.
-      Stacking them is unreadable and still implies N distinct positions;
-      dropping them silently is worse, because an empty map reads as "nothing
-      was there". Grouping says the true thing -- this many radios were heard
-      from here, and none of them could be located.
-
-      Grouped on a ~30 m grid rather than to a single centroid: an operator who
-      stops twice has two stationary clusters hundreds of metres apart, and one
-      averaged marker would sit between them, where nothing was ever measured.
+      One marker per place the operator stood, not one per access point. The
+      reasoning, and the grid, are in src/lib/map/unresolvedGroups.ts, which the
+      report's map uses too.
     */
     const updateUnresolved = () => {
       for (const m of unresolvedMarkersRef.current) m.remove();
       unresolvedMarkersRef.current = [];
 
-      const CELL_DEG = 30 / 111320;
-      const groups = new Map<string, {
-        lat: number; lon: number; n: number; risk: number;
-        aps: { bssid: string; ssid?: string | null; isHighRisk: boolean }[];
-      }>();
-      accessPoints.forEach(ap => {
-        if (ap.location_resolved !== false) return;
-        const lat = Number(ap.latitude);
-        const lon = Number(ap.longitude);
-        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
-        // The same rule as the plotted marks, so a grouped count and a dot
-        // cannot disagree about which radios are the ones to look at.
-        const isHighRisk = isHighRiskAp(ap, !!ap.simulated);
-        if (!passesMapFilter(mapFilter, ap, isHighRisk)) return;
-        const key = `${Math.round(lat / CELL_DEG)}:${Math.round(lon / CELL_DEG)}`;
-        const g = groups.get(key);
-        const entry = { bssid: ap.bssid, ssid: ap.ssid, isHighRisk };
-        if (g) { g.lat += lat; g.lon += lon; g.n += 1; g.risk += isHighRisk ? 1 : 0; g.aps.push(entry); }
-        else groups.set(key, { lat, lon, n: 1, risk: isHighRisk ? 1 : 0, aps: [entry] });
-      });
-      setUnresolvedCount([...groups.values()].reduce((sum, g) => sum + g.n, 0));
+      // The same rule as the plotted marks, so a grouped count and a dot
+      // cannot disagree about which radios are the ones to look at.
+      const groups = groupUnresolved(
+        accessPoints.values(),
+        ap => isHighRiskAp(ap, !!ap.simulated),
+        (ap, high) => passesMapFilter(mapFilter, ap, high),
+      );
+      setUnresolvedCount(groups.reduce((sum, g) => sum + g.n, 0));
 
-      for (const g of groups.values()) {
-        if (spreadUnresolved) {
-          unresolvedMarkersRef.current.push(
-            new maplibregl.Marker({ element: spreadGroupElement(g) })
-              .setLngLat([g.lon / g.n, g.lat / g.n])
-              .addTo(map)
-          );
-          continue;
-        }
-        const el = document.createElement('div');
-        el.className = 'flex items-center justify-center rounded-full border-2 border-dashed '
-          + 'text-[10px] font-tactical pointer-events-auto cursor-help '
-          + (g.risk > 0 ? 'border-risk-critical text-risk-critical' : 'border-gray-400 text-gray-300');
-        // Sized by count so a dense stop reads as dense, with a ceiling so one
-        // busy location cannot swallow the view.
-        const size = Math.min(64, 28 + Math.round(Math.sqrt(g.n) * 5));
-        el.style.width = `${size}px`;
-        el.style.height = `${size}px`;
-        el.style.background = 'rgba(2,6,23,0.55)';
-        el.textContent = String(g.n);
-        el.title =
-          `${g.n} access point(s) heard from here, none of them located.
-`
-          + `${g.risk} flagged high risk.
-
-`
-          + 'The receiver did not move far enough for any estimator to run, so '
-          + 'there is no position to draw for them - only the fact that they '
-          + 'were audible from this spot. Drive or walk past them to resolve.';
+      for (const g of groups) {
         unresolvedMarkersRef.current.push(
-          new maplibregl.Marker({ element: el })
-            .setLngLat([g.lon / g.n, g.lat / g.n])
+          new maplibregl.Marker({ element: spreadUnresolved ? spreadGroupElement(g) : unresolvedGroupElement(g) })
+            .setLngLat([g.lon, g.lat])
             .addTo(map)
         );
       }
     };
-
     // Same as the GPS path: driven by `layersReady`, never by a one-shot
     // `load` listener (those accumulated one per effect run).
     updateAPSource();
