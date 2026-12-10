@@ -45,7 +45,7 @@
 ; and reports what is missing, so installing Npcap tomorrow needs no reinstall.
 
 #define AppName        "LOCKON EWAC"
-#define AppVersion     "2.0.3"
+#define AppVersion     "2.0.4"
 #define AppPublisher   "LOCKON"
 #define AppExeName     "lockon-ewac.exe"
 #define SrcDir         "..\src-tauri\target\release"

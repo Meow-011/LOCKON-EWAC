@@ -892,7 +892,7 @@ two of them common.
   sending, from the previous survey's fix; and a port that opened but could not
   be read was reopened three times a second. It now backs off to 30 s.
 
-### Two LAN sweep gaps closed after v2.0.3
+### v2.0.4: two LAN sweep gaps closed
 
 Both were listed below as known gaps; both overstated what a sweep covered.
 
@@ -913,7 +913,7 @@ Both were listed below as known gaps; both overstated what a sweep covered.
   host. Once `intrusion_complete` is sent, `_emit_run` drops anything else from
   that run.
 
-### A Wi-Fi survey cycle of 3 s, not 4
+### v2.0.4: a Wi-Fi survey cycle of 3 s, not 4
 
 Measured first, from a copy of the database of the two December 2026 surveys
 (15,520 readings): the gap between one access point's readings was 4–5 s in

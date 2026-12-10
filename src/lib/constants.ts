@@ -1,7 +1,7 @@
 /** LOCKON EWAC — Application Constants */
 
 export const APP_NAME = 'LOCKON EWAC';
-export const APP_VERSION = '2.0.3';
+export const APP_VERSION = '2.0.4';
 export const APP_DESCRIPTION = 'Early Warning and Control Suite';
 
 /** Database */
