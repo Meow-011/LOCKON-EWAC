@@ -1031,6 +1031,39 @@ Headless Edge would not run MapLibre's WebGL rendering here. The DOM parts
 (notes, circles, end markers) were checked on screen; the arrow geometry is
 checked by the tests only.
 
+### Replaying a survey's route
+
+The report's SURVEY MAP has a REPLAY control. It plays the route from start
+to end at 1×, 10× or 60×, with a scrubber, the clock, and how many access
+points had been heard by then.
+
+- **The times are the mission's own.** The archive keeps only the path's
+  coordinates. The times come from `gps_logs`, and each access point's first
+  `scan_logs` row says when it appears. An archive whose mission rows are gone
+  (purged, or imported) plays point by point, one point a second at 1×, with
+  every access point shown, and the bar says so. A replay must not suggest an
+  order of discovery it does not have.
+- **A GPS dropout is not crossed.** Past the coverage code's 30-second
+  threshold the receiver holds at its last fix, the trail breaks there, and the
+  bar says GPS DROPOUT.
+- **Positions are the final estimates.** What the estimator thought at each
+  moment was not kept, and the bar says this too.
+- **How it draws.** `src/lib/report/replay.ts` works out the frames, and
+  `ReplayPanel` runs the clock. `ReportMap.applyReplay` draws each frame:
+  - the route so far over the full route dimmed;
+  - a vehicle marker turned to its heading;
+  - an extra BSSID filter on the dot layers, changed only when the number heard
+    changes;
+  - each unlocated circle counting only its heard members.
+
+  `applyReplay(null)` restores the exported `AP_LAYER_FILTERS` exactly.
+- **A bug the tests found.** The loop first used the timestamp that
+  `requestAnimationFrame` passes, which is not on `performance.now()`'s clock
+  everywhere. Under jsdom the clock never advanced. It now reads
+  `performance.now()`.
+
+Not done: exporting the replay as a video file.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
