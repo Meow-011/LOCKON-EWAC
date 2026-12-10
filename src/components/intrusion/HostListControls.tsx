@@ -3,6 +3,7 @@
  * which cards are shown. The counts are the rule set's, the same figures the
  * report states.
  */
+import type { ReactNode } from 'react';
 
 /*
   Filtered by what the rule set says, not by operating system.
@@ -25,11 +26,13 @@ export function filterOf(worst: string | null): Exclude<FilterType, 'ALL'> {
   return worst ? 'LOW' : 'NONE';
 }
 
-export function ReconSummary({ totalHosts, vulnerableHosts, criticalHosts, totalPorts }: {
+export function ReconSummary({ totalHosts, vulnerableHosts, criticalHosts, totalPorts, children }: {
   totalHosts: number;
   vulnerableHosts: number;
   criticalHosts: number;
   totalPorts: number;
+  /** An action at the right end of the row (the segmentation check). */
+  children?: ReactNode;
 }) {
   return (
     <>
@@ -56,6 +59,7 @@ export function ReconSummary({ totalHosts, vulnerableHosts, criticalHosts, total
             <span className="text-sm font-mono font-bold text-amber-400">{totalPorts}</span>
             <span className="text-[9px] font-tactical text-gray-500">PORTS</span>
           </div>
+          {children}
         </div>
       )}
     </>
