@@ -90,7 +90,12 @@ const DEVICE_ICONS: [RegExp, string][] = [
   [/Smart Speaker|Sonos|Alexa/i, 'Speaker'],
   [/IoT|Smart Device/i, 'IoT'],
   [/Storage|NAS|Synology|QNAP/i, 'NAS'],
-  [/Mobile Phone|Random MAC/i, 'Android'],
+  /*
+    A randomised MAC says "a phone or tablet" and nothing about whose. It was
+    drawn as Android, so every iPhone with private addressing on was too; Apple
+    and Android are only named above, when the sweep found the platform itself.
+  */
+  [/Mobile Phone|Random MAC/i, 'Mobile'],
   [/Windows/i, 'Windows'],
   [/Linux|Unix|Raspberry/i, 'Linux'],
   [/Server/i, 'Server'],

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- A phone with no make: what a randomised MAC leaves us able to say. -->
+  <rect x="17" y="4" width="30" height="56" rx="6" fill="#1f2937" stroke="#9ca3af" stroke-width="3"/>
+  <rect x="21" y="11" width="22" height="38" rx="1.5" fill="#374151"/>
+  <rect x="27" y="7" width="10" height="1.8" rx="0.9" fill="#9ca3af"/>
+  <circle cx="32" cy="54.5" r="2.4" fill="#9ca3af"/>
+</svg>

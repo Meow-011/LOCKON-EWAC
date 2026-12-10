@@ -763,4 +763,66 @@ describe('the host list', () => {
   });
 });
 
+/*
+  What the page says it knows. Each of these claimed more than the sweep had
+  established: a platform it never identified, a phase the engine was not in, a
+  verdict on ports it never probed, a hardware address it never saw.
+*/
+describe('what the page claims', () => {
+  test('a randomised MAC is drawn as a phone, not as Android', async () => {
+    useIntrusionStore.setState({ hosts: {
+      [WEB]: { ...host(WEB, []), os: 'Mobile Phone (Random MAC)' },
+      [SMB]: { ...host(SMB, []), os: 'Apple iOS' },
+    } });
+    renderPage();
+    expect((await screen.findByAltText('Mobile')).getAttribute('src')).toBe('/icons/devices/Mobile.svg');
+    expect(screen.queryByAltText('Android')).toBeNull();
+    // A platform the sweep did identify is still named.
+    expect(screen.getByAltText('Apple')).toBeTruthy();
+  });
+
+  test('the progress line counts hosts, and names no phase from the percentage', async () => {
+    useIntrusionStore.setState({ isActive: true, progress: 0, scannedCount: 0, totalCount: 0 });
+    renderPage();
+    expect((await screen.findByTestId('sweep-status')).textContent).toBe('FINDING LIVE ADDRESSES (ARP)');
+
+    // 90%: the old line said VULNERABILITY ASSESSMENT while hosts were still being port-scanned.
+    useIntrusionStore.setState({ progress: 90, scannedCount: 36, totalCount: 40 });
+    await waitFor(() => expect(screen.getByTestId('sweep-status').textContent).toBe('PROBING HOSTS: 36 OF 40'));
+    expect(screen.queryByText(/PHASE|VULNERABILITY ASSESSMENT/)).toBeNull();
+  });
+
+  test('a host with no open port is not called secure: the drawer says which ports were checked', async () => {
+    useIntrusionStore.setState({ currentScanMode: 'QUICK', hosts: { [WEB]: host(WEB, []) } });
+    renderPage();
+    await openHost(WEB);
+    expect((await screen.findByTestId('no-open-ports')).textContent)
+      .toBe('None of the 9 ports a QUICK sweep probes is open. Ports outside that list were not checked.');
+    expect(screen.queryByText(/secure/i)).toBeNull();
+  });
+
+  test('a host whose MAC was not seen says so, instead of a row of X\'s', async () => {
+    renderPage();
+    await openHost(WEB);
+    expect((await screen.findByTestId('mac-unknown')).textContent).toMatch(/^Not seen\./);
+    expect(screen.queryByText(/XX:XX/)).toBeNull();
+  });
+
+  test('with no host found, DEEP is explained, not offered as a way past a filter', async () => {
+    useIntrusionStore.setState({ hosts: {}, hasScanned: true });
+    renderPage();
+    expect(await screen.findByText('NO TARGETS DETECTED')).toBeTruthy();
+    expect(screen.queryByText(/bypass/i)).toBeNull();
+    expect(screen.getByText(/probes the whole range directly/)).toBeTruthy();
+  });
+
+  test('the sweep controls keep their width, so their labels stay on one line', async () => {
+    useIntrusionStore.setState({ subnets: ['10.0.0.0/24', '10.0.1.0/24', '10.0.2.0/24', '172.16.0.0/22', '172.16.4.0/22'] });
+    renderPage();
+    const controls = (await screen.findByRole('button', { name: /SCAN HISTORY/i })).closest('.shrink-0');
+    expect(controls?.className).toMatch(/whitespace-nowrap/);
+    expect(within(controls as HTMLElement).getByRole('button', { name: /INITIATE SWEEP/i })).toBeTruthy();
+  });
+});
+
 vi.setConfig({ testTimeout: 15000 });

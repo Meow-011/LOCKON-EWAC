@@ -71,7 +71,16 @@ export function HostDrawer({ selectedHost, insp, portSeverity, onClose, onDismis
                   </div>
                   <div>
                     <div className="text-[10px] font-tactical text-gray-600 mb-1">MAC ADDRESS</div>
-                    <div className="text-sm font-mono text-gray-300">{selectedHost.mac ? selectedHost.mac.toUpperCase() : 'XX:XX:XX:XX:XX:XX'}</div>
+                    {/* No MAC is a fact about where the host is, not a value: a
+                        row of X's read as a masked address that had been seen. */}
+                    {selectedHost.mac
+                      ? <div className="text-sm font-mono text-gray-300">{selectedHost.mac.toUpperCase()}</div>
+                      : (
+                        <div data-testid="mac-unknown" className="text-xs font-mono text-gray-500 leading-relaxed">
+                          Not seen. The ARP table had no entry for this address: the host is
+                          beyond a router, or did not answer ARP.
+                        </div>
+                      )}
                   </div>
                 </div>
               </div>
