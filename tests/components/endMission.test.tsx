@@ -18,7 +18,8 @@ vi.mock('../../src/components/reports/ReportMap', () => ({
 }));
 
 import { TopBar } from '../../src/components/layout/TopBar';
-import { ArchiveNextSteps } from '../../src/components/common/ArchiveNextSteps';
+import { ArchiveNextSteps, gapText } from '../../src/components/common/ArchiveNextSteps';
+import { surveyArchiveName } from '../../src/lib/archiveSurvey';
 import { ReportsPage } from '../../src/pages/ReportsPage';
 import { useEngineStore } from '../../src/stores/engineStore';
 import { useMissionStore } from '../../src/stores/missionStore';
@@ -132,6 +133,20 @@ describe('END MISSION asks first', () => {
     await vi.waitFor(() => expect(screen.queryByTestId('end-mission')).toBeNull());
     expect(within(next).getByText(/SAVED TO INTEL ARCHIVE/)).toBeTruthy();
     expect(within(next).getByText(/2 access points/)).toBeTruthy();
+    // Named as the top bar named it, not "FIELD SCAN 7:31:03 PM".
+    expect(stored[0].targetName).toBe('WARDESK-2026-12-10');
+  });
+
+  test('a survey archive is named by its mission and the time it started', () => {
+    const start = new Date(2026, 11, 10, 18, 5);
+    expect(surveyArchiveName({ name: 'WARDESK-2026-12-10', startTime: start.toISOString() }))
+      .toBe('WARDESK-2026-12-10 18:05');
+    // A replay read from SQLite: UTC with no zone, shown in local time.
+    const utc = start.toISOString().slice(0, 19).replace('T', ' ');
+    expect(surveyArchiveName({ name: 'WARDESK-2026-12-10', startTime: utc })).toBe('WARDESK-2026-12-10 18:05');
+    expect(surveyArchiveName({ name: 'WARDESK-2026-12-10', startTime: null })).toBe('WARDESK-2026-12-10');
+    // No mission known: when it was saved, on a 24-hour clock.
+    expect(surveyArchiveName(null, new Date(2026, 11, 10, 19, 31))).toBe('FIELD SCAN 2026-12-10 19:31');
   });
 
   test('a save that fails after the mission ended says so, and does not claim a save', async () => {
@@ -200,6 +215,47 @@ describe('what to do next', () => {
     const text = screen.getByTestId('archive-next-steps').textContent ?? '';
     expect(text).toMatch(/press MULTI, tick them, and MERGE TO PDF/);
     expect(text).toMatch(/No LAN audit was saved within 12 hours/);
+    expect(screen.queryByTestId('combine-group')).toBeNull();
+    // With nothing to combine, OPEN REPORT is the step picked out.
+    expect(screen.getByTestId('next-open').dataset.picked).toBe('true');
+  });
+
+  /*
+    Two cards both read "COMBINE WITH WI-FI SURVEY", told apart only by the
+    small print, and the note under them repeated how MULTI works.
+  */
+  test('archives to combine with are one group, each row named, the closest picked out', () => {
+    useReportStore.setState({ reports: [WIFI, LAN_NEAR, LAN_NEARER] });
+    mountNext(WIFI);
+    const group = screen.getByTestId('combine-group');
+    expect(group.textContent).toMatch(/Combine into one PDF with a LAN audit/);
+    const nearer = screen.getByTestId('next-combine-LAN-2');
+    expect(nearer.textContent).toMatch(/^10\.0\.0\.0\/24CLOSEST IN TIME/);
+    expect(nearer.textContent).toMatch(/1 h after this · 3 hosts/);
+    expect(nearer.dataset.picked).toBe('true');
+    const near = screen.getByTestId('next-combine-LAN-1');
+    expect(near.textContent).toMatch(/3 h before this · 14 hosts/);
+    expect(near.textContent).not.toMatch(/CLOSEST/);
+    expect(near.dataset.picked).toBeUndefined();
+    expect(screen.getByTestId('next-open').dataset.picked).toBeUndefined();
+    // How MULTI works is said once, in the group, not again underneath.
+    const text = screen.getByTestId('archive-next-steps').textContent ?? '';
+    expect(text.match(/MERGE TO PDF/g)).toHaveLength(1);
+  });
+
+  test('OPEN REPORT promises a LAN audit no map and no KMZ or GeoJSON', () => {
+    useReportStore.setState({ reports: [LAN_NEAR] });
+    mountNext(LAN_NEAR);
+    const lan = screen.getByTestId('next-open').textContent ?? '';
+    expect(lan).toMatch(/the summary and the host table\. Export it as PDF or CSV/);
+    expect(lan).not.toMatch(/map|KML|KMZ|GeoJSON/);
+  });
+
+  test('how far apart two archives were saved', () => {
+    expect(gapText(20_000)).toBe('saved within a minute of this');
+    expect(gapText(-41 * 60_000)).toBe('41 min before this');
+    expect(gapText(86 * 60_000)).toBe('1 h 26 min after this');
+    expect(gapText(-3 * HOUR)).toBe('3 h before this');
   });
 });
 

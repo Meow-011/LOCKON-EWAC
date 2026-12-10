@@ -11,7 +11,7 @@
  * engine or the archive -- nothing here knows which file renders what.
  */
 import { describe, expect, test, beforeEach, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { MemoryRouter } from 'react-router-dom';
@@ -47,6 +47,8 @@ function host(ip: string, ports: [number, string][]) {
 
 let sent: { cmd: string; args: any }[];
 let stored: any[];
+/** A write that succeeded: recorded, and in the archive the page reads, as `addReport` does. */
+const keep = (r: any) => { stored.push(r); useReportStore.setState(s => ({ reports: [r, ...s.reports] })); };
 
 function renderPage(sessions: Record<string, unknown>[] = []) {
   whenSql({ match: 'journal_mode', rows: [{ journal_mode: 'wal' }] });
@@ -82,7 +84,7 @@ beforeEach(() => {
   resetSqlStub();
   sent = [];
   stored = [];
-  useReportStore.setState({ addReport: async (r: any) => { stored.push(r); } } as any);
+  useReportStore.setState({ reports: [], addReport: async (r: any) => { keep(r); } } as any);
   useIntrusionStore.setState({
     hosts: {
       [WEB]: host(WEB, [[80, 'http']]),
@@ -572,31 +574,73 @@ describe('archiving', () => {
     and stayed there while the write was in flight -- including when the write
     then failed.
   */
-  test('SAVE INTEL reads ARCHIVED only once the write has succeeded', async () => {
+  test('SAVE INTEL reads SAVED only once the write has succeeded', async () => {
     let finish!: () => void;
     useReportStore.setState({
-      addReport: (r: any) => new Promise<void>(res => { finish = () => { stored.push(r); res(); }; }),
+      addReport: (r: any) => new Promise<void>(res => { finish = () => { keep(r); res(); }; }),
     } as any);
     renderPage();
     await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
     expect(await screen.findByRole('button', { name: /SAVING/i })).toBeTruthy();
-    expect(screen.queryByText(/ARCHIVED/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /^SAVED/ })).toBeNull();
     finish();
-    expect(await screen.findByRole('button', { name: /ARCHIVED/i })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /^SAVED \d{2}:\d{2}$/ })).toBeTruthy();
   });
 
-  test('a failed write never reads ARCHIVED', async () => {
+  test('a failed write never reads SAVED', async () => {
     let fail!: () => void;
     useReportStore.setState({
       addReport: () => new Promise<void>((_, rej) => { fail = () => rej(new Error('disk full')); }),
     } as any);
     renderPage();
     await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
-    expect(screen.queryByText(/ARCHIVED/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /^SAVED/ })).toBeNull();
     fail();
     expect(await screen.findByText(/ARCHIVE FAILED: this sweep was NOT stored \(disk full\)/)).toBeTruthy();
-    expect(screen.queryByText(/^\s*ARCHIVED\s*$/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /^SAVED/ })).toBeNull();
     expect(screen.getByRole('button', { name: /SAVE INTEL/i })).toBeTruthy();
+  });
+
+  /*
+    SAVE INTEL wrote a new archive on every press, and went back to reading
+    SAVE INTEL a second and a half after each, so nothing stopped the same
+    sweep reaching INTEL ARCHIVE twice -- and a merge of the two counted every
+    host twice.
+  */
+  test('pressed again with nothing changed, it writes nothing and says the sweep is already there', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    await userEvent.click(screen.getByRole('button', { name: 'DONE' }));
+
+    await userEvent.click(await screen.findByRole('button', { name: /^SAVED \d{2}:\d{2}$/ }));
+    const panel = await screen.findByTestId('archive-next-steps');
+    expect(panel.textContent).toMatch(/ALREADY IN INTEL ARCHIVE/);
+    expect(panel.textContent).toMatch(/Nothing has changed since, so it was not saved again/);
+    expect(stored).toHaveLength(1);
+  });
+
+  test('a new host turns SAVED back into SAVE INTEL, and the next press writes it', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    await userEvent.click(screen.getByRole('button', { name: 'DONE' }));
+    await screen.findByRole('button', { name: /^SAVED/ });
+
+    act(() => useIntrusionStore.setState(s => ({ hosts: { ...s.hosts, '10.0.0.99': host('10.0.0.99', [[22, 'ssh']]) } })));
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(2));
+    expect(stored[1].summary.totalNodes).toBe(3);
+  });
+
+  test('deleted from INTEL ARCHIVE, it no longer reads SAVED', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    await userEvent.click(screen.getByRole('button', { name: 'DONE' }));
+    await screen.findByRole('button', { name: /^SAVED/ });
+    act(() => useReportStore.setState({ reports: [] }));
+    expect(await screen.findByRole('button', { name: /SAVE INTEL/i })).toBeTruthy();
   });
 
   test('a failed archive says nothing was stored', async () => {

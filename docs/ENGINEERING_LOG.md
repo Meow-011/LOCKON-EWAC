@@ -1167,6 +1167,45 @@ real page and made-up hosts. That covered the header beside five subnet chips,
 the cards, the drawer with and without findings, and the progress line during a
 sweep.
 
+### Saving: one archive per sweep, named for what it is
+
+- **SAVE INTEL wrote a copy on every press.** It went back to reading SAVE
+  INTEL after a second and a half, so nothing on the page said the sweep was
+  already in INTEL ARCHIVE, and a merge of two copies counted every host
+  twice. The survey's ARCHIVE has refused that for a while. SAVE INTEL now
+  compares what it would write with the archives already there (as JSON,
+  which is how `raw_data` is stored). If one matches, it writes nothing and
+  opens the panel as ALREADY IN INTEL ARCHIVE.
+  - The button reads `SAVED 19:42` for as long as that archive exists and
+    nothing it holds has changed on the page. That covers hosts, the
+    inspection results and the passive capture.
+  - A passive capture that is still running changes every few seconds, so it
+    is never "already" saved. That is true, not a fault.
+- **A survey archive is named by its mission:** `WARDESK-2026-12-10 18:05`,
+  the name and the time it started.
+  - It was `FIELD SCAN 7:31:03 PM`, the time of the save in the machine's
+    locale, which matched nothing on screen.
+  - The start time stays in the name because the mission name is one per day.
+  - The mission store keeps the name past `stopMission`, as it already kept
+    the id, because END & SAVE ends the mission before it archives.
+  - Older archives keep their old names.
+- **The next-steps panel.**
+  - The archives it offers to combine with are one group under one heading.
+    Each row is named, with the time it was saved, how far apart the two
+    saves were, and its size. They were cards that all read COMBINE WITH
+    WI-FI SURVEY.
+  - Every step has an arrow, so it reads as a button. The step most likely
+    wanted is picked out: the closest archive to combine with, or else OPEN
+    REPORT.
+  - How MULTI works is said once, inside the group. The footnote that
+    repeated it appears only when nothing can be combined.
+  - OPEN REPORT no longer promises a LAN audit a map or KML and GeoJSON.
+    INTEL ARCHIVE disables both exports for it, and the KML export is a KMZ.
+
+The panel was checked on screen in headless Edge in both states: with two
+archives to combine with, and with none. The SAVED label on the button was
+checked only in tests.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

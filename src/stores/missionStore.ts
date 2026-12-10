@@ -340,6 +340,10 @@ export function archivedAccessPoint(ap: AccessPoint): AccessPoint {
   return typeof _peakRssi === 'number' ? { ...rest, rssi: _peakRssi } : rest;
 }
 
+export interface MissionLabel { name: string; startTime: string | null }
+
+export const labelOf = (m: Mission): MissionLabel => ({ name: m.name, startTime: m.start_time ?? null });
+
 interface MissionState {
   activeMission: Mission | null;
   /** Survives stopMission, so an archive taken afterwards can still be tied to
@@ -354,6 +358,12 @@ interface MissionState {
    * and a rehearsal archived with it off was not.
    */
   lastMissionSimulated: boolean | null;
+  /**
+   * The name and start of the mission `lastMissionId` names, so its archive can
+   * be called what the top bar called it. Archived as "FIELD SCAN 7:31:03 PM"
+   * it could not be matched to WARDESK-2026-12-10 without opening it.
+   */
+  lastMissionLabel: MissionLabel | null;
   accessPoints: Map<string, AccessPoint>;
   recentLogs: ScanLog[];
   totalAPs: number;
@@ -386,7 +396,7 @@ interface MissionState {
   addScanLog: (log: ScanLog) => void;
   incrementElapsed: () => void;
   appendPathCoord: (coord: [number, number]) => void;
-  loadArchive: (missionId: string, aps: AccessPoint[], path: [number, number][], simulated?: boolean) => void;
+  loadArchive: (missionId: string, aps: AccessPoint[], path: [number, number][], simulated?: boolean, label?: MissionLabel) => void;
   /** The running mission turned out to be driven by the simulator; see the router. */
   markActiveSimulated: () => void;
   clearArchive: () => void;
@@ -399,6 +409,7 @@ const initialState = {
   activeMission: null as Mission | null,
   lastMissionId: null as string | null,
   lastMissionSimulated: null as boolean | null,
+  lastMissionLabel: null as MissionLabel | null,
   accessPoints: new Map<string, AccessPoint>(),
   recentLogs: [] as ScanLog[],
   totalAPs: 0,
@@ -417,6 +428,7 @@ export const useMissionStore = create<MissionState>((set, get) => ({
     activeMission: mission,
     lastMissionId: mission.id,
     lastMissionSimulated: Number(mission.is_simulated) === 1,
+    lastMissionLabel: labelOf(mission),
     accessPoints: new Map(),
     recentLogs: [],
     totalAPs: 0,
@@ -438,6 +450,9 @@ export const useMissionStore = create<MissionState>((set, get) => ({
     lastMissionSimulated: state.activeMission
       ? Number(state.activeMission.is_simulated) === 1
       : state.lastMissionSimulated,
+    lastMissionLabel: state.activeMission
+      ? labelOf(state.activeMission)
+      : state.lastMissionLabel,
   })),
 
   markActiveSimulated: () => set((state) => state.activeMission
@@ -496,7 +511,7 @@ export const useMissionStore = create<MissionState>((set, get) => ({
     pathCoords: [...state.pathCoords, coord],
   })),
 
-  loadArchive: (missionId, aps, path, simulated) => set((state) => {
+  loadArchive: (missionId, aps, path, simulated, label) => set((state) => {
     /*
       Never over a running mission. A replay replaces everything below,
       `activeMission` included, while the engine keeps scanning into that
@@ -534,6 +549,7 @@ export const useMissionStore = create<MissionState>((set, get) => ({
       // access points under B's id with B's coverage frozen in.
       lastMissionId: missionId,
       lastMissionSimulated: simulated ?? null,
+      lastMissionLabel: label ?? null,
       accessPoints: newMap,
       totalAPs: newMap.size,
       highRiskCount,
