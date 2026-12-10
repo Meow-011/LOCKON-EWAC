@@ -105,13 +105,19 @@ const DOT_RADIUS_LOW: maplibregl.ExpressionSpecification =
 const DOT_RADIUS_HIGH: maplibregl.ExpressionSpecification =
   ['interpolate', ['linear'], ['zoom'], 10, 3.5, 13, 5.5, 16, 8, 19, 11];
 
+/** Which dots each layer draws. Exported so the report's replay can narrow them and put them back. */
+export const AP_LAYER_FILTERS: Record<(typeof AP_LAYERS)[number], maplibregl.FilterSpecification> = {
+  'aps-low-risk': ['!=', ['get', 'isHighRisk'], true],
+  'aps-high-risk': ['==', ['get', 'isHighRisk'], true],
+};
+
 export function addApLayers(map: maplibregl.Map, { heatmap }: { heatmap: boolean }): void {
   if (!map.getLayer('aps-low-risk')) {
     map.addLayer({
       id: 'aps-low-risk',
       type: 'circle',
       source: 'aps-data',
-      filter: ['!=', ['get', 'isHighRisk'], true],
+      filter: AP_LAYER_FILTERS['aps-low-risk'],
       paint: {
         'circle-color': '#10b981',   // risk-low
         'circle-radius': heatmap ? 2 : DOT_RADIUS_LOW,
@@ -126,7 +132,7 @@ export function addApLayers(map: maplibregl.Map, { heatmap }: { heatmap: boolean
       id: 'aps-high-risk',
       type: 'circle',
       source: 'aps-data',
-      filter: ['==', ['get', 'isHighRisk'], true],
+      filter: AP_LAYER_FILTERS['aps-high-risk'],
       paint: {
         'circle-color': '#ef4444',   // risk-critical
         'circle-radius': heatmap ? 3 : DOT_RADIUS_HIGH,

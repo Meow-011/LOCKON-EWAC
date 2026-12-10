@@ -25,13 +25,17 @@ import { uncertaintyFeatures } from '../../lib/mapUncertainty';
 import { apsOf, isWirelessReport } from '../../lib/report/archive';
 import {
   addApLayers,
+  AP_LAYER_FILTERS,
+  AP_LAYERS,
   addApSource,
   addHeatmapLayer,
   addTerrain,
   addTrackLayers,
 } from '../../lib/map/surveyLayers';
 import { groupUnresolved, unresolvedGroupElement } from '../../lib/map/unresolvedGroups';
-import { trackArrows, trackEndElement, trackEnds } from '../../lib/map/trackDecor';
+import { trackArrows, trackEndElement, trackEnds, vehicleElement } from '../../lib/map/trackDecor';
+import type { ReplayFrame } from '../../lib/report/replay';
+import { ReplayPanel } from './ReplayPanel';
 import { formatDistance, routeLengthM } from '../../lib/missionDebrief';
 import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap, type BasemapFallback } from '../../lib/map/basemapFallback';
 import { apPopupFacts, apPopupHtml, mirrorPopupHtml } from '../../lib/map/popups';
@@ -91,6 +95,15 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
   const [routeM, setRouteM] = useState(0);
   /** DOM markers: the unlocated groups and the two ends of the route. */
   const markersRef = useRef<maplibregl.Marker[]>([]);
+  /** Each unlocated circle and its members, for the replay's running count. */
+  const groupsRef = useRef<{ el: HTMLElement; bssids: string[] }[]>([]);
+  /** The replay: open or not, the frame on the map, the vehicle, the count last drawn. */
+  const [replayOpen, setReplayOpen] = useState(false);
+  const replayFrameRef = useRef<ReplayFrame | null>(null);
+  const vehicleRef = useRef<maplibregl.Marker | null>(null);
+  const heardSizeRef = useRef(-1);
+  // Another archive is another route.
+  useEffect(() => { setReplayOpen(false); }, [report.id]);
 
   const mapStyle = useEngineStore(s => s.config.mapStyle) || 'DARK';
   const enable3DBuildings = useEngineStore(s => s.config.enable3DBuildings);
@@ -169,6 +182,18 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
         source: 'gps-path-arrows',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: { 'line-color': '#e0f2fe', 'line-width': 2.5, 'line-opacity': 0.95 }
+      });
+      // The route driven so far, while the replay runs. See ReplayPanel.
+      if (!map.getSource('replay-trail')) map.addSource('replay-trail', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] }
+      });
+      if (!map.getLayer('replay-trail')) map.addLayer({
+        id: 'replay-trail',
+        type: 'line',
+        source: 'replay-trail',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#38bdf8', 'line-width': 4, 'line-opacity': 1 }
       });
 
       addApSource(map);
@@ -328,6 +353,8 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
     return () => {
       for (const m of markersRef.current) m.remove();
       markersRef.current = [];
+      vehicleRef.current?.remove();
+      vehicleRef.current = null;
       fallback.dispose();
       if (mapRef.current) {
         mapRef.current.remove();
@@ -485,11 +512,14 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
     const groups = isWirelessReport(report)
       ? groupUnresolved(apsOf(report), ap => isHighRiskAp(ap, simulated), passes)
       : [];
+    groupsRef.current = [];
     for (const g of groups) {
       hasPoints = true;
       bounds.extend([g.lon, g.lat]);
+      const el = unresolvedGroupElement(g);
+      groupsRef.current.push({ el, bssids: g.aps.map(a => String(a.bssid).toUpperCase()) });
       markersRef.current.push(
-        new maplibregl.Marker({ element: unresolvedGroupElement(g) }).setLngLat([g.lon, g.lat]).addTo(map)
+        new maplibregl.Marker({ element: el }).setLngLat([g.lon, g.lat]).addTo(map)
       );
     }
     const unresolved = groups.reduce((s, g) => s + g.n, 0);
@@ -512,8 +542,70 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
       stationary one, or one access point -- was framed at 18, which left a
       single street and nothing to say where it was.
     */
-    if (!bounds.isEmpty() && (hasPoints || route.length > 0)) {
+    if (!bounds.isEmpty() && (hasPoints || route.length > 0) && !replayFrameRef.current) {
       map.fitBounds(bounds, { padding: 60, maxZoom: 17 });
+    }
+
+    // A replay in progress keeps its state across a filter change or a
+    // rebuilt style: the groups and the dots were just redrawn in full.
+    if (replayFrameRef.current) applyReplay(replayFrameRef.current, true);
+  };
+
+  /**
+   * Draw one replay frame, or with null put the map back as it was.
+   *
+   * The route so far is drawn bright over the full route dimmed, the vehicle
+   * is a marker turned to its heading, and only the access points heard by
+   * then are shown: the dot layers get an extra filter on BSSID, and each
+   * unlocated circle counts only its heard members. The filters change only
+   * when the number heard does, which is at most once per access point.
+   */
+  const applyReplay = (f: ReplayFrame | null, force = false) => {
+    replayFrameRef.current = f;
+    const map = mapRef.current;
+    if (!map) return;
+    const active = f !== null;
+
+    (map.getSource('replay-trail') as maplibregl.GeoJSONSource | undefined)?.setData({
+      type: 'Feature', properties: {},
+      geometry: { type: 'MultiLineString', coordinates: f ? f.trail : [] },
+    } as any);
+    if (map.getLayer('gps-path-line')) map.setPaintProperty('gps-path-line', 'line-opacity', active ? 0.25 : 0.9);
+    if (map.getLayer('gps-path-arrows')) map.setLayoutProperty('gps-path-arrows', 'visibility', active ? 'none' : 'visible');
+
+    if (f?.at) {
+      if (!vehicleRef.current) {
+        vehicleRef.current = new maplibregl.Marker({ element: vehicleElement(), rotationAlignment: 'map' })
+          .setLngLat([f.at[0], f.at[1]]).addTo(map);
+      } else {
+        vehicleRef.current.setLngLat([f.at[0], f.at[1]]);
+      }
+      vehicleRef.current.setRotation(f.bearing);
+    } else {
+      vehicleRef.current?.remove();
+      vehicleRef.current = null;
+    }
+
+    const size = f?.heard ? f.heard.size : -1;
+    if (!force && size === heardSizeRef.current) return;
+    heardSizeRef.current = size;
+    const heard = f?.heard ?? null;
+    const heardList = heard ? ['literal', [...heard]] : null;
+    for (const id of AP_LAYERS) {
+      if (!map.getLayer(id)) continue;
+      map.setFilter(id, heardList
+        ? ['all', AP_LAYER_FILTERS[id], ['in', ['upcase', ['get', 'bssid']], heardList]] as any
+        : AP_LAYER_FILTERS[id]);
+    }
+    for (const [id, kind] of [['ap-mirror-link', 'link'], ['ap-mirror-point', 'mirror']] as const) {
+      if (!map.getLayer(id)) continue;
+      const own = ['==', ['get', 'kind'], kind];
+      map.setFilter(id, heardList ? ['all', own, ['in', ['upcase', ['get', 'bssid']], heardList]] as any : own as any);
+    }
+    for (const g of groupsRef.current) {
+      const n = heard ? g.bssids.filter(b => heard.has(b)).length : g.bssids.length;
+      g.el.textContent = String(n);
+      g.el.style.opacity = n > 0 ? '1' : '0';
     }
   };
 
@@ -656,8 +748,27 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
           );
         })()}
       </div>
-      {/* Map Controls Container */}
-      <div className="absolute bottom-4 right-4 z-20 flex items-end gap-3">
+      {/* The bottom edge: the controls, and under them the replay bar when it
+          is open, in one column so the bar can never cover the controls. */}
+      <div className="absolute left-3 right-4 bottom-4 z-20 flex flex-col items-end gap-2 pointer-events-none">
+      <div className="flex items-end gap-3 pointer-events-auto">
+        {/* The route, played back from its start. */}
+        {isWirelessReport(report) && (
+          <div className="flex flex-col items-end gap-1.5">
+            <div className="text-[10px] font-tactical text-gray-400 mb-1 mr-1 tracking-widest drop-shadow-md">ROUTE</div>
+            <div className="flex bg-space-900/90 backdrop-blur-sm border border-space-500/30 rounded-lg p-1 shadow-lg w-max">
+              <button
+                type="button"
+                aria-pressed={replayOpen}
+                onClick={() => setReplayOpen(o => !o)}
+                title="Play the route back from start to end, with each access point appearing when it was first heard"
+                className={`px-3 py-1.5 text-[10px] font-tactical rounded transition-colors ${replayOpen ? 'bg-neon-500/25 text-neon-300 shadow-sm' : 'text-gray-400 hover:text-gray-200'}`}
+              >
+                REPLAY
+              </button>
+            </div>
+          </div>
+        )}
         {/*
           Uncertainty rings. Drawn for the hovered access point by default:
           painting all of them at once turned a dense block into one solid disc
@@ -708,6 +819,12 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
             </button>
           </div>
         </div>
+      </div>
+      {replayOpen && (
+        <div className="w-full pointer-events-auto">
+          <ReplayPanel report={report} onFrame={f => applyReplay(f)} onClose={() => setReplayOpen(false)} />
+        </div>
+      )}
       </div>
     </div>
   );

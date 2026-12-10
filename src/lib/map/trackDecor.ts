@@ -90,6 +90,21 @@ export function trackArrows(coords: readonly unknown[], count = 10): GeoJSON.Fea
   return { type: 'FeatureCollection', features };
 }
 
+/** The receiver during a replay: an arrow pointing north, turned by the marker. */
+export function vehicleElement(): HTMLDivElement {
+  const el = document.createElement('div');
+  el.dataset.testid = 'replay-vehicle';
+  el.style.width = '26px';
+  el.style.height = '26px';
+  el.style.filter = 'drop-shadow(0 2px 3px rgba(0,0,0,0.7))';
+  // Above the S and E markers, which are redrawn whenever the data is.
+  el.style.zIndex = '3';
+  el.innerHTML = '<svg width="26" height="26" viewBox="0 0 26 26">'
+    + '<circle cx="13" cy="13" r="11" fill="rgba(2,6,23,0.85)" stroke="#38bdf8" stroke-width="2"/>'
+    + '<path d="M13 5 L18.5 18 L13 15 L7.5 18 Z" fill="#7dd3fc"/></svg>';
+  return el;
+}
+
 /** The dot at either end of the route. `S`, `E`, or one dot for both. */
 export function trackEndElement(kind: 'start' | 'end' | 'both'): HTMLDivElement {
   const el = document.createElement('div');
