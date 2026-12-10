@@ -595,6 +595,35 @@ test('a WPS scan in a later archive is the WPS measurement for that radio', asyn
   assert.match(text, /Of the 1 access point\(s\) in this archive, 1 were covered by a WPS scan/);
 });
 
+test('a passive capture is printed as heard, not probed, and a station also probed is not repeated', async () => {
+  // PASSIVE SIGINT reached no archive at all. Folded into the host table a row
+  // would read "probed, nothing open"; it gets its own table with no severity.
+  const { lines } = await renderDocument([lan({
+    hosts: [{ ip: '10.0.0.5', hostname: 'nas', os: 'Linux', open_ports: [] }],
+    passiveCapture: {
+      startedAt: Date.UTC(2026, 11, 8, 9, 0, 0), interface: 'Wi-Fi', dropped: 0,
+      hosts: [
+        { ip: '10.0.0.5', mac: 'aa:bb:cc:00:00:05', hostname: 'nas', source: 'ARP', timestamp: '2026-12-08T09:01:00Z' },
+        { ip: '10.0.0.77', mac: 'aa:bb:cc:00:00:77', hostname: 'printer', source: 'MDNS', detail: '_ipp._tcp', timestamp: '2026-12-08T09:02:00Z' },
+      ],
+    },
+  })]);
+  const text = textOf(lines);
+  assert.match(text, /HEARD PASSIVELY, NOT PROBED/);
+  assert.match(text, /heard 2 station\(s\)/);
+  assert.match(text, /1 of them were also probed and are listed above/);
+  assert.match(text, /AA:BB:CC:00:00:77/);
+  assert.match(text, /MDNS: _ipp\._tcp/);
+  // Only the station the sweep did not probe gets a row of its own.
+  assert.equal(lines.filter(l => l.text === 'AA:BB:CC:00:00:05').length, 0);
+  assert.deepEqual(overrun(lines), []);
+});
+
+test('an archive with no passive capture prints no passive section', async () => {
+  const { lines } = await renderDocument([lan({ hosts: [{ ip: '10.0.0.5', open_ports: [] }] })]);
+  assert.doesNotMatch(textOf(lines), /HEARD PASSIVELY/);
+});
+
 test('the table of archives in a consolidated summary keeps to the document margins', async () => {
   /*
     The one summary table with no `margin`: autotable's default is 14.1 mm a

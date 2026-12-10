@@ -1094,6 +1094,38 @@ The header also kept SCAN HISTORY and SAVE INTEL from wrapping onto two lines
 when there are many subnet chips. The controls now keep their own width, and
 the chips wrap in the space left.
 
+### LAN AUDIT shows what it already had
+
+Three things the LAN audit had in hand and never put on screen.
+
+- **The rule set's findings, in words.** RECON SUMMARY said "1 VULN" and the
+  card was tinted, but nothing said what the finding was until the PDF.
+  - Each card now names its worst finding and how many others there are.
+  - The drawer opens with FINDINGS FROM THE SWEEP: severity, confidence,
+    rationale and fix, the same text the report prints.
+  - `findingHeadline` drops the "— host (ip)" suffix that the report's
+    all-hosts table needs.
+- **Devices that left.** The engine's diff has always had two halves, and the
+  router stored both, but only NEW TARGET was drawn. A device that left got a
+  five-second toast and nothing else. NOT SEEN THIS SWEEP now lists them, within
+  the subnet shown and minus any host the sweep found anyway. The line says the
+  sweep cannot tell switched off from gone.
+- **The passive capture.** Whatever PASSIVE SIGINT heard was lost when the app
+  closed.
+  - SAVE INTEL now freezes it as `rawData.passiveCapture`: the rows, when the
+    capture started, the adapter, and how many rows were dropped. It is never
+    merged into `hosts`, where a passive row would read "probed, nothing open".
+  - A capture with no sweep behind it can be saved on its own, named PASSIVE
+    CAPTURE.
+  - The PDF prints it after the probed hosts as HEARD PASSIVELY, NOT PROBED,
+    with no severity. A station the sweep also probed is counted rather than
+    repeated.
+
+While there, a quiet truncation was found. The passive list kept 50 rows and
+dropped the oldest without a word, under a note that called the list complete.
+It now keeps 4,096, counts any row dropped beyond that, and says so on screen
+and in the report.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

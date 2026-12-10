@@ -7,11 +7,11 @@
 import { motion, AnimatePresence } from 'framer-motion';
 import { severityClasses } from '../../lib/severityStyle';
 import type { DiscoveredHost } from '../../stores/intrusionStore';
-import { deviceIcon, type HostAssessment } from './hostAssessment';
+import { byConcern, deviceIcon, findingHeadline, type HostAssessment } from './hostAssessment';
 
 export function HostList({
   hostList, anyHostInSubnet, isActive, hasScanned, targetSubnet, newDevices,
-  riskStyle, portSeverity, onAnalyze,
+  riskStyle, portSeverity, hostFindings, onAnalyze,
 }: {
   /** The hosts that pass the filter and the search, sorted. */
   hostList: DiscoveredHost[];
@@ -23,6 +23,7 @@ export function HostList({
   newDevices: string[];
   riskStyle: HostAssessment['riskStyle'];
   portSeverity: HostAssessment['portSeverity'];
+  hostFindings: HostAssessment['hostFindings'];
   onAnalyze: (ip: string) => void;
 }) {
   return (
@@ -126,6 +127,27 @@ export function HostList({
                     <p className="text-[10px] font-tactical text-gray-500 uppercase mt-1">{host.os}</p>
                   </div>
                 </div>
+
+                {/*
+                  What the rule set raised, in words. The card was only tinted:
+                  RECON SUMMARY said "1 VULN" and the operator had to open the
+                  drawer -- or the PDF -- to learn what it was.
+                */}
+                {(() => {
+                  const found = [...hostFindings(host)].sort(byConcern);
+                  if (found.length === 0) return null;
+                  const top = found[0];
+                  const c = severityClasses(top.severity);
+                  return (
+                    <div data-testid="card-finding" className="mb-3 flex items-start gap-2 text-xs font-mono">
+                      <span className={`shrink-0 px-1.5 py-0.5 rounded border text-[10px] font-tactical ${c.border} ${c.text}`}>{top.severity}</span>
+                      <span className="text-gray-300 leading-snug">
+                        {findingHeadline(top, host.ip)}
+                        {found.length > 1 && <span className="text-gray-500"> +{found.length - 1} more</span>}
+                      </span>
+                    </div>
+                  );
+                })()}
 
                 <div className="bg-space-950/60 rounded border border-space-500/20 p-3">
                   <div className="text-[10px] font-mono text-gray-500 mb-2">IDENTIFIED SERVICES</div>

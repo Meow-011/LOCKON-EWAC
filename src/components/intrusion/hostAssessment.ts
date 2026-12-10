@@ -11,7 +11,7 @@
  * host record as `default_creds`, which `toHostInput` reads.
  */
 import { useRef } from 'react';
-import { assessHost } from '../../lib/riskEngine';
+import { assessHost, SEVERITY_ORDER, type Finding } from '../../lib/riskEngine';
 import { toHostInput, worstOf } from '../../lib/report/archive';
 import { severityClasses } from '../../lib/severityStyle';
 import type { DiscoveredHost } from '../../stores/intrusionStore';
@@ -69,6 +69,27 @@ export function useHostAssessment() {
 }
 
 export type HostAssessment = ReturnType<typeof useHostAssessment>;
+
+/**
+ * A finding's title without the host it is about.
+ *
+ * The rule set's titles end in "— <hostname> (<ip>)" or "on <hostname> (<ip>)",
+ * because in the report they stand alone in a table of every host. Under a card
+ * or in the drawer that names the host already, the suffix is noise and pushes
+ * what the finding is off the line.
+ */
+export function findingHeadline(f: Pick<Finding, 'title'>, ip: string): string {
+  const at = f.title.lastIndexOf(ip);
+  if (at < 0) return f.title;
+  const head = f.title.slice(0, at);
+  const cut = Math.max(head.lastIndexOf(' — '), head.lastIndexOf(' on '));
+  return cut > 0 ? f.title.slice(0, cut) : f.title;
+}
+
+/** Worst first, and the higher score first within a severity, as the report orders them. */
+export function byConcern(a: Finding, b: Finding): number {
+  return (SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity]) || (b.risk_score - a.risk_score);
+}
 
 /** First match wins, so the specific patterns come before the general ones. */
 const DEVICE_ICONS: [RegExp, string][] = [

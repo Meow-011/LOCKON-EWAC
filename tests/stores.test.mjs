@@ -223,14 +223,25 @@ test('the same MAC on a different address is a different row', async () => {
   assert.equal(usePassiveSigintStore.getState().passiveHosts.length, 2);
 });
 
-test('the host list is capped, and keeps the newest', async () => {
+test('the host list is capped, keeps the newest, and counts what it dropped', async () => {
+  // The cap was 50 and dropped the oldest without a word, under a panel that
+  // called the list complete. It is now 4,096, and every row past it is counted.
   const s = usePassiveSigintStore.getState();
   for (let i = 0; i < 60; i++) {
     s.addPassiveHost({ ip: `10.0.0.${i}`, mac: `AA:${i}`, hostname: null, source: 'ARP', timestamp: `t${i}` });
   }
-  const hosts = usePassiveSigintStore.getState().passiveHosts;
-  assert.equal(hosts.length, 50);
-  assert.equal(hosts[0].mac, 'AA:59', 'newest first');
+  assert.equal(usePassiveSigintStore.getState().passiveHosts.length, 60, 'a busy /24 is kept whole');
+  assert.equal(usePassiveSigintStore.getState().droppedHosts, 0);
+
+  for (let i = 60; i < 4100; i++) {
+    s.addPassiveHost({ ip: `10.${i >> 8}.${i & 255}.1`, mac: `AA:${i}`, hostname: null, source: 'ARP', timestamp: `t${i}` });
+  }
+  const st = usePassiveSigintStore.getState();
+  assert.equal(st.passiveHosts.length, 4096);
+  assert.equal(st.droppedHosts, 4);
+  assert.equal(st.passiveHosts[0].mac, 'AA:4099', 'newest first');
+  s.clearHosts();
+  assert.equal(usePassiveSigintStore.getState().droppedHosts, 0, 'a new capture starts its count again');
 });
 
 test('reset clears everything a session accumulated', async () => {
@@ -241,7 +252,7 @@ test('reset clears everything a session accumulated', async () => {
   s.reset();
   assert.deepEqual(usePassiveSigintStore.getState(), {
     ...usePassiveSigintStore.getState(),
-    isActive: false, passiveHosts: [], startTime: null,
+    isActive: false, passiveHosts: [], droppedHosts: 0, startTime: null,
   });
   assert.equal(usePassiveSigintStore.getState().isActive, false);
   assert.equal(usePassiveSigintStore.getState().startTime, null);

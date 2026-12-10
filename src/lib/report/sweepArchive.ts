@@ -26,7 +26,24 @@ export interface SweepInspections {
   traceByTarget?: Record<string, TracePath>;
 }
 
-export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, defaultCredentialCheck = null, aborted = false, inspections, now = Date.now() }: {
+/**
+ * What PASSIVE SIGINT heard: addresses seen in broadcasts, never contacted.
+ *
+ * Kept apart from `hosts`, which are hosts the sweep probed. A passive row says a
+ * station was on the link; it says nothing about its ports, so merged into the
+ * host list it would read as "probed, nothing open".
+ */
+export interface PassiveCapture {
+  hosts: { ip: string; mac: string; hostname: string | null; source: string; detail?: string | null; timestamp: string }[];
+  /** When the capture started, epoch ms; null if not recorded. */
+  startedAt: number | null;
+  /** The adapter it listened on, or null for the engine's default. */
+  interface: string | null;
+  /** Rows dropped past the list's cap, so the report can say it is not complete. */
+  dropped: number;
+}
+
+export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, defaultCredentialCheck = null, aborted = false, inspections, passive = null, now = Date.now() }: {
   hosts: DiscoveredHost[];
   targetSubnet: string | null;
   sessionId: string | null;
@@ -40,13 +57,17 @@ export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, defau
    */
   aborted?: boolean;
   inspections: SweepInspections;
+  /** The passive capture held when SAVE INTEL was pressed; left out when it heard nothing. */
+  passive?: PassiveCapture | null;
   now?: number;
 }) {
   const i = inspections;
   return {
     id: `INT-${now}-${Math.floor(Math.random() * 1000)}`,
     type: 'INTRUSION' as const,
-    targetName: targetSubnet || 'UNKNOWN SUBNET',
+    // A capture saved with no sweep behind it is named for what it is.
+    targetName: targetSubnet
+      || (hosts.length === 0 && (passive?.hosts.length ?? 0) > 0 ? 'PASSIVE CAPTURE' : 'UNKNOWN SUBNET'),
     timestamp: now,
     summary: {
       totalNodes: hosts.length,
@@ -128,6 +149,12 @@ export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, defau
       // sweep that found no accepted login looks the same with the check on or
       // off, so this cannot be inferred from the hosts.
       defaultCredentialCheck,
+      /*
+        PASSIVE SIGINT's capture, which reached no archive at all: whatever it
+        heard was gone when the app closed. Frozen here with when and where it
+        listened, so the report can list it as heard rather than probed.
+      */
+      ...(passive && passive.hosts.length > 0 ? { passiveCapture: passive } : {}),
     },
   };
 }
