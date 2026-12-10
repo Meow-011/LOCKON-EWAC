@@ -1,0 +1,109 @@
+/**
+ * What the report's map draws on the route besides the line: where it began,
+ * where it ended, and which way it went.
+ *
+ * A line alone says where the receiver was and nothing about the order. On a
+ * drive that crosses itself, or comes back along the street it left by, the
+ * reader could not tell the start from the end.
+ *
+ * Arrows are short line features, not a symbol layer: a symbol needs an image or
+ * glyphs from the style, and the offline basemap a field laptop falls back to
+ * may have neither. Two short legs drawn as a line need nothing.
+ */
+import { M_PER_DEG_LAT, metresBetween, mPerDegLon } from '../localization';
+
+type LonLat = readonly [number, number];
+
+/** Closer than this, the start and the end are drawn as one marker. */
+export const SAME_SPOT_M = 25;
+/** Shorter than this, the route has no direction worth drawing. */
+export const ARROW_MIN_ROUTE_M = 40;
+
+const finite = (c: unknown): c is LonLat =>
+  Array.isArray(c) && c.length >= 2 && Number.isFinite(c[0]) && Number.isFinite(c[1]);
+
+export interface TrackEnds {
+  start: LonLat;
+  end: LonLat;
+  /** The receiver finished where it started, or never left. */
+  sameSpot: boolean;
+}
+
+export function trackEnds(coords: readonly unknown[]): TrackEnds | null {
+  const pts = coords.filter(finite);
+  if (pts.length === 0) return null;
+  const start = pts[0];
+  const end = pts[pts.length - 1];
+  return { start, end, sameSpot: metresBetween(start[0], start[1], end[0], end[1]) < SAME_SPOT_M };
+}
+
+/**
+ * Chevrons along the route, evenly spaced by distance, each pointing the way
+ * the receiver was travelling there.
+ *
+ * Their size is a fraction of the route, inside limits, so a 300 m walk and a
+ * 30 km drive both get arrows that read at the zoom that frames them.
+ */
+export function trackArrows(coords: readonly unknown[], count = 10): GeoJSON.FeatureCollection {
+  const pts = coords.filter(finite);
+  const legs: { a: LonLat; b: LonLat; len: number }[] = [];
+  for (let i = 1; i < pts.length; i++) {
+    const len = metresBetween(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
+    if (len > 0) legs.push({ a: pts[i - 1], b: pts[i], len });
+  }
+  const total = legs.reduce((s, l) => s + l.len, 0);
+  const features: GeoJSON.Feature[] = [];
+  if (total < ARROW_MIN_ROUTE_M) return { type: 'FeatureCollection', features };
+
+  const arm = Math.min(60, Math.max(4, total / 60));
+  let leg = 0;
+  let walked = 0;
+  for (let k = 0; k < count; k++) {
+    const at = ((k + 0.5) / count) * total;
+    while (leg < legs.length - 1 && walked + legs[leg].len < at) { walked += legs[leg].len; leg++; }
+    const { a, b, len } = legs[leg];
+    const f = Math.min(1, Math.max(0, (at - walked) / len));
+    const lon = a[0] + (b[0] - a[0]) * f;
+    const lat = a[1] + (b[1] - a[1]) * f;
+
+    // Heading as a unit vector in metres east and north.
+    const mLon = mPerDegLon(lat);
+    const east = (b[0] - a[0]) * mLon;
+    const north = (b[1] - a[1]) * M_PER_DEG_LAT;
+    const norm = Math.hypot(east, north) || 1;
+    const hx = east / norm;
+    const hy = north / norm;
+    // Each leg of the chevron runs back from the tip, 35 degrees off the heading.
+    const back = (side: 1 | -1): [number, number] => {
+      const c = Math.cos(Math.PI * 35 / 180);
+      const s = Math.sin(Math.PI * 35 / 180) * side;
+      const dx = -(hx * c - hy * s) * arm;
+      const dy = -(hy * c + hx * s) * arm;
+      return [lon + dx / mLon, lat + dy / M_PER_DEG_LAT];
+    };
+    features.push({
+      type: 'Feature',
+      properties: { kind: 'arrow' },
+      geometry: { type: 'LineString', coordinates: [back(1), [lon, lat], back(-1)] },
+    });
+  }
+  return { type: 'FeatureCollection', features };
+}
+
+/** The dot at either end of the route. `S`, `E`, or one dot for both. */
+export function trackEndElement(kind: 'start' | 'end' | 'both'): HTMLDivElement {
+  const el = document.createElement('div');
+  el.dataset.testid = `track-${kind}`;
+  el.className = 'flex items-center justify-center rounded-full border-2 text-[9px] font-tactical font-bold shadow-lg pointer-events-auto cursor-help '
+    + (kind === 'start' ? 'bg-emerald-500 border-emerald-200 text-space-950'
+      : kind === 'end' ? 'bg-space-950 border-neon-400 text-neon-300'
+      : 'bg-emerald-500 border-neon-400 text-space-950');
+  const size = kind === 'both' ? 26 : 20;
+  el.style.width = `${size}px`;
+  el.style.height = `${size}px`;
+  el.textContent = kind === 'start' ? 'S' : kind === 'end' ? 'E' : 'S·E';
+  el.title = kind === 'start' ? 'Start of the route'
+    : kind === 'end' ? 'End of the route'
+    : 'The route started and ended here';
+  return el;
+}

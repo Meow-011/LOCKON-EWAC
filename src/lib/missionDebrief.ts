@@ -3,18 +3,8 @@
  * so it can be tested without rendering them.
  */
 import { isUnresolved } from './position';
+import { metresBetween } from './localization';
 import type { Report } from '../stores/reportStore';
-
-/** Great-circle distance in metres. */
-function haversine(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371000;
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a = Math.sin(dLat / 2) ** 2
-    + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
 
 /**
  * Length of the route as drawn, in metres. `pathCoords` is `[lon, lat]`.
@@ -28,7 +18,7 @@ export function routeLengthM(coords: readonly (readonly [number, number])[]): nu
     const [lon1, lat1] = coords[i - 1];
     const [lon2, lat2] = coords[i];
     if (![lon1, lat1, lon2, lat2].every(Number.isFinite)) continue;
-    total += haversine(lat1, lon1, lat2, lon2);
+    total += metresBetween(lon1, lat1, lon2, lat2);
   }
   return total;
 }

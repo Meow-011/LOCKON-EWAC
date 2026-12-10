@@ -998,6 +998,39 @@ which nothing named. Ending by mistake could not be taken back.
   it the containing block for fixed children, which would have laid the panel
   out inside a 48-pixel bar.
 
+### The report's survey map, readable on a survey that did not move
+
+On a stationary survey the report's SURVEY MAP looked broken. Several causes
+added up:
+
+- **Every access point stacked on the receiver.** None had a position, and the
+  report's map plotted them one by one. The live map had long grouped them into
+  a counted circle per spot. That grouping moved to
+  `src/lib/map/unresolvedGroups.ts`, and both maps now use it, with the same
+  filter as the dots. The note on the map says how many have no position and
+  why: either the route was too short to place any of them, or the receiver did
+  not move past them.
+- **Framed at zoom 18.** With every mark within a few metres, `fitBounds`
+  zoomed down to a single street. It now stops at 17.
+- **The map started below the window.** The box begins part way down a
+  scrolling page, so the controls along its bottom edge were out of sight.
+  Choosing SURVEY MAP now scrolls the whole box into view.
+- **The position note covered about a third of the map.** It is one line until
+  opened. The warnings a screenshot must keep (no position, two positions) stay
+  visible either way. It and the basemap notice now stack in one column. Before,
+  the basemap notice sat at a fixed offset and its longer messages slid under
+  the note.
+
+The route also gained an S and an E, or one marker when it ends where it
+began, and arrows pointing the way it went (`src/lib/map/trackDecor.ts`). The
+arrows are short line features rather than a symbol layer, because the offline
+basemap may carry no sprite or glyphs. `check:map` lists the arrow layer as
+report-only.
+
+Headless Edge would not run MapLibre's WebGL rendering here. The DOM parts
+(notes, circles, end markers) were checked on screen; the arrow geometry is
+checked by the tests only.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

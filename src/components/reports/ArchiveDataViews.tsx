@@ -1,4 +1,5 @@
 /** DATA TABLE / SURVEY MAP / RAW JSON: one box, one height, for all three. */
+import { useEffect, useRef } from 'react';
 import type { Report as IntelReport } from '../../stores/reportStore';
 import type { worstBySubject } from '../../lib/report/archive';
 import { ReportMap } from './ReportMap';
@@ -23,6 +24,17 @@ export function ArchiveDataViews({
   tableData: any[];
   subjectSeverity: ReturnType<typeof worstBySubject>;
 }) {
+  /*
+    The map's controls sit along its bottom edge, and the box starts part way
+    down a scrolling page: opening SURVEY MAP left the controls, and the middle
+    of the map, below the window. Choosing the map now brings the whole box
+    into view. `nearest` moves the page only as far as that takes.
+  */
+  const paneRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (viewMode === 'MAP') paneRef.current?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+  }, [viewMode, selectedReport.id]);
+
   return (
     <>
       {/*
@@ -66,7 +78,7 @@ export function ArchiveDataViews({
           )}
         </div>
 
-        <div className="flex-1 min-h-[max(520px,60vh)] border border-space-500/50 rounded-b-lg rounded-tr-lg overflow-hidden bg-[#0d1017] relative">
+        <div ref={paneRef} className="flex-1 min-h-[max(520px,60vh)] border border-space-500/50 rounded-b-lg rounded-tr-lg overflow-hidden bg-[#0d1017] relative">
           {viewMode === 'MAP' && (
             <ReportMap report={selectedReport} focusBssid={focusBssid} />
           )}

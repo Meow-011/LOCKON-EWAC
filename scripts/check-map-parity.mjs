@@ -66,6 +66,7 @@ const ALLOWED = {
   'ap-uncertainty-outline': 'report-only: paired with the fill above',
   'ap-mirror-link': 'report-only: a separate source so the ring control can filter it',
   'ap-mirror-point': 'report-only: paired with the link above',
+  'gps-path-arrows': 'report-only: the direction of a finished route; the live map has the vehicle for that',
 };
 
 /** Every `map.addLayer({ id: 'x', ... })` body in a file, keyed by id. */
