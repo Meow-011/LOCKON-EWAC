@@ -253,7 +253,7 @@ export function RfTuningCard({ updateConfig }: {
             <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-gray-500 shrink-0 mt-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><path d="M12 16v-4" /><path d="M12 8h.01" /></svg>
             <p className="text-[10px] text-gray-500 font-mono leading-relaxed">
               <span className="text-gray-300 font-tactical tracking-wider mr-2">ARCHIVE POST-PROCESSING:</span>
-              Opening an archived mission re-runs this method over every stored sighting, not the capped set used live. <span className="text-gray-300">DEEP GPR ANALYSIS</span> in the mission archive is separate and on demand: it smooths the signal field and reports where the signal peaked along the route. That point lies on the path by construction, so it is shown as a note and <span className="text-gray-300">never replaces</span> the position estimate.
+              Opening an archived mission re-runs this method over every stored sighting, not the capped set used live.
             </p>
           </div>
         </div>

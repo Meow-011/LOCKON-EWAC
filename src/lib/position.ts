@@ -94,9 +94,10 @@ export function formatCoord(lat?: number | null, lon?: number | null): string {
  * `<= 1` by 100. That was wrong about its own codebase, and wrong in the worst
  * possible direction.
  *
- * Both producers clamp to a whole number in 1..99 and never emit a fraction:
+ * Every producer clamps to a whole number in 1..99 and never emits a fraction:
  * `radiusToConfidence` in `src/lib/localization.ts` ends in
- * `Math.max(1, Math.min(99, Math.round(c)))`, and `gpr_engine.py` does the same.
+ * `Math.max(1, Math.min(99, Math.round(c)))`, and the GPR engine of earlier
+ * versions, whose stored positions an archive can still hold, did the same.
  * A confidence of exactly `1` is therefore not "100% of a 0..1 scale" — it is
  * the *lowest* value the scale can produce, reached by any error radius beyond
  * roughly 295 m. The old branch printed that single worst case as "100%".

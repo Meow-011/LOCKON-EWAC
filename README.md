@@ -97,7 +97,6 @@ against a simulated survey.
 ### Reports & Archive
 - **Exports are one grouped menu.** PDF, CSV, JSON, KMZ and GeoJSON live under a single `EXPORT` menu grouped by what the reader of the file will do with it. The map export is a KMZ rather than a KML because the two placemark icons travel inside it: as hrefs they were fetched from Google over plain HTTP, which meant a cleartext request leaving the client's machine at the moment they opened the assessment. `PURGE` sits outside the menu, behind a divider, because it is irreversible. Spatial exports are disabled with the reason shown for a LAN sweep, which has no coordinates in it, rather than accepting the click and answering with a toast.
 - **Persistent Asset Database:** Native SQLite persistence layer (`ewac.db`) for all intel reports, findings, and host discovery state. Prevents `QuotaExceededError` from local storage limitations and ensures enterprise-scale data integrity.
-- **Gaussian Process Regression (GPR) Smoothing:** An optional `scikit-learn` post-processing pass over an archived mission. It fits a smooth surface through the RSSI values that were *measured* and returns its peak, which suppresses the noise spikes that make a raw peak-RSSI position jump around. **It is a de-noised "where was the signal strongest", not a transmitter fix** — every measurement comes from wherever the operator drove, so the fitted surface only exists over that path and its maximum can only lie on or near it. It reports an error radius in metres, and is reported alongside the position estimate rather than saved over it. See *Localization Accuracy*.
 - **Comprehensive Intelligence Reports:** Select multiple archives across both wardriving surveys and LAN audits to combine them into a single PDF, complete with an **Interactive Clickable Table of Contents**.
 - **Archive import:** IMPORT on the INTEL ARCHIVE page loads an archive from a JSON file. It is marked as imported on screen ("IMPORTED — NOT THIS RIG") and in the PDF, because this installation cannot vouch for where it came from.
 - **In-App PDF Viewer:** Exported PDF reports can be previewed immediately within the app via a full-screen modal overlay, providing seamless intelligence review without relying on external PDF viewers.
@@ -161,7 +160,7 @@ The previous heuristic was "same SSID with two encryption types → both are evi
 
 ### Localization Accuracy
 
-Measured, not asserted. `tests/localization.test.mjs` and `engine/tests/test_gpr.py` run a simulated drive — transmitter 40 m off a road, 300 m pass, 6 dB shadowing — and assert on the error in metres, so a regression shows up as a number.
+Measured, not asserted. `tests/localization.test.mjs` runs a simulated drive — transmitter 40 m off a road, 300 m pass, 6 dB shadowing — and assert on the error in metres, so a regression shows up as a number.
 
 **What the estimators scored before this was tested:**
 
@@ -173,7 +172,7 @@ Measured, not asserted. `tests/localization.test.mjs` and `engine/tests/test_gpr
 | bayesian grid | 16.7 m | but picked the **wrong side of the road in 2 runs out of 5** and reported no uncertainty |
 | GPR "sub-metre" | **225.4 m** | prior mean of 0 dBm (stronger than any real reading) plus a grid padded 55 m past the data, so the peak escaped outside the surveyed area — while reporting 69% confidence |
 
-**After:** multilateration **66–79% better** where geometry allows; GPR **225 m → 40 m**; 5 GHz APs no longer placed 1.80x too far away (6 GHz 2.13x); every estimate now carries an error radius that was verified to cover the real error.
+**After:** multilateration **66–79% better** where geometry allows; GPR **225 m → 40 m**, and later removed, since its peak can never leave the driven path; 5 GHz APs no longer placed 1.80x too far away (6 GHz 2.13x); every estimate now carries an error radius that was verified to cover the real error.
 
 #### The transmitter's power is unknown, and that was not accounted for
 
@@ -396,7 +395,7 @@ for one thing does not have to scroll past the other nine.
 | **[Architecture](docs/ARCHITECTURE.md)** | The three stacks and how they talk, every file and what is in it, the GPS validation pipeline, the tech stack |
 | **[Operational playbook](docs/PLAYBOOK.md)** | How SCAN, LAN AUDIT, the web exposure check and the antenna benchmark execute, step by step |
 | **[GPS and survey technique](docs/GPS_AND_SURVEY.md)** | Which receiver, where to put the antenna, and how to drive so positions can be resolved at all — the one part where what *you* do decides whether the output is usable |
-| **[AP location methods](docs/AP_LOCATION_METHODS.md)** | The maths behind wardriving position estimates — track position, multilateration, the likelihood grid and GPR — and what each one measured |
+| **[AP location methods](docs/AP_LOCATION_METHODS.md)** | The maths behind wardriving position estimates — track position, multilateration and the likelihood grid — and what each one measured |
 | **[Testing](docs/TESTING.md)** | Every check, and what each test file is holding in place. Most rows name a defect that reached a document before the test existed |
 | **[Troubleshooting](docs/TROUBLESHOOTING.md)** | Symptoms, causes, and what to do — including the limits that are the platform's rather than this tool's |
 | **[Engineering log](docs/ENGINEERING_LOG.md)** | What was built and in what order, and the known gaps, stated plainly |

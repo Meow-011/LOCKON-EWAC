@@ -36,7 +36,6 @@ import {
   recordWpsMeasurements,
   getMissions,
   getMissionData,
-  getMissionRawLogs,
   deleteMission,
   getRecentSurveyCentres,
   computeAndStoreCoverage,
@@ -537,8 +536,8 @@ test('a mission does not read back another mission’s sightings', async () => {
 
   const data = await getMissionData(a);
   assert.deepEqual(data.aps.map(x => x.bssid), ['AA:BB:CC:DD:EE:01']);
-  const logs = await getMissionRawLogs(b);
-  assert.deepEqual(logs.map(l => l.bssid), ['AA:BB:CC:DD:EE:09']);
+  const other = await getMissionData(b);
+  assert.deepEqual(other.aps.map(x => x.bssid), ['AA:BB:CC:DD:EE:09']);
 });
 
 test('rogue indicators come back as an array, not as JSON text', async () => {

@@ -61,12 +61,12 @@ describe('what the card claims', () => {
     expect(screen.getByText(/more readings, more probe requests/)).toBeTruthy();
   });
 
-  test('the archive note does not claim GPR replaces the estimate', () => {
+  test('the archive note says what reopening a mission does, and offers no GPR', () => {
     setMethod('bayesian_grid');
     const { container } = render(<RfTuningCard updateConfig={vi.fn()} />);
     const text = container.textContent ?? '';
-    expect(text).toContain('never replaces');
-    expect(text).not.toContain('additionally fits');
+    expect(text).toContain('re-runs this method over every stored sighting');
+    expect(text).not.toMatch(/GPR/);
   });
 
   test('the current route is read out on the map, not duplicated here', () => {

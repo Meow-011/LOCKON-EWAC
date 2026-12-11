@@ -8,7 +8,7 @@ beside it, one subject per file:
     network.py     join, forget, saved profiles, network context
     lan_audit.py   the sweep and the inspections run on what it found
     hardware.py    interfaces, the hardware test, the antenna benchmark
-    survey.py      the wardriving survey, its Wi-Fi loop, GPR, WPS
+    survey.py      the wardriving survey, its Wi-Fi loop, WPS
     gps_track.py   the GPS loop and the check each fix passes
 
 What stays here is capability, CVE data, the engine log, the methodology,
@@ -215,7 +215,6 @@ class IPCHandler(NetworkMixin, LanAuditMixin, HardwareMixin, SurveyMixin, GpsTra
             "stop_traceroute": self._handle_stop_traceroute,
             "start_vlan_detect": self._handle_start_vlan_detect,
             "start_deep_ssl_scan": self._handle_start_deep_ssl_scan,
-            "run_gpr": self._handle_run_gpr,
             "scan_wps": self._handle_scan_wps,
             "stop_wps": self._handle_stop_wps,
             # Hardware capability, CVE provenance, diagnostics

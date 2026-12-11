@@ -2,8 +2,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useEffect, useState } from 'react';
 import { useUIStore } from '../../stores/uiStore';
 import { useMissionStore } from '../../stores/missionStore';
-import { getMissions, getMissionData, deleteMission, getMissionRawLogs } from '../../lib/wardrivingDB';
-import { engineIPC } from '../../lib/ipc';
+import { getMissions, getMissionData, deleteMission } from '../../lib/wardrivingDB';
 import { parseDbTime } from '../../lib/time';
 import { useEngineStore } from '../../stores/engineStore';
 import type { Mission } from '../../types/models';
@@ -253,62 +252,6 @@ export function MissionArchiveDrawer() {
                               : 'A mission is running. End the running mission to replay one.'}
                           </div>
                         )}
-
-                        <button 
-                          onClick={async (e) => {
-                            e.stopPropagation();
-                            window.dispatchEvent(new CustomEvent('lockon:toast', {
-                              detail: { message: 'EXTRACTING MISSION DATA FOR GPR...', type: 'info' }
-                            }));
-                            
-                            try {
-                              // 1. Fetch raw logs
-                              const rawLogs = await getMissionRawLogs(m.id);
-                              
-                              // 2. Group by BSSID
-                              const grouped = new Map<string, typeof rawLogs>();
-                              for (const log of rawLogs) {
-                                if (!grouped.has(log.bssid)) grouped.set(log.bssid, []);
-                                grouped.get(log.bssid)!.push(log);
-                              }
-
-                              // 3. Filter APs with enough data (min 3 points)
-                              const validAps = Array.from(grouped.entries())
-                                .filter(([_, logs]) => logs.length >= 3)
-                                .sort((a, b) => b[1].length - a[1].length); // Sort by most data points
-
-                              // 4. Limit to top 20 to avoid melting the CPU
-                              const topAps = validAps.slice(0, 20);
-
-                              if (topAps.length === 0) {
-                                window.dispatchEvent(new CustomEvent('lockon:toast', {
-                                  detail: { message: 'GPR FAILED: INSUFFICIENT DATA POINTS', type: 'error' }
-                                }));
-                                return;
-                              }
-
-                              window.dispatchEvent(new CustomEvent('lockon:toast', {
-                                detail: { message: `INITIALIZING GPR MATRIX FOR ${topAps.length} TARGETS...`, type: 'warning' }
-                              }));
-
-                              // 5. Pipe to Python Engine
-                              for (const [bssid, measurements] of topAps) {
-                                engineIPC.send('run_gpr', { 
-                                  bssid, 
-                                  measurements,
-                                  grid_resolution: 50 // Lower resolution for batch processing
-                                }).catch(console.error);
-                              }
-                            } catch (err) {
-                              console.error('GPR Extraction Error:', err);
-                            }
-                          }}
-                          disabled={loading}
-                          className="w-full py-1.5 text-[10px] font-tactical tracking-widest rounded bg-space-800/80 text-neon-400 hover:bg-neon-900/40 border border-neon-500/20 hover:border-neon-500/50 transition-colors flex items-center justify-center gap-1.5"
-                        >
-                          <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
-                          DEEP GPR ANALYSIS
-                        </button>
                       </div>
                     </div>
                   );

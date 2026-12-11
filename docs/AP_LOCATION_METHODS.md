@@ -15,8 +15,7 @@ This document serves as an encyclopedia of the various geolocation algorithms de
 > metres, how often a stated radius covered the truth, wrong-side counts: all of
 > them were measured against a transmitter at a known position in a simulated
 > drive, with RSSI drawn from the same log-distance model the estimators invert,
-> plus Gaussian shadowing (`tests/localization.test.mjs`, and
-> `engine/tests/test_gpr.py` for GPR). None has been checked against real access
+> plus Gaussian shadowing (`tests/localization.test.mjs`). None has been checked against real access
 > points at surveyed positions. Walls, vehicles, antenna patterns and real
 > transmit powers are not in the model, so field accuracy will differ from these
 > figures, by an amount nobody has measured. Read them as a comparison between
@@ -127,7 +126,7 @@ A statistical approach that divides the map into a grid and calculates, for each
 - ✅ **Can place a transmitter off the surveyed path** — it searches positions, it does not average the ones you drove through.
 - ✅ **Reports its own uncertainty:** an error radius in metres, plus a mirrored candidate when the route geometry cannot rule one out.
 - ❌ **The most expensive of the three.** Cost is grid cells x sightings, so the sighting set is capped at `GRID_SEARCH_MAX_POINTS = 40` chosen by `selectDiverse` — which keeps the geometry and the full signal range rather than just the strongest readings. Live scanning is bounded by a per-second budget; archive post-processing runs uncapped and yields to the event loop.
-- ⚠️ **Implemented in TypeScript, not NumPy.** The vectorised NumPy work in this project is the GPR surface in `engine/scanner/gpr_engine.py`; the live grid runs in the frontend.
+- ⚠️ **Implemented in TypeScript.** The grid runs in the frontend, live and on archive load; the engine does no position estimation.
 - 🚧 **None of this runs without a baseline.** Below `MIN_ALONG_TRACK_M` the gate in `estimateLocation` returns an unresolved position before any estimator is reached — see §4d. This is not a limitation of this method; it applies to all three equally, because no search can recover a position the geometry does not contain.
 
 ---
@@ -470,39 +469,13 @@ where nothing was ever measured.
 
 ---
 
-## 5. Gaussian Process Regression (GPR) / Machine Learning
-**Status:** **Active (Offline Post-Processing)**
+## 5. Gaussian Process Regression (GPR): removed in v2.0.6
 
-GPR fits a smooth surface through the RSSI values that were **measured** and returns the highest point of that surface.
+GPR fitted a smooth surface through the RSSI values that were measured and returned the highest point of that surface. It was a signal-field smoother, not a transmitter localizer: every measurement comes from wherever the operator drove, so the surface only existed over the driven path and its peak could only sit on or near it. An access point 40 m off the road was placed on the road.
 
-> **What it is and is not.** This is a signal-field smoother, not a transmitter localizer. Every measurement comes from wherever the operator drove, so the fitted surface only exists over the driven path, and its maximum can only ever sit on or near that path. If the access point is 40 m off the road, the answer will be on the road. Use the Likelihood Grid when you need a position away from the surveyed track.
+It was measured at 225 m error while reporting 69% confidence, fixed to 40–44 m (a prior mean of 0 dBm and a grid padded past the data were the causes), and then stopped being saved over the estimate, because its peak could never leave the path. After that it only reported a note that changed nothing. It was removed with scikit-learn, numpy and scipy, which it alone used and which were about 78% of the engine's size.
 
-### How it works (`gpr_engine.py`):
-1. Takes the GPS logs and RSSI values as training data: `X = [east, north]` in metres on a local tangent plane, `y = RSSI`.
-2. Uses `scikit-learn` with an RBF kernel plus a WhiteKernel for multipath noise, and `normalize_y=True` so the prior mean is the mean measured RSSI.
-3. Predicts over a grid spanning **only the measured extent** — no padding into space that was never surveyed.
-4. Returns the peak of that surface, with an error radius in metres.
-
-### Measured behaviour
-
-Tested against simulated ground truth (AP 40 m off a 300 m road, 6 dB shadowing) in `engine/tests/test_gpr.py`:
-
-| | error | reported confidence |
-|---|---|---|
-| **before** | **225 m**, outside the surveyed area | 69% |
-| after | 40–44 m | 43% |
-| peak RSSI baseline | 40–84 m | — |
-
-Two defects caused the 225 m result, both now fixed:
-1. `normalize_y` was left at scikit-learn's default of `False`, making the prior mean **0 dBm** — stronger than any real reading (measurements run −95..−65 dBm). Predictions away from data reverted toward it.
-2. The prediction grid was padded 55 m beyond the data on every side, so the `argmax` escaped into that padding where the prior dominated.
-
-### Strengths & Weaknesses:
-- ✅ **Good smoother.** Where noise makes the raw peak jump, the smoothed field is steadier — in the 120-sample test it halved the error of raw peak RSSI (84 m → 40 m).
-- ❌ **Cannot leave the driven path.** By construction. This is the important limitation.
-- ❌ **Overhead.** Seconds per AP; archive-time only.
-- 🎯 **Use Case in LOCKON:** a de-noised "where was the signal strongest" for archived missions, reported with its error radius so a reader can weigh it.
-- ⚠️ **Not saved over the estimate.** Earlier versions wrote the GPR peak into the access point's stored position, and reopening the mission kept it in preference to the grid. Since the peak cannot leave the path, that replaced a position that could sit off the road with one that cannot. It is now reported only, and a stored GPR position from an older version is recomputed from the sightings.
+Archives saved by earlier versions can still hold a position labelled GPR. It is recomputed from the sightings when the mission is opened.
 
 ---
 

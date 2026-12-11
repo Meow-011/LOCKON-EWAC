@@ -69,7 +69,7 @@ export function AppShell() {
 
   useEffect(() => {
     /**
-     * The app dispatches `lockon:toast` from 16 places (GPR, WPS, hashcat,
+     * The app dispatches `lockon:toast` from 16 places (WPS, hashcat,
      * PMKID, auto-attack, archive actions) and nothing ever listened, so every
      * one of those messages was discarded. This is that listener.
      */

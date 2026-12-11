@@ -183,7 +183,7 @@ test('formatMetres() reports an absent separation as n/r', () => {
 test('a localization confidence of 1 is the worst case, not 100%', () => {
   /*
     The regression this locks. Both producers clamp to a whole 1..99
-    (`radiusToConfidence`, `gpr_engine.py`), so `1` is the floor — reached by any
+    (`radiusToConfidence`, and the GPR engine of earlier versions), so `1` is the floor — reached by any
     error radius past roughly 295 m. An earlier implementation multiplied
     anything `<= 1` by 100 and printed that single worst case as "100%": the
     least certain position in the survey, presented as the most certain.

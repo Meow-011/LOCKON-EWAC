@@ -42,7 +42,6 @@ export type EngineCommand =
   | 'stop_passive'
   | 'get_passive_summary'
   // Wi-Fi survey post-processing
-  | 'run_gpr'
   | 'scan_wps'
   | 'stop_wps'
   // Capability, provenance, diagnostics

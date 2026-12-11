@@ -39,7 +39,6 @@ LOCKON utilizes a **"Decoupled Triple-Stack Architecture"**:
 │  ├─ scanner/passive.py  → Passive LAN discovery        │
 │  ├─ scanner/web_exposure.py → Exposed .env, .git, dumps│
 │  ├─ scanner/vuln_engine.py → Modular vulnerability scan│
-│  ├─ scanner/gpr_engine.py  → GPR Deep Analysis (scikit)│
 │  ├─ gps/reader.py       → NMEA 0183 + HDOP extraction  │
 │  │    └─ Port reopen (backoff 2 s, doubling to 30 s)   │
 │  ├─ ipc/gps_track.py    → GPS loop + fix checks        │
@@ -85,7 +84,7 @@ LOCKON-EWAC/
 │       ├── engineRouter.ts       # 45 engine events -> stores (no React, no DOM); connection events + poll
 │       ├── engineEvents/         #   the rest, one registrar per subject
 │       │   ├── context.ts        #   store aliases + the hooks routing cannot do itself
-│       │   ├── survey.ts         #   APs, GPS, GPR, WPS, survey stop/error/simulation
+│       │   ├── survey.ts         #   APs, GPS, WPS, survey stop/error/simulation
 │       │   ├── intrusion.ts      #   sweep progress/scope/hosts/diff + inspection results
 │       │   └── network.ts        #   net context, join/forget, audit profiles
 │       ├── database.ts           # SQLite helper (getDb, query, execute, executeTransaction)
@@ -157,7 +156,6 @@ LOCKON-EWAC/
 │   │   ├── vuln_engine.py        # Modular Vulnerability Scanner
 │   │   ├── web_exposure.py       # Files a web server should never serve, proven by body
 │   │   ├── wps_detect.py         # 802.11 Beacon WPS Extraction
-│   │   ├── gpr_engine.py         # Gaussian Process Regression (ML)
 │   │   ├── netsh_wlan.py         # Windows netsh parser: cipher, auth, BSS Load (fallback)
 │   │   ├── wlan_api.py           # WLAN API + beacon RSN: security in any Windows language
 │   │   ├── net_context.py        # The one honest way to attach an IP to an AP
@@ -171,9 +169,9 @@ LOCKON-EWAC/
 │   │   ├── network.py            #   join, forget, saved profiles, network context
 │   │   ├── lan_audit.py          #   the sweep and the inspections on what it found
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
-│   │   ├── survey.py             #   wardriving survey, Wi-Fi loop, GPR, WPS
+│   │   ├── survey.py             #   wardriving survey, Wi-Fi loop, WPS
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 38 files, 847 tests; no third-party packages needed
+│   ├── tests/                    # 37 files, 830 tests; no third-party packages needed
 │   ├── models/                   # Pydantic data models
 │   ├── main.py                   # Sidecar entry point: logging, stdio encoding, the IPC loop
 │   ├── rf.py                     # Frequency and channel maths, shared by the scanner and the benchmark
@@ -316,7 +314,6 @@ them. See [§4d of the location methods encyclopedia](AP_LOCATION_METHODS.md).
 | **Maps** | [MapLibre GL JS](https://maplibre.org/) | v6.20 |
 | **Routing** | [React Router](https://reactrouter.com/) | v7.14 |
 | **Engine** | [Python](https://python.org/) (PyInstaller sidecar) | 3.13 |
-| **Machine Learning**| [scikit-learn](https://scikit-learn.org/) + [numpy](https://numpy.org/) + [scipy](https://scipy.org/) | `>=1.3.0` / `>=1.24.0` / `>=1.10.0` (see `engine/requirements.txt`) |
 | **WiFi** | [PyWiFi](https://github.com/awkman/pywifi) | v1.1 |
 | **Packets** | [Scapy](https://scapy.net/) | v2.8 |
 | **GPS** | [PyNMEA2](https://github.com/Knio/pynmea2) + [PySerial](https://github.com/pyserial/pyserial) | v1.19 / v3.5 |

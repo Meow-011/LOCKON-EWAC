@@ -87,8 +87,8 @@ from PyInstaller.utils.hooks import copy_metadata as _copy_metadata
 # a reader audit what produced the findings.
 _METADATA = []
 # Must cover build_stamp._KEY_PACKAGES, or the frozen build reports them as missing.
-for _dist in ('scapy', 'pywifi', 'paramiko', 'pynmea2', 'pyserial', 'IPy', 'numpy', 'scipy',
-              'scikit-learn', 'pydantic', 'comtypes'):
+for _dist in ('scapy', 'pywifi', 'paramiko', 'pynmea2', 'pyserial', 'IPy',
+              'pydantic', 'comtypes'):
     try:
         _METADATA += _copy_metadata(_dist)
     except Exception:
@@ -110,8 +110,8 @@ a = Analysis(
     binaries=[],
     datas=_METADATA,
     hiddenimports=[
-        'comtypes', 'pywifi', 'sklearn', 'numpy', 'scipy',
-        'scanner.gpr_engine', 'scanner.ssl_check', 'scanner.wps_detect',
+        'comtypes', 'pywifi',
+        'scanner.ssl_check', 'scanner.wps_detect',
         'scanner.web_exposure',
         # Top-level engine modules imported lazily inside functions, the
         # pattern PyInstaller's analysis can miss.

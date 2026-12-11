@@ -51,9 +51,6 @@ publicly, have the combination reviewed by someone qualified.
 |---|---|---|
 | scapy | 2.8.0 | **GPL-2.0-only** — the reason for this project's licence |
 | paramiko | 5.1.0 | LGPL-2.1 |
-| numpy | 2.5.5 | BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0 |
-| scipy | 1.18.1 | BSD-3-Clause |
-| scikit-learn | 1.9.1 | BSD-3-Clause |
 | pyserial | 3.5 | BSD |
 | IPy | 1.2 | BSD |
 | pydantic | 2.14.4 | MIT |
@@ -75,10 +72,6 @@ too:
 | cffi | 2.1.1 | MIT-0 | paramiko |
 | pycparser | 3.12 | BSD-3-Clause | paramiko |
 | invoke | 3.0.3 | BSD-2-Clause | paramiko |
-| joblib | 1.6.0 | BSD-3-Clause | scikit-learn |
-| threadpoolctl | 3.8.0 | BSD-3-Clause | scikit-learn |
-| narwhals | 2.30.0 | MIT | scikit-learn |
-| cloudpickle | 3.1.3 | BSD-3-Clause | joblib |
 | typing_extensions | 4.16.0 | PSF-2.0 | several of the above |
 
 Two entries in the lock are not in the built engine, because nothing the engine

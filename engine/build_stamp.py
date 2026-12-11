@@ -79,7 +79,7 @@ def _source_mtime():
 #: versions are part of "which software produced this", the same as the
 #: engine's own.
 _KEY_PACKAGES = ("scapy", "pywifi", "paramiko", "pynmea2", "pyserial", "IPy",
-                 "scikit-learn", "numpy", "scipy", "pydantic", "comtypes")
+                 "pydantic", "comtypes")
 
 
 def dependency_versions():

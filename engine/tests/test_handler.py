@@ -208,6 +208,15 @@ def test_the_removed_offensive_commands_are_unknown_to_the_engine():
         assert errors and "Unknown command" in errors[0]["message"], (cmd, h.emitted)
 
 
+def test_gpr_is_gone_from_the_engine():
+    # Removed in v2.0.6 with scikit-learn, numpy and scipy, which only it used.
+    # A request from an older interface is answered, not silently dropped.
+    h = make_handler()
+    h.handle({"cmd": "run_gpr", "data": {"bssid": "AA:BB:CC:DD:EE:FF", "measurements": []}})
+    errors = events(h, "error")
+    assert errors and "Unknown command" in errors[0]["message"], h.emitted
+
+
 # ── Other bounded parameters ────────────────────────────────────────────────
 
 def test_a_web_exposure_check_reaches_the_scanner_with_a_numeric_port():
@@ -376,92 +385,6 @@ def test_a_wps_scan_duration_is_bounded_at_the_boundary_too():
     h.handle({"cmd": "scan_wps", "data": {"duration": 36000}})
     _args, kwargs = h.wps_detector.last("scan")
     assert kwargs["duration"] == 120
-
-
-def test_a_gpr_grid_cannot_be_asked_for_a_hundred_million_cells():
-    # The grid search is O(n^2) in this number: 100 is 10,000 cells and the
-    # ceiling is 160,000. 10,000 would have been a hundred million — an
-    # out-of-memory on a worker thread, reported to the operator as a failed
-    # analysis rather than as a bad request.
-    import threading
-    import scanner.gpr_engine as gpr_engine
-
-    seen = {}
-    done = threading.Event()
-
-    def spy(measurements, grid_resolution=None, **kwargs):
-        seen["grid_resolution"] = grid_resolution
-        done.set()
-        return None
-
-    original = gpr_engine.calculate_gpr_location
-    gpr_engine.calculate_gpr_location = spy
-    try:
-        h = make_handler()
-        h.handle({"cmd": "run_gpr", "data": {
-            "bssid": "AA:BB:CC:DD:EE:FF",
-            "measurements": [{"lat": 13.1, "lon": 100.1, "rssi": -55}],
-            "grid_resolution": 10000,
-        }})
-        assert done.wait(10), "the GPR thread never reached the engine"
-    finally:
-        gpr_engine.calculate_gpr_location = original
-
-    assert seen["grid_resolution"] == 400, seen
-
-
-def test_gpr_requests_are_fitted_one_at_a_time():
-    # The UI asks for up to twenty APs at once, and each request had a thread of
-    # its own: twenty cubic-time fits fighting for the CPU together.
-    import threading
-    import time
-    import scanner.gpr_engine as gpr_engine
-
-    state = {"running": 0, "peak": 0, "threads": set()}
-    lock = threading.Lock()
-
-    def slow(measurements, grid_resolution=None, **kwargs):
-        with lock:
-            state["running"] += 1
-            state["peak"] = max(state["peak"], state["running"])
-            state["threads"].add(threading.get_ident())
-        time.sleep(0.05)
-        with lock:
-            state["running"] -= 1
-        return {"peak_rssi": -60.0, "lat": 13.1, "lon": 100.1}
-
-    original = gpr_engine.calculate_gpr_location
-    gpr_engine.calculate_gpr_location = slow
-    try:
-        h = make_handler()
-        for i in range(6):
-            h.handle({"cmd": "run_gpr", "data": {
-                "bssid": f"AA:BB:CC:DD:EE:0{i}",
-                "measurements": [{"lat": 13.1, "lon": 100.1, "rssi": -55}] * 3,
-            }})
-        deadline = time.monotonic() + 10
-        while len(events(h, "gpr_result")) < 6 and time.monotonic() < deadline:
-            time.sleep(0.02)
-    finally:
-        gpr_engine.calculate_gpr_location = original
-
-    results = events(h, "gpr_result")
-    assert [r["bssid"] for r in results] == [f"AA:BB:CC:DD:EE:0{i}" for i in range(6)], results
-    assert state["peak"] == 1, f"{state['peak']} fits ran at once"
-    assert len(state["threads"]) == 1, state["threads"]
-
-
-def test_a_gpr_request_whose_measurements_are_not_a_list_is_refused():
-    h = make_handler()
-    h.handle({"cmd": "run_gpr", "data": {"bssid": "AA:BB:CC:DD:EE:FF",
-                                         "measurements": {"lat": 13.1}}})
-    assert events(h, "gpr_error")
-
-
-def test_a_gpr_request_with_no_measurements_is_refused():
-    h = make_handler()
-    h.handle({"cmd": "run_gpr", "data": {"bssid": "AA:BB:CC:DD:EE:FF", "measurements": []}})
-    assert events(h, "gpr_error")
 
 
 # ── GPS validation ──────────────────────────────────────────────────────────

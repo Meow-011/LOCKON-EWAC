@@ -49,7 +49,6 @@ ROUTES = {
     "stop_traceroute": "_handle_stop_traceroute",
     "start_vlan_detect": "_handle_start_vlan_detect",
     "start_deep_ssl_scan": "_handle_start_deep_ssl_scan",
-    "run_gpr": "_handle_run_gpr",
     "scan_wps": "_handle_scan_wps",
     "stop_wps": "_handle_stop_wps",
     "check_capabilities": "_handle_check_capabilities",
@@ -112,7 +111,6 @@ def test_every_name_the_handler_is_reached_by_is_still_on_it():
     expected = set(ROUTES.values()) | {
         "_GPS_REJECTS_BEFORE_REBASELINE", "_bounded_float", "_bounded_int",
         "_FIX_BRACKET_S", "_FIX_HISTORY_LEN", "_FIX_MATCH_S", "_fix_history", "_fix_time", "_position_at", "_record_fix",
-        "_gpr_jobs", "_gpr_jobs_lock",
         "_gps_loop", "_gps_loop_inner", "_haversine", "_intrusion_not_started", "_normalize_ports",
         "_port_or_none", "_publish_aps", "_reset_gps_baseline", "_validate_gps",
         "_run_live", "_run_wait",
