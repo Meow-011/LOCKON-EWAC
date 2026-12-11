@@ -342,6 +342,33 @@ test('a sighting with no signal reading writes no invented measurement', async (
   assert.equal(logs[0].n, 0);
 });
 
+test('a sighting that reports no encryption is still stored, with its signal', async () => {
+  // A real 23-minute survey on 2026-12-11 heard 22 access points whose WLAN API
+  // row carried no security reading. `access_points.encryption` is NOT NULL, the
+  // insert failed, and the mission row and every signal reading went with it:
+  // they were on the map and in the archive, and nowhere in the database.
+  const id = await createMission('M');
+  await logAccessPoint(id, ap({ encryption: null }), 13.7, 100.5);
+  await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:02', encryption: undefined }), 13.7, 100.5);
+  const aps = await raw().select('SELECT bssid, encryption FROM access_points ORDER BY bssid');
+  assert.deepEqual(aps.map(r => r.encryption), ['UNKNOWN', 'UNKNOWN']);
+  const mine = await raw().select('SELECT encryption FROM mission_access_points WHERE mission_id = $1', [id]);
+  assert.equal(mine.length, 2);
+  assert.ok(mine.every(r => r.encryption === null), 'the mission row says "not reported", not a reading');
+  const logs = await raw().select('SELECT count(*) n FROM scan_logs WHERE mission_id = $1', [id]);
+  assert.equal(logs[0].n, 2);
+});
+
+test('a sighting with no encryption reading does not erase one that had it', async () => {
+  const id = await createMission('M');
+  await logAccessPoint(id, ap({ encryption: 'WPA2' }), 13.7, 100.5);
+  await logAccessPoint(id, ap({ encryption: null }), 13.7, 100.5);
+  const [row] = await raw().select('SELECT encryption FROM access_points');
+  assert.equal(row.encryption, 'WPA2');
+  const [mine] = await raw().select('SELECT encryption FROM mission_access_points');
+  assert.equal(mine.encryption, 'WPA2');
+});
+
 test('a second sighting does not downgrade what an earlier one established', async () => {
   const id = await createMission('M');
   await logAccessPoint(id, ap({ is_vulnerable: true, is_evil_twin: true, rogue_score: 80,
