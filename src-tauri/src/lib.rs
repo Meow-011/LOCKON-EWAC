@@ -1,6 +1,7 @@
 mod basemap;
 mod db;
 mod engine;
+mod keep_awake;
 mod sql_guard;
 
 use tauri_plugin_sql::{Migration, MigrationKind};
@@ -423,6 +424,7 @@ pub fn run() {
         }))
         .manage(SystemState(Mutex::new(sys)))
         .manage(engine::EngineHost::default())
+        .manage(keep_awake::KeepAwake::default())
         .invoke_handler(tauri::generate_handler![
             get_system_vitals,
             basemap::basemap_status,
@@ -431,7 +433,8 @@ pub fn run() {
             db::db_transaction,
             engine::engine_start,
             engine::engine_send,
-            engine::engine_stop
+            engine::engine_stop,
+            keep_awake::set_keep_awake
         ])
         // `tauri.conf.json` preloads `sqlite:ewac.db`, so the pool exists before the
         // page does and the page reaches it with `Database.get`. The renderer holds

@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Outlet } from 'react-router-dom';
 import { registerEngineHandlers, type ToastType } from '../../lib/engineRouter';
+import { installWorkGuard } from '../../lib/workGuard';
 import { useUIStore } from '../../stores/uiStore';
 import { Sidebar } from './Sidebar';
 import { TopBar } from './TopBar';
@@ -136,7 +137,11 @@ export function AppShell() {
     Found by driving the built app: a refused navigation, then "Start Scan"
     answered "Engine not connected". It also raced the next page's start on
     every reload.
+
+    The guard below is not that handler: it only asks before a reload while a
+    survey or sweep is running, and stops nothing (src/lib/workGuard.ts).
   */
+  useEffect(() => installWorkGuard(), []);
 
   return (
     <div className="flex h-screen bg-space-950 overflow-hidden relative">

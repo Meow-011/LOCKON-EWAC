@@ -1206,6 +1206,43 @@ The panel was checked on screen in headless Edge in both states: with two
 archives to combine with, and with none. The SAVED label on the button was
 checked only in tests.
 
+### A survey that outlives a reload key and the idle timer
+
+A field test of v2.0.5 lost a survey five minutes in: the laptop lid closed,
+Windows went into Modern Standby at 10:22:13 and came out at 10:26:06, and
+three seconds later the page reloaded. The reload replaced the engine, and the
+next database open ended the mission as INTERRUPTED. The 61 access points it had
+heard were still in MISSION ARCHIVE, but the map was empty.
+
+The reload came from Vite's client, which reloads the page when its socket comes
+back, so the installed app would not have done that part. But F5 and Ctrl+R
+reload the installed app too, and one key pressed by mistake had the same result.
+
+- **Reload keys are refused while work is running:** a survey (paused or not), a
+  LAN sweep or a passive capture. The toast names what is running and says a
+  reload would end it. Anything else that tries to reload, Vite's client
+  included, gets the `beforeunload` prompt and can be cancelled. Neither stops
+  anything. The `beforeunload` handler removed earlier stopped the engine; this
+  one only asks.
+- **The computer is kept awake while the app is collecting**
+  (`src-tauri/src/keep_awake.rs`). This uses a power request, not
+  SetThreadExecutionState, which belongs to the calling thread, while a Tauri
+  command runs on whatever thread is free. It asks for the display as well as
+  the system, because on Modern Standby the display turning off is what starts
+  standby. `powercfg /requests` lists it as "LOCKON EWAC: Wi-Fi survey running".
+  A paused survey does not hold it.
+- **Closing the lid still sleeps the computer.** That is the power plan's
+  setting, and the app has no say in it.
+
+The guard's logic has component tests, and the Rust compiles. Whether WebView2
+honours the refused key and shows the prompt, and whether Windows grants the
+power request, is not something tests can show. It is to be checked in the
+running app.
+
+The same field test ran on an engine sidecar built three days earlier
+(`2.0.0 · v1.0.0-34-g26a6528-dirty`), which its report recorded. `tauri dev`
+does not rebuild the sidecar. Rebuilt from v2.0.5.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
