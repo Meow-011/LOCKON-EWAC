@@ -48,11 +48,15 @@ async function openReplay(r = report()) {
   act(() => { map.emit('load'); });
   fireEvent.click(screen.getByRole('button', { name: 'REPLAY' }));
   await screen.findByRole('slider', { name: 'Replay position' });
+  // The slider is in the page a moment before the effect that shows the first
+  // frame has run. A scrub in that moment is overwritten by the first frame
+  // (seen once on CI), so wait until the map has been told about it.
+  await waitFor(() => expect(vehicle()).toBeDefined());
   return map;
 }
 
 const scrub = (s: number) => fireEvent.change(screen.getByRole('slider', { name: 'Replay position' }), { target: { value: String(s * 1000) } });
-const vehicle = () => markers.find(m => m.added && m.element?.dataset.testid === 'replay-vehicle');
+function vehicle() { return markers.find(m => m.added && m.element?.dataset.testid === 'replay-vehicle'); }
 const lastFilter = (map: any, id: string) => [...map.record.filters].reverse().find((f: any) => f.id === id)?.filter;
 
 beforeEach(() => {
