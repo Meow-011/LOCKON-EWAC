@@ -36,6 +36,7 @@ ROUTES = {
     "purge_data": "_handle_purge_data",
     "start_intrusion": "_handle_start_intrusion",
     "stop_intrusion": "_handle_stop_intrusion",
+    "list_sweep_targets": "_handle_list_sweep_targets",
     "start_smb_enum": "_handle_start_smb_enum",
     "start_web_exposure": "_handle_start_web_exposure",
     "stop_web_exposure": "_handle_stop_web_exposure",

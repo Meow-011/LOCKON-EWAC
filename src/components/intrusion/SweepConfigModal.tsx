@@ -1,6 +1,7 @@
 /**
- * Choosing how to sweep: QUICK, DEEP or STEALTH, and DEEP's optional credential
- * check. The choices are on the left; the right explains the selected mode.
+ * Choosing what and how to sweep: the networks (`SweepTargetPicker`), QUICK,
+ * DEEP or STEALTH, and DEEP's optional credential check. The choices are on the
+ * left; the right explains the selected mode.
  *
  * The panel is held inside the page: header and buttons stay put and each column
  * scrolls on its own. It used to grow with its text and was centred, so with DEEP
@@ -13,6 +14,8 @@ import {
   CRED_HTTP_PORTS, DEFAULT_CRED_PAIRS, DISCOVERY, MODE_DETAIL,
   estimatedTime, portCount, tcpPorts, udpPorts, type Port,
 } from './sweepModes';
+import { SweepTargetPicker } from './SweepTargetPicker';
+import type { SweepTarget } from '../../types/engine';
 
 export type ScanMode = 'QUICK' | 'DEEP' | 'STEALTH';
 
@@ -120,13 +123,21 @@ function ModeExplanation({ mode, checkDefaultCreds }: { mode: ScanMode; checkDef
 }
 
 export function SweepConfigModal({
-  open, subnets, activeSubnet, targetSubnet,
+  open, targets, targetsError, typedRanges, selected, onToggleTarget, onAddRange, onRemoveRange, onAutoDetect,
   scanMode, onScanMode, checkDefaultCreds, onCheckDefaultCreds, onClose, onStart,
 }: {
   open: boolean;
-  subnets: string[];
-  activeSubnet: string | null;
-  targetSubnet: string | null;
+  /** This machine's subnets as the engine listed them; null until it has answered. */
+  targets: SweepTarget[] | null;
+  targetsError: string | null;
+  /** Ranges typed in by hand (and a RE-SCAN's subnet when it is not local). */
+  typedRanges: string[];
+  /** What the sweep will cover, in list order: the first is swept as primary. */
+  selected: string[];
+  onToggleTarget: (cidr: string) => void;
+  onAddRange: (cidr: string) => void;
+  onRemoveRange: (cidr: string) => void;
+  onAutoDetect: () => void;
   scanMode: ScanMode;
   onScanMode: (mode: ScanMode) => void;
   /** DEEP only, off by default: try a short list of factory logins per host. */
@@ -168,23 +179,18 @@ export function SweepConfigModal({
             {/* Two columns from md up, each scrolling on its own; one column below. */}
             <div className="flex-1 min-h-0 overflow-y-auto md:overflow-hidden md:grid md:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
               <div className="p-5 md:overflow-y-auto md:border-r border-space-500/20">
-                <div className="mb-4 bg-space-950/30 px-3 py-2 rounded-lg border border-space-500/20">
-                  <div className="text-neon-400 font-mono text-sm flex items-center gap-2">
-                    <span className="text-[10px] text-gray-500 shrink-0">TARGET</span>
-                    <span className="w-2 h-2 rounded-full bg-risk-low animate-pulse shrink-0"></span>
-                    <span className="truncate">
-                      {subnets.length > 1
-                        ? `Auto-scanning ${subnets.length} subnets...`
-                        : activeSubnet || targetSubnet || 'Auto-detecting local subnet...'}
-                    </span>
-                  </div>
-                  {subnets.length > 1 && (
-                    <div className="flex flex-wrap gap-1.5 mt-2">
-                      {subnets.map(s => (
-                        <span key={s} className="text-[9px] font-mono text-gray-400 bg-space-800/80 border border-space-500/20 px-1.5 py-0.5 rounded">{s}</span>
-                      ))}
-                    </div>
-                  )}
+                <div className="mb-4">
+                  <Label>Networks to sweep</Label>
+                  <SweepTargetPicker
+                    targets={targets}
+                    targetsError={targetsError}
+                    typedRanges={typedRanges}
+                    selected={selected}
+                    onToggle={onToggleTarget}
+                    onAddRange={onAddRange}
+                    onRemoveRange={onRemoveRange}
+                    onAutoDetect={onAutoDetect}
+                  />
                 </div>
 
                 <Label>Sweep mode</Label>
@@ -247,11 +253,17 @@ export function SweepConfigModal({
                   stays short enough to show the credential box on a small window. */}
               <div className="mr-auto flex items-center gap-2 pl-1">
                 <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-gray-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                <span className="text-[10px] font-mono text-gray-500">ESTIMATED TIME {subnets.length > 1 ? `(${subnets.length} SUBNETS)` : ''}</span>
-                {/* Mono, not the tactical face: Rajdhani draws "~" as a dash. */}
-                <span data-testid="estimated-time" className={`text-[11px] font-mono ${ACCENT[scanMode].text}`}>
-                  {estimatedTime(scanMode, subnets.length)}
-                </span>
+                {selected.length === 0 ? (
+                  <span className="text-[10px] font-mono text-amber-300/90">Tick at least one network to sweep.</span>
+                ) : (
+                  <>
+                    <span className="text-[10px] font-mono text-gray-500">ESTIMATED TIME {selected.length > 1 ? `(${selected.length} SUBNETS)` : ''}</span>
+                    {/* Mono, not the tactical face: Rajdhani draws "~" as a dash. */}
+                    <span data-testid="estimated-time" className={`text-[11px] font-mono ${ACCENT[scanMode].text}`}>
+                      {estimatedTime(scanMode, selected.length)}
+                    </span>
+                  </>
+                )}
               </div>
               <button
                 onClick={onClose}
@@ -261,7 +273,8 @@ export function SweepConfigModal({
               </button>
               <button
                 onClick={onStart}
-                className="px-6 py-2 bg-neon-600 hover:bg-neon-500 text-white text-xs font-tactical tracking-wider rounded transition-colors"
+                disabled={selected.length === 0}
+                className="px-6 py-2 bg-neon-600 hover:bg-neon-500 disabled:bg-space-700 disabled:text-gray-500 disabled:cursor-not-allowed text-white text-xs font-tactical tracking-wider rounded transition-colors"
               >
                 START SWEEP
               </button>

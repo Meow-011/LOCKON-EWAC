@@ -105,12 +105,17 @@ export function HostList({
                 transition={{ duration: 0.2 }}
                 className={`glass-card p-5 relative overflow-hidden group border ${risk.border} ${risk.bg} transition-all duration-300`}
               >
-                {host.isGateway && (
+                {host.isSelf && (
+                  <div className="absolute top-0 right-0 bg-amber-500/10 px-3 py-1 text-[10px] font-tactical text-amber-300 border-b border-l border-amber-500/30 rounded-bl-lg">
+                    THIS MACHINE
+                  </div>
+                )}
+                {host.isGateway && !host.isSelf && (
                   <div className="absolute top-0 right-0 bg-neon-500/10 px-3 py-1 text-[10px] font-tactical text-neon-400 border-b border-l border-neon-500/30 rounded-bl-lg">
                     NETWORK GATEWAY
                   </div>
                 )}
-                {newDevices.includes(host.ip) && !host.isGateway && (
+                {newDevices.includes(host.ip) && !host.isGateway && !host.isSelf && (
                   <div className="absolute top-0 right-0 bg-neon-500/20 px-3 py-1 text-[10px] font-tactical text-neon-400 border-b border-l border-neon-500/50 rounded-bl-lg animate-pulse">
                     NEW TARGET
                   </div>
@@ -138,6 +143,11 @@ export function HostList({
                   RECON SUMMARY said "1 VULN" and the operator had to open the
                   drawer -- or the PDF -- to learn what it was.
                 */}
+                {host.isSelf && (
+                  <div data-testid="card-self" className="mb-3 text-xs font-mono text-amber-300/80 leading-snug">
+                    The computer running this sweep. Its ports are listed, but it is not assessed: it is not part of the network under audit.
+                  </div>
+                )}
                 {(() => {
                   const found = [...hostFindings(host)].sort(byConcern);
                   if (found.length === 0) return null;

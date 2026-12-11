@@ -19,6 +19,8 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { SweepConfigModal, type ScanMode } from '../../src/components/intrusion/SweepConfigModal';
+import { defaultSelection, orderedSelection, readTypedRange } from '../../src/components/intrusion/sweepTargets';
+import type { SweepTarget } from '../../src/types/engine';
 import {
   BASE_TCP, CRED_HTTP_PORTS, DEEP_EXTRA_TCP, DEEP_UDP, DEFAULT_CRED_PAIRS, HOST_WORKERS,
   SNMP_COMMUNITY_COUNT, STEALTH_HOST_GAP, STEALTH_PORT_GAP, STEALTH_TIMEOUT, TLS_PORTS,
@@ -76,18 +78,43 @@ describe('the explanation matches the engine', () => {
   });
 });
 
-function Harness({ initial = 'QUICK' as ScanMode, subnets = [] as string[] }) {
+const IN_USE: SweepTarget = {
+  cidr: '10.0.0.0/24', address: '10.0.0.7', adapter: 'Wireless LAN adapter Wi-Fi',
+  virtual: false, primary: true, narrowed_from: null,
+};
+const VMNET: SweepTarget = {
+  cidr: '192.168.203.0/24', address: '192.168.203.1', adapter: 'Ethernet adapter VMware Network Adapter VMnet8',
+  virtual: true, primary: false, narrowed_from: null,
+};
+const WIDE: SweepTarget = {
+  cidr: '172.16.0.0/22', address: '172.16.1.9', adapter: 'Ethernet adapter Ethernet 2',
+  virtual: false, primary: false, narrowed_from: '172.16.0.0/16',
+};
+
+/** The page's part, as IntrusionPage does it: `chosen` stays null until touched. */
+function Harness({ initial = 'QUICK' as ScanMode, targets = [IN_USE, VMNET] as SweepTarget[] | null,
+                   error = null as string | null, onStart = (_: string[]) => {} }) {
   const [mode, setMode] = useState<ScanMode>(initial);
   const [creds, setCreds] = useState(false);
+  const [chosen, setChosen] = useState<string[] | null>(null);
+  const [typed, setTyped] = useState<string[]>([]);
+  const selected = orderedSelection(targets ?? [], typed, chosen ?? defaultSelection(targets ?? []));
+  const current = () => chosen ?? defaultSelection(targets ?? []);
   return (
     <SweepConfigModal
-      open subnets={subnets} activeSubnet="10.0.0.0/24" targetSubnet={null}
+      open targets={targets} targetsError={error} typedRanges={typed} selected={selected}
+      onToggleTarget={c => setChosen(current().includes(c) ? current().filter(x => x !== c) : [...current(), c])}
+      onAddRange={c => { setTyped([...typed, c]); setChosen([...current(), c]); }}
+      onRemoveRange={c => { setTyped(typed.filter(x => x !== c)); setChosen(current().filter(x => x !== c)); }}
+      onAutoDetect={() => setChosen(null)}
       scanMode={mode} onScanMode={setMode}
       checkDefaultCreds={creds} onCheckDefaultCreds={setCreds}
-      onClose={() => {}} onStart={() => {}}
+      onClose={() => {}} onStart={() => onStart(selected)}
     />
   );
 }
+
+const box = (cidr: string) => screen.getByRole('checkbox', { name: `Sweep ${cidr}` }) as HTMLInputElement;
 
 const explanation = () => within(screen.getByTestId('mode-explanation'));
 
@@ -129,7 +156,7 @@ describe('the configurator', () => {
   });
 
   test('the estimate is written with a tilde, in a face that draws one', () => {
-    render(<Harness initial="DEEP" subnets={[]} />);
+    render(<Harness initial="DEEP" />);
     const time = screen.getByTestId('estimated-time');
     expect(time.textContent).toBe('~3–5 MIN');
     expect(time.className).toMatch(/font-mono/);
@@ -147,5 +174,92 @@ describe('the configurator', () => {
     expect(body.className).toMatch(/min-h-0/);
     expect(body.className).toMatch(/overflow-y-auto/);
     expect(within(footer as HTMLElement).getByRole('button', { name: 'START SWEEP' })).toBeTruthy();
+  });
+});
+
+/*
+  What the sweep covers. It covered every adapter's subnet without asking, so
+  the VMware and Hyper-V networks on the development laptop were swept, and the
+  laptop and its VMs reported, beside the Wi-Fi network being audited.
+*/
+describe('the networks to sweep', () => {
+  test('the network in use is ticked; a virtual one is offered unticked and says what it is', async () => {
+    let started: string[] = [];
+    render(<Harness targets={[IN_USE, VMNET]} onStart={s => { started = s; }} />);
+    expect(box('10.0.0.0/24').checked).toBe(true);
+    expect(box('192.168.203.0/24').checked).toBe(false);
+    const vm = box('192.168.203.0/24').closest('div')!.parentElement!;
+    expect(vm.textContent).toMatch(/VIRTUAL/);
+    expect(vm.textContent).toMatch(/VMnet8/);
+    expect(vm.textContent).toMatch(/not the one being audited/);
+    expect(box('10.0.0.0/24').closest('div')!.textContent).toMatch(/IN USE/);
+
+    await userEvent.click(screen.getByRole('button', { name: 'START SWEEP' }));
+    expect(started).toEqual(['10.0.0.0/24']);
+  });
+
+  test('ticking adds a network, in the order the list shows', async () => {
+    let started: string[] = [];
+    render(<Harness targets={[IN_USE, VMNET, WIDE]} onStart={s => { started = s; }} />);
+    await userEvent.click(box('172.16.0.0/22'));
+    await userEvent.click(screen.getByRole('button', { name: 'START SWEEP' }));
+    expect(started).toEqual(['10.0.0.0/24', '172.16.0.0/22']);
+    expect(screen.getByTestId('estimated-time')).toBeTruthy();
+    expect(screen.getByText(/\(2 SUBNETS\)/)).toBeTruthy();
+  });
+
+  test('a wide adapter says the sweep covers the 1,024 addresses around this machine', () => {
+    render(<Harness targets={[IN_USE, WIDE]} />);
+    expect(box('172.16.0.0/22').closest('div')!.textContent).toMatch(/on 172\.16\.0\.0\/16.*1,024 addresses/);
+  });
+
+  test('with nothing ticked START is disabled and the footer says why', async () => {
+    render(<Harness targets={[IN_USE]} />);
+    await userEvent.click(box('10.0.0.0/24'));
+    expect((screen.getByRole('button', { name: 'START SWEEP' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('Tick at least one network to sweep.')).toBeTruthy();
+    expect(screen.queryByTestId('estimated-time')).toBeNull();
+  });
+
+  test('a typed range is added ticked, as the network it names, and can be removed', async () => {
+    let started: string[] = [];
+    render(<Harness targets={[IN_USE]} onStart={s => { started = s; }} />);
+    await userEvent.type(screen.getByRole('textbox', { name: 'Add a range to sweep' }), '10.50.7.99/24{Enter}');
+    expect(box('10.50.7.0/24').checked).toBe(true);
+    expect(box('10.50.7.0/24').closest('div')!.parentElement!.textContent).toMatch(/TYPED/);
+    await userEvent.click(screen.getByRole('button', { name: 'START SWEEP' }));
+    expect(started).toEqual(['10.0.0.0/24', '10.50.7.0/24']);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Remove 10.50.7.0/24' }));
+    expect(screen.queryByRole('checkbox', { name: 'Sweep 10.50.7.0/24' })).toBeNull();
+  });
+
+  test('a range that cannot be swept is refused with the reason', async () => {
+    render(<Harness targets={[IN_USE]} />);
+    const input = screen.getByRole('textbox', { name: 'Add a range to sweep' });
+    await userEvent.type(input, '10.0.0.0/16{Enter}');
+    expect(screen.getByRole('alert').textContent).toMatch(/At most 1,024 addresses per range/);
+    await userEvent.clear(input);
+    await userEvent.type(input, '10.0.0.300/24{Enter}');
+    expect(screen.getByRole('alert').textContent).toMatch(/not an IPv4 range/);
+    expect(readTypedRange('10.1.2.3')).toEqual({ error: 'Give a range with its prefix, such as 10.20.30.0/24.' });
+    expect(readTypedRange('10.1.2.3/32')).toEqual({ error: 'A /31 or /32 has no host addresses to sweep.' });
+    expect(readTypedRange(' 10.1.2.3/23 ')).toEqual({ cidr: '10.1.2.0/23' });
+  });
+
+  test('while the list is read, and when it cannot be, the page says so and a range can still be typed', () => {
+    const { unmount } = render(<Harness targets={null} />);
+    expect(screen.getByTestId('sweep-targets').textContent).toMatch(/Reading this machine's networks/);
+    expect((screen.getByRole('button', { name: 'START SWEEP' }) as HTMLButtonElement).disabled).toBe(true);
+    unmount();
+    render(<Harness targets={[]} error="This machine's networks could not be read: OSError: x." />);
+    expect(screen.getByTestId('sweep-targets').textContent).toMatch(/could not be read.*Type a range below/);
+    expect(screen.getByRole('textbox', { name: 'Add a range to sweep' })).toBeTruthy();
+  });
+
+  test('without a default route, the first real adapter is ticked, never a virtual one', () => {
+    expect(defaultSelection([VMNET, { ...WIDE }])).toEqual(['172.16.0.0/22']);
+    expect(defaultSelection([VMNET])).toEqual([]);
+    expect(defaultSelection([{ ...VMNET, primary: true }, WIDE])).toEqual(['172.16.0.0/22']);
   });
 });

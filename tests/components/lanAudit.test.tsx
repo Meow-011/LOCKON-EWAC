@@ -92,6 +92,12 @@ beforeEach(() => {
     },
     targetSubnet: '10.0.0.0/24',
     subnets: [],
+    // As the engine lists them: the network in use and a VMware one.
+    sweepTargets: [
+      { cidr: '10.0.0.0/24', address: '10.0.0.7', adapter: 'Wireless LAN adapter Wi-Fi', virtual: false, primary: true, narrowed_from: null },
+      { cidr: '192.168.203.0/24', address: '192.168.203.1', adapter: 'Ethernet adapter VMware Network Adapter VMnet8', virtual: true, primary: false, narrowed_from: null },
+    ],
+    sweepTargetsError: null,
     sweepScopes: {},
     sweepAborted: false,
     currentSessionId: 'S-LAN',
@@ -693,16 +699,60 @@ describe('the scan history', () => {
     expect(sent.find(s => s.cmd === 'start_intrusion')!.args.subnets).toEqual(['192.168.1.0/24']);
   });
 
-  test('a sweep started normally names no subnet, so the engine sweeps every local one', async () => {
+  test('a sweep started normally covers the network in use, not this machine\'s virtual ones', async () => {
+    // It named no subnet, so the engine swept every adapter's: VMware's and
+    // Hyper-V's included, and their hosts were reported as the client's.
     renderPage(SESSIONS);
-    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
-    await screen.findByText('2 sessions recorded');
-    await userEvent.click(screen.getAllByRole('button', { name: /RE-SCAN/i })[0]);
-    await userEvent.click(await screen.findByRole('button', { name: /^CANCEL$/i }));
     await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+    expect(sent.some(s => s.cmd === 'list_sweep_targets')).toBe(true);
     await userEvent.click(await screen.findByRole('button', { name: /START SWEEP/i }));
     await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
-    expect(sent.find(s => s.cmd === 'start_intrusion')!.args.subnets).toBeUndefined();
+    expect(sent.find(s => s.cmd === 'start_intrusion')!.args.subnets).toEqual(['10.0.0.0/24']);
+  });
+
+  test('the engine\'s list reaches the configurator', async () => {
+    useIntrusionStore.setState({ sweepTargets: null });
+    renderPage(SESSIONS);
+    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+    expect(screen.getByTestId('sweep-targets').textContent).toMatch(/Reading this machine's networks/);
+    act(() => emit('sweep_targets', { targets: [
+      { cidr: '10.8.0.0/24', address: '10.8.0.5', adapter: 'Ethernet adapter Ethernet', virtual: false, primary: true, narrowed_from: null },
+    ] }));
+    expect((await screen.findByRole('checkbox', { name: 'Sweep 10.8.0.0/24' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  test('AUTO DETECT reads the networks again and ticks the one in use', async () => {
+    renderPage(SESSIONS);
+    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+    const inUse = await screen.findByRole('checkbox', { name: 'Sweep 10.0.0.0/24' }) as HTMLInputElement;
+    await userEvent.click(inUse);
+    expect(inUse.checked).toBe(false);
+    await userEvent.click(screen.getByRole('button', { name: 'AUTO DETECT' }));
+    expect(sent.filter(s => s.cmd === 'list_sweep_targets')).toHaveLength(2);
+    expect(screen.getByTestId('sweep-targets').textContent).toMatch(/Reading this machine's networks/);
+    expect((screen.getByRole('button', { name: 'AUTO DETECT' }) as HTMLButtonElement).disabled).toBe(true);
+    act(() => emit('sweep_targets', { targets: [
+      { cidr: '10.0.0.0/24', address: '10.0.0.7', adapter: 'Wireless LAN adapter Wi-Fi', virtual: false, primary: true, narrowed_from: null },
+    ] }));
+    expect((await screen.findByRole('checkbox', { name: 'Sweep 10.0.0.0/24' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  test('an engine that never lists the networks is reported, not waited on for good', async () => {
+    // An engine built before `list_sweep_targets` ignores it, and the picker
+    // read "Reading this machine's networks…" for as long as it was open.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      useIntrusionStore.setState({ sweepTargets: null });
+      renderPage(SESSIONS);
+      await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+      expect(screen.getByTestId('sweep-targets').textContent).toMatch(/Reading this machine's networks/);
+      act(() => { vi.advanceTimersByTime(8000); });
+      expect(screen.getByTestId('sweep-targets').textContent)
+        .toMatch(/did not list this machine's networks within 8 s.*Type a range below/);
+      expect(screen.getByRole('button', { name: 'AUTO DETECT' })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test('a session\'s start is the stored UTC instant in local time', async () => {
@@ -886,6 +936,20 @@ describe('what the rule set raised, on screen', () => {
     expect(card).toHaveLength(1);
     expect(card[0].textContent).toBe('MEDIUMSMB exposed on port 445');
     expect(card[0].textContent).not.toContain(SMB);
+  });
+
+  test('the computer that ran the sweep is named THIS MACHINE and raises nothing', async () => {
+    // A real hotspot sweep reported the auditor's own laptop, 135/139/445 and
+    // all, as a host of the network under audit.
+    useIntrusionStore.setState(s => ({
+      hosts: { ...s.hosts, [SMB]: { ...host(SMB, [[445, 'smb']]), isSelf: true } as any },
+    }));
+    renderPage();
+    const address = await screen.findByText(SMB);
+    const card = address.closest('.glass-card') as HTMLElement;
+    expect(within(card).getByText('THIS MACHINE')).toBeTruthy();
+    expect(within(card).getByTestId('card-self').textContent).toMatch(/not assessed/);
+    expect(screen.queryAllByTestId('card-finding')).toHaveLength(0);
   });
 
   test('the drawer lists each finding with why, and what to do', async () => {

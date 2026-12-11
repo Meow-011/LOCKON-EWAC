@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { safeSessionStorage } from './sessionPersist';
+import type { SweepTarget } from '../types/engine';
 
 export interface DiscoveredHost {
   ip: string;
@@ -20,6 +21,8 @@ export interface DiscoveredHost {
   }[];
   timestamp: number;
   isGateway: boolean;
+  /** The computer that ran the sweep; shown as THIS MACHINE and not assessed. */
+  isSelf?: boolean;
   ssl_cert?: any;
   snmp_communities?: any[];
   /**
@@ -182,6 +185,14 @@ interface IntrusionState {
   currentDefaultCredentialCheck: boolean;
   hosts: Record<string, DiscoveredHost>;
   subnets: string[];
+  /**
+   * The subnets this machine could sweep, as the engine last listed them
+   * (`list_sweep_targets`), for the Sweep Configurator to offer. Null until the
+   * first answer. Not persisted: adapters change between sessions.
+   */
+  sweepTargets: SweepTarget[] | null;
+  /** Why the list could not be read, when it could not. */
+  sweepTargetsError: string | null;
   newDevices: string[];
   /**
    * Hosts that responded in a previous sweep and no longer do. The engine has
@@ -240,6 +251,8 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
   currentDefaultCredentialCheck: false,
   hosts: {},
   subnets: [],
+  sweepTargets: null,
+  sweepTargetsError: null,
   newDevices: [],
   disappearedDevices: [],
   hasScanned: false,

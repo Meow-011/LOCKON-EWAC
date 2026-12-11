@@ -201,6 +201,7 @@ class IPCHandler(NetworkMixin, LanAuditMixin, HardwareMixin, SurveyMixin, GpsTra
             "purge_data": self._handle_purge_data,
             "start_intrusion": self._handle_start_intrusion,
             "stop_intrusion": self._handle_stop_intrusion,
+            "list_sweep_targets": self._handle_list_sweep_targets,
             "start_smb_enum": self._handle_start_smb_enum,
             "start_web_exposure": self._handle_start_web_exposure,
             "stop_web_exposure": self._handle_stop_web_exposure,

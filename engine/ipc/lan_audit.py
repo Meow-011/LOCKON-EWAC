@@ -67,6 +67,26 @@ class LanAuditMixin:
             narrowed_subnets=narrowed or None,
         )
 
+    def _handle_list_sweep_targets(self, data):
+        """
+        The subnets this machine could sweep, each with its adapter and whether
+        that adapter is virtual, so the operator chooses what a sweep covers
+        (`sweep_targets`). Off the command loop: `ipconfig /all` takes a moment.
+        """
+        import threading
+
+        def run():
+            try:
+                self.emit("sweep_targets", {"targets": self.lan.sweep_targets()})
+            except Exception as e:  # noqa: BLE001 -- said, so the page is not left waiting
+                logger.exception("list_sweep_targets failed")
+                self.emit("sweep_targets", {
+                    "targets": [],
+                    "error": f"This machine's networks could not be read: {type(e).__name__}: {e}",
+                })
+
+        threading.Thread(target=run, daemon=True, name="list-sweep-targets").start()
+
     def _intrusion_not_started(self, reason, tag):
         """
         The terminal event for a sweep that never began.

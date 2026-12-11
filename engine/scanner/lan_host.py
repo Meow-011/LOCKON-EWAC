@@ -193,6 +193,66 @@ def local_mac_from_ipconfig_all(text, ip):
     return None
 
 
+#: The host side of a hypervisor's or a VPN's adapter, by MAC prefix: VMware,
+#: Hyper-V (and WSL), VirtualBox, Parallels, and the 00-FF prefix TAP drivers use.
+_VIRTUAL_ADAPTER_MACS = ("00:50:56", "00:0c:29", "00:05:69", "00:1c:14", "00:15:5d",
+                         "08:00:27", "0a:00:27", "00:1c:42", "00:ff:")
+
+#: Words that name a virtual adapter in its connection name or its description.
+_VIRTUAL_ADAPTER_WORDS = re.compile(
+    r"virtual|vmware|virtualbox|hyper-v|vethernet|\bwsl\b|tap-windows|\btap\b|\btun\b|"
+    r"wintun|vpn|tunnel|loopback|docker|tailscale|zerotier", re.I)
+
+
+def parse_ipconfig_adapters(text):
+    """
+    Every IPv4 address `ipconfig /all` lists, with its adapter:
+    [{"address", "prefix", "adapter", "virtual"}].
+
+    `adapter` is the block's heading as Windows prints it, such as
+    "Ethernet adapter VMware Network Adapter VMnet8". `virtual` is whether the
+    adapter is the host side of a hypervisor or a VPN, which a sweep of the
+    network being audited has no business covering: VMware's VMnet adapters and
+    Hyper-V's vEthernet are this machine's own networks, and a sweep that
+    included them put this machine's VMs, and this machine, in the client's
+    report.
+
+    Read by shape, as `parse_ipconfig_ipv4` reads, because the labels are
+    translated. The MAC is the value shaped like one. The description is the
+    line just before it: Windows prints Description then Physical Address in
+    every language. Only the heading and the description are searched for
+    words, so a DNS suffix such as vpn.example.com does not make the office
+    network virtual.
+    """
+    found = []
+    for section in re.split(r'\r?\n(?=\S)', text or ""):
+        lines = section.splitlines()
+        if not lines:
+            continue
+        heading = lines[0].strip().rstrip(":").strip()
+        mac = None
+        description = ""
+        for i, line in enumerate(lines):
+            m = _IPCONFIG_MAC.search(line)
+            if m:
+                mac = m.group(1).replace('-', ':').lower()
+                if i > 0 and ":" in lines[i - 1]:
+                    description = lines[i - 1].split(":", 1)[1].strip()
+                break
+        if mac is None:
+            # A tunnel has no MAC; its Physical Address line is blank. Then the
+            # description is the second labelled line, after the DNS suffix.
+            labelled = [line.split(":", 1)[1].strip() for line in lines[1:] if ":" in line]
+            if len(labelled) > 1:
+                description = labelled[1]
+        virtual = bool(mac and mac.startswith(_VIRTUAL_ADAPTER_MACS)) or bool(
+            _VIRTUAL_ADAPTER_WORDS.search(f"{heading} {description}"))
+        for address, prefix in parse_ipconfig_ipv4(section):
+            found.append({"address": address, "prefix": prefix,
+                          "adapter": heading or None, "virtual": virtual})
+    return found
+
+
 def sweep_network(ip, prefix):
     """The CIDR a sweep covers for `ip` on a `/prefix` network, and the real
     network when that had to be narrowed (else None)."""
@@ -449,6 +509,49 @@ class HostIdentityMixin:
                 subnets.remove(primary)
             subnets.insert(0, primary)
         return subnets, narrowed
+
+    def sweep_targets(self):
+        """
+        The subnets this machine could sweep, for the operator to choose from.
+
+        A list of {"cidr", "address", "adapter", "virtual", "primary",
+        "narrowed_from"}, the default route's subnet first. Reads only.
+
+        A sweep used to cover every adapter's subnet without asking, so the
+        VMware and Hyper-V networks on the auditor's own laptop were swept, and
+        their hosts reported, beside the network being audited. The page now
+        asks for this list and sweeps what the operator ticks.
+        """
+        adapters = []
+        if platform.system().lower() == "windows":
+            result = subprocess.run([system_tool("ipconfig"), "/all"], capture_output=True,
+                                    text=True, encoding="utf-8", errors="replace", timeout=10,
+                                    creationflags=0x08000000)
+            adapters = parse_ipconfig_adapters(result.stdout)
+        else:
+            adapters = [{"address": ip, "prefix": prefix, "adapter": None, "virtual": False}
+                        for ip, prefix in self._ipconfig_networks()]
+
+        primary = self._default_route_subnet([(a["address"], a["prefix"]) for a in adapters])
+        targets = []
+        for a in adapters:
+            ip = a["address"]
+            if (ip.startswith('127.') or ip.startswith('169.254.') or _is_overlay(ip)
+                    or a["prefix"] > 30):
+                continue
+            subnet, real = sweep_network(ip, a["prefix"])
+            if any(t["cidr"] == subnet for t in targets):
+                continue
+            targets.append({
+                "cidr": subnet,
+                "address": ip,
+                "adapter": a["adapter"],
+                "virtual": a["virtual"],
+                "primary": subnet == primary,
+                "narrowed_from": real,
+            })
+        targets.sort(key=lambda t: not t["primary"])
+        return targets
 
     def probe_ttl(self, ip):
         """Probe TTL via a single ICMP ping to guess OS."""

@@ -7,7 +7,7 @@
  * vulnerability scan, SMB, TLS, traceroute, segmentation) lives in
  * `useInspections`.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useIntrusionStore, type DiscoveredHost } from '../stores/intrusionStore';
 import { useReportStore, type Report } from '../stores/reportStore';
 import { useEngineStore } from '../stores/engineStore';
@@ -24,12 +24,16 @@ import { SegmentationPanel, SegmentationStartButton } from '../components/intrus
 import { HostList } from '../components/intrusion/HostList';
 import { GoneDevices } from '../components/intrusion/GoneDevices';
 import { SweepConfigModal, type ScanMode } from '../components/intrusion/SweepConfigModal';
+import { defaultSelection, orderedSelection } from '../components/intrusion/sweepTargets';
 import { ArchiveNextSteps } from '../components/common/ArchiveNextSteps';
 import { HostDrawer } from '../components/intrusion/drawer/HostDrawer';
 import { ScanHistoryDrawer } from '../components/intrusion/ScanHistoryDrawer';
 import { PageToast, usePageToast } from '../components/intrusion/PageToast';
 import { useInspections } from '../components/intrusion/useInspections';
 import { useHostAssessment } from '../components/intrusion/hostAssessment';
+
+/** How long the configurator waits for the engine's list of this machine's networks. */
+const TARGETS_TIMEOUT_MS = 8000;
 
 export function IntrusionPage() {
   const isActive = useIntrusionStore(s => s.isActive);
@@ -67,13 +71,73 @@ export function IntrusionPage() {
   const selectedHost = selectedHostIp ? hosts[selectedHostIp] || null : null;
 
   const [showConfig, setShowConfig] = useState(false);
-  /**
-   * The one subnet a History RE-SCAN asked for, or null for the usual sweep of
-   * every local subnet. It was only shown: the start message carried no subnet,
-   * so the engine swept whatever was local and the page then filtered the
-   * result to the historical range and showed nothing.
-   */
-  const [rescanSubnet, setRescanSubnet] = useState<string | null>(null);
+  /*
+    What the sweep covers. The engine lists this machine's subnets
+    (`list_sweep_targets`) and the operator ticks them; ranges can be typed in.
+    A sweep used to cover every adapter's subnet without asking, which on a
+    laptop with VMware or WSL swept the auditor's own virtual networks into the
+    client's results. `chosen` is null until the operator changes anything, and
+    then the default (`defaultSelection`) applies: the network in use.
+
+    A History RE-SCAN ticks the one subnet it was asked for. That used to be a
+    separate path whose subnet was only shown: the start message carried none,
+    so the engine swept whatever was local and the page then filtered the
+    result to the historical range and showed nothing.
+  */
+  const sweepTargets = useIntrusionStore(s => s.sweepTargets);
+  const sweepTargetsError = useIntrusionStore(s => s.sweepTargetsError);
+  const [chosen, setChosen] = useState<string[] | null>(null);
+  const [typedRanges, setTypedRanges] = useState<string[]>([]);
+  const selected = orderedSelection(sweepTargets ?? [], typedRanges,
+                                    chosen ?? defaultSelection(sweepTargets ?? []));
+  /*
+    Asks the engine for this machine's networks, and says so when it does not
+    answer. An engine that predates the command never answers, and the picker
+    read "Reading this machine's networks…" for as long as it stayed open.
+  */
+  const targetsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (targetsTimer.current) clearTimeout(targetsTimer.current); }, []);
+  const requestSweepTargets = (fresh: boolean) => {
+    // Opening the configurator keeps the last list on screen while it is read
+    // again; AUTO DETECT clears it, so the read is visibly happening.
+    useIntrusionStore.setState(fresh ? { sweepTargets: null, sweepTargetsError: null } : { sweepTargetsError: null });
+    const fail = (why: string) => {
+      const s = useIntrusionStore.getState();
+      if (s.sweepTargets === null && s.sweepTargetsError === null) {
+        useIntrusionStore.setState({ sweepTargetsError: why });
+      }
+    };
+    if (targetsTimer.current) clearTimeout(targetsTimer.current);
+    targetsTimer.current = setTimeout(() => fail(
+      `The engine did not list this machine's networks within ${TARGETS_TIMEOUT_MS / 1000} s. `
+      + 'If it was built before this version, restart the app.'), TARGETS_TIMEOUT_MS);
+    engineIPC.send('list_sweep_targets').catch(err => fail(`The engine could not be asked for this machine's networks: ${err}.`));
+  };
+  const openConfigurator = () => {
+    requestSweepTargets(false);
+    setShowConfig(true);
+  };
+  /** AUTO DETECT: the networks read again, and the one in use ticked. */
+  const autoDetect = () => {
+    setChosen(null);
+    requestSweepTargets(true);
+  };
+  const toggleTarget = (cidr: string) => setChosen(prev => {
+    const current = prev ?? defaultSelection(useIntrusionStore.getState().sweepTargets ?? []);
+    return current.includes(cidr) ? current.filter(c => c !== cidr) : [...current, cidr];
+  });
+  const addRange = (cidr: string) => {
+    setTypedRanges(prev => (prev.includes(cidr) ? prev : [...prev, cidr]));
+    setChosen(prev => {
+      const current = prev ?? defaultSelection(useIntrusionStore.getState().sweepTargets ?? []);
+      return current.includes(cidr) ? current : [...current, cidr];
+    });
+  };
+  const removeRange = (cidr: string) => {
+    setTypedRanges(prev => prev.filter(c => c !== cidr));
+    setChosen(prev => (prev ?? defaultSelection(useIntrusionStore.getState().sweepTargets ?? []))
+      .filter(c => c !== cidr));
+  };
   const [scanMode, setScanMode] = useState<ScanMode>('QUICK');
   /** DEEP only, off by default: try a short list of factory logins per host. */
   const [checkDefaultCreds, setCheckDefaultCreds] = useState(false);
@@ -240,23 +304,25 @@ export function IntrusionPage() {
       useIntrusionStore.getState().markSweepAborted();
       showToast('Sweep stopped before it finished: the hosts listed are what it had reached.', 'info');
     } else {
-      setRescanSubnet(null);
-      setShowConfig(true);
+      openConfigurator();
     }
   };
 
   const executeSweep = async () => {
+    // What the operator ticked, and nothing else: the engine sweeps every
+    // adapter only when it is given no list, which this page never does now.
+    const subnetsToSweep = selected;
+    if (subnetsToSweep.length === 0) return;
     setShowConfig(false);
     insp.resetForNewSweep();
-    startIntrusion(rescanSubnet ?? undefined, scanMode, scanMode === 'DEEP' && checkDefaultCreds);
+    startIntrusion(subnetsToSweep[0], scanMode, scanMode === 'DEEP' && checkDefaultCreds);
 
     // Save new session to DB to satisfy foreign keys
     const currentSessionId = useIntrusionStore.getState().currentSessionId;
     if (currentSessionId) {
       try {
         const ssidContext = activeSsid ? ` [${activeSsid}]` : '';
-        const initialSubnet = rescanSubnet ? `${rescanSubnet}${ssidContext}` : (activeSubnet || targetSubnet) ? `${activeSubnet || targetSubnet}${ssidContext}` : `Auto-detecting...${ssidContext}`;
-        await createSession(currentSessionId, initialSubnet, scanMode,
+        await createSession(currentSessionId, `${subnetsToSweep[0]}${ssidContext}`, scanMode,
                             useEngineStore.getState().config.emulateHardware);
       } catch (err) {
         console.error('[DB] createSession error:', err);
@@ -267,7 +333,7 @@ export function IntrusionPage() {
       scan_mode: scanMode,
       session_id: currentSessionId,
       check_default_credentials: scanMode === 'DEEP' && checkDefaultCreds,
-      ...(rescanSubnet ? { subnets: [rescanSubnet] } : {}),
+      subnets: subnetsToSweep,
     })
       .catch(err => {
         console.error('[Intrusion] start failed:', err);
@@ -483,9 +549,14 @@ export function IntrusionPage() {
 
       <SweepConfigModal
         open={showConfig}
-        subnets={rescanSubnet ? [rescanSubnet] : subnets}
-        activeSubnet={rescanSubnet ?? activeSubnet}
-        targetSubnet={targetSubnet}
+        targets={sweepTargets}
+        targetsError={sweepTargetsError}
+        typedRanges={typedRanges}
+        selected={selected}
+        onToggleTarget={toggleTarget}
+        onAddRange={addRange}
+        onRemoveRange={removeRange}
+        onAutoDetect={autoDetect}
         scanMode={scanMode}
         onScanMode={setScanMode}
         checkDefaultCreds={checkDefaultCreds}
@@ -509,13 +580,16 @@ export function IntrusionPage() {
         sessions={sessions}
         onSessions={setSessions}
         onClose={() => setShowHistory(false)}
-        onNewSweep={() => { setRescanSubnet(null); setShowHistory(false); setShowConfig(true); }}
+        onNewSweep={() => { setShowHistory(false); openConfigurator(); }}
         onRescan={(subnet, mode) => {
           setActiveSubnet(subnet);
-          setRescanSubnet(subnet);
+          // Offered as a typed range when it is not one of this machine's now;
+          // `orderedSelection` shows it once either way.
+          setTypedRanges(prev => (prev.includes(subnet) ? prev : [...prev, subnet]));
+          setChosen([subnet]);
           setScanMode(mode);
           setShowHistory(false);
-          setShowConfig(true);
+          openConfigurator();
         }}
       />
 

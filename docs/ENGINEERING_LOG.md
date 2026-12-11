@@ -1287,6 +1287,58 @@ Archives saved by earlier versions can still hold a position labelled GPR. As
 before, it is recomputed from the sightings when the mission is opened, and the
 label still reads in the report.
 
+### Choosing what a sweep covers
+
+A LAN sweep covered every adapter's subnet without asking. The page sent
+`start_intrusion` with no subnet list, and the engine swept everything
+`ipconfig` reported. On the development laptop that was the Wi-Fi network plus
+VMware's VMnet1 and VMnet8 and two Hyper-V vEthernet networks (WSL and the
+Default Switch). The seven real sweeps in the database show it: every one of
+them lists 192.168.203.1, 192.168.31.1, 172.25.208.1 and 172.28.192.1, which
+are this laptop's own addresses on those adapters, and 43 host rows read
+"Virtual Machine". In an audit, that puts the auditor's machine and VMs in the
+client's report.
+
+- **The engine lists, the operator ticks.** `list_sweep_targets` answers with
+  each subnet, the adapter it is on as `ipconfig /all` names it, whether it
+  carries the default route, and whether the adapter is virtual. The Sweep
+  Configurator shows the list under NETWORKS TO SWEEP. The network in use is
+  ticked. Other adapters are offered unticked, and a virtual one is marked
+  VIRTUAL and says it is this machine's own network. The page now always sends
+  the ticked list, and the first is swept as primary.
+- **Virtual is read by shape, in any language.** An adapter is virtual when its
+  MAC has a hypervisor's or a TAP driver's prefix, or when its heading or
+  description names VMware, Hyper-V, vEthernet, WSL, TAP/TUN, a VPN, a tunnel,
+  Docker, Tailscale or ZeroTier. The description is the line before the MAC,
+  because Windows prints them in that order in every language. Only the heading
+  and the description are searched, so a DNS suffix such as vpn.example.com
+  does not make the office network virtual.
+- **A range can be typed in**, at most a /22 (1,024 addresses), as one sweep
+  covers. A range holding none of this machine's addresses, such as a server
+  VLAN behind a router, used to be pre-filtered against this machine's ARP
+  table, which can never hold it: QUICK probed .1 and .254 and the range was
+  reported as swept. Now every address in it is probed directly, in every mode,
+  and the scope says so. There is still no ping or ARP discovery past a router,
+  so a host with none of the probed ports open does not appear.
+- A History RE-SCAN ticks the one subnet it was asked for, offered as a typed
+  range when it is not one of this machine's now.
+- **AUTO DETECT** reads this machine's networks again and ticks the one in use.
+  When the engine does not answer within 8 s the picker says so; an engine
+  built before `list_sweep_targets` ignored it, and the picker read "Reading
+  this machine's networks…" for as long as it was open.
+- **The computer running the sweep is THIS MACHINE.** A real sweep of a phone
+  hotspot found two hosts: the phone, and the laptop running the sweep, whose
+  135, 139 and 445 were reported as findings about the network. The engine now
+  marks a host whose address is one of this machine's own (`isSelf`); it is
+  listed with its ports, labelled THIS MACHINE, and `assessHost` raises nothing
+  for it, so it is in no count, archive figure or report finding.
+
+Checked against this laptop's own `ipconfig /all`: the Wi-Fi network came
+first and ticked, and VMnet1, VMnet8 and both vEthernet networks were marked
+virtual. A sweep of a phone hotspot from the development build, its range
+typed in because that build's engine predated `list_sweep_targets`, swept that
+range alone and found no virtual-adapter address, where every earlier sweep of
+that network had four. The list itself has been seen only in jsdom.
 ### v2.0.6: an access point with no encryption reading was not saved
 
 A 23-minute survey on 2026-12-11 archived 2,501 access points, but its mission
@@ -1338,7 +1390,8 @@ The new test failed with the same `NOT NULL constraint failed` before the fix.
   model is the estimator's own inverse.
 - **The LAN sweep probes what answers ARP**, capped at 1,024 addresses per
   subnet. When the ARP table cannot be read, DEEP probes the whole range and
-  QUICK a fallback sample. What was probed is reported per subnet.
+  QUICK a fallback sample. A typed range off this machine's segment is probed
+  whole, with no ping discovery. What was probed is reported per subnet.
 - **A host given up on keeps its socket until its probe returns.** A thread
   cannot be killed in Python, so an additional subnet that the sweep stopped
   waiting for finishes the host it is on before it stops. Nothing it finds is

@@ -76,6 +76,15 @@ _WHOLE_RANGE_STOPPED = ("so the pre-filter was not used: the whole range was to 
                         "directly, but the sweep stopped first.")
 
 
+#: A typed range holding none of this machine's addresses (`_range_is_off_link`).
+_OFF_LINK_CAVEAT = (
+    "This range does not include any address of this machine, so the ARP pre-filter "
+    "could say nothing about it and every address was probed directly on the ports "
+    "listed. There is no ping or ARP discovery past a router: a host with none of "
+    "those ports open, or behind a firewall that drops the probes, does not appear.")
+_OFF_LINK_DISCOVERY = "direct probe of every address (the range is not on this machine's segment)"
+
+
 def _sweep_range(cidr):
     """
     `IPy.IP(cidr)` for a range a sweep may cover, else ValueError.
@@ -442,6 +451,9 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 # printer at .254 a gateway, missed a router at .138, and
                 # reached the report as "[NETWORK GATEWAY]".
                 "isGateway": ip in self._gateways,
+                # The computer running the sweep. Shown as THIS MACHINE and left
+                # out of the assessment: it is the auditor's, not the client's.
+                "isSelf": self._is_this_machine(ip),
             }
 
             # Advisories that follow from the Windows version rather than from a
@@ -734,7 +746,10 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                   "A host that is powered on but silent, firewalled against "
                   "ARP, or simply slow will be absent from these results — "
                   "absence here is not evidence that nothing is there.")
-        if arp_error and len(scan_ips) >= len(ip_list):
+        off_link = len(scan_ips) >= len(ip_list) and self._range_is_off_link(ip_list)
+        if off_link:
+            caveat = _OFF_LINK_CAVEAT
+        elif arp_error and len(scan_ips) >= len(ip_list):
             # DEEP falls back to the whole range when ARP found nothing, so the
             # failed read cost nothing here, and saying "fallback sample, re-run
             # in DEEP" described a full sweep as unsurveyed.
@@ -776,7 +791,8 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             # Whether factory logins were tried, so the report can say an empty
             # credential column means "not checked" rather than "none found".
             "default_credentials_checked": bool(self._sweep_credentials_allowed),
-            "discovery": ("ARP cache after a UDP ping sweep"
+            "discovery": (_OFF_LINK_DISCOVERY if off_link
+                          else "ARP cache after a UDP ping sweep"
                           if scan_mode != "DEEP" or len(scan_ips) != len(ip_list)
                           else "full range (DEEP ignores the ARP pre-filter)"),
             "interface_network": self._interface_network(target_cidr),
@@ -1232,7 +1248,11 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             # unprobed address of an additional subnet as "asked, stayed silent".
             never_swept = max(0, len(ip_list) - len(probed))
             arp_error = getattr(self, "arp_read_error", None)
-            if arp_error and len(probed) >= len(ip_list):
+            off_link = len(probed) >= len(ip_list) and self._range_is_off_link(ip_list)
+            if off_link:
+                caveat = f"Additional subnet. {_OFF_LINK_CAVEAT}"
+                never_swept = 0
+            elif arp_error and len(probed) >= len(ip_list):
                 caveat = (f"Additional subnet. The ARP table could not be read ({arp_error}), "
                           f"{_WHOLE_RANGE_PROBED}")
             elif arp_error:
@@ -1257,7 +1277,8 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 "udp_sweep": None,
                 "scan_mode": scan_mode,
                 "default_credentials_checked": bool(self._sweep_credentials_allowed),
-                "discovery": ("ARP cache from the primary subnet's sweep"
+                "discovery": (_OFF_LINK_DISCOVERY if off_link
+                              else "ARP cache from the primary subnet's sweep"
                               if scan_mode != "DEEP" or len(probed) != len(ip_list)
                               else "full range (DEEP ignores the ARP pre-filter)"),
                 "interface_network": self._interface_network(target_cidr),
