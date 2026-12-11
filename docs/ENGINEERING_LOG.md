@@ -1287,6 +1287,21 @@ Archives saved by earlier versions can still hold a position labelled GPR. As
 before, it is recomputed from the sightings when the mission is opened, and the
 label still reads in the report.
 
+### v2.0.6: an access point with no encryption reading was not saved
+
+A 23-minute survey on 2026-12-11 archived 2,501 access points, but its mission
+held only 2,479. The other 22 were all from one vendor, all hidden networks.
+Their WLAN API rows carried no security reading, so the engine sent
+`encryption: null`. `access_points.encryption` is `NOT NULL` (migration 001),
+the insert failed, and `logAccessPoint` stopped there: no mission row and no
+signal reading. They were on the map and in the archive, and nowhere in the
+database. The error went to the console.
+
+`logAccessPoint` now writes `UNKNOWN`, the column's own default, when no
+encryption is reported, and `UNKNOWN` never replaces a reading an earlier
+sighting had. The mission row keeps NULL, which already meant "not reported".
+The new test failed with the same `NOT NULL constraint failed` before the fix.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

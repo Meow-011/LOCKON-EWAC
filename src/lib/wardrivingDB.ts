@@ -122,7 +122,11 @@ export async function logAccessPoint(
       is_simulated, rogue_verdict, rogue_score, rogue_indicators,
       radio_type, connected_stations, channel_utilization_pct, first_seen, last_seen
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, datetime('now'), datetime('now'))
+    -- encryption is NOT NULL here (migration 001), and a WLAN API row can carry
+    -- no security reading. A NULL failed the insert and, with it, the mission
+    -- row and the signal reading below: a 23-minute survey lost 22 access
+    -- points that way. 'UNKNOWN' is the column's own default for "not reported".
+    VALUES ($1, $2, $3, COALESCE(NULLIF($4, ''), 'UNKNOWN'), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, datetime('now'), datetime('now'))
     ON CONFLICT(bssid) DO UPDATE SET
       last_seen = datetime('now'),
       ssid = CASE WHEN excluded.ssid IS NOT NULL THEN excluded.ssid ELSE access_points.ssid END,
@@ -135,7 +139,8 @@ export async function logAccessPoint(
       -- reading with no cipher was never corrected by the WLAN API's, and an
       -- AP that moved from OPEN to WPA2 stayed OPEN. (What one mission saw is
       -- kept apart in mission_access_points; this row is the latest reading.)
-      encryption = CASE WHEN excluded.encryption IS NOT NULL AND excluded.encryption <> ''
+      -- 'UNKNOWN' is the stand-in above for no reading, so it never replaces one.
+      encryption = CASE WHEN excluded.encryption NOT IN ('', 'UNKNOWN')
                         THEN excluded.encryption ELSE access_points.encryption END,
       cipher = CASE WHEN excluded.cipher IS NOT NULL THEN excluded.cipher ELSE access_points.cipher END,
       auth_type = CASE WHEN excluded.auth_type IS NOT NULL THEN excluded.auth_type ELSE access_points.auth_type END,
