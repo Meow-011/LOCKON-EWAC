@@ -19,7 +19,7 @@
  * The whole process set, because the application is not one process. Tauri's
  * window hosts WebView2, which runs its own browser, GPU and renderer processes
  * under `msedgewebview2.exe`, and the Python sidecar is a separate
- * `ewac-engine.exe` holding scipy, numpy and scikit-learn resident. Reading the
+ * `ewac-engine.exe`. Reading the
  * working set of `lockon-ewac.exe` alone reports roughly a tenth of the truth.
  *
  * **By descent from this app's own process, never by process name.** The first

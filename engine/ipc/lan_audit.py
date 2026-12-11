@@ -213,8 +213,7 @@ class LanAuditMixin:
             # certificate structures from a remote host, so a malformed
             # issuer/subject RDN is enough to raise — and then
             # `deep_ssl_scan_completed` never fires and the panel waits
-            # indefinitely with no error anywhere. Compare `_handle_run_gpr`,
-            # which was already guarded; this is the same shape.
+            # indefinitely with no error anywhere.
             try:
                 from scanner.ssl_check import deep_ssl_scan
                 result = deep_ssl_scan(target_ip, port)

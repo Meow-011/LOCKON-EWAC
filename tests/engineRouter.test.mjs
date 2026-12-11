@@ -1027,7 +1027,7 @@ test('the returned cleanup detaches every handler', () => {
 const ROUTED_EVENTS = [
   'ap_found', 'aps_batch', 'audit_profiles', 'capabilities', 'capabilities_error', 'cve_info',
   'data_purged', 'deep_ssl_scan_completed', 'disconnected', 'engine_error', 'error', 'forget_network_completed',
-  'gpr_error', 'gpr_result', 'gps_error', 'gps_update', 'interfaces_list',
+  'gps_error', 'gps_update', 'interfaces_list',
   'intrusion_complete', 'intrusion_diff', 'intrusion_error', 'intrusion_host_found',
   'intrusion_progress', 'intrusion_scope', 'intrusion_subnets_found',
   'join_network_completed', 'join_network_error', 'join_network_progress', 'net_context',

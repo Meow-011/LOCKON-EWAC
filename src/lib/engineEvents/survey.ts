@@ -1,6 +1,6 @@
 /**
- * The wardriving survey: access points, GPS fixes, the GPR heatmap, the WPS
- * scan, and the events that end a survey -- an error, a stop, a simulation.
+ * The wardriving survey: access points, GPS fixes, the WPS scan, and the
+ * events that end a survey -- an error, a stop, a simulation.
  *
  * Registered by `registerEngineHandlers` in `src/lib/engineRouter.ts`, which
  * documents the contract every handler here keeps.
@@ -195,48 +195,6 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     }
   });
 
-  let gprBatchCount = 0;
-  let gprBatchTimer: ReturnType<typeof setTimeout> | null = null;
-  const unsubGprResult = engineIPC.on('gpr_result', (msg: EngineMessage) => {
-    const data = msg.data as {
-      bssid: string; lat: number; lon: number; confidence: number; peak_rssi: number;
-      error_radius_m?: number; nearest_measurement_m?: number; notes?: string[];
-    };
-
-    /*
-      Reported, not saved over the access point's position.
-
-      This wrote the GPR peak into access_points, and reopening the mission
-      then kept it in preference to the likelihood grid ("the most accurate
-      estimate the tool can produce"). It is not: GPR smooths the measured
-      signal field and returns its peak, which lies on or near the route
-      driven, by construction -- "where the signal was strongest", not where
-      the transmitter is. Saving it replaced a position that could sit off the
-      road, with its radius and mirror candidate, by one that cannot.
-    */
-    console.info(`[GPR] ${data.bssid}: signal peak ${data.peak_rssi} dBm at ${data.lat.toFixed(5)}, ${data.lon.toFixed(5)}`
-      + (typeof data.error_radius_m === 'number' ? ` (+/-${Math.round(data.error_radius_m)} m)` : ''));
-    // The archive button sends up to twenty at once: one line for the batch,
-    // not a toast per access point.
-    gprBatchCount += 1;
-    if (gprBatchTimer) clearTimeout(gprBatchTimer);
-    gprBatchTimer = setTimeout(() => {
-      showEngineToast(
-        `GPR: signal peak found for ${gprBatchCount} access point(s). These are where the signal was strongest along the route, `
-        + 'not transmitter positions, so the position estimates are unchanged.',
-        'info');
-      gprBatchCount = 0;
-      gprBatchTimer = null;
-    }, 1500);
-  });
-
-  const unsubGprError = engineIPC.on('gpr_error', (msg: EngineMessage) => {
-    const data = msg.data as { bssid?: string; message: string };
-    window.dispatchEvent(new CustomEvent('lockon:toast', {
-      detail: { message: `GPR ERROR: ${data.message}`, type: 'error' }
-    }));
-  });
-
   /**
    * WPS scan results, persisted as measurements.
    *
@@ -379,8 +337,6 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     unsubAP();
     unsubAPBatch();
     unsubGPS();
-    unsubGprResult();
-    unsubGprError();
     unsubWpsScanComplete();
     unsubWpsError();
     unsubScanError();

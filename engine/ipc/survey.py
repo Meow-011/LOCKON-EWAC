@@ -1,6 +1,6 @@
 """
 The wardriving survey: starting and stopping it, the Wi-Fi loop and what it
-publishes (with the evil-twin verdicts), the GPR heatmap, and the WPS check.
+publishes (with the evil-twin verdicts), and the WPS check.
 
 Part of `IPCHandler` (`ipc/handler.py`), split out by subject: the dispatch
 table there routes to these methods by name.
@@ -374,70 +374,6 @@ class SurveyMixin:
             self.emit("error", {"message": f"Rogue AP analysis failed: {e}"})
 
         self.emit("aps_batch", {"aps": results, "total": len(results)})
-
-    def _handle_run_gpr(self, data):
-        """
-        Receives raw RSSI measurements from the frontend and runs GPR analysis.
-        data format:
-        {
-            "bssid": "00:11:...",
-            "measurements": [{"lat": 13.1, "lon": 100.1, "rssi": -55}, ...],
-            "grid_resolution": 100
-        }
-        """
-        bssid = data.get("bssid")
-        measurements = data.get("measurements", [])
-        # The search is O(n^2) in this number: the default is 10,000 cells and
-        # the ceiling is 160,000. 10,000 would have been a hundred million.
-        grid_res = self._bounded_int(data.get("grid_resolution"), 100, 10, 400)
-
-        if not bssid or not measurements or not isinstance(measurements, list):
-            self.emit("gpr_error", {"message": "Missing BSSID or measurements"})
-            return
-
-        def run():
-            from scanner.gpr_engine import calculate_gpr_location
-            try:
-                self.emit("diagnostic_log", {"message": f"[GPR] Initiating matrix for {bssid} with {len(measurements)} points..."})
-                result = calculate_gpr_location(measurements, grid_resolution=grid_res)
-                if result:
-                    self.emit("gpr_result", {"bssid": bssid, **result})
-                    self.emit("diagnostic_log", {"message": f"[GPR] Analysis complete for {bssid}. Peak RSSI: {result['peak_rssi']:.1f}"})
-                else:
-                    self.emit("gpr_error", {"bssid": bssid, "message": "GPR analysis failed or insufficient data"})
-            except Exception as e:
-                self.emit("gpr_error", {"bssid": bssid, "message": str(e)})
-
-        self._gpr_jobs().put(run)
-
-    _gpr_jobs_lock = threading.Lock()
-
-    def _gpr_jobs(self):
-        """
-        The queue of GPR fits, worked through one at a time by a single thread.
-
-        Each request had a thread of its own, and the UI asks for up to twenty
-        APs at once: twenty fits, each cubic in its readings and using every
-        core numpy has, fighting each other and the survey loops for the CPU.
-        One after another they finish sooner in total, and the survey keeps
-        its share of the machine.
-        """
-        with self._gpr_jobs_lock:
-            jobs = getattr(self, "_gpr_queue", None)
-            if jobs is None:
-                import queue
-                jobs = self._gpr_queue = queue.Queue()
-
-                def work():
-                    while True:
-                        job = jobs.get()
-                        try:
-                            job()  # reports its own errors
-                        except Exception:
-                            logger.exception("GPR job failed")
-
-                threading.Thread(target=work, daemon=True, name="gpr").start()
-            return jobs
 
     def _handle_scan_wps(self, data):
         """Scan nearby beacons for WPS Information Elements."""

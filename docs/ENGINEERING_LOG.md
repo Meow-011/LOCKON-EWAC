@@ -1243,6 +1243,50 @@ The same field test ran on an engine sidecar built three days earlier
 (`2.0.0 · v1.0.0-34-g26a6528-dirty`), which its report recorded. `tauri dev`
 does not rebuild the sidecar. Rebuilt from v2.0.5.
 
+### GPR removed, and the engine with it shrinks to a quarter
+
+The question was whether rewriting the engine in Rust would make it faster.
+Measured first:
+
+- The engine is ready about a second after it starts.
+- A Wi-Fi scan cycle is about three seconds, which is how long Windows and the
+  adapter take to sweep the channels.
+- A LAN sweep is socket timeouts and replies.
+- GPS sends one fix a second.
+
+None of that is the language. What the measurement did turn up was size: of the
+engine's 151 MB, 104 MB was scipy, numpy and scikit-learn, and the only code
+that imported them was the GPR module behind DEEP GPR ANALYSIS.
+
+That button no longer did anything anyone could use. GPR's peak lies on the
+driven path by construction, so it had already stopped being saved over the
+position estimate, and its result was a toast saying the estimates were
+unchanged. Removed:
+
+- the button, the GPR module and the listeners for its two events;
+- the `run_gpr` command, which is now answered as an unknown command;
+- the reader of raw sightings that only the button used;
+- scikit-learn, numpy and scipy, and joblib, threadpoolctl, narwhals and
+  cloudpickle, which came in with them, from the requirements, the lock, the
+  PyInstaller spec, the build stamp and THIRD-PARTY-NOTICES.
+
+Measured on the build from a fresh venv installed from the new lock:
+
+| | v2.0.5 | after |
+|---|---|---|
+| Engine onedir | 151 MB, 681 files | 36 MB, 148 files |
+| Ready after start (warm) | 0.9–1.3 s | 0.8–1.0 s |
+| Working set when idle | ~101 MB | ~97 MB |
+
+Start-up and memory barely moved, because the three were only imported when GPR
+ran. The gain is the download and the disk. The installer's own size will be
+known when the release workflow builds it. The libraries were about 37 MB
+compressed, out of 82 MB.
+
+Archives saved by earlier versions can still hold a position labelled GPR. As
+before, it is recomputed from the sightings when the mission is opened, and the
+label still reads in the report.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

@@ -43,7 +43,7 @@ NOISY_LOGGERS = (
     "paramiko", "paramiko.transport",
     "scapy", "scapy.runtime", "scapy.loading",
     "urllib3", "urllib3.connectionpool",
-    "matplotlib", "PIL", "sklearn", "asyncio",
+    "asyncio",
 )
 
 

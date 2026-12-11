@@ -41,7 +41,7 @@ stamp now, and Settings shows it, because of that.
 npx tsc --noEmit                   # must be 0
 npm test                           # 27 suites
 npm run test:components            # 29 files, against the real components
-python engine/tests/run_all.py     # 38 files
+python engine/tests/run_all.py     # 37 files
 npm run build
 ```
 
@@ -114,11 +114,6 @@ is only the version, then re-run with `--write-baseline`.
 in the working directory first; the System32 path is not. Every tool the engine
 runs goes through it, and the engine's children inherit
 `NoDefaultCurrentDirectoryInExePath`.
-
-**Do not let "sub-metre" language back into the GPR docs.** GPR is a signal
-field smoother. Its peak lies on or near the driven path by construction — it
-cannot place a transmitter off that path, and it was once measured at 225 m
-error while reporting 69% confidence.
 
 ## Changing the localization maths
 

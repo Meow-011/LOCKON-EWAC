@@ -59,7 +59,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
 8. **Persistence & Post-Processing (`wardrivingDB.ts`)**:
    - Every AP observation is logged as a `scan_log` (bssid, rssi, lat, lon, mission_id) for future replay.
    - GPS trail points are logged as `gps_log` entries for route reconstruction.
-   - **Gaussian Process Regression (GPR) Smoothing (Post-Processing)**: On archive load the history cap rises to **100 sightings** per AP, selected for spatial and signal diversity rather than raw strength. The operator can then run GPR, which fits a smooth surface through the measured RSSI and returns its peak. It is a de-noised "where was the signal strongest" — **not** a transmitter fix, because the fitted surface only exists over the path that was driven and its maximum lies on or near that path. It reports an error radius in metres, and is shown as a note: it never replaces the position estimate (it used to be saved over it). See `docs/AP_LOCATION_METHODS.md` for the measurements behind this.
+   - **Archive load**: the history cap rises to **100 sightings** per AP, selected for spatial and signal diversity rather than raw strength, and the position is estimated again over them. See `docs/AP_LOCATION_METHODS.md` for the measurements behind the estimators.
 ---
 
 > **Everything above is what the software does.** What *you* do decides more

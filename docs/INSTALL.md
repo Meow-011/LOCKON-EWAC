@@ -122,12 +122,14 @@ Where it goes, at peak:
 | Process | MB |
 |---|---|
 | `msedgewebview2.exe` (several, the interface) | 1,451 |
-| `ewac-engine.exe` (Python, scipy + numpy + scikit-learn) | 141 |
+| `ewac-engine.exe` (Python) | 141 |
 | `lockon-ewac.exe` (the Tauri shell) | 39 |
 
-The engine sat at exactly 141 MB in every phase of every run. It loads its
-scientific stack at start-up and does not grow with the size of the survey; the
-interface does.
+The engine sat at exactly 141 MB in every phase of every run, and does not grow
+with the size of the survey; the interface does. That run predates v2.0.6, which
+removed scipy, numpy and scikit-learn with GPR. Those were only loaded when GPR
+ran, so memory barely moved: started on its own, the engine settles at about
+100 MB working set before the removal and 97 MB after.
 
 **It is not CPU-bound.** The highest sustained figure was **1.13 cores** during
 launch and **0.3–0.7 cores** during the PDF export, on a 16-core machine — so
@@ -185,18 +187,12 @@ machine, three runs each: onefile reached its `ready` event in a median of
 operator sees as "Engine: OFFLINE" after opening the app, and they are paid
 again every single time.
 
-The trade is disk, and the figure had drifted: this said 162 MB expanded, which
-was true when it was written. Measured again today the engine's onedir output is
-**205 MB**, the whole installation is **270 MB**, and the v2.0.0 installer that
-carries it is **78.1 MiB** (81,897,949 bytes) — the compression the paragraph
-relies on is still doing its work.
-
-Disk is not the resource you are short of while sitting in a car waiting for a
-scan to start. About 27 MB of that 205 MB is not even reachable: PyInstaller's
-scikit-learn hook pulls in `matplotlib` (13.9 MB) and `PIL` (12.8 MB) as optional
-plotting dependencies, the spec excludes only Tcl/Tk, and the engine imports neither —
-`import sklearn` and `import sklearn.gaussian_process` both leave them out of
-`sys.modules`. They cost download and disk and never memory.
+The trade is disk. The engine's onedir output was **205 MB** at v2.0.0 and
+**151 MB** at v2.0.5, three quarters of it scipy, numpy and scikit-learn, which
+only GPR used. v2.0.6 removed GPR and them with it: the output is now **36 MB**
+(148 files, down from 681). Disk is not the resource you are short of while
+sitting in a car waiting for a scan to start, but a smaller download is still a
+smaller download.
 
 This is why `_internal\` exists beside the executable, and why the two must stay
 siblings.
@@ -243,8 +239,8 @@ npm run tauri dev
   `npm run test:db` uses `node:sqlite`, which needs no flag only from 22.13.
   `package.json` states the range under `engines`.
 - Rust & Cargo, stable (release builds pin the version in `release.yml`)
-- Python 3.12 or later (CI and releases use 3.13). The lock file is the floor:
-  it pins numpy 2.5.5 and scipy 1.18.1, which require Python 3.12.
+- Python 3.12 or later (CI and releases use 3.13). The lock file was generated
+  with Python 3.12.
 - (Optional) USB GPS Receiver (NMEA 0183)
 - (Optional) [Npcap](https://npcap.com/) — passive LAN discovery, VLAN detection and the WPS scan
 - (Optional) Monitor-mode Wi-Fi adapter — the WPS scan only

@@ -275,7 +275,7 @@ export async function logAccessPoint(
 }
 
 /**
- * Persist a refined location (e.g. the GPR post-processing result).
+ * Persist a refined location.
  *
  * This used to UPDATE latitude/longitude on access_points, which had no such
  * columns, so SQLite rejected every write and the .catch(console.error) around
@@ -324,8 +324,8 @@ export async function saveApLocation(
 
   /*
     An UPDATE that matched nothing is a silent loss, and this is the most
-    expensive thing in the app to lose: a GPR fix is minutes of computation the
-    operator asked for explicitly.
+    expensive thing in the app to lose: a refined position can be minutes of
+    computation.
 
     The match is now case-insensitive, as `recordWpsMeasurements` already was.
     The two disagreed — this one required an exact match — so a caller holding a
@@ -576,20 +576,4 @@ export async function getMissionData(missionId: string, locationMethod: 'bayesia
   const gpsPath = gpsRows.map((r: any) => [r.longitude, r.latitude] as [number, number]);
 
   return { aps, gpsPath };
-}
-
-export async function getMissionRawLogs(missionId: string): Promise<{bssid: string, rssi: number, lat: number, lon: number}[]> {
-  const db = await getDb();
-  const logs = await db.select<{bssid: string, rssi: number, latitude: number, longitude: number}[]>(`
-    SELECT bssid, rssi, latitude, longitude 
-    FROM scan_logs 
-    WHERE mission_id = $1 AND latitude IS NOT NULL AND longitude IS NOT NULL
-  `, [missionId]);
-  
-  return logs.map(l => ({
-    bssid: l.bssid,
-    rssi: l.rssi,
-    lat: l.latitude,
-    lon: l.longitude
-  }));
 }
