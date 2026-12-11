@@ -414,6 +414,31 @@ class DiscoveryMixin:
             logger.debug("ARP cache read failed: %s", e)
         return arp_cache
 
+    def _range_is_off_link(self, ip_list):
+        """
+        Whether none of this machine's own addresses is in `ip_list`.
+
+        Then the range was typed in rather than read from an adapter, and is
+        usually reached through a router, where this machine's ARP table can say
+        nothing about it.
+        """
+        if not hasattr(self, '_local_ips_cache'):
+            self._local_ips_cache = self._get_all_local_ips()
+        local = self._local_ips_cache
+        return bool(ip_list) and not any(ip in local for ip in ip_list)
+
+    def _is_this_machine(self, ip):
+        """
+        Whether `ip` is one of this machine's own addresses.
+
+        A sweep of the subnet in use finds the computer running it, and its
+        Windows ports (135, 139, 445) were reported as findings about the
+        network being audited.
+        """
+        if not hasattr(self, '_local_ips_cache'):
+            self._local_ips_cache = self._get_all_local_ips()
+        return ip in self._local_ips_cache
+
     def _filter_alive_ips(self, ip_list, scan_mode="QUICK"):
         """Pre-filter: Only scan IPs confirmed alive via ARP cache or known local IPs."""
         if not hasattr(self, '_local_ips_cache'):
@@ -436,6 +461,13 @@ class DiscoveryMixin:
         # machine. The scope caveat's advice to re-run in DEEP, "which ignores
         # the pre-filter", was then false: DEEP probed only this machine too.
         found_by_arp = any(ip in arp_cache and ip not in local for ip in ip_list)
+        if not found_by_arp and self._range_is_off_link(ip_list):
+            # A range the operator typed that this machine has no address in,
+            # such as a server VLAN behind a router. ARP only ever sees the
+            # segment this machine is on, so the pre-filter has nothing to offer
+            # here, and the QUICK fallback probed just .1 and .254 of it. Every
+            # address is probed directly, in every mode.
+            return list(ip_list)
         if not found_by_arp and scan_mode == "DEEP":
             alive_ips = ip_list  # Deep scan forces full range
         elif not found_by_arp:

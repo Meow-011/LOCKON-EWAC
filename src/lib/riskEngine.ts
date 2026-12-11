@@ -495,6 +495,12 @@ export interface HostInput {
    */
   ssl_cert?: Record<string, any> | null;
   simulated?: boolean;
+  /**
+   * The computer that ran the sweep (the engine's `isSelf`). Not assessed: it
+   * is the auditor's machine, not part of the network under audit, and a real
+   * sweep reported a laptop's own 135/139/445 as findings about the client.
+   */
+  isSelf?: boolean;
 }
 
 export interface DefaultCredential {
@@ -540,6 +546,7 @@ const CVE_SEVERITY_SCORE: Record<string, number> = {
 };
 
 export function assessHost(host: HostInput): Finding[] {
+  if (host.isSelf === true) return [];
   const findings: Finding[] = [];
   const simulated = !!host.simulated;
   const label = host.hostname ? `${host.hostname} (${host.ip})` : host.ip;

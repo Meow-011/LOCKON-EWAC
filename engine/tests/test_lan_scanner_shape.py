@@ -200,7 +200,7 @@ def test_every_name_the_scanner_is_reached_by_is_still_on_it():
         "_RUN_SESSIONS_KEPT", "_build_snmp_get", "_default_route_subnet", "_devices_in",
         "_emit_run", "_emit_scan_diff", "_end_failed_run", "_finished_scope",
         "_swept_networks", "_failure_fields", "_give_up_secondaries", "_note_failed",
-        "_probe_host", "_secondary_goes_on", "_secondary_last_word",
+        "_probe_host", "_range_is_off_link", "_is_this_machine", "_secondary_goes_on", "_secondary_last_word",
         "_emit_terminal", "_filter_alive_ips", "_get_all_local_ips", "_intel_runs",
         "_get_local_mac_for_ip", "_interface_network", "_ipconfig_networks",
         "_lookup_vendor", "_note_reached", "_note_sweep", "_stopped_scope", "_with_narrowing",
@@ -212,7 +212,7 @@ def test_every_name_the_scanner_is_reached_by_is_still_on_it():
         "credential_check_enabled", "determine_os", "discover_subnets", "get_all_subnets",
         "get_local_ip", "get_mac_and_vendor", "get_subnet", "probe_ttl",
         "run_scan", "scan_host", "scan_port", "start", "start_advanced_intel",
-        "stop", "stop_advanced_intel", "ttl_to_os_hint",
+        "stop", "stop_advanced_intel", "sweep_targets", "ttl_to_os_hint",
     }
     have = {n for n in dir(LANScanner) if not n.startswith("__")}
     assert have == expected, (sorted(expected - have), sorted(have - expected))

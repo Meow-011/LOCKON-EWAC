@@ -684,6 +684,16 @@ test('an empty archive raises nothing and does not throw', () => {
   assert.deepEqual(assessReport(report({ type: 'INTRUSION' })), []);
 });
 
+test('the machine that ran a sweep stays out of its archive\'s findings', () => {
+  const smb = { open_ports: [{ port: 445, service: 'SMB' }] };
+  const findings = assessReport(report({
+    type: 'INTRUSION',
+    rawData: { hosts: [{ ip: '10.0.0.37', ...smb, isSelf: true }, { ip: '10.0.0.45', ...smb }] },
+  }));
+  assert.ok(findings.length > 0);
+  assert.ok(findings.every(f => f.subject_id !== '10.0.0.37'), JSON.stringify(findings.map(f => f.subject_id)));
+});
+
 test('a per-AP simulated flag is enough on its own', () => {
   const findings = assessReport(report({
     rawData: { accessPoints: [{ bssid: 'AA:BB:CC:DD:EE:FF', encryption: 'OPEN', simulated: true }] },

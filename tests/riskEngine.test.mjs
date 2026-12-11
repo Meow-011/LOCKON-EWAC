@@ -445,6 +445,14 @@ test('an empty host produces no findings at all', () => {
   assert.deepEqual(assessHost(host({ open_ports: [] })), []);
 });
 
+test('the computer that ran the sweep is not assessed, whatever it has open', () => {
+  // It is the auditor's machine, not the client's: a real sweep reported a
+  // laptop's own SMB as a finding about the network under audit.
+  const smb = { open_ports: [{ port: 445, service: 'SMB' }] };
+  assert.ok(assessHost(host(smb)).length > 0);
+  assert.deepEqual(assessHost(host({ ...smb, isSelf: true })), []);
+});
+
 test('an accepted factory login is the one finding scored at the ceiling', () => {
   const f = one(assessHost(host({
     default_creds: [{ username: 'admin', password: 'admin', port: 22, service: 'SSH' }],

@@ -170,6 +170,7 @@ export function toHostInput(host: any, reportSimulated: boolean): HostInput {
     snmp_communities: Array.isArray(host?.snmp_communities) ? host.snmp_communities : [],
     ssl_cert: host?.ssl_cert && typeof host.ssl_cert === 'object' && !Array.isArray(host.ssl_cert) ? host.ssl_cert : undefined,
     simulated: !!host?.simulated || reportSimulated,
+    isSelf: host?.isSelf === true,
   };
 }
 

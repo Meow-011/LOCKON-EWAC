@@ -14,7 +14,7 @@ import { useIntrusionStore } from '../../stores/intrusionStore';
 import { useAuditResultsStore } from '../../stores/auditResultsStore';
 import { probedWholeRange } from '../sweepScope';
 import { ipInCidr } from '../cidr';
-import type { EngineMessage } from '../../types/engine';
+import type { EngineMessage, SweepTarget } from '../../types/engine';
 import type { RouterContext } from './context';
 
 /**
@@ -488,7 +488,23 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
     if (data.fatal !== false) useIntrusionStore.getState().stopIntrusion();
   });
 
+  /**
+   * What this machine could sweep, for the Sweep Configurator. Not part of a
+   * sweep, so not filtered by session.
+   */
+  const unsubSweepTargets = engineIPC.on('sweep_targets', (msg: EngineMessage) => {
+    const data = msg.data as { targets?: unknown; error?: unknown };
+    const targets = Array.isArray(data.targets)
+      ? (data.targets as SweepTarget[]).filter(t => t && typeof t.cidr === 'string')
+      : [];
+    useIntrusionStore.setState({
+      sweepTargets: targets,
+      sweepTargetsError: typeof data.error === 'string' ? data.error : null,
+    });
+  });
+
   return () => {
+    unsubSweepTargets();
     unsubIntrusionProgress();
     unsubIntrusionSubnets();
     unsubIntrusionScope();

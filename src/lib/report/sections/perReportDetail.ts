@@ -213,6 +213,7 @@ ${KEY_MANAGEMENT_SHORT[keyManagementOf(ap)]}`),
               notes.push(`[${vulnPorts.reduce((acc: number, p: any) => acc + p.cves.length, 0)} CVE MATCHES]`);
             }
             if (h.isGateway) notes.push('[NETWORK GATEWAY]');
+            if (h.isSelf) notes.push('[THIS MACHINE: ran the sweep, not assessed]');
 
             // Severity from the rule set, not from string-matching this note text.
             const worst = worstFor(h.ip);

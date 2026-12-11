@@ -26,6 +26,7 @@ export type EngineCommand =
   // LAN audit
   | 'start_intrusion'
   | 'stop_intrusion'
+  | 'list_sweep_targets'
   | 'start_smb_enum'
   | 'start_vuln_scan'
   | 'start_web_exposure'
@@ -216,6 +217,25 @@ export interface NetContext {
   gateway_is_ap: boolean | null;
   note: string;
   error?: string;
+}
+
+/**
+ * A subnet this machine could sweep (`sweep_targets` event), with the adapter
+ * it is on. `virtual` marks the host side of a hypervisor or VPN (VMware,
+ * Hyper-V, WSL, a TUN/TAP driver): this machine's own networks, not the one
+ * being audited, so the Sweep Configurator leaves them unticked.
+ */
+export interface SweepTarget {
+  cidr: string;
+  /** This machine's address on it. */
+  address: string;
+  /** The adapter's heading as `ipconfig` prints it, e.g. "Wireless LAN adapter Wi-Fi". */
+  adapter: string | null;
+  virtual: boolean;
+  /** Carries the default route: the network this machine is using. */
+  primary: boolean;
+  /** The adapter's real network when it is wider than one sweep covers. */
+  narrowed_from: string | null;
 }
 
 /** Provenance and age of the CVE data (`cve_info` / `cve_update_complete`). */

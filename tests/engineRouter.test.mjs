@@ -1033,7 +1033,7 @@ const ROUTED_EVENTS = [
   'join_network_completed', 'join_network_error', 'join_network_progress', 'net_context',
   'pong', 'ready', 'reconnect_failed', 'reconnected', 'reconnecting', 'saved_profile_status',
   'scan_error', 'scan_stopped', 'simulation_started', 'smb_enum_completed', 'spawn_failed',
-  'ssl_scan_error', 'status', 'traceroute_completed', 'vlan_scan_completed', 'vuln_scan_completed',
+  'ssl_scan_error', 'status', 'sweep_targets', 'traceroute_completed', 'vlan_scan_completed', 'vuln_scan_completed',
   'web_exposure_completed', 'web_exposure_error', 'web_exposure_finding', 'web_exposure_started',
   'wps_error', 'wps_scan_complete',
 ];

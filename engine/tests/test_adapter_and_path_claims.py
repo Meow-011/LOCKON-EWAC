@@ -253,7 +253,7 @@ def test_a_configured_route_names_no_gateway():
     assert _gateways_from(ROUTE_ONLY_PERSISTENT) == set()
 
 
-def _swept_host(ip, gateways):
+def _swept_host(ip, gateways, local_ips=()):
     """scan_host on one address with the network stubbed; returns the emitted record."""
     from scanner.lan import LANScanner
     emitted = []
@@ -265,6 +265,7 @@ def _swept_host(ip, gateways):
 
     s = LANScanner(_IPC())
     s._gateways = frozenset(gateways)
+    s._local_ips_cache = set(local_ips)
     s.scan_port = lambda ip_, port, out, lock, timeout=None: (
         out.append({"port": port, "banner": ""}) if port == 80 else None)
     s.get_mac_and_vendor = lambda ip_: ("00:11:22:33:44:55", None)
@@ -287,6 +288,13 @@ def test_the_gateway_flag_comes_from_the_route_not_the_last_octet():
 
 def test_with_no_route_read_nothing_is_called_a_gateway():
     assert _swept_host("10.0.0.1", set())["isGateway"] is False
+
+
+def test_the_machine_running_the_sweep_is_marked_as_itself():
+    # Found on a real hotspot sweep: the laptop's own 135/139/445 were reported
+    # as a host of the network being audited, with no sign it was the auditor's.
+    assert _swept_host("10.0.0.37", set(), {"10.0.0.37"})["isSelf"] is True
+    assert _swept_host("10.0.0.38", set(), {"10.0.0.37"})["isSelf"] is False
 
 
 # ── 3. Two adapters are not one path ───────────────────────────────────────
