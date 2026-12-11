@@ -1206,7 +1206,7 @@ The panel was checked on screen in headless Edge in both states: with two
 archives to combine with, and with none. The SAVED label on the button was
 checked only in tests.
 
-### A survey that outlives a reload key and the idle timer
+### v2.0.6: a survey that outlives a reload key and the idle timer
 
 A field test of v2.0.5 lost a survey five minutes in: the laptop lid closed,
 Windows went into Modern Standby at 10:22:13 and came out at 10:26:06, and
@@ -1243,7 +1243,7 @@ The same field test ran on an engine sidecar built three days earlier
 (`2.0.0 · v1.0.0-34-g26a6528-dirty`), which its report recorded. `tauri dev`
 does not rebuild the sidecar. Rebuilt from v2.0.5.
 
-### GPR removed, and the engine with it shrinks to a quarter
+### v2.0.6: GPR removed, and the engine with it shrinks to a quarter
 
 The question was whether rewriting the engine in Rust would make it faster.
 Measured first:
