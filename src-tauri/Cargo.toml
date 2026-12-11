@@ -48,6 +48,9 @@ tauri-plugin-single-instance = "2.5.0"
 #    running `tracert`, for instance — are never covered by it at all. A job
 #    object with KILL_ON_JOB_CLOSE is what makes the whole tree die with the
 #    app however the app died.
+#
+# And one it cannot do at all without it: **keep the computer awake** while a
+# survey or sweep is collecting (src/keep_awake.rs), with a power request.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
     "Win32_Foundation",
@@ -55,6 +58,7 @@ windows = { version = "0.61", features = [
     # SECURITY_ATTRIBUTES pointer.
     "Win32_Security",
     "Win32_System_JobObjects",
+    "Win32_System_Power",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
