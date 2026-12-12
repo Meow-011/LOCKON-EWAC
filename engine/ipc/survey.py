@@ -28,6 +28,8 @@ class SurveyMixin:
             # Returning silently here made the Start button look broken whenever
             # a scan thread had died but self.scanning was still True.
             self.emit("scan_error", {"message": "A scan is already running. Stop it before starting another."})
+            logger.warning("Survey: start refused, a scan is already running (mission %s)",
+                           getattr(self, "_survey_mission_id", None))
             return
 
         # A new run is a new baseline.
@@ -96,6 +98,13 @@ class SurveyMixin:
                 logger.info("GPS: %s", gps_message)
 
         self.emit("scan_started", {"mission_id": mission_id, "mode": "simulator" if use_simulator else "hardware"})
+        # The engine log is the only record of when and why a survey stopped:
+        # the start, the stop and an aborted loop are each written to it.
+        self._survey_mission_id = mission_id
+        self._no_iface_logged = False
+        logger.info("Survey started: mission %s, %s, interface %s, interval %.1fs",
+                    mission_id, "simulator" if use_simulator else "hardware",
+                    interface_name or "default", self.scan_interval)
 
         # Start background loop threads, each bound to this run.
         #
@@ -147,6 +156,9 @@ class SurveyMixin:
             total = len(self.wifi.get_discovered_aps())
 
         self.emit("scan_stopped", {"total_aps": total, "simulated": was_simulating})
+        logger.info("Survey stopped by stop_scan: mission %s, %d access points%s",
+                    getattr(self, "_survey_mission_id", None), total,
+                    " (simulated)" if was_simulating else "")
         self.simulator = None
         self.sim_tracker = None
 
@@ -161,10 +173,15 @@ class SurveyMixin:
             self._wifi_loop_inner(run, stop)
         except Exception as e:
             if not self._run_live(run):
+                logger.debug("Wi-Fi loop of a finished run raised", exc_info=True)
                 return  # a finished run's loop must not end the current one
             self.scanning = False
+            total = len(self.wifi.get_discovered_aps())
+            logger.exception("Survey aborted: Wi-Fi scan loop stopped on an exception "
+                             "(mission %s, %d access points)",
+                             getattr(self, "_survey_mission_id", None), total)
             self.emit("scan_error", {"message": f"Wi-Fi scan loop stopped: {e}"})
-            self.emit("scan_stopped", {"total_aps": len(self.wifi.get_discovered_aps()), "aborted": True})
+            self.emit("scan_stopped", {"total_aps": total, "aborted": True})
 
     def _wifi_loop_inner(self, run=None, stop=None):
         notifier = None
@@ -185,6 +202,8 @@ class SurveyMixin:
                     "recoverable": True,
                     "adapter_fallback": True,
                 })
+                logger.warning("Survey: adapter %s not found, scanning with %s instead",
+                               missing, self.wifi.iface.name())
             self.wifi.start()
             notifier = self._open_scan_notifier()
         try:
@@ -256,8 +275,13 @@ class SurveyMixin:
             # Hardware Mode
             if not self.wifi.has_interface():
                 self.emit("error", {"message": "No Wi-Fi interface found. Enable simulator."})
+                # Emitted every cycle; logged once until an interface is back.
+                if not getattr(self, "_no_iface_logged", False):
+                    self._no_iface_logged = True
+                    logger.warning("Survey: no Wi-Fi interface found; retrying every 5 s")
                 self._run_wait(stop, 5)
                 continue
+            self._no_iface_logged = False
 
             # The interval is the gap between scan requests -- what the probe
             # traffic costs, as Settings says -- not a sleep before every read.
@@ -307,12 +331,15 @@ class SurveyMixin:
                         ),
                         "recoverable": True,
                     })
+                    logger.warning("Survey: the wireless interface returned no scan results: %s",
+                                   wifi_error)
             elif getattr(self, "_wifi_error_reported", None):
                 self._wifi_error_reported = None
                 self.emit("scan_error", {
                     "message": "The wireless interface is returning scan results again.",
                     "recovered": True,
                 })
+                logger.info("Survey: the wireless interface is returning scan results again")
 
             if self._run_live(run) and results:
                 self._publish_aps(results, lat, lon, simulated=False)

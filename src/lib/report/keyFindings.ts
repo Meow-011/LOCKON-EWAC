@@ -38,7 +38,8 @@ const BESPOKE: { category: string; line: (findings: Finding[]) => string | null 
     category: 'wps',
     line: fs => {
       const n = fs.filter(f => atLeast(f, 'HIGH')).length;
-      return n > 0 ? `${n} access point(s) advertise WPS without effective lockout, which yields the passphrase regardless of its strength.` : null;
+      // Only WPS 1.0 (or no stated version) reaches HIGH since rule set 9.
+      return n > 0 ? `${n} access point(s) advertise WPS 1.0 or no later version and were not locked when heard. WPS 1.0 has no mandated PIN lockout, and a recovered PIN yields the passphrase regardless of its strength.` : null;
     },
   },
   {
