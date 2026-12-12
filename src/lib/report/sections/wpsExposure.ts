@@ -53,7 +53,7 @@ export function renderWpsExposure(layout: PdfLayout, data: ReportData): void {
         wpsY = callout(
           wpsY,
           'WPS WAS NOT ASSESSED IN THIS EXPORT',
-          ascii(`No WPS scan result is present for any of the ${allAps.length} access point(s) in this archive, so this report states nothing about WPS either way. WPS presence is read from the beacon information element by a dedicated scan that is separate from the survey, and it needs a monitor-mode adapter. Absence of a result here is absence of a measurement, not evidence that WPS is disabled. Run a WPS scan and re-export before treating this area as assessed.`),
+          ascii(`No WPS reading is present for any of the ${allAps.length} access point(s) in this archive, so this report states nothing about WPS either way. The survey reads WPS from each access point's beacon elements on every scan from v2.0.7; this archive was recorded before that, or by a scan path that does not return beacon elements. Absence of a result here is absence of a measurement, not evidence that WPS is disabled. Survey the area again with a current build before treating it as assessed.`),
           [254, 252, 232], [234, 179, 8], [161, 98, 7]
         );
       } else if (wpsEntries.length === 0) {
@@ -62,9 +62,9 @@ export function renderWpsExposure(layout: PdfLayout, data: ReportData): void {
         wpsY = callout(
           wpsY,
           'NO WPS-ENABLED ACCESS POINT WAS OBSERVED',
-          ascii(`${measuredAps.length} access point(s) had their beacon parsed by a WPS scan and none advertised WPS.` +
+          ascii(`${measuredAps.length} access point(s) had their beacon elements read for WPS and none advertised it.` +
             (unmeasuredCount > 0
-              ? ` The other ${unmeasuredCount} access point(s) in this archive were not covered by a WPS scan and nothing here applies to them.`
+              ? ` The other ${unmeasuredCount} access point(s) in this archive have no WPS reading and nothing here applies to them.`
               : '') +
             ' An access point with WPS enabled but not advertised, or one whose beacon was not captured cleanly, would not appear here. This is an observation, not a guarantee.'),
           [240, 253, 244], [16, 185, 129], [13, 148, 136]
@@ -81,7 +81,7 @@ export function renderWpsExposure(layout: PdfLayout, data: ReportData): void {
         // denominator is the difference between a list and a claim about a
         // population.
         wpsY = paragraph(
-          ascii(`Only access points with a positive WPS observation appear above. Of the ${allAps.length} access point(s) in this archive, ${measuredAps.length} were covered by a WPS scan` +
+          ascii(`Only access points with a positive WPS observation appear above. Of the ${allAps.length} access point(s) in this archive, ${measuredAps.length} had their beacon elements read for WPS` +
             (unmeasuredCount > 0
               ? `, and the remaining ${unmeasuredCount} were not — those are unmeasured, not WPS-free.`
               : '.')),

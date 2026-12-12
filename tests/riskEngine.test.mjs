@@ -45,6 +45,8 @@ import {
   assessSegmentation,
   segmentationFindingRating,
   dedupeFindings,
+  encryptionRuleKey,
+  severityForEncryption,
 } from '../.test-build/riskEngine.mjs';
 
 const ap = (over = {}) => ({ bssid: 'AA:BB:CC:DD:EE:FF', ...over });
@@ -1413,4 +1415,55 @@ test('a login over plain HTTP and a missing HTTPS redirect are scored, not unass
   ]);
   assert.deepEqual(f.map(x => x.severity), ['HIGH', 'LOW']);
   assert.ok(f.every(x => !x.title.startsWith('Unassessed')));
+});
+
+// ── Rule set 8: the cipher and key management, not the family alone ─────────
+
+const encFinding = (over) => assessAccessPoint(ap(over)).find(f => f.category === 'encryption');
+
+test('rule set 8: a WPA2 network still accepting TKIP is its own MEDIUM finding', () => {
+  // 548 such access points in one real survey raised nothing as plain WPA2.
+  const f = encFinding({ encryption: 'WPA2', auth_type: 'WPA2-Personal', cipher: 'CCMP+TKIP' });
+  assert.equal(f.risk_score, 55);
+  assert.equal(f.severity, 'MEDIUM');
+  assert.equal(f.confidence, 'CONFIRMED');
+  assert.match(f.title, /Legacy TKIP/);
+  assert.equal(f.fingerprint.endsWith('|WPA2TKIP'), true, f.fingerprint);
+  // WPA1 offered beside WPA2 is the same weakness, whatever the cipher list says.
+  assert.equal(encryptionRuleKey('WPA2', 'WPA/WPA2-Personal', 'CCMP'), 'WPA2TKIP');
+});
+
+test('rule set 8: WPA2 with TKIP alone is scored as WPA1/TKIP', () => {
+  const f = encFinding({ encryption: 'WPA2', auth_type: 'WPA2-Personal', cipher: 'TKIP' });
+  assert.equal(f.risk_score, 72);
+  assert.equal(f.severity, 'HIGH');
+});
+
+test('rule set 8: WPA3 transition mode is scored as its WPA2 side, and raises nothing', () => {
+  assert.equal(encryptionRuleKey('WPA3', 'WPA3-Personal (WPA2 transition)', 'CCMP'), 'WPA3TRANSITION');
+  assert.equal(encFinding({ encryption: 'WPA3', auth_type: 'WPA3-Personal (WPA2 transition)', cipher: 'CCMP' }), undefined);
+  assert.equal(severityForEncryption('WPA3', 'WPA3-Personal (WPA2 transition)', 'CCMP'), 'INFO');
+  assert.equal(describeMethodology().rules.encryption.WPA3TRANSITION.score, 10);
+});
+
+test('rule set 8: Enhanced Open is LOW, not unassessed and not WPA2', () => {
+  const f = encFinding({ encryption: 'OWE', auth_type: 'OWE', cipher: 'CCMP' });
+  assert.equal(f.risk_score, 30);
+  assert.equal(f.severity, 'LOW');
+  assert.match(f.rationale, /anyone in radio range can join/);
+  // An older engine left the family empty and said OWE only in auth_type.
+  assert.equal(encryptionRuleKey(undefined, 'OWE', 'CCMP'), 'OWE');
+  // An archive from before OWE had a family stored another source's WPA2 beside it.
+  assert.equal(encryptionRuleKey('WPA2', 'OWE', 'CCMP'), 'OWE');
+});
+
+test('rule set 8: without cipher and key management the family decides, as before', () => {
+  // Older archives and the fallback scan carry neither; nothing about them moves.
+  for (const enc of ['OPEN', 'WEP', 'WPA', 'WPA2', 'WPA3']) {
+    assert.equal(encryptionRuleKey(enc), enc);
+  }
+  const plain = encFinding({ encryption: 'OPEN' });
+  assert.equal(plain.fingerprint, encFinding({ encryption: 'OPEN', auth_type: 'Open', cipher: 'None' }).fingerprint);
+  assert.equal(encFinding({ encryption: 'WPA2', auth_type: 'WPA2-Personal', cipher: 'CCMP' }), undefined);
+  assert.equal(METHODOLOGY_VERSION, 8);
 });

@@ -34,13 +34,6 @@ export function TopBar() {
   // on every page; the live screen did not, so a simulated survey looked
   // exactly like a real one while it ran.
   const simulationOn = useEngineStore(s => s.config.emulateHardware);
-  // Why the WPS scan cannot run on this adapter, when its driver has said so.
-  const wpsBlocked = useEngineStore(s => {
-    const wps = s.capabilities?.features?.wps_scan;
-    return wps && wps.ready === false
-      ? (wps.blocked_by ?? 'The WPS scan is unavailable on this hardware. Settings > Hardware Readiness says why.')
-      : null;
-  });
   const missionSimulated = !!activeMission?.is_simulated;
   const securityDetail = useEngineStore(s => s.securityDetail);
   const elapsedSeconds = useMissionStore(s => s.elapsedSeconds);
@@ -65,7 +58,6 @@ export function TopBar() {
   // Archive button feedback, held in React state rather than written into the
   // DOM, and cleared on unmount.
   const [archiveState, setArchiveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
-  const [wpsScanning, setWpsScanning] = useState(false);
   // The end-of-mission panel: open while this holds what it summarises.
   const [endDebrief, setEndDebrief] = useState<MissionDebrief | null>(null);
   // What was just saved, and the panel that says what to do with it.
@@ -139,48 +131,8 @@ export function TopBar() {
             <span className="text-sm text-neon-400 font-tech tracking-wider font-medium tabular-nums">
               {formatTime(elapsedSeconds)}
             </span>
-            {/*
-              WPS measurement. `scan_wps` has been implemented in the engine and
-              present in the EngineCommand union all along with nothing ever
-              sending it, which is why `wps_enabled` was never populated and the
-              report described a beacon parse that never ran.
-
-              It needs monitor mode: the engine reports the scan inconclusive
-              rather than empty when no beacon arrives, and nothing is written in
-              that case.
-            */}
-            <button
-              onClick={() => {
-                if (wpsScanning) {
-                  // `stop_wps` was implemented and never sent, so a 12-second
-                  // sniff could only be waited out.
-                  engineIPC.send('stop_wps').catch(console.error);
-                  setWpsScanning(false);
-                  return;
-                }
-                const { config } = useEngineStore.getState();
-                setWpsScanning(true);
-                engineIPC.send('scan_wps', {
-                  interface: config.interfaceName,
-                  duration: 12,
-                }).catch(err => {
-                  console.error(err);
-                  setWpsScanning(false);
-                });
-                // The engine's terminal event clears this; the timer is a
-                // fallback so the button cannot stick on if that never arrives.
-                window.setTimeout(() => setWpsScanning(false), 20000);
-              }}
-              // Not offered when the adapter's driver has said it cannot enter
-              // monitor mode: that scan could only come back empty. Still a stop
-              // button while one is running.
-              disabled={!!wpsBlocked && !wpsScanning}
-              title={wpsBlocked
-                ?? "Read WPS from beacon information elements. Requires a monitor-mode adapter; without one the scan reports inconclusive rather than 'no WPS found'."}
-              className="text-xs px-2.5 py-1 rounded bg-space-800 text-gray-300 hover:bg-space-700 border border-space-500/30 transition-colors uppercase font-tactical disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {wpsScanning ? 'WPS… STOP' : 'Scan WPS'}
-            </button>
+            {/* No WPS button: WPS is read from each access point's beacon elements on
+                every scan (`wps_measured`), which needs no monitor mode. */}
             {scanning ? (
               <button
                 onClick={() => {

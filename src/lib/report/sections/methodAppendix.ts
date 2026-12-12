@@ -37,6 +37,9 @@ import { formatLocalWithZone } from '../../time';
  */
 export const SNMP_COMMUNITIES = ['public', 'private', 'community', 'snmp', 'monitor', 'admin'];
 
+/** Engine capabilities the survey no longer uses, so not a limit on it. */
+const NOT_RUN_BY_SURVEY = new Set(['wps_scan']);
+
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** "the DEEP sweep" or "the 3 DEEP sweeps". */
 const the = (n: number, one: string) => n === 1 ? `the ${one}` : `the ${n} ${one}s`;
@@ -527,7 +530,13 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
     // The 802.11 features limit a wireless survey and nothing else; the probe
     // above (packet library, capture driver, raw socket) is what a sweep uses.
     if (kinds.wireless) {
-      const unavailable: string[] = Array.isArray(caps.unavailable_features) ? caps.unavailable_features : [];
+      // The monitor-mode WPS sniff is no longer something the survey runs: WPS is
+      // read from the beacon elements the WLAN API returns with every scan, which
+      // needs no monitor mode. Listing it would call a check nobody ran a limit.
+      const unavailable: string[] = (Array.isArray(caps.unavailable_features) ? caps.unavailable_features : [])
+        .filter((name: string) => !NOT_RUN_BY_SURVEY.has(name));
+      const unconfirmed: string[] = (Array.isArray(caps.unconfirmed_features) ? caps.unconfirmed_features : [])
+        .filter((name: string) => !NOT_RUN_BY_SURVEY.has(name));
       if (unavailable.length > 0) {
         const features = caps.features && typeof caps.features === 'object' ? caps.features : {};
         appY = callout(
@@ -543,7 +552,7 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
           ),
           [254, 252, 232], [234, 179, 8], [161, 98, 7]
         );
-      } else if (Array.isArray(caps.unconfirmed_features) && caps.unconfirmed_features.length > 0) {
+      } else if (unconfirmed.length > 0) {
         /*
           Not "every capability was available". A feature that could start but
           whose precondition was never verified is a limitation of the same kind,
@@ -554,7 +563,7 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
         appY = paragraph(
           ascii(
             'No 802.11 capability was blocked on this rig, but the following could run without their precondition being confirmed: '
-            + caps.unconfirmed_features.map((name: string) => {
+            + unconfirmed.map((name: string) => {
               const requires = features[name]?.requires;
               return `${name}${requires ? ` (requires ${requires})` : ''}`;
             }).join('; ')
@@ -573,7 +582,7 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
 
       if (monitorSupported === null || monitorSupported === undefined) {
         appY = paragraph(
-          ascii(`Monitor-mode support could not be determined on this platform${caps.monitor_mode?.reason ? ` (${caps.monitor_mode.reason})` : ''}, and is reported as unknown rather than guessed. The WPS scan is the one check here that depends on it: it reads beacon frames, and without monitor mode it is reported inconclusive rather than as an absence of WPS.`),
+          ascii(`Monitor-mode support could not be determined on this platform${caps.monitor_mode?.reason ? ` (${caps.monitor_mode.reason})` : ''}, and is reported as unknown rather than guessed. No check in this build depends on it: WPS is read from the beacon elements Windows returns with each scan.`),
           appY, { size: 8.5, color: [161, 98, 7] }
         );
         appY += 3;

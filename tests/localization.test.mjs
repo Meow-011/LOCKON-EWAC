@@ -30,6 +30,9 @@ import {
   MIRROR_MIN_SEPARATION_M,
   selectDiverse,
   mergeObservation,
+  historyFromReadings,
+  readingCount,
+  HISTORY_CAP,
   referencePowerDbm,
   rssiToDistanceM,
   radiusToConfidence,
@@ -899,4 +902,82 @@ test('an unbounded power prior is a limit, not a division that yields NaN', () =
   // search returned.
   const offsetFromRoute = Math.abs((est.lat - (AP_LAT - 40 / M_PER_DEG_LAT)) * M_PER_DEG_LAT);
   assert.ok(offsetFromRoute > 1, 'the estimate collapsed onto the route');
+});
+
+// ── Reading counts, and the 0 m mirror (v2.0.7) ─────────────────────────────
+
+/** Readings from a receiver parked `distM` west of the AP, with GPS scatter. */
+function parkedHistory(seed, readings, scatterM, distM = 80) {
+  const rng = mulberry32(seed);
+  let h = [];
+  const lat0 = AP_LAT, lon0 = AP_LON - distM / M_LON;
+  for (let k = 0; k < readings; k++) {
+    const x = gauss(rng, scatterM), y = gauss(rng, scatterM);
+    const d = Math.hypot(distM - x, y);
+    const rssi = Math.round(referencePowerDbm(2437) - 25 * Math.log10(d) + gauss(rng, 6));
+    h = mergeObservation(h, { lat: lat0 + y / M_PER_DEG_LAT, lon: lon0 + x / M_LON, rssi, frequency: 2437 }, HISTORY_CAP);
+  }
+  return h;
+}
+
+test('a merged cell remembers how many readings it holds', () => {
+  let h = mergeObservation([], { lat: AP_LAT, lon: AP_LON, rssi: -70 });
+  h = mergeObservation(h, { lat: AP_LAT, lon: AP_LON, rssi: -60 });
+  h = mergeObservation(h, { lat: AP_LAT, lon: AP_LON, rssi: -80 });
+  assert.equal(h.length, 1);
+  assert.equal(h[0].rssi, -60, 'still the strongest reading');
+  assert.equal(h[0].count, 3);
+  assert.equal(readingCount(h), 3);
+  assert.equal(readingCount([{ lat: 0, lon: 0, rssi: -50 }]), 1, 'no count means one reading');
+});
+
+test('a parked receiver\'s 95% radius covers the transmitter however long it sits', () => {
+  /*
+    The best-of-n correction used the number of stored points. A receiver whose
+    GPS repeats one coordinate stores one point for 400 readings, so its peak --
+    the luckiest of 400 -- was read as a single typical reading: the radius
+    covered the transmitter in 36% of runs at 40 readings and in none at 400.
+  */
+  for (const [readings, scatter] of [[40, 0], [400, 0], [400, 1]]) {
+    let covered = 0;
+    const runs = 60;
+    for (let s = 1; s <= runs; s++) {
+      const est = estimateLocation(parkedHistory(s * 101 + readings, readings, scatter), 'bayesian_grid');
+      const err = Math.hypot((est.lon - AP_LON) * M_LON, (est.lat - AP_LAT) * M_PER_DEG_LAT);
+      if (err <= est.errorRadiusM) covered++;
+    }
+    assert.ok(covered / runs >= 0.9, `${readings} readings, ${scatter} m scatter: covered ${covered}/${runs}`);
+  }
+});
+
+test('a history built in one pass keeps the counts and the cap', () => {
+  const rng = mulberry32(7);
+  const readings = [];
+  for (let k = 0; k < 3000; k++) {
+    readings.push({ lat: AP_LAT + (k % 300) * 3 / M_PER_DEG_LAT, lon: AP_LON, rssi: -60 - Math.round(rng() * 30), frequency: 2437 });
+  }
+  const h = historyFromReadings(readings);
+  assert.ok(h.length <= HISTORY_CAP, `kept ${h.length}`);
+  // 300 distinct cells, ten readings each; the kept cells keep their ten.
+  assert.ok(h.every(o => o.count === 10), 'every kept cell says how many readings it holds');
+});
+
+test('the grid offers no mirror candidate 0 m away', () => {
+  // An AP on the line of travel reflects onto itself; the grid recorded that as a
+  // second candidate about 1e-10 m away, and 91 rows of one real archive said
+  // "two candidates, 0 m apart".
+  for (let seed = 1; seed <= 40; seed++) {
+    const rng = mulberry32(seed);
+    const h = [];
+    for (let i = 0; i < 40; i++) {
+      const o = sampleAt(rng, AP_LAT, AP_LON + (i * 10 - 200) / M_LON);
+      if (o) h.push(o);
+    }
+    const est = estimateBayesian(h);
+    if (est.mirrorCandidate) {
+      assert.ok(est.mirrorDistanceM > MIRROR_MIN_SEPARATION_M, `seed ${seed}: ${est.mirrorDistanceM} m`);
+    } else {
+      assert.equal(est.mirrorDistanceM ?? null, null);
+    }
+  }
 });

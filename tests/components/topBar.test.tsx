@@ -38,7 +38,7 @@ let sent: { cmd: string; data?: unknown }[] = [];
 /**
  * Render the bar.
  *
- * `mission` matters: the scan controls and the WPS button live inside
+ * `mission` matters: the scan controls live inside
  * `{activeMission ? ...}`, so without one the bar offers only "Start Scan" and
  * the archive. That is the component's own rule -- those controls belong to a
  * mission -- and encoding it here keeps the tests from asserting against a state
@@ -139,29 +139,17 @@ describe('the scan controls', () => {
     expect(sent.map(s => s.cmd)).not.toContain('stop_scan');
   });
 
-  test('the WPS scan is offered with what it cannot do stated', () => {
-    /*
-      WPS is read from the beacon information element, which needs monitor mode.
-      Without it the engine reports the scan **inconclusive** rather than "no WPS
-      found", and the control says so before it is pressed — an absence reported
-      as a clean result is the one thing this project refuses.
-
-      It is also the control that was missing entirely: `scan_wps` sat in the
-      engine and in the command union with nothing sending it, which is why
-      `wps_enabled` was never populated and the report described a beacon parse
-      that had never run.
-    */
+  test('there is no WPS scan button: WPS is read from every beacon', () => {
+    // The monitor-mode sniff it started came back inconclusive on nearly every
+    // adapter. The engine now reads the WPS element from the beacon data the
+    // WLAN API returns with each scan, so there is nothing to press.
     mount({ scanning: false }, MISSION);
-    const wps = screen.getByRole('button', { name: /Scan WPS/i });
-    expect(wps.getAttribute('title')).toMatch(/monitor-mode adapter/i);
-    expect(wps.getAttribute('title')).toMatch(/inconclusive/i);
+    expect(screen.queryByRole('button', { name: /WPS/i })).toBeNull();
   });
 
   test('the controls belong to a mission, and are absent without one', () => {
-    // Not an oversight: there is nothing to pause and nothing to record a WPS
-    // result against until a mission is running.
+    // Not an oversight: there is nothing to pause until a mission is running.
     mount({ scanning: false }, null);
-    expect(screen.queryByRole('button', { name: /Scan WPS/i })).toBeNull();
     expect(screen.queryByRole('button', { name: /Pause/i })).toBeNull();
   });
 });
@@ -378,27 +366,3 @@ describe('simulated or measured', () => {
   });
 });
 
-describe('the WPS scan control', () => {
-  const REASON = "This adapter's driver supports managed mode only, not monitor mode.";
-  const caps = (wps: Record<string, unknown>) => ({ features: { wps_scan: { requires: 'x', ...wps } } });
-
-  test('it is not offered when the driver has said there is no monitor mode', () => {
-    // That scan could only come back empty; the reason is on the button.
-    useEngineStore.setState({ capabilities: caps({ ready: false, blocked_by: REASON }) } as any);
-    mount({ scanning: false }, MISSION);
-    const wps = screen.getByRole('button', { name: /Scan WPS/i }) as HTMLButtonElement;
-    expect(wps.disabled).toBe(true);
-    expect(wps.title).toBe(REASON);
-    useEngineStore.setState({ capabilities: null } as any);
-  });
-
-  test('it is offered when the driver allows it or could not be asked', () => {
-    for (const wps of [{ ready: true, confirmed: true }, { ready: true, confirmed: false }]) {
-      useEngineStore.setState({ capabilities: caps(wps) } as any);
-      const { unmount } = mount({ scanning: false }, MISSION);
-      expect((screen.getByRole('button', { name: /Scan WPS/i }) as HTMLButtonElement).disabled).toBe(false);
-      unmount();
-    }
-    useEngineStore.setState({ capabilities: null } as any);
-  });
-});

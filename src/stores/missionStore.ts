@@ -33,6 +33,8 @@ export {
 import {
   estimateLocation,
   mergeObservation,
+  readingCount,
+  HISTORY_CAP,
   type Observation,
   type LocationEstimate,
   type LocationMethod,
@@ -47,7 +49,7 @@ import {
  * signal range collapsed from 23 dB to 9 dB and the error nearly doubled.
  * selectDiverse now keeps the spread, so a larger cap costs little.
  */
-const LIVE_HISTORY_CAP = 60;
+const LIVE_HISTORY_CAP = HISTORY_CAP;
 
 /** How often the expensive estimators may re-run for one AP, in milliseconds. */
 const REESTIMATE_INTERVAL_MS = 2000;
@@ -96,6 +98,7 @@ function chargeEstimateBudget(ms: number) {
 function shouldReestimate(
   method: LocationMethod,
   historyLength: number,
+  readings: number,
   lastCount: number,
   lastAt: number
 ): boolean {
@@ -103,7 +106,9 @@ function shouldReestimate(
   if (lastAt === 0) return true;                       // never estimated
   if (historyLength <= 6) return true;                 // cheap at this size
   if (!takeEstimateBudget()) return false;             // out of budget this second
-  if (historyLength - lastCount >= REESTIMATE_EVERY_N_OBSERVATIONS) return true;
+  // Readings, not points: a parked receiver adds readings to the cells it sits
+  // in without adding points, and its radius depends on how many there are.
+  if (readings - lastCount >= REESTIMATE_EVERY_N_OBSERVATIONS) return true;
   return Date.now() - lastAt >= REESTIMATE_INTERVAL_MS;
 }
 
@@ -177,6 +182,31 @@ function sticky(incoming: unknown, existing: unknown): boolean {
  * Position fields are NOT handled here: they are computed from the sighting
  * history by the caller.
  */
+/** When a sighting's beacon was received, as an ISO time; now if not stated. */
+function heardAtIso(ap: any): string {
+  const s = ap?.heard_at;
+  return typeof s === 'number' && Number.isFinite(s) && s > 0
+    ? new Date(s * 1000).toISOString()
+    : new Date().toISOString();
+}
+
+/**
+ * WPS read from a sighting's beacon elements, or nothing.
+ *
+ * Only a row the engine marked `wps_measured` carries a WPS observation; then
+ * the freshest one wins and `wps_scanned_at` says when it was heard. Any other
+ * row leaves whatever was measured before untouched.
+ */
+export function wpsOfSighting(ap: any, existing?: any): Record<string, unknown> {
+  if (ap?.wps_measured !== true) return {};
+  return {
+    wps_enabled: !!ap.wps_enabled,
+    wps_locked: !!ap.wps_locked,
+    wps_version: ap.wps_version ?? existing?.wps_version ?? null,
+    wps_scanned_at: heardAtIso(ap),
+  };
+}
+
 function mergeEngineFields(existing: any, ap: any): Record<string, unknown> {
   // A later verdict is only better if the engine had at least as much to go on,
   // which its score is the proxy for. Ties go to the incoming record.
@@ -223,6 +253,8 @@ function mergeEngineFields(existing: any, ap: any): Record<string, unknown> {
     simulated: existing.simulated === false || ap.simulated === false
       ? false
       : sticky(ap.simulated, existing.simulated),
+
+    ...wpsOfSighting(ap, existing),
   };
 }
 
@@ -254,6 +286,7 @@ function mergeSighting(existing: LiveAccessPoint | undefined, ap: AccessPoint, m
     // First sighting. No reading, no observation: see readingOf.
     return {
       ...ap,
+      ...wpsOfSighting(ap),
       _peakRssi: reading,
       _history: sighting ? [sighting] : [],
       _lastEstimateAt: 0,
@@ -282,10 +315,10 @@ function mergeSighting(existing: LiveAccessPoint | undefined, ap: AccessPoint, m
 
   if (history.length === 0) {
     // Nothing positioned yet; keep whatever we had.
-  } else if (shouldReestimate(method, history.length, lastEstimateCount, lastEstimateAt)) {
+  } else if (shouldReestimate(method, history.length, readingCount(history), lastEstimateCount, lastEstimateAt)) {
     estimate = runEstimate(history, method);
     estimatedAt = Date.now();
-    estimatedCount = history.length;
+    estimatedCount = readingCount(history);
     newLat = estimate.lat;
     newLon = estimate.lon;
   } else if (estimate) {
@@ -308,6 +341,56 @@ function mergeSighting(existing: LiveAccessPoint | undefined, ap: AccessPoint, m
     _peakRssi: newPeak,
     _history: history,
   } as LiveAccessPoint;
+}
+
+/**
+ * Bring every access point's position up to date with all its sightings.
+ *
+ * The live estimate is throttled by a time budget, so when a mission stops the
+ * last estimate can be several sightings behind, and with about a thousand
+ * access points in range the budget starved the same ones every batch: 229 of
+ * 789 were more than ten sightings behind in a simulation. An archive taken from
+ * the live store printed those stale positions, and a replay of the same mission
+ * printed different ones. Run before archiving; yields as it goes, so a large
+ * survey does not freeze the window.
+ */
+export async function settleEstimates(): Promise<number> {
+  const method = useEngineStore.getState().config.locationMethod;
+  const updates = new Map<string, AccessPoint>();
+  let sinceYield = performance.now();
+  for (const ap of useMissionStore.getState().accessPoints.values()) {
+    const live = ap as LiveAccessPoint;
+    const history = live._history;
+    if (!history || history.length === 0) continue;
+    const readings = readingCount(history);
+    if (live._estimate && live._lastEstimateCount === readings) continue;
+    const estimate = estimateLocation(history, method);
+    updates.set(ap.bssid, {
+      ...ap,
+      latitude: estimate.lat,
+      longitude: estimate.lon,
+      ...estimateFields(estimate),
+      _estimate: estimate,
+      _lastEstimateAt: Date.now(),
+      _lastEstimateCount: readings,
+    } as LiveAccessPoint);
+    if (performance.now() - sinceYield > 30) {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      sinceYield = performance.now();
+    }
+  }
+  if (updates.size === 0) return 0;
+  useMissionStore.setState((state) => {
+    const next = new Map(state.accessPoints);
+    // Only records that did not change while this ran: a sighting that landed
+    // in between carries its own, newer, history.
+    for (const [bssid, updated] of updates) {
+      const now = next.get(bssid) as LiveAccessPoint | undefined;
+      if (now && now._history === (updated as LiveAccessPoint)._history) next.set(bssid, updated);
+    }
+    return { accessPoints: next, ...countsOf(next) };
+  });
+  return updates.size;
 }
 
 /** The dashboard's counters, recomputed from the map so they cannot drift. */
@@ -380,6 +463,8 @@ interface MissionState {
   evilTwinCount: number;
   elapsedSeconds: number;
   pathCoords: [number, number][];
+  /** When the route last grew (Date.now()), so a parked rig can be told from a moving one. */
+  lastMovedAt: number | null;
   viewingMissionId: string | null;
 
   // Actions
@@ -390,7 +475,8 @@ interface MissionState {
   /**
    * Apply the result of a WPS scan to the access points already in the map.
    *
-   * WPS does not arrive with `aps_batch`; it comes from a separate `scan_wps`
+   * An engine that reads the WLAN API sends WPS with each `aps_batch` row
+   * (`wps_measured`, see `wpsOfSighting`); this is for a separate `scan_wps`
    * run that parses beacon information elements. Only access points whose
    * beacon was parsed are touched, and each gets `wps_scanned_at` — without
    * that timestamp a `wps_enabled: false` cannot be told apart from an access
@@ -426,6 +512,7 @@ const initialState = {
   evilTwinCount: 0,
   elapsedSeconds: 0,
   pathCoords: [] as [number, number][],
+  lastMovedAt: null as number | null,
   viewingMissionId: null as string | null,
 };
 
@@ -445,6 +532,7 @@ export const useMissionStore = create<MissionState>((set, get) => ({
     evilTwinCount: 0,
     elapsedSeconds: 0,
     pathCoords: [],
+    lastMovedAt: null,
     viewingMissionId: null,
   }),
 
@@ -517,6 +605,7 @@ export const useMissionStore = create<MissionState>((set, get) => ({
 
   appendPathCoord: (coord) => set((state) => ({
     pathCoords: [...state.pathCoords, coord],
+    lastMovedAt: Date.now(),
   })),
 
   loadArchive: (missionId, aps, path, simulated, label) => set((state) => {
@@ -552,6 +641,7 @@ export const useMissionStore = create<MissionState>((set, get) => ({
       openNetworks,
       evilTwinCount,
       pathCoords: path,
+      lastMovedAt: null,
       elapsedSeconds: 0,
       recentLogs: [],
     };

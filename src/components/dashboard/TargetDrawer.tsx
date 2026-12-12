@@ -1,5 +1,6 @@
 import { motion, AnimatePresence } from 'framer-motion';
 import { encryptionBadgeTitle, encryptionTextClass } from '../../lib/severityStyle';
+import { encryptionRuleKey } from '../../lib/riskEngine';
 import { KEY_MANAGEMENT_EXPLANATION, KEY_MANAGEMENT_SHORT, keyManagementOf } from '../../lib/keyManagement';
 import { signalBarClass } from '../../lib/signalStyle';
 import { useState, useEffect } from 'react';
@@ -29,8 +30,8 @@ function getBearing(lat1: number, lon1: number, lat2: number, lon2: number) {
  * decryption vector attacks", including an OPEN network, which has nothing to
  * decrypt. Each family has its own weakness and the reader should be told which.
  */
-export function securityExplanation(encryption: string | undefined): string {
-  switch ((encryption || '').toUpperCase()) {
+export function securityExplanation(encryption: string | undefined, authType?: string, cipher?: string): string {
+  switch (encryptionRuleKey(encryption, authType, cipher)) {
     case 'OPEN':
       return 'No Wi-Fi encryption. Anyone in range can read this network\'s traffic; '
         + 'anything sensitive on it depends entirely on HTTPS or a VPN.';
@@ -43,6 +44,15 @@ export function securityExplanation(encryption: string | undefined): string {
     case 'WPA2':
       return 'WPA2 protects traffic with a shared passphrase, so its strength is the '
         + 'passphrase\'s. WPS, if enabled, is a separate weakness.';
+    case 'WPA2TKIP':
+      return 'The beacon still offers TKIP (or WPA1 beside WPA2), a deprecated path a '
+        + 'client can join through. Set the network to WPA2-AES only, or WPA3.';
+    case 'WPA3TRANSITION':
+      return 'WPA3 transition mode also accepts WPA2-PSK clients, so it is only as strong '
+        + 'as its WPA2 side: a long random passphrase is what protects it.';
+    case 'OWE':
+      return 'Enhanced Open (OWE): traffic is encrypted per client, but no credential is '
+        + 'asked, so anyone in range can join. Treat it as a guest network.';
     case 'WPA3':
       return 'WPA3 (SAE) resists offline password guessing. No Wi-Fi-layer weakness is '
         + 'inferred from the beacon.';
@@ -238,12 +248,12 @@ export function TargetDrawer() {
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-sm text-gray-300">Security Layer</span>
                   <span
-                    title={encryptionBadgeTitle(ap.encryption)}
-                    className={`text-sm font-mono font-bold ${encryptionTextClass(ap.encryption)}`}
+                    title={encryptionBadgeTitle(ap.encryption, ap.auth_type, ap.cipher)}
+                    className={`text-sm font-mono font-bold ${encryptionTextClass(ap.encryption, ap.auth_type, ap.cipher)}`}
                   >{ap.encryption}</span>
                 </div>
                 <p className="text-xs text-gray-400 leading-relaxed font-mono" data-testid="security-explanation">
-                  {securityExplanation(ap.encryption)}
+                  {securityExplanation(ap.encryption, ap.auth_type, ap.cipher)}
                 </p>
                 {/* How clients authenticate: scored the same, not the same finding. */}
                 <div className="flex items-center justify-between mt-3 mb-1">

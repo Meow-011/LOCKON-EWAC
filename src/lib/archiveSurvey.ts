@@ -6,7 +6,7 @@
  * body of the ARCHIVE button's click handler; the comments that explain each
  * field came with it.
  */
-import { useMissionStore, archivedAccessPoint, labelOf, type MissionLabel } from '../stores/missionStore';
+import { useMissionStore, archivedAccessPoint, labelOf, settleEstimates, type MissionLabel } from '../stores/missionStore';
 import type { Report } from '../stores/reportStore';
 import { parseDbTime, formatLocal } from './time';
 
@@ -37,6 +37,8 @@ export type ArchiveOutcome =
  * happen.
  */
 export async function archiveCurrentSurvey(): Promise<ArchiveOutcome> {
+  // Positions from every sighting, not the last throttled live estimate.
+  await settleEstimates();
   const { accessPoints, highRiskCount, pathCoords } = useMissionStore.getState();
   const { addReport, reports } = (await import('../stores/reportStore')).useReportStore.getState();
 

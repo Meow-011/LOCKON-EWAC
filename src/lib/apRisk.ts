@@ -41,8 +41,9 @@ export interface RogueIndicator { code: string; weight: number; detail: string }
  * describing a beacon parse that had never run — a positive measurement claim
  * with no measurement behind it, wrapped in hedging that made it read as rigour.
  *
- * `wps_scanned_at` (migration 013) is what disambiguates it. Present means a
- * `scan_wps` run parsed this access point's beacon, and `wps_enabled` is then a
+ * `wps_scanned_at` (migration 013) is what disambiguates it. Present means the
+ * survey read this access point's beacon elements for WPS (every WLAN API scan
+ * from v2.0.7, or an older `scan_wps` run), and `wps_enabled` is then a
  * real result *including when it is false*. Absent means no WPS scan has ever
  * covered it.
  *
@@ -107,6 +108,8 @@ export function toApInput(ap: any, reportSimulated: boolean): ApInput {
     bssid: String(ap?.bssid ?? ''),
     ssid: ap?.ssid || undefined,
     encryption: ap?.encryption || undefined,
+    auth_type: typeof ap?.auth_type === 'string' && ap.auth_type ? ap.auth_type : undefined,
+    cipher: typeof ap?.cipher === 'string' && ap.cipher ? ap.cipher : undefined,
     vendor: ap?.vendor || undefined,
     channel: typeof ap?.channel === 'number' ? ap.channel : undefined,
     band: ap?.band || undefined,

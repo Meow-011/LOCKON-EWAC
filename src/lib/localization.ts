@@ -46,7 +46,24 @@ export interface Observation {
   rssi: number;
   /** MHz. Enables the band correction below; omitted falls back to 2.4 GHz. */
   frequency?: number | null;
+  /**
+   * How many readings this point stands for. `mergeObservation` keeps only the
+   * strongest reading per ~2 m cell, and the strongest of k is high by about
+   * `peakBiasDb(k)`; without the count a receiver parked for 400 readings looked
+   * like one reading, and its 95% radius stopped covering the transmitter at all.
+   * Omitted means one.
+   */
+  count?: number;
 }
+
+/** Readings behind a history: the sum of its points' counts. */
+export function readingCount(history: Observation[]): number {
+  let n = 0;
+  for (const o of history) n += typeof o.count === 'number' && o.count > 0 ? o.count : 1;
+  return n;
+}
+
+const countOf = (o: Observation) => (typeof o.count === 'number' && o.count > 0 ? o.count : 1);
 
 export type LocationMethod =
   | 'peak_rssi'
@@ -410,6 +427,14 @@ export function rssiToDistanceM(rssi: number, frequencyMhz?: number | null): num
 const CELL_MERGE_M = 2;
 
 /**
+ * Sightings kept per access point, live and in a replay alike.
+ *
+ * The live store kept 60 and a replay 100, so the same mission archived live
+ * and archived again from its replay printed two different positions.
+ */
+export const HISTORY_CAP = 100;
+
+/**
  * Merge a sighting into a history, keeping the strongest reading per ~2 m cell.
  *
  * Distances are computed in metres. The previous version compared raw degrees,
@@ -427,13 +452,46 @@ export function mergeObservation(
     const dx = (out[i].lon - next.lon) * mLon;
     const dy = (out[i].lat - next.lat) * M_PER_DEG_LAT;
     if (Math.hypot(dx, dy) < CELL_MERGE_M) {
-      if (next.rssi > out[i].rssi) out[i] = { ...out[i], ...next };
-      return selectDiverse(out, cap);
+      const count = countOf(out[i]) + countOf(next);
+      out[i] = next.rssi > out[i].rssi ? { ...out[i], ...next, count } : { ...out[i], count };
+      // The cell count changed, not the set of points: nothing to re-select.
+      return out;
     }
   }
 
   out.push(next);
   return selectDiverse(out, cap);
+}
+
+/**
+ * A history built from many readings at once: merged into ~2 m cells, then
+ * thinned to `cap` a single time.
+ *
+ * Folding them in one at a time through `mergeObservation` re-ran
+ * `selectDiverse` for every new cell once the cap was reached, which made
+ * opening a mission that looped one area for half an hour freeze the window for
+ * 16 seconds (200 access points, 500 positions each). Thinning once at the end
+ * also keeps the better set: every cell is a candidate, not only the ones that
+ * survived earlier rounds.
+ */
+export function historyFromReadings(readings: Observation[], cap = HISTORY_CAP): Observation[] {
+  const cells: Observation[] = [];
+  for (const next of readings) {
+    const mLon = mPerDegLon(next.lat);
+    let merged = false;
+    for (let i = 0; i < cells.length; i++) {
+      const dx = (cells[i].lon - next.lon) * mLon;
+      const dy = (cells[i].lat - next.lat) * M_PER_DEG_LAT;
+      if (Math.hypot(dx, dy) < CELL_MERGE_M) {
+        const count = countOf(cells[i]) + countOf(next);
+        cells[i] = next.rssi > cells[i].rssi ? { ...cells[i], ...next, count } : { ...cells[i], count };
+        merged = true;
+        break;
+      }
+    }
+    if (!merged) cells.push(next);
+  }
+  return selectDiverse(cells, cap);
 }
 
 /**
@@ -930,9 +988,10 @@ export function estimateTrilateration(history: Observation[], maxIterations = 10
       KML wrote a duplicate placemark joined by a zero-length line described as
       "the two equally good positions ... about 0 m apart".
 
-      The grid has had this guard since it was written. The threshold is the same
-      one metre, and for the same reason: below it the two answers are the same
-      answer and saying otherwise costs a reader real attention.
+      The grid has the same guard, at the same one metre and for the same reason:
+      below it the two answers are the same answer and saying otherwise costs a
+      reader real attention. (It did not until v2.0.7, despite this comment: it
+      recorded the candidate before checking the separation.)
     */
     if (separation > MIRROR_MIN_SEPARATION_M) {
       mirrorCandidate = mirrored;
@@ -1056,7 +1115,10 @@ export function estimateBayesian(history: Observation[], options: BayesianOption
     const o = searchSet[i];
     const m = proj.toMetres(o.lat, o.lon);
     ox[i] = m.x; oy[i] = m.y;
-    ok[i] = o.rssi - referencePowerDbm(o.frequency);
+    // A merged cell holds the strongest of its readings, which overstates the
+    // signal by about peakBiasDb(count); taken back out so a cell the receiver
+    // sat in counts as the typical reading it stands for, not its luckiest one.
+    ok[i] = o.rssi - peakBiasDb(countOf(o)) - referencePowerDbm(o.frequency);
   }
 
   const halfSlope = 5 * PATH_LOSS_EXPONENT;   // 10*exponent*log10(d) == halfSlope*log10(d^2)
@@ -1252,22 +1314,24 @@ export function estimateBayesian(history: Observation[], options: BayesianOption
     const m = proj.toMetres(mirrored.lat, mirrored.lon);
     const mirrorLL = logLikelihood(m.x, m.y);
     // Within ~2 log-likelihood units is not a meaningful preference.
-    if (fine.ll - mirrorLL < 2) {
+    const separation = Math.hypot(fine.x - m.x, fine.y - m.y);
+    // A point on the axis reflects onto itself: the same point is not a second
+    // candidate. It was recorded anyway, about 1e-10 m away, and every report
+    // then printed "two candidates, 0 m apart" (91 of them in one real archive).
+    if (fine.ll - mirrorLL < 2 && separation > MIRROR_MIN_SEPARATION_M) {
       mirrorCandidate = mirrored;
-      mirrorDistanceM = Math.hypot(fine.x - m.x, fine.y - m.y);
-      if (mirrorDistanceM > MIRROR_MIN_SEPARATION_M) {
-        // The true position lies within modeRadius of one of the two modes, and
-        // the modes are mirrorDistance apart, so from the mode we picked the
-        // bound is the sum. Taking the separation alone under-covers, because
-        // the point estimate is itself pulled in toward the track.
-        errorRadiusM = Math.max(errorRadiusM ?? 0, mirrorDistanceM + (modeRadiusM ?? 0));
-        notes.push(
-          `A position mirrored across the line of travel fits the measurements equally well. ` +
-          `The transmitter is close to one of two candidates about ${mirrorDistanceM.toFixed(0)} m apart ` +
-          `(each individually determined to about ${(modeRadiusM ?? 0).toFixed(0)} m); this route cannot ` +
-          `tell which. Driving any leg that turns off this line resolves it.`
-        );
-      }
+      mirrorDistanceM = separation;
+      // The true position lies within modeRadius of one of the two modes, and
+      // the modes are mirrorDistance apart, so from the mode we picked the
+      // bound is the sum. Taking the separation alone under-covers, because
+      // the point estimate is itself pulled in toward the track.
+      errorRadiusM = Math.max(errorRadiusM ?? 0, mirrorDistanceM + (modeRadiusM ?? 0));
+      notes.push(
+        `A position mirrored across the line of travel fits the measurements equally well. ` +
+        `The transmitter is close to one of two candidates about ${mirrorDistanceM.toFixed(0)} m apart ` +
+        `(each individually determined to about ${(modeRadiusM ?? 0).toFixed(0)} m); this route cannot ` +
+        `tell which. Driving any leg that turns off this line resolves it.`
+      );
     }
   }
 
@@ -1388,10 +1452,13 @@ export function estimateUnresolved(
 
   const p = peak(history);
   // Corrected for the order statistic before the spread is applied: over a
-  // parked survey the peak is the best of many, not a typical reading.
+  // parked survey the peak is the best of many, not a typical reading. Many is
+  // the readings, not the points: a parked receiver's readings collapse into a
+  // handful of 2 m cells, and counting cells corrected for almost nothing.
+  const readings = readingCount(history);
   const implied = rssiToDistanceM(p.rssi, p.frequency)
-    * peakDistanceCorrection(history.length)
-    * peakSpreadFactor95(history.length);
+    * peakDistanceCorrection(readings)
+    * peakSpreadFactor95(readings);
   // The receiver's own scatter is a floor on the radius: the transmitter cannot
   // be pinned tighter than the spread of the places it was measured from.
   const spread = Math.max(geometry.alongTrackM, geometry.crossTrackM) / 2;

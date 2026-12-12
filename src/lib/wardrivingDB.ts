@@ -1,6 +1,6 @@
 import { getDb, reclaimFreePages, executeTransaction } from './database';
 import type { Mission, AccessPoint } from '../types/models';
-import { estimateLocation, mergeObservation, type Observation } from './localization';
+import { estimateLocation, historyFromReadings, HISTORY_CAP, type Observation } from './localization';
 import { isHighRiskAp } from './apRisk';
 import { estimateFields } from './estimateFields';
 
@@ -120,13 +120,15 @@ export async function logAccessPoint(
       bssid, ssid, vendor, encryption, cipher, auth_type, is_vulnerable, channel,
       frequency, band, is_evil_twin, wps_enabled, wps_locked, wps_version,
       is_simulated, rogue_verdict, rogue_score, rogue_indicators,
-      radio_type, connected_stations, channel_utilization_pct, first_seen, last_seen
+      radio_type, connected_stations, channel_utilization_pct, first_seen, last_seen,
+      wps_scanned_at
     )
     -- encryption is NOT NULL here (migration 001), and a WLAN API row can carry
     -- no security reading. A NULL failed the insert and, with it, the mission
     -- row and the signal reading below: a 23-minute survey lost 22 access
     -- points that way. 'UNKNOWN' is the column's own default for "not reported".
-    VALUES ($1, $2, $3, COALESCE(NULLIF($4, ''), 'UNKNOWN'), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, datetime('now'), datetime('now'))
+    VALUES ($1, $2, $3, COALESCE(NULLIF($4, ''), 'UNKNOWN'), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, datetime('now'), datetime('now'),
+            CASE WHEN $22 = 1 THEN datetime('now') ELSE NULL END)
     ON CONFLICT(bssid) DO UPDATE SET
       last_seen = datetime('now'),
       ssid = CASE WHEN excluded.ssid IS NOT NULL THEN excluded.ssid ELSE access_points.ssid END,
@@ -146,14 +148,20 @@ export async function logAccessPoint(
       auth_type = CASE WHEN excluded.auth_type IS NOT NULL THEN excluded.auth_type ELSE access_points.auth_type END,
       is_vulnerable = MAX(access_points.is_vulnerable, excluded.is_vulnerable),
       is_evil_twin = MAX(access_points.is_evil_twin, excluded.is_evil_twin),
-      -- A survey sighting carries no WPS data, so excluded.wps_enabled is always
-      -- 0 here and MAX() simply preserves whatever a WPS scan measured.
-      -- wps_scanned_at is deliberately absent from this statement: only
-      -- recordWpsMeasurements may set it, because only a scan that parsed the
-      -- beacon has the right to claim WPS was measured. A survey sighting must
-      -- never turn an unmeasured AP into a measured one.
-      wps_enabled = MAX(access_points.wps_enabled, excluded.wps_enabled),
-      wps_locked = MAX(access_points.wps_locked, excluded.wps_locked),
+      -- WPS is a measurement only when the engine parsed the beacon's elements
+      -- for it ($22, the row's wps_measured flag); then the freshest reading wins
+      -- and wps_scanned_at says when. A sighting without that flag (an older
+      -- engine, the fallback scan) carries no WPS data: it leaves a measured
+      -- row as it is (as missionStore does), keeps the old MAX() on a row never
+      -- measured, and never turns an unmeasured AP into a measured one.
+      wps_enabled = CASE WHEN $22 = 1 THEN excluded.wps_enabled
+                         WHEN access_points.wps_scanned_at IS NOT NULL THEN access_points.wps_enabled
+                         ELSE MAX(access_points.wps_enabled, excluded.wps_enabled) END,
+      wps_locked = CASE WHEN $22 = 1 THEN excluded.wps_locked
+                        WHEN access_points.wps_scanned_at IS NOT NULL THEN access_points.wps_locked
+                        ELSE MAX(access_points.wps_locked, excluded.wps_locked) END,
+      wps_scanned_at = CASE WHEN $22 = 1 THEN excluded.wps_scanned_at
+                            ELSE access_points.wps_scanned_at END,
       wps_version = CASE WHEN excluded.wps_version IS NOT NULL THEN excluded.wps_version ELSE access_points.wps_version END,
       -- Once an AP has been seen for real, a later simulated sighting must not
       -- downgrade it, and a real sighting clears a simulated-only record.
@@ -181,13 +189,10 @@ export async function logAccessPoint(
     ap.bssid, ap.ssid || null, ap.vendor || null, ap.encryption, ap.cipher || null, ap.auth_type || null,
     ap.is_vulnerable ? 1 : 0, ap.channel ?? null,
     ap.frequency ?? null, ap.band || null, ap.is_evil_twin ? 1 : 0,
-    // A survey sighting never carries WPS data — it comes from a separate
-    // `scan_wps` run that parses beacon information elements. These two are
-    // written here only because the columns are `NOT NULL` (migration 008); the
-    // value that means anything is `wps_scanned_at`, which only
-    // `recordWpsMeasurements` sets. Until a scan has run, `wps_scanned_at` is
-    // NULL and the report reads these as "not measured" rather than as an
-    // observation. See `wpsMeasured` in ReportsPage.
+    // Meaningful only with `wps_measured` (the engine parsed the beacon's WPS
+    // element, $22 below); otherwise written only because the columns are
+    // `NOT NULL` (migration 008), and `wps_scanned_at` stays NULL so the report
+    // reads them as "not measured" rather than as an observation.
     ap.wps_enabled ? 1 : 0, ap.wps_locked ? 1 : 0, ap.wps_version || null,
     simulated,
     ap.rogue_verdict ?? null,
@@ -198,7 +203,8 @@ export async function logAccessPoint(
     // are different findings about an open network.
     ap.radio_type || null,
     typeof ap.connected_stations === 'number' ? ap.connected_stations : null,
-    typeof ap.channel_utilization_pct === 'number' ? ap.channel_utilization_pct : null
+    typeof ap.channel_utilization_pct === 'number' ? ap.channel_utilization_pct : null,
+    ap.wps_measured === true ? 1 : 0,
   ]);
 
   // 1b. What *this* mission saw of the access point (migration 022).
@@ -518,17 +524,31 @@ export async function getMissionData(missionId: string, locationMethod: 'bayesia
   }
 
   // 3. Re-aggregate sightings per BSSID.
-  //    selectDiverse (inside mergeObservation) keeps the geometry and the full
-  //    signal range rather than the strongest N, which is what the old
-  //    "top 100 highest RSSI" rule did — and which discarded exactly the distant
-  //    weak readings the estimators need to place a transmitter.
-  const historyMap = new Map<string, Observation[]>();
+  //    selectDiverse keeps the geometry and the full signal range rather than
+  //    the strongest N, which is what the old "top 100 highest RSSI" rule did —
+  //    and which discarded exactly the distant weak readings the estimators
+  //    need to place a transmitter. Grouped first and thinned once per AP
+  //    (historyFromReadings), yielding as it goes: folded in one reading at a
+  //    time, a mission that looped one area froze the window for seconds.
+  const readingsByBssid = new Map<string, Observation[]>();
   for (const log of logs) {
+    const list = readingsByBssid.get(log.bssid);
     const obs: Observation = {
       lat: log.latitude, lon: log.longitude, rssi: log.rssi,
       frequency: log.frequency ?? null,
     };
-    historyMap.set(log.bssid, mergeObservation(historyMap.get(log.bssid) || [], obs, 100));
+    if (list) list.push(obs); else readingsByBssid.set(log.bssid, [obs]);
+  }
+  const historyMap = new Map<string, Observation[]>();
+  // By time, not by count: one AP heard from thousands of places costs as much
+  // as a hundred heard from a few.
+  let sinceYield = performance.now();
+  for (const [bssid, readings] of readingsByBssid) {
+    historyMap.set(bssid, historyFromReadings(readings, HISTORY_CAP));
+    if (performance.now() - sinceYield > 30) {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      sinceYield = performance.now();
+    }
   }
 
   // 4. Apply the selected estimator.

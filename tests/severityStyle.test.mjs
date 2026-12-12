@@ -235,3 +235,13 @@ test('the unassessed style is a literal Tailwind can find, like the rest', () =>
   }
   assert.ok(source.includes(`'${UNASSESSED_CLASSES.chip}'`));
 });
+
+test('the badge colours the cipher, not only the family (rule set 8)', () => {
+  // A WPA2 network still accepting TKIP is a MEDIUM finding; a green badge
+  // beside it would contradict the report.
+  assert.match(encryptionBadgeClasses('WPA2', 'WPA2-Personal', 'CCMP+TKIP'), /risk-medium/);
+  assert.match(encryptionBadgeClasses('OWE', 'OWE', 'CCMP'), /risk-low/);
+  assert.match(encryptionBadgeTitle('WPA2', 'WPA2-Personal', 'CCMP+TKIP'), /WPA2 \/ WPA2-Personal \/ CCMP\+TKIP/);
+  // Without them, as before.
+  assert.equal(encryptionBadgeClasses('WPA2', undefined, undefined), encryptionBadgeClasses('WPA2'));
+});

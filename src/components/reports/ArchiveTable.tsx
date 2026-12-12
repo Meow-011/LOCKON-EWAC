@@ -153,7 +153,7 @@ export function ArchiveTable({ selectedReport, tableData, sortConfig, handleSort
                     ) : (
                       <span
                         className="text-gray-600 text-[9px] font-tactical"
-                        title="WPS was not measured for this access point. The WPS scan is a separate operation from the survey, so this is an absent measurement, not an access point confirmed to have WPS disabled."
+                        title="WPS was not measured for this access point. A survey from v2.0.7 reads it from the beacon on every scan; this record has no such reading, so this is an absent measurement, not an access point confirmed to have WPS disabled."
                       >
                         not measured
                       </span>
