@@ -1620,6 +1620,51 @@ What did not change: archives keep their `wps_scanned_at`, and a measurement an
 old `scan_wps` run made is read exactly as before. It was a real reading of a
 real beacon.
 
+### WPS by version, and a stop the log can explain
+
+A 64-minute drive with a v2.0.7 build, WPS read from every beacon, found 118
+access points advertising WPS: 115 not locked (111 WPS 2.0, 4 WPS 1.0) and 3
+locked. Every unlocked one was HIGH (75) under a rationale saying WPS was
+"enabled without lockout" and the PIN "effectively recoverable", and they were
+115 of the report's 163 CRITICAL and HIGH findings. One rule made up most of
+the headline, and it claimed more than the beacon shows:
+
+- AP Setup Locked says whether the access point is locked at the moment it was
+  heard. Not being locked is not evidence that it has no lockout.
+- Wi-Fi Simple Configuration 2.0 makes a PIN brute-force lockout mandatory.
+  WPS 1.0 does not.
+- The beacon does not show whether the PIN method is enabled, or only the push
+  button.
+
+**Rule set 9.** `assessAccessPoint` scores WPS by the advertised version
+(`wpsVersion2OrLater`). WPS 2.0 or later and not locked is MEDIUM (55),
+CONFIRMED because the advertisement is what was observed; the rationale says
+the access point was not locked when heard, that 2.0 requires a lockout but
+firmware varies and some chipsets are open to offline PIN recovery (Pixie
+Dust), and that the PIN method cannot be seen from the beacon. WPS 1.0, or no
+readable version (an archive from before the parser read the WFA Version2
+subelement), stays HIGH (75), reworded to what the beacon supports: 1.0 has no
+mandated lockout, so a PIN brute force is likely to succeed unless the vendor
+added one. Locked stays LOW (35). The title names the version, the remediation
+is unchanged, and the fingerprint is still the access point plus `wps`, so a
+retest matches and shows the severity change instead of a new finding. On that
+drive the 163 CRITICAL and HIGH findings would be 52. `toApInput` and the archive's HIGH
+RISK query carry the version, so the live map, the archive tile and the report
+agree. The WPS table, the key findings line and the archive badge (UNLOCKED,
+where it said OPEN PIN) were reworded to match. `METHODOLOGY_VERSION` 8 to 9.
+
+**The engine log explains a stop.** On the same drive, GPS and Wi-Fi recording
+ended at the same second, 36 minutes before END MISSION, and nothing recorded
+why. Either the operator pressed PAUSE or Ctrl+S (`stop_scan`), or the Wi-Fi
+loop caught an exception and sent a scan error and an aborted stop; neither
+wrote to the engine log. Now the log has an INFO line when a survey starts
+(mission, hardware or simulator, interface, interval) and when `stop_scan` is
+handled (mission, access points heard), the full traceback when the Wi-Fi or
+GPS loop dies, and a WARNING for each scan error the survey reports (an
+adapter missing or replaced, a radio returning no results), once per
+transition as the event already is. No network name or address is logged. Which
+of the two stopped that drive cannot be recovered now; the next one will say.
+
 ### The survey map: focus on one access point
 
 The owner's screenshots of a real 510-AP survey showed why the maps were hard

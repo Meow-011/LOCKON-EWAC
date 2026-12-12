@@ -246,7 +246,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
 - **Every finding records its reason** (`rationale`) and the rule version that produced it (`methodology`), and carries a stable `fingerprint` so a retest recognises the same issue instead of reporting it as new.
 
 ### What drives the score
-- **Wi-Fi:** encryption (OPEN and WEP dominate; WPA1/TKIP is materially weaker than WPA2), **WPS exposure** — an unlocked WPS PIN undermines an otherwise sound WPA2 network, which is exactly why an encryption-only verdict was not enough — and **rogue-AP verdicts** from the indicator scoring in `engine/scanner/evil_twin.py`.
+- **Wi-Fi:** encryption (OPEN and WEP dominate; WPA1/TKIP is materially weaker than WPA2), **WPS exposure** — a recoverable WPS PIN undermines an otherwise sound WPA2 network, which is exactly why an encryption-only verdict was not enough; it is scored by the advertised version, because WPS 2.0 requires a PIN lockout and 1.0 does not — and **rogue-AP verdicts** from the indicator scoring in `engine/scanner/evil_twin.py`.
 - **LAN:** web files proven exposed by their content, CVEs matched from service banners (recorded as `LIKELY`, since they were not exploited), and exposed services. An archive recorded before v2.0.7 may also hold a factory login or SNMP community string the sweep found accepted, still reported as before.
 
 Ports and CVE identifiers are inputs to those rules, not a scale of their own. Read the file for the current values rather than trusting a copy here.

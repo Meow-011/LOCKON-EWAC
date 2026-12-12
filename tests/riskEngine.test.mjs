@@ -283,7 +283,9 @@ test('an unknown WPS state raises nothing, so no report may claim WPS was measur
   assert.equal(only(assessAccessPoint(ap({ wps_enabled: false })), 'wps').length, 0);
 });
 
-test('unlocked WPS is HIGH and defeats an otherwise sound WPA2 setup', () => {
+test('unlocked WPS with no stated version is HIGH and defeats an otherwise sound WPA2 setup', () => {
+  // No version is an archive from before the beacon parser read it, scored as
+  // WPS 1.0 (rule set 9).
   const findings = assessAccessPoint(ap({ encryption: 'WPA2', wps_enabled: true }));
   const f = one(findings, 'wps');
   assert.equal(f.risk_score, 75);
@@ -294,16 +296,79 @@ test('unlocked WPS is HIGH and defeats an otherwise sound WPA2 setup', () => {
   assert.equal(only(findings, 'encryption').length, 0, 'WPA2 itself is still not a finding');
 });
 
-test('rate-limited WPS drops two bands, from HIGH to LOW', () => {
+test('rate-limited WPS drops to LOW, below the MEDIUM floor', () => {
   // 35 sits below the MEDIUM floor of 40, so a locked WPS AP is reported at
-  // LOW. Worth knowing when reading a report: the same feature is HIGH or LOW
-  // depending only on whether the firmware rate-limits, with nothing in
-  // between, and `describeMethodology` publishes both numbers.
+  // LOW whatever version it advertises, and `describeMethodology` publishes
+  // the number.
   const f = one(assessAccessPoint(ap({ wps_enabled: true, wps_locked: true })), 'wps');
   assert.equal(f.risk_score, 35);
   assert.equal(f.severity, 'LOW');
   assert.match(f.rationale, /rate-limiting/);
   assert.match(f.title, /rate-limited/);
+});
+
+test('rule set 9: unlocked WPS 2.0 is MEDIUM, CONFIRMED as advertised, and says what the beacon cannot show', () => {
+  const findings = assessAccessPoint(ap({ ssid: 'LAB', encryption: 'WPA2', wps_enabled: true, wps_locked: false, wps_version: '2.0' }));
+  const f = one(findings, 'wps');
+  assert.equal(f.risk_score, 55);
+  assert.equal(f.severity, 'MEDIUM');
+  assert.equal(f.confidence, 'CONFIRMED');
+  assert.match(f.title, /^WPS 2\.0 advertised, not locked — LAB/);
+  assert.match(f.rationale, /not locked when heard/);
+  assert.match(f.rationale, /2\.0 requires/);
+  assert.match(f.rationale, /Pixie Dust/);
+  assert.match(f.rationale, /cannot be seen from the beacon/);
+  assert.doesNotMatch(f.rationale, /without lockout|effectively recoverable/);
+  assert.match(f.remediation, /Disable WPS/);
+  // MEDIUM is out of the headline.
+  assert.equal(summarise(findings).significant, 0);
+  // Any 2.x and a bare major number are 2.0 or later.
+  for (const v of ['2', '2.1', ' 2.0 ']) {
+    assert.equal(one(assessAccessPoint(ap({ wps_enabled: true, wps_version: v })), 'wps').severity, 'MEDIUM', v);
+  }
+});
+
+test('rule set 9: unlocked WPS 1.0 stays HIGH, and claims no more than the beacon shows', () => {
+  const f = one(assessAccessPoint(ap({ wps_enabled: true, wps_version: '1.0' })), 'wps');
+  assert.equal(f.risk_score, 75);
+  assert.equal(f.severity, 'HIGH');
+  assert.equal(f.confidence, 'CONFIRMED');
+  assert.match(f.title, /^WPS 1\.0 advertised, not locked/);
+  assert.match(f.rationale, /no mandated PIN lockout/);
+  assert.match(f.rationale, /cannot be seen from the beacon/);
+  assert.doesNotMatch(f.rationale, /without lockout|effectively recoverable/);
+});
+
+test('rule set 9: a missing or unreadable WPS version is scored as 1.0', () => {
+  for (const wps_version of [undefined, null, '', 'n/a', '2.0beta']) {
+    const f = one(assessAccessPoint(ap({ wps_enabled: true, wps_version })), 'wps');
+    assert.equal(f.risk_score, 75, String(wps_version));
+    assert.equal(f.severity, 'HIGH', String(wps_version));
+    assert.match(f.title, /^WPS \(version not stated\) advertised, not locked/, String(wps_version));
+  }
+});
+
+test('rule set 9: a locked access point is LOW whatever version it advertises', () => {
+  for (const wps_version of ['2.0', '1.0', undefined]) {
+    const f = one(assessAccessPoint(ap({ wps_enabled: true, wps_locked: true, wps_version })), 'wps');
+    assert.equal(f.risk_score, 35, String(wps_version));
+    assert.equal(f.severity, 'LOW', String(wps_version));
+    assert.match(f.title, /rate-limited/);
+  }
+});
+
+test('rule set 9: the WPS fingerprint does not depend on version or lock state, so a retest still matches', () => {
+  const fp = over => one(assessAccessPoint(ap({ wps_enabled: true, ...over })), 'wps').fingerprint;
+  assert.equal(fp({ wps_version: '2.0' }), 'AP|AA:BB:CC:DD:EE:FF|wps');
+  assert.equal(fp({ wps_version: '1.0' }), 'AP|AA:BB:CC:DD:EE:FF|wps');
+  assert.equal(fp({}), 'AP|AA:BB:CC:DD:EE:FF|wps');
+  assert.equal(fp({ wps_version: '2.0', wps_locked: true }), 'AP|AA:BB:CC:DD:EE:FF|wps');
+});
+
+test('rule set 9: the methodology version moved with the WPS scores', () => {
+  assert.equal(METHODOLOGY_VERSION, 9);
+  const f = one(assessAccessPoint(ap({ wps_enabled: true, wps_version: '2.0' })), 'wps');
+  assert.equal(f.methodology, `${METHODOLOGY_ID}@9/wps`);
 });
 
 // ── Rogue AP: severity and confidence are separate axes ─────────────────────
@@ -908,9 +973,19 @@ test('the methodology block states the same encryption scores the assessor appli
 
 test('the published WPS scores are the scores the assessor uses', () => {
   const m = describeMethodology();
+  assert.deepEqual(Object.keys(m.rules.wps).sort(),
+    ['enabled_locked', 'enabled_unlocked_v1_or_unstated', 'enabled_unlocked_v2']);
+  assert.equal(
+    one(assessAccessPoint(ap({ wps_enabled: true, wps_version: '2.0' })), 'wps').risk_score,
+    m.rules.wps.enabled_unlocked_v2
+  );
+  assert.equal(
+    one(assessAccessPoint(ap({ wps_enabled: true, wps_version: '1.0' })), 'wps').risk_score,
+    m.rules.wps.enabled_unlocked_v1_or_unstated
+  );
   assert.equal(
     one(assessAccessPoint(ap({ wps_enabled: true })), 'wps').risk_score,
-    m.rules.wps.enabled_unlocked
+    m.rules.wps.enabled_unlocked_v1_or_unstated
   );
   assert.equal(
     one(assessAccessPoint(ap({ wps_enabled: true, wps_locked: true })), 'wps').risk_score,
@@ -1465,5 +1540,4 @@ test('rule set 8: without cipher and key management the family decides, as befor
   const plain = encFinding({ encryption: 'OPEN' });
   assert.equal(plain.fingerprint, encFinding({ encryption: 'OPEN', auth_type: 'Open', cipher: 'None' }).fingerprint);
   assert.equal(encFinding({ encryption: 'WPA2', auth_type: 'WPA2-Personal', cipher: 'CCMP' }), undefined);
-  assert.equal(METHODOLOGY_VERSION, 8);
 });
