@@ -12,7 +12,7 @@ import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 
 export function Dialog({
-  open, title, onClose, initialFocus, children, footer, tone = 'neon', closable = true, testId,
+  open, title, onClose, initialFocus, children, footer, tone = 'neon', closable = true, testId, wide = false,
 }: {
   open: boolean;
   title: ReactNode;
@@ -25,6 +25,8 @@ export function Dialog({
   /** False while something is in flight: Escape and the backdrop do nothing. */
   closable?: boolean;
   testId?: string;
+  /** A reference panel rather than a question: wider, the same behaviour. */
+  wide?: boolean;
 }) {
   const titleId = useId();
   const returnFocusTo = useRef<HTMLElement | null>(null);
@@ -77,7 +79,7 @@ export function Dialog({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 16 }}
             transition={{ type: 'spring', damping: 25, stiffness: 300 }}
-            className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[301] w-[min(36rem,calc(100vw-2rem))] max-h-[calc(100vh-2rem)] flex"
+            className={`fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-[301] ${wide ? 'w-[min(56rem,calc(100vw-2rem))]' : 'w-[min(36rem,calc(100vw-2rem))]'} max-h-[calc(100vh-2rem)] flex`}
           >
             <div className={`bg-space-900 border ${border} rounded-xl shadow-2xl overflow-hidden flex flex-col w-full`}>
               <div className={`shrink-0 px-6 py-4 ${head} border-b border-space-500/20`}>

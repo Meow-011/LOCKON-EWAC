@@ -53,6 +53,8 @@ import { apPopupFacts, apPopupHtml, mirrorPopupHtml } from '../../lib/map/popups
 import { useEngineStore } from '../../stores/engineStore';
 import type { Report as IntelReport } from '../../stores/reportStore';
 import { MarkKey } from '../common/MarkKey';
+import { CriteriaPanel } from '../common/CriteriaPanel';
+import { criteriaTargetOfAp, type CriteriaTarget } from '../../lib/criteria';
 
 /** A route shorter than this is a survey taken standing still. */
 const STATIONARY_ROUTE_M = 50;
@@ -121,6 +123,8 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
   const [unresolvedOnMap, setUnresolvedOnMap] = useState({ unresolved: 0, of: 0 });
   /** The position note, folded to its first line unless the reader opens it. */
   const [noteOpen, setNoteOpen] = useState(false);
+  /** The CRITERIA panel: where it is open, or null. */
+  const [criteria, setCriteria] = useState<CriteriaTarget | null>(null);
   /** The route's length as drawn, for the unlocated note. */
   const [routeM, setRouteM] = useState(0);
   /** DOM markers: the unlocated groups and the two ends of the route. */
@@ -887,6 +891,16 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
                 {ssid} <span className="text-gray-500">{ap?.bssid ?? focused}</span>
               </span>
               <span data-testid="map-focus-readings" className="shrink-0 text-[10px] font-mono text-gray-500">{note}</span>
+              {ap && (
+                <button
+                  type="button"
+                  data-testid="why-rating"
+                  onClick={() => setCriteria(criteriaTargetOfAp(ap, !!report.simulated))}
+                  className="shrink-0 text-[10px] font-mono text-neon-400 hover:text-neon-300 underline underline-offset-2"
+                >
+                  Why this rating?
+                </button>
+              )}
               <button
                 type="button"
                 onClick={exitFocus}
@@ -928,16 +942,28 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
           const { unresolved, of } = unresolvedOnMap;
           return (
             <div data-testid="position-note" className={`rounded px-3 py-1.5 backdrop-blur-sm border ${warn ? 'bg-amber-400/15 border-amber-400/50' : 'bg-space-900/80 border-space-500/40'}`}>
+              <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setNoteOpen(o => !o)}
                 aria-expanded={noteOpen}
-                className={`w-full flex items-center gap-2 text-left text-[10px] font-mono leading-snug ${warn ? 'text-amber-200/90' : 'text-gray-400'}`}
+                className={`flex-1 min-w-0 flex items-center gap-2 text-left text-[10px] font-mono leading-snug ${warn ? 'text-amber-200/90' : 'text-gray-400'}`}
               >
                 <span className={`font-tactical tracking-widest ${warn ? 'text-amber-300' : 'text-gray-300'}`}>POSITIONS</span>
                 <span className="flex-1">Estimates from signal measurements, not surveyed locations.</span>
                 <span className="font-tactical text-gray-500">{noteOpen ? 'LESS' : 'MORE'}</span>
               </button>
+              {/* Beside the key this note holds: why a mark is the shape and colour it is. */}
+              <button
+                type="button"
+                data-testid="criteria-open"
+                onClick={() => setCriteria({ section: 'marks' })}
+                title="How each access point is rated: the rules behind every shape, colour and severity"
+                className="shrink-0 px-1.5 py-0.5 text-[10px] font-tactical tracking-widest rounded border border-space-500/40 bg-space-800/80 text-gray-300 hover:text-white transition-colors"
+              >
+                CRITERIA
+              </button>
+              </div>
               {unresolved > 0 && (
                 <div data-testid="unresolved-note" className="mt-1 text-[10px] font-mono leading-snug text-amber-200/90">
                   <span className="text-amber-300">
@@ -1049,6 +1075,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
         </div>
       )}
       </div>
+      <CriteriaPanel target={criteria} onClose={() => setCriteria(null)} />
     </div>
   );
 }

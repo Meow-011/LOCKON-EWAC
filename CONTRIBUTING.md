@@ -40,7 +40,7 @@ stamp now, and Settings shows it, because of that.
 ```bash
 npx tsc --noEmit                   # must be 0
 npm test                           # 27 suites
-npm run test:components            # 31 files, against the real components
+npm run test:components            # 32 files, against the real components
 python engine/tests/run_all.py     # 38 files
 npm run build
 ```
