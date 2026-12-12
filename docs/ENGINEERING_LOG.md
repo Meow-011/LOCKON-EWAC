@@ -1287,7 +1287,7 @@ Archives saved by earlier versions can still hold a position labelled GPR. As
 before, it is recomputed from the sightings when the mission is opened, and the
 label still reads in the report.
 
-### Choosing what a sweep covers
+### v2.0.7: Choosing what a sweep covers
 
 A LAN sweep covered every adapter's subnet without asking. The page sent
 `start_intrusion` with no subnet list, and the engine swept everything
@@ -1339,7 +1339,7 @@ virtual. A sweep of a phone hotspot from the development build, its range
 typed in because that build's engine predated `list_sweep_targets`, swept that
 range alone and found no virtual-adapter address, where every earlier sweep of
 that network had four. The list itself has been seen only in jsdom.
-### v2.0.6: an access point with no encryption reading was not saved
+### v2.0.7: an access point with no encryption reading was not saved
 
 A 23-minute survey on 2026-12-11 archived 2,501 access points, but its mission
 held only 2,479. The other 22 were all from one vendor, all hidden networks.
@@ -1354,7 +1354,7 @@ encryption is reported, and `UNKNOWN` never replaces a reading an earlier
 sighting had. The mission row keeps NULL, which already meant "not reported".
 The new test failed with the same `NOT NULL constraint failed` before the fix.
 
-### Engine findings that claimed more than the evidence
+### v2.0.7: Engine findings that claimed more than the evidence
 
 Five places where the engine produced a finding its evidence did not support.
 Each was reproduced before it was fixed, and each fix errs toward missing, the
@@ -1399,7 +1399,7 @@ Distribution backports were already handled: a banner naming a distribution
 marks each match `inferred` and `possibly_backported`, with a basis, and the
 rule set reports it at SUSPECTED.
 
-### Rule set 7: counts a reviewer can defend
+### v2.0.7: Rule set 7: counts a reviewer can defend
 
 The headline CRITICAL + HIGH figure was the number a reviewer would strike out
 first. It counted every CRITICAL and HIGH row, so:
@@ -1480,7 +1480,7 @@ checkbox.
   the SMB null session in the share enumeration. Neither guesses a password, and
   the appendix states each where it ran.
 
-### RF accuracy: what the review of real survey data found (engine)
+### v2.0.7: RF accuracy: what the review of real survey data found (engine)
 
 Read against the owner's own data (seven missions, 4,398 access points, 85,595
 readings) and the engine code. Channel and frequency agreed on every reading,
@@ -1530,7 +1530,7 @@ Left as they are: the PyWiFi fallback, used only when the WLAN API is
 unavailable, has no receive time and still republishes cached readings; first
 and last seen use the cycle's clock rather than the receive time.
 
-### RF accuracy: what the review of real survey data found (frontend)
+### v2.0.7: RF accuracy: what the review of real survey data found (frontend)
 
 A review of seven real missions, read from a copy of the database, and of
 simulations against known ground truth, found the survey's own numbers
@@ -1589,7 +1589,7 @@ beacon elements, OWE) is logged with the engine.
 of straight passes. It errs toward saying "could be either side", which is
 the safe direction.
 
-### The monitor-mode WPS scan is gone
+### v2.0.7: The monitor-mode WPS scan is gone
 
 The engine still answered `scan_wps` and `stop_wps` after the SCAN WPS button
 left the interface in #39, so the monitor-mode sniff behind them
