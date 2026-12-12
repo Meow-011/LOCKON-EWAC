@@ -24,9 +24,9 @@ Two reasons that is worse than an ugly table:
     the wrong thing to whoever has to act on it; and
   * it goes into the CSV and the map exports in that state.
 
-`wps_detect.py` reads the same field straight off the beacon with
-`decode('utf-8')` and gets it right, which is what settles the question of
-which encoding to assume.
+The monitor-mode WPS scan (`wps_detect.py`, since removed) read the same
+field straight off the beacon with `decode('utf-8')` and got it right,
+which is what settles the question of which encoding to assume.
 
 No radio is used: the octets are constructed here and pushed through the same
 transformation pywifi performs.

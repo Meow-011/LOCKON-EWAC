@@ -344,11 +344,11 @@ Recorded per mission (`mission_coverage`): distance travelled, duration, GPS fix
 
 ### Hardware Readiness
 
-`check_capabilities` probes Npcap, raw layer-2 capture, elevation and monitor-mode support, and Settings shows the result per feature with the reason anything is blocked. A feature is READY, BLOCKED, or **UNCONFIRMED** — it can start, but its precondition could not be verified (the WPS scan without confirmed monitor mode). Unconfirmed is never summed into ALL AVAILABLE, on screen or in the report.
+`check_capabilities` probes Npcap, raw layer-2 capture, elevation and the Wi-Fi interface, and Settings shows the result per feature with the reason anything is blocked. A feature is READY or BLOCKED; a feature that could start but whose precondition was never verified would show **UNCONFIRMED**, and that is never summed into ALL AVAILABLE, on screen or in the report.
 
-This is the gap most likely to produce a *wrong* report. A WPS scan on a managed-mode adapter, or a passive capture with no Npcap, returns nothing, and nothing is indistinguishable from a clean result. The only precondition anything used to check was whether scapy could be imported, which succeeds on a machine with no Npcap at all.
+This is the gap most likely to produce a *wrong* report. A passive capture with no Npcap returns nothing, and nothing is indistinguishable from a clean result. The only precondition anything used to check was whether scapy could be imported, which succeeds on a machine with no Npcap at all.
 
-**Monitor-mode support is asked of the adapter's driver, not guessed.** Npcap's `WlanHelper.exe <adapter> modes` is a read-only query — it does not switch the adapter, so the operator's connection is untouched — and the driver answers with the modes it supports. A built-in card that reports `managed` only is a definite no: the WPS scan is BLOCKED with that reason and its button is disabled, rather than offered and left to come back empty. A driver that lists `monitor` makes it READY, with the scan itself as the final proof (it reports inconclusive if no beacon arrives). Only when the driver cannot be asked does it stay UNCONFIRMED.
+**WPS needs no special hardware.** It is read from each access point's beacon elements on every survey scan, through the ordinary Wi-Fi interface, so there is no monitor-mode check and no WPS row in Settings. The separate monitor-mode WPS scan that once needed one has been removed.
 
 **Antenna Benchmarking:** a multi-pass scan that compares adapters and antennas — 2.4/5/6 GHz channel coverage and the RSSI distribution — so the hardware choice is made on measurements.
 

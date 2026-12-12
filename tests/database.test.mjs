@@ -33,7 +33,6 @@ import {
   logGps,
   logAccessPoint,
   saveApLocation,
-  recordWpsMeasurements,
   getMissions,
   getMissionData,
   deleteMission,
@@ -431,40 +430,6 @@ test('a survey sighting never makes an access point look WPS-measured', async ()
   assert.equal(row.wps_scanned_at, null);
 });
 
-test('only a WPS scan can mark an access point measured', async () => {
-  const id = await createMission('M');
-  await logAccessPoint(id, ap(), 13.7, 100.5);
-  await recordWpsMeasurements(
-    [{ bssid: 'AA:BB:CC:DD:EE:01', wps_enabled: true, wps_locked: false, wps_version: '2.0' }],
-    '2026-09-29 10:00:00'
-  );
-  const [row] = await raw().select('SELECT wps_enabled, wps_locked, wps_version, wps_scanned_at FROM access_points');
-  assert.equal(row.wps_enabled, 1);
-  assert.equal(row.wps_version, '2.0');
-  assert.equal(row.wps_scanned_at, '2026-09-29 10:00:00');
-});
-
-test('a WPS measurement matches regardless of BSSID case', async () => {
-  const id = await createMission('M');
-  await logAccessPoint(id, ap(), 13.7, 100.5);
-  await recordWpsMeasurements(
-    [{ bssid: 'aa:bb:cc:dd:ee:01', wps_enabled: false, wps_locked: false }],
-    '2026-09-29 10:00:00'
-  );
-  const [row] = await raw().select('SELECT wps_enabled, wps_scanned_at FROM access_points');
-  assert.equal(row.wps_scanned_at, '2026-09-29 10:00:00', 'the measurement must not be lost to case');
-  assert.equal(row.wps_enabled, 0, 'and a measured zero is a real observation');
-});
-
-test('a WPS measurement for an unsurveyed access point invents no row', async () => {
-  await recordWpsMeasurements(
-    [{ bssid: 'FF:FF:FF:FF:FF:FF', wps_enabled: true, wps_locked: false }],
-    '2026-09-29 10:00:00'
-  );
-  const [row] = await raw().select('SELECT count(*) n FROM access_points');
-  assert.equal(row.n, 0, 'an access point nobody surveyed must not appear in the archive');
-});
-
 test('a beacon reading of WPS is a measurement; a sighting without one is not', async () => {
   const id = await createMission('M');
   // Fallback scan: no beacon elements, wps_enabled defaulted to false.
@@ -650,9 +615,8 @@ test("the archive's HIGH RISK tile counts what the rule set rates HIGH, not its 
   const id = await createMission('M');
   await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:01', encryption: 'OPEN' }), 13.7, 100.5);
   await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:02', rogue_verdict: 'LIKELY', rogue_score: 70 }), 13.7, 100.5);
-  await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:03' }), 13.7, 100.5);
-  await recordWpsMeasurements([{ bssid: 'AA:BB:CC:DD:EE:03', wps_enabled: true, wps_locked: false }],
-    '2026-12-08T10:00:00Z');
+  await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:03', wps_measured: true, wps_enabled: true, wps_locked: false }),
+    13.7, 100.5);
   await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:04' }), 13.7, 100.5);
 
   const [m] = await getMissions();
@@ -893,8 +857,8 @@ test('an issue whose subject was not surveyed again is NOT RE-CHECKED, never fix
   assert.deepEqual(delta.not_rechecked.map(f => f.subject_id), ['AA:01']);
 });
 
-test('an issue from an on-request check is NOT RE-CHECKED even on a surveyed subject', async () => {
-  // A WPS finding needs a WPS scan; an inspection finding needs the inspection.
+test('an issue from a check that did not run again is NOT RE-CHECKED even on a surveyed subject', async () => {
+  // A WPS finding needs the beacon read again; an inspection finding needs the inspection.
   const wps = apFinding('AA:01', { category: 'wps', fingerprint: 'AP|AA:01|wps' });
   const baseline = await createBaseline('A', { findings: [wps] });
   const delta = await compareToBaseline(baseline, { findings: [], observedSubjects: ['AA:01'] });

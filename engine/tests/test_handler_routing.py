@@ -50,8 +50,6 @@ ROUTES = {
     "stop_traceroute": "_handle_stop_traceroute",
     "start_vlan_detect": "_handle_start_vlan_detect",
     "start_deep_ssl_scan": "_handle_start_deep_ssl_scan",
-    "scan_wps": "_handle_scan_wps",
-    "stop_wps": "_handle_stop_wps",
     "check_capabilities": "_handle_check_capabilities",
     "get_cve_info": "_handle_get_cve_info",
     "update_cve_db": "_handle_update_cve_db",

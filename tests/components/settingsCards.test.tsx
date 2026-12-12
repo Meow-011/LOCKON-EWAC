@@ -87,29 +87,27 @@ describe('the report card', () => {
 });
 
 describe('the hardware readiness card', () => {
-  const caps = (wps: { ready: boolean; confirmed?: boolean }, unconfirmed: string[], unavailable: string[] = []) => ({
+  const caps = (sigint: { ready: boolean; confirmed?: boolean }, unconfirmed: string[], unavailable: string[] = []) => ({
     platform: 'Windows', elevated: false,
     scapy: { available: true }, npcap: { available: true }, raw_socket: { available: true },
-    monitor_mode: { supported: null, determinable: false, note: 'cannot be confirmed' },
     interfaces: [],
     features: {
       wifi_scan: { ready: true, confirmed: true, requires: 'a wireless adapter' },
-      passive_sigint: { ready: true, confirmed: true, requires: 'Npcap' },
-      wps_scan: { ...wps, requires: 'Npcap + monitor-mode adapter' },
+      passive_sigint: { ...sigint, requires: 'Npcap' },
     },
     unavailable_features: unavailable,
     unconfirmed_features: unconfirmed,
     summary: '',
   });
 
-  test('a scan that can start but cannot be confirmed is not counted as available', async () => {
+  test('a feature that can start but cannot be confirmed is not counted as available', async () => {
     /*
-      The headline counted blocked features only, so a rig whose WPS scan could
-      see nothing -- monitor mode never confirmed -- read ALL AVAILABLE.
+      The headline counted blocked features only, so a rig where a scan could
+      see nothing -- its precondition never confirmed -- read ALL AVAILABLE.
     */
     scriptBaseline();
     whenInvoke('basemap_status', () => ({ installed: false }));
-    useEngineStore.setState({ capabilities: caps({ ready: true, confirmed: false }, ['wps_scan']) as any });
+    useEngineStore.setState({ capabilities: caps({ ready: true, confirmed: false }, ['passive_sigint']) as any });
     render(<SettingsPage />);
 
     const headline = await screen.findByTestId('capability-headline');
@@ -125,26 +123,34 @@ describe('the hardware readiness card', () => {
     expect((await screen.findByTestId('capability-headline')).textContent).toBe('ALL AVAILABLE');
   });
 
-  test("a driver's own verdict is shown: its modes, and why the WPS scan is blocked", async () => {
-    // Monitor mode used to read "cannot be confirmed" for every adapter, even
-    // ones whose driver says plainly that it only does managed mode.
-    const reason = "This adapter's driver supports managed mode only, not monitor mode.";
+  test('a blocked feature says why', async () => {
+    const reason = "The selected adapter 'TP-Link' is not connected - Windows does not list it.";
     scriptBaseline();
     whenInvoke('basemap_status', () => ({ installed: false }));
-    const c: any = caps({ ready: false, confirmed: false }, [], ['wps_scan']);
-    c.monitor_mode = { supported: false, determinable: true, source: 'driver', modes: ['managed'], reason };
-    c.features.wps_scan.blocked_by = reason;
+    const c: any = caps({ ready: false, confirmed: false }, [], ['passive_sigint']);
+    c.features.passive_sigint.blocked_by = reason;
     useEngineStore.setState({ capabilities: c });
     render(<SettingsPage />);
     expect((await screen.findByTestId('capability-headline')).textContent).toBe('1 BLOCKED');
-    expect(screen.getByText('driver reports: managed')).toBeTruthy();
-    expect(screen.getByText(new RegExp('managed mode only'))).toBeTruthy();
+    expect(screen.getByText(new RegExp('is not connected'))).toBeTruthy();
+  });
+
+  test('there is no monitor-mode tile and no WPS scan row: WPS is read from every beacon', async () => {
+    // The monitor-mode WPS scan is gone. Its row read WPS SCAN BLOCKED on a
+    // built-in adapter while every survey scan was measuring WPS.
+    scriptBaseline();
+    whenInvoke('basemap_status', () => ({ installed: false }));
+    useEngineStore.setState({ capabilities: caps({ ready: true, confirmed: true }, []) as any });
+    render(<SettingsPage />);
+    await screen.findByTestId('capability-headline');
+    expect(screen.queryByText('MONITOR MODE')).toBeNull();
+    expect(screen.queryByText(/wps scan/i)).toBeNull();
   });
 
   test('blocked outranks unconfirmed', async () => {
     scriptBaseline();
     whenInvoke('basemap_status', () => ({ installed: false }));
-    useEngineStore.setState({ capabilities: caps({ ready: false, confirmed: false }, [], ['wps_scan']) as any });
+    useEngineStore.setState({ capabilities: caps({ ready: false, confirmed: false }, [], ['passive_sigint']) as any });
     render(<SettingsPage />);
     expect((await screen.findByTestId('capability-headline')).textContent).toBe('1 BLOCKED');
   });
@@ -161,7 +167,7 @@ describe('the adapter selector', () => {
     /*
       React shows the first option when the value matches none, so the screen
       named the built-in card while every check ran against the absent dongle --
-      PASSIVE SIGINT and WPS SCAN BLOCKED with no visible reason.
+      PASSIVE SIGINT BLOCKED with no visible reason.
     */
     scriptBaseline();
     whenInvoke('basemap_status', () => ({ installed: false }));

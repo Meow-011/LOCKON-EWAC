@@ -37,8 +37,8 @@ export function HardwareInterfacesCard({ updateConfig, runs }: {
     The adapter, as saved -- and whether Windows still lists it. A USB dongle
     saved here and later unplugged stayed the saved choice while the dropdown
     showed the first adapter in the list, and the readiness probe went on asking
-    about the dongle: PASSIVE SIGINT and WPS SCAN BLOCKED, with the built-in
-    card apparently selected.
+    about the dongle: PASSIVE SIGINT BLOCKED, with the built-in card apparently
+    selected.
   */
   const savedAdapter = config.interfaceName || '';
   const savedAdapterMissing = !!savedAdapter && !wifiInterfaces.includes(savedAdapter);
@@ -99,7 +99,7 @@ export function HardwareInterfacesCard({ updateConfig, runs }: {
           {savedAdapterMissing && wifiInterfaces.length > 0 && (
             <p data-testid="adapter-missing" className="text-[10px] text-risk-high font-mono mt-1.5 leading-relaxed">
               The saved adapter <span className="text-gray-200">{savedAdapter}</span> is not connected. Plug it in, or choose
-              one that is — until then Passive SIGINT and the WPS scan are checked against an adapter that is not there.
+              one that is — until then Passive SIGINT is checked against an adapter that is not there.
             </p>
           )}
           <p className="text-[10px] text-gray-500 font-mono mt-1.5">The Wi-Fi card used for scanning and capture. Changing it re-runs the readiness check above.</p>

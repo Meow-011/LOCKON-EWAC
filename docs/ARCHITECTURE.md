@@ -84,7 +84,7 @@ LOCKON-EWAC/
 │       ├── engineRouter.ts       # 45 engine events -> stores (no React, no DOM); connection events + poll
 │       ├── engineEvents/         #   the rest, one registrar per subject
 │       │   ├── context.ts        #   store aliases + the hooks routing cannot do itself
-│       │   ├── survey.ts         #   APs, GPS, WPS, survey stop/error/simulation
+│       │   ├── survey.ts         #   APs (WPS per row), GPS, survey stop/error/simulation
 │       │   ├── intrusion.ts      #   sweep progress/scope/hosts/diff + inspection results
 │       │   └── network.ts        #   net context, join/forget, audit profiles
 │       ├── database.ts           # SQLite helper (getDb, query, execute, executeTransaction)
@@ -154,9 +154,8 @@ LOCKON-EWAC/
 │   │   ├── passive.py            # Passive LAN discovery (ARP, DHCP, mDNS)
 │   │   ├── vuln_engine.py        # Modular Vulnerability Scanner
 │   │   ├── web_exposure.py       # Files a web server should never serve, proven by body
-│   │   ├── wps_detect.py         # 802.11 Beacon WPS Extraction
 │   │   ├── netsh_wlan.py         # Windows netsh parser: cipher, auth, BSS Load (fallback)
-│   │   ├── wlan_api.py           # WLAN API + beacon RSN: security in any Windows language
+│   │   ├── wlan_api.py           # WLAN API + beacon RSN and WPS: security in any Windows language
 │   │   ├── net_context.py        # The one honest way to attach an IP to an AP
 │   │   ├── evil_twin.py          # Rogue-AP scoring (the only source of a verdict)
 │   │   ├── ap_track.py           # Shared sighting tracker (live scan and simulator)
@@ -168,9 +167,9 @@ LOCKON-EWAC/
 │   │   ├── network.py            #   join, forget, saved profiles, network context
 │   │   ├── lan_audit.py          #   the sweep and the inspections on what it found
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
-│   │   ├── survey.py             #   wardriving survey, Wi-Fi loop, WPS
+│   │   ├── survey.py             #   wardriving survey, Wi-Fi loop
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 38 files, 861 tests; no third-party packages needed
+│   ├── tests/                    # 38 files, 855 tests; no third-party packages needed
 │   ├── models/                   # Pydantic data models
 │   ├── main.py                   # Sidecar entry point: logging, stdio encoding, the IPC loop
 │   ├── rf.py                     # Frequency and channel maths, shared by the scanner and the benchmark
@@ -195,10 +194,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (22), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 27 frontend suites (799 tests)
+├── tests/                        # 27 frontend suites (796 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 29 files, 380 tests: vitest + jsdom against real components
+│   └── components/               # 29 files, 381 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

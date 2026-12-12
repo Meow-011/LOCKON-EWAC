@@ -1,12 +1,13 @@
 /**
- * The wardriving survey: access points, GPS fixes, the WPS scan, and the
- * events that end a survey -- an error, a stop, a simulation.
+ * The wardriving survey: access points (WPS rides on each one, read from its
+ * beacon elements), GPS fixes, and the events that end a survey -- an error, a
+ * stop, a simulation.
  *
  * Registered by `registerEngineHandlers` in `src/lib/engineRouter.ts`, which
  * documents the contract every handler here keeps.
  */
 import { engineIPC } from '../ipc';
-import { logGps, logAccessPoint, recordWpsMeasurements, markMissionSimulated } from '../wardrivingDB';
+import { logGps, logAccessPoint, markMissionSimulated } from '../wardrivingDB';
 import { metresBetween, gpsStepFloorM } from '../localization';
 import { isHighRiskAp } from '../apRisk';
 import { useEngineStore } from '../../stores/engineStore';
@@ -195,73 +196,6 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     }
   });
 
-  /**
-   * WPS scan results, persisted as measurements.
-   *
-   * Until now this listener existed but could never fire, because nothing sent
-   * `scan_wps`. Meanwhile `access_points.wps_enabled` defaulted to 0 and the
-   * report read that default as an observation — printing "no access point
-   * advertised WPS in its beacon" about a beacon parse that never ran.
-   *
-   * Only access points whose beacon was actually parsed are written, and each
-   * gets `wps_scanned_at` so a measured "no WPS" can be told apart from an
-   * access point the scan never covered (migration 013).
-   */
-  const unsubWpsScanComplete = engineIPC.on('wps_scan_complete', (msg: EngineMessage) => {
-    const data = msg.data as {
-      total_aps: number; wps_enabled: number; wps_locked: number;
-      results: Array<{ bssid: string; wps_enabled: boolean; wps_locked: boolean; wps_version?: string }>;
-      inconclusive?: boolean; frames_seen?: number; beacons_seen?: number;
-      reason?: string; caveat?: string;
-    };
-
-    if (data.inconclusive) {
-      // The radio handed us nothing. This says nothing about the networks
-      // around us, so nothing is written and the toast says why.
-      showEngineToast(
-        `WPS scan inconclusive: ${data.reason ?? 'no beacon was captured'} Nothing was recorded — this is not evidence that WPS is disabled.`,
-        'error', 10000
-      );
-      return;
-    }
-
-    showEngineToast(
-      `WPS scan: ${data.wps_enabled} advertising WPS (${data.wps_locked} rate-limited) out of ${data.total_aps} access point(s) measured.`,
-      data.wps_enabled > 0 ? 'warning' : 'info', 7000
-    );
-
-    const measuredAt = new Date().toISOString();
-    // The live store feeds the archive, the table feeds a replayed mission.
-    // Both have to carry the measurement or the report loses it on one path.
-    useMissionStore.getState().applyWpsMeasurements(
-      (data.results || []).map(r => ({
-        bssid: r.bssid,
-        wps_enabled: !!r.wps_enabled,
-        wps_locked: !!r.wps_locked,
-        wps_version: r.wps_version ?? null,
-      })),
-      measuredAt
-    );
-    recordWpsMeasurements(
-      (data.results || []).map(r => ({
-        bssid: r.bssid,
-        wps_enabled: !!r.wps_enabled,
-        wps_locked: !!r.wps_locked,
-        wps_version: r.wps_version ?? null,
-      })),
-      measuredAt
-    ).catch(err => console.error('[DB] recordWpsMeasurements error:', err));
-
-    window.dispatchEvent(new CustomEvent('lockon:wps_results', { detail: data.results }));
-  });
-
-  const unsubWpsError = engineIPC.on('wps_error', (msg: EngineMessage) => {
-    const data = msg.data as { message: string };
-    window.dispatchEvent(new CustomEvent('lockon:toast', {
-      detail: { message: `WPS ERROR: ${data.message}`, type: 'error' }
-    }));
-  });
-
   const unsubScanError = engineIPC.on('scan_error', (msg: EngineMessage) => {
     const data = msg.data as { message: string };
     showEngineToast(`SCAN: ${data.message}`, 'error');
@@ -337,8 +271,6 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     unsubAP();
     unsubAPBatch();
     unsubGPS();
-    unsubWpsScanComplete();
-    unsubWpsError();
     unsubScanError();
     unsubGpsError();
     unsubScanStopped();

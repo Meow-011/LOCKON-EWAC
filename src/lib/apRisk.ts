@@ -32,7 +32,7 @@ import {
 export interface RogueIndicator { code: string; weight: number; detail: string }
 
 /**
- * Whether a WPS scan actually covered this access point.
+ * Whether WPS was actually read for this access point.
  *
  * `access_points.wps_enabled` is `INTEGER NOT NULL DEFAULT 0` (migration 008),
  * so a zero there is ambiguous on its own: it is the column default for every
@@ -44,8 +44,8 @@ export interface RogueIndicator { code: string; weight: number; detail: string }
  * `wps_scanned_at` (migration 013) is what disambiguates it. Present means the
  * survey read this access point's beacon elements for WPS (every WLAN API scan
  * from v2.0.7, or an older `scan_wps` run), and `wps_enabled` is then a
- * real result *including when it is false*. Absent means no WPS scan has ever
- * covered it.
+ * real result *including when it is false*. Absent means WPS was never read
+ * for it.
  *
  * A positive `wps_enabled` is also accepted on its own, for archives written
  * before migration 013: a true there could only have come from a real scan.

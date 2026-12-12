@@ -42,9 +42,6 @@ export type EngineCommand =
   | 'start_passive'
   | 'stop_passive'
   | 'get_passive_summary'
-  // Wi-Fi survey post-processing
-  | 'scan_wps'
-  | 'stop_wps'
   // Capability, provenance, diagnostics
   | 'check_capabilities'
   | 'get_net_context'
@@ -105,20 +102,18 @@ export function mapEngineStatus(raw: RawEngineStatus): Partial<EngineStatus> {
 /**
  * What this rig can actually do (`capabilities` event).
  *
- * `monitor_mode.supported` is deliberately nullable: on Windows it cannot be
- * determined without switching the adapter, so the engine reports "unknown"
- * rather than guessing. A confident wrong answer here is what makes an empty
- * capture look like a clean result.
+ * Each value is measured, never assumed: a confident wrong answer here is what
+ * makes an empty capture look like a clean result.
  */
 export interface FeatureCapability {
   ready: boolean;
   /**
    * Whether the feature's precondition was verified, not merely not ruled out.
-   * The WPS scan can start without confirmed monitor mode, and then sees
-   * nothing. Absent from engines older than v2.0; read as confirmed.
+   * A feature that could start but see nothing is ready and unconfirmed.
+   * Absent from engines older than v2.0; read as confirmed.
    */
   confirmed?: boolean;
-  /** Why it cannot run, when the hardware has said so (e.g. a driver with no monitor mode). */
+  /** Why it cannot run, when the hardware has said so. */
   blocked_by?: string;
   requires: string;
   note?: string;
@@ -140,16 +135,6 @@ export interface EngineCapabilities {
     note?: string;
   };
   raw_socket: { available: boolean; error?: string; hint?: string };
-  monitor_mode: {
-    supported: boolean | null;
-    determinable: boolean;
-    reason?: string;
-    note?: string;
-    /** "driver" when the adapter's driver was asked (Npcap's WlanHelper). */
-    source?: string;
-    /** The operation modes the driver reports, e.g. ["managed"]. */
-    modes?: string[];
-  };
   interfaces: { name: string; description?: string | null; mac?: string | null }[];
   features: Record<string, FeatureCapability>;
   unavailable_features: string[];

@@ -198,9 +198,9 @@ export interface RetestDelta {
   no_longer_seen: DeltaFinding[];
   /**
    * In the baseline, not in this export, and nothing here re-checked it: the
-   * subject was not surveyed, the check that raised it (a WPS scan, an
-   * inspection, the default-login test) was not run this time, or the retest
-   * sweep's mode does not probe that port or is not recorded.
+   * subject was not surveyed, the check that raised it (a WPS reading from the
+   * beacon, an inspection, the default-login test) was not run this time, or
+   * the retest sweep's mode does not probe that port or is not recorded.
    */
   not_rechecked: DeltaFinding[];
   baseline_label: string | null;
@@ -216,10 +216,12 @@ export interface RetestDelta {
  * Access-point categories evaluated on every access point a survey saw.
  *
  * An absence in one of these, on a subject that was observed, is an
- * observation. Every other category comes from a check that runs only when
- * asked for (a WPS scan, an inspection, the default-login test, SNMP in a DEEP
- * sweep), so its absence may only mean the check was not run -- apart from the
- * two host categories below, which depend on what the sweep probed.
+ * observation. Every other category comes from a check that runs only where
+ * the scan returned what it needs (WPS, which needs the access point's beacon
+ * elements) or only when asked for (an inspection, the default-login test,
+ * SNMP in a DEEP sweep), so its absence may only mean the check was not run --
+ * apart from the two host categories below, which depend on what the sweep
+ * probed.
  */
 const ALWAYS_EVALUATED = new Set(['encryption', 'rogue_ap']);
 

@@ -400,8 +400,9 @@ export function apsOf(report: IntelReport): any[] {
  * than silently collapsed with every other blank one — the same choice `totalAPs`
  * makes, for the same reason.
  *
- * A WPS scan is a separate pass, so it is often only a later archive that
- * measured a radio. Keeping the first sighting whole lost that measurement: the
+ * Not every sighting carries WPS (an archive from before v2.0.7, a scan path
+ * that returns no beacon elements, or a separate WPS scan in an older build),
+ * so it is often only a later archive that measured a radio. Keeping the first sighting whole lost that measurement: the
  * WPS section said WPS was never assessed while the key findings, read from
  * every archive, said the same radio advertises it. So a radio is measured if
  * any sighting was, and its `wps_*` values come from the first one that was.

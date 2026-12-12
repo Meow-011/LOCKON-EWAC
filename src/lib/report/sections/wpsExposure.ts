@@ -33,8 +33,8 @@ export function renderWpsExposure(layout: PdfLayout, data: ReportData): void {
       );
       wpsY += 4;
 
-      // Three states, not two. The count of access points a WPS scan actually
-      // covered is the denominator this section needs: without it, "no WPS found"
+      // Three states, not two. The count of access points whose WPS was actually
+      // read is the denominator this section needs: without it, "no WPS found"
       // and "WPS was never looked for" print identically.
       // The WPS denominator. `wpsEntries` is deduplicated in `assemble.ts`, so
       // leaving this one raw did not merely inflate a count — it halved the stated

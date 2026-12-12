@@ -11,8 +11,9 @@ hardware that cannot see the traffic returns nothing, and nothing looks exactly
 like "there was nothing to see". Two properties therefore have to hold no matter
 what the hardware says, and only a test can hold them:
 
-  * monitor mode is never reported as *supported*, because on Windows that
-    cannot be established without switching the adapter; and
+  * no feature is offered that the app no longer runs -- the monitor-mode WPS
+    scan is gone, and a `wps_scan` row read WPS SCAN BLOCKED in Settings while
+    every survey scan was measuring WPS from the beacon; and
   * nothing reports itself ready as a constant. `wifi_scan.ready` was hardcoded
     `True`, so a machine with no wireless adapter — or with WLAN AutoConfig
     stopped — was told managed-mode scanning was available. A scan then returns
@@ -31,23 +32,10 @@ import capability  # noqa: E402
 
 # ── Capability probe ────────────────────────────────────────────────────────
 
-def test_monitor_mode_is_never_reported_as_supported():
-    # `supported` may be False (Npcap missing — a fact) or None (undeterminable).
-    # True would be a guess, and the whole module exists because of what that
-    # guess costs.
-    result = capability.check_monitor_mode()
-    assert result.get("supported") in (False, None), result
-    if result.get("supported") is None:
-        assert result.get("determinable") is False
-        assert result.get("note"), "an undeterminable answer has to explain itself"
-    else:
-        assert result.get("reason"), "a negative answer has to say what ruled it out"
-
-
 def test_the_capability_probe_reports_every_feature_it_gates():
     report = capability.probe()
     assert set(report["features"]) == {
-        "wifi_scan", "passive_sigint", "wps_scan",
+        "wifi_scan", "passive_sigint",
     }, sorted(report["features"])
 
 
@@ -57,115 +45,29 @@ def test_unavailable_features_agrees_with_the_feature_table():
     assert sorted(report["unavailable_features"]) == derived
 
 
-def test_a_feature_whose_precondition_cannot_be_verified_is_not_counted_available():
-    """The WPS scan needs monitor mode, which Windows cannot confirm.
-
-    It stays startable (it reports itself inconclusive when no beacon arrives),
-    but it is listed as unconfirmed, so nothing upstream can sum the features
-    into "all available" -- which the Settings headline and the report's method
-    appendix both did on rigs where the scan could see nothing.
-    """
+def test_the_monitor_mode_wps_scan_is_not_a_feature_any_more():
+    """WPS is read from the beacon elements of every survey scan
+    (`wlan_api.wps_from_ies`), through the ordinary Wi-Fi interface. The
+    monitor-mode sniff this probe used to gate is gone, and so is the driver
+    query that existed only for it: a `wps_scan` row showed WPS SCAN BLOCKED on
+    a built-in adapter while WPS was being measured on every scan."""
     saved = (capability.check_scapy, capability.check_npcap, capability.check_raw_socket,
-             capability.check_monitor_mode, capability.check_wifi_scan)
-    try:
-        capability.check_scapy = lambda: {"available": True, "version": "test"}
-        capability.check_npcap = lambda: {"available": True}
-        capability.check_raw_socket = lambda interface=None: {"available": True}
-        capability.check_wifi_scan = lambda: {"ready": True}
-
-        capability.check_monitor_mode = lambda interface=None:{"supported": None, "determinable": False, "note": "n"}
-        report = capability.probe()
-        assert report["features"]["wps_scan"]["ready"] is True
-        assert report["features"]["wps_scan"]["confirmed"] is False
-        assert report["unconfirmed_features"] == ["wps_scan"]
-        assert report["unavailable_features"] == []
-        assert "could not be confirmed" in report["summary"]
-
-        capability.check_monitor_mode = lambda interface=None:{"supported": True, "determinable": True}
-        report = capability.probe()
-        assert report["features"]["wps_scan"]["confirmed"] is True
-        assert report["unconfirmed_features"] == []
-        assert report["summary"] == "Every feature this probe can check is available."
-    finally:
-        (capability.check_scapy, capability.check_npcap, capability.check_raw_socket,
-         capability.check_monitor_mode, capability.check_wifi_scan) = saved
-
-
-class _Ran:
-    def __init__(self, code, out):
-        self.returncode, self.stdout = code, out
-
-
-def _with_driver(modes_answer, fn):
-    """Run `fn` with Npcap, a raw socket and Wi-Fi scanning available, and the
-    adapter's driver answering `modes_answer` (None: it could not be asked)."""
-    saved = (capability.check_scapy, capability.check_npcap, capability.check_raw_socket,
-             capability.check_wifi_scan, capability.query_operation_modes)
+             capability.check_wifi_scan)
     try:
         capability.check_scapy = lambda: {"available": True, "version": "test"}
         capability.check_npcap = lambda: {"available": True}
         capability.check_raw_socket = lambda interface=None: {"available": True, "probed_interface": interface}
         capability.check_wifi_scan = lambda: {"ready": True}
-        capability.query_operation_modes = lambda interface, run=None: modes_answer
-        return fn()
+        report = capability.probe("Intel(R) Wi-Fi 7 BE200 320MHz")
     finally:
         (capability.check_scapy, capability.check_npcap, capability.check_raw_socket,
-         capability.check_wifi_scan, capability.query_operation_modes) = saved
-
-
-def test_a_driver_that_reports_managed_only_blocks_the_wps_scan():
-    """Every adapter used to be "cannot be confirmed", including built-in cards
-    whose drivers plainly report managed mode only -- so the WPS scan was offered
-    on hardware where it could only come back empty."""
-    def check():
-        monitor = capability.check_monitor_mode("Intel(R) Wi-Fi 7 BE200 320MHz")
-        assert monitor["supported"] is False and monitor["source"] == "driver"
-        assert monitor["modes"] == ["managed"] and "managed mode only" in monitor["reason"]
-        report = capability.probe("Intel(R) Wi-Fi 7 BE200 320MHz")
-        wps = report["features"]["wps_scan"]
-        assert wps["ready"] is False and "managed mode only" in wps["blocked_by"]
-        assert "wps_scan" in report["unavailable_features"]
-        assert report["features"]["passive_sigint"]["ready"] is True, "managed mode is enough for that one"
-    _with_driver(["managed"], check)
-
-
-def test_a_driver_that_reports_monitor_mode_makes_the_wps_scan_ready():
-    def check():
-        assert capability.check_monitor_mode("USB adapter")["supported"] is True
-        wps = capability.probe("USB adapter")["features"]["wps_scan"]
-        assert wps["ready"] is True and wps["confirmed"] is True
-    _with_driver(["managed", "monitor"], check)
-
-
-def test_a_driver_that_cannot_be_asked_leaves_the_wps_scan_unconfirmed():
-    def check():
-        monitor = capability.check_monitor_mode("Some adapter")
-        assert monitor["supported"] is None and monitor["determinable"] is False
-        report = capability.probe("Some adapter")
-        assert report["unconfirmed_features"] == ["wps_scan"]
-    _with_driver(None, check)
-
-
-def test_the_driver_query_reads_wlanhelper_and_treats_a_failure_as_unknown():
-    saved = (capability._wlan_helper_path, capability._adapter_guid)
-    calls = []
-    try:
-        capability._wlan_helper_path = lambda: "WlanHelper.exe"
-        capability._adapter_guid = lambda interface: "DA6F1DBB-0EE2-484D-B30E-730B54EA35E6"
-
-        def run(args, **_kw):
-            calls.append(args)
-            return _Ran(0, "managed, monitor\n")
-        assert capability.query_operation_modes("Wi-Fi", run=run) == ["managed", "monitor"]
-        # The GUID without braces, the one form WlanHelper accepts; read-only "modes".
-        assert calls[-1][1:] == ["DA6F1DBB-0EE2-484D-B30E-730B54EA35E6", "modes"]
-        assert capability.query_operation_modes("Wi-Fi", run=lambda a, **k: _Ran(127, "Failure")) is None
-        assert capability.query_operation_modes("Wi-Fi", run=lambda a, **k: _Ran(0, "")) is None
-
-        capability._adapter_guid = lambda interface: None       # scapy does not list it
-        assert capability.query_operation_modes("Gone", run=run) is None
-    finally:
-        capability._wlan_helper_path, capability._adapter_guid = saved
+         capability.check_wifi_scan) = saved
+    assert "wps_scan" not in report["features"], report["features"]
+    assert "monitor_mode" not in report, sorted(report)
+    for gone in ("check_monitor_mode", "query_operation_modes"):
+        assert not hasattr(capability, gone), gone
+    assert report["unavailable_features"] == [] and report["unconfirmed_features"] == []
+    assert report["summary"] == "Every feature this probe can check is available."
 
 
 def test_unconfirmed_and_unavailable_never_overlap():
@@ -179,8 +81,7 @@ def test_every_capture_feature_carries_the_null_result_warning():
     # A feature that can silently produce nothing must say so here, because this
     # text is what stops an empty result being read as a clean one.
     report = capability.probe()
-    for name in ("wps_scan", "wifi_scan"):
-        assert report["features"][name].get("caveat"), name
+    assert report["features"]["wifi_scan"].get("caveat")
 
 
 def test_wifi_scan_readiness_is_measured_not_assumed():
@@ -462,21 +363,6 @@ def test_a_capture_failure_does_not_tell_the_operator_to_elevate():
         capability._interface_present = original
     assert result["available"] is False and not result.get("missing")
     assert "elevat" not in result["hint"].lower(), result["hint"]
-
-
-def test_a_wps_2_access_point_is_not_reported_as_wps_1():
-    """WPS 2.0 fixes attribute 0x104A at 0x10 and states its real version in
-    the Wi-Fi Alliance vendor extension (0x1049, sub-element 0x00)."""
-    from scanner.wps_detect import _parse_wps_ie
-    legacy = b"\x10\x4a\x00\x01\x10"
-    state = b"\x10\x44\x00\x01\x02"
-    wfa = b"\x10\x49\x00\x06" + b"\x00\x37\x2a" + b"\x00\x01\x20"
-    assert _parse_wps_ie(legacy + state + wfa)["wps_version"] == "2.0"
-    # A WPS 1.0 device has no extension and keeps what 0x104A says.
-    assert _parse_wps_ie(legacy + state)["wps_version"] == "1.0"
-    # Another vendor's extension is not the WFA one.
-    other = b"\x10\x49\x00\x06" + b"\x00\x11\x22" + b"\x00\x01\x20"
-    assert _parse_wps_ie(legacy + other)["wps_version"] == "1.0"
 
 
 def _main():

@@ -275,8 +275,8 @@ test('a security mode with no rule is surfaced as unassessed, not as safe', () =
 // ── WPS ─────────────────────────────────────────────────────────────────────
 
 test('an unknown WPS state raises nothing, so no report may claim WPS was measured', () => {
-  // `wps_enabled` is only ever populated by the `scan_wps` command. This module
-  // correctly stays silent when it is absent. Any "no WPS observed" wording
+  // `wps_enabled` is only an observation when the beacon was read for WPS
+  // (`wps_measured`). This module correctly stays silent when it is absent. Any "no WPS observed" wording
   // downstream is therefore a claim this rule set never made.
   assert.equal(only(assessAccessPoint(ap({ encryption: 'WPA2' })), 'wps').length, 0);
   assert.equal(only(assessAccessPoint(ap({ wps_enabled: undefined })), 'wps').length, 0);

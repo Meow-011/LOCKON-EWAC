@@ -188,6 +188,90 @@ def _cipher_label(types):
 #: The Wi-Fi Simple Configuration element: vendor-specific, OUI 00-50-F2, type 4.
 _WPS_PREFIX = _WPA_OUI + b"\x04"
 
+# WPS attribute IDs inside that element.
+WPS_ATTR_STATE = 0x1044
+WPS_ATTR_LOCKED = 0x1057
+WPS_ATTR_VERSION = 0x104A
+WPS_ATTR_CONFIG_METHODS = 0x1008
+WPS_ATTR_DEVICE_NAME = 0x1011
+WPS_ATTR_VENDOR_EXTENSION = 0x1049
+#: The Wi-Fi Alliance's vendor ID inside 0x1049.
+WFA_VENDOR_ID = b'\x00\x37\x2a'
+# WPS 2.0 freezes 0x104A at 0x10 for backward compatibility and states the real
+# version in the WFA extension's Version2 sub-element. Reading 0x104A alone
+# reported every modern access point as WPS "1.0".
+
+
+def _parse_wps_ie(ie_data: bytes) -> dict:
+    """Parse WPS Information Element attributes from raw bytes."""
+    result = {
+        "wps_enabled": True,
+        "wps_locked": False,
+        "wps_version": None,
+        "wps_config_methods": None,
+        "wps_device_name": None,
+    }
+    
+    version2 = None
+    offset = 0
+    while offset + 4 <= len(ie_data):
+        attr_id = int.from_bytes(ie_data[offset:offset+2], 'big')
+        attr_len = int.from_bytes(ie_data[offset+2:offset+4], 'big')
+        attr_data = ie_data[offset+4:offset+4+attr_len]
+        
+        if attr_id == WPS_ATTR_STATE and len(attr_data) >= 1:
+            # 0x01 = Not Configured, 0x02 = Configured
+            result["wps_enabled"] = attr_data[0] in (0x01, 0x02)
+            
+        elif attr_id == WPS_ATTR_LOCKED and len(attr_data) >= 1:
+            result["wps_locked"] = attr_data[0] == 0x01
+            
+        elif attr_id == WPS_ATTR_VERSION and len(attr_data) >= 1:
+            result["wps_version"] = _version_text(attr_data[0])
+            
+        elif attr_id == WPS_ATTR_CONFIG_METHODS and len(attr_data) >= 2:
+            methods = int.from_bytes(attr_data[:2], 'big')
+            method_names = []
+            if methods & 0x0001: method_names.append("USB")
+            if methods & 0x0004: method_names.append("Label")
+            if methods & 0x0008: method_names.append("Display")
+            if methods & 0x0080: method_names.append("Keypad")
+            if methods & 0x0100: method_names.append("PBC")
+            if methods & 0x4000: method_names.append("Virtual PBC")
+            if methods & 0x8000: method_names.append("Physical PBC")
+            result["wps_config_methods"] = ", ".join(method_names) if method_names else "Unknown"
+            
+        elif attr_id == WPS_ATTR_DEVICE_NAME:
+            try:
+                result["wps_device_name"] = attr_data.decode('utf-8', errors='ignore')
+            except Exception:
+                pass
+
+        elif attr_id == WPS_ATTR_VENDOR_EXTENSION and attr_data[:3] == WFA_VENDOR_ID:
+            version2 = _wfa_version2(attr_data[3:]) or version2
+
+        offset += 4 + attr_len
+
+    if version2:
+        result["wps_version"] = version2
+    return result
+
+
+def _version_text(byte):
+    return f"{(byte >> 4) & 0x0F}.{byte & 0x0F}"
+
+
+def _wfa_version2(subelements: bytes):
+    """The Version2 sub-element (ID 0x00) of the WFA vendor extension, or None."""
+    i = 0
+    while i + 2 <= len(subelements):
+        sub_id, sub_len = subelements[i], subelements[i + 1]
+        body = subelements[i + 2:i + 2 + sub_len]
+        if sub_id == 0x00 and len(body) >= 1:
+            return _version_text(body[0])
+        i += 2 + sub_len
+    return None
+
 
 def wps_from_ies(blob: bytes):
     """WPS as the access point advertises it, or None when nothing was read.
@@ -203,7 +287,6 @@ def wps_from_ies(blob: bytes):
     """
     if not blob:
         return None
-    from scanner.wps_detect import _parse_wps_ie
     fragments = [body[4:] for eid, body in iter_ies(blob)
                  if eid == IE_VENDOR and body[:4] == _WPS_PREFIX]
     if not fragments:

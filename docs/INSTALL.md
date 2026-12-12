@@ -242,8 +242,7 @@ npm run tauri dev
 - Python 3.12 or later (CI and releases use 3.13). The lock file was generated
   with Python 3.12.
 - (Optional) USB GPS Receiver (NMEA 0183)
-- (Optional) [Npcap](https://npcap.com/) — passive LAN discovery, VLAN detection and the WPS scan
-- (Optional) Monitor-mode Wi-Fi adapter — the WPS scan only
+- (Optional) [Npcap](https://npcap.com/) — passive LAN discovery and VLAN detection only
 ### 1. Install Dependencies
 
 ```bash
@@ -300,9 +299,9 @@ hardware below, and none of it is required.
 ### 1. The Wi-Fi Adapter
 
 The built-in adapter (e.g. Intel AX200) does the Wi-Fi survey and the LAN audit.
-An external adapter adds two things: **range and sensitivity** (a better antenna
-hears more access points from the road), and **monitor mode**, which the WPS scan
-needs to read other networks' beacon frames.
+An external adapter adds **range and sensitivity**: a better antenna hears more
+access points from the road. Nothing in LOCKON needs monitor mode; WPS is read
+from the beacon elements Windows returns with every survey scan.
 
 **Recommended Chipsets:**
 
@@ -344,7 +343,7 @@ Settings.
 ### 4. USB Power & Virtual Machines
 
 - **Power Draw:** High-end adapters (like the Alfa AWUS036ACH) may need a dual-USB Y-cable or a powered USB hub to avoid brownouts and disconnects on a long survey.
-- **VM Passthrough:** If running LOCKON inside VMware or VirtualBox, you _must_ use a USB Wi-Fi adapter. Built-in PCI-E laptop Wi-Fi cards generally cannot be passed through to guest operating systems in Monitor Mode.
+- **VM Passthrough:** If running LOCKON inside VMware or VirtualBox, you _must_ use a USB Wi-Fi adapter. Built-in PCI-E laptop Wi-Fi cards generally cannot be passed through to guest operating systems.
 
 ### 5. RF Interference & Cable Shielding
 
@@ -353,13 +352,13 @@ Settings.
 
 ### 6. Npcap Driver (Windows Only)
 
-For passive LAN discovery, VLAN detection and the WPS scan, install [Npcap](https://npcap.com/) (the successor to WinPcap). In its installer:
+For passive LAN discovery and VLAN detection, install [Npcap](https://npcap.com/) (the successor to WinPcap). In its installer:
 
 - **Restrict Npcap driver's access to Administrators only** — leave it **off**. LOCKON runs as a standard user; with this on, every capture feature reports BLOCKED unless the app is run as Administrator.
-- **Support raw 802.11 traffic (and monitor mode)** — **on**. The WPS scan reads beacon frames and needs it, together with a monitor-capable adapter.
+- **Support raw 802.11 traffic (and monitor mode)** — not needed. Nothing in LOCKON captures raw 802.11 frames; WPS is read from the beacon elements Windows returns with every scan.
 - **WinPcap API-compatible mode** — not needed. The engine's scapy loads Npcap from `System32\Npcap` directly; this mode only copies the DLLs into `System32` for older programs.
 
-The Wi-Fi survey and the LAN audit do not need Npcap at all.
+The Wi-Fi survey (WPS included) and the LAN audit do not need Npcap at all.
 
 ## The offline basemap (optional, and worth it)
 
@@ -607,4 +606,4 @@ continue to see a warning. EV establishes reputation immediately.
 ## Supported hardware
 
 - **GPS Modules:** Fully compatible with **NMEA 0183** serial GPS trackers (e.g., U-blox 7/8/9 USB dongles). Configurable COM port and baud rate. Supports **GGA** (fix quality, satellites, HDOP, altitude) and **RMC** (speed, heading) sentences, with the GPS-only `$GP` or the multi-constellation `$GN` talker ID.
-- **Wi-Fi Adapters:** Supports standard Windows native wireless cards for the survey and the LAN audit. A monitor-mode adapter (e.g., Alfa AWUS036ACH) is needed only for the WPS scan.
+- **Wi-Fi Adapters:** Supports standard Windows native wireless cards for the survey (WPS included) and the LAN audit. No monitor-mode adapter is needed; an external one (e.g., Alfa AWUS036ACH) adds range.
