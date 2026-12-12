@@ -354,6 +354,12 @@ export async function compareToBaseline(
     findings: Finding[];
     observedSubjects: Iterable<string>;
     sweepModes?: Map<string, Iterable<string>>;
+    /**
+     * Access points whose WPS was measured in this export (`wpsMeasured`). From
+     * v2.0.7 the survey reads WPS from every beacon, so a WPS finding that is gone
+     * from one of these was looked for and not found.
+     */
+    wpsMeasuredSubjects?: Iterable<string>;
   },
 ): Promise<RetestDelta> {
   const db = await getDb();
@@ -378,6 +384,7 @@ export async function compareToBaseline(
   for (const f of current.findings) if (f.fingerprint) now.set(f.fingerprint, toDelta(f));
   const then = new Map(recorded.map(r => [r.fingerprint, r]));
   const observed = new Set([...current.observedSubjects].map(s => String(s).toUpperCase()));
+  const wpsMeasured = new Set([...(current.wpsMeasuredSubjects ?? [])].map(s => String(s).toUpperCase()));
   const modes = new Map<string, string[]>();
   for (const [subject, ms] of current.sweepModes ?? []) {
     modes.set(String(subject).toUpperCase(), [...ms]);
@@ -391,6 +398,7 @@ export async function compareToBaseline(
     const subject = String(f.subject_id).toUpperCase();
     const rechecked = observed.has(subject) && (
       ALWAYS_EVALUATED.has(String(f.category ?? ''))
+      || (f.category === 'wps' && wpsMeasured.has(subject))
       || (modes.get(subject) ?? []).some(m => sweepRechecks(m, f.category, f.fingerprint)));
     (rechecked ? delta.no_longer_seen : delta.not_rechecked).push(f);
   }

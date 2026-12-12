@@ -174,8 +174,24 @@ export const METHODOLOGY_ID = 'lockon-risk';
  *         service check later demonstrates the problem on the same port
  *         (`redis_no_auth`, `telnet_cleartext`, `mysql_exposed`), the port-only
  *         finding is dropped instead of counting the same exposure twice.
+ *  8. The security mode is read from the cipher and key management as well as
+ *     the family, because the family alone hid three weaker configurations that
+ *     a review of real survey data found in quantity:
+ *
+ *       - A WPA2 network whose pairwise ciphers include TKIP, or that still
+ *         offers WPA1 beside WPA2 (`auth_type` "WPA/WPA2-…"), is its own rule,
+ *         `WPA2TKIP` (55, MEDIUM, CONFIRMED from the beacon). It was scored as
+ *         plain WPA2 and raised nothing; one real survey had 548 of them.
+ *       - A WPA2 network offering TKIP alone is scored by the WPA1/TKIP rule.
+ *       - WPA3 transition mode is scored as WPA2 (`WPA3TRANSITION`, 10, no
+ *         finding): it still accepts a WPA2-PSK client, so "resists offline
+ *         dictionary attack" was not true of it.
+ *       - Enhanced Open (`OWE`, 30, LOW): traffic is encrypted per client, but
+ *         anyone in range can join. It was "not assessed" or counted as WPA2.
+ *
+ *     Every other mode keeps its rule key, so its fingerprint does not change.
  */
-export const METHODOLOGY_VERSION = 7;
+export const METHODOLOGY_VERSION = 8;
 
 /** Score -> level. Printed in the report so a severity label can be checked. */
 export const SEVERITY_BANDS: { min: number; level: Severity }[] = [
@@ -283,7 +299,54 @@ const ENCRYPTION_RULES: Record<string, { score: number; title: string; rationale
     rationale: 'WPA3 with SAE is the current standard and resists offline dictionary attack.',
     remediation: 'No action required.',
   },
+  WPA2TKIP: {
+    score: 55,
+    title: 'Legacy TKIP / WPA still accepted',
+    rationale: 'The beacon advertises TKIP (or WPA1 beside WPA2), so a client can still join with the deprecated cipher. Modern clients use AES, but the network keeps a weaker path open, and its group traffic is protected only as well as the weakest cipher it accepts.',
+    remediation: 'Set the network to WPA2-AES (CCMP) only, or WPA3. Retire any client that needs TKIP.',
+  },
+  WPA3TRANSITION: {
+    score: 10,
+    title: 'WPA3 transition mode',
+    rationale: 'WPA3 transition mode still accepts WPA2-PSK clients, so a handshake captured from one of them remains exposed to offline dictionary attack. It is as strong as its WPA2 side, which is acceptable with a long random passphrase.',
+    remediation: 'Switch to WPA3-only once every client supports it; until then keep a long random passphrase.',
+  },
+  OWE: {
+    score: 30,
+    title: 'Enhanced Open (OWE), no authentication',
+    rationale: 'Traffic is encrypted per client, so it cannot be read passively, but the network asks for no credential: anyone in radio range can join it.',
+    remediation: 'Treat it as a guest network: isolate it from internal networks and enable client isolation.',
+  },
 };
+
+const hasCipher = (cipher: string, name: string) =>
+  cipher.split('+').some(c => c.trim() === name);
+
+/**
+ * The rule a security mode is scored by, from the family and, when the engine
+ * sent them, the key management and pairwise ciphers read from the beacon.
+ *
+ * Without `auth_type` and `cipher` (an older archive, a fallback scan) the
+ * family alone decides, exactly as before version 8.
+ */
+export function encryptionRuleKey(encryption?: string | null, authType?: string | null, cipher?: string | null): string {
+  const enc = normEnc(encryption ?? undefined);
+  const auth = (authType ?? '').toUpperCase();
+  const ciphers = (cipher ?? '').toUpperCase();
+  // The key management decides: an archive written before OWE had a family
+  // carries another source's guess (WPA2) beside auth_type "OWE".
+  if (enc === 'OWE' || auth.trim() === 'OWE') return 'OWE';
+  const wpa2 = enc === 'WPA2' || enc === 'WPA2PSK';
+  const wpa3 = enc === 'WPA3' || enc === 'WPA3SAE';
+  if (wpa2 || wpa3) {
+    const tkip = hasCipher(ciphers, 'TKIP');
+    const aes = ['CCMP', 'CCMP-256', 'GCMP', 'GCMP-256'].some(c => hasCipher(ciphers, c));
+    if (wpa2 && tkip && !aes) return 'WPA';
+    if (tkip || auth.startsWith('WPA/WPA2')) return 'WPA2TKIP';
+    if (wpa3 && auth.includes('TRANSITION')) return 'WPA3TRANSITION';
+  }
+  return enc;
+}
 
 function normEnc(value?: string): string {
   return (value || '').toUpperCase().replace(/[-_\s]/g, '');
@@ -310,8 +373,8 @@ function normEnc(value?: string): string {
  * reported nothing and a network that is genuinely fine are different findings,
  * and green is a claim.
  */
-export function severityForEncryption(value?: string | null): Severity | null {
-  const enc = normEnc(value ?? undefined);
+export function severityForEncryption(value?: string | null, authType?: string | null, cipher?: string | null): Severity | null {
+  const enc = encryptionRuleKey(value, authType, cipher);
   if (!enc || enc === 'UNKNOWN') return null;
   const rule = ENCRYPTION_RULES[enc];
   if (rule) return scoreToSeverity(rule.score);
@@ -325,6 +388,10 @@ export interface ApInput {
   bssid: string;
   ssid?: string;
   encryption?: string;
+  /** Key management as the engine names it, e.g. "WPA3-Personal (WPA2 transition)". */
+  auth_type?: string;
+  /** Pairwise ciphers, strongest first, e.g. "CCMP+TKIP". */
+  cipher?: string;
   vendor?: string;
   channel?: number;
   band?: string;
@@ -390,7 +457,7 @@ export function assessAccessPoint(ap: ApInput): Finding[] {
   const network = typeof ap.ssid === 'string' && ap.ssid.trim() ? ap.ssid.trim() : undefined;
 
   // 1. Encryption
-  const enc = normEnc(ap.encryption);
+  const enc = encryptionRuleKey(ap.encryption, ap.auth_type, ap.cipher);
   const rule = ENCRYPTION_RULES[enc];
   if (rule) {
     if (rule.score >= 15) {

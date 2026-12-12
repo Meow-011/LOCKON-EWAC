@@ -53,6 +53,7 @@ import {
   rogueVerdictOf,
   sweepModeOf,
   toApInput,
+  wpsMeasured,
   worstBySubject,
   wpsObserved,
   type EngineMethodology,
@@ -408,7 +409,9 @@ export async function assembleReportData(
           if (ip) sweepModes.set(ip, [...(sweepModes.get(ip) ?? []), mode]);
         }
       }
-      retest = await compareToBaseline(baselineId, { findings: allFindings, observedSubjects, sweepModes });
+      const wpsMeasuredSubjects = reportsArray.flatMap(r => apsOf(r))
+        .filter(wpsMeasured).map((ap: any) => String(ap?.bssid ?? '')).filter(Boolean);
+      retest = await compareToBaseline(baselineId, { findings: allFindings, observedSubjects, sweepModes, wpsMeasuredSubjects });
     } catch (err) {
       retestError = errText(err);
     }

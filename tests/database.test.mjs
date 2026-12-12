@@ -465,6 +465,30 @@ test('a WPS measurement for an unsurveyed access point invents no row', async ()
   assert.equal(row.n, 0, 'an access point nobody surveyed must not appear in the archive');
 });
 
+test('a beacon reading of WPS is a measurement; a sighting without one is not', async () => {
+  const id = await createMission('M');
+  // Fallback scan: no beacon elements, wps_enabled defaulted to false.
+  await logAccessPoint(id, ap({ wps_enabled: false }), 13.7, 100.5);
+  let [row] = await raw().select('SELECT wps_enabled, wps_scanned_at FROM access_points');
+  assert.equal(row.wps_scanned_at, null, 'an unmeasured sighting must not read as "WPS off"');
+
+  await logAccessPoint(id, ap({ wps_measured: true, wps_enabled: true, wps_locked: false }), 13.7, 100.5);
+  [row] = await raw().select('SELECT wps_enabled, wps_scanned_at FROM access_points');
+  assert.equal(row.wps_enabled, 1);
+  assert.ok(row.wps_scanned_at, 'measured now');
+
+  // WPS switched off and read again: the newer reading replaces the old one.
+  await logAccessPoint(id, ap({ wps_measured: true, wps_enabled: false, wps_locked: false }), 13.7, 100.5);
+  [row] = await raw().select('SELECT wps_enabled FROM access_points');
+  assert.equal(row.wps_enabled, 0);
+
+  // And a later unmeasured sighting leaves the measurement as it was.
+  await logAccessPoint(id, ap({ wps_enabled: true }), 13.7, 100.5);
+  [row] = await raw().select('SELECT wps_enabled, wps_scanned_at FROM access_points');
+  assert.equal(row.wps_enabled, 0);
+  assert.ok(row.wps_scanned_at);
+});
+
 // ── Stored locations ────────────────────────────────────────────────────────
 
 test('a stored location keeps everything that says what it is worth', async () => {
@@ -875,6 +899,18 @@ test('an issue from an on-request check is NOT RE-CHECKED even on a surveyed sub
   const baseline = await createBaseline('A', { findings: [wps] });
   const delta = await compareToBaseline(baseline, { findings: [], observedSubjects: ['AA:01'] });
   assert.deepEqual(delta.not_rechecked.map(f => f.fingerprint), ['AP|AA:01|wps']);
+});
+
+test('a WPS finding whose radio\'s beacon was read again is NO LONGER SEEN when it is gone', async () => {
+  // From v2.0.7 every scan reads WPS from the beacon, so a radio surveyed again
+  // was re-checked for WPS too: the finding gone means WPS is off now.
+  const wps = apFinding('AA:01', { category: 'wps', fingerprint: 'AP|AA:01|wps' });
+  const baseline = await createBaseline('A', { findings: [wps] });
+  const delta = await compareToBaseline(baseline, {
+    findings: [], observedSubjects: ['AA:01'], wpsMeasuredSubjects: ['aa:01'],
+  });
+  assert.deepEqual(delta.no_longer_seen.map(f => f.fingerprint), ['AP|AA:01|wps']);
+  assert.deepEqual(delta.not_rechecked, []);
 });
 
 // A DEEP baseline retested with a QUICK sweep printed Redis, UPnP and

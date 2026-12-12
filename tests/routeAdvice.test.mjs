@@ -15,7 +15,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { routeAdvice, recentRouteState, RECENT_PATH_POINTS } from '../.test-build/routeAdvice.mjs';
+import { routeAdvice, recentRouteState, RECENT_PATH_POINTS, STATIONARY_AFTER_MS } from '../.test-build/routeAdvice.mjs';
 
 const LAT0 = 13.75, LON0 = 100.5;
 const M = 1 / 111320;
@@ -60,4 +60,17 @@ test('nothing to say when every position is resolved, or nothing is positioned',
   assert.equal(routeAdvice([ap(), ap()], straight).advice, null);
   assert.equal(routeAdvice([{ latitude: null, longitude: null, geometry_ambiguous: 1 }], straight).advice, null);
   assert.equal(routeAdvice([], parked).advice, null);
+});
+
+test('a rig parked after a drive is stationary, though its last points are the drive', () => {
+  // The route grows only on movement, so parking adds no points and the last
+  // sixty were still the corner just driven: it read 'shaped', never stationary.
+  const now = 1_000_000;
+  const parkedAfter = routeAdvice([ap()], corner, { lastMovedAt: now - STATIONARY_AFTER_MS, now });
+  assert.equal(parkedAfter.recent, 'stationary');
+  assert.match(parkedAfter.advice, /Stationary/);
+  // Still moving: the shape of the route decides, as before.
+  assert.equal(routeAdvice([ap()], corner, { lastMovedAt: now - 2000, now }).recent, 'shaped');
+  // No route yet says nothing, however long it has been.
+  assert.equal(recentRouteState([], STATIONARY_AFTER_MS * 10), 'no-data');
 });

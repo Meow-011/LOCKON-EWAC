@@ -287,7 +287,7 @@ export function ScanFeed() {
                 <div className="space-y-2">
                   <div className="text-[10px] text-gray-400 font-mono flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-neon-500"></span>SECURITY</div>
                   <div className="flex flex-wrap gap-2">
-                    {['OPEN', 'WEP', 'WPA', 'WPA2', 'WPA3'].map(s => (
+                    {['OPEN', 'WEP', 'WPA', 'WPA2', 'WPA3', 'OWE'].map(s => (
                       <button key={s} onClick={() => toggleFilter('security', s)}
                         className={`px-2 py-1 rounded border text-[10px] font-mono transition-colors ${
                           filters.security.includes(s) ? 'bg-neon-500/20 text-neon-300 border-neon-500/50' : 'bg-space-700/50 text-gray-500 border-space-500/30 hover:bg-space-600'
@@ -425,8 +425,8 @@ export function ScanFeed() {
                       <td className="py-2 px-3">
                         <div className="flex items-center gap-1.5">
                           <span
-                            title={encryptionBadgeTitle(ap.encryption)}
-                            className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${encryptionBadgeClasses(ap.encryption)}`}
+                            title={encryptionBadgeTitle(ap.encryption, ap.auth_type, ap.cipher)}
+                            className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${encryptionBadgeClasses(ap.encryption, ap.auth_type, ap.cipher)}`}
                           >
                             {ap.encryption}
                           </span>
@@ -589,8 +589,8 @@ export function ScanFeed() {
                 <div className="flex items-center gap-1.5">
                   {/* Encryption Badge */}
                   <span
-                    title={encryptionBadgeTitle(entry.ap.encryption)}
-                    className={`text-[10px] sm:text-xs font-mono px-2 py-0.5 rounded ${encryptionBadgeClasses(entry.ap.encryption)}`}
+                    title={encryptionBadgeTitle(entry.ap.encryption, entry.ap.auth_type, entry.ap.cipher)}
+                    className={`text-[10px] sm:text-xs font-mono px-2 py-0.5 rounded ${encryptionBadgeClasses(entry.ap.encryption, entry.ap.auth_type, entry.ap.cipher)}`}
                   >
                     {entry.ap.encryption}
                   </span>

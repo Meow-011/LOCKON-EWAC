@@ -62,6 +62,14 @@ export interface AccessPoint {
   wps_version?: string | null;
   /** ISO-8601 time a WPS scan parsed this AP's beacon. Absent = never measured. */
   wps_scanned_at?: string | null;
+  /**
+   * Set by the engine on a sighting whose beacon elements it parsed for WPS
+   * (every WLAN API reading). Only then are `wps_enabled` / `wps_locked` on that
+   * sighting a measurement; without it they say nothing.
+   */
+  wps_measured?: boolean;
+  /** When this host last received the AP's beacon, Unix seconds (WLAN API). */
+  heard_at?: number | null;
   channel?: number;
   frequency?: number;
   band?: '2.4G' | '5G' | '6G';

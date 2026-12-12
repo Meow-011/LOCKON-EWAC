@@ -1530,6 +1530,65 @@ Left as they are: the PyWiFi fallback, used only when the WLAN API is
 unavailable, has no receive time and still republishes cached readings; first
 and last seen use the cycle's clock rather than the receive time.
 
+### RF accuracy: what the review of real survey data found (frontend)
+
+A review of seven real missions, read from a copy of the database, and of
+simulations against known ground truth, found the survey's own numbers
+claiming more than they could support in six places. This is the interface
+half; the engine half (cipher and key management per beacon, WPS from the
+beacon elements, OWE) is logged with the engine.
+
+- **Rule set 8.** The encryption rule read the family alone, so a WPA2 network
+  still accepting TKIP, 548 of them in one survey, raised nothing.
+  `encryptionRuleKey` now reads the family, `auth_type` and `cipher` together:
+  WPA2 still accepting TKIP or WPA1 is `WPA2TKIP` (55, MEDIUM), WPA2 with TKIP
+  alone is scored as WPA (72), WPA3 transition mode is `WPA3TRANSITION` (10,
+  no finding) and Enhanced Open is `OWE` (30, LOW). Without those two fields,
+  as in every older archive, the key is the family and nothing moves, so
+  fingerprints stay stable. The badges and the drawer use the same key.
+  `METHODOLOGY_VERSION` 7 to 8.
+- **WPS from the beacon.** A row the engine marks `wps_measured` is a WPS
+  measurement, timed by its `heard_at`; the store and `logAccessPoint` take
+  the freshest one, and a row without the flag never erases or invents one. The
+  SCAN WPS button, which needed a monitor-mode adapter almost nobody has, is
+  gone. A retest now counts a WPS finding on a radio whose beacon was read again
+  as re-checked, so WPS switched off reads NO LONGER SEEN rather than NOT
+  RE-CHECKED.
+- **A parked receiver's radius.** The best-of-n peak correction counted stored
+  points, and a receiver whose GPS repeats one coordinate stores one point for
+  hundreds of readings: its 95% radius covered the transmitter in 36% of runs at
+  40 readings and in none at 400. A merged cell now keeps a `count`, and the
+  correction uses `readingCount`. Simulated coverage is now 100% at a 159 to
+  185 m radius.
+- **Mirror candidates 0 m away.** An access point on the line of travel
+  reflects onto itself, and the grid, which lacked the separation guard
+  multilateration had, recorded it as a second candidate: 91 rows of one
+  archive said "two candidates, 0 m apart". The grid now applies
+  `MIRROR_MIN_SEPARATION_M` as well.
+- **Opening a long mission froze the window.** The replay folded every reading
+  in through `mergeObservation`, re-running `selectDiverse` per new cell once
+  the cap was reached: 16.6 s for 200 access points heard from 500 places each.
+  `historyFromReadings` groups the readings and thins once per access point,
+  yielding by time: 0.5 s, broken up. The live store kept 60 points per access
+  point and a replay 100, so the same mission archived live and from its
+  replay printed different positions; both use `HISTORY_CAP` now.
+- **Stale positions in an archive.** The live estimate runs on a time budget,
+  and with many access points in range the budget starved the same ones: 229 of
+  789 more than ten sightings behind in a simulation. `settleEstimates`
+  re-estimates every access point whose estimate is behind its readings before
+  `archiveCurrentSurvey` reads the store. The throttle also counted points, so a
+  parked receiver adding readings without points was never re-estimated; it
+  counts readings now.
+- **STATIONARY never showed after a drive.** The route grows only on movement,
+  so a car parked after driving still had the drive as its last sixty points
+  and read as shaped. `missionStore.lastMovedAt` records when the route last
+  grew, and 20 s (`STATIONARY_AFTER_MS`) without growth is stationary.
+
+**Left as it is**: with a path-loss exponent well off the model's (2.8 against
+2.5), the grid still offers a real but wrong mirror candidate in about a third
+of straight passes. It errs toward saying "could be either side", which is
+the safe direction.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

@@ -30,7 +30,7 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { useMissionStore, archivedAccessPoint } from '../.test-build/db.mjs';
+import { useMissionStore, archivedAccessPoint, settleEstimates } from '../.test-build/db.mjs';
 
 const add = ap => useMissionStore.getState().addAccessPoint(ap);
 const get = bssid => useMissionStore.getState().accessPoints.get(bssid);
@@ -363,4 +363,49 @@ test('one sighting and a batch of one are merged the same way', () => {
   for (const key of ['location_resolved', 'location_notes', 'geometry_ambiguous', 'location_mode_error_m']) {
     assert.deepEqual(single[key], batch[key], key);
   }
+});
+
+// ── WPS read from the beacon (v2.0.7) ───────────────────────────────────────
+
+test('a sighting whose beacon was read for WPS is a measurement, timed when it was heard', () => {
+  add(seen({ wps_measured: true, wps_enabled: true, wps_locked: false, wps_version: '2.0', heard_at: 1796900000 }));
+  const ap = get(BSSID);
+  assert.equal(ap.wps_enabled, true);
+  assert.equal(ap.wps_version, '2.0');
+  assert.equal(ap.wps_scanned_at, new Date(1796900000 * 1000).toISOString());
+});
+
+test('a sighting without the WPS flag leaves the measurement alone', () => {
+  // An older engine, or the fallback scan, sends no WPS reading at all; its
+  // wps_enabled default must not erase or invent one.
+  add(seen({ wps_measured: true, wps_enabled: true, wps_locked: true, heard_at: 1796900000 }));
+  add(seen({ wps_enabled: false }));
+  assert.equal(get(BSSID).wps_enabled, true);
+  assert.equal(get(BSSID).wps_locked, true);
+  add({ bssid: '00:00:00:00:00:09', encryption: 'WPA2', rssi: -70, wps_enabled: false });
+  assert.equal(get('00:00:00:00:00:09').wps_scanned_at, undefined, 'never measured stays never measured');
+});
+
+test('the freshest beacon reading wins: WPS switched off is seen as off', () => {
+  add(seen({ wps_measured: true, wps_enabled: true, heard_at: 1796900000 }));
+  add(seen({ wps_measured: true, wps_enabled: false, heard_at: 1796900060 }));
+  assert.equal(get(BSSID).wps_enabled, false);
+  assert.equal(get(BSSID).wps_scanned_at, new Date(1796900060 * 1000).toISOString());
+});
+
+// ── Positions settled before an archive (v2.0.7) ────────────────────────────
+
+test('settleEstimates brings a throttled estimate up to every sighting', async () => {
+  // The live estimate is budgeted; an archive taken from the store carried the
+  // last one even when it was several sightings behind.
+  const at = (i) => seen({ latitude: 13.75 + i * 0.0003, longitude: 100.5 + (i % 2) * 0.0002, rssi: -60 - i });
+  for (let i = 0; i < 12; i++) add(at(i));
+  // Make the stored estimate stale on purpose: as if the budget ran out.
+  const stale = { ...get(BSSID), _lastEstimateCount: 3 };
+  useMissionStore.setState(s => ({ accessPoints: new Map(s.accessPoints).set(BSSID, stale) }));
+
+  const updated = await settleEstimates();
+  assert.equal(updated, 1);
+  assert.equal(get(BSSID)._lastEstimateCount, 12);
+  assert.equal(await settleEstimates(), 0, 'nothing left to settle');
 });

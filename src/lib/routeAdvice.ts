@@ -38,7 +38,18 @@ interface ApPosition {
   location_resolved?: boolean;
 }
 
-export function recentRouteState(pathCoords: [number, number][]): RouteState {
+/**
+ * How long without a new route point counts as standing still.
+ *
+ * The route only grows when the receiver moves past the GPS step floor, so a
+ * parked rig adds nothing to it and its last sixty points are still the drive
+ * that came before: judged from them alone, a car parked after a drive read as
+ * 'line' or 'shaped' and the advice never said it was stationary.
+ */
+export const STATIONARY_AFTER_MS = 20_000;
+
+export function recentRouteState(pathCoords: [number, number][], idleMs: number | null = null): RouteState {
+  if (pathCoords.length > 0 && idleMs !== null && idleMs >= STATIONARY_AFTER_MS) return 'stationary';
   const recent = pathCoords.slice(-RECENT_PATH_POINTS);
   if (recent.length < 3) return 'no-data';
   const g = assessGeometry(recent.map(([lon, lat]) => ({ lat, lon, rssi: 0 })));
@@ -47,7 +58,12 @@ export function recentRouteState(pathCoords: [number, number][]): RouteState {
   return 'shaped';
 }
 
-export function routeAdvice(aps: Iterable<ApPosition>, pathCoords: [number, number][]): RouteAdvice {
+export function routeAdvice(
+  aps: Iterable<ApPosition>,
+  pathCoords: [number, number][],
+  /** When the route last grew (`missionStore.lastMovedAt`), and the time now. */
+  motion: { lastMovedAt?: number | null; now?: number } = {},
+): RouteAdvice {
   let positioned = 0;
   let ambiguous = 0;
   for (const ap of aps) {
@@ -55,7 +71,10 @@ export function routeAdvice(aps: Iterable<ApPosition>, pathCoords: [number, numb
     positioned += 1;
     if (ap.geometry_ambiguous === 1 || ap.location_resolved === false) ambiguous += 1;
   }
-  const recent = recentRouteState(pathCoords);
+  const idleMs = typeof motion.lastMovedAt === 'number'
+    ? (motion.now ?? Date.now()) - motion.lastMovedAt
+    : null;
+  const recent = recentRouteState(pathCoords, idleMs);
 
   let advice: string | null = null;
   if (recent === 'stationary' && positioned > 0) {

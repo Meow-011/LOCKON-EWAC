@@ -8,9 +8,12 @@ export function RouteAdvice() {
   const scanning = useEngineStore(s => s.scanning);
   const accessPoints = useMissionStore(s => s.accessPoints);
   const pathCoords = useMissionStore(s => s.pathCoords);
+  const lastMovedAt = useMissionStore(s => s.lastMovedAt);
+  // Recomputed on every scan batch (accessPoints changes with each), which is
+  // what lets a rig that stopped moving be called stationary without a timer.
   const read = useMemo(
-    () => (scanning ? routeAdvice(accessPoints.values(), pathCoords) : null),
-    [scanning, accessPoints, pathCoords],
+    () => (scanning ? routeAdvice(accessPoints.values(), pathCoords, { lastMovedAt }) : null),
+    [scanning, accessPoints, pathCoords, lastMovedAt],
   );
   // Only while a survey runs, and only when there is something to do: a
   // permanent banner is one the operator learns not to read.

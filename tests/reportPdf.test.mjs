@@ -592,7 +592,7 @@ test('a WPS scan in a later archive is the WPS measurement for that radio', asyn
   const text = textOf(lines);
   assert.doesNotMatch(text, /WPS WAS NOT ASSESSED/);
   assert.match(text, /1 access point\(s\) advertise WPS/);
-  assert.match(text, /Of the 1 access point\(s\) in this archive, 1 were covered by a WPS scan/);
+  assert.match(text, /Of the 1 access point\(s\) in this archive, 1 had their beacon elements read for WPS/);
 });
 
 test('a passive capture is printed as heard, not probed, and a station also probed is not repeated', async () => {
