@@ -129,9 +129,17 @@ export interface FindingsSummary {
   bySeverity: Record<Severity, number>;
   byStatus: Record<string, number>;
   byConfidence: Record<Confidence, number>;
+  /** CRITICAL + HIGH that are not SUSPECTED, as `summarise()` counts them. */
   significant: number;
+  /** CRITICAL + HIGH held out of `significant` because they are SUSPECTED. */
+  toVerify: number;
 }
 
+/*
+  Rows, not issues: the table has no network column, so unlike `summarise()`
+  this does not fold one SSID's access points into one issue. Nothing on screen
+  reads it today; the report and the archive view count through `summarise()`.
+*/
 export async function getFindingsSummary(missionId?: string): Promise<FindingsSummary> {
   const db = await getDb();
   const params = missionId ? [missionId] : [];
@@ -143,6 +151,10 @@ export async function getFindingsSummary(missionId?: string): Promise<FindingsSu
     `SELECT status, COUNT(*) as n FROM findings ${scope} GROUP BY status`, params);
   const conf = await db.select<{ confidence: Confidence; n: number }[]>(
     `SELECT confidence, COUNT(*) as n FROM findings ${scope} GROUP BY confidence`, params);
+  const top = await db.select<{ suspected: number; n: number }[]>(
+    `SELECT (confidence = 'SUSPECTED') as suspected, COUNT(*) as n FROM findings
+     ${scope ? scope + ' AND' : 'WHERE'} severity IN ('CRITICAL', 'HIGH')
+     GROUP BY (confidence = 'SUSPECTED')`, params);
 
   const bySeverity: Record<Severity, number> = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFO: 0 };
   sev.forEach(r => { bySeverity[r.severity] = r.n; });
@@ -154,7 +166,8 @@ export async function getFindingsSummary(missionId?: string): Promise<FindingsSu
   return {
     total: sev.reduce((a, r) => a + r.n, 0),
     bySeverity, byStatus, byConfidence,
-    significant: bySeverity.CRITICAL + bySeverity.HIGH,
+    significant: top.find(r => !r.suspected)?.n ?? 0,
+    toVerify: top.find(r => !!r.suspected)?.n ?? 0,
   };
 }
 
@@ -233,9 +246,10 @@ export const OS_INFERRED_CVE_IDS: readonly string[] = ['CVE-2017-0144', 'CVE-201
  * Whether a sweep in `mode` would have raised this host finding again.
  *
  * Read from the fingerprint, which names the port (`…|exposed_service|6379`,
- * `…|exposed_service|udp/1900`, `…|service_cve|445:CVE-2017-0144`). Anything it
- * cannot place, and any mode it does not know, is "no": the caller then reports
- * NOT RE-CHECKED, which claims nothing.
+ * `…|exposed_service|udp/1900`, `…|service_cve|80`, `…|service_cve|445:inferred`,
+ * and before rule set 7 one per CVE, `…|service_cve|445:CVE-2017-0144`). Anything
+ * it cannot place, and any mode it does not know, is "no": the caller then
+ * reports NOT RE-CHECKED, which claims nothing.
  */
 export function sweepRechecks(mode: string, category: string | null, fingerprint: string): boolean {
   const m = String(mode ?? '').toUpperCase();
@@ -251,11 +265,12 @@ export function sweepRechecks(mode: string, category: string | null, fingerprint
     return /^\d+$/.test(key) && tcpProbed(Number(key));
   }
   if (category === 'service_cve') {
-    const cve = /^(\d+):(.+)$/.exec(key);
+    const cve = /^(\d+)(?::(.+))?$/.exec(key);
     if (!cve) return false;
     // Inferred from the Windows version the SMB service reports, which only a
     // DEEP sweep reads; a banner match needs only the port to have been probed.
-    if (OS_INFERRED_CVE_IDS.includes(cve[2].toUpperCase()) && !deep) return false;
+    const kind = (cve[2] ?? '').toUpperCase();
+    if ((kind === 'INFERRED' || OS_INFERRED_CVE_IDS.includes(kind)) && !deep) return false;
     return tcpProbed(Number(cve[1]));
   }
   return false;

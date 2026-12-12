@@ -39,14 +39,14 @@ export function ArchiveSummary({ selectedReport, computedTotal, computedSignific
           </div>
           <div
             className="bg-risk-critical/5 border border-risk-critical/20 rounded-lg p-4 flex flex-col"
-            title="Findings rated CRITICAL or HIGH by the single risk rule set. This number and every severity label in the exported PDF come from the same rules."
+            title="Issues rated CRITICAL or HIGH by the single risk rule set, the same figure the exported PDF prints. SUSPECTED ones are counted apart as needing verification, and an access-point configuration issue counts once per network name."
           >
             <div className="text-xs font-mono text-risk-critical leading-tight min-h-[2rem]">CRITICAL + HIGH FINDINGS</div>
             <div className="text-4xl font-tech tracking-wider text-risk-critical tabular-nums drop-shadow-md">{computedSignificant}</div>
-            <div className="text-[9px] font-mono text-gray-500 mt-1 leading-tight min-h-[1.5rem]">
+            <div className="text-[9px] font-mono text-gray-500 mt-1 leading-tight min-h-[1.5rem]" data-testid="significant-footnote">
               {selectedSummary.total} finding(s) in total
-              {selectedSummary.byConfidence.SUSPECTED > 0
-                ? ` - ${selectedSummary.byConfidence.SUSPECTED} suspected only`
+              {selectedSummary.toVerify > 0
+                ? ` - ${selectedSummary.toVerify} more CRITICAL/HIGH to verify (suspected, not counted)`
                 : ''}
             </div>
           </div>

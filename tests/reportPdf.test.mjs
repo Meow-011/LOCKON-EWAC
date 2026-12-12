@@ -224,7 +224,7 @@ test('the CVE line names both sources: banner matches and OS-inferred advisories
   const cve = (confidence, n) => ({ ...highFinding('service_cve'), severity: 'CRITICAL', confidence, fingerprint: `HOST|10.0.0.5|service_cve|${n}` });
   const [both] = keyFindingLines([cve('LIKELY', 1), cve('SUSPECTED', 2), cve('SUSPECTED', 3)], NO_PROVENANCE);
   assert.doesNotMatch(both, /banner version matching only/);
-  assert.match(both, /3 HIGH or CRITICAL CVE match\(es\) on internal services: 1 from a service's banner version; 2 SUSPECTED only, inferred from the Windows version a host reported/);
+  assert.match(both, /3 service port\(s\) with HIGH or CRITICAL CVE matches: 1 from a service's banner version; 2 SUSPECTED only, inferred from the Windows version a host reported/);
   const [inferredOnly] = keyFindingLines([cve('SUSPECTED', 1)], NO_PROVENANCE);
   assert.doesNotMatch(inferredOnly, /banner/);
 });
@@ -927,6 +927,29 @@ test('a sweep stopped before any subnet reported its scope is archived as stoppe
   const base = { hosts: [], targetSubnet: '10.0.0.0/24', sessionId: 'S', sweepScopes: [], inspections };
   assert.equal(sweepReport({ ...base, aborted: true }).rawData.aborted, true);
   assert.equal('aborted' in sweepReport(base).rawData, false);
+});
+
+test('a sweep archive records its CVE data, and calls a host critical only on a headline CRITICAL', () => {
+  const inspections = {
+    vulnByTarget: {}, webExposure: {}, smbFindings: null, tlsReport: null, vlanReport: null, vlanError: null,
+    trace: { hops: [], analysis: [], target: null },
+  };
+  const hosts = [
+    // An OS-era guess: CRITICAL but SUSPECTED, so not a critical node.
+    { ip: '10.0.0.5', open_ports: [{ port: 445, cves: [{ cve: 'CVE-2017-0144', severity: 'CRITICAL', inferred: true }] }] },
+    // A banner match: CRITICAL and LIKELY.
+    { ip: '10.0.0.6', open_ports: [{ port: 80, cves: [{ cve: 'CVE-2021-41773', severity: 'CRITICAL' }] }] },
+  ];
+  const r = sweepReport({
+    hosts, targetSubnet: '10.0.0.0/24', sessionId: 'S', sweepScopes: [], inspections,
+    cveData: { generated_at: '2026-11-01T00:00:00Z', entry_count: 4000, source: 'nvd', product_count: 9 },
+  });
+  assert.equal(r.summary.criticalNodes, 1);
+  assert.deepEqual(r.rawData.cveData, {
+    generated_at: '2026-11-01T00:00:00Z', source: 'nvd', origin: undefined, entry_count: 4000,
+    age_days: null, stale: false, coverage_note: undefined,
+  });
+  assert.equal('cveData' in sweepReport({ hosts: [], targetSubnet: null, sessionId: null, sweepScopes: [], inspections }).rawData, false);
 });
 
 // ── Segmentation: the rule set's severity, not the engine's ─────────────────

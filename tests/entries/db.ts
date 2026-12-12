@@ -36,7 +36,7 @@ export { engineIPC } from '../../src/lib/ipc';
   select() would prove it calls the right functions and nothing about the
   numbers, which are the whole point.
 */
-export { assembleReportData } from '../../src/lib/report/assemble';
+export { assembleReportData, recordedCveDataOf } from '../../src/lib/report/assemble';
 export { useEngineStore } from '../../src/stores/engineStore';
 
 /*

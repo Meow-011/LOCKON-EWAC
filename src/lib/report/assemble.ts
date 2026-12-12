@@ -145,6 +145,29 @@ export interface ReportData {
   retestError: string | null;
 }
 
+/**
+ * The CVE data the archives' matches were made against, when they recorded it
+ * at the time of the sweep. Preferred over the data in force at export, which
+ * may have been updated since and would put the wrong date under every CVE.
+ *
+ * With several archives on different data sets, the oldest is the one stated,
+ * because it bounds what the document can have missed, and the coverage note
+ * says there was more than one.
+ */
+export function recordedCveDataOf(reports: IntelReport[]): EngineMethodology['cve_data'] | null {
+  const recorded = reports
+    .map(r => (r.rawData as any)?.cveData)
+    .filter((c: any) => c && typeof c === 'object' && c.generated_at);
+  if (!recorded.length) return null;
+  const sorted = [...recorded].sort((a: any, b: any) => String(a.generated_at).localeCompare(String(b.generated_at)));
+  const distinct = new Set(sorted.map((c: any) => String(c.generated_at))).size;
+  const oldest = sorted[0];
+  const note = distinct > 1
+    ? `The archives in this report were matched against ${distinct} different CVE data sets; the oldest is stated here.`
+    : 'Recorded when the sweep was saved.';
+  return { ...oldest, coverage_note: [oldest.coverage_note, note].filter(Boolean).join(' ') };
+}
+
 export async function assembleReportData(
   reportsArray: IntelReport[],
   { baselineId, baselineDelta }: AssembleOptions,
@@ -336,7 +359,8 @@ export async function assembleReportData(
   const methodology = describeMethodology();
   const engineState = useEngineStore.getState();
   const engineMethodology = await fetchEngineMethodology();
-  const cveData = engineMethodology?.cve_data ?? engineState.cveInfo ?? null;
+  const cveData = recordedCveDataOf(reportsArray)
+    ?? engineMethodology?.cve_data ?? engineState.cveInfo ?? null;
   const capabilities = engineMethodology?.capabilities ?? engineState.capabilities ?? null;
   const evilTwinMethod = engineMethodology?.evil_twin ?? null;
   const appVersion = (import.meta as any).env?.VITE_APP_VERSION as string | undefined;

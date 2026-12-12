@@ -33,13 +33,12 @@
  *     (SUSPECTED/LIKELY/CONFIRMED) comes from indicator scoring in
  *     `engine/scanner/evil_twin.py` and it scales the score as well as the
  *     confidence, so a SUSPECTED rogue lands at MEDIUM and a CONFIRMED one at
- *     CRITICAL. That is deliberate rather than an oversight: `summarise()`
- *     builds the headline figure from severity alone (`CRITICAL + HIGH`), so
- *     without the ladder every unconfirmed suspicion would inflate the number a
- *     manager reads first — and one false accusation costs more credibility
- *     than the finding is worth. If the headline is ever made
- *     confidence-aware, the ladder should be removed at the same time and the
- *     severity held constant across verdicts.
+ *     CRITICAL. That is deliberate rather than an oversight. The headline
+ *     figure became confidence-aware in version 7 (SUSPECTED is held out of
+ *     it), but the per-row labels, map colours and the severity tables are
+ *     still read by severity alone, and a red marker on an access point that
+ *     is merely suspected costs more credibility than the finding is worth.
+ *     So the ladder stays.
  *
  *     Both the ladder and the bands are published by `describeMethodology()`
  *     and printed in the report's method appendix, so a reader can audit this
@@ -149,8 +148,34 @@ export const METHODOLOGY_ID = 'lockon-risk';
  *         matches a UDP port of the same number.
  *       - `web_cleartext_login` and `web_http_no_https_redirect`.
  *       - Every SMB, TLS and trace result of a sweep is archived, not the last.
+ *  7. Counts that a reviewer can defend. Expect a much smaller headline figure
+ *     on the same archives.
+ *
+ *       - The headline (`summarise().significant`) counts CRITICAL and HIGH
+ *         findings that are not SUSPECTED. SUSPECTED ones are counted apart
+ *         (`toVerify`) and printed as needing verification, so the rogue-AP
+ *         ladder above is no longer the only thing keeping a guess out of it.
+ *       - The headline counts an access-point issue once per network: twelve
+ *         radios broadcasting one open guest SSID are one issue to fix. The
+ *         per-severity table still lists every access point.
+ *       - CVEs are one finding per port (and per kind of evidence) instead of
+ *         one per CVE, listing every CVE in the rationale with the banner they
+ *         were matched from. A single old web server produced thirty-five
+ *         HIGH/CRITICAL rows; it is one finding now. Fingerprints change to
+ *         `service_cve|<port>`, so a retest against a baseline taken under an
+ *         earlier version lists the old per-CVE rows as gone once.
+ *       - A banner match the engine marks `possibly_backported` (the banner names
+ *         a distribution, which patches without changing the version) stays
+ *         SUSPECTED, as before, but is its own finding with the distribution's
+ *         reason, rather than being worded as an operating-system inference.
+ *       - Port-only rules claim only what a port probe shows. Redis, MongoDB,
+ *         Elasticsearch and VNC were HIGH on the strength of "often has no
+ *         password", which nothing tested; they are MEDIUM and say so. When a
+ *         service check later demonstrates the problem on the same port
+ *         (`redis_no_auth`, `telnet_cleartext`, `mysql_exposed`), the port-only
+ *         finding is dropped instead of counting the same exposure twice.
  */
-export const METHODOLOGY_VERSION = 6;
+export const METHODOLOGY_VERSION = 7;
 
 /** Score -> level. Printed in the report so a severity label can be checked. */
 export const SEVERITY_BANDS: { min: number; level: Severity }[] = [
@@ -184,6 +209,13 @@ export interface Finding {
   remediation?: string;
   fingerprint: string;
   is_simulated?: boolean;
+  /**
+   * The network (SSID) an access-point finding belongs to, when it has one.
+   * Not stored: it only lets `summarise()` count one issue per network rather
+   * than one per radio. Absent for hidden networks, which are counted per
+   * access point because nothing says two of them are the same network.
+   */
+  network?: string;
 }
 
 function fingerprint(subjectType: SubjectType, subjectId: string, category: string, key = ''): string {
@@ -355,6 +387,7 @@ export function assessAccessPoint(ap: ApInput): Finding[] {
   const findings: Finding[] = [];
   const simulated = !!(ap.simulated || ap.is_simulated);
   const label = ap.ssid ? `${ap.ssid} (${ap.bssid})` : ap.bssid;
+  const network = typeof ap.ssid === 'string' && ap.ssid.trim() ? ap.ssid.trim() : undefined;
 
   // 1. Encryption
   const enc = normEnc(ap.encryption);
@@ -449,6 +482,13 @@ export function assessAccessPoint(ap: ApInput): Finding[] {
     });
   }
 
+  // The network each finding belongs to, for counting once per SSID. A rogue
+  // AP is about the radio, not the network it imitates, so it keeps its own.
+  if (network) {
+    for (const f of findings) {
+      if (f.category === 'encryption' || f.category === 'wps') f.network = network;
+    }
+  }
   return findings;
 }
 
@@ -473,6 +513,12 @@ export interface HostPort {
      * looks identical, so the finding is reported at SUSPECTED, not LIKELY.
      */
     inferred?: boolean;
+    /**
+     * The banner names a distribution (Ubuntu, Debian, Red Hat ...), which
+     * backports fixes without changing the version string, so the version in
+     * the range does not show the host is unpatched. Reported at SUSPECTED.
+     */
+    possibly_backported?: boolean;
     /** What the inference rests on, printed as the rationale when set. */
     basis?: string;
   }[];
@@ -516,12 +562,31 @@ const EXPOSED_SERVICE_RULES: Record<number, { score: number; name: string; ratio
   21: { score: 60, name: 'FTP', rationale: 'FTP transmits credentials in cleartext unless explicitly wrapped in TLS.', remediation: 'Replace with SFTP/FTPS, or restrict to an isolated segment.' },
   445: { score: 65, name: 'SMB', rationale: 'SMB exposed on the network is a primary lateral-movement path and a frequent target for relay and remote-execution attacks.', remediation: 'Restrict SMB to required hosts, enforce signing, and disable SMBv1.' },
   3389: { score: 65, name: 'RDP', rationale: 'Exposed RDP is routinely brute-forced and is a common initial-access vector.', remediation: 'Place RDP behind a VPN or gateway, enforce NLA and MFA.' },
-  5900: { score: 70, name: 'VNC', rationale: 'VNC often ships with weak or absent authentication and no transport encryption.', remediation: 'Disable VNC or tunnel it over SSH/VPN with strong authentication.' },
+  /*
+    The four below were HIGH on the strength of what these services *often*
+    ship with -- no password -- which a port probe does not test. They claim
+    reachability now, at MEDIUM, and say what was not tested. A check that does
+    demonstrate the weakness (`redis_no_auth`) raises its own finding, which
+    then replaces this one: see `SUPERSEDES_EXPOSED_PORT`.
+  */
+  5900: { score: 55, name: 'VNC', rationale: 'A VNC remote-desktop service is reachable from the network. VNC is frequently deployed with a weak or no password and without transport encryption; whether this one requires a password was not tested.', remediation: 'Disable VNC or tunnel it over SSH/VPN with strong authentication.' },
   1433: { score: 55, name: 'MSSQL', rationale: 'A database engine reachable from the general network broadens its attack surface well beyond its application tier.', remediation: 'Bind to the application subnet only and require TLS.' },
   3306: { score: 55, name: 'MySQL', rationale: 'A database engine reachable from the general network broadens its attack surface well beyond its application tier.', remediation: 'Bind to localhost or the application subnet and require TLS.' },
-  6379: { score: 80, name: 'Redis', rationale: 'Redis historically defaults to no authentication, and an unauthenticated instance commonly permits arbitrary file write.', remediation: 'Enable requirepass, bind to localhost, and enable protected-mode.' },
-  27017: { score: 75, name: 'MongoDB', rationale: 'MongoDB exposed without authentication permits full read/write access to every database.', remediation: 'Enable authentication and bind to the application subnet.' },
-  9200: { score: 70, name: 'Elasticsearch', rationale: 'Elasticsearch exposed without authentication permits reading and deleting every index.', remediation: 'Enable security features and restrict network access.' },
+  6379: { score: 55, name: 'Redis', rationale: 'A Redis server is reachable from the network. Redis has historically shipped without authentication, and an unauthenticated instance commonly permits arbitrary file write; whether this one requires a password was not tested by the port check.', remediation: 'Enable requirepass, bind to localhost, and enable protected-mode.' },
+  27017: { score: 55, name: 'MongoDB', rationale: 'A MongoDB server is reachable from the network. Without authentication it permits full read/write access to every database; whether this one requires authentication was not tested.', remediation: 'Enable authentication and bind to the application subnet.' },
+  9200: { score: 55, name: 'Elasticsearch', rationale: 'An Elasticsearch server is reachable from the network. Without its security features it permits reading and deleting every index; whether they are enabled here was not tested.', remediation: 'Enable security features and restrict network access.' },
+};
+
+/**
+ * Service checks that demonstrate what a port-only rule could only suspect,
+ * keyed by check code, with the port-only rule's port. When both fire on the
+ * same host and port, `dedupeFindings` keeps the demonstrated one: an exposed
+ * Redis and an unauthenticated Redis on 6379 are one exposure, not two.
+ */
+const SUPERSEDES_EXPOSED_PORT: Record<string, number> = {
+  telnet_cleartext: 23,
+  redis_no_auth: 6379,
+  mysql_exposed: 3306,
 };
 
 /**
@@ -569,43 +634,9 @@ export function assessHost(host: HostInput): Finding[] {
     });
   }
 
-  // 2. CVEs, scored from the severity the CVE itself carries.
+  // 2. CVEs: one finding per port and kind of evidence, not one per CVE.
   for (const port of host.open_ports || []) {
-    for (const cve of port.cves || []) {
-      const sev = (cve.severity || 'UNKNOWN').toUpperCase();
-      const score = CVE_SEVERITY_SCORE[sev] ?? 40;
-      /*
-        Two kinds of claim, kept apart because a reader acts on them differently.
-
-        A banner match is evidence about *this* service: the version it reported
-        falls inside a known-vulnerable range. An OS-inferred advisory is evidence
-        about the era of the operating system and nothing more — SMB and RDP do
-        not publish a patch level, so a fully patched host is indistinguishable
-        from an unpatched one. Reporting the second at LIKELY would put a
-        CRITICAL in the headline count on the strength of a fingerprint.
-
-        The severity is the same either way, because the flaw is as bad as it is;
-        the confidence is what differs. They are separate fields in this rule set
-        precisely so that this case does not have to be fudged into one number.
-      */
-      const inferred = cve.inferred === true;
-      findings.push({
-        subject_type: 'HOST', subject_id: host.ip,
-        category: 'service_cve',
-        title: `${cve.cve} on port ${port.port} — ${label}`,
-        risk_score: score, severity: scoreToSeverity(score),
-        confidence: inferred ? 'SUSPECTED' : 'LIKELY',
-        rationale: inferred
-          ? `${cve.description || 'No description available.'} ${cve.basis || 'Inferred from the Windows version the host reported, not from a version the service reported.'} Not exploited during this assessment, and a patched host cannot be told apart from an unpatched one by this check.`
-          : `${cve.description || 'No description available.'} Matched from the service banner on port ${port.port}${port.service ? ` (${port.service})` : ''}; not exploited during this assessment.`,
-        methodology: methodologyTag('service_cve'),
-        remediation: inferred
-          ? 'Confirm the host has the vendor patch for this advisory, and restrict the port to the networks that need it. Verify by hand before treating this as a live vulnerability.'
-          : 'Patch the affected service to a version outside the vulnerable range, and confirm the banner no longer matches.',
-        fingerprint: fingerprint('HOST', host.ip, 'service_cve', `${port.port}:${cve.cve}`),
-        is_simulated: simulated,
-      });
-    }
+    findings.push(...cveFindingsForPort(host.ip, label, port, simulated));
   }
 
   // 3. Exposed services. TCP rules for TCP ports only: the table is keyed by
@@ -670,20 +701,136 @@ export function assessHost(host: HostInput): Finding[] {
   return findings;
 }
 
+type HostCve = NonNullable<HostPort['cves']>[number];
+
+/** CVE ids listed in a rationale before "and N more". */
+const CVE_LIST_LIMIT = 10;
+
 /**
- * One finding per fingerprint, the first kept.
+ * The CVE findings for one port.
+ *
+ * One finding per kind of evidence rather than one per CVE. A web server whose
+ * banner falls in the range of thirty-five advisories has one problem -- it is
+ * out of date -- and one fix; thirty-five rows put thirty-five HIGH and
+ * CRITICAL entries in the headline for it, which is the first thing a reviewer
+ * strikes out. Every CVE is still named, in the rationale, with the banner it
+ * was matched from so a reader can check the match.
+ *
+ * Three kinds of evidence, kept apart because a reader acts on them differently:
+ *
+ *   - a banner match (LIKELY): the version this service reported falls inside
+ *     the affected range;
+ *   - a banner match the engine marked `possibly_backported` (SUSPECTED): the
+ *     banner names a distribution, which patches without changing the version,
+ *     so the version alone does not show the host is unpatched;
+ *   - an OS-inferred advisory (SUSPECTED): SMB and RDP publish no patch level,
+ *     so the claim rests on the operating system's era and a patched host looks
+ *     identical.
+ *
+ * The severity is the worst CVE's in each group, because the flaw is as bad as
+ * it is; the confidence is what differs between the groups.
+ */
+function cveFindingsForPort(ip: string, label: string, port: HostPort, simulated: boolean): Finding[] {
+  const all = (port.cves || []).filter(c => c && typeof c.cve === 'string' && c.cve.trim());
+  if (!all.length) return [];
+  const groups: { kind: 'banner' | 'backport' | 'inferred'; cves: HostCve[] }[] = [
+    { kind: 'banner', cves: all.filter(c => c.inferred !== true && c.possibly_backported !== true) },
+    { kind: 'backport', cves: all.filter(c => c.possibly_backported === true) },
+    { kind: 'inferred', cves: all.filter(c => c.inferred === true && c.possibly_backported !== true) },
+  ];
+  const scoreOf = (c: HostCve) => CVE_SEVERITY_SCORE[(c.severity || 'UNKNOWN').toUpperCase()] ?? 40;
+  const svc = port.service ? ` (${port.service})` : '';
+  const banner = String(port.banner ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const out: Finding[] = [];
+
+  for (const { kind, cves } of groups) {
+    // One entry per id, the first kept: the engine can match an advisory twice.
+    const byId = new Map<string, HostCve>();
+    for (const c of cves) {
+      const id = c.cve.trim().toUpperCase();
+      if (!byId.has(id)) byId.set(id, c);
+    }
+    const unique = [...byId.values()]
+      .sort((a, b) => scoreOf(b) - scoreOf(a) || a.cve.localeCompare(b.cve));
+    if (!unique.length) continue;
+    const worst = unique[0];
+    const score = scoreOf(worst);
+    const n = unique.length;
+    const listed = unique.slice(0, CVE_LIST_LIMIT)
+      .map(c => `${c.cve} (${(c.severity || 'UNKNOWN').toUpperCase()})`).join(', ')
+      + (n > CVE_LIST_LIMIT ? `, and ${n - CVE_LIST_LIMIT} more` : '');
+    const worstText = worst.description ? ` Most severe, ${worst.cve}: ${worst.description}` : '';
+    const title = n === 1
+      ? `${worst.cve} on port ${port.port} — ${label}`
+      : `${n} known CVEs on port ${port.port}${svc}, worst ${worst.cve} — ${label}`;
+    const matched = n === 1 ? 'is affected by' : `falls inside the affected range of ${n} published CVEs:`;
+    const evidence = banner ? ` Banner: "${banner}".` : '';
+
+    let rationale: string;
+    let remediation: string;
+    if (kind === 'inferred') {
+      rationale = `Port ${port.port}${svc} on a host whose operating system ${matched} ${listed}.${worstText} `
+        + `${worst.basis || 'Inferred from the Windows version the host reported, not from a version the service reported.'} `
+        + 'Not exploited during this assessment, and a patched host cannot be told apart from an unpatched one by this check.';
+      remediation = 'Confirm the host has the vendor patch for these advisories, and restrict the port to the networks that need it. Verify by hand before treating this as a live vulnerability.';
+    } else if (kind === 'backport') {
+      rationale = `The version reported on port ${port.port}${svc} ${matched} ${listed}.${worstText}${evidence} `
+        + `${worst.basis || 'The banner names a Linux distribution, which backports security fixes without changing the version number.'} `
+        + 'So the version alone does not show these are unpatched; check the installed package against the distribution\'s security tracker. Not exploited during this assessment.';
+      remediation = 'Check the installed package version against the distribution\'s security advisories for these CVEs, and update the package if it predates the fix.';
+    } else {
+      rationale = `The version reported on port ${port.port}${svc} ${matched} ${listed}.${worstText}${evidence} `
+        + 'Matched from the service banner; not exploited during this assessment.';
+      remediation = 'Update the service to a version outside the affected range, and confirm the banner no longer matches.';
+    }
+
+    out.push({
+      subject_type: 'HOST', subject_id: ip,
+      category: 'service_cve',
+      title,
+      risk_score: score, severity: scoreToSeverity(score),
+      confidence: kind === 'banner' ? 'LIKELY' : 'SUSPECTED',
+      rationale,
+      methodology: methodologyTag('service_cve'),
+      remediation,
+      fingerprint: fingerprint('HOST', ip, 'service_cve', kind === 'banner' ? String(port.port) : `${port.port}:${kind}`),
+      is_simulated: simulated,
+    });
+  }
+  return out;
+}
+
+/**
+ * One finding per fingerprint, the first kept, and no port-only finding where a
+ * check demonstrated the same exposure.
  *
  * A fingerprint is what makes a finding the same finding, and two sources can
  * now measure the same thing: the DEEP sweep's TLS check and the on-demand TLS
  * inspection of the same port. Counted twice, one expired certificate would be
- * two rows and two in every headline figure.
+ * two rows and two in every headline figure. The same goes for an exposed
+ * Redis port and the check that found it answering without a password.
  */
 export function dedupeFindings(findings: Finding[]): Finding[] {
   const seen = new Set<string>();
-  return findings.filter(f => {
+  const unique = findings.filter(f => {
     if (seen.has(f.fingerprint)) return false;
     seen.add(f.fingerprint);
     return true;
+  });
+
+  // `HOST|<id>|service_config|<port>:<code>[:detail]` -> `<id>|<port>`
+  const demonstrated = new Set<string>();
+  for (const f of unique) {
+    if (f.category !== 'service_config') continue;
+    const [, id, , key = ''] = f.fingerprint.split('|');
+    const [port, code] = key.split(':');
+    if (code && SUPERSEDES_EXPOSED_PORT[code] === Number(port)) demonstrated.add(`${id}|${port}`);
+  }
+  if (!demonstrated.size) return unique;
+  return unique.filter(f => {
+    if (f.category !== 'exposed_service') return true;
+    const [, id, , port = ''] = f.fingerprint.split('|');
+    return !demonstrated.has(`${id}|${port}`);
   });
 }
 
@@ -1311,27 +1458,63 @@ export interface RiskSummary {
    * `null` forces the caller to say which of the two it is.
    */
   worst: Severity | null;
-  /** Count at HIGH or above — the honest definition of the headline number. */
+  /**
+   * The headline: issues at HIGH or above that are not SUSPECTED, with an
+   * access-point issue counted once per network (see `issueKey`).
+   *
+   * It counted every CRITICAL and HIGH row, so a guess carried the same weight
+   * as a demonstration and one open guest SSID on twelve radios was twelve. A
+   * reviewer strikes those out first, and then doubts the rest.
+   */
   significant: number;
+  /** CRITICAL and HIGH issues held out of `significant` because they are SUSPECTED. */
+  toVerify: number;
+}
+
+/** Whether a finding counts toward the headline figure. */
+export function countsInHeadline(f: Finding): boolean {
+  return SEVERITY_ORDER[f.severity] >= SEVERITY_ORDER.HIGH && f.confidence !== 'SUSPECTED';
+}
+
+/**
+ * What makes two findings one issue for counting.
+ *
+ * An encryption or WPS finding is about the network's configuration, which is
+ * set once and broadcast by every radio carrying that SSID, so those count
+ * once per (network, kind). Everything else is its own issue, keyed by its
+ * position: the caller has already decided which rows are distinct (a report
+ * keeps one host at two sites as two rows that share a fingerprint).
+ */
+function issueKey(f: Finding, index: number): string {
+  if (f.subject_type === 'AP' && f.network && (f.category === 'encryption' || f.category === 'wps')) {
+    const kind = f.fingerprint.split('|').slice(2).join('|');
+    return `NETWORK|${f.network}|${kind}`;
+  }
+  return `ROW|${index}`;
 }
 
 export function summarise(findings: Finding[]): RiskSummary {
   const bySeverity: Record<Severity, number> = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, INFO: 0 };
   const byConfidence: Record<Confidence, number> = { CONFIRMED: 0, LIKELY: 0, SUSPECTED: 0 };
   let worst: Severity | null = null;
+  const headline = new Set<string>();
+  const unverified = new Set<string>();
 
-  for (const f of findings) {
+  findings.forEach((f, i) => {
     bySeverity[f.severity]++;
     byConfidence[f.confidence]++;
     if (worst === null || SEVERITY_ORDER[f.severity] > SEVERITY_ORDER[worst]) worst = f.severity;
-  }
+    if (countsInHeadline(f)) headline.add(issueKey(f, i));
+    else if (SEVERITY_ORDER[f.severity] >= SEVERITY_ORDER.HIGH) unverified.add(issueKey(f, i));
+  });
 
   return {
     total: findings.length,
     bySeverity,
     byConfidence,
     worst,
-    significant: bySeverity.CRITICAL + bySeverity.HIGH,
+    significant: headline.size,
+    toVerify: unverified.size,
   };
 }
 
@@ -1381,7 +1564,8 @@ export function describeMethodology() {
     },
     limitations: [
       'Severity is assessed from network-observable properties only; it does not account for the business value of the asset or compensating controls that are not visible over the network.',
-      'CVE findings are matched from service banners and were not exploited. A banner can be inaccurate or deliberately altered.',
+      'The headline CRITICAL + HIGH figure counts issues the tool observed or inferred from strong evidence. CRITICAL and HIGH findings at SUSPECTED confidence are counted separately, as needing verification, and an access-point configuration issue is counted once per network name however many access points broadcast it. The severity tables list every finding.',
+      'CVE findings are matched from service banners and were not exploited. A banner can be inaccurate or deliberately altered. They are reported as one finding per port, naming every matched CVE, and a banner that names a Linux distribution is reported at SUSPECTED confidence because distributions backport fixes without changing the version.',
       'A small number of advisories cannot be matched from a banner at all, because the service does not publish a patch level — SMB and RDP are the cases here. Those are inferred from the Windows version in the NTLM challenge the host\'s SMB service sends to an unauthenticated session setup (DEEP sweeps only), together with the open port, are reported at SUSPECTED confidence with the basis stated in the finding, and must be confirmed by hand: a patched host is indistinguishable from an unpatched one by this method, and their absence is not evidence that a host is patched.',
       'Service-configuration findings state their own basis in each rationale. Some are demonstrated (an anonymous login that was accepted, a database that answered without authentication); others are read from a banner and are recorded at SUSPECTED confidence because no vulnerability was tested. An observation the rule set does not recognise is reported at the lowest reportable score with its severity explicitly unassessed, rather than being dropped or given the scanning module\'s own label.',
       'Absence of a finding is not proof of security: coverage depends on adapter capability, scan duration and the area and address ranges surveyed.',

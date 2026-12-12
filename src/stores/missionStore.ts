@@ -313,14 +313,22 @@ function mergeSighting(existing: LiveAccessPoint | undefined, ap: AccessPoint, m
 /** The dashboard's counters, recomputed from the map so they cannot drift. */
 function countsOf(aps: Map<string, AccessPoint>) {
   let highRiskCount = 0;
-  let openNetworks = 0;
   let evilTwinCount = 0;
+  /*
+    OPEN NETWORKS counts networks, as it says: one open guest SSID broadcast by
+    twelve radios is one network to fix, and was twelve. A hidden network has no
+    name to group by, so each of those counts on its own.
+  */
+  const open = new Set<string>();
   for (const ap of aps.values()) {
     if (isHighRiskAp(ap, !!(ap as any).simulated)) highRiskCount++;
-    if (ap.encryption === 'OPEN') openNetworks++;
+    if (ap.encryption === 'OPEN') {
+      const ssid = typeof ap.ssid === 'string' ? ap.ssid.trim() : '';
+      open.add(ssid ? `SSID:${ssid}` : `BSSID:${ap.bssid}`);
+    }
     if (ap.is_evil_twin) evilTwinCount++;
   }
-  return { totalAPs: aps.size, highRiskCount, openNetworks, evilTwinCount };
+  return { totalAPs: aps.size, highRiskCount, openNetworks: open.size, evilTwinCount };
 }
 
 /**
@@ -524,22 +532,10 @@ export const useMissionStore = create<MissionState>((set, get) => ({
       return {};
     }
     const newMap = new Map<string, AccessPoint>();
-    let highRiskCount = 0;
-    let openNetworks = 0;
-
     for (const ap of aps) {
       newMap.set(ap.bssid, ap);
     }
-
-    for (const ap of newMap.values()) {
-      if (isHighRiskAp(ap, !!(ap as any).simulated)) highRiskCount++;
-      if (ap.encryption === 'OPEN') openNetworks++;
-    }
-
-    let evilTwinCount = 0;
-    for (const ap of newMap.values()) {
-      if (ap.is_evil_twin) evilTwinCount++;
-    }
+    const { highRiskCount, openNetworks, evilTwinCount } = countsOf(newMap);
 
     return {
       activeMission: null,

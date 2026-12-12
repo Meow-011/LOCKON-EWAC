@@ -153,11 +153,11 @@ test('every migration in the repository applies to a fresh database', async () =
   // already shipped is fatal at startup. This at least proves they all still
   // apply, and that a new one has not been written against a schema that does
   // not exist.
-  // 22 since `022_per_mission_observations.sql`. This number is deliberately
+  // 23 since `023_host_is_self.sql`. This number is deliberately
   // hard-coded: sqlx checksums each migration over its whole file text, so a *new*
   // file is safe and an edit to a shipped one is fatal at startup — bumping this is
   // the moment to confirm which of the two happened.
-  assert.equal(migrationFiles().length, 22);
+  assert.equal(migrationFiles().length, 23);
   const tables = await raw().select(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
   );
@@ -1018,6 +1018,20 @@ test('a host and its ports are stored together', async () => {
   assert.equal(hosts.length, 1);
   assert.deepEqual(hosts[0].ports.map(p => p.port).sort((a, b) => a - b), [445, 3389]);
   assert.equal(hosts[0].ports.find(p => p.port === 445).banner, null);
+});
+
+test('the machine that ran the sweep is remembered as such in the history', async () => {
+  // The live sweep labelled it THIS MACHINE and the history did not, so a past
+  // sweep showed the auditor's laptop as a host on the network under audit.
+  await createSession('s1', '10.0.0.0/24', 'DEEP');
+  await saveHost('s1', host({ ip: '10.0.0.5', isSelf: true }));
+  await saveHost('s1', host({ ip: '10.0.0.9' }));
+  const hosts = await getSessionHosts('s1');
+  assert.deepEqual(hosts.map(h => [h.ip, h.is_self]), [['10.0.0.5', 1], ['10.0.0.9', 0]]);
+  // A row saved before the column existed is unknown, not "another host".
+  await raw().execute("INSERT INTO intrusion_hosts (session_id, ip, hostname, os, is_gateway) VALUES ('s1', '10.0.0.7', '', '', 0)");
+  const [old] = await raw().select("SELECT is_self FROM intrusion_hosts WHERE ip = '10.0.0.7'");
+  assert.equal(old.is_self, null);
 });
 
 test('the superseded risk columns are unwritten, and risk_score reads as a confident zero', async () => {

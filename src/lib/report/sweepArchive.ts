@@ -7,10 +7,19 @@
  * the `findings` table, so anything the operator saw on screen and that is not
  * frozen in here is something the report cannot raise.
  */
-import { assessHost, SEVERITY_ORDER } from '../riskEngine';
-import { toHostInput, worstOf } from './archive';
+import { assessHost, countsInHeadline, type Finding } from '../riskEngine';
+import { toHostInput } from './archive';
 import type { DiscoveredHost, SweepScope } from '../../stores/intrusionStore';
 import type { WebExposureRun, VulnByTarget, TracePath } from '../../stores/auditResultsStore';
+
+/**
+ * A host with a CRITICAL finding the headline counts: what `critical_nodes`
+ * records. A SUSPECTED one (an OS-era guess, a distribution's banner) is not
+ * enough to call the host critical in the archive index.
+ */
+function hasHeadlineCritical(findings: Finding[]): boolean {
+  return findings.some(f => f.severity === 'CRITICAL' && countsInHeadline(f));
+}
 
 export interface SweepInspections {
   vulnByTarget: Record<string, VulnByTarget>;
@@ -43,7 +52,31 @@ export interface PassiveCapture {
   dropped: number;
 }
 
-export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, defaultCredentialCheck = null, aborted = false, inspections, passive = null, now = Date.now() }: {
+/**
+ * The CVE data a sweep's matches were made against, as the engine described it
+ * when the sweep was saved. The report printed the data in force at *export*,
+ * so updating the CVE data between a sweep and its report put the wrong date
+ * and size under every CVE in it.
+ */
+export interface RecordedCveData {
+  generated_at?: string | null;
+  source?: string;
+  origin?: string;
+  entry_count?: number;
+  age_days?: number | null;
+  stale?: boolean;
+  coverage_note?: string;
+}
+
+function recordedCveData(info: any): RecordedCveData | null {
+  if (!info || typeof info !== 'object') return null;
+  const { generated_at, source, origin, entry_count, age_days, stale, coverage_note } = info;
+  return { generated_at: generated_at ?? null, source, origin, entry_count, age_days: age_days ?? null, stale: !!stale, coverage_note };
+}
+
+export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, defaultCredentialCheck = null, aborted = false, inspections, passive = null, cveData = null, now = Date.now() }: {
+  /** The engine's `cve_info` when the sweep is saved; see `RecordedCveData`. */
+  cveData?: unknown;
   hosts: DiscoveredHost[];
   targetSubnet: string | null;
   sessionId: string | null;
@@ -77,8 +110,7 @@ export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, defau
         index, so a port-number heuristic here put a number in the database
         that the report's own findings table would not reproduce.
       */
-      criticalNodes: hosts
-        .filter(h => worstOf(assessHost(toHostInput(h, false))).severity === 'CRITICAL').length,
+      criticalNodes: hosts.filter(h => hasHeadlineCritical(assessHost(toHostInput(h, false)))).length,
     },
     rawData: {
       subnet: targetSubnet,
@@ -155,6 +187,7 @@ export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, defau
         listened, so the report can list it as heard rather than probed.
       */
       ...(passive && passive.hosts.length > 0 ? { passiveCapture: passive } : {}),
+      ...(recordedCveData(cveData) ? { cveData: recordedCveData(cveData) } : {}),
     },
   };
 }
@@ -206,8 +239,7 @@ export function nodeReport(host: DiscoveredHost, targetSubnet: string | null, no
         is 22 was persisted to `intel_reports.critical_nodes` as 1 CRITICAL
         while the report's own findings table listed none.
       */
-      criticalNodes: SEVERITY_ORDER[worstOf(assessHost(toHostInput(host, false))).severity]
-        >= SEVERITY_ORDER.CRITICAL ? 1 : 0,
+      criticalNodes: hasHeadlineCritical(assessHost(toHostInput(host, false))) ? 1 : 0,
     },
     rawData: {
       subnet: targetSubnet,
