@@ -41,7 +41,10 @@ IE_RSN = 48
 IE_VENDOR = 221
 
 #: 00-0F-AC key-management suites (IEEE 802.11-2020 Table 9-151).
-_RSN_AKM_ENTERPRISE = {1, 3, 5, 11, 12, 13, 22, 23}
+_RSN_AKM_ENTERPRISE = {1, 3, 5, 11, 12, 13, 14, 15, 16, 17, 22, 23}
+#: 802.1X with SHA-1 (1) and its fast-transition form (3): what WPA2-Enterprise
+#: uses. A network offering only the SHA-256 form (5) is WPA3-Enterprise.
+_RSN_AKM_ENTERPRISE_SHA1 = {1, 3}
 _RSN_AKM_PSK = {2, 4, 6}
 _RSN_AKM_SAE = {8, 9, 24, 25}
 _RSN_AKM_OWE = {18}
@@ -121,6 +124,15 @@ def security_from_ies(blob: bytes, capability: int):
 
     if rsn is not None:
         akms, pairwise = _parse_security_ie(rsn, 0, _RSN_OUI)
+        legacy = None
+        if wpa is not None:
+            # Both elements: WPA/WPA2 mixed mode. It still lets a WPA1 client
+            # join, usually with TKIP, and calling it "WPA2-Personal" -- as
+            # this did -- hid that from the report. The WPA element's ciphers
+            # are part of what the network accepts, so they go in the label.
+            legacy_akms, legacy_pairwise = _parse_security_ie(wpa, 4, _WPA_OUI)
+            pairwise = list(pairwise) + list(legacy_pairwise)
+            legacy = ("Enterprise" if 1 in legacy_akms else "Personal" if 2 in legacy_akms else None)
         cipher = _cipher_label(pairwise)
         if akms & _RSN_AKM_SUITE_B_192:
             return "WPA3-Enterprise 192-bit", cipher
@@ -132,8 +144,14 @@ def security_from_ies(blob: bytes, capability: int):
         if akms & _RSN_AKM_OWE:
             return "OWE", cipher
         if akms & _RSN_AKM_ENTERPRISE:
+            if legacy == "Enterprise":
+                return "WPA/WPA2-Enterprise", cipher
+            if 5 in akms and not akms & _RSN_AKM_ENTERPRISE_SHA1:
+                return "WPA3-Enterprise", cipher
             return "WPA2-Enterprise", cipher
         if akms & _RSN_AKM_PSK:
+            if legacy == "Personal":
+                return "WPA/WPA2-Personal", cipher
             return "WPA2-Personal", cipher
         return None, None
 
@@ -165,6 +183,38 @@ def _cipher_label(types):
     order = ["GCMP-256", "CCMP-256", "GCMP", "CCMP", "TKIP", "WEP"]
     names.sort(key=lambda n: order.index(n) if n in order else len(order))
     return "+".join(names)
+
+
+#: The Wi-Fi Simple Configuration element: vendor-specific, OUI 00-50-F2, type 4.
+_WPS_PREFIX = _WPA_OUI + b"\x04"
+
+
+def wps_from_ies(blob: bytes):
+    """WPS as the access point advertises it, or None when nothing was read.
+
+    An access point with WPS on puts the Simple Configuration element in its
+    beacons and probe responses, and Windows hands those elements back with
+    every scan. Reading WPS used to need a monitor-mode capture, which almost
+    no adapter can do on Windows, so in practice it was never measured at all.
+
+    No element in a non-empty set is a measurement: WPS is off. An empty set is
+    not, because nothing was read. A long element can be split over several
+    vendor elements, so the fragments are joined before they are parsed.
+    """
+    if not blob:
+        return None
+    from scanner.wps_detect import _parse_wps_ie
+    fragments = [body[4:] for eid, body in iter_ies(blob)
+                 if eid == IE_VENDOR and body[:4] == _WPS_PREFIX]
+    if not fragments:
+        return {"wps_measured": True, "wps_enabled": False, "wps_locked": False, "wps_version": None}
+    parsed = _parse_wps_ie(b"".join(fragments))
+    return {
+        "wps_measured": True,
+        "wps_enabled": bool(parsed.get("wps_enabled")),
+        "wps_locked": bool(parsed.get("wps_locked")),
+        "wps_version": parsed.get("wps_version"),
+    }
 
 
 def bss_load(blob: bytes):
@@ -199,7 +249,9 @@ def row_from_bss(bssid_bytes: bytes, ssid_bytes: bytes, phy: int, freq_khz: int,
     auth, cipher = security_from_ies(ies, capability)
     family = security_family(auth, cipher) if auth else None
     stations, util = bss_load(ies)
+    wps = wps_from_ies(ies) or {}
     return {
+        **wps,
         "ssid": ssid_bytes.decode("utf-8", errors="replace"),
         "auth_type": auth,
         "cipher": cipher,
@@ -303,6 +355,10 @@ def merge_newest(row_sets) -> dict:
     return merged
 
 
+class AdapterMissing(Exception):
+    """The adapter the scan runs on is no longer listed by the WLAN service."""
+
+
 def scan_networks(guid=None) -> dict:
     """Per-BSSID enrichment from the OS's scan cache, keyed like netsh's.
 
@@ -312,8 +368,13 @@ def scan_networks(guid=None) -> dict:
     adapters, every list used to be merged and the last adapter listed won each
     BSSID -- often the idle built-in card, whose cached entry kept one old
     receive time, so the selected adapter's fresh readings were skipped as
-    stale. Without a match, every adapter is read and the most recently heard
+    stale. With no `guid`, every adapter is read and the most recently heard
     row is kept for each BSSID.
+
+    A `guid` the service no longer lists -- the USB adapter was pulled out mid
+    survey -- raises `AdapterMissing`. It used to read every other adapter
+    instead, and the built-in card's readings carried on as the selected
+    adapter's, with a different sensitivity and nothing said.
 
     Empty when the API is unavailable (no WLAN service, no adapter, not
     Windows), never partial: an entry is either read whole or skipped.
@@ -336,7 +397,12 @@ def scan_networks(guid=None) -> dict:
             infos = ctypes.cast(ctypes.addressof(iface_list.contents.InterfaceInfo),
                                 ctypes.POINTER(WLAN_INTERFACE_INFO))
             guids = [infos[i].InterfaceGuid for i in range(count)]
-            chosen = [g for g in guids if selected and guid_text(g) == selected] or guids
+            if selected:
+                chosen = [g for g in guids if guid_text(g) == selected]
+                if not chosen:
+                    raise AdapterMissing(selected)
+            else:
+                chosen = guids
             networks = merge_newest(_bss_rows(dll, handle, g) for g in chosen)
         finally:
             dll.WlanFreeMemory(iface_list)
@@ -451,9 +517,14 @@ def _bss_rows(dll, handle, guid) -> dict:
                 continue
             ssid = bytes(e.dot11Ssid.ucSSID[:min(e.dot11Ssid.uSSIDLength, 32)])
             ies = ctypes.string_at(addr + e.ulIeOffset, e.ulIeSize) if e.ulIeSize else b""
-            rows[bssid] = row_from_bss(bytes(e.dot11Bssid), ssid, e.dot11BssPhyType,
-                                       e.ulChCenterFrequency, e.usCapabilityInformation, ies,
-                                       e.ullHostTimestamp, e.lRssi)
+            row = row_from_bss(bytes(e.dot11Bssid), ssid, e.dot11BssPhyType,
+                               e.ulChCenterFrequency, e.usCapabilityInformation, ies,
+                               e.ullHostTimestamp, e.lRssi)
+            # A BSSID can be listed twice (once per PHY type). The entry heard
+            # last describes it; the list's order does not.
+            prev = rows.get(bssid)
+            if prev is None or (row.get("heard_at") or 0) >= (prev.get("heard_at") or 0):
+                rows[bssid] = row
     finally:
         dll.WlanFreeMemory(bss_list)
     return rows

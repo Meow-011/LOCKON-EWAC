@@ -58,7 +58,40 @@ RMC_ACTIVE = '$GPRMC,123519,A,1345.3780,N,10030.1080,E,0.0,084.4,230394,003.1,W*
 RMC_VOID = '$GPRMC,123519,V,1345.3780,N,10030.1080,E,0.0,084.4,230394,003.1,W*7F'
 
 
+def _talker(sentence, talker):
+    """The same sentence from another talker, with its checksum recomputed."""
+    body = talker + sentence[3:sentence.index('*')]
+    check = 0
+    for ch in body:
+        check ^= ord(ch)
+    return f"${body}*{check:02X}"
+
+
 # ── GGA ────────────────────────────────────────────────────────────────────
+
+def test_a_fix_from_any_constellation_talker_is_read():
+    """Only $GP and $GN were read. A receiver that labels its solution by
+    constellation sent fix after fix and looked as if it had none."""
+    for talker in ("GB", "BD", "GL", "GA", "GI", "GQ"):
+        for sentence in (GGA_FIX, RMC_ACTIVE):
+            r = _reader(_talker(sentence, talker))
+            assert r.update() is True, (talker, sentence[3:6])
+            assert round(r.last_fix['latitude'], 3) == 13.756
+
+
+def test_an_unknown_talker_is_not_read_as_a_fix():
+    r = _reader(_talker(GGA_FIX, "XX"))
+    assert r.update() is False
+
+
+def test_a_dead_reckoning_estimate_is_not_a_position():
+    # Quality 6 is the receiver estimating with no satellites; 7 is a position
+    # typed in by hand, 8 its simulator. None is where the rig was.
+    for quality in ("6", "7", "8"):
+        sentence = GGA_FIX[:GGA_FIX.index(',E,') + 3] + quality + GGA_FIX[GGA_FIX.index(',E,') + 4:]
+        r = _reader(_talker(sentence, "GP"))
+        assert r.update() is False, quality
+        assert r.last_fix is None
 
 def test_a_gga_with_a_fix_is_accepted():
     r = _reader(GGA_FIX)

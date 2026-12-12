@@ -477,6 +477,49 @@ def test_the_jump_filter_is_not_fooled_by_the_wall_clock_being_stepped():
         gps_track.time = saved
 
 
+def test_a_fix_asked_about_again_is_not_judged_again():
+    """
+    The GPS loop and the Wi-Fi loop both validate the latest fix, the Wi-Fi
+    loop up to a second after it arrived.
+
+    Judged a second time, an accepted fix moved the reference's time to "now"
+    and left its position where the fix was taken. The next fix, one second of
+    driving later, was then divided by the 0.2 s since the repeat: at 50 km/h,
+    250 km/h, rejected as a jump, with a false GPS error in the feed.
+    """
+    from ipc import gps_track
+
+    class _Clock:
+        mono = 100.0
+
+        def time(self):
+            return 1.8e9 + self.mono
+
+        def monotonic(self):
+            return self.mono
+
+    clock = _Clock()
+    saved = gps_track.time
+    gps_track.time = clock
+    try:
+        h = make_handler()
+        # 50 km/h north: 13.9 m a second, about 0.000125 degrees of latitude.
+        assert h._validate_gps(13.7, 100.5, 1.0, fix_id="t1") == (13.7, 100.5)
+        clock.mono += 0.8                       # the Wi-Fi loop asks about the same fix
+        assert h._validate_gps(13.7, 100.5, 1.0, fix_id="t1") == (13.7, 100.5)
+        clock.mono += 0.2                       # the next fix, one second after the first
+        assert h._validate_gps(13.700125, 100.5, 1.0, fix_id="t2") == (13.700125, 100.5), \
+            "a fix one second of ordinary driving on was rejected as a jump"
+        assert h._gps_rejects == 0
+        # A rejected fix asked about again stays rejected, and is counted once.
+        clock.mono += 1.0
+        assert h._validate_gps(13.9, 100.5, 1.0, fix_id="t3") == (None, None)
+        assert h._validate_gps(13.9, 100.5, 1.0, fix_id="t3") == (None, None)
+        assert h._gps_rejects == 1
+    finally:
+        gps_track.time = saved
+
+
 def test_two_fixes_in_the_same_instant_are_not_divided_by_zero():
     h = make_handler()
     h._validate_gps(13.7, 100.5, 1.0)

@@ -194,7 +194,7 @@ def test_aps_heard_far_apart_on_a_drive_are_not_peers():
     old.update(_seen_at=0.0, _cycle=1)
     new = ap("06:11:22:33:44:55", "CAFE-FREE", "OPEN", "Ruckus", 1, -40)
     new.update(_seen_at=600.0, _cycle=200)
-    assert analyze([old, new])["06:11:22:33:44:55"]["is_evil_twin"] is True, \
+    assert analyze([old, new])["06:11:22:33:44:55"]["verdict"] != "CLEAR", \
         "without the window the old behaviour is reproduced"
     r = analyze([old, new], now=600.0)
     assert r["06:11:22:33:44:55"]["verdict"] == "CLEAR", r["06:11:22:33:44:55"]
@@ -210,6 +210,73 @@ def test_signal_is_compared_only_within_one_cycle():
     b["_cycle"] = 10
     codes = [i["code"] for i in analyze([a, b], now=100.0)["AA:BB:CC:00:00:02"]["indicators"]]
     assert "signal_outlier" in codes, "the same-cycle comparison still fires"
+
+
+# ── version 4: what a real survey turned up ─────────────────────────────────
+#
+# A TP-Link mesh at one house came out as two LIKELY evil twins and four
+# SUSPECTED: one company under two vendor names, a mesh node's locally
+# administered BSSID counted twice, and mesh nodes sharing a channel by design.
+
+def test_a_mesh_from_one_company_under_two_vendor_names_is_clear():
+    aps = [
+        ap("1C:3B:F3:D9:8C:36", "HOME-MESH", "WPA2", "Tp-Link Technologies Co.,Ltd.", 3, -70),
+        ap("1C:3B:F3:D9:8C:37", "HOME-MESH", "WPA2", "Tp-Link Technologies Co.,Ltd.", 44, -72),
+        ap("60:83:E7:D7:47:96", "HOME-MESH", "WPA2", "TP-Link Corporation Limited", 3, -60),
+        ap("60:83:E7:D7:47:97", "HOME-MESH", "WPA2", "TP-Link Corporation Limited", 44, -62),
+        ap("3E:64:A1:A4:EA:2F", "HOME-MESH", "WPA2", "Randomized (Local)", 44, -61),
+    ]
+    r = analyze(aps)
+    assert all(v["verdict"] == "CLEAR" for v in r.values()), \
+        {b: (v["verdict"], [i["code"] for i in v["indicators"]]) for b, v in r.items()}
+
+
+def test_a_locally_administered_bssid_is_not_also_a_vendor_mismatch():
+    aps = [
+        ap("1C:3B:F3:00:00:01", "HOME", "WPA2", "Tp-Link Technologies Co.,Ltd.", 44, -70),
+        ap("60:83:E7:00:00:02", "HOME", "WPA2", "Netgear", 1, -70),
+        ap("3E:64:A1:A4:EA:2F", "HOME", "WPA2", "Randomized (Local)", 44, -40),
+    ]
+    codes = [i["code"] for i in analyze(aps)["3E:64:A1:A4:EA:2F"]["indicators"]]
+    assert "vendor_mismatch" not in codes and "channel_conflict" not in codes, codes
+
+
+def test_a_router_with_another_makers_extender_is_at_most_suspected():
+    """Same SSID, same channel, another vendor, much closer: in its beacons an
+    extender is exactly what a clone looks like, so it is not called one."""
+    aps = [
+        ap("9C:8C:D8:00:92:E0", "OFFICE", "WPA2", "Hewlett Packard Enterprise", 11, -85),
+        ap("F4:28:53:A8:69:6C", "OFFICE", "WPA2", "Zioncom Electronics (Shenzhen) Ltd.", 11, -45),
+    ]
+    r = analyze(aps)
+    ext = r["F4:28:53:A8:69:6C"]
+    assert ext["verdict"] == "SUSPECTED" and not ext["is_evil_twin"], ext
+    assert ext["score"] >= 45, "the indicators are still reported, with their weights"
+
+
+def test_an_open_copy_of_a_secured_network_is_still_an_evil_twin():
+    aps = [
+        ap("9C:8C:D8:00:92:E0", "OFFICE", "WPA2", "Hewlett Packard Enterprise", 11, -85),
+        ap("F6:28:53:A8:69:6C", "OFFICE", "OPEN", "Randomized (Local)", 11, -45),
+    ]
+    v = analyze(aps)["F6:28:53:A8:69:6C"]
+    assert v["is_evil_twin"] and v["verdict"] in ("LIKELY", "CONFIRMED"), v
+
+
+def test_enhanced_open_beside_its_open_twin_is_not_a_clone():
+    aps = [
+        ap("AA:BB:CC:00:00:01", "CAFE", "OPEN", "Cisco", 36, -60),
+        ap("AA:BB:CC:00:00:02", "CAFE", "OWE", "Cisco", 36, -60),
+    ]
+    r = analyze(aps)
+    assert all(v["verdict"] == "CLEAR" for v in r.values()), r
+
+
+def test_methodology_states_the_cap():
+    m = describe_methodology()
+    assert m["version"] == 4
+    assert set(m["capped_at_suspected_without"]) == {
+        "open_clone_of_secured", "encryption_downgrade", "unexpected_encryption_split"}
 
 
 def _main():

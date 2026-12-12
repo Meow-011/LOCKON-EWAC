@@ -1480,6 +1480,56 @@ checkbox.
   the SMB null session in the share enumeration. Neither guesses a password, and
   the appendix states each where it ran.
 
+### RF accuracy: what the review of real survey data found (engine)
+
+Read against the owner's own data (seven missions, 4,398 access points, 85,595
+readings) and the engine code. Channel and frequency agreed on every reading,
+RSSI is the driver's dBm and the 6 GHz plan is right. These were not:
+
+- **Good GPS fixes thrown away while driving.** The GPS loop and the Wi-Fi loop
+  both validate the latest fix, the Wi-Fi loop up to a second later. Judged
+  again, an accepted fix moved the reference's time to "now" and left its
+  position behind, so the next fix was divided by a fraction of the interval
+  it was driven in: at 50 km/h a fix one second on, checked 0.2 s after the
+  repeat, implied 250 km/h and was rejected. Roughly one cycle in seven at
+  50 km/h, two in five at 100 km/h, each a lost fix and a false GPS error. A
+  fix is now judged once, keyed by its timestamp.
+- **Evil twins that were a mesh.** One house's TP-Link mesh came out as two
+  LIKELY evil twins and four SUSPECTED: the vendor database names TP-Link two
+  ways, a mesh node's locally administered BSSID counted both as randomised and
+  as a different vendor, and mesh nodes share a channel by design. Vendors are
+  compared by company, an unknown maker is never a mismatch, a shared channel
+  counts only beside a real vendor difference, the randomised-MAC weight is 10,
+  and without an encryption anomaly nothing goes above SUSPECTED, because a
+  router with another maker's extender looks in its beacons exactly like a
+  clone. Rogue methodology version 4. On the same data the stored 23 SUSPECTED
+  and 3 LIKELY become 3 SUSPECTED, pooling whole missions.
+- **Security understated.** WPA/WPA2 mixed mode (both the RSN and WPA elements)
+  was "WPA2-Personal" with the RSN cipher only; it is now "WPA/WPA2-Personal"
+  with both elements' ciphers, so the TKIP it still accepts is visible.
+  802.1X-SHA-256 alone is "WPA3-Enterprise" rather than WPA2. OWE matched no
+  family and was stored as unknown; it is now its own family. How these are
+  scored is the rule set's business (rule set 8, frontend).
+- **WPS never measured.** The WPS check needed a monitor-mode capture, which
+  almost no Windows adapter can do: in the data, not one of 4,398 access points
+  had a WPS reading. Windows already returns every access point's beacon
+  elements with each scan, and the Simple Configuration element is among them,
+  so WPS is now read on every scan: on, locked and version when the element is
+  there, measured off when the elements were read without it, not measured when
+  none were read.
+- **An unplugged adapter replaced without a word.** With the selected adapter's
+  GUID no longer listed, the WLAN API read every other adapter, and the built-in
+  card's readings carried on as the dongle's. It is now a recoverable scan error
+  and nothing is published until the adapter is back. An adapter chosen in
+  Settings that is missing when the survey starts is said, with the one used.
+- **Smaller.** GPS sentences from any constellation's talker ($GB, $BD, $GL,
+  $GA, $GI, $GQ) are read; GGA quality 6-8 (dead reckoning, manual, simulated)
+  is not a position; a BSSID Windows lists twice keeps the entry heard last.
+
+Left as they are: the PyWiFi fallback, used only when the WLAN API is
+unavailable, has no receive time and still republishes cached readings; first
+and last seen use the cycle's clock rather than the receive time.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
