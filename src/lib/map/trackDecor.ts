@@ -42,8 +42,12 @@ export function trackEnds(coords: readonly unknown[]): TrackEnds | null {
  * the receiver was travelling there.
  *
  * Their size is a fraction of the route, inside limits, so a 300 m walk and a
- * 30 km drive both get arrows that read at the zoom that frames them.
+ * 30 km drive both get arrows that read at the zoom that frames them -- small,
+ * because they are a footnote to the route rather than data.
  */
+/** The longest a chevron's arm gets, in metres. */
+export const ARROW_MAX_ARM_M = 30;
+
 export function trackArrows(coords: readonly unknown[], count = 10): GeoJSON.FeatureCollection {
   const pts = coords.filter(finite);
   const legs: { a: LonLat; b: LonLat; len: number }[] = [];
@@ -55,7 +59,12 @@ export function trackArrows(coords: readonly unknown[], count = 10): GeoJSON.Fea
   const features: GeoJSON.Feature[] = [];
   if (total < ARROW_MIN_ROUTE_M) return { type: 'FeatureCollection', features };
 
-  const arm = Math.min(60, Math.max(4, total / 60));
+  /*
+    Half what it was (60 m at most, a sixtieth of the route): on a real survey
+    the chevrons read as long white Y shapes, as prominent as the data. They say
+    which way the route went and nothing else, so they stay small and faint.
+  */
+  const arm = Math.min(ARROW_MAX_ARM_M, Math.max(2, total / 120));
   let leg = 0;
   let walked = 0;
   for (let k = 0; k < count; k++) {

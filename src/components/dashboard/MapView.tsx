@@ -2,7 +2,11 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { MAP_DEFAULT_CENTER, MAP_DEFAULT_ZOOM, MAP_STYLES } from '../../lib/constants';
-import { addApLayers, addApSource, addHeatmapLayer, addTerrain, addTrackLayers } from '../../lib/map/surveyLayers';
+import {
+  addApLayers, addApSource, addFocusLayers, addHeatmapLayer, addTerrain, addTrackLayers,
+  applyApFocus, FOCUS_FADE, isBssid, setFocusReadings, type FocusReading,
+  isMarkerClick,
+} from '../../lib/map/surveyLayers';
 import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap } from '../../lib/map/basemapFallback';
 import { apPopupFacts, apPopupHtml, mirrorPopupHtml } from '../../lib/map/popups';
 import { RING_LIMIT_M, uncertaintyCaveat, uncertaintyFeatures, type UncertaintyFeatures } from '../../lib/mapUncertainty';
@@ -10,11 +14,11 @@ import { apMirror, isMirrorAmbiguous } from '../../lib/position';
 import { coordinatePair, finiteNumber } from '../../lib/numbers';
 import { isHighRiskAp } from '../../lib/apRisk';
 import { useEngineStore } from '../../stores/engineStore';
-import { useMissionStore } from '../../stores/missionStore';
+import { observationsOf, useMissionStore } from '../../stores/missionStore';
 import { useUIStore } from '../../stores/uiStore';
 import { FeatureLedger } from '../../lib/map/featureDiff';
 import { spreadOffsets, spreadRadius } from '../../lib/map/spread';
-import { groupUnresolved, unresolvedGroupElement } from '../../lib/map/unresolvedGroups';
+import { groupFocusState, groupFocusStyle, groupUnresolved, unresolvedGroupElement } from '../../lib/map/unresolvedGroups';
 import { mapFilterCounts, passesMapFilter, type MapFilter } from '../../lib/map/mapFilter';
 import { RouteAdvice } from './RouteAdvice';
 
@@ -63,7 +67,18 @@ const MAP_KEY_ROWS: { swatch: ReactNode; label: string; note: string }[] = [
       </svg>
     ),
     label: 'Second candidate',
-    note: 'the same transmitter, not another one',
+    note: 'of the selected one only; the same transmitter',
+  },
+  {
+    swatch: (
+      <svg viewBox="0 0 16 16" className="w-4 h-4" aria-hidden="true">
+        <circle cx="3" cy="11" r="1.5" fill="#f8fafc" />
+        <circle cx="8" cy="8" r="2.5" fill="#f8fafc" />
+        <circle cx="13" cy="5" r="3.5" fill="#f8fafc" opacity="0.8" />
+      </svg>
+    ),
+    label: 'Where it was heard',
+    note: 'the selected one; larger is stronger',
   },
   {
     swatch: (
@@ -201,6 +216,16 @@ function spreadGroupElement(g: { n: number; risk: number; aps: { bssid: string; 
   return root;
 }
 
+/** The store's sightings as points to draw; a pair that is not a position is not one. */
+function readingsOf(history: readonly { lat: number; lon: number; rssi: number }[]): FocusReading[] {
+  const out: FocusReading[] = [];
+  for (const o of history) {
+    const at = coordinatePair(o.lat, o.lon);
+    if (at && Number.isFinite(o.rssi)) out.push({ lat: at.lat, lon: at.lon, rssi: o.rssi });
+  }
+  return out;
+}
+
 /** MAP FILTER buttons: what each keeps lives in `lib/map/mapFilter.ts`. */
 const FILTER_BUTTONS: { filter: MapFilter; label: string; on: string; idle: string }[] = [
   { filter: 'ALL', label: 'ALL', on: 'bg-space-700 text-white', idle: 'hover:text-gray-200' },
@@ -221,6 +246,17 @@ export function MapView() {
     would vanish in exactly the degraded conditions where it matters most.
   */
   const unresolvedMarkersRef = useRef<maplibregl.Marker[]>([]);
+  /** Each unlocated marker's element and members (upper-cased), for focus. */
+  const unresolvedGroupsRef = useRef<{ el: HTMLElement; bssids: string[]; spread: boolean }[]>([]);
+  /**
+   * The click that last landed on a mark: see the map-wide click handler, which
+   * leaves focus only for a click on empty map.
+   */
+  const markClickRef = useRef<unknown>(null);
+  /** The selection last drawn, so leaving it closes the popup it opened. */
+  const prevSelectedRef = useRef<string | null>(null);
+  /** The readings last drawn, so a scan batch that did not change them sends nothing. */
+  const drawnReadingsRef = useRef<{ history: unknown; epoch: number }>({ history: null, epoch: -1 });
   // What each source last received, so a batch sends only what changed.
   const apLedgerRef = useRef(new FeatureLedger());
   const ringLedgerRef = useRef(new FeatureLedger());
@@ -307,6 +343,27 @@ export function MapView() {
   const pathCoords = useMissionStore(s => s.pathCoords);
   const viewingMissionId = useMissionStore(s => s.viewingMissionId);
   const filterCounts = useMemo(() => mapFilterCounts(accessPoints.values()), [accessPoints]);
+
+  /**
+   * The unlocated markers under focus: faded unless the selected access point is
+   * one of theirs, and then outlined -- the whole circle, or with SPREAD its own
+   * dot. Reads the store, so it is right whichever effect calls it.
+   */
+  function paintUnresolvedFocus() {
+    const focus = useUIStore.getState().selectedBssid;
+    for (const g of unresolvedGroupsRef.current) {
+      const state = groupFocusState(g.bssids, focus);
+      if (!g.spread) {
+        groupFocusStyle(g.el, state, FOCUS_FADE);
+        continue;
+      }
+      groupFocusStyle(g.el, state === 'other' ? 'other' : 'none', FOCUS_FADE);
+      for (const dot of g.el.querySelectorAll<HTMLElement>('[data-bssid]')) {
+        const mine = focus !== null && (dot.dataset.bssid ?? '').toUpperCase() === focus.toUpperCase();
+        groupFocusStyle(dot, mine ? 'member' : 'none', FOCUS_FADE);
+      }
+    }
+  }
   
   const selectedBssid = useUIStore(s => s.selectedBssid);
   const egoVehicle = useUIStore(s => s.egoVehicle);
@@ -452,11 +509,18 @@ export function MapView() {
         }
       });
 
+      /*
+        The second candidate and its line are hidden until an access point is
+        selected, and then drawn for that one only. Drawn for every ambiguous
+        access point at once they were a fifth kind of circle on a map that
+        already had four. See the focus effect below.
+      */
       map.addLayer({
         id: 'ap-uncertainty-link',
         type: 'line',
         source: 'ap-uncertainty',
         filter: ['==', ['get', 'kind'], 'link'],
+        layout: { visibility: 'none' },
         paint: {
           // The line is what stops the second candidate being read as another
           // radio on the next street. It is the same transmitter.
@@ -472,6 +536,7 @@ export function MapView() {
         type: 'circle',
         source: 'ap-uncertainty',
         filter: ['==', ['get', 'kind'], 'mirror'],
+        layout: { visibility: 'none' },
         paint: {
           // Hollow, like the report draws it, because a filled dot of the same
           // size would be counted as a second access point.
@@ -484,6 +549,8 @@ export function MapView() {
       });
 
       addApLayers(map, { heatmap: enableHeatmap });
+      // Where the selected access point was heard from, under the dots.
+      addFocusLayers(map, 'aps-low-risk');
 
       // 3D terrain, skipped while the basemap is degraded — the terrain tiles
       // are remote too, so asking for them when the network is already known to
@@ -577,6 +644,30 @@ export function MapView() {
     map.on('mouseleave', 'aps-low-risk', handleMouseLeave);
     map.on('mouseenter', 'aps-high-risk', handleMouseEnter);
     map.on('mouseleave', 'aps-high-risk', handleMouseLeave);
+
+    /*
+      Selecting from the map. A click on a dot selects it, which opens the
+      drawer and focuses the map on it, as a row in the scan feed does. A click
+      on empty map leaves the selection.
+
+      MapLibre hands the layer handlers and the map-wide one the same event, the
+      layer handlers first because they are registered first, so the map-wide
+      one can tell a click on a mark from a click on nothing.
+    */
+    const handleDotClick = (e: any) => {
+      markClickRef.current = e?.originalEvent ?? e;
+      const bssid = e?.features?.[0]?.properties?.bssid;
+      if (typeof bssid === 'string' && bssid) useUIStore.getState().setSelectedBssid(bssid);
+    };
+    const handleMarkClick = (e: any) => { markClickRef.current = e?.originalEvent ?? e; };
+    map.on('click', 'aps-low-risk', handleDotClick);
+    map.on('click', 'aps-high-risk', handleDotClick);
+    map.on('click', 'ap-uncertainty-mirror', handleMarkClick);
+    map.on('click', (e: any) => {
+      if ((e?.originalEvent ?? e) === markClickRef.current) return;
+      if (isMarkerClick(e)) return;
+      if (useUIStore.getState().selectedBssid) useUIStore.getState().setSelectedBssid(null);
+    });
 
     // Detect user manual map interaction to break auto-follow
     map.on('dragstart', () => {
@@ -849,6 +940,7 @@ export function MapView() {
     const updateUnresolved = () => {
       for (const m of unresolvedMarkersRef.current) m.remove();
       unresolvedMarkersRef.current = [];
+      unresolvedGroupsRef.current = [];
 
       // The same rule as the plotted marks, so a grouped count and a dot
       // cannot disagree about which radios are the ones to look at.
@@ -860,12 +952,16 @@ export function MapView() {
       setUnresolvedCount(groups.reduce((sum, g) => sum + g.n, 0));
 
       for (const g of groups) {
+        const el = spreadUnresolved ? spreadGroupElement(g) : unresolvedGroupElement(g);
+        unresolvedGroupsRef.current.push({ el, bssids: g.aps.map(a => String(a.bssid).toUpperCase()), spread: spreadUnresolved });
         unresolvedMarkersRef.current.push(
-          new maplibregl.Marker({ element: spreadUnresolved ? spreadGroupElement(g) : unresolvedGroupElement(g) })
+          new maplibregl.Marker({ element: el })
             .setLngLat([g.lon, g.lat])
             .addTo(map)
         );
       }
+      // New elements: give them the current selection's focus.
+      paintUnresolvedFocus();
     };
     // Same as the GPS path: driven by `layersReady`, never by a one-shot
     // `load` listener (those accumulated one per effect run).
@@ -876,6 +972,46 @@ export function MapView() {
       unresolvedMarkersRef.current = [];
     };
   }, [accessPoints, mapFilter, layersReady, spreadUnresolved]);
+
+  /*
+    Focus on the selected access point.
+
+    Every other dot fades, the selected one is ringed in white and drawn larger,
+    only its ring and its second candidate are drawn, and the places it was heard
+    from are points. Paint, filters and one small source: the access-point source
+    is not rebuilt, which at 10,000 radios is the difference between a click and
+    a pause. Leaving the selection -- Esc, the drawer's Close, the chip's X, a
+    click on empty map -- sets every one of them back.
+  */
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    applyApFocus(map, selectedBssid, !!enableHeatmap);
+    const kind = (k: string) => ['==', ['get', 'kind'], k];
+    if (map.getLayer('ap-uncertainty-ring')) {
+      map.setFilter('ap-uncertainty-ring', (selectedBssid ? ['all', kind('ring'), isBssid(selectedBssid)] : kind('ring')) as any);
+    }
+    for (const [id, k] of [['ap-uncertainty-link', 'link'], ['ap-uncertainty-mirror', 'mirror']] as const) {
+      if (!map.getLayer(id)) continue;
+      map.setFilter(id, (selectedBssid ? ['all', kind(k), isBssid(selectedBssid)] : kind(k)) as any);
+      map.setLayoutProperty(id, 'visibility', selectedBssid ? 'visible' : 'none');
+    }
+    paintUnresolvedFocus();
+    if (prevSelectedRef.current && !selectedBssid) popupRef.current?.remove();
+    prevSelectedRef.current = selectedBssid;
+  }, [selectedBssid, layersReady, enableHeatmap]);
+
+  // Where the selected access point was heard from: the sightings the store
+  // keeps for its estimate, redrawn only when they change.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const history = selectedBssid ? observationsOf(accessPoints.get(selectedBssid)) : null;
+    const drawn = drawnReadingsRef.current;
+    if (drawn.history === history && drawn.epoch === layersReady) return;
+    drawnReadingsRef.current = { history, epoch: layersReady };
+    setFocusReadings(map, history ? readingsOf(history) : []);
+  }, [selectedBssid, accessPoints, layersReady]);
 
   // Handle Target Selection FlyTo
   useEffect(() => {
@@ -946,6 +1082,33 @@ export function MapView() {
 
       {/* Map Container */}
       <div ref={mapContainer} className={`w-full h-full min-h-[300px] transition-opacity duration-700 ${scanning && !gpsLocked ? 'opacity-30 mix-blend-luminosity' : 'opacity-100'}`} />
+
+      {/* What the map is focused on, and the way out of it. */}
+      {selectedBssid && (() => {
+        const ap = accessPoints.get(selectedBssid);
+        const ssid = typeof ap?.ssid === 'string' && ap.ssid.trim() ? ap.ssid : 'hidden network';
+        const places = readingsOf(observationsOf(ap)).length;
+        return (
+          <div data-testid="map-focus-chip" className="absolute top-10 left-3 z-20 max-w-[60%] flex items-center gap-2 rounded px-2.5 py-1 bg-space-900/90 border border-neon-400/50 backdrop-blur-sm pointer-events-auto">
+            <span className="text-[10px] font-tactical tracking-widest text-neon-300 shrink-0">FOCUS</span>
+            <span className="min-w-0 truncate text-[10px] font-mono text-gray-200">
+              {ssid} <span className="text-gray-500">{selectedBssid}</span>
+            </span>
+            <span data-testid="map-focus-readings" className="shrink-0 text-[10px] font-mono text-gray-500">
+              {places > 0 ? `heard from ${places} place${places === 1 ? '' : 's'}` : 'no readings in memory'}
+            </span>
+            <button
+              type="button"
+              onClick={() => useUIStore.getState().setSelectedBssid(null)}
+              aria-label="Leave focus"
+              title="Show every access point again (Esc)"
+              className="shrink-0 text-gray-400 hover:text-white transition-colors"
+            >
+              <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Degraded basemap indicator — the map is the offline grid or the
           installed archive, and the scan is untouched. Never implies the scan

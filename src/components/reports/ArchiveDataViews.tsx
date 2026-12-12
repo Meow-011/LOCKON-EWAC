@@ -80,7 +80,7 @@ export function ArchiveDataViews({
 
         <div ref={paneRef} className="flex-1 min-h-[max(520px,60vh)] border border-space-500/50 rounded-b-lg rounded-tr-lg overflow-hidden bg-[#0d1017] relative">
           {viewMode === 'MAP' && (
-            <ReportMap report={selectedReport} focusBssid={focusBssid} />
+            <ReportMap report={selectedReport} focusBssid={focusBssid} onClearFocus={() => setFocusBssid(null)} />
           )}
           {viewMode === 'JSON' && (
             <div className="p-4 overflow-y-auto text-xs font-mono text-neon-400/80 leading-relaxed whitespace-pre h-full custom-scrollbar">

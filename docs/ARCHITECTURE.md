@@ -114,7 +114,7 @@ LOCKON-EWAC/
 │       ├── basemapStyle.ts       # The offline style; names no host, which a test enforces
 │       ├── mapUncertainty.ts     # The radius and the second candidate, on the live map too
 │       ├── map/
-│       │   ├── surveyLayers.ts   # The layers both maps draw, defined once
+│       │   ├── surveyLayers.ts   # The layers both maps draw, defined once, and focus on one AP
 │       │   ├── basemapFallback.ts # What both maps do when the basemap does not arrive
 │       │   ├── popups.ts         # The access point popups both maps open
 │       │   ├── mapFilter.ts      # MAP FILTER: which access points each button keeps, and how many
@@ -194,10 +194,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (22), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 27 frontend suites (803 tests)
+├── tests/                        # 27 frontend suites (805 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 29 files, 381 tests: vitest + jsdom against real components
+│   └── components/               # 30 files, 399 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

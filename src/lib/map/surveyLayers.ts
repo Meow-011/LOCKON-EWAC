@@ -30,7 +30,9 @@
  * the live map has every ring on screen at once and leaves the widest out, while
  * the report has an OFF / HOVER / ALL control and can afford a fill. Nor does it
  * own interaction: filters, auto-follow, the vehicle, fitBounds and the popups
- * belong to whichever map has them.
+ * belong to whichever map has them. The one exception is what focus on a single
+ * access point does to the dots and the readings layer, below, because the two
+ * maps must fade and restore those identically.
  *
  * Every call is idempotent. A style swap silently drops every source a map owns,
  * both maps re-register on `styledata`, and `addSource` re-fires it -- so these
@@ -111,6 +113,95 @@ export const AP_LAYER_FILTERS: Record<(typeof AP_LAYERS)[number], maplibregl.Fil
   'aps-high-risk': ['==', ['get', 'isHighRisk'], true],
 };
 
+/*
+  Focus on one access point.
+
+  Selecting an access point on either map fades every other dot to
+  `FOCUS_FADE`, rings the selected one in white and draws it larger, and draws
+  the places it was heard from. All of it is paint, a filter or a small source
+  of its own: the access-point source, which can hold ten thousand features, is
+  never rebuilt for a change of focus.
+
+  The unfocused values below are the dots' only definition. `addApLayers` draws
+  with them, and leaving focus sets them back, so "back to normal" cannot drift
+  from "normal".
+*/
+
+/** How visible an access point that is not the focused one stays. */
+export const FOCUS_FADE = 0.15;
+
+/**
+ * Whether a map click landed on a DOM marker (an unlocated group, the route's
+ * ends, the vehicle). MapLibre puts markers in the canvas container, so their
+ * clicks reach the map's own `click` too, and the map-wide handler would read
+ * a click on a group circle as a click on empty map and leave focus.
+ */
+export function isMarkerClick(e: { originalEvent?: { target?: unknown } } | undefined): boolean {
+  const target = e?.originalEvent?.target as { closest?: (s: string) => unknown } | undefined;
+  return typeof target?.closest === 'function' && !!target.closest('.maplibregl-marker');
+}
+
+/** A feature whose `bssid` is this one, regardless of case. */
+export function isBssid(bssid: string): maplibregl.ExpressionSpecification {
+  return ['==', ['upcase', ['to-string', ['get', 'bssid']]], bssid.toUpperCase()];
+}
+
+type DotLayer = (typeof AP_LAYERS)[number];
+
+const DOT_BASE: Record<DotLayer, { color: string; stroke: string; radius: maplibregl.ExpressionSpecification; heatRadius: number; opacity: number; heatOpacity: number; strokeWidth: number }> = {
+  'aps-low-risk': { color: '#10b981', stroke: '#064e3b', radius: DOT_RADIUS_LOW, heatRadius: 2, opacity: 0.6, heatOpacity: 0.2, strokeWidth: 1 },
+  'aps-high-risk': { color: '#ef4444', stroke: '#7f1d1d', radius: DOT_RADIUS_HIGH, heatRadius: 3, opacity: 0.9, heatOpacity: 0.4, strokeWidth: 1.5 },
+};
+
+/** Pixels added to the focused dot's radius, at every zoom. */
+const FOCUS_GROW = 4;
+
+/**
+ * The paint of one dot layer, unfocused or focused on `focus`.
+ *
+ * The radius follows the zoom, and MapLibre allows `['zoom']` only as the input
+ * of a top-level `interpolate`, so the focused case goes inside each stop rather
+ * than around the whole expression.
+ */
+export function apDotPaint(layer: DotLayer, heatmap: boolean, focus: string | null = null): Record<string, unknown> {
+  const b = DOT_BASE[layer];
+  const radius = heatmap ? b.heatRadius : b.radius;
+  const strokeWidth = heatmap ? 0 : b.strokeWidth;
+  const opacity = heatmap ? b.heatOpacity : b.opacity;
+  if (focus === null) {
+    return {
+      'circle-color': b.color,
+      'circle-radius': radius,
+      'circle-opacity': opacity,
+      'circle-stroke-width': strokeWidth,
+      'circle-stroke-color': b.stroke,
+      'circle-stroke-opacity': 1,
+    };
+  }
+  const is = isBssid(focus);
+  const grown = typeof radius === 'number'
+    ? ['case', is, radius + FOCUS_GROW, radius]
+    : (radius as unknown[]).map((v, i) => (i >= 3 && i % 2 === 0 ? ['case', is, (v as number) + FOCUS_GROW, v] : v));
+  return {
+    'circle-color': b.color,
+    'circle-radius': grown,
+    'circle-opacity': ['case', is, 1, FOCUS_FADE],
+    'circle-stroke-width': ['case', is, 3, strokeWidth],
+    'circle-stroke-color': ['case', is, '#f8fafc', b.stroke],
+    'circle-stroke-opacity': ['case', is, 1, FOCUS_FADE],
+  };
+}
+
+/** Fade every dot but `focus`, or with null put them all back. Paint only. */
+export function applyApFocus(map: maplibregl.Map, focus: string | null, heatmap: boolean): void {
+  for (const id of AP_LAYERS) {
+    if (!map.getLayer(id)) continue;
+    for (const [prop, value] of Object.entries(apDotPaint(id, heatmap, focus))) {
+      map.setPaintProperty(id, prop as any, value as any);
+    }
+  }
+}
+
 export function addApLayers(map: maplibregl.Map, { heatmap }: { heatmap: boolean }): void {
   if (!map.getLayer('aps-low-risk')) {
     map.addLayer({
@@ -118,13 +209,7 @@ export function addApLayers(map: maplibregl.Map, { heatmap }: { heatmap: boolean
       type: 'circle',
       source: 'aps-data',
       filter: AP_LAYER_FILTERS['aps-low-risk'],
-      paint: {
-        'circle-color': '#10b981',   // risk-low
-        'circle-radius': heatmap ? 2 : DOT_RADIUS_LOW,
-        'circle-opacity': heatmap ? 0.2 : 0.6,
-        'circle-stroke-width': heatmap ? 0 : 1,
-        'circle-stroke-color': '#064e3b',
-      },
+      paint: apDotPaint('aps-low-risk', heatmap) as any,
     });
   }
   if (!map.getLayer('aps-high-risk')) {
@@ -133,15 +218,53 @@ export function addApLayers(map: maplibregl.Map, { heatmap }: { heatmap: boolean
       type: 'circle',
       source: 'aps-data',
       filter: AP_LAYER_FILTERS['aps-high-risk'],
-      paint: {
-        'circle-color': '#ef4444',   // risk-critical
-        'circle-radius': heatmap ? 3 : DOT_RADIUS_HIGH,
-        'circle-opacity': heatmap ? 0.4 : 0.9,
-        'circle-stroke-width': heatmap ? 0 : 1.5,
-        'circle-stroke-color': '#7f1d1d',
-      },
+      paint: apDotPaint('aps-high-risk', heatmap) as any,
     });
   }
+}
+
+/** One place the focused access point was heard from, and how strongly. */
+export interface FocusReading { lat: number; lon: number; rssi: number }
+
+/**
+ * Where the focused access point was heard from: a small point per place, larger
+ * where the signal was stronger. Empty until something is focused.
+ *
+ * Under the dots, so the access point itself is never hidden by the route of
+ * readings that leads to it.
+ */
+export function addFocusLayers(map: maplibregl.Map, beforeId: string): void {
+  if (!map.getSource('ap-focus-readings')) {
+    map.addSource('ap-focus-readings', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+  }
+  if (!map.getLayer('ap-focus-readings')) {
+    map.addLayer({
+      id: 'ap-focus-readings',
+      type: 'circle',
+      source: 'ap-focus-readings',
+      paint: {
+        'circle-color': '#f8fafc',
+        'circle-radius': ['interpolate', ['linear'], ['get', 'rssi'], -100, 1.5, -40, 5],
+        'circle-opacity': 0.8,
+        'circle-stroke-width': 0.5,
+        'circle-stroke-color': '#0f172a',
+      },
+    }, map.getLayer(beforeId) ? beforeId : undefined);
+  }
+}
+
+/** Replace the readings drawn for the focused access point; an empty list clears them. */
+export function setFocusReadings(map: maplibregl.Map, readings: readonly FocusReading[]): void {
+  const source = map.getSource('ap-focus-readings') as maplibregl.GeoJSONSource | undefined;
+  if (!source) return;
+  source.setData({
+    type: 'FeatureCollection',
+    features: readings.map(r => ({
+      type: 'Feature',
+      properties: { rssi: r.rssi },
+      geometry: { type: 'Point', coordinates: [r.lon, r.lat] },
+    })),
+  });
 }
 
 /**

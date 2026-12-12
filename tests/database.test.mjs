@@ -32,6 +32,7 @@ import {
   markMissionSimulated,
   logGps,
   logAccessPoint,
+  getApReadings,
   saveApLocation,
   getMissions,
   getMissionData,
@@ -325,6 +326,28 @@ test('a sighting writes the access point and a signal measurement', async () => 
   assert.equal(log.hdop, 1.2);
   assert.equal(log.satellites, 9);
   assert.equal(log.frequency, 2437);
+});
+
+// The report map's focus view draws where one access point was heard from. The
+// archive keeps estimates, not readings, so they come from `scan_logs`.
+test('the readings of one access point in one mission, one point per spot at its strongest', async () => {
+  const m = await createMission('M');
+  const other = await createMission('Other');
+  await logAccessPoint(m, ap({ rssi: -70 }), 13.7, 100.5);
+  await logAccessPoint(m, ap({ rssi: -60 }), 13.700001, 100.500001);   // the same spot, a metre at most
+  await logAccessPoint(m, ap({ rssi: -80 }), 13.71, 100.5);
+  await logAccessPoint(m, ap({ bssid: 'AA:BB:CC:DD:EE:02', rssi: -40 }), 13.72, 100.5);
+  await logAccessPoint(other, ap({ rssi: -30 }), 13.73, 100.5);
+  const readings = await getApReadings(m, 'AA:BB:CC:DD:EE:01');
+  assert.deepEqual(readings.map(r => [r.lat, r.rssi]).sort((a, b) => a[0] - b[0]), [[13.7, -60], [13.71, -80]]);
+});
+
+test('a mission this computer does not hold has no readings, which is not the same as none', async () => {
+  // An imported archive names a mission from another machine: null, so the map
+  // can say the readings are not stored rather than draw an empty set.
+  assert.equal(await getApReadings('not-here', 'AA:BB:CC:DD:EE:01'), null);
+  const m = await createMission('M');
+  assert.deepEqual(await getApReadings(m, 'AA:BB:CC:DD:EE:01'), []);
 });
 
 test('a sighting with no signal reading writes no invented measurement', async () => {
