@@ -159,7 +159,7 @@ def test_annotate_survives_a_host_with_nothing_in_it():
 
 # -- The sweep reads the evidence and uses it ----------------------------------
 
-def _deep_sweep_of_one_host(open_tcp, ntlm_info):
+def _deep_sweep_of_one_host(open_tcp, ntlm_info, smbv1=None, smbv1_asked=None):
     """Run scan_host in DEEP mode with every network touch stubbed. Returns the emitted host."""
     from scanner.lan import LANScanner
     from scanner import smb_enum
@@ -180,16 +180,24 @@ def _deep_sweep_of_one_host(open_tcp, ntlm_info):
     s._scan_udp_port = lambda *a, **k: None
     asked = []
     original = smb_enum.SMBEnumerator._get_ntlm_info
+    original_v1 = smb_enum.SMBEnumerator._check_smbv1
 
     def fake_ntlm(self, ip, port):
         asked.append((ip, port))
         return dict(ntlm_info)
 
+    def fake_v1(self, ip, port):
+        if smbv1_asked is not None:
+            smbv1_asked.append((ip, port))
+        return smbv1, "stubbed"
+
     smb_enum.SMBEnumerator._get_ntlm_info = fake_ntlm
+    smb_enum.SMBEnumerator._check_smbv1 = fake_v1
     try:
         s.scan_host("10.0.0.7", "DEEP")
     finally:
         smb_enum.SMBEnumerator._get_ntlm_info = original
+        smb_enum.SMBEnumerator._check_smbv1 = original_v1
         if s._port_pool is not None:
             s._port_pool.shutdown(wait=False)
     assert len(emitted) == 1, emitted
@@ -214,6 +222,54 @@ def test_a_host_without_smb_is_not_asked_and_not_flagged():
     host, asked = _deep_sweep_of_one_host({3389}, {"os_version": WIN7})
     assert asked == [], "no SMB service, so nothing to read the version from"
     assert not any(p.get("cves") for p in host["open_ports"]), host["open_ports"]
+
+
+# -- EternalBlue needs SMBv1, and a DEEP sweep now asks -------------------------
+#
+# The inference stood on the Windows version alone, so a Windows 7 host with
+# SMBv1 switched off -- the standard hardening, and what Microsoft's own
+# guidance has said since 2017 -- was still reported CRITICAL for EternalBlue.
+# The sweep now asks the host whether it accepts SMBv1, and a measured refusal
+# drops the advisory. "Could not be asked" changes nothing.
+
+def test_a_measured_smbv1_refusal_drops_eternalblue_only():
+    assert infer_os_cves(WIN7, 445, smbv1_enabled=False) == []
+    # BlueKeep is an RDP flaw; SMBv1 says nothing about it.
+    assert [h["cve"] for h in infer_os_cves(WIN7, 3389, smbv1_enabled=False)] == ["CVE-2019-0708"]
+
+
+def test_an_unanswered_smbv1_question_keeps_the_inference():
+    assert [h["cve"] for h in infer_os_cves(WIN7, 445, smbv1_enabled=None)] == ["CVE-2017-0144"]
+
+
+def test_an_accepted_smbv1_is_named_in_the_basis():
+    hit = infer_os_cves(WIN7, 445, smbv1_enabled=True)[0]
+    assert "accept an SMBv1 negotiate" in hit["basis"], hit["basis"]
+    assert "requires_smbv1" not in hit, "matching machinery must not leak into the entry"
+
+
+def test_smbv1_is_only_worth_asking_when_the_version_would_raise_eternalblue():
+    from scanner.cve_db import smbv1_bears_on
+    assert smbv1_bears_on(WIN7) and smbv1_bears_on(XP)
+    assert not smbv1_bears_on(WIN10) and not smbv1_bears_on(SERVER_2012)
+    assert not smbv1_bears_on(None) and not smbv1_bears_on("Windows")
+
+
+def test_a_deep_sweep_drops_eternalblue_when_the_host_refuses_smbv1():
+    asked = []
+    host, _ = _deep_sweep_of_one_host({445, 3389}, {"os_version": WIN7},
+                                      smbv1=False, smbv1_asked=asked)
+    assert asked == [("10.0.0.7", 445)], asked
+    by_port = {p["port"]: [c["cve"] for c in p.get("cves", [])]
+               for p in host["open_ports"] if p.get("protocol") != "UDP"}
+    assert by_port[445] == [], by_port
+    assert by_port[3389] == ["CVE-2019-0708"], by_port
+
+
+def test_a_deep_sweep_of_a_current_windows_does_not_ask_about_smbv1():
+    asked = []
+    _deep_sweep_of_one_host({445}, {"os_version": WIN10}, smbv1=True, smbv1_asked=asked)
+    assert asked == [], "nothing depends on the answer, so no extra probe"
 
 
 def _main():

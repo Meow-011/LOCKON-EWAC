@@ -364,6 +364,88 @@ def test_port_9443_is_asked_over_https():
     assert asked == ["https://10.0.0.7:9443/"], asked
 
 
+# -- A catch-all that is not byte-identical is still a catch-all -----------------
+#
+# The baseline used to be a hash of the raw body, so a catch-all that echoed the
+# requested path, or stamped a request id, produced a different hash for every
+# path, and its body then met a lenient validator. Measured before the fix:
+# "url:http://host/.htpasswd" was a CRITICAL password file, an API's
+# {"error": "not found"} a MEDIUM configuration file, and a body starting "404"
+# a HIGH Subversion working copy.
+
+def test_a_catch_all_that_echoes_the_path_raises_nothing():
+    result = _check(default=lambda p: f"Not found:{p}\nurl:http://10.0.0.5{p}\n")
+    assert result["findings"] == [], result["findings"]
+    assert result["catch_all"] is True
+
+
+def test_a_catch_all_with_a_request_id_raises_nothing():
+    import uuid
+    result = _check(default=lambda p: f"404\nrequest-id={uuid.uuid4().hex}\n")
+    assert result["findings"] == [], result["findings"]
+
+
+def test_an_api_error_envelope_is_not_a_configuration_file():
+    result = _check(default=lambda p: '{"error":"not found","path":"%s"}' % p)
+    assert result["findings"] == [], result["findings"]
+    # Not even without the baseline: the envelope proves nothing by itself.
+    assert web_exposure._json_config(b"", '{"status": 404, "message": "Not Found"}') is None
+
+
+def test_a_catch_all_only_for_dot_files_is_measured_too():
+    # The plain-path baseline 404s; dot-files fall through to an echoing page.
+    def answer(p):
+        return f"denied:{p}\n" if p.startswith("/.") else 404
+    result = _check(default=answer)
+    assert result["findings"] == [], result["findings"]
+    assert result["catch_all"] is True
+
+
+def test_a_real_htpasswd_behind_a_catch_all_is_still_reported():
+    body = "admin:$apr1$abcdefgh$0123456789abcdefghijkl\nops:{SHA}W6ph5Mm5Pz8GgiULbPgzG37mj9g=\n"
+    result = _check({"/.htpasswd": body}, default=lambda p: f"Not found:{p}\n")
+    hits = [f for f in result["findings"] if f["path"] == "/.htpasswd"]
+    assert hits and hits[0]["severity"] == "CRITICAL", result["findings"]
+    assert "$apr1$" not in repr(hits[0]), "the hash is withheld"
+
+
+def test_htpasswd_needs_every_line_to_be_an_account_with_a_hash():
+    assert web_exposure._htpasswd(b"", "url:http://10.0.0.5/.htpasswd\n") is None
+    assert web_exposure._htpasswd(b"", "root:password\n") is None
+    assert web_exposure._htpasswd(b"", "admin:abCD12./efGH3\nWelcome to the device\n") is None
+    assert web_exposure._htpasswd(b"", "admin:abCD12./efGH3\n") is not None   # DES crypt
+
+
+def test_svn_entries_needs_the_real_layout_not_a_leading_number():
+    assert web_exposure._svn_entries(b"", "404\nNot Found\n") is None
+    assert web_exposure._svn_entries(b"", "12\n\ndir\n1234\nsvn://repo/trunk\n") is not None
+
+
+def test_an_env_file_has_to_be_mostly_assignments():
+    assert web_exposure._env_file(b"", "Service status page\nAll systems normal\nstatus=up\n") is None
+    assert web_exposure._env_file(b"", "# app\nAPP_ENV=prod\nDB_HOST=db\n") is not None
+
+
+def test_a_real_catch_all_server_on_the_loopback_raises_nothing():
+    # A real HTTP server, not the scripted `_open`: 200 for every path, with the
+    # path echoed and a fresh id per response, as many appliances do.
+    import uuid
+
+    def catch_all(h):
+        body = (f"Not found:{h.path}\nurl:http://127.0.0.1{h.path}\n"
+                f"id={uuid.uuid4().hex}\n").encode()
+        _send(h, 200, {"Content-Type": "text/plain"}, body)
+
+    srv = _http_server(catch_all)
+    try:
+        result = web_exposure.check("127.0.0.1", srv.server_address[1], is_https=False)
+    finally:
+        srv.shutdown()
+    assert result["paths_answered"] == len(web_exposure.CHECKS), result
+    assert result["catch_all"] is True
+    assert result["findings"] == [], result["findings"]
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

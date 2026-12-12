@@ -539,6 +539,7 @@ def entries_from_cve(item, cpe_products):
     out = []
     seen = set()
     for config in cve.get("configurations") or []:
+        platform = _platform_of(config)
         for node in config.get("nodes") or []:
             for match in node.get("cpeMatch") or []:
                 if not match.get("vulnerable"):
@@ -575,8 +576,34 @@ def entries_from_cve(item, cpe_products):
                         # Read by `cve_db.lookup_cves`, which otherwise treats every
                         # key as a line and would extend this one over all of it.
                         entry["exact_version"] = True
+                    if platform:
+                        # Read by `cve_db.lookup_cves`, which matches it only when
+                        # the banner shows that platform.
+                        entry["platform"] = platform
                     out.append((key, entry))
     return out
+
+
+def _platform_of(config):
+    """Return "windows" when a configuration applies only with the product
+    running on Windows, else None.
+
+    NVD states that as an AND configuration: the vulnerable application CPE,
+    plus a non-vulnerable `cpe:2.3:o:microsoft:windows` it runs on. Read from
+    the structure rather than the description, so a Windows-only Tomcat or
+    Apache flaw is not asserted against a Linux host from its version alone.
+    """
+    if str(config.get("operator") or "").upper() != "AND":
+        return None
+    platforms = []
+    for node in config.get("nodes") or []:
+        for match in node.get("cpeMatch") or []:
+            criteria = str(match.get("criteria") or "")
+            if not match.get("vulnerable") and criteria.startswith("cpe:2.3:o:"):
+                platforms.append(criteria)
+    if platforms and all(p.startswith("cpe:2.3:o:microsoft:windows") for p in platforms):
+        return "windows"
+    return None
 
 
 def _claim(entry):

@@ -1354,6 +1354,51 @@ encryption is reported, and `UNKNOWN` never replaces a reading an earlier
 sighting had. The mission row keeps NULL, which already meant "not reported".
 The new test failed with the same `NOT NULL constraint failed` before the fix.
 
+### Engine findings that claimed more than the evidence
+
+Five places where the engine produced a finding its evidence did not support.
+Each was reproduced before it was fixed, and each fix errs toward missing, the
+direction `coverage_note` already declares.
+
+- **A version that names only a line.** `Samba 4.6`, `MySQL 5.5` and
+  `Elasticsearch 1.4` matched CVEs fixed inside those lines (in 4.6.4, 5.5.24
+  and 1.4.3), and a snapshot range fixed in 2.4.52 matched `Apache/2.4`. The
+  comparison padded the version with zeros, so a line read as its oldest
+  release. `lookup_cves` now skips an entry when the version is too coarse to
+  say which side of its `fixed_in` or `affected_from` it falls. OpenSSH,
+  Dropbear, IIS and Jenkins name full releases in two parts, so for them a
+  two-part version is still exact.
+- **Client-side OpenSSH advisories.** NVD files sshd and the ssh, scp and
+  ssh-agent clients under one product, so a client flaw matched an sshd banner
+  on the version alone. The seed's CVE-2023-38408 (ssh-agent PKCS#11) was HIGH
+  against every host reporting 9.1. It is gone from the seed, and descriptions
+  that name the client binaries are skipped. The local snapshot had 12 such
+  CVEs.
+- **Windows-only advisories.** These are skipped unless the banner shows a
+  Windows build. That covers the seed's Tomcat CVE-2019-0232, snapshot entries
+  whose NVD configuration requires `cpe:2.3:o:microsoft:windows` (the feed now
+  records this as `platform: windows`), and descriptions that say "on Windows".
+  The local snapshot had 149 such entries.
+- **EternalBlue on a host with SMBv1 off.** The inference rested on the Windows
+  version alone. When that version is Windows 7 / Server 2008 R2 or older, a
+  DEEP sweep now asks the host whether it accepts SMBv1. A measured refusal
+  drops CVE-2017-0144, and an unanswered question changes nothing. BlueKeep is
+  an RDP flaw and is not affected.
+- **Web exposure on catch-all servers.** The baseline compared a hash of the
+  raw body. A catch-all that echoes the path or stamps a request id therefore
+  differed on every path, and its body then met a lenient validator. Measured
+  results: `url:http://host/.htpasswd` became a CRITICAL password file,
+  `{"error": "not found"}` a MEDIUM configuration file, and a body starting
+  `404` a HIGH Subversion working copy. Three baselines are now requested
+  (plain, dot-file, nested) and compared after the echoed path, hex ids and
+  numbers are flattened. The validators are strict as well: an htpasswd line
+  needs a real hash format, `entries` needs its layout, an `.env` must be mostly
+  assignments, and an API error envelope is not configuration.
+
+Distribution backports were already handled: a banner naming a distribution
+marks each match `inferred` and `possibly_backported`, with a basis, and the
+rule set reports it at SUSPECTED.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

@@ -151,7 +151,12 @@ def test_every_exact_version_in_the_matrix_still_matches():
             for key, entries in table.items():
                 if not entries:
                     continue
-                hits = lookup_cves(svc, key)
+                # A line key whose fix sits inside the line ("4.6", fixed in 4.6.4)
+                # is not matched by the bare line version, which cannot be placed
+                # against the fix; its first release still is.
+                # A Windows-only entry needs a banner that shows Windows.
+                hits = (lookup_cves(svc, key) or lookup_cves(svc, key + ".0")
+                        or lookup_cves(svc, key, banner="(Win64)"))
                 assert hits, f"{svc} {key} is in the matrix but no longer matches itself"
                 checked += 1
         assert checked > 0
@@ -806,6 +811,113 @@ def test_no_finding_carries_exploit_instructions():
     for port in (445, 3389):
         for hit in cve_db.infer_os_cves("Windows 6.1 build 7601", port):
             assert "exploit" not in hit, hit
+
+
+# -- A version that names only a line cannot be placed inside it -----------------
+#
+# "Apache/2.4", "Samba 4.6", "MySQL 5.5": the banner gives the line and not the
+# release. Padded with zeros, "2.4" read as 2.4.0 -- the oldest release of the
+# line -- so every advisory ever fixed inside 2.4 was asserted at its own
+# severity. Measured before the fix: Samba 4.6 drew CVE-2017-7494 (fixed in
+# 4.6.4), MySQL 5.5 CVE-2012-2122 (fixed in 5.5.24), Elasticsearch 1.4
+# CVE-2015-1427 (fixed in 1.4.3), and "Apache 2.4" a range fixed in 2.4.52.
+
+def test_a_line_only_version_is_not_matched_against_a_fix_inside_the_line():
+    with seed_only():
+        for svc, ver, cve in (("samba", "4.6", "CVE-2017-7494"),
+                              ("mysql", "5.5", "CVE-2012-2122"),
+                              ("elasticsearch", "1.4", "CVE-2015-1427")):
+            assert cve not in _ids(lookup_cves(svc, ver)), (svc, ver)
+        # The full release before the fix is still reported.
+        assert "CVE-2017-7494" in _ids(lookup_cves("samba", "4.6.2"))
+        assert "CVE-2012-2122" in _ids(lookup_cves("mysql", "5.5.20"))
+
+
+def test_a_line_only_version_is_not_matched_against_a_range_inside_the_line():
+    with _with_snapshot({"apache": {"2.4": [
+            {"cve": "CVE-2021-44790", "severity": "CRITICAL", "description": "mod_lua",
+             "fixed_in": "2.4.52", "affected_from": "2.4.0"}]}}):
+        assert "CVE-2021-44790" not in _ids(lookup_cves("apache", "2.4"))
+        assert "CVE-2021-44790" in _ids(lookup_cves("apache", "2.4.51"))
+        assert "CVE-2021-44790" not in _ids(lookup_cves("apache", "2.4.52"))
+
+
+def test_a_line_with_no_fix_inside_it_still_matches_the_bare_line():
+    # Redis 5.0 carries no fix bound: the whole line is affected, so the line
+    # version is enough. (It is a Debian packaging flaw, inferred either way.)
+    with seed_only():
+        assert "CVE-2022-0543" in _ids(lookup_cves("redis", "5.0"))
+
+
+def test_a_two_part_openssh_release_is_a_release_not_a_line():
+    # OpenSSH 3.6 is a release of its own; 3.6.1 followed it.
+    with _with_snapshot({"openssh": {"3.6": [
+            {"cve": "CVE-2003-0190", "severity": "MEDIUM", "description": "range",
+             "fixed_in": "3.6.1"}]}}):
+        assert "CVE-2003-0190" in _ids(lookup_cves("openssh", "3.6"))
+        assert "CVE-2003-0190" not in _ids(lookup_cves("openssh", "3"))
+
+
+# -- Advisories a server banner cannot speak to ----------------------------------
+
+def test_the_ssh_agent_advisory_is_no_longer_in_the_seed():
+    # CVE-2023-38408 is a flaw in the client's ssh-agent. It was keyed to 9.1
+    # and reported HIGH against every host whose sshd said 9.1.
+    ids = {e["cve"] for versions in CVE_MATRIX.values() for v in versions.values() for e in v}
+    assert "CVE-2023-38408" not in ids
+    with seed_only():
+        assert lookup_cves("openssh", "9.1") == []
+
+
+def test_a_client_side_openssh_advisory_from_a_snapshot_is_not_matched():
+    with _with_snapshot({"openssh": {"8.4": [
+            {"cve": "CVE-2020-14145", "severity": "MEDIUM", "fixed_in": "8.5",
+             "description": "The client side in OpenSSH 5.7 through 8.4 has an Observable Discrepancy."},
+            {"cve": "CVE-2023-51385", "severity": "MEDIUM", "fixed_in": "9.6",
+             "description": "In ssh in OpenSSH before 9.6, OS command injection might occur if a user name has shell metacharacters."},
+            {"cve": "CVE-2021-41617", "severity": "HIGH", "fixed_in": "8.8",
+             "description": "sshd in OpenSSH 6.2 through 8.x before 8.8 fails to correctly initialize supplemental groups."},
+    ]}}):
+        ids = _ids(lookup_cves("openssh", "8.4p1"))
+        assert "CVE-2021-41617" in ids, "a server-side sshd flaw is still reported"
+        assert "CVE-2020-14145" not in ids and "CVE-2023-51385" not in ids, ids
+
+
+def test_a_windows_only_advisory_needs_a_windows_banner():
+    with seed_only():
+        assert "CVE-2019-0232" not in _ids(lookup_cves("tomcat", "9.0.0"))
+        assert "CVE-2019-0232" not in _ids(lookup_cves("tomcat", "9.0.0", banner="Apache-Coyote/1.1 (Ubuntu)"))
+        assert "CVE-2019-0232" in _ids(lookup_cves("tomcat", "9.0.0", banner="Apache Tomcat (Win64)"))
+    # A snapshot entry with no platform field is read from its description.
+    with _with_snapshot({"apache": {"2.4": [
+            {"cve": "CVE-2099-0001", "severity": "HIGH", "fixed_in": "2.4.60",
+             "description": "Apache HTTP Server on Windows allows UNC path SSRF."}]}}):
+        assert "CVE-2099-0001" not in _ids(lookup_cves("apache", "2.4.58", banner="Apache/2.4.58 (Unix)"))
+        assert "CVE-2099-0001" in _ids(lookup_cves("apache", "2.4.58", banner="Apache/2.4.58 (Win64)"))
+    # "on Windows and Linux" is not platform-bound.
+    with _with_snapshot({"apache": {"2.4": [
+            {"cve": "CVE-2099-0003", "severity": "HIGH", "fixed_in": "2.4.60",
+             "description": "A flaw in Apache HTTP Server on Windows and Linux."}]}}):
+        assert "CVE-2099-0003" in _ids(lookup_cves("apache", "2.4.58", banner="Apache/2.4.58 (Unix)"))
+
+
+def test_the_feed_records_a_windows_only_configuration():
+    import cve_feed
+    item = {"cve": {
+        "id": "CVE-2099-0002",
+        "descriptions": [{"lang": "en", "value": "A flaw."}],
+        "configurations": [{"operator": "AND", "nodes": [
+            {"cpeMatch": [{"vulnerable": True, "criteria": "cpe:2.3:a:apache:tomcat:*:*:*:*:*:*:*:*",
+                           "versionStartIncluding": "9.0.0", "versionEndExcluding": "9.0.18"}]},
+            {"cpeMatch": [{"vulnerable": False, "criteria": "cpe:2.3:o:microsoft:windows:-:*:*:*:*:*:*:*"}]},
+        ]}],
+    }}
+    entries = cve_feed.entries_from_cve(item, {"apache:tomcat"})
+    assert entries and all(e.get("platform") == "windows" for _, e in entries), entries
+    # The same CVE without the running-on node is not platform-bound.
+    item["cve"]["configurations"][0]["nodes"].pop()
+    item["cve"]["configurations"][0]["operator"] = "OR"
+    assert all("platform" not in e for _, e in cve_feed.entries_from_cve(item, {"apache:tomcat"}))
 
 
 def _main():
