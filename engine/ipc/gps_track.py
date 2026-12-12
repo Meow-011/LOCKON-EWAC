@@ -93,7 +93,8 @@ class GpsTrackMixin:
                      # Apply quality + outlier detection to GPS trail too
                      hdop = fix.get('hdop')
                      valid_lat, valid_lon = self._validate_gps(
-                         fix.get('latitude'), fix.get('longitude'), hdop
+                         fix.get('latitude'), fix.get('longitude'), hdop,
+                         fix_id=fix.get('timestamp'),
                      )
                      if valid_lat is not None:
                          self._record_fix(valid_lat, valid_lon)
@@ -210,8 +211,10 @@ class GpsTrackMixin:
         self._last_valid_time = when if lat is not None else None
         self._gps_rejects = 0
         self._gps_reject_reported = False
+        self._last_fix_id = None
+        self._last_fix_result = (None, None)
 
-    def _validate_gps(self, lat, lon, hdop=0):
+    def _validate_gps(self, lat, lon, hdop=0, fix_id=None):
         """Validate GPS reading against quality and outlier detection.
         
         Returns (lat, lon) if valid, (None, None) if rejected.
@@ -250,91 +253,110 @@ class GpsTrackMixin:
         now = time.monotonic()
 
         with self._gps_state_lock:
-            # First valid reading: accept and initialize tracking
-            if self._last_valid_lat is None:
-                self._last_valid_lat = lat
-                self._last_valid_lon = lon
-                self._last_valid_time = now
-                return lat, lon
+            # One fix is judged once. The GPS loop and the Wi-Fi loop both ask
+            # about the latest fix, and the Wi-Fi loop asks up to a second after
+            # it arrived. Judged again, an accepted fix moved the reference's
+            # time to "now" while its position stayed where the fix was taken,
+            # so the next real fix was measured over a shorter interval than it
+            # was driven in: at 50 km/h a fix one second on, checked 0.2 s after
+            # the repeat, implied 250 km/h and was thrown away as a jump. That
+            # happened in roughly one cycle in seven at 50 km/h and two in five
+            # at 100 km/h, each one a fix lost and a false GPS error in the feed.
+            if fix_id is not None and fix_id == getattr(self, "_last_fix_id", None):
+                return self._last_fix_result
+            result = self._judge_fix(lat, lon, now)
+            if fix_id is not None:
+                self._last_fix_id = fix_id
+                self._last_fix_result = result
+            return result
 
-            # Stage 2: Speed-based Outlier Detection
-            time_diff = now - self._last_valid_time
-            if time_diff < 0.1:  # Avoid division by near-zero
-                return lat, lon  # Accept if timestamps are too close
-
-            distance = self._haversine(
-                self._last_valid_lat, self._last_valid_lon, lat, lon
-            )
-            implied_speed = distance / time_diff  # m/s
-
-            if implied_speed > self._max_speed_ms:
-                # GPS JUMP DETECTED. Reject the reading, but count the run.
-                #
-                # This used to be an unqualified `return None, None`, and the
-                # baseline was never refreshed or reset anywhere: the three fields
-                # were written in __init__ and here, and nothing in
-                # _handle_start_scan, _handle_stop_scan or _handle_purge_data
-                # touched them. So one wrong baseline voided positioning for the
-                # rest of the process.
-                #
-                # It was reachable from the UI in two clicks. The simulator's
-                # origin is hard-coded to Bangkok, so a rehearsal followed by a
-                # real scan anywhere else left the simulated coordinate as the
-                # baseline, and every true fix implied an impossible speed. The
-                # field version is a receiver's first post-cold-start fix landing
-                # at a stale almanac position.
-                #
-                # The operator saw nothing at all: no event was emitted here,
-                # _handle_status still reported gps_locked via has_fix(), and
-                # gps_update simply never fired, so a whole drive produced access
-                # points with latitude None and no explanation.
-                #
-                # A long run of rejections is now taken as evidence about the
-                # baseline rather than about the fixes. After
-                # _GPS_REJECTS_BEFORE_REBASELINE consecutive refusals the receiver
-                # is believed and the baseline is rebuilt from the current fix,
-                # which is also the honest reading: one reading disagreeing with
-                # the baseline is suspect, twenty consecutive ones mean the
-                # baseline is.
-                self._gps_rejects += 1
-
-                if not self._gps_reject_reported:
-                    self._gps_reject_reported = True
-                    self.emit("gps_error", {
-                        "message": (
-                            f"GPS fixes are being rejected as impossible jumps: this one implies "
-                            f"{implied_speed * 3.6:.0f} km/h from the last accepted position. "
-                            "Access points found now are recorded with no position. If the rig "
-                            "was moved, or a simulated survey ran before this one, the reference "
-                            "position is stale and will be rebuilt automatically."
-                        ),
-                        "implied_speed_kmh": round(implied_speed * 3.6, 1),
-                        "rejected_lat": lat,
-                        "rejected_lon": lon,
-                    })
-
-                if self._gps_rejects >= self._GPS_REJECTS_BEFORE_REBASELINE:
-                    # Read before the reset zeroes it, or the message says "0".
-                    rejected = self._gps_rejects
-                    self._reset_gps_baseline(lat, lon, now)
-                    self.emit("gps_error", {
-                        "message": (
-                            f"{rejected} consecutive GPS fixes disagreed with the stored "
-                            "reference position, so the reference has been rebuilt from the "
-                            "current fix. Positions are being recorded again. Access points found "
-                            "while this was happening have no position and are reported as "
-                            "unresolved."
-                        ),
-                        "rebaselined": True,
-                    })
-                    return lat, lon
-
-                return None, None
-
-            # Valid reading: update tracking state
-            self._gps_rejects = 0
-            self._gps_reject_reported = False
+    def _judge_fix(self, lat, lon, now):
+        """The speed check proper. The caller holds `_gps_state_lock`."""
+        # First valid reading: accept and initialize tracking
+        if self._last_valid_lat is None:
             self._last_valid_lat = lat
             self._last_valid_lon = lon
             self._last_valid_time = now
             return lat, lon
+
+        # Stage 2: Speed-based Outlier Detection
+        time_diff = now - self._last_valid_time
+        if time_diff < 0.1:  # Avoid division by near-zero
+            return lat, lon  # Accept if timestamps are too close
+
+        distance = self._haversine(
+            self._last_valid_lat, self._last_valid_lon, lat, lon
+        )
+        implied_speed = distance / time_diff  # m/s
+
+        if implied_speed > self._max_speed_ms:
+            # GPS JUMP DETECTED. Reject the reading, but count the run.
+            #
+            # This used to be an unqualified `return None, None`, and the
+            # baseline was never refreshed or reset anywhere: the three fields
+            # were written in __init__ and here, and nothing in
+            # _handle_start_scan, _handle_stop_scan or _handle_purge_data
+            # touched them. So one wrong baseline voided positioning for the
+            # rest of the process.
+            #
+            # It was reachable from the UI in two clicks. The simulator's
+            # origin is hard-coded to Bangkok, so a rehearsal followed by a
+            # real scan anywhere else left the simulated coordinate as the
+            # baseline, and every true fix implied an impossible speed. The
+            # field version is a receiver's first post-cold-start fix landing
+            # at a stale almanac position.
+            #
+            # The operator saw nothing at all: no event was emitted here,
+            # _handle_status still reported gps_locked via has_fix(), and
+            # gps_update simply never fired, so a whole drive produced access
+            # points with latitude None and no explanation.
+            #
+            # A long run of rejections is now taken as evidence about the
+            # baseline rather than about the fixes. After
+            # _GPS_REJECTS_BEFORE_REBASELINE consecutive refusals the receiver
+            # is believed and the baseline is rebuilt from the current fix,
+            # which is also the honest reading: one reading disagreeing with
+            # the baseline is suspect, twenty consecutive ones mean the
+            # baseline is.
+            self._gps_rejects += 1
+
+            if not self._gps_reject_reported:
+                self._gps_reject_reported = True
+                self.emit("gps_error", {
+                    "message": (
+                        f"GPS fixes are being rejected as impossible jumps: this one implies "
+                        f"{implied_speed * 3.6:.0f} km/h from the last accepted position. "
+                        "Access points found now are recorded with no position. If the rig "
+                        "was moved, or a simulated survey ran before this one, the reference "
+                        "position is stale and will be rebuilt automatically."
+                    ),
+                    "implied_speed_kmh": round(implied_speed * 3.6, 1),
+                    "rejected_lat": lat,
+                    "rejected_lon": lon,
+                })
+
+            if self._gps_rejects >= self._GPS_REJECTS_BEFORE_REBASELINE:
+                # Read before the reset zeroes it, or the message says "0".
+                rejected = self._gps_rejects
+                self._reset_gps_baseline(lat, lon, now)
+                self.emit("gps_error", {
+                    "message": (
+                        f"{rejected} consecutive GPS fixes disagreed with the stored "
+                        "reference position, so the reference has been rebuilt from the "
+                        "current fix. Positions are being recorded again. Access points found "
+                        "while this was happening have no position and are reported as "
+                        "unresolved."
+                    ),
+                    "rebaselined": True,
+                })
+                return lat, lon
+
+            return None, None
+
+        # Valid reading: update tracking state
+        self._gps_rejects = 0
+        self._gps_reject_reported = False
+        self._last_valid_lat = lat
+        self._last_valid_lon = lon
+        self._last_valid_time = now
+        return lat, lon

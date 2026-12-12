@@ -38,6 +38,10 @@ from winsys import system_tool
 #: lists more than one ("WPA3-Personal, WPA2-Personal") resolves to the
 #: strongest the AP actually offers.
 _AUTH_FAMILIES = [
+    # Enhanced Open: encrypted, with no credential. Not OPEN -- the traffic is
+    # not readable -- and not WPA2 either; before this it matched nothing and
+    # was reported as unknown, or kept another source's guess.
+    ("OWE", ("OWE",)),
     ("WPA3", ("WPA3",)),
     ("WPA2", ("WPA2", "RSNA")),
     ("WPA", ("WPA",)),
@@ -68,7 +72,7 @@ def normalize_bssid(value: str) -> str:
 
 
 def auth_to_family(auth: str):
-    """Map a netsh Authentication string to OPEN/WEP/WPA/WPA2/WPA3.
+    """Map a netsh Authentication string to OPEN/WEP/WPA/WPA2/WPA3/OWE.
 
     Returns None for anything unrecognised — an unknown authentication string is
     reported as unknown rather than guessed into the nearest family, because the

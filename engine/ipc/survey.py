@@ -172,6 +172,18 @@ class SurveyMixin:
             import pywifi
             self.wifi.wifi = pywifi.PyWiFi()
             self.wifi.set_interface(getattr(self, 'target_interface_name', None))
+            missing = getattr(self.wifi, "fallback_from", None)
+            if missing and self.wifi.iface is not None:
+                self.emit("scan_error", {
+                    "message": (
+                        f"The adapter chosen in Settings ({missing}) was not found, so this survey "
+                        f"is scanning with {self.wifi.iface.name()} instead. A different adapter "
+                        "hears with a different sensitivity, which moves the estimated positions; "
+                        "stop and reconnect it if this survey should use it."
+                    ),
+                    "recoverable": True,
+                    "adapter_fallback": True,
+                })
             self.wifi.start()
             notifier = self._open_scan_notifier()
         try:
@@ -264,7 +276,8 @@ class SurveyMixin:
             hdop = (fix.get('hdop') if fix else None)
             
             # GPS QUALITY + OUTLIER DETECTION
-            lat, lon = self._validate_gps(raw_lat, raw_lon, hdop)
+            lat, lon = self._validate_gps(raw_lat, raw_lon, hdop,
+                                          fix_id=fix.get('timestamp') if fix else None)
             # At the time the fix was taken, not now. `get_position` returns the
             # latest fix for up to eight seconds; recorded as "now" it placed
             # every reading heard during a GPS dropout at the last point before

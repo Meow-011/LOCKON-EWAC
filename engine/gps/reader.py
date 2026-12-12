@@ -75,6 +75,27 @@ def describe_serial_error(port: str, error: Exception) -> str:
     return f"{port} could not be opened: {text}"
 
 
+#: Talker IDs a position sentence may carry. Only GP (GPS) and GN (combined)
+#: were read, so a receiver that labels its solution by constellation --
+#: BeiDou ($GB, or $BD on older firmware), Galileo ($GA), GLONASS ($GL),
+#: NavIC ($GI), QZSS ($GQ) -- sent fix after fix and looked as if it had none.
+_TALKERS = ("GP", "GN", "GL", "GA", "GB", "BD", "GI", "GQ")
+
+#: GGA quality values that are a measured position: GPS, DGPS, PPS, RTK fixed
+#: and RTK float. 6 is dead reckoning (an estimate made with no satellites), 7
+#: is a position typed in by hand and 8 is the receiver's simulator; none of
+#: them is where the rig was, so none is placed as though it were.
+_MEASURED_FIX_QUALITIES = (1, 2, 3, 4, 5)
+
+
+def _sentence_type(line):
+    """'GGA' or 'RMC' for a position sentence from any known talker, else None."""
+    if len(line) < 6 or line[0] != "$" or line[1:3] not in _TALKERS:
+        return None
+    kind = line[3:6]
+    return kind if kind in ("GGA", "RMC") else None
+
+
 class GPSReader:
     """Reads GPS coordinates from a COM Port.
     
@@ -245,7 +266,8 @@ class GPSReader:
             if not line:
                 return None
 
-            if line.startswith('$GPGGA') or line.startswith('$GNGGA'):
+            sentence = _sentence_type(line)
+            if sentence == 'GGA':
                 msg = pynmea2.parse(line)
                 # GGA carries its own verdict on whether it is usable, and this
                 # never read it. `gps_qual` is 0 when the receiver has no fix. A
@@ -256,7 +278,7 @@ class GPSReader:
                 # sitting somewhere it had never been before the first real fix.
                 # A fix the receiver does not stand behind is not a position.
                 qual = int(getattr(msg, 'gps_qual', 0) or 0)
-                if qual > 0 and msg.latitude != 0.0:
+                if qual in _MEASURED_FIX_QUALITIES and msg.latitude != 0.0:
                     self.satellites = int(getattr(msg, 'num_sats', 0) or 0)
                     # HDOP = Horizontal Dilution of Precision (lower = better)
                     # <1 Ideal, 1-2 Excellent, 2-5 Good, 5-10 Moderate, >10 Poor
@@ -282,7 +304,7 @@ class GPSReader:
                     })
                     self._note_fix_clock()
                     return True
-            elif line.startswith('$GPRMC') or line.startswith('$GNRMC'):
+            elif sentence == 'RMC':
                 msg = pynmea2.parse(line)
                 # RMC says the same thing in one character, and it was ignored
                 # too. `status` is 'A' for active and 'V' for void. A void

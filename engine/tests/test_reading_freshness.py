@@ -342,7 +342,7 @@ def _cycles(radio, notifier, interval, scans=4, stop_after=None):
     h = _handler()
     h.wifi = radio
     h.gps = type("G", (), {"get_position": lambda self: None})()
-    h._validate_gps = lambda *a: (None, None)
+    h._validate_gps = lambda *a, **k: (None, None)
     h.scanning, h.simulating, h._scan_run, h.scan_interval = True, False, 1, interval
     stop = threading.Event()
     loop = threading.Thread(target=h._wifi_cycles, args=(1, stop, notifier), daemon=True)
