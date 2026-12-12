@@ -242,20 +242,18 @@ def test_a_web_exposure_check_with_an_out_of_range_port_is_refused():
     assert not h.web_exposure.called("start")
 
 
-def test_a_sweep_attempts_no_default_credentials_unless_asked():
-    h = make_handler()
-    h.handle({"cmd": "start_intrusion", "data": {"subnets": ["10.0.0.0/24"], "scan_mode": "DEEP"}})
-    _args, kwargs = h.lan.last("start")
-    assert kwargs["check_default_credentials"] is False, kwargs
-
-
-def test_a_sweep_carries_the_default_credential_opt_in():
+def test_an_old_frontends_default_credential_opt_in_is_ignored():
+    # The factory-login check was removed in v2.0.7. A frontend from before
+    # still sends `check_default_credentials: true`; the sweep starts as normal
+    # and nothing about logging in reaches the scanner.
     h = make_handler()
     h.handle({"cmd": "start_intrusion", "data": {
         "subnets": ["10.0.0.0/24"], "scan_mode": "DEEP", "check_default_credentials": True,
     }})
-    _args, kwargs = h.lan.last("start")
-    assert kwargs["check_default_credentials"] is True, kwargs
+    args, kwargs = h.lan.last("start")
+    assert kwargs["target_cidr"] == "10.0.0.0/24", kwargs
+    assert not any("cred" in k for k in kwargs), kwargs
+    assert not events(h, "intrusion_error")
 
 
 def test_a_sweep_carries_the_callers_session_id():

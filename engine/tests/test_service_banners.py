@@ -225,23 +225,29 @@ def test_a_distribution_ssh_build_is_qualified_in_the_port_entry():
 
 
 # -- SNMP on UDP 161 -------------------------------------------------------------
+#
+# The probe used to send an SNMPv1 GET once per community in a list of six, which
+# is guessing a password on the device. Since v2.0.7 it sends one SNMPv3
+# engine-discovery request, which carries no credential. An agent that speaks v3
+# answers it; one that speaks only v1/v2c does not, and is not detected.
 
 def _tlv(tag, value):
     return bytes([tag, len(value)]) + value
 
 
-def _snmp_response(community, sys_descr):
-    """A minimal SNMPv1 GET-RESPONSE carrying sysDescr.0."""
-    oid = _tlv(0x06, bytes([0x2b, 6, 1, 2, 1, 1, 1, 0]))
-    varbind = _tlv(0x30, oid + _tlv(0x04, sys_descr))
-    pdu = _tlv(0xa2, b"\x02\x01\x01" + b"\x02\x01\x00" + b"\x02\x01\x00" + _tlv(0x30, varbind))
-    return _tlv(0x30, b"\x02\x01\x00" + _tlv(0x04, community) + pdu)
+#: The start of an SNMPv3 message: SEQUENCE, then msgVersion INTEGER 3.
+_V3_HEADER = b"\x02\x01\x03"
 
 
-def _snmp_agent(community):
-    """A UDP agent on 127.0.0.1 that answers only GETs carrying `community`."""
+def _snmp_agent(speaks_v3, community=b"public"):
+    """
+    A UDP agent on 127.0.0.1. With `speaks_v3`, it answers any v3 message with a
+    Report; otherwise it answers only a v1 GET carrying `community`, as a
+    v1/v2c-only device does. Every datagram it receives is recorded.
+    """
     agent = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     agent.bind(("127.0.0.1", 0))
+    received = []
 
     def loop():
         while True:
@@ -249,15 +255,19 @@ def _snmp_agent(community):
                 data, addr = agent.recvfrom(4096)
             except OSError:
                 return
-            if _tlv(0x04, community) in data:
-                agent.sendto(_snmp_response(community, b"Office Printer"), addr)
+            received.append(data)
+            if speaks_v3 and data[2:5] == _V3_HEADER:
+                report = _tlv(0xa8, b"\x02\x02\x37\xf0\x02\x01\x00\x02\x01\x00\x30\x00")
+                agent.sendto(_tlv(0x30, _V3_HEADER + report), addr)
+            elif not speaks_v3 and _tlv(0x04, community) in data:
+                agent.sendto(_tlv(0x30, b"\x02\x01\x00" + _tlv(0x04, community)), addr)
 
     threading.Thread(target=loop, daemon=True).start()
-    return agent.getsockname()[1], agent.close
+    return agent.getsockname()[1], agent.close, received
 
 
-def _udp_probe_161(community):
-    port, stop = _snmp_agent(community)
+def _udp_probe_161(speaks_v3, community=b"public"):
+    port, stop, received = _snmp_agent(speaks_v3, community)
 
     class _Socket(socket.socket):
         def sendto(self, data, addr):
@@ -273,28 +283,29 @@ def _udp_probe_161(community):
     finally:
         lan_probe.socket = original
         stop()
-    return out
+    return out, received
 
 
-def test_an_snmp_agent_with_a_non_public_community_is_found():
-    """
-    UDP 161 was marked open only if a GET with "public" was answered. An agent
-    ignores a community it does not know, so a device on "private" read as closed,
-    and the community test -- which runs only for an open 161 -- never asked it.
-    """
-    out = _udp_probe_161(b"private")
+def test_an_snmpv3_agent_is_found_without_a_community_string():
+    out, received = _udp_probe_161(speaks_v3=True)
     assert [e["port"] for e in out] == [161], out
-    assert out[0]["banner"] == "Office Printer", out
+    assert out[0]["banner"] == "SNMPv3 agent", out
+    assert received == [lan_probe.SNMPV3_DISCOVERY_PROBE], received
 
 
-def test_an_snmp_agent_on_public_is_still_found():
-    out = _udp_probe_161(b"public")
-    assert [e["port"] for e in out] == [161], out
-
-
-def test_snmp_detection_uses_only_the_documented_list():
-    out = _udp_probe_161(b"s3cret-not-in-the-list")
+def test_a_v1_only_agent_on_public_is_not_detected():
+    # The honest cost of not guessing: a device that answers only v1/v2c, even on
+    # "public", is not asked anything it would answer.
+    out, received = _udp_probe_161(speaks_v3=False, community=b"public")
     assert out == [], out
+    assert len(received) == 1 and b"public" not in received[0], received
+
+
+def test_the_probe_sends_one_datagram_and_guesses_nothing():
+    _, received = _udp_probe_161(speaks_v3=False, community=b"private")
+    assert len(received) == 1, received
+    for guess in (b"public", b"private", b"community", b"snmp", b"monitor", b"admin"):
+        assert guess not in received[0], guess
 
 
 def _main():

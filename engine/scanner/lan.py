@@ -7,8 +7,12 @@ What it is built from lives beside it, one subject per file:
 
     lan_discovery.py    UDP sweep, ARP read, alive filter, SSDP/NetBIOS/mDNS
     lan_host.py         addresses, MAC and vendor, TTL, the OS guess
-    lan_probe.py        TCP/UDP probes, banners and versions, SNMP
-    lan_credentials.py  the opt-in factory-login check
+    lan_probe.py        TCP/UDP probes, banners and versions
+
+The sweep logs in to nothing. It used to try factory logins (SSH, FTP, HTTP
+Basic) on an opt-in DEEP sweep and guess six SNMP community strings on every
+DEEP sweep; both were removed in v2.0.7, because a login attempt on somebody
+else's device can lock its account and is access rather than observation.
 
 The constants and `LANScanner` are imported from here by `ipc/handler.py` and
 the tests, so they are re-exported below.
@@ -25,7 +29,6 @@ import IPy
 
 from scanner import net_context
 from scanner.cve_db import annotate_host_inferences, smbv1_bears_on
-from scanner.lan_credentials import DefaultCredentialMixin
 from scanner.lan_discovery import DiscoveryMixin, MAX_UDP_SWEEP_ADDRESSES
 from scanner.lan_host import HostIdentityMixin, MAX_SWEEP_PREFIX, OUI_DB
 from scanner.lan_probe import ServiceProbeMixin, MAX_PORT_PROBE_THREADS, TARGET_PORTS
@@ -100,7 +103,7 @@ def _sweep_range(cidr):
     return ips
 
 
-class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCredentialMixin):
+class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
     def __init__(self, ipc_handler):
         self.ipc = ipc_handler
         self.scanning = False
@@ -120,10 +123,6 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         self._sweep_totals_lock = threading.Lock()
         self.advanced_intel = {}
         self._intel_lock = threading.Lock()  # Guards advanced_intel (SSDP/NetBIOS/mDNS threads)
-        # Set per run from the operator's opt-in. False by default so a code
-        # path that reaches scan_host without going through _run_scan attempts
-        # no logins.
-        self._sweep_credentials_allowed = False
         # The gateways this machine's active default routes point at, read once
         # per run from the routing table. Empty means none could be read, and
         # then no host is called a gateway.
@@ -410,11 +409,6 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 # Append UDP results to open_ports
                 open_ports.extend(udp_results)
 
-                # B3: SNMP Community String Testing (if UDP 161 responded)
-                snmp_communities = None
-                if any(u["port"] == 161 for u in udp_results):
-                    snmp_communities = self._test_snmp_communities(ip)
-
                 # B4: The Windows version the SMB service volunteers. Read from
                 # the NTLM challenge to an unauthenticated session setup -- no
                 # credential is sent -- and it is the only release-level
@@ -435,16 +429,6 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                             smbv1_enabled, _note = smb._check_smbv1(ip, 445)
                     except Exception:
                         logger.debug("SMB version read failed for %s", ip, exc_info=True)
-
-                # Default credential check: a handful of factory logins against
-                # SSH, FTP and HTTP Basic auth. Real login attempts, so only when
-                # the operator opted this run in.
-                default_creds = None
-                # Not after Stop: a stopped run has no business logging in to
-                # anything, whatever this host's worker was in the middle of.
-                if self._sweep_credentials_allowed and (
-                        scan_id is None or self._run_is_current(scan_id)):
-                    default_creds = self._quick_credential_check(ip, open_ports)
 
             # Emit finding
             emit_data = {
@@ -475,14 +459,10 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             # SUSPECTED rather than CONFIRMED: a patched host looks the same.
             annotate_host_inferences(emit_data, smb_os_version=smb_os_version,
                                      smbv1_enabled=smbv1_enabled)
-            # Attach Phase 6 Sprint B + C data if available
+            # The DEEP sweep's TLS check, when it found something.
             if scan_mode == "DEEP":
                 if ssl_cert and ssl_cert.get("findings"):
                     emit_data["ssl_cert"] = ssl_cert
-                if snmp_communities:
-                    emit_data["snmp_communities"] = snmp_communities
-                if default_creds:
-                    emit_data["default_creds"] = default_creds
             # Checked again here, at the end. A DEEP host takes seconds of
             # probes, so a worker that picked it up before Stop finishes after
             # it, and its host used to land in whichever sweep the UI had moved
@@ -562,12 +542,10 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             closed = self._closed_runs = set()
         closed.add(scan_id)
 
-    def run_scan(self, target_cidr=None, scan_id=None, scan_mode="QUICK", extra_subnets=None,
-                 check_default_credentials=False):
+    def run_scan(self, target_cidr=None, scan_id=None, scan_mode="QUICK", extra_subnets=None):
         """Thin wrapper guaranteeing a terminal event on every exit path."""
         try:
-            self._run_scan(target_cidr, scan_id, scan_mode, extra_subnets,
-                           check_default_credentials)
+            self._run_scan(target_cidr, scan_id, scan_mode, extra_subnets)
         except Exception as e:
             logger.exception("LAN sweep failed")
             # No separate `intrusion_error`: the completion carries the error. Sent
@@ -613,8 +591,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         self._emit_terminal(scan_id, planned, aborted=True, range_size=run.get("in_range"),
                             probed=reached, error=error)
 
-    def _run_scan(self, target_cidr=None, scan_id=None, scan_mode="QUICK", extra_subnets=None,
-                  check_default_credentials=False):
+    def _run_scan(self, target_cidr=None, scan_id=None, scan_mode="QUICK", extra_subnets=None):
         """
         Sweep `target_cidr`, plus `extra_subnets` in background threads.
 
@@ -634,10 +611,6 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         run = self._runs[scan_id] = {"planned": 0, "reached": 0, "in_range": None,
                                      "scope": None, "workers": [], "secondaries": [],
                                      "failures": [], "subnets": {}}
-
-        # Whether this run may attempt default credentials, decided once. Only
-        # DEEP reaches that code, and only when the operator opted in.
-        self._sweep_credentials_allowed = self.credential_check_enabled(scan_mode, check_default_credentials)
 
         # Which addresses are gateways, from the routing table. Read-only.
         try:
@@ -798,9 +771,6 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             "arp_read_error": arp_error,
             "udp_sweep": udp_sweep,
             "scan_mode": scan_mode,
-            # Whether factory logins were tried, so the report can say an empty
-            # credential column means "not checked" rather than "none found".
-            "default_credentials_checked": bool(self._sweep_credentials_allowed),
             "discovery": (_OFF_LINK_DISCOVERY if off_link
                           else "ARP cache after a UDP ping sweep"
                           if scan_mode != "DEEP" or len(scan_ips) != len(ip_list)
@@ -1286,7 +1256,6 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 # No UDP sweep is sent to an additional subnet.
                 "udp_sweep": None,
                 "scan_mode": scan_mode,
-                "default_credentials_checked": bool(self._sweep_credentials_allowed),
                 "discovery": (_OFF_LINK_DISCOVERY if off_link
                               else "ARP cache from the primary subnet's sweep"
                               if scan_mode != "DEEP" or len(probed) != len(ip_list)
@@ -1331,7 +1300,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
         self._secondary_last_word(scan_id, state, last)
 
     def start(self, target_cidr=None, scan_mode="QUICK", extra_subnets=None,
-              check_default_credentials=False, session_id=None, narrowed_subnets=None):
+              session_id=None, narrowed_subnets=None):
         """
         Begin a sweep.
 
@@ -1364,8 +1333,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
 
         t = threading.Thread(
             target=self.run_scan,
-            args=(target_cidr, self.current_scan_id, scan_mode, extra_subnets,
-                  check_default_credentials),
+            args=(target_cidr, self.current_scan_id, scan_mode, extra_subnets),
             daemon=True,
         )
         t.start()

@@ -31,7 +31,10 @@ import { TABLE_MARGIN } from '../geometry';
 import type { PdfLayout } from '../layout';
 import { formatLocalWithZone } from '../../time';
 
-/** The community strings a DEEP sweep tries; engine/scanner/lan_probe.py `SNMP_COMMUNITIES`. */
+/**
+ * The community strings a DEEP sweep tried before v2.0.7, for archives from then.
+ * The sweep now sends one SNMPv3 discovery request with no community string.
+ */
 export const SNMP_COMMUNITIES = ['public', 'private', 'community', 'snmp', 'monitor', 'admin'];
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -62,7 +65,10 @@ export function assessmentScopeLines(reports: IntelReport[]): string[] {
   }
 
   const modeOf = new Map(lan.map(r => [r, sweepModeOf(r)]));
-  const deep = lan.filter(r => modeOf.get(r) === 'DEEP');
+  const deepAll = lan.filter(r => modeOf.get(r) === 'DEEP');
+  // Swept by a build that tries no password and no community string.
+  const deepFree = deepAll.filter(r => (r.rawData as any)?.credentialFree === true);
+  const deep = deepAll.filter(r => !deepFree.includes(r));
   const light = lan.filter(r => modeOf.get(r) === 'QUICK' || modeOf.get(r) === 'STEALTH');
   const unknown = lan.filter(r => !modeOf.get(r));
   // Recorded since the archive kept it; before that, an accepted login is the
@@ -81,8 +87,11 @@ export function assessmentScopeLines(reports: IntelReport[]): string[] {
   const dirHits = lan.some(r => dirbusterOf(r).hits.length > 0);
 
   const attempted: string[] = [];
+  if (deepFree.length) {
+    attempted.push(`${the(deepFree.length, 'DEEP sweep')} began an SMB session setup without credentials on port 445, only to read the Windows version from the server's reply (no login completes); ${deepFree.length === 1 ? 'it' : 'they'} tried no password and no SNMP community string, and asked UDP 161 with one SNMPv3 discovery request that carries neither`);
+  }
   if (deep.length) {
-    attempted.push(`${the(deep.length, 'DEEP sweep')} sent an SNMP request with each of the community strings ${SNMP_COMMUNITIES.join(', ')} to UDP 161 on every host it probed, so an agent that answers only to a community other than "public" is found, and on port 445 began an SMB session setup without credentials, only to read the Windows version from the server's reply (no login completes)`);
+    attempted.push(`${deepFree.length ? `${the(deep.length, 'DEEP sweep')} recorded before v2.0.7` : the(deep.length, 'DEEP sweep')} sent an SNMP request with each of the community strings ${SNMP_COMMUNITIES.join(', ')} to UDP 161 on every host it probed, so an agent that answers only to a community other than "public" is found, and on port 445 began an SMB session setup without credentials, only to read the Windows version from the server's reply (no login completes)`);
     if (credsOn.length) {
       attempted.push(`the default credential check (a short list of factory logins against SSH, FTP and HTTP Basic auth) was switched on for ${credsOn.length === deep.length ? (deep.length === 1 ? 'it' : 'all of them') : `${credsOn.length} of them`}`);
     }

@@ -121,48 +121,38 @@ describe('the host cards', () => {
 });
 
 describe('starting a sweep', () => {
-  test('DEEP with the default-credential check sends both, and only DEEP can', async () => {
+  test('DEEP offers no password or community-string check, and asks the engine for none', async () => {
+    // Removed in v2.0.7: trying logins on a client's devices can lock accounts
+    // and goes past an audit. Nothing to tick, and nothing sent.
     renderPage();
     await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
-    expect(screen.queryByTestId('default-creds-toggle')).toBeNull();
-
     await userEvent.click(screen.getByRole('button', { name: /DEEP SCAN/i }));
-    await userEvent.click(screen.getByTestId('default-creds-toggle'));
+    expect(screen.queryByTestId('default-creds-toggle')).toBeNull();
+    expect(screen.queryByText(/CHECK DEFAULT CREDENTIALS/)).toBeNull();
+    expect(screen.getByTestId('mode-explanation').textContent).toMatch(/no password or SNMP community string is tried/);
     await userEvent.click(screen.getByRole('button', { name: /START SWEEP/i }));
 
     await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
     const start = sent.find(s => s.cmd === 'start_intrusion')!;
     expect(start.args.scan_mode).toBe('DEEP');
-    expect(start.args.check_default_credentials).toBe(true);
+    expect('check_default_credentials' in start.args).toBe(false);
     expect(start.args.session_id).toMatch(/^SCAN-/);
   });
 
-  test('the archive records whether the sweep tried factory logins', async () => {
-    // The method appendix states which authentication was attempted, and a sweep
-    // that found no accepted login looks the same with the check on or off.
+  test('the archive records that the sweep tried no password', async () => {
+    // The method appendix tells these apart from older DEEP sweeps, which tried
+    // six SNMP community strings and, when ticked, factory logins.
     renderPage();
     await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
     await userEvent.click(screen.getByRole('button', { name: /DEEP SCAN/i }));
-    await userEvent.click(screen.getByTestId('default-creds-toggle'));
     await userEvent.click(screen.getByRole('button', { name: /START SWEEP/i }));
     await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
 
     useIntrusionStore.setState({ hosts: { [WEB]: host(WEB, [[80, 'http']]) }, isActive: false });
     await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
     await waitFor(() => expect(stored).toHaveLength(1));
-    expect(stored[0].rawData.defaultCredentialCheck).toBe(true);
-  });
-
-  test('switching back to QUICK does not carry the credential check with it', async () => {
-    renderPage();
-    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
-    await userEvent.click(screen.getByRole('button', { name: /DEEP SCAN/i }));
-    await userEvent.click(screen.getByTestId('default-creds-toggle'));
-    await userEvent.click(screen.getByRole('button', { name: /QUICK SWEEP/i }));
-    await userEvent.click(screen.getByRole('button', { name: /START SWEEP/i }));
-
-    await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
-    expect(sent.find(s => s.cmd === 'start_intrusion')!.args.check_default_credentials).toBe(false);
+    expect(stored[0].rawData.credentialFree).toBe(true);
+    expect('defaultCredentialCheck' in stored[0].rawData).toBe(false);
   });
 
   test('a new sweep drops the previous sweep\'s inspection results', async () => {
@@ -685,8 +675,7 @@ describe('the scan history', () => {
 
     await userEvent.click(screen.getByRole('button', { name: /RE-SCAN/i }));
     expect(await screen.findByText('SWEEP CONFIGURATOR')).toBeTruthy();
-    // DEEP is the selected card: it is the only one offering the credential check.
-    expect(screen.getByTestId('default-creds-toggle')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /DEEP SCAN/i }).getAttribute('aria-pressed')).toBe('true');
   });
 
   test('RE-SCAN sweeps the subnet it was asked for, not whatever is local', async () => {

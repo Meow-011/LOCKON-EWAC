@@ -139,8 +139,6 @@ export function IntrusionPage() {
       .filter(c => c !== cidr));
   };
   const [scanMode, setScanMode] = useState<ScanMode>('QUICK');
-  /** DEEP only, off by default: try a short list of factory logins per host. */
-  const [checkDefaultCreds, setCheckDefaultCreds] = useState(false);
 
   const [showHistory, setShowHistory] = useState(false);
   const [sessions, setSessions] = useState<ScanSession[]>([]);
@@ -315,7 +313,7 @@ export function IntrusionPage() {
     if (subnetsToSweep.length === 0) return;
     setShowConfig(false);
     insp.resetForNewSweep();
-    startIntrusion(subnetsToSweep[0], scanMode, scanMode === 'DEEP' && checkDefaultCreds);
+    startIntrusion(subnetsToSweep[0], scanMode);
 
     // Save new session to DB to satisfy foreign keys
     const currentSessionId = useIntrusionStore.getState().currentSessionId;
@@ -332,7 +330,6 @@ export function IntrusionPage() {
     engineIPC.send('start_intrusion', {
       scan_mode: scanMode,
       session_id: currentSessionId,
-      check_default_credentials: scanMode === 'DEEP' && checkDefaultCreds,
       subnets: subnetsToSweep,
     })
       .catch(err => {
@@ -364,7 +361,6 @@ export function IntrusionPage() {
       targetSubnet,
       sessionId: useIntrusionStore.getState().currentSessionId ?? null,
       sweepScopes: Object.values(useIntrusionStore.getState().sweepScopes),
-      defaultCredentialCheck: useIntrusionStore.getState().currentDefaultCredentialCheck,
       aborted: useIntrusionStore.getState().sweepAborted,
       cveData: useEngineStore.getState().cveInfo,
       inspections: {
@@ -560,8 +556,6 @@ export function IntrusionPage() {
         onAutoDetect={autoDetect}
         scanMode={scanMode}
         onScanMode={setScanMode}
-        checkDefaultCreds={checkDefaultCreds}
-        onCheckDefaultCreds={setCheckDefaultCreds}
         onClose={() => setShowConfig(false)}
         onStart={executeSweep}
       />

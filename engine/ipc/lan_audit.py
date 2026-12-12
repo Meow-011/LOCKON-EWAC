@@ -19,10 +19,11 @@ class LanAuditMixin:
         Start a LAN sweep over the subnets the operator chose.
 
         The subnet list is passed through rather than rediscovered, so the
-        operator's selection is what gets swept. `check_default_credentials`
-        opts a DEEP sweep into trying a short list of factory-default logins;
-        it is off unless the operator turns it on, because it is the one part
-        of a sweep that authenticates to somebody else's machine.
+        operator's selection is what gets swept.
+
+        A `check_default_credentials` key from a frontend older than v2.0.7 is
+        ignored: the factory-login check it opted into no longer exists, and
+        no sweep authenticates to anything.
         """
         scan_mode = data.get("scan_mode", "QUICK")
         # The UI's id for this sweep, echoed as `session_id` on every event the
@@ -61,8 +62,6 @@ class LanAuditMixin:
             target_cidr=subnets[0],
             extra_subnets=subnets[1:],
             scan_mode=scan_mode,
-            # Strictly a JSON true: a string such as "false" must not opt in.
-            check_default_credentials=data.get("check_default_credentials") is True,
             session_id=session_id,
             narrowed_subnets=narrowed or None,
         )

@@ -74,15 +74,13 @@ function recordedCveData(info: any): RecordedCveData | null {
   return { generated_at: generated_at ?? null, source, origin, entry_count, age_days: age_days ?? null, stale: !!stale, coverage_note };
 }
 
-export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, defaultCredentialCheck = null, aborted = false, inspections, passive = null, cveData = null, now = Date.now() }: {
+export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, aborted = false, inspections, passive = null, cveData = null, now = Date.now() }: {
   /** The engine's `cve_info` when the sweep is saved; see `RecordedCveData`. */
   cveData?: unknown;
   hosts: DiscoveredHost[];
   targetSubnet: string | null;
   sessionId: string | null;
   sweepScopes: SweepScope[];
-  /** Whether the sweep was asked to try factory logins; null when not known. */
-  defaultCredentialCheck?: boolean | null;
   /**
    * The sweep was stopped before it finished. Also set per subnet on its scope
    * record, but a sweep stopped before any subnet reported its scope has no
@@ -177,10 +175,10 @@ export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, defau
       // which were never contacted", and those are very different statements to
       // put in front of a manager.
       sweepScopes,
-      // Which authentication the sweep attempted, for the method appendix. A
-      // sweep that found no accepted login looks the same with the check on or
-      // off, so this cannot be inferred from the hosts.
-      defaultCredentialCheck,
+      // Swept by a build that tries no password and no SNMP community string
+      // (v2.0.7 on). An older archive's DEEP sweep tried six community strings,
+      // and logins when ticked, and the method appendix has to tell them apart.
+      credentialFree: true,
       /*
         PASSIVE SIGINT's capture, which reached no archive at all: whatever it
         heard was gone when the app closed. Frozen here with when and where it

@@ -24,12 +24,14 @@ export interface DiscoveredHost {
   /** The computer that ran the sweep; shown as THIS MACHINE and not assessed. */
   isSelf?: boolean;
   ssl_cert?: any;
-  snmp_communities?: any[];
   /**
-   * Factory logins accepted during an opt-in DEEP sweep, one per service. The
-   * engine sends a list; older archives may hold a single object, which is why
-   * readers go through `defaultCredsOf` rather than this field directly.
+   * SNMP community strings and factory logins a sweep found accepted. Only
+   * hosts recorded before v2.0.7 carry these: the sweep no longer tries
+   * either. Kept so an older archive still reports what it found. Logins are
+   * a list; older archives may hold a single object, which is why readers go
+   * through `defaultCredsOf` rather than this field directly.
    */
+  snmp_communities?: any[];
   default_creds?: { username: string; password?: string; port?: number; service?: string }[]
     | { username: string; password?: string };
 }
@@ -177,12 +179,6 @@ interface IntrusionState {
   activeSsid: string | null;
   currentSessionId: string | null;
   currentScanMode: string;
-  /**
-   * Whether this sweep was asked to try factory logins. The archive records it
-   * so the report can say which authentication was attempted, rather than
-   * guessing from whether any login happened to succeed.
-   */
-  currentDefaultCredentialCheck: boolean;
   hosts: Record<string, DiscoveredHost>;
   subnets: string[];
   /**
@@ -215,7 +211,7 @@ interface IntrusionState {
   sweepAborted: boolean;
 
   // Actions
-  startIntrusion: (subnet?: string, scanMode?: string, defaultCredentialCheck?: boolean) => void;
+  startIntrusion: (subnet?: string, scanMode?: string) => void;
   stopIntrusion: () => void;
   setProgress: (progress: number, scanned: number, total: number) => void;
   recordSweepScope: (scope: SweepScopeUpdate) => void;
@@ -248,7 +244,6 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
   activeSsid: null,
   currentSessionId: null,
   currentScanMode: 'QUICK',
-  currentDefaultCredentialCheck: false,
   hosts: {},
   subnets: [],
   sweepTargets: null,
@@ -257,7 +252,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
   disappearedDevices: [],
   hasScanned: false,
 
-  startIntrusion: (subnet, scanMode, defaultCredentialCheck) => set((state) => {
+  startIntrusion: (subnet, scanMode) => set((state) => {
     return {
       isActive: true,
       progress: 0,
@@ -273,8 +268,6 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
       targetSubnet: subnet || state.targetSubnet,
       currentSessionId: `SCAN-${Date.now()}`,
       currentScanMode: scanMode || 'QUICK',
-      // The engine runs the check only in DEEP, whatever was ticked.
-      currentDefaultCredentialCheck: scanMode === 'DEEP' && defaultCredentialCheck === true,
       /*
         Every sweep starts with no hosts.
 
@@ -367,7 +360,6 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
     activeSsid: null,
     currentSessionId: null,
     currentScanMode: 'QUICK',
-    currentDefaultCredentialCheck: false,
     hosts: {},
     subnets: [],
     newDevices: [],
@@ -382,7 +374,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
   partialize: (s) => ({
     hosts: s.hosts, sweepScopes: s.sweepScopes, targetSubnet: s.targetSubnet,
     activeSsid: s.activeSsid, currentSessionId: s.currentSessionId,
-    currentScanMode: s.currentScanMode, currentDefaultCredentialCheck: s.currentDefaultCredentialCheck, subnets: s.subnets, newDevices: s.newDevices,
+    currentScanMode: s.currentScanMode, subnets: s.subnets, newDevices: s.newDevices,
     disappearedDevices: s.disappearedDevices, hasScanned: s.hasScanned,
     // Kept only to tell, on the way back in, whether a sweep was cut short.
     isActive: s.isActive, interrupted: s.interrupted,

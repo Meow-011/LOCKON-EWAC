@@ -427,21 +427,14 @@ test('the hosts of a finished sweep come back after a reload, as a finished swee
   assert.equal(s.sweepAborted, false, 'nor archived as stopped');
 });
 
-test('a sweep remembers whether it was asked to try factory logins, through a reload', async () => {
-  // The report says which authentication a sweep attempted; a sweep that found
-  // no accepted login looks the same with the check on or off.
+test('the LAN audit store holds no login-check setting to carry through a reload', async () => {
+  // Removed in v2.0.7 with the check itself: nothing to remember, and a
+  // session stored by an older build is read without bringing it back.
   session.clear();
   useIntrusionStore.getState().reset();
-  useIntrusionStore.getState().startIntrusion('192.168.1.0/24', 'QUICK', true);
-  assert.equal(useIntrusionStore.getState().currentDefaultCredentialCheck, false, 'the engine runs it only in DEEP');
-  useIntrusionStore.getState().startIntrusion('192.168.1.0/24', 'DEEP', true);
-  const kept = session.get('lockon-lan-audit');
-  useIntrusionStore.setState({ currentDefaultCredentialCheck: false });
-  session.set('lockon-lan-audit', kept);
-  await useIntrusionStore.persist.rehydrate();
-  assert.equal(useIntrusionStore.getState().currentDefaultCredentialCheck, true);
-  useIntrusionStore.getState().reset();
-  assert.equal(useIntrusionStore.getState().currentDefaultCredentialCheck, false);
+  useIntrusionStore.getState().startIntrusion('192.168.1.0/24', 'DEEP');
+  assert.equal('currentDefaultCredentialCheck' in useIntrusionStore.getState(), false);
+  assert.doesNotMatch(session.get('lockon-lan-audit') ?? '', /DefaultCredential/);
 });
 
 test('a sweep running at the reload comes back as cut short, not as running', async () => {

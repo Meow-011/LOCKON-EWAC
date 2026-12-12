@@ -1443,6 +1443,43 @@ Not verified on a live network yet: the counts come from tests built on the
 shapes the engine sends, and the first real sweep after this should be read
 against them.
 
+### v2.0.7: no password and no community string is tried
+
+Two checks still logged in to devices the auditor does not own: the opt-in
+default credential check (eight factory logins against SSH, FTP and HTTP Basic
+auth on DEEP) and the SNMP read every DEEP sweep made with six guessed
+community strings. Both show in the target's logs, both can trip a lockout
+policy, and both are access rather than observation, the same line v2.0 drew
+for brute force. The owner chose to remove them rather than keep them behind a
+checkbox.
+
+- **Engine.** `lan_credentials.py` is gone, and with it the
+  `check_default_credentials` parameter, the hosts' `default_creds` and
+  `snmp_communities`, and the scope payload's credential flag. A
+  start message that still carries the flag is accepted and ignored. UDP 161
+  now gets one SNMPv3 discovery request (`SNMPV3_DISCOVERY_PROBE`), which
+  carries no community string; an agent that speaks only v1/v2c does not answer
+  it, so it is no longer found. That is the price, and the sweep explanation
+  says so.
+- **Dependencies.** paramiko was used only by the SSH login, so it went, and
+  bcrypt, PyNaCl and invoke with it. That settles the Apache-2.0 question the
+  notices file had left open for bcrypt and PyNaCl. `cryptography`, which the
+  TLS check needs and which only paramiko had pulled in, is now listed directly.
+- **Interface.** The CHECK DEFAULT CREDENTIALS box and its plumbing are gone.
+  A new archive carries `credentialFree: true` instead of
+  `defaultCredentialCheck`, and the method appendix says those sweeps tried no
+  password and no community string.
+- **Older archives still read as they were.** The rule set keeps its
+  `default_creds` and `snmp_communities` rules, the host drawer, archive table,
+  CSV and per-report detail still show what an older sweep found accepted, and
+  the appendix names a pre-v2.0.7 DEEP sweep's community strings and login
+  check exactly as before. Removing those would make a report from an older
+  archive silently drop a finding it had made, so the rule set version is not
+  bumped: no rule changed what it says.
+- **Left as they were**: the anonymous FTP login in the service inspection, and
+  the SMB null session in the share enumeration. Neither guesses a password, and
+  the appendix states each where it ran.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

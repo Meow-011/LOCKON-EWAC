@@ -1,6 +1,6 @@
 """
 What a host is running: TCP connects with banner grabs, service versions and
-their CVEs, the UDP services, and the SNMP community check.
+their CVEs, and the UDP services.
 
 Part of `LANScanner` (`scanner/lan.py`), split out by subject.
 """
@@ -85,6 +85,17 @@ def _mysql_server_version(data):
 #: bounds each receive, not the read: a service trickling a byte every couple of
 #: seconds held a worker for as many receives as the limit allowed.
 RECV_DEADLINE_S = 5.0
+
+#: An SNMPv3 GET with an empty user, engine id and security parameters, flagged
+#: reportable: the engine-discovery request (RFC 3414 section 4), as nmap sends it.
+#: It carries no community string and no credential. An agent that speaks v3
+#: answers with a Report PDU; one that speaks only v1/v2c does not answer at all.
+SNMPV3_DISCOVERY_PROBE = (
+    b"\x30\x3a\x02\x01\x03\x30\x0f\x02\x02\x4a\x69\x02\x03\x00\xff\xe3\x04\x01\x04"
+    b"\x02\x01\x03\x04\x10\x30\x0e\x04\x00\x02\x01\x00\x02\x01\x00\x04\x00\x04\x00"
+    b"\x04\x00\x30\x12\x04\x00\x04\x00\xa0\x0c\x02\x02\x37\xf0\x02\x01\x00\x02\x01"
+    b"\x00\x30\x00"
+)
 
 
 def _recv_before(sock, n, deadline):
@@ -422,18 +433,16 @@ class ServiceProbeMixin:
                 probe = (b'\x82\x28\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00'
                          b'\x20\x43\x4b' + b'\x41' * 30 + b'\x00\x00\x21\x00\x01')
             elif port == 161:
-                # SNMPv1 GET sysDescr.0, once per community in the documented
-                # list, and the port is open if any of them is answered.
+                # One SNMPv3 engine-discovery request, which carries no
+                # credential: an agent that speaks v3 answers it with a Report
+                # PDU naming its engine, before any user is authenticated.
                 #
-                # This asked with "public" alone, and an agent ignores a GET whose
-                # community it does not know -- so a device configured with
-                # "private" or "monitor" read as UDP 161 closed, and
-                # `_test_snmp_communities`, which only runs for an open 161, never
-                # asked it about the very strings it exists to find.
-                probe = None
-                for community in self.SNMP_COMMUNITIES:
-                    s.sendto(self._build_snmp_get(community, [1, 3, 6, 1, 2, 1, 1, 1, 0]),
-                             (ip, port))
+                # This used to send an SNMPv1 GET once per community in a list
+                # of six ("public", "private", ...), which is guessing a
+                # password on somebody else's device. A v1/v2c-only agent
+                # ignores this request, so it is not detected: that is the price
+                # of not guessing community strings.
+                probe = SNMPV3_DISCOVERY_PROBE
             elif port == 500:
                 # IKE SA_INIT (minimal probe)
                 probe = b'\x00' * 28
@@ -459,7 +468,7 @@ class ServiceProbeMixin:
             if port == 123 and len(data) >= 48:
                 banner = "NTP Server"
             elif port == 161:
-                banner = self._parse_snmp_value(data) or "SNMP Agent"
+                banner = "SNMPv3 agent"
             elif port == 53:
                 banner = "DNS Server"
             elif port == 137 and len(data) > 57:
@@ -484,82 +493,3 @@ class ServiceProbeMixin:
                 s.close()
             except Exception:
                 pass
-
-    # ── Phase 6 Sprint B: SNMP Community String Testing ──
-    SNMP_COMMUNITIES = ["public", "private", "community", "snmp", "monitor", "admin"]
-
-    def _build_snmp_get(self, community, oid_parts):
-        """Build a minimal SNMPv1 GET-REQUEST packet."""
-        # Encode OID
-        oid_bytes = bytes([0x2b])  # 1.3 prefix
-        for part in oid_parts[2:]:
-            if part < 128:
-                oid_bytes += bytes([part])
-            else:
-                # Multi-byte BER encoding
-                high = (part >> 7) | 0x80
-                low = part & 0x7f
-                oid_bytes += bytes([high, low])
-
-        oid_tlv = bytes([0x06, len(oid_bytes)]) + oid_bytes
-        # NULL value
-        value_tlv = b'\x05\x00'
-        # VarBind
-        varbind = oid_tlv + value_tlv
-        varbind_seq = bytes([0x30, len(varbind)]) + varbind
-        # VarBindList
-        varbind_list = bytes([0x30, len(varbind_seq)]) + varbind_seq
-        # Request ID (simple)
-        req_id = b'\x02\x01\x01'
-        error = b'\x02\x01\x00'
-        error_idx = b'\x02\x01\x00'
-        # PDU: GET-REQUEST (0xA0)
-        pdu_content = req_id + error + error_idx + varbind_list
-        pdu = bytes([0xa0, len(pdu_content)]) + pdu_content
-        # Community string
-        comm_bytes = community.encode('ascii')
-        comm_tlv = bytes([0x04, len(comm_bytes)]) + comm_bytes
-        # Version: SNMPv1 = 0
-        version = b'\x02\x01\x00'
-        # Full message
-        msg_content = version + comm_tlv + pdu
-        msg = bytes([0x30, len(msg_content)]) + msg_content
-        return msg
-
-    def _parse_snmp_value(self, data):
-        """Extract the string value from an SNMP GET-RESPONSE."""
-        try:
-            # Look for an OctetString (tag 0x04) in the response
-            idx = data.find(b'\x04', 20)  # Skip headers
-            if idx >= 0 and idx + 1 < len(data):
-                length = data[idx + 1]
-                if idx + 2 + length <= len(data):
-                    value = data[idx + 2:idx + 2 + length]
-                    return value.decode('utf-8', errors='ignore').strip()
-        except Exception:
-            pass
-        return None
-
-    def _test_snmp_communities(self, ip, timeout=2):
-        """Test common SNMP community strings and return successful ones."""
-        results = []
-        for community in self.SNMP_COMMUNITIES:
-            try:
-                packet = self._build_snmp_get(community, [1, 3, 6, 1, 2, 1, 1, 1, 0])
-                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                s.settimeout(timeout)
-                s.sendto(packet, (ip, 161))
-                data, _ = s.recvfrom(4096)
-                s.close()
-
-                # If we got a response, the community string is valid
-                sys_descr = self._parse_snmp_value(data) or "(response received)"
-                results.append({
-                    "community": community,
-                    "sys_descr": sys_descr
-                })
-            except socket.timeout:
-                continue
-            except Exception:
-                continue
-        return results if results else None

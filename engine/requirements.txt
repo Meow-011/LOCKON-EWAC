@@ -21,8 +21,10 @@ pyserial>=3.5
 pynmea2>=1.19
 IPy>=1.1
 
-# Default-credential check over SSH (DEEP sweeps, opt-in)
-paramiko>=3.0.0
+# Certificate parsing for the TLS check (scanner/ssl_check.py). It used to
+# arrive as a dependency of paramiko, which went with the default-credential
+# check in v2.0.7, so it is named here.
+cryptography>=42.0
 
 # Windows specific
 comtypes>=1.4.16
