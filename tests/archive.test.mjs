@@ -357,6 +357,17 @@ test('only a positive observation reaches the rule set as WPS', () => {
   assert.equal(toApInput(ap({ wps_enabled: 1 }), false).wps_enabled, true);
 });
 
+test('the advertised WPS version reaches the rule set, which scores by it', () => {
+  // Rule set 9: unlocked WPS 2.0 is MEDIUM, 1.0 or no version HIGH. Dropping
+  // the version here would score every archived 2.0 access point as HIGH.
+  assert.equal(toApInput(ap({ wps_enabled: 1, wps_version: '2.0' }), false).wps_version, '2.0');
+  assert.equal(toApInput(ap({ wps_enabled: 1 }), false).wps_version, undefined);
+  assert.equal(toApInput(ap({ wps_enabled: 1, wps_version: null }), false).wps_version, undefined);
+  const wps = row => worstOf(assessReport(report({ rawData: { aps: [ap(row)] } }))).severity;
+  assert.equal(wps({ wps_enabled: 1, wps_version: '2.0' }), 'MEDIUM');
+  assert.equal(wps({ wps_enabled: 1, wps_version: '1.0' }), 'HIGH');
+});
+
 // ── A bare boolean is not a verdict ────────────────────────────────────────
 
 test('an engine verdict is carried through, upper-cased', () => {

@@ -119,6 +119,8 @@ export function toApInput(ap: any, reportSimulated: boolean): ApInput {
     // report then printed as an observation. See `wpsObserved`.
     wps_enabled: wpsObserved(ap),
     wps_locked: ap?.wps_locked === true || ap?.wps_locked === 1,
+    // Rule set 9 scores WPS by version; absent is scored as 1.0.
+    wps_version: typeof ap?.wps_version === 'string' && ap.wps_version ? ap.wps_version : undefined,
     is_evil_twin: !!ap?.is_evil_twin,
     rogue_verdict: verdict,
     rogue_score: typeof ap?.rogue_score === 'number' ? ap.rogue_score : undefined,

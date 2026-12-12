@@ -12,7 +12,7 @@ import { defaultCredsOf, rogueVerdictOf, wpsObserved } from '../../apRisk';
 import { AMBIGUOUS_FLAG, apMirror, formatLocationConfidence, formatMetres, isMirrorAmbiguous, isUnresolved, locationMethodLabel, locationMethodNote, locationNotesOf } from '../../position';
 import { coordinatePair } from '../../numbers';
 import { KEY_MANAGEMENT_SHORT, keyManagementOf, keyManagementSentence } from '../../keyManagement';
-import { SEVERITY_ORDER, type Severity } from '../../riskEngine';
+import { SEVERITY_ORDER, wpsVersion2OrLater, type Severity } from '../../riskEngine';
 import { SEVERITY_RGB } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
 import type { ReportData } from '../assemble';
@@ -192,7 +192,7 @@ ${KEY_MANAGEMENT_SHORT[keyManagementOf(ap)]}`),
               // Spelled out rather than a dash. A dash in a column of measurements
               // reads as "nothing found there", and this report has no legend that
               // would let an abbreviation carry the distinction instead.
-              wpsObserved(ap) ? (ap.wps_locked ? 'LOCKED' : 'OPEN PIN') : 'not measured',
+              wpsObserved(ap) ? (ap.wps_locked ? 'LOCKED' : wpsVersion2OrLater(ap.wps_version) ? 'UNLOCKED 2.0' : 'UNLOCKED') : 'not measured',
               verdict && verdict !== 'CLEAR' ? verdict : '-',
               ascii(coordCell),
               ascii(methodCell),
@@ -287,7 +287,13 @@ ${KEY_MANAGEMENT_SHORT[keyManagementOf(ap)]}`),
               data.cell.styles.textColor = [161, 98, 7];
               return;
             }
-            if (text.includes('OPEN PIN') || text.includes('CREDENTIALS RECOVERED')) {
+            // Unlocked WPS 2.0 is MEDIUM under rule set 9, so it is not drawn as
+            // the red of a HIGH finding.
+            if (text.includes('UNLOCKED 2.0')) {
+              data.cell.styles.textColor = SEVERITY_RGB.MEDIUM;
+              return;
+            }
+            if (text.includes('UNLOCKED') || text.includes('CREDENTIALS RECOVERED')) {
               data.cell.styles.textColor = [220, 38, 38];
               data.cell.styles.fontStyle = 'bold';
             } else if (/CONFIRMED|LIKELY|SUSPECTED/.test(text) && data.column.index === 7) {

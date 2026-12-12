@@ -349,8 +349,13 @@ export async function getMissions(): Promise<Mission[]> {
            a.bssid                                    AS bssid,
            COALESCE(p.ssid, a.ssid)                   AS ssid,
            COALESCE(p.encryption, a.encryption)       AS encryption,
+           -- Rule set 8 reads the cipher and key management beside the family:
+           -- without them a TKIP-only WPA2 network is WPA2 (10) here and WPA1
+           -- (72, HIGH) in the report.
+           COALESCE(p.cipher, a.cipher)               AS cipher,
+           COALESCE(p.auth_type, a.auth_type)         AS auth_type,
            a.vendor, a.channel, a.band,
-           a.wps_enabled, a.wps_locked, a.wps_scanned_at,
+           a.wps_enabled, a.wps_locked, a.wps_version, a.wps_scanned_at,
            COALESCE(p.is_evil_twin, a.is_evil_twin)   AS is_evil_twin,
            CASE WHEN p.bssid IS NOT NULL THEN p.rogue_verdict ELSE a.rogue_verdict END AS rogue_verdict,
            CASE WHEN p.bssid IS NOT NULL THEN p.rogue_score ELSE a.rogue_score END     AS rogue_score,
