@@ -227,7 +227,12 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
                             {sessionHosts.map(host => (
                               <div key={host.id} className="p-2 rounded bg-space-900/50 border border-space-500/5">
                                 <div className="flex justify-between items-center mb-0.5">
-                                  <span className="text-xs font-mono text-white">{host.ip}</span>
+                                  <span className="text-xs font-mono text-white">
+                                    {host.ip}
+                                    {host.is_self === 1 && (
+                                      <span data-testid="history-self" title="The computer that ran this sweep. Not assessed." className="ml-2 text-[8px] font-tactical tracking-wider px-1 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30">THIS MACHINE</span>
+                                    )}
+                                  </span>
                                   {host.os && <span className="text-[9px] font-tactical text-gray-400">{host.os}</span>}
                                 </div>
                                 {host.hostname && <div className="text-[10px] font-mono text-gray-500 truncate">{host.hostname}</div>}

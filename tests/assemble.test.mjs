@@ -30,7 +30,7 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { migrationFiles } from './stubs/plugin-sql-sqlite.mjs';
-import { assembleReportData, createBaseline, useEngineStore } from '../.test-build/db.mjs';
+import { assembleReportData, createBaseline, recordedCveDataOf, useEngineStore } from '../.test-build/db.mjs';
 
 beforeEach(() => migrationFiles.reset?.());
 
@@ -97,6 +97,29 @@ test('one address at two sites is two hosts, each with its own findings', async 
   assert.equal(data.allFindings.length, 2);
   assert.deepEqual(data.allFindings.map(f => f.occurrences), [1, 1]);
   assert.equal(data.overall.significant, 2);
+});
+
+test('the CVE data stated is the one the sweep was matched against, not the one in force at export', async () => {
+  // The report printed the data in force when it was exported, so updating the
+  // CVE data between a sweep and its report dated every CVE in it wrongly.
+  useEngineStore.setState({ cveInfo: { generated_at: '2026-12-10T00:00:00Z', entry_count: 9000, source: 'now' } });
+  const lan = (id, cveData) => ({ id, type: 'INTRUSION', targetName: '10.0.0.0/24', timestamp: Date.now(),
+    rawData: { hosts: [], ...(cveData ? { cveData } : {}) } });
+  const data = await assembleReportData([lan('INT-CVE-1', { generated_at: '2026-11-01T00:00:00Z', entry_count: 4000 })], NO_BASELINE);
+  assert.equal(data.cveData.generated_at, '2026-11-01T00:00:00Z');
+  assert.equal(data.cveData.entry_count, 4000);
+  assert.match(data.cveData.coverage_note, /Recorded when the sweep was saved/);
+
+  // Two archives on two data sets: the oldest bounds what the document can have missed.
+  const two = recordedCveDataOf([
+    lan('A', { generated_at: '2026-11-20T00:00:00Z' }), lan('B', { generated_at: '2026-10-02T00:00:00Z' }), lan('C', null),
+  ]);
+  assert.equal(two.generated_at, '2026-10-02T00:00:00Z');
+  assert.match(two.coverage_note, /2 different CVE data sets/);
+
+  // An archive from before this was recorded falls back to the engine's.
+  assert.equal(recordedCveDataOf([lan('D', null)]), null);
+  useEngineStore.setState({ cveInfo: null });
 });
 
 test('an access point with no BSSID is counted as its own row', async () => {
@@ -340,7 +363,7 @@ test('a QUICK retest of a DEEP baseline does not call unprobed ports gone', asyn
   assert.deepEqual(quick.retest.not_rechecked.map(f => f.fingerprint).sort(), [
     'HOST|10.0.0.5|exposed_service|6379',
     'HOST|10.0.0.5|exposed_service|udp/1900',
-    'HOST|10.0.0.5|service_cve|445:CVE-2017-0144',
+    'HOST|10.0.0.5|service_cve|445:inferred',
   ]);
 
   // An archive that does not record its mode claims nothing either way.

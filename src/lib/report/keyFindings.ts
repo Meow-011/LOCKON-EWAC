@@ -67,11 +67,12 @@ const BESPOKE: { category: string; line: (findings: Finding[]) => string | null 
       */
       const banner = high.filter(f => f.confidence !== 'SUSPECTED').length;
       const inferred = high.length - banner;
+      // One finding per port since rule set 7, each naming all its CVEs.
       const parts = [
         banner ? `${banner} from a service's banner version` : '',
         inferred ? `${inferred} SUSPECTED only, inferred from the Windows version a host reported or from a distribution build that may already carry the fix` : '',
       ].filter(Boolean);
-      return `${high.length} HIGH or CRITICAL CVE match(es) on internal services: ${parts.join('; ')}.`;
+      return `${high.length} service port(s) with HIGH or CRITICAL CVE matches: ${parts.join('; ')}.`;
     },
   },
   {

@@ -514,15 +514,52 @@ test('a CVE whose severity was never established is scored 40 and prints MEDIUM'
   assert.equal(nonsense.risk_score, 40, 'an unrecognised severity must not throw or score 0');
 });
 
-test('one CVE per port per id, each with its own fingerprint', () => {
+test('CVEs are one finding per port, each port with its own fingerprint', () => {
+  // v7: one per port, not one per CVE. A single out-of-date web server put
+  // thirty-five HIGH and CRITICAL rows in the headline for one fix.
   const findings = only(assessHost(host({
     open_ports: [
       { port: 80, cves: [{ cve: 'CVE-1', severity: 'HIGH' }, { cve: 'CVE-2', severity: 'LOW' }] },
       { port: 443, cves: [{ cve: 'CVE-1', severity: 'HIGH' }] },
     ],
   })), 'service_cve');
-  assert.equal(findings.length, 3);
-  assert.equal(new Set(findings.map(f => f.fingerprint)).size, 3, 'the same CVE on two ports is two findings');
+  assert.equal(findings.length, 2);
+  assert.equal(new Set(findings.map(f => f.fingerprint)).size, 2, 'the same CVE on two ports is two findings');
+  const p80 = findings.find(f => /port 80/.test(f.title));
+  assert.equal(p80.fingerprint, 'HOST|10.0.0.5|service_cve|80');
+  assert.match(p80.rationale, /CVE-1 \(HIGH\), CVE-2 \(LOW\)/, 'every CVE is named, worst first');
+});
+
+test('a port matching many CVEs is one finding at the worst one, naming them all', () => {
+  const cves = Array.from({ length: 14 }, (_, i) => ({ cve: `CVE-2021-${1000 + i}`, severity: i === 7 ? 'CRITICAL' : 'HIGH' }));
+  const f = one(assessHost(host({ open_ports: [{ port: 80, service: 'http', banner: 'Apache/2.4.29', cves }] })), 'service_cve');
+  assert.equal(f.risk_score, 95);
+  assert.equal(f.severity, 'CRITICAL');
+  assert.equal(f.confidence, 'LIKELY');
+  assert.match(f.title, /14 known CVEs on port 80 \(http\), worst CVE-2021-1007/);
+  assert.match(f.rationale, /^The version reported on port 80 \(http\) falls inside the affected range of 14 published CVEs: CVE-2021-1007 \(CRITICAL\)/);
+  assert.match(f.rationale, /and 4 more/, 'the list is cut at ten and says how many it left out');
+  assert.match(f.rationale, /Banner: "Apache\/2\.4\.29"/, 'the evidence a reader can check');
+});
+
+test('the same CVE matched twice on one port is listed once', () => {
+  const f = one(assessHost(host({ open_ports: [{ port: 80, cves: [
+    { cve: 'CVE-1', severity: 'HIGH' }, { cve: 'cve-1', severity: 'HIGH' },
+  ] }] })), 'service_cve');
+  assert.match(f.title, /^CVE-1 on port 80/);
+});
+
+test('a banner naming a distribution is SUSPECTED and says why', () => {
+  const findings = only(assessHost(host({ open_ports: [{ port: 22, banner: 'OpenSSH_7.6p1 Ubuntu-4ubuntu0.7', cves: [
+    { cve: 'CVE-A', severity: 'HIGH', inferred: true, possibly_backported: true, basis: 'Ubuntu backports fixes without changing the version.' },
+    { cve: 'CVE-B', severity: 'MEDIUM' },
+  ] }] })), 'service_cve');
+  assert.equal(findings.length, 2, 'a clean match and a backport-possible match are kept apart');
+  const back = findings.find(f => f.confidence === 'SUSPECTED');
+  assert.equal(back.fingerprint, 'HOST|10.0.0.5|service_cve|22:backport');
+  assert.match(back.rationale, /Ubuntu backports fixes/);
+  assert.match(back.rationale, /security tracker/);
+  assert.equal(findings.find(f => f.confidence === 'LIKELY').fingerprint, 'HOST|10.0.0.5|service_cve|22');
 });
 
 test('an exposed service is CONFIRMED, because reachability was observed', () => {
@@ -540,8 +577,39 @@ test('a port with no exposure rule contributes nothing', () => {
 test('cleartext protocols outrank database exposure, which outranks nothing at all', () => {
   const score = port => one(assessHost(host({ open_ports: [{ port }] })), 'exposed_service').risk_score;
   assert.ok(score(23) > score(21), 'telnet is worse than FTP');
-  assert.ok(score(6379) > score(3306), 'an unauthenticated Redis is worse than a reachable MySQL');
   assert.equal(scoreToSeverity(score(23)), 'HIGH');
+});
+
+test('a port probe claims reachability, not a missing password nobody tested', () => {
+  // v7: Redis, MongoDB, Elasticsearch and VNC were HIGH on "often has no
+  // password". A port probe does not test that, so they are MEDIUM and say so.
+  for (const port of [6379, 27017, 9200, 5900]) {
+    const f = one(assessHost(host({ open_ports: [{ port }] })), 'exposed_service');
+    assert.equal(f.severity, 'MEDIUM', `port ${port}`);
+    assert.match(f.rationale, /not tested/, `port ${port} says what was not tested`);
+  }
+});
+
+test('a demonstrated weakness replaces the port-only finding for the same port', () => {
+  const hostFindings = assessHost(host({ open_ports: [{ port: 6379 }, { port: 23 }, { port: 3306 }, { port: 445 }] }));
+  const checks = assessServiceObservations('10.0.0.5', [
+    { code: 'redis_no_auth', port: 6379 },
+    { code: 'telnet_cleartext', port: 23 },
+    { code: 'mysql_exposed', port: 3306 },
+  ]);
+  const kept = dedupeFindings([...hostFindings, ...checks]);
+  assert.deepEqual(only(kept, 'exposed_service').map(f => f.fingerprint), ['HOST|10.0.0.5|exposed_service|445'],
+    'only the exposure no check covered is left');
+  assert.equal(only(kept, 'service_config').length, 3);
+});
+
+test('a check on a different port does not remove a port-only finding', () => {
+  const kept = dedupeFindings([
+    ...assessHost(host({ open_ports: [{ port: 23 }] })),
+    ...assessServiceObservations('10.0.0.5', [{ code: 'telnet_cleartext', port: 2323 }]),
+    ...assessServiceObservations('10.0.0.9', [{ code: 'telnet_cleartext', port: 23 }]),
+  ]);
+  assert.equal(only(kept, 'exposed_service').length, 1);
 });
 
 test('a default SNMP community is a confirmed disclosure and counts what answered', () => {
@@ -710,7 +778,42 @@ test('the headline figure is CRITICAL plus HIGH, and nothing else', () => {
   assert.equal(s.bySeverity.LOW, 1);
   assert.equal(s.bySeverity.INFO, 0);
   assert.equal(s.significant, 2);
+  assert.equal(s.toVerify, 0);
   assert.equal(s.worst, 'CRITICAL');
+});
+
+test('a SUSPECTED CRITICAL or HIGH is held out of the headline and counted to verify', () => {
+  const findings = [
+    ...assessHost(host({ open_ports: [{ port: 445, cves: [{ cve: 'CVE-2017-0144', severity: 'CRITICAL', inferred: true }] }] })),
+    ...assessHost(host({ ip: '10.0.0.6', open_ports: [{ port: 80, cves: [{ cve: 'CVE-X', severity: 'HIGH' }] }] })),
+  ];
+  const s = summarise(findings);
+  assert.equal(s.bySeverity.CRITICAL, 1, 'the severity table still lists it');
+  assert.equal(s.significant, 1, 'only the LIKELY banner match is in the headline');
+  assert.equal(s.toVerify, 1);
+});
+
+test('one open SSID on several access points is one headline issue', () => {
+  const findings = [
+    ...assessAccessPoint(ap({ bssid: '00:00:00:00:00:01', ssid: 'Guest', encryption: 'OPEN' })),
+    ...assessAccessPoint(ap({ bssid: '00:00:00:00:00:02', ssid: 'Guest', encryption: 'OPEN' })),
+    ...assessAccessPoint(ap({ bssid: '00:00:00:00:00:03', ssid: 'Guest', encryption: 'OPEN' })),
+    ...assessAccessPoint(ap({ bssid: '00:00:00:00:00:04', ssid: 'Office', encryption: 'WPA' })),
+    // Hidden networks have no name to group by, so each counts on its own.
+    ...assessAccessPoint(ap({ bssid: '00:00:00:00:00:05', encryption: 'OPEN' })),
+    ...assessAccessPoint(ap({ bssid: '00:00:00:00:00:06', ssid: '  ', encryption: 'OPEN' })),
+  ];
+  const s = summarise(findings);
+  assert.equal(s.bySeverity.CRITICAL, 5, 'every access point is still listed');
+  assert.equal(s.significant, 4, 'Guest once, Office once, two hidden ones');
+});
+
+test('a rogue access point is about the radio, so it is never folded into its network', () => {
+  const findings = [
+    ...assessAccessPoint(ap({ bssid: '00:00:00:00:00:01', ssid: 'Corp', rogue_verdict: 'CONFIRMED' })),
+    ...assessAccessPoint(ap({ bssid: '00:00:00:00:00:02', ssid: 'Corp', rogue_verdict: 'CONFIRMED' })),
+  ];
+  assert.equal(summarise(findings).significant, 2);
 });
 
 test('confidence is counted separately from severity', () => {

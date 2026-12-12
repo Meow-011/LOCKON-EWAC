@@ -39,6 +39,21 @@ const seen = (over = {}) => ({ bssid: BSSID, encryption: 'WPA2', rssi: -60, ...o
 
 beforeEach(() => useMissionStore.getState().reset());
 
+test('OPEN NETWORKS counts networks, not the radios broadcasting them', () => {
+  // One open guest SSID on three radios is one network to fix, and was three.
+  add({ bssid: '00:00:00:00:00:01', ssid: 'Guest', encryption: 'OPEN' });
+  add({ bssid: '00:00:00:00:00:02', ssid: 'Guest', encryption: 'OPEN' });
+  add({ bssid: '00:00:00:00:00:03', ssid: 'Guest', encryption: 'OPEN' });
+  add({ bssid: '00:00:00:00:00:04', ssid: 'Cafe', encryption: 'OPEN' });
+  // Hidden networks have no name to group by, so each counts on its own.
+  add({ bssid: '00:00:00:00:00:05', ssid: '', encryption: 'OPEN' });
+  add({ bssid: '00:00:00:00:00:06', encryption: 'OPEN' });
+  add({ bssid: '00:00:00:00:00:07', ssid: 'Office', encryption: 'WPA2' });
+  const s = useMissionStore.getState();
+  assert.equal(s.totalAPs, 7);
+  assert.equal(s.openNetworks, 4);
+});
+
 // ── The rogue verdict that used to be frozen at first sighting ──────────────
 
 test('a verdict that upgrades on a later cycle reaches the store', () => {

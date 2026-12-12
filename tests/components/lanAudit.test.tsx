@@ -1146,6 +1146,21 @@ describe('triage', () => {
     expect(within(panel).queryByText(/:22 ssh/)).toBeNull();
   });
 
+  test('a past sweep still labels the machine that ran it', async () => {
+    // The live sweep said THIS MACHINE and the history did not.
+    const S = [{ id: 'H1', subnet: '10.0.0.0/24 [Office]', scan_mode: 'QUICK', started_at: '2026-12-08 10:00:00', completed_at: '2026-12-08 10:05:00', host_count: 2 }];
+    whenSql({ match: 'FROM intrusion_hosts WHERE session_id', rows: () => [
+      { id: 1, ip: '10.0.0.5', is_self: 1 }, { id: 2, ip: '10.0.0.9', is_self: 0 },
+    ] });
+    whenSql({ match: 'FROM intrusion_ports p', rows: () => [] });
+    renderPage(S);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    await userEvent.click(await screen.findByText('2 nodes'));
+    const badge = await screen.findByTestId('history-self');
+    expect(badge.parentElement?.textContent).toMatch(/^10\.0\.0\.5/);
+    expect(screen.getAllByTestId('history-self')).toHaveLength(1);
+  });
+
   test('sweeps of different modes are compared only on the ports both probe, and say so', async () => {
     const { compareSweeps } = await import('../../src/lib/sweepCompare');
     const d = compareSweeps(

@@ -247,7 +247,22 @@ export function renderExecutiveSummary(
         }
       });
 
-      let summaryFinalY = (doc as any).lastAutoTable.finalY + 12;
+      let summaryFinalY = (doc as any).lastAutoTable.finalY + 4;
+      /*
+        What the CRITICAL + HIGH figure is, under it. It holds SUSPECTED
+        findings out and counts an access-point issue once per network, so it
+        is smaller than the CRITICAL and HIGH columns below; without this line
+        the two tables read as a contradiction.
+      */
+      summaryFinalY = paragraph(
+        ascii('CRITICAL + HIGH counts issues observed or inferred from strong evidence, once per network name for access-point configuration.'
+          + (overall.toVerify > 0
+            ? ` A further ${overall.toVerify} CRITICAL or HIGH issue(s) are SUSPECTED and are not counted until verified by hand.`
+            : '')
+          + ' The table below counts every finding.'),
+        summaryFinalY, { size: 8, color: [110, 110, 110] }
+      );
+      summaryFinalY += 6;
 
       // --- FINDINGS BY SEVERITY AND CONFIDENCE ---
       // Both axes, side by side, because they answer different questions: how bad

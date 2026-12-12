@@ -1399,6 +1399,50 @@ Distribution backports were already handled: a banner naming a distribution
 marks each match `inferred` and `possibly_backported`, with a basis, and the
 rule set reports it at SUSPECTED.
 
+### Rule set 7: counts a reviewer can defend
+
+The headline CRITICAL + HIGH figure was the number a reviewer would strike out
+first. It counted every CRITICAL and HIGH row, so:
+
+- **A guess weighed as much as a demonstration.** An EternalBlue inferred from a
+  Windows version (SUSPECTED by design) sat in the headline beside an anonymous
+  FTP login that was accepted. SUSPECTED CRITICAL and HIGH findings are now held
+  out and counted apart as `toVerify`, printed under the figure as needing
+  verification. The severity tables still list every finding.
+- **One old web server was thirty-five findings.** Each CVE matched from a
+  banner was its own row. They are one finding per port and kind of evidence
+  (banner match, distribution build, OS-era inference), at the worst CVE's
+  severity, naming every CVE worst first with the banner it was matched from.
+  The fingerprint is `service_cve|<port>`; `sweepRechecks` reads both forms.
+- **One guest SSID on twelve radios was twelve issues.** The headline counts an
+  encryption or WPS issue once per network name (`Finding.network`, not
+  stored), and OPEN NETWORKS on the dashboard counts networks too. A hidden
+  network has no name to group by and a rogue AP is about the radio, so both
+  stay per radio.
+- **Port-only rules claimed what nobody tested.** Redis, MongoDB, Elasticsearch
+  and VNC were HIGH on "often ships without a password". They are MEDIUM and
+  say the password was not tested; when a check does demonstrate it on the same
+  port (`redis_no_auth`, `telnet_cleartext`, `mysql_exposed`), `dedupeFindings`
+  drops the port-only row instead of counting one exposure twice.
+
+`critical_nodes` in the archive index counts a host only on a CRITICAL the
+headline counts. The CVE data a report states is the one recorded in the
+archive when the sweep was saved (`rawData.cveData`), not the one in force at
+export, so updating the data between a sweep and its report no longer redates
+every CVE in it. The history view remembers the machine that ran a sweep
+(`intrusion_hosts.is_self`, migration 023; NULL for rows saved before).
+
+The engine side of the same review (#35) stops line-only versions matching
+patch-level ranges, drops client-side and Windows-only advisories that a server
+banner cannot show, drops EternalBlue when the host refuses SMBv1, and rejects
+web-exposure hits from servers that answer every path. A distribution banner
+was already SUSPECTED there (`possibly_backported`); it now gets its own
+finding with the distribution's reason instead of the OS-inference wording.
+
+Not verified on a live network yet: the counts come from tests built on the
+shapes the engine sends, and the first real sweep after this should be read
+against them.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

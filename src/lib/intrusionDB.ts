@@ -59,7 +59,7 @@ export async function updateSessionSubnet(id: string, subnet: string) {
 
 export async function saveHost(
   sessionId: string,
-  host: { ip: string; hostname: string; os: string; mac?: string; vendor?: string; isGateway: boolean; open_ports: { port: number; service: string; banner?: string }[] }
+  host: { ip: string; hostname: string; os: string; mac?: string; vendor?: string; isGateway: boolean; isSelf?: boolean; open_ports: { port: number; service: string; banner?: string }[] }
 ): Promise<number> {
   const conn = await getDB();
 
@@ -86,8 +86,8 @@ export async function saveHost(
 
       SQLite cannot drop a column without rebuilding the table, so they stay.
     */
-    'INSERT INTO intrusion_hosts (session_id, ip, hostname, os, mac, vendor, is_gateway) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-    [sessionId, host.ip, host.hostname, host.os, host.mac || null, host.vendor || null, host.isGateway ? 1 : 0],
+    'INSERT INTO intrusion_hosts (session_id, ip, hostname, os, mac, vendor, is_gateway, is_self) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+    [sessionId, host.ip, host.hostname, host.os, host.mac || null, host.vendor || null, host.isGateway ? 1 : 0, host.isSelf ? 1 : 0],
   ];
   /*
     The host and its ports in one transaction, so a host is never stored with
@@ -128,6 +128,8 @@ export interface HistoryHost {
   mac: string | null;
   vendor: string | null;
   is_gateway: number;
+  /** 1 for the machine that ran the sweep; null when saved before migration 023. */
+  is_self: number | null;
   discovered_at: string;
   ports: { port: number; service: string; banner: string | null }[];
 }

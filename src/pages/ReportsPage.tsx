@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from 'react';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { useReportStore } from '../stores/reportStore';
 import { useUIStore } from '../stores/uiStore';
-import { summarise, SEVERITY_ORDER, type Finding } from '../lib/riskEngine';
+import { summarise, countsInHeadline, type Finding } from '../lib/riskEngine';
 import { apsOf, assessReport, hostsOf, worstBySubject } from '../lib/report/archive';
 import { ArchiveList } from '../components/reports/ArchiveList';
 import { ArchiveHeader } from '../components/reports/ArchiveHeader';
@@ -97,7 +97,7 @@ export function ReportsPage() {
    */
   const significantSubjectCount = new Set(
     selectedFindings
-      .filter(f => SEVERITY_ORDER[f.severity] >= SEVERITY_ORDER.HIGH)
+      .filter(countsInHeadline)
       .map(f => f.subject_id.toUpperCase())
   ).size;
 
