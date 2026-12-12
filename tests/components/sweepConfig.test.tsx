@@ -14,7 +14,7 @@
  */
 import { describe, expect, test } from 'vitest';
 import { useState } from 'react';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
@@ -22,14 +22,13 @@ import { SweepConfigModal, type ScanMode } from '../../src/components/intrusion/
 import { defaultSelection, orderedSelection, readTypedRange } from '../../src/components/intrusion/sweepTargets';
 import type { SweepTarget } from '../../src/types/engine';
 import {
-  BASE_TCP, CRED_HTTP_PORTS, DEEP_EXTRA_TCP, DEEP_UDP, DEFAULT_CRED_PAIRS, HOST_WORKERS,
-  SNMP_COMMUNITY_COUNT, STEALTH_HOST_GAP, STEALTH_PORT_GAP, STEALTH_TIMEOUT, TLS_PORTS,
+  BASE_TCP, DEEP_EXTRA_TCP, DEEP_UDP, HOST_WORKERS,
+  STEALTH_HOST_GAP, STEALTH_PORT_GAP, STEALTH_TIMEOUT, TLS_PORTS,
   estimatedTime, portCount,
 } from '../../src/components/intrusion/sweepModes';
 
 const lan = readFileSync('engine/scanner/lan.py', 'utf8');
 const probe = readFileSync('engine/scanner/lan_probe.py', 'utf8');
-const creds = readFileSync('engine/scanner/lan_credentials.py', 'utf8');
 
 /** `{port: "Name", ...}` pairs out of a Python dict body. */
 function pairs(body: string): [number, string][] {
@@ -61,11 +60,13 @@ describe('the explanation matches the engine', () => {
     expect([portCount('QUICK'), portCount('DEEP'), portCount('STEALTH')]).toEqual([9, 43, 9]);
   });
 
-  test('the TLS ports, SNMP communities and default credentials', () => {
+  test('the TLS ports, and no password or community string anywhere in the sweep', () => {
     expect(TLS_PORTS).toEqual(one(lan, /p\["port"\] in \(([^)]*)\)\]/).split(',').map(Number));
-    expect(SNMP_COMMUNITY_COUNT).toBe([...one(probe, /SNMP_COMMUNITIES = \[([^\]]*)\]/).matchAll(/"/g)].length / 2);
-    expect(DEFAULT_CRED_PAIRS).toBe([...one(creds, /DEFAULT_CREDS = \[([\s\S]*?)\n {4}\]/).matchAll(/\(/g)].length);
-    expect(CRED_HTTP_PORTS).toEqual(one(creds, /for http_port in \[([^\]]*)\]/).split(',').map(Number));
+    // Removed in v2.0.7. The explanation says no login is tried; this holds
+    // the engine to it.
+    expect(existsSync('engine/scanner/lan_credentials.py')).toBe(false);
+    expect(probe).not.toMatch(/SNMP_COMMUNITIES/);
+    expect(lan).not.toMatch(/default_creds|snmp_communities/);
   });
 
   test('hosts at a time, and STEALTH spacing', () => {
@@ -95,7 +96,6 @@ const WIDE: SweepTarget = {
 function Harness({ initial = 'QUICK' as ScanMode, targets = [IN_USE, VMNET] as SweepTarget[] | null,
                    error = null as string | null, onStart = (_: string[]) => {} }) {
   const [mode, setMode] = useState<ScanMode>(initial);
-  const [creds, setCreds] = useState(false);
   const [chosen, setChosen] = useState<string[] | null>(null);
   const [typed, setTyped] = useState<string[]>([]);
   const selected = orderedSelection(targets ?? [], typed, chosen ?? defaultSelection(targets ?? []));
@@ -108,7 +108,6 @@ function Harness({ initial = 'QUICK' as ScanMode, targets = [IN_USE, VMNET] as S
       onRemoveRange={c => { setTyped(typed.filter(x => x !== c)); setChosen(current().filter(x => x !== c)); }}
       onAutoDetect={() => setChosen(null)}
       scanMode={mode} onScanMode={setMode}
-      checkDefaultCreds={creds} onCheckDefaultCreds={setCreds}
       onClose={() => {}} onStart={() => onStart(selected)}
     />
   );
@@ -130,7 +129,7 @@ describe('the configurator', () => {
     expect(explanation().getByText('36 TCP + 7 UDP')).toBeTruthy();
     expect(explanation().getByTestId('ports-TCP').children).toHaveLength(36);
     expect(explanation().getByTestId('ports-UDP').children).toHaveLength(7);
-    expect(explanation().getByText(/community strings/)).toBeTruthy();
+    expect(explanation().getByText(/SNMPv3 discovery request, which carries no community string/)).toBeTruthy();
 
     await userEvent.click(screen.getByRole('button', { name: /STEALTH MODE/ }));
     expect(explanation().getByRole('heading', { name: 'STEALTH MODE' })).toBeTruthy();
@@ -145,14 +144,11 @@ describe('the configurator', () => {
     }
   });
 
-  test('the credential warning sits by the checkbox, and the explanation says when it is on', async () => {
+  test('no mode offers a login or community-string check', async () => {
     render(<Harness initial="DEEP" />);
-    const box = screen.getByTestId('default-creds-toggle');
-    expect(box.closest('label')!.textContent).toMatch(/real login attempts/);
-    expect(explanation().queryByText(/Credentials are on/)).toBeNull();
-
-    await userEvent.click(box);
-    expect(explanation().getByText(/Credentials are on: 8 factory logins/)).toBeTruthy();
+    expect(screen.queryByTestId('default-creds-toggle')).toBeNull();
+    expect(explanation().getByText(/no password or SNMP community string is tried/)).toBeTruthy();
+    expect(explanation().getByText(/one SNMPv3 discovery request/)).toBeTruthy();
   });
 
   test('the estimate is written with a tilde, in a face that draws one', () => {

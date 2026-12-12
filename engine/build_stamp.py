@@ -78,7 +78,7 @@ def _source_mtime():
 #: The third-party packages whose behaviour shows up in a report. Their
 #: versions are part of "which software produced this", the same as the
 #: engine's own.
-_KEY_PACKAGES = ("scapy", "pywifi", "paramiko", "pynmea2", "pyserial", "IPy",
+_KEY_PACKAGES = ("scapy", "pywifi", "pynmea2", "pyserial", "IPy",
                  "pydantic", "comtypes")
 
 

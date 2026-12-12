@@ -80,14 +80,14 @@ def test_a_host_finished_after_a_restart_is_dropped():
     assert ipc.named("intrusion_host_found") == [], ipc.emitted
 
 
-def test_a_stopped_deep_run_attempts_no_logins():
-    s, _ = _scanner(on_probe=lambda s: s.stop())
-    s._sweep_credentials_allowed = True
-    tried = []
-    s._quick_credential_check = lambda ip, ports: tried.append(ip)
+def test_a_deep_host_carries_no_login_or_community_results():
+    # Neither check exists any more (v2.0.7), so a DEEP host's payload has no
+    # field that could carry one.
+    s, ipc = _scanner()
     s.start("10.0.0.0/24", scan_mode="DEEP", session_id="A")
     _scan(s, s.current_scan_id, "DEEP")
-    assert tried == [], tried
+    [host] = ipc.named("intrusion_host_found")
+    assert "default_creds" not in host and "snmp_communities" not in host, host
 
 
 def test_a_host_scanned_outside_any_run_is_still_reported():

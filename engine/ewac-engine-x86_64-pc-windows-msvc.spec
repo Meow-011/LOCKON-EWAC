@@ -87,7 +87,7 @@ from PyInstaller.utils.hooks import copy_metadata as _copy_metadata
 # a reader audit what produced the findings.
 _METADATA = []
 # Must cover build_stamp._KEY_PACKAGES, or the frozen build reports them as missing.
-for _dist in ('scapy', 'pywifi', 'paramiko', 'pynmea2', 'pyserial', 'IPy',
+for _dist in ('scapy', 'pywifi', 'pynmea2', 'pyserial', 'IPy',
               'pydantic', 'comtypes'):
     try:
         _METADATA += _copy_metadata(_dist)

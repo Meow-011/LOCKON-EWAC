@@ -5,7 +5,7 @@
  * the report as the scope of the sweep, so they have to match it. They drifted
  * once already: seventeen DEEP ports were added and the card still said 30 TCP.
  * `tests/components/sweepConfig.test.tsx` reads them back out of
- * `engine/scanner/lan.py`, `lan_probe.py` and `lan_credentials.py`.
+ * `engine/scanner/lan.py` and `lan_probe.py`.
  */
 import type { ScanMode } from './SweepConfigModal';
 
@@ -37,13 +37,6 @@ export const DEEP_UDP: readonly Port[] = [
 
 /** The ports whose certificate DEEP reads: the first of these open on a host. */
 export const TLS_PORTS: readonly number[] = [443, 8443, 9443, 5986, 6443];
-
-/** `SNMP_COMMUNITIES` in engine/scanner/lan_probe.py. */
-export const SNMP_COMMUNITY_COUNT = 6;
-
-/** `DEFAULT_CREDS` in engine/scanner/lan_credentials.py, and where they are tried. */
-export const DEFAULT_CRED_PAIRS = 8;
-export const CRED_HTTP_PORTS: readonly number[] = [80, 8080, 8000];
 
 /** Hosts probed at once: `max_threads`, and the DEEP and STEALTH overrides. */
 export const HOST_WORKERS: Record<ScanMode, number> = { QUICK: 50, DEEP: 100, STEALTH: 10 };
@@ -112,13 +105,12 @@ export const MODE_DETAIL: Record<ScanMode, ModeDetail> = {
       `${HOST_WORKERS.DEEP} hosts at a time, all TCP ports of a host at once.`,
       `Reads the certificate on the first open HTTPS port (${TLS_PORTS.join(', ')}). It does not validate the chain.`,
       'Probes the 7 UDP ports with a service-specific query each.',
-      `If SNMP answers, reads it with ${SNMP_COMMUNITY_COUNT} common community strings (public, private, community, snmp, monitor, admin).`,
+      'Asks UDP 161 with one SNMPv3 discovery request, which carries no community string or password. An agent that speaks only SNMP v1/v2c does not answer it, so it is not found.',
       'If SMB (445) is open, reads the Windows version the service volunteers. No credential is sent.',
     ],
     seen: [
       'TCP connection attempts on 36 ports and UDP queries on 7, per live host.',
-      `Up to ${SNMP_COMMUNITY_COUNT} SNMP reads per device, which a monitored device may log as failed authentications.`,
-      'Logins only if CHECK DEFAULT CREDENTIALS is ticked.',
+      'No logins of any kind, and no password or SNMP community string is tried.',
     ],
     use: 'A vulnerability assessment: databases, remote access, directory services, APIs and certificates.',
   },

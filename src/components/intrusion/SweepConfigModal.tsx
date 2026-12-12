@@ -1,7 +1,7 @@
 /**
- * Choosing what and how to sweep: the networks (`SweepTargetPicker`), QUICK,
- * DEEP or STEALTH, and DEEP's optional credential check. The choices are on the
- * left; the right explains the selected mode.
+ * Choosing what and how to sweep: the networks (`SweepTargetPicker`) and QUICK,
+ * DEEP or STEALTH. The choices are on the left; the right explains the selected
+ * mode. No mode tries a password or an SNMP community string.
  *
  * The panel is held inside the page: header and buttons stay put and each column
  * scrolls on its own. It used to grow with its text and was centred, so with DEEP
@@ -11,7 +11,7 @@
 import { motion, AnimatePresence } from 'framer-motion';
 import type { ReactNode } from 'react';
 import {
-  CRED_HTTP_PORTS, DEFAULT_CRED_PAIRS, DISCOVERY, MODE_DETAIL,
+  DISCOVERY, MODE_DETAIL,
   estimatedTime, portCount, tcpPorts, udpPorts, type Port,
 } from './sweepModes';
 import { SweepTargetPicker } from './SweepTargetPicker';
@@ -62,7 +62,7 @@ function Bullets({ items }: { items: string[] }) {
   );
 }
 
-function ModeExplanation({ mode, checkDefaultCreds }: { mode: ScanMode; checkDefaultCreds: boolean }) {
+function ModeExplanation({ mode }: { mode: ScanMode }) {
   const detail = MODE_DETAIL[mode];
   const tcp = tcpPorts(mode);
   const udp = udpPorts(mode);
@@ -91,12 +91,6 @@ function ModeExplanation({ mode, checkDefaultCreds }: { mode: ScanMode; checkDef
       <div>
         <Label>What the hosts see</Label>
         <Bullets items={detail.seen} />
-        {mode === 'DEEP' && checkDefaultCreds && (
-          <div className="mt-2 text-[11px] font-mono text-amber-400/90 bg-amber-500/5 border border-amber-500/15 rounded px-2 py-1.5 leading-relaxed">
-            Credentials are on: {DEFAULT_CRED_PAIRS} factory logins on SSH (22), FTP (21) and HTTP Basic
-            auth ({CRED_HTTP_PORTS.join(', ')}), each only after a random login is refused first.
-          </div>
-        )}
       </div>
 
       {detail.cautions && (
@@ -124,7 +118,7 @@ function ModeExplanation({ mode, checkDefaultCreds }: { mode: ScanMode; checkDef
 
 export function SweepConfigModal({
   open, targets, targetsError, typedRanges, selected, onToggleTarget, onAddRange, onRemoveRange, onAutoDetect,
-  scanMode, onScanMode, checkDefaultCreds, onCheckDefaultCreds, onClose, onStart,
+  scanMode, onScanMode, onClose, onStart,
 }: {
   open: boolean;
   /** This machine's subnets as the engine listed them; null until it has answered. */
@@ -140,9 +134,6 @@ export function SweepConfigModal({
   onAutoDetect: () => void;
   scanMode: ScanMode;
   onScanMode: (mode: ScanMode) => void;
-  /** DEEP only, off by default: try a short list of factory logins per host. */
-  checkDefaultCreds: boolean;
-  onCheckDefaultCreds: (on: boolean) => void;
   onClose: () => void;
   onStart: () => void;
 }) {
@@ -219,38 +210,16 @@ export function SweepConfigModal({
                   })}
                 </div>
 
-                {/* The warning stays beside the box it is about, not only in the
-                    explanation: ticking it makes real login attempts. */}
-                {scanMode === 'DEEP' && (
-                  <label className="mt-3 flex items-start gap-3 p-3 rounded-lg bg-space-950/40 border border-space-500/15 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={checkDefaultCreds}
-                      onChange={e => onCheckDefaultCreds(e.target.checked)}
-                      className="mt-0.5 accent-amber-500"
-                      data-testid="default-creds-toggle"
-                    />
-                    <span>
-                      <span className="block text-[11px] font-tactical tracking-wider text-gray-200">CHECK DEFAULT CREDENTIALS</span>
-                      <span className="block text-[10px] font-mono text-gray-500 mt-0.5 leading-relaxed">
-                        Tries {DEFAULT_CRED_PAIRS} factory logins (admin/admin, root/root …) on SSH, FTP
-                        and HTTP Basic auth. These are real login attempts: they appear in device logs
-                        and can trip a lockout policy.
-                      </span>
-                    </span>
-                  </label>
-                )}
 
               </div>
 
               <div className="p-5 md:overflow-y-auto bg-space-950/20 border-t md:border-t-0 border-space-500/20">
-                <ModeExplanation mode={scanMode} checkDefaultCreds={checkDefaultCreds} />
+                <ModeExplanation mode={scanMode} />
               </div>
             </div>
 
             <div className="shrink-0 p-4 bg-space-950/80 border-t border-space-500/20 flex items-center justify-end gap-3">
-              {/* In the button row, which is always in view, so the left column
-                  stays short enough to show the credential box on a small window. */}
+              {/* In the button row, which is always in view. */}
               <div className="mr-auto flex items-center gap-2 pl-1">
                 <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-gray-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                 {selected.length === 0 ? (

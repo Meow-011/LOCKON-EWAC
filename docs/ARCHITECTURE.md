@@ -145,7 +145,6 @@ LOCKON-EWAC/
 │   │   ├── lan_discovery.py      #   UDP sweep, ARP read, alive filter, SSDP/NetBIOS/mDNS
 │   │   ├── lan_host.py           #   addresses, MAC + vendor, TTL, the OS guess
 │   │   ├── lan_probe.py          #   TCP/UDP probes, banners + versions, SNMP
-│   │   ├── lan_credentials.py    #   the opt-in factory-login check
 │   │   ├── lan_http.py           # HTTP to a device, never through the system proxy
 │   │   ├── ssl_check.py          # TLS Certificate Deep Scan
 │   │   ├── traceroute.py         # Visual Hop-by-Hop Traceroute
@@ -171,7 +170,7 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop, WPS
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 38 files, 867 tests; no third-party packages needed
+│   ├── tests/                    # 38 files, 846 tests; no third-party packages needed
 │   ├── models/                   # Pydantic data models
 │   ├── main.py                   # Sidecar entry point: logging, stdio encoding, the IPC loop
 │   ├── rf.py                     # Frequency and channel maths, shared by the scanner and the benchmark
@@ -196,10 +195,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (22), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 27 frontend suites (780 tests)
+├── tests/                        # 27 frontend suites (782 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 29 files, 383 tests: vitest + jsdom against real components
+│   └── components/               # 29 files, 382 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses
@@ -317,6 +316,5 @@ them. See [§4d of the location methods encyclopedia](AP_LOCATION_METHODS.md).
 | **WiFi** | [PyWiFi](https://github.com/awkman/pywifi) | v1.1 |
 | **Packets** | [Scapy](https://scapy.net/) | v2.8 |
 | **GPS** | [PyNMEA2](https://github.com/Knio/pynmea2) + [PySerial](https://github.com/pyserial/pyserial) | v1.19 / v3.5 |
-| **SSH** | [Paramiko](https://www.paramiko.org/) | v5.1 |
 | **Database** | SQLite (via [Tauri SQL Plugin](https://v2.tauri.app/plugin/sql/)) | WAL mode |
 | **TypeScript** | [TypeScript](https://www.typescriptlang.org/) | v7.0 |

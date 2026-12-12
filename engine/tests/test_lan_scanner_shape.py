@@ -185,31 +185,34 @@ def test_the_vendor_lookup_ignores_the_locally_administered_bit():
     assert s._lookup_vendor("ff:ff:ff:00:00:00") is None
 
 
-def test_the_snmp_get_is_the_same_bytes():
-    request = _scanner()._build_snmp_get("public", [1, 3, 6, 1, 2, 1, 1, 1, 0])
-    assert request.hex() == (
-        "302602010004067075626c6963a019020101020100020100"
-        "300e300c06082b060102010101000500"
-    )
+def test_the_snmp_probe_is_one_credential_free_v3_discovery():
+    # One SNMPv3 GET with an empty user and engine id: 60 bytes, version 3, no
+    # community string anywhere in it. It replaced an SNMPv1 GET sent once per
+    # guessed community.
+    from scanner.lan_probe import SNMPV3_DISCOVERY_PROBE as probe
+    assert len(probe) == 60 and probe[0] == 0x30 and probe[1] == len(probe) - 2
+    assert probe[2:5] == b"\x02\x01\x03", "msgVersion 3"
+    for community in (b"public", b"private", b"community", b"snmp", b"monitor", b"admin"):
+        assert community not in probe, community
 
 
 def test_every_name_the_scanner_is_reached_by_is_still_on_it():
     expected = {
-        "DEFAULT_CREDS", "SNMP_COMMUNITIES", "UDP_SERVICE_MAP", "_HEADER_PRODUCT_RE",
+        "UDP_SERVICE_MAP", "_HEADER_PRODUCT_RE",
         "_header_product_cves",
-        "_RUN_SESSIONS_KEPT", "_build_snmp_get", "_default_route_subnet", "_devices_in",
+        "_RUN_SESSIONS_KEPT", "_default_route_subnet", "_devices_in",
         "_emit_run", "_emit_scan_diff", "_end_failed_run", "_finished_scope",
         "_swept_networks", "_failure_fields", "_give_up_secondaries", "_note_failed",
         "_probe_host", "_range_is_off_link", "_is_this_machine", "_secondary_goes_on", "_secondary_last_word",
         "_emit_terminal", "_filter_alive_ips", "_get_all_local_ips", "_intel_runs",
         "_get_local_mac_for_ip", "_interface_network", "_ipconfig_networks",
         "_lookup_vendor", "_note_reached", "_note_sweep", "_stopped_scope", "_with_narrowing",
-        "_parse_service_version", "_parse_snmp_value", "_port_probe_pool",
-        "_quick_credential_check", "_read_arp_cache", "_reverse_dns",
+        "_parse_service_version", "_port_probe_pool",
+        "_read_arp_cache", "_reverse_dns",
         "_run_is_current", "_run_scan", "_scan_single_subnet", "_scan_udp_port",
-        "_sweep_summary", "_test_snmp_communities", "_try_ftp_creds",
-        "_try_http_creds", "_try_ssh_creds", "_udp_ping_sweep", "_wait_for_secondaries",
-        "credential_check_enabled", "determine_os", "discover_subnets", "get_all_subnets",
+        "_sweep_summary",
+        "_udp_ping_sweep", "_wait_for_secondaries",
+        "determine_os", "discover_subnets", "get_all_subnets",
         "get_local_ip", "get_mac_and_vendor", "get_subnet", "probe_ttl",
         "run_scan", "scan_host", "scan_port", "start", "start_advanced_intel",
         "stop", "stop_advanced_intel", "sweep_targets", "ttl_to_os_hint",

@@ -35,12 +35,10 @@ _log_path = None
 # pywifi is the reason this exists and the reason it has to be applied twice:
 # it logs seven INFO lines for every BSS it sees, so one scan cycle in a dense
 # area writes hundreds of lines and rolls the 2 MB log over within minutes,
-# destroying the diagnostic record the file exists to keep. paramiko does the
-# same during a brute-force run, logging a banner per connection attempt.
+# destroying the diagnostic record the file exists to keep.
 NOISY_LOGGERS = (
     "pywifi", "pywifi.iface",
     "comtypes", "comtypes.client",
-    "paramiko", "paramiko.transport",
     "scapy", "scapy.runtime", "scapy.loading",
     "urllib3", "urllib3.connectionpool",
     "asyncio",

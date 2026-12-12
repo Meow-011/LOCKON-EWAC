@@ -509,7 +509,7 @@ Beside the application, the engine and its `_internal` directory:
 | File | Why |
 |---|---|
 | `LICENSE.txt` | The engine statically bundles scapy, which is GPL-2.0-only, so what the installer distributes is a combined GPLv2 work and section 1 of that licence asks for a copy to accompany every copy of the binary. It did not ship for the whole of v1.0.0's development: the file was in the repository, nothing put it in the install, and an operator handed this on a USB stick had no way to learn what their rights to it were. Renamed to `.txt` so a double-click opens it. |
-| `THIRD-PARTY-NOTICES.md` | The only thing that names scapy's GPL-2.0-only, paramiko's LGPL-2.1 relinking obligation and Npcap's separate proprietary terms. An installed copy has no other source for any of it. |
+| `THIRD-PARTY-NOTICES.md` | The only thing that names scapy's GPL-2.0-only and Npcap's separate proprietary terms. An installed copy has no other source for any of it. |
 
 The wizard does **not** gate the install on accepting the licence. Inno's
 `LicenseFile=` page is accept-or-quit, and section 5 of the GPL says the opposite

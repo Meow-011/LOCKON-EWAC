@@ -658,7 +658,24 @@ test('a wireless-only document says no authentication was attempted and no wired
   assert.match(text, /Wired infrastructure, application-layer testing, cloud services, physical security and social engineering were all out of scope/);
 });
 
-test('a DEEP sweep names the SNMP community strings it tried, and whether default logins were', () => {
+test('a DEEP sweep from v2.0.7 on says it tried no password and no community string', () => {
+  const text = assessmentScopeLines([sweep('DEEP', { credentialFree: true })]).join(' ');
+  assert.match(text, /the DEEP sweep began an SMB session setup without credentials/);
+  assert.match(text, /tried no password and no SNMP community string, and asked UDP 161 with one SNMPv3 discovery request/);
+  assert.match(text, /No other authentication was attempted/);
+  assert.doesNotMatch(text, /community strings public|default credential check/);
+});
+
+test('an older DEEP sweep beside a new one is named as recorded before v2.0.7', () => {
+  const text = assessmentScopeLines([
+    sweep('DEEP', { credentialFree: true }),
+    sweep('DEEP', { defaultCredentialCheck: false }),
+  ]).join(' ');
+  assert.match(text, /the DEEP sweep recorded before v2\.0\.7 sent an SNMP request with each of the community strings/);
+  assert.match(text, /tried no password and no SNMP community string/);
+});
+
+test('an older DEEP sweep names the SNMP community strings it tried, and whether default logins were', () => {
   const on = assessmentScopeLines([sweep('DEEP', { defaultCredentialCheck: true })]).join(' ');
   assert.match(on, /community strings public, private, community, snmp, monitor, admin to UDP 161 on every host it probed/);
   assert.match(on, /default credential check .* was switched on for it\. No other authentication was attempted/);
@@ -699,15 +716,15 @@ test('a sweep whose mode is not recorded is said to be unknown, not assumed', ()
   assert.doesNotMatch(text, /No authentication of any kind/);
 });
 
-test("the appendix's SNMP community list is the engine's", () => {
-  const src = readFileSync('engine/scanner/lan_probe.py', 'utf8');
-  const engine = [.../SNMP_COMMUNITIES = \[([^\]]*)\]/.exec(src)[1].matchAll(/"([^"]+)"/g)].map(m => m[1]);
-  assert.deepEqual(SNMP_COMMUNITIES, engine);
+test("the appendix's SNMP community list is the one older DEEP sweeps tried", () => {
+  // The engine no longer has it (v2.0.7); older archives still name it.
+  assert.deepEqual(SNMP_COMMUNITIES, ['public', 'private', 'community', 'snmp', 'monitor', 'admin']);
+  assert.doesNotMatch(readFileSync('engine/scanner/lan_probe.py', 'utf8'), /SNMP_COMMUNITIES/);
 });
 
 test('the appendix scope lines stay inside the margin', async () => {
   const { lines } = await renderDocument([
-    sweep('DEEP', { defaultCredentialCheck: true, smbEnums: [{ target: '10.0.0.5', shares: [] }] }),
+    sweep('DEEP', { credentialFree: true, smbEnums: [{ target: '10.0.0.5', shares: [] }] }),
     wifi([]),
   ]);
   assert.match(textOf(lines), /Authentication attempted:/);

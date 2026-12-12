@@ -37,10 +37,11 @@ removed the module that needed it (the directory brute forcer); the remaining
 HTTP checks use `urllib.request` from the standard library, and `requests` is no
 longer a dependency.
 
-The same question is still open for two packages that come in with paramiko:
-**bcrypt** and **PyNaCl** are Apache-2.0 only, and both are in the built engine.
-(**cryptography** is Apache-2.0 *or* BSD-3-Clause, so it can be taken under the
-BSD licence.) They are listed below rather than left out of the table.
+The same question was open for **bcrypt** and **PyNaCl**, both Apache-2.0
+only, which came in with paramiko. v2.0.7 removed the default-credential check,
+paramiko's only user, and both went with it. **cryptography**, which the TLS
+check uses, is Apache-2.0 *or* BSD-3-Clause, so it can be taken under the BSD
+licence.
 
 **This is not legal advice.** If this project is going to be distributed
 publicly, have the combination reviewed by someone qualified.
@@ -50,7 +51,7 @@ publicly, have the combination reviewed by someone qualified.
 | Package | Version | Licence |
 |---|---|---|
 | scapy | 2.8.0 | **GPL-2.0-only** — the reason for this project's licence |
-| paramiko | 5.1.0 | LGPL-2.1 |
+| cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause |
 | pyserial | 3.5 | BSD |
 | IPy | 1.2 | BSD |
 | pydantic | 2.14.4 | MIT |
@@ -66,12 +67,8 @@ too:
 
 | Package | Version | Licence | Comes with |
 |---|---|---|---|
-| bcrypt | 5.1.0 | **Apache-2.0** | paramiko |
-| PyNaCl | 1.6.2 | **Apache-2.0** | paramiko |
-| cryptography | 51.0.1 | Apache-2.0 OR BSD-3-Clause | paramiko |
-| cffi | 2.1.1 | MIT-0 | paramiko |
-| pycparser | 3.12 | BSD-3-Clause | paramiko |
-| invoke | 3.0.3 | BSD-2-Clause | paramiko |
+| cffi | 2.1.1 | MIT-0 | cryptography |
+| pycparser | 3.12 | BSD-3-Clause | cffi |
 | typing_extensions | 4.16.0 | PSF-2.0 | several of the above |
 
 Two entries in the lock are not in the built engine, because nothing the engine
@@ -84,10 +81,8 @@ typing-inspection) and copies only its version metadata. The build itself also c
 PyInstaller's bootloader (GPL-2.0-or-later, with an exception that allows
 distributing what it builds).
 
-`paramiko` is LGPL-2.1. Bundling it statically (which is what PyInstaller does)
-carries the LGPL's relinking obligation: recipients must be able to replace it
-with their own build. Shipping the engine's source, which GPLv2 already
-requires, satisfies that.
+Up to v2.0.6 the engine also bundled `paramiko` (LGPL-2.1) for the
+default-credential check. That check was removed in v2.0.7 and paramiko with it.
 
 ## Rust / Tauri dependencies
 
@@ -295,7 +290,7 @@ not affect this project's:
 
 v1.x shipped eight credential, passphrase and directory wordlists under
 `engine/wordlists/`, whose per-entry provenance could not be fully established.
-v2.0 ships none. The default credential check carries its own short list of
-factory logins in `engine/scanner/lan_credentials.py`, and the web exposure check its own
-list of about forty-five paths in `engine/scanner/web_exposure.py`; both are written
-by this project.
+v2.0 ships none. The web exposure check carries its own list of about forty-five
+paths in `engine/scanner/web_exposure.py`, written by this project. The short list
+of factory logins the default credential check carried went with that check in
+v2.0.7.

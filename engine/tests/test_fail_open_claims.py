@@ -1,188 +1,37 @@
 """
-Two checks that reported a weakness, or its absence, without measuring it.
+Checks that reported a weakness, or its absence, without measuring it.
 
     python engine/tests/test_fail_open_claims.py
     python -m pytest engine/tests/test_fail_open_claims.py
 
 Why these exist.
 
-Both defects here produced a confident statement in a document. Neither was
-reachable by any existing test, which is how both survived to a release build.
+Each defect here produced a confident statement in a document, and none was
+reachable by any existing test, which is how they survived to a release build.
+(The first of them was the HTTP default-credential check reporting any web
+server without authentication as having a factory login. That check, and its
+tests, went with the default-credential check in v2.0.7.)
 
-1. **Any web server with no authentication was reported as having default
-   credentials.** `LANScanner._try_http_creds` sent `Authorization: Basic
-   admin:admin` and accepted any response under 400 as proof the login worked. A
-   server that does not guard `/` with a password answers 200 whatever is in
-   that header -- it never reads it -- so the first pair in `DEFAULT_CREDS` came
-   back as a recovered credential for essentially every web server reached by a
-   DEEP sweep.
+**The SMBv1 signing check used the SMB2 bit positions**, one bit low. The
+byte offset was right, so it looked like it worked, and it inverted the answer
+for the single configuration the finding exists to catch -- a Windows host at
+its default `SecurityMode = 0x07`, signing enabled but not required, which is
+the ntlmrelayx-exploitable state. `smb_enum` reads SMB2 with the correct
+masks, so one host answered two different ways depending on which module got
+there first.
 
-   The frontend then promotes that into the strongest claim this tool can make:
-   `archive.ts` scores it 100, CRITICAL, CONFIRMED, over the words "A working
-   credential was recovered ... This is demonstrated access, not a theoretical
-   weakness." A clean appliance was published as owned.
-
-   The fix is to require both halves of the demonstration: the server refused
-   the request without the credential, and accepted it with one.
-
-2. **The SMBv1 signing check used the SMB2 bit positions**, one bit low. The
-   byte offset was right, so it looked like it worked, and it inverted the answer
-   for the single configuration the finding exists to catch -- a Windows host at
-   its default `SecurityMode = 0x07`, signing enabled but not required, which is
-   the ntlmrelayx-exploitable state. `smb_enum` reads SMB2 with the correct
-   masks, so one host answered two different ways depending on which module got
-   there first.
-
-Neither test needs a network: the HTTP tests replace `urlopen` and the SMB tests
-replace the socket, both with objects that answer the way a real server would.
+None needs a network: the SMB tests replace the socket and the web tests the
+opener, with objects that answer the way a real server would.
 """
 import os
 import sys
-import urllib.error
-import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scanner import vuln_engine  # noqa: E402
-from scanner.lan import LANScanner  # noqa: E402
 
 
-# ── 1. HTTP default credentials ─────────────────────────────────────────────
-
-class _Resp:
-    """Just enough of an HTTP response for the check to read its status."""
-
-    def __init__(self, status):
-        self.status = status
-
-    def close(self):
-        pass
-
-
-def _http_scanner():
-    """A scanner with no emit side effects; only `_try_http_creds` is exercised."""
-    return LANScanner(lambda *a, **k: None)
-
-
-def _with_urlopen(handler, fn):
-    """Run `fn` with the direct (proxy-free) `urlopen` replaced by `handler`."""
-    from scanner import lan_http
-    original = lan_http.urlopen
-    lan_http.urlopen = handler
-    try:
-        return fn()
-    finally:
-        lan_http.urlopen = original
-
-
-def _responder(anonymous, authenticated):
-    """
-    A server that answers one way without credentials and another way with them.
-
-    `anonymous` and `authenticated` are each an int status to return or an
-    exception instance to raise.
-    """
-    calls = []
-
-    def handler(req, timeout=None):
-        has_auth = bool(req.get_header("Authorization"))
-        calls.append("auth" if has_auth else "anon")
-        outcome = authenticated if has_auth else anonymous
-        if isinstance(outcome, BaseException):
-            raise outcome
-        return _Resp(outcome)
-
-    handler.calls = calls
-    return handler
-
-
-def _http_error(code):
-    return urllib.error.HTTPError("http://10.0.0.5/", code, "", {}, None)
-
-
-def test_a_server_with_no_authentication_yields_no_credential():
-    """
-    The defect, stated as a test.
-
-    200 to an anonymous request means there is no password on this resource, so
-    there is no password to have recovered.
-    """
-    handler = _responder(anonymous=200, authenticated=200)
-    cred = _with_urlopen(handler, lambda: _http_scanner()._try_http_creds("10.0.0.5", 80))
-    assert cred is None, "an unauthenticated server was reported as having default creds"
-
-
-def test_an_unauthenticated_server_is_never_even_offered_a_password():
-    """
-    No credential is attempted at all once the baseline comes back open.
-
-    This matters beyond the false finding: these are real login attempts against
-    a third party's host, and eight of them per service.
-    """
-    handler = _responder(anonymous=200, authenticated=200)
-    _with_urlopen(handler, lambda: _http_scanner()._try_http_creds("10.0.0.5", 80))
-    assert handler.calls == ["anon"], f"expected one anonymous probe, got {handler.calls}"
-
-
-def test_a_challenged_server_that_accepts_the_password_is_a_finding():
-    """The true positive still has to be reported, or the fix is just a mute.
-
-    Only the factory pair is accepted: a server that lets every Authorization
-    header through is not checking passwords, and the random account the check
-    tries first is how it tells the two apart.
-    """
-    import base64
-    factory = "Basic " + base64.b64encode(b"admin:admin").decode()
-    refusing = _responder(anonymous=_http_error(401), authenticated=_http_error(401))
-
-    def handler(req, timeout=None):
-        if req.get_header("Authorization") == factory:
-            return _Resp(200)
-        return refusing(req, timeout)
-
-    cred = _with_urlopen(handler, lambda: _http_scanner()._try_http_creds("10.0.0.5", 80))
-    assert cred == {"username": "admin", "password": "admin"}
-
-
-def test_a_challenged_server_that_rejects_every_password_is_not_a_finding():
-    handler = _responder(anonymous=_http_error(401), authenticated=_http_error(401))
-    cred = _with_urlopen(handler, lambda: _http_scanner()._try_http_creds("10.0.0.5", 80))
-    assert cred is None
-
-
-def test_a_403_is_not_a_basic_auth_challenge():
-    """
-    403 is a refusal Basic auth does not answer.
-
-    A server that returns it to an anonymous request is not guarding the
-    resource with a password, so there is nothing here to demonstrate.
-    """
-    handler = _responder(anonymous=_http_error(403), authenticated=200)
-    cred = _with_urlopen(handler, lambda: _http_scanner()._try_http_creds("10.0.0.5", 80))
-    assert cred is None
-
-
-def test_a_redirect_is_not_a_challenge():
-    handler = _responder(anonymous=302, authenticated=200)
-    cred = _with_urlopen(handler, lambda: _http_scanner()._try_http_creds("10.0.0.5", 80))
-    assert cred is None
-
-
-def test_a_server_error_is_not_a_challenge():
-    handler = _responder(anonymous=_http_error(500), authenticated=200)
-    cred = _with_urlopen(handler, lambda: _http_scanner()._try_http_creds("10.0.0.5", 80))
-    assert cred is None
-
-
-def test_an_unreachable_port_yields_no_credential():
-    def handler(req, timeout=None):
-        raise OSError("connection refused")
-
-    cred = _with_urlopen(handler, lambda: _http_scanner()._try_http_creds("10.0.0.5", 80))
-    assert cred is None
-
-
-# ── 2. SMBv1 signing bits ───────────────────────────────────────────────────
+# ── SMBv1 signing bits ───────────────────────────────────────────────────
 
 class _FakeSmbSocket:
     """A socket that replays one SMB_COM_NEGOTIATE response."""

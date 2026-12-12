@@ -154,9 +154,11 @@ def test_the_stamp_survives_the_ipc_channel():
 
 def test_the_stamp_names_the_key_dependency_versions():
     # A report's provenance names the software that produced it, and scapy's
-    # parsing or paramiko's handshake are part of that software.
+    # parsing is part of that software. paramiko left with the default
+    # credential check (v2.0.7), so it is no longer named.
     deps = build_stamp.describe()["dependencies"]
-    assert {"scapy", "pywifi", "paramiko"} <= set(deps), deps
+    assert {"scapy", "pywifi"} <= set(deps), deps
+    assert "paramiko" not in deps, deps
 
 
 def test_describing_the_build_never_raises():
