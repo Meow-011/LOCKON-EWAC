@@ -622,13 +622,17 @@ test("the archive's HIGH RISK tile counts what the rule set rates HIGH, not its 
   // too, or it would count this one as HIGH while the report does not.
   await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:05', wps_measured: true, wps_enabled: true, wps_locked: false, wps_version: '2.0' }),
     13.7, 100.5);
+  // Rule set 8: WPA2 with TKIP only is scored as WPA1 (HIGH), which the tile
+  // can see only if it reads the cipher.
+  await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:06', encryption: 'WPA2', cipher: 'TKIP', auth_type: 'WPA2-Personal' }),
+    13.7, 100.5);
 
   const [m] = await getMissions();
   const replay = await getMissionData(id);
-  assert.equal(m.total_aps, 5);
+  assert.equal(m.total_aps, 6);
   assert.equal(m.high_risk_aps, replay.aps.filter(a => isHighRiskAp(a)).length,
     'the tile and the rule set disagree');
-  assert.equal(m.high_risk_aps, 3, 'open, likely rogue and unlocked WPS 1.0 are each HIGH or worse; WPS 2.0 is not');
+  assert.equal(m.high_risk_aps, 4, 'open, likely rogue, unlocked WPS 1.0 and TKIP-only WPA2 are each HIGH or worse; WPS 2.0 is not');
 });
 
 // ── Deleting a mission ──────────────────────────────────────────────────────
