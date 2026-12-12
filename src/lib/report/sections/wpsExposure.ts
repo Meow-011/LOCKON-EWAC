@@ -9,7 +9,7 @@
 import autoTable from 'jspdf-autotable';
 import { apsOf, ascii, dedupeApsByBssid, isWirelessReport, markPositionCell, positionCell, surveyKindsOf } from '../archive';
 import { wpsLabel, wpsMeasured } from '../../apRisk';
-import { type Severity } from '../../riskEngine';
+import { type Severity, wpsVersion2OrLater } from '../../riskEngine';
 import { SEVERITY_RGB } from '../../severityStyle';
 import { TABLE_MARGIN } from '../geometry';
 import { PAGE_BOTTOM } from '../layout';
@@ -70,9 +70,10 @@ export function renderWpsExposure(layout: PdfLayout, data: ReportData): void {
           [240, 253, 244], [16, 185, 129], [13, 148, 136]
         );
       } else {
-        const unlocked = wpsEntries.filter(e => !e.ap.wps_locked).length;
+        const unlocked = wpsEntries.filter(e => !e.ap.wps_locked);
+        const v2 = unlocked.filter(e => wpsVersion2OrLater(e.ap.wps_version)).length;
         wpsY = paragraph(
-          ascii(`${wpsEntries.length} access point(s) advertise WPS; ${unlocked} of them without any lockout. A rate-limited access point is still exposed, because lockout behaviour varies between firmware versions and is often cleared by a reboot.`),
+          ascii(`${wpsEntries.length} access point(s) advertise WPS; ${unlocked.length} of them were not locked when heard (${v2} WPS 2.0 or later, MEDIUM; ${unlocked.length - v2} WPS 1.0 or no stated version, HIGH). WPS 2.0 requires a PIN lockout and 1.0 does not, but implementations vary, and the beacon does not show whether the PIN method is enabled. A rate-limited access point is still exposed, because lockout behaviour varies between firmware versions and is often cleared by a reboot.`),
           wpsY, { size: 9.5, bold: true, color: [0, 0, 0] }
         );
         wpsY += 3;

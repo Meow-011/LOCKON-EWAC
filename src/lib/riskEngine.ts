@@ -190,8 +190,29 @@ export const METHODOLOGY_ID = 'lockon-risk';
  *         anyone in range can join. It was "not assessed" or counted as WPA2.
  *
  *     Every other mode keeps its rule key, so its fingerprint does not change.
+ *  9. WPS is scored by the version the beacon advertises. Since v2.0.7 WPS is
+ *     read from every beacon, and a real 64-minute drive found 118 access
+ *     points advertising it, 115 of them not locked. Every one of those was
+ *     HIGH under a rationale saying the PIN was "effectively recoverable", and
+ *     they were 115 of that report's 163 CRITICAL and HIGH findings. The beacon
+ *     does not support that: AP Setup Locked says only whether the access point
+ *     is locked at the moment it was heard, not that it has no lockout, and it
+ *     does not show whether the PIN method is enabled at all.
+ *
+ *       - WPS 2.0 or later, not locked: 55, MEDIUM, CONFIRMED (WPS being
+ *         advertised is what is confirmed). Wi-Fi Simple Configuration 2.0
+ *         makes a PIN brute-force lockout mandatory; firmware varies and some
+ *         chipsets are open to offline PIN recovery, which the rationale says.
+ *       - WPS 1.0, or no version (an archive from before the beacon parser
+ *         read the WFA Version2 subelement), not locked: 75, HIGH as before,
+ *         with a rationale that claims no more than the beacon shows.
+ *       - Locked: 35, LOW, unchanged.
+ *
+ *     The fingerprint is still `AP|<bssid>|wps`, so a retest matches a finding
+ *     recorded under an earlier version and reports its severity change rather
+ *     than a new finding.
  */
-export const METHODOLOGY_VERSION = 8;
+export const METHODOLOGY_VERSION = 9;
 
 /** Score -> level. Printed in the report so a severity label can be checked. */
 export const SEVERITY_BANDS: { min: number; level: Severity }[] = [
@@ -397,6 +418,12 @@ export interface ApInput {
   band?: string;
   wps_enabled?: boolean;
   wps_locked?: boolean;
+  /**
+   * The WPS version the beacon advertises, e.g. "2.0". The beacon parser
+   * reports "1.0" when there is no WFA Version2 subelement; absent means an
+   * archive written before the version was read. See `wpsVersion2OrLater`.
+   */
+  wps_version?: string | null;
   is_evil_twin?: boolean;
   /** From the engine's rogue-AP scoring: CLEAR | SUSPECTED | LIKELY | CONFIRMED */
   rogue_verdict?: string;
@@ -450,6 +477,49 @@ function exposureEvidence(stations?: number): string {
     + ' in use rather than a latent misconfiguration.';
 }
 
+/**
+ * Whether an advertised WPS version is 2.0 or later.
+ *
+ * The beacon parser states the version from the WFA Version2 subelement and
+ * falls back to the frozen 0x104A attribute, which reads "1.0", when there is
+ * none. Absent or unreadable is treated as 1.0: nothing shows the access point
+ * implements the 2.0 lockout requirement.
+ */
+export function wpsVersion2OrLater(version?: string | null): boolean {
+  const v = wpsVersionText(version);
+  return v !== null && Number(v.split('.')[0]) >= 2;
+}
+
+/** The advertised version as "major.minor", or null when absent or unreadable. */
+function wpsVersionText(version?: string | null): string | null {
+  const m = /^\s*(\d+)(?:\.(\d+))?\s*$/.exec(String(version ?? ''));
+  return m ? `${Number(m[1])}.${Number(m[2] ?? 0)}` : null;
+}
+
+/**
+ * WPS scoring, by what the beacon shows (rule set 9).
+ *
+ * The beacon says that WPS is advertised, which version, and whether the AP
+ * Setup Locked attribute was set at the moment it was heard. It does not say
+ * whether the access point has a lockout it has not yet triggered, nor whether
+ * the PIN method is enabled or only the push button. Each rationale says which
+ * of those it rests on.
+ */
+const WPS_RULES = {
+  enabled_unlocked_v2: {
+    score: 55,
+    rationale: 'The access point advertises WPS 2.0 or later and was not locked when heard. Wi-Fi Simple Configuration 2.0 requires an access point to lock out repeated PIN failures, which slows an online PIN brute force, but firmware implementations vary and some chipsets are open to offline PIN recovery (Pixie Dust), which yields the passphrase however strong it is. Whether the PIN method is enabled, rather than only the push button, cannot be seen from the beacon.',
+  },
+  enabled_unlocked_v1_or_unstated: {
+    score: 75,
+    rationale: 'The access point advertises WPS 1.0 (or states no later version) and was not locked when heard. WPS 1.0 has no mandated PIN lockout, so a brute force of the 8-digit PIN, which is checked in two halves, is likely to succeed unless the vendor added one, and recovering the PIN yields the passphrase however strong it is. Whether the PIN method is enabled, rather than only the push button, cannot be seen from the beacon.',
+  },
+  enabled_locked: {
+    score: 35,
+    rationale: 'WPS is enabled but the AP is rate-limiting PIN attempts. The attack surface remains present and lockout behaviour varies between firmware versions.',
+  },
+} as const;
+
 export function assessAccessPoint(ap: ApInput): Finding[] {
   const findings: Finding[] = [];
   const simulated = !!(ap.simulated || ap.is_simulated);
@@ -501,21 +571,25 @@ export function assessAccessPoint(ap: ApInput): Finding[] {
     });
   }
 
-  // 2. WPS — an unlocked WPS PIN undermines an otherwise sound WPA2 setup, which
-  //    is exactly why a binary encryption-only verdict was not enough.
+  // 2. WPS — a recoverable WPS PIN undermines an otherwise sound WPA2 setup,
+  //    which is exactly why a binary encryption-only verdict was not enough.
+  //    Scored by version since rule set 9: see `WPS_RULES`.
   if (ap.wps_enabled) {
     const locked = !!ap.wps_locked;
-    const score = locked ? 35 : 75;
+    const rule = locked ? WPS_RULES.enabled_locked
+      : wpsVersion2OrLater(ap.wps_version) ? WPS_RULES.enabled_unlocked_v2
+        : WPS_RULES.enabled_unlocked_v1_or_unstated;
+    // The version in the title, so a reader can tell the rows apart.
+    const version = wpsVersionText(ap.wps_version);
+    const what = version ? `WPS ${version}` : 'WPS (version not stated)';
     findings.push({
       subject_type: 'AP', subject_id: ap.bssid,
       category: 'wps',
-      title: `WPS enabled${locked ? ' (rate-limited)' : ''} — ${label}`,
-      risk_score: score,
-      severity: scoreToSeverity(score),
+      title: `${what} ${locked ? 'enabled (rate-limited)' : 'advertised, not locked'} — ${label}`,
+      risk_score: rule.score,
+      severity: scoreToSeverity(rule.score),
       confidence: 'CONFIRMED',
-      rationale: locked
-        ? 'WPS is enabled but the AP is rate-limiting PIN attempts. The attack surface remains present and lockout behaviour varies between firmware versions.'
-        : 'WPS is enabled without lockout. The 8-digit PIN is effectively recoverable, which yields the WPA passphrase regardless of how strong that passphrase is.',
+      rationale: rule.rationale,
       methodology: methodologyTag('wps'),
       remediation: 'Disable WPS on the access point. It provides no benefit that offsets this exposure.',
       fingerprint: fingerprint('AP', ap.bssid, 'wps'),
@@ -1609,7 +1683,7 @@ export function describeMethodology() {
       encryption: Object.fromEntries(
         Object.entries(ENCRYPTION_RULES).map(([k, v]) => [k, { score: v.score, level: scoreToSeverity(v.score) }])
       ),
-      wps: { enabled_unlocked: 75, enabled_locked: 35 },
+      wps: Object.fromEntries(Object.entries(WPS_RULES).map(([k, v]) => [k, v.score])) as Record<keyof typeof WPS_RULES, number>,
       rogue_ap: { CONFIRMED: 90, LIKELY: 75, SUSPECTED: 45 },
       exposed_service: Object.fromEntries(
         Object.entries(EXPOSED_SERVICE_RULES).map(([k, v]) => [k, { name: v.name, score: v.score }])

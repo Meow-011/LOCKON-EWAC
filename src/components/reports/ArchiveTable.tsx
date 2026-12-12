@@ -5,6 +5,7 @@ import { finiteNumber } from '../../lib/numbers';
 import { severityClasses } from '../../lib/severityStyle';
 import { signalTextClass } from '../../lib/signalStyle';
 import { defaultCredsOf } from '../../lib/apRisk';
+import { wpsVersion2OrLater } from '../../lib/riskEngine';
 import {
   AMBIGUOUS_FLAG, apMirror, formatCoord, formatErrorRadius, formatLocationConfidence, formatMetres,
   isMirrorAmbiguous, isWirelessReport, locationMethodLabel, locationMethodNote, locationNotesOf,
@@ -143,12 +144,15 @@ export function ArchiveTable({ selectedReport, tableData, sortConfig, handleSort
                       <span
                         title={ap.wps_locked
                           ? 'WPS is advertised but the access point is rate-limiting PIN attempts. Lockout behaviour varies between firmware versions.'
-                          : 'WPS is advertised without lockout. The PIN is effectively recoverable, which yields the passphrase however strong it is.'}
+                          : 'WPS is advertised and the access point was not locked when heard. WPS 2.0 requires a PIN lockout and WPS 1.0 does not; whether the PIN method is enabled cannot be seen from the beacon.'}
                         className={`px-1.5 py-0.5 rounded text-[9px] font-tactical border ${ap.wps_locked
                           ? 'bg-amber-400/10 text-amber-300 border-amber-400/40'
-                          : 'bg-risk-critical/15 text-risk-critical border-risk-critical/40'}`}
+                          // Coloured as rule set 9 scores it: unlocked 2.0 is MEDIUM, 1.0 HIGH.
+                          : wpsVersion2OrLater(ap.wps_version)
+                            ? 'bg-risk-medium/15 text-risk-medium border-risk-medium/40'
+                            : 'bg-risk-critical/15 text-risk-critical border-risk-critical/40'}`}
                       >
-                        {ap.wps_locked ? 'LOCKED' : 'OPEN PIN'}
+                        {ap.wps_locked ? 'LOCKED' : wpsVersion2OrLater(ap.wps_version) ? 'UNLOCKED 2.0' : 'UNLOCKED'}
                       </span>
                     ) : (
                       <span

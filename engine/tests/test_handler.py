@@ -1220,6 +1220,183 @@ def test_before_any_sweep_the_adapters_are_read_without_side_effects():
     assert h.lan.narrowed_subnets == {"10.20.0.0/22": "10.20.0.0/16"}
 
 
+# -- The engine log says when and why a survey stopped ------------------------
+#
+# A real drive lost GPS and Wi-Fi recording at the same second, 36 minutes
+# before END MISSION, and nothing showed whether the operator had pressed PAUSE
+# (`stop_scan`) or the Wi-Fi loop had died on an exception. Both now write to
+# the engine log ('ewac.ipc'), which is the file read back after a drive.
+
+class _LogCapture:
+    """Records what reaches the 'ewac.ipc' logger, INFO and above."""
+
+    def __init__(self):
+        import logging
+        self.records = []
+        outer = self
+
+        class _Handler(logging.Handler):
+            def emit(self, record):
+                outer.records.append(record)
+
+        self._log = logging.getLogger("ewac.ipc")
+        self._handler = _Handler(level=logging.INFO)
+
+    def __enter__(self):
+        import logging
+        self._level = self._log.level
+        self._log.addHandler(self._handler)
+        self._log.setLevel(logging.INFO)
+        return self
+
+    def __exit__(self, *exc):
+        self._log.removeHandler(self._handler)
+        self._log.setLevel(self._level)
+        return False
+
+    def at(self, levelno):
+        return [r for r in self.records if r.levelno == levelno]
+
+
+class _SurveyWifi:
+    """The scanner calls a survey stop and abort reach, with two APs heard."""
+
+    def __init__(self, results=None, errors=None):
+        self.results = results or []
+        self.errors = list(errors or [])
+        self.last_error = None
+
+    def stop(self):
+        pass
+
+    def get_discovered_aps(self):
+        return {"AA:BB:CC:00:00:01": {"ssid": "LOGGED-NOWHERE"},
+                "AA:BB:CC:00:00:02": {"ssid": "LOGGED-NOWHERE"}}
+
+    def has_interface(self):
+        return True
+
+    def trigger_scan(self):
+        pass
+
+    def get_results(self):
+        self.last_error = self.errors.pop(0) if self.errors else None
+        return self.results
+
+
+def test_a_survey_start_is_written_to_the_engine_log():
+    import logging
+    import threading
+    h = make_handler()
+    h.gps = Recorder()
+    h.gps.start = lambda **k: (True, "ok")
+    h._handle_get_net_context = lambda data: None
+    h._fixes = None
+    h.wifi = Recorder()
+    saved = threading.Thread.start
+    threading.Thread.start = lambda self: None   # no loops for this test
+    try:
+        with _LogCapture() as log:
+            h._handle_start_scan({"mission_id": "m-start", "interface_name": "Wi-Fi 2"})
+    finally:
+        threading.Thread.start = saved
+        h.scanning = False
+    lines = [r.getMessage() for r in log.at(logging.INFO) if "Survey started" in r.getMessage()]
+    assert len(lines) == 1, [r.getMessage() for r in log.records]
+    assert "m-start" in lines[0] and "hardware" in lines[0] and "Wi-Fi 2" in lines[0], lines[0]
+
+
+def test_stop_scan_writes_a_stop_line_with_the_mission_and_total():
+    import logging
+    h = make_handler()
+    h.wifi = _SurveyWifi()
+    h.wifi_thread, h.gps_thread = None, None
+    h.scanning = True
+    h._survey_mission_id = "m-stop"
+    with _LogCapture() as log:
+        h._handle_stop_scan({})
+    lines = [r.getMessage() for r in log.at(logging.INFO)]
+    stop = [m for m in lines if "stop_scan" in m]
+    assert len(stop) == 1, lines
+    assert "m-stop" in stop[0] and "2 access points" in stop[0], stop[0]
+    # No network names or addresses in the log.
+    joined = " ".join(r.getMessage() for r in log.records)
+    assert "LOGGED-NOWHERE" not in joined and "AA:BB:CC" not in joined, joined
+
+
+def test_a_wifi_loop_that_dies_is_logged_with_its_traceback():
+    import logging
+    h = make_handler()
+    h.wifi = _SurveyWifi()
+    h.scanning = True
+    h._scan_run = 1
+    h._survey_mission_id = "m-abort"
+
+    def boom(run, stop):
+        raise RuntimeError("driver went away")
+
+    h._wifi_loop_inner = boom
+    with _LogCapture() as log:
+        h._wifi_loop(1, None)
+    errors = log.at(logging.ERROR)
+    assert len(errors) == 1, [r.getMessage() for r in log.records]
+    record = errors[0]
+    assert "m-abort" in record.getMessage() and "2 access points" in record.getMessage()
+    assert record.exc_info and record.exc_info[0] is RuntimeError, record.exc_info
+    text = logging.Formatter().format(record)
+    assert "Traceback" in text and "driver went away" in text and "boom" in text, text
+    # The UI hears the same stop it always did.
+    assert events(h, "scan_stopped") == [{"total_aps": 2, "aborted": True}]
+    assert h.scanning is False
+
+
+def test_a_gps_loop_that_dies_is_logged_with_its_traceback():
+    import logging
+    h = make_handler()
+    h.scanning = True
+    h._scan_run = 1
+    h._survey_mission_id = "m-gps"
+
+    def boom(run, stop):
+        raise ValueError("serial buffer garbage")
+
+    h._gps_loop_inner = boom
+    with _LogCapture() as log:
+        h._gps_loop(1, None)
+    errors = log.at(logging.ERROR)
+    assert len(errors) == 1, [r.getMessage() for r in log.records]
+    assert "m-gps" in errors[0].getMessage()
+    assert "Traceback" in logging.Formatter().format(errors[0])
+    assert events(h, "gps_error"), h.emitted
+
+
+def test_a_radio_that_returns_nothing_is_a_warning_once_per_transition():
+    import logging
+    h = make_handler()
+    # Three cycles with the driver fault, then one that reads again.
+    h.wifi = _SurveyWifi(errors=["WlanGetNetworkBssList failed"] * 3 + [None])
+    h.gps = Recorder()
+    h.gps.get_position = lambda: None
+    h._fixes = None
+    h.scanning = True
+    h.scan_interval = 0.5
+    cycles = []
+
+    def wait(stop, seconds):
+        cycles.append(seconds)
+        if len(cycles) >= 8:   # a scan wait and an interval wait per cycle
+            h.scanning = False
+
+    h._run_wait = wait
+    with _LogCapture() as log:
+        h._wifi_cycles(None, None, None)
+    warnings = [r.getMessage() for r in log.at(logging.WARNING)]
+    assert len(warnings) == 1 and "WlanGetNetworkBssList failed" in warnings[0], warnings
+    recovered = [r.getMessage() for r in log.at(logging.INFO) if "again" in r.getMessage()]
+    assert len(recovered) == 1, [r.getMessage() for r in log.records]
+    assert len(events(h, "scan_error")) == 2
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

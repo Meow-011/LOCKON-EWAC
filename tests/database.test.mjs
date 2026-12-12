@@ -618,13 +618,17 @@ test("the archive's HIGH RISK tile counts what the rule set rates HIGH, not its 
   await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:03', wps_measured: true, wps_enabled: true, wps_locked: false }),
     13.7, 100.5);
   await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:04' }), 13.7, 100.5);
+  // Rule set 9: unlocked WPS 2.0 is MEDIUM, so the tile has to read the version
+  // too, or it would count this one as HIGH while the report does not.
+  await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:05', wps_measured: true, wps_enabled: true, wps_locked: false, wps_version: '2.0' }),
+    13.7, 100.5);
 
   const [m] = await getMissions();
   const replay = await getMissionData(id);
-  assert.equal(m.total_aps, 4);
+  assert.equal(m.total_aps, 5);
   assert.equal(m.high_risk_aps, replay.aps.filter(a => isHighRiskAp(a)).length,
     'the tile and the rule set disagree');
-  assert.equal(m.high_risk_aps, 3, 'open, likely rogue and unlocked WPS are each HIGH or worse');
+  assert.equal(m.high_risk_aps, 3, 'open, likely rogue and unlocked WPS 1.0 are each HIGH or worse; WPS 2.0 is not');
 });
 
 // ── Deleting a mission ──────────────────────────────────────────────────────

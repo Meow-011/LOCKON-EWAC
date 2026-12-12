@@ -349,7 +349,7 @@ export async function getMissions(): Promise<Mission[]> {
            COALESCE(p.ssid, a.ssid)                   AS ssid,
            COALESCE(p.encryption, a.encryption)       AS encryption,
            a.vendor, a.channel, a.band,
-           a.wps_enabled, a.wps_locked, a.wps_scanned_at,
+           a.wps_enabled, a.wps_locked, a.wps_version, a.wps_scanned_at,
            COALESCE(p.is_evil_twin, a.is_evil_twin)   AS is_evil_twin,
            CASE WHEN p.bssid IS NOT NULL THEN p.rogue_verdict ELSE a.rogue_verdict END AS rogue_verdict,
            CASE WHEN p.bssid IS NOT NULL THEN p.rogue_score ELSE a.rogue_score END     AS rogue_score,

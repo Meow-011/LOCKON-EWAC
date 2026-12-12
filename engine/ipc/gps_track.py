@@ -5,10 +5,13 @@ speed against the last good fix, and when to stop trusting that reference.
 Part of `IPCHandler` (`ipc/handler.py`), split out by subject: the dispatch
 table there routes to these methods by name.
 """
+import logging
 import math
 import time
 from collections import deque
 from datetime import datetime
+
+logger = logging.getLogger('ewac.ipc')
 
 
 class GpsTrackMixin:
@@ -19,6 +22,10 @@ class GpsTrackMixin:
             self._gps_loop_inner(run, stop)
         except Exception as e:
             if self._run_live(run):
+                # Wi-Fi scanning carries on without positions, so this is the
+                # only trace of why the track ended.
+                logger.exception("GPS loop stopped on an exception (mission %s)",
+                                 getattr(self, "_survey_mission_id", None))
                 self.emit("gps_error", {"message": f"GPS loop stopped: {e}"})
 
     def _gps_loop_inner(self, run=None, stop=None):
