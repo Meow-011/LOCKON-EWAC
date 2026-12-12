@@ -44,9 +44,10 @@ CVE_MATRIX = {
         "8.2": [
             {"cve": "CVE-2020-15778", "severity": "MEDIUM", "description": "SCP command injection vulnerability (requires valid credentials)."}
         ],
-        "9.1": [
-            {"cve": "CVE-2023-38408", "severity": "HIGH", "description": "Remote code execution via ssh-agent forwarding with PKCS#11 providers."}
-        ],
+        # CVE-2023-38408 (ssh-agent PKCS#11) was keyed to 9.1 here. It is a flaw
+        # in the *client's* ssh-agent, exploited by a server the user forwards
+        # their agent to; the sshd banner of the host being audited says nothing
+        # about it, so it was a HIGH finding against the wrong machine.
     },
     "vsftpd": {
         "2.3.4": [
@@ -95,8 +96,9 @@ CVE_MATRIX = {
         "8.5.19": [
             {"cve": "CVE-2017-12617", "severity": "CRITICAL", "description": "Apache Tomcat Remote Code Execution via PUT method (JSP upload)."}
         ],
+        # Windows only: matched only when the banner shows a Windows build.
         "9.0.0": [
-            {"cve": "CVE-2019-0232", "severity": "CRITICAL", "description": "Apache Tomcat CGI Servlet Remote Code Execution (Windows only)."}
+            {"cve": "CVE-2019-0232", "severity": "CRITICAL", "platform": "windows", "description": "Apache Tomcat CGI Servlet Remote Code Execution (Windows only)."}
         ],
     },
     "elasticsearch": {
@@ -421,6 +423,39 @@ def _below_affected_range(ver, entry):
     return a <= b if entry.get("affected_from_excluded") else a < b
 
 
+#: Products that name full releases with two components: OpenSSH 3.6 is a
+#: release of its own (3.6.1 followed it), Dropbear is year.number, IIS is
+#: major.minor. For them a two-part version is exact, not a line.
+_COMPLETE_AT_TWO = frozenset({"openssh", "dropbear", "microsoft-iis", "iis", "jenkins"})
+
+
+def _too_coarse_for(ver, bound, product=None):
+    """True when `ver` is too coarse to say which side of `bound` it falls on.
+
+    A banner often names only a line: "Apache/2.4", "Samba 4.6", "MySQL 5.5".
+    Against a bound inside that line -- fixed in 2.4.52, affected from 4.6.0 --
+    such a version could be either side, and the comparison used to pad it with
+    zeros, which reads "2.4" as 2.4.0 and so always as the oldest release of the
+    line. Every advisory ever fixed within the line was then asserted, at the
+    CVE's own severity: "Apache/2.4" drew every 2.4 CVE as if the version were
+    known. The matcher errs toward missing, so a version that cannot be placed
+    is not a match.
+
+    Coarse means fewer dotted components than the bound *and* equal to the
+    bound cut to the same width. "2.3" against 2.4.52 is not coarse: it is below
+    the bound whatever its patch level.
+    """
+    if not bound:
+        return False
+    ver_parts = str(_base_release(ver)).split(".")
+    if product in _COMPLETE_AT_TWO and len(ver_parts) >= 2:
+        return False
+    bound_parts = str(bound).split(".")
+    if len(ver_parts) >= len(bound_parts):
+        return False
+    return _version_tuple(".".join(ver_parts)) == _version_tuple(".".join(bound_parts[:len(ver_parts)]))
+
+
 def _base_release(ver):
     """`ver` without an OpenSSH portable suffix: "8.9p1" -> "8.9". Else unchanged.
 
@@ -499,6 +534,50 @@ def _qualify_distro_build(cve_entry, packager, service_name, service_version):
     # A seed entry that is already an inference keeps its own reason too.
     prior = cve_entry.get("basis")
     cve_entry["basis"] = f"{prior} {backport}" if prior else backport
+
+
+# ── Advisories a server banner cannot speak to ───────────────────────────────
+#
+# Two kinds of advisory are filed under a product and still say nothing about
+# the service a sweep found:
+#
+#   * client-side flaws. OpenSSH is the product for both sshd and the ssh,
+#     scp and ssh-agent clients, and NVD files them all under one CPE. A flaw in
+#     the client is exploited by a malicious *server* against a user, so an sshd
+#     banner on the audited host is no evidence of it -- yet it matched on the
+#     version alone and was reported against that host;
+#   * platform-bound flaws ("on Windows", "Windows only"). They exist only when
+#     the product runs on that platform, which a banner usually does not say.
+#
+# Both are dropped rather than downgraded: the matcher errs toward missing, and
+# `coverage_note` already says absence is not evidence.
+
+#: Per product, description text that marks a client-side flaw. Narrow on
+#: purpose: only wording NVD uses for the client binaries themselves.
+_CLIENT_SIDE = {
+    "openssh": re.compile(
+        r"\bssh-agent\b|\bssh-add\b|\bssh-keygen\b|\bssh-keyscan\b|\bclient[- ]side\b"
+        r"|\bthe client in\b|\bin the client\b|\bscp client\b|\bOpenSSH client\b"
+        r"|\bIn ssh in OpenSSH\b|\bssh\(1\)", re.I),
+}
+
+_WINDOWS_ONLY = re.compile(
+    r"\bWindows only\b|\bonly on (?:Microsoft )?Windows\b|\bwhen running on (?:Microsoft )?Windows\b"
+    r"|\bon (?:Microsoft )?Windows\b(?!,? (?:and|or|as well as|\/) )(?!\/)", re.I)
+
+_WINDOWS_BANNER = re.compile(r"win32|win64|windows|microsoft", re.I)
+
+
+def _not_server_evidence(known_svc, entry, banner):
+    """True when this advisory cannot be read off the banner of the audited host."""
+    text = entry.get("description") or ""
+    client = _CLIENT_SIDE.get(known_svc)
+    if client is not None and client.search(text):
+        return True
+    windows_only = entry.get("platform") == "windows" or bool(_WINDOWS_ONLY.search(text))
+    if windows_only and not _WINDOWS_BANNER.search(banner or ""):
+        return True
+    return False
 
 
 def _service_keys(matrix, svc):
@@ -608,12 +687,20 @@ def lookup_cves(service_name, service_version, banner=None):
                 # "errs toward missing" stance this module declares.
                 if entry.get("exact_version") and kind != "exact":
                     continue
+                # A version that names only the line cannot be placed against a
+                # bound inside it ("Samba 4.6" against fixed in 4.6.4).
+                if (_too_coarse_for(ver, entry.get("fixed_in"), known_svc)
+                        or _too_coarse_for(ver, entry.get("affected_from"), known_svc)):
+                    continue
                 # A version at or past the fixing release is not vulnerable, even
                 # though it falls inside the keyed line.
                 if _is_fixed(ver, entry.get("fixed_in")):
                     continue
                 # Nor is one older than the range's first affected release.
                 if _below_affected_range(ver, entry):
+                    continue
+                # Nor a client-side or platform-bound flaw the banner cannot show.
+                if _not_server_evidence(known_svc, entry, banner):
                     continue
                 matched.append((entry, kind))
 
@@ -693,6 +780,9 @@ OS_INFERRED_CVES = {
             "description": "EternalBlue: remote code execution in SMBv1. Inferred from the Windows version the SMB service reported, not from a patch level.",
             "risk": "Unauthenticated remote code execution as SYSTEM, and the basis of several self-propagating worms.",
             "max_nt_version": (6, 1),
+            # EternalBlue is a flaw in the SMBv1 server. A host the sweep measured
+            # refusing SMBv1 cannot be reached by it, patched or not.
+            "requires_smbv1": True,
             "basis": "SMB does not publish a patch level, so this is inferred from the Windows version in the host's NTLM challenge and an open port 445. A host patched against MS17-010 is not affected, and this check cannot tell the difference.",
         },
     ],
@@ -715,7 +805,7 @@ def _nt_version(os_version):
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
-def infer_os_cves(os_version, port):
+def infer_os_cves(os_version, port, smbv1_enabled=None):
     """
     Advisories suggested by a host's Windows NT version and this open port.
 
@@ -737,8 +827,14 @@ def infer_os_cves(os_version, port):
     for entry in OS_INFERRED_CVES.get(port, []):
         if nt > entry["max_nt_version"]:
             continue
+        # Measured refusing SMBv1: the protocol the flaw lives in is not there.
+        # Only a measured False counts; None (could not be asked) changes nothing.
+        if entry.get("requires_smbv1") and smbv1_enabled is False:
+            continue
         hit = copy.deepcopy(entry)
         hit.pop("max_nt_version", None)
+        if hit.pop("requires_smbv1", None) and smbv1_enabled is True:
+            hit["basis"] += " The host did accept an SMBv1 negotiate during this sweep, which is the protocol the flaw needs."
         hit["inferred"] = True
         release = _NT_RELEASES.get(nt)
         hit["inferred_from"] = (f"{os_version.strip()} ({release}), reported by the SMB service"
@@ -747,12 +843,27 @@ def infer_os_cves(os_version, port):
     return out
 
 
-def annotate_host_inferences(host, smb_os_version=None):
+def smbv1_bears_on(os_version):
+    """True when this NT version would raise an advisory that needs SMBv1.
+
+    The sweep asks a host whether it accepts SMBv1 only then, so a modern
+    Windows host -- where nothing depends on the answer -- costs no extra probe.
+    """
+    nt = _nt_version(os_version)
+    if nt is None:
+        return False
+    return any(e.get("requires_smbv1") and nt <= e["max_nt_version"]
+               for entries in OS_INFERRED_CVES.values() for e in entries)
+
+
+def annotate_host_inferences(host, smb_os_version=None, smbv1_enabled=None):
     """
     Add version-inferred advisories to a finished host record, in place.
 
     `smb_os_version` is the NT version the host's SMB service reported, when the
-    sweep read one. Without it nothing is added.
+    sweep read one. Without it nothing is added. `smbv1_enabled` is the sweep's
+    own SMBv1 measurement (True, False, or None when it could not be asked); a
+    measured False drops EternalBlue, which needs SMBv1.
 
     An advisory the banner matcher already produced is never duplicated: a real
     version match is the stronger statement and it keeps its entry.
@@ -760,7 +871,7 @@ def annotate_host_inferences(host, smb_os_version=None):
     for port_entry in host.get("open_ports") or []:
         if port_entry.get("protocol") == "UDP":
             continue
-        inferred = infer_os_cves(smb_os_version, port_entry.get("port"))
+        inferred = infer_os_cves(smb_os_version, port_entry.get("port"), smbv1_enabled)
         if not inferred:
             continue
         existing = port_entry.get("cves") or []
