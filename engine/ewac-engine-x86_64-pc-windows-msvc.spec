@@ -111,7 +111,7 @@ a = Analysis(
     datas=_METADATA,
     hiddenimports=[
         'comtypes', 'pywifi',
-        'scanner.ssl_check', 'scanner.wps_detect',
+        'scanner.ssl_check',
         'scanner.web_exposure',
         # Top-level engine modules imported lazily inside functions, the
         # pattern PyInstaller's analysis can miss.

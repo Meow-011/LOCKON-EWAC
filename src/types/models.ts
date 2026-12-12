@@ -53,14 +53,15 @@ export interface AccessPoint {
    *
    * `wps_enabled` is stored as `INTEGER NOT NULL DEFAULT 0`, so a false there is
    * the column default for every access point ever inserted and means nothing on
-   * its own. Only when `wps_scanned_at` is set has a `scan_wps` run parsed this
-   * access point's beacon, and only then is `wps_enabled` an observation —
-   * including when it is false. Absent means no WPS scan has ever covered it.
+   * its own. Only when `wps_scanned_at` is set was this access point's beacon
+   * read for WPS (every WLAN API scan from v2.0.7, or a `scan_wps` run in an
+   * older build), and only then is `wps_enabled` an observation — including
+   * when it is false. Absent means WPS was never read for it.
    */
   wps_enabled?: boolean;
   wps_locked?: boolean;
   wps_version?: string | null;
-  /** ISO-8601 time a WPS scan parsed this AP's beacon. Absent = never measured. */
+  /** ISO-8601 time WPS was read from this AP's beacon. Absent = never measured. */
   wps_scanned_at?: string | null;
   /**
    * Set by the engine on a sighting whose beacon elements it parsed for WPS

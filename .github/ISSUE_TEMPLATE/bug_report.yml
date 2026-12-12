@@ -81,6 +81,6 @@ body:
     attributes:
       label: Hardware, if relevant
       description: >-
-        Wi-Fi adapter and whether it supports monitor mode, GPS receiver and COM
-        port, and whether you were running as Administrator. Most "capture found
-        nothing" reports are a managed-mode adapter.
+        Wi-Fi adapter, whether Npcap is installed, GPS receiver and COM port,
+        and whether you were running as Administrator. Most "passive capture
+        found nothing" reports are a missing Npcap or an unplugged adapter.

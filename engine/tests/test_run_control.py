@@ -4,8 +4,8 @@
 
 Why this exists.
 
-Passive capture, the WPS sniff and the LAN sweep's discovery listeners each
-stopped on one shared boolean. Stop cleared it; a Start inside the same one-second
+Passive capture, the WPS sniff (since removed) and the LAN sweep's discovery
+listeners each stopped on one shared boolean. Stop cleared it; a Start inside the same one-second
 sniff slice set it again, so the old loop never saw the stop and two ran side by
 side. When either ended, its `finally` cleared the flag under the new run too
 and reported completion -- counting the new run's results.
@@ -167,39 +167,6 @@ def test_a_passive_duration_that_is_not_a_number_means_until_stopped():
     assert ipc.named("passive_started")[0]["duration"] is None, ipc.emitted
     assert len(ipc.named("passive_stopped")) == 1, ipc.emitted
     assert not ipc.named("passive_error"), ipc.emitted
-
-
-# -- WPS sniff ----------------------------------------------------------------------
-
-def test_a_wps_scan_stopped_and_restarted_in_one_slice_reports_only_its_own_end():
-    from scanner.wps_detect import WPSDetector
-    fake = _FakeSniff()
-
-    def scenario():
-        ipc = _IPC()
-        w = WPSDetector(ipc.emit)
-        w.scan(duration=30)
-        old_thread = w._thread
-        assert _wait_until(lambda: fake.calls), "the first scan never sniffed"
-        w._results["AA:AA:AA:AA:AA:AA"] = {"wps_enabled": True}   # the old scan's AP
-        w.stop()
-        w.scan(duration=30)
-        new_thread = w._thread
-        assert not ipc.named("wps_error"), ipc.emitted     # not "already in progress"
-        fake.release.set()
-        old_thread.join(5)
-        assert not old_thread.is_alive(), "the old sniff loop kept running"
-        assert w.scanning, "the old scan's finally ended the new one"
-        assert ipc.named("wps_scan_complete") == [], ipc.emitted
-        w.stop()
-        new_thread.join(5)
-        return ipc
-
-    ipc = _with_sniff(fake, scenario)
-    if ipc is None:
-        return
-    [summary] = ipc.named("wps_scan_complete")
-    assert summary["total_aps"] == 0, summary   # not the stopped scan's AP
 
 
 # -- LAN discovery listeners --------------------------------------------------------

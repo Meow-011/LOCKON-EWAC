@@ -1,10 +1,14 @@
 /**
  * HARDWARE READINESS. The most consequential panel on the page.
  *
- * A handshake capture on an adapter that cannot enter monitor mode returns
- * nothing, and "nothing" is indistinguishable from "the target is secure" —
- * that is how this tool could produce a confidently wrong report. So what the
- * hardware cannot do is stated up front, per feature, with the reason.
+ * A capture on hardware that cannot see the traffic returns nothing, and
+ * "nothing" is indistinguishable from "the target is secure" — that is how this
+ * tool could produce a confidently wrong report. So what the hardware cannot do
+ * is stated up front, per feature, with the reason.
+ *
+ * WPS is not a row here: it is read from each access point's beacon elements on
+ * every survey scan, through the ordinary Wi-Fi interface, and needs neither
+ * Npcap nor monitor mode.
  */
 import { useEngineStore } from '../../stores/engineStore';
 import { engineIPC } from '../../lib/ipc';
@@ -28,9 +32,9 @@ export function HardwareReadinessCard() {
         </h3>
         <div className="flex items-center gap-2">
           {/* Three states, not two. A feature that can start but whose
-              precondition was never verified (the WPS scan without confirmed
-              monitor mode) is not "available": counting it so made this read
-              ALL AVAILABLE on rigs where that scan could see nothing. */}
+              precondition was never verified is not "available": counting it
+              so once made this read ALL AVAILABLE on rigs where a scan could
+              see nothing. */}
           {caps && (() => {
             const blocked = caps.unavailable_features.length;
             const unconfirmed = caps.unconfirmed_features?.length ?? 0;
@@ -64,16 +68,11 @@ export function HardwareReadinessCard() {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-4">
             {[
               { label: 'NPCAP DRIVER', ok: caps.npcap.available, detail: caps.npcap.available === null ? caps.npcap.note : (caps.npcap.available ? (caps.npcap.service_state || 'present') : 'not installed') },
               { label: 'RAW L2 SOCKET', ok: caps.raw_socket.available, detail: caps.raw_socket.available ? 'available' : (caps.raw_socket.error || 'unavailable') },
               { label: 'ELEVATED', ok: caps.elevated, detail: caps.elevated ? 'administrator' : 'standard user' },
-              { label: 'MONITOR MODE', ok: caps.monitor_mode.supported, detail: caps.monitor_mode.supported === null
-                  ? 'cannot be confirmed'
-                  : caps.monitor_mode.source === 'driver'
-                    ? `driver reports: ${(caps.monitor_mode.modes ?? []).join(', ') || 'nothing'}`
-                    : (caps.monitor_mode.supported ? 'supported' : (caps.monitor_mode.reason || 'unsupported')) },
             ].map(item => (
               <div key={item.label} className="p-3 bg-space-800/50 rounded border border-space-500/10">
                 <div className="text-[10px] text-gray-500 font-mono mb-1">{item.label}</div>
@@ -93,15 +92,6 @@ export function HardwareReadinessCard() {
               </div>
             ))}
           </div>
-
-          {/* Monitor mode is reported as unknown rather than guessed at, and
-              the reason is spelled out — a confident wrong answer here is the
-              whole problem this panel exists to prevent. */}
-          {caps.monitor_mode.note && (
-            <div className="text-[10px] font-mono text-risk-high bg-risk-high/10 border border-risk-high/30 rounded px-3 py-2 mb-4 leading-relaxed">
-              {caps.monitor_mode.note}
-            </div>
-          )}
 
           <div className="space-y-1.5">
             {Object.entries(caps.features).map(([name, f]) => {

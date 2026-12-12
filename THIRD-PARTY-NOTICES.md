@@ -282,7 +282,7 @@ rendered from **Noto Sans** and **Noto Sans Devanagari** (SIL Open Font License
 These are invoked if present and are never redistributed, so their licences do
 not affect this project's:
 
-* **Npcap** — required for passive discovery, VLAN detection and the WPS scan. Proprietary, with its own
+* **Npcap** — required for passive discovery and VLAN detection. Proprietary, with its own
   redistribution terms. Installed separately by the operator.
 * **Windows `netsh`, `arp`, `ipconfig`, `ping`, `route`, `tracert`, `sc`** — operating-system components, run by their System32 path.
 

@@ -1,6 +1,7 @@
 """
 The wardriving survey: starting and stopping it, the Wi-Fi loop and what it
-publishes (with the evil-twin verdicts), and the WPS check.
+publishes (with the evil-twin verdicts; WPS rides on each row, read from the
+beacon by `scanner.wlan_api`).
 
 Part of `IPCHandler` (`ipc/handler.py`), split out by subject: the dispatch
 table there routes to these methods by name.
@@ -387,16 +388,3 @@ class SurveyMixin:
             self.emit("error", {"message": f"Rogue AP analysis failed: {e}"})
 
         self.emit("aps_batch", {"aps": results, "total": len(results)})
-
-    def _handle_scan_wps(self, data):
-        """Scan nearby beacons for WPS Information Elements."""
-        interface = data.get("interface")
-        # Also clamped inside the detector. Bounded here as well because this
-        # is where the untrusted value arrives, and the detector should not be
-        # the only thing standing between a message and a 10-hour sniff.
-        duration = self._bounded_int(data.get("duration"), 8, 1, 120)
-        self.wps_detector.scan(interface=interface, duration=duration)
-
-    def _handle_stop_wps(self, data):
-        """Stop an active WPS scan."""
-        self.wps_detector.stop()

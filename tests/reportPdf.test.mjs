@@ -582,7 +582,7 @@ test("each archive's telemetry table labels its rows from that archive's own fin
   assert.ok(!severities(pageOf('AFTER')).some(t => t.startsWith('CRITICAL')), JSON.stringify(severities(pageOf('AFTER'))));
 });
 
-test('a WPS scan in a later archive is the WPS measurement for that radio', async () => {
+test('a WPS reading in a later archive is the WPS measurement for that radio', async () => {
   // The section said WPS WAS NOT ASSESSED while the key findings said the radio advertised it.
   const ap = { bssid: 'AA:BB:CC:00:00:01', ssid: 'corp', encryption: 'WPA2PSK' };
   const { lines } = await renderDocument([

@@ -8,9 +8,9 @@
  * that is easy to leave out — what this hardware was *unable* to test.
  *
  * That last part is the reason the section is this long. A capture that could
- * not run, a CVE list that is three years old and a monitor mode that could not
- * be confirmed are each indistinguishable from a clean result unless the
- * document says so in its own words. The appendix says so.
+ * not run, a CVE list that is three years old and a capture driver that was
+ * missing are each indistinguishable from a clean result unless the document
+ * says so in its own words. The appendix says so.
  *
  * Moved out of `buildAndSavePDF` verbatim, by script rather than by hand:
  * retyping 450 lines of report prose is how a refactor quietly changes what a
@@ -36,9 +36,6 @@ import { formatLocalWithZone } from '../../time';
  * The sweep now sends one SNMPv3 discovery request with no community string.
  */
 export const SNMP_COMMUNITIES = ['public', 'private', 'community', 'snmp', 'monitor', 'admin'];
-
-/** Engine capabilities the survey no longer uses, so not a limit on it. */
-const NOT_RUN_BY_SURVEY = new Set(['wps_scan']);
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** "the DEEP sweep" or "the 3 DEEP sweeps". */
@@ -487,7 +484,6 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
 
   if (capabilities) {
     const caps = capabilities as any;
-    const monitorSupported = caps.monitor_mode?.supported;
     const yesNo = (value: unknown) =>
       value === true ? 'YES' : value === false ? 'NO' : 'UNKNOWN';
 
@@ -500,9 +496,6 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
         ['Packet library (scapy)', ascii(caps.scapy?.available ? `available${caps.scapy.version ? ` ${caps.scapy.version}` : ''}` : `NOT AVAILABLE${caps.scapy?.error ? ` - ${caps.scapy.error}` : ''}`)],
         ['Capture driver (Npcap)', ascii(caps.npcap?.available === true ? 'present' : caps.npcap?.available === false ? 'NOT PRESENT' : 'UNKNOWN')],
         ['Raw socket', yesNo(caps.raw_socket?.available)],
-        ['Monitor mode', ascii(monitorSupported === true ? 'supported'
-          : monitorSupported === false ? 'NOT SUPPORTED'
-            : `UNKNOWN - could not be determined${caps.monitor_mode?.reason ? ` (${caps.monitor_mode.reason})` : ''}`)],
         ['Interfaces seen', ascii(Array.isArray(caps.interfaces) && caps.interfaces.length
           ? caps.interfaces.map((i: any) => i.name).join(', ')
           : 'none reported')],
@@ -530,13 +523,10 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
     // The 802.11 features limit a wireless survey and nothing else; the probe
     // above (packet library, capture driver, raw socket) is what a sweep uses.
     if (kinds.wireless) {
-      // The monitor-mode WPS sniff is no longer something the survey runs: WPS is
-      // read from the beacon elements the WLAN API returns with every scan, which
-      // needs no monitor mode. Listing it would call a check nobody ran a limit.
-      const unavailable: string[] = (Array.isArray(caps.unavailable_features) ? caps.unavailable_features : [])
-        .filter((name: string) => !NOT_RUN_BY_SURVEY.has(name));
-      const unconfirmed: string[] = (Array.isArray(caps.unconfirmed_features) ? caps.unconfirmed_features : [])
-        .filter((name: string) => !NOT_RUN_BY_SURVEY.has(name));
+      // WPS is not among them: it is read from the beacon elements the WLAN API
+      // returns with every scan, and needs neither Npcap nor monitor mode.
+      const unavailable: string[] = Array.isArray(caps.unavailable_features) ? caps.unavailable_features : [];
+      const unconfirmed: string[] = Array.isArray(caps.unconfirmed_features) ? caps.unconfirmed_features : [];
       if (unavailable.length > 0) {
         const features = caps.features && typeof caps.features === 'object' ? caps.features : {};
         appY = callout(
@@ -576,14 +566,6 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
         appY = paragraph(
           'Every 802.11 capability this build probes for was available on this rig, so no finding in this document is limited by adapter capability.',
           appY, { size: 8.5, color: [13, 148, 136] }
-        );
-        appY += 3;
-      }
-
-      if (monitorSupported === null || monitorSupported === undefined) {
-        appY = paragraph(
-          ascii(`Monitor-mode support could not be determined on this platform${caps.monitor_mode?.reason ? ` (${caps.monitor_mode.reason})` : ''}, and is reported as unknown rather than guessed. No check in this build depends on it: WPS is read from the beacon elements Windows returns with each scan.`),
-          appY, { size: 8.5, color: [161, 98, 7] }
         );
         appY += 3;
       }

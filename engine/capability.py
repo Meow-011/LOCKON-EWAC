@@ -2,10 +2,11 @@
 
 Why this exists.
 
-The capture-based modules (passive LAN discovery and the WPS beacon scan)
-need Npcap, and the WPS scan needs an adapter that can enter monitor
-mode. "Can I import scapy" succeeds on a machine with no Npcap at all, so it is
-not a precondition worth anything.
+The capture-based modules (passive LAN discovery and VLAN detection) need
+Npcap. "Can I import scapy" succeeds on a machine with no Npcap at all, so it is
+not a precondition worth anything. WPS needs neither: it is read from the beacon
+elements the Windows WLAN API returns with every survey scan
+(`scanner.wlan_api.wps_from_ies`).
 
 A capture on hardware that cannot see the traffic returns nothing, and nothing
 looks exactly like "there was nothing to see". A null result that cannot be
@@ -47,7 +48,7 @@ def check_scapy() -> dict:
         return {"available": True, "version": version}
     except Exception as e:
         return {"available": False, "error": str(e),
-                "hint": "pip install scapy  (required for all 802.11 features)"}
+                "hint": "pip install scapy  (required for passive LAN discovery and VLAN detection)"}
 
 
 def check_npcap() -> dict:
@@ -115,16 +116,16 @@ def check_npcap() -> dict:
         )
     if not available:
         out["hint"] = ("Npcap is not installed. Install it from https://npcap.com "
-                       "with 'Support raw 802.11 traffic' enabled, then restart LOCKON.")
+                       "with 'Restrict Npcap driver's access to Administrators only' "
+                       "unchecked, then restart LOCKON.")
     return out
 
 
 def check_raw_socket(interface: str = None) -> dict:
     """Can scapy actually open a layer-2 socket on `interface`?
 
-    Npcap files can be present while the install is broken or lacks the raw
-    802.11 option, so probe the capability itself rather than trusting the
-    driver's presence.
+    Npcap files can be present while the install is broken, so probe the
+    capability itself rather than trusting the driver's presence.
 
     `interface` is the adapter the capture will really use, and it matters.
     This took no argument, so `conf.L2socket()` bound `conf.iface` -- whatever
@@ -248,135 +249,17 @@ def check_wifi_scan() -> dict:
                            else str(getattr(i, "name", i)) for i in interfaces]}
 
 
-def _wlan_helper_path():
-    """Npcap's WlanHelper.exe, which can ask a Wi-Fi driver what it supports."""
-    root = os.environ.get("SystemRoot", r"C:\Windows")
-    path = os.path.join(root, "System32", "Npcap", "WlanHelper.exe")
-    return path if os.path.exists(path) else None
-
-
-def _adapter_guid(interface: str):
-    """The adapter's GUID, without braces (the form WlanHelper accepts), from
-    its Windows name or description. GUID rather than name: names can be
-    renamed, duplicated across adapters and localised."""
-    try:
-        from scapy.all import conf
-        for iface in conf.ifaces.values():
-            if interface in (getattr(iface, "name", None), getattr(iface, "description", None),
-                             getattr(iface, "network_name", None)):
-                network_name = getattr(iface, "network_name", "") or ""
-                if "NPF_" in network_name:
-                    return network_name.split("NPF_", 1)[1].strip("{}")
-    except Exception:
-        pass
-    return None
-
-
-def query_operation_modes(interface: str, run=None):
-    """The 802.11 operation modes the adapter's driver reports, or None.
-
-    `WlanHelper <guid> modes` is a read-only query of the driver's capability
-    (it does not switch the adapter, so the operator's connection is untouched),
-    and answers e.g. "managed" or "managed, monitor". None means it could not be
-    asked -- no WlanHelper, an adapter scapy does not list, or a failed query --
-    which is not the same as "no monitor mode".
-    """
-    helper = _wlan_helper_path()
-    guid = _adapter_guid(interface) if interface else None
-    if not helper or not guid:
-        return None
-    run = run or subprocess.run
-    try:
-        result = run([helper, guid, "modes"], capture_output=True, text=True, encoding="utf-8",
-                     errors="replace", timeout=8, **_no_window_kwargs())
-    except Exception:
-        return None
-    if result.returncode != 0 or not (result.stdout or "").strip():
-        return None
-    first = result.stdout.strip().splitlines()[0]
-    modes = [m.strip().lower() for m in first.split(",") if m.strip()]
-    return modes or None
-
-
-def check_monitor_mode(interface: str = None) -> dict:
-    """Report monitor-mode support as honestly as the platform allows.
-
-    With an adapter named, its driver is asked which operation modes it supports
-    (`query_operation_modes`, read-only). That is a statement from the driver,
-    not a guess: "managed" alone is a definite no, and the WPS scan is blocked
-    with the reason rather than left to come back inconclusive.
-
-    This used to say that monitor mode could not be determined on Windows without
-    switching the adapter, and so reported every adapter as unknown -- including
-    built-in cards whose drivers plainly report managed mode only. Unknown is now
-    kept for when the driver cannot be asked.
-
-    A driver that lists "monitor" is reported as supported, with the caveat that
-    the capture itself is the final proof: the WPS scan reports inconclusive if
-    no beacon arrives.
-    """
-    if sys.platform != "win32":
-        supported = None
-        note = "On Linux, check with `iw list` for 'monitor' under supported interface modes."
-        return {"supported": supported, "determinable": False, "note": note}
-
-    npcap = check_npcap()
-    raw = check_raw_socket(interface)
-
-    if not npcap.get("available"):
-        return {
-            "supported": False,
-            "determinable": True,
-            "reason": "Npcap is not installed, so raw 802.11 capture is impossible regardless of the adapter.",
-        }
-    if not raw.get("available"):
-        return {
-            "supported": False,
-            "determinable": True,
-            "reason": f"Raw layer-2 socket could not be opened: {raw.get('error')}",
-        }
-    modes = query_operation_modes(interface) if interface else None
-    if modes is not None:
-        if "monitor" in modes:
-            return {
-                "supported": True,
-                "determinable": True,
-                "source": "driver",
-                "modes": modes,
-                "note": ("The adapter's driver reports monitor mode. The WPS scan is the final proof: "
-                         "it reports inconclusive if no beacon arrives."),
-            }
-        return {
-            "supported": False,
-            "determinable": True,
-            "source": "driver",
-            "modes": modes,
-            "reason": (f"This adapter's driver supports {', '.join(modes)} mode only, not monitor mode. "
-                       "The WPS scan needs an adapter whose Windows driver supports monitor mode "
-                       "(usually a USB adapter)."),
-        }
-    return {
-        "supported": None,
-        "determinable": False,
-        "note": ("Npcap and raw capture are available. Whether this specific adapter can enter "
-                 "monitor mode cannot be confirmed without a live test capture — most built-in "
-                 "Windows adapters cannot. Run a short capture against a known AP to confirm."),
-    }
-
-
 def probe(interface: str = None) -> dict:
     """Full capability report, and what each shortfall actually blocks.
 
     `interface` is the adapter the operator has selected for capture. Without it
     the raw-socket test binds whatever carries the default route and then answers
-    on behalf of six features that use a different adapter entirely; see
+    on behalf of a capture that uses a different adapter entirely; see
     `check_raw_socket`.
     """
     scapy_info = check_scapy()
     npcap = check_npcap() if scapy_info["available"] else {"available": False, "error": "scapy unavailable"}
     raw = check_raw_socket(interface) if scapy_info["available"] else {"available": False, "error": "scapy unavailable"}
-    monitor = check_monitor_mode(interface) if scapy_info["available"] else {"supported": False, "determinable": True,
-                                                                    "reason": "scapy unavailable"}
     admin = is_admin()
 
     raw_ok = bool(raw.get("available"))
@@ -398,20 +281,6 @@ def probe(interface: str = None) -> dict:
             "confirmed": raw_ok,
             "requires": "Npcap (managed mode is sufficient for broadcast traffic)",
         },
-        "wps_scan": {
-            # Three answers, from the adapter's driver (check_monitor_mode):
-            #   it reports monitor mode  -> ready and confirmed;
-            #   it reports no monitor    -> blocked, with the driver's reason --
-            #                               a scan could only come back empty;
-            #   it could not be asked    -> ready but unconfirmed, and the scan
-            #                               reports inconclusive if it sees nothing.
-            "ready": raw_ok and monitor.get("supported") is not False,
-            "confirmed": raw_ok and monitor.get("supported") is True,
-            **({"blocked_by": monitor.get("reason")} if raw_ok and monitor.get("supported") is False else {}),
-            "requires": "Npcap + monitor-mode adapter (WPS is read from beacon frames)",
-            "caveat": "Without monitor mode no beacon is captured and the scan is reported "
-                      "inconclusive, not as 'no WPS'.",
-        },
     }
     features["wifi_scan"]["confirmed"] = features["wifi_scan"]["ready"]
 
@@ -431,7 +300,6 @@ def probe(interface: str = None) -> dict:
         # dongle used to report every feature as available.
         "capture_interface": raw.get("probed_interface"),
         "capture_interface_requested": interface,
-        "monitor_mode": monitor,
         "wifi_scan": wifi_scan,
         "interfaces": list_interfaces() if scapy_info["available"] else [],
         "features": features,

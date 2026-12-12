@@ -82,7 +82,7 @@ def make_handler():
     h._ap_peaks = {}
     h._ap_cache = {}
     for name in ("wifi", "lan", "passive", "smb_enum", "web_exposure",
-                 "vuln_engine", "traceroute", "vlan_detector", "wps_detector", "gps"):
+                 "vuln_engine", "traceroute", "vlan_detector", "gps"):
         setattr(h, name, Recorder())
     return h
 
@@ -215,6 +215,19 @@ def test_gpr_is_gone_from_the_engine():
     h.handle({"cmd": "run_gpr", "data": {"bssid": "AA:BB:CC:DD:EE:FF", "measurements": []}})
     errors = events(h, "error")
     assert errors and "Unknown command" in errors[0]["message"], h.emitted
+
+
+def test_the_monitor_mode_wps_scan_is_gone_from_the_engine():
+    # WPS is read from the beacon elements of every survey scan; the separate
+    # monitor-mode sniff had no caller in the interface after v2.0.7 and was
+    # removed. A request from an older interface is answered, not dropped, and
+    # starts nothing.
+    for cmd in ("scan_wps", "stop_wps"):
+        h = make_handler()
+        h.handle({"cmd": cmd, "data": {"interface": "Wi-Fi", "duration": 8}})
+        errors = events(h, "error")
+        assert errors and errors[0]["message"] == f"Unknown command: {cmd}", (cmd, h.emitted)
+    assert not any(hasattr(IPCHandler, m) for m in ("_handle_scan_wps", "_handle_stop_wps"))
 
 
 # ── Other bounded parameters ────────────────────────────────────────────────
@@ -374,15 +387,6 @@ def test_an_smb_port_outside_the_range_falls_back_to_445():
     h.handle({"cmd": "start_smb_enum", "data": {"target_ip": "10.0.0.5", "port": 999999}})
     args, _kwargs = h.smb_enum.last("start_enum")
     assert args[1] == 65535, args
-
-
-def test_a_wps_scan_duration_is_bounded_at_the_boundary_too():
-    # The detector clamps it as well. Bounded here because this is where the
-    # untrusted value arrives, and one guard is not defence in depth.
-    h = make_handler()
-    h.handle({"cmd": "scan_wps", "data": {"duration": 36000}})
-    _args, kwargs = h.wps_detector.last("scan")
-    assert kwargs["duration"] == 120
 
 
 # ── GPS validation ──────────────────────────────────────────────────────────

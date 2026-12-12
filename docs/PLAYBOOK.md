@@ -269,9 +269,9 @@ Ports and CVE identifiers are inputs to those rules, not a scale of their own. R
 
 ### Privilege Mapping
 - **Passive Wardriving & Quick LAN Scans**: Requires **No Administrator Privileges**. The app uses standard user-level APIs (`arp -a`, `ipconfig`, standard TCP connect sockets) to gather intelligence. This makes deployment highly frictionless.
-- **Passive LAN discovery and the WPS scan**:
-  - Require **Npcap**, installed with administrator-only access **off** (the engine runs as a standard user) and raw 802.11 support **on**. WinPcap compatibility mode is not needed.
-  - The WPS scan reads beacon frames, so it needs a **monitor-mode capable adapter**; on a managed-mode adapter it reports itself inconclusive rather than "no WPS".
+- **Passive LAN discovery and VLAN detection**:
+  - Require **Npcap**, installed with administrator-only access **off** (the engine runs as a standard user). Raw 802.11 support and WinPcap compatibility mode are not needed.
+- **WPS** needs neither Npcap nor a monitor-mode adapter: it is read from each access point's beacon elements on every survey scan, through the ordinary Wi-Fi interface.
 - **The segmentation check** needs no Npcap: it uses `ping`, the ARP cache and an ordinary UDP socket. Its rogue DHCP part must bind UDP 68, which the Windows DHCP client holds and which normally needs elevation; without it that part reports "could not run" rather than a pass.
 - **Nothing requires Administrator.** v1's deauthentication and interception did; both were removed in v2.0.
 

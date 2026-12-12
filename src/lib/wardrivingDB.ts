@@ -51,39 +51,6 @@ export async function logGps(missionId: string, lat: number, lon: number, headin
   );
 }
 
-/**
- * Record what a WPS scan actually measured.
- *
- * Only access points whose beacon was parsed belong here. `wps_scanned_at`
- * (migration 013) is what makes the zero meaningful: without it, the schema's
- * `wps_enabled INTEGER NOT NULL DEFAULT 0` gave every access point ever seen a
- * confident "no WPS" that nobody had measured, and the report printed it as an
- * observation read from the beacon.
- *
- * Rows are only updated, never inserted. An access point that has never been
- * seen by the survey has no row to attach a WPS measurement to, and inventing
- * one would put an access point in the archive that was never surveyed.
- */
-export async function recordWpsMeasurements(
-  measurements: { bssid: string; wps_enabled: boolean; wps_locked: boolean; wps_version?: string | null }[],
-  measuredAt: string
-): Promise<void> {
-  if (!measurements.length) return;
-  const db = await getDb();
-  for (const m of measurements) {
-    const bssid = String(m.bssid ?? '').trim();
-    if (!bssid) continue;
-    await db.execute(
-      `UPDATE access_points
-          SET wps_enabled = $1, wps_locked = $2,
-              wps_version = COALESCE($3, wps_version),
-              wps_scanned_at = $4
-        WHERE UPPER(bssid) = UPPER($5)`,
-      [m.wps_enabled ? 1 : 0, m.wps_locked ? 1 : 0, m.wps_version ?? null, measuredAt, bssid]
-    );
-  }
-}
-
 /** GPS fix quality at the moment of a sighting. */
 export interface FixQuality {
   hdop?: number | null;
@@ -338,10 +305,10 @@ export async function saveApLocation(
     expensive thing in the app to lose: a refined position can be minutes of
     computation.
 
-    The match is now case-insensitive, as `recordWpsMeasurements` already was.
-    The two disagreed — this one required an exact match — so a caller holding a
-    lowercase BSSID (netsh and PyWiFi do not agree on case) updated zero rows
-    and nothing anywhere said so. This function's own header records the last
+    The match is now case-insensitive, as the WPS scan's update (since
+    removed) already was. The two disagreed — this one required an exact
+    match — so a caller holding a lowercase BSSID (netsh and PyWiFi do not
+    agree on case) updated zero rows and nothing anywhere said so. This function's own header records the last
     time a write here failed invisibly; that is the reason for the check rather
     than only the fix.
   */

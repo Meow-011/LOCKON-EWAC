@@ -25,8 +25,8 @@ measured with EXPLAIN QUERY PLAN against the real schema. Three separate causes:
   * `audit_log` was indexed on `ts`, `decision` and `command`, but not on
     `scope_id`, the one column the audit-trail export filters by.
 
-A WPS scan returning 300 access points against an inventory of 5,000 was
-1.5 million row reads. These assert the plans directly, so a future schema
+A WPS scan (since removed) returning 300 access points against an inventory
+of 5,000 was 1.5 million row reads. These assert the plans directly, so a future schema
 change that silently reintroduces a scan fails here instead of being discovered
 as "the app got slow".
 """
@@ -73,12 +73,13 @@ def _assert_no_temp_btree(con, label, sql):
 
 # ── The case-insensitive lookups ───────────────────────────────────────────
 
-def test_wps_measurement_writes_use_an_index():
-    # `recordWpsMeasurements` runs one of these per measured access point.
+def test_case_insensitive_access_point_writes_use_an_index():
+    # `saveApLocation` runs one of these per located access point. The WPS scan's
+    # `recordWpsMeasurements`, the first writer of this shape, went with the scan.
     con = _db()
     _assert_indexed(
-        con, "recordWpsMeasurements",
-        "UPDATE access_points SET wps_enabled = 1 WHERE UPPER(bssid) = UPPER('AA:BB')",
+        con, "saveApLocation",
+        "UPDATE access_points SET latitude = 1 WHERE UPPER(bssid) = UPPER('AA:BB')",
     )
     con.close()
 

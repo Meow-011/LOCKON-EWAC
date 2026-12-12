@@ -472,21 +472,6 @@ interface MissionState {
   stopMission: () => void;
   addAccessPoint: (ap: AccessPoint) => void;
   addAccessPoints: (aps: AccessPoint[]) => void;
-  /**
-   * Apply the result of a WPS scan to the access points already in the map.
-   *
-   * An engine that reads the WLAN API sends WPS with each `aps_batch` row
-   * (`wps_measured`, see `wpsOfSighting`); this is for a separate `scan_wps`
-   * run that parses beacon information elements. Only access points whose
-   * beacon was parsed are touched, and each gets `wps_scanned_at` — without
-   * that timestamp a `wps_enabled: false` cannot be told apart from an access
-   * point the scan never covered, which is exactly the confusion that had the
-   * report describing a beacon parse that never ran.
-   */
-  applyWpsMeasurements: (
-    measurements: { bssid: string; wps_enabled: boolean; wps_locked: boolean; wps_version?: string | null }[],
-    measuredAt: string
-  ) => void;
   addScanLog: (log: ScanLog) => void;
   incrementElapsed: () => void;
   appendPathCoord: (coord: [number, number]) => void;
@@ -558,30 +543,6 @@ export const useMissionStore = create<MissionState>((set, get) => ({
   // One sighting is a batch of one. This had its own copy of the merge, which
   // fell behind the batch path more than once; see mergeSighting.
   addAccessPoint: (ap) => get().addAccessPoints([ap]),
-
-  applyWpsMeasurements: (measurements, measuredAt) => set((state) => {
-    if (!measurements?.length) return state;
-    const newMap = new Map(state.accessPoints);
-    let touched = 0;
-    for (const m of measurements) {
-      const bssid = String(m?.bssid ?? '').trim().toUpperCase();
-      if (!bssid) continue;
-      const existing = newMap.get(bssid) ?? newMap.get(bssid.toLowerCase());
-      // An access point the survey never saw has no row to attach a measurement
-      // to. Creating one here would put an AP in the archive that was never
-      // surveyed, with no position, vendor or encryption behind it.
-      if (!existing) continue;
-      newMap.set(existing.bssid, {
-        ...existing,
-        wps_enabled: !!m.wps_enabled,
-        wps_locked: !!m.wps_locked,
-        wps_version: m.wps_version ?? (existing as any).wps_version ?? null,
-        wps_scanned_at: measuredAt,
-      } as any);
-      touched++;
-    }
-    return touched > 0 ? { accessPoints: newMap } : state;
-  }),
 
   addAccessPoints: (aps) => set((state) => {
     // The engine sends `aps_batch` as a list; Python can still send None.

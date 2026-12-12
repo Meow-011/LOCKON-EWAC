@@ -1035,7 +1035,6 @@ const ROUTED_EVENTS = [
   'scan_error', 'scan_stopped', 'simulation_started', 'smb_enum_completed', 'spawn_failed',
   'ssl_scan_error', 'status', 'sweep_targets', 'traceroute_completed', 'vlan_scan_completed', 'vuln_scan_completed',
   'web_exposure_completed', 'web_exposure_error', 'web_exposure_finding', 'web_exposure_started',
-  'wps_error', 'wps_scan_complete',
 ];
 
 function listenerCounts() {

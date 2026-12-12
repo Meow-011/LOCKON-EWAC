@@ -1589,6 +1589,37 @@ beacon elements, OWE) is logged with the engine.
 of straight passes. It errs toward saying "could be either side", which is
 the safe direction.
 
+### The monitor-mode WPS scan is gone
+
+The engine still answered `scan_wps` and `stop_wps` after the SCAN WPS button
+left the interface in #39, so the monitor-mode sniff behind them
+(WPSDetector in scanner/wps_detect.py) had no caller. WPS is read from the
+Simple Configuration element in each access point's beacon elements on every
+survey scan (`wlan_api.wps_from_ies`), through the ordinary Wi-Fi interface,
+which needs neither Npcap nor monitor mode. The old scan needed both, and on
+the built-in adapters most operators carry it came back inconclusive.
+
+Keeping it cost more than dead code. The capability probe still listed a
+`wps_scan` feature and asked the adapter's driver for monitor mode, so on a
+built-in card Settings showed WPS SCAN BLOCKED, "driver supports managed mode
+only" — while every scan was measuring WPS from the beacon. The method
+appendix had grown a filter to keep that row out of the report.
+
+Removed end to end: the two commands (now answered as unknown, like any other),
+WPSDetector and its Scapy sniff, the driver query (`check_monitor_mode`,
+`query_operation_modes`, Npcap's WlanHelper) that existed only for it, the
+`wps_scan` feature and the `monitor_mode` block of the capability report, the
+MONITOR MODE tile in Settings and its row in the method appendix, and the
+frontend's wps_scan_complete and wps_error listeners with the store action and
+database writer they fed. The beacon parser (`_parse_wps_ie`) moved into
+`wlan_api.py`. Npcap is now needed for passive LAN discovery and VLAN detection
+only, and without its raw 802.11 option; no feature needs a monitor-mode
+adapter.
+
+What did not change: archives keep their `wps_scanned_at`, and a measurement an
+old `scan_wps` run made is read exactly as before. It was a real reading of a
+real beacon.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
@@ -1616,11 +1647,6 @@ the safe direction.
   already has the runtime.
 - **CVE coverage is a curated set**, keyed to the services the scanner
   fingerprints. Absence of a CVE is not evidence a host is unaffected.
-- **Monitor mode is what the driver says.** It is read with Npcap's
-  `WlanHelper <guid> modes`, a read-only query (this used to be reported as
-  unknown for every adapter, on the belief that finding out meant switching
-  it). A driver that lists `monitor` may still deliver no beacons; the WPS scan
-  then reports inconclusive. With no WlanHelper it stays unknown.
 - **The localization accuracy figures come from the simulator**, whose radio
   model is the estimator's own inverse.
 - **The LAN sweep probes what answers ARP**, capped at 1,024 addresses per

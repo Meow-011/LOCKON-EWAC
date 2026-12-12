@@ -368,7 +368,7 @@ begin
   { Npcap — everything that touches raw frames. }
   if NpcapInstalled() and NpcapServiceRegistered() then
     S := S + '[ OK ] Npcap' + #13#10
-           + 'Passive LAN discovery, the WPS scan and VLAN detection are available.' + #13#10 + #13#10
+           + 'Passive LAN discovery and VLAN detection are available.' + #13#10 + #13#10
   else if NpcapInstalled() then
     S := S + '[ BROKEN ] Npcap driver present, service not registered' + #13#10
            + 'Reinstall Npcap. The files being there is not the same as it working.' + #13#10
@@ -376,9 +376,8 @@ begin
   else
     S := S + '[ MISSING ] Npcap' + #13#10
            + 'Wi-Fi scanning, GPS and reporting still work without it.' + #13#10
-           + 'Passive LAN discovery, the WPS scan and VLAN detection do not.' + #13#10
-           + 'Install it with "Support raw 802.11 traffic" checked and' + #13#10
-           + '"Restrict ... to Administrators only" unchecked.' + #13#10
+           + 'Passive LAN discovery and VLAN detection do not.' + #13#10
+           + 'Install it with "Restrict ... to Administrators only" unchecked.' + #13#10
            + 'https://npcap.com' + #13#10 + #13#10;
 
   { The offline basemap — geography when there is no network. }

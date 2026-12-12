@@ -8,7 +8,7 @@ beside it, one subject per file:
     network.py     join, forget, saved profiles, network context
     lan_audit.py   the sweep and the inspections run on what it found
     hardware.py    interfaces, the hardware test, the antenna benchmark
-    survey.py      the wardriving survey, its Wi-Fi loop, WPS
+    survey.py      the wardriving survey and its Wi-Fi loop
     gps_track.py   the GPS loop and the check each fix passes
 
 What stays here is capability, CVE data, the engine log, the methodology,
@@ -29,7 +29,6 @@ from scanner.smb_enum import SMBEnumerator
 from scanner.vuln_engine import VulnEngine
 from scanner.traceroute import TracerouteEngine
 from scanner.vlan_detect import VLANDetector
-from scanner.wps_detect import WPSDetector
 from scanner.web_exposure import WebExposureScanner
 from gps.reader import GPSReader
 from scanner import evil_twin
@@ -51,7 +50,6 @@ class IPCHandler(NetworkMixin, LanAuditMixin, HardwareMixin, SurveyMixin, GpsTra
         self.vuln_engine = VulnEngine(self.emit)
         self.traceroute = TracerouteEngine(self.emit)
         self.vlan_detector = VLANDetector(self.emit)
-        self.wps_detector = WPSDetector(self.emit)
         self.gps = GPSReader()
 
         self.wifi_thread = None
@@ -216,8 +214,6 @@ class IPCHandler(NetworkMixin, LanAuditMixin, HardwareMixin, SurveyMixin, GpsTra
             "stop_traceroute": self._handle_stop_traceroute,
             "start_vlan_detect": self._handle_start_vlan_detect,
             "start_deep_ssl_scan": self._handle_start_deep_ssl_scan,
-            "scan_wps": self._handle_scan_wps,
-            "stop_wps": self._handle_stop_wps,
             # Hardware capability, CVE provenance, diagnostics
             "check_capabilities": self._handle_check_capabilities,
             "get_cve_info": self._handle_get_cve_info,
@@ -261,11 +257,10 @@ class IPCHandler(NetworkMixin, LanAuditMixin, HardwareMixin, SurveyMixin, GpsTra
             # No bare thread body.
             #
             # This had no try/except, so any raise -- a comtypes fault from the
-            # `i.name()` calls in `check_monitor_mode`, which sit outside every
-            # guard, is the realistic one -- killed the thread silently. No
-            # `capabilities` event was ever emitted and the UI's 802.11 gates
-            # stayed at whatever they held before, which on first run is the
-            # permissive default.
+            # adapter calls in `check_wifi_scan` is the realistic one -- killed
+            # the thread silently. No `capabilities` event was ever emitted and
+            # the UI's 802.11 gates stayed at whatever they held before, which
+            # on first run is the permissive default.
             try:
                 import capability
                 self.emit("capabilities", capability.probe(interface_name))
@@ -365,7 +360,6 @@ class IPCHandler(NetworkMixin, LanAuditMixin, HardwareMixin, SurveyMixin, GpsTra
             self.lan.stop,
             self.passive.stop,
             self.traceroute.stop,
-            self.wps_detector.stop,
             self.web_exposure.stop_all,
         ):
             try:
