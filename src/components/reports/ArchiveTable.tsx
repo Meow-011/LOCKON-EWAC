@@ -1,4 +1,5 @@
 /** The DATA TABLE view: access points or hosts, each with the rule set's worst severity. */
+import { useState } from 'react';
 import type { Report as IntelReport } from '../../stores/reportStore';
 import { SEVERITY_ORDER } from '../../lib/riskEngine';
 import { finiteNumber } from '../../lib/numbers';
@@ -13,6 +14,8 @@ import {
 } from '../../lib/report/archive';
 import type { ViewMode, SortConfig } from './ArchiveDataViews';
 import { KEY_MANAGEMENT_EXPLANATION, KEY_MANAGEMENT_SHORT, keyManagementOf } from '../../lib/keyManagement';
+import { CriteriaPanel } from '../common/CriteriaPanel';
+import { criteriaTargetOfAp, type CriteriaTarget } from '../../lib/criteria';
 
 /*
   Was a local table whose thresholds sat 10 dB above `ScanFeed`'s, so an access
@@ -31,8 +34,11 @@ export function ArchiveTable({ selectedReport, tableData, sortConfig, handleSort
   setFocusBssid: (bssid: string | null) => void;
   setViewMode: (mode: ViewMode) => void;
 }) {
+  /** The CRITERIA panel, opened on the rule behind one row's rating. */
+  const [criteria, setCriteria] = useState<CriteriaTarget | null>(null);
   return (
     <div className="overflow-auto h-full custom-scrollbar">
+      <CriteriaPanel target={criteria} onClose={() => setCriteria(null)} />
       <table className="w-full text-left text-xs font-mono text-gray-300 relative">
         <thead className="bg-[#080b11] border-b border-space-500/50 sticky top-0 shadow-sm z-10">
           {isWirelessReport(selectedReport) ? (
@@ -235,6 +241,15 @@ export function ArchiveTable({ selectedReport, tableData, sortConfig, handleSort
                     >
                       {sev.severity}{sev.confidence ? ` / ${sev.confidence.slice(0, 4)}` : ''}
                     </span>
+                    {/* The rule behind the chip. Not a row click: that opens the map. */}
+                    <button
+                      type="button"
+                      data-testid="why-rating"
+                      onClick={e => { e.stopPropagation(); setCriteria(criteriaTargetOfAp(ap, !!selectedReport.simulated)); }}
+                      className="block mx-auto mt-1 text-[9px] font-mono text-neon-400 hover:text-neon-300 underline underline-offset-2"
+                    >
+                      Why this rating?
+                    </button>
                   </td>
                   <td className={`p-3 text-right font-tech tabular-nums tracking-wider ${getSignalColor(ap.rssi)}`}>{ap.rssi} dBm</td>
                 </tr>

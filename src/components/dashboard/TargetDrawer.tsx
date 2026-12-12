@@ -13,6 +13,8 @@ import { isHighRiskAp } from '../../lib/apRisk';
 import { apMirror, formatMetres, isMirrorAmbiguous } from '../../lib/position';
 import { joinPlan, startJoin, checkSavedProfile, STAGE_TEXT } from '../../lib/joinNetwork';
 import type { AccessPoint } from '../../types/models';
+import { CriteriaPanel } from '../common/CriteriaPanel';
+import { criteriaTargetOfAp, type CriteriaTarget } from '../../lib/criteria';
 
 function getBearing(lat1: number, lon1: number, lat2: number, lon2: number) {
   const dLon = (lon2 - lon1) * Math.PI / 180;
@@ -137,11 +139,14 @@ export function TargetDrawer() {
   const [connectOpen, setConnectOpen] = useState(false);
   const [passphrase, setPassphrase] = useState('');
   const [auditAfterJoin, setAuditAfterJoin] = useState<string | null>(null);
+  /** The CRITERIA panel, opened on the rule behind this radio's rating. */
+  const [criteria, setCriteria] = useState<CriteriaTarget | null>(null);
 
   useEffect(() => {
     setConnectOpen(false);
     setPassphrase('');
     setAuditAfterJoin(null);
+    setCriteria(null);
   }, [selectedBssid]);
 
   // Whether Windows already remembers this network, asked each time the panel
@@ -192,6 +197,7 @@ export function TargetDrawer() {
     ? join.result : null;
 
   return (
+    <>
     <AnimatePresence>
       {selectedBssid && ap && (
         <>
@@ -242,9 +248,20 @@ export function TargetDrawer() {
                   ? 'border-l-risk-critical bg-gradient-to-r from-risk-critical/10 to-transparent'
                   : 'border-l-risk-low bg-gradient-to-r from-risk-low/10 to-transparent'
               }`}>
-                <h3 className={`text-[10px] font-mono mb-2 ${highRisk ? 'text-risk-critical' : 'text-risk-low'}`}>
-                  SECURITY ASSESSMENT
-                </h3>
+                <div className="flex items-center justify-between gap-3 mb-2">
+                  <h3 className={`text-[10px] font-mono ${highRisk ? 'text-risk-critical' : 'text-risk-low'}`}>
+                    SECURITY ASSESSMENT
+                  </h3>
+                  {/* The rule behind this rating, from the same rule set. */}
+                  <button
+                    type="button"
+                    data-testid="why-rating"
+                    onClick={() => setCriteria(criteriaTargetOfAp(ap, !!(ap as any).simulated))}
+                    className="text-[10px] font-mono text-neon-400 hover:text-neon-300 underline underline-offset-2"
+                  >
+                    Why this rating?
+                  </button>
+                </div>
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-sm text-gray-300">Security Layer</span>
                   <span
@@ -508,5 +525,7 @@ export function TargetDrawer() {
         </>
       )}
     </AnimatePresence>
+    <CriteriaPanel target={criteria} onClose={() => setCriteria(null)} />
+    </>
   );
 }

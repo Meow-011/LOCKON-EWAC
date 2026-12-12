@@ -270,8 +270,11 @@ function methodologyTag(rule: string) {
 /**
  * Encryption scoring. Single source for both the headline count and the per-row
  * severity, which is what stops the PDF contradicting itself.
+ *
+ * Exported so the CRITERIA panel can print these rows rather than a copy of
+ * them; nothing outside this file may score with it.
  */
-const ENCRYPTION_RULES: Record<string, { score: number; title: string; rationale: string; remediation: string }> = {
+export const ENCRYPTION_RULES: Record<string, { score: number; title: string; rationale: string; remediation: string }> = {
   OPEN: {
     score: 95,
     title: 'Unencrypted network',
@@ -340,6 +343,66 @@ const ENCRYPTION_RULES: Record<string, { score: number; title: string; rationale
   },
 };
 
+/**
+ * An encryption rule scoring below this raises no finding: the mode is
+ * acceptable, and a row saying so under every WPA2 network would bury the rest.
+ */
+export const ENCRYPTION_FINDING_MIN_SCORE = 15;
+
+/**
+ * A security mode the adapter reported and no rule above covers. Reported
+ * rather than dropped, at the lowest reportable score, and SUSPECTED because
+ * nothing about it was assessed.
+ */
+export const UNRECOGNISED_ENCRYPTION_RULE = {
+  score: 20,
+  confidence: 'SUSPECTED' as Confidence,
+  title: 'Unrecognised security configuration',
+  remediation: 'Confirm the AP configuration by hand.',
+};
+
+export function unrecognisedEncryptionRationale(mode: unknown): string {
+  return `The adapter reported a security mode ('${mode}') this tool does not have a rule for, so it could not be assessed. Verify manually.`;
+}
+
+/**
+ * How `encryptionRuleKey` picks a rule, in the order it checks, each with an
+ * input that takes that branch. The CRITERIA panel prints these; the risk tests
+ * run every example through `encryptionRuleKey`, so a branch that changes
+ * without its sentence fails there.
+ */
+export const ENCRYPTION_RULE_SELECTION: {
+  when: string;
+  example: { encryption: string; auth_type?: string; cipher?: string };
+  rule: string;
+}[] = [
+  {
+    when: 'The key management is OWE (or the family is), whatever family another source guessed.',
+    example: { encryption: 'WPA2', auth_type: 'OWE', cipher: 'CCMP' },
+    rule: 'OWE',
+  },
+  {
+    when: 'A WPA2 family whose pairwise ciphers include TKIP and no AES cipher (CCMP or GCMP) is scored as WPA1/TKIP.',
+    example: { encryption: 'WPA2', auth_type: 'WPA2-Personal', cipher: 'TKIP' },
+    rule: 'WPA',
+  },
+  {
+    when: 'A WPA2 or WPA3 family that still lists TKIP beside AES, or whose key management offers WPA1 beside WPA2 ("WPA/WPA2-..."), is legacy TKIP still accepted.',
+    example: { encryption: 'WPA2', auth_type: 'WPA/WPA2-Personal', cipher: 'CCMP+TKIP' },
+    rule: 'WPA2TKIP',
+  },
+  {
+    when: 'A WPA3 family whose key management says transition is scored as its WPA2 side.',
+    example: { encryption: 'WPA3', auth_type: 'WPA3-Personal (WPA2 transition)', cipher: 'CCMP' },
+    rule: 'WPA3TRANSITION',
+  },
+  {
+    when: 'Otherwise the family alone decides, upper-cased with dashes, underscores and spaces removed, whatever the key management: a WPA2-Enterprise network is scored by the WPA2 rule. An archive without key management or cipher is always scored this way.',
+    example: { encryption: 'WPA2', auth_type: 'WPA2-Enterprise', cipher: 'CCMP' },
+    rule: 'WPA2',
+  },
+];
+
 const hasCipher = (cipher: string, name: string) =>
   cipher.split('+').some(c => c.trim() === name);
 
@@ -402,7 +465,7 @@ export function severityForEncryption(value?: string | null, authType?: string |
   // An unrecognised mode is reported by `assessAccessPoint` at 20 / SUSPECTED
   // rather than dropped, and the badge has to match that rather than fall
   // through to a neutral colour.
-  return scoreToSeverity(20);
+  return scoreToSeverity(UNRECOGNISED_ENCRYPTION_RULE.score);
 }
 
 export interface ApInput {
@@ -504,21 +567,54 @@ function wpsVersionText(version?: string | null): string | null {
  * whether the access point has a lockout it has not yet triggered, nor whether
  * the PIN method is enabled or only the push button. Each rationale says which
  * of those it rests on.
+ *
+ * Exported for the CRITERIA panel, which prints these rows rather than a copy
+ * of them; `wpsRuleKey` says which one an access point is scored by.
  */
-const WPS_RULES = {
+export const WPS_RULES = {
   enabled_unlocked_v2: {
     score: 55,
+    when: 'WPS 2.0 or later advertised, not locked when heard',
     rationale: 'The access point advertises WPS 2.0 or later and was not locked when heard. Wi-Fi Simple Configuration 2.0 requires an access point to lock out repeated PIN failures, which slows an online PIN brute force, but firmware implementations vary and some chipsets are open to offline PIN recovery (Pixie Dust), which yields the passphrase however strong it is. Whether the PIN method is enabled, rather than only the push button, cannot be seen from the beacon.',
   },
   enabled_unlocked_v1_or_unstated: {
     score: 75,
+    when: 'WPS 1.0, or no version stated, advertised and not locked when heard',
     rationale: 'The access point advertises WPS 1.0 (or states no later version) and was not locked when heard. WPS 1.0 has no mandated PIN lockout, so a brute force of the 8-digit PIN, which is checked in two halves, is likely to succeed unless the vendor added one, and recovering the PIN yields the passphrase however strong it is. Whether the PIN method is enabled, rather than only the push button, cannot be seen from the beacon.',
   },
   enabled_locked: {
     score: 35,
+    when: 'WPS advertised and locked (AP Setup Locked) when heard, whatever the version',
     rationale: 'WPS is enabled but the AP is rate-limiting PIN attempts. The attack surface remains present and lockout behaviour varies between firmware versions.',
   },
 } as const;
+
+export type WpsRuleKey = keyof typeof WPS_RULES;
+
+export const WPS_REMEDIATION = 'Disable WPS on the access point. It provides no benefit that offsets this exposure.';
+
+/**
+ * Which WPS rule an access point is scored by, or null when it raises none.
+ * `assessAccessPoint` scores with this, so the CRITERIA panel's "Why this
+ * rating?" and the finding cannot name different rules.
+ */
+export function wpsRuleKey(ap: Pick<ApInput, 'wps_enabled' | 'wps_locked' | 'wps_version'>): WpsRuleKey | null {
+  if (!ap.wps_enabled) return null;
+  if (ap.wps_locked) return 'enabled_locked';
+  return wpsVersion2OrLater(ap.wps_version) ? 'enabled_unlocked_v2' : 'enabled_unlocked_v1_or_unstated';
+}
+
+/**
+ * The rogue-AP ladder: the engine's verdict decides the score as well as the
+ * confidence (see the header of this file for why). Worst first.
+ */
+export const ROGUE_RULES: Record<'CONFIRMED' | 'LIKELY' | 'SUSPECTED', { score: number; confidence: Confidence }> = {
+  CONFIRMED: { score: 90, confidence: 'CONFIRMED' },
+  LIKELY: { score: 75, confidence: 'LIKELY' },
+  SUSPECTED: { score: 45, confidence: 'SUSPECTED' },
+};
+
+export const ROGUE_REMEDIATION = 'Physically locate the device and confirm whether it is authorised. If it is not, remove it and review how it was able to broadcast this SSID.';
 
 export function assessAccessPoint(ap: ApInput): Finding[] {
   const findings: Finding[] = [];
@@ -530,7 +626,7 @@ export function assessAccessPoint(ap: ApInput): Finding[] {
   const enc = encryptionRuleKey(ap.encryption, ap.auth_type, ap.cipher);
   const rule = ENCRYPTION_RULES[enc];
   if (rule) {
-    if (rule.score >= 15) {
+    if (rule.score >= ENCRYPTION_FINDING_MIN_SCORE) {
       /*
         Station counts are appended only where the risk *is* traffic exposure.
 
@@ -561,11 +657,13 @@ export function assessAccessPoint(ap: ApInput): Finding[] {
     findings.push({
       subject_type: 'AP', subject_id: ap.bssid,
       category: 'encryption',
-      title: `Unrecognised security configuration — ${label}`,
-      risk_score: 20, severity: scoreToSeverity(20), confidence: 'SUSPECTED',
-      rationale: `The adapter reported a security mode ('${ap.encryption}') this tool does not have a rule for, so it could not be assessed. Verify manually.`,
+      title: `${UNRECOGNISED_ENCRYPTION_RULE.title} — ${label}`,
+      risk_score: UNRECOGNISED_ENCRYPTION_RULE.score,
+      severity: scoreToSeverity(UNRECOGNISED_ENCRYPTION_RULE.score),
+      confidence: UNRECOGNISED_ENCRYPTION_RULE.confidence,
+      rationale: unrecognisedEncryptionRationale(ap.encryption),
       methodology: methodologyTag('encryption'),
-      remediation: 'Confirm the AP configuration by hand.',
+      remediation: UNRECOGNISED_ENCRYPTION_RULE.remediation,
       fingerprint: fingerprint('AP', ap.bssid, 'encryption', enc),
       is_simulated: simulated,
     });
@@ -574,11 +672,10 @@ export function assessAccessPoint(ap: ApInput): Finding[] {
   // 2. WPS — a recoverable WPS PIN undermines an otherwise sound WPA2 setup,
   //    which is exactly why a binary encryption-only verdict was not enough.
   //    Scored by version since rule set 9: see `WPS_RULES`.
-  if (ap.wps_enabled) {
-    const locked = !!ap.wps_locked;
-    const rule = locked ? WPS_RULES.enabled_locked
-      : wpsVersion2OrLater(ap.wps_version) ? WPS_RULES.enabled_unlocked_v2
-        : WPS_RULES.enabled_unlocked_v1_or_unstated;
+  const wpsKey = wpsRuleKey(ap);
+  if (wpsKey) {
+    const locked = wpsKey === 'enabled_locked';
+    const rule = WPS_RULES[wpsKey];
     // The version in the title, so a reader can tell the rows apart.
     const version = wpsVersionText(ap.wps_version);
     const what = version ? `WPS ${version}` : 'WPS (version not stated)';
@@ -591,7 +688,7 @@ export function assessAccessPoint(ap: ApInput): Finding[] {
       confidence: 'CONFIRMED',
       rationale: rule.rationale,
       methodology: methodologyTag('wps'),
-      remediation: 'Disable WPS on the access point. It provides no benefit that offsets this exposure.',
+      remediation: WPS_REMEDIATION,
       fingerprint: fingerprint('AP', ap.bssid, 'wps'),
       is_simulated: simulated,
     });
@@ -602,9 +699,7 @@ export function assessAccessPoint(ap: ApInput): Finding[] {
   //    unconfirmed high-risk one, and a reader needs both facts.
   const verdict = (ap.rogue_verdict || '').toUpperCase();
   if (verdict === 'SUSPECTED' || verdict === 'LIKELY' || verdict === 'CONFIRMED') {
-    const confidence: Confidence = verdict === 'CONFIRMED' ? 'CONFIRMED'
-      : verdict === 'LIKELY' ? 'LIKELY' : 'SUSPECTED';
-    const score = verdict === 'CONFIRMED' ? 90 : verdict === 'LIKELY' ? 75 : 45;
+    const { score, confidence } = ROGUE_RULES[verdict];
     const reasons = (ap.rogue_indicators || []).map(i => i.detail).join(' ');
     findings.push({
       subject_type: 'AP', subject_id: ap.bssid,
@@ -617,7 +712,7 @@ export function assessAccessPoint(ap: ApInput): Finding[] {
         ? `Indicators observed: ${reasons}`
         : 'Rogue-AP indicators were scored above the reporting threshold.',
       methodology: methodologyTag('rogue_ap'),
-      remediation: 'Physically locate the device and confirm whether it is authorised. If it is not, remove it and review how it was able to broadcast this SSID.',
+      remediation: ROGUE_REMEDIATION,
       fingerprint: fingerprint('AP', ap.bssid, 'rogue_ap'),
       is_simulated: simulated,
     });
@@ -1670,6 +1765,16 @@ export function severityForSubject(findings: Finding[], subjectId: string): Seve
   return summarise(mine).worst;
 }
 
+/** What each confidence level claims. Printed by the report and the CRITERIA panel. */
+export const CONFIDENCE_MEANING: Record<Confidence, string> = {
+  CONFIRMED: 'Directly observed by this tool during the assessment.',
+  LIKELY: 'Inferred from strong evidence such as a version banner, but not exercised.',
+  SUSPECTED: 'Indicators present but insufficient to assert. Requires manual verification.',
+};
+
+/** What the headline CRITICAL + HIGH figure counts: the rule `summarise()` applies. */
+export const HEADLINE_COUNT_RULE = 'The headline CRITICAL + HIGH figure counts issues the tool observed or inferred from strong evidence. CRITICAL and HIGH findings at SUSPECTED confidence are counted separately, as needing verification, and an access-point configuration issue is counted once per network name however many access points broadcast it. The severity tables list every finding.';
+
 /**
  * The methodology block the report prints. A severity a reader cannot audit is
  * not evidence, so the scale and the rules travel with the document.
@@ -1683,8 +1788,8 @@ export function describeMethodology() {
       encryption: Object.fromEntries(
         Object.entries(ENCRYPTION_RULES).map(([k, v]) => [k, { score: v.score, level: scoreToSeverity(v.score) }])
       ),
-      wps: Object.fromEntries(Object.entries(WPS_RULES).map(([k, v]) => [k, v.score])) as Record<keyof typeof WPS_RULES, number>,
-      rogue_ap: { CONFIRMED: 90, LIKELY: 75, SUSPECTED: 45 },
+      wps: Object.fromEntries(Object.entries(WPS_RULES).map(([k, v]) => [k, v.score])) as Record<WpsRuleKey, number>,
+      rogue_ap: Object.fromEntries(Object.entries(ROGUE_RULES).map(([k, v]) => [k, v.score])) as Record<keyof typeof ROGUE_RULES, number>,
       exposed_service: Object.fromEntries(
         Object.entries(EXPOSED_SERVICE_RULES).map(([k, v]) => [k, { name: v.name, score: v.score }])
       ),
@@ -1698,14 +1803,10 @@ export function describeMethodology() {
       ),
       service_config_unassessed: { score: 20, level: scoreToSeverity(20), confidence: 'SUSPECTED' },
     },
-    confidence_meaning: {
-      CONFIRMED: 'Directly observed by this tool during the assessment.',
-      LIKELY: 'Inferred from strong evidence such as a version banner, but not exercised.',
-      SUSPECTED: 'Indicators present but insufficient to assert. Requires manual verification.',
-    },
+    confidence_meaning: CONFIDENCE_MEANING,
     limitations: [
       'Severity is assessed from network-observable properties only; it does not account for the business value of the asset or compensating controls that are not visible over the network.',
-      'The headline CRITICAL + HIGH figure counts issues the tool observed or inferred from strong evidence. CRITICAL and HIGH findings at SUSPECTED confidence are counted separately, as needing verification, and an access-point configuration issue is counted once per network name however many access points broadcast it. The severity tables list every finding.',
+      HEADLINE_COUNT_RULE,
       'CVE findings are matched from service banners and were not exploited. A banner can be inaccurate or deliberately altered. They are reported as one finding per port, naming every matched CVE, and a banner that names a Linux distribution is reported at SUSPECTED confidence because distributions backport fixes without changing the version.',
       'A small number of advisories cannot be matched from a banner at all, because the service does not publish a patch level — SMB and RDP are the cases here. Those are inferred from the Windows version in the NTLM challenge the host\'s SMB service sends to an unauthenticated session setup (DEEP sweeps only), together with the open port, are reported at SUSPECTED confidence with the basis stated in the finding, and must be confirmed by hand: a patched host is indistinguishable from an unpatched one by this method, and their absence is not evidence that a host is patched.',
       'Service-configuration findings state their own basis in each rationale. Some are demonstrated (an anonymous login that was accepted, a database that answered without authentication); others are read from a banner and are recorded at SUSPECTED confidence because no vulnerability was tested. An observation the rule set does not recognise is reported at the lowest reportable score with its severity explicitly unassessed, rather than being dropped or given the scanning module\'s own label.',

@@ -47,6 +47,11 @@ import {
   dedupeFindings,
   encryptionRuleKey,
   severityForEncryption,
+  ENCRYPTION_RULES,
+  ENCRYPTION_FINDING_MIN_SCORE,
+  WPS_RULES,
+  ROGUE_RULES,
+  wpsRuleKey,
 } from '../.test-build/riskEngine.mjs';
 
 const ap = (over = {}) => ({ bssid: 'AA:BB:CC:DD:EE:FF', ...over });
@@ -1540,4 +1545,52 @@ test('rule set 8: without cipher and key management the family decides, as befor
   const plain = encFinding({ encryption: 'OPEN' });
   assert.equal(plain.fingerprint, encFinding({ encryption: 'OPEN', auth_type: 'Open', cipher: 'None' }).fingerprint);
   assert.equal(encFinding({ encryption: 'WPA2', auth_type: 'WPA2-Personal', cipher: 'CCMP' }), undefined);
+});
+
+// ── The tables the CRITERIA panel prints ────────────────────────────────────
+
+/*
+  The panel prints ENCRYPTION_RULES, WPS_RULES and ROGUE_RULES rather than a
+  copy of them. That is only worth something if the assessor scores with those
+  same tables, so every row is run through `assessAccessPoint` here: a score
+  edited in the table moves the finding, and a score hard-coded beside the
+  table again would fail.
+*/
+test('every row the CRITERIA panel prints is the score the assessor gives', () => {
+  for (const [key, rule] of Object.entries(ENCRYPTION_RULES)) {
+    const f = only(assessAccessPoint(ap({ encryption: key })), 'encryption')[0];
+    if (rule.score < ENCRYPTION_FINDING_MIN_SCORE) {
+      assert.equal(f, undefined, `${key} scores below the floor and raises nothing`);
+    } else {
+      assert.equal(f.risk_score, rule.score, key);
+      assert.equal(f.rationale.startsWith(rule.rationale), true, key);
+      assert.equal(f.remediation, rule.remediation, key);
+    }
+  }
+  for (const [key, rule] of Object.entries(WPS_RULES)) {
+    const state = {
+      wps_enabled: true,
+      wps_locked: key === 'enabled_locked',
+      wps_version: key === 'enabled_unlocked_v2' ? '2.0' : '1.0',
+    };
+    assert.equal(wpsRuleKey(state), key);
+    const f = one(assessAccessPoint(ap(state)), 'wps');
+    assert.equal(f.risk_score, rule.score, key);
+    assert.equal(f.rationale, rule.rationale, key);
+  }
+  assert.equal(wpsRuleKey({ wps_enabled: false }), null);
+  // No version is read as 1.0, as the assessor reads it.
+  assert.equal(wpsRuleKey({ wps_enabled: true }), 'enabled_unlocked_v1_or_unstated');
+  for (const [verdict, rule] of Object.entries(ROGUE_RULES)) {
+    const f = one(assessAccessPoint(ap({ rogue_verdict: verdict })), 'rogue_ap');
+    assert.equal(f.risk_score, rule.score, verdict);
+    assert.equal(f.confidence, rule.confidence, verdict);
+  }
+});
+
+test('the published methodology reads the same tables, in the shape the report prints', () => {
+  const rules = describeMethodology().rules;
+  assert.deepEqual(rules.wps, Object.fromEntries(Object.entries(WPS_RULES).map(([k, v]) => [k, v.score])));
+  assert.deepEqual(Object.entries(rules.rogue_ap), Object.entries(ROGUE_RULES).map(([k, v]) => [k, v.score]));
+  assert.deepEqual(Object.keys(rules.encryption), Object.keys(ENCRYPTION_RULES));
 });

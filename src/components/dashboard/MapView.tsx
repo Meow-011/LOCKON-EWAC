@@ -22,6 +22,8 @@ import { groupFocusState, groupFocusStyle, groupUnresolved, SPREAD_DOT_CLASSES, 
 import { mapFilterCounts, passesMapFilter, type MapFilter } from '../../lib/map/mapFilter';
 import { RouteAdvice } from './RouteAdvice';
 import { MarkKey, MarkSwatch } from '../common/MarkKey';
+import { CriteriaPanel } from '../common/CriteriaPanel';
+import type { CriteriaTarget } from '../../lib/criteria';
 
 // Jitter removed as per user request to show exact real locations
 
@@ -309,6 +311,8 @@ export function MapView() {
     only: it is a reference, not a preference.
   */
   const [showKey, setShowKey] = useState(false);
+  /** The CRITERIA panel: where it is open, or null. */
+  const [criteria, setCriteria] = useState<CriteriaTarget | null>(null);
 
   /** Basemap health. `null` message == healthy. */
   const [basemapFault, setBasemapFault] = useState<string | null>(null);
@@ -1256,6 +1260,15 @@ export function MapView() {
           >
             KEY
           </button>
+        {/* Why a mark is the shape and colour it is: the rules, read from the code. */}
+        <button
+            data-testid="criteria-open"
+            onClick={() => setCriteria({ section: 'marks' })}
+            className="pointer-events-auto px-2.5 py-1.5 text-[10px] font-tactical tracking-widest rounded border transition-colors shadow-lg backdrop-blur-sm bg-space-900/90 border-space-500/30 text-gray-400 hover:text-gray-200"
+            title="How each access point is rated: the rules behind every shape, colour and severity"
+          >
+            CRITERIA
+          </button>
 
         {/* Geospatial Map Filters */}
         <div className="flex flex-col items-end gap-1.5 pointer-events-auto">
@@ -1336,7 +1349,7 @@ export function MapView() {
         </div>
       </div>
 
-
+      <CriteriaPanel target={criteria} onClose={() => setCriteria(null)} />
     </div>
   );
 }

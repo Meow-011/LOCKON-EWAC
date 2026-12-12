@@ -1843,6 +1843,96 @@ stub that draws nothing. The size of a triangle next to a circle at street zoom,
 whether a hollow mark is legible over satellite imagery, and how the PDF
 figure prints in greyscale are for a person to look at.
 
+### CRITERIA: the rules, read from the code that applies them
+
+The third of the three steps. The owner asked for "a button or a page that
+explains the criteria used to classify each AP: what each type is, what it
+means, why it was classified that way". The maps now say what kind of problem
+an access point has and how bad it is, and nothing on screen said which rule
+had decided it. A reader had the PDF's method appendix or the source.
+
+**CRITERIA** opens a panel over the page (a wide `Dialog`, so Esc closes it,
+focus goes back, and the report map's own Esc for leaving focus stands aside
+while it is open). It sits beside the KEY on the live map and in the report
+map's POSITIONS note, which holds that map's key. Its sections, each with an
+anchor:
+
+- **Map marks**: `MarkKey` itself, the tie order read from `AP_SHAPES`, filled
+  against hollow, and the dashed counted circle;
+- **Severity and confidence**: the bands from `SEVERITY_BANDS`, what each
+  confidence level claims (`CONFIDENCE_MEANING`), and what the headline counts
+  (`HEADLINE_COUNT_RULE`, the sentence the method appendix prints for rule set
+  7);
+- **Wi-Fi security rules**: how a rule is chosen from the family, key
+  management and cipher (`ENCRYPTION_RULE_SELECTION`), then every row of
+  `ENCRYPTION_RULES` with its score, level, title, rationale and remediation,
+  the ones below `ENCRYPTION_FINDING_MIN_SCORE` marked as raising nothing, and
+  the unrecognised-mode row;
+- **WPS**: every row of `WPS_RULES`;
+- **Possible rogue / evil twin**: the ladder from `ROGUE_RULES` and what each
+  indicator looks for;
+- **Positions**: what an estimate is, the 95% radius, the second candidate, and
+  why an access point heard from one spot stays unlocated. The wording is the
+  report's POSITIONS note and method appendix; the 25 m comes from
+  `MIN_ALONG_TRACK_M` and the radius sentence from
+  `describeLocalizationMethodology`.
+
+The title carries the rule set version, `METHODOLOGY_VERSION`.
+
+Nothing in it is restated. To make that true, the tables `assessAccessPoint`
+scores with were exported rather than copied. `ENCRYPTION_RULES` and rule set
+9's `WPS_RULES` were already tables, and are exported; each WPS row gained a
+`when` line saying what the beacon has to show for it, and `wpsRuleKey` (the
+lock, then `wpsVersion2OrLater`) is now what `assessAccessPoint` picks the row
+with, so "Why this rating?" and the finding cannot name different rules. The
+rogue ladder (90, 75, 45) was literals inside `assessAccessPoint` and inside
+`describeMethodology`, twice, and is now `ROGUE_RULES`, read by both. The
+unrecognised-mode finding, the confidence meanings and the headline sentence
+moved into constants the same way. No score, band, rationale, title or
+fingerprint changed, and `describeMethodology()` returns what it did, so the
+rule set version stays 9. `src/lib/criteria.ts` turns the tables into rows.
+
+The way a rule is chosen is prose, which could drift from `encryptionRuleKey`.
+So each step of `ENCRYPTION_RULE_SELECTION` carries an input that takes that
+branch, and the component test runs every example through
+`encryptionRuleKey` and checks it lands on the rule the step names.
+
+The rogue-AP indicators are scored by the engine, not here. When the engine
+answers `get_methodology` the panel prints this build's weights beside each
+indicator, the verdict thresholds, the peer window and the engine's own
+limitations. When it does not, the panel says the weights are not shown rather
+than writing any down. What each indicator looks for is described in
+`ROGUE_INDICATORS`, and the test reads `engine/scanner/evil_twin.py`'s `WEIGHTS`
+and `ENCRYPTION_INDICATORS`, so an indicator added, renamed or moved in or out
+of the encryption set fails it. `fetchEngineMethodology` moved from
+`src/lib/report/archive.ts` into `src/lib/engineMethodology.ts` (re-exported
+from where it was) so the live map can ask without importing the report store.
+
+"Why this rating?" sits in the live drawer's SECURITY ASSESSMENT heading, in the
+report map's focus chip and under each severity chip in the DATA TABLE. It opens
+the panel on the rule behind the access point's worst finding, ties broken in
+`AP_SHAPES` order as the mark's shape is, and marks that row: a rogue verdict
+opens on its step of the ladder, WPS on its WPS rule (2.0 or later, 1.0 or no
+version, or locked, as `wpsRuleKey` decides), an encryption finding on
+its rule's row, read from the finding's fingerprint. An access point with no
+finding opens on the encryption rule that scored it below the floor, so a WPA2
+network is explained by the WPA2 row rather than by an empty panel. The report
+map's hover popup does not carry the link: it opens on hover, closes when the
+pointer leaves the mark and takes no pointer events, so nothing in it can be
+clicked. The focus chip, which a click on the mark opens, carries it instead.
+
+The tests hold the panel to the tables: every key of `ENCRYPTION_RULES`,
+`WPS_RULES` and `ROGUE_RULES` is a row in that order and nothing else is, with
+its own title, rationale, remediation and score. Two node tests run every row
+through `assessAccessPoint` and check `describeMethodology()` reads the same
+tables, so a score edited in a table moves the finding and a literal written
+beside it again fails.
+
+What has not been checked: how the panel reads on a real screen. The tests
+render it in jsdom, which lays nothing out, so whether a highlighted row lands
+in view when the panel opens, and whether 56 rem is comfortable on a field
+laptop, are for a person to look at.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
