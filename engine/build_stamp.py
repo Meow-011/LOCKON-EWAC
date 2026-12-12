@@ -24,7 +24,7 @@ import subprocess
 import sys
 
 #: Semantic version of the engine's IPC contract and behaviour. Bumped by hand.
-VERSION = "2.0.6"
+VERSION = "2.0.7"
 
 # Written into a generated module by the build. Absent on a source run.
 try:  # pragma: no cover - only present in a frozen build
