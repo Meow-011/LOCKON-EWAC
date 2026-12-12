@@ -21,7 +21,20 @@ acts on, "we are not sure" is a legitimate and useful finding, while a confident
 wrong answer costs the whole report its credibility.
 
 Nothing here transmits. It is pure analysis over already-collected beacon data.
+
+Version 4, from a review of a real survey: a TP-Link mesh at one house came out
+as two LIKELY evil twins and four SUSPECTED. The scanner's vendor database has
+TP-Link under two names ("TP-Link Corporation", "Tp-Link Technologies"), so
+one company read as two vendors; a mesh node's locally administered BSSID was
+counted twice, once as randomised and once as "Randomized (Local)" hardware
+deviating from the estate; and mesh nodes share a channel by design, which
+scored as a conflict. Vendors are now compared by company, an unknown vendor
+is never a mismatch, and a shared channel counts only beside a real vendor
+difference. And because a router with another maker's extender looks, in its
+beacons, exactly like a clone, nothing short of an encryption anomaly (an open
+copy of a secured network, or a downgrade) is reported above SUSPECTED.
 """
+import re
 
 # Encryption families that legitimately coexist on one SSID. A difference inside
 # a family is a normal deployment, not an indicator.
@@ -30,6 +43,7 @@ _TRANSITION_FAMILIES = [
     {"WPA2", "WPA2PSK"},       # naming variants of the same thing
     {"WPA", "WPA2"},           # legacy mixed mode — weak, but not an evil twin
     {"WPA3", "WPA3SAE"},
+    {"OPEN", "OWE"},           # Enhanced Open transition: an open BSS beside its OWE twin
 ]
 
 # Signals and the weight each contributes. Kept explicit so the report can quote
@@ -41,8 +55,14 @@ WEIGHTS = {
     "unexpected_encryption_split": 15,
     "channel_conflict": 10,
     "signal_outlier": 10,
-    "oui_randomized": 15,
+    "oui_randomized": 10,
 }
+
+#: Indicators about the encryption on offer. Without one of these, what a beacon
+#: shows -- another vendor, the same channel, a stronger signal -- is also what
+#: a range extender or a second mesh brand shows, so the verdict stops at
+#: SUSPECTED.
+ENCRYPTION_INDICATORS = {"open_clone_of_secured", "encryption_downgrade", "unexpected_encryption_split"}
 
 SUSPECTED_AT = 25
 LIKELY_AT = 45
@@ -80,8 +100,25 @@ def _is_locally_administered(bssid):
 # which is the deviation. Without this, group-level indicators land on every
 # member and the legitimate AP gets accused alongside the impostor — the same
 # defect as the heuristic this replaced.
-_STRENGTH = {"OPEN": 0, "WEP": 1, "WPA": 2, "WPAPSK": 2,
+_STRENGTH = {"OPEN": 0, "OWE": 1, "WEP": 1, "WPA": 2, "WPAPSK": 2,
              "WPA2": 3, "WPA2PSK": 3, "WPA3": 4, "WPA3SAE": 4}
+
+
+def _vendor_key(vendor):
+    """The company behind a vendor name, for comparing two APs' makers.
+
+    The vendor database lists one company under several registrations --
+    "TP-Link Corporation Limited" and "Tp-Link Technologies Co.,Ltd." -- so the
+    raw names disagree for the same maker. The first word, lower-cased and
+    stripped of punctuation, is the company. None when the maker is not known,
+    which includes a locally administered BSSID: its first three octets name
+    nobody, so it is no evidence of a different vendor.
+    """
+    name = (vendor or "").strip()
+    if not name or name == "Unknown" or "Randomized" in name:
+        return None
+    first = re.sub(r"[^a-z0-9]", "", name.split()[0].lower())
+    return first or None
 
 
 def _strength(encryption):
@@ -102,8 +139,11 @@ def _baseline_vendors(group):
     """
     counts = {}
     for ap in group:
-        vendor = ap.get("vendor") or "Unknown"
-        counts[vendor] = counts.get(vendor, 0) + 1
+        vendor = _vendor_key(ap.get("vendor"))
+        if vendor:
+            counts[vendor] = counts.get(vendor, 0) + 1
+    if not counts:
+        return set()
 
     top = max(counts.values())
     leaders = [v for v, c in counts.items() if c == top]
@@ -113,8 +153,8 @@ def _baseline_vendors(group):
     strengths = {_strength(ap.get("encryption")) for ap in group}
     if len(strengths) > 1:
         best = max(strengths)
-        return {(ap.get("vendor") or "Unknown") for ap in group
-                if _strength(ap.get("encryption")) == best}
+        return {_vendor_key(ap.get("vendor")) for ap in group
+                if _strength(ap.get("encryption")) == best} - {None}
 
     return set()
 
@@ -185,15 +225,19 @@ def analyze(access_points, now=None):
             continue
 
         encryptions = [_norm_enc(ap.get("encryption")) for ap in group]
-        vendors = {(ap.get("vendor") or "Unknown") for ap in group}
         ouis = {_oui(ap.get("bssid")) for ap in group}
         channels = [ap.get("channel") for ap in group if ap.get("channel") is not None]
 
         has_open = any(e == "OPEN" for e in encryptions)
-        has_secured = any(e not in ("OPEN", "", "UNKNOWN") for e in encryptions)
+        has_secured = any(e not in ("OPEN", "OWE", "", "UNKNOWN") for e in encryptions)
         split_unexpected = not _encryption_split_is_expected(encryptions)
-        known_vendors = {v for v in vendors if v and v != "Unknown" and "Randomized" not in v}
+        known_vendors = {_vendor_key(ap.get("vendor")) for ap in group} - {None}
         vendor_mismatch = len(known_vendors) > 1
+        names = {}
+        for ap in group:
+            key = _vendor_key(ap.get("vendor"))
+            if key:
+                names.setdefault(key, ap.get("vendor"))
         multi_oui = len([o for o in ouis if o]) > 1
         max_strength = max(_strength(ap.get("encryption")) for ap in group)
         baseline = _baseline_vendors(group)
@@ -206,10 +250,12 @@ def analyze(access_points, now=None):
             entry["peers"] = [p.get("bssid") for p in group if p.get("bssid") != bssid]
             enc = _norm_enc(ap.get("encryption"))
             vendor = ap.get("vendor") or "Unknown"
+            vendor_key = _vendor_key(vendor)
 
             # Is this AP part of the apparent legitimate estate, or the odd one
-            # out? Group-level indicators only attach to the odd one out.
-            deviates = bool(baseline) is False or vendor not in baseline
+            # out? Group-level indicators only attach to the odd one out, and an
+            # AP whose maker is not known is not the odd one out by its maker.
+            deviates = vendor_key is not None and (not baseline or vendor_key not in baseline)
 
             # The classic karma/captive attack: an open clone alongside a secured
             # network of the same name. Only the open one is suspect.
@@ -223,7 +269,7 @@ def analyze(access_points, now=None):
             # Same name, different hardware vendor — the shape of a deliberate
             # clone, and the signal the old heuristic could not see at all.
             if vendor_mismatch and multi_oui and deviates:
-                others = sorted(known_vendors - {vendor})
+                others = sorted(names[k] for k in known_vendors - {vendor_key})
                 entry["indicators"].append({
                     "code": "vendor_mismatch",
                     "weight": WEIGHTS["vendor_mismatch"],
@@ -257,8 +303,10 @@ def analyze(access_points, now=None):
 
             # Same SSID on the same channel from different radios is unusual for a
             # planned deployment, which spaces channels to avoid co-channel noise.
+            # A mesh shares one channel by design, so only beside a real
+            # vendor difference does a shared channel say anything.
             if (ap.get("channel") is not None and channels.count(ap.get("channel")) > 1
-                    and multi_oui and deviates):
+                    and multi_oui and vendor_mismatch and deviates):
                 entry["indicators"].append({
                     "code": "channel_conflict",
                     "weight": WEIGHTS["channel_conflict"],
@@ -286,6 +334,9 @@ def analyze(access_points, now=None):
     for entry in results.values():
         entry["score"] = sum(i["weight"] for i in entry["indicators"])
         score = entry["score"]
+        if not any(i["code"] in ENCRYPTION_INDICATORS for i in entry["indicators"]):
+            # See ENCRYPTION_INDICATORS: an extender looks like this too.
+            score = min(score, LIKELY_AT - 1)
         if score >= CONFIRMED_AT:
             entry["verdict"] = "CONFIRMED"
         elif score >= LIKELY_AT:
@@ -308,8 +359,9 @@ def describe_methodology() -> dict:
     """
     return {
         "name": "Rogue AP / Evil Twin indicator scoring",
-        "version": 3,
+        "version": 4,
         "weights": WEIGHTS,
+        "capped_at_suspected_without": sorted(ENCRYPTION_INDICATORS),
         "peer_window_s": PEER_WINDOW_S,
         "thresholds": {
             "SUSPECTED": SUSPECTED_AT,
@@ -322,6 +374,10 @@ def describe_methodology() -> dict:
             "Beacon-only analysis; no client-side or over-the-air authentication checks.",
             "WPA2/WPA3 transition mode and legacy mixed mode are treated as legitimate and score nothing.",
             "A competent clone that matches vendor, channel and signal may score below the reporting threshold.",
+            "Without an encryption anomaly, a beacon cannot tell a range extender or a second mesh "
+            "brand from a clone, so such an AP is reported at most as SUSPECTED, never as an evil twin.",
+            "Vendors are compared by company; a locally administered BSSID names no vendor and is "
+            "not counted as a different one.",
             "Hidden and blank SSIDs are excluded from twin grouping.",
             f"Only APs heard within {PEER_WINDOW_S:.0f} s of each other are compared, and "
             "signal strength only within one scan cycle; a clone heard at a different "

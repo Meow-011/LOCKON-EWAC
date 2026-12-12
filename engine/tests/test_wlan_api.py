@@ -51,7 +51,11 @@ def _ssid(name=b"Office"):
 def test_wpa2_personal_and_enterprise_are_told_apart():
     assert wlan_api.security_from_ies(_ssid() + _rsn([2]), 0x11) == ("WPA2-Personal", "CCMP")
     assert wlan_api.security_from_ies(_ssid() + _rsn([1]), 0x11) == ("WPA2-Enterprise", "CCMP")
-    assert wlan_api.security_from_ies(_rsn([5]), 0x11) == ("WPA2-Enterprise", "CCMP")
+    # 802.1X with SHA-256 alone is WPA3-Enterprise; beside SHA-1 it is the
+    # WPA2-Enterprise a WPA2 client still joins.
+    assert wlan_api.security_from_ies(_rsn([5]), 0x11) == ("WPA3-Enterprise", "CCMP")
+    assert wlan_api.security_from_ies(_rsn([1, 5]), 0x11) == ("WPA2-Enterprise", "CCMP")
+    assert wlan_api.security_family("WPA3-Enterprise", "CCMP") == "WPA3"
 
 
 def test_wpa3_is_not_reported_as_wpa2():
@@ -76,8 +80,50 @@ def test_wpa1_and_mixed_ciphers():
     assert wlan_api.security_from_ies(_wpa1([1]), 0x11)[0] == "WPA-Enterprise"
     # Strongest first, as netsh orders "CCMP" ahead of "TKIP".
     assert wlan_api.security_from_ies(_rsn([2], pairwise=(2, 4)), 0x11) == ("WPA2-Personal", "CCMP+TKIP")
-    # RSN wins over a WPA1 element the same beacon also carries.
-    assert wlan_api.security_from_ies(_wpa1([2]) + _rsn([2]), 0x11)[0] == "WPA2-Personal"
+    # Both elements: WPA/WPA2 mixed mode, which still lets a WPA1 client in
+    # with TKIP. It was reported as plain "WPA2-Personal", cipher CCMP.
+    assert wlan_api.security_from_ies(_wpa1([2]) + _rsn([2]), 0x11) == ("WPA/WPA2-Personal", "CCMP+TKIP")
+    assert wlan_api.security_from_ies(_wpa1([1]) + _rsn([1]), 0x11)[0] == "WPA/WPA2-Enterprise"
+    assert wlan_api.security_family("WPA/WPA2-Personal", "CCMP+TKIP") == "WPA2"
+
+
+def test_owe_is_its_own_family_not_unknown():
+    # Enhanced Open matched no family, so it was stored as unknown.
+    auth, cipher = wlan_api.security_from_ies(_rsn([18]), 0x11)
+    assert wlan_api.security_family(auth, cipher) == "OWE"
+    row = wlan_api.row_from_bss(b"\x00" * 6, b"Cafe", 10, 5_955_000, 0x11, _rsn([18]))
+    assert row["encryption"] == "OWE" and row["is_vulnerable"] is False, row
+
+
+# -- WPS, read from the elements Windows already returns ---------------------
+
+def _wps(*attrs):
+    body = b"".join(struct.pack(">HH", a, len(v)) + v for a, v in attrs)
+    return bytes([221, 4 + len(body)]) + b"\x00\x50\xf2\x04" + body
+
+
+def test_wps_is_read_from_the_beacon_without_monitor_mode():
+    on = wlan_api.wps_from_ies(_rsn([2]) + _wps((0x104A, b"\x10"), (0x1044, b"\x02")))
+    assert on == {"wps_measured": True, "wps_enabled": True, "wps_locked": False, "wps_version": "1.0"}, on
+    locked = wlan_api.wps_from_ies(_rsn([2]) + _wps((0x1044, b"\x02"), (0x1057, b"\x01")))
+    assert locked["wps_enabled"] and locked["wps_locked"], locked
+
+
+def test_no_wps_element_is_measured_off_but_no_elements_is_not_measured():
+    assert wlan_api.wps_from_ies(_ssid() + _rsn([2])) == {
+        "wps_measured": True, "wps_enabled": False, "wps_locked": False, "wps_version": None}
+    assert wlan_api.wps_from_ies(b"") is None
+    row = wlan_api.row_from_bss(b"\x00" * 6, b"x", 7, 2_437_000, 0x01, b"")
+    assert "wps_measured" not in row, "nothing was read, so nothing is said about WPS"
+
+
+def test_a_wps_element_split_over_two_vendor_elements_is_joined():
+    whole = _wps((0x1044, b"\x02"), (0x1057, b"\x01"))[6:]   # attributes only
+    head, tail = whole[:3], whole[3:]
+    blob = (bytes([221, 4 + len(head)]) + b"\x00\x50\xf2\x04" + head
+            + bytes([221, 4 + len(tail)]) + b"\x00\x50\xf2\x04" + tail)
+    out = wlan_api.wps_from_ies(blob)
+    assert out["wps_enabled"] and out["wps_locked"], out
 
 
 def test_open_and_wep_from_the_privacy_bit():
@@ -111,7 +157,8 @@ def test_a_row_has_the_shape_netsh_rows_have():
     row = wlan_api.row_from_bss(b"\x00\x00\x5e\x00\x53\x01", b"Office", 8, 5_180_000, 0x11, _rsn([1]))
     assert set(row) == {"ssid", "auth_type", "cipher", "encryption", "is_vulnerable", "radio_type",
                         "band", "channel", "connected_stations", "channel_utilization_pct", "source",
-                        "heard_at", "rssi", "frequency"}
+                        "heard_at", "rssi", "frequency",
+                        "wps_measured", "wps_enabled", "wps_locked", "wps_version"}
     assert row["encryption"] == "WPA2" and row["is_vulnerable"] is False
     assert row["auth_type"] == "WPA2-Enterprise"
     assert (row["band"], row["channel"], row["radio_type"]) == ("5 GHz", 36, "802.11ac")
@@ -237,10 +284,47 @@ def test_only_the_selected_adapter_is_read():
 
 def test_without_a_selected_adapter_the_newest_reading_wins():
     adapters = [(DONGLE, {AP: _api_row(200.0)}), (BUILTIN, {AP: _api_row(155.0, "TKIP")})]
-    for guid in (None, "ffffffff-ffff-ffff-ffff-ffffffffffff"):   # none, or not listed
-        out, read = _with_adapters(adapters, lambda: wlan_api.scan_networks(guid))
-        assert read == [DONGLE, BUILTIN], read
-        assert out[AP]["heard_at"] == 200.0 and out[AP]["cipher"] == "CCMP", (guid, out)
+    out, read = _with_adapters(adapters, lambda: wlan_api.scan_networks(None))
+    assert read == [DONGLE, BUILTIN], read
+    assert out[AP]["heard_at"] == 200.0 and out[AP]["cipher"] == "CCMP", out
+
+
+def test_a_selected_adapter_that_is_gone_is_said_not_replaced():
+    """Pulled out mid survey: every other adapter used to be read in its place,
+    and the built-in card's readings went on as the dongle's."""
+    adapters = [(BUILTIN, {AP: _api_row(155.0)})]
+    try:
+        _with_adapters(adapters, lambda: wlan_api.scan_networks(DONGLE))
+    except wlan_api.AdapterMissing:
+        pass
+    else:
+        raise AssertionError("another adapter's cache was read instead")
+    try:
+        from scanner import wifi
+    except ImportError:
+        return  # the scanner module needs PyWiFi to import
+
+    class _Iface:
+        _raw_obj = {"guid": "{%s}" % DONGLE.upper(), "name": "USB dongle"}
+
+        def name(self):
+            return "USB dongle"
+
+        def scan_results(self):
+            raise AssertionError("PyWiFi was asked about an adapter that is gone")
+
+    s = object.__new__(wifi.WiFiScanner)
+    s.iface, s.running, s.tracker, s.last_error = _Iface(), True, wifi.ApTracker(), None
+    s._netsh_cache, s._netsh_cached_at, s.security_source = {}, 0.0, None
+    s._heard_at, s.stale_skipped = {}, 0
+    orig = wifi.netsh_wlan.scan_networks
+    wifi.netsh_wlan.scan_networks = lambda: {AP: _api_row(1.0)}
+    try:
+        out, _read = _with_adapters(adapters, s.get_results)
+    finally:
+        wifi.netsh_wlan.scan_networks = orig
+    assert out == [], out
+    assert "USB dongle" in s.last_error and "no longer connected" in s.last_error, s.last_error
 
 
 def test_merging_prefers_a_receive_time_and_keeps_every_bssid():

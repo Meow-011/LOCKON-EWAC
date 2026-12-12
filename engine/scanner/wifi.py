@@ -107,6 +107,17 @@ def pywifi_security(profile):
     return None, False
 
 
+def _wps_fields(row):
+    """WPS read from the beacon, only when it was read; see `wlan_api.wps_from_ies`.
+
+    A row without `wps_measured` says nothing about WPS, and must not reach the
+    report as "WPS off".
+    """
+    if not row or row.get("wps_measured") is not True:
+        return {}
+    return {k: row.get(k) for k in ("wps_measured", "wps_enabled", "wps_locked", "wps_version")}
+
+
 class WiFiScanner:
     """Captures nearby WiFi access points using native OS scan.
     
@@ -161,12 +172,16 @@ class WiFiScanner:
             self.iface = None
             return False
 
+        self.fallback_from = None
         if name:
             for iface in interfaces:
                 if iface.name() == name:
                     self.iface = iface
                     return True
-        
+            # Said by the survey: readings from another adapter differ in
+            # sensitivity, and nothing told the operator it had been swapped.
+            self.fallback_from = name
+
         # Fallback to first
         self.iface = interfaces[0]
         return True
@@ -221,10 +236,18 @@ class WiFiScanner:
             return self._netsh_cache
         rows = {}
         guid = self._iface_guid()
+        self.adapter_missing = False
         for source, read in (("wlanapi", lambda: wlan_api.scan_networks(guid)),
                              ("netsh", netsh_wlan.scan_networks)):
             try:
                 rows = read()
+            except wlan_api.AdapterMissing:
+                # Not a reason to ask netsh, which lists every adapter's
+                # networks: those are not this adapter's readings.
+                self.adapter_missing = True
+                self._enrichment_source = None
+                self._netsh_cache = {}
+                return {}
             except Exception as e:  # noqa: BLE001 -- the next source is tried
                 logger.debug("%s enrichment failed: %s", source, e)
                 rows = {}
@@ -255,6 +278,13 @@ class WiFiScanner:
             return []
 
         enrichment = self._netsh_enrichment()
+        if getattr(self, "adapter_missing", False):
+            self.last_error = (
+                f"the adapter this survey runs on ({self.iface.name()}) is no longer connected, "
+                "so nothing is recorded until it is back; no other adapter's readings are used "
+                "in its place"
+            )
+            return []
         direct = self._readings_from_wlanapi(enrichment)
         if direct is not None:
             return direct
@@ -354,6 +384,7 @@ class WiFiScanner:
                     "connected_stations": netsh_row.get("connected_stations"),
                     "channel_utilization_pct": netsh_row.get("channel_utilization_pct"),
                     "heard_at": heard_at,
+                    **_wps_fields(netsh_row),
                 }
 
             ap_data = self.tracker.build(
@@ -432,6 +463,7 @@ class WiFiScanner:
                     "connected_stations": row.get("connected_stations"),
                     "channel_utilization_pct": row.get("channel_utilization_pct"),
                     "heard_at": row.get("heard_at"),
+                    **_wps_fields(row),
                 },
             ))
         return readings
