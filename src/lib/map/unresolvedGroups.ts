@@ -53,6 +53,24 @@ export function groupUnresolved(
   return [...groups.values()].map(g => ({ ...g, lat: g.lat / g.n, lon: g.lon / g.n }));
 }
 
+/**
+ * A group marker while one access point is focused: faded like the dots when
+ * the focused one is not among its members, outlined in white when it is, and
+ * with 'none' exactly as it was drawn. An outline rather than a shadow, which
+ * `check:glow` keeps out of the application.
+ */
+export function groupFocusStyle(el: HTMLElement, state: 'none' | 'member' | 'other', fade: number): void {
+  el.style.opacity = state === 'other' ? String(fade) : '';
+  el.style.outline = state === 'member' ? '2px solid #f8fafc' : '';
+  el.style.outlineOffset = state === 'member' ? '2px' : '';
+}
+
+/** Which of those a group is, given its members (upper-cased) and the focus. */
+export function groupFocusState(bssids: readonly string[], focus: string | null): 'none' | 'member' | 'other' {
+  if (focus === null) return 'none';
+  return bssids.includes(focus.toUpperCase()) ? 'member' : 'other';
+}
+
 /** The counted, dashed circle both maps draw for a group. */
 export function unresolvedGroupElement(g: UnresolvedGroup): HTMLDivElement {
   const el = document.createElement('div');

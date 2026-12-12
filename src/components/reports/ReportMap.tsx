@@ -7,7 +7,8 @@
  * left here is what makes this map the report's rather than the dashboard's --
  * framing the archive with `fitBounds`, flying to a selected access point, the
  * OFF / HOVER / ALL ring control, and the uncertainty paint that control makes
- * affordable.
+ * affordable. Since then also the replay, and focus on one access point, which
+ * reads that access point's readings from the database when it starts.
  *
  * It is 620 lines, which is why it is a file. Inside `ReportsPage` it was the
  * last fifth of a page about exporting documents, and the two subjects had
@@ -22,17 +23,26 @@ import { assessAccessPoint } from '../../lib/riskEngine';
 import { isHighRiskAp, toApInput, worstOf } from '../../lib/apRisk';
 import { apMirror, isMirrorAmbiguous, isUnresolved } from '../../lib/position';
 import { uncertaintyFeatures } from '../../lib/mapUncertainty';
-import { apsOf, isWirelessReport } from '../../lib/report/archive';
+import { apsOf, isWirelessReport, missionIdOf } from '../../lib/report/archive';
 import {
   addApLayers,
   AP_LAYER_FILTERS,
   AP_LAYERS,
   addApSource,
+  addFocusLayers,
   addHeatmapLayer,
   addTerrain,
   addTrackLayers,
+  applyApFocus,
+  FOCUS_FADE,
+  isBssid,
+  setFocusReadings,
+  type FocusReading,
+  isMarkerClick,
 } from '../../lib/map/surveyLayers';
-import { groupUnresolved, unresolvedGroupElement } from '../../lib/map/unresolvedGroups';
+import { groupFocusState, groupFocusStyle, groupUnresolved, unresolvedGroupElement } from '../../lib/map/unresolvedGroups';
+import { getApReadings } from '../../lib/wardrivingDB';
+import { useEscapeToClose } from '../common/useEscapeToClose';
 import { trackArrows, trackEndElement, trackEnds, vehicleElement } from '../../lib/map/trackDecor';
 import type { ReplayFrame } from '../../lib/report/replay';
 import { ReplayPanel } from './ReplayPanel';
@@ -45,7 +55,25 @@ import type { Report as IntelReport } from '../../stores/reportStore';
 /** A route shorter than this is a survey taken standing still. */
 const STATIONARY_ROUTE_M = 50;
 
-export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBssid: string | null }) {
+/**
+ * What the focus chip says about the readings of the focused access point.
+ * `absent` is an archive whose mission is not in this computer's database --
+ * imported, or deleted since -- which kept the estimates and not the readings.
+ */
+type FocusReadings =
+  | { bssid: string; status: 'loading' | 'absent' | 'error' }
+  | { bssid: string; status: 'ok'; points: FocusReading[] };
+
+/**
+ * `focusBssid` is the row the table last sent here. Clicking a dot focuses it
+ * on the map alone; leaving focus, however it is left, calls `onClearFocus` so
+ * the table's choice is cleared too and the same row can focus again.
+ */
+export function ReportMap({ report, focusBssid, onClearFocus }: {
+  report: IntelReport;
+  focusBssid: string | null;
+  onClearFocus?: () => void;
+}) {
   const mapContainer = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
@@ -104,6 +132,46 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
   const heardSizeRef = useRef(-1);
   // Another archive is another route.
   useEffect(() => { setReplayOpen(false); }, [report.id]);
+
+  /**
+   * The access point in focus, or null. While one is: every other dot and
+   * unlocated circle fades, the focused one is ringed and drawn larger, only its
+   * uncertainty ring and its second candidate are drawn, and the places it was
+   * heard from are points. See "The survey map: focus on one access point" in
+   * the engineering log.
+   */
+  const [focused, setFocused] = useState<string | null>(focusBssid);
+  const focusedRef = useRef<string | null>(focusBssid);
+  focusedRef.current = focused;
+  useEffect(() => { setFocused(focusBssid); }, [focusBssid]);
+  const [readings, setReadings] = useState<FocusReadings | null>(null);
+  const onClearFocusRef = useRef(onClearFocus);
+  onClearFocusRef.current = onClearFocus;
+  /** Leave focus, from Esc, the chip's X or a click on empty map. */
+  const exitFocus = () => {
+    if (focusedRef.current === null) return;
+    focusedRef.current = null;
+    setFocused(null);
+    popupRef.current?.remove();
+    onClearFocusRef.current?.();
+  };
+  const exitFocusRef = useRef(exitFocus);
+  exitFocusRef.current = exitFocus;
+  useEscapeToClose(focused !== null, exitFocus);
+  // Another archive: a focus on an access point it does not hold is dropped.
+  useEffect(() => {
+    const f = focusedRef.current?.toUpperCase();
+    if (f && !apsOf(report).some((a: any) => typeof a?.bssid === 'string' && a.bssid.toUpperCase() === f)) exitFocus();
+    // exitFocus reads refs only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [report]);
+  /**
+   * The click that last landed on a mark. A map-wide click handler sees every
+   * click, marks included, and leaves focus only for one that did not hit any:
+   * MapLibre hands the layer handlers and the map-wide one the same event, the
+   * layer handlers first because they are registered first.
+   */
+  const markClickRef = useRef<unknown>(null);
 
   const mapStyle = useEngineStore(s => s.config.mapStyle) || 'DARK';
   const enable3DBuildings = useEngineStore(s => s.config.enable3DBuildings);
@@ -181,7 +249,9 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
         type: 'line',
         source: 'gps-path-arrows',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#e0f2fe', 'line-width': 2.5, 'line-opacity': 0.95 }
+        // Secondary to the data: thin and faint, so a chevron is never read as
+        // a mark. They were 2.5 px at 0.95 and read as long white Y shapes.
+        paint: { 'line-color': '#e0f2fe', 'line-width': 1.5, 'line-opacity': 0.5 }
       });
       // The route driven so far, while the replay runs. See ReplayPanel.
       if (!map.getSource('replay-trail')) map.addSource('replay-trail', {
@@ -227,6 +297,8 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
       });
 
       addApLayers(map, { heatmap: enableHeatmap });
+      // Where the focused access point was heard from, under the dots.
+      addFocusLayers(map, 'aps-low-risk');
 
       if (!map.getSource('ap-mirror')) map.addSource('ap-mirror', {
         type: 'geojson',
@@ -245,12 +317,18 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
         It is fixable in a line because the shared builder tags every feature with
         its `kind`; the inline version this replaced carried no such tag, which is
         why the defect had nowhere to be caught.
+
+        Hidden until an access point is focused, and then drawn for that one
+        only. Drawn for every ambiguous access point at once, a real survey put
+        74 hollow circles and dashed lines on the map, a fifth kind of circle
+        among dots, rings, unlocated groups and the route's ends.
       */
       if (!map.getLayer('ap-mirror-link')) map.addLayer({
         id: 'ap-mirror-link',
         type: 'line',
         source: 'ap-mirror',
         filter: ['==', ['get', 'kind'], 'link'],
+        layout: { visibility: 'none' },
         paint: {
           'line-color': '#f59e0b',
           'line-width': 1.5,
@@ -263,6 +341,7 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
         type: 'circle',
         source: 'ap-mirror',
         filter: ['==', ['get', 'kind'], 'mirror'],
+        layout: { visibility: 'none' },
         paint: {
           'circle-color': 'rgba(0,0,0,0)',
           'circle-radius': 7,
@@ -310,6 +389,19 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
         popupRef.current.setLngLat(coords as [number, number]).setHTML(mirrorPopupHtml(props)).addTo(map);
       };
 
+      /** A click on a dot focuses it; on the focused one's second candidate, keeps focus. */
+      const handleDotClick = (e: any) => {
+        markClickRef.current = e?.originalEvent ?? e;
+        const bssid = e?.features?.[0]?.properties?.bssid;
+        if (typeof bssid === 'string' && bssid) setFocused(bssid);
+      };
+      const handleMarkClick = (e: any) => { markClickRef.current = e?.originalEvent ?? e; };
+      const handleMapClick = (e: any) => {
+        if ((e?.originalEvent ?? e) === markClickRef.current) return;
+        if (isMarkerClick(e)) return;
+        exitFocusRef.current();
+      };
+
       if (!hoverBound) {
         map.on('mouseenter', 'aps-low-risk', handleMouseEnter);
         map.on('mouseleave', 'aps-low-risk', handleMouseLeave);
@@ -317,6 +409,11 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
         map.on('mouseleave', 'aps-high-risk', handleMouseLeave);
         map.on('mouseenter', 'ap-mirror-point', handleMirrorEnter);
         map.on('mouseleave', 'ap-mirror-point', handleMouseLeave);
+        // The layer handlers before the map-wide one: see `markClickRef`.
+        map.on('click', 'aps-low-risk', handleDotClick);
+        map.on('click', 'aps-high-risk', handleDotClick);
+        map.on('click', 'ap-mirror-point', handleMarkClick);
+        map.on('click', handleMapClick);
         hoverBound = true;
       }
 
@@ -549,6 +646,48 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
     // A replay in progress keeps its state across a filter change or a
     // rebuilt style: the groups and the dots were just redrawn in full.
     if (replayFrameRef.current) applyReplay(replayFrameRef.current, true);
+    // The groups are new elements: give them the focus and the replay's counts.
+    paintGroups();
+  };
+
+  /*
+    The two things that narrow what is drawn, combined in one place: the replay
+    (which access points had been heard by then) and the focus (one access
+    point). The replay owns the dot layers' filters and focus never touches
+    them -- focus is paint -- so entering or leaving focus mid-replay leaves the
+    replay's narrowing exactly as it was.
+  */
+  const heardFilter = (): any[] | null => {
+    const heard = replayFrameRef.current?.heard ?? null;
+    return heard ? ['in', ['upcase', ['get', 'bssid']], ['literal', [...heard]]] : null;
+  };
+
+  /** The second candidate and its line: hidden unless focused, then only the focused one's. */
+  const applyMirrorFilters = () => {
+    const map = mapRef.current;
+    if (!map) return;
+    const focus = focusedRef.current;
+    const heard = heardFilter();
+    for (const [id, kind] of [['ap-mirror-link', 'link'], ['ap-mirror-point', 'mirror']] as const) {
+      if (!map.getLayer(id)) continue;
+      const parts: any[] = [['==', ['get', 'kind'], kind]];
+      if (focus) parts.push(isBssid(focus));
+      if (heard) parts.push(heard);
+      map.setFilter(id, (parts.length === 1 ? parts[0] : ['all', ...parts]) as any);
+      map.setLayoutProperty(id, 'visibility', focus ? 'visible' : 'none');
+    }
+  };
+
+  /** Each unlocated circle: its heard count in a replay, and faded or outlined under focus. */
+  const paintGroups = () => {
+    const heard = replayFrameRef.current?.heard ?? null;
+    const focus = focusedRef.current;
+    for (const g of groupsRef.current) {
+      const n = heard ? g.bssids.filter(b => heard.has(b)).length : g.bssids.length;
+      g.el.textContent = String(n);
+      groupFocusStyle(g.el, groupFocusState(g.bssids, focus), FOCUS_FADE);
+      if (n === 0) g.el.style.opacity = '0';
+    }
   };
 
   /**
@@ -597,16 +736,8 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
         ? ['all', AP_LAYER_FILTERS[id], ['in', ['upcase', ['get', 'bssid']], heardList]] as any
         : AP_LAYER_FILTERS[id]);
     }
-    for (const [id, kind] of [['ap-mirror-link', 'link'], ['ap-mirror-point', 'mirror']] as const) {
-      if (!map.getLayer(id)) continue;
-      const own = ['==', ['get', 'kind'], kind];
-      map.setFilter(id, heardList ? ['all', own, ['in', ['upcase', ['get', 'bssid']], heardList]] as any : own as any);
-    }
-    for (const g of groupsRef.current) {
-      const n = heard ? g.bssids.filter(b => heard.has(b)).length : g.bssids.length;
-      g.el.textContent = String(n);
-      g.el.style.opacity = n > 0 ? '1' : '0';
-    }
+    applyMirrorFilters();
+    paintGroups();
   };
 
   /**
@@ -620,8 +751,13 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
     const map = mapRef.current;
     if (!map || !map.getLayer('ap-uncertainty-fill')) return;
 
+    // OFF stays off under focus: it is the operator's own choice, and the
+    // radius is in the popup either way. Otherwise focus draws its one ring.
     const visible = ringMode !== 'OFF';
-    const filter = ringMode === 'ALL'
+    const single = focused !== null || ringMode !== 'ALL';
+    const filter = focused !== null
+      ? isBssid(focused) as any
+      : ringMode === 'ALL'
       ? null
       // An empty BSSID matches nothing, which is what HOVER means with no hover.
       : ['==', ['get', 'bssid'], hoveredBssid ?? '__none__'] as any;
@@ -634,13 +770,61 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
     // A single ring can afford to be legible; a hundred stacked cannot.
     if (map.getLayer('ap-uncertainty-fill')) {
       map.setPaintProperty('ap-uncertainty-fill', 'fill-opacity',
-        ringMode === 'ALL' ? 0.04 : 0.14);
+        single ? 0.14 : 0.04);
     }
     if (map.getLayer('ap-uncertainty-outline')) {
       map.setPaintProperty('ap-uncertainty-outline', 'line-opacity',
-        ringMode === 'ALL' ? 0.35 : 0.9);
+        single ? 0.9 : 0.35);
     }
-  }, [ringMode, hoveredBssid, layersEpoch]);
+  }, [ringMode, hoveredBssid, focused, layersEpoch]);
+
+  /*
+    Focus, on the map. Paint, filters and the small readings source only: the
+    access-point source is not rebuilt, which on a 10,000-point archive is the
+    difference between a click and a pause. `layersEpoch` re-applies it to a
+    rebuilt style, the heatmap switch included.
+  */
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    applyApFocus(map, focused, !!enableHeatmap);
+    applyMirrorFilters();
+    paintGroups();
+    // applyMirrorFilters and paintGroups read refs, not state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focused, layersEpoch, enableHeatmap]);
+
+  /*
+    The places the focused access point was heard from, read from this
+    computer's database when focus starts. The archive holds the estimates, not
+    the readings, so an archive with no mission here -- imported, or deleted
+    since -- has none to draw, and the chip says so.
+  */
+  useEffect(() => {
+    if (!focused) { setReadings(null); return; }
+    const missionId = missionIdOf(report);
+    if (!missionId) { setReadings({ bssid: focused, status: 'absent' }); return; }
+    let live = true;
+    setReadings({ bssid: focused, status: 'loading' });
+    getApReadings(missionId, focused).then(
+      points => {
+        if (!live) return;
+        setReadings(points === null ? { bssid: focused, status: 'absent' } : { bssid: focused, status: 'ok', points });
+      },
+      err => {
+        if (!live) return;
+        console.warn('[ReportMap] could not read the focused access point\'s readings:', err);
+        setReadings({ bssid: focused, status: 'error' });
+      },
+    );
+    return () => { live = false; };
+  }, [focused, report]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    setFocusReadings(map, readings?.status === 'ok' && readings.bssid === focused ? readings.points : []);
+  }, [readings, focused, layersEpoch]);
 
   // `layersEpoch` is the dependency that makes the data survive a style rebuild.
   useEffect(() => {
@@ -682,6 +866,36 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
       {/* The top-left notes, stacked in one column so the basemap notice, whose
           height depends on its message, cannot slide under the position note. */}
       <div className="absolute top-3 left-3 z-20 max-w-[440px] flex flex-col gap-2">
+        {/* What is focused, and the way out of it. */}
+        {focused && (() => {
+          const ap = apsOf(report).find((a: any) => typeof a?.bssid === 'string' && a.bssid.toUpperCase() === focused.toUpperCase());
+          const ssid = typeof ap?.ssid === 'string' && ap.ssid.trim() ? ap.ssid : 'hidden network';
+          const r = readings?.bssid === focused ? readings : null;
+          const places = r?.status === 'ok' ? r.points.length : 0;
+          const note = !r || r.status === 'loading' ? 'reading…'
+            : r.status === 'absent' ? 'readings not stored in this archive'
+            : r.status === 'error' ? 'readings could not be read'
+            : places === 0 ? 'no located readings stored'
+            : `heard from ${places} place${places === 1 ? '' : 's'}`;
+          return (
+            <div data-testid="map-focus-chip" className="flex items-center gap-2 self-start max-w-full rounded px-2.5 py-1 bg-space-900/90 border border-neon-400/50 backdrop-blur-sm">
+              <span className="text-[10px] font-tactical tracking-widest text-neon-300 shrink-0">FOCUS</span>
+              <span className="min-w-0 truncate text-[10px] font-mono text-gray-200">
+                {ssid} <span className="text-gray-500">{ap?.bssid ?? focused}</span>
+              </span>
+              <span data-testid="map-focus-readings" className="shrink-0 text-[10px] font-mono text-gray-500">{note}</span>
+              <button
+                type="button"
+                onClick={exitFocus}
+                aria-label="Leave focus"
+                title="Show every access point again (Esc)"
+                className="shrink-0 text-gray-400 hover:text-white transition-colors"
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+              </button>
+            </div>
+          );
+        })()}
         {/* A degraded basemap must be stated on the panel itself. An operator who
             screenshots this view for a report would otherwise hand over an empty
             map that reads as "nothing was found in this area". */}
@@ -696,8 +910,9 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
 
         {/*
           A dashed ring is the radius the marker at its centre is entitled to, a
-          hollow amber circle is a second position that fits the measurements as
-          well as the pin it is joined to, and a counted circle is radios that
+          hollow amber circle (drawn for the selected access point only) is a
+          second position that fits the measurements as well as the pin it is
+          joined to, and a counted circle is radios that
           have no position at all. None of it means anything to a viewer who is
           not told, and a screenshot carries no tooltips.
 
@@ -733,13 +948,14 @@ export function ReportMap({ report, focusBssid }: { report: IntelReport, focusBs
               )}
               {ambiguousOnMap > 0 && (
                 <div className="mt-1 text-[10px] font-mono leading-snug text-amber-200/90">
-                  <span className="text-amber-300">{ambiguousOnMap} access point{ambiguousOnMap === 1 ? ' has' : 's have'} TWO equally good positions</span>: the hollow amber circle on a dashed line is the alternative, not another network.
+                  <span className="text-amber-300">{ambiguousOnMap} access point{ambiguousOnMap === 1 ? ' has' : 's have'} TWO equally good positions</span>: select one to see its alternative.
                 </div>
               )}
               {noteOpen && (
                 <div className="mt-1.5 pt-1.5 border-t border-space-500/30 text-[10px] font-mono leading-snug text-gray-400 space-y-1">
                   <p>Hovering a marker draws the radius containing roughly 95% of that estimate; the figure is in the popup either way, and UNCERTAINTY RING switches between the hovered one, all of them, and none.</p>
-                  {ambiguousOnMap > 0 && <p>Two positions: the route past those radios was straight, so which side they are on cannot be determined. One turn in a re-drive resolves it.</p>}
+                  <p>Clicking a marker, or a row in the table, selects it: the others fade, its radius is drawn, and small white points show where it was heard from, larger where the signal was stronger. Esc, the X or a click on empty map shows everything again.</p>
+                  {ambiguousOnMap > 0 && <p>Two positions: the route past those radios was straight, so which side they are on cannot be determined. Selecting one draws the alternative as a hollow amber circle on a dashed line: the same network, not another one. One turn in a re-drive resolves it.</p>}
                   {unresolved > 0 && <p>No position: the receiver did not move far enough past them for any estimator to run. They are listed in the table and the report; driving or walking past them places them.</p>}
                   <p>The green S is where the route started and E where it ended; the arrows on the line point the way it went.</p>
                 </div>

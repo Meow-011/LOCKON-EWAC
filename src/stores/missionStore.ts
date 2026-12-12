@@ -269,6 +269,18 @@ interface LiveFields {
 type LiveAccessPoint = AccessPoint & Partial<LiveFields>;
 
 /**
+ * Where a live access point has been heard from, as the estimator sees it: the
+ * strongest reading per ~2 m cell, capped. Empty for a record with no history,
+ * which is every access point of an archive opened from the database -- those
+ * are rebuilt from `scan_logs` and keep only the estimate.
+ */
+export function observationsOf(ap: AccessPoint | undefined | null): readonly Observation[] {
+  return (ap as LiveAccessPoint | undefined)?._history ?? NO_OBSERVATIONS;
+}
+/** One empty answer, so a caller comparing by identity sees no change. */
+const NO_OBSERVATIONS: readonly Observation[] = Object.freeze([]);
+
+/**
  * Merge one engine sighting onto the AP already held for its BSSID.
  *
  * The only copy of this. `addAccessPoint` and `addAccessPoints` each had one,

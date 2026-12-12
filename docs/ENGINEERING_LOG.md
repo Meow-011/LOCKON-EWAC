@@ -1620,6 +1620,69 @@ What did not change: archives keep their `wps_scanned_at`, and a measurement an
 old `scan_wps` run made is read exactly as before. It was a real reading of a
 real beacon.
 
+### The survey map: focus on one access point
+
+The owner's screenshots of a real 510-AP survey showed why the maps were hard
+to read. Five different things were circles: the access point dots, 74 hollow
+amber mirror candidates each on a dashed line, the counted circles for radios
+heard from one spot and never located, the uncertainty rings, and the S and E
+at the ends of the route. The chevrons showing which way the route went were
+2.5 px white lines at 0.95 opacity and read as long white Y shapes, as loud as
+the data. And selecting an access point did nothing to pick it out.
+
+This is the first of three steps the owner approved; the second gives the
+marks different shapes and four severity colours, the third a page of the
+criteria. Here, selecting an access point focuses both maps on it:
+
+- every other dot fades to `FOCUS_FADE` (15%) and the selected one is ringed in
+  white and drawn four pixels larger at every zoom. It is paint only
+  (`applyApFocus`, built by `apDotPaint` in `src/lib/map/surveyLayers.ts`): the
+  access point source, which holds up to ten thousand features, is not rebuilt
+  when focus changes. The unfocused paint has one definition, which the layers
+  are created with and which leaving focus sets back, so "back to normal"
+  cannot drift from "normal";
+- only its uncertainty ring is drawn, and only its own second candidate and
+  link. Unfocused, no mirror candidate is drawn at all; the report's POSITIONS
+  note still counts them, and now says that selecting one shows its
+  alternative. The live map's key says the same of its candidate row;
+- the places it was heard from are small white points, larger where the signal
+  was stronger, in the shared `ap-focus-readings` layer under the dots. The
+  live map takes them from the sightings the store keeps for its estimate
+  (`observationsOf`). The report's map reads them from `scan_logs` for that
+  archive's mission and BSSID when focus starts (`getApReadings`), one point
+  per spot at its strongest reading. An archive whose mission is not in this
+  computer's database, because it was imported or has since been deleted,
+  keeps the estimates and not the readings: the map draws nothing extra and
+  the focus chip says the readings are not stored in this archive;
+- a counted circle for unlocated radios fades too, unless the selected one is
+  among its members, in which case it is outlined (and, spread out on the live
+  map, the selected radio's own dot is);
+- a chip on the map names what is focused, with an X. Esc, the X, a click on
+  empty map, or on the live map closing the drawer all leave focus, and every
+  paint value, filter and layout property goes back to its unfocused value.
+
+On the report's map a click on a dot focuses it as a click on its table row
+always has. On the live map a click on a dot now selects it, opening the drawer
+as a row in the scan feed does; the selection is the focus. A map-wide click
+handler cannot tell a click on a mark from one on nothing, so each layer's
+click handler records the event first and the map-wide one leaves focus only
+for an event no mark claimed.
+
+The replay owns the dot layers' filters (which access points had been heard by
+a given moment) and focus never touches them, being paint. The mirror layers
+and the unlocated circles are narrowed by both, so one function each combines
+the two, and entering or leaving focus mid-replay leaves the replay's state
+exactly as it was rather than restoring the full set. The heatmap switch
+rebuilds the map, and focus is applied again to the rebuilt one.
+
+The UNCERTAINTY RING control's OFF still means off while focused. The live map
+still leaves out radii wider than `RING_LIMIT_M`, so a focused access point
+with a wider radius has no ring there; the popup states it.
+
+The route's chevrons are now half the length (30 m an arm at most, a 120th of
+the route), 1.5 px and 0.5 opacity, so they read as a footnote to the line. The
+PDF's own static figure (`src/lib/report/surveyMap.ts`) is unchanged.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

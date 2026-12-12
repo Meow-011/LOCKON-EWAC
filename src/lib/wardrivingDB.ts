@@ -3,6 +3,7 @@ import type { Mission, AccessPoint } from '../types/models';
 import { estimateLocation, historyFromReadings, HISTORY_CAP, type Observation } from './localization';
 import { isHighRiskAp } from './apRisk';
 import { estimateFields } from './estimateFields';
+import { coordinatePair } from './numbers';
 
 /**
  * Create a mission.
@@ -568,4 +569,41 @@ export async function getMissionData(missionId: string, locationMethod: 'bayesia
   const gpsPath = gpsRows.map((r: any) => [r.longitude, r.latitude] as [number, number]);
 
   return { aps, gpsPath };
+}
+
+/** One place an access point was heard from during a mission, and how strongly. */
+export interface ApReading { lat: number; lon: number; rssi: number }
+
+/**
+ * Where one access point was heard from in one mission, for the report map's
+ * focus view, or null when the mission is not in this computer's database.
+ *
+ * Null and an empty list are different answers. An archive imported from
+ * another machine, or one whose mission was deleted, carries no readings at all
+ * -- the archive keeps the estimates, not the measurements -- and the map says
+ * so rather than drawing an empty set as though nothing had been heard.
+ *
+ * Readings at the same spot (about a metre) are one point at the strongest
+ * reading: a receiver parked for four hundred readings is one place, not four
+ * hundred dots. `idx_scan_mission_bssid` serves the lookup. A pair that is not
+ * a position (0, 0 is an absent column) is not a place it was heard from.
+ */
+export async function getApReadings(missionId: string, bssid: string): Promise<ApReading[] | null> {
+  const db = await getDb();
+  const mission = await db.select<{ id: string }[]>('SELECT id FROM missions WHERE id = $1', [missionId]);
+  if (mission.length === 0) return null;
+  const rows = await db.select<{ lat: number; lon: number; rssi: number }[]>(`
+    SELECT ROUND(latitude, 5) AS lat, ROUND(longitude, 5) AS lon, MAX(rssi) AS rssi
+    FROM scan_logs
+    WHERE mission_id = $1 AND bssid = $2
+      AND latitude IS NOT NULL AND longitude IS NOT NULL
+    GROUP BY ROUND(latitude, 5), ROUND(longitude, 5)
+  `, [missionId, bssid]);
+  const out: ApReading[] = [];
+  for (const r of rows) {
+    const at = coordinatePair(r.lat, r.lon);
+    const rssi = Number(r.rssi);
+    if (at && Number.isFinite(rssi)) out.push({ lat: at.lat, lon: at.lon, rssi });
+  }
+  return out;
 }
