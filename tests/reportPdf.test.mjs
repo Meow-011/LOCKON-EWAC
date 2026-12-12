@@ -30,6 +30,7 @@ import {
   renderCoverPage,
   renderExecutiveSummary,
   renderSurveyCoverage,
+  drawPdfMark,
   renderSweepCoverage,
   sweepReport,
   renderRogueAssessment,
@@ -547,6 +548,78 @@ test('a survey map that could not be captured is reported, with the reason', asy
   assert.match(text, /SURVEY MAP COULD NOT BE PRODUCED/);
   assert.match(text, /WebGL context could not be created/);
   assert.ok(layout.tocEntries.some(e => e.title === 'SURVEY MAP'), 'the contents do not list it');
+});
+
+/**
+ * Every jsPDF drawing primitive a mark could use, recorded on `doc` -- the
+ * outermost call only, because jsPDF draws a triangle through `lines`.
+ */
+function spyShapes(doc) {
+  const calls = [];
+  let depth = 0;
+  for (const name of ['circle', 'rect', 'triangle', 'lines']) {
+    const original = doc[name].bind(doc);
+    doc[name] = (...args) => {
+      if (depth === 0) calls.push({ name, args });
+      depth += 1;
+      try { return original(...args); } finally { depth -= 1; }
+    };
+  }
+  return calls;
+}
+
+test('each mark shape is drawn with its own primitive, centred where it is asked', () => {
+  const doc = new jsPDF();
+  const calls = spyShapes(doc);
+  for (const shape of ['circle', 'square', 'diamond', 'triangle']) drawPdfMark(doc, shape, 50, 60, 2, 'F');
+  assert.deepEqual(calls.map(c => c.name), ['circle', 'rect', 'lines', 'triangle']);
+  const [circle, square, diamond, triangle] = calls;
+  assert.deepEqual(circle.args.slice(0, 4), [50, 60, 2, 'F']);
+  // The square is centred: its two corners are equally far either side.
+  const [x, y, w, h] = square.args;
+  assert.ok(Math.abs(x + w / 2 - 50) < 1e-9 && Math.abs(y + h / 2 - 60) < 1e-9 && w === h);
+  // The diamond starts at its top vertex and closes.
+  assert.equal(diamond.args[1], 50);
+  assert.ok(diamond.args[2] < 60);
+  assert.equal(diamond.args[5], true, 'the diamond is not closed');
+  // The triangle points up: the apex is above both base corners.
+  const [ax, ay, bx, by, cx, cy] = triangle.args;
+  assert.equal(ax, 50);
+  assert.ok(ay < by && by === cy && bx > 50 && cx < 50);
+});
+
+test('the survey map key draws the four shapes with their counts, and the caption says what each means', () => {
+  /*
+    Shape is the channel that survives a greyscale printer, so the key has to
+    draw it and the caption has to say it. All four are listed even at zero:
+    the shapes are vocabulary, and the count says whether any are present.
+  */
+  const doc = new jsPDF();
+  const lines = record(doc);
+  doc.addImage = () => doc;   // A capture is a bitmap; what is drawn under it is the subject.
+  const calls = spyShapes(doc);
+  const layout = createLayout(doc);
+  const surveyMap = {
+    ...NO_FIGURE, reason: undefined, image: 'data:image/jpeg;base64,AAAA', width: 1600, height: 1100,
+    plotted: 6, counts: { CRITICAL: 3, HIGH: 1, NONE: 2 },
+    shapes: { diamond: 1, triangle: 2, square: 0, circle: 3 },
+  };
+  renderSurveyCoverage(layout, { coverageSections: [] }, { surveyMap });
+
+  const texts = lines.map(l => l.text);
+  for (const label of ['possible rogue 1', 'unencrypted 2', 'wps 0', 'other 3']) {
+    assert.ok(texts.includes(label), `the key has no "${label}"`);
+  }
+  // The colour row is still the census of severities present, worst first.
+  for (const label of ['CRITICAL 3', 'HIGH 1', 'no finding 2']) assert.ok(texts.includes(label), label);
+  assert.ok(!texts.some(t => t.startsWith('MEDIUM ')), 'a severity with no access point is in the key');
+  // One of each shape was drawn for the key, beside the frame's own rectangle.
+  assert.ok(calls.some(c => c.name === 'triangle'), 'no triangle in the key');
+  assert.ok(calls.some(c => c.name === 'lines' && c.args[5] === true), 'no diamond in the key');
+  assert.ok(calls.filter(c => c.name === 'rect').length >= 2, 'no square in the key');
+  const caption = textOf(lines);
+  assert.match(caption, /a triangle is an open network, a diamond a possible rogue or evil twin, a square\s+WPS enabled, and a circle any other finding or none/);
+  assert.deepEqual(overrun(lines), [], 'a key or caption line runs past the margin');
 });
 
 test('an export with nothing to draw prints no survey-map notice', async () => {

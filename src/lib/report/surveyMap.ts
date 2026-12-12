@@ -22,11 +22,17 @@
  * shown at all. So hue is severity now, from `SEVERITY_RGB`, the same table the
  * tables and chips use.
  *
- * Certainty did not get dropped; it moved to shape, which suits it better. An
+ * Certainty did not get dropped; it moved to fill, which suits it better. An
  * ambiguous position already draws two marks — the estimate and its mirror — so
- * the uncertainty is drawn as what it actually is: a filled dot with a hollow
+ * the uncertainty is drawn as what it actually is: a filled mark with a hollow
  * twin, one radio with two candidate positions. That reads without a key, and
- * it cannot be confused with two radios the way two filled dots could.
+ * it cannot be confused with two radios the way two filled marks could.
+ *
+ * **Shape is the kind of problem**, as on both maps in the application: a
+ * triangle for an open network, a diamond for a possible rogue, a square for
+ * WPS, a circle for anything else (`src/lib/apMarks.ts`). It is what keeps the
+ * figure readable on a greyscale printer, where five severities collapse into a
+ * few greys and a shape does not.
  *
  * **`preserveDrawingBuffer` is the whole trick.** MapLibre draws through WebGL,
  * which clears its buffer after every frame, so `getCanvas().toDataURL()` on a
@@ -41,6 +47,8 @@ import { offlineArchiveForReport } from '../basemap';
 import { surveysCovered } from '../basemapStyle';
 import { severityRgb } from '../severityStyle';
 import { SEVERITY_LEVELS } from '../severityStyle';
+import { AP_SHAPES, type ApShape } from '../apMarks';
+import { addMarkImages, markIconExpression, MARK_ICON_RADIUS } from '../map/markIcons';
 import { circlePolygon, isMirrorAmbiguous, isUnresolved, apMirror } from './archive';
 import { coordinatePair, finiteNumber } from '../numbers';
 import { GAP_THRESHOLD_SECONDS } from '../coverageDB';
@@ -101,6 +109,8 @@ export interface SurveyMapResult {
   basemapCover?: { covered: number; total: number };
   /** How many plotted access points sit at each severity, for the legend. */
   counts: Record<string, number>;
+  /** How many plotted access points are drawn in each shape, for the legend. */
+  shapes: Record<ApShape, number>;
   /** Why there is no image, when there is none. */
   reason?: string;
   /**
@@ -185,10 +195,15 @@ export const EMPTY_ROUTE: RouteSummary = {
   tracks: 0, moving: 0, stationary: 0, maxSpanM: 0, fixes: 0, breaks: 0, untimedMoving: 0,
 };
 
+/** No access point in any shape. A fresh object each time: a caller counts into it. */
+export function noShapes(): Record<ApShape, number> {
+  return Object.fromEntries(AP_SHAPES.map(r => [r.shape, 0])) as Record<ApShape, number>;
+}
+
 const EMPTY: SurveyMapResult = {
   image: null, width: 0, height: 0, plotted: 0, ambiguous: 0, ringsOmitted: 0,
   hasRoute: false, routeSpanM: 0, routeFixes: 0, route: EMPTY_ROUTE, basemap: 'offline-grid', counts: {},
-  unresolved: 0, mirrorsDrawn: 0,
+  shapes: noShapes(), unresolved: 0, mirrorsDrawn: 0,
 };
 
 /** Build the figure's features from a report, independent of any live map. */
@@ -340,10 +355,15 @@ export function plottedCount(points: any[]): number {
   return points.filter(p => !p?.properties?.twin).length;
 }
 
+/**
+ * `shapeFor` resolves a radio to the shape of its worst finding, from the same
+ * findings `severityFor` reads; left out, every mark is a circle.
+ */
 export function featuresFor(
   aps: any[],
   tracks: SurveyTrack[],
   severityFor: (ap: any) => string,
+  shapeFor: (ap: any) => ApShape = () => 'circle',
 ) {
   const points: any[] = [];
   const rings: any[] = [];
@@ -362,6 +382,7 @@ export function featuresFor(
   */
   let mirrorsDrawn = 0;
   const counts: Record<string, number> = {};
+  const shapes = noShapes();
 
   for (const ap of aps) {
     const pair = coordinatePair(ap.latitude, ap.longitude);
@@ -374,6 +395,8 @@ export function featuresFor(
     // table about how bad something is.
     const sev = severityFor(ap);
     counts[sev] = (counts[sev] ?? 0) + 1;
+    const shape = shapeFor(ap);
+    shapes[shape] = (shapes[shape] ?? 0) + 1;
 
     // Unresolved is drawn like a mirror candidate - hollow - because it is the
     // same kind of statement: this mark is not a measured transmitter position.
@@ -395,7 +418,7 @@ export function featuresFor(
         that are on the map — and the caption then separately said N "are drawn
         hollow", describing the same dots it had just left out of the total.
       */
-      properties: { ambiguous: amb, sev, mirror: unresolved, twin: false },
+      properties: { ambiguous: amb, sev, shape, mirror: unresolved, twin: false },
       geometry: { type: 'Point', coordinates: [lon, lat] },
     });
 
@@ -435,7 +458,7 @@ export function featuresFor(
         mirrorsDrawn += 1;
         points.push({
           type: 'Feature',
-          properties: { ambiguous: true, mirror: true, sev, twin: true },
+          properties: { ambiguous: true, mirror: true, sev, shape, twin: true },
           geometry: { type: 'Point', coordinates: [mirror.lon, mirror.lat] },
         });
       }
@@ -452,8 +475,11 @@ export function featuresFor(
   const routeLines = (tracks || []).flatMap(t => t.segments).filter(s => s.length > 1);
   const routeFixes = (tracks || []).flatMap(t => t.segments.flat());
 
-  return { points, rings, routeLines, routeFixes, ambiguous, ringsOmitted, counts, unresolvedCount, mirrorsDrawn };
+  return { points, rings, routeLines, routeFixes, ambiguous, ringsOmitted, counts, shapes, unresolvedCount, mirrorsDrawn };
 }
+
+/** The radius of a mark on the figure, in canvas pixels. */
+const MARK_SIZE_PX = 5.5;
 
 /**
  * The hex form of a severity, for MapLibre, taken from the one print table.
@@ -489,14 +515,16 @@ function bySeverity(fallback: string): any {
  * archive is used under a light theme, and the grid only when there is none;
  * the result says which one the reader got.
  *
- * `severityFor` resolves a radio to the verdict already printed for it; pass the
- * report's own resolver so the figure and the tables cannot disagree.
+ * `severityFor` resolves a radio to the verdict already printed for it, and
+ * `shapeFor` to the kind of its worst finding; pass the report's own resolvers
+ * so the figure and the tables cannot disagree.
  */
 export async function captureSurveyMap(
   aps: any[],
   tracks: SurveyTrack[],
   opts?: {
     severityFor?: (ap: any) => string;
+    shapeFor?: (ap: any) => ApShape;
     width?: number; height?: number; timeoutMs?: number;
   },
 ): Promise<SurveyMapResult> {
@@ -505,8 +533,8 @@ export async function captureSurveyMap(
   const TIMEOUT = opts?.timeoutMs ?? 20000;
 
   const severityFor = opts?.severityFor ?? (() => 'INFO');
-  const { points, rings, routeLines, routeFixes, ambiguous, ringsOmitted, counts, unresolvedCount, mirrorsDrawn } =
-    featuresFor(aps, tracks, severityFor);
+  const { points, rings, routeLines, routeFixes, ambiguous, ringsOmitted, counts, shapes, unresolvedCount, mirrorsDrawn } =
+    featuresFor(aps, tracks, severityFor, opts?.shapeFor);
   const route = routeSummary(tracks);
   if (points.length === 0 && routeFixes.length === 0) {
     return { ...EMPTY, reason: 'no positioned access points and no recorded route' };
@@ -621,26 +649,39 @@ export async function captureSurveyMap(
       id: 'survey-route-line', type: 'line', source: 'survey-route',
       paint: { 'line-color': '#15803d', 'line-width': 2.2, 'line-opacity': 0.85 },
     });
-    map.addLayer({
-      id: 'survey-aps-dot', type: 'circle', source: 'survey-aps',
-      paint: {
-        'circle-radius': 3.4,
-        'circle-color': bySeverity('#64748b'),
-        /*
-          Hollow means "this is the same radio's other candidate position".
+    /*
+      The marks, as on the application's maps: a symbol per access point, its
+      shape from `shape` and its colour from `sev`, drawn from the same
+      distance-field images (`src/lib/map/markIcons.ts`).
 
-          Shape carries certainty and hue carries severity, so the two never
-          compete for the same channel. The mirror keeps its severity colour in
-          the outline, which is what ties the pair together visually without
-          needing a line drawn between them.
-        */
-        'circle-opacity': ['case', ['==', ['get', 'mirror'], true], 0, 0.92],
-        'circle-stroke-width': ['case', ['==', ['get', 'mirror'], true], 1.2, 0.9],
-        // White around a filled dot so dense clusters still separate; the
-        // mirror outlines itself in its own severity instead.
-        'circle-stroke-color': [
-          'case', ['==', ['get', 'mirror'], true], bySeverity('#64748b'), '#ffffff',
+      Hollow means "this is the same radio's other candidate position", or no
+      position at all. Fill carries certainty, shape the kind of problem and hue
+      severity, so none of the three competes for another's channel. The mirror
+      keeps its own shape and severity colour in the outline, which is what ties
+      the pair together without needing a line drawn between them.
+
+      Larger than the 3.4 px dot it replaces: at that size a triangle and a
+      circle are the same speck on paper, and telling them apart is the point.
+    */
+    addMarkImages(map);
+    map.addLayer({
+      id: 'survey-aps-dot', type: 'symbol', source: 'survey-aps',
+      layout: {
+        'icon-image': [
+          'case', ['==', ['get', 'mirror'], true], markIconExpression(true), markIconExpression(false),
         ],
+        'icon-size': MARK_SIZE_PX / MARK_ICON_RADIUS,
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+      },
+      paint: {
+        'icon-color': bySeverity('#64748b'),
+        'icon-opacity': ['case', ['==', ['get', 'mirror'], true], 1, 0.92],
+        // White around every mark so dense clusters still separate on the
+        // light basemap. A distance-field halo, with no blur: an edge, not a glow.
+        'icon-halo-color': '#ffffff',
+        'icon-halo-width': 0.9,
+        'icon-halo-blur': 0,
       },
     });
 
@@ -690,6 +731,7 @@ export async function captureSurveyMap(
       basemap,
       basemapCover,
       counts,
+      shapes,
     };
   } catch (err: any) {
     return { ...EMPTY, reason: `map capture failed: ${err?.message ?? err}`, failed: true };

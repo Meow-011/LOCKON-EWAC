@@ -115,7 +115,19 @@ export interface UncertaintyOptions {
    * second copy over this disagreement.
    */
   ringLimitM?: number;
+  /**
+   * The mark of the access point a second candidate belongs to.
+   *
+   * The candidate is drawn as a hollow copy of that access point's own mark --
+   * its shape, its colour -- so it reads as the same radio's other place rather
+   * than as a radio of its own. The caller has already worked the marks out for
+   * the dots and passes them through; this module does not ask the rule set.
+   */
+  markOf?: (ap: any) => { severity: string; shape: string } | undefined;
 }
+
+const hollowMark = (m: { severity: string; shape: string } | undefined) =>
+  ({ severity: m?.severity ?? 'INFO', shape: m?.shape ?? 'circle' });
 
 /**
  * Build the uncertainty overlay for the access points currently plotted.
@@ -125,7 +137,7 @@ export interface UncertaintyOptions {
  */
 export function uncertaintyFeatures(
   aps: any[],
-  { ringLimitM = RING_LIMIT_M }: UncertaintyOptions = {},
+  { ringLimitM = RING_LIMIT_M, markOf }: UncertaintyOptions = {},
 ): UncertaintyFeatures {
   const features: any[] = [];
   let ringsOmitted = 0;
@@ -217,6 +229,8 @@ export function uncertaintyFeatures(
             */
             primaryLat: lat,
             primaryLon: lon,
+            // The hollow mark's shape and colour: its access point's own.
+            ...hollowMark(markOf?.(ap)),
           },
           geometry: { type: 'Point', coordinates: [mirrorPair.lon, mirrorPair.lat] },
         });

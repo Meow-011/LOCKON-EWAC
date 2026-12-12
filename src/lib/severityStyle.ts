@@ -104,6 +104,23 @@ export const SEVERITY_CLASSES: Record<Severity, SeverityClasses> = {
 };
 
 /**
+ * The screen colour of each level as a hex value, for what cannot take a class.
+ *
+ * MapLibre paints from a style expression, not from the stylesheet, so a map
+ * mark cannot say `text-risk-high`. These are the `--color-risk-*` values in
+ * `index.css` written out once more, and a test reads that file and holds the
+ * two to each other: a CRITICAL mark on the map has to be the red of a CRITICAL
+ * badge beside it, not a red somebody remembered.
+ */
+export const SEVERITY_HEX: Record<Severity, string> = {
+  CRITICAL: '#ef4444',
+  HIGH: '#f97316',
+  MEDIUM: '#eab308',
+  LOW: '#22c55e',
+  INFO: '#3b82f6',
+};
+
+/**
  * Screen styling for a severity, falling back to INFO.
  *
  * The fallback is INFO and never CRITICAL: a value this module does not

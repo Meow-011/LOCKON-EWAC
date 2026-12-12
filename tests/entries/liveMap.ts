@@ -14,3 +14,7 @@
 export * from '../../src/lib/mapUncertainty';
 export * from '../../src/lib/map/featureDiff';
 export * from '../../src/lib/map/spread';
+// The mark images and the unlocated groups' colour: pure arithmetic, no MapLibre.
+export * from '../../src/lib/map/markIcons';
+export { groupUnresolved, GROUP_SEVERITY_CLASSES, SPREAD_DOT_CLASSES } from '../../src/lib/map/unresolvedGroups';
+export { apMark } from '../../src/lib/apMarks';

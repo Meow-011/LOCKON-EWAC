@@ -31,7 +31,8 @@ import { renderExecutiveSummary } from '../../lib/report/sections/executiveSumma
 import { renderMethodAppendix } from '../../lib/report/sections/methodAppendix';
 import { renderPositionQuality } from '../../lib/report/sections/positionQuality';
 import { renderSweepCoverage } from '../../lib/report/sections/sweepCoverage';
-import { captureSurveyMap, EMPTY_ROUTE } from '../../lib/report/surveyMap';
+import { captureSurveyMap, EMPTY_ROUTE, noShapes } from '../../lib/report/surveyMap';
+import { markBySubject } from '../../lib/apMarks';
 import { surveyTracksFor } from '../../lib/report/surveyTracks';
 import { apsOf, dedupeApsByBssid, downloadBlob, errText, isWirelessReport, stableSelectionId } from '../../lib/report/archive';
 import type { ShowNotification } from './useReportNotice';
@@ -305,6 +306,8 @@ export function useArchiveExports({ showNotification, baselineId, baselineDelta 
     // path drew one line joining surveys that never touched, and measured it as
     // one drive. See `surveyTracks.ts`.
     const surveyTracks = await surveyTracksFor(wirelessReports);
+    // Each radio's shape, from the same findings `worstFor` reads.
+    const markFor = markBySubject(reportData.allFindings);
     const surveyMap = wirelessReports.length > 0
       // `worstFor` is the report's own verdict for a radio, so the figure
       // colours a dot with exactly the severity the findings table prints for
@@ -326,8 +329,9 @@ export function useArchiveExports({ showNotification, baselineId, baselineDelta 
             const worst = reportData.worstFor(ap?.bssid);
             return worst.confidence === null ? 'NONE' : worst.severity;
           },
+          shapeFor: (ap: any) => markFor(ap?.bssid).shape,
         })
-      : { image: null, width: 0, height: 0, plotted: 0, ambiguous: 0, ringsOmitted: 0, hasRoute: false, routeSpanM: 0, routeFixes: 0, route: EMPTY_ROUTE, basemap: 'offline-grid' as const, counts: {}, unresolved: 0, mirrorsDrawn: 0, reason: 'no wireless report in this export' };
+      : { image: null, width: 0, height: 0, plotted: 0, ambiguous: 0, ringsOmitted: 0, hasRoute: false, routeSpanM: 0, routeFixes: 0, route: EMPTY_ROUTE, basemap: 'offline-grid' as const, counts: {}, shapes: noShapes(), unresolved: 0, mirrorsDrawn: 0, reason: 'no wireless report in this export' };
     if (!surveyMap.image && surveyMap.reason) {
       console.warn('[report] survey map not included:', surveyMap.reason);
     }

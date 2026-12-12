@@ -24,6 +24,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   SEVERITY_CLASSES,
+  SEVERITY_HEX,
   SEVERITY_LEVELS,
   SEVERITY_RGB,
   UNASSESSED_CLASSES,
@@ -244,4 +245,15 @@ test('the badge colours the cipher, not only the family (rule set 8)', () => {
   assert.match(encryptionBadgeTitle('WPA2', 'WPA2-Personal', 'CCMP+TKIP'), /WPA2 \/ WPA2-Personal \/ CCMP\+TKIP/);
   // Without them, as before.
   assert.equal(encryptionBadgeClasses('WPA2', undefined, undefined), encryptionBadgeClasses('WPA2'));
+});
+
+test('the hex a map paints each level in is the stylesheet\'s, so a mark matches its badge', () => {
+  // MapLibre paints from an expression, not a class, so the map marks need the
+  // value itself. It is read from `index.css` here rather than trusted.
+  const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8');
+  for (const level of SEVERITY_LEVELS) {
+    const m = css.match(new RegExp(`--color-risk-${level.toLowerCase()}:\\s*(#[0-9a-fA-F]{6})`));
+    assert.ok(m, `index.css has no --color-risk-${level.toLowerCase()}`);
+    assert.equal(SEVERITY_HEX[level].toLowerCase(), m[1].toLowerCase(), level);
+  }
 });

@@ -38,6 +38,17 @@ import {
   spreadRadius,
   FIRST_RING_PX,
   SPACING_PX,
+  markSdf,
+  markIconName,
+  markIconExpression,
+  shapeDistance,
+  addMarkImages,
+  MARK_ICON_PX,
+  MARK_ICON_RADIUS,
+  groupUnresolved,
+  GROUP_SEVERITY_CLASSES,
+  SPREAD_DOT_CLASSES,
+  apMark,
 } from '../.test-build/liveMap.mjs';
 
 const LAT = 13.7563;
@@ -410,4 +421,118 @@ test('a larger group reaches further out, ring by ring', () => {
   assert.ok(Math.abs(spreadRadius(5) - FIRST_RING_PX) < 0.2, 'five dots fit on the first ring');
   assert.ok(spreadRadius(30) > spreadRadius(5));
   assert.ok(spreadRadius(200) > spreadRadius(30));
+});
+
+// ── The marks: shape images, the second candidate, the unlocated groups ─────
+
+const SHAPES = ['diamond', 'triangle', 'square', 'circle'];
+/** The alpha (0..1) of the distance field at image pixel (col, row). */
+const alphaAt = (img, col, row) => img.data[(row * img.width + col) * 4 + 3] / 255;
+const centre = MARK_ICON_PX / 2;
+
+test('each shape is a distance field: solid inside, the edge at 0.75, empty well outside', () => {
+  for (const shape of SHAPES) {
+    const img = markSdf(shape);
+    assert.equal(img.width, MARK_ICON_PX);
+    assert.equal(img.height, MARK_ICON_PX);
+    assert.equal(img.data.length, MARK_ICON_PX * MARK_ICON_PX * 4);
+    assert.equal(alphaAt(img, centre, centre), 1, `${shape}: the centre is not inside`);
+    // Every border pixel is beyond the six pixels a halo can reach, so no shape
+    // is clipped by the edge of its image.
+    for (let i = 0; i < MARK_ICON_PX; i++) {
+      for (const [c, r] of [[i, 0], [i, MARK_ICON_PX - 1], [0, i], [MARK_ICON_PX - 1, i]]) {
+        assert.equal(alphaAt(img, c, r), 0, `${shape}: touches its border at ${c},${r}`);
+      }
+    }
+  }
+  // MapLibre's edge is alpha 0.75: a circle's radius lands there.
+  assert.ok(Math.abs(shapeDistance('circle', MARK_ICON_RADIUS, 0)) < 1e-9);
+});
+
+test('the four shapes are four different images, and a triangle points up', () => {
+  const sig = shape => Array.from(markSdf(shape).data.filter((_, i) => i % 4 === 3)).join(',');
+  assert.equal(new Set(SHAPES.map(sig)).size, 4);
+  // Up the middle: the apex is inside the triangle, the same distance down is outside it.
+  assert.ok(shapeDistance('triangle', 0, -12) < 0, 'the apex is not at the top');
+  assert.ok(shapeDistance('triangle', 0, 12) > 0);
+  // A diamond is a square stood on its corner.
+  assert.ok(shapeDistance('diamond', 0, -11) < 0 && shapeDistance('square', 0, -11) > 0);
+  assert.ok(shapeDistance('square', 8, 8) < 0 && shapeDistance('diamond', 8, 8) > 0);
+});
+
+test('a hollow mark is an outline: empty in the middle, solid on the edge', () => {
+  for (const shape of SHAPES) {
+    const img = markSdf(shape, true);
+    // Well short of the 0.75 edge, and of where a halo starts: nothing is drawn there.
+    assert.ok(alphaAt(img, centre, centre) < 0.5, `${shape}: the hollow mark is filled`);
+    // Somewhere along the row through the centre the outline is solid.
+    const row = Array.from({ length: MARK_ICON_PX }, (_, c) => alphaAt(img, c, centre));
+    // Inside the 0.75 edge is drawn; the band peaks at 0.75 + 1.5/8.
+    assert.ok(Math.max(...row) > 0.8, `${shape}: no outline crosses the middle row`);
+  }
+  assert.equal(markIconName('square'), 'ap-mark-square');
+  assert.equal(markIconName('square', true), 'ap-mark-square-hollow');
+  assert.deepEqual(markIconExpression(true), ['concat', 'ap-mark-', ['coalesce', ['get', 'shape'], 'circle'], '-hollow']);
+});
+
+test('the images are registered once per style, as distance fields, and put back when lost', () => {
+  const images = new Map();
+  const handlers = {};
+  const map = {
+    hasImage: id => images.has(id),
+    addImage: (id, image, options) => {
+      if (images.has(id)) throw new Error(`duplicate ${id}`);
+      images.set(id, { image, options });
+    },
+    on: (event, fn) => { (handlers[event] ??= []).push(fn); },
+  };
+  addMarkImages(map);
+  addMarkImages(map);
+  assert.equal(images.size, 8);
+  for (const { options } of images.values()) assert.equal(options.sdf, true);
+  assert.equal(handlers.styleimagemissing.length, 1, 'a listener per call would pile up');
+
+  // A style swap drops them; a missing image named like a mark is put back,
+  // and one that is not a mark is left to whoever owns it.
+  images.clear();
+  handlers.styleimagemissing[0]({ id: 'ap-mark-triangle-hollow' });
+  handlers.styleimagemissing[0]({ id: 'some-basemap-icon' });
+  assert.deepEqual([...images.keys()], ['ap-mark-triangle-hollow']);
+  addMarkImages(map);
+  assert.equal(images.size, 8);
+});
+
+test('the second candidate carries its access point\'s mark, to be drawn hollow', () => {
+  const twin = ap({
+    encryption: 'OPEN', geometry_ambiguous: 1,
+    location_mirror_lat: LAT + 0.0008, location_mirror_lon: LON, location_mirror_distance_m: 89,
+  });
+  const u = uncertaintyFeatures([twin], { markOf: a => apMark(a) });
+  const [mirror] = kinds(u, 'mirror');
+  assert.equal(mirror.properties.shape, 'triangle');
+  assert.equal(mirror.properties.severity, 'CRITICAL');
+  // Without a mark it is the neutral circle, not a guess.
+  const [plain] = kinds(uncertaintyFeatures([twin]), 'mirror');
+  assert.deepEqual([plain.properties.shape, plain.properties.severity], ['circle', 'INFO']);
+});
+
+test('an unlocated group is coloured by its worst member, and stays a circle', () => {
+  const here = { latitude: LAT, longitude: LON, location_resolved: false };
+  const groups = groupUnresolved([
+    { ...here, bssid: '01', encryption: 'WPA2' },
+    { ...here, bssid: '02', rogue_verdict: 'SUSPECTED', encryption: 'WPA2' },
+    { ...here, bssid: '03', encryption: 'WPA2' },
+  ], a => apMark(a));
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].worst, apMark({ rogue_verdict: 'SUSPECTED' }).severity);
+  assert.equal(groups[0].risk, groups[0].aps.filter(a => a.isHighRisk).length);
+  assert.deepEqual(groups[0].aps.map(a => a.severity), ['INFO', groups[0].worst, 'INFO']);
+
+  const quiet = groupUnresolved([{ ...here, bssid: '04', encryption: 'WPA2' }], a => apMark(a));
+  assert.equal(quiet[0].worst, 'INFO');
+  // Every level has its own classes, written out for Tailwind, and none is green for "none".
+  for (const table of [GROUP_SEVERITY_CLASSES, SPREAD_DOT_CLASSES]) {
+    assert.deepEqual(Object.keys(table).sort(), ['CRITICAL', 'HIGH', 'INFO', 'LOW', 'MEDIUM']);
+    assert.ok(!table.INFO.includes('risk-'), 'no finding is drawn as a level');
+  }
 });

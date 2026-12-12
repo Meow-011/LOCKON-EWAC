@@ -19,8 +19,7 @@ import * as maplibregl from 'maplibre-gl';
 
 import { MAP_DEFAULT_CENTER, MAP_STYLES, isRemoteMapStyle } from '../../lib/constants';
 import { coordinatePair, finiteNumber } from '../../lib/numbers';
-import { assessAccessPoint } from '../../lib/riskEngine';
-import { isHighRiskAp, toApInput, worstOf } from '../../lib/apRisk';
+import { apMark, isHighRiskSeverity, type ApMark } from '../../lib/apMarks';
 import { apMirror, isMirrorAmbiguous, isUnresolved } from '../../lib/position';
 import { uncertaintyFeatures } from '../../lib/mapUncertainty';
 import { apsOf, isWirelessReport, missionIdOf } from '../../lib/report/archive';
@@ -39,6 +38,8 @@ import {
   setFocusReadings,
   type FocusReading,
   isMarkerClick,
+  mirrorMarkLayout,
+  MIRROR_MARK_PAINT,
 } from '../../lib/map/surveyLayers';
 import { groupFocusState, groupFocusStyle, groupUnresolved, unresolvedGroupElement } from '../../lib/map/unresolvedGroups';
 import { getApReadings } from '../../lib/wardrivingDB';
@@ -51,6 +52,7 @@ import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap, type Bas
 import { apPopupFacts, apPopupHtml, mirrorPopupHtml } from '../../lib/map/popups';
 import { useEngineStore } from '../../stores/engineStore';
 import type { Report as IntelReport } from '../../stores/reportStore';
+import { MarkKey } from '../common/MarkKey';
 
 /** A route shorter than this is a survey taken standing still. */
 const STATIONARY_ROUTE_M = 50;
@@ -336,19 +338,14 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
           'line-dasharray': [3, 2]
         }
       });
+      // The focused access point's own mark, hollow: its shape, its colour.
       if (!map.getLayer('ap-mirror-point')) map.addLayer({
         id: 'ap-mirror-point',
-        type: 'circle',
+        type: 'symbol',
         source: 'ap-mirror',
         filter: ['==', ['get', 'kind'], 'mirror'],
-        layout: { visibility: 'none' },
-        paint: {
-          'circle-color': 'rgba(0,0,0,0)',
-          'circle-radius': 7,
-          'circle-stroke-width': 2,
-          'circle-stroke-color': '#f59e0b',
-          'circle-stroke-opacity': 0.95
-        }
+        layout: mirrorMarkLayout(0.8) as any,
+        paint: MIRROR_MARK_PAINT as any
       });
 
       // 3D terrain, skipped once the basemap has degraded: the terrain tiles are
@@ -486,6 +483,8 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
       keeps `RING_LIMIT_M`.
     */
     const plotted: any[] = [];
+    /** Each plotted radio's mark, for its second candidate's hollow copy. */
+    const marks = new Map<string, ApMark>();
     // One filter for the dots and the unlocated groups, so the two cannot keep
     // different sets.
     const passes = (ap: any, highRisk: boolean) =>
@@ -510,10 +509,11 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
 
           // Risk on this map comes from the same rule set as the tables and the
           // PDF, so a marker's colour and its row's severity cannot disagree.
-          const severity = worstOf(assessAccessPoint(toApInput(ap, !!report.simulated))).severity;
-          // The same call the live map makes, rather than the expression spelled
-          // out again -- it was spelled out twice in this file alone.
-          const isHighRisk = isHighRiskAp(ap, !!report.simulated);
+          // The same call the live map makes: one assessment gives the colour,
+          // the shape and the RISK split. See src/lib/apMarks.ts.
+          const mark = apMark(ap, !!report.simulated);
+          const severity = mark.severity;
+          const isHighRisk = isHighRiskSeverity(severity);
 
           if (passes(ap, isHighRisk)) {
             hasPoints = true;
@@ -521,6 +521,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
 
             const ambiguous = isMirrorAmbiguous(ap);
             plotted.push(ap);
+            marks.set(ap.bssid, mark);
 
             features.push({
               type: 'Feature',
@@ -533,6 +534,8 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
                 hasReading: finiteNumber(ap.rssi) !== null,
                 // The popup's facts, under the names src/lib/map/popups.ts reads.
                 ...apPopupFacts(ap, !!report.simulated, severity),
+                // The mark's colour and shape; `severity` came with the facts.
+                shape: mark.shape,
                 ambiguous,
               },
               geometry: {
@@ -565,7 +568,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
       OFF / HOVER / ALL control beside it rather than by leaving the widest radii
       out. The live map has no such control and keeps the limit.
     */
-    const overlay = uncertaintyFeatures(plotted, { ringLimitM: Infinity });
+    const overlay = uncertaintyFeatures(plotted, { ringLimitM: Infinity, markOf: ap => marks.get(ap.bssid) });
 
     const uncertaintySource = map.getSource('ap-uncertainty') as maplibregl.GeoJSONSource | undefined;
     if (uncertaintySource) {
@@ -607,7 +610,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
     markersRef.current = [];
     const simulated = !!report.simulated;
     const groups = isWirelessReport(report)
-      ? groupUnresolved(apsOf(report), ap => isHighRiskAp(ap, simulated), passes)
+      ? groupUnresolved(apsOf(report), ap => apMark(ap, simulated), passes)
       : [];
     groupsRef.current = [];
     for (const g of groups) {
@@ -850,7 +853,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
       if (popupRef.current) {
         // The hover popup's builder, so focusing a row and hovering its mark say
         // the same things, the unresolved case included.
-        const severity = worstOf(assessAccessPoint(toApInput(ap, !!report.simulated))).severity;
+        const severity = apMark(ap, !!report.simulated).severity;
         popupRef.current
           .setLngLat([focus.lon, focus.lat])
           .setHTML(apPopupHtml(apPopupFacts(ap, !!report.simulated, severity)))
@@ -910,7 +913,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
 
         {/*
           A dashed ring is the radius the marker at its centre is entitled to, a
-          hollow amber circle (drawn for the selected access point only) is a
+          hollow copy of a mark (drawn for the selected access point only) is a
           second position that fits the measurements as well as the pin it is
           joined to, and a counted circle is radios that
           have no position at all. None of it means anything to a viewer who is
@@ -955,9 +958,13 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
                 <div className="mt-1.5 pt-1.5 border-t border-space-500/30 text-[10px] font-mono leading-snug text-gray-400 space-y-1">
                   <p>Hovering a marker draws the radius containing roughly 95% of that estimate; the figure is in the popup either way, and UNCERTAINTY RING switches between the hovered one, all of them, and none.</p>
                   <p>Clicking a marker, or a row in the table, selects it: the others fade, its radius is drawn, and small white points show where it was heard from, larger where the signal was stronger. Esc, the X or a click on empty map shows everything again.</p>
-                  {ambiguousOnMap > 0 && <p>Two positions: the route past those radios was straight, so which side they are on cannot be determined. Selecting one draws the alternative as a hollow amber circle on a dashed line: the same network, not another one. One turn in a re-drive resolves it.</p>}
+                  {ambiguousOnMap > 0 && <p>Two positions: the route past those radios was straight, so which side they are on cannot be determined. Selecting one draws the alternative as a hollow copy of its mark, the same shape and colour, on a dashed line: the same network, not another one. One turn in a re-drive resolves it.</p>}
                   {unresolved > 0 && <p>No position: the receiver did not move far enough past them for any estimator to run. They are listed in the table and the report; driving or walking past them places them.</p>}
                   <p>The green S is where the route started and E where it ended; the arrows on the line point the way it went.</p>
+                  <div className="pt-1.5 border-t border-space-500/30">
+                    <p className="mb-1">Each access point is one mark. Its shape is the kind of its worst finding, its colour that finding's severity, as in the findings table:</p>
+                    <MarkKey />
+                  </div>
                 </div>
               )}
             </div>
