@@ -21,7 +21,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { ReportMap } from '../../src/components/reports/ReportMap';
 import { MapView } from '../../src/components/dashboard/MapView';
-import { FOCUS_FADE } from '../../src/lib/map/surveyLayers';
+import { apDotPaint, FOCUS_FADE, MARK_COLOR } from '../../src/lib/map/surveyLayers';
 import { ARROW_MAX_ARM_M } from '../../src/lib/map/trackDecor';
 import { useMissionStore } from '../../src/stores/missionStore';
 import { useUIStore } from '../../src/stores/uiStore';
@@ -53,6 +53,10 @@ const filterOf = (map: any, id: string) => last(map.record.filters, id)?.filter;
 const layerDef = (map: any, id: string) => map.record.layers.find((l: any) => l.id === id)?.def;
 const readingsDrawn = (map: any) => map.record.data.get('ap-focus-readings')?.features ?? [];
 const chip = () => screen.queryByTestId('map-focus-chip');
+/** The unfocused paint, which leaving focus must put back exactly. */
+const UNFOCUSED = apDotPaint('aps-low-risk', false);
+/** Layout calls on the mark layers: focus must make none (a re-layout of every symbol). */
+const dotLayoutCalls = (map: any) => map.record.layout.filter((l: any) => l.id.startsWith('aps-'));
 
 /** A click on a dot, as MapLibre delivers it: the layer handler, then the map-wide one, one event. */
 function clickDot(map: any, layer: string, feature: any) {
@@ -96,20 +100,23 @@ function mountReport(r = report([ambiguous(A, 'NET-A', 13.7563), ambiguous(B, 'N
 }
 
 describe('the report map: focus on one access point', () => {
-  test('clicking a dot fades every other one by paint, rings the one clicked, and leaves the source alone', () => {
+  test('clicking a dot fades every other one by paint, outlines the one clicked, and leaves the source and the layout alone', () => {
     scriptDb();
     const map = mountReport();
     const source = map.record.data.get('aps-data');
     clickDot(map, 'aps-low-risk', featureOf(map, A));
 
-    const opacity = JSON.stringify(paintOf(map, 'aps-low-risk', 'circle-opacity'));
+    const opacity = JSON.stringify(paintOf(map, 'aps-low-risk', 'icon-opacity'));
     expect(opacity).toContain(A);
     expect(opacity).toContain(String(FOCUS_FADE));
-    expect(JSON.stringify(paintOf(map, 'aps-low-risk', 'circle-stroke-color'))).toContain('#f8fafc');
-    // Larger at every zoom: the radius stays a zoom interpolation, each stop a case.
-    const radius = paintOf(map, 'aps-low-risk', 'circle-radius');
-    expect(radius[0]).toBe('interpolate');
-    expect(JSON.stringify(radius)).toContain(A);
+    const halo = JSON.stringify(paintOf(map, 'aps-low-risk', 'icon-halo-color'));
+    expect(halo).toContain('#f8fafc');
+    expect(halo).toContain(A);
+    expect(JSON.stringify(paintOf(map, 'aps-low-risk', 'icon-halo-width'))).toContain(A);
+    // The colour is the severity, focused or not.
+    expect(paintOf(map, 'aps-low-risk', 'icon-color')).toEqual(MARK_COLOR);
+    // No size change: `icon-size` is layout, and a layout change re-lays out every mark.
+    expect(dotLayoutCalls(map)).toHaveLength(0);
     // No rebuild of the access points for a change of focus.
     expect(map.record.data.get('aps-data')).toBe(source);
     expect(chip()?.textContent).toMatch(/NET-A/);
@@ -153,20 +160,20 @@ describe('the report map: focus on one access point', () => {
     const onClearFocus = vi.fn();
     const map = mountReport(undefined, { onClearFocus });
     const before = {
-      opacity: paintOf(map, 'aps-low-risk', 'circle-opacity'),
-      radius: paintOf(map, 'aps-high-risk', 'circle-radius'),
+      opacity: paintOf(map, 'aps-low-risk', 'icon-opacity'),
+      halo: paintOf(map, 'aps-high-risk', 'icon-halo-color'),
       ring: filterOf(map, 'ap-uncertainty-fill'),
     };
-    expect(before.opacity).toBe(0.6);
+    expect(before.opacity).toEqual(UNFOCUSED['icon-opacity']);
 
     clickDot(map, 'aps-low-risk', featureOf(map, A));
     await waitFor(() => expect(readingsDrawn(map)).toHaveLength(2));
     act(() => { leave(); });
 
     expect(chip()).toBeNull();
-    expect(paintOf(map, 'aps-low-risk', 'circle-opacity')).toBe(0.6);
-    expect(paintOf(map, 'aps-low-risk', 'circle-stroke-opacity')).toBe(1);
-    expect(paintOf(map, 'aps-high-risk', 'circle-radius')).toEqual(before.radius);
+    expect(paintOf(map, 'aps-low-risk', 'icon-opacity')).toEqual(UNFOCUSED['icon-opacity']);
+    expect(paintOf(map, 'aps-low-risk', 'icon-halo-width')).toBe(UNFOCUSED['icon-halo-width']);
+    expect(paintOf(map, 'aps-high-risk', 'icon-halo-color')).toEqual(before.halo);
     expect(layoutOf(map, 'ap-mirror-point', 'visibility')).toBe('none');
     expect(filterOf(map, 'ap-mirror-point')).toEqual(['==', ['get', 'kind'], 'mirror']);
     expect(filterOf(map, 'ap-uncertainty-fill')).toEqual(before.ring);
@@ -341,7 +348,7 @@ describe('the live map: focus on the selected access point', () => {
     }
     select(A);
 
-    expect(JSON.stringify(paintOf(map, 'aps-low-risk', 'circle-opacity'))).toContain(A);
+    expect(JSON.stringify(paintOf(map, 'aps-low-risk', 'icon-opacity'))).toContain(A);
     const ring = JSON.stringify(filterOf(map, 'ap-uncertainty-ring'));
     expect(ring).toContain(A);
     expect(ring).not.toContain(B);
@@ -360,7 +367,7 @@ describe('the live map: focus on the selected access point', () => {
 
     const restored = () => {
       expect(chip()).toBeNull();
-      expect(paintOf(map, 'aps-low-risk', 'circle-opacity')).toBe(0.6);
+      expect(paintOf(map, 'aps-low-risk', 'icon-opacity')).toEqual(UNFOCUSED['icon-opacity']);
       expect(filterOf(map, 'ap-uncertainty-ring')).toEqual(['==', ['get', 'kind'], 'ring']);
       expect(layoutOf(map, 'ap-uncertainty-mirror', 'visibility')).toBe('none');
       expect(readingsDrawn(map)).toHaveLength(0);
@@ -401,11 +408,13 @@ describe('the live map: focus on the selected access point', () => {
     const rebuilt = instances[instances.length - 1];
     expect(rebuilt).not.toBe(instances[0]);
     act(() => { rebuilt.emit('load'); });
-    // The heatmap's small dots, with the selected one grown and the rest faded.
-    expect(paintOf(rebuilt, 'aps-low-risk', 'circle-radius')).toEqual(['case', ['==', ['upcase', ['to-string', ['get', 'bssid']]], A], 6, 2]);
-    expect(JSON.stringify(paintOf(rebuilt, 'aps-low-risk', 'circle-opacity'))).toContain(String(FOCUS_FADE));
+    // The heatmap's small marks with no edge, the selected one outlined and the rest faded.
+    expect(layerDef(rebuilt, 'aps-low-risk').layout['icon-size']).toBe(0.2);
+    expect(paintOf(rebuilt, 'aps-low-risk', 'icon-halo-width')).toEqual(['case', ['==', ['upcase', ['to-string', ['get', 'bssid']]], A], 2.5, 0]);
+    expect(JSON.stringify(paintOf(rebuilt, 'aps-low-risk', 'icon-opacity'))).toContain(String(FOCUS_FADE));
     expect(readingsDrawn(rebuilt)).toHaveLength(3);
     select(null);
-    expect(paintOf(rebuilt, 'aps-low-risk', 'circle-opacity')).toBe(0.2);
+    expect(paintOf(rebuilt, 'aps-low-risk', 'icon-opacity')).toBe(0.2);
+    expect(paintOf(rebuilt, 'aps-low-risk', 'icon-halo-width')).toBe(0);
   });
 });

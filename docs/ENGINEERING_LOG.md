@@ -1683,6 +1683,121 @@ The route's chevrons are now half the length (30 m an arm at most, a 120th of
 the route), 1.5 px and 0.5 opacity, so they read as a footnote to the line. The
 PDF's own static figure (`src/lib/report/surveyMap.ts`) is unchanged.
 
+### The survey map: shape for the problem, colour for the severity
+
+The second of the three steps. Every access point on both maps was a circle in
+one of two colours: red (`#ef4444`) where the rule set's worst finding was HIGH
+or above, green (`#10b981`) otherwise. The report beside the map grades findings
+in four levels, so a MEDIUM rogue suspicion and a network with nothing raised
+were the same green dot; red against green is the pair a red-green colour-blind
+reader cannot tell apart; and with every mark on the map a circle, nothing but
+colour separated an access point from its second candidate or from a counted
+group.
+
+A mark now carries two things, each on its own channel:
+
+| Shape | Kind of the worst finding |
+|---|---|
+| ◆ diamond | a possible rogue or evil twin: verdict SUSPECTED, LIKELY or CONFIRMED, or the bare `is_evil_twin` flag (which `toApInput` reads as SUSPECTED) |
+| ▲ triangle | an open network (the encryption finding whose rule key is OPEN) |
+| ■ square | WPS enabled, locked or not |
+| ● circle | anything else, WEP, WPA1/TKIP, OWE and an unrecognised mode included, or no finding |
+
+| Colour | Severity of the worst finding |
+|---|---|
+| `#ef4444` | CRITICAL |
+| `#f97316` | HIGH |
+| `#eab308` | MEDIUM |
+| `#22c55e` | LOW |
+| `#94a3b8` | none raised (or INFO only). Not the INFO badge's blue: nothing to act on is not a level, and grey is not a clearance |
+
+The colours are the badges' (`SEVERITY_HEX` in `src/lib/severityStyle.ts`, held
+to `--color-risk-*` in `index.css` by a test), so a CRITICAL mark is the red of
+a CRITICAL badge. When two findings share the worst severity, the shape goes to
+the rogue, then the open network, then WPS; the tie is decided by severity, not
+by a score the reader cannot see beside the colour. A WPA1 network with WPS
+unlocked is a square while the rule set scores the two alike (both HIGH today)
+and would become a circle if WPS ever scored lower than WPA1.
+The tests read the severities from the rule set rather than writing them down,
+so they hold across rule set changes.
+
+Both tables and the rule live in one place, `src/lib/apMarks.ts`: `AP_SHAPES`
+(in order of precedence), `AP_MARK_COLOURS`, `markOfFindings`, and `apMark`,
+which runs `assessAccessPoint(toApInput(...))` once. It is called once per
+access point when a map builds its features (the live map per batch, the
+report map per archive or filter change) and the result travels as the
+feature properties `severity` and `shape`. `isHighRisk` is derived from the same
+call, so the RISK filter and the colour are one answer. The PDF figure uses
+`markBySubject` over the report's own findings, beside `worstFor`, so it draws a
+radio with the findings the document prints for it. The criteria page in the
+third step reads the same two tables.
+
+How it is drawn. A circle layer draws circles only, so the two dot layers are
+symbol layers now, still `aps-low-risk` and `aps-high-risk` with the same
+`isHighRisk` filters: the replay's narrowing (`AP_LAYER_FILTERS`), the click and
+hover handlers, the MAP FILTER buttons and `check:map` all key on those ids, and
+the split still does work (HIGH and CRITICAL are larger and on top). Each shape
+is one signed distance field registered with `addImage(..., { sdf: true })` and
+tinted by `icon-color`, so twenty shape-and-colour combinations are four images
+(eight with the hollow ones). The fields are computed into a `Uint8Array` from a
+closed-form distance per shape (`src/lib/map/markIcons.ts`), not drawn on a
+canvas, because jsdom has none. `addApLayers` registers them, so whatever re-adds
+the layers after a basemap switch, the offline fallback or the heatmap rebuild
+re-adds the images too, and a `styleimagemissing` listener puts back any
+`ap-mark-*` image a style comes back without. `icon-size` follows the zoom with
+the circles' old radii divided by the image's radius; `icon-allow-overlap` and
+`icon-ignore-placement` are on, because a symbol layer otherwise hides marks
+that collide, which on this map would hide the dense places. `symbol-sort-key`
+puts worse marks on top. The dark edge is the image's halo, with no blur.
+
+Focus changed in one respect. The focused mark used to be drawn four pixels
+larger; a mark's size is now `icon-size`, a layout property, and changing a
+layout property re-lays out every symbol in the layer, which is the cost focus
+was written to avoid. Focus stays paint only: every other mark fades to
+`FOCUS_FADE` through `icon-opacity`, and the focused one gets a 2.5 px white
+halo. The colour does not change under focus. The heatmap still shrinks the
+marks (a fixed `icon-size`) and drops their edge, and the replay's filters are
+untouched.
+
+3D terrain hid every symbol layer in the style, to stop MapLibre dropping basemap
+labels in 3D. That would have hidden every access point, so `addTerrain` now
+skips layers on this application's own sources; the marks draw images, not
+glyphs, so the reason for hiding labels does not reach them.
+
+The second candidate of the focused access point is its own mark, hollow: the
+same shape in the same colour, on the same dashed amber line. `uncertaintyFeatures`
+takes a `markOf` option, and both maps pass the marks they already computed, so
+the overlay module does not ask the rule set. A hollow triangle 80 m from a
+filled one reads as that radio's other place, where a hollow amber circle beside
+a red one read as something else.
+
+Unlocated groups stay dashed circles, because a group stands for several radios
+and takes none of their shapes, but are coloured by the worst severity among
+their members (`GROUP_SEVERITY_CLASSES`); spread out, each member's dot is
+coloured by its own. Before, any high-risk member made the whole circle
+CRITICAL red.
+
+The PDF figure is a MapLibre capture, so it draws the same symbol layer from
+the same images, in the print palette (`SEVERITY_RGB`, with no finding apart
+from INFO as before), filled for a measured estimate and hollow for a mirror
+twin or an unresolved position. The marks are 5.5 px instead of the 3.4 px dot:
+at that size a triangle and a circle were the same speck on paper. The key under
+it keeps its census of the severities present and gains a row with all four
+shapes and how many radios each holds, drawn with jsPDF primitives
+(`drawPdfMark` in `src/lib/report/pdfMarks.ts`: `triangle`, `lines` for the
+diamond, `rect`, `circle`) in one neutral grey, since shape is the channel that
+survives a greyscale printer. The caption says what each shape means.
+
+The live map's KEY and the report map's position note (under MORE) show the same
+key, `MarkKey`, built from the same tables. The hover popup names the severity
+in its own colour on both maps; the live map's popup did not name it at all.
+
+What has not been checked: how the marks read on a real screen and a real print.
+Everything above is asserted against what each map was told, against a MapLibre
+stub that draws nothing. The size of a triangle next to a circle at street zoom,
+whether a hollow mark is legible over satellite imagery, and how the PDF
+figure prints in greyscale are for a person to look at.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

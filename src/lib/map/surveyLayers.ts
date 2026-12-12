@@ -43,9 +43,60 @@
 import type * as maplibregl from 'maplibre-gl';
 
 import { MAP_TERRAIN_TILES } from '../constants';
+import { AP_MARK_COLOURS, MARK_NEUTRAL_HEX } from '../apMarks';
+import { addMarkImages, markIconExpression, MARK_ICON_RADIUS } from './markIcons';
 
-/** Where the dots sit relative to everything else, by layer id. */
+/**
+ * Where the dots sit relative to everything else, by layer id.
+ *
+ * Still split by `isHighRisk`, as when they were red and green circles: the
+ * RISK filter, the replay's narrowing and the click and hover handlers are all
+ * keyed on these two ids, and the split still does work -- HIGH and CRITICAL
+ * marks are drawn larger and on top.
+ */
 export const AP_LAYERS = ['aps-low-risk', 'aps-high-risk'] as const;
+
+/**
+ * A mark's colour: the severity of its access point's worst finding, in the
+ * badges' palette, and the neutral for none. See `src/lib/apMarks.ts`.
+ */
+export const MARK_COLOR: maplibregl.ExpressionSpecification = [
+  'match', ['get', 'severity'],
+  ...AP_MARK_COLOURS.filter(c => c.severity !== 'INFO').flatMap(c => [c.severity, c.hex]),
+  MARK_NEUTRAL_HEX,
+] as unknown as maplibregl.ExpressionSpecification;
+
+/** Worse on top, among marks that overlap. */
+const SEVERITY_RANK: maplibregl.ExpressionSpecification =
+  ['match', ['get', 'severity'], 'CRITICAL', 4, 'HIGH', 3, 'MEDIUM', 2, 'LOW', 1, 0];
+
+/** The dark edge every filled mark has, so it separates from the basemap and its neighbours. */
+const MARK_EDGE = '#020617';
+
+/**
+ * The hollow mark for an access point's second candidate position: its own
+ * shape in its own colour, as an outline. Hollow because a filled mark of the
+ * same size would be counted as a second access point. Hidden until its access
+ * point is focused; `size` is the page's, since each map draws it at its own
+ * scale.
+ */
+export function mirrorMarkLayout(size: number): Record<string, unknown> {
+  return {
+    visibility: 'none',
+    'icon-image': markIconExpression(true),
+    'icon-size': size,
+    'icon-allow-overlap': true,
+    'icon-ignore-placement': true,
+  };
+}
+
+/** The hollow mark's paint, shared by both maps' second-candidate layers. */
+export const MIRROR_MARK_PAINT: Record<string, unknown> = {
+  'icon-color': MARK_COLOR,
+  'icon-opacity': 0.95,
+  'icon-halo-color': MARK_EDGE,
+  'icon-halo-width': 0.75,
+};
 
 /**
  * The track the receiver actually travelled.
@@ -96,16 +147,20 @@ export function addApSource(map: maplibregl.Map): void {
  * the report's, and in both the dots must stay on top of their own rings.
  */
 /*
-  Dot size follows the zoom. It was a flat 5 / 7 px: at city zoom a few hundred
+  Mark size follows the zoom. It was a flat 5 / 7 px: at city zoom a few hundred
   radios stacked into one blot, and at street zoom, where an operator is
   deciding which building to walk to, the dots were at their smallest relative
   to the map. The two sizes meet the old values at about zoom 14.5, and the
-  high-risk dot stays the larger at every zoom.
+  HIGH and CRITICAL mark stays the larger at every zoom.
+
+  These are the radii the circles had, in pixels, divided by the radius a mark
+  image is drawn at, because a symbol layer is sized as a scale of its image.
 */
-const DOT_RADIUS_LOW: maplibregl.ExpressionSpecification =
-  ['interpolate', ['linear'], ['zoom'], 10, 2.5, 13, 4, 16, 6, 19, 9];
-const DOT_RADIUS_HIGH: maplibregl.ExpressionSpecification =
-  ['interpolate', ['linear'], ['zoom'], 10, 3.5, 13, 5.5, 16, 8, 19, 11];
+const dotSize = (...stops: number[]): maplibregl.ExpressionSpecification =>
+  ['interpolate', ['linear'], ['zoom'],
+    ...stops.flatMap((v, i) => (i % 2 === 0 ? [v] : [v / MARK_ICON_RADIUS]))] as unknown as maplibregl.ExpressionSpecification;
+const DOT_SIZE_LOW = dotSize(10, 2.5, 13, 4, 16, 6, 19, 9);
+const DOT_SIZE_HIGH = dotSize(10, 3.5, 13, 5.5, 16, 8, 19, 11);
 
 /** Which dots each layer draws. Exported so the report's replay can narrow them and put them back. */
 export const AP_LAYER_FILTERS: Record<(typeof AP_LAYERS)[number], maplibregl.FilterSpecification> = {
@@ -116,11 +171,16 @@ export const AP_LAYER_FILTERS: Record<(typeof AP_LAYERS)[number], maplibregl.Fil
 /*
   Focus on one access point.
 
-  Selecting an access point on either map fades every other dot to
-  `FOCUS_FADE`, rings the selected one in white and draws it larger, and draws
-  the places it was heard from. All of it is paint, a filter or a small source
-  of its own: the access-point source, which can hold ten thousand features, is
-  never rebuilt for a change of focus.
+  Selecting an access point on either map fades every other mark to
+  `FOCUS_FADE`, outlines the selected one in white, and draws the places it was
+  heard from. All of it is paint, a filter or a small source of its own: the
+  access-point source, which can hold ten thousand features, is never rebuilt
+  for a change of focus.
+
+  The focused mark is no longer drawn larger. A mark's size is `icon-size`, a
+  layout property of a symbol layer, and changing a layout property re-lays out
+  every symbol in the layer -- the cost focus is written to avoid. The white
+  outline is paint, and with everything else at 15% it is enough.
 
   The unfocused values below are the dots' only definition. `addApLayers` draws
   with them, and leaving focus sets them back, so "back to normal" cannot drift
@@ -148,51 +208,73 @@ export function isBssid(bssid: string): maplibregl.ExpressionSpecification {
 
 type DotLayer = (typeof AP_LAYERS)[number];
 
-const DOT_BASE: Record<DotLayer, { color: string; stroke: string; radius: maplibregl.ExpressionSpecification; heatRadius: number; opacity: number; heatOpacity: number; strokeWidth: number }> = {
-  'aps-low-risk': { color: '#10b981', stroke: '#064e3b', radius: DOT_RADIUS_LOW, heatRadius: 2, opacity: 0.6, heatOpacity: 0.2, strokeWidth: 1 },
-  'aps-high-risk': { color: '#ef4444', stroke: '#7f1d1d', radius: DOT_RADIUS_HIGH, heatRadius: 3, opacity: 0.9, heatOpacity: 0.4, strokeWidth: 1.5 },
+/*
+  The low layer holds MEDIUM, LOW and no finding. "No finding" recedes, at the
+  opacity the old green dot had; a MEDIUM or LOW mark is a finding and is drawn
+  firm enough for its colour to be read.
+*/
+const DOT_BASE: Record<DotLayer, { size: maplibregl.ExpressionSpecification; heatSize: number; opacity: unknown; heatOpacity: number; edge: number }> = {
+  'aps-low-risk': {
+    size: DOT_SIZE_LOW, heatSize: 2 / MARK_ICON_RADIUS,
+    opacity: ['match', ['get', 'severity'], 'INFO', 0.6, 0.85], heatOpacity: 0.2, edge: 1,
+  },
+  'aps-high-risk': {
+    size: DOT_SIZE_HIGH, heatSize: 3 / MARK_ICON_RADIUS,
+    opacity: 0.9, heatOpacity: 0.4, edge: 1.5,
+  },
 };
 
-/** Pixels added to the focused dot's radius, at every zoom. */
-const FOCUS_GROW = 4;
+/** Width of the white outline on the focused mark, in pixels. */
+const FOCUS_EDGE = 2.5;
+
+/**
+ * The layout of one dot layer: which image, how large, and that every mark is
+ * drawn -- a symbol layer otherwise hides marks that collide, which on a map
+ * of access points would hide exactly the dense places.
+ */
+export function apDotLayout(layer: DotLayer, heatmap: boolean): Record<string, unknown> {
+  const b = DOT_BASE[layer];
+  return {
+    'icon-image': markIconExpression(false),
+    'icon-size': heatmap ? b.heatSize : b.size,
+    'icon-allow-overlap': true,
+    'icon-ignore-placement': true,
+    'symbol-sort-key': SEVERITY_RANK,
+  };
+}
 
 /**
  * The paint of one dot layer, unfocused or focused on `focus`.
  *
- * The radius follows the zoom, and MapLibre allows `['zoom']` only as the input
- * of a top-level `interpolate`, so the focused case goes inside each stop rather
- * than around the whole expression.
+ * Colour is the severity on every mark, focused or not; focus changes only how
+ * visible a mark is and the outline around it. The outline is the image's
+ * halo: a dark edge normally, white on the focused mark, none while the heatmap
+ * is on and the marks have shrunk out of its way.
  */
 export function apDotPaint(layer: DotLayer, heatmap: boolean, focus: string | null = null): Record<string, unknown> {
   const b = DOT_BASE[layer];
-  const radius = heatmap ? b.heatRadius : b.radius;
-  const strokeWidth = heatmap ? 0 : b.strokeWidth;
+  const edge = heatmap ? 0 : b.edge;
   const opacity = heatmap ? b.heatOpacity : b.opacity;
   if (focus === null) {
     return {
-      'circle-color': b.color,
-      'circle-radius': radius,
-      'circle-opacity': opacity,
-      'circle-stroke-width': strokeWidth,
-      'circle-stroke-color': b.stroke,
-      'circle-stroke-opacity': 1,
+      'icon-color': MARK_COLOR,
+      'icon-opacity': opacity,
+      'icon-halo-color': MARK_EDGE,
+      'icon-halo-width': edge,
+      'icon-halo-blur': 0,
     };
   }
   const is = isBssid(focus);
-  const grown = typeof radius === 'number'
-    ? ['case', is, radius + FOCUS_GROW, radius]
-    : (radius as unknown[]).map((v, i) => (i >= 3 && i % 2 === 0 ? ['case', is, (v as number) + FOCUS_GROW, v] : v));
   return {
-    'circle-color': b.color,
-    'circle-radius': grown,
-    'circle-opacity': ['case', is, 1, FOCUS_FADE],
-    'circle-stroke-width': ['case', is, 3, strokeWidth],
-    'circle-stroke-color': ['case', is, '#f8fafc', b.stroke],
-    'circle-stroke-opacity': ['case', is, 1, FOCUS_FADE],
+    'icon-color': MARK_COLOR,
+    'icon-opacity': ['case', is, 1, FOCUS_FADE],
+    'icon-halo-color': ['case', is, '#f8fafc', MARK_EDGE],
+    'icon-halo-width': ['case', is, FOCUS_EDGE, edge],
+    'icon-halo-blur': 0,
   };
 }
 
-/** Fade every dot but `focus`, or with null put them all back. Paint only. */
+/** Fade every mark but `focus`, or with null put them all back. Paint only. */
 export function applyApFocus(map: maplibregl.Map, focus: string | null, heatmap: boolean): void {
   for (const id of AP_LAYERS) {
     if (!map.getLayer(id)) continue;
@@ -202,22 +284,30 @@ export function applyApFocus(map: maplibregl.Map, focus: string | null, heatmap:
   }
 }
 
+/**
+ * The marks: one symbol per access point, its shape the kind of its worst
+ * finding and its colour that finding's severity. The images are registered
+ * here, so whatever re-adds the layers after a style swap re-adds them too.
+ */
 export function addApLayers(map: maplibregl.Map, { heatmap }: { heatmap: boolean }): void {
+  addMarkImages(map);
   if (!map.getLayer('aps-low-risk')) {
     map.addLayer({
       id: 'aps-low-risk',
-      type: 'circle',
+      type: 'symbol',
       source: 'aps-data',
       filter: AP_LAYER_FILTERS['aps-low-risk'],
+      layout: apDotLayout('aps-low-risk', heatmap) as any,
       paint: apDotPaint('aps-low-risk', heatmap) as any,
     });
   }
   if (!map.getLayer('aps-high-risk')) {
     map.addLayer({
       id: 'aps-high-risk',
-      type: 'circle',
+      type: 'symbol',
       source: 'aps-data',
       filter: AP_LAYER_FILTERS['aps-high-risk'],
+      layout: apDotLayout('aps-high-risk', heatmap) as any,
       paint: apDotPaint('aps-high-risk', heatmap) as any,
     });
   }
@@ -301,8 +391,9 @@ export function addHeatmapLayer(map: maplibregl.Map, beforeId: string): void {
         where red already means a HIGH-risk radio and the app's own signal scale
         runs green (strong) to red (weak) -- so the strongest signal was painted
         in the colour that means both "dangerous" and "weak". Brighter now means
-        only "more, and stronger". Slate rather than a brand colour, so the green
-        and red dots and the blue track keep their meaning on top of it.
+        only "more, and stronger". Slate rather than a brand colour, so the
+        severity colours of the marks and the blue track keep their meaning on
+        top of it.
       */
       'heatmap-color': ['interpolate', ['linear'], ['heatmap-density'],
         0, 'rgba(148, 163, 184, 0)', 0.2, '#334155', 0.45, '#64748b', 0.7, '#cbd5e1', 1, '#f8fafc'],
@@ -322,7 +413,13 @@ export function addHeatmapLayer(map: maplibregl.Map, beforeId: string): void {
  * Hiding the symbol layers is not cosmetic -- MapLibre warns "Too many glyphs"
  * and drops labels unpredictably in 3D, so they are turned off deliberately
  * rather than left to fail.
+ *
+ * The basemap's symbol layers only. The access-point marks are symbol layers
+ * too, and they draw images rather than glyphs, so the reason above does not
+ * reach them -- and hiding them would turn 3D into a map with no access points.
  */
+const OWN_SOURCES = new Set(['aps-data', 'ap-uncertainty', 'ap-mirror', 'ap-focus-readings']);
+
 export function addTerrain(map: maplibregl.Map): void {
   if (!map.getSource('terrain')) {
     map.addSource('terrain', {
@@ -339,6 +436,7 @@ export function addTerrain(map: maplibregl.Map): void {
   if (style && style.layers) {
     for (const layer of style.layers) {
       if (layer.type !== 'symbol') continue;
+      if (OWN_SOURCES.has(String((layer as { source?: unknown }).source ?? ''))) continue;
       try {
         map.setLayoutProperty(layer.id, 'visibility', 'none');
       } catch {

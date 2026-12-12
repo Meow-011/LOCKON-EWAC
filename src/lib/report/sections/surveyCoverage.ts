@@ -13,6 +13,8 @@ import { formatCoverage } from '../../coverageDB';
 import { SEVERITY_LEVELS, severityRgb } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
 import { basemapNote, describeRoute, type SurveyMapResult } from '../surveyMap';
+import { AP_SHAPES } from '../../apMarks';
+import { drawPdfMark } from '../pdfMarks';
 import type { ReportData } from '../assemble';
 import { truncateToWidth, type PdfLayout } from '../layout';
 // `computed_at` is SQLite's datetime('now'): UTC with no zone. Printed raw it
@@ -250,10 +252,32 @@ export function renderSurveyCoverage(
           keyX += 4 + doc.getTextWidth(label) + 6;
         }
 
-        // Second row: the two marks that are about certainty rather than severity,
-        // plus the route - and the route only when one was actually recorded.
+        /*
+          Second row: the four shapes, every one of them, with how many are drawn
+          in each. Shape is the kind of an access point's worst finding, and it
+          is the channel that survives a greyscale printer, so the key draws
+          them in one neutral grey: the colour row above is for severity.
+
+          All four even at zero, unlike the colours. A shape is vocabulary the
+          reader needs before reading the figure, and the count beside it says
+          whether any are there.
+        */
         let keyY = mapY + 7;
         let kx = geo.left + 11;
+        for (const row of AP_SHAPES) {
+          doc.setFillColor(71, 85, 105);
+          drawPdfMark(doc, row.shape, kx + 1.3, keyY + 1.6, 1.2, 'F');
+          doc.setTextColor(60, 60, 60);
+          doc.setFontSize(7.5);
+          const label = `${row.label.toLowerCase()} ${surveyMap.shapes?.[row.shape] ?? 0}`;
+          doc.text(label, kx + 4, keyY + 2.6);
+          kx += 4 + doc.getTextWidth(label) + 6;
+        }
+
+        // Third row: the two marks that are about certainty rather than severity,
+        // plus the route - and the route only when one was actually recorded.
+        keyY += 5.5;
+        kx = geo.left + 11;
         const keyItem = (draw: () => void, label: string) => {
           draw();
           doc.setTextColor(60, 60, 60);
@@ -284,7 +308,9 @@ export function renderSurveyCoverage(
         mapY = paragraph(
           ascii(
             `${surveyMap.plotted} access point(s) plotted, coloured by the same severity `
-            + `the findings table gives them. `
+            + `the findings table gives them. Each is drawn in the shape of its worst finding: `
+            + `a triangle is an open network, a diamond a possible rogue or evil twin, a square `
+            + `WPS enabled, and a circle any other finding or none. `
             /*
               `mirrorsDrawn`, not `ambiguous`.
 
@@ -297,7 +323,7 @@ export function renderSurveyCoverage(
             */
             + (surveyMap.mirrorsDrawn > 0
               ? `${surveyMap.mirrorsDrawn} are mirror-ambiguous and so are drawn twice - a filled `
-                + `dot and a hollow twin - because the measurements fit either position equally well `
+                + `mark and a hollow twin of the same shape - because the measurements fit either position equally well `
                 + `and this tool will not pick one for you. `
               : '')
             + (surveyMap.ambiguous > surveyMap.mirrorsDrawn
@@ -311,9 +337,9 @@ export function renderSurveyCoverage(
                 + `where it stood and the radius is the only claim being made. `
               : '')
             + `${routeSentence} `
-            + `No dot is a surveyed position; every one is inferred from signal strength `
+            + `No mark is a surveyed position; every one is inferred from signal strength `
             + `measured ${surveyMap.hasRoute ? 'along the route' : 'from where the receiver stood'}, `
-            + `and the radius is the part to read. An area with no dots was not necessarily `
+            + `and the radius is the part to read. An area with no marks was not necessarily `
             + `empty - it may simply not have been ${surveyMap.hasRoute ? 'driven' : 'within range of the receiver'}.`
             + (surveyMap.ringsOmitted > 0
               ? ` ${surveyMap.ringsOmitted} radius ring(s) are wider than 120 m and are not drawn: at this scale each would span more of the frame than the survey does and hide the map. Those positions are still plotted, and every radius - drawn or not - is listed in POSITION QUALITY.`

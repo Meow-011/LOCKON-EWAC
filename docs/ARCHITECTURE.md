@@ -66,7 +66,7 @@ LOCKON-EWAC/
 │   │   ├── intrusion/            # LAN audit page: HostList, drawer/, PassiveSigintView, TlsCertificatePanel
 │   │   ├── reports/              # Archive list and table, ReportMap, ExportMenu, PdfPreviewModal
 │   │   ├── settings/             # The Settings cards, one file each
-│   │   └── common/               # ConfirmModal, ErrorBoundary (shared UI components)
+│   │   └── common/               # ConfirmModal, ErrorBoundary, MarkKey (shared UI components)
 │   ├── hooks/                    # useKeyboardShortcuts
 │   ├── pages/                    # Dashboard, LAN Audit (IntrusionPage), Reports, Settings
 │   ├── stores/                   # Zustand state (7 stores; 4 use persist middleware)
@@ -119,9 +119,11 @@ LOCKON-EWAC/
 │       │   ├── popups.ts         # The access point popups both maps open
 │       │   ├── mapFilter.ts      # MAP FILTER: which access points each button keeps, and how many
 │       │   ├── spread.ts         # SPREAD: an unlocated group fanned out in screen pixels
+│       │   ├── markIcons.ts      # The four mark shapes as distance-field images, tinted per severity
 │       │   └── featureDiff.ts    # Send a GeoJSON source only what changed
 │       ├── position.ts           # A position, what it is worth, and how to draw it
 │       ├── apRisk.ts             # Between a stored record and the one risk rule set
+│       ├── apMarks.ts            # A map mark: colour from the worst finding's severity, shape from its kind
 │       └── report/
 │           ├── archive.ts        # Reading an archive and wording it for a document
 │           ├── assemble.ts       # Every figure the report states, gathered before drawing
@@ -130,6 +132,7 @@ LOCKON-EWAC/
 │           ├── layout.ts         # Page furniture: fit, headings, paragraphs, callouts
 │           ├── thaiFont.ts       # Thai in the PDF: Sarabun, switched in per line
 │           ├── surveyMap.ts      # The drive and its access points, rendered offscreen
+│           ├── pdfMarks.ts       # The four mark shapes in jsPDF primitives, for the figure's key
 │           ├── kmz.ts            # A zip writer, so an exported map carries its own pins
 │           ├── keyFindings.ts    # The KEY CRITICAL FINDINGS box on the executive summary
 │           ├── surveyTracks.ts   # One GPS track per archive, broken at dropouts
@@ -194,10 +197,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (22), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 27 frontend suites (798 tests)
+├── tests/                        # 27 frontend suites (820 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 30 files, 399 tests: vitest + jsdom against real components
+│   └── components/               # 31 files, 412 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

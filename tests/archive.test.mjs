@@ -893,6 +893,34 @@ test('an ambiguous access point with no mirror coordinates draws one dot and say
   assert.equal(f.mirrorsDrawn, 0, 'a twin was counted that was never drawn');
 });
 
+test('the figure draws each radio in its shape, the twin in the same one, and counts the shapes like the colours', () => {
+  /*
+    Shape is the kind of a radio's worst finding, resolved by the caller from
+    the same findings as its colour. The twin is the same radio, so the same
+    shape hollow; and like the colour census, the shape census counts radios,
+    not marks, so the KEY's shapes add up to the "N plotted" sentence.
+  */
+  const aps = [
+    { bssid: 'AA:BB:CC:DD:EE:05', latitude: 13.75, longitude: 100.5,
+      geometry_ambiguous: 1, location_mirror_lat: 13.74, location_mirror_lon: 100.49 },
+    { bssid: 'AA:BB:CC:DD:EE:06', latitude: 13.76, longitude: 100.5 },
+    { bssid: 'AA:BB:CC:DD:EE:07', latitude: 13.77, longitude: 100.5, location_resolved: false },
+  ];
+  const shapeOf = { 'AA:BB:CC:DD:EE:05': 'triangle', 'AA:BB:CC:DD:EE:06': 'diamond', 'AA:BB:CC:DD:EE:07': 'square' };
+  const f = featuresFor(aps, [], sevInfo, ap => shapeOf[ap.bssid]);
+  assert.deepEqual(f.points.map(p => [p.properties.shape, p.properties.twin]), [
+    ['triangle', false], ['triangle', true], ['diamond', false], ['square', false],
+  ]);
+  assert.deepEqual(f.shapes, { diamond: 1, triangle: 1, square: 1, circle: 0 });
+  const shapeTotal = Object.values(f.shapes).reduce((a, b) => a + b, 0);
+  assert.equal(shapeTotal, plottedCount(f.points));
+
+  // Without a resolver every mark is a circle, which is what an older caller drew.
+  const plain = featuresFor(aps, [], sevInfo);
+  assert.ok(plain.points.every(p => p.properties.shape === 'circle'));
+  assert.equal(plain.shapes.circle, 3);
+});
+
 // ── The route: one track per archive, broken at dropouts ────────────────────
 
 /** A receiver standing still: a few metres of jitter around one point. */

@@ -56,13 +56,15 @@ export interface MapRecord {
   removed: boolean;
   /** How many `updateData` diffs were applied, across sources. */
   diffs?: number;
+  /** Images registered with `addImage`, by name, with the options they were given. */
+  images: InstanceType<typeof NativeMap>;
 }
 
 export class FakeMap {
   readonly record: MapRecord = {
     styles: [], sources: new NativeMap(), layers: [], data: new NativeMap(),
     filters: [], paint: [], layout: [], terrain: [],
-    eased: [], flown: [], fitted: [], removed: false,
+    eased: [], flown: [], fitted: [], removed: false, images: new NativeMap(),
   };
   private handlers = new NativeMap<string, Handler[]>();
   private styleLoaded = true;
@@ -90,7 +92,11 @@ export class FakeMap {
 
   addControl() { return this; }
   getCanvas() { return this.canvas; }
-  getStyle() { return { layers: [] }; }
+  /*
+    The layers the application added, as a style lists them. 3D terrain walks
+    this list to hide the basemap's labels, and it must not hide the marks.
+  */
+  getStyle() { return { layers: this.record.layers.map(l => l.def) }; }
   isStyleLoaded() { return this.styleLoaded; }
 
   setStyle(style: any) {
@@ -103,8 +109,17 @@ export class FakeMap {
     */
     this.record.sources.clear();
     this.record.layers.length = 0;
+    // Images added at run time go with the style too.
+    this.record.images.clear();
     return this;
   }
+
+  addImage(id: string, image: any, options?: any) {
+    if (this.record.images.has(id)) throw new Error(`An image named "${id}" already exists.`);
+    this.record.images.set(id, { image, options });
+    return this;
+  }
+  hasImage(id: string) { return this.record.images.has(id); }
 
   addSource(id: string, def: any) {
     this.record.sources.set(id, def);

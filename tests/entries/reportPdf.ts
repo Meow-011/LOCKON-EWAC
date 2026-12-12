@@ -14,6 +14,7 @@ export { assembleReportData } from '../../src/lib/report/assemble';
 export { renderCoverPage } from '../../src/lib/report/sections/coverPage';
 export { renderExecutiveSummary } from '../../src/lib/report/sections/executiveSummary';
 export { renderSurveyCoverage } from '../../src/lib/report/sections/surveyCoverage';
+export { drawPdfMark } from '../../src/lib/report/pdfMarks';
 export { renderSweepCoverage } from '../../src/lib/report/sections/sweepCoverage';
 export { renderRogueAssessment } from '../../src/lib/report/sections/rogueAssessment';
 export { renderWpsExposure } from '../../src/lib/report/sections/wpsExposure';

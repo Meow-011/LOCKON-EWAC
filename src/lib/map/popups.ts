@@ -16,6 +16,7 @@
 import { escapeHtml, HIDDEN_SSID_LABEL } from '../html';
 import { finiteNumber } from '../numbers';
 import { isHighRiskAp } from '../apRisk';
+import { severityClasses } from '../severityStyle';
 import {
   apMirror,
   formatCoord,
@@ -126,8 +127,11 @@ export function apPopupHtml(props: ApPopupFacts): string {
   const rssi = props.rssi === undefined || props.rssi === null || props.rssi === ''
     ? 'n/r'
     : `${escapeHtml(props.rssi)} dBm`;
-  const severity = typeof props.severity === 'string' && props.severity
-    ? `<span class="text-[9px] font-tactical ${isHighRisk ? 'text-risk-critical' : 'text-gray-400'}">${escapeHtml(props.severity)}</span>`
+  // In the colour of its mark, so the word and the mark under the cursor agree;
+  // no finding stays grey, as its mark is.
+  const level = typeof props.severity === 'string' ? props.severity.toUpperCase() : '';
+  const severity = level
+    ? `<span class="text-[9px] font-tactical ${level === 'INFO' ? 'text-gray-400' : severityClasses(level).text}">${escapeHtml(props.severity)}</span>`
     : '';
   return `
     <div class="px-3 py-2 min-w-[160px] pointer-events-none">
@@ -149,9 +153,9 @@ export function apPopupHtml(props: ApPopupFacts): string {
 /**
  * The popup for the hollow second-candidate mark.
  *
- * Unlabelled, an amber circle some metres from a dot reads as another access
- * point, which is the opposite of the truth: it is the same transmitter, in the
- * place the survey geometry cannot rule out.
+ * Unlabelled, a hollow mark some metres from a filled one reads as another
+ * access point, which is the opposite of the truth: it is the same transmitter,
+ * in the place the survey geometry cannot rule out.
  */
 export function mirrorPopupHtml(props: {
   ssid?: unknown;

@@ -5,22 +5,23 @@ import { MAP_DEFAULT_CENTER, MAP_DEFAULT_ZOOM, MAP_STYLES } from '../../lib/cons
 import {
   addApLayers, addApSource, addFocusLayers, addHeatmapLayer, addTerrain, addTrackLayers,
   applyApFocus, FOCUS_FADE, isBssid, setFocusReadings, type FocusReading,
-  isMarkerClick,
+  isMarkerClick, mirrorMarkLayout, MIRROR_MARK_PAINT,
 } from '../../lib/map/surveyLayers';
 import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap } from '../../lib/map/basemapFallback';
 import { apPopupFacts, apPopupHtml, mirrorPopupHtml } from '../../lib/map/popups';
 import { RING_LIMIT_M, uncertaintyCaveat, uncertaintyFeatures, type UncertaintyFeatures } from '../../lib/mapUncertainty';
 import { apMirror, isMirrorAmbiguous } from '../../lib/position';
 import { coordinatePair, finiteNumber } from '../../lib/numbers';
-import { isHighRiskAp } from '../../lib/apRisk';
+import { apMark, isHighRiskSeverity, MARK_NEUTRAL_HEX, type ApMark } from '../../lib/apMarks';
 import { useEngineStore } from '../../stores/engineStore';
 import { observationsOf, useMissionStore } from '../../stores/missionStore';
 import { useUIStore } from '../../stores/uiStore';
 import { FeatureLedger } from '../../lib/map/featureDiff';
 import { spreadOffsets, spreadRadius } from '../../lib/map/spread';
-import { groupFocusState, groupFocusStyle, groupUnresolved, unresolvedGroupElement } from '../../lib/map/unresolvedGroups';
+import { groupFocusState, groupFocusStyle, groupUnresolved, SPREAD_DOT_CLASSES, unresolvedGroupElement, type UnresolvedGroup } from '../../lib/map/unresolvedGroups';
 import { mapFilterCounts, passesMapFilter, type MapFilter } from '../../lib/map/mapFilter';
 import { RouteAdvice } from './RouteAdvice';
+import { MarkKey, MarkSwatch } from '../common/MarkKey';
 
 // Jitter removed as per user request to show exact real locations
 
@@ -37,18 +38,12 @@ import { RouteAdvice } from './RouteAdvice';
  * The colours and dash patterns are the layer paint values repeated literally. A
  * swatch that only approximates the mark it describes is worse than none: the
  * operator would be matching the wrong shape.
+ *
+ * The access-point marks themselves -- four shapes, five colours -- come first,
+ * from `MarkKey`, which reads the same table the layers do. These rows are the
+ * rest of what the map draws.
  */
 const MAP_KEY_ROWS: { swatch: ReactNode; label: string; note: string }[] = [
-  {
-    swatch: <span className="block w-3 h-3 rounded-full" style={{ background: '#10b981', border: '1px solid #064e3b' }} />,
-    label: 'Estimated position',
-    note: 'no finding raised',
-  },
-  {
-    swatch: <span className="block w-3.5 h-3.5 rounded-full" style={{ background: '#ef4444', border: '1.5px solid #7f1d1d' }} />,
-    label: 'Estimated position',
-    note: 'open, or a finding raised',
-  },
   {
     swatch: <span className="block w-3.5 h-3.5 rounded-full" style={{ border: '1px dashed #94a3b8' }} />,
     label: '95% radius',
@@ -61,13 +56,15 @@ const MAP_KEY_ROWS: { swatch: ReactNode; label: string; note: string }[] = [
   },
   {
     swatch: (
-      <svg viewBox="0 0 16 16" className="w-4 h-4" aria-hidden="true">
-        <line x1="0" y1="14" x2="7" y2="7" stroke="#f59e0b" strokeWidth="1" strokeDasharray="1 2" />
-        <circle cx="10" cy="5" r="4" fill="none" stroke="#f59e0b" strokeWidth="1.5" />
-      </svg>
+      <span className="relative block w-4 h-4" aria-hidden="true">
+        <svg viewBox="0 0 16 16" className="absolute inset-0 w-4 h-4">
+          <line x1="0" y1="16" x2="7" y2="9" stroke="#f59e0b" strokeWidth="1" strokeDasharray="1 2" />
+        </svg>
+        <span className="absolute right-0 top-0"><MarkSwatch shape="triangle" color={MARK_NEUTRAL_HEX} hollow size={10} /></span>
+      </span>
     ),
     label: 'Second candidate',
-    note: 'of the selected one only; the same transmitter',
+    note: 'hollow, same shape and colour; of the selected one only',
   },
   {
     swatch: (
@@ -87,7 +84,7 @@ const MAP_KEY_ROWS: { swatch: ReactNode; label: string; note: string }[] = [
       </span>
     ),
     label: 'Heard here, not located',
-    note: 'the receiver never moved far enough',
+    note: 'never moved far enough; coloured by the worst among them',
   },
   {
     swatch: <span className="block w-4 h-0.5 rounded" style={{ background: '#38bdf8' }} />,
@@ -116,6 +113,9 @@ function MapKeyPanel({ onClose }: { onClose: () => void }) {
         >
           <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
         </button>
+      </div>
+      <div className="px-3 py-2 border-b border-space-500/20">
+        <MarkKey />
       </div>
       <div className="px-3 py-2 space-y-1.5">
         {MAP_KEY_ROWS.map(row => (
@@ -153,7 +153,7 @@ function MapKeyPanel({ onClose }: { onClose: () => void }) {
  * grouped marker, because the position of each is still unknown. Only the dots
  * take the pointer, so the map can still be dragged through the ring.
  */
-function spreadGroupElement(g: { n: number; risk: number; aps: { bssid: string; ssid?: string | null; isHighRisk: boolean }[] }) {
+function spreadGroupElement(g: UnresolvedGroup) {
   const offsets = spreadOffsets(g.aps.length);
   const half = Math.ceil(spreadRadius(g.aps.length)) + 10;
   const size = half * 2;
@@ -197,14 +197,16 @@ function spreadGroupElement(g: { n: number; risk: number; aps: { bssid: string; 
     const o = offsets[i];
     const dot = document.createElement('div');
     dot.dataset.bssid = ap.bssid;
+    // Coloured by its own worst finding, like a located mark; still a dashed
+    // circle, because its position is still unknown.
     dot.className = 'absolute rounded-full border-2 border-dashed cursor-pointer transition-transform hover:scale-125 '
-      + (ap.isHighRisk ? 'border-risk-critical bg-risk-critical/40' : 'border-gray-300 bg-space-700/80');
+      + (SPREAD_DOT_CLASSES[ap.severity] ?? SPREAD_DOT_CLASSES.INFO);
     dot.style.width = '14px';
     dot.style.height = '14px';
     dot.style.left = `${half + o.x - 7}px`;
     dot.style.top = `${half + o.y - 7}px`;
     dot.style.pointerEvents = 'auto';
-    dot.title = `${ap.ssid || '(hidden network)'}  ${ap.bssid}${ap.isHighRisk ? '  -  high risk' : ''}\n`
+    dot.title = `${ap.ssid || '(hidden network)'}  ${ap.bssid}${ap.severity !== 'INFO' ? `  -  ${ap.severity}` : ''}\n`
       + 'Position not determined: it was heard from this spot, and the ring only '
       + 'arranges it so it can be clicked. Click for details.';
     dot.addEventListener('click', (e) => {
@@ -531,24 +533,22 @@ export function MapView() {
         }
       });
 
+      /*
+        Hollow, like the report draws it, because a filled mark of the same size
+        would be counted as a second access point -- and in its access point's
+        own shape and colour, so it reads as that radio's other place. Under
+        the marks, as before; `addApLayers` registers the images both use.
+      */
+      addApLayers(map, { heatmap: enableHeatmap });
+
       map.addLayer({
         id: 'ap-uncertainty-mirror',
-        type: 'circle',
+        type: 'symbol',
         source: 'ap-uncertainty',
         filter: ['==', ['get', 'kind'], 'mirror'],
-        layout: { visibility: 'none' },
-        paint: {
-          // Hollow, like the report draws it, because a filled dot of the same
-          // size would be counted as a second access point.
-          'circle-color': 'rgba(0,0,0,0)',
-          'circle-radius': 5,
-          'circle-stroke-width': 1.5,
-          'circle-stroke-color': '#f59e0b',
-          'circle-stroke-opacity': 0.9
-        }
-      });
-
-      addApLayers(map, { heatmap: enableHeatmap });
+        layout: mirrorMarkLayout(0.6) as any,
+        paint: MIRROR_MARK_PAINT as any
+      }, 'aps-low-risk');
       // Where the selected access point was heard from, under the dots.
       addFocusLayers(map, 'aps-low-risk');
 
@@ -624,9 +624,9 @@ export function MapView() {
     };
 
     /*
-      The hollow ring needs to be able to say what it is.
+      The hollow mark needs to be able to say what it is.
 
-      Unlabelled, an amber circle 80 m from a dot is read as another access point
+      Unlabelled, a hollow mark 80 m from a filled one is read as another access point
       — which is the opposite of the truth. It is the same transmitter, in the
       place the survey geometry cannot rule out.
     */
@@ -812,6 +812,8 @@ export function MapView() {
         filter had just hidden.
       */
       const plotted: any[] = [];
+      /** Each plotted radio's mark, for its second candidate's hollow copy. */
+      const marks = new Map<string, ApMark>();
       accessPoints.forEach(ap => {
         /*
           `coordinatePair`, the rule every other map and export uses. This
@@ -840,13 +842,18 @@ export function MapView() {
             network the rule set raises a HIGH finding against without the engine
             having set `is_vulnerable` was green here and red in the document made
             from the same mission -- and the RISK filter kept different sets.
+
+            Once per access point per batch: the mark (colour and shape, see
+            src/lib/apMarks.ts) and the RISK split both come from this one call.
           */
-          const isHighRisk = isHighRiskAp(ap, !!ap.simulated);
-          
+          const mark = apMark(ap, !!ap.simulated);
+          const isHighRisk = isHighRiskSeverity(mark.severity);
+
           if (!passesMapFilter(mapFilter, ap, isHighRisk)) show = false;
 
           if (show) {
             plotted.push(ap);
+            marks.set(ap.bssid, mark);
             features.push({
               // The id `updateData` diffs by; see `FeatureLedger`.
               id: ap.bssid,
@@ -861,6 +868,10 @@ export function MapView() {
                 vendor: ap.vendor,
                 encryption: ap.encryption,
                 isHighRisk,
+                // The mark: colour from the worst finding's severity, shape
+                // from its kind. The popup names the severity too.
+                severity: mark.severity,
+                shape: mark.shape,
                 /*
                   Carried so the popup can qualify the dot it is describing.
 
@@ -918,7 +929,7 @@ export function MapView() {
         reads and through the same helpers, so the live map and the document
         cannot disagree about one mission again.
       */
-      const uncertainty: UncertaintyFeatures = uncertaintyFeatures(plotted);
+      const uncertainty: UncertaintyFeatures = uncertaintyFeatures(plotted, { markOf: ap => marks.get(ap.bssid) });
       const uncertaintySource = map.getSource('ap-uncertainty') as maplibregl.GeoJSONSource;
       if (uncertaintySource) {
         // A ring, a link and a mirror can all belong to one radio, so the id
@@ -946,7 +957,7 @@ export function MapView() {
       // cannot disagree about which radios are the ones to look at.
       const groups = groupUnresolved(
         accessPoints.values(),
-        ap => isHighRiskAp(ap, !!ap.simulated),
+        ap => apMark(ap, !!ap.simulated),
         (ap, high) => passesMapFilter(mapFilter, ap, high),
       );
       setUnresolvedCount(groups.reduce((sum, g) => sum + g.n, 0));
