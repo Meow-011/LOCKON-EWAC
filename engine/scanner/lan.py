@@ -24,7 +24,7 @@ import subprocess  # noqa: F401
 import IPy
 
 from scanner import net_context
-from scanner.cve_db import annotate_host_inferences
+from scanner.cve_db import annotate_host_inferences, smbv1_bears_on
 from scanner.lan_credentials import DefaultCredentialMixin
 from scanner.lan_discovery import DiscoveryMixin, MAX_UDP_SWEEP_ADDRESSES
 from scanner.lan_host import HostIdentityMixin, MAX_SWEEP_PREFIX, OUI_DB
@@ -385,6 +385,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
 
             # ── Phase 6 Sprint B: DEEP-mode advanced analysis ──
             smb_os_version = None
+            smbv1_enabled = None
             if scan_mode == "DEEP":
                 # B1: SSL/TLS Deep Analysis on HTTPS ports (Phase 7 upgrade)
                 ssl_cert = None
@@ -422,8 +423,16 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
                 if any(p["port"] == 445 for p in open_ports if p.get("protocol") != "UDP"):
                     try:
                         from scanner.smb_enum import SMBEnumerator
-                        info = SMBEnumerator(lambda *a, **k: None)._get_ntlm_info(ip, 445)
+                        smb = SMBEnumerator(lambda *a, **k: None)
+                        info = smb._get_ntlm_info(ip, 445)
                         smb_os_version = info.get("os_version")
+                        # EternalBlue lives in SMBv1, so before inferring it from
+                        # an old Windows version, ask whether SMBv1 is there. A
+                        # measured refusal drops the inference; it used to stand
+                        # on the version alone. Asked only when the version would
+                        # raise it, so a modern host costs no extra probe.
+                        if smbv1_bears_on(smb_os_version):
+                            smbv1_enabled, _note = smb._check_smbv1(ip, 445)
                     except Exception:
                         logger.debug("SMB version read failed for %s", ip, exc_info=True)
 
@@ -464,7 +473,8 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin, DefaultCr
             #
             # They are marked `inferred` so the rule set reports them at
             # SUSPECTED rather than CONFIRMED: a patched host looks the same.
-            annotate_host_inferences(emit_data, smb_os_version=smb_os_version)
+            annotate_host_inferences(emit_data, smb_os_version=smb_os_version,
+                                     smbv1_enabled=smbv1_enabled)
             # Attach Phase 6 Sprint B + C data if available
             if scan_mode == "DEEP":
                 if ssl_cert and ssl_cert.get("findings"):

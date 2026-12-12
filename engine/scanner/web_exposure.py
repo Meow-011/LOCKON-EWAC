@@ -10,8 +10,9 @@ The rules that make a finding trustworthy:
   never enough on its own, because answering 200 for every URL is the commonest
   web server behaviour there is (SPA catch-alls, custom error pages, captive
   portals).
-* **A catch-all is measured, not assumed.** A random path is requested first. If
-  it answers 200, any candidate whose body matches that baseline is discarded.
+* **A catch-all is measured, not assumed.** Random paths are requested first. If
+  one answers 200, any candidate whose body resembles that baseline -- once the
+  echoed path, request ids and numbers are flattened -- is discarded.
 * **Redirects are not followed.** A redirect to a login page is not exposure.
 * **Secrets are never copied into a finding.** An exposed `.env` is reported by
   the names of its keys with every value withheld; a git remote has its
@@ -22,7 +23,7 @@ The rules that make a finding trustworthy:
 """
 from __future__ import annotations
 
-import hashlib
+import difflib
 import logging
 import re
 import threading
@@ -74,6 +75,11 @@ def _env_file(raw, text):
     keys = _ENV_LINE.findall(text)
     if not keys:
         return None
+    # Most of the file has to be assignments. A page with one "status=up" line
+    # among prose is not an environment file.
+    meaningful = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    if len(keys) < 0.8 * len(meaningful):
+        return None
     secret_keys = [k for k in keys if _SECRETISH.search(k)]
     evidence = f"{len(set(keys))} variable(s): {_mask_keys(keys)} (values withheld)"
     if secret_keys:
@@ -111,8 +117,10 @@ def _git_head(raw, text):
 
 
 def _svn_entries(raw, text):
-    first = text.lstrip().splitlines()[0] if text.strip() else ""
-    if re.fullmatch(r"\d+", first.strip()) or ("<wc-entries" in text):
+    # A bare number on the first line is not enough: a catch-all whose body
+    # starts "404" passed that test and was reported HIGH. The real file (format
+    # 8 and later) is the format number, a blank line, then the entry kind "dir".
+    if re.match(r"\s*\d+\r?\n\r?\n(?:dir|file)\r?\n", text) or ("<wc-entries" in text):
         return {"evidence": "Subversion working-copy metadata is readable"}
     return None
 
@@ -143,14 +151,25 @@ def _compose(raw, text):
     return {"evidence": "Docker Compose file (service layout, images, possibly environment values)"}
 
 
-_HTPASSWD_LINE = re.compile(r"^[^:\s<>]+:\S{4,}$", re.M)
+#: One htpasswd account: a user name and a password hash in a format Apache
+#: writes -- apr1/MD5, bcrypt, SHA-crypt, {SHA}, or 13-character DES crypt.
+#: `name:anything` was accepted before, so a catch-all that printed
+#: "url:http://host/.htpasswd" was reported as a CRITICAL password file.
+_HTPASSWD_LINE = re.compile(
+    r"^[^:\s<>]+:(?:\$apr1\$[./0-9A-Za-z]{0,8}\$[./0-9A-Za-z]{22}"
+    r"|\$2[abxy]?\$\d{2}\$[./0-9A-Za-z]{53}"
+    r"|\$[56]\$(?:rounds=\d+\$)?[^$\s]{1,16}\$[./0-9A-Za-z]{43,86}"
+    r"|\{SHA\}[A-Za-z0-9+/]{27}="
+    r"|[./0-9A-Za-z]{13})$")
 
 
 def _htpasswd(raw, text):
     if _is_html(text):
         return None
-    lines = _HTPASSWD_LINE.findall(text)
-    if not lines:
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    # Every line has to be an account line: the file holds nothing else, while
+    # a page that merely contains one colon-joined token is not that file.
+    if not lines or not all(_HTPASSWD_LINE.match(ln) for ln in lines):
         return None
     return {"evidence": f"{len(lines)} account line(s); password hashes withheld"}
 
@@ -166,11 +185,22 @@ def _htaccess(raw, text):
 _JSON_KEY = re.compile(r'"([A-Za-z0-9_.-]{1,64})"\s*:')
 
 
+#: Keys an API's error envelope carries. A JSON body made only of these is the
+#: server saying "not found", not a configuration file.
+_JSON_ERROR_KEYS = frozenset({
+    "error", "errors", "message", "msg", "status", "statuscode", "code", "detail",
+    "details", "path", "timestamp", "title", "type", "success", "ok", "requestid",
+    "request_id", "traceid", "trace_id",
+})
+
+
 def _json_config(raw, text):
     stripped = text.lstrip()
     if not (stripped.startswith("{") or stripped.startswith("[")):
         return None
     keys = _JSON_KEY.findall(text)
+    if not keys or {k.lower() for k in keys} <= _JSON_ERROR_KEYS:
+        return None
     secret_keys = [k for k in keys if _SECRETISH.search(k)]
     if secret_keys:
         return {"evidence": f"JSON configuration with secret-looking keys: {_mask_keys(secret_keys, 6)} (values withheld)",
@@ -498,6 +528,37 @@ def _cleartext_checks(base, ip, port, context, https_available):
     return findings
 
 
+def _normalise(body, path):
+    """A response body with what varies per request taken out, for comparison.
+
+    A catch-all is rarely byte-identical across paths: it echoes the path it was
+    asked for, or stamps a request id or a time. Matching on a hash of the raw
+    body let all of those through, and their bodies then met a lenient
+    validator -- "url:http://host/.htpasswd" was a CRITICAL password file. So
+    the requested path, long hex runs and every number are flattened first.
+    """
+    text = body[:READ_LIMIT].decode("utf-8", errors="replace")
+    for needle in (path, path.lstrip("/")):
+        if needle:
+            text = text.replace(needle, "\x00")
+    text = re.sub(r"[0-9a-f]{12,}", "#", text, flags=re.I)
+    return re.sub(r"\d+", "0", text)
+
+
+#: How alike a candidate's body must be to a baseline to count as the same page.
+RESEMBLANCE = 0.9
+
+
+def _resembles(a, b):
+    """True when two normalised bodies are the same page, give or take a little."""
+    if a == b:
+        return True
+    if not a or not b or min(len(a), len(b)) < RESEMBLANCE * max(len(a), len(b)):
+        return False
+    matcher = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    return matcher.quick_ratio() >= RESEMBLANCE and matcher.ratio() >= RESEMBLANCE
+
+
 def scheme_for(port, is_https=None):
     if is_https is None:
         is_https = int(port) in HTTPS_PORTS
@@ -523,12 +584,24 @@ def check(ip, port, is_https=None, stop_event=None, on_finding=None, https_avail
     }
 
     # The baseline: what does this server say about a path that cannot exist?
-    baseline_hash = None
+    # Asked three ways, because servers route a dot-file or a nested path
+    # differently from a plain one, and a catch-all for one shape is not
+    # always a catch-all for the others.
+    baselines = []   # normalised bodies of the answers to a path that cannot exist
     try:
-        status, body = _fetch(f"{base}/lockon-exposure-{uuid.uuid4().hex}", ctx)
-        if status == 200:
-            result["catch_all"] = True
-            baseline_hash = hashlib.sha256(body).hexdigest()
+        token = uuid.uuid4().hex
+        for i, probe in enumerate((f"/lockon-exposure-{token}",
+                                   f"/.lockon-exposure-{token}",
+                                   f"/.lockon-exposure-{token}/config")):
+            try:
+                status, body = _fetch(base + probe, ctx)
+            except Exception:
+                if i == 0:
+                    raise      # the server did not answer at all
+                continue
+            if status == 200:
+                result["catch_all"] = True
+                baselines.append(_normalise(body, probe))
     except Exception as e:
         result["last_error"] = f"{type(e).__name__}: {e}"
         result["paths_no_response"] = len(CHECKS)
@@ -564,7 +637,7 @@ def check(ip, port, is_https=None, stop_event=None, on_finding=None, https_avail
             result["paths_answered"] += 1
         if status != 200 or not body:
             return
-        if baseline_hash and hashlib.sha256(body).hexdigest() == baseline_hash:
+        if baselines and any(_resembles(_normalise(body, path), b) for b in baselines):
             return
         try:
             verdict = validator(body, body.decode("utf-8", errors="replace"))
