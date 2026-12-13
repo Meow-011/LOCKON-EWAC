@@ -49,6 +49,7 @@ export function ReportsPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortConfig, setSortConfig] = useState<SortConfig>(null);
   const [focusBssid, setFocusBssid] = useState<string | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   const { notification, showNotification, dismissNotification } = useReportNotice();
   const baselines = useBaselines(showNotification);
@@ -193,7 +194,10 @@ export function ReportsPage() {
     {/* PROVENANCE / DISCLOSURE STRIPS — a simulated archive must never
         read as field evidence, in the UI or in the PDF. */}
               <SimulatedStrip selectedReport={selectedReport} />
-    <div className="flex-1 overflow-y-auto no-scrollbar p-6 space-y-6 flex flex-col">
+    {/* The one box on this side that scrolls: the summary scrolls away and
+        the data views below fill exactly its height. Nothing between it and
+        the tab row clips. See ArchiveDataViews. */}
+    <div ref={scrollRef} data-testid="archive-scroll" className="flex-1 min-h-0 overflow-y-auto no-scrollbar p-6 space-y-6 flex flex-col">
 
                 <ArchiveSummary
                   selectedReport={selectedReport}
@@ -216,6 +220,7 @@ export function ReportsPage() {
                   setFocusBssid={setFocusBssid}
                   tableData={tableData}
                   subjectSeverity={subjectSeverity}
+                  scrollRef={scrollRef}
                 />
             </div>
           </>
