@@ -58,6 +58,31 @@ export interface MapRecord {
   diffs?: number;
   /** Images registered with `addImage`, by name, with the options they were given. */
   images: InstanceType<typeof NativeMap>;
+  /** How each zoom gesture is set now: off, at the pointer, or around the centre. */
+  zoom: { scroll: ZoomMode; touch: ZoomMode; dblclick: boolean };
+}
+
+export type ZoomMode = 'off' | 'pointer' | 'center';
+
+/*
+  The zoom handlers, as far as `enable` and `disable` go.
+
+  One behaviour of the real thing is modelled rather than recorded, because a
+  test that passed without it would be passing against a MapLibre that does not
+  exist: `ScrollZoomHandler.enable` returns at once when the handler is already
+  enabled (maplibre-gl 6.21, `if (this.isEnabled()) return;`), so asking an
+  enabled scroll zoom to work around the centre changes nothing. The pinch
+  handler sets its option on every call, and the double-click one has none.
+*/
+function zoomHandler(get: () => ZoomMode, set: (m: ZoomMode) => void, returnsIfEnabled: boolean) {
+  return {
+    enable(o?: any) {
+      if (returnsIfEnabled && get() !== 'off') return;
+      set(o && o.around === 'center' ? 'center' : 'pointer');
+    },
+    disable() { set('off'); },
+    isEnabled() { return get() !== 'off'; },
+  };
 }
 
 export class FakeMap {
@@ -65,6 +90,15 @@ export class FakeMap {
     styles: [], sources: new NativeMap(), layers: [], data: new NativeMap(),
     filters: [], paint: [], layout: [], terrain: [],
     eased: [], flown: [], fitted: [], removed: false, images: new NativeMap(),
+    // MapLibre's defaults: every gesture on, zooming at the pointer.
+    zoom: { scroll: 'pointer', touch: 'pointer', dblclick: true },
+  };
+  readonly scrollZoom = zoomHandler(() => this.record.zoom.scroll, m => { this.record.zoom.scroll = m; }, true);
+  readonly touchZoomRotate = zoomHandler(() => this.record.zoom.touch, m => { this.record.zoom.touch = m; }, false);
+  readonly doubleClickZoom = {
+    enable: () => { this.record.zoom.dblclick = true; },
+    disable: () => { this.record.zoom.dblclick = false; },
+    isEnabled: () => this.record.zoom.dblclick,
   };
   private handlers = new NativeMap<string, Handler[]>();
   private styleLoaded = true;
