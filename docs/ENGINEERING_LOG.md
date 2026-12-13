@@ -1620,7 +1620,7 @@ What did not change: archives keep their `wps_scanned_at`, and a measurement an
 old `scan_wps` run made is read exactly as before. It was a real reading of a
 real beacon.
 
-### WPS by version, and a stop the log can explain
+### v2.0.8: WPS by version, and a stop the log can explain
 
 A 64-minute drive with a v2.0.7 build, WPS read from every beacon, found 118
 access points advertising WPS: 115 not locked (111 WPS 2.0, 4 WPS 1.0) and 3
@@ -1665,7 +1665,7 @@ adapter missing or replaced, a radio returning no results), once per
 transition as the event already is. No network name or address is logged. Which
 of the two stopped that drive cannot be recovered now; the next one will say.
 
-### The survey map: focus on one access point
+### v2.0.8: The survey map: focus on one access point
 
 The owner's screenshots of a real 510-AP survey showed why the maps were hard
 to read. Five different things were circles: the access point dots, 74 hollow
@@ -1728,7 +1728,7 @@ The route's chevrons are now half the length (30 m an arm at most, a 120th of
 the route), 1.5 px and 0.5 opacity, so they read as a footnote to the line. The
 PDF's own static figure (`src/lib/report/surveyMap.ts`) is unchanged.
 
-### The survey map: shape for the problem, colour for the severity
+### v2.0.8: The survey map: shape for the problem, colour for the severity
 
 The second of the three steps. Every access point on both maps was a circle in
 one of two colours: red (`#ef4444`) where the rule set's worst finding was HIGH
@@ -1843,7 +1843,7 @@ stub that draws nothing. The size of a triangle next to a circle at street zoom,
 whether a hollow mark is legible over satellite imagery, and how the PDF
 figure prints in greyscale are for a person to look at.
 
-### CRITERIA: the rules, read from the code that applies them
+### v2.0.8: CRITERIA: the rules, read from the code that applies them
 
 The third of the three steps. The owner asked for "a button or a page that
 explains the criteria used to classify each AP: what each type is, what it
@@ -1933,7 +1933,7 @@ render it in jsdom, which lays nothing out, so whether a highlighted row lands
 in view when the panel opens, and whether 56 rem is comfortable on a field
 laptop, are for a person to look at.
 
-### CRITERIA, readable: diagrams first, reasons on demand
+### v2.0.8: CRITERIA, readable: diagrams first, reasons on demand
 
 The owner opened the CRITERIA panel in the app and found a wall of text. The
 screenshot showed why: every paragraph was set in the monospace face, lines ran
@@ -2011,7 +2011,7 @@ hyphenation reads in WebView2 are for a person to look at. The diagrams were
 rendered to static markup and looked at in a headless browser while being
 built, which shows the drawing, not the panel around it.
 
-### The survey map: details where they belong
+### v2.0.8: The survey map: details where they belong
 
 A parked survey of 46 access points showed, on the live map: a sentence across
 the top ("Stationary: positions will not improve until the vehicle moves."), a
@@ -2057,7 +2057,7 @@ screen, and whether the bottom-right controls still fit on one row on a narrow
 window now that the live map has a third group. The tests assert what each map
 was told to draw and what the DOM holds, against the MapLibre stub.
 
-### A GPS that moves ports, or arrives late
+### v2.0.8: A GPS that moves ports, or arrives late
 
 `GPSReader.reconnect()` reopened only the COM name the survey started with, and
 only for a port that had opened and then been dropped. Windows gives a USB
@@ -2094,7 +2094,7 @@ Start, on the real receiver. The tests drive a fake port listing; what Windows
 lists, and how fast, while a USB device re-enumerates is the part they cannot
 show.
 
-### Scans that stop, and bands the adapter can't hear
+### v2.0.8: Scans that stop, and bands the adapter can't hear
 
 Two findings from an RF review of the code and a 64-minute drive, both about a
 silence the report could not explain.
@@ -2163,7 +2163,7 @@ and is right only while the rig is unchanged. And none of the stall detection
 has met airplane mode, a resume or a busy driver on real hardware yet; the
 tests script `WlanScan`, the notices and the cache.
 
-### Reports that say what wasn't recorded
+### v2.0.8: Reports that say what wasn't recorded
 
 A review of the RF side found four places where a report stated more than the
 data held. All four are fixed here, with migration 024 (`recording_record`).
@@ -2245,7 +2245,7 @@ while roadside access points are not. The map legends (live and report) and
 the parked-radius estimate (`estimateUnresolved`) were left for the next
 section, because those components were being changed on another branch.
 
-### Networks and the devices that broadcast them
+### v2.0.8: Networks and the devices that broadcast them
 
 A BSSID is a network, not a box. A home router with 2.4 and 5 GHz networks and
 a guest SSID on each is four BSSIDs, and the report counted four access points.
@@ -2344,7 +2344,7 @@ for time on a large survey (`resolveDevices` yields every 30 ms); and a real
 stop beside a known transmitter, to check the parked radius covers it without
 being several times too large.
 
-### Twins that copy the name but not the keys, and the open half of OWE
+### v2.0.8: Twins that copy the name but not the keys, and the open half of OWE
 
 A review of the rogue-AP scorer and the encryption rules against the last
 field drive (510 access points) found the scorer blind in three places and one
