@@ -1136,6 +1136,19 @@ def test_published_access_points_carry_no_scoring_stamps():
     assert h._ap_cache["AA:BB:CC:00:00:01"]["_seen_at"] is not None
 
 
+def test_the_beacon_s_uptime_and_fingerprint_are_scored_but_not_published():
+    """The scorer reads them from its cache; the indicator states its evidence."""
+    h = make_handler()
+    batch = [{"bssid": "00:BB:CC:00:00:01", "ssid": "X", "rssi": -50, "owe_transition_bssid": "00:BB:CC:00:00:02",
+              "_tsf_uptime_s": 120.0, "_ie_fingerprint": ("id:127",)}]
+    h._publish_aps(batch, None, None, simulated=True)
+    sent = events(h, "aps_batch")[0]["aps"][0]
+    assert not [k for k in sent if k.startswith("_")], sent
+    assert sent["owe_transition_bssid"] == "00:BB:CC:00:00:02"
+    cached = h._ap_cache["00:BB:CC:00:00:01"]
+    assert cached["_tsf_uptime_s"] == 120.0 and cached["_ie_fingerprint"] == ("id:127",)
+
+
 def test_the_hardware_test_never_reads_the_survey_s_serial_port():
     """Reading the survey's own handle took lines its GPS loop then never saw."""
     from ipc.hardware import report_shared_gps

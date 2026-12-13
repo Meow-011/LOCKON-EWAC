@@ -247,6 +247,15 @@ test('the badge colours the cipher, not only the family (rule set 8)', () => {
   assert.equal(encryptionBadgeClasses('WPA2', undefined, undefined), encryptionBadgeClasses('WPA2'));
 });
 
+test('the open half of an OWE pair is badged MEDIUM, as the report rates it (rule set 10)', () => {
+  const pair = '00:11:22:33:44:56';
+  assert.match(encryptionBadgeClasses('OPEN', 'Open', 'None', pair), /risk-medium/);
+  assert.match(encryptionTextClass('OPEN', 'Open', 'None', pair), /risk-medium/);
+  assert.match(encryptionBadgeTitle('OPEN', 'Open', 'None', pair), /^MEDIUM .*paired with an OWE network/);
+  // Unpaired, an open network is CRITICAL as before.
+  assert.match(encryptionBadgeClasses('OPEN', 'Open', 'None'), /risk-critical/);
+});
+
 test('the hex a map paints each level in is the stylesheet\'s, so a mark matches its badge', () => {
   // MapLibre paints from an expression, not a class, so the map marks need the
   // value itself. It is read from `index.css` here rather than trusted.

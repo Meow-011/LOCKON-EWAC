@@ -274,9 +274,165 @@ def test_enhanced_open_beside_its_open_twin_is_not_a_clone():
 
 def test_methodology_states_the_cap():
     m = describe_methodology()
-    assert m["version"] == 4
+    assert m["version"] == 5
     assert set(m["capped_at_suspected_without"]) == {
-        "open_clone_of_secured", "encryption_downgrade", "unexpected_encryption_split"}
+        "open_clone_of_secured", "key_management_mismatch", "encryption_downgrade",
+        "unexpected_encryption_split"}
+
+
+# ── version 5: key management, uptime and beacon elements ───────────────────
+
+def km(bssid, ssid, auth_type, vendor="Cisco", channel=6, **extra):
+    family = "WPA3" if auth_type.startswith("WPA3") else "WPA" if auth_type.startswith("WPA-") else "WPA2"
+    return {**ap(bssid, ssid, family, vendor, channel), "auth_type": auth_type, **extra}
+
+
+def test_a_psk_copy_of_an_enterprise_network_is_at_least_likely():
+    """One family ("WPA2") on both sides, so v4 scored this CLEAR."""
+    aps = [km("00:BB:CC:00:00:01", "CORP", "WPA2-Enterprise", channel=1),
+           km("00:BB:CC:00:00:02", "CORP", "WPA2-Enterprise", channel=11),
+           km("00:BB:CC:00:00:03", "CORP", "WPA2-Personal", channel=6)]
+    r = analyze(aps)
+    twin = r["00:BB:CC:00:00:03"]
+    assert [i["code"] for i in twin["indicators"]] == ["key_management_mismatch"], twin
+    assert twin["verdict"] in ("LIKELY", "CONFIRMED") and twin["is_evil_twin"], twin
+    assert "802.1X" in twin["indicators"][0]["detail"]
+    # The Enterprise side is the network copied, not the copy.
+    assert r["00:BB:CC:00:00:01"]["verdict"] == "CLEAR"
+    assert r["00:BB:CC:00:00:02"]["verdict"] == "CLEAR"
+
+
+def test_an_sae_or_transition_copy_of_an_enterprise_network_is_flagged_too():
+    for auth in ("WPA3-Personal", "WPA3-Personal (WPA2 transition)", "WPA-Personal", "WPA/WPA2-Personal"):
+        r = analyze([km("00:BB:CC:00:00:01", "CORP", "WPA2-Enterprise"),
+                     km("00:BB:CC:00:00:02", "CORP", auth)])
+        codes = [i["code"] for i in r["00:BB:CC:00:00:02"]["indicators"]]
+        assert "key_management_mismatch" in codes, (auth, codes)
+        assert r["00:BB:CC:00:00:02"]["verdict"] in ("LIKELY", "CONFIRMED"), auth
+
+
+def test_wpa3_transition_deployments_are_not_a_key_management_mismatch():
+    """SAE beside PSK is how WPA3 is rolled out: transition mode in one BSS, or
+    SAE-only on 6 GHz beside PSK on 2.4/5 GHz. None of it is flagged."""
+    pairs = [("WPA2-Personal", "WPA3-Personal (WPA2 transition)"),
+             ("WPA2-Personal", "WPA3-Personal"),
+             ("WPA3-Personal", "WPA3-Personal (WPA2 transition)"),
+             ("WPA2-Enterprise", "WPA3-Enterprise"),
+             ("WPA2-Enterprise", "WPA3-Enterprise 192-bit")]
+    for a, b in pairs:
+        r = analyze([km("00:BB:CC:00:00:01", "HOME", a), km("00:BB:CC:00:00:02", "HOME", b)])
+        assert all(v["verdict"] == "CLEAR" and not v["indicators"] for v in r.values()), (a, b, r)
+
+
+def test_an_unknown_key_management_is_never_a_mismatch():
+    no_auth = ap("00:BB:CC:00:00:02", "CORP", "WPA2")   # netsh fallback / PyWiFi: no auth_type
+    r = analyze([km("00:BB:CC:00:00:01", "CORP", "WPA2-Enterprise"), no_auth])
+    assert all(v["verdict"] == "CLEAR" for v in r.values()), r
+
+
+DAY = 86400
+
+
+def test_a_radio_up_for_minutes_beside_an_estate_up_for_days_is_marked_fresh():
+    aps = [km("00:BB:CC:00:00:01", "CAFE", "WPA2-Personal", _tsf_uptime_s=12 * DAY),
+           km("00:BB:CC:00:00:02", "CAFE", "WPA2-Personal", _tsf_uptime_s=9 * DAY),
+           km("00:BB:CC:00:00:03", "CAFE", "WPA2-Personal", _tsf_uptime_s=240.0)]
+    r = analyze(aps)
+    fresh = r["00:BB:CC:00:00:03"]
+    assert [i["code"] for i in fresh["indicators"]] == ["fresh_boot"], fresh
+    assert "4 minutes" in fresh["indicators"][0]["detail"] and "9 days" in fresh["indicators"][0]["detail"]
+    # Alone it is not enough to call anything.
+    assert fresh["verdict"] == "CLEAR" and not fresh["is_evil_twin"]
+    assert not r["00:BB:CC:00:00:01"]["indicators"] and not r["00:BB:CC:00:00:02"]["indicators"]
+
+
+def test_fresh_boot_needs_every_known_peer_to_be_old_and_a_sane_timestamp():
+    young_estate = [km("00:BB:CC:00:00:01", "CAFE", "WPA2-Personal", _tsf_uptime_s=600.0),
+                    km("00:BB:CC:00:00:02", "CAFE", "WPA2-Personal", _tsf_uptime_s=900.0)]
+    assert all(not v["indicators"] for v in analyze(young_estate).values())
+    one_old_one_rebooted = [km("00:BB:CC:00:00:01", "CAFE", "WPA2-Personal", _tsf_uptime_s=30 * DAY),
+                            km("00:BB:CC:00:00:02", "CAFE", "WPA2-Personal", _tsf_uptime_s=3 * 3600),
+                            km("00:BB:CC:00:00:03", "CAFE", "WPA2-Personal", _tsf_uptime_s=300.0)]
+    assert not analyze(one_old_one_rebooted)["00:BB:CC:00:00:03"]["indicators"]
+    # A timestamp the WLAN API did not stand behind is None (see wlan_api.tsf_uptime_s),
+    # and a None or junk value is not compared.
+    for junk in (None, 0, -5, "300"):
+        aps = [km("00:BB:CC:00:00:01", "CAFE", "WPA2-Personal", _tsf_uptime_s=30 * DAY),
+               km("00:BB:CC:00:00:02", "CAFE", "WPA2-Personal", _tsf_uptime_s=junk)]
+        assert all(not v["indicators"] for v in analyze(aps).values()), junk
+
+
+def test_fresh_boot_with_another_indicator_is_suspected_and_still_capped():
+    aps = [km("00:11:22:00:00:01", "CAFE", "WPA2-Personal", "Cisco", 1, _tsf_uptime_s=20 * DAY),
+           km("00:11:22:00:00:02", "CAFE", "WPA2-Personal", "Cisco", 11, _tsf_uptime_s=20 * DAY),
+           km("60:77:88:00:00:03", "CAFE", "WPA2-Personal", "Netgear", 6, _tsf_uptime_s=120.0)]
+    v = analyze(aps)["60:77:88:00:00:03"]
+    assert {"fresh_boot", "vendor_mismatch"} <= {i["code"] for i in v["indicators"]}, v
+    assert v["verdict"] == "SUSPECTED", v
+
+
+SAME = ("id:127", "id:70", "id:54", "vendor:000B86-01", "vendor:0050F2-02")
+
+
+def test_one_vendor_s_aps_with_different_beacon_elements_are_marked():
+    aps = [km("00:BB:CC:00:00:01", "CORP", "WPA2-Personal", "Aruba", 1, _ie_fingerprint=SAME),
+           km("00:BB:CC:00:00:02", "CORP", "WPA2-Personal", "Aruba", 6, _ie_fingerprint=SAME),
+           # The vendor's address, other software: no 802.11k/r, no vendor element.
+           km("00:BB:CC:00:00:03", "CORP", "WPA2-Personal", "Aruba", 11, _ie_fingerprint=("id:127", "vendor:0050F2-02"))]
+    r = analyze(aps)
+    odd = r["00:BB:CC:00:00:03"]
+    assert [i["code"] for i in odd["indicators"]] == ["element_fingerprint_mismatch"], odd
+    assert "2 of the 2 other Aruba" in odd["indicators"][0]["detail"]
+    assert odd["verdict"] == "CLEAR"
+    assert not r["00:BB:CC:00:00:01"]["indicators"] and not r["00:BB:CC:00:00:02"]["indicators"]
+
+
+def test_the_2_4_and_5_ghz_radios_of_one_access_point_are_not_marked():
+    """The fingerprint holds only band-neutral elements, so what differs between
+    bands by design (rates, ERP, HT/VHT/HE, power constraint) never reaches it;
+    one difference (a per-radio vendor element) is under the threshold."""
+    from scanner import wlan_api
+    def ie(eid, body=b"\x00"):
+        return bytes([eid, len(body)]) + body
+    common = ie(127, b"\x04\x00\x08") + ie(70, b"\x72\x00\x00\x00\x00") + ie(221, b"\x00\x50\xf2\x02\x01\x01")
+    radio_24 = ie(1, b"\x82\x84\x8b\x96") + ie(3, b"\x06") + ie(42, b"\x00") + ie(50, b"\x0c\x12") + ie(45, b"\x00" * 26) + common
+    radio_5 = (ie(1, b"\x8c\x12\x98\x24") + ie(32, b"\x03") + ie(35, b"\x00\x00") + ie(45, b"\x00" * 26)
+               + ie(191, b"\x00" * 12) + ie(255, b"\x23" + b"\x00" * 20) + common + ie(221, b"\x00\x10\x18\x02\x00"))
+    aps = [km("00:BB:CC:00:00:01", "HOME", "WPA2-Personal", "Aruba", 6, _ie_fingerprint=wlan_api.ie_fingerprint(radio_24)),
+           km("00:BB:CC:00:00:02", "HOME", "WPA2-Personal", "Aruba", 36, _ie_fingerprint=wlan_api.ie_fingerprint(radio_5))]
+    assert all(not v["indicators"] for v in analyze(aps).values())
+
+
+def test_fingerprints_are_compared_only_within_one_vendor_and_when_read():
+    aps = [km("00:11:22:00:00:01", "CORP", "WPA2-Personal", "Cisco", 1, _ie_fingerprint=SAME),
+           km("00:44:55:00:00:02", "CORP", "WPA2-Personal", "Aruba", 6, _ie_fingerprint=("id:127",)),
+           km("00:11:22:00:00:03", "CORP", "WPA2-Personal", "Cisco", 11)]   # netsh: nothing read
+    codes = {i["code"] for v in analyze(aps).values() for i in v["indicators"]}
+    assert "element_fingerprint_mismatch" not in codes, codes
+
+
+def test_two_aps_that_differ_are_both_marked_because_neither_is_the_majority():
+    aps = [km("00:BB:CC:00:00:01", "CORP", "WPA2-Personal", "Aruba", 1, _ie_fingerprint=SAME),
+           km("00:BB:CC:00:00:02", "CORP", "WPA2-Personal", "Aruba", 6, _ie_fingerprint=("id:127",))]
+    r = analyze(aps)
+    assert all([i["code"] for i in v["indicators"]] == ["element_fingerprint_mismatch"] for v in r.values()), r
+    assert all(v["verdict"] == "CLEAR" for v in r.values())
+
+
+def test_fresh_boot_and_other_elements_together_stop_at_suspected():
+    aps = [km("00:BB:CC:00:00:01", "CORP", "WPA2-Personal", "Aruba", 1, _ie_fingerprint=SAME, _tsf_uptime_s=40 * DAY),
+           km("00:BB:CC:00:00:02", "CORP", "WPA2-Personal", "Aruba", 6, _ie_fingerprint=SAME, _tsf_uptime_s=40 * DAY),
+           km("00:BB:CC:00:00:03", "CORP", "WPA2-Personal", "Aruba", 11, _ie_fingerprint=("id:127",), _tsf_uptime_s=90.0)]
+    v = analyze(aps)["00:BB:CC:00:00:03"]
+    assert v["score"] == 30 and v["verdict"] == "SUSPECTED" and not v["is_evil_twin"], v
+
+
+def test_an_enterprise_copy_from_fresh_other_hardware_is_confirmed():
+    aps = [km("00:BB:CC:00:00:01", "CORP", "WPA2-Enterprise", "Aruba", 1, _ie_fingerprint=SAME, _tsf_uptime_s=40 * DAY),
+           km("00:BB:CC:00:00:02", "CORP", "WPA2-Enterprise", "Aruba", 6, _ie_fingerprint=SAME, _tsf_uptime_s=40 * DAY),
+           km("00:BB:CC:00:00:03", "CORP", "WPA2-Personal", "Aruba", 11, _ie_fingerprint=("id:127",), _tsf_uptime_s=90.0)]
+    v = analyze(aps)["00:BB:CC:00:00:03"]
+    assert v["score"] == 45 + 15 + 15 and v["verdict"] == "CONFIRMED", v
 
 
 def _main():

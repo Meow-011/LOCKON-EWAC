@@ -107,6 +107,16 @@ def pywifi_security(profile):
     return None, False
 
 
+#: Beacon fields beyond the security mode, passed through as the row has them.
+#: The OWE pairing is published and stored; the underscored two are for the
+#: rogue-AP scorer only, and the survey keeps them out of what it publishes.
+_BEACON_FIELDS = ("owe_transition_bssid", "owe_transition_ssid", "_tsf_uptime_s", "_ie_fingerprint")
+
+
+def _beacon_fields(row):
+    return {k: row.get(k) for k in _BEACON_FIELDS} if row else {}
+
+
 def _wps_fields(row):
     """WPS read from the beacon, only when it was read; see `wlan_api.wps_from_ies`.
 
@@ -416,6 +426,7 @@ class WiFiScanner:
                     "channel_utilization_pct": netsh_row.get("channel_utilization_pct"),
                     "heard_at": heard_at,
                     **_wps_fields(netsh_row),
+                    **_beacon_fields(netsh_row),
                 }
 
             ap_data = self.tracker.build(
@@ -494,6 +505,7 @@ class WiFiScanner:
                     "channel_utilization_pct": row.get("channel_utilization_pct"),
                     "heard_at": row.get("heard_at"),
                     **_wps_fields(row),
+                    **_beacon_fields(row),
                 },
             ))
         return readings

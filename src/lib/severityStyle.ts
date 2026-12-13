@@ -207,16 +207,20 @@ export const UNASSESSED_CLASSES = {
 } as const;
 
 /** Chip classes for a security-mode badge: `bg` + `text`, no border. */
-export function encryptionBadgeClasses(encryption?: string | null, authType?: string | null, cipher?: string | null): string {
-  const level = severityForEncryption(encryption, authType, cipher);
+export function encryptionBadgeClasses(
+  encryption?: string | null, authType?: string | null, cipher?: string | null, oweTransitionBssid?: string | null,
+): string {
+  const level = severityForEncryption(encryption, authType, cipher, oweTransitionBssid);
   if (!level) return UNASSESSED_CLASSES.chip;
   const c = SEVERITY_CLASSES[level];
   return `${c.bg} ${c.text}`;
 }
 
 /** Text colour alone, for a mode rendered as plain text rather than a chip. */
-export function encryptionTextClass(encryption?: string | null, authType?: string | null, cipher?: string | null): string {
-  const level = severityForEncryption(encryption, authType, cipher);
+export function encryptionTextClass(
+  encryption?: string | null, authType?: string | null, cipher?: string | null, oweTransitionBssid?: string | null,
+): string {
+  const level = severityForEncryption(encryption, authType, cipher, oweTransitionBssid);
   return level ? SEVERITY_CLASSES[level].text : UNASSESSED_CLASSES.text;
 }
 
@@ -227,13 +231,16 @@ export function encryptionTextClass(encryption?: string | null, authType?: strin
  * argument is that a severity a reader cannot trace to a rule is not evidence.
  * One hover is the cheapest place to state it.
  */
-export function encryptionBadgeTitle(encryption?: string | null, authType?: string | null, cipher?: string | null): string {
-  const level = severityForEncryption(encryption, authType, cipher);
+export function encryptionBadgeTitle(
+  encryption?: string | null, authType?: string | null, cipher?: string | null, oweTransitionBssid?: string | null,
+): string {
+  const level = severityForEncryption(encryption, authType, cipher, oweTransitionBssid);
   if (!level) {
     return 'The security mode was not reported for this network, so it has not been assessed. '
       + 'This is not a statement that the network is secure.';
   }
-  const mode = [encryption, authType, cipher].filter(Boolean).join(' / ');
+  const mode = [encryption, authType, cipher, oweTransitionBssid ? 'paired with an OWE network' : null]
+    .filter(Boolean).join(' / ');
   return `${level} — the severity this build's risk rule set assigns to ${mode}. `
     + 'The same rule set produces the findings in the report.';
 }

@@ -246,7 +246,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
 - **Every finding records its reason** (`rationale`) and the rule version that produced it (`methodology`), and carries a stable `fingerprint` so a retest recognises the same issue instead of reporting it as new.
 
 ### What drives the score
-- **Wi-Fi:** encryption (OPEN and WEP dominate; WPA1/TKIP is materially weaker than WPA2), **WPS exposure** — a recoverable WPS PIN undermines an otherwise sound WPA2 network, which is exactly why an encryption-only verdict was not enough; it is scored by the advertised version, because WPS 2.0 requires a PIN lockout and 1.0 does not — and **rogue-AP verdicts** from the indicator scoring in `engine/scanner/evil_twin.py`.
+- **Wi-Fi:** encryption (OPEN and WEP dominate, except the open half of an Enhanced Open transition pair, which the OWE Transition Mode element identifies and which is MEDIUM since rule set 10: only clients that cannot do OWE are on it; WPA1/TKIP is materially weaker than WPA2), **WPS exposure** — a recoverable WPS PIN undermines an otherwise sound WPA2 network, which is exactly why an encryption-only verdict was not enough; it is scored by the advertised version, because WPS 2.0 requires a PIN lockout and 1.0 does not — and **rogue-AP verdicts** from the indicator scoring in `engine/scanner/evil_twin.py`.
 - **LAN:** web files proven exposed by their content, CVEs matched from service banners (recorded as `LIKELY`, since they were not exploited), and exposed services. An archive recorded before v2.0.7 may also hold a factory login or SNMP community string the sweep found accepted, still reported as before.
 
 Ports and CVE identifiers are inputs to those rules, not a scale of their own. Read the file for the current values rather than trusting a copy here.
@@ -350,21 +350,27 @@ across two scans, while a whole-session view grouped a chain's SSID heard
 kilometres apart and scored the branches as clones of each other. This is why a
 verdict can be upgraded on a later cycle than the first sighting.
 
-**Seven weighted indicators**, kept explicit so the report can quote the
+**Ten weighted indicators** (methodology version 5), kept explicit so the report can quote the
 methodology instead of presenting a black-box verdict:
 
 | Indicator | Weight | What it means |
 |---|---|---|
-| `open_clone_of_secured` | 50 | An open network sharing an SSID with a secured one. The strongest single signal. |
-| `vendor_mismatch` | 25 | The BSSID's OUI differs from its same-SSID peers. |
-| `encryption_downgrade` | 20 | Weaker encryption than its peers advertise. |
-| `unexpected_encryption_split` | 15 | An encryption pair that is not a known-legitimate combination. |
-| `oui_randomized` | 15 | A locally-administered (randomised) MAC. |
-| `channel_conflict` | 10 | Same SSID, conflicting channel usage. |
-| `signal_outlier` | 10 | Signal strength inconsistent with its peers. |
+| `open_clone_of_secured` | 50 | An open network sharing an SSID with a secured one. The strongest single signal. Encryption indicator. |
+| `key_management_mismatch` | 45 | A shared password (PSK or SAE) for an SSID another AP serves with 802.1X (Enterprise) logins. Reaches LIKELY alone. SAE beside PSK (WPA3 transition, or SAE-only on 6 GHz) is not a mismatch. Encryption indicator. |
+| `vendor_mismatch` | 25 | Another company's hardware than the rest of the SSID (compared by company; an unknown maker is never a mismatch). |
+| `encryption_downgrade` | 20 | WEP or WPA1 while its peers offer WPA2/WPA3. Encryption indicator. |
+| `unexpected_encryption_split` | 15 | An encryption pair that is not a known-legitimate combination, on the weaker side. Encryption indicator. |
+| `fresh_boot` | 15 | Its radio up for under an hour (beacon TSF) while every other AP for the SSID with a known uptime has been up a day or more. A TSF of zero or past five years is not an uptime. |
+| `element_fingerprint_mismatch` | 15 | Two or more band-neutral beacon elements (802.11k/r, Interworking, Extended Capabilities, vendor elements; presence only) differ from most of the same vendor's other APs for the SSID. |
+| `channel_conflict` | 10 | Shares a channel with another AP for the SSID, counted only beside a vendor difference. |
+| `signal_outlier` | 10 | 20 dB or more stronger than the other APs for the SSID in the same scan cycle. |
+| `oui_randomized` | 10 | A locally-administered (randomised) MAC. |
 
 **Verdict thresholds**: `SUSPECTED` at 25, `LIKELY` at 45, `CONFIRMED` at 70. Below 25 the AP is
-`CLEAR` and raises nothing.
+`CLEAR` and raises nothing. Without an encryption indicator the verdict stops at `SUSPECTED`: another
+vendor, a shared channel, a stronger signal, a fresh radio or other beacon elements are also what an
+extender, a second mesh brand or a restarted access point looks like. The TSF and the element
+fingerprint come from the Windows WLAN API; with the netsh or PyWiFi fallback they are not compared.
 
 **Legitimate pairs are never accused.** `{WPA2, WPA3}` (transition mode), `{WPA2, WPA2PSK}` (naming
 variants of one thing), `{WPA, WPA2}` (legacy mixed mode — weak, but not a twin) and
