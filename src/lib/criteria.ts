@@ -25,6 +25,7 @@ import {
   assessAccessPoint,
   encryptionRuleKey,
   ENCRYPTION_FINDING_MIN_SCORE,
+  ENCRYPTION_RULE_SELECTION,
   ENCRYPTION_RULES,
   ROGUE_REMEDIATION,
   ROGUE_RULES,
@@ -39,6 +40,7 @@ import {
   type Confidence,
   type Finding,
   type Severity,
+  type WpsRuleKey,
 } from './riskEngine';
 import { toApInput } from './apRisk';
 import { AP_SHAPES, findingShape } from './apMarks';
@@ -65,11 +67,19 @@ export const criteriaRowAnchor = (section: CriteriaSectionId, key: string) => `c
 export interface CriteriaTarget {
   section: CriteriaSectionId;
   row?: string;
+  /**
+   * For a Wi-Fi security rule: which step of `ENCRYPTION_RULE_SELECTION` chose
+   * it for this access point, so the flowchart can mark the path it took. Known
+   * only when the access point's own input is, from `encryptionSelectionStep`.
+   */
+  step?: number;
 }
 
 /** One rule, as the panel prints it. */
 export interface CriteriaRuleRow {
   key: string;
+  /** What a reader calls it: the rule's title, or for WPS what the beacon shows. */
+  label: string;
   score: number;
   severity: Severity;
   confidence: Confidence;
@@ -85,21 +95,36 @@ export interface CriteriaRuleRow {
 /** The row key for a security mode no rule covers. */
 export const UNRECOGNISED_ROW = 'UNRECOGNISED';
 
+/** The selection steps before the last, which each name the one rule they choose. */
+const BRANCH_STEPS = ENCRYPTION_RULE_SELECTION.slice(0, -1);
+
+/**
+ * What an access point has to show for an encryption rule, from the selection
+ * table: the family's own name, and the step that also chooses it, if one does.
+ */
+function encryptionWhen(key: string): string {
+  const step = BRANCH_STEPS.find(s => s.rule === key);
+  return step ? `${step.check}; or the family reads ${key}` : `The family reads ${key}`;
+}
+
 /** Every encryption rule, then the row for a mode no rule covers. */
 export function encryptionCriteriaRows(): CriteriaRuleRow[] {
   const rows: CriteriaRuleRow[] = Object.entries(ENCRYPTION_RULES).map(([key, r]) => ({
     key,
+    label: r.title,
     score: r.score,
     severity: scoreToSeverity(r.score),
     // Read from the beacon: every encryption finding is CONFIRMED.
     confidence: 'CONFIRMED',
     title: r.title,
+    when: encryptionWhen(key),
     rationale: r.rationale,
     remediation: r.remediation,
     raisesFinding: r.score >= ENCRYPTION_FINDING_MIN_SCORE,
   }));
   rows.push({
     key: UNRECOGNISED_ROW,
+    label: UNRECOGNISED_ENCRYPTION_RULE.title,
     score: UNRECOGNISED_ENCRYPTION_RULE.score,
     severity: scoreToSeverity(UNRECOGNISED_ENCRYPTION_RULE.score),
     confidence: UNRECOGNISED_ENCRYPTION_RULE.confidence,
@@ -116,13 +141,17 @@ export function encryptionCriteriaRows(): CriteriaRuleRow[] {
 export function wpsCriteriaRows(): CriteriaRuleRow[] {
   return Object.entries(WPS_RULES).map(([key, r]) => {
     const row = r as { score: number; rationale: string; when?: string; title?: string };
+    const when = row.when ?? key.replace(/_/g, ' ');
     return {
       key,
+      // The table has no titles, and "WPS" three times names nothing: what the
+      // beacon showed is what tells the three apart.
+      label: row.title ?? when,
       score: row.score,
       severity: scoreToSeverity(row.score),
       confidence: 'CONFIRMED' as Confidence,
       title: row.title ?? 'WPS',
-      when: row.when ?? key.replace(/_/g, ' '),
+      when,
       rationale: row.rationale,
       remediation: WPS_REMEDIATION,
       raisesFinding: true,
@@ -134,6 +163,7 @@ export function wpsCriteriaRows(): CriteriaRuleRow[] {
 export function rogueCriteriaRows(): CriteriaRuleRow[] {
   return Object.entries(ROGUE_RULES).map(([verdict, r]) => ({
     key: verdict,
+    label: `Possible rogue access point (${verdict})`,
     score: r.score,
     severity: scoreToSeverity(r.score),
     confidence: r.confidence,
@@ -185,6 +215,72 @@ export const ROGUE_INDICATORS: readonly { code: string; encryption: boolean; mea
   },
 ];
 
+/**
+ * Which step of `ENCRYPTION_RULE_SELECTION` chose an access point's rule, or
+ * null when no security mode was reported.
+ *
+ * `encryptionRuleKey` decides; this only reads its answers. When the full
+ * answer is the one the family alone gives, the key management and ciphers
+ * changed nothing and the last step ("the family name alone") applied.
+ * Otherwise the answer is the rule of the one earlier step that names it -- each
+ * names a different rule, which the component test holds.
+ */
+export function encryptionSelectionStep(input: Pick<ApInput, 'encryption' | 'auth_type' | 'cipher'>): number | null {
+  const key = encryptionRuleKey(input.encryption, input.auth_type, input.cipher);
+  if (!key || key === 'UNKNOWN') return null;
+  const last = ENCRYPTION_RULE_SELECTION.length - 1;
+  if (key === encryptionRuleKey(input.encryption)) return last;
+  const i = BRANCH_STEPS.findIndex(s => s.rule === key);
+  return i === -1 ? last : i;
+}
+
+/** A question in the WPS decision tree, and the answers it can take. */
+export type WpsQuestion = 'advertised' | 'locked' | 'version';
+
+/**
+ * The WPS rules as a decision tree: what the beacon has to show to reach each
+ * leaf, in the order `wpsRuleKey` asks, with an input that reaches it.
+ *
+ * Drawn by the panel; `wpsRuleKey` decides. The component test runs every
+ * example through it and checks it lands on the leaf's rule, and that every key
+ * of `WPS_RULES` is a leaf, so a rule or a branch that changes without the tree
+ * fails there.
+ */
+export const WPS_TREE: {
+  questions: readonly { id: WpsQuestion; text: string }[];
+  leaves: readonly {
+    /** The rule this leaf is, or null for "nothing raised". */
+    key: WpsRuleKey | null;
+    /** The answers on the way, in order. */
+    path: readonly { q: WpsQuestion; answer: string }[];
+    example: Pick<ApInput, 'wps_enabled' | 'wps_locked' | 'wps_version'>;
+  }[];
+} = {
+  questions: [
+    { id: 'advertised', text: 'WPS advertised in the beacon?' },
+    { id: 'locked', text: 'Locked (AP Setup Locked) when heard?' },
+    { id: 'version', text: 'Version 2.0 or later?' },
+  ],
+  leaves: [
+    { key: null, path: [{ q: 'advertised', answer: 'no, or not measured' }], example: { wps_enabled: false } },
+    {
+      key: 'enabled_locked',
+      path: [{ q: 'advertised', answer: 'yes' }, { q: 'locked', answer: 'yes' }],
+      example: { wps_enabled: true, wps_locked: true, wps_version: '1.0' },
+    },
+    {
+      key: 'enabled_unlocked_v2',
+      path: [{ q: 'advertised', answer: 'yes' }, { q: 'locked', answer: 'no' }, { q: 'version', answer: 'yes' }],
+      example: { wps_enabled: true, wps_locked: false, wps_version: '2.0' },
+    },
+    {
+      key: 'enabled_unlocked_v1_or_unstated',
+      path: [{ q: 'advertised', answer: 'yes' }, { q: 'locked', answer: 'no' }, { q: 'version', answer: 'no, or none stated' }],
+      example: { wps_enabled: true, wps_locked: false, wps_version: '1.0' },
+    },
+  ],
+};
+
 const SHAPE_PRECEDENCE = Object.fromEntries(AP_SHAPES.map((r, i) => [r.shape, i])) as Record<string, number>;
 
 /**
@@ -223,12 +319,19 @@ export function criteriaTargetOf(findings: readonly Finding[], input?: ApInput):
   if (f?.category === 'encryption') {
     // The rule key is the fingerprint's last part: `AP|<bssid>|encryption|<KEY>`.
     const key = String(f.fingerprint ?? '').split('|').slice(3).join('|');
-    return { section: 'encryption', row: key in ENCRYPTION_RULES ? key : UNRECOGNISED_ROW };
+    return { section: 'encryption', row: key in ENCRYPTION_RULES ? key : UNRECOGNISED_ROW, ...stepOf(input) };
   }
   if (f) return { section: 'severity' };
   if (!input) return { section: 'encryption' };
   const key = encryptionRuleKey(input.encryption, input.auth_type, input.cipher);
-  return { section: 'encryption', row: key in ENCRYPTION_RULES ? key : undefined };
+  return key in ENCRYPTION_RULES
+    ? { section: 'encryption', row: key, ...stepOf(input) }
+    : { section: 'encryption' };
+}
+
+function stepOf(input?: ApInput): { step?: number } {
+  const step = input ? encryptionSelectionStep(input) : null;
+  return step === null ? {} : { step };
 }
 
 /** Where "Why this rating?" opens for an access point record, live or archived. */

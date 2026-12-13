@@ -370,34 +370,51 @@ export function unrecognisedEncryptionRationale(mode: unknown): string {
  * input that takes that branch. The CRITERIA panel prints these; the risk tests
  * run every example through `encryptionRuleKey`, so a branch that changes
  * without its sentence fails there.
+ *
+ * `check` is the same branch in a few words, for the decision boxes of the
+ * panel's flowchart, and `reads` names what in the beacon it looks at. Neither
+ * decides anything: `encryptionRuleKey` does, and the last step is the one that
+ * applies when no other changed the family's own answer.
  */
 export const ENCRYPTION_RULE_SELECTION: {
   when: string;
+  check: string;
+  reads: readonly ('family' | 'key management' | 'cipher')[];
   example: { encryption: string; auth_type?: string; cipher?: string };
   rule: string;
 }[] = [
   {
     when: 'The key management is OWE (or the family is), whatever family another source guessed.',
+    check: 'Key management (or family) is OWE',
+    reads: ['family', 'key management'],
     example: { encryption: 'WPA2', auth_type: 'OWE', cipher: 'CCMP' },
     rule: 'OWE',
   },
   {
     when: 'A WPA2 family whose pairwise ciphers include TKIP and no AES cipher (CCMP or GCMP) is scored as WPA1/TKIP.',
+    check: 'WPA2 family, TKIP and no AES cipher',
+    reads: ['family', 'cipher'],
     example: { encryption: 'WPA2', auth_type: 'WPA2-Personal', cipher: 'TKIP' },
     rule: 'WPA',
   },
   {
     when: 'A WPA2 or WPA3 family that still lists TKIP beside AES, or whose key management offers WPA1 beside WPA2 ("WPA/WPA2-..."), is legacy TKIP still accepted.',
+    check: 'TKIP beside AES, or WPA/WPA2 key management',
+    reads: ['family', 'cipher', 'key management'],
     example: { encryption: 'WPA2', auth_type: 'WPA/WPA2-Personal', cipher: 'CCMP+TKIP' },
     rule: 'WPA2TKIP',
   },
   {
     when: 'A WPA3 family whose key management says transition is scored as its WPA2 side.',
+    check: 'WPA3 family, transition key management',
+    reads: ['family', 'key management'],
     example: { encryption: 'WPA3', auth_type: 'WPA3-Personal (WPA2 transition)', cipher: 'CCMP' },
     rule: 'WPA3TRANSITION',
   },
   {
     when: 'Otherwise the family alone decides, upper-cased with dashes, underscores and spaces removed, whatever the key management: a WPA2-Enterprise network is scored by the WPA2 rule. An archive without key management or cipher is always scored this way.',
+    check: 'Otherwise: the family name alone',
+    reads: ['family'],
     example: { encryption: 'WPA2', auth_type: 'WPA2-Enterprise', cipher: 'CCMP' },
     rule: 'WPA2',
   },
