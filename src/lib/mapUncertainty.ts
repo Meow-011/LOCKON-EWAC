@@ -39,7 +39,9 @@
 import {
   apMirror,
   circlePolygon,
+  formatErrorRadius,
   isMirrorAmbiguous,
+  isUnresolved,
   locationMethodLabel,
   RING_LIMIT_M,
 } from './position';
@@ -105,10 +107,12 @@ export interface UncertaintyOptions {
   /**
    * Widest radius still drawn, in metres.
    *
-   * `RING_LIMIT_M` on the live map, where every ring is on screen at once and a
-   * hundred and sixty of them overlap into one mass. `Infinity` in the report,
-   * which solves the same problem with a control instead -- OFF / HOVER / ALL --
-   * so a reader can ask for one ring at a time and nothing has to be left out.
+   * `RING_LIMIT_M` on the live map, where ALL can put every ring on screen at
+   * once and a hundred and sixty of them overlap into one mass. `Infinity` in the
+   * report, whose figure is the archive's and can afford to draw a wide ring when
+   * a reader asks for it. Both maps now carry the same OFF / HOVER / ALL control,
+   * defaulting to HOVER; the live map keeps the limit as well because it is the
+   * one drawn while driving, at survey density.
    *
    * Two surfaces, two reasonable answers, one implementation. It is a parameter
    * rather than a constant precisely because the second map was written as a
@@ -269,8 +273,8 @@ export function uncertaintyCaveat(u: UncertaintyFeatures): string | null {
   if (u.ringsOmitted > 0) {
     parts.push(`${u.ringsOmitted} radius over ${RING_LIMIT_M} m not drawn`);
   }
-  /* Nothing is omitted when the caller passes no limit, so a surface with an
-     OFF/HOVER/ALL control never reaches this line. */
+  /* Nothing is omitted when the caller passes no limit, so the report's map
+     never reaches this line; the live map does. */
   if (u.noRadius > 0) {
     /*
       Named when one estimator accounts for all of them, because the two cases
@@ -300,5 +304,28 @@ export function uncertaintyCaveat(u: UncertaintyFeatures): string | null {
       ? `${flaggedWithoutTwin} from ${u.noCandidateMethod}, which offers no second candidate`
       : `${flaggedWithoutTwin} ambiguous with no second candidate recorded`);
   }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/**
+ * The same caveat for one access point: what its own ring and second candidate
+ * will not show, or null when they show everything there is.
+ *
+ * The aggregate line above is for ALL, when every ring is drawn and a count of
+ * the missing ones is the useful sentence. With one ring at a time (HOVER, or
+ * focus) the useful sentence is about that one: a focused access point with no
+ * ring otherwise reads as a ring too small to see, which is the precise-looking
+ * answer for the least precise position on the map.
+ *
+ * Null for an access point with no position at all: there is no ring to qualify,
+ * and the counted circle it sits in already says so.
+ */
+export function ringNoteOf(ap: any, ringLimitM: number = RING_LIMIT_M): string | null {
+  if (!ap || isUnresolved(ap) || !coordinatePair(ap?.latitude, ap?.longitude)) return null;
+  const parts: string[] = [];
+  const radius = finiteNumber(ap?.location_error_m);
+  if (radius === null || radius <= 0) parts.push('no stated radius');
+  else if (radius > ringLimitM) parts.push(`${formatErrorRadius(radius)}, too wide to draw`);
+  if (isMirrorAmbiguous(ap) && !apMirror(ap)) parts.push('second candidate not recorded');
   return parts.length > 0 ? parts.join(' · ') : null;
 }

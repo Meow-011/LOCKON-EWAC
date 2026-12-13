@@ -1933,6 +1933,52 @@ render it in jsdom, which lays nothing out, so whether a highlighted row lands
 in view when the panel opens, and whether 56 rem is comfortable on a field
 laptop, are for a person to look at.
 
+### The survey map: details where they belong
+
+A parked survey of 46 access points showed, on the live map: a sentence across
+the top ("Stationary: positions will not improve until the vehicle moves."), a
+line along the bottom ("Uncertainty not fully drawn: 2 radius over 120 m not
+drawn · 2 with no stated radius") and a dashed ring around every access point.
+The report's map had a yellow POSITIONS block over its north-west corner. Each
+said something true, and together they covered the map the operator was
+reading.
+
+Nothing was dropped. Each statement moved to where it applies:
+
+- **Rings.** The live map now has the report map's UNCERTAINTY RING control,
+  from one shared component (`src/components/common/UncertaintyRingControl.tsx`):
+  ON HOVER (the default: the ring of the access point under the cursor or in
+  focus), ALL, or OFF. Both maps decide what to draw with the same
+  `ringsDrawn`: focus narrows ALL and HOVER to one ring, and OFF stays off
+  under focus. The mode is each view's own state for the session, like the KEY.
+  It is not saved and has no Settings entry. The live map keeps `RING_LIMIT_M`.
+- **What a ring cannot show.** The bottom banner is gone. For one access point,
+  `ringNoteOf` says it in the focus chip ("+/- 150 m, too wide to draw", "no
+  stated radius", "second candidate not recorded"), and the live map's popup
+  adds "too wide to draw" to a radius over the limit. With ALL on, the
+  aggregate line from `uncertaintyCaveat` appears small and grey under the
+  control, and in the ALL button's tooltip. The report map draws every radius,
+  so its ALL line can only name radii that were never stated. That line is new
+  there, and so is the per-access-point note in its focus chip. The KEY's
+  footnote says where to look.
+- **Route advice** is a chip under SURVEY MAP (`src/components/common/MapChip.tsx`):
+  a dot and STATIONARY or n/m EITHER SIDE, in the same amber as before. The
+  sentence is in the tooltip and opens on a click, Enter or Space, with
+  `aria-expanded`. Every kind of advice uses the same chip, which shares one
+  top-left column with the focus chip so the two cannot overlap. It goes when
+  the advice clears.
+- **POSITIONS** on the report map is the same chip, collapsed: "POSITIONS · 386
+  unplaced · 74 ambiguous", with any zero part left out. It stays amber when
+  either count is non-zero, so a screenshot still carries the warning. The
+  tooltip and the first line inside both say the positions are estimates, not
+  surveyed locations. Opened, the chip holds the full note, including what was
+  under MORE and the mark key. CRITERIA stays beside the chip, open or closed.
+
+What has not been checked: how the chips and the control read on a real
+screen, and whether the bottom-right controls still fit on one row on a narrow
+window now that the live map has a third group. The tests assert what each map
+was told to draw and what the DOM holds, against the MapLibre stub.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
