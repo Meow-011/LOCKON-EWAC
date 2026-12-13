@@ -51,6 +51,13 @@ export interface ApPopupFacts {
   resolved?: unknown;
   /** Travelled with the receiver (`isMovingWithRig`): no position at all. */
   moving?: unknown;
+  /**
+   * The widest ring this map draws, where it has a limit (the live map's
+   * `RING_LIMIT_M`). A radius over it is said to be too wide to draw, so an
+   * access point with no ring under the cursor is not read as a precise one.
+   * Absent on the report's map, which draws every radius it is asked for.
+   */
+  ringLimitM?: unknown;
 }
 
 const truthy = (v: unknown) => v === true || v === 'true';
@@ -120,13 +127,14 @@ export function positionQualifier(props: ApPopupFacts): string {
     ? `<span class="text-gray-500">${escapeHtml(locationMethodLabel(String(props.locationMethod)))}</span>`
     : '<span class="text-gray-500">estimator not recorded</span>';
   const radiusM = typeof props.locationErrorM === 'number' ? props.locationErrorM : null;
-  const radius = escapeHtml(formatErrorRadius(radiusM));
+  const tooWide = radiusM !== null && typeof props.ringLimitM === 'number' && radiusM > props.ringLimitM;
+  const radius = escapeHtml(formatErrorRadius(radiusM)) + (tooWide ? ', too wide to draw' : '');
 
   return `
     <div class="mt-1.5 pt-1.5 border-t border-space-500/30 text-[9px] font-mono leading-snug">
       <div class="flex items-center justify-between gap-2">
         ${method}
-        <span class="${radiusM !== null ? 'text-gray-300' : 'text-amber-400/90'}">${radius}</span>
+        <span class="${radiusM !== null && !tooWide ? 'text-gray-300' : 'text-amber-400/90'}">${radius}</span>
       </div>
       ${truthy(props.ambiguous) ? `<div class="text-amber-400/90 mt-0.5">1 of 2 positions that fit${
         typeof props.mirrorDistanceM === 'number'

@@ -1,8 +1,11 @@
-/** The survey map's one-line read on whether the route is placing access points well. */
+/** The survey map's read on whether the route is placing access points well, as a chip. */
 import { useMemo } from 'react';
 import { useEngineStore } from '../../stores/engineStore';
 import { useMissionStore } from '../../stores/missionStore';
 import { routeAdvice } from '../../lib/routeAdvice';
+import { MapChip } from '../common/MapChip';
+
+const WHY = 'Positions are estimated from signal strength along the route. A straight road leaves two equally good answers, one on each side; the report flags each such access point.';
 
 export function RouteAdvice() {
   const scanning = useEngineStore(s => s.scanning);
@@ -16,18 +19,24 @@ export function RouteAdvice() {
     [scanning, accessPoints, pathCoords, lastMovedAt],
   );
   // Only while a survey runs, and only when there is something to do: a
-  // permanent banner is one the operator learns not to read.
+  // permanent note is one the operator learns not to read.
   if (!read || !read.advice) return null;
+  /*
+    A chip under the map's title rather than a sentence across the top of it.
+    The sentence stayed up for as long as the vehicle was parked, which is the
+    one time the operator is reading the map closely. The word and the colour
+    are what changes what they do; the sentence is in the tooltip and one click
+    away, for the first time they see it.
+  */
   return (
-    <div
-      data-testid="route-advice"
-      title="Positions are estimated from signal strength along the route. A straight road leaves two equally good answers, one on each side; the report flags each such access point."
-      className="flex items-center gap-2 px-2 py-1 rounded border border-signal-fair/40 bg-space-950/85 backdrop-blur-sm pointer-events-auto max-w-[min(520px,70%)]"
+    <MapChip
+      testId="route-advice"
+      tone="warn"
+      label={read.recent === 'stationary' ? 'STATIONARY' : `${read.ambiguous}/${read.positioned} EITHER SIDE`}
+      title={`${read.advice} ${WHY}`}
     >
-      <span className="text-[10px] font-tactical tracking-widest text-signal-fair shrink-0">
-        {read.recent === 'stationary' ? 'STATIONARY' : `${read.ambiguous}/${read.positioned} EITHER SIDE`}
-      </span>
-      <span className="text-[10px] font-mono text-gray-300 truncate">{read.advice}</span>
-    </div>
+      <p className="text-gray-200">{read.advice}</p>
+      <p className="text-gray-500">{WHY}</p>
+    </MapChip>
   );
 }

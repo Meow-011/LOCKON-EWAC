@@ -12,6 +12,7 @@ import { describe, expect, test, beforeEach } from 'vitest';
 import { act, render, screen, fireEvent } from '@testing-library/react';
 
 import { MapView } from '../../src/components/dashboard/MapView';
+import { useUIStore } from '../../src/stores/uiStore';
 import { mapFilterCounts } from '../../src/lib/map/mapFilter';
 import { useMissionStore } from '../../src/stores/missionStore';
 import { useEngineStore } from '../../src/stores/engineStore';
@@ -48,7 +49,7 @@ const count = (filter: string) =>
 beforeEach(() => {
   resetMapStub();
   whenInvoke('basemap_status', () => ({ installed: false, path: 'x', size_bytes: 0 }));
-  useMissionStore.setState({ accessPoints: new Map(), pathCoords: [], viewingMissionId: null } as any);
+  useMissionStore.setState({ accessPoints: new Map(), pathCoords: [], viewingMissionId: null, lastMovedAt: null } as any);
   useEngineStore.setState({ scanning: false, gpsLocked: false } as any);
 });
 
@@ -107,5 +108,69 @@ describe('the empty map and the crosshair', () => {
     expect(screen.queryByTestId('map-crosshair')).toBeNull();
     act(() => { useEngineStore.setState({ gpsLocked: true } as any); });
     expect(screen.getByTestId('map-crosshair')).toBeTruthy();
+  });
+});
+
+/*
+  The route advice, as a chip under the map's title.
+
+  It was a sentence across the top of the map -- "Stationary: positions will not
+  improve until the vehicle moves." -- for as long as the vehicle was parked,
+  which is when the operator reads the map most closely. The word and its colour
+  stay on the map; the sentence is in the tooltip and behind a click.
+*/
+describe('the route advice chip', () => {
+  const SENTENCE = 'Stationary: positions will not improve until the vehicle moves.';
+  const parked = () => {
+    useEngineStore.setState({ scanning: true, gpsLocked: true } as any);
+    useMissionStore.setState({ pathCoords: [[100.5018, 13.7563]], lastMovedAt: Date.now() - 60_000 } as any);
+  };
+
+  test('is collapsed to its word, with the whole sentence in the tooltip', () => {
+    mount(SURVEY);
+    parked();
+    act(() => { useMissionStore.setState({ accessPoints: new Map(SURVEY.map(a => [String(a.bssid), a as any])) } as any); });
+    const toggle = screen.getByRole('button', { name: /STATIONARY/ });
+    expect(toggle.tagName).toBe('BUTTON');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.getAttribute('title')).toContain(SENTENCE);
+    // Not printed on the map until asked for.
+    expect(screen.queryByTestId('route-advice-body')).toBeNull();
+    expect(screen.getByTestId('route-advice').textContent).not.toContain(SENTENCE);
+  });
+
+  test('a click opens the sentence and a second closes it', () => {
+    parked();
+    mount(SURVEY);
+    const toggle = screen.getByRole('button', { name: /STATIONARY/ });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const body = screen.getByTestId('route-advice-body');
+    expect(body.textContent).toContain(SENTENCE);
+    expect(toggle.getAttribute('aria-controls')).toBe(body.id);
+    fireEvent.click(toggle);
+    expect(screen.queryByTestId('route-advice-body')).toBeNull();
+  });
+
+  test('a straight road uses the same chip, and the chip goes when the advice does', () => {
+    useEngineStore.setState({ scanning: true, gpsLocked: true } as any);
+    const line = Array.from({ length: 10 }, (_, i) => [100.5 + i * 0.0005, 13.75] as [number, number]);
+    useMissionStore.setState({ pathCoords: line, lastMovedAt: Date.now() } as any);
+    mount([AP('AA:BB:CC:DD:EE:01', { geometry_ambiguous: 1 }), AP('AA:BB:CC:DD:EE:02')]);
+    const toggle = screen.getByRole('button', { name: /1\/2 EITHER SIDE/ });
+    expect(toggle.getAttribute('title')).toMatch(/^Straight road: a turn or a parallel street/);
+    act(() => { useEngineStore.setState({ scanning: false } as any); });
+    expect(screen.queryByTestId('route-advice')).toBeNull();
+  });
+
+  test('sits in one column with the focus chip, under the title', () => {
+    parked();
+    mount(SURVEY);
+    act(() => { useUIStore.getState().setSelectedBssid('AA:BB:CC:DD:EE:01'); });
+    const advice = screen.getByTestId('route-advice');
+    const focus = screen.getByTestId('map-focus-chip');
+    expect(advice.parentElement).toBe(focus.parentElement);
+    expect(advice.compareDocumentPosition(focus) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    act(() => { useUIStore.getState().setSelectedBssid(null); });
   });
 });

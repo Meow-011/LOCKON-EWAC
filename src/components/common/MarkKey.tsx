@@ -8,20 +8,40 @@
  */
 import { AP_MARK_COLOURS, AP_SHAPES, MARK_NEUTRAL_HEX, type ApShape } from '../../lib/apMarks';
 
-/** One mark, as the map draws it: filled with a dark edge, or hollow in its colour. */
-export function MarkSwatch({ shape, color, hollow = false, size = 12 }: {
-  shape: ApShape; color: string; hollow?: boolean; size?: number;
-}) {
+/** The shape itself, in a 16 by 16 box: filled with a dark edge, or hollow in its colour. */
+function MarkShape({ shape, color, hollow }: { shape: ApShape; color: string; hollow: boolean }) {
   const paint = hollow
     ? { fill: 'none', stroke: color, strokeWidth: 1.6 }
     : { fill: color, stroke: '#020617', strokeWidth: 1 };
   return (
-    <svg viewBox="0 0 16 16" width={size} height={size} aria-hidden="true" data-shape={shape}>
+    <>
       {shape === 'circle' && <circle cx="8" cy="8" r="5.5" {...paint} />}
       {shape === 'square' && <rect x="3.2" y="3.2" width="9.6" height="9.6" {...paint} />}
       {shape === 'diamond' && <polygon points="8,1.5 14.5,8 8,14.5 1.5,8" {...paint} />}
       {shape === 'triangle' && <polygon points="8,1.8 14.6,13.4 1.4,13.4" {...paint} />}
+    </>
+  );
+}
+
+/** One mark, as the map draws it: filled with a dark edge, or hollow in its colour. */
+export function MarkSwatch({ shape, color, hollow = false, size = 12 }: {
+  shape: ApShape; color: string; hollow?: boolean; size?: number;
+}) {
+  return (
+    <svg viewBox="0 0 16 16" width={size} height={size} aria-hidden="true" data-shape={shape}>
+      <MarkShape shape={shape} color={color} hollow={hollow} />
     </svg>
+  );
+}
+
+/** The same mark inside a larger drawing, centred on (cx, cy). */
+export function MarkGlyph({ shape, color, hollow = false, size = 14, cx, cy }: {
+  shape: ApShape; color: string; hollow?: boolean; size?: number; cx: number; cy: number;
+}) {
+  return (
+    <g transform={`translate(${cx - size / 2} ${cy - size / 2}) scale(${size / 16})`} data-shape={shape} data-hollow={hollow ? 'true' : undefined}>
+      <MarkShape shape={shape} color={color} hollow={hollow} />
+    </g>
   );
 }
 

@@ -82,14 +82,23 @@ survey starts, so no position from that survey is used for this one.
 * **A fix older than 8 seconds is not used.** Access points heard after that
   are recorded with no position rather than with the last known one. The app
   says so once ("No GPS fix for … s") and again when the fix comes back.
-* **An unplugged receiver is closed and reopened.** After 3 failed reads in a
-  row the engine closes the port and tries to reopen it about every 2 seconds.
-  Plug the receiver back in and the track resumes, with no need to restart the
-  survey. If the port opens and fails again within 10 seconds, the engine waits
-  before the next try: 2 seconds, then doubling up to 30 seconds.
-* **A port that could not be opened at the start is not retried.** The survey
-  carries on without positions and says why. Fix the port or the cable, then
-  stop and start the survey.
+* **An unplugged receiver is closed and looked for again, on any port.** After
+  3 failed reads in a row the engine closes the port, says the receiver stopped
+  answering, and looks for it straight away, then after 1, 2 and 4 seconds and
+  every 5 seconds after that. It is found by its USB identity (VID/PID and
+  serial number) whatever COM number Windows gives it in another USB socket,
+  then on the port it was on, and, for a receiver with no serial number, on a
+  newly connected port that sends valid NMEA within 3 seconds. A device that was
+  plugged in before the survey started is never opened by this, and one that
+  sends no NMEA is not taken. The track resumes with no need to restart the
+  survey, the app says which port the receiver is on now, and the jump check
+  starts from the first fix after it. If the port opens and fails again within
+  10 seconds, the engine waits before the next try:
+  2 seconds, then doubling up to 30 seconds.
+* **A port that could not be opened at the start is retried the same way.** The
+  survey carries on without positions, says why and that it is waiting, and
+  starts recording positions as soon as the receiver is plugged in. The COM port
+  in Settings is not changed.
 
 ---
 

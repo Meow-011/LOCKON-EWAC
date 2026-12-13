@@ -36,6 +36,7 @@ export function TopBar() {
   const simulationOn = useEngineStore(s => s.config.emulateHardware);
   const missionSimulated = !!activeMission?.is_simulated;
   const securityDetail = useEngineStore(s => s.securityDetail);
+  const scanStall = useEngineStore(s => s.scanStall);
   const elapsedSeconds = useMissionStore(s => s.elapsedSeconds);
   const totalAPs = useMissionStore(s => s.totalAPs);
   const incrementElapsed = useMissionStore(s => s.incrementElapsed);
@@ -123,6 +124,21 @@ export function TopBar() {
             className="px-2 py-0.5 rounded border border-risk-medium/50 bg-risk-medium/15 text-risk-medium text-[10px] font-tactical tracking-widest"
           >
             POSITIONS LESS PRECISE
+          </span>
+        )}
+        {/*
+          The adapter is there but has stopped scanning: airplane mode, a radio
+          that did not come back after resume, a driver refusing every request.
+          Nothing is heard, so the stretch driven meanwhile is not evidence of
+          an empty street. Cleared when the engine hears it scanning again.
+        */}
+        {scanStall && (
+          <span
+            data-testid="scan-stall-badge"
+            title={scanStall.message}
+            className="px-2 py-0.5 rounded border border-risk-high/50 bg-risk-high/15 text-risk-high text-[10px] font-tactical tracking-widest"
+          >
+            WI-FI NOT SCANNING
           </span>
         )}
         {activeMission ? (

@@ -105,6 +105,21 @@ describe('the live map popup', () => {
     expect(popup.html).toContain('no stated radius');
   });
 
+  test('a radius too wide for the live map to draw says so, on hover and on selection', () => {
+    // Over RING_LIMIT_M (120 m): no ring under the cursor, so the popup has to
+    // stop the bare dot reading as a precise one.
+    const map = mountWith(AP({ location_error_m: 150 }));
+    expect(hoverFirstMark(map).html).toMatch(/150 m, too wide to draw/);
+    act(() => { useUIStore.getState().setSelectedBssid('AA:BB:CC:DD:EE:01'); });
+    expect(popups[popups.length - 1].html).toMatch(/150 m, too wide to draw/);
+    act(() => { useUIStore.getState().setSelectedBssid(null); });
+  });
+
+  test('a radius the live map draws carries no such note', () => {
+    const map = mountWith(AP({ location_error_m: 90 }));
+    expect(hoverFirstMark(map).html).not.toMatch(/too wide/);
+  });
+
   test('a radius is printed with the estimator that produced it', () => {
     const map = mountWith(AP({ location_error_m: 42, location_method: 'bayesian_grid' }));
     const popup = hoverFirstMark(map);

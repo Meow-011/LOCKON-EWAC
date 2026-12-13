@@ -90,11 +90,14 @@ class GpsTrackMixin:
                  })
 
              if not self.gps.is_connected():
-                 # Don't spam errors, just wait. A port the reader dropped
-                 # mid-run is tried again each time round, so a receiver plugged
-                 # back in resumes the track.
-                 if not self.gps.reconnect():
-                     self._run_wait(stop, 2)
+                 # Don't spam errors, just wait. The reader looks for the
+                 # receiver on its own backoff (by identity, by name, then a new
+                 # port that talks NMEA), so one dropped mid-run, moved to
+                 # another USB socket or plugged in after Start resumes the track.
+                 found = self.gps.reconnect()
+                 self._say_gps_notices()
+                 if not found:
+                     self._run_wait(stop, 0.5)
                  continue
 
              # True: a fix. False: a line with no fix in it. None: nothing to read.
@@ -125,6 +128,54 @@ class GpsTrackMixin:
                  # so the lag never showed as staleness: positions were placed
                  # where the vehicle had been, until the buffer overflowed.
                  self._run_wait(stop, 0.1)
+
+    def _say_gps_notices(self):
+        """Tell the operator what the reader's search for the receiver changed.
+
+        On the `gps_error` channel the UI already reads: a lost receiver is a
+        warning that unlocks the GPS indicator (`waiting`), a found one is news
+        (`recovered`, `reconnected`) that leaves it to the next fix.
+
+        A receiver back after a gap re-baselines the jump check. The reference
+        is the last fix before the gap, and its age is measured on the monotonic
+        clock, which need not count time the laptop slept: woken somewhere else
+        after the receiver re-enumerated, every fix would imply an impossible
+        speed until twenty of them had been thrown away, with a jump warning
+        for a rig that only moved. The first fix from the reopened port starts
+        the reference again, as a new survey does.
+        """
+        notices = getattr(self.gps, "take_notices", None)
+        for notice in (notices() if notices else []):
+            kind, port = notice.get("kind"), notice.get("port")
+            if kind == "lost":
+                self.emit("gps_error", {
+                    "message": (
+                        f"The GPS receiver on {port} stopped answering. Looking for it on every "
+                        "port; positions resume as soon as it is back, and access points found "
+                        "until then are recorded with no position."
+                    ),
+                    "waiting": True,
+                    "port": port,
+                })
+                continue
+            if kind not in ("found", "reconnected"):
+                continue
+            with self._gps_state_lock:
+                self._reset_gps_baseline()
+            previous = notice.get("previous_port")
+            moved = f" (it was on {previous})" if previous and previous != port else ""
+            if kind == "found":
+                text = f"GPS receiver found on {port}{moved}; positions start with its first fix."
+            else:
+                text = f"GPS receiver reconnected on {port}{moved}."
+            self.emit("gps_error", {
+                "message": text,
+                "recovered": True,
+                "reconnected": True,
+                "port": port,
+                "previous_port": previous,
+            })
+            logger.info("GPS: %s", text)
 
     #: Validated fixes kept, for placing a reading where it was heard. About two
     #: minutes at one fix a second; readings older than a few seconds are not

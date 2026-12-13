@@ -290,6 +290,35 @@ describe('the reading age badge', () => {
   });
 });
 
+describe('the scan stall badge', () => {
+  /*
+    The adapter is there but has stopped scanning -- airplane mode, a radio that
+    did not come back after resume. Nothing is heard, which on screen looks like
+    an empty street; the badge says otherwise for as long as it lasts.
+  */
+  const STALL = {
+    reason: 'scan_request_refused', error_code: '0x80342002', cycles: 6, seconds: 15,
+    message: 'The Wi-Fi adapter has not been scanning for 15 s (6 cycles): the radio is off.',
+  };
+
+  test('shown while the engine says the radio is not scanning, with its reason', () => {
+    mount({ scanning: true, scanStall: STALL }, { ...MISSION, is_simulated: 0 });
+    const badge = screen.getByTestId('scan-stall-badge');
+    expect(badge.textContent).toBe('WI-FI NOT SCANNING');
+    expect(badge.getAttribute('title')).toContain('the radio is off');
+    useEngineStore.setState({ scanStall: null } as any);
+  });
+
+  test('absent once it is back, and cleared when the survey is stopped', () => {
+    const { unmount } = mount({ scanning: true, scanStall: null }, { ...MISSION, is_simulated: 0 });
+    expect(screen.queryByTestId('scan-stall-badge')).toBeNull();
+    unmount();
+    useEngineStore.setState({ scanStall: STALL } as any);
+    useEngineStore.getState().setScanning(false);
+    expect(useEngineStore.getState().scanStall).toBeNull();
+  });
+});
+
 describe('the archive button', () => {
   /*
     The label returned to ARCHIVE 2.5 s after SAVED, and a second press wrote a
