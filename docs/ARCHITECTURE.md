@@ -40,7 +40,7 @@ LOCKON utilizes a **"Decoupled Triple-Stack Architecture"**:
 │  ├─ scanner/web_exposure.py → Exposed .env, .git, dumps│
 │  ├─ scanner/vuln_engine.py → Modular vulnerability scan│
 │  ├─ gps/reader.py       → NMEA 0183 + HDOP extraction  │
-│  │    └─ Port reopen (backoff 2 s, doubling to 30 s)   │
+│  │    └─ Re-find by USB identity / name / NMEA probe   │
 │  ├─ ipc/gps_track.py    → GPS loop + fix checks        │
 │  │    ├─ HDOP Quality Filter (>5.0 = reject)           │
 │  │    └─ Haversine Speed Outlier (>200km/h = reject)   │
@@ -174,7 +174,7 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 38 files, 860 tests; no third-party packages needed
+│   ├── tests/                    # 39 files, 880 tests; no third-party packages needed
 │   ├── models/                   # Pydantic data models
 │   ├── main.py                   # Sidecar entry point: logging, stdio encoding, the IPC loop
 │   ├── rf.py                     # Frequency and channel maths, shared by the scanner and the benchmark

@@ -2057,6 +2057,43 @@ screen, and whether the bottom-right controls still fit on one row on a narrow
 window now that the live map has a third group. The tests assert what each map
 was told to draw and what the DOM holds, against the MapLibre stub.
 
+### A GPS that moves ports, or arrives late
+
+`GPSReader.reconnect()` reopened only the COM name the survey started with, and
+only for a port that had opened and then been dropped. Windows gives a USB
+receiver a different COM number in a different USB socket, so a receiver pulled
+out and plugged back in beside where it was never came back, and one plugged in
+after Start was never looked for. Either way the drive carried on with no
+positions until Stop and Start.
+
+The reader now takes the receiver's identity (USB VID/PID, serial number, hwid,
+description, from `serial.tools.list_ports`) each time its port opens, and while
+a survey runs without it, looks for it in this order: by identity under any COM
+name; by the name it last had, unless the listing shows another device there;
+and, only when no serial number names it, on a port that appeared since Start
+or since the loss, of the same VID/PID if known, that sends
+`NMEA_PROBE_SENTENCES` checksummed sentences within `NMEA_PROBE_SECONDS`, and
+only if exactly one such port does. A device that was plugged in before Start is
+never opened by the search; one that is probed and stays quiet is closed and not
+opened again while it stays plugged in. The search runs after one second, then
+backs off to `RETRY_MAX_SECONDS` (five). The identity outlives the survey, so the
+next Start finds a receiver that moved even though the setting still names the
+old port. The setting itself is not changed: there was no path from the engine
+to it, and this did not add one.
+
+What the operator sees uses the `gps_error` channel the UI already reads: a
+receiver that stops answering is a `waiting` warning, and one found again is
+`recovered` news naming the port it is on now (`_say_gps_notices`). A port that
+fails at Start says it is still waiting. A reconnect also re-baselines the jump
+check: the reference fix's age is measured on the monotonic clock, which need
+not count time the laptop slept, so a rig woken somewhere else would have had
+twenty fixes thrown away and a false jump warning first.
+
+Not field-tested yet: the same socket, a different socket, and plug-in after
+Start, on the real receiver. The tests drive a fake port listing; what Windows
+lists, and how fast, while a USB device re-enumerates is the part they cannot
+show.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
