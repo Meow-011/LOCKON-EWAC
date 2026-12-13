@@ -2453,7 +2453,7 @@ mesh nodes that restart independently; and a re-survey of the drive's OWE
 estate, to confirm both halves carry the element and the open half becomes
 MEDIUM.
 
-### The live map holds still
+### v2.0.9: The live map holds still
 
 "While I'm standing still, zooming in or out sometimes makes the car on the
 map move." Three causes behind one sentence, all in how the live map draws
@@ -2531,7 +2531,7 @@ following; a parked receiver whose scatter wanders slowly past two floors
 moves the car once, to be held again there; and once held, a vehicle creeping
 under 5 km/h is drawn in steps of two floors (about 10 m on a good fix).
 
-### A route line that only draws where the receiver was
+### v2.0.9: A route line that only draws where the receiver was
 
 Three surveys that loop back to their start showed the same three faults on the
 map: the line ran straight through buildings, it zig-zagged in car parks and at
