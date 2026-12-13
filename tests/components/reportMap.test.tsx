@@ -162,7 +162,10 @@ describe('the track', () => {
   test('the route is drawn from the archive it belongs to', () => {
     const map = mount([AP()]);
     const path = map.record.data.get('gps-path');
-    expect(path.geometry.coordinates).toHaveLength(2);
+    // One segment of two fixes: an archive with no times is drawn whole.
+    expect(path.geometry.type).toBe('MultiLineString');
+    expect(path.geometry.coordinates).toEqual([[[100.5, 13.75], [100.51, 13.76]]]);
+    expect(map.record.data.get('gps-bridge').geometry.coordinates).toEqual([]);
   });
 
   /*

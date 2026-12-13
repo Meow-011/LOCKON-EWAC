@@ -46,6 +46,7 @@ import type * as maplibregl from 'maplibre-gl';
 import { MAP_TERRAIN_TILES } from '../constants';
 import { AP_MARK_COLOURS, MARK_NEUTRAL_HEX } from '../apMarks';
 import { addMarkImages, markIconExpression, MARK_ICON_RADIUS } from './markIcons';
+import { trackGeoJson, type DrawnTrack } from '../track';
 
 /**
  * Where the dots sit relative to everything else, by layer id.
@@ -107,6 +108,11 @@ export const MIRROR_MARK_PAINT: Record<string, unknown> = {
  * times its own width -- a width that means nothing, on a map whose entire
  * subject is where things are.
  */
+/** The bridge's colour: slate-400, muted, so it is never read as route. */
+export const BRIDGE_HEX = '#94a3b8';
+/** Its dash, in line widths. The key's swatch repeats it. */
+export const BRIDGE_DASH = [2, 2];
+
 export function addTrackLayers(map: maplibregl.Map): void {
   if (!map.getSource('gps-path')) {
     map.addSource('gps-path', {
@@ -114,7 +120,37 @@ export function addTrackLayers(map: maplibregl.Map): void {
       data: {
         type: 'Feature',
         properties: {},
-        geometry: { type: 'LineString', coordinates: [] },
+        geometry: { type: 'MultiLineString', coordinates: [] },
+      },
+    });
+  }
+  /*
+    Where nothing was recorded: a GPS dropout, or a pause. The two fixes either
+    side are joined, so the reader can see where the route picks up again, but
+    thin, dashed and muted, under the route, with no arrows -- it is not where
+    anyone was seen to go. See src/lib/track.ts.
+  */
+  if (!map.getSource('gps-bridge')) {
+    map.addSource('gps-bridge', {
+      type: 'geojson',
+      data: {
+        type: 'Feature',
+        properties: {},
+        geometry: { type: 'MultiLineString', coordinates: [] },
+      },
+    });
+  }
+  if (!map.getLayer('gps-bridge-line')) {
+    map.addLayer({
+      id: 'gps-bridge-line',
+      type: 'line',
+      source: 'gps-bridge',
+      layout: { 'line-join': 'round', 'line-cap': 'butt' },
+      paint: {
+        'line-color': BRIDGE_HEX,
+        'line-width': 1.5,
+        'line-opacity': 0.7,
+        'line-dasharray': BRIDGE_DASH,
       },
     });
   }
@@ -131,6 +167,18 @@ export function addTrackLayers(map: maplibregl.Map): void {
       },
     });
   }
+}
+
+/**
+ * Put a drawn route on a map: the route in `gps-path`, the bridges across what
+ * was not recorded in `gps-bridge`. Both maps call this, so they cannot draw
+ * the same track two ways.
+ */
+export function setTrackData(map: maplibregl.Map, drawn: DrawnTrack | null): void {
+  const empty: GeoJSON.Feature = { type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: [] } };
+  const geo = drawn ? trackGeoJson(drawn) : { route: empty, bridges: empty };
+  (map.getSource('gps-path') as maplibregl.GeoJSONSource | undefined)?.setData(geo.route as any);
+  (map.getSource('gps-bridge') as maplibregl.GeoJSONSource | undefined)?.setData(geo.bridges as any);
 }
 
 /** The access-point source. Separate because both maps fill it differently. */

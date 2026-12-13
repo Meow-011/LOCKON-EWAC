@@ -4,6 +4,7 @@
  */
 import { isMovingWithRig, isUnresolved } from './position';
 import { metresBetween } from './localization';
+import { drawTrack } from './track';
 import type { Report } from '../stores/reportStore';
 
 /**
@@ -58,6 +59,9 @@ export function debriefOf(state: {
   activeMission: { name?: string; is_simulated?: unknown } | null;
   elapsedSeconds: number;
   pathCoords: [number, number][];
+  /** Parallel to `pathCoords`; with them, a dropout or a pause is not distance. */
+  pathTimes?: (number | null)[];
+  pathPauses?: number[];
   accessPoints: Map<string, unknown>;
   highRiskCount: number;
 }): MissionDebrief {
@@ -65,7 +69,12 @@ export function debriefOf(state: {
   return {
     name: state.activeMission?.name ?? 'MISSION',
     durationS: state.elapsedSeconds,
-    distanceM: routeLengthM(state.pathCoords),
+    // Not across a dropout or a pause: nobody was seen to travel there (src/lib/track.ts).
+    distanceM: drawTrack({
+      coords: state.pathCoords,
+      times: state.pathTimes && state.pathTimes.length === state.pathCoords.length ? state.pathTimes : null,
+      pauses: state.pathPauses,
+    }).routeM,
     accessPoints: aps.length,
     highRisk: state.highRiskCount,
     unresolved: aps.filter(ap => isUnresolved(ap) && !isMovingWithRig(ap)).length,

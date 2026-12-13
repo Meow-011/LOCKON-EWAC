@@ -77,6 +77,16 @@ reporting a fix, not when the app has finished loading.
 Each survey starts with no fix. The engine drops the last survey's fix when a
 survey starts, so no position from that survey is used for this one.
 
+Once there is a fix, the route still waits for it to settle: nothing is added to
+the track until five fixes in a row have HDOP 2.0 or better and agree with each
+other (standing still, within the movement threshold of each other; moving, in
+step with the way the receiver was moving). The GPS chip in the top bar says
+**GPS SETTLING** meanwhile, and the vehicle marker already follows the fix. With
+a warm receiver this takes about five seconds; it never takes more than 30, so a
+poor sky still gets a route. It happens again after a PAUSE and after a gap of
+more than 30 seconds with no fix. Access points heard while it settles keep the
+position the engine gave them.
+
 ### If the receiver stops sending
 
 * **A fix older than 8 seconds is not used.** Access points heard after that
@@ -104,7 +114,7 @@ survey starts, so no position from that survey is used for this one.
 
 ## What the engine does with your readings
 
-Four gates, in order. Each exists because it was once missing and something
+Five gates, in order. Each exists because it was once missing and something
 wrong was drawn on the map — see
 [the pipeline diagram](ARCHITECTURE.md#gps-quality-pipeline).
 
@@ -114,6 +124,7 @@ wrong was drawn on the map — see
 | **Satellite geometry** | HDOP ≤ 5.0 | Access points recorded with **no coordinates**. They are in the scan and cannot be mapped. A receiver that sends only RMC reports no HDOP, and its fixes are accepted |
 | **Plausibility** | Implied speed ≤ 200 km/h between fixes | A multipath jump is dropped rather than drawn as travel. After 20 rejected fixes in a row the reference position is taken to be the wrong one and is rebuilt from the current fix |
 | **Movement** | ≥ `GPS_STEP_M` (5 m), or 5 m × HDOP when that is larger, since the last recorded point | Nothing is added to the track while you are stationary. On a poor fix the marker holds still longer |
+| **Settling** | 5 agreeing fixes at HDOP ≤ 2.0, at most 30 s, at the start and after a pause or a 30 s gap | The first few seconds of a survey add nothing to the track, and the top bar says GPS SETTLING |
 
 A receiver that cannot hold HDOP ≤ 5 does not give you *worse* positions. It
 gives you **none**, quietly, and you discover it when the report says the access
@@ -126,6 +137,27 @@ app had most recently received, and its only time was when the row was written.
 Speed is stored in km/h in `speed_kmh`. A receiver reports knots, and the older
 `speed` column held knots from hardware and km/h from the simulator with nothing
 saying which, so it is kept as written and not used for new rows.
+
+Each point of the route itself is stored with its fix's HDOP and satellite count
+too (`gps_logs.hdop`, `gps_logs.satellites`, from December 2026), so the report
+can say how much of the route was recorded on a fix with HDOP over 2.
+
+### How the route is drawn
+
+The line on both maps is drawn only where the receiver recorded. Where two
+consecutive points are more than 30 seconds apart (a dropout: a tunnel, a lost
+receiver) or a PAUSE lies between them, the two ends are joined by a **thin
+dashed grey line**: no position was recorded there. It has no direction arrows
+and is not counted in the route's length or in the report's distance surveyed.
+An archive made before December 2026 carries no times; on the computer that
+recorded it the map reads them from the mission's own GPS rows, and elsewhere it
+is drawn as one line, as before.
+
+Below about 15 km/h the drawn line is steadied, so the fix wandering in a car
+park or on a walk is not drawn as a zig-zag; above it, and at every corner taken
+at driving speed, the line is exactly the recorded track. Only the drawing
+changes: the recorded track, the positions of the access points and the distance
+in the report all use the raw points.
 
 ---
 
@@ -200,7 +232,8 @@ used.
 
 Twelve satellites in a bad arrangement are worse than six in a good one.
 Readings above HDOP 5.0 are rejected outright, so a poor sky view does not
-degrade your positions — it removes them.
+degrade your positions — it removes them. The coverage notes say what share of
+the route was recorded on a fix with HDOP over 2.
 
 ---
 

@@ -38,6 +38,7 @@ import {
   usePassiveSigintStore,
   useAuditResultsStore,
   registerEngineHandlers as register,
+  SETTLE_FIXES,
 } from '../.test-build/db.mjs';
 
 /** Everything the hooks were asked to show, so a test can assert on it. */
@@ -144,6 +145,14 @@ async function recording() {
   return id;
 }
 
+/**
+ * Fixes at one spot until the receiver counts as settled (src/lib/gpsSettling.ts):
+ * the route records nothing before that, and the last of these is its first point.
+ */
+function settleAt(fix) {
+  for (let i = 0; i < SETTLE_FIXES; i++) emit('gps_update', fix);
+}
+
 test('a sighting during a GPS dropout is stored with no position, not the last one', async () => {
   /*
     The engine stamps each access point with a validated fix, or null when there
@@ -195,7 +204,7 @@ test('a reading is stored with the fix the engine placed it from, and when it wa
 
 test('the route is stored in km/h from the engine, never the receiver\'s knots', async () => {
   const id = await recording();
-  emit('gps_update', { latitude: 13.7, longitude: 100.5, heading: 0, speed: 10, speed_kmh: 18.52, hdop: 1 });
+  settleAt({ latitude: 13.7, longitude: 100.5, heading: 0, speed: 10, speed_kmh: 18.52, hdop: 1 });
   emit('gps_update', { latitude: 13.71, longitude: 100.5, heading: 0, speed: 10, hdop: 1 }); // older engine: no speed_kmh
   await flush();
   assert.equal(useEngineStore.getState().speed, null, 'knots must not be shown as km/h');
@@ -284,7 +293,7 @@ test('standing still keeps writing the track, so a stop is not a GPS dropout', a
   mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-08T00:00:00Z') });
   try {
     const fix = { latitude: 13.7, longitude: 100.5, heading: 0, speed: 0, hdop: 1 };
-    emit('gps_update', fix);                       // first fix: a step
+    settleAt(fix);                                 // settled: the first step
     for (let s = 0; s < 6; s++) {                  // a minute stopped, a fix every 10 s
       mock.timers.tick(10_000);
       emit('gps_update', { ...fix, latitude: 13.70001 });  // ~1 m of scatter
@@ -295,6 +304,76 @@ test('standing still keeps writing the track, so a stop is not a GPS dropout', a
     assert.ok(rows.length >= 6, `only ${rows.length} row(s) for a minute stationary`);
     assert.ok(rows.every(r => r.latitude === 13.7), 'the heartbeat repeats the accepted position, not the scatter');
     assert.equal(useMissionStore.getState().pathCoords.length, 1, 'no step was added to the track');
+  } finally {
+    mock.timers.reset();
+    useMissionStore.getState().stopMission();
+  }
+});
+
+test('nothing is recorded until the GPS settles, and the top bar is told meanwhile', async () => {
+  /*
+    The first fix of a survey became its S marker however the receiver was
+    converging. The route now waits for SETTLE_FIXES fixes that agree; the
+    vehicle marker and the readouts do not wait.
+  */
+  const id = await recording();
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-13T00:00:00Z') });
+  try {
+    assert.equal(useMissionStore.getState().gpsSettling, true, 'a new mission starts unsettled');
+    // Converging: a 40 m jump, then fixes that agree.
+    emit('gps_update', { latitude: 13.7004, longitude: 100.5, heading: 0, hdop: 1.2, satellites: 9 });
+    for (let i = 0; i < SETTLE_FIXES - 1; i++) {
+      mock.timers.tick(1000);
+      emit('gps_update', { latitude: 13.7, longitude: 100.5, heading: 0, hdop: 1.2, satellites: 9 });
+    }
+    await flush();
+    const db = await getDb();
+    assert.equal((await db.select('SELECT id FROM gps_logs WHERE mission_id = $1', [id])).length, 0,
+      'a fix was recorded before the receiver settled');
+    assert.equal(useMissionStore.getState().pathCoords.length, 0);
+    assert.equal(useMissionStore.getState().gpsSettling, true);
+    assert.equal(useEngineStore.getState().latitude, 13.7, 'the readouts follow every fix');
+
+    mock.timers.tick(1000);
+    emit('gps_update', { latitude: 13.7, longitude: 100.5, heading: 0, hdop: 1.2, satellites: 9 });
+    await flush();
+    const rows = await db.select('SELECT latitude, hdop, satellites FROM gps_logs WHERE mission_id = $1', [id]);
+    assert.deepEqual(rows.map(r => [r.latitude, r.hdop, r.satellites]), [[13.7, 1.2, 9]],
+      'the first point is a settled fix, with its HDOP and satellites (migration 026)');
+    assert.equal(useMissionStore.getState().gpsSettling, false);
+    assert.deepEqual(useMissionStore.getState().pathTimes, [Date.parse('2026-12-13T00:00:05Z')],
+      'the point carries its time, for the maps to break the line by');
+  } finally {
+    mock.timers.reset();
+    useMissionStore.getState().stopMission();
+  }
+});
+
+test('a pause starts the settling again, and is noted on the route', async () => {
+  const id = await recording();
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-13T01:00:00Z') });
+  try {
+    settleAt({ latitude: 13.7, longitude: 100.5, hdop: 1 });
+    mock.timers.tick(1000);
+    useMissionStore.getState().notePathPause();
+    mock.timers.tick(5000);
+    useMissionStore.getState().notePathPause();
+    mock.timers.tick(1000);
+    emit('gps_update', { latitude: 13.701, longitude: 100.5, hdop: 1 });
+    assert.equal(useMissionStore.getState().gpsSettling, true, 'the first fix after a pause is settling again');
+    assert.equal(useMissionStore.getState().pathCoords.length, 1);
+    for (let i = 1; i < SETTLE_FIXES; i++) {
+      mock.timers.tick(1000);
+      emit('gps_update', { latitude: 13.701, longitude: 100.5, hdop: 1 });
+    }
+    const s = useMissionStore.getState();
+    assert.equal(s.pathCoords.length, 2);
+    assert.equal(s.pathPauses.length, 2);
+    assert.ok(s.pathPauses[0] > s.pathTimes[0] && s.pathPauses[1] < s.pathTimes[1],
+      'the pause lies between the two points, so the line is not joined across it');
+    await flush();
+    const db = await getDb();
+    assert.equal((await db.select('SELECT id FROM gps_logs WHERE mission_id = $1', [id])).length, 2);
   } finally {
     mock.timers.reset();
     useMissionStore.getState().stopMission();

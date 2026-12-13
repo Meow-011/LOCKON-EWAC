@@ -39,7 +39,7 @@ export type ArchiveOutcome =
 export async function archiveCurrentSurvey(): Promise<ArchiveOutcome> {
   // Positions from every sighting, not the last throttled live estimate.
   await settleEstimates();
-  const { accessPoints, highRiskCount, pathCoords } = useMissionStore.getState();
+  const { accessPoints, highRiskCount, pathCoords, pathTimes, pathPauses } = useMissionStore.getState();
   const { addReport, reports } = (await import('../stores/reportStore')).useReportStore.getState();
 
   // See archivedAccessPoint: the peak reading, without the store's bookkeeping.
@@ -93,6 +93,15 @@ export async function archiveCurrentSurvey(): Promise<ArchiveOutcome> {
       missionId: missionId(),
       accessPoints: aps,
       pathCoords,
+      /*
+        When each point was recorded, and when the survey was paused: the maps
+        break the line there rather than join it across ground nobody recorded
+        (src/lib/track.ts). Carried here as well as in `gps_logs` so an archive
+        taken to another computer still knows. An archive without them -- every
+        one written before this -- is drawn whole, as it always was.
+      */
+      ...(pathTimes.length === pathCoords.length && pathCoords.length > 0 ? { pathTimes } : {}),
+      ...(pathPauses.length > 0 ? { pathPauses } : {}),
       /*
         Survey coverage, frozen into the archive.
 

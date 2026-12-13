@@ -60,7 +60,10 @@ export function useKeyboardShortcuts() {
           useEngineStore.getState().setScanning(false);
           // As the PAUSE button does: the report explains the stretch.
           const paused = useMissionStore.getState().activeMission;
-          if (paused) recordMissionEvent(paused.id, 'PAUSED', 'Paused by the operator (Ctrl+S).').catch(console.error);
+          if (paused) {
+            recordMissionEvent(paused.id, 'PAUSED', 'Paused by the operator (Ctrl+S).').catch(console.error);
+            useMissionStore.getState().notePathPause();
+          }
         } else {
           // Start scan — create mission if needed
           const { activeMission, startMission } = useMissionStore.getState();
@@ -77,6 +80,7 @@ export function useKeyboardShortcuts() {
             }).catch(console.error);
             useEngineStore.getState().setScanning(true);
             recordMissionEvent(activeMission.id, 'RESUMED', 'Resumed by the operator (Ctrl+S).').catch(console.error);
+            useMissionStore.getState().notePathPause();
           } else {
             // Create new mission
             const missionName = `WARDESK-${new Date().toISOString().split('T')[0]}`;

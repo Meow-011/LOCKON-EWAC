@@ -32,6 +32,7 @@ import {
   addHeatmapLayer,
   addTerrain,
   addTrackLayers,
+  setTrackData,
   applyApFocus,
   FOCUS_FADE,
   isBssid,
@@ -42,12 +43,14 @@ import {
   MIRROR_MARK_PAINT,
 } from '../../lib/map/surveyLayers';
 import { groupFocusState, groupFocusStyle, groupUnresolved, unresolvedGroupElement } from '../../lib/map/unresolvedGroups';
-import { getApReadings } from '../../lib/wardrivingDB';
+import { getApReadings, getMissionPauses } from '../../lib/wardrivingDB';
+import { readMissionTrack } from '../../lib/report/surveyTracks';
+import { drawTrack, GAP_THRESHOLD_SECONDS, type TimedTrack } from '../../lib/track';
 import { useEscapeToClose } from '../common/useEscapeToClose';
 import { trackArrows, trackEndElement, trackEnds, vehicleElement } from '../../lib/map/trackDecor';
 import type { ReplayFrame } from '../../lib/report/replay';
 import { ReplayPanel } from './ReplayPanel';
-import { formatDistance, routeLengthM } from '../../lib/missionDebrief';
+import { formatDistance } from '../../lib/missionDebrief';
 import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap, type BasemapFallback } from '../../lib/map/basemapFallback';
 import { apPopupFacts, apPopupHtml, mirrorPopupHtml } from '../../lib/map/popups';
 import { useEngineStore } from '../../stores/engineStore';
@@ -60,6 +63,21 @@ import { criteriaTargetOfAp, type CriteriaTarget } from '../../lib/criteria';
 
 /** A route shorter than this is a survey taken standing still. */
 const STATIONARY_ROUTE_M = 50;
+
+/**
+ * The route an archive draws, without its database: its own path, with the
+ * times and pauses written into it where it has them (every archive taken
+ * after src/lib/track.ts). An archive without them is one segment, as before.
+ */
+function archivedTrack(report: IntelReport): TimedTrack {
+  const raw = report.rawData ?? {};
+  const coords: [number, number][] = Array.isArray(raw.pathCoords)
+    ? raw.pathCoords.filter((c: any) => Array.isArray(c))
+    : [];
+  const times = Array.isArray(raw.pathTimes) && raw.pathTimes.length === coords.length ? raw.pathTimes : null;
+  const pauses = Array.isArray(raw.pathPauses) ? raw.pathPauses : [];
+  return { coords, times, pauses };
+}
 
 /**
  * What the focus chip says about the readings of the focused access point.
@@ -130,6 +148,34 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
   const [criteria, setCriteria] = useState<CriteriaTarget | null>(null);
   /** The route's length as drawn, for the unlocated note. */
   const [routeM, setRouteM] = useState(0);
+  /** The stretches with no position recorded, for the key. */
+  const [bridges, setBridges] = useState({ count: 0, metres: 0 });
+  /**
+   * The mission's own timed track from `gps_logs`, when this computer holds it:
+   * that is what tells a dropout or a pause from route for an archive written
+   * before its path carried times. Null until read, or when it is not here.
+   */
+  const [timedTrack, setTimedTrack] = useState<{ reportId: string; track: TimedTrack } | null>(null);
+  useEffect(() => {
+    const missionId = missionIdOf(report);
+    if (!missionId) { setTimedTrack(null); return; }
+    let live = true;
+    (async () => {
+      try {
+        const fixes = await readMissionTrack(missionId);
+        if (!live || fixes.length < 2) return;
+        const pauses = await getMissionPauses(missionId).catch(() => [] as number[]);
+        if (!live) return;
+        setTimedTrack({
+          reportId: report.id,
+          track: { coords: fixes.map(f => [f.lon, f.lat] as [number, number]), times: fixes.map(f => f.t), pauses },
+        });
+      } catch {
+        // Not here (imported, or deleted since): the archive's own path is drawn.
+      }
+    })();
+    return () => { live = false; };
+  }, [report]);
   /** DOM markers: the unlocated groups and the two ends of the route. */
   const markersRef = useRef<maplibregl.Marker[]>([]);
   /** Each unlocated circle and its members, for the replay's running count. */
@@ -598,21 +644,17 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
     setAmbiguousOnMap(overlay.mirrorsDrawn);
     setRingCaveat(uncertaintyCaveat(overlay));
 
-    const pathSource = map.getSource('gps-path') as maplibregl.GeoJSONSource;
-    if (pathSource) {
-      const coords = report.rawData?.pathCoords || [];
-      if (coords.length > 0) {
-        coords.forEach((c: any) => bounds.extend(c));
-      }
-      pathSource.setData({
-        type: 'Feature',
-        properties: {},
-        geometry: {
-          type: 'LineString',
-          coordinates: coords
-        }
-      });
-    }
+    /*
+      The route, broken where nothing was recorded and steadied where the
+      receiver crawled (src/lib/track.ts). The mission's timed track when this
+      computer has it, the archive's own path otherwise.
+    */
+    const track = timedTrack && timedTrack.reportId === report.id ? timedTrack.track : archivedTrack(report);
+    const route = track.coords;
+    const drawn = drawTrack(track);
+    route.forEach(c => bounds.extend(c as [number, number]));
+    setTrackData(map, drawn);
+    setBridges({ count: drawn.bridges.length, metres: drawn.bridgeM });
 
     // The DOM markers: counted groups for the unlocated, and the route's ends.
     for (const m of markersRef.current) m.remove();
@@ -635,7 +677,6 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
     const moving = groups.reduce((s, g) => s + g.moving, 0);
     setUnresolvedOnMap({ unresolved, moving, of: plotted.length + unresolved });
 
-    const route = report.rawData?.pathCoords || [];
     const ends = trackEnds(route);
     if (ends) {
       const put = (kind: 'start' | 'end' | 'both', at: readonly [number, number]) => markersRef.current.push(
@@ -644,8 +685,8 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
       if (ends.sameSpot) put('both', ends.start);
       else { put('end', ends.end); put('start', ends.start); }
     }
-    (map.getSource('gps-path-arrows') as maplibregl.GeoJSONSource | undefined)?.setData(trackArrows(route) as any);
-    setRouteM(routeLengthM(route.filter((c: any) => Array.isArray(c))));
+    (map.getSource('gps-path-arrows') as maplibregl.GeoJSONSource | undefined)?.setData(trackArrows(drawn.segments) as any);
+    setRouteM(drawn.routeM);
 
     /*
       Zoom 17 at most. A survey whose marks all sit within a few metres -- a
@@ -844,9 +885,9 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
   // `layersEpoch` is the dependency that makes the data survive a style rebuild.
   useEffect(() => {
     updateMapData();
-    // updateMapData closes over `report` and `mapFilter`, both listed here.
+    // updateMapData closes over `report`, `mapFilter` and `timedTrack`, all listed here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [report, mapFilter, layersEpoch]);
+  }, [report, mapFilter, layersEpoch, timedTrack]);
 
   // Handle Target Selection FlyTo
   useEffect(() => {
@@ -1017,7 +1058,11 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
                 <p>Clicking a marker, or a row in the table, selects it: the others fade, its radius is drawn, and small white points show where it was heard from, larger where the signal was stronger. Esc, the X or a click on empty map shows everything again.</p>
                 {ambiguousOnMap > 0 && <p>Two positions: the route past those radios was straight, so which side they are on cannot be determined. Selecting one draws the alternative as a hollow copy of its mark, the same shape and colour, on a dashed line: the same network, not another one. One turn in a re-drive resolves it.</p>}
                 {unresolved > 0 && <p>No position: the receiver did not move far enough past them for any estimator to run. They are listed in the table and the report; driving or walking past them places them.</p>}
-                <p>The green S is where the route started and E where it ended; the arrows on the line point the way it went.</p>
+                <p>The green S is where the route started and E where it ended; the arrows on the line point the way it went. At crawling speed the line is steadied for drawing, so the fix wandering is not drawn as a zig-zag; the recorded track is unchanged.</p>
+                <p data-testid="bridge-note">
+                  A thin dashed grey line means no position was recorded between its ends: a GPS dropout of over {GAP_THRESHOLD_SECONDS} s, or a pause. Nobody was seen to travel along it, so it has no arrows and is not counted in the route's length.
+                  {bridges.count > 0 && ` This route has ${bridges.count} such ${bridges.count === 1 ? 'stretch' : 'stretches'}, spanning ${formatDistance(bridges.metres)}.`}
+                </p>
                 <div className="pt-1.5 border-t border-space-500/30">
                   <p className="mb-1">Each access point is one mark. Its shape is the kind of its worst finding, its colour that finding's severity, as in the findings table:</p>
                   <MarkKey />

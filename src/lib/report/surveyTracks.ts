@@ -95,7 +95,7 @@ export async function readMissionTrack(missionId: string): Promise<TimedFix[]> {
   const rows = await db.select<{ latitude: number; longitude: number; timestamp: string }[]>(
     `SELECT latitude, longitude, timestamp FROM gps_logs
      WHERE mission_id = $1 AND latitude IS NOT NULL AND longitude IS NOT NULL
-     ORDER BY timestamp ASC`,
+     ORDER BY timestamp ASC, id ASC`,
     [missionId],
   );
   const out: TimedFix[] = [];

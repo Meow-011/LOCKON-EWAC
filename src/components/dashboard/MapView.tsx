@@ -4,7 +4,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import { MAP_DEFAULT_CENTER, MAP_DEFAULT_ZOOM, MAP_STYLES } from '../../lib/constants';
 import {
   addApLayers, addApSource, addFocusLayers, addHeatmapLayer, addTerrain, addTrackLayers,
-  applyApFocus, FOCUS_FADE, isBssid, setFocusReadings, type FocusReading,
+  BRIDGE_DASH, BRIDGE_HEX, setTrackData, applyApFocus, FOCUS_FADE, isBssid, setFocusReadings, type FocusReading,
   isMarkerClick, mirrorMarkLayout, MIRROR_MARK_PAINT,
 } from '../../lib/map/surveyLayers';
 import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap } from '../../lib/map/basemapFallback';
@@ -20,6 +20,7 @@ import { FeatureLedger } from '../../lib/map/featureDiff';
 import { spreadOffsets, spreadRadius } from '../../lib/map/spread';
 import { groupFocusState, groupFocusStyle, groupUnresolved, SPREAD_DOT_CLASSES, unresolvedGroupElement, type UnresolvedGroup } from '../../lib/map/unresolvedGroups';
 import { mapFilterCounts, passesMapFilter, type MapFilter } from '../../lib/map/mapFilter';
+import { drawTrack } from '../../lib/track';
 import {
   applyFollowZoom, displayHeading, followDoubleClickZoom, sameLonLat, stepVehicleHold,
   VEHICLE_HOLD_START, type LonLat, type VehicleHold,
@@ -97,7 +98,17 @@ const MAP_KEY_ROWS: { swatch: ReactNode; label: string; note: string }[] = [
   {
     swatch: <span className="block w-4 h-0.5 rounded" style={{ background: '#38bdf8' }} />,
     label: 'Track driven',
-    note: 'accepted fixes only, not raw GPS',
+    note: 'accepted fixes only, not raw GPS; steadied for drawing at crawling speed',
+  },
+  {
+    swatch: (
+      <svg viewBox="0 0 16 4" className="w-4 h-1" aria-hidden="true">
+        <line x1="0" y1="2" x2="16" y2="2" stroke={BRIDGE_HEX} strokeWidth="1.5" strokeOpacity="0.7"
+          strokeDasharray={BRIDGE_DASH.map(d => d * 1.5).join(' ')} />
+      </svg>
+    ),
+    label: 'No position recorded',
+    note: 'a GPS dropout or a pause; joins the two ends, not counted as distance',
   },
 ];
 
@@ -384,6 +395,8 @@ export function MapView() {
   
   const accessPoints = useMissionStore(s => s.accessPoints);
   const pathCoords = useMissionStore(s => s.pathCoords);
+  const pathTimes = useMissionStore(s => s.pathTimes);
+  const pathPauses = useMissionStore(s => s.pathPauses);
   const viewingMissionId = useMissionStore(s => s.viewingMissionId);
   const filterCounts = useMemo(() => mapFilterCounts(accessPoints.values()), [accessPoints]);
 
@@ -877,31 +890,22 @@ export function MapView() {
     if (!mapRef.current) return;
     const map = mapRef.current;
 
+    /*
+      Broken where nothing was recorded, and steadied where the rig crawled:
+      src/lib/track.ts. A path with no times (a test, or a store set by hand)
+      is drawn whole, as it always was.
+    */
     const updateSource = () => {
-      const source = map.getSource('gps-path') as maplibregl.GeoJSONSource;
-      if (source && pathCoords.length > 1) {
-        source.setData({
-          type: 'Feature',
-          properties: {},
-          geometry: {
-            type: 'LineString',
-            coordinates: pathCoords
-          }
-        });
-      } else if (source) {
-        source.setData({
-          type: 'Feature',
-          properties: {},
-          geometry: { type: 'LineString', coordinates: [] }
-        });
-      }
+      setTrackData(map, pathCoords.length > 1
+        ? drawTrack({ coords: pathCoords, times: pathTimes.length === pathCoords.length ? pathTimes : null, pauses: pathPauses })
+        : null);
     };
 
     // No `map.once('load', ...)` here: the sources are guaranteed to exist by
     // the time `layersReady` bumps, and one-shot listeners piled up per effect
     // run while the map was unloaded.
     updateSource();
-  }, [pathCoords, layersReady]);
+  }, [pathCoords, pathTimes, pathPauses, layersReady]);
 
   // Handle FitBounds when loading an archive (re-framed after a map rebuild too,
   // so switching to satellite view for a report screenshot keeps the framing)

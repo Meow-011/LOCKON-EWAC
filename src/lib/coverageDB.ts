@@ -24,6 +24,7 @@
  */
 import { getDb } from './database';
 import { parseDbTime, formatLocal, zoneLabel } from './time';
+import { bridgeBetween, GAP_THRESHOLD_SECONDS } from './track';
 
 /**
  * A stored stamp as milliseconds, NaN when unreadable. All of these are
@@ -32,8 +33,12 @@ import { parseDbTime, formatLocal, zoneLabel } from './time';
  */
 const dbMs = (stamp: string | null | undefined) => parseDbTime(stamp)?.getTime() ?? NaN;
 
-/** A gap longer than this in the GPS track is treated as a dropout. */
-export const GAP_THRESHOLD_SECONDS = 30;
+/**
+ * A gap longer than this in the GPS track is treated as a dropout. Defined in
+ * `track.ts`, beside the rule both maps break their line by, and re-exported
+ * here where it has always been read from.
+ */
+export { GAP_THRESHOLD_SECONDS };
 
 export interface CoverageRow {
   mission_id: string;
@@ -159,14 +164,25 @@ function haversine(lat1: number, lon1: number, lat2: number, lon2: number): numb
 export async function computeAndStoreCoverage(missionId: string): Promise<CoverageRow | null> {
   const db = await getDb();
 
-  const track = await db.select<{ latitude: number; longitude: number; timestamp: string }[]>(
-    `SELECT latitude, longitude, timestamp FROM gps_logs
+  const track = await db.select<{ latitude: number; longitude: number; timestamp: string; hdop: number | null }[]>(
+    `SELECT latitude, longitude, timestamp, hdop FROM gps_logs
      WHERE mission_id = $1 AND latitude IS NOT NULL AND longitude IS NOT NULL
-     ORDER BY timestamp ASC`,
+     ORDER BY timestamp ASC, id ASC`,
     [missionId]
   );
+  // Read here as well as below: a PAUSE between two fixes is not travel either,
+  // however short (the maps draw it as a bridge, src/lib/track.ts).
+  const events = await db.select<{ at: string; kind: string }[]>(
+    'SELECT at, kind FROM mission_events WHERE mission_id = $1 ORDER BY at ASC, id ASC', [missionId]);
+  const pauses = events
+    .filter(e => e.kind === 'PAUSED' || e.kind === 'RESUMED')
+    .map(e => dbMs(e.at))
+    .filter(Number.isFinite);
 
   let distance = 0;
+  /** Metres of route recorded on a fix with HDOP over 2, and on any stated HDOP. */
+  let poorFixM = 0;
+  let hdopKnownM = 0;
   let gapCount = 0;
   let maxGap = 0;
   let minLat: number | null = null, maxLat: number | null = null;
@@ -188,7 +204,14 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
       maxGap = Math.max(maxGap, Math.round(dt));
       continue; // do not count distance across a dropout
     }
-    distance += haversine(prev.latitude, prev.longitude, p.latitude, p.longitude);
+    if (bridgeBetween(dbMs(prev.timestamp), dbMs(p.timestamp), pauses) === 'pause') continue;
+    const leg = haversine(prev.latitude, prev.longitude, p.latitude, p.longitude);
+    distance += leg;
+    // A leg is as good as the fix that ended it.
+    if (typeof p.hdop === 'number' && p.hdop > 0) {
+      hdopKnownM += leg;
+      if (p.hdop > 2) poorFixM += leg;
+    }
   }
 
   // Duration from the mission record, falling back to the track's own span.
@@ -242,8 +265,6 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
       [missionId]
     );
     const records = times.map(r => dbMs(r.t)).filter(Number.isFinite).sort((a, b) => a - b);
-    const events = await db.select<{ at: string; kind: string }[]>(
-      'SELECT at, kind FROM mission_events WHERE mission_id = $1 ORDER BY at ASC, id ASC', [missionId]);
     spans = unrecordedSpans(startMs, endMs, records, events);
     unrecorded = spans.reduce((sum, sp) => sum + sp.seconds, 0);
     recorded = Math.max(0, duration - unrecorded);
@@ -292,6 +313,14 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
     notes.push(`${formatSpan(unrecorded)} of the ${formatSpan(duration)} mission (${Math.round((100 * unrecorded) / duration)}%) recorded neither a fix nor a reading.`);
   }
   if (!quality[0]?.avg_hdop) notes.push('No HDOP was recorded, so positional precision cannot be stated.');
+  /*
+    How much of the route itself was drawn on a poor fix (migration 026: the
+    route's own rows carry HDOP now). Said only when some of it was, and only
+    of the stretch whose HDOP is known.
+  */
+  if (poorFixM > 0 && hdopKnownM > 0) {
+    notes.push(`${Math.round((100 * poorFixM) / hdopKnownM)}% of the route (${Math.round(poorFixM)} m of ${Math.round(hdopKnownM)} m with a stated HDOP) was recorded on a fix with HDOP over 2, where a position can be off by 10 m or more.`);
+  }
   if (mission[0]?.end_reason === 'INTERRUPTED') {
     notes.push('This mission was never ended with END MISSION (the app was closed or restarted mid-survey). Its end, and so its duration, is taken from the last recorded observation.');
   }

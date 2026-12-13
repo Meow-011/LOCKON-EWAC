@@ -5,6 +5,7 @@ import { resolveDevices } from './devices';
 import { isHighRiskAp } from './apRisk';
 import { estimateFields } from './estimateFields';
 import { coordinatePair } from './numbers';
+import { parseDbTime } from './time';
 
 /**
  * Create a mission.
@@ -64,17 +65,26 @@ export const speedKmhSql = (alias: string, simulated = `${alias}.is_simulated`) 
 /**
  * Record a fix on the route. `speedKmh` is km/h, as the engine sends it in
  * `speed_kmh`; the old `speed` column is no longer written (migration 024).
+ * `quality` is the fix's HDOP and satellite count (migration 026), so how good
+ * the route was can be judged after the survey.
  */
-export async function logGps(missionId: string, lat: number, lon: number, heading: number | null, speedKmh: number | null): Promise<void> {
+export async function logGps(
+  missionId: string, lat: number, lon: number, heading: number | null, speedKmh: number | null,
+  quality: { hdop?: number | null; satellites?: number | null } = {},
+): Promise<void> {
   const db = await getDb();
   // `heading || 0` and `speed || 0` recorded an unknown heading and speed as
   // "stationary, facing due north" — a measurement, not a gap. Both columns are
   // nullable (migration 003), so absence can be stored as absence. A receiver
   // that reports no course over ground is common at low speed, and coverage
   // reporting reads these rows back.
+  //
+  // HDOP 0 is the "no figure" `gps/reader.py` documents, not a perfect fix.
+  const hdop = finite(quality.hdop);
   await db.execute(
-    'INSERT INTO gps_logs (mission_id, latitude, longitude, heading, speed_kmh) VALUES ($1, $2, $3, $4, $5)',
-    [missionId, lat, lon, finite(heading), finite(speedKmh)]
+    'INSERT INTO gps_logs (mission_id, latitude, longitude, heading, speed_kmh, hdop, satellites) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+    [missionId, lat, lon, finite(heading), finite(speedKmh),
+     hdop !== null && hdop > 0 ? hdop : null, finite(quality.satellites)]
   );
 }
 
@@ -527,6 +537,10 @@ export async function deleteMission(missionId: string): Promise<void> {
 export interface MissionData {
   aps: AccessPoint[];
   gpsPath: [number, number][];
+  /** Each fix's time, ms, parallel to `gpsPath`; null where unreadable. */
+  gpsTimes?: (number | null)[];
+  /** PAUSED and RESUMED, ms. */
+  pauses?: number[];
 }
 
 export async function getMissionData(missionId: string, locationMethod: 'bayesian_grid' | 'trilateration' | 'weighted_centroid' | 'peak_rssi' = 'bayesian_grid'): Promise<MissionData> {
@@ -687,16 +701,32 @@ export async function getMissionData(missionId: string, locationMethod: 'bayesia
     }
   }
 
-  // Get the GPS path (ordered by time)
-  const gpsRows = await db.select<{latitude: number, longitude: number}[]>(`
-    SELECT latitude, longitude FROM gps_logs 
-    WHERE mission_id = $1 
-    ORDER BY timestamp ASC
+  // Get the GPS path (ordered by time), with each fix's time so the replayed
+  // map breaks its line where the receiver recorded nothing (src/lib/track.ts).
+  const gpsRows = await db.select<{latitude: number, longitude: number, timestamp: string}[]>(`
+    SELECT latitude, longitude, timestamp FROM gps_logs
+    WHERE mission_id = $1
+    ORDER BY timestamp ASC, id ASC
   `, [missionId]);
 
   const gpsPath = gpsRows.map((r: any) => [r.longitude, r.latitude] as [number, number]);
+  const gpsTimes = gpsRows.map(r => parseDbTime(r.timestamp)?.getTime() ?? null);
+  const pauses = await getMissionPauses(missionId);
 
-  return { aps, gpsPath };
+  return { aps, gpsPath, gpsTimes, pauses };
+}
+
+/**
+ * When the operator paused or resumed a mission, in ms, for breaking its route
+ * (`src/lib/track.ts`). A pause between two fixes is a bridge however short.
+ */
+export async function getMissionPauses(missionId: string): Promise<number[]> {
+  const db = await getDb();
+  const rows = await db.select<{ at: string }[]>(
+    "SELECT at FROM mission_events WHERE mission_id = $1 AND kind IN ('PAUSED', 'RESUMED') ORDER BY at ASC, id ASC",
+    [missionId]
+  );
+  return rows.map(r => parseDbTime(r.at)?.getTime()).filter((t): t is number => typeof t === 'number' && Number.isFinite(t));
 }
 
 /** One place an access point was heard from during a mission, and how strongly. */
