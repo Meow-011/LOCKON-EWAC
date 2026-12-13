@@ -66,7 +66,7 @@ LOCKON-EWAC/
 │   │   ├── intrusion/            # LAN audit page: HostList, drawer/, PassiveSigintView, TlsCertificatePanel
 │   │   ├── reports/              # Archive list and table, ReportMap, ExportMenu, PdfPreviewModal
 │   │   ├── settings/             # The Settings cards, one file each
-│   │   └── common/               # ConfirmModal, Dialog, ErrorBoundary, MarkKey, CriteriaPanel (shared UI components)
+│   │   └── common/               # ConfirmModal, Dialog, ErrorBoundary, MarkKey, CriteriaPanel, CriteriaDiagrams, MapChip, UncertaintyRingControl (shared UI components)
 │   ├── hooks/                    # useKeyboardShortcuts
 │   ├── pages/                    # Dashboard, LAN Audit (IntrusionPage), Reports, Settings
 │   ├── stores/                   # Zustand state (7 stores; 4 use persist middleware)
@@ -202,7 +202,7 @@ LOCKON-EWAC/
 ├── tests/                        # 27 frontend suites (829 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 32 files, 427 tests: vitest + jsdom against real components
+│   └── components/               # 32 files, 454 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

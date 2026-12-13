@@ -27,8 +27,9 @@
  * This owns the sources and layers that are genuinely the same question: the
  * track, the access-point dots, the heatmap and the terrain. It does not own the
  * uncertainty overlay, which is the one place the two maps legitimately differ --
- * the live map has every ring on screen at once and leaves the widest out, while
- * the report has an OFF / HOVER / ALL control and can afford a fill. Nor does it
+ * both carry the same OFF / HOVER / ALL control, but the live map leaves radii
+ * over `RING_LIMIT_M` out and draws an outline only, while the report draws every
+ * radius and can afford a fill. Nor does it
  * own interaction: filters, auto-follow, the vehicle, fitBounds and the popups
  * belong to whichever map has them. The one exception is what focus on a single
  * access point does to the dots and the readings layer, below, because the two

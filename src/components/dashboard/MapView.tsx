@@ -9,7 +9,7 @@ import {
 } from '../../lib/map/surveyLayers';
 import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap } from '../../lib/map/basemapFallback';
 import { apPopupFacts, apPopupHtml, mirrorPopupHtml } from '../../lib/map/popups';
-import { RING_LIMIT_M, uncertaintyCaveat, uncertaintyFeatures, type UncertaintyFeatures } from '../../lib/mapUncertainty';
+import { RING_LIMIT_M, ringNoteOf, uncertaintyCaveat, uncertaintyFeatures, type UncertaintyFeatures } from '../../lib/mapUncertainty';
 import { apMirror, isMirrorAmbiguous } from '../../lib/position';
 import { coordinatePair, finiteNumber } from '../../lib/numbers';
 import { apMark, isHighRiskSeverity, MARK_NEUTRAL_HEX, type ApMark } from '../../lib/apMarks';
@@ -23,6 +23,7 @@ import { mapFilterCounts, passesMapFilter, type MapFilter } from '../../lib/map/
 import { RouteAdvice } from './RouteAdvice';
 import { MarkKey, MarkSwatch } from '../common/MarkKey';
 import { CriteriaPanel } from '../common/CriteriaPanel';
+import { ringsDrawn, UncertaintyRingControl, type RingMode } from '../common/UncertaintyRingControl';
 import type { CriteriaTarget } from '../../lib/criteria';
 
 // Jitter removed as per user request to show exact real locations
@@ -131,15 +132,17 @@ function MapKeyPanel({ onClose }: { onClose: () => void }) {
         ))}
       </div>
       {/*
-          The undrawn radii are stated here as well as in the caveat line, because a
+          The undrawn radii are stated here as well as where they apply, because a
           reader counting rings has to know that some are missing by design rather
           than by failure.
       */}
       <div className="px-3 pb-2 pt-1 border-t border-space-500/20">
         <p className="text-[9px] font-mono text-gray-600 leading-snug">
-          Radii wider than {RING_LIMIT_M} m are left undrawn &mdash; at survey density they
-          overlap into one unreadable mass. Every radius is in the exported report, and
-          the number omitted is stated bottom-left.
+          UNCERTAINTY RING draws the radius of the access point under the cursor or in
+          focus; ALL draws every one. Radii wider than {RING_LIMIT_M} m are left undrawn
+          &mdash; at survey density they overlap into one unreadable mass. The focus chip
+          and the popup say when an access point&rsquo;s own radius is one of them, and
+          ALL states how many under its buttons. Every radius is in the exported report.
         </p>
       </div>
     </div>
@@ -294,8 +297,19 @@ export function MapView() {
     the map unreadable (see `RING_LIMIT_M`), and some positions carry no radius at
     all. Both are absences, and an absence on a map reads as a clean result unless
     something says otherwise.
+
+    It was a line along the bottom of the map, always. It is now said where it
+    applies: under UNCERTAINTY RING while ALL is drawing every ring, and for one
+    access point in the focus chip and its popup (`ringNoteOf`).
   */
   const [uncertaintyNote, setUncertaintyNote] = useState<string | null>(null);
+  /*
+    Which uncertainty rings are drawn: the hovered or focused access point's by
+    default, as on the report's map. Every ring at once was forty-six dashed
+    circles over a parked survey. Kept for this view's session, like the KEY.
+  */
+  const [ringMode, setRingMode] = useState<RingMode>('HOVER');
+  const [hoveredBssid, setHoveredBssid] = useState<string | null>(null);
 
   /*
     The key, collapsed by default.
@@ -612,6 +626,8 @@ export function MapView() {
       if (!e.features || e.features.length === 0 || !popupRef.current) return;
       
       const props = e.features[0].properties;
+      // Drives the uncertainty ring in HOVER mode.
+      setHoveredBssid(typeof props?.bssid === 'string' ? props.bssid : null);
       const coords = e.features[0].geometry.coordinates.slice();
 
       // If multiple points overlap, it's fine, we show the top one
@@ -619,12 +635,14 @@ export function MapView() {
         coords[0] += e.lngLat.lng > coords[0] ? 360 : -360;
       }
 
-      popupRef.current.setLngLat(coords as [number, number]).setHTML(apPopupHtml(props)).addTo(map);
+      // With this map's ring limit, so a radius too wide to draw says so.
+      popupRef.current.setLngLat(coords as [number, number]).setHTML(apPopupHtml({ ...props, ringLimitM: RING_LIMIT_M })).addTo(map);
     };
 
     const handleMouseLeave = () => {
       map.getCanvas().style.cursor = '';
       if (popupRef.current) popupRef.current.remove();
+      setHoveredBssid(null);
     };
 
     /*
@@ -996,16 +1014,14 @@ export function MapView() {
     from are points. Paint, filters and one small source: the access-point source
     is not rebuilt, which at 10,000 radios is the difference between a click and
     a pause. Leaving the selection -- Esc, the drawer's Close, the chip's X, a
-    click on empty map -- sets every one of them back.
+    click on empty map -- sets every one of them back. The ring is the effect
+    below, which the UNCERTAINTY RING control drives as well.
   */
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     applyApFocus(map, selectedBssid, !!enableHeatmap);
     const kind = (k: string) => ['==', ['get', 'kind'], k];
-    if (map.getLayer('ap-uncertainty-ring')) {
-      map.setFilter('ap-uncertainty-ring', (selectedBssid ? ['all', kind('ring'), isBssid(selectedBssid)] : kind('ring')) as any);
-    }
     for (const [id, k] of [['ap-uncertainty-link', 'link'], ['ap-uncertainty-mirror', 'mirror']] as const) {
       if (!map.getLayer(id)) continue;
       map.setFilter(id, (selectedBssid ? ['all', kind(k), isBssid(selectedBssid)] : kind(k)) as any);
@@ -1015,6 +1031,24 @@ export function MapView() {
     if (prevSelectedRef.current && !selectedBssid) popupRef.current?.remove();
     prevSelectedRef.current = selectedBssid;
   }, [selectedBssid, layersReady, enableHeatmap]);
+
+  /*
+    The rings UNCERTAINTY RING asks for: the focused or hovered access point's,
+    every one, or none. A layer filter, so a hover rebuilds no geometry. The
+    rings over `RING_LIMIT_M` are not in the source at all.
+  */
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.getLayer('ap-uncertainty-ring')) return;
+    const ring = ['==', ['get', 'kind'], 'ring'];
+    const drawn = ringsDrawn(ringMode, selectedBssid, hoveredBssid);
+    map.setLayoutProperty('ap-uncertainty-ring', 'visibility', drawn === 'none' ? 'none' : 'visible');
+    map.setFilter('ap-uncertainty-ring', (
+      drawn === 'all' || drawn === 'none' ? ring
+      // An empty BSSID matches nothing, which is what HOVER means with no hover.
+      : ['all', ring, drawn.bssid ? isBssid(drawn.bssid) : ['==', ['get', 'bssid'], '__none__']]
+    ) as any);
+  }, [ringMode, selectedBssid, hoveredBssid, layersReady]);
 
   // Where the selected access point was heard from: the sightings the store
   // keeps for its estimate, redrawn only when they change.
@@ -1055,7 +1089,7 @@ export function MapView() {
         // is how an operator usually arrives at a radio, says the same things.
         popupRef.current
           .setLngLat([target.lon, target.lat])
-          .setHTML(apPopupHtml(apPopupFacts(ap, !!ap.simulated)))
+          .setHTML(apPopupHtml({ ...apPopupFacts(ap, !!ap.simulated), ringLimitM: RING_LIMIT_M }))
           .addTo(mapRef.current);
       }
     }
@@ -1078,9 +1112,6 @@ export function MapView() {
           <span className="text-xs text-tactical text-gray-300 tracking-wider">SURVEY MAP</span>
         </div>
 
-        {/* Whether the route is placing access points well, while it can still be acted on. */}
-        <RouteAdvice />
-
         {/* Fullscreen Toggle */}
         <button 
           onClick={() => toggleDashboardFocus('map')}
@@ -1098,13 +1129,23 @@ export function MapView() {
       {/* Map Container */}
       <div ref={mapContainer} className={`w-full h-full min-h-[300px] transition-opacity duration-700 ${scanning && !gpsLocked ? 'opacity-30 mix-blend-luminosity' : 'opacity-100'}`} />
 
+      {/*
+          The top-left column, under the title: the route advice and the focus
+          chip, stacked so neither can slide under the other.
+      */}
+      <div className="absolute top-9 left-3 z-20 max-w-[60%] flex flex-col items-start gap-1.5 pointer-events-none">
+      {/* Whether the route is placing access points well, while it can still be acted on. */}
+      <RouteAdvice />
+
       {/* What the map is focused on, and the way out of it. */}
       {selectedBssid && (() => {
         const ap = accessPoints.get(selectedBssid);
         const ssid = typeof ap?.ssid === 'string' && ap.ssid.trim() ? ap.ssid : 'hidden network';
         const places = readingsOf(observationsOf(ap)).length;
+        // What its own ring will not show: too wide to draw, or no radius at all.
+        const ringNote = ringNoteOf(ap, RING_LIMIT_M);
         return (
-          <div data-testid="map-focus-chip" className="absolute top-10 left-3 z-20 max-w-[60%] flex items-center gap-2 rounded px-2.5 py-1 bg-space-900/90 border border-neon-400/50 backdrop-blur-sm pointer-events-auto">
+          <div data-testid="map-focus-chip" className="max-w-full flex items-center gap-2 rounded px-2.5 py-1 bg-space-900/90 border border-neon-400/50 backdrop-blur-sm pointer-events-auto">
             <span className="text-[10px] font-tactical tracking-widest text-neon-300 shrink-0">FOCUS</span>
             <span className="min-w-0 truncate text-[10px] font-mono text-gray-200">
               {ssid} <span className="text-gray-500">{selectedBssid}</span>
@@ -1112,6 +1153,9 @@ export function MapView() {
             <span data-testid="map-focus-readings" className="shrink-0 text-[10px] font-mono text-gray-500">
               {places > 0 ? `heard from ${places} place${places === 1 ? '' : 's'}` : 'no readings in memory'}
             </span>
+            {ringNote && (
+              <span data-testid="map-focus-ring" className="shrink-0 text-[10px] font-mono text-amber-400/90">{ringNote}</span>
+            )}
             <button
               type="button"
               onClick={() => useUIStore.getState().setSelectedBssid(null)}
@@ -1124,6 +1168,7 @@ export function MapView() {
           </div>
         );
       })()}
+      </div>
 
       {/* Degraded basemap indicator — the map is the offline grid or the
           installed archive, and the scan is untouched. Never implies the scan
@@ -1159,31 +1204,6 @@ export function MapView() {
             >
               RETRY
             </button>
-          </div>
-        </div>
-      )}
-
-      {/*
-          What the overlay is not showing.
-
-          Rendered only when there is something to qualify. A permanent line that
-          usually reads "0 omitted" is a line the operator stops seeing, and the
-          whole point of it is to be read on the one survey where it matters.
-
-          Bottom-left but above the scale bar. MapLibre's ScaleControl is added
-          to `bottom-left` and that container puts it at `bottom: 10px; left:
-          10px` with a width up to 200px, so at `bottom-2` this sat directly on
-          top of it -- amber text over a white scale bar. `bottom-12` clears it,
-          and the block grows upward as the text wraps.
-
-          `pointer-events-none` so it never intercepts a drag on the map.
-      */}
-      {uncertaintyNote && (
-        <div className="absolute bottom-12 left-2 z-20 pointer-events-none max-w-[60%]">
-          <div className="px-2 py-1 rounded bg-space-950/80 border border-space-500/40 backdrop-blur-sm">
-            <div className="text-[9px] font-mono text-amber-400/90 leading-snug">
-              Uncertainty not fully drawn: {uncertaintyNote}
-            </div>
           </div>
         </div>
       )}
@@ -1269,6 +1289,9 @@ export function MapView() {
           >
             CRITERIA
           </button>
+
+        {/* Which rings are drawn; under it, in ALL, what ALL leaves out. */}
+        <UncertaintyRingControl mode={ringMode} onChange={setRingMode} caveat={uncertaintyNote} />
 
         {/* Geospatial Map Filters */}
         <div className="flex flex-col items-end gap-1.5 pointer-events-auto">

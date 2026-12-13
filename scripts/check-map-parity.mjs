@@ -54,9 +54,10 @@ const REPORT = 'src/components/reports/ReportMap.tsx';
 
   An entry here is a claim that the two maps are answering different questions,
   not that nobody has got round to it. `ap-uncertainty-*` is the clearest case:
-  the live map has every ring on screen at once and leaves the widest out, while
-  the report has an OFF / HOVER / ALL control and draws a fill — both reasonable,
-  and `uncertaintyFeatures` already builds the geometry for both.
+  both maps carry the same OFF / HOVER / ALL control, but the live map, read at
+  survey density while driving, leaves the widest radii out and draws an outline
+  only, while the report draws every radius with a fill — both reasonable, and
+  `uncertaintyFeatures` already builds the geometry for both.
 */
 const ALLOWED = {
   'ap-uncertainty-ring': 'live-only: outline, no fill, limited by RING_LIMIT_M',
