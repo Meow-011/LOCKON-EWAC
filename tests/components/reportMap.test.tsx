@@ -17,10 +17,12 @@
  * which filter. That is what this covers.
  */
 import { describe, expect, test, beforeEach, afterEach, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { ReportMap } from '../../src/components/reports/ReportMap';
+import { ArchiveDataViews } from '../../src/components/reports/ArchiveDataViews';
 import { instances, markers, popups, resetMapStub } from './stubs/maplibre-gl';
+import { whenSql } from './stubs/plugin-sql';
 
 const AP = (over: Record<string, unknown> = {}) => ({
   bssid: 'AA:BB:CC:DD:EE:01',
@@ -447,5 +449,194 @@ describe('UNCERTAINTY RING on the report map', () => {
     // 400 m is drawn here: no limit, so nothing is "too wide".
     expect(screen.getByTestId('ring-caveat').textContent).toBe('Not drawn: 1 with no stated radius');
     expect(screen.getByTestId('ring-control').contains(screen.getByTestId('ring-caveat'))).toBe(true);
+  });
+});
+
+/*
+  The survey map stays where you put it.
+
+  Every click on a dot threw the view back to the whole survey. A click
+  changes paint, MapLibre fires `styledata` after any paint, filter or layout
+  change, `styledata` bumped `layersEpoch`, and the data effect that re-runs on
+  it called `fitBounds` every time. The stub fires `styledata` only when told,
+  so each test here tells it, as MapLibre would.
+*/
+describe('the map stays where you put it', () => {
+  const B = 'AA:BB:CC:DD:EE:02';
+  const two = () => [AP(), AP({ bssid: B, encryption: 'OPEN', latitude: 13.7583 })];
+  const styleChanged = (map: any) => act(() => { map.emit('styledata'); });
+  const clickDot = (map: any, bssid: string) => {
+    const feature = apFeatures(map).find((f: any) => f.properties.bssid === bssid);
+    const originalEvent = {};
+    act(() => {
+      map.emit('click:aps-low-risk', { features: [feature], originalEvent });
+      map.emit('click', { originalEvent });
+    });
+    styleChanged(map);
+  };
+
+  test('it frames the archive once when it opens', () => {
+    const map = mount(two());
+    expect(map.record.fitted).toHaveLength(1);
+    // The second registration MapLibre makes (`styledata`, then `load`) frames nothing more.
+    styleChanged(map);
+    expect(map.record.fitted).toHaveLength(1);
+  });
+
+  test('clicking dots, one after another, never moves the camera', () => {
+    const map = mount(two());
+    clickDot(map, 'AA:BB:CC:DD:EE:01');
+    clickDot(map, B);
+    act(() => { map.emit('click', { originalEvent: {} }); });
+    styleChanged(map);
+    expect(map.record.fitted).toHaveLength(1);
+    expect(map.record.flown).toHaveLength(0);
+    expect(map.record.eased).toHaveLength(0);
+  });
+
+  test('hovering, the ring control and the filter do not move it either', () => {
+    const map = mount(two());
+    const feature = apFeatures(map)[0];
+    act(() => { map.emit('mouseenter:aps-low-risk', { features: [feature], lngLat: { lng: 100.5018, lat: 13.7563 } }); });
+    styleChanged(map);
+    act(() => { map.emit('mouseleave:aps-low-risk'); });
+    styleChanged(map);
+    fireEvent.click(screen.getByTestId('ring-mode-ALL'));
+    styleChanged(map);
+    // A filter narrows what is drawn; the frame is the archive's, whatever it shows.
+    act(() => { screen.getByRole('button', { name: 'OPEN' }).click(); });
+    styleChanged(map);
+    expect(apFeatures(map)).toHaveLength(1);
+    expect(map.record.fitted).toHaveLength(1);
+  });
+
+  test('a re-render with an equal archive, a new object, does not reframe', () => {
+    const { rerender } = render(<ReportMap report={report(two())} focusBssid={null} />);
+    const map = instances[0];
+    act(() => { map.emit('load'); });
+    rerender(<ReportMap report={report(two())} focusBssid={null} />);
+    styleChanged(map);
+    expect(map.record.fitted).toHaveLength(1);
+  });
+
+  test('another archive is framed, once', () => {
+    const { rerender } = render(<ReportMap report={report(two())} focusBssid={null} />);
+    const map = instances[0];
+    act(() => { map.emit('load'); });
+    clickDot(map, B);
+    const other = { ...report([AP({ latitude: 14.1, longitude: 100.9 })]), id: 'WIFI-2' };
+    rerender(<ReportMap report={other} focusBssid={null} />);
+    expect(map.record.fitted).toHaveLength(2);
+    styleChanged(map);
+    rerender(<ReportMap report={{ ...other }} focusBssid={null} />);
+    expect(map.record.fitted).toHaveLength(2);
+  });
+
+  test('a row from the table is flown to once, and a style change does not fly back to it', () => {
+    const map = mount(two(), B);
+    expect(map.record.fitted).toHaveLength(1);
+    expect(map.record.flown).toHaveLength(1);
+    expect(map.record.flown[0].center).toEqual([100.5018, 13.7583]);
+    const feature = apFeatures(map)[0];
+    act(() => { map.emit('mouseenter:aps-low-risk', { features: [feature], lngLat: { lng: 100.5018, lat: 13.7563 } }); });
+    styleChanged(map);
+    expect(map.record.flown).toHaveLength(1);
+    expect(map.record.fitted).toHaveLength(1);
+  });
+
+  /*
+    The mission's timed track is read from the database after the archive's
+    own path is drawn. Arriving before the operator has touched the map, it
+    may widen the frame; after a drag, a zoom or a click it may not.
+  */
+  describe('the timed track, arriving late', () => {
+    const withMission = () => ({ ...report(two()), rawData: { ...report(two()).rawData, missionId: 'M-1' } });
+    const script = () => {
+      whenSql({ match: 'journal_mode', rows: [{ journal_mode: 'wal' }] });
+      whenSql({ match: 'PRAGMA', rows: [] });
+      // Further than the archive's path: the box grows.
+      whenSql({ match: 'FROM gps_logs', rows: [
+        { latitude: 13.7500, longitude: 100.4500, timestamp: '2026-01-01 00:00:00' },
+        { latitude: 13.7502, longitude: 100.4504, timestamp: '2026-01-01 00:00:05' },
+        { latitude: 13.7504, longitude: 100.4508, timestamp: '2026-01-01 00:00:10' },
+      ] });
+      whenSql({ match: 'mission_events', rows: [] });
+    };
+    const trackDrawn = (map: any) =>
+      JSON.stringify(map.record.data.get('gps-path')?.geometry?.coordinates ?? []).includes('100.45');
+
+    test('before the operator touches the map, it widens the frame once', async () => {
+      script();
+      render(<ReportMap report={withMission()} focusBssid={null} />);
+      const map = instances[0];
+      act(() => { map.emit('load'); });
+      await waitFor(() => expect(trackDrawn(map)).toBe(true));
+      expect(map.record.fitted).toHaveLength(2);
+      styleChanged(map);
+      expect(map.record.fitted).toHaveLength(2);
+    });
+
+    test('after a drag, it is drawn and the camera stays', async () => {
+      script();
+      render(<ReportMap report={withMission()} focusBssid={null} />);
+      const map = instances[0];
+      act(() => { map.emit('load'); });
+      expect(map.record.fitted).toHaveLength(1);
+      act(() => { map.emit('movestart', { originalEvent: { type: 'mousedown' } }); });
+      await waitFor(() => expect(trackDrawn(map)).toBe(true));
+      expect(map.record.fitted).toHaveLength(1);
+    });
+
+    test('a move the map made itself (a resize, its own framing) is not the operator\'s', async () => {
+      script();
+      render(<ReportMap report={withMission()} focusBssid={null} />);
+      const map = instances[0];
+      act(() => { map.emit('load'); });
+      act(() => { map.emit('movestart', {}); });
+      await waitFor(() => expect(trackDrawn(map)).toBe(true));
+      expect(map.record.fitted).toHaveLength(2);
+    });
+  });
+});
+
+/*
+  The box the map sits in. jsdom lays nothing out, so what is checked is the
+  structure that decides what a window shows: REPLAY and the bottom controls
+  are inside the map's pane, the pane takes what the box leaves rather than
+  demanding a floor of its own, and nothing between the tab row and the
+  page's scrolling column clips. The pixels are for a screen.
+*/
+describe('the survey map\'s box', () => {
+  const views = () => render(
+    <ArchiveDataViews
+      selectedReport={report([AP()])} viewMode="MAP" setViewMode={() => {}}
+      searchQuery="" setSearchQuery={() => {}} sortConfig={null} handleSort={() => {}}
+      focusBssid={null} setFocusBssid={() => {}} tableData={[]} subjectSeverity={new Map() as any}
+    />,
+  );
+
+  test('REPLAY and the map\'s controls are inside the pane, under the tab row', () => {
+    views();
+    const box = screen.getByTestId('archive-views');
+    const pane = screen.getByTestId('archive-pane');
+    const replay = screen.getByRole('button', { name: 'REPLAY' });
+    expect(pane.contains(replay)).toBe(true);
+    expect(pane.contains(screen.getByRole('button', { name: 'OPEN' }))).toBe(true);
+    const tabs = screen.getByRole('button', { name: 'SURVEY MAP' });
+    expect(box.contains(tabs)).toBe(true);
+    expect(pane.contains(tabs)).toBe(false);
+  });
+
+  test('the pane fills what the box leaves, and the box clips nothing', () => {
+    views();
+    const box = screen.getByTestId('archive-views');
+    const pane = screen.getByTestId('archive-pane');
+    // A floor on the pane taller than the box is what cut the map's bottom edge off.
+    expect(pane.className).toMatch(/\bflex-1\b/);
+    expect(pane.className).toMatch(/\bmin-h-0\b/);
+    expect(pane.className).not.toMatch(/min-h-\[/);
+    // The box is the column's height and does not hide or scroll its overflow.
+    expect(box.className).toMatch(/\bh-full\b/);
+    expect(box.className).not.toMatch(/overflow-/);
   });
 });

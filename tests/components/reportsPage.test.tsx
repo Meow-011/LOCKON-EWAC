@@ -255,4 +255,77 @@ describe('the summary and the table', () => {
   });
 });
 
+/*
+  SURVEY MAP, on a window too short for the summary and the map together.
+
+  The tabs and the map sat in a box with `overflow: hidden` that flex shrank
+  to what the summary left, under a pane with a floor taller than that: the
+  map's bottom edge, REPLAY with it, was cut off, and `scrollIntoView` on the
+  pane scrolled the clipping box itself, which pushed the tab row out of it
+  with no scrollbar to bring it back. jsdom lays nothing out, so the geometry
+  is given: where the column and the box are on screen.
+*/
+describe('the survey map on a short window', () => {
+  const at = (el: Element, top: number, bottom: number) => {
+    (el as any).getBoundingClientRect = () => ({ top, bottom, height: bottom - top, left: 0, right: 800, width: 800, x: 0, y: top });
+  };
+  /** The column's scroll position, which jsdom does not keep. */
+  const scrollOf = (el: Element) => {
+    let y = 0;
+    Object.defineProperty(el, 'scrollTop', { configurable: true, get: () => y, set: v => { y = v; } });
+    return () => y;
+  };
+
+  async function openMap(column: [number, number], box: [number, number]) {
+    const proto = Element.prototype as any;
+    const hadIt = 'scrollIntoView' in proto;
+    if (!hadIt) proto.scrollIntoView = () => {};
+    const spy = vi.spyOn(proto, 'scrollIntoView').mockImplementation(() => {});
+    try {
+      render(<ReportsPage />);
+      await userEvent.click(document.querySelector('[data-report-row="WIFI-1"]')!);
+      await screen.findByText('TOTAL APs');
+      const scroller = screen.getByTestId('archive-scroll');
+      const views = screen.getByTestId('archive-views');
+      at(scroller, ...column);
+      at(views, ...box);
+      const scrolled = scrollOf(scroller);
+      await userEvent.click(screen.getByRole('button', { name: 'SURVEY MAP' }));
+      expect(await screen.findByTestId('report-map')).toBeTruthy();
+      return { scrolled: scrolled(), scroller, views, scrollIntoView: spy.mock.calls.length };
+    } finally {
+      spy.mockRestore();
+      if (!hadIt) delete proto.scrollIntoView;
+    }
+  }
+
+  test('the column scrolls until the whole box, tabs to the map\'s bottom edge, is in view', async () => {
+    // A 600 px column; the box starts 300 px down it and is as tall as the column.
+    const r = await openMap([100, 700], [400, 952]);
+    expect(r.scrolled).toBe(252);
+    expect(r.scrollIntoView).toBe(0);
+  });
+
+  test('on a window shorter than the box, the tab row wins over the map\'s bottom edge', async () => {
+    const r = await openMap([100, 500], [400, 952]);
+    // The box's top lands on the column's top: the tabs stay on screen.
+    expect(r.scrolled).toBe(300);
+  });
+
+  test('nothing between the tab row and the scrolling column clips or scrolls', async () => {
+    const r = await openMap([100, 700], [400, 952]);
+    const tabs = screen.getByRole('button', { name: 'SURVEY MAP' });
+    for (let el = tabs.parentElement; el && el !== r.scroller; el = el.parentElement) {
+      expect(el.className).not.toMatch(/overflow-/);
+    }
+    expect(r.scroller.className).toMatch(/overflow-y-auto/);
+    expect(r.scroller.contains(r.views)).toBe(true);
+    // The map's pane is inside the box, and the tabs are not inside the pane.
+    const pane = screen.getByTestId('archive-pane');
+    expect(r.views.contains(pane)).toBe(true);
+    expect(pane.contains(tabs)).toBe(false);
+    expect(pane.contains(screen.getByTestId('report-map'))).toBe(true);
+  });
+});
+
 vi.setConfig({ testTimeout: 20000 });
