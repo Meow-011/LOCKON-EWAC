@@ -2629,7 +2629,7 @@ What needs a drive: GPS SETTLING showing for a few seconds at START and after a
 RESUME; a dashed bridge after a PAUSE and after a tunnel; the walked loops drawn
 without the zig-zag; and the HDOP share appearing in a report made on a poor fix.
 
-### The survey map stays where you put it
+### v2.0.10: The survey map stays where you put it
 
 Three reports about the SURVEY MAP tab of INTEL ARCHIVE: pressing it covered
 the other two tab buttons, the REPLAY control could not be found, and clicking
@@ -2715,7 +2715,7 @@ fly to it once and stay. Pick another archive: it should be framed once. Known
 limit: where the column itself is shorter than the box's 360 px floor, the
 tabs are shown and the map's bottom edge needs the column scrolled to reach.
 
-### Settings that show how they work
+### v2.0.10: Settings that show how they work
 
 Several Settings cards were a control and a paragraph. The paragraphs were
 right, but "the next scan is not asked for until the last has ended" and "the
@@ -2785,7 +2785,7 @@ score to the old formula, and the tiles to four in a `lg:grid-cols-4` grid.
 The README's images for these sections are illustrations, not screenshots of
 Settings, so none of them went stale.
 
-### A survey that knows when the computer slept
+### v2.0.10: A survey that knows when the computer slept
 
 A walked survey on 13 December came back with a 22-minute hole and a route that
 jumped 529 m to a place nobody went, then 694 m back nine seconds later. The
@@ -2881,7 +2881,7 @@ What needs the hardware: a lid-close test on battery mid-survey (the wake toast,
 the route break, the coverage note); the START warning, and its absence once the
 setting is Do nothing; and a survey across a clock resync.
 
-### A report a client can read in ten minutes
+### v2.0.10: A report a client can read in ten minutes
 
 A real export of one 35-minute survey of 545 networks ran to 151 pages. The
 owner's verdict: too much, some of it unusable, much of it hard to read. A
