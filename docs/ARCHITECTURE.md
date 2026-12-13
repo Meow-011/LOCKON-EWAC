@@ -104,6 +104,8 @@ LOCKON-EWAC/
 │       ├── signalStyle.ts        # One set of RSSI bands (reception, never risk)
 │       ├── keyManagement.ts      # Personal / Enterprise / transition, from auth_type
 │       ├── routeAdvice.ts        # Live read: is the route placing access points?
+│       ├── track.ts              # The route as drawn: bridges over dropouts and pauses, display smoothing
+│       ├── gpsSettling.ts        # Nothing is recorded until the first fixes agree
 │       ├── devices.ts            # Networks grouped into devices, placed once per device
 │       ├── numbers.ts            # Numeric reads that refuse to invent a measurement
 │       ├── cidr.ts               # Which range an address is in; not three octets of text
@@ -204,10 +206,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (24), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 28 frontend suites (896 tests)
+├── tests/                        # 29 frontend suites (919 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 33 files, 476 tests: vitest + jsdom against real components
+│   └── components/               # 34 files, 488 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

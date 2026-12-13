@@ -371,6 +371,12 @@ pub fn run() {
             sql: include_str!("../migrations/025_owe_transition_pair.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 26,
+            description: "route_fix_quality",
+            sql: include_str!("../migrations/026_route_fix_quality.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     // Before anything is spawned, so the engine and whatever it starts are

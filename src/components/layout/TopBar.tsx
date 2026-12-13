@@ -30,6 +30,8 @@ export function TopBar() {
   const longitude = useEngineStore(s => s.longitude);
 
   const activeMission = useMissionStore(s => s.activeMission);
+  // A fix, but the route is not recorded until it settles (src/lib/gpsSettling.ts).
+  const gpsSettling = useMissionStore(s => s.gpsSettling) && !!activeMission && gpsLocked;
   // Whether what is on screen is a rehearsal. The report has always marked it
   // on every page; the live screen did not, so a simulated survey looked
   // exactly like a real one while it ran.
@@ -158,6 +160,8 @@ export function TopBar() {
                   // Written down, so the report can say this stretch was paused
                   // rather than show it as surveyed (migration 024).
                   recordMissionEvent(activeMission.id, 'PAUSED', 'Paused by the operator.').catch(console.error);
+                  // And the route is not joined across it (src/lib/track.ts).
+                  useMissionStore.getState().notePathPause();
                 }}
                 className="text-xs px-2.5 py-1 rounded bg-risk-high/20 text-risk-high hover:bg-risk-high/40 transition-colors uppercase font-tactical"
               >
@@ -181,6 +185,7 @@ export function TopBar() {
                     }).catch(console.error);
                     useEngineStore.getState().setScanning(true);
                     recordMissionEvent(activeMission.id, 'RESUMED', 'Resumed by the operator.').catch(console.error);
+                    useMissionStore.getState().notePathPause();
                   }}
                   className="text-xs px-3 py-1 rounded bg-neon-600/20 text-neon-400 hover:bg-neon-600/40 border border-neon-500/30 transition-colors uppercase font-tactical"
                 >
@@ -344,8 +349,15 @@ export function TopBar() {
         </div>
 
         {/* GPS */}
-        <div className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md border ${
-          gpsLocked 
+        <div
+          data-testid="gps-chip"
+          title={gpsSettling
+            ? 'GPS SETTLING: the receiver has a fix, and the route is recorded once a few fixes in a row agree (a few seconds; at most 30). The vehicle marker already follows it.'
+            : undefined}
+          className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md border ${
+          gpsSettling
+            ? 'bg-risk-medium/10 border-risk-medium/40 text-risk-medium'
+            : gpsLocked
             ? 'bg-risk-low/10 border-risk-low/30 text-risk-low' 
             : 'bg-space-800/60 border-space-500/20 text-gray-500'
         }`}>
@@ -353,7 +365,7 @@ export function TopBar() {
             <path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/>
             <circle cx="12" cy="10" r="3"/>
           </svg>
-          <span className="text-xs font-mono">{gpsLocked ? 'FIX' : 'NO FIX'}</span>
+          <span className="text-xs font-mono">{gpsSettling ? 'GPS SETTLING' : gpsLocked ? 'FIX' : 'NO FIX'}</span>
         </div>
 
         {/* System Vitals */}

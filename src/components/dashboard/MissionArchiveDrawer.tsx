@@ -72,7 +72,9 @@ export function MissionArchiveDrawer() {
       const recorded = missions.find(m => m.id === missionId);
       loadArchive(missionId, data.aps, data.gpsPath,
         recorded ? Number(recorded.is_simulated) === 1 : undefined,
-        recorded ? { name: recorded.name, startTime: recorded.start_time ?? null } : undefined);
+        recorded ? { name: recorded.name, startTime: recorded.start_time ?? null } : undefined,
+        // The times break the replayed line where nothing was recorded.
+        { times: data.gpsTimes, pauses: data.pauses });
       setShowMissionArchive(false);
     } catch (err) {
       console.error('Failed to load mission', err);

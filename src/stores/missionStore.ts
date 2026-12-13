@@ -517,6 +517,16 @@ interface MissionState {
   evilTwinCount: number;
   elapsedSeconds: number;
   pathCoords: [number, number][];
+  /**
+   * When each point of `pathCoords` was recorded, ms, in a parallel array; null
+   * where it is not known (a replayed row whose stamp could not be read). Empty
+   * for a path loaded without times, which is then drawn as one line.
+   */
+  pathTimes: (number | null)[];
+  /** When the operator paused or resumed, ms: the route is not joined across one. */
+  pathPauses: number[];
+  /** A mission is running and the receiver has not settled yet: nothing is recorded. */
+  gpsSettling: boolean;
   /** When the route last grew (Date.now()), so a parked rig can be told from a moving one. */
   lastMovedAt: number | null;
   viewingMissionId: string | null;
@@ -528,8 +538,13 @@ interface MissionState {
   addAccessPoints: (aps: AccessPoint[]) => void;
   addScanLog: (log: ScanLog) => void;
   incrementElapsed: () => void;
-  appendPathCoord: (coord: [number, number]) => void;
-  loadArchive: (missionId: string, aps: AccessPoint[], path: [number, number][], simulated?: boolean, label?: MissionLabel) => void;
+  /** `at` is when it was recorded, ms; now when not given. */
+  appendPathCoord: (coord: [number, number], at?: number) => void;
+  /** The operator paused or resumed: the next point is not joined to the last. */
+  notePathPause: (at?: number) => void;
+  setGpsSettling: (settling: boolean) => void;
+  loadArchive: (missionId: string, aps: AccessPoint[], path: [number, number][], simulated?: boolean, label?: MissionLabel,
+    track?: { times?: (number | null)[]; pauses?: number[] }) => void;
   /** The running mission turned out to be driven by the simulator; see the router. */
   markActiveSimulated: () => void;
   clearArchive: () => void;
@@ -551,6 +566,9 @@ const initialState = {
   evilTwinCount: 0,
   elapsedSeconds: 0,
   pathCoords: [] as [number, number][],
+  pathTimes: [] as (number | null)[],
+  pathPauses: [] as number[],
+  gpsSettling: false,
   lastMovedAt: null as number | null,
   viewingMissionId: null as string | null,
 };
@@ -571,6 +589,10 @@ export const useMissionStore = create<MissionState>((set, get) => ({
     evilTwinCount: 0,
     elapsedSeconds: 0,
     pathCoords: [],
+    pathTimes: [],
+    pathPauses: [],
+    // Until the first fixes agree: see src/lib/gpsSettling.ts.
+    gpsSettling: true,
     lastMovedAt: null,
     viewingMissionId: null,
   }),
@@ -581,6 +603,7 @@ export const useMissionStore = create<MissionState>((set, get) => ({
   // reading activeMission at archive time would always have found null.
   stopMission: () => set((state) => ({
     activeMission: null,
+    gpsSettling: false,
     lastMissionId: state.activeMission?.id ?? state.lastMissionId,
     lastMissionSimulated: state.activeMission
       ? Number(state.activeMission.is_simulated) === 1
@@ -618,12 +641,24 @@ export const useMissionStore = create<MissionState>((set, get) => ({
     elapsedSeconds: state.elapsedSeconds + 1,
   })),
 
-  appendPathCoord: (coord) => set((state) => ({
-    pathCoords: [...state.pathCoords, coord],
-    lastMovedAt: Date.now(),
+  appendPathCoord: (coord, at) => set((state) => {
+    const t = typeof at === 'number' && Number.isFinite(at) ? at : Date.now();
+    // A path that had no times stays without them rather than half-timed.
+    const timed = state.pathTimes.length === state.pathCoords.length;
+    return {
+      pathCoords: [...state.pathCoords, coord],
+      pathTimes: timed ? [...state.pathTimes, t] : state.pathTimes,
+      lastMovedAt: Date.now(),
+    };
+  }),
+
+  notePathPause: (at) => set((state) => ({
+    pathPauses: [...state.pathPauses, typeof at === 'number' && Number.isFinite(at) ? at : Date.now()],
   })),
 
-  loadArchive: (missionId, aps, path, simulated, label) => set((state) => {
+  setGpsSettling: (gpsSettling) => set({ gpsSettling }),
+
+  loadArchive: (missionId, aps, path, simulated, label, track) => set((state) => {
     /*
       Never over a running mission. A replay replaces everything below,
       `activeMission` included, while the engine keeps scanning into that
@@ -656,6 +691,10 @@ export const useMissionStore = create<MissionState>((set, get) => ({
       openNetworks,
       evilTwinCount,
       pathCoords: path,
+      // Times only when there is one for every point; otherwise drawn whole.
+      pathTimes: track?.times && track.times.length === path.length ? track.times : [],
+      pathPauses: track?.pauses ?? [],
+      gpsSettling: false,
       lastMovedAt: null,
       elapsedSeconds: 0,
       recentLogs: [],
@@ -666,6 +705,8 @@ export const useMissionStore = create<MissionState>((set, get) => ({
     ...initialState,
     accessPoints: new Map(),
     pathCoords: [],
+    pathTimes: [],
+    pathPauses: [],
     recentLogs: [],
   })),
 
@@ -673,6 +714,8 @@ export const useMissionStore = create<MissionState>((set, get) => ({
     ...initialState,
     accessPoints: new Map(),
     pathCoords: [],
+    pathTimes: [],
+    pathPauses: [],
     recentLogs: [],
   }),
 }));

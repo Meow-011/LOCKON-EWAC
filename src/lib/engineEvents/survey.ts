@@ -9,6 +9,7 @@
 import { engineIPC } from '../ipc';
 import { logGps, logAccessPoint, markMissionSimulated, recordMissionEvent, type FixQuality, type MissionEventKind } from '../wardrivingDB';
 import { metresBetween, gpsStepFloorM } from '../localization';
+import { settleStep, unsettled, type SettleState } from '../gpsSettling';
 import { isHighRiskAp } from '../apRisk';
 import { useEngineStore } from '../../stores/engineStore';
 import { useMissionStore } from '../../stores/missionStore';
@@ -111,6 +112,8 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
 
   /** When a fix was last written to `gps_logs`, and for which mission. */
   let lastGpsLog: { missionId: string; at: number } | null = null;
+  /** Whether the receiver has settled for this mission; see src/lib/gpsSettling.ts. */
+  let settle: { missionId: string; state: SettleState } | null = null;
 
   const unsubAP = engineIPC.on('ap_found', (msg: EngineMessage) => {
     const ap = msg.data as unknown as AccessPoint;
@@ -213,6 +216,27 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     */
     const fix = coordinatePair(data.latitude, data.longitude);
     if (mState.activeMission && fix) {
+      const missionId = mState.activeMission.id;
+      const now = Date.now();
+      const hdop = typeof data.hdop === 'number' && Number.isFinite(data.hdop) ? data.hdop : null;
+      const satellites = typeof data.satellites === 'number' && Number.isFinite(data.satellites) ? data.satellites : null;
+      /*
+        Nothing is recorded until the receiver has settled.
+
+        The first fix of a survey used to become its first route point and its
+        S marker however the receiver was converging. Now the route waits for
+        SETTLE_FIXES fixes that agree (src/lib/gpsSettling.ts), at most
+        SETTLE_MAX_WAIT_MS, and again after a pause or a gap. The vehicle marker
+        and the GPS tile still follow every fix; only the record waits, and the
+        top bar says GPS SETTLING meanwhile.
+      */
+      const lastPause = mState.pathPauses[mState.pathPauses.length - 1];
+      const restart = !settle || settle.missionId !== missionId
+        || (typeof lastPause === 'number' && settle.state.lastAt !== null && lastPause >= settle.state.lastAt);
+      const state = settleStep(restart ? unsettled() : settle!.state, { lon: fix.lon, lat: fix.lat, hdop, t: now });
+      settle = { missionId, state };
+      if (mState.gpsSettling === state.settled) mState.setGpsSettling(!state.settled);
+      if (!state.settled) return;
       /*
         A fix is not a step.
 
@@ -238,11 +262,9 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
       const prev = mState.pathCoords[mState.pathCoords.length - 1];
       const floorM = gpsStepFloorM(data.hdop);
       const moved = !prev || metresBetween(prev[0], prev[1], fix.lon, fix.lat) >= floorM;
-      const missionId = mState.activeMission.id;
-      const now = Date.now();
       if (moved) {
-        mState.appendPathCoord([fix.lon, fix.lat]);
-        logGps(missionId, fix.lat, fix.lon, data.heading, speedKmh)
+        mState.appendPathCoord([fix.lon, fix.lat], now);
+        logGps(missionId, fix.lat, fix.lon, data.heading, speedKmh, { hdop, satellites })
           .catch(err => console.error('[DB] logGps error:', err));
         lastGpsLog = { missionId, at: now };
       } else if (prev && (lastGpsLog?.missionId !== missionId
@@ -259,7 +281,7 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
           added and no distance is counted; only the time says the receiver
           was still answering.
         */
-        logGps(missionId, prev[1], prev[0], data.heading, speedKmh)
+        logGps(missionId, prev[1], prev[0], data.heading, speedKmh, { hdop, satellites })
           .catch(err => console.error('[DB] logGps heartbeat error:', err));
         lastGpsLog = { missionId, at: now };
       }

@@ -160,11 +160,11 @@ test('every migration in the repository applies to a fresh database', async () =
   // already shipped is fatal at startup. This at least proves they all still
   // apply, and that a new one has not been written against a schema that does
   // not exist.
-  // 25 since `025_owe_transition_pair.sql` (24 since `024_recording_record.sql`). This number is deliberately
+  // 26 since `026_route_fix_quality.sql` (25 since `025_owe_transition_pair.sql`, 24 since `024_recording_record.sql`). This number is deliberately
   // hard-coded: sqlx checksums each migration over its whole file text, so a *new*
   // file is safe and an edit to a shipped one is fatal at startup — bumping this is
   // the moment to confirm which of the two happened.
-  assert.equal(migrationFiles().length, 25);
+  assert.equal(migrationFiles().length, 26);
   const tables = await raw().select(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
   );
@@ -632,6 +632,31 @@ test('a mission reads back its access points and its track in order', async () =
   assert.deepEqual(data.gpsPath[0], [100.50, 13.70]);
 });
 
+test('the route keeps each fix\'s HDOP and satellites, and a heartbeat\'s too (migration 026)', async () => {
+  const id = await createMission('M');
+  await logGps(id, 13.70, 100.50, 90, 5, { hdop: 0.8, satellites: 14 });
+  await logGps(id, 13.70, 100.50, 90, 0, { hdop: 2.6, satellites: 7 });
+  // Not stated, and HDOP 0, which the reader documents as "no figure".
+  await logGps(id, 13.71, 100.51, null, null);
+  await logGps(id, 13.72, 100.52, null, null, { hdop: 0, satellites: null });
+  const rows = await raw().select('SELECT hdop, satellites FROM gps_logs WHERE mission_id = $1 ORDER BY id', [id]);
+  assert.deepEqual(rows.map(r => [r.hdop, r.satellites]), [[0.8, 14], [2.6, 7], [null, null], [null, null]]);
+});
+
+test('a replay reads the route with its times and the operator\'s pauses', async () => {
+  const id = await createMission('M');
+  await gpsAt(id, 13.700, 100.500, '2026-09-29 10:00:00');
+  await gpsAt(id, 13.701, 100.500, '2026-09-29 10:00:05');
+  await raw().execute("INSERT INTO mission_events (mission_id, at, kind) VALUES ($1, '2026-09-29 10:00:06', 'PAUSED')", [id]);
+  await raw().execute("INSERT INTO mission_events (mission_id, at, kind) VALUES ($1, '2026-09-29 10:00:20', 'RESUMED')", [id]);
+  await raw().execute("INSERT INTO mission_events (mission_id, at, kind) VALUES ($1, '2026-09-29 10:00:21', 'SCAN_ERROR')", [id]);
+  const data = await getMissionData(id);
+  assert.equal(data.gpsTimes.length, data.gpsPath.length);
+  assert.equal(data.gpsTimes[1] - data.gpsTimes[0], 5000);
+  assert.deepEqual(data.pauses, [Date.parse('2026-09-29T10:00:06Z'), Date.parse('2026-09-29T10:00:20Z')],
+    'PAUSED and RESUMED only; a scan fault is not a pause');
+});
+
 test('a mission does not read back another mission’s sightings', async () => {
   const a = await createMission('A');
   const b = await createMission('B');
@@ -861,6 +886,40 @@ test('distance is not counted across a GPS dropout', async () => {
   // would be ~22 km, and calling that surveyed distance overstates coverage.
   assert.ok(coverage.distance_metres > 90 && coverage.distance_metres < 130,
     `distance was ${coverage.distance_metres}`);
+});
+
+test('distance is not counted across a pause, however short', async () => {
+  const id = await createMission('M');
+  await gpsAt(id, 13.700, 100.500, '2026-09-29 10:00:00');
+  await gpsAt(id, 13.701, 100.500, '2026-09-29 10:00:05');
+  await raw().execute("INSERT INTO mission_events (mission_id, at, kind) VALUES ($1, '2026-09-29 10:00:06', 'PAUSED')", [id]);
+  await raw().execute("INSERT INTO mission_events (mission_id, at, kind) VALUES ($1, '2026-09-29 10:00:15', 'RESUMED')", [id]);
+  // Twenty seconds later, a kilometre on: not a dropout, but nobody recorded it.
+  await gpsAt(id, 13.710, 100.500, '2026-09-29 10:00:25');
+  await gpsAt(id, 13.711, 100.500, '2026-09-29 10:00:30');
+  const coverage = await computeAndStoreCoverage(id);
+  assert.equal(coverage.gap_count, 0);
+  assert.ok(coverage.distance_metres > 200 && coverage.distance_metres < 250,
+    `two 111 m legs, not the kilometre across the pause: ${coverage.distance_metres}`);
+});
+
+test('the share of the route recorded on a fix with HDOP over 2 is stated (migration 026)', async () => {
+  const id = await createMission('M');
+  const at = (lat, ts, hdop) => raw().execute(
+    'INSERT INTO gps_logs (mission_id, latitude, longitude, timestamp, hdop) VALUES ($1,$2,$3,$4,$5)',
+    [id, lat, 100.5, ts, hdop]);
+  await at(13.700, '2026-09-29 10:00:00', 0.9);
+  await at(13.701, '2026-09-29 10:00:05', 0.9);
+  await at(13.702, '2026-09-29 10:00:10', 3.1);
+  await at(13.703, '2026-09-29 10:00:15', 0.8);
+  const coverage = await computeAndStoreCoverage(id);
+  assert.match(coverage.notes, /33% of the route \(111 m of 334 m with a stated HDOP\) was recorded on a fix with HDOP over 2/);
+
+  const clean = await createMission('C');
+  await gpsAt(clean, 13.700, 100.500, '2026-09-29 10:00:00');
+  await gpsAt(clean, 13.701, 100.500, '2026-09-29 10:00:05');
+  assert.doesNotMatch((await computeAndStoreCoverage(clean)).notes ?? '', /HDOP over 2/,
+    'a route with no stated HDOP claims nothing about it');
 });
 
 test('a clean track records a longest gap of zero, not "not computed"', async () => {

@@ -2453,6 +2453,104 @@ mesh nodes that restart independently; and a re-survey of the drive's OWE
 estate, to confirm both halves carry the element and the open half becomes
 MEDIUM.
 
+### A route line that only draws where the receiver was
+
+Three surveys that loop back to their start showed the same three faults on the
+map: the line ran straight through buildings, it zig-zagged in car parks and at
+walking pace, and the start point sat a few metres off.
+
+**Straight lines across what was not recorded.** Both maps drew `pathCoords` as
+one line. It carried no time, so the last fix before a GPS dropout or a PAUSE
+was joined to the first fix after it. On the owner's data that is 91 m across a
+56 s dropout on one survey and 211 m across 95 s on another. The PDF figure
+already broke its line there (`splitAtGaps`) and coverage already left that leg
+out of the distance; the two maps a reader actually looks at did neither.
+
+The track now carries its times in a parallel array, `pathTimes`, with
+`pathPauses` beside it for the operator's PAUSE and RESUME. A parallel array
+rather than a third element on each pair: `[lon, lat, t]` is read as an altitude
+by every GeoJSON and KML consumer, and every archive written before this has no
+times at all. One rule in `src/lib/track.ts` decides where the line is route and
+where it is a bridge: two consecutive fixes more than `GAP_THRESHOLD_SECONDS`
+apart (the same 30 s as coverage, now defined there and re-exported by
+`coverageDB.ts`), or a PAUSE or RESUME between them, however short. Both maps
+put the route in `gps-path` and the bridge in `gps-bridge`, a thin dashed
+slate line under the route, through `setTrackData` in the shared layer module,
+so `check:map` has nothing to compare. A bridge has no direction arrows and adds
+nothing to the route's length, on the report map, in END MISSION's distance and
+in coverage, which now also skips a leg with a pause in it. The live KEY has a
+row for it, and the report's POSITIONS chip says what it means and how many
+there are.
+
+Where the times come from: the live store stamps each point as it is recorded;
+an archive carries `pathTimes` and `pathPauses` in its `raw_data`; a replay from
+MISSION ARCHIVE reads them from `gps_logs` and `mission_events`; and the report
+map reads the mission's own timed track from `gps_logs` when this computer holds
+it, so the owner's existing archives are fixed without being re-archived. An
+archive with none of these, imported from another machine before this change, is
+drawn whole, as it always was.
+
+On the seven field surveys with a route, three are broken: one at 1 dropout
+(91 m of a 4,595 m line moves from route to bridge), one at 2 (26 m of 6,443 m,
+the longest gap 145 s) and one at 4 (361 m of 821 m, the largest the 211 m
+above). No pause falls between two fixes: the only one recorded ends a survey.
+
+**Zig-zag at crawling speed.** A point is recorded once it is the step floor
+(`gpsStepFloorM`, 5 m at a good fix) from the last, and at walking pace most of
+what clears five metres is the fix wandering. The record stays as it is, because
+the localizer and coverage read it. The drawing is steadied instead: a centred
+[1, 2, 1] / 4 average run twice, applied in full below 6 km/h, fading to nothing
+at 15 km/h, within a segment only, never to the first or last point, and never
+to an untimed track. At 30 km/h it does nothing, so a corner is drawn exactly
+where it was recorded; a right angle walked at five-metre steps moves 2.65 m.
+Measured on the seven surveys, the length of the legs under 10 km/h falls from
+6,557 m to 4,355 m (34%): from 2% on a survey that barely moved to 43% on a
+walked one, and 37% on a ten-hour walk. One pass gave 25% and three 38%, with
+the most a point moved growing from 5.8 m to 8.5 m to 10.3 m; two it is.
+
+**The start point.** A survey recorded its first fix the moment it arrived. Now
+nothing is recorded until `SETTLE_FIXES` (5) fixes in a row each have HDOP at
+most 2.0 and land within their step floor of where the two before them said they
+would be (`src/lib/gpsSettling.ts`). For a receiver standing still that is
+"within the floor of each other"; for one already moving it is "moving the way
+it was moving", so a survey started on the road is not held. It never holds for
+more than 30 s, so a poor sky still gets a route, and it starts again after a
+gap of more than 30 s or a pause. The vehicle marker and the readouts follow
+every fix meanwhile, and the top bar's GPS chip says GPS SETTLING.
+
+What the data says about it, plainly. Every survey's receiver was already warm:
+the first route row is within a second of START and the first fixes have HDOP
+0.52 to 1.34 where one is stated. On the fixes stored with the readings (sampled at the scan's
+pace, not every fix) the gate settles 6 to 18 s after the first one and moves
+the first point 0 to 6.3 m; at one fix a second it is about five seconds. The
+larger part of the "start point off" is something else: parked at the start,
+with the receiver reporting under 2 km/h, the recorded points of three surveys
+drift 10 to 15 m over one to two minutes, and the fixes behind them wander 6 m
+or more at HDOP under 1, a few centimetres a second. Each fix agrees with the
+one before, so no settling rule sees it, and the receiver's speed cannot stand
+in for one: on one survey it read 0 km/h on fixes 70 m apart. The smoother
+draws that wander shorter; it does not move the S.
+
+Readings heard while settling keep the position the engine gave them. The
+engine places each reading from its own fix history, and the fixes in question
+are within the step floor of the settled one on this data. Withholding them would
+discard every network heard in the first seconds to correct a few metres, and
+the localizer already treats a reading's position as uncertain by tens of
+metres. The conservative choice is not to alter evidence the engine stands
+behind.
+
+**Fix quality on the route.** Migration 026 adds `hdop` and `satellites` to
+`gps_logs`, written from the fix a point was recorded from and from the current
+fix on a heartbeat row. Coverage states the share of the route (by distance,
+of the stretch with a stated HDOP) recorded on a fix with HDOP over 2, and says
+nothing when there is none.
+
+What is not changed: the PDF figure still breaks at dropouts only (not at
+pauses) and is not smoothed, and the replay's trail breaks at dropouts only.
+What needs a drive: GPS SETTLING showing for a few seconds at START and after a
+RESUME; a dashed bridge after a PAUSE and after a tunnel; the walked loops drawn
+without the zig-zag; and the HDOP share appearing in a report made on a poor fix.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

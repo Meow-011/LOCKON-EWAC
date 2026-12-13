@@ -49,6 +49,7 @@ export { useEngineStore } from '../../src/stores/engineStore';
 */
 export { registerEngineHandlers } from '../../src/lib/engineRouter';
 export { useMissionStore, archivedAccessPoint, settleEstimates } from '../../src/stores/missionStore';
+export { SETTLE_FIXES } from '../../src/lib/gpsSettling';
 export { useIntrusionStore } from '../../src/stores/intrusionStore';
 export { useAuditResultsStore, finishedWebExposure } from '../../src/stores/auditResultsStore';
 export { liveChildren, resetShellStub } from '../stubs/engine-host.mjs';

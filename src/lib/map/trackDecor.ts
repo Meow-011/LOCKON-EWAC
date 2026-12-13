@@ -48,12 +48,19 @@ export function trackEnds(coords: readonly unknown[]): TrackEnds | null {
 /** The longest a chevron's arm gets, in metres. */
 export const ARROW_MAX_ARM_M = 30;
 
-export function trackArrows(coords: readonly unknown[], count = 10): GeoJSON.FeatureCollection {
-  const pts = coords.filter(finite);
+/**
+ * `segments` is the route between bridges (src/lib/track.ts): legs are taken
+ * within a segment only, so no arrow is drawn on, or spaced by, a stretch where
+ * no position was recorded.
+ */
+export function trackArrows(segments: readonly (readonly unknown[])[], count = 10): GeoJSON.FeatureCollection {
   const legs: { a: LonLat; b: LonLat; len: number }[] = [];
-  for (let i = 1; i < pts.length; i++) {
-    const len = metresBetween(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
-    if (len > 0) legs.push({ a: pts[i - 1], b: pts[i], len });
+  for (const segment of segments) {
+    const pts = segment.filter(finite);
+    for (let i = 1; i < pts.length; i++) {
+      const len = metresBetween(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
+      if (len > 0) legs.push({ a: pts[i - 1], b: pts[i], len });
+    }
   }
   const total = legs.reduce((s, l) => s + l.len, 0);
   const features: GeoJSON.Feature[] = [];
