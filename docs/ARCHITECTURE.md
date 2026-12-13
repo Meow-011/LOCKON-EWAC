@@ -123,6 +123,7 @@ LOCKON-EWAC/
 │       │   ├── popups.ts         # The access point popups both maps open
 │       │   ├── mapFilter.ts      # MAP FILTER: which access points each button keeps, and how many
 │       │   ├── spread.ts         # SPREAD: an unlocated group fanned out in screen pixels
+│       │   ├── vehicleDisplay.ts # The live vehicle: held while stopped, its heading, zoom around it while following
 │       │   ├── markIcons.ts      # The four mark shapes as distance-field images, tinted per severity
 │       │   └── featureDiff.ts    # Send a GeoJSON source only what changed
 │       ├── position.ts           # A position, what it is worth, and how to draw it
@@ -206,10 +207,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (24), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 29 frontend suites (919 tests)
+├── tests/                        # 29 frontend suites (924 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 34 files, 488 tests: vitest + jsdom against real components
+│   └── components/               # 35 files, 498 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

@@ -21,6 +21,11 @@ import { spreadOffsets, spreadRadius } from '../../lib/map/spread';
 import { groupFocusState, groupFocusStyle, groupUnresolved, SPREAD_DOT_CLASSES, unresolvedGroupElement, type UnresolvedGroup } from '../../lib/map/unresolvedGroups';
 import { mapFilterCounts, passesMapFilter, type MapFilter } from '../../lib/map/mapFilter';
 import { drawTrack } from '../../lib/track';
+import {
+  applyFollowZoom, displayHeading, followDoubleClickZoom, sameLonLat, stepVehicleHold,
+  VEHICLE_HOLD_START, type LonLat, type VehicleHold,
+} from '../../lib/map/vehicleDisplay';
+import { gpsStepFloorM } from '../../lib/localization';
 import { RouteAdvice } from './RouteAdvice';
 import { MarkKey, MarkSwatch } from '../common/MarkKey';
 import { CriteriaPanel } from '../common/CriteriaPanel';
@@ -285,6 +290,19 @@ export function MapView() {
   const forceRemoteRef = useRef(false);
 
   const [autoFollow, setAutoFollow] = useState(true);
+  /*
+    The vehicle as drawn, which is not always the accepted fix: stopped, it is
+    held where it stopped (see `stepVehicleHold`). The recentring follows this,
+    so a held car is a still map.
+  */
+  const [vehicleAt, setVehicleAt] = useState<LonLat | null>(null);
+  const holdRef = useRef<VehicleHold>(VEHICLE_HOLD_START);
+  /** The heading last drawn, kept while too slow for a new one to mean anything. */
+  const headingRef = useRef<number | null>(null);
+  /** The position the map was last centred on while following, so it is centred once per move. */
+  const centredRef = useRef<string | null>(null);
+  /** Whether the map is following now, for the `dblclick` handler bound at build time. */
+  const followingRef = useRef(false);
   const [mapFilter, setMapFilter] = useState<MapFilter>('ALL');
   // SPREAD: unlocated access points as individual, clickable dots around the
   // spot they were heard from, instead of one counted marker per spot.
@@ -367,7 +385,10 @@ export function MapView() {
   const latitude = useEngineStore(s => s.acceptedLatitude);
   const longitude = useEngineStore(s => s.acceptedLongitude);
   const heading = useEngineStore(s => s.acceptedHeading);
-  
+  // For the drawn vehicle only: whether it is stopped, and the floor its scatter is judged by.
+  const speed = useEngineStore(s => s.speed);
+  const hdop = useEngineStore(s => s.hdop);
+
   const mapStyle = useEngineStore(s => s.config.mapStyle) || 'DARK';
   const enable3DBuildings = useEngineStore(s => s.config.enable3DBuildings);
   const enableHeatmap = useEngineStore(s => s.config.enableHeatmap);
@@ -404,6 +425,11 @@ export function MapView() {
   const egoVehicle = useUIStore(s => s.egoVehicle);
   const mapFullscreen = useUIStore(s => s.dashboardFocus === 'map');
   const toggleDashboardFocus = useUIStore(s => s.toggleDashboardFocus);
+  /**
+   * The map is centred on the vehicle and keeps it there. What the crosshair,
+   * the zoom around the car and the FOLLOWING button all mean.
+   */
+  const following = autoFollow && gpsLocked && !viewingMissionId;
 
   useEffect(() => {
     if (!mapContainer.current) return;
@@ -454,6 +480,7 @@ export function MapView() {
     map.addControl(new maplibregl.ScaleControl({ maxWidth: 200 }), 'bottom-left');
 
     const container = document.createElement('div');
+    container.dataset.testid = 'ego-vehicle';
     container.className = 'relative w-16 h-16 flex items-center justify-center';
 
     /*
@@ -706,9 +733,32 @@ export function MapView() {
       if (useUIStore.getState().selectedBssid) useUIStore.getState().setSelectedBssid(null);
     });
 
-    // Detect user manual map interaction to break auto-follow
+    /*
+      A drag is the operator looking somewhere else, so it ends following. A
+      zoom does not: while following, it happens around the vehicle (below), so
+      the vehicle stays where it was and there is nothing to break.
+    */
     map.on('dragstart', () => {
       setAutoFollow(false);
+    });
+
+    /*
+      Zoom around the vehicle while following. Applied here as well as in the
+      effect below because a rebuilt map starts with MapLibre's defaults.
+      MapLibre's double-click zoom always zooms at the point clicked, so while
+      following it is off (see `applyFollowZoom`) and a double click zooms here,
+      around the centre -- onto the drawn vehicle, so a recentre the double
+      click interrupted is finished by it.
+    */
+    applyFollowZoom(map, followingRef.current);
+    centredRef.current = null;
+    map.on('dblclick', (e: any) => {
+      if (!followingRef.current) return;
+      const at = holdRef.current.shown;
+      map.easeTo({
+        zoom: followDoubleClickZoom(map.getZoom(), !!e?.originalEvent?.shiftKey),
+        ...(at ? { center: at } : {}),
+      });
     });
 
     return () => {
@@ -742,38 +792,82 @@ export function MapView() {
     }
   }, [scanning]);
 
-  // Handle GPS Ego Marker updates
+  /*
+    Where the vehicle is drawn: the accepted fix, held while the vehicle is
+    stopped. Display only -- the track and the database are fed elsewhere, from
+    the fixes themselves, and this changes none of it.
+  */
   useEffect(() => {
-    if (!mapRef.current || !egoMarkerRef.current) return;
-    
-    // Hide ego vehicle during archive viewing
-    if (viewingMissionId) {
-       egoMarkerRef.current.getElement().style.display = 'none';
-       return;
-    } else {
-       egoMarkerRef.current.getElement().style.display = 'flex';
-    }
-
     // One rule for what counts as a fix. `!latitude || !longitude` hid the vehicle
     // on the equator and on the prime meridian.
     const fix = coordinatePair(latitude, longitude);
-    if (!fix) {
+    const next = stepVehicleHold(holdRef.current, {
+      at: fix ? [fix.lon, fix.lat] : null,
+      speedKmh: speed,
+      floorM: gpsStepFloorM(hdop),
+      now: Date.now(),
+    });
+    holdRef.current = next;
+    setVehicleAt(prev => (sameLonLat(prev, next.shown) ? prev : next.shown));
+  }, [latitude, longitude, speed, hdop]);
+
+  // The ego marker, at the drawn position.
+  useEffect(() => {
+    const marker = egoMarkerRef.current;
+    if (!mapRef.current || !marker) return;
+
+    // Hide ego vehicle during archive viewing
+    if (viewingMissionId) {
+       marker.getElement().style.display = 'none';
+       return;
+    }
+    marker.getElement().style.display = 'flex';
+
+    if (!vehicleAt) {
       // No fix, no vehicle. See the note where the marker is created.
-      egoMarkerRef.current.getElement().style.visibility = 'hidden';
+      marker.getElement().style.visibility = 'hidden';
       return;
     }
-
-    const lngLat: [number, number] = [fix.lon, fix.lat];
-    egoMarkerRef.current.getElement().style.visibility = 'visible';
-    egoMarkerRef.current.setLngLat(lngLat);
-    egoMarkerRef.current.setRotation(heading || 0);
-    if (gpsLocked && !selectedBssid && autoFollow) {
-      mapRef.current.easeTo({ center: lngLat });
-    }
+    marker.getElement().style.visibility = 'visible';
+    marker.setLngLat(vehicleAt);
     // `layersReady` included so the freshly-created ego marker is moved off
     // MAP_DEFAULT_CENTER immediately after a map rebuild, rather than waiting
     // for the next GPS tick (which never arrives in archive review).
-  }, [latitude, longitude, heading, gpsLocked, selectedBssid, viewingMissionId, autoFollow, layersReady]);
+  }, [vehicleAt, viewingMissionId, layersReady]);
+
+  /*
+    Which way it points: the reported heading while moving, the last one while
+    too slow for course over ground to mean anything (`displayHeading`). Its own
+    effect, so a turn of the icon never moves the map.
+  */
+  useEffect(() => {
+    headingRef.current = displayHeading(heading, speed, headingRef.current);
+    egoMarkerRef.current?.setRotation(headingRef.current ?? 0);
+  }, [heading, speed, layersReady]);
+
+  /*
+    Keep the vehicle in the centre while following: once per change of the drawn
+    position, and once on starting to follow. Not on a heading, a selection
+    cleared or a re-render -- each of those used to ease the map back to the car,
+    which after a zoom at the pointer was the car sliding across the screen.
+  */
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !following || selectedBssid || !vehicleAt) {
+      centredRef.current = null;
+      return;
+    }
+    const key = `${vehicleAt[0]},${vehicleAt[1]}`;
+    if (centredRef.current === key) return;
+    centredRef.current = key;
+    map.easeTo({ center: vehicleAt });
+  }, [vehicleAt, following, selectedBssid, layersReady]);
+
+  // Zoom around the vehicle while following, at the pointer otherwise.
+  useEffect(() => {
+    followingRef.current = following;
+    if (mapRef.current) applyFollowZoom(mapRef.current, following);
+  }, [following, layersReady]);
 
   // Track connectivity — a HINT only, used for the initial style choice and to
   // explain the degraded state. The error handler remains the authority.
@@ -1232,7 +1326,7 @@ export function MapView() {
       {/* Crosshair: only while the map is following the vehicle, when the
           centre of the map *is* the vehicle. Otherwise it marked an arbitrary
           point and read as a target. */}
-      {autoFollow && gpsLocked && !viewingMissionId && (
+      {following && (
         <div data-testid="map-crosshair" className="absolute inset-0 pointer-events-none flex items-center justify-center z-10">
           <div className="relative w-8 h-8">
             <div className="absolute top-0 left-1/2 -translate-x-1/2 w-px h-2.5 bg-space-500/40" />
@@ -1343,39 +1437,44 @@ export function MapView() {
           </div>
         </div>
 
-        {/* Auto-Follow / Recenter Button */}
+        {/*
+            Following, in words. It was a round icon whose only change was a few
+            extra spokes, so whether the map was following -- the thing that
+            decides whether a zoom keeps the car in place -- had to be inferred.
+            FOLLOWING while it is; FOLLOW, as the way back, once a drag has ended it.
+        */}
         {gpsLocked && !viewingMissionId && (
           <button
+            data-testid="map-follow"
+            aria-pressed={autoFollow}
             onClick={() => {
               setAutoFollow(true);
               const fix = coordinatePair(latitude, longitude);
-              if (fix && mapRef.current) {
-                mapRef.current.flyTo({ center: [fix.lon, fix.lat], zoom: 17, duration: 1000 });
+              const at: LonLat | null = vehicleAt ?? (fix ? [fix.lon, fix.lat] : null);
+              if (at && mapRef.current) {
+                // Centred here, so the follow effect does not ease over this flight.
+                centredRef.current = `${at[0]},${at[1]}`;
+                mapRef.current.flyTo({ center: at, zoom: 17, duration: 1000 });
               }
             }}
-            className={`pointer-events-auto w-10 h-10 rounded-full flex shrink-0 items-center justify-center border transition-all duration-300 shadow-lg ${
-              autoFollow 
-                ? 'bg-space-900 border-signal-strong text-signal-strong' 
-                : 'bg-space-900 border-space-500 text-gray-400 hover:text-white hover:border-gray-400'
+            className={`pointer-events-auto shrink-0 flex items-center gap-1.5 px-2.5 py-1.5 text-[10px] font-tactical tracking-widest rounded border transition-colors shadow-lg backdrop-blur-sm ${
+              autoFollow
+                ? 'bg-space-900/90 border-signal-strong/70 text-signal-strong'
+                : 'bg-space-900/90 border-space-500/30 text-gray-400 hover:text-gray-200 hover:border-gray-400'
             }`}
-            title={autoFollow ? "Following the vehicle" : "Re-center on the vehicle"}
+            title={autoFollow
+              ? 'Following the vehicle: it stays in the centre, and zooming keeps it there. Drag the map to look elsewhere.'
+              : 'Follow the vehicle again: centre the map on it and keep it there.'}
           >
-            <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="12" cy="12" r="10" />
-              <circle cx="12" cy="12" r="3" />
-              {autoFollow && (
-                <>
-                  <line x1="12" y1="2" x2="12" y2="6" />
-                  <line x1="12" y1="18" x2="12" y2="22" />
-                  <line x1="4.93" y1="4.93" x2="7.76" y2="7.76" />
-                  <line x1="16.24" y1="16.24" x2="19.07" y2="19.07" />
-                  <line x1="2" y1="12" x2="6" y2="12" />
-                  <line x1="18" y1="12" x2="22" y2="12" />
-                  <line x1="4.93" y1="19.07" x2="7.76" y2="16.24" />
-                  <line x1="16.24" y1="7.76" x2="19.07" y2="4.93" />
-                </>
-              )}
+            <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="8" />
+              <circle cx="12" cy="12" r="3" fill={autoFollow ? 'currentColor' : 'none'} />
+              <line x1="12" y1="1" x2="12" y2="4" />
+              <line x1="12" y1="20" x2="12" y2="23" />
+              <line x1="1" y1="12" x2="4" y2="12" />
+              <line x1="20" y1="12" x2="23" y2="12" />
             </svg>
+            {autoFollow ? 'FOLLOWING' : 'FOLLOW'}
           </button>
         )}
         </div>

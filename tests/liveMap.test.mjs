@@ -49,6 +49,16 @@ import {
   GROUP_SEVERITY_CLASSES,
   SPREAD_DOT_CLASSES,
   apMark,
+  HEADING_MIN_SPEED_KMH,
+  STILL_SPEED_KMH,
+  STILL_AFTER_MS,
+  HOLD_RELEASE_FLOORS,
+  VEHICLE_HOLD_START,
+  displayHeading,
+  stepVehicleHold,
+  applyFollowZoom,
+  followDoubleClickZoom,
+  sameLonLat,
 } from '../.test-build/liveMap.mjs';
 
 const LAT = 13.7563;
@@ -535,4 +545,117 @@ test('an unlocated group is coloured by its worst member, and stays a circle', (
     assert.deepEqual(Object.keys(table).sort(), ['CRITICAL', 'HIGH', 'INFO', 'LOW', 'MEDIUM']);
     assert.ok(!table.INFO.includes('risk-'), 'no finding is drawn as a level');
   }
+});
+
+/*
+  The vehicle on the live map: which way it points, where it is held while
+  stopped, and how the map zooms while following it. Display only -- none of it
+  reaches the track or the database. The component side is
+  tests/components/mapFollow.test.tsx.
+*/
+const M_LAT = 1 / 111320;
+const P0 = [LON, LAT];
+const north = (m) => [LON, LAT + m * M_LAT];
+
+test('the heading is believed from walking pace up, and held below it', () => {
+  assert.equal(HEADING_MIN_SPEED_KMH, 5);
+  assert.equal(displayHeading(90, 30, null), 90);
+  assert.equal(displayHeading(90, HEADING_MIN_SPEED_KMH, 10), 90);
+  // Parked: the course over ground is the receiver's noise, or 0 for a sentence with none.
+  assert.equal(displayHeading(0, 1, 90), 90);
+  assert.equal(displayHeading(213, 4.9, 90), 90);
+  // Nothing worth drawing yet stays nothing, which the marker draws as north.
+  assert.equal(displayHeading(213, 0, null), null);
+  // No heading reported keeps the last one, at any speed.
+  assert.equal(displayHeading(null, 40, 90), 90);
+  assert.equal(displayHeading(Number.NaN, 40, 90), 90);
+  // A receiver that never reports speed would freeze the icon for the whole drive if held.
+  assert.equal(displayHeading(120, null, 90), 120);
+  // Drawn as a bearing.
+  assert.equal(displayHeading(-90, 30, null), 270);
+  assert.equal(displayHeading(370, 30, null), 10);
+});
+
+test('a stopped vehicle is held after three slow seconds, at where it stood, through a hop past the floor', () => {
+  assert.equal(STILL_SPEED_KMH, 2);
+  assert.equal(STILL_AFTER_MS, 3000);
+  const floorM = 5;
+  let s = stepVehicleHold(VEHICLE_HOLD_START, { at: P0, speedKmh: 20, floorM, now: 0 });
+  assert.deepEqual(s.shown, P0);
+  s = stepVehicleHold(s, { at: P0, speedKmh: 1.5, floorM, now: 1000 });
+  assert.equal(s.slowSince, 1000);
+  // Slow, but not for long enough: a hop still shows.
+  const early = stepVehicleHold(s, { at: north(8), speedKmh: 0.5, floorM, now: 3999 });
+  assert.deepEqual(early.shown, north(8));
+  assert.equal(early.held, false);
+  // Three seconds on: the hop is the step that starts the hold, and is not what is held.
+  s = stepVehicleHold(s, { at: north(8), speedKmh: 0.5, floorM, now: 4000 });
+  assert.equal(s.held, true);
+  assert.deepEqual(s.shown, P0);
+  // Held for as long as it scatters inside two floors, slow or not reporting.
+  s = stepVehicleHold(s, { at: north(-6), speedKmh: 3, floorM, now: 9000 });
+  s = stepVehicleHold(s, { at: north(9.9), speedKmh: null, floorM, now: 12000 });
+  assert.deepEqual([s.shown, s.held], [P0, true]);
+});
+
+test('the hold lets go on a walking-pace speed, or a move of two floors, and is taken again where it stopped', () => {
+  const floorM = 5;
+  const held = { shown: P0, held: true, slowSince: 0 };
+  const off = stepVehicleHold(held, { at: north(6), speedKmh: HEADING_MIN_SPEED_KMH, floorM, now: 10_000 });
+  assert.deepEqual([off.shown, off.held, off.slowSince], [north(6), false, null]);
+
+  // Rolled forward with the speed reading still low: two floors is real.
+  assert.equal(HOLD_RELEASE_FLOORS, 2);
+  const rolled = stepVehicleHold(held, { at: north(10.5), speedKmh: 1, floorM, now: 10_000 });
+  assert.deepEqual([rolled.shown, rolled.held], [north(10.5), false]);
+  // Still slow, and long since: the next scatter is held at the new place.
+  const again = stepVehicleHold(rolled, { at: north(16), speedKmh: 1, floorM, now: 11_000 });
+  assert.deepEqual([again.shown, again.held], [north(10.5), true]);
+
+  // The floor is the fix's: 12 m at HDOP 4 (floor 20 m) is scatter, at HDOP 1 (5 m) it is a move.
+  assert.equal(stepVehicleHold(held, { at: north(12), speedKmh: 0, floorM: 20, now: 10_000 }).held, true);
+  assert.equal(stepVehicleHold(held, { at: north(12), speedKmh: 0, floorM: 5, now: 10_000 }).held, false);
+});
+
+test('no speed is no evidence of stopping, and no fix is no vehicle', () => {
+  let s = VEHICLE_HOLD_START;
+  for (let i = 0; i < 10; i++) {
+    s = stepVehicleHold(s, { at: north(i * 6), speedKmh: null, floorM: 5, now: i * 1000 });
+    assert.deepEqual([s.shown, s.held, s.slowSince], [north(i * 6), false, null]);
+  }
+  const held = { shown: P0, held: true, slowSince: 0 };
+  assert.deepEqual(stepVehicleHold(held, { at: null, speedKmh: 0, floorM: 5, now: 1 }), VEHICLE_HOLD_START);
+  assert.equal(sameLonLat(P0, [LON, LAT]), true);
+  assert.equal(sameLonLat(P0, north(1)), false);
+  assert.equal(sameLonLat(null, null), true);
+  assert.equal(sameLonLat(P0, null), false);
+});
+
+test('following zooms around the centre, and the scroll handler is switched off first or the option is ignored', () => {
+  // MapLibre's scroll handler returns from `enable` when already enabled; the pinch one sets its option every time.
+  const handler = (returnsIfEnabled) => {
+    const h = {
+      mode: 'pointer',
+      enable(o) { if (returnsIfEnabled && h.mode !== 'off') return; h.mode = o?.around === 'center' ? 'center' : 'pointer'; },
+      disable() { h.mode = 'off'; },
+    };
+    return h;
+  };
+  const map = {
+    scrollZoom: handler(true),
+    touchZoomRotate: handler(false),
+    doubleClickZoom: { on: true, enable() { this.on = true; }, disable() { this.on = false; } },
+  };
+  const state = () => [map.scrollZoom.mode, map.touchZoomRotate.mode, map.doubleClickZoom.on];
+  applyFollowZoom(map, true);
+  assert.deepEqual(state(), ['center', 'center', false]);
+  applyFollowZoom(map, true);
+  assert.deepEqual(state(), ['center', 'center', false]);
+  applyFollowZoom(map, false);
+  assert.deepEqual(state(), ['pointer', 'pointer', true]);
+  applyFollowZoom(map, true);
+  assert.deepEqual(state(), ['center', 'center', false]);
+  // The double click it stands in for: in by one level, out with Shift.
+  assert.equal(followDoubleClickZoom(14, false), 15);
+  assert.equal(followDoubleClickZoom(14, true), 13);
 });

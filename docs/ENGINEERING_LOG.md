@@ -2453,6 +2453,84 @@ mesh nodes that restart independently; and a re-survey of the drive's OWE
 estate, to confirm both halves carry the element and the open half becomes
 MEDIUM.
 
+### The live map holds still
+
+"While I'm standing still, zooming in or out sometimes makes the car on the
+map move." Three causes behind one sentence, all in how the live map draws
+the vehicle, none in what is recorded.
+
+- **The zoom moved the car, and the next fix slid it back.** MapLibre zooms a
+  scroll wheel, a pinch and a double click at the pointer, so a zoom anywhere
+  but over the car moved the car off the centre; the map was following it, and
+  the next fix eased the map back under it. Follow ended on a drag and not on
+  a zoom, so it never let go. While following, scroll and pinch now zoom
+  around the centre, which is the vehicle (`applyFollowZoom` in
+  `src/lib/map/vehicleDisplay.ts`). The scroll handler is switched off before
+  it is switched on again, because `ScrollZoomHandler.enable` in maplibre-gl
+  6.21 returns at once when the handler is already enabled and
+  `enable({ around: 'center' })` on its own changes nothing. The double-click
+  handler has no such option, so while following it is off and the map zooms
+  on `dblclick` itself, one level in, out with Shift, onto the drawn vehicle.
+  Not following, all three are MapLibre's own again. A drag still ends
+  following; a zoom does not, since it no longer moves anything.
+- **The map was recentred for every heading.** The recentring sat in the
+  marker's effect with the heading among its dependencies, so a turn of the
+  icon, a cleared selection or a rebuild eased the map back to the car. It is
+  its own effect now, and recentres once per change of the drawn position and
+  once on starting to follow.
+- **The heading of a parked vehicle is noise, and sometimes north.** The store
+  already keeps the heading of the last accepted step, but a parked receiver
+  still steps past its floor now and then, and that step brings a course over
+  ground that is the direction of its own scatter -- or 0, because
+  `engine/gps/reader.py` reads an RMC sentence with no course as 0.0. Below
+  5 km/h (`HEADING_MIN_SPEED_KMH`, a brisk walk) the icon keeps the last
+  heading it drew. A receiver that never reports speed gets the accepted
+  heading as before, because holding it would freeze the icon for the whole
+  drive.
+- **The car hopped.** `gpsStepFloorM` is one sigma of the fix's stated error,
+  and a parked receiver's scatter crosses one sigma routinely, so the accepted
+  position still stepped every so often. Once the speed has stayed under
+  2 km/h (`STILL_SPEED_KMH`) for 3 s (`STILL_AFTER_MS`, three fixes at 1 Hz --
+  a moving vehicle does not read that low three times running, and one slow
+  reading at a junction does not start a hold), the drawn vehicle is held where
+  it stood: not at the hop that started the hold, which is usually the step
+  being judged. It lets go at 5 km/h, the same number that makes the heading
+  believable, or when the accepted position is two floors from the held one
+  (`HOLD_RELEASE_FLOORS`, 10 m on a good fix), so a vehicle rolled forward
+  with its speed reading stuck low still shows within a car length or two. A
+  receiver that reports no speed never starts a hold -- nothing says it has
+  stopped -- and gets the floor alone, as before. The route advice's
+  `STATIONARY_AFTER_MS` was not reused: it is 20 s without the route growing,
+  which is the right wait before telling the operator to move and far too long
+  to wait before stopping a hop.
+
+The hold is display only. The track, `gps_logs` and the localizer's baseline
+are fed from the fixes in `src/lib/engineEvents/survey.ts` and none of this
+reaches them; the store's accepted fix still moves on a hop, and a test pins
+that it does while the marker does not.
+
+The recentre button said whether the map was following only by a few extra
+spokes on its icon. It is a chip like KEY and CRITERIA now: FOLLOWING, in the
+fix colour with `aria-pressed`, while it is; FOLLOW, grey, once a drag has
+ended it, and pressing it flies to the vehicle at zoom 17 as before -- without
+the recentre the follow effect used to start in the same render, which cut the
+flight short. The vehicle's `transition-all` was looked at and left: MapLibre
+moves and turns the marker through the container's `transform`, and the
+transition is on the car image inside it, which only ever changes its picture.
+
+Tests: five in `tests/liveMap.test.mjs` for the rules, ten in
+`tests/components/mapFollow.test.tsx` for the map, with the MapLibre stub now
+carrying the three zoom handlers and the early return above. What the stub
+cannot say is whether a zoom looks steady on a screen. To check in the app:
+zoom with the wheel and with a double click away from the car, parked and
+while driving -- the car should not move on the screen; drag the map and
+FOLLOWING should read FOLLOW, with the wheel zooming at the pointer again;
+press FOLLOW and it should fly back and follow. Known limits: a two-finger
+pinch on a touch screen that also slides is a drag to MapLibre and ends
+following; a parked receiver whose scatter wanders slowly past two floors
+moves the car once, to be held again there; and once held, a vehicle creeping
+under 5 km/h is drawn in steps of two floors (about 10 m on a good fix).
+
 ### A route line that only draws where the receiver was
 
 Three surveys that loop back to their start showed the same three faults on the
