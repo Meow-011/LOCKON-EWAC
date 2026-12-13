@@ -1933,6 +1933,89 @@ render it in jsdom, which lays nothing out, so whether a highlighted row lands
 in view when the panel opens, and whether 56 rem is comfortable on a field
 laptop, are for a person to look at.
 
+### Reports that say what wasn't recorded
+
+A review of the RF side found four places where a report stated more than the
+data held. All four are fixed here, with migration 024 (`recording_record`).
+
+**Time with nothing recorded counted as surveyed.** Coverage measured gaps only
+between consecutive GPS points. The time from the start of the mission to the
+first fix, and from the last fix to the end, was never measured. On the
+longest field mission (3,812 s) the stored row said 0 dropouts. In fact the
+last 2,170 s, 57% of the mission, recorded nothing at all, and the report
+called it covered. Both end gaps now count by the same 30 s rule as a gap in
+the middle. Coverage also works out a recorded timeline from GPS points and
+scan readings together, since readings still arrive during a GPS dropout. It
+stores `recorded_seconds`, `unrecorded_seconds` and each unrecorded stretch
+(`unrecorded_spans`) on the frozen coverage row. The report prints "Time
+recorded" and one "Unrecorded stretch" line per span, and adds a callout when a
+stretch is long. A coverage row from before the migration prints as it did.
+
+Why a stretch is empty used to be lost, so the report could not tell a pause
+from a crash. A new `mission_events` table records PAUSED and RESUMED (the
+PAUSE button and Ctrl+S), SCAN_ERROR and SCAN_RECOVERED (the engine's scan
+fault events), NO_ADAPTER (once per mission, however often the engine repeats
+it) and SCAN_ABORTED. An event explains a stretch if it falls inside it or up
+to one threshold before it starts. The stretch counts as resumed if a RESUMED
+or SCAN_RECOVERED follows. On the development database the other seven missions
+are unchanged, except a 286 s interrupted one: 234 s of it unrecorded.
+
+**A hotspot in the car was placed with a confident radius.** A transmitter that
+travels with the receiver is heard strongly everywhere, so every estimator
+fitted it somewhere along the route. `detectMovingWithRig` flags an access
+point heard at -60 dBm or stronger from places more than 300 m apart. A fixed
+transmitter cannot do that: of two such places one is at least 150 m from it,
+where the model expects about -94 dBm and free space with a transmitter 6 dB
+hot about -78 dBm. A flagged one is not placed by any method. It is shown as
+**moves with the rig** in the map popup, the archive table, END MISSION, the
+report's position section and per-report detail, and the exports leave its
+position blank. Its security findings are kept. Across eight field missions
+(6,684 access-point histories) it flags four, with medians of -32 to -42 dBm
+heard across 1.4 to 3.5 km. The shipped estimator had placed one of them within
+80 m. Method and threshold sweep: [AP location methods, §4e](AP_LOCATION_METHODS.md).
+
+**A stop beside a transmitter pushed it away.** A grid cell read k times keeps
+its strongest reading less a best-of-k correction. That correction used the 6 dB
+shadowing, which separates places, but repeats at one spot share their
+shadowing and differ by about 2.2 dB (measured parked). A cell read 100 times
+was lowered 18.2 dB instead of 7.6 dB, so the place the car had stopped read
+about 10 dB weaker than it was. `TEMPORAL_SIGMA_DB` (2.5 dB: the measured
+2.2 dB, plus rounding to whole dB, plus a small margin) now sizes that
+correction. The 6 dB figure stays for the shadowing likelihood and for the
+parked radius. On the anonymised readings of the 510-AP field mission, compared
+with the shipped estimator: 124 positions resolved before and 123 after (the one
+lost is the hotspot above). 73 of the 123 are exactly unchanged. Across all of
+them the median shift is 0 m (p90 13.7 m, max 43.4 m). The 28 with a cell read
+five or more times moved a median 7 m, and their median radius fell from
+27.8 m to 22.0 m (p90 82.1 to 61.6 m). The simulator's 95% coverage tests pass
+unchanged, and a new ground-truth test with a two-minute stop beside the
+transmitter fails with the old correction.
+
+**Speed was in whichever unit the source used, and reading times were not
+kept.** `gps_logs.speed` and `scan_logs.speed` held knots from a receiver and
+km/h from the simulator, with nothing saying which. A reading took the HDOP,
+satellites and speed of the app's latest fix, not the fix the engine placed it
+from, and its only time was the insert time. The engine now sends `speed_kmh`
+on every GPS update, and with each placed reading the fix it used (`fix_at`,
+`fix_hdop`, `fix_satellites`, `fix_speed_kmh`). They are stored in new columns
+`speed_kmh`, `heard_at` and `fix_at`. A new column was chosen over rewriting
+`speed` in place, because the old rows cannot be converted reliably: a mission's
+`is_simulated` flag says which unit it used, but `gps_logs` has no such flag,
+and an imported row has no provenance at all. `speedKmhSql` reads both:
+`speed_kmh` where present, otherwise `speed` converted by the mission's
+simulated flag. Nothing in the app reads speed back yet. The helper exists so
+the first thing that does cannot get the unit wrong.
+
+What needs a field drive: a PAUSE and RESUME on real hardware producing the
+event rows and the report line; a real adapter unplugged mid-survey, to confirm
+the engine's "No Wi-Fi interface found" wording is what NO_ADAPTER matches; the
+WLAN API path carrying `heard_at` and `fix_at` through; `speed_kmh` on a real
+receiver matching the speedometer; and a phone hotspot in the car being flagged
+while roadside access points are not. The map legends (live and report) still
+count a travelling hotspot among "not located", because those components were
+being changed on another branch, and the parked-radius estimate
+(`estimateUnresolved`) still uses the 6 dB figure.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

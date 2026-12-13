@@ -18,6 +18,8 @@ import type { LocationEstimate } from './localization';
 export interface EstimateFields {
   location_method: LocationEstimate['method'] | undefined;
   location_resolved: boolean;
+  /** True when the transmitter travelled with the receiver (`detectMovingWithRig`). */
+  location_moving: boolean;
   location_confidence: number | null;
   location_error_m: number | null;
   location_mode_error_m: number | null;
@@ -43,6 +45,9 @@ export function estimateFields(estimate: LocationEstimate | null): EstimateField
     // map and the report draw those differently rather than letting an
     // unconstrained guess sit among measured positions looking like them.
     location_resolved: estimate ? estimate.resolved !== false : true,
+    // A hotspot in the car: no position at all, and said so by name rather than
+    // left to read as a survey that did not move far enough.
+    location_moving: estimate?.moving === true,
     location_confidence: estimate?.confidence ?? null,
     location_error_m: estimate?.errorRadiusM ?? null,
     location_mode_error_m: estimate?.modeRadiusM ?? null,

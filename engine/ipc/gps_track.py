@@ -13,6 +13,9 @@ from datetime import datetime
 
 logger = logging.getLogger('ewac.ipc')
 
+#: One knot is one international nautical mile (1852 m) an hour.
+KNOTS_TO_KMH = 1.852
+
 
 class GpsTrackMixin:
     def _gps_loop(self, run=None, stop=None):
@@ -50,6 +53,8 @@ class GpsTrackMixin:
                          **sim_fix,
                          "latitude": valid_lat,
                          "longitude": valid_lon,
+                         # The simulator's `speed` is already km/h.
+                         "speed_kmh": self._speed_kmh(sim_fix, simulated=True),
                          "simulated": True,
                      })
                  self._run_wait(stop, 1)
@@ -104,11 +109,13 @@ class GpsTrackMixin:
                          fix_id=fix.get('timestamp'),
                      )
                      if valid_lat is not None:
-                         self._record_fix(valid_lat, valid_lon)
+                         self._record_fix(valid_lat, valid_lon,
+                                          quality=self._fix_quality(fix))
                          self.emit("gps_update", {
                              **fix,
                              "latitude": valid_lat,
                              "longitude": valid_lon,
+                             "speed_kmh": self._speed_kmh(fix),
                          })
              elif got is None:
                  # Pause only when the port had nothing. Pausing after every
@@ -150,11 +157,68 @@ class GpsTrackMixin:
         except (TypeError, ValueError):
             return None
 
-    def _record_fix(self, lat, lon, when=None):
-        """Keep a validated fix, with the wall-clock time it was taken."""
+    @staticmethod
+    def _speed_kmh(fix, simulated=False):
+        """A fix's speed in km/h, or None when it carries none.
+
+        A receiver's `speed` is NMEA RMC speed over ground, in knots; the
+        simulator's is km/h already. It went to the UI as it came and was
+        stored unlabelled, so every real survey's speeds read 1.85 times too
+        fast as km/h. Converted here, where the source is known, and sent as
+        `speed_kmh`; `speed` is left as the receiver gave it.
+        """
+        raw = (fix or {}).get("speed")
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+            return None
+        return round(float(raw) if simulated else float(raw) * KNOTS_TO_KMH, 2)
+
+    @classmethod
+    def _fix_quality(cls, fix, simulated=False):
+        """What a stored reading should say about the fix that placed it."""
+        fix = fix or {}
+        return {
+            "hdop": fix.get("hdop"),
+            "satellites": fix.get("satellites"),
+            "speed_kmh": cls._speed_kmh(fix, simulated=simulated),
+        }
+
+    def _record_fix(self, lat, lon, when=None, quality=None):
+        """Keep a validated fix, with the wall-clock time it was taken and,
+        where given, its quality (`_fix_quality`), so a reading placed from it
+        can be stored with that fix's HDOP rather than whichever came last."""
         if lat is None or lon is None:
             return
-        self._fix_history().append((time.time() if when is None else when, lat, lon))
+        self._fix_history().append((time.time() if when is None else when, lat, lon, quality or {}))
+
+    def _fix_near(self, when):
+        """The fix a reading heard at `when` was placed from, as the fields a
+        reading carries (`fix_at`, `fix_hdop`, `fix_satellites`,
+        `fix_speed_kmh`), or {} when no fix is close enough to have placed it.
+
+        The nearer of the two fixes either side, within the same windows
+        `_position_at` uses: an interpolated position comes from both, and the
+        nearer one is the better statement of its quality.
+        """
+        if when is None:
+            return {}
+        fixes = sorted(self._fix_history(), key=lambda f: f[0])
+        before = after = None
+        for f in fixes:
+            if f[0] <= when:
+                before = f
+            elif after is None:
+                after = f
+        bracketed = before and after and after[0] - before[0] <= self._FIX_BRACKET_S
+        nearest = min((f for f in (before, after) if f), key=lambda f: abs(f[0] - when), default=None)
+        if nearest is None or not (bracketed or abs(nearest[0] - when) <= self._FIX_MATCH_S):
+            return {}
+        quality = nearest[3] if len(nearest) > 3 else {}
+        return {
+            "fix_at": nearest[0],
+            "fix_hdop": quality.get("hdop"),
+            "fix_satellites": quality.get("satellites"),
+            "fix_speed_kmh": quality.get("speed_kmh"),
+        }
 
     def _position_at(self, when):
         """Where the rig was at `when` (Unix seconds), or None if that is not known.
@@ -164,7 +228,9 @@ class GpsTrackMixin:
         takes, sometimes seconds before, so stamping them with that fix put them
         ahead of where they were measured, in the direction of travel.
         """
-        fixes = sorted(list(self._fix_history()))
+        # By time alone: entries carry a quality dict, which does not order,
+        # and two fixes at one instant are a duplicate, not a tie to break.
+        fixes = sorted(self._fix_history(), key=lambda f: f[0])
         if not fixes or when is None:
             return None
         before = after = None

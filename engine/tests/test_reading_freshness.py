@@ -292,6 +292,63 @@ def test_a_fix_is_recorded_at_when_it_was_taken_not_when_it_was_read():
     assert h._fix_time({}) is None and h._fix_time({"timestamp": "garbage"}) is None
 
 
+# ── The fix it was placed from, and its speed in km/h (migration 024) ───────
+
+def test_a_placed_reading_carries_the_fix_it_was_placed_from():
+    """Stored with the HDOP of the fix that placed it, not the UI's latest.
+
+    The frontend wrote every reading with whatever fix the store held when the
+    batch arrived, up to a scan cycle away from the one the engine placed it
+    from. The engine now says which fix that was.
+    """
+    h = _handler()
+    now = time.time()
+    h._record_fix(13.000, 100.0, when=now - 3.0, quality={"hdop": 0.9, "satellites": 11, "speed_kmh": 30.0})
+    h._record_fix(13.001, 100.0, when=now - 2.0, quality={"hdop": 3.5, "satellites": 5, "speed_kmh": 32.0})
+    near_first = {"bssid": "AA", "heard_at": now - 2.8}
+    unplaced = {"bssid": "BB", "heard_at": now - 60}
+    legacy = {"bssid": "CC"}
+    h._publish_aps([near_first, unplaced, legacy], 13.001, 100.0, simulated=False)
+    assert near_first["fix_at"] == now - 3.0
+    assert near_first["fix_hdop"] == 0.9 and near_first["fix_satellites"] == 11
+    assert near_first["fix_speed_kmh"] == 30.0
+    # No position, so no fix to name; and a reading with no time names none.
+    assert "fix_at" not in unplaced and "fix_at" not in legacy
+
+
+def test_a_fix_with_no_quality_recorded_still_names_its_time():
+    h = _handler()
+    h._record_fix(13.0, 100.0, when=10.0)
+    near = h._fix_near(10.5)
+    assert near["fix_at"] == 10.0 and near["fix_hdop"] is None
+    assert h._fix_near(30.0) == {} and h._fix_near(None) == {}
+
+
+def test_two_fixes_at_one_instant_do_not_break_the_lookup():
+    # Entries hold a dict, which does not order: sorting whole tuples raised
+    # TypeError the moment two fixes shared a time and a position.
+    h = _handler()
+    h._record_fix(13.0, 100.0, when=10.0, quality={"hdop": 1.0})
+    h._record_fix(13.0, 100.0, when=10.0, quality={"hdop": 2.0})
+    assert h._position_at(10.0) == (13.0, 100.0)
+    assert h._fix_near(10.0)["fix_at"] == 10.0
+
+
+def test_speed_is_sent_in_km_h_converted_from_the_receivers_knots():
+    """NMEA RMC speed over ground is knots; the simulator's speed is km/h.
+
+    Stored unlabelled, a real survey's speeds read 1.85 times too fast as km/h.
+    """
+    assert IPCHandler._speed_kmh({"speed": 10.0}) == 18.52
+    assert IPCHandler._speed_kmh({"speed": 40.0}, simulated=True) == 40.0
+    assert IPCHandler._speed_kmh({"speed": None}) is None
+    assert IPCHandler._speed_kmh({}) is None
+    assert IPCHandler._speed_kmh({"speed": float("nan")}) is None
+    assert IPCHandler._speed_kmh({"speed": True}) is None
+    q = IPCHandler._fix_quality({"hdop": 1.1, "satellites": 8, "speed": 5.0})
+    assert q == {"hdop": 1.1, "satellites": 8, "speed_kmh": 9.26}
+
+
 def test_the_interval_of_a_running_scan_can_be_changed_and_stays_bounded():
     h = _handler()
     h.scan_interval = 3.0

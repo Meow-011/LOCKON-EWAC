@@ -110,6 +110,14 @@ A receiver that cannot hold HDOP ≤ 5 does not give you *worse* positions. It
 gives you **none**, quietly, and you discover it when the report says the access
 points could not be placed.
 
+Each placed reading is stored with when it was heard (`heard_at`) and with the
+fix it was placed from: that fix's time (`fix_at`), HDOP, satellites and speed.
+Until December 2026 a reading took the HDOP and satellites of whatever fix the
+app had most recently received, and its only time was when the row was written.
+Speed is stored in km/h in `speed_kmh`. A receiver reports knots, and the older
+`speed` column held knots from hardware and km/h from the simulator with nothing
+saying which, so it is kept as written and not used for new rows.
+
 ---
 
 ## How to drive so positions can be resolved
@@ -194,7 +202,17 @@ many positions were mirror-ambiguous, and how many could not be resolved at all.
 The survey map draws unresolved positions hollow and groups them.
 
 If it says the receiver never moved far enough, that is a statement about the
-drive and not about the tool. The fix is to go back and drive past them.
+drive and not about the tool. The fix is to go back and drive past them. An
+access point listed as **moves with the rig** is different: it was heard
+strongly over hundreds of metres of road, so it is travelling with you (a phone
+hotspot, the car's Wi-Fi). Driving more will not place it.
+
+The coverage section states how much of the mission recorded something. Time
+before the first fix and after the last counts as a dropout by the same rule as
+a gap in the middle, and any stretch longer than that with no fix and no reading
+is listed as unrecorded. Where the app knows why (a PAUSE, a scan fault, a lost
+adapter, an aborted scan), the report says so and says whether recording
+resumed. Those events are written to `mission_events` as they happen.
 
 For the mathematics behind all of this — why a straight route is ambiguous, what
 the error radius means, and what each estimator can and cannot do — see

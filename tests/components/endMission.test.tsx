@@ -105,6 +105,13 @@ describe('END MISSION asks first', () => {
     expect(screen.getByTestId('unresolved-warning').textContent).toMatch(/2 of the 3 access points have no position/);
   });
 
+  test('a hotspot that moved with the rig is named apart, not as something driving on would fix', () => {
+    mountMission([ap(1, { location_resolved: false, location_moving: true }), ap(2, { location_resolved: false }), ap(3)]);
+    fireEvent.click(screen.getByRole('button', { name: /^End Mission$/i }));
+    expect(screen.getByTestId('unresolved-warning').textContent).toMatch(/1 of the 3 access points have no position/);
+    expect(screen.getByTestId('moving-note').textContent).toMatch(/1 access point\(s\) moved with the rig/);
+  });
+
   test('END ONLY ends the mission, saves nothing, and says where it went', async () => {
     mountMission([ap(1)]);
     fireEvent.click(screen.getByRole('button', { name: /^End Mission$/i }));

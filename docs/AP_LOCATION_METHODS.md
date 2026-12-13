@@ -116,7 +116,7 @@ A statistical approach that divides the map into a grid and calculates, for each
 ### How it works (`src/lib/localization.ts`, `estimateBayesian`):
 1. Take a search box around the observations.
 2. For every candidate position in the grid, calculate the *expected* RSSI there from the frequency-corrected path-loss model.
-3. Compare expected against observed and assign a Gaussian likelihood using `SHADOWING_SIGMA_DB`.
+3. Compare expected against observed and assign a Gaussian likelihood using `SHADOWING_SIGMA_DB`. A cell read k times keeps only its strongest reading, which is first lowered by `repeatBiasDb(k)` = `TEMPORAL_SIGMA_DB` (2.5 dB) × sqrt(2 ln k). Repeats at one spot share that spot's shadowing, so the strongest of them is high only by the reading-to-reading spread (measured at 2.2 dB with the receiver parked), not by the 6 dB that separates places. Until December 2026 the 6 dB figure was used here too: a cell read 100 times was lowered 18.2 dB instead of 7.6 dB, so a spot the car stopped at read about 10 dB weaker than it was and the fit pushed the transmitter away from it. The 6 dB figure still sizes the parked radius in §4d, where the readings do come from different places.
 4. Sum the log-likelihoods across observations; the best cell is the estimate.
 5. **Expand and repeat.** If the peak lands on the edge of the box the search widens and runs again, and the estimate records how many times it had to. Without that, a transmitter outside the initial box was silently pinned to the boundary.
 6. Refine around the winner for sub-cell resolution, then derive the error radius from the shape of the likelihood surface.
@@ -466,6 +466,38 @@ stood**, carrying the number of access points heard from it. Grouped on a ~30 m
 grid rather than averaged to a centroid, because an operator who stops twice has
 two stationary clusters and a single averaged marker would sit between them,
 where nothing was ever measured.
+
+---
+
+## 4e. A transmitter that travels with the receiver
+
+A phone hotspot or a car's own Wi-Fi is heard at -30 to -45 dBm wherever the
+car is. Every estimator then fits a position somewhere along the route, and the
+grid gives it a confident radius: one such hotspot was stored as resolved within
+70 m after 540 readings spread over 1.39 km.
+
+`detectMovingWithRig` runs before the baseline gate and before any estimator.
+It flags an access point heard at **-60 dBm or stronger (`MOVING_STRONG_DBM`)
+from places more than 300 m apart (`MOVING_SEPARATION_M`)**. Of two places
+300 m apart, one is at least 150 m from any fixed transmitter. The model puts
+2.4 GHz at 150 m at about -94 dBm. Free space (exponent 2) with a transmitter
+6 dB hot gives about -78 dBm. -60 dBm is 34 dB above the model, about 5.7σ of
+shadowing, and 18 dB above even that free-space case. One stray GPS position is
+not enough: at least four strong points are needed, and at least two of them
+must each have two strong points more than 300 m away.
+
+A flagged access point gets `moving: true`, `resolved: false`, no radius and no
+confidence. Its stored coordinate is where it was heard strongest, which is the
+receiver's own position. It is placed in no export and counted in no position
+figure. The map popup, the archive table, END MISSION and the report call it
+**moves with the rig**, apart from unresolved, because driving on will never
+place it. Its security findings are kept.
+
+On the eight field missions in the development database (6,684 access-point
+histories) the rule flags four, with median readings of -32 to -42 dBm, each
+heard strongly across 1.4 to 3.5 km. Lowering the threshold to -65 dBm adds
+three more and -70 dBm four, with 13 to 49 readings at medians of -60 to
+-73 dBm. Those are ambiguous, so the threshold was not lowered.
 
 ---
 

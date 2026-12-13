@@ -2,7 +2,7 @@
  * What the end-of-mission panel and the next-steps panel say, worked out here
  * so it can be tested without rendering them.
  */
-import { isUnresolved } from './position';
+import { isMovingWithRig, isUnresolved } from './position';
 import { metresBetween } from './localization';
 import type { Report } from '../stores/reportStore';
 
@@ -45,6 +45,12 @@ export interface MissionDebrief {
   highRisk: number;
   /** Access points no estimator could place: the receiver did not move far enough. */
   unresolved: number;
+  /**
+   * Access points that travelled with the receiver: no position, and none to
+   * be had by driving on. Not counted in `unresolved`, whose advice is to.
+   * Optional so a debrief built elsewhere without it reads as none.
+   */
+  moving?: number;
   simulated: boolean;
 }
 
@@ -62,7 +68,8 @@ export function debriefOf(state: {
     distanceM: routeLengthM(state.pathCoords),
     accessPoints: aps.length,
     highRisk: state.highRiskCount,
-    unresolved: aps.filter(isUnresolved).length,
+    unresolved: aps.filter(ap => isUnresolved(ap) && !isMovingWithRig(ap)).length,
+    moving: aps.filter(isMovingWithRig).length,
     simulated: Number(state.activeMission?.is_simulated) === 1,
   };
 }

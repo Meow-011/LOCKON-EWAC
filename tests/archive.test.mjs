@@ -65,6 +65,10 @@ import {
   traceroutePathsOf,
   stableSelectionId,
   summarisePositions,
+  positionCell,
+  isMovingWithRig,
+  MOVING_FLAG,
+  MOVING_CAVEAT,
   sweepScopesOf,
   toApInput,
   toHostInput,
@@ -555,6 +559,33 @@ test('an unresolved position is counted apart, and is not well constrained', () 
   assert.equal(q.wellConstrained, 1);
   assert.equal(q.medianWellConstrainedM, 10);
   assert.equal(q.unresolvedAps.length, 1);
+});
+
+test('an access point that moved with the rig is in none of the position figures', () => {
+  // A hotspot in the car carries the receiver's position and no estimate. It
+  // was counted as positioned and resolved within 70 m.
+  const tether = ap({ latitude: 13.75, longitude: 100.55, location_resolved: false, location_moving: true,
+                      location_error_m: null, location_notes: JSON.stringify(['Moves with the rig: heard at -60 dBm or stronger from places 1389 m apart (40 strong points).']) });
+  const q = summarisePositions([
+    ap({ latitude: 13.7, longitude: 100.5, location_error_m: 10 }),
+    ap({ latitude: 13.8, longitude: 100.6, location_error_m: 80, location_resolved: false }),
+    tether,
+  ]);
+  assert.equal(q.total, 3);
+  assert.equal(q.positioned, 2);
+  assert.equal(q.unresolved, 1, 'not counted as a survey that did not move far enough');
+  assert.equal(q.moving, 1);
+  assert.equal(q.movingAps.length, 1);
+  assert.equal(q.wellConstrained, 1);
+  assert.equal(q.radiusMissing, 0);
+
+  assert.equal(isMovingWithRig(tether), true);
+  assert.equal(isMovingWithRig({ ...tether, location_resolved: true }), false, 'the flag alone, on a resolved row, is not trusted');
+  assert.equal(positionCell(tether), `${MOVING_FLAG}\nnot placed`, 'no coordinate is printed for it');
+  const caveats = positionCaveats(tether);
+  assert.equal(caveats[0], MOVING_CAVEAT);
+  assert.ok(!caveats.some(c => /did not move far enough/.test(c)));
+  assert.equal(caveats.length, 1, 'the estimator note says the same thing and is not repeated');
 });
 
 test('an empty survey reports nulls, not zeroes', () => {

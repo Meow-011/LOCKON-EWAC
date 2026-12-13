@@ -37,27 +37,106 @@ export async function markMissionSimulated(missionId: string): Promise<void> {
   await db.execute('UPDATE missions SET is_simulated = 1 WHERE id = $1', [missionId]);
 }
 
-export async function logGps(missionId: string, lat: number, lon: number, heading: number | null, speed: number | null): Promise<void> {
+const finite = (v: number | null | undefined) =>
+  typeof v === 'number' && Number.isFinite(v) ? v : null;
+
+/** Knots to km/h: one international nautical mile is 1852 m. */
+export const KNOTS_TO_KMH = 1.852;
+
+/**
+ * A row's speed in km/h, as an SQL expression over a table alias.
+ *
+ * `speed_kmh` from migration 024 on. Before it, `speed` held what the fix
+ * carried: knots from a real receiver (NMEA RMC), km/h from the simulator, and
+ * nothing in the column said which. Every reader of a speed goes through this,
+ * so none of them reads knots as km/h.
+ *
+ * `simulated` is an SQL expression that is 1 for a simulated row: the row's own
+ * `is_simulated` in `scan_logs`; `gps_logs` has none, so a reader of it passes
+ * the mission's.
+ */
+export const speedKmhSql = (alias: string, simulated = `${alias}.is_simulated`) =>
+  `COALESCE(${alias}.speed_kmh, CASE WHEN ${alias}.speed IS NULL THEN NULL `
+  + `WHEN COALESCE(${simulated}, 0) = 1 THEN ${alias}.speed `
+  + `ELSE ${alias}.speed * ${KNOTS_TO_KMH} END)`;
+
+/**
+ * Record a fix on the route. `speedKmh` is km/h, as the engine sends it in
+ * `speed_kmh`; the old `speed` column is no longer written (migration 024).
+ */
+export async function logGps(missionId: string, lat: number, lon: number, heading: number | null, speedKmh: number | null): Promise<void> {
   const db = await getDb();
   // `heading || 0` and `speed || 0` recorded an unknown heading and speed as
   // "stationary, facing due north" — a measurement, not a gap. Both columns are
   // nullable (migration 003), so absence can be stored as absence. A receiver
   // that reports no course over ground is common at low speed, and coverage
   // reporting reads these rows back.
-  const finite = (v: number | null | undefined) =>
-    typeof v === 'number' && Number.isFinite(v) ? v : null;
   await db.execute(
-    'INSERT INTO gps_logs (mission_id, latitude, longitude, heading, speed) VALUES ($1, $2, $3, $4, $5)',
-    [missionId, lat, lon, finite(heading), finite(speed)]
+    'INSERT INTO gps_logs (mission_id, latitude, longitude, heading, speed_kmh) VALUES ($1, $2, $3, $4, $5)',
+    [missionId, lat, lon, finite(heading), finite(speedKmh)]
   );
 }
 
-/** GPS fix quality at the moment of a sighting. */
+/**
+ * GPS fix quality at the moment of a sighting, and when it was heard.
+ *
+ * Times are Unix seconds, as the engine sends them. `fixAt` and the quality
+ * fields describe the fix that placed the reading when the engine says which
+ * one that was; otherwise they are the latest fix the app had, which can be a
+ * scan cycle away from it.
+ */
 export interface FixQuality {
   hdop?: number | null;
   satellites?: number | null;
   altitude?: number | null;
-  speed?: number | null;
+  /** km/h. */
+  speedKmh?: number | null;
+  /** When the adapter heard the reading, Unix seconds. */
+  heardAt?: number | null;
+  /** When the fix that placed it was taken, Unix seconds. */
+  fixAt?: number | null;
+}
+
+/**
+ * Unix seconds as SQLite's own UTC form, with milliseconds, or null.
+ * Read back by `parseDbTime` like every other stamp in the database.
+ */
+export function unixToDbTime(seconds: number | null | undefined): string | null {
+  const s = finite(seconds);
+  if (s === null || s <= 0) return null;
+  const d = new Date(s * 1000);
+  if (isNaN(d.getTime())) return null;
+  return d.toISOString().replace('T', ' ').replace(/Z$/, '');
+}
+
+/** Why a survey stopped recording, or that it started again (migration 024). */
+export type MissionEventKind =
+  | 'PAUSED' | 'RESUMED' | 'SCAN_ERROR' | 'SCAN_RECOVERED' | 'NO_ADAPTER' | 'SCAN_ABORTED';
+
+export interface MissionEvent {
+  at: string;
+  kind: MissionEventKind;
+  detail: string | null;
+}
+
+/**
+ * Write down that a survey paused, resumed, or stopped recording for a reason
+ * of its own. Coverage reads these back to say why a stretch has no data.
+ */
+export async function recordMissionEvent(missionId: string, kind: MissionEventKind, detail: string | null = null): Promise<void> {
+  const db = await getDb();
+  await db.execute(
+    "INSERT INTO mission_events (mission_id, at, kind, detail) VALUES ($1, datetime('now'), $2, $3)",
+    [missionId, kind, detail ? String(detail).slice(0, 500) : null]
+  );
+}
+
+export async function getMissionEvents(missionId: string): Promise<MissionEvent[]> {
+  const db = await getDb();
+  return db.select<MissionEvent[]>(
+    'SELECT at, kind, detail FROM mission_events WHERE mission_id = $1 ORDER BY at ASC, id ASC',
+    [missionId]
+  );
 }
 
 export async function logAccessPoint(
@@ -242,14 +321,17 @@ export async function logAccessPoint(
     return;
   }
 
+  // `speed_kmh`, not `speed`: see migration 024 and `speedKmhSql`. `heard_at`
+  // and `fix_at` are the reading's own time and its fix's, where known;
+  // `timestamp` stays the insert time it always was.
   await db.execute(`
     INSERT INTO scan_logs (mission_id, bssid, rssi, channel, frequency, latitude, longitude,
-                           altitude, speed, hdop, satellites, is_simulated)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                           altitude, speed_kmh, hdop, satellites, is_simulated, heard_at, fix_at)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
   `, [
     missionId, ap.bssid, ap.rssi, ap.channel ?? null, ap.frequency ?? null, lat, lon,
-    fix.altitude ?? null, fix.speed ?? null, fix.hdop ?? null, fix.satellites ?? null,
-    simulated
+    finite(fix.altitude), finite(fix.speedKmh), finite(fix.hdop), finite(fix.satellites),
+    simulated, unixToDbTime(fix.heardAt), unixToDbTime(fix.fixAt),
   ]);
 }
 
@@ -416,6 +498,7 @@ export async function deleteMission(missionId: string): Promise<void> {
   await executeTransaction([
     { sql: 'DELETE FROM gps_logs WHERE mission_id = $1', values: [missionId] },
     { sql: 'DELETE FROM scan_logs WHERE mission_id = $1', values: [missionId] },
+    { sql: 'DELETE FROM mission_events WHERE mission_id = $1', values: [missionId] },
     { sql: 'DELETE FROM mission_coverage WHERE mission_id = $1', values: [missionId] },
     { sql: 'DELETE FROM mission_access_points WHERE mission_id = $1', values: [missionId] },
     { sql: 'DELETE FROM findings WHERE mission_id = $1', values: [missionId] },

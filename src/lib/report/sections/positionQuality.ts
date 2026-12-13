@@ -26,12 +26,13 @@ import {
   formatMetres,
   isMirrorAmbiguous,
   isUnresolved,
+  isMovingWithRig,
   isWirelessReport,
   locationMethodLabel,
   locationNotesOf,
   summarisePositions,
 } from '../archive';
-import { UNRESOLVED_CAVEAT } from '../../position';
+import { MOVING_CAVEAT, UNRESOLVED_CAVEAT } from '../../position';
 import { coordinatePair, finiteNumber } from '../../numbers';
 import { type Report as IntelReport } from '../../../stores/reportStore';
 import type { ReportData } from '../assemble';
@@ -99,8 +100,15 @@ export function renderPositionQuality(layout: PdfLayout, data: ReportData): void
         [
           'Carrying an estimated position',
           String(quality.positioned),
-          `${quality.total - quality.positioned} were detected without a usable position and appear as "no fix". That is a gap in positioning, not in detection.`,
+          `${quality.total - quality.positioned - quality.moving} were detected without a usable position and appear as "no fix". That is a gap in positioning, not in detection.`,
         ],
+        // Only when there are some: a row of zeros for a rare case adds a
+        // line every report has to be read past.
+        ...(quality.moving > 0 ? [[
+          'Moves with the rig',
+          String(quality.moving),
+          'Heard strongly from places too far apart for any fixed transmitter, so they travelled with the receiver: a phone hotspot or an in-vehicle device. They have no position and are in none of the position figures here. Their security findings stand. Listed individually below.',
+        ]] : []),
         [
           'Well constrained',
           String(quality.wellConstrained),
@@ -168,7 +176,8 @@ export function renderPositionQuality(layout: PdfLayout, data: ReportData): void
       coordinate is not a candidate at all: it is where the operator stood.
     */
     const unresolvedEntries = positionAps.filter(e =>
-      coordinatePair(e.ap?.latitude, e.ap?.longitude) !== null && isUnresolved(e.ap));
+      coordinatePair(e.ap?.latitude, e.ap?.longitude) !== null && isUnresolved(e.ap) && !isMovingWithRig(e.ap));
+    const movingEntries = positionAps.filter(e => isMovingWithRig(e.ap));
     if (unresolvedEntries.length > 0) {
       posY = callout(
         posY,
@@ -196,6 +205,42 @@ export function renderPositionQuality(layout: PdfLayout, data: ReportData): void
           1: { cellWidth: 40, font: 'courier' },
           2: { cellWidth: 60, font: 'courier' },
           3: { cellWidth: 28, halign: 'center' },
+        },
+        margin: TABLE_MARGIN,
+      });
+      posY = (doc as any).lastAutoTable.finalY + 6;
+    }
+
+    /*
+      Transmitters that travelled with the receiver. Apart from the unresolved
+      ones because the reason differs, and so does what to do about it:
+      driving past a hotspot in your own car never places it.
+    */
+    if (movingEntries.length > 0) {
+      posY = callout(
+        posY,
+        `${movingEntries.length} ACCESS POINT(S) MOVED WITH THE RIG - NOT PLACED`,
+        ascii(
+          MOVING_CAVEAT.replace(/^MOVES WITH THE RIG: /, '').replace(/^./, c => c.toUpperCase())
+          + ' Every table in this document prints "MOVES WITH THE RIG" in place of a position for these, and none of them is counted in the position figures above.'
+        ),
+        [254, 252, 232], [234, 179, 8], [161, 98, 7]
+      );
+      autoTable(doc, {
+        startY: posY,
+        head: [['SSID', 'BSSID', 'Why it is not placed']],
+        body: movingEntries.map(({ ap }) => [
+          ascii(ap.ssid || '<hidden>'),
+          ascii(ap.bssid || 'unknown'),
+          ascii(locationNotesOf(ap).find(n => /^Moves with the rig/i.test(n)) ?? 'Moves with the rig.'),
+        ]),
+        theme: 'grid',
+        headStyles: { fillColor: [161, 98, 7], textColor: 255, fontSize: 7.5 },
+        styles: { fontSize: 7.5, cellPadding: 1.8, overflow: 'linebreak', textColor: [0, 0, 0] },
+        columnStyles: {
+          0: { cellWidth: 45 },
+          1: { cellWidth: 38, font: 'courier' },
+          2: { cellWidth: 95 },
         },
         margin: TABLE_MARGIN,
       });

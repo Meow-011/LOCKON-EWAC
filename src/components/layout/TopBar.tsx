@@ -7,7 +7,7 @@ import { useUIStore } from '../../stores/uiStore';
 import { formatFix } from '../../lib/numbers';
 import { StatusBadge } from '../common/StatusBadge';
 import { engineIPC } from '../../lib/ipc';
-import { createMission, completeMission } from '../../lib/wardrivingDB';
+import { createMission, completeMission, recordMissionEvent } from '../../lib/wardrivingDB';
 import type { Mission } from '../../types/models';
 import type { Report } from '../../stores/reportStore';
 import { archiveCurrentSurvey } from '../../lib/archiveSurvey';
@@ -139,6 +139,9 @@ export function TopBar() {
                   engineIPC.send('stop_scan').catch(console.error);
                   // Optimistically update to avoid jitter
                   useEngineStore.getState().setScanning(false);
+                  // Written down, so the report can say this stretch was paused
+                  // rather than show it as surveyed (migration 024).
+                  recordMissionEvent(activeMission.id, 'PAUSED', 'Paused by the operator.').catch(console.error);
                 }}
                 className="text-xs px-2.5 py-1 rounded bg-risk-high/20 text-risk-high hover:bg-risk-high/40 transition-colors uppercase font-tactical"
               >
@@ -161,6 +164,7 @@ export function TopBar() {
                       scan_interval: config.scanInterval
                     }).catch(console.error);
                     useEngineStore.getState().setScanning(true);
+                    recordMissionEvent(activeMission.id, 'RESUMED', 'Resumed by the operator.').catch(console.error);
                   }}
                   className="text-xs px-3 py-1 rounded bg-neon-600/20 text-neon-400 hover:bg-neon-600/40 border border-neon-500/30 transition-colors uppercase font-tactical"
                 >

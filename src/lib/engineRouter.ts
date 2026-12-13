@@ -47,7 +47,7 @@ import { completeSession } from './intrusionDB';
 import type { EngineMessage } from '../types/engine';
 import { mapEngineStatus } from '../types/engine';
 import { routerContext, type EngineRouterHooks } from './engineEvents/context';
-import { registerSurveyEvents } from './engineEvents/survey';
+import { registerSurveyEvents, noteEngineError } from './engineEvents/survey';
 import { registerIntrusionEvents } from './engineEvents/intrusion';
 import { registerNetworkEvents } from './engineEvents/network';
 
@@ -217,6 +217,8 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     console.error('ENGINE ERROR:', msg.data);
     const errorMsg = (msg.data as any)?.message || 'Unknown engine error';
     showEngineToast(`Engine: ${errorMsg}`, 'error');
+    // "No Wi-Fi interface found" stops a survey recording; the report says so.
+    noteEngineError(String(errorMsg));
   });
 
   const unsubReconnecting = engineIPC.on('reconnecting', (msg) => {

@@ -187,6 +187,24 @@ export function isUnresolved(ap: any): boolean {
 }
 
 /**
+ * Whether the transmitter travelled with the receiver: a phone hotspot or an
+ * in-vehicle device, heard strongly from places too far apart for any fixed
+ * transmitter (`detectMovingWithRig`).
+ *
+ * Always unresolved as well, so every map and count that leaves unresolved
+ * positions out leaves these out too. What differs is the reason, and a reader
+ * told "drive past it to resolve" about the hotspot in their own car is being
+ * told something false: the tables, the popup and the exports say "moves with
+ * the rig", and the report lists these apart from the unresolved ones.
+ */
+export function isMovingWithRig(ap: any): boolean {
+  return ap?.location_moving === true && isUnresolved(ap);
+}
+
+/** The words for it, wherever a position would otherwise be printed. */
+export const MOVING_LABEL = 'moves with the rig';
+
+/**
  * The caveats the estimator attached to this position.
  *
  * Stored as a JSON array of ready-to-print strings, but it arrives from a
@@ -215,8 +233,13 @@ export const UNRESOLVED_CAVEAT =
   'UNRESOLVED: the receiver did not move far enough past this access point for any position to be derived. '
   + 'The coordinate is where the sightings were taken, not where the radio is; only the radius is a claim.';
 
+export const MOVING_CAVEAT =
+  'MOVES WITH THE RIG: heard strongly from places too far apart for a fixed transmitter, so it travelled with the receiver '
+  + '(a phone hotspot or an in-vehicle device). It has no position; its security findings stand.';
+
 export function positionCaveats(ap: any): string[] {
   const notes = locationNotesOf(ap);
+  if (isMovingWithRig(ap)) return [MOVING_CAVEAT, ...notes.filter(n => !/^Moves with the rig/i.test(n))];
   if (isUnresolved(ap)) return [UNRESOLVED_CAVEAT, ...notes];
   if (!isMirrorAmbiguous(ap)) return notes;
   const mirror = apMirror(ap);

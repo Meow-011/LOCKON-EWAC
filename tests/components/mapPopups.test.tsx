@@ -31,6 +31,7 @@ import { useMissionStore } from '../../src/stores/missionStore';
 import { instances, popups, markers, resetMapStub } from './stubs/maplibre-gl';
 import { useUIStore } from '../../src/stores/uiStore';
 import { whenInvoke } from './stubs/api-core';
+import { apPopupFacts, positionQualifier } from '../../src/lib/map/popups';
 
 const AP = (over: Record<string, unknown> = {}) => ({
   bssid: 'AA:BB:CC:DD:EE:01',
@@ -136,6 +137,23 @@ describe('the live map popup', () => {
     const popup = hoverFirstMark(map);
     expect(popup.html).not.toContain('<script>');
     expect(popup.html).toContain('&lt;script&gt;');
+  });
+});
+
+describe('a popup for a radio with no position', () => {
+  test('a hotspot that moved with the rig says so, not "drive past it"', () => {
+    // Driving past a hotspot in your own car never places it: the unresolved
+    // wording would send the operator round the block for nothing.
+    const html = positionQualifier(apPopupFacts(AP({ location_resolved: false, location_moving: true }), false));
+    expect(html).toContain('MOVES WITH THE RIG');
+    expect(html).not.toContain('POSITION UNRESOLVED');
+    expect(html).not.toMatch(/Drive or walk past/);
+  });
+
+  test('a parked survey still reads as unresolved', () => {
+    const html = positionQualifier(apPopupFacts(AP({ location_resolved: false }), false));
+    expect(html).toContain('POSITION UNRESOLVED');
+    expect(html).not.toContain('MOVES WITH THE RIG');
   });
 });
 
