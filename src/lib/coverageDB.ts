@@ -212,7 +212,7 @@ export async function getCoverage(missionId: string): Promise<CoverageRow | null
 }
 
 /** Human-readable coverage lines for the report. Honest about what is missing. */
-export function formatCoverage(c: CoverageRow | null): string[] {
+export function formatCoverage(c: CoverageRow | null, sixGhzNote?: string | null): string[] {
   if (!c) return ['No coverage data was recorded for this operation.'];
 
   const lines: string[] = [];
@@ -242,7 +242,7 @@ export function formatCoverage(c: CoverageRow | null): string[] {
     lines.push('GPS dropouts: none');
   }
 
-  lines.push(`Access points by band: ${c.aps_2g} on 2.4 GHz, ${c.aps_5g} on 5 GHz, ${c.aps_6g} on 6 GHz${c.aps_unknown_band ? `, ${c.aps_unknown_band} band unknown` : ''}`);
+  lines.push(`Access points by band: ${c.aps_2g} on 2.4 GHz, ${c.aps_5g} on 5 GHz, ${c.aps_6g} on 6 GHz${sixGhzNote ? ` (${sixGhzNote})` : ''}${c.aps_unknown_band ? `, ${c.aps_unknown_band} band unknown` : ''}`);
 
   try {
     const chans: number[] = JSON.parse(c.channels_seen || '[]');

@@ -157,7 +157,12 @@ class WiFiScanner:
         # published twice. See `get_results`.
         self._heard_at = {}
         #: Readings skipped on the last cycle because the OS had not re-heard them.
+        #: Read by the survey loop's stall check (`scanner.scan_health`): a
+        #: cache full of readings none of which were re-heard is a radio that
+        #: has stopped scanning, not an empty street.
         self.stale_skipped = 0
+        #: WlanScan's return code for the last request; None when unknown.
+        self.last_scan_rc = None
 
         self.set_interface(target_iface_name)
 
@@ -198,9 +203,33 @@ class WiFiScanner:
         self.running = False
 
     def trigger_scan(self):
-        """Trigger an active OS scan."""
-        if self.iface and self.running:
-            self.iface.scan()
+        """Ask the OS for a scan. Returns WlanScan's return code, or None.
+
+        PyWiFi's `iface.scan()` calls `WlanScan` and throws the result away
+        (`_wifiutil_win.py`), so a request Windows refused -- the radio is
+        off, the adapter is resetting after resume, the driver is busy -- went
+        unnoticed and the survey carried on as though it had scanned. The same
+        call is made here through PyWiFi's own handle and helper, so nothing
+        else about the request changes, and the code is kept in
+        `last_scan_rc`. Where PyWiFi's internals are not as expected, its
+        public `scan()` runs as before and the code is None (unknown).
+        """
+        self.last_scan_rc = None
+        if not (self.iface and self.running):
+            return None
+        ctrl = getattr(self.iface, "_wifi_ctrl", None)
+        raw = getattr(self.iface, "_raw_obj", None)
+        wlan_scan = getattr(ctrl, "_wlan_scan", None)
+        guid = raw.get("guid") if isinstance(raw, dict) else None
+        if callable(wlan_scan) and guid is not None and hasattr(ctrl, "_handle"):
+            from ctypes import byref
+            rc = wlan_scan(ctrl._handle, byref(guid))
+            # PyWiFi sets `restypes` (sic), so ctypes returns a signed int:
+            # 0x80342002 arrives negative. Normalised to the DWORD Windows sent.
+            self.last_scan_rc = int(rc) & 0xFFFFFFFF if rc is not None else None
+            return self.last_scan_rc
+        self.iface.scan()
+        return None
 
     NETSH_TTL_SECONDS = 2.0
 
@@ -273,6 +302,9 @@ class WiFiScanner:
         were the same observation.
         """
         self.last_error = None
+        # Counted afresh each cycle: an early return below must not leave the
+        # previous cycle's count standing for this one.
+        self.stale_skipped = 0
 
         if not self.iface or not self.running:
             return []
@@ -301,7 +333,6 @@ class WiFiScanner:
         if results:
             self.security_source = getattr(self, "_enrichment_source", None) if enrichment else "none"
         parsed_results = []
-        self.stale_skipped = 0
         for profile in results:
             # PyWiFi's own answer; the WLAN API or netsh row below replaces it
             # when either resolved a family.
@@ -439,7 +470,6 @@ class WiFiScanner:
         if not all(isinstance(r.get("rssi"), int) and r.get("frequency") for r in rows.values()):
             return None
         self.security_source = "wlanapi"
-        self.stale_skipped = 0
         readings = []
         for key, row in rows.items():
             if self._read_again(key, row.get("heard_at")):

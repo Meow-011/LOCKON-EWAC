@@ -24,6 +24,7 @@ import {
   serviceObservationsOf, smbEnumsOf, surveyKindsOf, sweepModeOf,
 } from '../archive';
 import { defaultCredsOf } from '../../apRisk';
+import { describeWifiBands } from '../../bandSupport';
 import type { Report as IntelReport } from '../../../stores/reportStore';
 import type { Severity } from '../../riskEngine';
 import type { ReportData } from '../assemble';
@@ -499,6 +500,7 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
         ['Interfaces seen', ascii(Array.isArray(caps.interfaces) && caps.interfaces.length
           ? caps.interfaces.map((i: any) => i.name).join(', ')
           : 'none reported')],
+        ['Wi-Fi bands', ascii(describeWifiBands(caps.wifi_bands))],
         ['Probe summary', ascii(caps.summary ?? 'not reported')],
       ],
       theme: 'grid',

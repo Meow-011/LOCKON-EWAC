@@ -10,6 +10,7 @@ import autoTable from 'jspdf-autotable';
 
 import { ascii } from '../archive';
 import { formatCoverage } from '../../coverageDB';
+import { sixGhzSupportNote } from '../../bandSupport';
 import { SEVERITY_LEVELS, severityRgb } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
 import { basemapNote, describeRoute, type SurveyMapResult } from '../surveyMap';
@@ -97,7 +98,8 @@ export function renderSurveyCoverage(
             continue;
           }
 
-          const lines = formatCoverage(section.row).map(l => ascii(l));
+          // The 6 GHz count carries whether the adapter could tune 6 GHz at all.
+          const lines = formatCoverage(section.row, sixGhzSupportNote(data.capabilities)).map(l => ascii(l));
           autoTable(doc, {
             startY: covY,
             head: [['COVERAGE EVIDENCE', '']],

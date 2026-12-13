@@ -48,6 +48,7 @@ import type { EngineMessage } from '../types/engine';
 import { mapEngineStatus } from '../types/engine';
 import { routerContext, type EngineRouterHooks } from './engineEvents/context';
 import { registerSurveyEvents } from './engineEvents/survey';
+import { registerScanHealthEvents } from './engineEvents/scanHealth';
 import { registerIntrusionEvents } from './engineEvents/intrusion';
 import { registerNetworkEvents } from './engineEvents/network';
 
@@ -305,6 +306,7 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
   // The rest, one registrar per subject. Every event has one handler, so the
   // order they are attached in does not change what any event does.
   const detachSurvey = registerSurveyEvents(ctx);
+  const detachScanHealth = registerScanHealthEvents(ctx);
   const detachIntrusion = registerIntrusionEvents(ctx);
   const detachNetwork = registerNetworkEvents(ctx);
 
@@ -334,6 +336,7 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     unsubCveInfo();
     unsubEngineError();
     detachSurvey();
+    detachScanHealth();
     detachIntrusion();
     detachNetwork();
     // The sidecar is deliberately NOT shut down here. It is an app-lifetime
