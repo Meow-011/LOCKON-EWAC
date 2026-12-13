@@ -149,6 +149,7 @@ describe('the report map: focus on one access point', () => {
   test('the text says that selecting one shows its alternative, not that a hollow circle is on the map', () => {
     scriptDb();
     mountReport();
+    fireEvent.click(screen.getByRole('button', { name: /POSITIONS/ }));
     const note = screen.getByTestId('position-note').textContent!;
     expect(note).toMatch(/2 access points have TWO equally good positions: select one to see its alternative/);
     expect(note).not.toMatch(/the hollow amber circle on a dashed line is the alternative/);
@@ -334,6 +335,8 @@ function mountLive(aps: Record<string, unknown>[]) {
   return map;
 }
 const select = (bssid: string | null) => act(() => { useUIStore.getState().setSelectedBssid(bssid); });
+/** The live ring filter in HOVER with nothing hovered or focused. */
+const NO_RING = ['all', ['==', ['get', 'kind'], 'ring'], ['==', ['get', 'bssid'], '__none__']];
 
 describe('the live map: focus on the selected access point', () => {
   const survey = () => [
@@ -368,7 +371,8 @@ describe('the live map: focus on the selected access point', () => {
     const restored = () => {
       expect(chip()).toBeNull();
       expect(paintOf(map, 'aps-low-risk', 'icon-opacity')).toEqual(UNFOCUSED['icon-opacity']);
-      expect(filterOf(map, 'ap-uncertainty-ring')).toEqual(['==', ['get', 'kind'], 'ring']);
+      // Back to HOVER with nothing under the cursor: no ring at all.
+      expect(filterOf(map, 'ap-uncertainty-ring')).toEqual(NO_RING);
       expect(layoutOf(map, 'ap-uncertainty-mirror', 'visibility')).toBe('none');
       expect(readingsDrawn(map)).toHaveLength(0);
     };
@@ -416,5 +420,99 @@ describe('the live map: focus on the selected access point', () => {
     select(null);
     expect(paintOf(rebuilt, 'aps-low-risk', 'icon-opacity')).toBe(0.2);
     expect(paintOf(rebuilt, 'aps-low-risk', 'icon-halo-width')).toBe(0);
+  });
+});
+
+/*
+  UNCERTAINTY RING on the live map, from the component the report's map uses.
+
+  The live map drew every ring, always: a parked survey of forty-six access
+  points was forty-six dashed circles, and a line along the bottom counted the
+  ones it had left out. It now draws the hovered or focused one's by default,
+  and what a ring cannot show is said where that ring is being read.
+*/
+describe('the live map: UNCERTAINTY RING', () => {
+  const C = 'AA:BB:CC:DD:EE:03';
+  const D = 'AA:BB:CC:DD:EE:04';
+  const plain = (bssid: string, lat: number, over: Record<string, unknown> = {}) => ({
+    bssid, ssid: `NET-${bssid.slice(-2)}`, encryption: 'WPA2', vendor: 'Acme', rssi: -62,
+    latitude: lat, longitude: 100.5018, location_resolved: true, location_error_m: 40, ...over,
+  });
+  /** One ring under the limit, one over it, one with no radius. */
+  const survey = () => [plain(A, 13.7563), plain(C, 13.7573, { location_error_m: 150 }), plain(D, 13.7583, { location_error_m: null })];
+  const hover = (map: any, bssid: string) => act(() => {
+    map.emit('mouseenter:aps-low-risk', { features: [featureOf(map, bssid)], lngLat: { lng: 100.5018, lat: 13.7563 } });
+  });
+  const unhover = (map: any) => act(() => { map.emit('mouseleave:aps-low-risk'); });
+  const ringVisibility = (map: any) => layoutOf(map, 'ap-uncertainty-ring', 'visibility');
+
+  test('by default only the hovered or focused access point\'s ring is drawn', () => {
+    const map = mountLive(survey());
+    expect(screen.getByTestId('ring-mode-HOVER').getAttribute('aria-pressed')).toBe('true');
+    expect(filterOf(map, 'ap-uncertainty-ring')).toEqual(NO_RING);
+    expect(ringVisibility(map)).toBe('visible');
+
+    hover(map, A);
+    const one = JSON.stringify(filterOf(map, 'ap-uncertainty-ring'));
+    expect(one).toContain(A);
+    expect(one).not.toContain(C);
+    unhover(map);
+    expect(filterOf(map, 'ap-uncertainty-ring')).toEqual(NO_RING);
+
+    select(C);
+    expect(JSON.stringify(filterOf(map, 'ap-uncertainty-ring'))).toContain(C);
+  });
+
+  test('ALL draws every ring, focus still narrows to one, and OFF draws none even under focus', () => {
+    const map = mountLive(survey());
+    fireEvent.click(screen.getByTestId('ring-mode-ALL'));
+    expect(filterOf(map, 'ap-uncertainty-ring')).toEqual(['==', ['get', 'kind'], 'ring']);
+    expect(ringVisibility(map)).toBe('visible');
+    select(A);
+    expect(JSON.stringify(filterOf(map, 'ap-uncertainty-ring'))).toContain(A);
+    select(null);
+    expect(filterOf(map, 'ap-uncertainty-ring')).toEqual(['==', ['get', 'kind'], 'ring']);
+
+    fireEvent.click(screen.getByTestId('ring-mode-OFF'));
+    expect(ringVisibility(map)).toBe('none');
+    select(A);
+    expect(ringVisibility(map)).toBe('none');
+    // The source still holds the rings under the limit: OFF is a filter, not a loss.
+    const rings = map.record.data.get('ap-uncertainty').features.filter((f: any) => f.properties.kind === 'ring');
+    expect(rings.map((f: any) => f.properties.bssid)).toEqual([A]);
+  });
+
+  test('what a ring cannot show is said in the focus chip, and in ALL under the control, never as a banner', () => {
+    mountLive(survey());
+    const page = () => document.body.textContent!;
+    expect(page()).not.toMatch(/Uncertainty not fully drawn/);
+    // HOVER: no aggregate line anywhere.
+    expect(screen.queryByTestId('ring-caveat')).toBeNull();
+
+    select(C);
+    expect(screen.getByTestId('map-focus-ring').textContent).toBe('+/- 150 m, too wide to draw');
+    select(D);
+    expect(screen.getByTestId('map-focus-ring').textContent).toBe('no stated radius');
+    select(A);
+    expect(screen.queryByTestId('map-focus-ring')).toBeNull();
+    select(null);
+
+    fireEvent.click(screen.getByTestId('ring-mode-ALL'));
+    const caveat = screen.getByTestId('ring-caveat');
+    expect(caveat.textContent).toBe('Not drawn: 1 radius over 120 m not drawn · 1 with no stated radius');
+    expect(screen.getByTestId('ring-control').contains(caveat)).toBe(true);
+    expect(page()).not.toMatch(/Uncertainty not fully drawn/);
+
+    fireEvent.click(screen.getByTestId('ring-mode-OFF'));
+    expect(screen.queryByTestId('ring-caveat')).toBeNull();
+  });
+
+  test('an ambiguous access point with no second candidate stored says so in the chip', () => {
+    mountLive([plain(A, 13.7563, { geometry_ambiguous: 1 })]);
+    select(A);
+    expect(screen.getByTestId('map-focus-ring').textContent).toBe('second candidate not recorded');
+    select(null);
+    fireEvent.click(screen.getByTestId('ring-mode-ALL'));
+    expect(screen.getByTestId('ring-caveat').textContent).toMatch(/1 ambiguous with no second candidate recorded/);
   });
 });

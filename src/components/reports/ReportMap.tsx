@@ -5,9 +5,9 @@
  * `ReportsPage.tsx`, unchanged. The layers it shares with the live tactical map
  * went to `src/lib/map/surveyLayers.ts` in the phase before this one, and what is
  * left here is what makes this map the report's rather than the dashboard's --
- * framing the archive with `fitBounds`, flying to a selected access point, the
- * OFF / HOVER / ALL ring control, and the uncertainty paint that control makes
- * affordable. Since then also the replay, and focus on one access point, which
+ * framing the archive with `fitBounds`, flying to a selected access point, and
+ * the uncertainty paint the OFF / HOVER / ALL ring control makes affordable (the
+ * control itself is shared with the live map now). Since then also the replay, and focus on one access point, which
  * reads that access point's readings from the database when it starts.
  *
  * It is 620 lines, which is why it is a file. Inside `ReportsPage` it was the
@@ -21,7 +21,7 @@ import { MAP_DEFAULT_CENTER, MAP_STYLES, isRemoteMapStyle } from '../../lib/cons
 import { coordinatePair, finiteNumber } from '../../lib/numbers';
 import { apMark, isHighRiskSeverity, type ApMark } from '../../lib/apMarks';
 import { apMirror, isMirrorAmbiguous, isUnresolved } from '../../lib/position';
-import { uncertaintyFeatures } from '../../lib/mapUncertainty';
+import { ringNoteOf, uncertaintyCaveat, uncertaintyFeatures } from '../../lib/mapUncertainty';
 import { apsOf, isWirelessReport, missionIdOf } from '../../lib/report/archive';
 import {
   addApLayers,
@@ -54,6 +54,8 @@ import { useEngineStore } from '../../stores/engineStore';
 import type { Report as IntelReport } from '../../stores/reportStore';
 import { MarkKey } from '../common/MarkKey';
 import { CriteriaPanel } from '../common/CriteriaPanel';
+import { MapChip } from '../common/MapChip';
+import { ringsDrawn, UncertaintyRingControl, type RingMode } from '../common/UncertaintyRingControl';
 import { criteriaTargetOfAp, type CriteriaTarget } from '../../lib/criteria';
 
 /** A route shorter than this is a survey taken standing still. */
@@ -93,10 +95,13 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
    *
    * The radius itself is not hidden by this control — it is in every popup, in
    * the tables and in the PDF. This decides only whether the ring is painted,
-   * and defaults to the one access point the cursor is actually on.
+   * and defaults to the one access point the cursor is actually on. The live map
+   * has the same control, from the same component.
    */
-  const [ringMode, setRingMode] = useState<'HOVER' | 'ALL' | 'OFF'>('HOVER');
+  const [ringMode, setRingMode] = useState<RingMode>('HOVER');
   const [hoveredBssid, setHoveredBssid] = useState<string | null>(null);
+  /** What ALL leaves undrawn -- positions with no radius, or no second candidate. */
+  const [ringCaveat, setRingCaveat] = useState<string | null>(null);
 
   /**
    * Bumped whenever the map's layers are (re)registered, so the data effects
@@ -121,8 +126,6 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
   const [ambiguousOnMap, setAmbiguousOnMap] = useState(0);
   /** Unlocated access points drawn as counted groups, and of how many plotted. */
   const [unresolvedOnMap, setUnresolvedOnMap] = useState({ unresolved: 0, of: 0 });
-  /** The position note, folded to its first line unless the reader opens it. */
-  const [noteOpen, setNoteOpen] = useState(false);
   /** The CRITERIA panel: where it is open, or null. */
   const [criteria, setCriteria] = useState<CriteriaTarget | null>(null);
   /** The route's length as drawn, for the unlocated note. */
@@ -482,9 +485,9 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
       problem. Two maps, one subject, no shared code: the exact failure the live
       one's own header says it exists to prevent.
 
-      One builder now. This map keeps its OFF / HOVER / ALL control and therefore
-      asks for no radius limit; the live map has every ring on screen at once and
-      keeps `RING_LIMIT_M`.
+      One builder now. This map asks for no radius limit; the live map, which has
+      the same OFF / HOVER / ALL control but is read at survey density while
+      driving, keeps `RING_LIMIT_M`.
     */
     const plotted: any[] = [];
     /** Each plotted radio's mark, for its second candidate's hollow copy. */
@@ -570,7 +573,8 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
 
       `ringLimitM: Infinity` because this map answers the overlap problem with the
       OFF / HOVER / ALL control beside it rather than by leaving the widest radii
-      out. The live map has no such control and keeps the limit.
+      out. The live map has the same control and keeps the limit as well, for
+      its ALL.
     */
     const overlay = uncertaintyFeatures(plotted, { ringLimitM: Infinity, markOf: ap => marks.get(ap.bssid) });
 
@@ -592,6 +596,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
     // The count of second candidates actually drawn, which is not the count of
     // access points flagged ambiguous -- a flag can arrive without coordinates.
     setAmbiguousOnMap(overlay.mirrorsDrawn);
+    setRingCaveat(uncertaintyCaveat(overlay));
 
     const pathSource = map.getSource('gps-path') as maplibregl.GeoJSONSource;
     if (pathSource) {
@@ -760,14 +765,16 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
 
     // OFF stays off under focus: it is the operator's own choice, and the
     // radius is in the popup either way. Otherwise focus draws its one ring.
-    const visible = ringMode !== 'OFF';
-    const single = focused !== null || ringMode !== 'ALL';
-    const filter = focused !== null
-      ? isBssid(focused) as any
-      : ringMode === 'ALL'
+    // The same rule as the live map's: see `ringsDrawn`.
+    const drawn = ringsDrawn(ringMode, focused, hoveredBssid);
+    const visible = drawn !== 'none';
+    const single = drawn !== 'all';
+    const filter = drawn === 'all' || drawn === 'none'
       ? null
+      : drawn.bssid
+      ? isBssid(drawn.bssid) as any
       // An empty BSSID matches nothing, which is what HOVER means with no hover.
-      : ['==', ['get', 'bssid'], hoveredBssid ?? '__none__'] as any;
+      : ['==', ['get', 'bssid'], '__none__'] as any;
 
     for (const id of ['ap-uncertainty-fill', 'ap-uncertainty-outline']) {
       if (!map.getLayer(id)) continue;
@@ -884,6 +891,9 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
             : r.status === 'error' ? 'readings could not be read'
             : places === 0 ? 'no located readings stored'
             : `heard from ${places} place${places === 1 ? '' : 's'}`;
+          // What its own ring will not show. This map draws every radius, so
+          // only a missing radius or a missing second candidate.
+          const ringNote = ringNoteOf(ap, Infinity);
           return (
             <div data-testid="map-focus-chip" className="flex items-center gap-2 self-start max-w-full rounded px-2.5 py-1 bg-space-900/90 border border-neon-400/50 backdrop-blur-sm">
               <span className="text-[10px] font-tactical tracking-widest text-neon-300 shrink-0">FOCUS</span>
@@ -891,6 +901,9 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
                 {ssid} <span className="text-gray-500">{ap?.bssid ?? focused}</span>
               </span>
               <span data-testid="map-focus-readings" className="shrink-0 text-[10px] font-mono text-gray-500">{note}</span>
+              {ringNote && (
+                <span data-testid="map-focus-ring" className="shrink-0 text-[10px] font-mono text-amber-400/90">{ringNote}</span>
+              )}
               {ap && (
                 <button
                   type="button"
@@ -929,43 +942,47 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
           A dashed ring is the radius the marker at its centre is entitled to, a
           hollow copy of a mark (drawn for the selected access point only) is a
           second position that fits the measurements as well as the pin it is
-          joined to, and a counted circle is radios that
-          have no position at all. None of it means anything to a viewer who is
-          not told, and a screenshot carries no tooltips.
+          joined to, and a counted circle is radios that have no position at all.
+          None of it means anything to a viewer who is not told.
 
-          Folded to one line by default: open, it covered about a third of the
-          map. What a screenshot must not lose stays on the panel either way --
-          that markers are estimates, and how many have two answers or none.
+          A chip, collapsed: open by default it was a yellow block over the
+          north-west of the survey, and folded it was still a full sentence
+          across the map. What a screenshot must not lose stays on the chip --
+          how many have no position and how many have two, in amber -- and that
+          the marks are estimates is in its tooltip and the first line inside it.
         */}
         {(() => {
-          const warn = ambiguousOnMap > 0 || unresolvedOnMap.unresolved > 0;
           const { unresolved, of } = unresolvedOnMap;
+          const parts = [
+            unresolved > 0 ? `${unresolved} unplaced` : '',
+            ambiguousOnMap > 0 ? `${ambiguousOnMap} ambiguous` : '',
+          ].filter(Boolean);
           return (
-            <div data-testid="position-note" className={`rounded px-3 py-1.5 backdrop-blur-sm border ${warn ? 'bg-amber-400/15 border-amber-400/50' : 'bg-space-900/80 border-space-500/40'}`}>
-              <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setNoteOpen(o => !o)}
-                aria-expanded={noteOpen}
-                className={`flex-1 min-w-0 flex items-center gap-2 text-left text-[10px] font-mono leading-snug ${warn ? 'text-amber-200/90' : 'text-gray-400'}`}
-              >
-                <span className={`font-tactical tracking-widest ${warn ? 'text-amber-300' : 'text-gray-300'}`}>POSITIONS</span>
-                <span className="flex-1">Estimates from signal measurements, not surveyed locations.</span>
-                <span className="font-tactical text-gray-500">{noteOpen ? 'LESS' : 'MORE'}</span>
-              </button>
-              {/* Beside the key this note holds: why a mark is the shape and colour it is. */}
-              <button
-                type="button"
-                data-testid="criteria-open"
-                onClick={() => setCriteria({ section: 'marks' })}
-                title="How each access point is rated: the rules behind every shape, colour and severity"
-                className="shrink-0 px-1.5 py-0.5 text-[10px] font-tactical tracking-widest rounded border border-space-500/40 bg-space-800/80 text-gray-300 hover:text-white transition-colors"
-              >
-                CRITERIA
-              </button>
-              </div>
+            <MapChip
+              testId="position-note"
+              label="POSITIONS"
+              summary={parts.length > 0 ? parts.join(' · ') : null}
+              tone={parts.length > 0 ? 'warn' : 'muted'}
+              title={'Estimates from signal measurements, not surveyed locations.'
+                + (unresolved > 0 ? ` ${unresolved} of the ${of} access points have no position.` : '')
+                + (ambiguousOnMap > 0 ? ` ${ambiguousOnMap} have two equally good positions.` : '')
+                + ' Click for what each mark means.'}
+              after={
+                /* Beside the key this chip holds: why a mark is the shape and colour it is. */
+                <button
+                  type="button"
+                  data-testid="criteria-open"
+                  onClick={() => setCriteria({ section: 'marks' })}
+                  title="How each access point is rated: the rules behind every shape, colour and severity"
+                  className="shrink-0 px-1.5 py-0.5 text-[10px] font-tactical tracking-widest rounded border border-space-500/40 bg-space-800/80 text-gray-300 hover:text-white transition-colors"
+                >
+                  CRITERIA
+                </button>
+              }
+            >
+              <p className="text-gray-200">Estimates from signal measurements, not surveyed locations.</p>
               {unresolved > 0 && (
-                <div data-testid="unresolved-note" className="mt-1 text-[10px] font-mono leading-snug text-amber-200/90">
+                <p data-testid="unresolved-note" className="text-amber-200/90">
                   <span className="text-amber-300">
                     {unresolved === of ? `None of the ${of} access points has a position` : `${unresolved} of the ${of} access points have no position`}:
                   </span>{' '}
@@ -973,27 +990,25 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
                     ? `the route is ${formatDistance(routeM)}, too short to place any of them.`
                     : 'the receiver did not move far enough past them.'}
                   {' '}Each dashed circle counts those heard from one spot.
-                </div>
+                </p>
               )}
               {ambiguousOnMap > 0 && (
-                <div className="mt-1 text-[10px] font-mono leading-snug text-amber-200/90">
+                <p className="text-amber-200/90">
                   <span className="text-amber-300">{ambiguousOnMap} access point{ambiguousOnMap === 1 ? ' has' : 's have'} TWO equally good positions</span>: select one to see its alternative.
-                </div>
+                </p>
               )}
-              {noteOpen && (
-                <div className="mt-1.5 pt-1.5 border-t border-space-500/30 text-[10px] font-mono leading-snug text-gray-400 space-y-1">
-                  <p>Hovering a marker draws the radius containing roughly 95% of that estimate; the figure is in the popup either way, and UNCERTAINTY RING switches between the hovered one, all of them, and none.</p>
-                  <p>Clicking a marker, or a row in the table, selects it: the others fade, its radius is drawn, and small white points show where it was heard from, larger where the signal was stronger. Esc, the X or a click on empty map shows everything again.</p>
-                  {ambiguousOnMap > 0 && <p>Two positions: the route past those radios was straight, so which side they are on cannot be determined. Selecting one draws the alternative as a hollow copy of its mark, the same shape and colour, on a dashed line: the same network, not another one. One turn in a re-drive resolves it.</p>}
-                  {unresolved > 0 && <p>No position: the receiver did not move far enough past them for any estimator to run. They are listed in the table and the report; driving or walking past them places them.</p>}
-                  <p>The green S is where the route started and E where it ended; the arrows on the line point the way it went.</p>
-                  <div className="pt-1.5 border-t border-space-500/30">
-                    <p className="mb-1">Each access point is one mark. Its shape is the kind of its worst finding, its colour that finding's severity, as in the findings table:</p>
-                    <MarkKey />
-                  </div>
+              <div className="pt-1.5 border-t border-space-500/30 text-gray-400 space-y-1">
+                <p>Hovering a marker draws the radius containing roughly 95% of that estimate; the figure is in the popup either way, and UNCERTAINTY RING switches between the hovered one, all of them, and none.</p>
+                <p>Clicking a marker, or a row in the table, selects it: the others fade, its radius is drawn, and small white points show where it was heard from, larger where the signal was stronger. Esc, the X or a click on empty map shows everything again.</p>
+                {ambiguousOnMap > 0 && <p>Two positions: the route past those radios was straight, so which side they are on cannot be determined. Selecting one draws the alternative as a hollow copy of its mark, the same shape and colour, on a dashed line: the same network, not another one. One turn in a re-drive resolves it.</p>}
+                {unresolved > 0 && <p>No position: the receiver did not move far enough past them for any estimator to run. They are listed in the table and the report; driving or walking past them places them.</p>}
+                <p>The green S is where the route started and E where it ended; the arrows on the line point the way it went.</p>
+                <div className="pt-1.5 border-t border-space-500/30">
+                  <p className="mb-1">Each access point is one mark. Its shape is the kind of its worst finding, its colour that finding's severity, as in the findings table:</p>
+                  <MarkKey />
                 </div>
-              )}
-            </div>
+              </div>
+            </MapChip>
           );
         })()}
       </div>
@@ -1023,26 +1038,9 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
           painting all of them at once turned a dense block into one solid disc
           that hid the markers and said nothing about any single estimate.
           The radius stays in the popup, the tables and the PDF regardless.
+          The same control as the live map's.
         */}
-        <div className="flex flex-col items-end gap-1.5">
-          <div className="text-[10px] font-tactical text-gray-400 mb-1 mr-1 tracking-widest drop-shadow-md">UNCERTAINTY RING</div>
-          <div className="flex bg-space-900/90 backdrop-blur-sm border border-space-500/30 rounded-lg p-1 shadow-lg w-max">
-            {([['HOVER', 'ON HOVER'], ['ALL', 'ALL'], ['OFF', 'OFF']] as const).map(([mode, label]) => (
-              <button
-                key={mode}
-                onClick={() => setRingMode(mode)}
-                title={
-                  mode === 'HOVER' ? 'Draw the radius only for the access point under the cursor'
-                  : mode === 'ALL' ? 'Draw every radius at once — unreadable where access points are dense'
-                  : 'Hide the rings. The radius is still stated in the popup and the report.'
-                }
-                className={`px-3 py-1.5 text-[10px] font-tactical rounded transition-colors ${ringMode === mode ? 'bg-space-700 text-white shadow-sm' : 'text-gray-400 hover:text-gray-200'}`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
+        <UncertaintyRingControl mode={ringMode} onChange={setRingMode} caveat={ringCaveat} />
 
         {/* Geospatial Map Filters */}
         <div className="flex flex-col items-end gap-1.5">

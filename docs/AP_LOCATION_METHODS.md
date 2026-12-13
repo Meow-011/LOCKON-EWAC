@@ -387,9 +387,10 @@ spread and plenty of baseline. It is mirror-ambiguous, not stationary, and
 telling that operator to "drive past the access point" when they just did would
 be worse than saying nothing. The survey map therefore tells them apart while a
 survey runs, from the last minute or so of track (`src/lib/routeAdvice.ts`): it
-shows **STATIONARY** when that stretch has no baseline, and **n/m EITHER SIDE**
-with a turn or a parallel street as the advice when positions are
-mirror-ambiguous. It shows nothing when there is nothing to do.
+shows a chip under the map's title reading **STATIONARY** when that stretch has
+no baseline, and **n/m EITHER SIDE** when positions are mirror-ambiguous, with
+the advice (a turn or a parallel street) in its tooltip and a click away. It
+shows nothing when there is nothing to do.
 
 Both spans are spreads, not distances driven: twice the standard deviation of
 the sighting positions along and across the dominant axis. Sightings spread
