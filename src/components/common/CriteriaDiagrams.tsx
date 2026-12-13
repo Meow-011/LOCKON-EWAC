@@ -19,6 +19,10 @@
  * it shows. Colour is never the only channel: every severity is also written,
  * and the path an access point took is drawn heavier and labelled, not only
  * tinted. No glow (`npm run check:glow`).
+ *
+ * The frame, boxes, arrows and ink are exported: the Settings diagrams
+ * (`components/settings/SettingsDiagrams.tsx`) draw with them, so the two
+ * pages share one vocabulary.
  */
 import { useId, type ReactNode } from 'react';
 import {
@@ -35,7 +39,7 @@ import type { EngineMethodology } from '../../lib/engineMethodology';
 import { MarkGlyph } from './MarkKey';
 
 /** The theme's colours, as SVG needs them (`index.css` holds the same values). */
-const INK = {
+export const INK = {
   strong: '#f3f4f6',
   body: '#d1d5db',
   muted: '#9ca3af',
@@ -47,16 +51,16 @@ const INK = {
   pathFill: '#a855f71f',
 };
 
-const SANS = 'font-sans';
-const MONO = 'font-mono';
+export const SANS = 'font-sans';
+export const MONO = 'font-mono';
 
 /** An SVG id from React's, which may hold characters a `url(#...)` will not take. */
-function useSvgId(): string {
+export function useSvgId(): string {
   return `cd${useId().replace(/[^A-Za-z0-9_-]/g, '')}`;
 }
 
 /** The frame every diagram shares: scales to the column, labelled for a screen reader. */
-function Figure({ testId, label, width, height, children }: {
+export function Figure({ testId, label, width, height, children }: {
   testId: string; label: string; width: number; height: number; children: ReactNode;
 }) {
   return (
@@ -74,7 +78,7 @@ function Figure({ testId, label, width, height, children }: {
 }
 
 /** Arrowheads, plain and on-path. */
-function Arrows({ id }: { id: string }) {
+export function Arrows({ id }: { id: string }) {
   return (
     <defs>
       {([['a', INK.edge], ['p', INK.path]] as const).map(([k, colour]) => (
@@ -87,7 +91,7 @@ function Arrows({ id }: { id: string }) {
 }
 
 /** A connector, with the answer that takes it. */
-function Edge({ id, d, on, edge, label, lx, ly, anchor = 'start' }: {
+export function Edge({ id, d, on, edge, label, lx, ly, anchor = 'start' }: {
   id: string; d: string; on: boolean; edge: string; label?: string; lx?: number; ly?: number;
   anchor?: 'start' | 'middle' | 'end';
 }) {
@@ -104,7 +108,7 @@ function Edge({ id, d, on, edge, label, lx, ly, anchor = 'start' }: {
 }
 
 /** A box: a question, a stage, or a rule. */
-function Node({ x, y, w, h, on, node, rule, dashed, children }: {
+export function Node({ x, y, w, h, on, node, rule, dashed, children }: {
   x: number; y: number; w: number; h: number; on: boolean; node: string; rule?: string; dashed?: boolean;
   children: ReactNode;
 }) {

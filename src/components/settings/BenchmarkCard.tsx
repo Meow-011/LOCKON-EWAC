@@ -5,6 +5,8 @@ import { useEngineStore } from '../../stores/engineStore';
 import type { BenchmarkResult } from '../../lib/benchmarkDB';
 import { parseDbTime } from '../../lib/time';
 import type { HardwareRuns } from './useHardwareRuns';
+import { benchmarkScore } from './benchmarkScore';
+import { DiagramFrame, BenchmarkScoreBar } from './SettingsDiagrams';
 
 export function BenchmarkCard({ runs }: { runs: HardwareRuns }) {
   const config = useEngineStore(s => s.config);
@@ -35,17 +37,8 @@ export function BenchmarkCard({ runs }: { runs: HardwareRuns }) {
   const compareA = benchmarkHistory.find(b => b.id === compareIds[0]);
   const compareB = benchmarkHistory.find(b => b.id === compareIds[1]);
 
-  /** Calculate a 0-100 benchmark score based on key metrics */
-  const getBenchmarkScore = (b: BenchmarkResult): number => {
-    if (b.total_aps === 0) return 0;
-    // Weight: 40% AP count, 30% avg RSSI, 20% sensitivity, 10% excellent ratio
-    const apScore = Math.min(b.total_aps / 50, 1) * 40;
-    const avgScore = b.avg_rssi ? Math.max(0, Math.min(1, (b.avg_rssi + 90) / 40)) * 30 : 0;
-    const sensScore = b.min_rssi ? Math.max(0, Math.min(1, (Math.abs(b.min_rssi) - 50) / 50)) * 20 : 0;
-    const excellentRatio = b.total_aps > 0 ? (b.band_excellent + b.band_good) / b.total_aps : 0;
-    const qualityScore = excellentRatio * 10;
-    return Math.round(Math.min(100, apScore + avgScore + sensScore + qualityScore));
-  };
+  /** The 0-100 score, from the table the drawing below is also read from. */
+  const getBenchmarkScore = (b: BenchmarkResult): number => benchmarkScore(b);
 
   return (
     <>
@@ -268,6 +261,14 @@ export function BenchmarkCard({ runs }: { runs: HardwareRuns }) {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* What SCORE is made of: the weights with no run yet, and what the
+            latest run earned of each once there is one. */}
+        <div className="mb-5">
+          <DiagramFrame title={lastBenchmark ? 'HOW THIS SCORE WAS MADE' : 'HOW THE SCORE IS MADE'}>
+            <BenchmarkScoreBar result={lastBenchmark ?? null} />
+          </DiagramFrame>
+        </div>
 
         {/* Benchmark History Table */}
         <AnimatePresence>
