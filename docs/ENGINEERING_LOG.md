@@ -1933,6 +1933,84 @@ render it in jsdom, which lays nothing out, so whether a highlighted row lands
 in view when the panel opens, and whether 56 rem is comfortable on a field
 laptop, are for a person to look at.
 
+### CRITERIA, readable: diagrams first, reasons on demand
+
+The owner opened the CRITERIA panel in the app and found a wall of text. The
+screenshot showed why: every paragraph was set in the monospace face, lines ran
+to about 130 characters, each card was headed by a code key (`enabled_unlocked_v2`)
+followed by "WPS" again, every card printed its condition, its full rationale
+and its fix at once, and six long sections had no contents list.
+
+The panel keeps every word and every anchor it had, and is laid out to be read:
+
+- **A contents list** on the left, sticky, naming the six sections. A click
+  scrolls to one; while scrolling, the first section in the top third of the
+  panel is marked (`aria-current`), read from an `IntersectionObserver` on the
+  panel's own scroller, and the last once the end is reached. jsdom has none,
+  and the effect returns without one. Below the `md` width it wraps into a row
+  above the content.
+- **Prose in the sans face**, 13 px, justified with `hyphens: auto` under
+  `lang="en"`, at most 72 characters a line. The monospace stays for keys,
+  scores and numbers. Justification without hyphenation leaves rivers in a
+  column this narrow, which is why the two go together.
+- **Cards headed by what a reader calls the rule**: the rule's title for Wi-Fi
+  security, what the beacon showed for WPS (the table's `when`; it has no
+  titles, so "WPS" three times named nothing). The key is a small tag beside
+  it. The card shows the label, when it applies, the score, the level and the
+  confidence; the rationale and the fix sit behind a "Why, and what to do"
+  button with `aria-expanded`. Folded is `hidden`, not removed, so the rule's
+  own words are still in the page and the tests that hold the panel to the
+  tables still read them. Each row now carries a `label`, and each Wi-Fi rule a
+  `when` built from the selection table.
+- **A diagram first in each section**, an inline SVG in
+  `src/components/common/CriteriaDiagrams.tsx` with `role="img"` and a label
+  that says in words what it shows. None draws a number of its own:
+  - the severity ruler is `SEVERITY_BANDS` on a 0-100 bar with every rule from
+    `encryptionCriteriaRows`, `wpsCriteriaRows` and `rogueCriteriaRows` at its
+    score, labels pushed apart where scores crowd, and the band below
+    `ENCRYPTION_FINDING_MIN_SCORE` hatched as raising no finding;
+  - the Wi-Fi flowchart is `ENCRYPTION_RULE_SELECTION`, one question per step
+    in the order `encryptionRuleKey` asks, "yes" to the rule it picks, the last
+    step handing the family's name to every rule. The table was prose, so each
+    step gained a short `check` and the `reads` it looks at; neither decides
+    anything;
+  - the WPS tree is `WPS_TREE` in `src/lib/criteria.ts`: advertised, locked,
+    version 2.0 or later, each leaf a `WPS_RULES` row with its score and level,
+    and an example per leaf that the test runs through `wpsRuleKey`;
+  - the rogue pipeline goes from the shared name to the indicators, the sum and
+    the verdict. With the engine running the indicators are bars of its
+    weights, the ladder carries its thresholds, and its
+    `capped_at_suspected_without` list is printed; without it the indicators
+    are a list and the ladder is `ROGUE_RULES` alone;
+  - the positions sketch is a schematic in the map's marks (`MarkGlyph`, the
+    `MarkSwatch` drawing inside a larger figure): a route with its readings, an
+    estimate with its 95% ring, the hollow mirror candidate across the route on
+    a dashed line, and the counted dashed circle for radios heard from one spot;
+  - the mark grid is `AP_SHAPES` by `AP_MARK_COLOURS`, all twenty marks.
+- **The path an access point took** is drawn when the panel is opened by "Why
+  this rating?": heavier, in the accent colour and labelled "this one", so not
+  by colour alone. The WPS tree follows the leaf's answers; the rogue ladder
+  marks the verdict's rung; the ruler marks the rule's tick. The flowchart
+  needs to know which step chose the rule, and `encryptionRuleKey` returns only
+  the rule, so `encryptionSelectionStep` reads its answers rather than
+  repeating its logic: if the full answer equals the family's alone, the last
+  step applied; otherwise the one earlier step naming that rule did. The target
+  now carries that `step` when the access point's input is known.
+
+Every entry point is unchanged: CRITERIA on both maps, "Why this rating?" in the
+drawer, the report map's focus chip and the data table, the `criteria-<section>`
+and `criteria-<section>-<key>` anchors, Esc closing one layer, and the text the
+panel prints when the engine is not running. The modal stays the 56 rem `wide`
+dialog: a 9.5 rem contents column leaves the content about 650 px, enough for a
+72-character measure and the diagrams at their drawn size.
+
+The component suite grew from 15 tests to 29. What has not been checked is the
+running app: jsdom lays nothing out, so how the diagrams scale on a field
+laptop, whether the sticky list holds inside the dialog's scroller, and how
+hyphenation reads in WebView2 are for a person to look at. The diagrams were
+rendered to static markup and looked at in a headless browser while being
+built, which shows the drawing, not the panel around it.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
