@@ -42,10 +42,102 @@ REOPEN_SETTLE_SECONDS = 10.0
 REOPEN_BACKOFF_FIRST_SECONDS = 2.0
 REOPEN_BACKOFF_MAX_SECONDS = 30.0
 
+#: A receiver that is not there -- not plugged in yet when the survey started,
+#: or unplugged and not back -- is looked for again after RETRY_FIRST_SECONDS,
+#: the wait doubling to RETRY_MAX_SECONDS. A port that never opened used to be
+#: given up on at Start, and a dropped one was only ever retried under its old
+#: COM name, so a receiver plugged in late, or back into a different USB socket
+#: (where Windows gives it a different number), produced no positions until
+#: Stop and Start.
+RETRY_FIRST_SECONDS = 1.0
+RETRY_MAX_SECONDS = 5.0
+
+#: A port the reader cannot name as the receiver by its USB serial number is
+#: taken as the GPS only if it sends this many checksummed NMEA sentences within
+#: this many seconds. A receiver sends several a second, fix or no fix; an
+#: Arduino, a modem or a serial console does not.
+NMEA_PROBE_SECONDS = 3.0
+NMEA_PROBE_SENTENCES = 2
+#: Lines read from a probed port at most, whatever the clock says, so a device
+#: streaming something else at speed cannot hold the probe.
+NMEA_PROBE_MAX_LINES = 50
+
 
 def _now() -> float:
     """The clock the reopen backoff is measured on."""
     return time.monotonic()
+
+
+def _list_ports() -> list:
+    """The serial ports Windows lists now, or [] when they cannot be listed."""
+    try:
+        return list(serial.tools.list_ports.comports())
+    except Exception as e:
+        logger.debug("Serial ports could not be listed: %s", e)
+        return []
+
+
+def _serial_number(info):
+    """The USB serial number a port reports, or None.
+
+    A device with no serial number of its own is given a Windows instance ID
+    (`6&2ea6e1b4&0&1`) that changes with the USB socket; pyserial 3.5 already
+    filters those out, and this does too rather than depend on it.
+    """
+    value = str(getattr(info, "serial_number", None) or "").strip()
+    return value if value and "&" not in value else None
+
+
+def _identity_of(info) -> dict:
+    """What a listed port says about the device behind it."""
+    return {
+        "device": info.device,
+        "vid": getattr(info, "vid", None),
+        "pid": getattr(info, "pid", None),
+        "serial_number": _serial_number(info),
+        "hwid": getattr(info, "hwid", None),
+        "description": getattr(info, "description", None),
+    }
+
+
+def _is_receiver(identity, info) -> bool:
+    """True when `info` is the receiver `identity` was taken from: the same USB
+    vendor, product and serial number. Never true without a serial number --
+    two receivers of one model share the rest."""
+    if not identity or not identity.get("serial_number"):
+        return False
+    return (_serial_number(info) == identity["serial_number"]
+            and getattr(info, "vid", None) == identity.get("vid")
+            and getattr(info, "pid", None) == identity.get("pid"))
+
+
+def _is_other_device(identity, info) -> bool:
+    """True when the device listed at a port is visibly not the receiver."""
+    if not identity or info is None:
+        return False
+    if identity.get("vid") is not None and (
+            (getattr(info, "vid", None), getattr(info, "pid", None))
+            != (identity.get("vid"), identity.get("pid"))):
+        return True
+    theirs, ours = _serial_number(info), identity.get("serial_number")
+    return bool(ours and theirs and ours != theirs)
+
+
+def _is_nmea(line: str) -> bool:
+    """A whole NMEA 0183 sentence whose checksum is right."""
+    if len(line) < 10 or line[0] != "$" or line[-3] != "*":
+        return False
+    body = line[1:-3]
+    if not body[:5].isalnum() or "," not in body:
+        return False
+    try:
+        want = int(line[-2:], 16)
+    except ValueError:
+        return False
+    got = 0
+    for ch in body:
+        got ^= ord(ch)
+    return got == want
 
 def describe_serial_error(port: str, error: Exception) -> str:
     """Turn a serial exception into something an operator can act on.
@@ -114,6 +206,20 @@ class GPSReader:
         # that failed to connect looked exactly like a GPS that had no fix yet —
         # the operator drove for an hour and got no track and no explanation.
         self.last_error = None
+        # The receiver as Windows lists it (USB VID/PID, serial number, hwid,
+        # description), taken each time its port opens. Kept across surveys in
+        # this process, so a receiver that has moved to another COM number is
+        # still recognised the next time a survey cannot open the old one.
+        self.identity = None
+        # The port the survey was started with; `port` follows the receiver.
+        self.configured_port = None
+        # Changes the GPS loop announces: the receiver lost, found or back.
+        self._notices = []
+        # Names listed when the survey started or the receiver was lost. Only a
+        # port that appears after that is ever probed for NMEA, so a serial
+        # device that was already plugged in is never opened by the search.
+        self._known_ports = None
+        self._probed = set()
 
     @staticmethod
     def get_available_ports() -> list[dict]:
@@ -132,10 +238,18 @@ class GPSReader:
         port" tells them what to do about it.
         """
         self.port = port
+        self.configured_port = port
         self.baudrate = baudrate
         self.running = True
         self.last_error = None
         self._lost = False
+        self._ever_opened = False
+        self._loss_announced = False
+        self._read_since_open = False
+        self._notices = []
+        self._probed = set()
+        self._retry_wait = 0.0
+        self._known_ports = {p.device.upper() for p in _list_ports()}
         self._read_failures = 0
         # A new survey has no fix yet. The previous survey's last fix was kept,
         # so when this port failed to open the GPS loop found that fix stale and
@@ -150,11 +264,36 @@ class GPSReader:
         try:
             self.serial = serial.Serial(self.port, self.baudrate, timeout=1)
             self._opened_at = _now()
+            self._ever_opened = True
+            self._remember(port)
             return True, f"Opened {port} at {baudrate} baud."
         except Exception as e:
+            # Not given up on: `reconnect()` goes on looking for the receiver,
+            # by its identity if a survey in this process has opened it before,
+            # under this name, and on any port that appears and talks NMEA.
             self.serial = None
             self.last_error = describe_serial_error(port, e)
             return False, self.last_error
+
+    def _remember(self, device):
+        """Take the identity of the receiver just opened on `device`."""
+        for info in _list_ports():
+            if str(info.device).upper() == str(device).upper():
+                self.identity = _identity_of(info)
+                return
+        # Not listed (a virtual port): nothing to know it by elsewhere.
+        self.identity = None
+
+    def take_notices(self) -> list[dict]:
+        """The changes since the last call, oldest first, for the GPS loop to say.
+
+        Each is a dict with `kind`: "lost" (the port was dropped), "found" (a
+        receiver that had not opened this survey now has) or "reconnected", and
+        `port`, plus `previous_port` and `how` ("identity", "same_port",
+        "nmea") for the last two.
+        """
+        notices, self._notices = getattr(self, "_notices", []), []
+        return notices
 
     def stop(self):
         """Close the connection."""
@@ -198,44 +337,197 @@ class GPSReader:
         else:
             wait = 0.0
             logger.warning("GPS port %s stopped answering reads; closing it: %s", self.port, error)
+        if getattr(self, "_read_since_open", False):
+            # Announced once per loss, for a port that had been working. One that
+            # opens and fails again without ever reading is not announced each
+            # time round, nor its reopening.
+            self._loss_announced = True
+            self._notices = getattr(self, "_notices", [])
+            self._notices.append({"kind": "lost", "port": self.port})
+        self._read_since_open = False
         self._reopen_wait = wait
         self._next_reopen_at = now + wait
+        self._retry_wait = 0.0
         try:
             self.serial.close()
         except Exception:
             pass
         self.serial = None
         self._lost = True
+        # What is plugged in as the receiver goes: a port that appears after
+        # this is a candidate for it, one listed now is not.
+        self._known_ports = {p.device.upper() for p in _list_ports()}
 
     def reconnect(self) -> bool:
-        """Reopen a port that was dropped mid-run because its reads kept failing.
+        """Find the receiver again while the survey runs and it is not open.
 
-        Does nothing for a port that never opened: that was reported when the
-        survey started. Nor while the wait set after a port that failed again
-        straight after opening (`_read_failed`) has not run out. True when the
-        port is open again.
+        For a port dropped because its reads kept failing, and for one that
+        never opened at Start (a receiver plugged in afterwards). Looked for in
+        this order:
+
+          1. by identity: the port listing the USB VID, PID and serial number
+             it had when it last opened, under whatever COM name it has now;
+          2. by name: the port it was last open on, unless the listing shows a
+             different device there;
+          3. only when the identity cannot name it (no serial number, or never
+             opened): a port that appeared since the survey started or the
+             receiver was lost, of the same VID/PID if that is known, that
+             sends checksummed NMEA within NMEA_PROBE_SECONDS -- and only if
+             exactly one does.
+
+        Nothing is tried before the wait has run out: after a port that failed
+        again straight after opening (`_read_failed`), or after a search that
+        found nothing (RETRY_FIRST_SECONDS doubling to RETRY_MAX_SECONDS). True
+        when the receiver is open again; `take_notices()` then says where.
         """
-        if not self.running or not getattr(self, "_lost", False) or not self.port:
+        if not self.running or not self.port or self.is_connected():
             return False
         if _now() < getattr(self, "_next_reopen_at", 0.0):
             return False
-        try:
-            self.serial = serial.Serial(self.port, self.baudrate, timeout=1)
-        except Exception as e:
-            self.serial = None
-            self.last_error = describe_serial_error(self.port, e)
+        previous = self.port
+        found = self._refind()
+        if found is None:
+            wait = getattr(self, "_retry_wait", 0.0)
+            self._retry_wait = min(RETRY_MAX_SECONDS, max(RETRY_FIRST_SECONDS, wait * 2))
+            self._next_reopen_at = _now() + self._retry_wait
             return False
+        handle, device, how = found
+        if not self.running:
+            # Stopped while the search ran: nothing would close this handle later.
+            try:
+                handle.close()
+            except Exception:
+                pass
+            return False
+        self.serial = handle
+        self.port = device
         self._opened_at = _now()
-        self._lost = False
         self._read_failures = 0
+        self._read_since_open = False
+        self._retry_wait = 0.0
         self.last_error = None
+        self._remember(device)
+        if not getattr(self, "_ever_opened", True):
+            kind = "found"
+        elif getattr(self, "_loss_announced", False):
+            kind = "reconnected"
+        else:
+            kind = None
+        self._ever_opened = True
+        self._lost = False
+        self._loss_announced = False
+        if kind:
+            self._notices = getattr(self, "_notices", [])
+            self._notices.append({"kind": kind, "port": device, "previous_port": previous, "how": how})
         # Said the first time. While the port keeps failing again straight away,
         # the drop's own line says each step of the wait.
-        if getattr(self, "_reopen_wait", 0.0):
-            logger.debug("GPS port %s reopened", self.port)
+        if getattr(self, "_reopen_wait", 0.0) and device == previous:
+            logger.debug("GPS port %s reopened", device)
+        elif device == previous:
+            logger.info("GPS port %s reopened", device)
         else:
-            logger.info("GPS port %s reopened", self.port)
+            logger.info("GPS receiver found on %s (was %s, matched by %s)", device, previous, how)
         return True
+
+    def _open(self, device, timeout=1, probing=False):
+        """A handle on `device`, or None when it will not open.
+
+        A port opened only to see whether it is the receiver does not set
+        `last_error`: why some other device would not open is not why the GPS
+        is missing.
+        """
+        try:
+            return serial.Serial(device, self.baudrate, timeout=timeout)
+        except Exception as e:
+            if not probing:
+                self.last_error = describe_serial_error(device, e)
+            return None
+
+    def _refind(self):
+        """`(handle, device, how)` for the receiver, or None. See `reconnect()`."""
+        listed = _list_ports()
+        by_name = {str(p.device).upper(): p for p in listed}
+        identity = getattr(self, "identity", None)
+        tried = set()
+
+        # 1. The receiver itself, wherever it is listed now.
+        for info in listed:
+            if _is_receiver(identity, info):
+                tried.add(str(info.device).upper())
+                handle = self._open(info.device)
+                if handle is not None:
+                    return handle, info.device, "identity"
+
+        # 2. The name it had, unless that is visibly someone else's port now.
+        name = self.port
+        if name.upper() not in tried and not _is_other_device(identity, by_name.get(name.upper())):
+            tried.add(name.upper())
+            handle = self._open(name)
+            if handle is not None:
+                return handle, name, "same_port"
+
+        # 3. A new port that talks NMEA -- never when a serial number names the
+        # receiver, which step 1 would have found.
+        if identity and identity.get("serial_number"):
+            return None
+        known = getattr(self, "_known_ports", None)
+        if known is None:
+            return None             # no record of what was there before
+        current = set(by_name)
+        # A port that went away and came back is new again; so is one probed
+        # before, which may be a different device now.
+        self._known_ports = known & current
+        self._probed = getattr(self, "_probed", set()) & current
+        fresh = sorted(current - self._known_ports - self._probed - tried)
+        if identity and identity.get("vid") is not None:
+            fresh = [n for n in fresh
+                     if (by_name[n].vid, by_name[n].pid) == (identity["vid"], identity["pid"])]
+        hits = []
+        for n in fresh:
+            handle = self._probe(by_name[n].device)
+            if handle is None:
+                self._probed.add(n)
+            else:
+                hits.append((handle, by_name[n].device))
+        if len(hits) == 1:
+            return hits[0][0], hits[0][1], "nmea"
+        if hits:
+            # Two receivers appeared at once: no telling which is the one meant.
+            logger.warning("NMEA is arriving on %s; not choosing between them. Pick the port in "
+                           "Settings and restart the survey.", ", ".join(d for _, d in hits))
+            for handle, device in hits:
+                self._probed.add(device.upper())
+                try:
+                    handle.close()
+                except Exception:
+                    pass
+        return None
+
+    def _probe(self, device):
+        """An open handle on `device` if it sends NMEA, else None (and closed)."""
+        handle = self._open(device, timeout=0.5, probing=True)
+        if handle is None:
+            return None
+        deadline = _now() + NMEA_PROBE_SECONDS
+        good = 0
+        try:
+            for _ in range(NMEA_PROBE_MAX_LINES):
+                if not self.running or _now() >= deadline:
+                    break
+                raw = handle.readline()
+                if _is_nmea(raw.decode("ascii", errors="ignore").strip()):
+                    good += 1
+                    if good >= NMEA_PROBE_SENTENCES:
+                        handle.timeout = 1
+                        return handle
+        except Exception as e:
+            logger.debug("GPS probe of %s failed: %s", device, e)
+        logger.debug("%s did not send NMEA; not taken as the GPS", device)
+        try:
+            handle.close()
+        except Exception:
+            pass
+        return None
 
     def update(self):
         """Read a line from the serial port and parse NMEA.
@@ -260,6 +552,8 @@ class GPSReader:
             self._read_failed(e)
             return None
         self._read_failures = 0
+        if raw:
+            self._read_since_open = True
 
         try:
             line = raw.decode('ascii', errors='ignore').strip()

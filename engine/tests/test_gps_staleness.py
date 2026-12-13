@@ -273,7 +273,11 @@ def test_a_dropped_port_is_reopened_when_the_receiver_comes_back():
         def readline(self):
             return GGA_FIX.encode('ascii')
 
-    saved = reader_module.serial.Serial
+    clock = [1000.0]
+    saved = (reader_module.serial.Serial, reader_module._now, reader_module._list_ports)
+    reader_module._now = lambda: clock[0]
+    reader_module._list_ports = lambda: []
+    r._next_reopen_at = clock[0]              # dropped on the real clock above
     try:
         def gone(*a, **k):
             raise serial.SerialException("could not open port 'COM250': FileNotFoundError")
@@ -284,19 +288,31 @@ def test_a_dropped_port_is_reopened_when_the_receiver_comes_back():
             opened.append(port)
             return _Back()
         reader_module.serial.Serial = back
+        # Not looked for again before the retry wait has run out.
+        assert r.reconnect() is False and opened == []
+        clock[0] += reader_module.RETRY_FIRST_SECONDS
         assert r.reconnect() is True
     finally:
-        reader_module.serial.Serial = saved
+        reader_module.serial.Serial, reader_module._now, reader_module._list_ports = saved
     assert opened == ["COM250"] and r.is_connected()
     assert r.update() is True and r.last_error is None
 
 
-def test_reconnect_does_nothing_for_a_port_that_was_never_lost():
-    # A port that failed to open at start is reported then; the loop must not
-    # start retrying it behind the operator's back.
-    r = GPSReader()
-    r.port, r.running, r.serial = "COM250", True, None
-    assert r.reconnect() is False
+def test_a_port_that_never_opened_is_tried_again():
+    # It used to be reported at Start and never tried again, so a receiver
+    # plugged in after Start gave no positions until Stop and Start.
+    from gps import reader as reader_module
+    opened = []
+    saved = (reader_module.serial.Serial, reader_module._list_ports)
+    reader_module._list_ports = lambda: []
+    reader_module.serial.Serial = lambda port, baudrate, timeout=None: (opened.append(port), _FakeSerial())[1]
+    try:
+        r = GPSReader()
+        r.port, r.running, r.serial = "COM250", True, None
+        assert r.reconnect() is True
+    finally:
+        reader_module.serial.Serial, reader_module._list_ports = saved
+    assert opened == ["COM250"] and r.is_connected()
 
 
 def test_the_gps_loop_does_not_spin_on_an_unplugged_receiver():
