@@ -23,8 +23,14 @@ export type RouteState = 'stationary' | 'line' | 'shaped' | 'no-data';
 export interface RouteAdvice {
   /** Positioned access points so far. */
   positioned: number;
-  /** Of those, how many could equally be on the other side of the route. */
+  /** Of those, how many could equally be on the other side of the route, or have no position yet. */
   ambiguous: number;
+  /**
+   * Of those, how many move with the rig: a hotspot in the car. Counted apart
+   * from `ambiguous` because no route places them, and advice to drive another
+   * street would be advice that cannot work.
+   */
+  moving: number;
   /** What the recent stretch of route was. */
   recent: RouteState;
   /** One line the operator can act on, or null when there is nothing to do. */
@@ -36,6 +42,7 @@ interface ApPosition {
   longitude?: number | null;
   geometry_ambiguous?: number | null;
   location_resolved?: boolean;
+  location_moving?: boolean;
 }
 
 /**
@@ -66,10 +73,13 @@ export function routeAdvice(
 ): RouteAdvice {
   let positioned = 0;
   let ambiguous = 0;
+  let moving = 0;
   for (const ap of aps) {
     if (typeof ap.latitude !== 'number' || typeof ap.longitude !== 'number') continue;
     positioned += 1;
-    if (ap.geometry_ambiguous === 1 || ap.location_resolved === false) ambiguous += 1;
+    // `isMovingWithRig`, inline: this module is bundled on its own for its tests.
+    if (ap.location_moving === true && ap.location_resolved === false) moving += 1;
+    else if (ap.geometry_ambiguous === 1 || ap.location_resolved === false) ambiguous += 1;
   }
   const idleMs = typeof motion.lastMovedAt === 'number'
     ? (motion.now ?? Date.now()) - motion.lastMovedAt
@@ -84,5 +94,5 @@ export function routeAdvice(
       ? 'Straight road: a turn or a parallel street resolves which side they are on.'
       : 'A pass along a different street near them resolves which side they are on.';
   }
-  return { positioned, ambiguous, recent, advice };
+  return { positioned, ambiguous, moving, recent, advice };
 }

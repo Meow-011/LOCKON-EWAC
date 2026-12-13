@@ -282,6 +282,20 @@ describe('a survey that did not move', () => {
     expect(screen.queryByTestId('mark-key')).toBeNull();
   });
 
+  test('a hotspot moving with the rig is counted on its own, not as unplaced', () => {
+    // It is drawn in the counted circles with the unlocated, but no route
+    // places it, so "unplaced" is the number a better drive would reduce.
+    mount([unlocated(1, 13.7563), unlocated(2, 13.75631, { location_moving: true }), AP()]);
+    const toggle = screen.getByRole('button', { name: /POSITIONS/ });
+    expect(toggle.textContent).toBe('POSITIONS1 unplaced · 1 moves with the rig');
+    expect(toggle.getAttribute('title')).toMatch(/1 of the 3 access points have no position/);
+    expect(toggle.getAttribute('title')).toMatch(/1 moves with the rig and has no position to find/);
+    const group = markers.find(m => m.added && m.element?.dataset.testid === 'unresolved-group');
+    expect(group?.element?.title).toMatch(/1 not located, 1 moving with the rig/);
+    openPositions();
+    expect(screen.getByTestId('moving-note').textContent).toMatch(/1 access point moves with the rig/);
+  });
+
   test('with nothing unplaced or ambiguous the chip is a bare POSITIONS, still saying they are estimates', () => {
     mount([AP()]);
     const toggle = screen.getByRole('button', { name: /POSITIONS/ });

@@ -16,6 +16,7 @@ import { keyFindingLines } from '../keyFindings';
 import { showDbTime } from '../../time';
 import type { ReportData } from '../assemble';
 import { truncateToWidth, type PdfLayout } from '../layout';
+import { networksFromDevices } from '../../devices';
 
 export interface ExecutiveSummaryOptions {
   /** The document's own identifier, as the cover prints it. */
@@ -30,7 +31,7 @@ export function renderExecutiveSummary(
   const { doc, tocEntries, fit, paragraph } = layout;
   const {
     reportsArray, isMulti, simulatedReports, fieldReports, anySimulated, allSimulated,
-    isMixedProvenance, allFindings, overall, totalAPs, totalNodes,
+    isMixedProvenance, allFindings, overall, totalAPs, totalDevices, totalNodes,
     methodology,
   } = data;
       // --- 3. EXECUTIVE SUMMARY PAGE ---
@@ -255,7 +256,13 @@ export function renderExecutiveSummary(
         the two tables read as a contradiction.
       */
       summaryFinalY = paragraph(
-        ascii('CRITICAL + HIGH counts issues observed or inferred from strong evidence, once per network name for access-point configuration.'
+        ascii((kinds.wireless
+          // A BSSID is one network, not one device: a router broadcasting two
+          // bands and a guest network is four. Said under the tile so 510 is
+          // not read as 510 boxes to visit; findings stay per network.
+          ? `ACCESS POINTS counts networks: ${networksFromDevices(totalAPs, totalDevices)}${totalDevices !== null ? ', grouped by MAC address and where they were heard' : ''}. Each network's findings are its own. `
+          : '')
+          + 'CRITICAL + HIGH counts issues observed or inferred from strong evidence, once per network name for access-point configuration.'
           + (overall.toVerify > 0
             ? ` A further ${overall.toVerify} CRITICAL or HIGH issue(s) are SUSPECTED and are not counted until verified by hand.`
             : '')

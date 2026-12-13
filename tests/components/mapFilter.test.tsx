@@ -163,6 +163,22 @@ describe('the route advice chip', () => {
     expect(screen.queryByTestId('route-advice')).toBeNull();
   });
 
+  test('a hotspot in the car is counted beside EITHER SIDE, not in it', () => {
+    useEngineStore.setState({ scanning: true, gpsLocked: true } as any);
+    const line = Array.from({ length: 10 }, (_, i) => [100.5 + i * 0.0005, 13.75] as [number, number]);
+    useMissionStore.setState({ pathCoords: line, lastMovedAt: Date.now() } as any);
+    mount([
+      AP('AA:BB:CC:DD:EE:01', { geometry_ambiguous: 1 }),
+      AP('AA:BB:CC:DD:EE:02', { location_resolved: false, location_moving: true }),
+      AP('AA:BB:CC:DD:EE:03'),
+    ]);
+    const toggle = screen.getByRole('button', { name: /1\/3 EITHER SIDE/ });
+    expect(toggle.textContent).toContain('1 moves with the rig');
+    expect(toggle.getAttribute('title')).toMatch(/1 moves with the rig and cannot be placed from any route/);
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('route-advice-moving').textContent).toMatch(/1 moves with the rig/);
+  });
+
   test('sits in one column with the focus chip, under the title', () => {
     parked();
     mount(SURVEY);

@@ -16,6 +16,7 @@ import type { ViewMode, SortConfig } from './ArchiveDataViews';
 import { KEY_MANAGEMENT_EXPLANATION, KEY_MANAGEMENT_SHORT, keyManagementOf } from '../../lib/keyManagement';
 import { CriteriaPanel } from '../common/CriteriaPanel';
 import { criteriaTargetOfAp, type CriteriaTarget } from '../../lib/criteria';
+import { deviceShareLabel, hiddenSiblingLabel, isPlacedWithDevice, PLACED_WITH_DEVICE_LABEL } from '../../lib/devices';
 
 /*
   Was a local table whose thresholds sat 10 dB above `ScanFeed`'s, so an access
@@ -133,6 +134,15 @@ export function ArchiveTable({ selectedReport, tableData, sortConfig, handleSort
                     <div className="text-[10px] text-neon-400 font-mono tracking-tight mt-0.5">
                       {ap.bssid}
                     </div>
+                    {/* The device it is broadcast by. Its security stays its
+                        own; this says how many networks one box accounts for,
+                        and names a hidden one by its sibling. */}
+                    {(hiddenSiblingLabel(ap) || deviceShareLabel(ap)) && (
+                      <div data-testid="device-line" className="text-[9px] text-gray-500 mt-0.5 leading-snug">
+                        {hiddenSiblingLabel(ap) && <span className="block text-gray-400">{hiddenSiblingLabel(ap)}</span>}
+                        {deviceShareLabel(ap) && <span className="block">{deviceShareLabel(ap)}</span>}
+                      </div>
+                    )}
                   </td>
                   <td className="p-3">
                     <span className={`px-2 py-0.5 rounded text-[10px] ${SEVERITY_ORDER[sev.severity] >= SEVERITY_ORDER.HIGH ? 'bg-risk-critical/20 text-risk-critical' : 'bg-space-800 text-gray-400'}`}>
@@ -212,6 +222,9 @@ export function ArchiveTable({ selectedReport, tableData, sortConfig, handleSort
                         <span className="block text-gray-500">
                           {locationMethodLabel(ap.location_method)} / {formatLocationConfidence(ap.location_confidence)}
                         </span>
+                        {isPlacedWithDevice(ap) && (
+                          <span data-testid="placed-with-device" className="block text-gray-400">{PLACED_WITH_DEVICE_LABEL}</span>
+                        )}
                         {isMirrorAmbiguous(ap) && (
                           <span className="mt-1 block">
                             <span

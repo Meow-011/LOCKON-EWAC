@@ -1,6 +1,7 @@
 import { getDb, reclaimFreePages, executeTransaction } from './database';
 import type { Mission, AccessPoint } from '../types/models';
-import { estimateLocation, historyFromReadings, HISTORY_CAP, type Observation } from './localization';
+import { estimateLocation, historyFromReadings, HISTORY_CAP, type LocationEstimate, type Observation } from './localization';
+import { resolveDevices } from './devices';
 import { isHighRiskAp } from './apRisk';
 import { estimateFields } from './estimateFields';
 import { coordinatePair } from './numbers';
@@ -630,6 +631,8 @@ export async function getMissionData(missionId: string, locationMethod: 'bayesia
   //    (It was 40 ms per AP, i.e. nine seconds, before the search was optimised.)
   const YIELD_EVERY = 12;
   let processed = 0;
+  /** Each network's own estimate, for the device pass below. */
+  const ownEstimates = new Map<string, LocationEstimate>();
 
   for (const ap of aps) {
     if (++processed % YIELD_EVERY === 0) {
@@ -652,12 +655,35 @@ export async function getMissionData(missionId: string, locationMethod: 'bayesia
       // position be presented as a fact. `location_resolved` in particular:
       // without it the report redraws an unresolved position as a resolved one.
       const estimate = estimateLocation(history, locationMethod);
+      ownEstimates.set(ap.bssid, estimate);
       ap.latitude = estimate.lat;
       ap.longitude = estimate.lon;
       // Every field the estimate fills, from the one list the live store uses
       // too (see estimateFields). This kept its own list, and so did the store,
       // and the two disagreed about what a survey's report contained.
       Object.assign(ap, estimateFields(estimate));
+    }
+  }
+
+  // 5. Networks to devices. A router's 2.4 and 5 GHz networks, its guest SSID
+  //    and its hidden backhaul are one box: they are counted as one device and
+  //    placed from all their readings together, where that is better than each
+  //    alone (see devices.ts). The live store does the same before archiving
+  //    (`settleEstimates`), so a replay and a live archive agree.
+  const { outcomes } = await resolveDevices(aps.map(ap => ({
+    bssid: ap.bssid,
+    ssid: ap.ssid,
+    history: historyMap.get(ap.bssid) || [],
+    estimate: ownEstimates.get(ap.bssid) ?? null,
+  })), locationMethod);
+  for (const ap of aps) {
+    const outcome = outcomes.get(ap.bssid);
+    if (!outcome) continue;
+    Object.assign(ap, outcome.fields);
+    if (outcome.estimate) {
+      ap.latitude = outcome.estimate.lat;
+      ap.longitude = outcome.estimate.lon;
+      Object.assign(ap, estimateFields(outcome.estimate));
     }
   }
 

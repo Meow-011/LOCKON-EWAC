@@ -8,7 +8,8 @@
  */
 import autoTable from 'jspdf-autotable';
 
-import { ascii } from '../archive';
+import { apsOf, ascii } from '../archive';
+import { deviceCount, networksFromDevices } from '../../devices';
 import { formatCoverage, formatSpan, spansOf } from '../../coverageDB';
 import { sixGhzSupportNote } from '../../bandSupport';
 import { SEVERITY_LEVELS, severityRgb } from '../../severityStyle';
@@ -100,6 +101,11 @@ export function renderSurveyCoverage(
 
           // The 6 GHz count carries whether the adapter could tune 6 GHz at all.
           const lines = formatCoverage(section.row, sixGhzSupportNote(data.capabilities)).map(l => ascii(l));
+          // What the per-band counts are counts of: networks, from fewer devices.
+          const surveyed = apsOf(section.report);
+          if (surveyed.length > 0) {
+            lines.push(ascii(`Networks recorded: ${networksFromDevices(surveyed.length, deviceCount(surveyed)?.devices ?? null)}`));
+          }
           autoTable(doc, {
             startY: covY,
             head: [['COVERAGE EVIDENCE', '']],

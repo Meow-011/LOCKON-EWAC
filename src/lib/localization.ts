@@ -130,6 +130,12 @@ export interface LocationEstimate {
    * `resolved: false`. See `detectMovingWithRig`.
    */
   moving?: boolean;
+  /**
+   * Set when this estimate pooled the readings of every network one device
+   * broadcasts, not this network's alone: how many networks were pooled. See
+   * `resolveDevices` in `devices.ts`.
+   */
+  pooledWith?: number;
   /** The mirrored solution, when the geometry cannot rule it out. */
   mirrorCandidate?: { lat: number; lon: number } | null;
   /**
@@ -308,7 +314,8 @@ export const SHADOWING_SIGMA_DB = 6.0;
  * 2.5 dB leaves a little room over both for a parked spot where people and
  * traffic move.
  *
- * Used only for the best-of-k correction inside a cell (`repeatBiasDb`). The
+ * Used only for the best-of-k correction of repeated readings (`repeatBiasDb`):
+ * inside a grid cell, and over a parked receiver's readings. The
  * best-of-k correction used the 6 dB shadowing figure, as though every repeat
  * were an independent place, and so took up to 10 dB too much off a cell
  * read a hundred times: a transmitter beside a spot where the car stopped was
@@ -352,10 +359,10 @@ export const RADIUS_95_SIGMA = Math.sqrt(-2 * Math.log(0.05));
  *
  * `estimatePeak` records this and declines to correct for it, which is right
  * there: it is only ever reached with a handful of sightings, where the bias is
- * small, and its note says so. `estimateUnresolved` is the case that comment
- * warned about --- it runs over a full parked survey, forty sightings and more
- * --- so the correction comes with it. Measured without it, the stated radius
- * covered the true position in 4 runs in 10.
+ * small, and its note says so. `estimateUnresolved` corrected with this until
+ * v2.0.8; it now uses `repeatBiasDb`, because a parked receiver's readings are
+ * all taken at one place and share its shadowing. This figure, and the two
+ * below built on it, describe readings from independent places.
  */
 export function peakBiasDb(n: number): number {
   if (n <= 1) return 0;
@@ -1410,7 +1417,9 @@ export function describeLocalizationMethodology() {
     path_loss_exponent: PATH_LOSS_EXPONENT,
     shadowing_sigma_db: SHADOWING_SIGMA_DB,
     temporal_sigma_db: TEMPORAL_SIGMA_DB,
-    repeat_correction: `Readings repeated within about ${CELL_MERGE_M} m are kept as the strongest of them, which overstates that spot by about ${TEMPORAL_SIGMA_DB} * sqrt(2 ln k) dB for k readings; the likelihood grid takes that back out. ${TEMPORAL_SIGMA_DB} dB is the reading-to-reading spread at one spot (measured at about 2.2 dB with the receiver parked), not the ${SHADOWING_SIGMA_DB} dB shadowing between places, because repeats at one spot share its shadowing.`,
+    version: LOCALIZATION_VERSION,
+    repeat_correction: `Readings repeated within about ${CELL_MERGE_M} m are kept as the strongest of them, which overstates that spot by about ${TEMPORAL_SIGMA_DB} * sqrt(2 ln k) dB for k readings; the likelihood grid takes that back out, and so does the radius of a parked receiver, whose readings are all taken at one spot. ${TEMPORAL_SIGMA_DB} dB is the reading-to-reading spread at one spot (measured at about 2.2 dB with the receiver parked), not the ${SHADOWING_SIGMA_DB} dB shadowing between places, because repeats at one spot share its shadowing. That shadowing is not reduced by repeating the reading, so a parked radius keeps a single reading's ${SHADOWING_SIGMA_DB} dB spread.`,
+    device_rule: `Networks (BSSIDs) whose MAC addresses share the first ${DEVICE_PREFIX_OCTETS} octets are taken as one device when their strongest readings are no farther apart than the two networks' spreads together, and never less than ${DEVICE_GATE_FLOOR_M} m. A network's spread is the larger of the farthest place it read within ${SHADOWING_SIGMA_DB} dB of its strongest and the range that strongest reading implies. A locally administered (randomised) address joins a device only as a sibling's address with the local bit set (octets two to five equal, the last within ${DEVICE_LA_LAST_OCTET_WINDOW - 1}). The readings of a device's networks are pooled into one position, each reading modelled at its own band; a network that could not be placed alone takes that position, flagged as placed with its device, and one that could keeps its own unless the device's is tighter and agrees with it. A network that moves with the rig is never pooled into a fixed device. Findings stay per network.`,
     moving_rule: `An access point heard at ${MOVING_STRONG_DBM} dBm or stronger from places more than ${MOVING_SEPARATION_M} m apart is reported as moving with the receiver and is given no position. A fixed transmitter cannot be heard that strongly at both: one of the two places is at least ${MOVING_SEPARATION_M / 2} m from it, where even free-space propagation from a transmitter ${TX_POWER_SPREAD_DB} dB above the reference power predicts ${Math.round(freeSpaceRssiDbm(MOVING_SEPARATION_M / 2) + TX_POWER_SPREAD_DB)} dBm.`,
     band_correction: 'Reference power is adjusted by 20*log10(f/2437 MHz), so 5 GHz reads about 6.5 dB and 6 GHz about 7.8 dB weaker at the same range.',
     linearity_ambiguous_below: LINEARITY_AMBIGUOUS_BELOW,
@@ -1446,6 +1455,7 @@ export function describeLocalizationMethodology() {
       'Walls, vehicles and terrain are not modelled; a single path loss exponent is assumed throughout.',
       'Positions are estimates from radio measurements and should not be treated as a survey-grade fix.',
       `An access point that moved but was never heard at ${MOVING_STRONG_DBM} dBm or stronger from two places ${MOVING_SEPARATION_M} m apart is not recognised as moving and is placed like a fixed one.`,
+      'A device is inferred from MAC addresses and where the networks were heard, not read from the air. Office access points with consecutive addresses that were heard from the same stretch of road can be taken as one device, and a device whose networks were heard only from places far apart is left as several. Its 2.4 and 5 GHz readings are pooled as if their shadowing were independent, which it is only in part, so a pooled radius may be slightly tight.',
     ],
   };
 }
@@ -1554,7 +1564,61 @@ export function estimateMoving(
   };
 }
 
-/** Run whichever estimator the operator selected. */
+// ── Networks and the devices that broadcast them ────────────────────────────
+//
+// The rule itself is in `devices.ts`; its constants are here so the published
+// methodology (`describeLocalizationMethodology`) can state them without an
+// import cycle.
+
+/**
+ * Version of the position method as a whole, printed in the report's method
+ * appendix beside the risk rule set's.
+ *
+ * 1 is every build before this one, which placed each network (BSSID) from its
+ * own readings alone. 2 pools the readings of the networks one device
+ * broadcasts (`resolveDevices`) and sizes the parked radius with the temporal
+ * spread (`estimateUnresolved`).
+ */
+export const LOCALIZATION_VERSION = 2;
+
+/**
+ * Octets of the MAC address two networks must share to be considered for one
+ * device.
+ *
+ * A router or access point broadcasts each of its networks (a guest SSID, a
+ * second band, a hidden backhaul) from its own BSSID, and vendors derive those
+ * from one base address by changing the last octet. On the 510-network field
+ * survey, BSSIDs sharing the first five octets were 365 of 510, in 88 groups;
+ * 73 of those groups spanned 2.4 and 5 GHz.
+ */
+export const DEVICE_PREFIX_OCTETS = 5;
+
+/**
+ * How far apart, in metres, two networks' strongest readings may be and still be
+ * one device, whatever their spread.
+ *
+ * A network is heard once per scan, and on three field drives a network's
+ * neighbouring readings were a median 18 to 27 m apart (p75 36 to 58 m). Two
+ * networks of one radio, heard in the same scans, can have their strongest
+ * reading one scan apart, so a floor below a scan's travel would split real
+ * devices. Same-band pairs with addresses under 8 apart -- one radio's virtual
+ * networks -- had their strongest readings 26 m apart at p90 on the 510-network
+ * drive and 48 m on the 2,479-network one. With this floor and the spreads
+ * (`footprintOf` in devices.ts), 600 of those 604 pairs on the 510-network drive
+ * stay together, while 72 of the 99 pairs whose last octets were 32 or more
+ * apart, never heard from the same place on that drive, are split.
+ */
+export const DEVICE_GATE_FLOOR_M = 40;
+
+/**
+ * Locally administered (randomised) addresses are not grouped by prefix: their
+ * leading octets are not a vendor's. One joins a device only when it is the
+ * device's own address with the local bit set -- octets two to five equal to a
+ * globally administered sibling's, and the last within this many of it. On the
+ * three field drives, every such match had its last octet equal or within 7.
+ */
+export const DEVICE_LA_LAST_OCTET_WINDOW = 8;
+
 /**
  * What to report when the survey cannot locate anything.
  *
@@ -1599,14 +1663,26 @@ export function estimateUnresolved(
   const lon = history.reduce((a, o) => a + o.lon, 0) / history.length;
 
   const p = peak(history);
-  // Corrected for the order statistic before the spread is applied: over a
-  // parked survey the peak is the best of many, not a typical reading. Many is
-  // the readings, not the points: a parked receiver's readings collapse into a
-  // handful of 2 m cells, and counting cells corrected for almost nothing.
+  /*
+    Corrected for the order statistic before the spread is applied: over a
+    parked survey the peak is the best of many, not a typical reading. Many is
+    the readings, not the points: a parked receiver's readings collapse into a
+    handful of 2 m cells, and counting cells corrected for almost nothing.
+
+    The temporal spread, as in a repeated grid cell (`repeatBiasDb`). This gate
+    is reached only when the receiver spanned less than `MIN_ALONG_TRACK_M`, so
+    every reading was taken at one place and shares that place's shadowing: the
+    luckiest of k is high by the reading-to-reading spread (`TEMPORAL_SIGMA_DB`),
+    not by the 6 dB between places. With the 6 dB figure a receiver parked for
+    100 readings took 18.2 dB off a peak that was 7.6 dB high, and then shrank
+    the spread by sqrt(2 ln k) as though the readings had sampled a hundred
+    independent places. What is left after the correction is one place's
+    shadowing against the model, which more readings at that place do not
+    reduce, so the spread is a single reading's (`SINGLE_READING_DISTANCE_FACTOR_95`).
+  */
   const readings = readingCount(history);
-  const implied = rssiToDistanceM(p.rssi, p.frequency)
-    * peakDistanceCorrection(readings)
-    * peakSpreadFactor95(readings);
+  const implied = rssiToDistanceM(p.rssi - repeatBiasDb(readings), p.frequency)
+    * SINGLE_READING_DISTANCE_FACTOR_95;
   // The receiver's own scatter is a floor on the radius: the transmitter cannot
   // be pinned tighter than the spread of the places it was measured from.
   const spread = Math.max(geometry.alongTrackM, geometry.crossTrackM) / 2;

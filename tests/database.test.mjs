@@ -723,6 +723,48 @@ test("the archive's HIGH RISK tile counts what the rule set rates HIGH, not its 
   assert.equal(m.high_risk_aps, 4, 'open, likely rogue, unlocked WPS 1.0 and TKIP-only WPA2 are each HIGH or worse; WPS 2.0 is not');
 });
 
+/*
+  The networks of one device, read back together (v2.0.8). A router's named
+  2.4 GHz network heard from a stop west of it and its hidden 5 GHz network
+  from a stop east: neither alone has a baseline, and each was "no position".
+  Replayed, they are one device, placed once, and the hidden one is named by
+  its sibling.
+*/
+test('a replay groups the networks of one device and places them together', async () => {
+  const id = await createMission('M');
+  const M = 111320, mLon = M * Math.cos(13.7563 * Math.PI / 180);
+  const box = { lat: 13.7563 + 25 / M, lon: 100.5018 };
+  const rssiAt = (lat, lon, mhz) => {
+    const d = Math.max(1, Math.hypot((lat - box.lat) * M, (lon - box.lon) * mLon));
+    return Math.round(-40 - 20 * Math.log10(mhz / 2437) - 25 * Math.log10(d));
+  };
+  for (let i = 0; i < 6; i++) {
+    const west = { lat: 13.7563 + Math.floor(i / 3) * 3 / M, lon: 100.5018 + (-30 + (i % 3) * 3) / mLon };
+    const east = { lat: 13.7563 + Math.floor(i / 3) * 3 / M, lon: 100.5018 + (30 + (i % 3) * 3) / mLon };
+    await logAccessPoint(id, ap({ bssid: '00:11:22:33:44:55', ssid: 'Office', frequency: 2437, rssi: rssiAt(west.lat, west.lon, 2437) }), west.lat, west.lon);
+    await logAccessPoint(id, ap({ bssid: '00:11:22:33:44:56', ssid: '', frequency: 5180, band: '5G', rssi: rssiAt(east.lat, east.lon, 5180) }), east.lat, east.lon);
+  }
+  // An unrelated network at the west stop: a device of its own.
+  await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:77', ssid: 'Other' }), 13.7563, 100.5018 - 30 / mLon);
+
+  const { aps } = await getMissionData(id);
+  const by = Object.fromEntries(aps.map(a => [a.bssid, a]));
+  const named = by['00:11:22:33:44:55'];
+  const hidden = by['00:11:22:33:44:56'];
+  for (const a of [named, hidden]) {
+    assert.equal(a.device_id, '00:11:22:33:44:55');
+    assert.equal(a.device_networks, 2);
+    assert.equal(a.location_resolved, true, `${a.bssid} was left unplaced`);
+    assert.equal(a.location_pooled, true);
+    assert.match(JSON.parse(a.location_notes)[0], /^Placed with its device/);
+  }
+  assert.deepEqual([named.device_index, hidden.device_index], [1, 2]);
+  assert.equal(hidden.device_named_ssid, 'Office');
+  assert.equal(named.device_named_ssid, null);
+  assert.equal(by['AA:BB:CC:DD:EE:77'].device_networks, 1);
+  assert.equal(by['AA:BB:CC:DD:EE:77'].location_pooled, false);
+});
+
 // ── Deleting a mission ──────────────────────────────────────────────────────
 
 test('deleting a mission leaves nothing of it behind', async () => {

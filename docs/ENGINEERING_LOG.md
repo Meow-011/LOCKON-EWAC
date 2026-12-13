@@ -2211,8 +2211,8 @@ shadowing and differ by about 2.2 dB (measured parked). A cell read 100 times
 was lowered 18.2 dB instead of 7.6 dB, so the place the car had stopped read
 about 10 dB weaker than it was. `TEMPORAL_SIGMA_DB` (2.5 dB: the measured
 2.2 dB, plus rounding to whole dB, plus a small margin) now sizes that
-correction. The 6 dB figure stays for the shadowing likelihood and for the
-parked radius. On the anonymised readings of the 510-AP field mission, compared
+correction. The 6 dB figure stays for the shadowing likelihood (and stayed
+for the parked radius until the next section). On the anonymised readings of the 510-AP field mission, compared
 with the shipped estimator: 124 positions resolved before and 123 after (the one
 lost is the hotspot above). 73 of the 123 are exactly unchanged. Across all of
 them the median shift is 0 m (p90 13.7 m, max 43.4 m). The 28 with a cell read
@@ -2241,10 +2241,108 @@ event rows and the report line; a real adapter unplugged mid-survey, to confirm
 the engine's "No Wi-Fi interface found" wording is what NO_ADAPTER matches; the
 WLAN API path carrying `heard_at` and `fix_at` through; `speed_kmh` on a real
 receiver matching the speedometer; and a phone hotspot in the car being flagged
-while roadside access points are not. The map legends (live and report) still
-count a travelling hotspot among "not located", because those components were
-being changed on another branch, and the parked-radius estimate
-(`estimateUnresolved`) still uses the 6 dB figure.
+while roadside access points are not. The map legends (live and report) and
+the parked-radius estimate (`estimateUnresolved`) were left for the next
+section, because those components were being changed on another branch.
+
+### Networks and the devices that broadcast them
+
+A BSSID is a network, not a box. A home router with 2.4 and 5 GHz networks and
+a guest SSID on each is four BSSIDs, and the report counted four access points.
+Each was also placed from its own readings alone, so the same drive past the
+same router placed one of its networks and left the next "no position", and a
+hidden network was a bare address. On the 510-network field survey 365 BSSIDs
+shared their first five octets with another, in 88 groups; 73 of the groups
+spanned both bands.
+
+**Grouping.** `groupDevices` (`src/lib/devices.ts`) makes networks whose
+addresses share the first five octets (`DEVICE_PREFIX_OCTETS`) candidates. A
+locally administered address (bit 0x02 of the first octet) has no vendor
+prefix, so it joins only by structure: a sibling's own address with the local
+bit set and the last octet within 7 (`DEVICE_LA_LAST_OCTET_WINDOW`), or another
+local address with the same five leading octets. There is no last-octet window
+for global addresses: on the 510 drive pairs 32 or more apart were never heard
+from the same place, but on the two larger drives half of them were.
+
+**The co-location gate.** Consecutive addresses can be an office's row of
+access points. Candidates join only when their strongest readings are no
+farther apart than their two spreads together, and never less than 40 m
+(`DEVICE_GATE_FLOOR_M`, about a scan's travel: neighbouring readings were a
+median 18 to 27 m apart on three drives). A network's spread is the larger of
+the farthest place it read within 6 dB of its strongest and the range its
+strongest reading implies. The first version used the 6 dB footprint alone and
+split 33 of 89 groups, most of them a pair heard once each; with the implied
+range it splits 20. Linkage is complete, so a chain of neighbours does not
+become one device. Same-band pairs under 8 apart stay together in 600 of 604
+cases; pairs 32 or more apart split in 72 of 99. Simulated, one device stays
+together in 95 runs of 100 or more and two devices 150 m apart split in 75 or
+more.
+
+**One position per device.** `pooledHistory` merges the device's readings per
+band into ~2 m cells (one radio's virtual networks are one measurement, not
+several) and keeps the bands apart; each reading keeps its frequency, so the
+model's band correction is the per-band offset. A network with no position
+alone takes the device's, marked **placed with its device**
+(`location_pooled`). One placed alone keeps its own unless the device's radius
+is smaller and the two agree within the sum of their radii. A network that
+moves with the rig is never pooled into a fixed device, and a pooled fit that
+looks like it moves is refused. The replay (`getMissionData`) and the live
+settle before an archive (`settleEstimates`) both run `resolveDevices`; the
+store keeps each network's own estimate in `_estimate`, so pooling never feeds
+on itself. Fields travel in the archive's JSON, so no migration. Position method
+version 2 (`LOCALIZATION_VERSION`), printed in the appendix with the rule.
+
+On the anonymised readings of three field missions (counts only):
+
+| Mission | BSSIDs | Devices | Groups failing the gate | Positions before | After | Hidden named by a sibling |
+|---|---|---|---|---|---|---|
+| 510 | 510 | 251 | 20 of 89 | 123 | 242 | 108 of 131 |
+| 2,479 | 2,479 | 1,627 | 32 of 541 | 903 | 1,367 | 262 of 631 |
+| 3,020 | 3,020 | 1,883 | 38 of 629 | 923 | 1,479 | 456 of 830 |
+
+On the 510 mission, 119 positions are placed with their device, 41 networks
+placed alone took the device's tighter fit, 52 kept their own (12 of them
+because the device's disagreed), none was refused for moving, and placed
+multi-network devices went from 41 to 58 of 87.
+
+**What the report says.** Findings stay per network, because each network's
+security is its own. The executive summary and the coverage table say "510
+networks (BSSIDs) from about 251 devices"; the ACCESS POINTS tile still counts
+networks. The archive table, the per-report detail and the map popup say "1 of 3
+networks on this device", and a hidden network "hidden network on the same
+device as" its sibling's name. An archive from before this has no device fields
+and is counted in networks only.
+
+**Moves with the rig, counted apart.** The live map's SPREAD tooltip, the
+report map's POSITIONS chip ("2 unplaced · 1 ambiguous · 1 moves with the rig"),
+the route-advice chip and the counted circles' titles now count a travelling
+hotspot separately. It was counted as unplaced or ambiguous, the two numbers a
+better route reduces; no route reduces this one.
+
+**The parked radius, with the temporal sigma.** `estimateUnresolved` corrected
+its peak with the 6 dB shadowing and then shrank the spread with a max-of-n
+factor. Every reading there is at one place and shares its shadowing, so the
+best-of-k bias is the 2.5 dB temporal one (`repeatBiasDb`, as for a repeated
+grid cell), and the spread left is one place's shadowing against the model,
+which reading again does not reduce (`SINGLE_READING_DISTANCE_FACTOR_95`). With
+a simulator that draws one shadowing value per parked survey plus 2.2 dB per
+reading, the old form covered 100% at 4.4 to 5.5 times the error, the new 97 to
+100% at 3.1 to 4.1 times; under the old independent-draw simulator it still
+covers 93 to 98%. On the 510 mission the 386 unresolved radii fall from a
+median 116 m to 103 m (p90 266 to 210 m). `peakDistanceCorrection` and
+`peakSpreadFactor95` stay exported for the record in
+[AP location methods, §4d](AP_LOCATION_METHODS.md); nothing calls them.
+
+Not done here: the rule set's `METHODOLOGY_VERSION` (`riskEngine.ts` was being
+changed on another branch), so the position method carries its own version.
+
+What needs a field drive: a dual-band router heard once per band from
+different stops, to see the two placed together and close to the box; an
+office or campus with consecutive-address enterprise access points, to see
+whether the gate splits them; the live settle at END MISSION on real hardware,
+for time on a large survey (`resolveDevices` yields every 30 ms); and a real
+stop beside a known transmitter, to check the parked radius covers it without
+being several times too large.
 
 ### Twins that copy the name but not the keys, and the open half of OWE
 

@@ -1,7 +1,8 @@
 /** The simulated-data strip and the EXECUTIVE SUMMARY tiles. */
 import type { Report as IntelReport } from '../../stores/reportStore';
 import type { summarise } from '../../lib/riskEngine';
-import { isWirelessReport } from '../../lib/report/archive';
+import { apsOf, isWirelessReport } from '../../lib/report/archive';
+import { deviceCount } from '../../lib/devices';
 
 export function ArchiveSummary({ selectedReport, computedTotal, computedSignificant, selectedSummary, significantSubjectCount }: {
   selectedReport: IntelReport;
@@ -10,6 +11,9 @@ export function ArchiveSummary({ selectedReport, computedTotal, computedSignific
   selectedSummary: ReturnType<typeof summarise>;
   significantSubjectCount: number;
 }) {
+  // Networks, not boxes: a router broadcasting two bands and a guest network
+  // is four. Absent on an archive from before devices were grouped.
+  const devices = isWirelessReport(selectedReport) ? deviceCount(apsOf(selectedReport))?.devices ?? null : null;
   return (
     <>
       {/* Tactical Summary */}
@@ -34,7 +38,9 @@ export function ArchiveSummary({ selectedReport, computedTotal, computedSignific
             </div>
             <div className="text-4xl font-tech tracking-wider text-white tabular-nums drop-shadow-md">{computedTotal}</div>
             <div className="text-[9px] font-mono text-gray-500 mt-1 leading-tight min-h-[1.5rem]">
-              {isWirelessReport(selectedReport) ? 'access points seen' : 'hosts that answered'}
+              {isWirelessReport(selectedReport)
+                ? (devices !== null ? `networks (BSSIDs) seen, from about ${devices} device${devices === 1 ? '' : 's'}` : 'access points seen')
+                : 'hosts that answered'}
             </div>
           </div>
           <div
