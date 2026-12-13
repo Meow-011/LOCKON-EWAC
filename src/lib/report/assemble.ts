@@ -42,6 +42,7 @@ import {
   type RetestDelta,
 } from '../findingsDB';
 import { computeAndStoreCoverage, getCoverage, type CoverageRow } from '../coverageDB';
+import { deviceCount } from '../devices';
 import {
   apsOf,
   assessReport,
@@ -119,6 +120,11 @@ export interface ReportData {
   allFindings: Finding[];
   overall: ReturnType<typeof summarise>;
   totalAPs: number;
+  /**
+   * The devices those networks came from (`deviceCount`), or null when an
+   * archive in the export predates device grouping.
+   */
+  totalDevices: number | null;
   totalNodes: number;
   worstFor: ReturnType<typeof worstBySubject>;
 
@@ -245,16 +251,19 @@ export async function assembleReportData(
   // once per archive, as its findings are above.
   const seenBssids = new Set<string>();
   const seenHostIps = new Set<string>();
+  /** One record per network counted above, for the device count. */
+  const countedAps: any[] = [];
   reportsArray.forEach(r => {
     if (isWirelessReport(r)) {
       for (const ap of apsOf(r)) {
         const id = String(ap?.bssid ?? '').toUpperCase();
         // An AP with no BSSID cannot be deduplicated, so it is counted as its
         // own row rather than silently collapsed with every other blank one.
-        if (!id) { totalAPs++; continue; }
+        if (!id) { totalAPs++; countedAps.push(ap); continue; }
         if (seenBssids.has(id)) continue;
         seenBssids.add(id);
         totalAPs++;
+        countedAps.push(ap);
       }
     } else {
       for (const h of hostsOf(r)) {
@@ -267,6 +276,9 @@ export async function assembleReportData(
       }
     }
   });
+  // Devices across the export: one router seen in two archives is one device,
+  // as its networks are one network each. About, because a device is inferred.
+  const totalDevices = deviceCount(countedAps)?.devices ?? null;
 
   /**
    * Worst severity per subject id across the whole export, by the same rule
@@ -422,7 +434,7 @@ export async function assembleReportData(
     isMulti,
     generatedAt: new Date(),
     simulatedReports, fieldReports, anySimulated, allSimulated, isMixedProvenance,
-    assessed, allFindings, overall, totalAPs, totalNodes,
+    assessed, allFindings, overall, totalAPs, totalDevices, totalNodes,
     worstFor,
     rogueEntries, wpsEntries,
     coverageSections,

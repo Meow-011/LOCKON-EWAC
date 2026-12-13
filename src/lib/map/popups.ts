@@ -26,6 +26,7 @@ import {
   isMovingWithRig,
   locationMethodLabel,
 } from '../position';
+import { deviceShareLabel, hiddenSiblingLabel, isPlacedWithDevice, PLACED_WITH_DEVICE_LABEL } from '../devices';
 
 /**
  * What a popup says about one access point.
@@ -51,6 +52,12 @@ export interface ApPopupFacts {
   resolved?: unknown;
   /** Travelled with the receiver (`isMovingWithRig`): no position at all. */
   moving?: unknown;
+  /** "1 of 3 networks on this device" (`deviceShareLabel`), or null. */
+  deviceShare?: unknown;
+  /** "hidden network on the same device as <SSID>" (`hiddenSiblingLabel`), or null. */
+  hiddenSibling?: unknown;
+  /** Placed from its whole device's readings (`isPlacedWithDevice`). */
+  pooled?: unknown;
   /**
    * The widest ring this map draws, where it has a limit (the live map's
    * `RING_LIMIT_M`). A radius over it is said to be too wide to draw, so an
@@ -78,6 +85,20 @@ export function apPopupFacts(ap: any, simulated: boolean, severity?: string): Ap
     mirrorDistanceM: apMirror(ap)?.distanceM ?? null,
     resolved: ap?.location_resolved !== false,
     moving: isMovingWithRig(ap),
+    ...apDeviceFacts(ap),
+  };
+}
+
+/**
+ * The device facts alone, for a map feature that builds its other properties
+ * itself. `?? null` for the same reason as the rest: MapLibre cannot tell an
+ * absent key from a null one.
+ */
+export function apDeviceFacts(ap: any): Pick<ApPopupFacts, 'deviceShare' | 'hiddenSibling' | 'pooled'> {
+  return {
+    deviceShare: deviceShareLabel(ap) ?? null,
+    hiddenSibling: hiddenSiblingLabel(ap) ?? null,
+    pooled: isPlacedWithDevice(ap),
   };
 }
 
@@ -141,9 +162,22 @@ export function positionQualifier(props: ApPopupFacts): string {
           ? `, ${escapeHtml(formatMetres(props.mirrorDistanceM))} apart`
           : ''
       }</div>` : ''}
+      ${truthy(props.pooled) ? `<div class="text-gray-400 mt-0.5">${PLACED_WITH_DEVICE_LABEL}: pooled from all its networks</div>` : ''}
       <div class="text-gray-500 mt-0.5">estimated position, not a surveyed one</div>
     </div>
   `;
+}
+
+/**
+ * Which device the network belongs to, under its address: a hidden network
+ * named by its sibling, otherwise its share of the device. Empty for a network
+ * that is its device's only one, and for an archive from before devices.
+ */
+function deviceLine(props: ApPopupFacts): string {
+  const text = typeof props.hiddenSibling === 'string' && props.hiddenSibling
+    ? props.hiddenSibling + (typeof props.deviceShare === 'string' && props.deviceShare ? ` (${props.deviceShare})` : '')
+    : typeof props.deviceShare === 'string' ? props.deviceShare : '';
+  return text ? `<div data-testid="popup-device" class="text-[9px] font-mono text-gray-400 mt-1">${escapeHtml(text)}</div>` : '';
 }
 
 /** The popup for one access point's mark. */
@@ -169,6 +203,7 @@ export function apPopupHtml(props: ApPopupFacts): string {
         <span class="text-[10px] text-gray-400 font-mono">${escapeHtml(props.bssid)}</span>
         <span class="text-[11px] font-mono font-bold ${isHighRisk ? 'text-risk-critical' : 'text-signal-strong'}">${rssi}</span>
       </div>
+      ${deviceLine(props)}
       <div class="flex items-center justify-between gap-2 mt-1.5">
         <span class="text-[9px] text-gray-500 font-tactical uppercase tracking-wider">${escapeHtml(props.vendor || 'UNKNOWN')}</span>
         ${severity}

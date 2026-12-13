@@ -28,14 +28,23 @@ export function RouteAdvice() {
     are what changes what they do; the sentence is in the tooltip and one click
     away, for the first time they see it.
   */
+  /*
+    A hotspot in the car is not on either side of anything: it is counted on
+    its own, so the EITHER SIDE figure is the one a turn can change.
+  */
+  const moving = read.moving > 0
+    ? `${read.moving} move${read.moving === 1 ? 's' : ''} with the rig and cannot be placed from any route.`
+    : '';
   return (
     <MapChip
       testId="route-advice"
       tone="warn"
       label={read.recent === 'stationary' ? 'STATIONARY' : `${read.ambiguous}/${read.positioned} EITHER SIDE`}
-      title={`${read.advice} ${WHY}`}
+      summary={read.moving > 0 ? `${read.moving} moves with the rig` : null}
+      title={`${read.advice} ${moving ? `${moving} ` : ''}${WHY}`}
     >
       <p className="text-gray-200">{read.advice}</p>
+      {moving && <p data-testid="route-advice-moving" className="text-gray-300">{moving}</p>}
       <p className="text-gray-500">{WHY}</p>
     </MapChip>
   );

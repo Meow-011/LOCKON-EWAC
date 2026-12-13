@@ -107,6 +107,18 @@ export interface AccessPoint {
   location_resolved?: boolean;
   /** Travelled with the receiver, so it has no position. See `detectMovingWithRig`. */
   location_moving?: boolean;
+  /** Placed from the readings of every network its device broadcasts. See `resolveDevices`. */
+  location_pooled?: boolean;
+  /**
+   * The device this network is broadcast by, in this survey: its lowest BSSID,
+   * how many networks it broadcast, this one's place among them, and for a
+   * hidden network the name of a sibling. Absent on archives written before
+   * devices were grouped. See `devices.ts`.
+   */
+  device_id?: string;
+  device_networks?: number;
+  device_index?: number;
+  device_named_ssid?: string | null;
   /** Radius in metres containing roughly 95% of the posterior mass. */
   location_error_m?: number | null;
   /**

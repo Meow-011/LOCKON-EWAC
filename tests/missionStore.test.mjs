@@ -413,3 +413,34 @@ test('settleEstimates brings a throttled estimate up to every sighting', async (
   assert.equal(get(BSSID)._lastEstimateCount, 12);
   assert.equal(await settleEstimates(), 0, 'nothing left to settle');
 });
+
+test('settleEstimates places the networks of one device together, as a replay does', async () => {
+  // Two networks of one router, each heard from its own stop: neither has a
+  // baseline alone. Settled before an archive, they are one device, placed once.
+  const M = 111320, mLon = M * Math.cos(13.7563 * Math.PI / 180);
+  const box = { lat: 13.7563 + 25 / M, lon: 100.5018 };
+  const rssiAt = (lat, lon, mhz) => Math.round(-40 - 20 * Math.log10(mhz / 2437)
+    - 25 * Math.log10(Math.max(1, Math.hypot((lat - box.lat) * M, (lon - box.lon) * mLon))));
+  for (let i = 0; i < 6; i++) {
+    const dy = Math.floor(i / 3) * 3 / M, dx = (i % 3) * 3;
+    const west = { latitude: 13.7563 + dy, longitude: 100.5018 + (-30 + dx) / mLon };
+    const east = { latitude: 13.7563 + dy, longitude: 100.5018 + (30 + dx) / mLon };
+    add({ bssid: '00:11:22:33:44:55', ssid: 'Office', encryption: 'WPA2', frequency: 2437, ...west, rssi: rssiAt(west.latitude, west.longitude, 2437) });
+    add({ bssid: '00:11:22:33:44:56', ssid: '', encryption: 'WPA2', frequency: 5180, ...east, rssi: rssiAt(east.latitude, east.longitude, 5180) });
+  }
+  assert.equal(get('00:11:22:33:44:55').location_resolved, false, 'alone, it has no position');
+  await settleEstimates();
+  const named = get('00:11:22:33:44:55');
+  const hidden = get('00:11:22:33:44:56');
+  for (const a of [named, hidden]) {
+    assert.equal(a.device_networks, 2);
+    assert.equal(a.location_resolved, true);
+    assert.equal(a.location_pooled, true);
+    assert.equal(a._estimate.resolved, false, 'the store keeps each network\'s own estimate');
+  }
+  assert.equal(hidden.device_named_ssid, 'Office');
+  // The archive carries the device, without the store's bookkeeping.
+  const archived = archivedAccessPoint(hidden);
+  assert.equal(archived.device_id, '00:11:22:33:44:55');
+  assert.equal(archived._estimate, undefined);
+});

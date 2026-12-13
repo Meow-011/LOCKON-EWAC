@@ -125,7 +125,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
    */
   const [ambiguousOnMap, setAmbiguousOnMap] = useState(0);
   /** Unlocated access points drawn as counted groups, and of how many plotted. */
-  const [unresolvedOnMap, setUnresolvedOnMap] = useState({ unresolved: 0, of: 0 });
+  const [unresolvedOnMap, setUnresolvedOnMap] = useState({ unresolved: 0, moving: 0, of: 0 });
   /** The CRITERIA panel: where it is open, or null. */
   const [criteria, setCriteria] = useState<CriteriaTarget | null>(null);
   /** The route's length as drawn, for the unlocated note. */
@@ -632,7 +632,8 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
       );
     }
     const unresolved = groups.reduce((s, g) => s + g.n, 0);
-    setUnresolvedOnMap({ unresolved, of: plotted.length + unresolved });
+    const moving = groups.reduce((s, g) => s + g.moving, 0);
+    setUnresolvedOnMap({ unresolved, moving, of: plotted.length + unresolved });
 
     const route = report.rawData?.pathCoords || [];
     const ends = trackEnds(route);
@@ -952,10 +953,18 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
           the marks are estimates is in its tooltip and the first line inside it.
         */}
         {(() => {
-          const { unresolved, of } = unresolvedOnMap;
+          /*
+            A hotspot in the car is drawn in the counted circles with the
+            unlocated, but it is not "unplaced" for want of a drive past it:
+            no route places it. So it is counted on its own, and `unplaced`
+            is the number a better route would reduce.
+          */
+          const { unresolved: unplacedAll, moving, of } = unresolvedOnMap;
+          const unresolved = unplacedAll - moving;
           const parts = [
             unresolved > 0 ? `${unresolved} unplaced` : '',
             ambiguousOnMap > 0 ? `${ambiguousOnMap} ambiguous` : '',
+            moving > 0 ? `${moving} moves with the rig` : '',
           ].filter(Boolean);
           return (
             <MapChip
@@ -966,6 +975,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
               title={'Estimates from signal measurements, not surveyed locations.'
                 + (unresolved > 0 ? ` ${unresolved} of the ${of} access points have no position.` : '')
                 + (ambiguousOnMap > 0 ? ` ${ambiguousOnMap} have two equally good positions.` : '')
+                + (moving > 0 ? ` ${moving} ${moving === 1 ? 'moves' : 'move'} with the rig and ${moving === 1 ? 'has' : 'have'} no position to find.` : '')
                 + ' Click for what each mark means.'}
               after={
                 /* Beside the key this chip holds: why a mark is the shape and colour it is. */
@@ -995,6 +1005,11 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
               {ambiguousOnMap > 0 && (
                 <p className="text-amber-200/90">
                   <span className="text-amber-300">{ambiguousOnMap} access point{ambiguousOnMap === 1 ? ' has' : 's have'} TWO equally good positions</span>: select one to see its alternative.
+                </p>
+              )}
+              {moving > 0 && (
+                <p data-testid="moving-note" className="text-amber-200/90">
+                  <span className="text-amber-300">{moving} access point{moving === 1 ? ' moves' : 's move'} with the rig</span>: heard strongly from places too far apart for a fixed transmitter, so a hotspot or a device in the vehicle. No route places {moving === 1 ? 'it' : 'them'}; {moving === 1 ? 'it is' : 'they are'} counted in the dashed circles with the unlocated.
                 </p>
               )}
               <div className="pt-1.5 border-t border-space-500/30 text-gray-400 space-y-1">

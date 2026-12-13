@@ -18,6 +18,7 @@
 import { coordinatePair } from '../numbers';
 import { isHighRiskSeverity, type ApMark } from '../apMarks';
 import { SEVERITY_ORDER, type Severity } from '../riskEngine';
+import { isMovingWithRig } from '../position';
 
 export interface UnresolvedGroup {
   lat: number;
@@ -25,6 +26,12 @@ export interface UnresolvedGroup {
   n: number;
   /** How many of them the rule set flags high risk. */
   risk: number;
+  /**
+   * How many of them move with the rig (`isMovingWithRig`): unplaced for a
+   * different reason, which driving past them does not fix, so every count
+   * built from these groups states them apart.
+   */
+  moving: number;
   /** The worst severity among them, INFO when none raised a finding: the circle's colour. */
   worst: Severity;
   aps: { bssid: string; ssid?: string | null; isHighRisk: boolean; severity: Severity }[];
@@ -76,12 +83,13 @@ export function groupUnresolved(
     if (!keep(ap, high)) continue;
     const key = `${Math.round(pair.lat / CELL_DEG)}:${Math.round(pair.lon / CELL_DEG)}`;
     const entry = { bssid: ap.bssid, ssid: ap.ssid, isHighRisk: high, severity };
+    const moving = isMovingWithRig(ap) ? 1 : 0;
     const g = groups.get(key);
     if (g) {
-      g.lat += pair.lat; g.lon += pair.lon; g.n += 1; g.risk += high ? 1 : 0; g.aps.push(entry);
+      g.lat += pair.lat; g.lon += pair.lon; g.n += 1; g.risk += high ? 1 : 0; g.moving += moving; g.aps.push(entry);
       if (SEVERITY_ORDER[severity] > SEVERITY_ORDER[g.worst]) g.worst = severity;
     } else {
-      groups.set(key, { lat: pair.lat, lon: pair.lon, n: 1, risk: high ? 1 : 0, worst: severity, aps: [entry] });
+      groups.set(key, { lat: pair.lat, lon: pair.lon, n: 1, risk: high ? 1 : 0, moving, worst: severity, aps: [entry] });
     }
   }
   // Sums until here; the marker goes at the mean of where they were heard.
@@ -106,6 +114,30 @@ export function groupFocusState(bssids: readonly string[], focus: string | null)
   return bssids.includes(focus.toUpperCase()) ? 'member' : 'other';
 }
 
+/**
+ * What a group's circle says on hover. A hotspot in the car sits on the
+ * receiver like the rest, but "drive past them to resolve" is false for it, so
+ * it is counted and explained apart.
+ */
+export function unresolvedGroupTitle(g: Pick<UnresolvedGroup, 'n' | 'risk' | 'worst' | 'moving'>): string {
+  const still = g.n - g.moving;
+  const counts = g.moving === 0
+    ? `${g.n} access point(s) heard from here, none of them located.`
+    : `${g.n} access point(s) heard from here, none of them placed: ${still} not located, `
+      + `${g.moving} moving with the rig.`;
+  return `${counts}\n`
+    + `${g.risk} flagged high risk; worst finding: ${g.worst === 'INFO' ? 'none' : g.worst}.\n\n`
+    + (still > 0
+      ? 'The receiver did not move far enough for any estimator to run, so '
+        + 'there is no position to draw for them - only the fact that they '
+        + 'were audible from this spot. Drive or walk past them to resolve.'
+      : '')
+    + (g.moving > 0
+      ? `${still > 0 ? '\n\n' : ''}Moving with the rig: heard strongly from places too far apart for a `
+        + 'fixed transmitter, so a hotspot or a device in the vehicle. No route places it.'
+      : '');
+}
+
 /** The counted, dashed circle both maps draw for a group. */
 export function unresolvedGroupElement(g: UnresolvedGroup): HTMLDivElement {
   const el = document.createElement('div');
@@ -120,11 +152,6 @@ export function unresolvedGroupElement(g: UnresolvedGroup): HTMLDivElement {
   el.style.height = `${size}px`;
   el.style.background = 'rgba(2,6,23,0.55)';
   el.textContent = String(g.n);
-  el.title =
-    `${g.n} access point(s) heard from here, none of them located.\n`
-    + `${g.risk} flagged high risk; worst finding: ${g.worst === 'INFO' ? 'none' : g.worst}.\n\n`
-    + 'The receiver did not move far enough for any estimator to run, so '
-    + 'there is no position to draw for them - only the fact that they '
-    + 'were audible from this spot. Drive or walk past them to resolve.';
+  el.title = unresolvedGroupTitle(g);
   return el;
 }

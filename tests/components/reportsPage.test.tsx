@@ -223,6 +223,30 @@ describe('the summary and the table', () => {
     expect(screen.getByText(/"CafeOpen"/)).toBeTruthy();
   });
 
+  test('a row says which device it is on, and names a hidden network by its sibling', async () => {
+    const device = { device_id: 'aa:bb:cc:00:00:10', device_networks: 2 };
+    const grouped = {
+      ...WIFI,
+      id: 'WIFI-DEV',
+      rawData: {
+        accessPoints: [
+          { bssid: 'aa:bb:cc:00:00:10', ssid: 'Office', encryption: 'WPA2', rssi: -60, ...device, device_index: 1, device_named_ssid: null,
+            latitude: 13.9, longitude: 100.62, location_error_m: 30, location_method: 'bayesian_grid', location_pooled: true },
+          { bssid: 'aa:bb:cc:00:00:11', ssid: '', encryption: 'WPA2', rssi: -66, ...device, device_index: 2, device_named_ssid: 'Office' },
+          { bssid: 'dd:ee:ff:00:00:01', ssid: 'Cafe', encryption: 'WPA2', rssi: -70, device_id: 'dd:ee:ff:00:00:01', device_networks: 1, device_index: 1 },
+        ],
+      },
+    };
+    useReportStore.setState({ reports: [grouped as never] });
+    render(<ReportsPage />);
+    expect(await screen.findByText('networks (BSSIDs) seen, from about 2 devices')).toBeTruthy();
+    const lines = screen.getAllByTestId('device-line').map(el => el.textContent);
+    expect(lines).toContain('1 of 2 networks on this device');
+    expect(lines).toContain('hidden network on the same device as Office2 of 2 networks on this device');
+    expect(lines).toHaveLength(2);
+    expect(screen.getByTestId('placed-with-device').textContent).toBe('placed with its device');
+  });
+
   test('the view stays where it was when another archive is selected', async () => {
     render(<ReportsPage />);
     await userEvent.click(await screen.findByRole('button', { name: 'RAW JSON' }));
