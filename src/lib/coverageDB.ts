@@ -24,7 +24,7 @@
  */
 import { getDb } from './database';
 import { parseDbTime, formatLocal, zoneLabel } from './time';
-import { bridgeBetween, GAP_THRESHOLD_SECONDS } from './track';
+import { bridgeBetween, spikeFlags, GAP_THRESHOLD_SECONDS, JUMP_KMH } from './track';
 
 /**
  * A stored stamp as milliseconds, NaN when unreadable. All of these are
@@ -73,7 +73,7 @@ export interface CoverageRow {
 }
 
 /** Why a stretch of a mission recorded nothing, as far as the record says. */
-export type UnrecordedCause = 'PAUSED' | 'SCAN_ERROR' | 'NO_ADAPTER' | 'SCAN_ABORTED' | 'UNEXPLAINED';
+export type UnrecordedCause = 'PAUSED' | 'ASLEEP' | 'SCAN_ERROR' | 'NO_ADAPTER' | 'SCAN_ABORTED' | 'UNEXPLAINED';
 
 /** A stretch of a mission with neither a fix nor a reading in it. */
 export interface UnrecordedSpan {
@@ -87,13 +87,64 @@ export interface UnrecordedSpan {
   /** When the cause was logged, and whether recording was resumed inside the stretch. */
   causeAt: string | null;
   resumed: boolean;
+  /** When recording was resumed (or the computer woke), where it was; absent on rows from before. */
+  resumedAt?: string | null;
 }
 
 /** The events that explain a stretch with no data, and the ones that end one. */
 const STOP_EVENTS: Record<string, UnrecordedCause> = {
-  PAUSED: 'PAUSED', SCAN_ERROR: 'SCAN_ERROR', NO_ADAPTER: 'NO_ADAPTER', SCAN_ABORTED: 'SCAN_ABORTED',
+  PAUSED: 'PAUSED', SUSPENDED: 'ASLEEP', SCAN_ERROR: 'SCAN_ERROR', NO_ADAPTER: 'NO_ADAPTER', SCAN_ABORTED: 'SCAN_ABORTED',
 };
-const START_EVENTS = new Set(['RESUMED', 'SCAN_RECOVERED']);
+const START_EVENTS = new Set(['RESUMED', 'WOKE', 'SCAN_RECOVERED']);
+
+/**
+ * The events that break the route as a bridge however short the stretch
+ * (src/lib/track.ts): the operator's PAUSE and RESUME, and the computer going
+ * to sleep and waking (migration 027).
+ */
+export const BRIDGE_EVENTS = ['PAUSED', 'RESUMED', 'SUSPENDED', 'WOKE'] as const;
+
+/**
+ * A stretch that recorded nothing at all, neither a fix nor a reading, for at
+ * least this long, with no reason logged, is said to look like the computer
+ * asleep or the app not running. Surveys from before the app noticed sleep
+ * (migration 027) can only show it this way; a scan cycle and the GPS heartbeat
+ * between them leave no other ordinary cause of two minutes of total silence.
+ */
+export const SILENCE_HINT_SECONDS = 120;
+
+/** "45 s", "22 min", "1 h 5 min": how long the computer slept, for a reader. */
+export function formatSleep(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s} s`;
+  const h = Math.floor(s / 3600);
+  const m = Math.round((s % 3600) / 60);
+  return h > 0 ? `${h} h ${m} min` : `${m} min`;
+}
+
+/**
+ * "The computer was asleep from 18:51 to 19:14 (22 min); nothing was
+ * recorded." Local times, as elsewhere in the report. Milliseconds in.
+ */
+export function asleepSentence(fromMs: number, toMs: number): string {
+  const at = (ms: number) => formatLocal(new Date(ms)).slice(11);
+  return `The computer was asleep from ${at(fromMs)} to ${at(toMs)} (${formatSleep((toMs - fromMs) / 1000)}); nothing was recorded.`;
+}
+
+/** Each SUSPENDED with the WOKE after it, ms; `to` is NaN when it never woke in the record. */
+export function sleepsOf(events: { at: string; kind: string }[]): { from: number; to: number }[] {
+  const timed = events
+    .map(e => ({ kind: e.kind, ms: dbMs(e.at) }))
+    .filter(e => Number.isFinite(e.ms))
+    .sort((a, b) => a.ms - b.ms);
+  const out: { from: number; to: number }[] = [];
+  for (const e of timed) {
+    if (e.kind !== 'SUSPENDED') continue;
+    const woke = timed.find(w => w.kind === 'WOKE' && w.ms >= e.ms);
+    out.push({ from: e.ms, to: woke ? woke.ms : NaN });
+  }
+  return out;
+}
 
 /** A database stamp from milliseconds, in SQLite's own UTC form. */
 const dbStamp = (ms: number) => new Date(ms).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
@@ -131,13 +182,24 @@ export function unrecordedSpans(
   for (const [a, b, where] of edges) {
     const seconds = (b - a) / 1000;
     if (!(seconds > thresholdS)) continue;
-    const stop = timed.find(e => STOP_EVENTS[e.kind] && e.ms >= a - thresholdS * 1000 && e.ms <= b);
-    const resumed = !!stop && timed.some(e => START_EVENTS.has(e.kind) && e.ms >= stop.ms && e.ms <= b + thresholdS * 1000);
+    const within = (e: { ms: number }) => e.ms >= a - thresholdS * 1000 && e.ms <= b;
+    // Sleep first: a scan fault logged as the lid closed is not why nothing was
+    // recorded. A sleep is stamped at the engine's last tick, after the last
+    // record (a second's slack for rounding) and strictly before the first one
+    // on waking, so it explains only the stretch it lies in, never the one
+    // that ended just before the lid closed.
+    const slept = (e: { ms: number }) => e.ms >= a - 1000 && e.ms < b;
+    const stop = timed.find(e => e.kind === 'SUSPENDED' && slept(e))
+      ?? timed.find(e => e.kind !== 'SUSPENDED' && STOP_EVENTS[e.kind] && within(e));
+    const start = stop
+      ? timed.find(e => START_EVENTS.has(e.kind) && e.ms >= stop.ms && e.ms <= b + thresholdS * 1000)
+      : undefined;
     out.push({
       from: dbStamp(a), to: dbStamp(b), seconds: Math.round(seconds), where,
       cause: stop ? STOP_EVENTS[stop.kind] : 'UNEXPLAINED',
       causeAt: stop ? stop.at : null,
-      resumed,
+      resumed: !!start,
+      resumedAt: start ? start.at : null,
     });
   }
   return out;
@@ -164,20 +226,32 @@ function haversine(lat1: number, lon1: number, lat2: number, lon2: number): numb
 export async function computeAndStoreCoverage(missionId: string): Promise<CoverageRow | null> {
   const db = await getDb();
 
-  const track = await db.select<{ latitude: number; longitude: number; timestamp: string; hdop: number | null }[]>(
+  const rows = await db.select<{ latitude: number; longitude: number; timestamp: string; hdop: number | null }[]>(
     `SELECT latitude, longitude, timestamp, hdop FROM gps_logs
      WHERE mission_id = $1 AND latitude IS NOT NULL AND longitude IS NOT NULL
      ORDER BY timestamp ASC, id ASC`,
     [missionId]
   );
   // Read here as well as below: a PAUSE between two fixes is not travel either,
-  // however short (the maps draw it as a bridge, src/lib/track.ts).
+  // however short (the maps draw it as a bridge, src/lib/track.ts), nor is a sleep.
   const events = await db.select<{ at: string; kind: string }[]>(
     'SELECT at, kind FROM mission_events WHERE mission_id = $1 ORDER BY at ASC, id ASC', [missionId]);
   const pauses = events
-    .filter(e => e.kind === 'PAUSED' || e.kind === 'RESUMED')
+    .filter(e => (BRIDGE_EVENTS as readonly string[]).includes(e.kind))
     .map(e => dbMs(e.at))
     .filter(Number.isFinite);
+  /*
+    An isolated impossible position is not ground covered: left out of the
+    distance and the area, as both maps leave it out of the line
+    (`spikeFlags`). The row stays, and is counted among the fixes recorded.
+  */
+  const spike = spikeFlags({
+    coords: rows.map(r => [r.longitude, r.latitude] as [number, number]),
+    times: rows.map(r => dbMs(r.timestamp)),
+    pauses,
+  });
+  const track = rows.filter((_, i) => !spike[i]);
+  const spikes = rows.length - track.length;
 
   let distance = 0;
   /** Metres of route recorded on a fix with HDOP over 2, and on any stated HDOP. */
@@ -223,7 +297,7 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
     startMs = dbMs(mission[0].start_time);
     endMs = mission[0].end_time
       ? dbMs(mission[0].end_time)
-      : (track.length ? dbMs(track[track.length - 1].timestamp) : NaN);
+      : (rows.length ? dbMs(rows[rows.length - 1].timestamp) : NaN);
     if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
       duration = Math.round((endMs - startMs) / 1000);
     }
@@ -238,9 +312,9 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
     stretch before the mission started (a track recorded against a start time
     written later) is not a gap and is skipped.
   */
-  if (duration !== null && track.length > 0) {
-    const lead = (dbMs(track[0].timestamp) - startMs) / 1000;
-    const trail = (endMs - dbMs(track[track.length - 1].timestamp)) / 1000;
+  if (duration !== null && rows.length > 0) {
+    const lead = (dbMs(rows[0].timestamp) - startMs) / 1000;
+    const trail = (endMs - dbMs(rows[rows.length - 1].timestamp)) / 1000;
     for (const edge of [lead, trail]) {
       if (Number.isFinite(edge) && edge > GAP_THRESHOLD_SECONDS) {
         gapCount++;
@@ -307,7 +381,19 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
   );
 
   const notes: string[] = [];
-  if (track.length === 0) notes.push('No GPS track was recorded for this mission; spatial coverage cannot be established.');
+  if (rows.length === 0) notes.push('No GPS track was recorded for this mission; spatial coverage cannot be established.');
+  /*
+    Each time the computer slept, in so many words (migration 027). The stretch
+    is also listed below as unrecorded, with this as its reason.
+  */
+  for (const s of sleepsOf(events)) {
+    notes.push(Number.isFinite(s.to)
+      ? asleepSentence(s.from, s.to)
+      : `The computer went to sleep at ${formatLocal(new Date(s.from)).slice(11)} and the record does not say when it woke; nothing was recorded meanwhile.`);
+  }
+  if (spikes > 0) {
+    notes.push(`${spikes} isolated GPS position(s) implying over ${JUMP_KMH} km/h out and back were left out of the distance and the drawn route; the recorded rows are kept.`);
+  }
   if (gapCount > 0) notes.push(`${gapCount} gap(s) over ${GAP_THRESHOLD_SECONDS}s in the GPS track, counting the time before the first fix and after the last; the longest was ${maxGap}s. Distance across gaps is excluded.`);
   if (duration && unrecorded) {
     notes.push(`${formatSpan(unrecorded)} of the ${formatSpan(duration)} mission (${Math.round((100 * unrecorded) / duration)}%) recorded neither a fix nor a reading.`);
@@ -351,7 +437,7 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
        unrecorded_seconds = excluded.unrecorded_seconds,
        unrecorded_spans = excluded.unrecorded_spans`,
     [
-      missionId, duration, Math.round(distance), track.length,
+      missionId, duration, Math.round(distance), rows.length,
       minLat, minLon, maxLat, maxLon,
       quality[0]?.avg_hdop ?? null, quality[0]?.worst_hdop ?? null, quality[0]?.avg_sats ?? null,
       // `?? null`, not `|| null`: a longest-gap of 0 means the track had no
@@ -420,12 +506,28 @@ export function describeSpan(sp: UnrecordedSpan): string {
       return `${when}, no Wi-Fi adapter was found from ${clock(sp.causeAt)}${sp.resumed ? '' : tail}`;
     case 'SCAN_ABORTED':
       return `${when}, the scan stopped by itself at ${clock(sp.causeAt)}${sp.resumed ? '' : tail}`;
+    case 'ASLEEP': {
+      const went = parseDbTime(sp.causeAt)?.getTime();
+      const came = parseDbTime(sp.resumedAt)?.getTime();
+      return went !== undefined && came !== undefined
+        ? `${when}, the computer was asleep from ${clock(sp.causeAt)} to ${clock(sp.resumedAt)} (${formatSleep((came - went) / 1000)}); nothing was recorded`
+        : `${when}, the computer went to sleep at ${clock(sp.causeAt)}${sp.where === 'end' ? ' and did not wake before the mission ended' : ''}; nothing was recorded`;
+    }
     default:
       return sp.where === 'start'
         ? `${when}, between the start of the mission and the first fix or reading; no pause or fault was logged`
         : sp.where === 'end'
           ? `${when}, between the last fix or reading and the end of the mission; no pause or fault was logged`
-          : `${when}, no pause or fault was logged`;
+          /*
+            Neither the GPS nor the Wi-Fi recorded anything, for minutes, and
+            nothing was logged: what that looks like is the computer asleep or
+            the app not running. Said as a likeness, not a finding -- surveys
+            from before migration 027 cannot tell, and this is how one of them
+            shows a 22-minute lid-closed sleep.
+          */
+          : sp.seconds >= SILENCE_HINT_SECONDS
+            ? `${when}, no pause or fault was logged; neither a fix nor a reading was recorded, as when the computer is asleep or the app is not running`
+            : `${when}, no pause or fault was logged`;
   }
 }
 

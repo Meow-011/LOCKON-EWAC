@@ -62,10 +62,81 @@ NMEA_PROBE_SENTENCES = 2
 #: streaming something else at speed cannot hold the probe.
 NMEA_PROBE_MAX_LINES = 50
 
+#: How far behind the receiver's own clock a fix may be and still be current,
+#: in seconds.
+#:
+#: A receiver stamps every GGA and RMC with the UTC time of the epoch it
+#: measured, and sends it within a second of that. Windows keeps receiving while
+#: the engine is not reading -- the computer asleep with the lid shut, the
+#: process frozen -- and hands the whole backlog over on the next read: on one
+#: survey a fix twenty minutes old came out of the buffer three seconds after
+#: wake, was recorded as current 529 m from where the laptop was, and the
+#: readings of that moment were placed there. Its own time said so; nothing
+#: read it.
+#:
+#: The comparison is against the system clock, corrected by the offset learned
+#: from the fixes themselves (`_fix_is_current`), so a PC clock that is minutes
+#: out is not a reason to refuse every fix. A fresh fix lands about a second
+#: behind the freshest one seen (output delay and the serial transfer of a busy
+#: second); five seconds is that with room for a slow second or two, and is
+#: shorter than STALE_FIX_SECONDS, so a fix is never kept here that the age
+#: check would refuse anyway. At 50 km/h it is about 70 m.
+STALE_NMEA_SECONDS = 5.0
+
+#: A run of fixes that stay this consistently behind the learned offset, for at
+#: least NMEA_RELEARN_SECONDS of system time, is the system clock having been
+#: stepped (Windows syncs it, often on wake), not a backlog: a backlog is read in
+#: one burst and its times climb a second per epoch while the system clock
+#: barely moves. The offset is learned again from that run.
+NMEA_RELEARN_SPREAD_SECONDS = 2.0
+NMEA_RELEARN_SECONDS = 5.0
+
+#: A read, or the time between two reads, longer than this means the thread was
+#: not running: `readline()` gives up after one second and the GPS loop waits at
+#: most half a second between reads. Whatever is in the input buffer then was
+#: received while nobody was reading, so it is thrown away rather than parsed.
+READ_GAP_FLUSH_SECONDS = 5.0
+
+_DAY_SECONDS = 86400.0
+
 
 def _now() -> float:
     """The clock the reopen backoff is measured on."""
     return time.monotonic()
+
+
+def _utc_now() -> float:
+    """The system's UTC time, Unix seconds. A function so tests can set it."""
+    return time.time()
+
+
+def _seconds_of_day(stamp):
+    """A sentence's UTC time of day in seconds, or None when it carries none.
+
+    The time of day only, never RMC's date: receivers with the GPS week-number
+    rollover fault report a date 1024 weeks out while the time is right, and a
+    backlog is minutes old, not days.
+    """
+    if stamp is None:
+        return None
+    try:
+        return (stamp.hour * 3600 + stamp.minute * 60 + stamp.second
+                + getattr(stamp, "microsecond", 0) / 1e6)
+    except (AttributeError, TypeError):
+        return None
+
+
+def _gap(earlier, later) -> float:
+    """Seconds between two `(wall, monotonic)` readings, by whichever clock saw
+    more. The monotonic clock need not count time the computer slept; the wall
+    clock can be stepped forward, which costs one needless flush at most."""
+    return max(later[0] - earlier[0], later[1] - earlier[1])
+
+
+def _wrap_day(seconds: float) -> float:
+    """A difference of two times of day, folded into [-12 h, +12 h): 23:59:58
+    against 00:00:01 the next day is 3 s, not 23 h 59 min."""
+    return (seconds + _DAY_SECONDS / 2) % _DAY_SECONDS - _DAY_SECONDS / 2
 
 
 def _list_ports() -> list:
@@ -257,6 +328,12 @@ class GPSReader:
         # receiver that had never been opened.
         self.last_fix = None
         self._fix_clock = None
+        # The receiver's clock against this one is learned again each survey.
+        self._clock_offset = None
+        self._behind = []
+        self._stale_dropped = 0
+        self._stale_oldest = 0.0
+        self._last_read_end = None
         self._reopen_wait = 0.0
         self._next_reopen_at = 0.0
         self._opened_at = None
@@ -546,14 +623,28 @@ class GPSReader:
         if not self.is_connected() or not self.running:
             return None
 
+        # Not running for a while (asleep, frozen): what the port holds now was
+        # received while nobody read it. Thrown away before it can be parsed.
+        started = (time.time(), time.monotonic())
+        last_end = getattr(self, "_last_read_end", None)
+        if last_end is not None and _gap(last_end, started) > READ_GAP_FLUSH_SECONDS:
+            self._flush_input(_gap(last_end, started))
         try:
             raw = self.serial.readline()
         except Exception as e:
+            self._last_read_end = None
             self._read_failed(e)
             return None
+        ended = (time.time(), time.monotonic())
+        self._last_read_end = ended
         self._read_failures = 0
         if raw:
             self._read_since_open = True
+        if _gap(started, ended) > READ_GAP_FLUSH_SECONDS:
+            # The read itself spanned the gap: the line it returned is from
+            # before it, and so is the rest of the buffer.
+            self._flush_input(_gap(started, ended))
+            return None
 
         try:
             line = raw.decode('ascii', errors='ignore').strip()
@@ -573,6 +664,8 @@ class GPSReader:
                 # A fix the receiver does not stand behind is not a position.
                 qual = int(getattr(msg, 'gps_qual', 0) or 0)
                 if qual in _MEASURED_FIX_QUALITIES and msg.latitude != 0.0:
+                    if not self._fix_is_current(msg):
+                        return False
                     self.satellites = int(getattr(msg, 'num_sats', 0) or 0)
                     # HDOP = Horizontal Dilution of Precision (lower = better)
                     # <1 Ideal, 1-2 Excellent, 2-5 Good, 5-10 Moderate, >10 Poor
@@ -608,6 +701,8 @@ class GPSReader:
                 # from on a vehicle that has not moved.
                 status = str(getattr(msg, 'status', '') or '').upper()
                 if status == 'A' and msg.latitude != 0.0:
+                    if not self._fix_is_current(msg):
+                        return False
                     if not self.last_fix:
                         self.last_fix = {}
                     # RMC carries no HDOP, no satellite count and no fix quality.
@@ -642,6 +737,72 @@ class GPSReader:
             logger.debug("GPS line could not be parsed: %s", e)
 
         return False
+
+    def _flush_input(self, gap_seconds):
+        """Empty the port's input buffer after the reader was not running."""
+        flush = getattr(self.serial, "reset_input_buffer", None)
+        if flush is None:
+            return
+        try:
+            flush()
+            logger.info("GPS: %.0fs without a read (computer asleep or process frozen); "
+                        "discarded what %s buffered meanwhile", gap_seconds, self.port)
+        except Exception as e:
+            logger.debug("GPS input buffer could not be flushed: %s", e)
+
+    def _fix_is_current(self, msg) -> bool:
+        """
+        Whether a fix's own UTC time says it is current, by STALE_NMEA_SECONDS.
+
+        `d` is the receiver's time of day less the system's. For a fresh fix it
+        is the offset between the two clocks (near zero on a synced PC) less
+        about a second of delivery; for a fix that sat in the buffer it is that
+        much further behind. The offset is the highest `d` seen this survey --
+        the freshest fix -- so a PC clock minutes out is learned, not refused;
+        a fix more than the allowance behind it is a backlog, and is dropped:
+        not stored as the fix, not sent, not used to place a reading.
+
+        A sentence with no time keeps the old behaviour: it is used. A run of
+        fixes that stays consistently behind for NMEA_RELEARN_SECONDS is the
+        system clock having moved, and the offset is learned again from it.
+        """
+        sod = _seconds_of_day(getattr(msg, "timestamp", None))
+        if sod is None:
+            return True
+        now = _utc_now()
+        d = _wrap_day(sod - (now % _DAY_SECONDS))
+        offset = getattr(self, "_clock_offset", None)
+        if offset is None or d >= offset - STALE_NMEA_SECONDS:
+            if offset is None or d > offset:
+                self._clock_offset = d
+            self._behind = []
+            self._say_dropped()
+            return True
+        behind = getattr(self, "_behind", None) or []
+        if behind and abs(d - behind[0][1]) > NMEA_RELEARN_SPREAD_SECONDS:
+            behind = []
+        behind.append((now, d))
+        self._behind = behind
+        if now - behind[0][0] >= NMEA_RELEARN_SECONDS:
+            self._clock_offset = max(b[1] for b in behind)
+            self._behind = []
+            logger.warning("GPS: the receiver's clock now reads %.0fs from this computer's "
+                           "(was %.0fs); the computer's clock was changed. Fixes are used again.",
+                           self._clock_offset, offset)
+            self._say_dropped()
+            return True
+        self._stale_dropped = getattr(self, "_stale_dropped", 0) + 1
+        self._stale_oldest = max(getattr(self, "_stale_oldest", 0.0), offset - d)
+        return False
+
+    def _say_dropped(self):
+        """Log once, when fresh fixes resume, how many old ones were dropped."""
+        dropped = getattr(self, "_stale_dropped", 0)
+        if dropped:
+            logger.info("GPS: discarded %d buffered fix(es) up to %.0fs old by the receiver's "
+                        "own time", dropped, getattr(self, "_stale_oldest", 0.0))
+        self._stale_dropped = 0
+        self._stale_oldest = 0.0
 
     def _note_fix_clock(self):
         """

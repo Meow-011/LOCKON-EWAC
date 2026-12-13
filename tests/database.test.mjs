@@ -43,6 +43,9 @@ import {
   GAP_THRESHOLD_SECONDS,
   formatCoverage,
   unrecordedSpans,
+  describeSpan,
+  SILENCE_HINT_SECONDS,
+  getMissionPauses,
   recordMissionEvent,
   getMissionEvents,
   speedKmhSql,
@@ -160,11 +163,11 @@ test('every migration in the repository applies to a fresh database', async () =
   // already shipped is fatal at startup. This at least proves they all still
   // apply, and that a new one has not been written against a schema that does
   // not exist.
-  // 26 since `026_route_fix_quality.sql` (25 since `025_owe_transition_pair.sql`, 24 since `024_recording_record.sql`). This number is deliberately
+  // 27 since `027_mission_sleep_events.sql` (26 since `026_route_fix_quality.sql`, 25 since `025_owe_transition_pair.sql`, 24 since `024_recording_record.sql`). This number is deliberately
   // hard-coded: sqlx checksums each migration over its whole file text, so a *new*
   // file is safe and an edit to a shipped one is fatal at startup — bumping this is
   // the moment to confirm which of the two happened.
-  assert.equal(migrationFiles().length, 26);
+  assert.equal(migrationFiles().length, 27);
   const tables = await raw().select(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
   );
@@ -1104,6 +1107,54 @@ test('an event recorded too long before a stretch does not explain it', () => {
     [{ at: '1970-01-01 00:16:30', kind: 'NO_ADAPTER' }, { at: '1970-01-01 00:40:00', kind: 'SCAN_RECOVERED' }]);
   assert.equal(explained[1].cause, 'NO_ADAPTER');
   assert.equal(explained[1].resumed, true);
+});
+
+test('a sleep is said plainly in the notes and explains its stretch (migration 027)', async () => {
+  const { id, stamp } = await missionWithTrack(0, 3600);
+  await raw().execute('DELETE FROM gps_logs WHERE mission_id = $1 AND timestamp > $2 AND timestamp < $3', [id, stamp(300), stamp(1640)]);
+  // As the router writes them: at the last moment the engine ran, and on wake.
+  await recordMissionEvent(id, 'SUSPENDED', null, stamp(302));
+  await recordMissionEvent(id, 'WOKE', null, stamp(1635));
+  const c = await computeAndStoreCoverage(id);
+  const [span] = JSON.parse(c.unrecorded_spans);
+  assert.equal(span.cause, 'ASLEEP');
+  assert.equal(span.resumedAt, stamp(1635));
+  assert.match(c.notes, /The computer was asleep from \d\d:\d\d to \d\d:\d\d \(22 min\); nothing was recorded\./);
+  const line = formatCoverage(c).find(l => l.startsWith('Unrecorded stretch:'));
+  assert.match(line, /the computer was asleep from \d\d:\d\d to \d\d:\d\d \(22 min\); nothing was recorded$/);
+  assert.equal(line.indexOf(':'), 'Unrecorded stretch'.length);
+  // And the route is broken there, as by a pause.
+  assert.deepEqual((await getMissionPauses(id)).length, 2);
+});
+
+test('a sleep explains only the stretch it lies in, not the silence that ended just before it', () => {
+  // The field case: 127 s of nothing, one fix, then the lid in the same second.
+  const t = (hms) => Date.parse(`2026-12-13T${hms}Z`);
+  const spans = unrecordedSpans(t('11:40:00'), t('12:20:00'),
+    [t('11:40:00'), t('11:49:47'), t('11:51:54'), t('12:14:07'), t('12:20:00')],
+    [{ at: '2026-12-13 11:51:54', kind: 'SUSPENDED' }, { at: '2026-12-13 12:14:06', kind: 'WOKE' }]);
+  const byFrom = Object.fromEntries(spans.map(s => [s.from.slice(11, 19), s.cause]));
+  assert.equal(byFrom['11:49:47'], 'UNEXPLAINED', 'the two minutes before the lid closed were not sleep');
+  assert.equal(byFrom['11:51:54'], 'ASLEEP');
+});
+
+test('an old mission\'s long total silence is said to look like sleep, not claimed as it', () => {
+  const describe = (seconds) => describeSpan({
+    from: '2026-12-13 11:51:54', to: '2026-12-13 12:14:07', seconds, where: 'middle',
+    cause: 'UNEXPLAINED', causeAt: null, resumed: false,
+  });
+  assert.match(describe(1333), /no pause or fault was logged; neither a fix nor a reading was recorded, as when the computer is asleep or the app is not running$/);
+  assert.match(describe(SILENCE_HINT_SECONDS - 1), /no pause or fault was logged$/);
+});
+
+test('an isolated impossible position adds no distance and is named in the notes', async () => {
+  const { id, stamp } = await missionWithTrack(0, 600);
+  // One fix 700 m off, ten seconds from its neighbours, which agree.
+  await raw().execute('UPDATE gps_logs SET latitude = 13.7063 WHERE mission_id = $1 AND timestamp = $2', [id, stamp(300)]);
+  const c = await computeAndStoreCoverage(id);
+  assert.ok(c.distance_metres < 100, `distance ${c.distance_metres} m counts the spike`);
+  assert.equal(c.point_count, 61, 'the row is still counted as recorded');
+  assert.match(c.notes, /1 isolated GPS position\(s\) implying over 200 km\/h/);
 });
 
 test('a coverage row from before migration 024 prints as it did', () => {

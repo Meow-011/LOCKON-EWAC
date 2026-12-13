@@ -80,6 +80,20 @@ function archivedTrack(report: IntelReport): TimedTrack {
 }
 
 /**
+ * The box round a set of positions, and a key that is equal when the box is:
+ * the map frames again only when the key changes. Null with nothing to frame.
+ */
+function boxOf(points: readonly (readonly [number, number])[]): { key: string } | null {
+  let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
+  for (const [lon, lat] of points) {
+    w = Math.min(w, lon); e = Math.max(e, lon);
+    s = Math.min(s, lat); n = Math.max(n, lat);
+  }
+  if (w === Infinity) return null;
+  return { key: [w, s, e, n].map(v => v.toFixed(6)).join(',') };
+}
+
+/**
  * What the focus chip says about the readings of the focused access point.
  * `absent` is an archive whose mission is not in this computer's database --
  * imported, or deleted since -- which kept the estimates and not the readings.
@@ -228,6 +242,37 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
    */
   const markClickRef = useRef<unknown>(null);
 
+  /*
+    Where the camera is, and who put it there. See "The survey map stays where
+    you put it" in the engineering log.
+
+    The map frames an archive once: when its positions first reach the map,
+    and again only if more of them arrive (the mission's timed track, read
+    after the archive's own path) before the operator has touched the map.
+    A drag, a zoom, a click or a row flown to from the table holds the camera
+    where it is until another archive is opened. Nothing else moves it: not a
+    focus, a hover, a filter, the readings arriving, a re-registered style or
+    a re-render with an equal archive.
+
+    It used to frame on every run of the data effect, and that effect re-runs
+    on `layersEpoch`, which `styledata` bumps -- and MapLibre fires `styledata`
+    after every paint, filter or layout change. Clicking a dot changes paint,
+    so every click threw the view back to the whole survey.
+  */
+  const frameRef = useRef<{ reportId: string; key: string; held: boolean } | null>(null);
+  const reportIdRef = useRef(report.id);
+  reportIdRef.current = report.id;
+  /** The table row last flown to, as `archive|bssid`: each row flies once. */
+  const flownRef = useRef<string | null>(null);
+  /** The operator has the camera: no framing until another archive. */
+  const holdFrame = () => {
+    const f = frameRef.current;
+    if (f && f.reportId === reportIdRef.current) f.held = true;
+    else frameRef.current = { reportId: reportIdRef.current, key: '', held: true };
+  };
+  const holdFrameRef = useRef(holdFrame);
+  holdFrameRef.current = holdFrame;
+
   const mapStyle = useEngineStore(s => s.config.mapStyle) || 'DARK';
   const enable3DBuildings = useEngineStore(s => s.config.enable3DBuildings);
   const enableHeatmap = useEngineStore(s => s.config.enableHeatmap);
@@ -243,6 +288,9 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
 
     degradedRef.current = false;
     setBasemapFault(null);
+    // A new map starts at the default centre: it has framed nothing yet.
+    frameRef.current = null;
+    flownRef.current = null;
 
     // The same start and the same fallback as the dashboard map: see
     // basemapFallback.ts. This used to drop to the grid for good on any error,
@@ -447,6 +495,8 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
       };
       const handleMarkClick = (e: any) => { markClickRef.current = e?.originalEvent ?? e; };
       const handleMapClick = (e: any) => {
+        // Any click on the map, a mark's included: the operator is reading it.
+        holdFrameRef.current();
         if ((e?.originalEvent ?? e) === markClickRef.current) return;
         if (isMarkerClick(e)) return;
         exitFocusRef.current();
@@ -473,6 +523,10 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
     };
 
     let hoverBound = false;
+
+    // A drag, a wheel, a pinch or a zoom button: MapLibre passes the input
+    // event. Its own moves -- fitBounds, flyTo, a resize -- carry none.
+    map.on('movestart', (e: any) => { if (e?.originalEvent) holdFrameRef.current(); });
 
     map.on('load', registerLayers);
     // `styledata` covers every later style swap, including the offline fallback
@@ -517,8 +571,13 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
     // reason a rebuilt map came back empty. The sources are what matter here.
     if (!map.getSource('aps-data') || !map.getSource('gps-path')) return;
 
-    const bounds = new maplibregl.LngLatBounds();
-    let hasPoints = false;
+    /*
+      Every position the archive holds, whatever the filter: the frame is the
+      archive's, so narrowing to RISK or OPEN changes what is drawn and leaves
+      the camera alone. An unlocated access point sits on the receiver, so its
+      own pair covers the counted circle it is drawn in.
+    */
+    const frame: [number, number][] = [];
     const features: any[] = [];
     /*
       What survived the filter, for the shared overlay builder.
@@ -554,6 +613,10 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
         if (pair) {
           const lat = pair.lat;
           const lon = pair.lon;
+          frame.push([lon, lat]);
+          // The second candidate is as much the answer as the first one is.
+          const mirror = apMirror(ap);
+          if (mirror) frame.push([mirror.lon, mirror.lat]);
 
           // Grouped below instead. Every unlocated estimate sits on the
           // receiver, so plotting them one by one stacked a whole stationary
@@ -569,9 +632,6 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
           const isHighRisk = isHighRiskSeverity(severity);
 
           if (passes(ap, isHighRisk)) {
-            hasPoints = true;
-            bounds.extend([lon, lat]);
-
             const ambiguous = isMirrorAmbiguous(ap);
             plotted.push(ap);
             marks.set(ap.bssid, mark);
@@ -596,11 +656,6 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
                 coordinates: [lon, lat]
               }
             });
-
-            // The frame has to include the second candidate, which is as much
-            // the answer as the first one is.
-            const mirror = apMirror(ap);
-            if (mirror) bounds.extend([mirror.lon, mirror.lat]);
           }
         }
       });
@@ -652,7 +707,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
     const track = timedTrack && timedTrack.reportId === report.id ? timedTrack.track : archivedTrack(report);
     const route = track.coords;
     const drawn = drawTrack(track);
-    route.forEach(c => bounds.extend(c as [number, number]));
+    for (const c of route) frame.push([c[0], c[1]]);
     setTrackData(map, drawn);
     setBridges({ count: drawn.bridges.length, metres: drawn.bridgeM });
 
@@ -665,8 +720,6 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
       : [];
     groupsRef.current = [];
     for (const g of groups) {
-      hasPoints = true;
-      bounds.extend([g.lon, g.lat]);
       const el = unresolvedGroupElement(g);
       groupsRef.current.push({ el, bssids: g.aps.map(a => String(a.bssid).toUpperCase()) });
       markersRef.current.push(
@@ -689,12 +742,23 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
     setRouteM(drawn.routeM);
 
     /*
+      Framed once per archive: see `frameRef`. A later run frames again only
+      when the box has grown (the timed track arrived) and the operator has
+      not touched the map since.
+
       Zoom 17 at most. A survey whose marks all sit within a few metres -- a
       stationary one, or one access point -- was framed at 18, which left a
       single street and nothing to say where it was.
     */
-    if (!bounds.isEmpty() && (hasPoints || route.length > 0) && !replayFrameRef.current) {
+    const located = frame.filter(([lon, lat]) => Number.isFinite(lon) && Number.isFinite(lat));
+    const box = boxOf(located);
+    const framed = frameRef.current;
+    const fresh = !framed || framed.reportId !== report.id;
+    if (box && !replayFrameRef.current && (fresh || (!framed.held && framed.key !== box.key))) {
+      const bounds = new maplibregl.LngLatBounds();
+      for (const p of located) bounds.extend(p);
       map.fitBounds(bounds, { padding: 60, maxZoom: 17 });
+      frameRef.current = { reportId: report.id, key: box.key, held: false };
     }
 
     // A replay in progress keeps its state across a filter change or a
@@ -889,14 +953,27 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [report, mapFilter, layersEpoch, timedTrack]);
 
-  // Handle Target Selection FlyTo
+  /*
+    A row from the table: fly to it, once. Not on every `layersEpoch`, which
+    is any style change, a hover's included: that flew the view back to the
+    row's access point whenever the operator moved the pointer over a dot.
+    After the layers are registered, so the archive's first framing has
+    happened and does not undo the flight; the flight then holds the camera.
+  */
   useEffect(() => {
-    if (!mapRef.current || !focusBssid || !report.rawData) return;
+    const map = mapRef.current;
+    // Cleared (focus left): the same row can fly again.
+    if (!focusBssid) { flownRef.current = null; return; }
+    if (!map || !report.rawData || !map.getSource('aps-data')) return;
+    const flight = `${report.id}|${focusBssid}`;
+    if (flownRef.current === flight) return;
+    flownRef.current = flight;
 
     const ap = apsOf(report).find((a: any) => a.bssid === focusBssid);
     const focus = ap ? coordinatePair(ap.latitude, ap.longitude) : null;
     if (ap && focus) {
-      mapRef.current.flyTo({
+      holdFrame();
+      map.flyTo({
         center: [focus.lon, focus.lat],
         zoom: 18,
         essential: true,
@@ -910,9 +987,11 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
         popupRef.current
           .setLngLat([focus.lon, focus.lat])
           .setHTML(apPopupHtml(apPopupFacts(ap, !!report.simulated, severity)))
-          .addTo(mapRef.current);
+          .addTo(map);
       }
     }
+    // holdFrame reads refs only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusBssid, report, layersEpoch]);
 
   return (

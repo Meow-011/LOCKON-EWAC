@@ -2629,6 +2629,258 @@ What needs a drive: GPS SETTLING showing for a few seconds at START and after a
 RESUME; a dashed bridge after a PAUSE and after a tunnel; the walked loops drawn
 without the zig-zag; and the HDOP share appearing in a report made on a poor fix.
 
+### The survey map stays where you put it
+
+Three reports about the SURVEY MAP tab of INTEL ARCHIVE: pressing it covered
+the other two tab buttons, the REPLAY control could not be found, and clicking
+one access point after another kept throwing the view back to the same place.
+
+**The tabs and REPLAY: a box that clipped.** The tabs and the map's pane sat
+in a box with `overflow: hidden` that flex shrank to whatever the summary cards
+left of the scrolling column, and the pane under the tabs had a floor of
+max(520 px, 60vh). On the default 900 px window that floor is taller than what
+was left, so the pane overflowed the box and the box cut it off: the map's
+bottom edge, where its controls and REPLAY are, was below the cut. Opening the
+map then called `scrollIntoView` on the pane, and `scrollIntoView` scrolls every
+scrollable ancestor, a box with `overflow: hidden` included. It scrolled the
+clipping box until the pane's top met the box's top, which moved the tab row
+out of the box. That box has no scrollbar, so nothing brought the tabs back.
+
+The box is now exactly the height of the scrolling column (`h-full`, with a
+360 px floor for the smallest window) and clips nothing; the pane takes what
+the tab row leaves (`flex-1 min-h-0`) instead of demanding a floor of its own.
+The column scrolls the summary away and the tabs, the map and its bottom
+controls fit in one screen at any window height above the floor. Choosing SURVEY
+MAP scrolls that one column, by `revealIn` in
+`src/components/reports/ArchiveDataViews.tsx`, the least that shows the whole
+box; when the box is taller than the column its top wins, so the tab row is
+never the part left out. `scrollIntoView` is not used. The three views are
+still one box of one height. MapLibre follows its container's size by itself
+(`trackResize`, a ResizeObserver in maplibre-gl 6.21), so the map is redrawn at
+the new size when the window changes and needs no `resize()` call of its own.
+
+**The view jumping back: a frame on every style change.** The report map
+called `fitBounds` from its data effect every time that effect ran, and the
+effect re-runs on `layersEpoch`. `layersEpoch` is bumped by `styledata`, and
+MapLibre fires `styledata` after every paint, filter or layout change
+(`Style.update` in maplibre-gl 6.21 fires it whenever the style changed).
+Clicking a dot focuses it, focus is paint, so every click reframed the whole
+survey. Hovering a dot did the same through the uncertainty ring's filter. The
+fly-to for a row chosen in the table had `layersEpoch` among its dependencies
+too, so after choosing a row any hover flew the view back to that row.
+
+The map now frames an archive once, when its positions first reach the map,
+and remembers which archive it framed and the box it framed to. It frames again
+only for another archive, or when the box grows before the operator has
+touched the map: the mission's timed track, read from `gps_logs` after the
+archive's own path is drawn, can widen it. A drag, a wheel or pinch, a zoom
+button (a `movestart` that carries the input event, which MapLibre's own moves
+do not), any click on the map, or a row flown to from the table hands the
+camera to the operator until another archive is opened. A row from the table
+is flown to once, after the first framing so the framing cannot undo it, and
+again only after its focus is left.
+
+A decision: the MAP FILTER no longer moves the camera. The frame is the
+archive's, every position it holds whatever the filter shows, so ALL, RISK
+and OPEN change what is drawn and leave the view where it is. Before, a filter
+framed only what it kept.
+
+The `styledata` bump itself is left alone: it is how the layers and the data
+come back after the offline basemap replaces the style, and it is harmless now
+that a re-run of the data effect no longer moves the camera. It still rebuilds
+the access-point source on a style change, which is a cost and not a fault.
+
+Tests: eleven in `tests/components/reportMap.test.tsx`, firing `styledata` by
+hand after each change as MapLibre would. Clicking dots, an empty-map click,
+hovering, the ring control and the filter make no `fitBounds`, `flyTo` or
+`easeTo`; a re-render with an equal archive in a new object does not reframe;
+another archive is framed once; a row from the table is flown to once; the timed
+track widens the frame once before the map is touched and not after a drag,
+while a move the map made itself does not count as touching it. Eight of them
+fail against the previous code. Two check the box: REPLAY and the bottom
+controls are inside the map's pane, under the tab row, and the pane has no floor
+of its own inside a box that does not clip. Three in
+`tests/components/reportsPage.test.tsx` give the column and the box a position
+on screen, which jsdom cannot lay out: SURVEY MAP scrolls the column until the
+whole box is in view, on a column shorter than the box the box's top lands on
+the column's top, nothing between the tab row and the column clips or scrolls,
+and `scrollIntoView` is never called.
+
+To check in the app, on the default window and on a short one: open an archive,
+press SURVEY MAP, and the three tabs and the map's bottom row (ROUTE / REPLAY,
+UNCERTAINTY RING, MAP FILTER) should all be on screen; press REPLAY and its bar
+should open under them. Click several dots in turn, hover others, switch the
+filter: the view should not move. Choose a row in DATA TABLE: the map should
+fly to it once and stay. Pick another archive: it should be framed once. Known
+limit: where the column itself is shorter than the box's 360 px floor, the
+tabs are shown and the map's bottom edge needs the column scrolled to reach.
+
+### Settings that show how they work
+
+Several Settings cards were a control and a paragraph. The paragraphs were
+right, but "the next scan is not asked for until the last has ended" and "the
+archive stands in when the remote map is unreachable" are sequences, and a
+sequence is quicker to see than to read. Four cards now carry a small drawing
+in the CRITERIA panel's vocabulary (its frame, boxes, arrows and ink, now
+exported from `CriteriaDiagrams.tsx`), in
+`src/components/settings/SettingsDiagrams.tsx`. Each is an inline SVG with
+`role="img"` and a label that says what it shows, at most 768 px wide so a
+full-width card does not scale it to poster height, and each is drawn from the
+value the setting holds now:
+
+- **RF Tuning: thirty seconds at this interval.** Each scan request, the scan
+  it starts, and the wait before the next, computed from the slider's value and
+  `MEASURED_SCAN_S`. The engine asks for the next scan once the interval since
+  the last request has passed, or at once when the scan took longer
+  (`survey.py`), so a cycle is the longer of the two. At 1, 2 or 3 s it draws
+  ten scans and "about 20 a minute" and says the scan, not the interval, sets
+  the pace; at 5 s, six and about 12. That is the measured table behind the
+  recommended 2-3 s, and the WHY paragraph reads the same constant for "a scan
+  takes about 3 s".
+- **Hardware Interfaces: where a reading comes from.** The saved adapter, the
+  COM port and baud rate, the engine pairing each reading with the fix taken
+  after its scan (a fix failing the quality check leaves it without a
+  position), and the live map and `ewac.db` it goes to. With SIMULATION
+  OVERRIDE on, the scenario stands in for both sources, the adapter and port
+  are drawn as not used, and the database box says the mission is marked
+  simulated.
+- **Antenna Benchmark: how the score is made.** The SCORE had no explanation
+  on screen; its weights were a comment beside the arithmetic. They are a
+  table now, `BENCHMARK_SCORE_PARTS` in `benchmarkScore.ts`: APs heard up to
+  40 (all at 50), average signal up to 30 (-90 to -50 dBm), weakest heard up
+  to 20 (-50 to -100 dBm), the share rated excellent or good up to 10. The
+  card's number and the bar are both read from it, so the bar cannot explain a
+  different formula. Before a run it is the rule; after one, each part is
+  filled by what the run earned and the total is the SCORE above it. The
+  arithmetic is unchanged, and a test holds it to the old inline formula.
+- **Local Data: which map is drawn.** The chain `basemapFallback.ts` follows:
+  the online style (its host read from `MAP_STYLES`, so it names cartocdn or
+  arcgisonline as the style chosen), then `basemap.pmtiles`, then the flat
+  grid, with the step this machine would land on offline marked from the
+  archive the card has just read. Nothing is marked until it has been read.
+
+**HARDWARE READINESS in one row.** The four tiles were `grid-cols-2
+sm:grid-cols-3`, so NPCAP DRIVER, RAW L2 SOCKET and ELEVATED filled a row and
+WI-FI 6 GHZ BAND wrapped alone beneath them. They are `grid-cols-2
+lg:grid-cols-4`: one row at the normal window width, two by two below it, never
+three and one. There are four in every state the card renders tiles in (an
+engine with no band report still gets the 6 GHz tile, as "not reported"), and
+the detail wraps inside its quarter (`min-w-0`, `break-words`), which the
+driver's longest 6 GHz sentence needs.
+
+Considered and left as they are, because a drawing there would decorate rather
+than explain: About (a logo and four sentences), Engine Log and Report (a
+button or a field whose paragraph already says exactly where the value goes),
+Live System Diagnostics (already four status tiles), Visual Preferences and
+Map Style (already pictures of what they choose), the location method (the
+live estimator preview already runs the real code over a drive), and Danger
+Zone (its steps are the controls). Hardware Readiness got no dependency
+drawing either: the engine sends each feature's `requires` as text and says
+nothing about which tile feeds which feature, so a drawn mapping would be
+written here and could go on claiming it after the engine changed.
+
+No setting, option or behaviour changed. `settingsDiagrams.test.tsx` holds
+each drawing to the value it is given and to having an accessible name, the
+score to the old formula, and the tiles to four in a `lg:grid-cols-4` grid.
+The README's images for these sections are illustrations, not screenshots of
+Settings, so none of them went stale.
+
+### A survey that knows when the computer slept
+
+A walked survey on 13 December came back with a 22-minute hole and a route that
+jumped 529 m to a place nobody went, then 694 m back nine seconds later. The
+owner had closed the lid on battery. Windows put the laptop to sleep; nothing
+recorded, and nothing said so.
+
+**What happened, row by row.** The engine's GPS loop read the serial port on
+wake and got the oldest line the driver had kept: a fix from before the sleep,
+or from the receiver's own backlog. The engine's 200 km/h check passed it,
+because its reference was 22 minutes old and anything is plausible over 22
+minutes. That stale fix became the reference, the true fixes were refused for
+being 694 m from it, and after about twenty refusals (nine seconds) the engine
+rebuilt its reference and recording carried on. The page recorded the stale fix
+as a route point and drew the line out to it and back. The coverage notes said
+nothing about why 22 minutes were empty, and the top bar's timer, which added
+one second per tick, was 22 minutes short of the mission's own duration.
+
+**Stale NMEA is dropped in the engine.** Every GGA and RMC sentence carries the
+UTC time of its fix. `engine/gps/reader.py` compares that time of day with the
+system clock's (`_wrap_day` folds the difference into ±12 h, so midnight is not
+a day out), and never reads RMC's date, which a receiver with the GPS
+week-rollover fault gets 1024 weeks wrong. The computer's clock is not trusted
+to agree with the receiver: the offset is learned as the largest receiver-minus-
+system difference seen, which is the freshest fix, and a fix more than
+`STALE_NMEA_SECONDS` (5 s) behind it is dropped. If Windows steps the clock (it
+often does on wake), every fix suddenly looks behind; a run of them that agree
+within 2 s for 5 s of system time is taken as the new offset. And a read that
+resumes after more than `READ_GAP_FLUSH_SECONDS` (5 s), or that itself took that
+long, flushes the driver's input buffer and is not parsed. A sentence with no
+time is judged as before.
+
+**The page refuses an impossible jump too.** The engine's check is a gate in the
+engine; the page records what it is sent. `jumpStep` in `src/lib/gpsSettling.ts`
+judges each fix against the last one the page used, within 30 s, at the same
+200 km/h (`JUMP_KMH`, with the interval floored at one second so two fixes
+written in one instant are not infinitely fast). A fix over it moves neither the
+marker nor the route and is not written. If the reference was the wrong one,
+`JUMP_CONFIRM_FIXES` (3) refused fixes that agree with each other are believed
+and the reference moves to them. A 120 km/h motorway passes with room.
+
+**Existing tracks are drawn without the spike, and the raw rows are kept.**
+`spikeFlags` in `src/lib/track.ts` looks within each stretch of route (between
+bridges, never across one) for a point both of whose legs imply over 200 km/h
+while its neighbours agree; at either end of a stretch, a point whose only leg
+does while the next legs do not. Two such points in a row are left alone, since
+which side of a lasting jump is wrong cannot be told. Both maps, the PDF figure
+and coverage's distance and area leave the flagged point out; coverage still
+counts its row and its notes say how many were left out. On mission 8664d01a
+(56 route rows, read from a copy of the database) exactly one point is flagged,
+the stale one; the drawn route goes from 876 m to 182 m (the 694 m leg back was
+the difference; the 529 m leg out was already a 22-minute bridge), the bridge
+across the sleep now leads to the true fix, and the stored coverage distance of
+875 m recomputes to 181 m.
+
+**Sleep is seen by the engine, not the page.** The engine runs a `sleep-watch`
+thread for the life of a survey: it waits one second and reads the wall clock,
+and a jump of more than `SLEEP_GAP_SECONDS` (15 s) is a sleep. A timer in the
+page was the other candidate and was rejected: the WebView may slow a minimised
+window's timers, which would read as sleep when it was not. On a jump the engine
+resets its GPS reference (so the first true fix is not refused against a
+position from before the sleep) and emits `computer_slept` with `from` and `to`,
+the last moment it ran and the first moment it ran again. The page writes them
+as `SUSPENDED` and `WOKE` in `mission_events` at those times (migration 027
+widens the table's `CHECK`; RESUMED was not reused because it means the operator
+pressed Resume), breaks the route there as at a PAUSE, and says: *"This computer
+slept for 22 min during the survey; nothing was recorded. Closing the lid puts it
+to sleep."* Coverage gives the stretch the cause ASLEEP, preferred over a scan
+fault logged as the lid closed, and its notes say *"The computer was asleep from
+18:51 to 19:14 (22 min); nothing was recorded."* A sleep explains only the
+stretch it lies in: on the field mission the two silent minutes that ended a
+second before the lid closed are not called sleep. The top bar's timer now adds
+the whole seconds that actually passed, so it agrees with the duration the
+report states.
+
+**A mission recorded before this has no sleep events**, and its report cannot
+know. For an unexplained stretch in the middle of two minutes or more, with
+neither a fix nor a reading, the line now ends *"as when the computer is asleep
+or the app is not running"*: a likeness, not a claim. On the field mission both
+its silent stretches (2 min and 22 min) read that way.
+
+**START warns about the lid.** `engine/power.py` reads the active power scheme's
+battery lid action with `PowerGetActiveScheme` and `PowerReadDCValueIndex`
+(subgroup `4f971e89-…`, setting `5ca83367-…`) from `powrprof.dll`, loaded by its
+System32 path, and `GetPwrCapabilities` for whether there is a lid at all;
+nothing parses `powercfg` output and nothing writes a setting. On Sleep,
+Hibernate or Shut down, START in a field survey says *"Closing the lid will put
+this laptop to sleep and stop recording. To keep scanning with the lid closed,
+set 'When I close the lid' (on battery) to 'Do nothing'."*, once per mission.
+No lid, Do nothing, a rehearsal, or anything that cannot be read says nothing.
+The owner's laptop reads lid present, battery action Sleep.
+
+What needs the hardware: a lid-close test on battery mid-survey (the wake toast,
+the route break, the coverage note); the START warning, and its absence once the
+setting is Do nothing; and a survey across a clock resync.
+
 ### A report a client can read in ten minutes
 
 A real export of one 35-minute survey of 545 networks ran to 151 pages. The

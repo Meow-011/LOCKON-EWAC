@@ -205,7 +205,8 @@ test('a reading is stored with the fix the engine placed it from, and when it wa
 test('the route is stored in km/h from the engine, never the receiver\'s knots', async () => {
   const id = await recording();
   settleAt({ latitude: 13.7, longitude: 100.5, heading: 0, speed: 10, speed_kmh: 18.52, hdop: 1 });
-  emit('gps_update', { latitude: 13.71, longitude: 100.5, heading: 0, speed: 10, hdop: 1 }); // older engine: no speed_kmh
+  // 22 m on: further would be an impossible jump for fixes a moment apart.
+  emit('gps_update', { latitude: 13.7002, longitude: 100.5, heading: 0, speed: 10, hdop: 1 }); // older engine: no speed_kmh
   await flush();
   assert.equal(useEngineStore.getState().speed, null, 'knots must not be shown as km/h');
   const db = await getDb();
@@ -229,6 +230,54 @@ test('a scan fault, its recovery, a lost adapter and an aborted scan are written
   const events = await db.select('SELECT kind FROM mission_events WHERE mission_id = $1 ORDER BY id', [id]);
   assert.deepEqual(events.map(e => e.kind),
     ['SCAN_ERROR', 'SCAN_RECOVERED', 'NO_ADAPTER', 'SCAN_RECOVERED', 'SCAN_ABORTED']);
+  useMissionStore.getState().stopMission();
+});
+
+test('a sleep is written down as SUSPENDED and WOKE at the times the engine ran, and said on wake', async () => {
+  /*
+    The lid was closed on battery and the laptop slept 22 minutes mid-survey;
+    the mission came back with a hole and nothing saying why. The engine now
+    says `computer_slept` with when it last ran and ran again.
+  */
+  const id = await recording();
+  const went = Date.UTC(2026, 11, 13, 11, 51, 51) / 1000;
+  const came = went + 1333;
+  emit('computer_slept', { from: went, to: came, seconds: 1333 });
+  await flush();
+  const db = await getDb();
+  const rows = await db.select('SELECT at, kind, detail FROM mission_events WHERE mission_id = $1 ORDER BY id', [id]);
+  assert.deepEqual(rows.map(r => r.kind), ['SUSPENDED', 'WOKE']);
+  assert.ok(rows[0].at.startsWith('2026-12-13 11:51:51'), rows[0].at);
+  assert.ok(rows[1].at.startsWith('2026-12-13 12:14:04'), rows[1].at);
+  assert.match(rows[0].detail, /^The computer was asleep from \d\d:\d\d to \d\d:\d\d \(22 min\); nothing was recorded\.$/);
+  // The route is not joined across it.
+  assert.deepEqual(useMissionStore.getState().pathPauses, [went * 1000, came * 1000]);
+  const said = toasts.at(-1);
+  assert.equal(said.type, 'warning');
+  assert.equal(said.message,
+    'This computer slept for 22 min during the survey; nothing was recorded. Closing the lid puts it to sleep.');
+  useMissionStore.getState().stopMission();
+});
+
+test('the lid warning at START is shown as it was said', () => {
+  emit('power_warning', { message: "Closing the lid will put this laptop to sleep and stop recording. To keep scanning with the lid closed, set 'When I close the lid' (on battery) to 'Do nothing'.", lid: true });
+  assert.equal(toasts.at(-1).type, 'warning');
+  assert.match(toasts.at(-1).message, /^Closing the lid will put this laptop to sleep/);
+});
+
+test('an impossible jump moves neither the marker nor the route; fixes that agree are believed', async () => {
+  const id = await recording();
+  settleAt({ latitude: 13.7, longitude: 100.5, hdop: 1 });
+  emit('gps_update', { latitude: 13.7063, longitude: 100.5, hdop: 1 });   // 700 m at once
+  assert.equal(useEngineStore.getState().acceptedLatitude, 13.7, 'the marker jumped');
+  assert.equal(useMissionStore.getState().pathCoords.length, 1);
+  // The next ordinary fix is used.
+  emit('gps_update', { latitude: 13.7001, longitude: 100.5, hdop: 1 });
+  assert.equal(useMissionStore.getState().pathCoords.length, 2);
+  await flush();
+  const db = await getDb();
+  const lats = (await db.select('SELECT latitude FROM gps_logs WHERE mission_id = $1 ORDER BY id', [id])).map(r => r.latitude);
+  assert.ok(!lats.includes(13.7063), 'the jump was recorded');
   useMissionStore.getState().stopMission();
 });
 
@@ -1217,13 +1266,13 @@ test('the returned cleanup detaches every handler', () => {
  * own listener table, so it sees what was attached, not what the source says.
  */
 const ROUTED_EVENTS = [
-  'ap_found', 'aps_batch', 'audit_profiles', 'capabilities', 'capabilities_error', 'cve_info',
+  'ap_found', 'aps_batch', 'audit_profiles', 'capabilities', 'capabilities_error', 'computer_slept', 'cve_info',
   'data_purged', 'deep_ssl_scan_completed', 'disconnected', 'engine_error', 'error', 'forget_network_completed',
   'gps_error', 'gps_update', 'interfaces_list',
   'intrusion_complete', 'intrusion_diff', 'intrusion_error', 'intrusion_host_found',
   'intrusion_progress', 'intrusion_scope', 'intrusion_subnets_found',
   'join_network_completed', 'join_network_error', 'join_network_progress', 'net_context',
-  'pong', 'ready', 'reconnect_failed', 'reconnected', 'reconnecting', 'saved_profile_status',
+  'pong', 'power_warning', 'ready', 'reconnect_failed', 'reconnected', 'reconnecting', 'saved_profile_status',
   'scan_error', 'scan_resumed', 'scan_stalled', 'scan_stopped', 'simulation_started', 'smb_enum_completed', 'spawn_failed',
   'ssl_scan_error', 'status', 'sweep_targets', 'traceroute_completed', 'vlan_scan_completed', 'vuln_scan_completed',
   'web_exposure_completed', 'web_exposure_error', 'web_exposure_finding', 'web_exposure_started',

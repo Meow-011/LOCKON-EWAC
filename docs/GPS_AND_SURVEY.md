@@ -109,6 +109,46 @@ position the engine gave them.
   survey carries on without positions, says why and that it is waiting, and
   starts recording positions as soon as the receiver is plugged in. The COM port
   in Settings is not changed.
+* **A fix the receiver sent a while ago is not used as where you are now.** The
+  serial driver keeps what the receiver sent while nothing was reading it, most
+  of all while the laptop slept. Every GGA and RMC sentence carries the UTC time
+  of its fix; the engine learns how far the computer's clock is from the
+  receiver's, and drops a fix more than 5 seconds behind that. A computer clock
+  minutes out does not matter, and when Windows steps the clock (often on wake)
+  the new offset is learned once the fixes have agreed for 5 seconds. A read
+  that resumes after more than 5 seconds also throws away what the driver held.
+  Only the time of day is compared, never the date, so a receiver with the GPS
+  week-rollover fault is judged correctly. A receiver whose sentences carry no
+  time is treated as before.
+
+### If the computer sleeps
+
+Closing the lid on battery puts most laptops to sleep, and nothing is recorded
+while it sleeps: not the GPS, not the Wi-Fi scan. On wake the engine notices
+that its clock jumped (more than 15 seconds between ticks a second apart) and:
+
+* the app says *"This computer slept for 22 min during the survey; nothing was
+  recorded. Closing the lid puts it to sleep."*;
+* the mission records when it went to sleep and when it woke (`SUSPENDED` and
+  `WOKE` in `mission_events`), the route is broken there as at a PAUSE, and the
+  report's coverage notes say *"The computer was asleep from 18:51 to 19:14
+  (22 min); nothing was recorded."*;
+* the plausibility check starts from the first fix after waking, so the true
+  position is not refused for being far from the last one before the sleep;
+* the survey timer counts the time that passed, sleep included, as the mission's
+  duration does.
+
+At START, on a laptop whose lid is set to sleep, hibernate or shut down on
+battery, the app warns: *"Closing the lid will put this laptop to sleep and stop
+recording. To keep scanning with the lid closed, set 'When I close the lid' (on
+battery) to 'Do nothing'."* That is in Control Panel → Power Options → Choose
+what closing the lid does. The app only reads the setting and never changes it,
+and if it cannot be read it says nothing.
+
+A mission recorded before this has no sleep events. Where its report finds two
+minutes or more with neither a fix nor a reading and no pause or fault logged,
+it says the stretch looks *"as when the computer is asleep or the app is not
+running"*; it does not claim either.
 
 ---
 
@@ -122,7 +162,7 @@ wrong was drawn on the map — see
 |---|---|---|
 | **Fix validity** | GGA `gps_qual` > 0, RMC `status` = `A` | No position recorded. A receiver with no lock still emits sentences carrying a stale latitude, and those are refused rather than plotted |
 | **Satellite geometry** | HDOP ≤ 5.0 | Access points recorded with **no coordinates**. They are in the scan and cannot be mapped. A receiver that sends only RMC reports no HDOP, and its fixes are accepted |
-| **Plausibility** | Implied speed ≤ 200 km/h between fixes | A multipath jump is dropped rather than drawn as travel. After 20 rejected fixes in a row the reference position is taken to be the wrong one and is rebuilt from the current fix |
+| **Plausibility** | Implied speed ≤ 200 km/h between fixes | A multipath jump is dropped rather than drawn as travel. After 20 rejected fixes in a row the reference position is taken to be the wrong one and is rebuilt from the current fix. The app checks again before it records: a fix implying over 200 km/h from the last one it used (within 30 s) moves neither the marker nor the route, and 3 refused fixes that agree with each other are believed instead |
 | **Movement** | ≥ `GPS_STEP_M` (5 m), or 5 m × HDOP when that is larger, since the last recorded point | Nothing is added to the track while you are stationary. On a poor fix the marker holds still longer |
 | **Settling** | 5 agreeing fixes at HDOP ≤ 2.0, at most 30 s, at the start and after a pause or a 30 s gap | The first few seconds of a survey add nothing to the track, and the top bar says GPS SETTLING |
 
@@ -152,6 +192,13 @@ and is not counted in the route's length or in the report's distance surveyed.
 An archive made before December 2026 carries no times; on the computer that
 recorded it the map reads them from the mission's own GPS rows, and elsewhere it
 is drawn as one line, as before.
+
+A sleep breaks the line the same way. A single point whose legs both imply over
+200 km/h while its neighbours agree with each other (or, at either end of a
+stretch, one whose only leg does) is left out of the line and out of the
+distance; the report's notes say how many. Its row is kept as recorded. A survey
+recorded before the checks above can hold one: a fix the receiver buffered
+through a sleep, drawn hundreds of metres off.
 
 Below about 15 km/h the drawn line is steadied, so the fix wandering in a car
 park or on a walk is not drawn as a zig-zag; above it, and at every corner taken

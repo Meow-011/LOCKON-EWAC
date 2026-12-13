@@ -27,9 +27,11 @@ import { getRecentSurveyCentres } from '../../lib/wardrivingDB';
 import type { EngineMessage } from '../../types/engine';
 import { DataRow, RowNote, RowCallout } from './DataRow';
 import { errText, dayLabel } from './format';
+import { DiagramFrame, MapSourceChain } from './SettingsDiagrams';
 
 export function LocalDataCard() {
   const connected = useEngineStore(s => s.connected);
+  const mapStyle = useEngineStore(s => s.config.mapStyle);
   // CVE provenance comes from the engine, so the age shown is the data's own.
   const cveInfo = useEngineStore(s => s.cveInfo);
   const [cveUpdating, setCveUpdating] = useState(false);
@@ -272,6 +274,21 @@ export function LocalDataCard() {
             bounds is drawn as plain background, which is the edge of the data rather than a map that
             failed to load.
           </RowNote>
+        )}
+        {/* The order a map falls back in, with where this machine would land
+            offline marked from what was just read. Nothing is claimed until
+            the archive has been checked. */}
+        {(basemap || basemapError) && (
+          <DiagramFrame title="WHICH MAP IS DRAWN">
+            <MapSourceChain
+              mapStyle={mapStyle}
+              archive={basemapError ? 'unknown'
+                : !basemap?.installed ? 'none'
+                  : !basemapCoverageInfo ? 'unreadable'
+                    : 'ready'}
+              zoom={basemapCoverageInfo ? { min: basemapCoverageInfo.minZoom, max: basemapCoverageInfo.maxZoom } : null}
+            />
+          </DiagramFrame>
         )}
       </DataRow>
 

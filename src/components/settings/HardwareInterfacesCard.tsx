@@ -5,6 +5,7 @@ import { useEngineStore, type EngineState } from '../../stores/engineStore';
 import { useMissionStore } from '../../stores/missionStore';
 import { engineIPC } from '../../lib/ipc';
 import type { HardwareRuns } from './useHardwareRuns';
+import { DiagramFrame, SurveyDataPath } from './SettingsDiagrams';
 
 export function HardwareInterfacesCard({ updateConfig, runs }: {
   updateConfig: (changes: Partial<EngineState['config']>) => void;
@@ -249,6 +250,25 @@ export function HardwareInterfacesCard({ updateConfig, runs }: {
             </div>
           </div>
         )}
+
+        {/*
+          What the three settings above add up to: where a reading comes from,
+          where its position comes from, and where both go. Drawn from the
+          saved adapter, port and baud rate, and from the override, so it shows
+          the scenario standing in for both sources when that is what will run.
+        */}
+        <div className="pt-4 border-t border-space-500/10">
+          <DiagramFrame title={config.emulateHardware ? 'WHERE A READING COMES FROM: SIMULATION' : 'WHERE A READING COMES FROM'}>
+            <SurveyDataPath
+              adapter={savedAdapter || null}
+              comPort={config.comPort}
+              baudRate={config.baudRate || 9600}
+              intervalS={config.scanInterval}
+              simulated={config.emulateHardware}
+              scenarioAps={simulation ? simulation.ap_count : 11}
+            />
+          </DiagramFrame>
+        </div>
       </div>
     </div>
   );

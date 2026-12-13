@@ -65,7 +65,7 @@ LOCKON-EWAC/
 │   │   ├── dashboard/            # MapView, ScanFeed, KpiGrid, Drawers
 │   │   ├── intrusion/            # LAN audit page: HostList, drawer/, PassiveSigintView, TlsCertificatePanel
 │   │   ├── reports/              # Archive list and table, ReportMap, ExportMenu, PdfPreviewModal
-│   │   ├── settings/             # The Settings cards, one file each
+│   │   ├── settings/             # The Settings cards, one file each, and SettingsDiagrams (how a setting works, drawn from its value)
 │   │   └── common/               # ConfirmModal, Dialog, ErrorBoundary, MarkKey, CriteriaPanel, CriteriaDiagrams, MapChip, UncertaintyRingControl (shared UI components)
 │   ├── hooks/                    # useKeyboardShortcuts
 │   ├── pages/                    # Dashboard, LAN Audit (IntrusionPage), Reports, Settings
@@ -81,7 +81,7 @@ LOCKON-EWAC/
 │   ├── types/                    # TypeScript types (35 EngineCommands)
 │   └── lib/                      # IPC, engine routing, persistence, rules, report building
 │       ├── ipc.ts                # Engine IPC over the Rust host, with auto-reconnect
-│       ├── engineRouter.ts       # 49 engine events -> stores (no React, no DOM); connection events + poll
+│       ├── engineRouter.ts       # 51 engine events -> stores (no React, no DOM); connection events + poll
 │       ├── engineEvents/         #   the rest, one registrar per subject
 │       │   ├── context.ts        #   store aliases + the hooks routing cannot do itself
 │       │   ├── survey.ts         #   APs (WPS per row), GPS, survey stop/error/simulation
@@ -184,7 +184,7 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 41 files, 934 tests; no third-party packages needed
+│   ├── tests/                    # 43 files, 966 tests; no third-party packages needed
 │   ├── models/                   # Pydantic data models
 │   ├── main.py                   # Sidecar entry point: logging, stdio encoding, the IPC loop
 │   ├── rf.py                     # Frequency and channel maths, shared by the scanner and the benchmark
@@ -194,6 +194,7 @@ LOCKON-EWAC/
 │   ├── logging_setup.py          # File logging; stdout stays the IPC channel
 │   ├── runctl.py                 # One stop signal per run, so a restart cannot revive the last one
 │   ├── winsys.py                 # Windows tools by their System32 path, never by bare name
+│   ├── power.py                  # The lid's battery action, read at START; a sleep seen as a jump in wall time
 │   ├── requirements.txt          # Direct dependencies
 │   ├── requirements.lock.txt     # The exact versions a release is built from, with hashes
 │   └── requirements-build.lock.txt  # PyInstaller and its dependencies, the same way
@@ -207,12 +208,12 @@ LOCKON-EWAC/
 │   │   ├── db.rs                 # db_transaction: a batch of statements in one transaction
 │   │   ├── sql_guard.rs          # SQLite authorizer: the page's SQL cannot ATTACH or VACUUM INTO a file
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
-│   ├── migrations/               # SQLite database schemas (24), pinned to LF by .gitattributes
+│   ├── migrations/               # SQLite database schemas (27), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 29 frontend suites (929 tests)
+├── tests/                        # 29 frontend suites (942 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 35 files, 498 tests: vitest + jsdom against real components
+│   └── components/               # 36 files, 528 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

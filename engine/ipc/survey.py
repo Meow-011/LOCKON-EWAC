@@ -10,6 +10,7 @@ import logging
 import threading
 import time
 
+import power
 from scanner import evil_twin
 from scanner.scan_health import CycleOutcome, ScanHealth, describe_scan_error
 
@@ -101,6 +102,13 @@ class SurveyMixin:
                 logger.warning("GPS unavailable: %s", gps_message)
             else:
                 logger.info("GPS: %s", gps_message)
+            # Once per mission, not again on every Resume.
+            if getattr(self, "_lid_warned_for", None) != mission_id:
+                self._lid_warned_for = mission_id
+                lid = self._lid_warning()
+                if lid:
+                    self.emit("power_warning", {"message": lid, "lid": True})
+                    logger.info("Survey: %s", lid)
 
         self.emit("scan_started", {"mission_id": mission_id, "mode": "simulator" if use_simulator else "hardware"})
         # The engine log is the only record of when and why a survey stopped:
@@ -126,6 +134,51 @@ class SurveyMixin:
         self.gps_thread = threading.Thread(target=self._gps_loop, args=run, daemon=True)
         self.wifi_thread.start()
         self.gps_thread.start()
+        # Not joined at Stop: it does nothing but wait, and ends with its run.
+        threading.Thread(target=self._sleep_watch_loop, args=run, daemon=True,
+                         name="sleep-watch").start()
+
+    @staticmethod
+    def _lid_warning():
+        """What closing the lid will do to this survey, or None (see power.py)."""
+        return power.lid_warning()
+
+    def _sleep_watch_loop(self, run=None, stop=None):
+        """
+        Notice that the computer slept while this survey ran, and say so.
+
+        The power request the app holds (src-tauri/src/keep_awake.rs) stops the
+        idle timer and not the lid. Closed on a laptop set to sleep, every thread
+        here stops, and after wake the survey carried on as though nothing had
+        happened: twenty-two minutes with no readings and no fixes, and nothing
+        anywhere that said why. A thread that only waits a second at a time is
+        the plainest witness: when it finds far more than a second has passed,
+        nothing in this process was running. Not the GPS loop, whose reads and
+        port searches can block for seconds on their own.
+
+        Said once per gap, as `computer_slept` with the wall-clock times the
+        thread last ran and ran again; the app records it with the mission and
+        tells the operator. The jump check's reference is from before the gap,
+        so it starts again, as after a receiver comes back.
+        """
+        watch = power.SleepWatch()
+        try:
+            while self._run_live(run):
+                gap = watch.tick(time.time())
+                if gap is not None:
+                    self._say_slept(*gap)
+                self._run_wait(stop, 1.0)
+        except Exception:
+            logger.exception("Survey: the sleep watch stopped")
+
+    def _say_slept(self, went, came):
+        """One stretch the computer was not running, told to the app and the log."""
+        seconds = round(came - went)
+        with self._gps_state_lock:
+            self._reset_gps_baseline()
+        self.emit("computer_slept", {"from": went, "to": came, "seconds": seconds})
+        logger.warning("Survey: nothing ran for %d s (computer asleep?), mission %s",
+                       seconds, getattr(self, "_survey_mission_id", None))
 
     def _run_live(self, run):
         """Whether a loop started for `run` should keep going."""
