@@ -229,38 +229,54 @@ export function ArchiveTable({ selectedReport, tableData, sortConfig, handleSort
                           </span>
                         )}
                         {/* The estimator writes its caveats for the reader; show them. */}
+                        {/* Folded: a paragraph per row made one access point
+                            fill the screen. Still in the page, one click away. */}
                         {locationNotesOf(ap).length > 0 && (
-                          <span className="mt-1 block text-[9px] text-gray-500 leading-snug">
+                          <details
+                            data-testid="location-notes"
+                            className="mt-1 block text-[9px] text-gray-500 leading-snug"
+                            onClick={e => e.stopPropagation()}
+                          >
+                            <summary className="cursor-pointer select-none hover:text-gray-300">
+                              {locationNotesOf(ap).length === 1 ? '1 note' : `${locationNotesOf(ap).length} notes`}
+                            </summary>
                             {locationNotesOf(ap).map((note, n) => (
                               <span key={n} className="block">- {note}</span>
                             ))}
-                          </span>
+                          </details>
                         )}
                       </span>
                     ) : (
                       <span className="text-gray-600" title="Detected without a usable GPS fix. It was seen; it simply cannot be placed on a map.">no fix</span>
                     )}
                   </td>
-                  <td className="p-3 text-center">
+                  {/* Severity on the chip, confidence spelled out under it: the
+                      two squeezed into one chip wrapped into "CRITICAL /" over
+                      "CONF" in a narrow column. */}
+                  <td className="p-3 text-center whitespace-nowrap">
                     <span
+                      data-testid="severity-chip"
                       title={sev.confidence
                         ? `Severity ${sev.severity} at ${sev.confidence} confidence. Severity is how serious the issue would be; confidence is how sure this tool is that it is real.`
                         : 'No finding was raised against this access point by the risk rule set.'}
-                      className={`px-1.5 py-0.5 rounded text-[9px] font-tactical border ${severityClasses(sev.severity).chip}`}
+                      className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-tactical border ${severityClasses(sev.severity).chip}`}
                     >
-                      {sev.severity}{sev.confidence ? ` / ${sev.confidence.slice(0, 4)}` : ''}
+                      {sev.severity}
                     </span>
+                    {sev.confidence && (
+                      <span className="block mt-0.5 text-[8px] font-tactical tracking-wider text-gray-500">{sev.confidence}</span>
+                    )}
                     {/* The rule behind the chip. Not a row click: that opens the map. */}
                     <button
                       type="button"
                       data-testid="why-rating"
                       onClick={e => { e.stopPropagation(); setCriteria(criteriaTargetOfAp(ap, !!selectedReport.simulated)); }}
-                      className="block mx-auto mt-1 text-[9px] font-mono text-neon-400 hover:text-neon-300 underline underline-offset-2"
+                      className="block mx-auto mt-1 text-[9px] font-mono text-neon-400 hover:text-neon-300 underline underline-offset-2 whitespace-nowrap"
                     >
                       Why this rating?
                     </button>
                   </td>
-                  <td className={`p-3 text-right font-tech tabular-nums tracking-wider ${getSignalColor(ap.rssi)}`}>{ap.rssi} dBm</td>
+                  <td className={`p-3 text-right font-tech tabular-nums tracking-wider whitespace-nowrap ${getSignalColor(ap.rssi)}`}>{ap.rssi} dBm</td>
                 </tr>
               );
             })
@@ -284,18 +300,23 @@ export function ArchiveTable({ selectedReport, tableData, sortConfig, handleSort
                     )}
                   </div>
                 </td>
-                <td className="p-3 text-center">
+                <td className="p-3 text-center whitespace-nowrap">
                   {(() => {
                     const sev = subjectSeverity(h.ip);
                     return (
-                      <span
-                        title={sev.confidence
-                          ? `Severity ${sev.severity} at ${sev.confidence} confidence, from the single risk rule set. This replaces a filter on a risk_score column that nothing ever wrote, which made this count permanently zero.`
-                          : 'No finding was raised against this host by the risk rule set.'}
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-tactical border ${severityClasses(sev.severity).chip}`}
-                      >
-                        {sev.severity}{sev.confidence ? ` / ${sev.confidence.slice(0, 4)}` : ''}
-                      </span>
+                      <>
+                        <span
+                          title={sev.confidence
+                            ? `Severity ${sev.severity} at ${sev.confidence} confidence, from the single risk rule set. This replaces a filter on a risk_score column that nothing ever wrote, which made this count permanently zero.`
+                            : 'No finding was raised against this host by the risk rule set.'}
+                          className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-tactical border ${severityClasses(sev.severity).chip}`}
+                        >
+                          {sev.severity}
+                        </span>
+                        {sev.confidence && (
+                          <span className="block mt-0.5 text-[8px] font-tactical tracking-wider text-gray-500">{sev.confidence}</span>
+                        )}
+                      </>
                     );
                   })()}
                 </td>

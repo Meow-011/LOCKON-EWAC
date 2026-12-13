@@ -523,3 +523,40 @@ describe('"Why this rating?" opens on the rule behind the rating', () => {
     expect(setFocusBssid).not.toHaveBeenCalled();
   });
 });
+
+describe('the data table fits its columns', () => {
+  const table = (ap: Record<string, unknown>, setFocusBssid = vi.fn()) => render(
+    <ArchiveTable
+      selectedReport={report([ap])}
+      tableData={[ap]}
+      sortConfig={null as any}
+      handleSort={() => {}}
+      subjectSeverity={(() => ({ severity: 'CRITICAL', confidence: 'CONFIRMED' })) as any}
+      setFocusBssid={setFocusBssid}
+      setViewMode={() => {}}
+    />,
+  );
+
+  test('the severity chip holds the severity; the confidence is spelled out under it, unwrapped', () => {
+    table(AP({ encryption: 'OPEN' }));
+    const chip = screen.getByTestId('severity-chip');
+    // "CRITICAL / CONF" wrapped into two broken lines in a narrow column.
+    expect(chip.textContent).toBe('CRITICAL');
+    const cell = chip.closest('td')!;
+    expect(cell.className).toContain('whitespace-nowrap');
+    expect(cell.textContent).toContain('CONFIRMED');
+    expect(cell.textContent).not.toMatch(/\/ CONF/);
+  });
+
+  test('position notes fold behind a count, stay in the page, and opening them is not a row click', () => {
+    const setFocusBssid = vi.fn();
+    table(AP({ location_error_m: 23, location_notes: ['The receiver did not move far enough.', 'Second note.'] }), setFocusBssid);
+    const notes = screen.getByTestId('location-notes');
+    expect(notes.tagName).toBe('DETAILS');
+    expect(notes.hasAttribute('open')).toBe(false);
+    expect(notes.querySelector('summary')!.textContent).toBe('2 notes');
+    expect(notes.textContent).toContain('The receiver did not move far enough.');
+    fireEvent.click(notes.querySelector('summary')!);
+    expect(setFocusBssid).not.toHaveBeenCalled();
+  });
+});
