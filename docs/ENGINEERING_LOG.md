@@ -2629,6 +2629,92 @@ What needs a drive: GPS SETTLING showing for a few seconds at START and after a
 RESUME; a dashed bridge after a PAUSE and after a tunnel; the walked loops drawn
 without the zig-zag; and the HDOP share appearing in a report made on a poor fix.
 
+### The survey map stays where you put it
+
+Three reports about the SURVEY MAP tab of INTEL ARCHIVE: pressing it covered
+the other two tab buttons, the REPLAY control could not be found, and clicking
+one access point after another kept throwing the view back to the same place.
+
+**The tabs and REPLAY: a box that clipped.** The tabs and the map's pane sat
+in a box with `overflow: hidden` that flex shrank to whatever the summary cards
+left of the scrolling column, and the pane under the tabs had a floor of
+max(520 px, 60vh). On the default 900 px window that floor is taller than what
+was left, so the pane overflowed the box and the box cut it off: the map's
+bottom edge, where its controls and REPLAY are, was below the cut. Opening the
+map then called `scrollIntoView` on the pane, and `scrollIntoView` scrolls every
+scrollable ancestor, a box with `overflow: hidden` included. It scrolled the
+clipping box until the pane's top met the box's top, which moved the tab row
+out of the box. That box has no scrollbar, so nothing brought the tabs back.
+
+The box is now exactly the height of the scrolling column (`h-full`, with a
+360 px floor for the smallest window) and clips nothing; the pane takes what
+the tab row leaves (`flex-1 min-h-0`) instead of demanding a floor of its own.
+The column scrolls the summary away and the tabs, the map and its bottom
+controls fit in one screen at any window height above the floor. Choosing SURVEY
+MAP scrolls that one column, by `revealIn` in
+`src/components/reports/ArchiveDataViews.tsx`, the least that shows the whole
+box; when the box is taller than the column its top wins, so the tab row is
+never the part left out. `scrollIntoView` is not used. The three views are
+still one box of one height. MapLibre follows its container's size by itself
+(`trackResize`, a ResizeObserver in maplibre-gl 6.21), so the map is redrawn at
+the new size when the window changes and needs no `resize()` call of its own.
+
+**The view jumping back: a frame on every style change.** The report map
+called `fitBounds` from its data effect every time that effect ran, and the
+effect re-runs on `layersEpoch`. `layersEpoch` is bumped by `styledata`, and
+MapLibre fires `styledata` after every paint, filter or layout change
+(`Style.update` in maplibre-gl 6.21 fires it whenever the style changed).
+Clicking a dot focuses it, focus is paint, so every click reframed the whole
+survey. Hovering a dot did the same through the uncertainty ring's filter. The
+fly-to for a row chosen in the table had `layersEpoch` among its dependencies
+too, so after choosing a row any hover flew the view back to that row.
+
+The map now frames an archive once, when its positions first reach the map,
+and remembers which archive it framed and the box it framed to. It frames again
+only for another archive, or when the box grows before the operator has
+touched the map: the mission's timed track, read from `gps_logs` after the
+archive's own path is drawn, can widen it. A drag, a wheel or pinch, a zoom
+button (a `movestart` that carries the input event, which MapLibre's own moves
+do not), any click on the map, or a row flown to from the table hands the
+camera to the operator until another archive is opened. A row from the table
+is flown to once, after the first framing so the framing cannot undo it, and
+again only after its focus is left.
+
+A decision: the MAP FILTER no longer moves the camera. The frame is the
+archive's, every position it holds whatever the filter shows, so ALL, RISK
+and OPEN change what is drawn and leave the view where it is. Before, a filter
+framed only what it kept.
+
+The `styledata` bump itself is left alone: it is how the layers and the data
+come back after the offline basemap replaces the style, and it is harmless now
+that a re-run of the data effect no longer moves the camera. It still rebuilds
+the access-point source on a style change, which is a cost and not a fault.
+
+Tests: eleven in `tests/components/reportMap.test.tsx`, firing `styledata` by
+hand after each change as MapLibre would. Clicking dots, an empty-map click,
+hovering, the ring control and the filter make no `fitBounds`, `flyTo` or
+`easeTo`; a re-render with an equal archive in a new object does not reframe;
+another archive is framed once; a row from the table is flown to once; the timed
+track widens the frame once before the map is touched and not after a drag,
+while a move the map made itself does not count as touching it. Eight of them
+fail against the previous code. Two check the box: REPLAY and the bottom
+controls are inside the map's pane, under the tab row, and the pane has no floor
+of its own inside a box that does not clip. Three in
+`tests/components/reportsPage.test.tsx` give the column and the box a position
+on screen, which jsdom cannot lay out: SURVEY MAP scrolls the column until the
+whole box is in view, on a column shorter than the box the box's top lands on
+the column's top, nothing between the tab row and the column clips or scrolls,
+and `scrollIntoView` is never called.
+
+To check in the app, on the default window and on a short one: open an archive,
+press SURVEY MAP, and the three tabs and the map's bottom row (ROUTE / REPLAY,
+UNCERTAINTY RING, MAP FILTER) should all be on screen; press REPLAY and its bar
+should open under them. Click several dots in turn, hover others, switch the
+filter: the view should not move. Choose a row in DATA TABLE: the map should
+fly to it once and stay. Pick another archive: it should be framed once. Known
+limit: where the column itself is shorter than the box's 360 px floor, the
+tabs are shown and the map's bottom edge needs the column scrolled to reach.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
