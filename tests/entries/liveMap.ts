@@ -18,3 +18,5 @@ export * from '../../src/lib/map/spread';
 export * from '../../src/lib/map/markIcons';
 export { groupUnresolved, GROUP_SEVERITY_CLASSES, SPREAD_DOT_CLASSES } from '../../src/lib/map/unresolvedGroups';
 export { apMark } from '../../src/lib/apMarks';
+// How the vehicle is drawn while following: the heading rule, the stationary hold, the zoom.
+export * from '../../src/lib/map/vehicleDisplay';
