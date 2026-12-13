@@ -169,14 +169,14 @@ export async function logAccessPoint(
       frequency, band, is_evil_twin, wps_enabled, wps_locked, wps_version,
       is_simulated, rogue_verdict, rogue_score, rogue_indicators,
       radio_type, connected_stations, channel_utilization_pct, first_seen, last_seen,
-      wps_scanned_at
+      wps_scanned_at, owe_transition_bssid, owe_transition_ssid
     )
     -- encryption is NOT NULL here (migration 001), and a WLAN API row can carry
     -- no security reading. A NULL failed the insert and, with it, the mission
     -- row and the signal reading below: a 23-minute survey lost 22 access
     -- points that way. 'UNKNOWN' is the column's own default for "not reported".
     VALUES ($1, $2, $3, COALESCE(NULLIF($4, ''), 'UNKNOWN'), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, datetime('now'), datetime('now'),
-            CASE WHEN $22 = 1 THEN datetime('now') ELSE NULL END)
+            CASE WHEN $22 = 1 THEN datetime('now') ELSE NULL END, $23, $24)
     ON CONFLICT(bssid) DO UPDATE SET
       last_seen = datetime('now'),
       ssid = CASE WHEN excluded.ssid IS NOT NULL THEN excluded.ssid ELSE access_points.ssid END,
@@ -194,6 +194,10 @@ export async function logAccessPoint(
                         THEN excluded.encryption ELSE access_points.encryption END,
       cipher = CASE WHEN excluded.cipher IS NOT NULL THEN excluded.cipher ELSE access_points.cipher END,
       auth_type = CASE WHEN excluded.auth_type IS NOT NULL THEN excluded.auth_type ELSE access_points.auth_type END,
+      -- The OWE transition pairing (migration 025), as auth_type.
+      owe_transition_bssid = COALESCE(excluded.owe_transition_bssid, access_points.owe_transition_bssid),
+      owe_transition_ssid = CASE WHEN excluded.owe_transition_bssid IS NOT NULL
+                                 THEN excluded.owe_transition_ssid ELSE access_points.owe_transition_ssid END,
       is_vulnerable = MAX(access_points.is_vulnerable, excluded.is_vulnerable),
       is_evil_twin = MAX(access_points.is_evil_twin, excluded.is_evil_twin),
       -- WPS is a measurement only when the engine parsed the beacon's elements
@@ -253,6 +257,7 @@ export async function logAccessPoint(
     typeof ap.connected_stations === 'number' ? ap.connected_stations : null,
     typeof ap.channel_utilization_pct === 'number' ? ap.channel_utilization_pct : null,
     ap.wps_measured === true ? 1 : 0,
+    ap.owe_transition_bssid || null, ap.owe_transition_ssid || null,
   ]);
 
   // 1b. What *this* mission saw of the access point (migration 022).
@@ -266,9 +271,10 @@ export async function logAccessPoint(
     INSERT INTO mission_access_points (
       mission_id, bssid, ssid, encryption, cipher, auth_type, is_vulnerable,
       is_evil_twin, rogue_verdict, rogue_score, rogue_indicators, radio_type,
-      connected_stations, channel_utilization_pct, is_simulated, first_seen, last_seen
+      connected_stations, channel_utilization_pct, is_simulated, first_seen, last_seen,
+      owe_transition_bssid, owe_transition_ssid
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, datetime('now'), datetime('now'))
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, datetime('now'), datetime('now'), $16, $17)
     ON CONFLICT(mission_id, bssid) DO UPDATE SET
       last_seen = datetime('now'),
       ssid = COALESCE(excluded.ssid, mission_access_points.ssid),
@@ -276,6 +282,9 @@ export async function logAccessPoint(
                         THEN excluded.encryption ELSE mission_access_points.encryption END,
       cipher = COALESCE(excluded.cipher, mission_access_points.cipher),
       auth_type = COALESCE(excluded.auth_type, mission_access_points.auth_type),
+      owe_transition_bssid = COALESCE(excluded.owe_transition_bssid, mission_access_points.owe_transition_bssid),
+      owe_transition_ssid = CASE WHEN excluded.owe_transition_bssid IS NOT NULL
+                                 THEN excluded.owe_transition_ssid ELSE mission_access_points.owe_transition_ssid END,
       is_vulnerable = MAX(mission_access_points.is_vulnerable, excluded.is_vulnerable),
       is_evil_twin = MAX(mission_access_points.is_evil_twin, excluded.is_evil_twin),
       rogue_verdict = CASE WHEN excluded.rogue_score >= mission_access_points.rogue_score
@@ -296,6 +305,7 @@ export async function logAccessPoint(
     typeof ap.connected_stations === 'number' ? ap.connected_stations : null,
     typeof ap.channel_utilization_pct === 'number' ? ap.channel_utilization_pct : null,
     simulated,
+    ap.owe_transition_bssid || null, ap.owe_transition_ssid || null,
   ]);
 
   // 2. Add a scan log entry linked to the mission.
@@ -437,6 +447,8 @@ export async function getMissions(): Promise<Mission[]> {
            -- (72, HIGH) in the report.
            COALESCE(p.cipher, a.cipher)               AS cipher,
            COALESCE(p.auth_type, a.auth_type)         AS auth_type,
+           -- Rule set 10: an open network paired with an OWE one is MEDIUM.
+           CASE WHEN p.bssid IS NOT NULL THEN p.owe_transition_bssid ELSE a.owe_transition_bssid END AS owe_transition_bssid,
            a.vendor, a.channel, a.band,
            a.wps_enabled, a.wps_locked, a.wps_version, a.wps_scanned_at,
            COALESCE(p.is_evil_twin, a.is_evil_twin)   AS is_evil_twin,
@@ -532,6 +544,8 @@ export async function getMissionData(missionId: string, locationMethod: 'bayesia
            COALESCE(p.encryption, a.encryption)       AS encryption,
            COALESCE(p.cipher, a.cipher)               AS cipher,
            COALESCE(p.auth_type, a.auth_type)         AS auth_type,
+           CASE WHEN p.bssid IS NOT NULL THEN p.owe_transition_bssid ELSE a.owe_transition_bssid END AS owe_transition_bssid,
+           CASE WHEN p.bssid IS NOT NULL THEN p.owe_transition_ssid ELSE a.owe_transition_ssid END   AS owe_transition_ssid,
            COALESCE(p.is_vulnerable, a.is_vulnerable) AS is_vulnerable,
            COALESCE(p.is_evil_twin, a.is_evil_twin)   AS is_evil_twin,
            CASE WHEN p.bssid IS NOT NULL THEN p.rogue_verdict ELSE a.rogue_verdict END       AS rogue_verdict,

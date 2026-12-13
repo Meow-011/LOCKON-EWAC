@@ -221,6 +221,10 @@ function mergeEngineFields(existing: any, ap: any): Record<string, unknown> {
     encryption: ap.encryption || existing.encryption,
     cipher: freshest(ap.cipher, existing.cipher),
     auth_type: freshest(ap.auth_type, existing.auth_type),
+    // The OWE transition pair (rule set 10), as the database keeps it: the
+    // freshest pairing, its SSID moving with it.
+    owe_transition_bssid: freshest(ap.owe_transition_bssid, existing.owe_transition_bssid),
+    owe_transition_ssid: ap.owe_transition_bssid ? ap.owe_transition_ssid : existing.owe_transition_ssid,
     radio_type: freshest(ap.radio_type, existing.radio_type),
     band: freshest(ap.band, existing.band),
     frequency: freshest(ap.frequency, existing.frequency),

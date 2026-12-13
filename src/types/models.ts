@@ -35,6 +35,16 @@ export interface AccessPoint {
    */
   cipher?: string;
   auth_type?: string;
+  /**
+   * The other half of an Enhanced Open transition pair, from the Wi-Fi
+   * Alliance's OWE Transition Mode element in the beacon: on the open half, the
+   * OWE network's BSSID and (usually hidden) SSID; on the OWE half, the open
+   * network's. An open network carrying it is rated OWE_TRANSITION_OPEN (rule
+   * set 10). Absent when the element was not read (netsh or PyWiFi fallback,
+   * or an archive written before it was).
+   */
+  owe_transition_bssid?: string;
+  owe_transition_ssid?: string;
   is_vulnerable: boolean;
   /**
    * Set from the engine's rogue-AP scoring, which only raises it at LIKELY or

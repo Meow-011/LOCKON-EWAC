@@ -211,8 +211,26 @@ export const METHODOLOGY_ID = 'lockon-risk';
  *     The fingerprint is still `AP|<bssid>|wps`, so a retest matches a finding
  *     recorded under an earlier version and reports its severity change rather
  *     than a new finding.
+ * 10. The open half of an Enhanced Open transition pair is its own rule,
+ *     `OWE_TRANSITION_OPEN` (60, MEDIUM, CONFIRMED from the beacon). Transition
+ *     mode runs an open BSS beside an OWE one under one name, and each beacon
+ *     carries the Wi-Fi Alliance's OWE Transition Mode element naming the other;
+ *     the engine reads it into `owe_transition_bssid`. A client that can do OWE
+ *     is moved to the encrypted half, so the open half carries only the clients
+ *     that cannot -- whose traffic is readable, which is why it is not zero --
+ *     but it was scored 95, CRITICAL, as though nobody on the network could have
+ *     been encrypted. On a real drive every one of the 12 OWE BSSIDs sat on an
+ *     access point that also had a hidden open BSSID, and all 22 hidden open
+ *     ones were scored CRITICAL; that archive predates the element being read.
+ *
+ *     The open half is recognised from its own element or from the OWE half's
+ *     element naming it (`pairOweTransitions`). An archive written before the
+ *     element was read carries neither and is scored OPEN, as before. The
+ *     fingerprint keeps the OPEN key (`AP|<bssid>|encryption|OPEN`), so a
+ *     retest matches the finding recorded under an earlier version and reports
+ *     its severity change rather than a new finding.
  */
-export const METHODOLOGY_VERSION = 9;
+export const METHODOLOGY_VERSION = 10;
 
 /** Score -> level. Printed in the report so a severity label can be checked. */
 export const SEVERITY_BANDS: { min: number; level: Severity }[] = [
@@ -341,6 +359,21 @@ export const ENCRYPTION_RULES: Record<string, { score: number; title: string; ra
     rationale: 'Traffic is encrypted per client, so it cannot be read passively, but the network asks for no credential: anyone in radio range can join it.',
     remediation: 'Treat it as a guest network: isolate it from internal networks and enable client isolation.',
   },
+  /*
+    Between OWE (30) and OPEN (95). A client that supports Enhanced Open is
+    moved to the encrypted half, so most traffic on a modern estate is
+    encrypted; a client that does not -- older phones and laptops, most IoT --
+    joins this half and is sent in cleartext. That is a weaker path kept open
+    beside a sound one, the shape of WPA2TKIP (55), and worse than it, since the
+    weak path here has no encryption at all; but not the network-wide exposure
+    WPA1 (72) or OPEN (95) is.
+  */
+  OWE_TRANSITION_OPEN: {
+    score: 60,
+    title: 'Open half of an Enhanced Open (OWE) transition pair',
+    rationale: 'The beacon pairs this open network with an Enhanced Open (OWE) one under transition mode, so a client that supports OWE is moved to the encrypted network. A client that does not support it joins this open half, where its traffic is readable by anyone in radio range and no credential is asked.',
+    remediation: 'Switch to OWE only once the clients that use the network support it. Until then treat it as a guest network: isolate it from internal networks and enable client isolation.',
+  },
 };
 
 /**
@@ -379,8 +412,8 @@ export function unrecognisedEncryptionRationale(mode: unknown): string {
 export const ENCRYPTION_RULE_SELECTION: {
   when: string;
   check: string;
-  reads: readonly ('family' | 'key management' | 'cipher')[];
-  example: { encryption: string; auth_type?: string; cipher?: string };
+  reads: readonly ('family' | 'key management' | 'cipher' | 'OWE pair')[];
+  example: { encryption: string; auth_type?: string; cipher?: string; owe_transition_bssid?: string };
   rule: string;
 }[] = [
   {
@@ -412,6 +445,13 @@ export const ENCRYPTION_RULE_SELECTION: {
     rule: 'WPA3TRANSITION',
   },
   {
+    when: 'An open network that the OWE Transition Mode element pairs with an OWE network, from its own beacon or from the OWE network\'s naming it, is the open half of a transition pair.',
+    check: 'Open, and paired with an OWE network',
+    reads: ['family', 'OWE pair'],
+    example: { encryption: 'OPEN', auth_type: 'Open', cipher: 'None', owe_transition_bssid: '00:11:22:33:44:56' },
+    rule: 'OWE_TRANSITION_OPEN',
+  },
+  {
     when: 'Otherwise the family alone decides, upper-cased with dashes, underscores and spaces removed, whatever the key management: a WPA2-Enterprise network is scored by the WPA2 rule. An archive without key management or cipher is always scored this way.',
     check: 'Otherwise: the family name alone',
     reads: ['family'],
@@ -429,8 +469,14 @@ const hasCipher = (cipher: string, name: string) =>
  *
  * Without `auth_type` and `cipher` (an older archive, a fallback scan) the
  * family alone decides, exactly as before version 8.
+ *
+ * `oweTransitionBssid` is the OWE network an open one is paired with in
+ * Enhanced Open transition mode (`owe_transition_bssid`, see
+ * `pairOweTransitions`); it decides only for an open network.
  */
-export function encryptionRuleKey(encryption?: string | null, authType?: string | null, cipher?: string | null): string {
+export function encryptionRuleKey(
+  encryption?: string | null, authType?: string | null, cipher?: string | null, oweTransitionBssid?: string | null,
+): string {
   const enc = normEnc(encryption ?? undefined);
   const auth = (authType ?? '').toUpperCase();
   const ciphers = (cipher ?? '').toUpperCase();
@@ -446,11 +492,50 @@ export function encryptionRuleKey(encryption?: string | null, authType?: string 
     if (tkip || auth.startsWith('WPA/WPA2')) return 'WPA2TKIP';
     if (wpa3 && auth.includes('TRANSITION')) return 'WPA3TRANSITION';
   }
+  if (enc === 'OPEN' && typeof oweTransitionBssid === 'string' && oweTransitionBssid.trim()) return 'OWE_TRANSITION_OPEN';
   return enc;
 }
 
 function normEnc(value?: string): string {
   return (value || '').toUpperCase().replace(/[-_\s]/g, '');
+}
+
+/**
+ * Rules whose finding keeps an earlier rule's fingerprint key, because it is
+ * the same issue re-rated: an open half of an OWE transition pair was scored
+ * as OPEN before rule set 10, and a retest has to match that finding.
+ */
+const FINGERPRINT_KEY: Record<string, string> = { OWE_TRANSITION_OPEN: 'OPEN' };
+
+/**
+ * The access points with each open half of an OWE transition pair marked.
+ *
+ * Both halves of a pair carry the OWE Transition Mode element naming the other,
+ * and the engine stores it as `owe_transition_bssid`. Normally the open half
+ * names its OWE twin itself; where only the OWE half's element was read, the
+ * open half it names gets `owe_transition_bssid` from it here, so either
+ * direction reaches `encryptionRuleKey`. Only an open record lacking the field
+ * is changed, and only as a copy; with nothing to pair, the same array comes back.
+ */
+export function pairOweTransitions<T>(aps: readonly T[]): T[] {
+  const named = new Map<string, string>();
+  for (const ap of aps as any[]) {
+    const target = typeof ap?.owe_transition_bssid === 'string' ? ap.owe_transition_bssid.trim().toUpperCase() : '';
+    if (target && encryptionRuleKey(ap?.encryption, ap?.auth_type) === 'OWE' && typeof ap?.bssid === 'string') {
+      named.set(target, ap.bssid);
+    }
+  }
+  if (!named.size) return aps as T[];
+  let changed = false;
+  const out = (aps as any[]).map(ap => {
+    const owe = typeof ap?.bssid === 'string' ? named.get(ap.bssid.trim().toUpperCase()) : undefined;
+    if (!owe || normEnc(ap?.encryption) !== 'OPEN' || (typeof ap?.owe_transition_bssid === 'string' && ap.owe_transition_bssid.trim())) {
+      return ap;
+    }
+    changed = true;
+    return { ...ap, owe_transition_bssid: owe };
+  });
+  return changed ? out : aps as T[];
 }
 
 /**
@@ -474,8 +559,10 @@ function normEnc(value?: string): string {
  * reported nothing and a network that is genuinely fine are different findings,
  * and green is a claim.
  */
-export function severityForEncryption(value?: string | null, authType?: string | null, cipher?: string | null): Severity | null {
-  const enc = encryptionRuleKey(value, authType, cipher);
+export function severityForEncryption(
+  value?: string | null, authType?: string | null, cipher?: string | null, oweTransitionBssid?: string | null,
+): Severity | null {
+  const enc = encryptionRuleKey(value, authType, cipher, oweTransitionBssid);
   if (!enc || enc === 'UNKNOWN') return null;
   const rule = ENCRYPTION_RULES[enc];
   if (rule) return scoreToSeverity(rule.score);
@@ -493,6 +580,12 @@ export interface ApInput {
   auth_type?: string;
   /** Pairwise ciphers, strongest first, e.g. "CCMP+TKIP". */
   cipher?: string;
+  /**
+   * The OWE network an open one is paired with in Enhanced Open transition
+   * mode, from the OWE Transition Mode element (rule set 10). See
+   * `pairOweTransitions`.
+   */
+  owe_transition_bssid?: string;
   vendor?: string;
   channel?: number;
   band?: string;
@@ -640,7 +733,7 @@ export function assessAccessPoint(ap: ApInput): Finding[] {
   const network = typeof ap.ssid === 'string' && ap.ssid.trim() ? ap.ssid.trim() : undefined;
 
   // 1. Encryption
-  const enc = encryptionRuleKey(ap.encryption, ap.auth_type, ap.cipher);
+  const enc = encryptionRuleKey(ap.encryption, ap.auth_type, ap.cipher, ap.owe_transition_bssid);
   const rule = ENCRYPTION_RULES[enc];
   if (rule) {
     if (rule.score >= ENCRYPTION_FINDING_MIN_SCORE) {
@@ -648,13 +741,15 @@ export function assessAccessPoint(ap: ApInput): Finding[] {
         Station counts are appended only where the risk *is* traffic exposure.
 
         For OPEN and WEP the traffic is readable, so who is on the network
-        changes how urgent the finding is. For WPA/WPA2 the finding is about key
+        changes how urgent the finding is. So it is for the open half of an OWE
+        transition pair: the stations its BSS Load counts are the ones on the
+        unencrypted half. For WPA/WPA2 the finding is about key
         strength and offline attack on a captured handshake; a client count does
         not change what to do about it, and printing "no device was associated"
         under every WPA2 row would be noise in a document that has to stay
         readable.
       */
-      const exposesTraffic = enc === 'OPEN' || enc === 'WEP';
+      const exposesTraffic = enc === 'OPEN' || enc === 'WEP' || enc === 'OWE_TRANSITION_OPEN';
       findings.push({
         subject_type: 'AP', subject_id: ap.bssid,
         category: 'encryption',
@@ -666,7 +761,7 @@ export function assessAccessPoint(ap: ApInput): Finding[] {
           + (exposesTraffic ? exposureEvidence(ap.connected_stations) : ''),
         methodology: methodologyTag('encryption'),
         remediation: rule.remediation,
-        fingerprint: fingerprint('AP', ap.bssid, 'encryption', enc),
+        fingerprint: fingerprint('AP', ap.bssid, 'encryption', FINGERPRINT_KEY[enc] ?? enc),
         is_simulated: simulated,
       });
     }

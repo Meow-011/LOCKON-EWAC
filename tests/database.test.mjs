@@ -160,11 +160,11 @@ test('every migration in the repository applies to a fresh database', async () =
   // already shipped is fatal at startup. This at least proves they all still
   // apply, and that a new one has not been written against a schema that does
   // not exist.
-  // 24 since `024_recording_record.sql`. This number is deliberately
+  // 25 since `025_owe_transition_pair.sql` (24 since `024_recording_record.sql`). This number is deliberately
   // hard-coded: sqlx checksums each migration over its whole file text, so a *new*
   // file is safe and an edit to a shipped one is fatal at startup — bumping this is
   // the moment to confirm which of the two happened.
-  assert.equal(migrationFiles().length, 24);
+  assert.equal(migrationFiles().length, 25);
   const tables = await raw().select(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
   );
@@ -820,6 +820,22 @@ test('a later reading within a mission corrects an earlier one', async () => {
   assert.equal(row.cipher, 'CCMP');
   const [shared] = await raw().select('SELECT encryption, cipher FROM access_points');
   assert.equal(shared.encryption, 'WPA3', 'the shared row takes the freshest reading too');
+});
+
+test('the OWE transition pairing is stored with the open half, and the replay and the tile rate it (migration 025)', async () => {
+  const m = await createMission('M');
+  const pair = { owe_transition_bssid: 'AA:BB:CC:DD:EE:02', owe_transition_ssid: 'owe-hidden' };
+  await logAccessPoint(m, ap({ encryption: 'OPEN', auth_type: 'Open', cipher: 'None', ...pair }), 13.7, 100.5);
+  // A later sighting that read no element (the netsh fallback) does not erase it.
+  await logAccessPoint(m, ap({ encryption: 'OPEN', auth_type: 'Open', cipher: 'None' }), 13.7, 100.5);
+  const [row] = (await getMissionData(m)).aps;
+  assert.equal(row.owe_transition_bssid, pair.owe_transition_bssid);
+  assert.equal(row.owe_transition_ssid, pair.owe_transition_ssid);
+  assert.equal(isHighRiskAp(row), false, 'the open half of an OWE pair is MEDIUM, not CRITICAL');
+  const [mission] = await getMissions();
+  assert.equal(mission.high_risk_aps, 0, 'the tile reads the pairing too');
+  const [shared] = await raw().select('SELECT owe_transition_bssid FROM access_points');
+  assert.equal(shared.owe_transition_bssid, pair.owe_transition_bssid);
 });
 
 // ── Coverage ────────────────────────────────────────────────────────────────

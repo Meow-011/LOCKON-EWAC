@@ -309,6 +309,121 @@ def bss_load(blob: bytes):
     return None, None
 
 
+#: The Wi-Fi Alliance's OUI, and the type of its OWE Transition Mode element.
+_WFA_OUI = b"\x50\x6f\x9a"
+_OWE_TRANSITION_PREFIX = _WFA_OUI + b"\x1c"
+
+
+def owe_transition_from_ies(blob: bytes):
+    """(bssid, ssid) of the BSS this one is paired with in OWE transition mode, or None.
+
+    Enhanced Open's transition mode runs two BSSs under one name: an open one,
+    for clients that cannot do OWE, and an OWE one, usually hidden. Each carries
+    the Wi-Fi Alliance's OWE Transition Mode element (vendor-specific, OUI
+    50-6F-9A, type 0x1C) naming the other: its BSSID (6 octets), an SSID length
+    and the SSID, then optionally a band and a channel. Without reading it, the
+    open half was scored as a plain open network, as though no client on it
+    could have been encrypted.
+
+    None when the element is absent or does not parse: a length past the end,
+    an SSID longer than 32 octets, or a BSSID that cannot be one (all zeros, or
+    a group address). A malformed element names nothing.
+    """
+    for eid, body in iter_ies(blob or b""):
+        if eid != IE_VENDOR or body[:4] != _OWE_TRANSITION_PREFIX:
+            continue
+        rest = body[4:]
+        if len(rest) < 7:
+            return None
+        mac, length = rest[:6], rest[6]
+        if length > 32 or len(rest) < 7 + length:
+            return None
+        if mac == b"\x00" * 6 or mac[0] & 0x01:
+            return None
+        ssid = rest[7:7 + length].split(b"\x00", 1)[0].decode("utf-8", errors="replace")
+        return normalize_bssid(mac.hex()), ssid
+    return None
+
+
+def pair_owe_transition(rows: dict) -> dict:
+    """Give an open row the OWE BSS that names it, when it did not say so itself.
+
+    Both halves of a transition pair carry the element, so normally each row
+    already names the other. Where only the OWE half's element was read, the
+    open half it names is marked from it, in place: the rating of an open
+    network that has an OWE twin is decided by this field (`riskEngine`'s
+    OWE_TRANSITION_OPEN), and it has to be on the open row to be stored with it.
+    """
+    for bssid, row in rows.items():
+        target = row.get("owe_transition_bssid")
+        if row.get("auth_type") != "OWE" or not target or target == bssid:
+            continue
+        other = rows.get(target)
+        if other and other.get("encryption") == "OPEN" and not other.get("owe_transition_bssid"):
+            other["owe_transition_bssid"] = bssid
+            other["owe_transition_ssid"] = row.get("ssid", "").split("\x00", 1)[0] or None
+    return rows
+
+
+#: TSF values past this are not an uptime: five years, in microseconds.
+_TSF_SANE_MAX_US = 5 * 365 * 24 * 3600 * 1_000_000
+
+
+def tsf_uptime_s(tsf_us: int):
+    """How long the access point's radio has been running, in seconds, or None.
+
+    The beacon's Timestamp is the BSS's TSF timer, which starts at zero when the
+    radio comes up and counts microseconds. A clone brought up for an attack has
+    been running for minutes; the network it copies, usually for days. Zero is
+    what a driver reports when it has no value, and anything past five years is
+    not an uptime anyone's access point has, so both are None.
+    """
+    if not isinstance(tsf_us, int) or tsf_us <= 0 or tsf_us > _TSF_SANE_MAX_US:
+        return None
+    return tsf_us / 1e6
+
+
+#: Elements whose presence is a setting of the network or the access point's
+#: software, the same on every band it serves: 802.11r's Mobility Domain (54),
+#: 802.11k's RM Enabled Capabilities (70), 802.11u's Interworking (107) and
+#: Roaming Consortium (111), and Extended Capabilities (127). Rates, DS
+#: parameters, ERP, power constraint, TPC, country, HT/VHT/HE/EHT and the other
+#: extension elements are left out: a 2.4 GHz and a 5 GHz radio of one access
+#: point differ in them by design. RSN is left out because its differences are
+#: what the security indicators already judge, and TIM because a probe response
+#: has none.
+_BAND_NEUTRAL_IDS = (54, 70, 107, 111, 127)
+
+#: Vendor elements left out of the fingerprint: WPA (security, judged
+#: elsewhere), WPS (switched on per radio, and its state changes), Wi-Fi
+#: Direct and Display (the device's, not the network's) and OWE Transition
+#: (only the open half of a pair has the open half's view of it).
+_FINGERPRINT_SKIP_VENDOR = {
+    _WPA_OUI + b"\x01", _WPS_PREFIX,
+    _WFA_OUI + b"\x09", _WFA_OUI + b"\x0a", _OWE_TRANSITION_PREFIX,
+}
+
+
+def ie_fingerprint(blob: bytes):
+    """The band-neutral elements a beacon carries, as a sorted tuple, or None.
+
+    Tokens are `"id:<n>"` for the elements in `_BAND_NEUTRAL_IDS` and
+    `"vendor:<OUI>-<type>"` for each vendor-specific element not in
+    `_FINGERPRINT_SKIP_VENDOR`. Presence only, never content: Extended
+    Capabilities, for one, carries a 2.4 GHz-only bit. None when nothing was
+    read, which is not the same as a beacon with none of these.
+    """
+    if not blob:
+        return None
+    tokens = set()
+    for eid, body in iter_ies(blob):
+        if eid in _BAND_NEUTRAL_IDS:
+            tokens.add(f"id:{eid}")
+        elif eid == IE_VENDOR and len(body) >= 4 and body[:4] not in _FINGERPRINT_SKIP_VENDOR:
+            tokens.add(f"vendor:{body[:3].hex().upper()}-{body[3]:02X}")
+    return tuple(sorted(tokens))
+
+
 def band_of(freq_khz: int):
     mhz = (freq_khz or 0) / 1000
     if not mhz:
@@ -321,20 +436,30 @@ def band_of(freq_khz: int):
 
 
 def row_from_bss(bssid_bytes: bytes, ssid_bytes: bytes, phy: int, freq_khz: int,
-                 capability: int, ies: bytes, host_timestamp: int = 0, rssi=None) -> dict:
+                 capability: int, ies: bytes, host_timestamp: int = 0, rssi=None,
+                 tsf: int = 0) -> dict:
     """One `scan_networks()` row from the fields of a WLAN_BSS_ENTRY.
 
     `heard_at` is when this host last received the access point's beacon or
     probe response, in Unix seconds. The OS keeps an entry between scans and
     hands it back unchanged -- same RSSI, older every time -- so without this a
     reading heard several seconds ago was stamped with where the car is now.
+
+    `tsf` is the beacon's Timestamp field. It and the element fingerprint are
+    for the rogue-AP scorer only (`_tsf_uptime_s`, `_ie_fingerprint`): the
+    survey keeps underscored fields out of what it publishes and stores.
     """
     auth, cipher = security_from_ies(ies, capability)
     family = security_family(auth, cipher) if auth else None
     stations, util = bss_load(ies)
     wps = wps_from_ies(ies) or {}
+    owe_pair = owe_transition_from_ies(ies)
     return {
         **wps,
+        "owe_transition_bssid": owe_pair[0] if owe_pair else None,
+        "owe_transition_ssid": (owe_pair[1] or None) if owe_pair else None,
+        "_tsf_uptime_s": tsf_uptime_s(tsf),
+        "_ie_fingerprint": ie_fingerprint(ies),
         "ssid": ssid_bytes.decode("utf-8", errors="replace"),
         "auth_type": auth,
         "cipher": cipher,
@@ -486,7 +611,7 @@ def scan_networks(guid=None) -> dict:
                     raise AdapterMissing(selected)
             else:
                 chosen = guids
-            networks = merge_newest(_bss_rows(dll, handle, g) for g in chosen)
+            networks = pair_owe_transition(merge_newest(_bss_rows(dll, handle, g) for g in chosen))
         finally:
             dll.WlanFreeMemory(iface_list)
     finally:
@@ -602,7 +727,7 @@ def _bss_rows(dll, handle, guid) -> dict:
             ies = ctypes.string_at(addr + e.ulIeOffset, e.ulIeSize) if e.ulIeSize else b""
             row = row_from_bss(bytes(e.dot11Bssid), ssid, e.dot11BssPhyType,
                                e.ulChCenterFrequency, e.usCapabilityInformation, ies,
-                               e.ullHostTimestamp, e.lRssi)
+                               e.ullHostTimestamp, e.lRssi, e.ullTimestamp)
             # A BSSID can be listed twice (once per PHY type). The entry heard
             # last describes it; the list's order does not.
             prev = rows.get(bssid)

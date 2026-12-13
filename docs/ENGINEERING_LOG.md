@@ -2344,6 +2344,115 @@ for time on a large survey (`resolveDevices` yields every 30 ms); and a real
 stop beside a known transmitter, to check the parked radius covers it without
 being several times too large.
 
+### Twins that copy the name but not the keys, and the open half of OWE
+
+A review of the rogue-AP scorer and the encryption rules against the last
+field drive (510 access points) found the scorer blind in three places and one
+rule scoring a network as worse than it is.
+
+**A shared-password copy of an Enterprise network scored nothing.** The scorer
+compared security families, and WPA2-Enterprise and WPA2-Personal are both
+"WPA2"; `auth_type` was never read. A PSK twin of an 802.1X network is the
+classic setup for collecting passwords: clients configured for the Enterprise
+network will not join it on their own, but a person offered "enter the
+password" types their account password, and the handshake is cracked offline.
+`key_management_mismatch` (45) marks an AP asking for a shared password (PSK,
+SAE or transition) for a name another AP serves with 802.1X. Only the password
+side is marked; an Enterprise copy of a PSK network collects nothing. It is an
+encryption indicator, so it is not held at SUSPECTED: an extender or a mesh
+node repeats the network's own security, and a pre-shared key is not a way of
+extending an Enterprise network, whose clients hold no key for it. 45 is
+`LIKELY_AT`, so the copy is LIKELY alone, and CONFIRMED beside a vendor
+mismatch, as an open copy is. SAE beside PSK is not compared: it is how WPA3 is
+rolled out, as transition mode in one BSS or as SAE-only on 6 GHz (which
+requires it) beside PSK on 2.4/5 GHz. A PSK copy of a WPA3-Personal network is
+therefore not caught by it, and the limitation says so.
+
+**Two beacon fields were read and thrown away.** `WLAN_BSS_ENTRY` carries the
+beacon's Timestamp (the TSF timer, which starts at zero when the radio comes
+up) and the information elements; neither reached the scorer. Both now do, as
+`_tsf_uptime_s` and `_ie_fingerprint`, underscored so the survey keeps them out
+of what it publishes and stores: the indicator's detail states the evidence.
+
+- `fresh_boot` (15): a radio up for under an hour while every other AP for the
+  name whose uptime is known has been up a day or more. A clone brought up for
+  an attack has run for minutes, the estate for days; an estate rebooted after
+  a power cut is young throughout and nothing fires. A TSF of zero (a driver
+  with no value) or past five years is not an uptime.
+- `element_fingerprint_mismatch` (15): one vendor's AP for the name whose
+  beacon carries two or more different band-neutral elements from most of the
+  same vendor's other APs. Only elements whose presence is a setting of the
+  network or the AP's software count: 802.11r Mobility Domain, 802.11k RM
+  capabilities, Interworking, Roaming Consortium, Extended Capabilities, and
+  vendor elements other than WPA, WPS, Wi-Fi Direct/Display and OWE Transition.
+  Rates, DS, ERP, power constraint, TPC, country, HT/VHT/HE/EHT and the other
+  extension elements differ between a 2.4 and a 5 GHz radio of one AP by design
+  and are left out; presence only, since Extended Capabilities carries a
+  2.4 GHz-only bit. One difference can be per radio (11r on one band, a second
+  chipset's element), so it takes two. Within one vendor only: across vendors
+  the elements differ anyway, and that is `vendor_mismatch`. With two members
+  that differ neither is the majority, and both are marked.
+
+Neither can tell a clone from an AP just restarted or another model, so neither
+is an encryption indicator and each alone is under SUSPECTED (25); together, or
+beside `oui_randomized` or a vendor mismatch, they reach SUSPECTED and stop
+there. Rogue methodology version 5; `describe_methodology()` publishes the new
+weights, the cap, both thresholds and four new limitations, and the CRITERIA
+panel prints them with a description of each new indicator.
+
+On the real data, replayed through both versions in 30 s windows, six recent
+missions (3,365 access points, the 510-AP drive among them) score identically:
+every AP CLEAR under v4 and v5, the same `oui_randomized` and `signal_outlier`
+marks, and `key_management_mismatch` never fires. No SSID in any of them has
+an Enterprise AP beside a Personal one, even across a whole mission. The TSF
+and the elements were never stored, so how often `fresh_boot` and
+`element_fingerprint_mismatch` fire on real estates cannot be measured from
+any archive; they are untested in the field.
+
+**The open half of Enhanced Open was scored as a plain open network.** OWE
+transition mode runs an open BSS and an OWE BSS under one name, and each beacon
+carries the Wi-Fi Alliance's OWE Transition Mode element (vendor-specific, OUI
+50-6F-9A, type 0x1C) naming the other's BSSID and SSID. Nothing read it, so the
+open half was OPEN: 95, CRITICAL, as though no client on it could be
+encrypted. On the drive every one of the 12 OWE BSSIDs sat on an access point
+that also had a hidden open BSSID, and all 22 hidden open BSSIDs were CRITICAL.
+
+`wlan_api.owe_transition_from_ies` parses the element; a short, overlong or
+truncated one, or an all-zero or group BSSID, names nothing. Each row carries
+`owe_transition_bssid` and `owe_transition_ssid`, and an open row that only the
+OWE row's element names is paired from it within the scan. Migration 025 stores
+both beside `auth_type` on the shared and the per-mission row, freshest
+non-null winning. Rule set 10 adds `OWE_TRANSITION_OPEN` (60, MEDIUM,
+CONFIRMED): a client that supports OWE is moved to the encrypted half, so the
+open half carries only the clients that cannot, and their traffic is readable.
+That is a weaker path kept open beside a sound one, the shape of `WPA2TKIP`
+(55) and worse than it, because this path has no encryption; but not the
+network-wide exposure of WPA1 (72) or OPEN (95). The station count is stated,
+because the open half's clients are the unencrypted ones. The open half is
+recognised from its own element or from the OWE half's naming it
+(`pairOweTransitions`, applied to every report's access points). The finding
+keeps the OPEN fingerprint, so a retest against an earlier baseline reports a
+severity change, not a new issue. The selection step sits before "the family
+name alone", reads the family and the OWE pair, and the CRITERIA flowchart,
+ruler and badges show it. `METHODOLOGY_VERSION` 9 to 10.
+
+The drive's archive predates the element being read, so none of its rows
+change: they carry no pairing and are scored OPEN as before. Estimated by
+device only (not implemented in the rating, which reads the element and
+nothing else): 15 of the 22 hidden open BSSIDs share an access point and a band
+with an OWE BSSID, 11 of them one or two apart in the last octet. A re-survey
+should rate those 15 (perhaps all 22, if the other OWE halves were not heard)
+as `OWE_TRANSITION_OPEN`.
+
+What needs a field test: an AP planted with a PSK copy of an Enterprise SSID
+(LIKELY expected, and nothing on the Enterprise APs); an AP restarted mid survey
+beside an estate up for days (`fresh_boot` expected, CLEAR alone); a laptop
+hotspot broadcasting a same-vendor SSID, to see the element fingerprint differ;
+how often both new indicators fire on a drive through ordinary estates, and on
+mesh nodes that restart independently; and a re-survey of the drive's OWE
+estate, to confirm both halves carry the element and the open half becomes
+MEDIUM.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

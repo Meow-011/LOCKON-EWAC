@@ -425,8 +425,8 @@ export function ScanFeed() {
                       <td className="py-2 px-3">
                         <div className="flex items-center gap-1.5">
                           <span
-                            title={encryptionBadgeTitle(ap.encryption, ap.auth_type, ap.cipher)}
-                            className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${encryptionBadgeClasses(ap.encryption, ap.auth_type, ap.cipher)}`}
+                            title={encryptionBadgeTitle(ap.encryption, ap.auth_type, ap.cipher, ap.owe_transition_bssid)}
+                            className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${encryptionBadgeClasses(ap.encryption, ap.auth_type, ap.cipher, ap.owe_transition_bssid)}`}
                           >
                             {ap.encryption}
                           </span>
@@ -589,8 +589,8 @@ export function ScanFeed() {
                 <div className="flex items-center gap-1.5">
                   {/* Encryption Badge */}
                   <span
-                    title={encryptionBadgeTitle(entry.ap.encryption, entry.ap.auth_type, entry.ap.cipher)}
-                    className={`text-[10px] sm:text-xs font-mono px-2 py-0.5 rounded ${encryptionBadgeClasses(entry.ap.encryption, entry.ap.auth_type, entry.ap.cipher)}`}
+                    title={encryptionBadgeTitle(entry.ap.encryption, entry.ap.auth_type, entry.ap.cipher, entry.ap.owe_transition_bssid)}
+                    className={`text-[10px] sm:text-xs font-mono px-2 py-0.5 rounded ${encryptionBadgeClasses(entry.ap.encryption, entry.ap.auth_type, entry.ap.cipher, entry.ap.owe_transition_bssid)}`}
                   >
                     {entry.ap.encryption}
                   </span>
