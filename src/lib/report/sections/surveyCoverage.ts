@@ -197,8 +197,8 @@ export function renderSurveyCoverage(
           ascii(
             `The figure of the survey could not be rendered when this document was generated `
             + `(${surveyMap.reason ?? 'no reason was reported'}). Nothing else in this document `
-            + 'depends on it: every position it would have shown is listed in POSITION QUALITY '
-            + 'and the telemetry tables, and is carried by the KML and GeoJSON exports. '
+            + 'depends on it: every position it would have shown, with its radius, is in the CSV '
+            + 'export and is carried by the KML and GeoJSON exports. '
             + 'Exporting again on a machine with working graphics produces it.'
           ),
           [254, 252, 232], [234, 179, 8], [161, 98, 7]
@@ -372,7 +372,7 @@ export function renderSurveyCoverage(
             + `and the radius is the part to read. An area with no marks was not necessarily `
             + `empty - it may simply not have been ${surveyMap.hasRoute ? 'driven' : 'within range of the receiver'}.`
             + (surveyMap.ringsOmitted > 0
-              ? ` ${surveyMap.ringsOmitted} radius ring(s) are wider than 120 m and are not drawn: at this scale each would span more of the frame than the survey does and hide the map. Those positions are still plotted, and every radius - drawn or not - is listed in POSITION QUALITY.`
+              ? ` ${surveyMap.ringsOmitted} radius ring(s) are wider than 120 m and are not drawn: at this scale each would span more of the frame than the survey does and hide the map. Those positions are still plotted, and every radius - drawn or not - is in the CSV export.`
               : '')
           ),
           mapY, { size: 8, color: [110, 110, 110], lead: 3.4 }

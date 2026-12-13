@@ -210,7 +210,7 @@ export async function assembleReportData(
    * two archives — the same physical device, surveyed twice — was therefore
    * counted twice in the ACCESS POINTS tile, FINDINGS RAISED, the CRITICAL +
    * HIGH headline, the severity and confidence tables, the WPS and rogue-AP
-   * counts, POSITION QUALITY, and PRIORITISED FINDINGS, which printed the
+   * counts, POSITIONS, and FINDINGS, which printed the
    * identical row twice. Two archives of one estate doubled the headline risk
    * figure.
    *

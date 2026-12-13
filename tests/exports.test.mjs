@@ -357,6 +357,22 @@ test('a resolved AP still reads LOCATION_RESOLVED 1', () => {
   assert.equal(csvCells(row)[csvCells(header).indexOf('LOCATION_RESOLVED')], '1');
 });
 
+test('the CSV carries the PDF\'s position codes beside the notes they stand for', () => {
+  // The PDF prints a caveat as a code (legend under POSITIONS); the sentence and
+  // its figures are here, so a row in the report can be found and read in full.
+  const rows = buildCsv(wirelessReport([
+    parked(),
+    AP({ bssid: 'AA:BB:CC:DD:EE:02', location_error_m: 40, location_notes: ['Solver stopped after 50 iterations; treat the position as approximate.'] }),
+    AP({ bssid: 'AA:BB:CC:DD:EE:03', location_error_m: 40 }),
+  ])).trim().split(/\r?\n/).filter(l => !l.startsWith('#'));
+  const cols = csvCells(rows[0]);
+  const codes = cols.indexOf('POSITION_CODES');
+  assert.ok(codes >= 0, 'no POSITION_CODES column');
+  assert.equal(cols[codes + 1], 'POSITION_NOTES', 'the codes are not beside the notes');
+  assert.deepEqual(rows.slice(1).map(r => csvCells(r)[codes]), ['S', 'A', '']);
+  assert.match(csvCells(rows[2])[codes + 1], /treat the position as approximate/);
+});
+
 // ── Provenance ──────────────────────────────────────────────────────────────
 //
 // The exports read `simulated` alone, so an imported archive left as FIELD and

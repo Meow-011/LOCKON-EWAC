@@ -680,7 +680,7 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
           /*
             The rule set's severity, never the engine's. `vlan_detect.py` sends
             rogue DHCP as HIGH; the rule set scores it MEDIUM / SUSPECTED, which
-            is what PRIORITISED FINDINGS prints, so this line contradicted the
+            is what FINDINGS prints, so this line contradicted the
             table in the same document. A type the rule set does not score
             (inter-VLAN reachability, a probe that could not run) carries no
             label at all rather than the engine's.

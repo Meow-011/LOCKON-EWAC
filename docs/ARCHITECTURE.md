@@ -142,10 +142,12 @@ LOCKON-EWAC/
 │           ├── surveyMap.ts      # The drive and its access points, rendered offscreen
 │           ├── pdfMarks.ts       # The four mark shapes in jsPDF primitives, for the figure's key
 │           ├── kmz.ts            # A zip writer, so an exported map carries its own pins
-│           ├── keyFindings.ts    # The KEY CRITICAL FINDINGS box on the executive summary
+│           ├── document.ts       # The report body in reading order, drawn by the export and the tests
+│           ├── findingGroups.ts  # Findings grouped by issue: TOP ACTIONS and FINDINGS read one grouping
+│           ├── positionCodes.ts  # A position's caveats as one-letter codes, for the PDF and the CSV
 │           ├── surveyTracks.ts   # One GPS track per archive, broken at dropouts
 │           ├── sweepArchive.ts   # The records SAVE INTEL and EXPORT NODE REPORT write
-│           ├── sections/         # All 14 document sections, one module each
+│           ├── sections/         # Each document section, one module each (limits.ts: the summary's limits)
 │           └── exports/          # CSV, KML, GeoJSON: archive in, document text out
 ├── engine/                       # Python Backend (Sidecar)
 │   ├── scanner/
@@ -207,7 +209,7 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (24), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 29 frontend suites (924 tests)
+├── tests/                        # 29 frontend suites (929 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
 │   └── components/               # 35 files, 498 tests: vitest + jsdom against real components
