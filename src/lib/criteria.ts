@@ -104,6 +104,9 @@ const BRANCH_STEPS = ENCRYPTION_RULE_SELECTION.slice(0, -1);
  */
 function encryptionWhen(key: string): string {
   const step = BRANCH_STEPS.find(s => s.rule === key);
+  // A rule no family name reaches (the open half of an OWE pair) is chosen by
+  // its step alone, and says so.
+  if (step && encryptionRuleKey(key) !== key) return step.check;
   return step ? `${step.check}; or the family reads ${key}` : `The family reads ${key}`;
 }
 
@@ -190,6 +193,10 @@ export const ROGUE_INDICATORS: readonly { code: string; encryption: boolean; mea
     meaning: 'Broadcasts the network name with no encryption while another access point serves the same name secured. Only the open one is marked.',
   },
   {
+    code: 'key_management_mismatch', encryption: true,
+    meaning: 'Asks for a shared password (WPA-PSK or WPA3-SAE) for a name another access point serves with 802.1X (Enterprise) logins: the setup for collecting the passwords people type. Only the password side is marked. WPA3-SAE beside WPA2-PSK is how WPA3 is rolled out and is not a mismatch.',
+  },
+  {
     code: 'vendor_mismatch', encryption: false,
     meaning: 'Serves the name on another company\'s hardware than the rest of the access points carrying it. Vendors are compared by company, and an unknown maker is never a mismatch.',
   },
@@ -200,6 +207,14 @@ export const ROGUE_INDICATORS: readonly { code: string; encryption: boolean; mea
   {
     code: 'unexpected_encryption_split', encryption: true,
     meaning: 'The name is offered under security modes that are not a recognised transition pair, and this access point is on the weaker side.',
+  },
+  {
+    code: 'fresh_boot', encryption: false,
+    meaning: 'Its radio had been running for under an hour, by the beacon\'s timestamp, while every other access point carrying the name had been up for at least a day: the shape of a copy brought up for the occasion, and of an access point just restarted. A timestamp of zero, or one past five years, is not read as an uptime.',
+  },
+  {
+    code: 'element_fingerprint_mismatch', encryption: false,
+    meaning: 'Its beacon carries a different set of elements from most of the same vendor\'s access points carrying the name: other hardware or software behind the vendor\'s address. Only elements every band carries alike are compared (802.11k, 802.11r, Interworking, Extended Capabilities, vendor elements), by presence, and it takes two differences, so the 2.4 and 5 GHz radios of one access point are not told apart.',
   },
   {
     code: 'channel_conflict', encryption: false,
@@ -225,8 +240,10 @@ export const ROGUE_INDICATORS: readonly { code: string; encryption: boolean; mea
  * Otherwise the answer is the rule of the one earlier step that names it -- each
  * names a different rule, which the component test holds.
  */
-export function encryptionSelectionStep(input: Pick<ApInput, 'encryption' | 'auth_type' | 'cipher'>): number | null {
-  const key = encryptionRuleKey(input.encryption, input.auth_type, input.cipher);
+export function encryptionSelectionStep(
+  input: Pick<ApInput, 'encryption' | 'auth_type' | 'cipher' | 'owe_transition_bssid'>,
+): number | null {
+  const key = encryptionRuleKey(input.encryption, input.auth_type, input.cipher, input.owe_transition_bssid);
   if (!key || key === 'UNKNOWN') return null;
   const last = ENCRYPTION_RULE_SELECTION.length - 1;
   if (key === encryptionRuleKey(input.encryption)) return last;
@@ -317,13 +334,18 @@ export function criteriaTargetOf(findings: readonly Finding[], input?: ApInput):
     return { section: 'wps', row: input ? wpsRuleKey(input) ?? undefined : undefined };
   }
   if (f?.category === 'encryption') {
-    // The rule key is the fingerprint's last part: `AP|<bssid>|encryption|<KEY>`.
-    const key = String(f.fingerprint ?? '').split('|').slice(3).join('|');
+    // The rule key, from the access point's own input when it is known: a rule
+    // re-rating an earlier one keeps that one's fingerprint key (the open half
+    // of an OWE pair is `…|encryption|OPEN`). Otherwise the fingerprint's last
+    // part: `AP|<bssid>|encryption|<KEY>`.
+    const key = input
+      ? encryptionRuleKey(input.encryption, input.auth_type, input.cipher, input.owe_transition_bssid)
+      : String(f.fingerprint ?? '').split('|').slice(3).join('|');
     return { section: 'encryption', row: key in ENCRYPTION_RULES ? key : UNRECOGNISED_ROW, ...stepOf(input) };
   }
   if (f) return { section: 'severity' };
   if (!input) return { section: 'encryption' };
-  const key = encryptionRuleKey(input.encryption, input.auth_type, input.cipher);
+  const key = encryptionRuleKey(input.encryption, input.auth_type, input.cipher, input.owe_transition_bssid);
   return key in ENCRYPTION_RULES
     ? { section: 'encryption', row: key, ...stepOf(input) }
     : { section: 'encryption' };

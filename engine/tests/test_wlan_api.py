@@ -166,13 +166,97 @@ def test_bss_load_is_none_when_not_advertised():
     assert wlan_api.bss_load(_rsn([2]) + load) == (7, 50)
 
 
+# -- OWE transition, TSF and the element fingerprint -------------------------
+
+def _owe_transition(mac=b"\x00\x11\x22\x33\x44\x56", ssid=b"owe-hidden", extra=b""):
+    body = b"\x50\x6f\x9a\x1c" + mac + bytes([len(ssid)]) + ssid + extra
+    return bytes([221, len(body)]) + body
+
+
+def test_the_owe_transition_element_names_the_other_half_of_the_pair():
+    blob = _ssid(b"Guest") + _owe_transition()
+    assert wlan_api.owe_transition_from_ies(blob) == ("00:11:22:33:44:56", "owe-hidden")
+    # The optional band and channel octets after the SSID change nothing.
+    assert wlan_api.owe_transition_from_ies(_owe_transition(extra=b"\x51\x24"))[0] == "00:11:22:33:44:56"
+    # An empty SSID is allowed: it names the BSSID alone.
+    assert wlan_api.owe_transition_from_ies(_owe_transition(ssid=b"")) == ("00:11:22:33:44:56", "")
+    # Another Wi-Fi Alliance element (here P2P, type 0x09) is not it.
+    p2p = bytes([221, 10]) + b"\x50\x6f\x9a\x09" + b"\x00" * 6
+    assert wlan_api.owe_transition_from_ies(_ssid() + p2p) is None
+    assert wlan_api.owe_transition_from_ies(_ssid() + _rsn([2])) is None
+    assert wlan_api.owe_transition_from_ies(b"") is None
+
+
+def test_a_malformed_owe_transition_element_names_nothing():
+    too_short = bytes([221, 8]) + b"\x50\x6f\x9a\x1c" + b"\x00\x11\x22\x33"
+    ssid_past_the_end = bytes([221, 13]) + b"\x50\x6f\x9a\x1c" + b"\x00\x11\x22\x33\x44\x56" + bytes([20]) + b"ab"
+    ssid_too_long = _owe_transition(ssid=b"x" * 33)
+    zeros = _owe_transition(mac=b"\x00" * 6)
+    group = _owe_transition(mac=b"\x01\x00\x5e\x00\x00\x01")
+    for blob in (too_short, ssid_past_the_end, ssid_too_long, zeros, group):
+        assert wlan_api.owe_transition_from_ies(blob) is None, blob
+    # A truncated element ends the walk (iter_ies) without raising.
+    assert wlan_api.owe_transition_from_ies(_owe_transition()[:-4]) is None
+
+
+def test_a_row_carries_its_owe_pair_and_the_open_half_is_paired_from_the_owe_half():
+    open_row = wlan_api.row_from_bss(b"\x00\x11\x22\x33\x44\x55", b"Guest", 10, 5_180_000, 0x01,
+                                     _ssid(b"Guest") + _owe_transition())
+    assert open_row["encryption"] == "OPEN"
+    assert (open_row["owe_transition_bssid"], open_row["owe_transition_ssid"]) == ("00:11:22:33:44:56", "owe-hidden")
+    # Only the OWE half's element was read: the open half it names is marked from it.
+    rows = {
+        "00:11:22:33:44:55": wlan_api.row_from_bss(b"\x00\x11\x22\x33\x44\x55", b"", 10, 5_180_000, 0x01, _ssid(b"")),
+        "00:11:22:33:44:56": wlan_api.row_from_bss(b"\x00\x11\x22\x33\x44\x56", b"Guest", 10, 5_180_000, 0x11,
+                                                   _ssid(b"Guest") + _rsn([18])
+                                                   + _owe_transition(mac=b"\x00\x11\x22\x33\x44\x55", ssid=b"")),
+        "00:11:22:33:44:57": wlan_api.row_from_bss(b"\x00\x11\x22\x33\x44\x57", b"Other", 10, 5_180_000, 0x01, _ssid(b"Other")),
+    }
+    assert rows["00:11:22:33:44:55"]["owe_transition_bssid"] is None
+    wlan_api.pair_owe_transition(rows)
+    assert rows["00:11:22:33:44:55"]["owe_transition_bssid"] == "00:11:22:33:44:56"
+    assert rows["00:11:22:33:44:57"]["owe_transition_bssid"] is None
+    # An element on a secured, non-OWE row pairs nothing.
+    psk = {"00:11:22:33:44:58": {"auth_type": "WPA2-Personal", "owe_transition_bssid": "00:11:22:33:44:57"},
+           "00:11:22:33:44:57": dict(rows["00:11:22:33:44:57"])}
+    assert wlan_api.pair_owe_transition(psk)["00:11:22:33:44:57"]["owe_transition_bssid"] is None
+
+
+def test_the_tsf_is_an_uptime_only_when_it_could_be_one():
+    assert wlan_api.tsf_uptime_s(240_000_000) == 240.0
+    assert wlan_api.tsf_uptime_s(12 * 86400 * 1_000_000) == 12 * 86400
+    # Zero is a driver with no value; past five years is no access point's uptime.
+    for junk in (0, -1, 2 ** 64 - 1, 6 * 365 * 86400 * 1_000_000, None, "240"):
+        assert wlan_api.tsf_uptime_s(junk) is None, junk
+    row = wlan_api.row_from_bss(b"\x00" * 6, b"x", 7, 2_437_000, 0x01, b"", tsf=90_000_000)
+    assert row["_tsf_uptime_s"] == 90.0
+    assert wlan_api.row_from_bss(b"\x00" * 6, b"x", 7, 2_437_000, 0x01, b"")["_tsf_uptime_s"] is None
+
+
+def test_the_element_fingerprint_holds_only_what_every_band_carries_alike():
+    def ie(eid, body=b"\x00"):
+        return bytes([eid, len(body)]) + body
+    blob = (_ssid() + ie(1, b"\x82\x84") + ie(3, b"\x06") + ie(42) + ie(45, b"\x00" * 26) + ie(191, b"\x00" * 12)
+            + ie(255, b"\x23\x00") + _rsn([2]) + ie(54, b"\x12\x34\x00") + ie(70, b"\x72\x00\x00\x00\x00")
+            + ie(127, b"\x04") + ie(221, b"\x00\x0b\x86\x01\x04") + ie(221, b"\x00\x50\xf2\x02\x01")
+            + _wps((0x1044, b"\x02")) + _wpa1([2]) + _owe_transition())
+    assert wlan_api.ie_fingerprint(blob) == (
+        "id:127", "id:54", "id:70", "vendor:000B86-01", "vendor:0050F2-02")
+    # Content is not compared: another Extended Capabilities body is the same token.
+    assert wlan_api.ie_fingerprint(ie(127, b"\x05\x00\x08")) == wlan_api.ie_fingerprint(ie(127, b"\x04"))
+    assert wlan_api.ie_fingerprint(b"") is None
+    assert wlan_api.ie_fingerprint(_ssid()) == ()
+
+
 def test_a_row_has_the_shape_netsh_rows_have():
     from scanner import netsh_wlan  # noqa: F401 -- the shape it is compared with
     row = wlan_api.row_from_bss(b"\x00\x00\x5e\x00\x53\x01", b"Office", 8, 5_180_000, 0x11, _rsn([1]))
     assert set(row) == {"ssid", "auth_type", "cipher", "encryption", "is_vulnerable", "radio_type",
                         "band", "channel", "connected_stations", "channel_utilization_pct", "source",
                         "heard_at", "rssi", "frequency",
-                        "wps_measured", "wps_enabled", "wps_locked", "wps_version"}
+                        "wps_measured", "wps_enabled", "wps_locked", "wps_version",
+                        "owe_transition_bssid", "owe_transition_ssid",
+                        "_tsf_uptime_s", "_ie_fingerprint"}
     assert row["encryption"] == "WPA2" and row["is_vulnerable"] is False
     assert row["auth_type"] == "WPA2-Enterprise"
     assert (row["band"], row["channel"], row["radio_type"]) == ("5 GHz", 36, "802.11ac")

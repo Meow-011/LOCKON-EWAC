@@ -33,6 +33,19 @@ is never a mismatch, and a shared channel counts only beside a real vendor
 difference. And because a router with another maker's extender looks, in its
 beacons, exactly like a clone, nothing short of an encryption anomaly (an open
 copy of a secured network, or a downgrade) is reported above SUSPECTED.
+
+Version 5, from a review of what the scorer could not see. WPA2-Enterprise and
+WPA2-Personal are one family ("WPA2"), and the key management was never
+compared, so a pre-shared-key copy of an Enterprise network -- the classic
+setup for collecting the passwords people type into it -- scored nothing. It is
+now an encryption indicator of its own, weighted to reach LIKELY alone. Two
+beacon fields that were read and thrown away are now compared, conservatively:
+the TSF timer (how long the radio has been up: a clone brought up for an attack
+has been running for minutes, the network it copies for days), and the set of
+band-neutral elements in the beacon (one vendor's access points serving one
+network carry the same ones; other hardware behind a copied vendor address
+does not). Neither can tell a clone from an access point that was just
+restarted or is another model, so neither alone raises anything.
 """
 import re
 
@@ -50,23 +63,46 @@ _TRANSITION_FAMILIES = [
 # the methodology rather than presenting a black-box verdict.
 WEIGHTS = {
     "open_clone_of_secured": 50,   # strongest single indicator
+    "key_management_mismatch": 45,
     "vendor_mismatch": 25,
     "encryption_downgrade": 20,
     "unexpected_encryption_split": 15,
+    "fresh_boot": 15,
+    "element_fingerprint_mismatch": 15,
     "channel_conflict": 10,
     "signal_outlier": 10,
     "oui_randomized": 10,
 }
 
 #: Indicators about the encryption on offer. Without one of these, what a beacon
-#: shows -- another vendor, the same channel, a stronger signal -- is also what
-#: a range extender or a second mesh brand shows, so the verdict stops at
+#: shows -- another vendor, the same channel, a stronger signal, a radio just
+#: restarted, other beacon elements -- is also what a range extender, a second
+#: mesh brand or a rebooted access point shows, so the verdict stops at
 #: SUSPECTED.
-ENCRYPTION_INDICATORS = {"open_clone_of_secured", "encryption_downgrade", "unexpected_encryption_split"}
+#:
+#: `key_management_mismatch` is one: an extender or a mesh node repeats the
+#: network's own security, and a pre-shared key beside 802.1X logins is not a
+#: way of extending an Enterprise network -- its clients hold no key for it.
+ENCRYPTION_INDICATORS = {"open_clone_of_secured", "key_management_mismatch", "encryption_downgrade", "unexpected_encryption_split"}
 
 SUSPECTED_AT = 25
 LIKELY_AT = 45
 CONFIRMED_AT = 70
+
+#: `fresh_boot`: a radio up for less than this ...
+FRESH_BOOT_MAX_S = 3600
+#: ... while every other access point serving the name, whose uptime is known,
+#: has been up for at least this. An hour against a day: a clone brought up for
+#: an attack against an estate that has been running, not one access point a
+#: little younger than another. An estate rebooted after a power cut has every
+#: member young, and nothing fires.
+FRESH_BOOT_PEERS_MIN_S = 86400
+
+#: `element_fingerprint_mismatch`: how many band-neutral elements (see
+#: `wlan_api.ie_fingerprint`) two access points must differ in to count as
+#: different. One can be a per-radio setting -- 802.11r on one band only, a
+#: second chipset's vendor element on the other radio -- so it takes two.
+FINGERPRINT_MIN_DIFFERENCES = 2
 
 #: Peers are the APs heard within this many seconds of the scoring, not every AP
 #: seen in the session. On a drive, a chain's or an ISP's SSID heard kilometres
@@ -159,6 +195,45 @@ def _baseline_vendors(group):
     return set()
 
 
+def _key_management(ap):
+    """'8021X' or 'PERSONAL' from the engine's key-management label, or None.
+
+    Only these two are told apart. WPA3-SAE beside WPA2-PSK under one name is
+    how WPA3 is rolled out -- transition mode in one BSS, or SAE-only on 6 GHz
+    (which requires it) beside PSK on 2.4/5 GHz -- so SAE and PSK are both
+    PERSONAL. Open and OWE ask no key at all, and are judged by the other
+    indicators. None when the label is missing (netsh fallback, PyWiFi), which
+    is never a mismatch.
+    """
+    auth = (ap.get("auth_type") or "").upper()
+    if "ENTERPRISE" in auth:
+        return "8021X"
+    if "PERSONAL" in auth:
+        return "PERSONAL"
+    return None
+
+
+def _uptime(ap):
+    value = ap.get("_tsf_uptime_s")
+    return value if isinstance(value, (int, float)) and value > 0 else None
+
+
+def _fingerprint(ap):
+    value = ap.get("_ie_fingerprint")
+    return frozenset(value) if isinstance(value, (list, tuple, set, frozenset)) else None
+
+
+def _duration(seconds):
+    """'40 minutes', '3 days': how long, for a sentence a reader takes in at once."""
+    if seconds < 120:
+        return f"{round(seconds)} seconds"
+    if seconds < 2 * 3600:
+        return f"{round(seconds / 60)} minutes"
+    if seconds < 2 * 86400:
+        return f"{round(seconds / 3600)} hours"
+    return f"{round(seconds / 86400)} days"
+
+
 def _encryption_split_is_expected(encryptions):
     """True when a set of encryption types is a known-legitimate coexistence."""
     distinct = {e for e in encryptions if e and e != "UNKNOWN"}
@@ -180,7 +255,8 @@ def analyze(access_points, now=None):
     which radio is physically closer now.
 
     `access_points` is a list of dicts as the scanner emits them (bssid, ssid,
-    encryption, vendor, channel, rssi). Returns a dict keyed by BSSID:
+    encryption, vendor, channel, rssi), and where the WLAN API read them,
+    auth_type, `_tsf_uptime_s` and `_ie_fingerprint`. Returns a dict keyed by BSSID:
 
         {
           "verdict": "CLEAR" | "SUSPECTED" | "LIKELY" | "CONFIRMED",
@@ -241,6 +317,15 @@ def analyze(access_points, now=None):
         multi_oui = len([o for o in ouis if o]) > 1
         max_strength = max(_strength(ap.get("encryption")) for ap in group)
         baseline = _baseline_vendors(group)
+        has_8021x = any(_key_management(ap) == "8021X" for ap in group)
+        uptimes = {ap.get("bssid"): _uptime(ap) for ap in group}
+        # Fingerprints compared within one vendor: different makers' beacons
+        # differ anyway, and that is what vendor_mismatch is for.
+        by_vendor_fp = {}
+        for ap in group:
+            key, fp = _vendor_key(ap.get("vendor")), _fingerprint(ap)
+            if key and fp is not None:
+                by_vendor_fp.setdefault(key, []).append((ap.get("bssid"), fp))
 
         for ap in group:
             bssid = ap.get("bssid", "")
@@ -264,6 +349,20 @@ def analyze(access_points, now=None):
                     "code": "open_clone_of_secured",
                     "weight": WEIGHTS["open_clone_of_secured"],
                     "detail": f"Broadcasts '{ssid}' with no encryption while another AP serves the same SSID secured.",
+                })
+
+            # A pre-shared key (or SAE) for a name another AP serves with 802.1X
+            # logins. Clients configured for the Enterprise network will not
+            # join it on their own, but a person offered "enter the password"
+            # types their account password, and the handshake that follows is
+            # captured and cracked offline. Only the personal side is marked:
+            # an Enterprise copy of a PSK network collects nothing.
+            if has_8021x and _key_management(ap) == "PERSONAL":
+                entry["indicators"].append({
+                    "code": "key_management_mismatch",
+                    "weight": WEIGHTS["key_management_mismatch"],
+                    "detail": (f"Serves '{ssid}' with a shared password ({ap.get('auth_type')}) while "
+                               "another AP serves the same SSID with 802.1X (Enterprise) logins."),
                 })
 
             # Same name, different hardware vendor — the shape of a deliberate
@@ -292,6 +391,38 @@ def analyze(access_points, now=None):
                         "weight": WEIGHTS["unexpected_encryption_split"],
                         "detail": (f"SSID '{ssid}' presents encryption types that are not a recognised "
                                    f"transition pair: {', '.join(sorted(set(encryptions)))}."),
+                    })
+
+            # Up for minutes beside an estate up for days. An access point that
+            # was just restarted looks the same, which is why this weighs little
+            # and is not an encryption indicator.
+            mine = uptimes.get(bssid)
+            others_up = [u for b, u in uptimes.items() if b != bssid and u is not None]
+            if (mine is not None and mine < FRESH_BOOT_MAX_S and others_up
+                    and min(others_up) >= FRESH_BOOT_PEERS_MIN_S):
+                entry["indicators"].append({
+                    "code": "fresh_boot",
+                    "weight": WEIGHTS["fresh_boot"],
+                    "detail": (f"Its radio had been up for {_duration(mine)} (beacon timestamp) while the "
+                               f"other APs serving '{ssid}' had been up for at least {_duration(min(others_up))}."),
+                })
+
+            # Different beacon elements from the rest of the same vendor's APs
+            # for this name: materially different from more of them than it
+            # matches. With two members that differ, neither is the majority
+            # and both are marked -- the ambiguity reported, not resolved by
+            # guessing.
+            fp = _fingerprint(ap)
+            peers_fp = [(b, f) for b, f in by_vendor_fp.get(vendor_key, []) if b != bssid]
+            if fp is not None and peers_fp:
+                differ = [len(fp ^ f) for _, f in peers_fp if len(fp ^ f) >= FINGERPRINT_MIN_DIFFERENCES]
+                if len(differ) > len(peers_fp) - len(differ):
+                    entry["indicators"].append({
+                        "code": "element_fingerprint_mismatch",
+                        "weight": WEIGHTS["element_fingerprint_mismatch"],
+                        "detail": (f"Its beacon carries a different set of elements ({min(differ)} or more of "
+                                   f"those every band shares differ) from {len(differ)} of the "
+                                   f"{len(peers_fp)} other {vendor} AP(s) serving '{ssid}'."),
                     })
 
             if _is_locally_administered(bssid):
@@ -359,10 +490,13 @@ def describe_methodology() -> dict:
     """
     return {
         "name": "Rogue AP / Evil Twin indicator scoring",
-        "version": 4,
+        "version": 5,
         "weights": WEIGHTS,
         "capped_at_suspected_without": sorted(ENCRYPTION_INDICATORS),
         "peer_window_s": PEER_WINDOW_S,
+        "fresh_boot": {"max_uptime_s": FRESH_BOOT_MAX_S, "peers_min_uptime_s": FRESH_BOOT_PEERS_MIN_S},
+        "element_fingerprint": {"min_differences": FINGERPRINT_MIN_DIFFERENCES,
+                                "compared": "band-neutral elements, within one vendor"},
         "thresholds": {
             "SUSPECTED": SUSPECTED_AT,
             "LIKELY": LIKELY_AT,
@@ -373,6 +507,16 @@ def describe_methodology() -> dict:
         "limitations": [
             "Beacon-only analysis; no client-side or over-the-air authentication checks.",
             "WPA2/WPA3 transition mode and legacy mixed mode are treated as legitimate and score nothing.",
+            "Key management is compared as 802.1X (Enterprise) against a shared password (PSK or SAE) "
+            "only; SAE beside PSK is how WPA3 is rolled out and is not flagged, so a PSK copy of a "
+            "WPA3-Personal network is not caught by it.",
+            f"A radio up for under {_duration(FRESH_BOOT_MAX_S)} beside APs up for at least "
+            f"{_duration(FRESH_BOOT_PEERS_MIN_S)} is also what an access point restarted moments ago "
+            "looks like; a timestamp of zero or past five years is not read as an uptime.",
+            "Beacon elements are compared only between one vendor's APs, by presence, and only "
+            "those every band carries alike; another model of the same vendor can differ too.",
+            "The TSF uptime and element fingerprint come from the Windows WLAN API only; with the "
+            "netsh or PyWiFi fallback neither is compared.",
             "A competent clone that matches vendor, channel and signal may score below the reporting threshold.",
             "Without an encryption anomaly, a beacon cannot tell a range extender or a second mesh "
             "brand from a clone, so such an AP is reported at most as SUSPECTED, never as an evil twin.",

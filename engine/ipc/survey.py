@@ -467,4 +467,12 @@ class SurveyMixin:
             # Analysis must never take the scan down with it.
             self.emit("error", {"message": f"Rogue AP analysis failed: {e}"})
 
+        # Underscored fields (the beacon's TSF uptime and element fingerprint)
+        # are the scorer's inputs, read from the cached copies above. The
+        # indicator they raise states its own evidence; the raw values are not
+        # published or stored.
+        for ap in results:
+            for key in [k for k in ap if k.startswith("_")]:
+                del ap[key]
+
         self.emit("aps_batch", {"aps": results, "total": len(results)})
