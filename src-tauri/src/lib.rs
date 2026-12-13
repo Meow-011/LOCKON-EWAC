@@ -359,6 +359,12 @@ pub fn run() {
             sql: include_str!("../migrations/023_host_is_self.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 24,
+            description: "recording_record",
+            sql: include_str!("../migrations/024_recording_record.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     // Before anything is spawned, so the engine and whatever it starts are

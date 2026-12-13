@@ -272,11 +272,15 @@ const stationary = (count, lat = 13.7563, lon = 100.5018) =>
   }));
 
 /** `count` sightings along a line, as a vehicle driving past would report. */
+// Each step is about 62 m. The fall-off was 4 dB a step, which kept a reading
+// of -57 dBm 185 m from the transmitter: no fixed radio does that, and the
+// moving-with-the-rig rule (strong readings more than 300 m apart) now says so.
+// 8 dB a step is still gentler than the path-loss model and is a real drive-past.
 const driving = count =>
   Array.from({ length: count }, (_, i) => seen({
     latitude: 13.7563 + i * 0.0004,
     longitude: 100.5018 + i * 0.0004,
-    rssi: -45 - Math.abs(i - count / 2) * 4,
+    rssi: -45 - Math.abs(i - count / 2) * 8,
     frequency: 2437,
   }));
 

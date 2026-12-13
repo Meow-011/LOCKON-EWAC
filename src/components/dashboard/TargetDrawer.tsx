@@ -10,7 +10,7 @@ import { useUIStore } from '../../stores/uiStore';
 import { useMissionStore } from '../../stores/missionStore';
 import { coordinatePair } from '../../lib/numbers';
 import { isHighRiskAp } from '../../lib/apRisk';
-import { apMirror, formatMetres, isMirrorAmbiguous } from '../../lib/position';
+import { apMirror, formatMetres, isMirrorAmbiguous, isMovingWithRig } from '../../lib/position';
 import { joinPlan, startJoin, checkSavedProfile, STAGE_TEXT } from '../../lib/joinNetwork';
 import type { AccessPoint } from '../../types/models';
 import { CriteriaPanel } from '../common/CriteriaPanel';
@@ -361,7 +361,12 @@ export function TargetDrawer() {
                             </svg>
                           </div>
                         </div>
-                        {ap.location_resolved === false ? (
+                        {isMovingWithRig(ap) ? (
+                          <div className="text-[10px] font-mono text-amber-400/90 leading-snug">
+                            NOT A BEARING — this radio moves with the rig (a hotspot or a device in the
+                            vehicle), so it has no position to point at.
+                          </div>
+                        ) : ap.location_resolved === false ? (
                           <div className="text-[10px] font-mono text-amber-400/90 leading-snug">
                             NOT A BEARING — this radio was never located, so the dial points at
                             where it was heard from. Move, and it will resolve.

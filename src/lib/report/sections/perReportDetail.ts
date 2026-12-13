@@ -7,9 +7,9 @@
  * before and after to confirm the document says exactly what it said.
  */
 import autoTable from 'jspdf-autotable';
-import { apsOf, ascii, hostsOf, isWirelessReport, positionCell, summarisePositions, UNRESOLVED_FLAG, worstBySubject } from '../archive';
+import { apsOf, ascii, hostsOf, isWirelessReport, MOVING_FLAG, positionCell, summarisePositions, UNRESOLVED_FLAG, worstBySubject } from '../archive';
 import { defaultCredsOf, rogueVerdictOf, wpsObserved } from '../../apRisk';
-import { AMBIGUOUS_FLAG, apMirror, formatLocationConfidence, formatMetres, isMirrorAmbiguous, isUnresolved, locationMethodLabel, locationMethodNote, locationNotesOf } from '../../position';
+import { AMBIGUOUS_FLAG, apMirror, formatLocationConfidence, formatMetres, isMirrorAmbiguous, isMovingWithRig, isUnresolved, locationMethodLabel, locationMethodNote, locationNotesOf } from '../../position';
 import { coordinatePair } from '../../numbers';
 import { KEY_MANAGEMENT_SHORT, keyManagementOf, keyManagementSentence } from '../../keyManagement';
 import { SEVERITY_ORDER, wpsVersion2OrLater, type Severity } from '../../riskEngine';
@@ -163,9 +163,10 @@ export function renderPerReportDetail(layout: PdfLayout, data: ReportData): void
             // No estimator could run: the coordinate is where the sightings
             // were taken. Printed with a method and a confidence and nothing
             // else, it read as an estimate like every other row.
-            const unresolved = positioned && isUnresolved(ap);
+            const moving = isMovingWithRig(ap);
+            const unresolved = positioned && isUnresolved(ap) && !moving;
             const coordCell = positionCell(ap);
-            const methodCell = [
+            const methodCell = moving ? `${MOVING_FLAG}\nno position: see POSITION QUALITY` : [
               ap.location_method
                 ? `${ascii(locationMethodLabel(ap.location_method))} / ${formatLocationConfidence(ap.location_confidence)}`
                 : 'not recorded',
@@ -278,12 +279,12 @@ ${KEY_MANAGEMENT_SHORT[keyManagementOf(ap)]}`),
             }
             const text = data.cell.text.join('\n');
             // A mirror-ambiguous position must not read like every other row.
-            if (isWifi && data.column.index === 9 && (text.includes(AMBIGUOUS_FLAG) || text.includes(UNRESOLVED_FLAG))) {
+            if (isWifi && data.column.index === 9 && (text.includes(AMBIGUOUS_FLAG) || text.includes(UNRESOLVED_FLAG) || text.includes(MOVING_FLAG))) {
               data.cell.styles.textColor = [161, 98, 7];
               data.cell.styles.fontStyle = 'bold';
               return;
             }
-            if (isWifi && data.column.index === 8 && text.includes('no stated radius')) {
+            if (isWifi && data.column.index === 8 && (text.includes('no stated radius') || text.includes(MOVING_FLAG))) {
               data.cell.styles.textColor = [161, 98, 7];
               return;
             }
@@ -318,6 +319,15 @@ ${KEY_MANAGEMENT_SHORT[keyManagementOf(ap)]}`),
             telemetryY = paragraph(
               ascii(
                 `${quality.ambiguous} row(s) above are flagged ${AMBIGUOUS_FLAG}. For those, the coordinate printed is one of TWO positions that fit the measurements equally well - one on each side of the route - and it must not be read as a fix. Both candidates and their separation are listed in the POSITION QUALITY section of this report.`
+              ),
+              telemetryY, { size: 8, bold: true, color: [161, 98, 7], lead: 3.6 }
+            );
+            telemetryY += 2;
+          }
+          if (quality.moving > 0) {
+            telemetryY = paragraph(
+              ascii(
+                `${quality.moving} row(s) above are flagged ${MOVING_FLAG}. Each was heard strongly from places too far apart for a fixed transmitter, so it travelled with the receiver (a phone hotspot or an in-vehicle device) and no position is given for it. Its findings stand. They are listed in the POSITION QUALITY section of this report.`
               ),
               telemetryY, { size: 8, bold: true, color: [161, 98, 7], lead: 3.6 }
             );

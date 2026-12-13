@@ -353,7 +353,7 @@ class SurveyMixin:
             # harmless, one at a later time is not.
             fix_time = self._fix_time(fix)
             if fix_time is not None:
-                self._record_fix(lat, lon, when=fix_time)
+                self._record_fix(lat, lon, when=fix_time, quality=self._fix_quality(fix))
             
             results = self.wifi.get_results()
 
@@ -430,6 +430,10 @@ class SurveyMixin:
             if not simulated and heard_at is not None:
                 pos = self._position_at(heard_at)
                 ap['latitude'], ap['longitude'] = pos if pos else (None, None)
+                # Which fix that was, so the reading is stored with its HDOP
+                # and time rather than the latest fix the UI happened to hold.
+                if pos:
+                    ap.update(self._fix_near(heard_at))
             else:
                 ap['latitude'] = lat
                 ap['longitude'] = lon

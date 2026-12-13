@@ -119,6 +119,9 @@ export {
   apMirror,
   isMirrorAmbiguous,
   isUnresolved,
+  isMovingWithRig,
+  MOVING_LABEL,
+  MOVING_CAVEAT,
   locationNotesOf,
   positionCaveats,
   AMBIGUOUS_FLAG,
@@ -127,7 +130,7 @@ export {
 // Bound here as well as re-exported above: a bare `export ... from` re-exports
 // without binding the names in this module's own scope, and these are called
 // by functions that stayed.
-import { isMirrorAmbiguous, isUnresolved, formatCoord, formatErrorRadius, AMBIGUOUS_FLAG } from '../position';
+import { isMirrorAmbiguous, isUnresolved, isMovingWithRig, formatCoord, formatErrorRadius, AMBIGUOUS_FLAG } from '../position';
 
 /**
  * The flag a table prints beside a position no estimator could derive.
@@ -148,7 +151,11 @@ export const UNRESOLVED_FLAG = 'UNRESOLVED';
  * as a confident fix. The telemetry table carries the flag in its method
  * column, so it does not ask for it here.
  */
+export const MOVING_FLAG = 'MOVES WITH THE RIG';
+
 export function positionCell(ap: any, opts: { flag?: boolean } = {}): string {
+  // No position at all: the coordinate it carries is the receiver's own.
+  if (isMovingWithRig(ap)) return `${MOVING_FLAG}\nnot placed`;
   const pair = coordinatePair(ap?.latitude, ap?.longitude);
   if (!pair) return 'no fix';
   const lines = [formatCoord(pair.lat, pair.lon), formatErrorRadius(ap?.location_error_m)];
@@ -164,7 +171,7 @@ export function positionCell(ap: any, opts: { flag?: boolean } = {}): string {
  */
 export function markPositionCell(data: { cell: { text: string[]; styles: any } }): void {
   const text = data.cell.text.join('\n');
-  if (text.includes(AMBIGUOUS_FLAG) || text.includes(UNRESOLVED_FLAG)) {
+  if (text.includes(AMBIGUOUS_FLAG) || text.includes(UNRESOLVED_FLAG) || text.includes(MOVING_FLAG)) {
     data.cell.styles.textColor = [161, 98, 7];
     data.cell.styles.fontStyle = 'bold';
   } else if (text.includes('no stated radius')) {
@@ -191,6 +198,11 @@ export interface PositionQuality {
    * They carry a coordinate, but it is where the sightings were taken.
    */
   unresolved: number;
+  /**
+   * Access points that travelled with the receiver (`isMovingWithRig`). Not
+   * positioned, not unresolved: they have no position to state.
+   */
+  moving: number;
   wellConstrained: number;
   radiusStated: number;
   radiusMissing: number;
@@ -199,6 +211,7 @@ export interface PositionQuality {
   worstErrorM: number | null;
   ambiguousAps: any[];
   unresolvedAps: any[];
+  movingAps: any[];
   methods: Map<string, number>;
 }
 
@@ -217,7 +230,10 @@ export interface PositionQuality {
 export function summarisePositions(aps: any[]): PositionQuality {
   // Checked as a pair and range-checked: a row with no fix must not be counted
   // as positioned, and 0, 0 is a legal coordinate no survey here will produce.
-  const positionedAps = aps.filter(ap => coordinatePair(ap?.latitude, ap?.longitude) !== null);
+  // A transmitter that moved with the receiver carries the receiver's position
+  // and no estimate: it is counted apart, in none of the position figures.
+  const movingAps = aps.filter(isMovingWithRig);
+  const positionedAps = aps.filter(ap => !isMovingWithRig(ap) && coordinatePair(ap?.latitude, ap?.longitude) !== null);
   const ambiguousAps = positionedAps.filter(isMirrorAmbiguous);
   const unresolvedAps = positionedAps.filter(isUnresolved);
   const radii = positionedAps
@@ -237,6 +253,7 @@ export function summarisePositions(aps: any[]): PositionQuality {
     positioned: positionedAps.length,
     ambiguous: ambiguousAps.length,
     unresolved: unresolvedAps.length,
+    moving: movingAps.length,
     wellConstrained: positionedAps.length - ambiguousAps.length - unresolvedAps.length,
     radiusStated: radii.length,
     radiusMissing: positionedAps.length - radii.length,
@@ -245,6 +262,7 @@ export function summarisePositions(aps: any[]): PositionQuality {
     worstErrorM: radii.length ? Math.max(...radii) : null,
     ambiguousAps,
     unresolvedAps,
+    movingAps,
     methods,
   };
 }

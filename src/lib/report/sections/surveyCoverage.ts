@@ -9,7 +9,7 @@
 import autoTable from 'jspdf-autotable';
 
 import { ascii } from '../archive';
-import { formatCoverage } from '../../coverageDB';
+import { formatCoverage, formatSpan, spansOf } from '../../coverageDB';
 import { sixGhzSupportNote } from '../../bandSupport';
 import { SEVERITY_LEVELS, severityRgb } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
@@ -115,7 +115,9 @@ export function renderSurveyCoverage(
             didParseCell: (data) => {
               if (data.section !== 'body') return;
               const label = data.row.cells[0]?.text?.join(' ') ?? '';
-              if (/dropout/i.test(label) && (section.row?.gap_count ?? 0) > 0) {
+              if ((/dropout/i.test(label) && (section.row?.gap_count ?? 0) > 0)
+                  || /^unrecorded stretch$/i.test(label)
+                  || (/^time recorded$/i.test(label) && (section.row?.unrecorded_seconds ?? 0) > 0)) {
                 data.cell.styles.textColor = [161, 98, 7];
                 data.cell.styles.fontStyle = 'bold';
               }
@@ -123,11 +125,31 @@ export function renderSurveyCoverage(
           });
           covY = (doc as any).lastAutoTable.finalY + 6;
 
+          /*
+            Time that recorded nothing, stated before the GPS gaps: it is the
+            larger claim. A paused survey reads in the figures above as a
+            survey that found nothing, and only this says otherwise.
+          */
+          const unrecordedS = section.row.unrecorded_seconds ?? 0;
+          if (unrecordedS > 0 && section.row.duration_seconds) {
+            const spans = spansOf(section.row);
+            const explained = spans.filter(sp => sp.cause !== 'UNEXPLAINED').length;
+            covY = callout(
+              covY,
+              `${formatSpan(unrecordedS).toUpperCase()} OF THIS MISSION RECORDED NOTHING`,
+              ascii(`For ${formatSpan(unrecordedS)} of the ${formatSpan(section.row.duration_seconds)} between the start and the end of this mission (${Math.round((100 * unrecordedS) / section.row.duration_seconds)}%), the survey recorded neither a GPS fix nor a reading, in ${spans.length} stretch(es) longer than ${section.row.gap_threshold_seconds}s, listed above${explained > 0 ? ` with the reason logged for ${explained} of them` : ''}. Nothing was surveyed during those stretches: the duration above is the length of the mission, not the time spent surveying, and no conclusion about networks present or absent can be drawn for them.`),
+              [254, 252, 232], [234, 179, 8], [161, 98, 7]
+            );
+          }
+
           if ((section.row.gap_count ?? 0) > 0) {
+            const edges = section.row.recorded_seconds != null
+              ? ' This counts the time between the start of the mission and the first fix, and between the last fix and the end of the mission, as gaps too.'
+              : '';
             covY = callout(
               covY,
               `${section.row.gap_count} GPS DROPOUT(S) - A COVERAGE LIMITATION`,
-              ascii(`The GPS track contains ${section.row.gap_count} gap(s) longer than ${section.row.gap_threshold_seconds}s, the longest ${section.row.max_gap_seconds}s. Ground covered during a dropout is not represented in the figures above, and distance across a dropout is deliberately excluded rather than drawn as a straight line. A thin patch of results next to a long gap is a gap in observation, not evidence that no networks are present there.`),
+              ascii(`The GPS track contains ${section.row.gap_count} gap(s) longer than ${section.row.gap_threshold_seconds}s, the longest ${section.row.max_gap_seconds}s.${edges} Ground covered during a dropout is not represented in the figures above, and distance across a dropout is deliberately excluded rather than drawn as a straight line. A thin patch of results next to a long gap is a gap in observation, not evidence that no networks are present there.`),
               [254, 252, 232], [234, 179, 8], [161, 98, 7]
             );
           }

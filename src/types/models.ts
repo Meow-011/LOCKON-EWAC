@@ -105,6 +105,8 @@ export interface AccessPoint {
    * transmitter is. Absent or true means a position was actually estimated.
    */
   location_resolved?: boolean;
+  /** Travelled with the receiver, so it has no position. See `detectMovingWithRig`. */
+  location_moving?: boolean;
   /** Radius in metres containing roughly 95% of the posterior mass. */
   location_error_m?: number | null;
   /**

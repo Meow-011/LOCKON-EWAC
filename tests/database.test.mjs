@@ -41,6 +41,13 @@ import {
   computeAndStoreCoverage,
   getCoverage,
   GAP_THRESHOLD_SECONDS,
+  formatCoverage,
+  unrecordedSpans,
+  recordMissionEvent,
+  getMissionEvents,
+  speedKmhSql,
+  unixToDbTime,
+  KNOTS_TO_KMH,
   upsertFindings,
   getFindings,
   setFindingStatus,
@@ -153,17 +160,17 @@ test('every migration in the repository applies to a fresh database', async () =
   // already shipped is fatal at startup. This at least proves they all still
   // apply, and that a new one has not been written against a schema that does
   // not exist.
-  // 23 since `023_host_is_self.sql`. This number is deliberately
+  // 24 since `024_recording_record.sql`. This number is deliberately
   // hard-coded: sqlx checksums each migration over its whole file text, so a *new*
   // file is safe and an edit to a shipped one is fatal at startup — bumping this is
   // the moment to confirm which of the two happened.
-  assert.equal(migrationFiles().length, 23);
+  assert.equal(migrationFiles().length, 24);
   const tables = await raw().select(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
   );
   for (const expected of ['access_points', 'scan_logs', 'gps_logs', 'findings',
                           'evidence_files', 'mission_coverage', 'assessment_baselines',
-                          'mission_access_points', 'baseline_findings']) {
+                          'mission_access_points', 'baseline_findings', 'mission_events']) {
     assert.ok(tables.some(t => t.name === expected), `${expected} is missing`);
   }
   // 020 removed the tables that held recovered secrets and device histories.
@@ -308,16 +315,73 @@ test('an unknown heading and speed are stored as unknown, not as stationary', as
 test('a real heading of zero is kept', async () => {
   const id = await createMission('M');
   await logGps(id, 13.7, 100.5, 0, 0);
-  const [row] = await raw().select('SELECT heading, speed FROM gps_logs WHERE mission_id = $1', [id]);
+  const [row] = await raw().select('SELECT heading, speed_kmh FROM gps_logs WHERE mission_id = $1', [id]);
   assert.equal(row.heading, 0);
-  assert.equal(row.speed, 0);
+  assert.equal(row.speed_kmh, 0);
+});
+
+// ── Speed units and reading times (migration 024) ───────────────────────────
+
+test('speed is written in km/h, to the column that says so, and the old column is left alone', async () => {
+  const id = await createMission('M');
+  await logGps(id, 13.7, 100.5, 90, 36.5);
+  await logAccessPoint(id, ap(), 13.7, 100.5, { speedKmh: 36.5 });
+  const [g] = await raw().select('SELECT speed, speed_kmh FROM gps_logs WHERE mission_id = $1', [id]);
+  const [s] = await raw().select('SELECT speed, speed_kmh FROM scan_logs WHERE mission_id = $1', [id]);
+  assert.deepEqual([g.speed, g.speed_kmh], [null, 36.5]);
+  assert.deepEqual([s.speed, s.speed_kmh], [null, 36.5]);
+});
+
+test('a speed read back is km/h whichever build wrote it', async () => {
+  /*
+    Before migration 024 `speed` held the fix's own unit: knots from a real
+    receiver, km/h from the simulator. Rows are not rewritten; the reader
+    converts by the rule the migration states.
+  */
+  const field = await createMission('FIELD');
+  const sim = await createMission('SIM', true);
+  await raw().execute("INSERT INTO access_points (bssid, ssid, encryption) VALUES ('AA:00:00:00:00:09', 'X', 'WPA2')");
+  const insert = 'INSERT INTO scan_logs (mission_id, bssid, rssi, speed, speed_kmh, is_simulated) VALUES ($1, $2, -60, $3, $4, $5)';
+  await raw().execute(insert, [field, 'AA:00:00:00:00:09', 10, null, 0]);     // old field row: 10 knots
+  await raw().execute(insert, [sim, 'AA:00:00:00:00:09', 40, null, 1]);       // old simulated row: km/h
+  await raw().execute(insert, [field, 'AA:00:00:00:00:09', null, 50, 0]);     // new row
+  await raw().execute(insert, [field, 'AA:00:00:00:00:09', null, null, 0]);   // no speed at all
+  const rows = await raw().select(`SELECT ${speedKmhSql('s')} AS kmh FROM scan_logs s ORDER BY s.id`);
+  assert.deepEqual(rows.map(r => r.kmh === null ? null : Math.round(r.kmh * 100) / 100), [18.52, 40, 50, null]);
+  assert.equal(KNOTS_TO_KMH, 1.852);
+
+  // gps_logs has no is_simulated of its own: the mission's is passed in.
+  await raw().execute('INSERT INTO gps_logs (mission_id, latitude, longitude, speed) VALUES ($1, 13.7, 100.5, 20)', [field]);
+  await raw().execute('INSERT INTO gps_logs (mission_id, latitude, longitude, speed) VALUES ($1, 13.7, 100.5, 20)', [sim]);
+  const gps = await raw().select(
+    `SELECT ${speedKmhSql('g', 'm.is_simulated')} AS kmh FROM gps_logs g JOIN missions m ON m.id = g.mission_id ORDER BY g.id`);
+  assert.deepEqual(gps.map(r => Math.round(r.kmh * 100) / 100), [37.04, 20]);
+});
+
+test('a reading keeps when it was heard and which fix placed it, apart from when it was inserted', async () => {
+  const id = await createMission('M');
+  const heard = Date.UTC(2026, 11, 12, 11, 40, 5, 250) / 1000;
+  const fixed = Date.UTC(2026, 11, 12, 11, 40, 4, 900) / 1000;
+  await logAccessPoint(id, ap(), 13.7, 100.5, { hdop: 0.9, satellites: 11, heardAt: heard, fixAt: fixed });
+  await logAccessPoint(id, ap({ bssid: 'AA:BB:CC:DD:EE:02' }), 13.7, 100.5, { hdop: 2 });
+  const rows = await raw().select('SELECT bssid, timestamp, heard_at, fix_at, hdop FROM scan_logs ORDER BY id');
+  assert.equal(rows[0].heard_at, '2026-12-12 11:40:05.250');
+  assert.equal(rows[0].fix_at, '2026-12-12 11:40:04.900');
+  assert.equal(rows[0].hdop, 0.9);
+  assert.notEqual(rows[0].timestamp, rows[0].heard_at, 'timestamp stays the insert time');
+  // netsh and the simulator say neither: absent, not invented.
+  assert.equal(rows[1].heard_at, null);
+  assert.equal(rows[1].fix_at, null);
+  assert.equal(unixToDbTime(0), null);
+  assert.equal(unixToDbTime(Number.NaN), null);
+  assert.equal(unixToDbTime(undefined), null);
 });
 
 // ── Access points ───────────────────────────────────────────────────────────
 
 test('a sighting writes the access point and a signal measurement', async () => {
   const id = await createMission('M');
-  await logAccessPoint(id, ap(), 13.7, 100.5, { hdop: 1.2, satellites: 9, altitude: 12, speed: 3 });
+  await logAccessPoint(id, ap(), 13.7, 100.5, { hdop: 1.2, satellites: 9, altitude: 12, speedKmh: 3 });
   const [row] = await raw().select('SELECT * FROM access_points');
   assert.equal(row.bssid, 'AA:BB:CC:DD:EE:01');
   assert.equal(row.band, '2.4G');
@@ -326,6 +390,7 @@ test('a sighting writes the access point and a signal measurement', async () => 
   assert.equal(log.hdop, 1.2);
   assert.equal(log.satellites, 9);
   assert.equal(log.frequency, 2437);
+  assert.equal(log.speed_kmh, 3);
 });
 
 // The report map's focus view draws where one access point was heard from. The
@@ -799,6 +864,141 @@ test('coverage is recomputed in place rather than duplicated', async () => {
 
 test('coverage for a mission that has none is null, not an empty row', async () => {
   assert.equal(await getCoverage('no-such-mission'), null);
+});
+
+// ── Time that recorded nothing (migration 024) ──────────────────────────────
+
+/** A mission with a set start and end, and a fix every 10 s over `[fromS, toS]` after its start. */
+const missionWithTrack = async (fromS, toS, { start = '2026-12-12 11:00:00', durationS = 3600 } = {}) => {
+  const id = await createMission('M');
+  const startMs = Date.parse(start.replace(' ', 'T') + 'Z');
+  const stamp = (s) => new Date(startMs + s * 1000).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
+  await raw().execute("UPDATE missions SET start_time = $1, end_time = $2, status = 'COMPLETED', end_reason = 'OPERATOR' WHERE id = $3",
+    [start, stamp(durationS), id]);
+  for (let s = fromS; s <= toS; s += 10) await gpsAt(id, 13.7 + s * 1e-6, 100.5, stamp(s));
+  return { id, stamp };
+};
+
+test('time before the first fix is a gap, by the same rule as the middle', async () => {
+  const { id } = await missionWithTrack(300, 3600);
+  const c = await computeAndStoreCoverage(id);
+  assert.equal(c.gap_count, 1);
+  assert.equal(c.max_gap_seconds, 300);
+  assert.equal(c.unrecorded_seconds, 300);
+  assert.equal(c.recorded_seconds, 3300);
+  const [span] = JSON.parse(c.unrecorded_spans);
+  assert.equal(span.where, 'start');
+  assert.equal(span.cause, 'UNEXPLAINED');
+});
+
+test('time after the last fix is a gap: the drive that stopped recording 36 minutes early', async () => {
+  // The defect, as found: rows end at 11:47:17, END MISSION at 12:23:28, and the
+  // stored coverage said 3812 s with no gaps.
+  const { id } = await missionWithTrack(0, 1597, { start: '2026-12-12 11:20:00', durationS: 3808 });
+  const c = await computeAndStoreCoverage(id);
+  assert.equal(c.duration_seconds, 3808);
+  assert.equal(c.gap_count, 1);
+  assert.equal(c.max_gap_seconds, 3808 - 1590);
+  assert.equal(c.unrecorded_seconds, 3808 - 1590);
+  assert.ok(c.unrecorded_seconds / c.duration_seconds > 0.5);
+  assert.match(c.notes, /recorded neither a fix nor a reading/);
+});
+
+test('both ends unrecorded are two gaps; a mission recorded throughout has none', async () => {
+  const both = await missionWithTrack(120, 3000);
+  const c = await computeAndStoreCoverage(both.id);
+  assert.equal(c.gap_count, 2);
+  assert.equal(c.max_gap_seconds, 600);
+  assert.equal(c.unrecorded_seconds, 720);
+  assert.deepEqual(JSON.parse(c.unrecorded_spans).map(s => s.where), ['start', 'end']);
+
+  const none = await missionWithTrack(0, 3600);
+  const n = await computeAndStoreCoverage(none.id);
+  assert.equal(n.gap_count, 0);
+  assert.equal(n.unrecorded_seconds, 0);
+  assert.equal(n.recorded_seconds, 3600);
+  assert.deepEqual(JSON.parse(n.unrecorded_spans), []);
+});
+
+test('an end within the threshold is not a gap', async () => {
+  const { id } = await missionWithTrack(GAP_THRESHOLD_SECONDS, 3600 - GAP_THRESHOLD_SECONDS);
+  const c = await computeAndStoreCoverage(id);
+  assert.equal(c.gap_count, 0);
+  assert.equal(c.unrecorded_seconds, 0);
+});
+
+test('readings count as recorded time even where the GPS track has a gap', async () => {
+  const { id, stamp } = await missionWithTrack(0, 3600);
+  await raw().execute("DELETE FROM gps_logs WHERE mission_id = $1 AND timestamp > $2 AND timestamp < $3", [id, stamp(1000), stamp(1200)]);
+  await raw().execute("INSERT INTO access_points (bssid, ssid, encryption) VALUES ('AA:00:00:00:00:07', 'X', 'WPA2')");
+  for (let s = 1010; s < 1200; s += 20) {
+    await raw().execute('INSERT INTO scan_logs (mission_id, bssid, rssi, timestamp) VALUES ($1, $2, -60, $3)', [id, 'AA:00:00:00:00:07', stamp(s)]);
+  }
+  const c = await computeAndStoreCoverage(id);
+  assert.equal(c.gap_count, 1, 'still a GPS gap');
+  assert.equal(c.unrecorded_seconds, 0, 'but not unrecorded: the scanner was recording');
+});
+
+test('a pause is persisted, and explains the stretch it caused', async () => {
+  const { id, stamp } = await missionWithTrack(0, 1590, { start: '2026-12-12 11:20:00', durationS: 3808 });
+  await raw().execute("INSERT INTO mission_events (mission_id, at, kind, detail) VALUES ($1, $2, 'PAUSED', 'Paused by the operator.')", [id, stamp(1585)]);
+  const c = await computeAndStoreCoverage(id);
+  const [span] = JSON.parse(c.unrecorded_spans);
+  assert.equal(span.cause, 'PAUSED');
+  assert.equal(span.where, 'end');
+  assert.equal(span.resumed, false);
+  assert.equal(span.causeAt, stamp(1585));
+
+  const lines = formatCoverage(c);
+  const stretch = lines.find(l => l.startsWith('Unrecorded stretch:'));
+  assert.ok(stretch, lines.join('\n'));
+  assert.match(stretch, /paused by the operator at \d\d:\d\d and not resumed before the mission ended/);
+  // The label is split from the value at the first colon: none before the times.
+  assert.equal(stretch.indexOf(':'), 'Unrecorded stretch'.length);
+  assert.ok(lines.some(l => /^Time recorded: 26m of 1h 3m; 36m \(58%\)/.test(l)), lines.join('\n'));
+});
+
+test('a pause that was resumed explains a stretch in the middle, and says nothing about the end', async () => {
+  const { id, stamp } = await missionWithTrack(0, 3600);
+  await raw().execute('DELETE FROM gps_logs WHERE mission_id = $1 AND timestamp > $2 AND timestamp < $3', [id, stamp(1200), stamp(1800)]);
+  await recordMissionEvent(id, 'PAUSED', 'Paused by the operator.');
+  await recordMissionEvent(id, 'RESUMED', 'Resumed by the operator.');
+  await raw().execute('UPDATE mission_events SET at = $1 WHERE kind = $2', [stamp(1195), 'PAUSED']);
+  await raw().execute('UPDATE mission_events SET at = $1 WHERE kind = $2', [stamp(1795), 'RESUMED']);
+  const events = await getMissionEvents(id);
+  assert.deepEqual(events.map(e => e.kind), ['PAUSED', 'RESUMED']);
+
+  const [span] = JSON.parse((await computeAndStoreCoverage(id)).unrecorded_spans);
+  assert.equal(span.where, 'middle');
+  assert.equal(span.cause, 'PAUSED');
+  assert.equal(span.resumed, true);
+  const line = formatCoverage(await getCoverage(id)).find(l => l.startsWith('Unrecorded stretch:'));
+  assert.doesNotMatch(line, /not resumed/);
+});
+
+test('an event recorded too long before a stretch does not explain it', () => {
+  // Recording carried on for 50 s after the fault was logged: it does not
+  // explain the stretch that began after that.
+  const spans = unrecordedSpans(0, 1_000_000, [0, 20_000, 40_000, 60_000, 1_000_000],
+    [{ at: '1970-01-01 00:00:10', kind: 'SCAN_ERROR' }]);
+  assert.equal(spans.length, 1);
+  assert.equal(spans[0].cause, 'UNEXPLAINED');
+  const explained = unrecordedSpans(0, 3_600_000, [0, 1_000_000, 3_600_000],
+    [{ at: '1970-01-01 00:16:30', kind: 'NO_ADAPTER' }, { at: '1970-01-01 00:40:00', kind: 'SCAN_RECOVERED' }]);
+  assert.equal(explained[1].cause, 'NO_ADAPTER');
+  assert.equal(explained[1].resumed, true);
+});
+
+test('a coverage row from before migration 024 prints as it did', () => {
+  const old = {
+    mission_id: 'm', computed_at: '2026-01-01 00:00:00', duration_seconds: 600, distance_metres: 1000,
+    point_count: 50, bbox_min_lat: null, bbox_min_lon: null, bbox_max_lat: null, bbox_max_lon: null,
+    avg_hdop: 1, worst_hdop: 2, avg_satellites: 8, gap_count: 0, max_gap_seconds: 0, gap_threshold_seconds: 30,
+    aps_2g: 1, aps_5g: 0, aps_6g: 0, aps_unknown_band: 0, channels_seen: '[]', notes: null,
+  };
+  const lines = formatCoverage(old);
+  assert.ok(!lines.some(l => /Time recorded|Unrecorded/.test(l)));
+  assert.ok(lines.includes('GPS dropouts: none'));
 });
 
 // ── Findings and the retest delta ───────────────────────────────────────────

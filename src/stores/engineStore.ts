@@ -85,6 +85,7 @@ export interface EngineState {
     was last known to be pointing, which is what the icon is claiming.
   */
   acceptedHeading: number | null;
+  /** km/h, from the engine's `speed_kmh`. Never the receiver's raw knots. */
   speed: number | null;
   /** Real satellite count from the GPS fix. The KPI tile used to hardcode 8. */
   satellites: number | null;

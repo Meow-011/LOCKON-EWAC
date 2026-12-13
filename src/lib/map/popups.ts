@@ -23,6 +23,7 @@ import {
   formatErrorRadius,
   formatMetres,
   isMirrorAmbiguous,
+  isMovingWithRig,
   locationMethodLabel,
 } from '../position';
 
@@ -48,6 +49,8 @@ export interface ApPopupFacts {
   ambiguous?: unknown;
   mirrorDistanceM?: unknown;
   resolved?: unknown;
+  /** Travelled with the receiver (`isMovingWithRig`): no position at all. */
+  moving?: unknown;
   /**
    * The widest ring this map draws, where it has a limit (the live map's
    * `RING_LIMIT_M`). A radius over it is said to be too wide to draw, so an
@@ -74,6 +77,7 @@ export function apPopupFacts(ap: any, simulated: boolean, severity?: string): Ap
     ambiguous: isMirrorAmbiguous(ap),
     mirrorDistanceM: apMirror(ap)?.distanceM ?? null,
     resolved: ap?.location_resolved !== false,
+    moving: isMovingWithRig(ap),
   };
 }
 
@@ -90,6 +94,23 @@ export function positionQualifier(props: ApPopupFacts): string {
     own position, so a popup that looked like any other asserted a position the
     tool had refused to state.
   */
+  /*
+    A transmitter that travelled with the receiver: a hotspot in the car. Its
+    mark is where it was heard best, which is wherever the car was; "drive past
+    it to resolve" would be advice that can never work.
+  */
+  if (truthy(props.moving)) {
+    return `
+      <div class="mt-1.5 pt-1.5 border-t border-space-500/30 text-[9px] font-mono leading-snug">
+        <div class="text-amber-400/90">MOVES WITH THE RIG</div>
+        <div class="text-gray-400 mt-0.5">
+          Heard strongly from places too far apart for a fixed transmitter: a phone
+          hotspot or a device in the vehicle. Not placed; this mark is where it was
+          heard best. Its findings stand.
+        </div>
+      </div>
+    `;
+  }
   if (props.resolved === false || props.resolved === 'false') {
     return `
       <div class="mt-1.5 pt-1.5 border-t border-space-500/30 text-[9px] font-mono leading-snug">

@@ -139,6 +139,21 @@ describe('the scan controls', () => {
     expect(sent.map(s => s.cmd)).not.toContain('stop_scan');
   });
 
+  test('a pause and a resume are written down against the mission', async () => {
+    // So the report can say "paused by the operator" for a stretch with no
+    // data, instead of counting it as surveyed (migration 024).
+    const events = () => sqlCalls.filter(c => /INSERT\s+INTO\s+mission_events/i.test(c.sql));
+    const { unmount } = mount({ scanning: true }, MISSION);
+    fireEvent.click(screen.getByRole('button', { name: /Pause/i }));
+    await vi.waitFor(() => expect(events()).toHaveLength(1));
+    expect(events()[0].args).toEqual([MISSION.id, 'PAUSED', 'Paused by the operator.']);
+    unmount();
+    mount({ scanning: false }, MISSION);
+    fireEvent.click(screen.getByRole('button', { name: /Resume/i }));
+    await vi.waitFor(() => expect(events()).toHaveLength(2));
+    expect(events()[1].args).toEqual([MISSION.id, 'RESUMED', 'Resumed by the operator.']);
+  });
+
   test('there is no WPS scan button: WPS is read from every beacon', () => {
     // The monitor-mode sniff it started came back inconclusive on nearly every
     // adapter. The engine now reads the WPS element from the beacon data the

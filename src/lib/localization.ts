@@ -124,6 +124,12 @@ export interface LocationEstimate {
    * output of an unanswerable question. See `estimateUnresolved`.
    */
   resolved?: boolean;
+  /**
+   * True when the transmitter travelled with the receiver -- a phone hotspot or
+   * an in-car device -- and so has no position to estimate. Always comes with
+   * `resolved: false`. See `detectMovingWithRig`.
+   */
+  moving?: boolean;
   /** The mirrored solution, when the geometry cannot rule it out. */
   mirrorCandidate?: { lat: number; lon: number } | null;
   /**
@@ -289,6 +295,28 @@ export const PATH_LOSS_EXPONENT = 2.5;
 export const SHADOWING_SIGMA_DB = 6.0;
 
 /**
+ * How much one receiver's readings of one transmitter vary from moment to
+ * moment at a single spot, in dB. Not the shadowing above.
+ *
+ * Shadowing is how much the signal differs from the model *between places*: a
+ * wall here, a truck there. Readings repeated in one ~2 m cell are taken at the
+ * same place, so they share its shadowing, and all that differs between them is
+ * fading and the adapter's own jitter. Measured on a real 64-minute drive, a
+ * receiver parked with access points in range read them with a standard
+ * deviation of about 2.2 dB, changing by 1-2 dB from one reading to the next.
+ * The reported values are whole dBm, which adds about 0.3 dB in quadrature;
+ * 2.5 dB leaves a little room over both for a parked spot where people and
+ * traffic move.
+ *
+ * Used only for the best-of-k correction inside a cell (`repeatBiasDb`). The
+ * best-of-k correction used the 6 dB shadowing figure, as though every repeat
+ * were an independent place, and so took up to 10 dB too much off a cell
+ * read a hundred times: a transmitter beside a spot where the car stopped was
+ * pushed away from it.
+ */
+export const TEMPORAL_SIGMA_DB = 2.5;
+
+/**
  * How much a distance derived from one RSSI reading can be out, at roughly 95%.
  *
  * Inverting the path-loss model turns a +/-2 sigma swing in dB into a
@@ -354,6 +382,16 @@ export function peakSpreadFactor95(n: number): number {
   if (n <= 1) return SINGLE_READING_DISTANCE_FACTOR_95;
   const standardErrorOfMaxDb = SHADOWING_SIGMA_DB / Math.sqrt(2 * Math.log(n));
   return Math.pow(10, (RADIUS_95_SIGMA * standardErrorOfMaxDb) / (10 * PATH_LOSS_EXPONENT));
+}
+
+/**
+ * How much the strongest of `n` readings *repeated in one cell* overstates that
+ * cell's typical reading, in dB: `peakBiasDb` with `TEMPORAL_SIGMA_DB`, because
+ * readings at one place share its shadowing and vary only by fading.
+ */
+export function repeatBiasDb(n: number): number {
+  if (n <= 1) return 0;
+  return TEMPORAL_SIGMA_DB * Math.sqrt(2 * Math.log(n));
 }
 
 /** Distance multiplier undoing that bias, for a peak taken over `n` readings. */
@@ -1116,9 +1154,11 @@ export function estimateBayesian(history: Observation[], options: BayesianOption
     const m = proj.toMetres(o.lat, o.lon);
     ox[i] = m.x; oy[i] = m.y;
     // A merged cell holds the strongest of its readings, which overstates the
-    // signal by about peakBiasDb(count); taken back out so a cell the receiver
+    // signal by about repeatBiasDb(count); taken back out so a cell the receiver
     // sat in counts as the typical reading it stands for, not its luckiest one.
-    ok[i] = o.rssi - peakBiasDb(countOf(o)) - referencePowerDbm(o.frequency);
+    // The temporal spread, not the shadowing: the repeats share the cell's
+    // shadowing, which `sigma` already allows for once, as for any reading.
+    ok[i] = o.rssi - repeatBiasDb(countOf(o)) - referencePowerDbm(o.frequency);
   }
 
   const halfSlope = 5 * PATH_LOSS_EXPONENT;   // 10*exponent*log10(d) == halfSlope*log10(d^2)
@@ -1369,6 +1409,9 @@ export function describeLocalizationMethodology() {
     reference_power_2g4_dbm: REFERENCE_2G4_DBM,
     path_loss_exponent: PATH_LOSS_EXPONENT,
     shadowing_sigma_db: SHADOWING_SIGMA_DB,
+    temporal_sigma_db: TEMPORAL_SIGMA_DB,
+    repeat_correction: `Readings repeated within about ${CELL_MERGE_M} m are kept as the strongest of them, which overstates that spot by about ${TEMPORAL_SIGMA_DB} * sqrt(2 ln k) dB for k readings; the likelihood grid takes that back out. ${TEMPORAL_SIGMA_DB} dB is the reading-to-reading spread at one spot (measured at about 2.2 dB with the receiver parked), not the ${SHADOWING_SIGMA_DB} dB shadowing between places, because repeats at one spot share its shadowing.`,
+    moving_rule: `An access point heard at ${MOVING_STRONG_DBM} dBm or stronger from places more than ${MOVING_SEPARATION_M} m apart is reported as moving with the receiver and is given no position. A fixed transmitter cannot be heard that strongly at both: one of the two places is at least ${MOVING_SEPARATION_M / 2} m from it, where even free-space propagation from a transmitter ${TX_POWER_SPREAD_DB} dB above the reference power predicts ${Math.round(freeSpaceRssiDbm(MOVING_SEPARATION_M / 2) + TX_POWER_SPREAD_DB)} dBm.`,
     band_correction: 'Reference power is adjusted by 20*log10(f/2437 MHz), so 5 GHz reads about 6.5 dB and 6 GHz about 7.8 dB weaker at the same range.',
     linearity_ambiguous_below: LINEARITY_AMBIGUOUS_BELOW,
     radius_95_sigma_multiplier: RADIUS_95_SIGMA,
@@ -1402,6 +1445,111 @@ export function describeLocalizationMethodology() {
       'The signal-weighted track position cannot lie off the surveyed path and is not a transmitter location.',
       'Walls, vehicles and terrain are not modelled; a single path loss exponent is assumed throughout.',
       'Positions are estimates from radio measurements and should not be treated as a survey-grade fix.',
+      `An access point that moved but was never heard at ${MOVING_STRONG_DBM} dBm or stronger from two places ${MOVING_SEPARATION_M} m apart is not recognised as moving and is placed like a fixed one.`,
+    ],
+  };
+}
+
+// ── Transmitters that travel with the receiver ──────────────────────────────
+
+/**
+ * A reading at least this strong, in dBm, puts the receiver close to the
+ * transmitter. See `detectMovingWithRig` for why -60.
+ */
+export const MOVING_STRONG_DBM = -60;
+
+/**
+ * Two strong readings further apart than this, in metres, cannot both be close
+ * to one fixed transmitter.
+ */
+export const MOVING_SEPARATION_M = 300;
+
+/** Received power in free space (exponent 2) at `distanceM` from a reference-power 2.4 GHz transmitter. */
+function freeSpaceRssiDbm(distanceM: number): number {
+  return REFERENCE_2G4_DBM - 20 * Math.log10(Math.max(1, distanceM));
+}
+
+/**
+ * Whether this access point travelled with the receiver, and how the record
+ * shows it. Null when it did not.
+ *
+ * A phone hotspot or an in-car device is heard at full strength wherever the
+ * receiver goes. The estimators assume a fixed transmitter, so they place it
+ * somewhere among the places it was heard from, with a confident radius: one
+ * such hotspot on a real drive was heard 540 times at a median -40 dBm,
+ * strongly at places 1.39 km apart, and was stored as resolved within 70 m.
+ *
+ * The test is physical, not statistical. Of two places more than
+ * `MOVING_SEPARATION_M` (300 m) apart, at least one is 150 m or more from any
+ * fixed transmitter. At 150 m the model here predicts -94 dBm at 2.4 GHz (5 and
+ * 6 GHz lower still); even free space -- exponent 2, no walls -- from a
+ * transmitter 6 dB above the reference power gives about -78 dBm. A reading of
+ * -60 dBm there would be 18 dB above that most generous case and 34 dB above
+ * the model, five and a half shadowing standard deviations. So two -60 dBm
+ * readings 300 m apart mean the transmitter was near the receiver at both, and
+ * it moved.
+ *
+ * An ordinary drive-by is nowhere near this: a fixed AP heard across 500 m is
+ * heard at -80 dBm or so at the far ends, and a parked receiver never spans
+ * 300 m at all. On the eight field surveys this was checked against (6,758
+ * access-point sightings), the rule flagged four, all with median readings of
+ * -32 to -42 dBm; at -65 dBm it flagged seven and at -70 dBm eight, the extra
+ * ones heard 13 to 49 times at medians of -60 to -73 dBm -- a strong roadside
+ * AP or a passing vehicle, which the record cannot tell apart, so they are left
+ * to the estimators.
+ *
+ * One stray position does not make a transmitter move: a GPS jump can put a
+ * single strong reading 300 m away. So at least two strong points must each
+ * have at least two strong points more than 300 m from them -- a strong
+ * reading at both ends, twice over.
+ */
+export function detectMovingWithRig(history: Observation[]): { spanM: number; strong: number } | null {
+  const strong = history.filter(o => o.rssi >= MOVING_STRONG_DBM);
+  if (strong.length < 4) return null;
+  let spanM = 0;
+  let anchored = 0;
+  for (let i = 0; i < strong.length; i++) {
+    let far = 0;
+    for (let j = 0; j < strong.length; j++) {
+      if (i === j) continue;
+      const d = metresBetween(strong[i].lon, strong[i].lat, strong[j].lon, strong[j].lat);
+      if (d > MOVING_SEPARATION_M) far++;
+      if (d > spanM) spanM = d;
+    }
+    if (far >= 2) anchored++;
+  }
+  return anchored >= 2 ? { spanM, strong: strong.length } : null;
+}
+
+/**
+ * The estimate for a transmitter that moved with the receiver: no position.
+ *
+ * The coordinate is the strongest reading's, because the map has to draw the
+ * mark somewhere and that is where it was heard best -- the receiver, at that
+ * moment. Nothing treats it as a position: it is `resolved: false`, it carries
+ * no radius, and the map, the tables and the exports say "moves with the rig".
+ */
+export function estimateMoving(
+  history: Observation[],
+  method: LocationMethod,
+  geometry: GeometryAssessment,
+  found: { spanM: number; strong: number },
+): LocationEstimate {
+  const p = peak(history);
+  return {
+    lat: p.lat, lon: p.lon, method,
+    errorRadiusM: null,
+    confidence: null,
+    geometry,
+    resolved: false,
+    moving: true,
+    mirrorCandidate: null,
+    notes: [
+      `Moves with the rig: heard at ${MOVING_STRONG_DBM} dBm or stronger from places `
+      + `${Math.round(found.spanM)} m apart (${found.strong} strong points). A fixed `
+      + `transmitter cannot be heard that strongly at both, so this one travelled with `
+      + `the receiver - a phone hotspot or an in-vehicle device - and has no position. `
+      + `Its security findings stand.`,
     ],
   };
 }
@@ -1495,6 +1643,14 @@ export function estimateLocation(
     wrong answers rather than one honest refusal.
   */
   const geometry = assessGeometry(history);
+  /*
+    Before the baseline gate: a hotspot in the car is heard strongly the whole
+    way, which is a long baseline, and every estimator would place it.
+  */
+  const moving = detectMovingWithRig(history);
+  if (moving) {
+    return estimateMoving(history, method, geometry, moving);
+  }
   if (geometry.insufficientBaseline) {
     return estimateUnresolved(history, method, geometry);
   }

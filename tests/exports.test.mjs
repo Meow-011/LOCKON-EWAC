@@ -324,6 +324,22 @@ test('the GeoJSON says an unresolved position was not derived', () => {
   assert.doesNotMatch(props.position_caveat, /mirror_latitude/);
 });
 
+// A hotspot that travelled with the rig carries the receiver's coordinate. No
+// export may place it; the CSV keeps the row, with its findings, and no position.
+const tether = () => AP({ location_resolved: false, location_moving: true, location_error_m: null });
+
+test('an AP that moved with the rig is not placed in any export, and keeps its row', () => {
+  const report = wirelessReport([tether()]);
+  assert.equal(apExportRows(report)[0].fix, null);
+  assert.equal(buildKml(report), null, 'nothing to place, so no KML');
+  assert.equal(buildGeoJson(report), null);
+  const [header, row] = buildCsv(report).trim().split(/\r?\n/).filter(l => !l.startsWith('#'));
+  const cols = csvCells(header), cells = csvCells(row);
+  assert.equal(cells[cols.indexOf('LOCATION_RESOLVED')], '0');
+  assert.equal(cells[cols.indexOf('LATITUDE')], '');
+  assert.match(row, /MOVES WITH THE RIG/);
+});
+
 // Every CSV cell is quoted; none of these fixtures puts a quote inside one.
 const csvCells = line => line.slice(1, -1).split('","');
 

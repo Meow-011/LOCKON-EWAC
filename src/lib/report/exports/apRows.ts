@@ -23,6 +23,7 @@
  */
 import { apsOf } from '../archive';
 import { coordinatePair } from '../../numbers';
+import { isMovingWithRig } from '../../position';
 import { parseDbTime, toIsoUtc } from '../../time';
 import { toApInput, worstOf, rogueVerdictOf } from '../../apRisk';
 import { assessAccessPoint, type Finding, type Severity, type Confidence } from '../../riskEngine';
@@ -38,7 +39,9 @@ export interface ApExportRow {
    *
    * One rule, shared with the live map, the report figure and the recorder:
    * `coordinatePair`. A row with `fix === null` is not a located transmitter and
-   * no export may place it anywhere.
+   * no export may place it anywhere. That includes an access point that moved
+   * with the receiver (`isMovingWithRig`): the coordinate it carries is the
+   * receiver's own, so it is exported with no position, like one never fixed.
    */
   fix: { lat: number; lon: number } | null;
 }
@@ -63,7 +66,8 @@ export function apExportRows(report: IntelReport): ApExportRow[] {
     const { verdict } = rogueVerdictOf(ap);
     // An AP the rogue scorer never assessed (an older or imported archive) is
     // NOT SCORED, as the PDF prints it, not CLEAR: not measured is not absent.
-    return { ap, findings, worst, verdict: verdict ?? NOT_SCORED, fix: coordinatePair(ap.latitude, ap.longitude) };
+    const fix = isMovingWithRig(ap) ? null : coordinatePair(ap.latitude, ap.longitude);
+    return { ap, findings, worst, verdict: verdict ?? NOT_SCORED, fix };
   });
 }
 

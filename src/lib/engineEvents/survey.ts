@@ -7,7 +7,7 @@
  * documents the contract every handler here keeps.
  */
 import { engineIPC } from '../ipc';
-import { logGps, logAccessPoint, markMissionSimulated } from '../wardrivingDB';
+import { logGps, logAccessPoint, markMissionSimulated, recordMissionEvent, type FixQuality, type MissionEventKind } from '../wardrivingDB';
 import { metresBetween, gpsStepFloorM } from '../localization';
 import { isHighRiskAp } from '../apRisk';
 import { useEngineStore } from '../../stores/engineStore';
@@ -32,6 +32,67 @@ import type { RouterContext } from './context';
  * 30 s that coverage treats as a dropout, so standing still never reads as one.
  */
 export const GPS_HEARTBEAT_MS = 10_000;
+
+/**
+ * The fix a reading is stored with.
+ *
+ * The engine places a reading heard at a known time (`heard_at`, from the WLAN
+ * API) from its own fix history, and says which fix that was: `fix_at`,
+ * `fix_hdop`, `fix_satellites`, `fix_speed_kmh`. Those are the ones stored
+ * then. Otherwise -- netsh, the simulator, an older engine -- the latest fix
+ * the app had is all there is, as before, and `fix_at` stays empty so nothing
+ * claims to know which fix it was.
+ */
+export function readingFix(ap: AccessPoint, latest: { hdop: number | null; satellites: number | null; speed: number | null }): FixQuality {
+  const a = ap as any;
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const fixAt = num(a.fix_at);
+  return fixAt !== null
+    ? { hdop: num(a.fix_hdop), satellites: num(a.fix_satellites), speedKmh: num(a.fix_speed_kmh), heardAt: num(a.heard_at), fixAt }
+    : { hdop: latest.hdop, satellites: latest.satellites, speedKmh: latest.speed, heardAt: num(a.heard_at), fixAt: null };
+}
+
+/**
+ * The engine's message when the computer has no Wi-Fi interface at all
+ * (`_wifi_cycles` in engine/ipc/survey.py). Sent on `error` every five seconds
+ * while it lasts, with no flag of its own, so it is recognised by its text.
+ */
+export const NO_ADAPTER_MESSAGE = /^No Wi-Fi interface found/;
+
+/**
+ * The mission a NO_ADAPTER was recorded for and not yet followed by results.
+ * The engine repeats that error every five seconds; it is recorded once.
+ */
+let adapterLostFor: string | null = null;
+
+/** Record a reason the active mission stopped (or started) recording. */
+function noteEvent(kind: MissionEventKind, detail: string | null = null) {
+  const mission = useMissionStore.getState().activeMission;
+  if (!mission) return;
+  recordMissionEvent(mission.id, kind, detail)
+    .catch(err => console.error('[DB] recordMissionEvent error:', err));
+}
+
+/**
+ * An engine `error`, checked for the one that means the survey is recording
+ * nothing: no Wi-Fi interface. Called by the router's own `error` handler, so
+ * the event keeps a single listener.
+ */
+export function noteEngineError(message: string): void {
+  const mission = useMissionStore.getState().activeMission;
+  if (!mission || !NO_ADAPTER_MESSAGE.test(message) || adapterLostFor === mission.id) return;
+  adapterLostFor = mission.id;
+  noteEvent('NO_ADAPTER', message);
+}
+
+/** Results arrived: an adapter recorded as lost is back. */
+function resultsArrived() {
+  const mission = useMissionStore.getState().activeMission;
+  if (mission && adapterLostFor === mission.id) {
+    adapterLostFor = null;
+    noteEvent('SCAN_RECOVERED', 'A Wi-Fi interface is returning scan results again.');
+  }
+}
 
 function persistFindingsForAp(ap: AccessPoint, missionId: string) {
   try {
@@ -67,14 +128,14 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     }
 
     if (mState.activeMission) {
+      resultsArrived();
       const engine = useEngineStore.getState();
       // Fix quality travels with the sighting so coverage reporting can later
       // distinguish an empty area from one surveyed on a poor fix.
       // The engine's own stamp, not the store's last fix: the engine sets it
       // to null when there is no valid fix, and the store never clears.
-      logAccessPoint(mState.activeMission.id, ap, ap.latitude ?? null, ap.longitude ?? null, {
-        hdop: engine.hdop, satellites: engine.satellites, speed: engine.speed,
-      }).catch(err => console.error('[DB] logAP error:', err));
+      logAccessPoint(mState.activeMission.id, ap, ap.latitude ?? null, ap.longitude ?? null, readingFix(ap, engine))
+        .catch(err => console.error('[DB] logAP error:', err));
 
       persistFindingsForAp(current, mState.activeMission.id);
     }
@@ -95,6 +156,8 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     let newApFound = false;
     let newHighRisk = false;
 
+    if (mState.activeMission && aps.length > 0) resultsArrived();
+
     for (const ap of aps) {
       const current = merged.get(ap.bssid) ?? ap;
       if (!known.has(ap.bssid)) {
@@ -104,9 +167,8 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
 
       if (mState.activeMission) {
         const engine = useEngineStore.getState();
-        logAccessPoint(mState.activeMission.id, ap, ap.latitude ?? null, ap.longitude ?? null, {
-          hdop: engine.hdop, satellites: engine.satellites, speed: engine.speed,
-        }).catch(err => console.error('[DB] logAP batch error:', err));
+        logAccessPoint(mState.activeMission.id, ap, ap.latitude ?? null, ap.longitude ?? null, readingFix(ap, engine))
+          .catch(err => console.error('[DB] logAP batch error:', err));
 
         persistFindingsForAp(current, mState.activeMission.id);
       }
@@ -119,13 +181,21 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
 
   const unsubGPS = engineIPC.on('gps_update', (msg: EngineMessage) => {
     const data = msg.data as any;
+    /*
+      Speed is `speed_kmh`, which the engine converts where it knows the unit.
+      `speed` is what the fix carried: knots from a real receiver, km/h from the
+      simulator. It was stored as it came, unlabelled, and read as km/h it was
+      1.85 times too fast (migration 024). An engine that sends no `speed_kmh`
+      leaves speed unknown rather than guessed.
+    */
+    const speedKmh = typeof data.speed_kmh === 'number' && Number.isFinite(data.speed_kmh) ? data.speed_kmh : null;
     // satellites/hdop are carried through so the KPI tile can show the real
     // fix quality instead of the hardcoded 8 it used to display.
     setGpsFix({
       latitude: data.latitude,
       longitude: data.longitude,
       heading: data.heading,
-      speed: data.speed,
+      speed: speedKmh,
       satellites: data.satellites,
       hdop: data.hdop,
     });
@@ -172,7 +242,7 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
       const now = Date.now();
       if (moved) {
         mState.appendPathCoord([fix.lon, fix.lat]);
-        logGps(missionId, fix.lat, fix.lon, data.heading, data.speed)
+        logGps(missionId, fix.lat, fix.lon, data.heading, speedKmh)
           .catch(err => console.error('[DB] logGps error:', err));
         lastGpsLog = { missionId, at: now };
       } else if (prev && (lastGpsLog?.missionId !== missionId
@@ -189,17 +259,24 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
           added and no distance is counted; only the time says the receiver
           was still answering.
         */
-        logGps(missionId, prev[1], prev[0], data.heading, data.speed)
+        logGps(missionId, prev[1], prev[0], data.heading, speedKmh)
           .catch(err => console.error('[DB] logGps heartbeat error:', err));
         lastGpsLog = { missionId, at: now };
       }
     }
   });
 
+  /*
+    Each of these is a reason a stretch of the survey holds no readings, and
+    the report can only say so if it was written down. The engine reports a
+    scan fault and its recovery once per transition, so each is one row.
+  */
   const unsubScanError = engineIPC.on('scan_error', (msg: EngineMessage) => {
-    const data = msg.data as { message: string };
-    showEngineToast(`SCAN: ${data.message}`, 'error');
+    const data = msg.data as { message: string; recovered?: boolean };
+    showEngineToast(`SCAN: ${data.message}`, data.recovered ? 'info' : 'error');
+    noteEvent(data.recovered ? 'SCAN_RECOVERED' : 'SCAN_ERROR', data.message ?? null);
   });
+
 
   /*
     Not every gps_error means the fix is gone.
@@ -238,6 +315,7 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     useEngineStore.setState({ simulation: null });
     if (data.aborted) {
       showEngineToast('Scan stopped unexpectedly — check the engine log.', 'warning');
+      noteEvent('SCAN_ABORTED', 'The scan stopped without being asked to.');
     }
   });
 

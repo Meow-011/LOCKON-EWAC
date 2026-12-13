@@ -109,7 +109,8 @@ def test_every_handler_method_is_routed_to():
 def test_every_name_the_handler_is_reached_by_is_still_on_it():
     expected = set(ROUTES.values()) | {
         "_GPS_REJECTS_BEFORE_REBASELINE", "_bounded_float", "_bounded_int",
-        "_FIX_BRACKET_S", "_FIX_HISTORY_LEN", "_FIX_MATCH_S", "_fix_history", "_fix_time", "_position_at", "_record_fix",
+        "_FIX_BRACKET_S", "_FIX_HISTORY_LEN", "_FIX_MATCH_S", "_fix_history", "_fix_near", "_fix_quality", "_fix_time",
+        "_position_at", "_record_fix", "_speed_kmh",
         "_gps_loop", "_gps_loop_inner", "_say_gps_notices", "_haversine", "_intrusion_not_started", "_normalize_ports",
         "_port_or_none", "_publish_aps", "_reset_gps_baseline", "_validate_gps", "_judge_fix",
         "_run_live", "_run_wait",

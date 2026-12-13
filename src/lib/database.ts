@@ -245,6 +245,8 @@ const PURGEABLE_TABLES = [
   'vulnerability_results',
   'scan_logs',
   'gps_logs',
+  // Pauses and scan faults: survey data, cleared with the survey (migration 024).
+  'mission_events',
   /*
     These do not cascade: `findings` and `evidence_files` carry `mission_id`
     as plain TEXT with no foreign key to `missions`, so deleting missions left

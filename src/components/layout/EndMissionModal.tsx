@@ -107,6 +107,14 @@ export function EndMissionModal({
             </div>
           )}
 
+          {(debrief.moving ?? 0) > 0 && (
+            <div data-testid="moving-note" className="text-[11px] font-mono text-gray-300 bg-space-800/60 border border-space-500/30 rounded px-3 py-2 leading-relaxed">
+              {debrief.moving} access point(s) moved with the rig: heard strongly from places too far apart for a
+              fixed transmitter, so most likely a phone hotspot or a device in the vehicle. They are not placed,
+              and their findings are kept.
+            </div>
+          )}
+
           {nothing ? (
             <p className="text-xs font-mono text-gray-400 leading-relaxed">
               No access point was heard, so there is nothing to save to INTEL ARCHIVE.

@@ -40,6 +40,14 @@ import {
   TX_POWER_SPREAD_DB,
   M_PER_DEG_LAT,
   mPerDegLon,
+  SHADOWING_SIGMA_DB,
+  TEMPORAL_SIGMA_DB,
+  peakBiasDb,
+  repeatBiasDb,
+  detectMovingWithRig,
+  MOVING_STRONG_DBM,
+  MOVING_SEPARATION_M,
+  expectedRssi,
 } from '../.test-build/localization.mjs';
 
 /** The old rule passed anything above 0.15; a blob scores far higher. */
@@ -980,4 +988,166 @@ test('the grid offers no mirror candidate 0 m away', () => {
       assert.equal(est.mirrorDistanceM ?? null, null);
     }
   }
+});
+
+// ── Repeats in one cell share its shadowing (temporal sigma) ────────────────
+
+test('the best-of-k correction inside a cell uses the temporal spread, not the shadowing', () => {
+  /*
+    A cell read k times holds the strongest of k readings taken at one place.
+    They share that place's shadowing, so the luckiest is high only by the
+    reading-to-reading spread (measured ~2.2 dB parked), not by the 6 dB that
+    separates places. With 6 dB the correction for k = 100 was 18.2 dB where
+    7.6 dB is due: a spot the car stopped at read 10 dB weaker than it was.
+  */
+  assert.equal(TEMPORAL_SIGMA_DB, 2.5);
+  assert.equal(SHADOWING_SIGMA_DB, 6, 'the spatial sigma is unchanged');
+  assert.equal(repeatBiasDb(1), 0);
+  assert.equal(repeatBiasDb(0), 0);
+  assert.ok(Math.abs(repeatBiasDb(100) - 2.5 * Math.sqrt(2 * Math.log(100))) < 1e-12);
+  assert.ok(Math.abs(repeatBiasDb(100) - 7.59) < 0.01, `k=100: ${repeatBiasDb(100)}`);
+  assert.ok(Math.abs(peakBiasDb(100) - 18.21) < 0.01, 'the spatial figure stays for the parked radius');
+  assert.ok(peakBiasDb(100) - repeatBiasDb(100) > 10, 'the over-correction this removes');
+  const m = describeLocalizationMethodology();
+  assert.equal(m.temporal_sigma_db, TEMPORAL_SIGMA_DB);
+  assert.match(m.repeat_correction, /2\.5 \* sqrt\(2 ln k\)/);
+});
+
+test('a cell read k times is weighed as its strongest reading less the temporal correction', () => {
+  // The grid must treat {rssi, count: k} exactly as one reading of
+  // rssi - repeatBiasDb(k); anything else means another sigma is in use.
+  const drive = collect(L_SHAPED, { seed: 31 });
+  const i = drive.reduce((b, o, j) => (o.rssi > drive[b].rssi ? j : b), 0);
+  const counted = drive.map((o, j) => (j === i ? { ...o, count: 100 } : o));
+  const flattened = drive.map((o, j) => (j === i ? { ...o, rssi: o.rssi - repeatBiasDb(100), count: 1 } : o));
+  const a = estimateBayesian(counted);
+  const b = estimateBayesian(flattened);
+  assert.ok(errM(a.lat, a.lon) >= 0);
+  assert.ok(Math.hypot((a.lat - b.lat) * M_PER_DEG_LAT, (a.lon - b.lon) * M_LON) < 1e-6);
+  assert.ok(Math.abs(a.errorRadiusM - b.errorRadiusM) < 1e-6);
+});
+
+test('stopping beside a transmitter does not push it away', () => {
+  /*
+    A drive with a two-minute stop 20 m from the transmitter: the stop's
+    readings share one shadowing draw and vary by 2.2 dB, as measured. With
+    the 6 dB correction the stop's cell read ~10 dB too weak and the fit moved
+    the transmitter away from where the car had stood.
+  */
+  const stopAt = [AP_LAT - 20 / M_PER_DEG_LAT, AP_LON + 30 / M_LON];
+  const withStop = [], without = [];
+  for (let seed = 1; seed <= 30; seed++) {
+    const rng = mulberry32(900 + seed);
+    let h = [];
+    for (const [lat, lon] of L_SHAPED) {
+      const o = sampleAt(rng, lat, lon);
+      if (o) h = mergeObservation(h, o, HISTORY_CAP);
+    }
+    without.push(errM(...(({ lat, lon }) => [lat, lon])(estimateBayesian(h))));
+    const d = Math.hypot(20, 30);
+    const shadow = gauss(rng, 6);
+    for (let k = 0; k < 120; k++) {
+      const rssi = Math.round(referencePowerDbm(2437) - 25 * Math.log10(d) + shadow + gauss(rng, 2.2));
+      h = mergeObservation(h, { lat: stopAt[0], lon: stopAt[1], rssi, frequency: 2437 }, HISTORY_CAP);
+    }
+    const e = estimateBayesian(h);
+    withStop.push(errM(e.lat, e.lon));
+  }
+  const med = (v) => [...v].sort((a, b) => a - b)[v.length >> 1];
+  assert.ok(med(withStop) <= med(without) + 3,
+    `a stop beside the transmitter made the median error ${med(withStop).toFixed(1)} m against ${med(without).toFixed(1)} m without it`);
+});
+
+// ── Transmitters that travel with the receiver ──────────────────────────────
+
+/** A route `lengthM` long, east then north, sampled every `stepM`. */
+function longRoute(lengthM, stepM = 10) {
+  const out = [];
+  for (let m = 0; m <= lengthM; m += stepM) {
+    const east = Math.min(m, lengthM / 2);
+    const north = Math.max(0, m - lengthM / 2);
+    out.push([AP_LAT + north / M_PER_DEG_LAT, AP_LON + east / M_LON]);
+  }
+  return out;
+}
+
+/** A hotspot in the car: about -40 dBm wherever the car is, with fading and a few dips. */
+function tetherHistory(seed, lengthM = 1400) {
+  const rng = mulberry32(seed);
+  return historyFromReadings(longRoute(lengthM).map(([lat, lon]) => ({
+    lat, lon, frequency: 5180,
+    rssi: Math.round(-41 + gauss(rng, 3) - (rng() < 0.1 ? 15 : 0)),
+  })));
+}
+
+test('the threshold is the physics: a fixed transmitter cannot be that strong at both ends', () => {
+  // One of two places 300 m apart is >= 150 m from any fixed transmitter.
+  assert.equal(MOVING_STRONG_DBM, -60);
+  assert.equal(MOVING_SEPARATION_M, 300);
+  const modelAtHalf = expectedRssi(MOVING_SEPARATION_M / 2, 2437);
+  assert.ok(MOVING_STRONG_DBM - modelAtHalf > 5 * SHADOWING_SIGMA_DB,
+    `-60 dBm is only ${(MOVING_STRONG_DBM - modelAtHalf).toFixed(1)} dB above the model at 150 m`);
+  // Free space, exponent 2, a transmitter 6 dB hot: still well short.
+  const freeSpaceHot = -40 - 20 * Math.log10(MOVING_SEPARATION_M / 2) + TX_POWER_SPREAD_DB;
+  assert.ok(MOVING_STRONG_DBM - freeSpaceHot > 15);
+  assert.match(describeLocalizationMethodology().moving_rule, /-60 dBm or stronger from places more than 300 m apart/);
+});
+
+test('a hotspot travelling with the rig is not placed, whichever method is selected', () => {
+  // The real pattern, anonymised: 540 readings at a median -40 dBm, strong
+  // readings 1.39 km apart, stored as resolved within 70 m.
+  for (let seed = 1; seed <= 20; seed++) {
+    const h = tetherHistory(seed);
+    assert.ok(detectMovingWithRig(h), `seed ${seed}: the tether was not recognised`);
+    for (const method of ['bayesian_grid', 'trilateration', 'weighted_centroid', 'peak_rssi']) {
+      const est = estimateLocation(h, method);
+      assert.equal(est.resolved, false);
+      assert.equal(est.moving, true);
+      assert.equal(est.errorRadiusM, null, 'no radius: there is no position to bound');
+      assert.equal(est.confidence, null);
+      assert.equal(est.method, method);
+      assert.match(est.notes[0], /^Moves with the rig: heard at -60 dBm or stronger from places \d+ m apart/);
+    }
+  }
+});
+
+test('an ordinary drive-by heard at -80 dBm across 500 m is not flagged', () => {
+  for (let seed = 1; seed <= 60; seed++) {
+    const h = collect(eastWestLeg(-40, -250, 250, 100), { seed });
+    assert.equal(detectMovingWithRig(h), null, `seed ${seed}`);
+    assert.notEqual(estimateLocation(h, 'bayesian_grid').moving, true);
+  }
+});
+
+test('a strong AP beside a long road, even 6 dB hot, is not flagged', () => {
+  // Heard in the -40s right beside it and down to the noise floor a kilometre
+  // on: strong readings only within a few tens of metres of it.
+  for (let seed = 1; seed <= 60; seed++) {
+    const rng = mulberry32(7000 + seed);
+    let h = [];
+    for (const [lat, lon] of eastWestLeg(-5, -500, 500, 200)) {
+      const o = sampleAtPower(rng, lat, lon, 6);
+      if (o) h = mergeObservation(h, o, HISTORY_CAP);
+    }
+    assert.equal(detectMovingWithRig(h), null, `seed ${seed}`);
+  }
+});
+
+test('a parked receiver beside its own AP is not flagged', () => {
+  for (let seed = 1; seed <= 20; seed++) {
+    const h = parkedHistory(seed, 400, 2, 5);
+    assert.ok(h.some(o => o.rssi >= MOVING_STRONG_DBM), 'the parked AP should be heard strongly');
+    assert.equal(detectMovingWithRig(h), null);
+    assert.notEqual(estimateLocation(h, 'bayesian_grid').moving, true);
+  }
+});
+
+test('one stray position does not make a transmitter move', () => {
+  // A GPS jump puts a single strong reading 400 m away from a parked cluster.
+  const h = parkedHistory(3, 200, 2, 5);
+  const stray = { lat: h[0].lat + 400 / M_PER_DEG_LAT, lon: h[0].lon, rssi: -45, frequency: 2437 };
+  assert.equal(detectMovingWithRig([...h, stray]), null);
+  // Two strong places at each end is a different matter.
+  const far = (dy, r) => ({ lat: h[0].lat + dy / M_PER_DEG_LAT, lon: h[0].lon, rssi: r, frequency: 2437 });
+  assert.ok(detectMovingWithRig([...h, far(400, -45), far(420, -47)]));
 });

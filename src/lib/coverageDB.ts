@@ -16,9 +16,14 @@
  *  - Per-band AP counts. Read alongside the adapter capability probe, this is
  *    what lets a reader tell "no 6 GHz networks here" from "this adapter cannot
  *    see 6 GHz".
+ *  - Time that recorded nothing, at the start and end of the mission as well as
+ *    in the middle, with the reason where one was written down (a pause, a scan
+ *    fault, a lost adapter: `mission_events`, migration 024). Gaps used to be
+ *    counted only between rows, so a 64-minute drive whose last 36 minutes
+ *    recorded nothing was reported as 64 minutes with no gaps.
  */
 import { getDb } from './database';
-import { parseDbTime } from './time';
+import { parseDbTime, formatLocal, zoneLabel } from './time';
 
 /**
  * A stored stamp as milliseconds, NaN when unreadable. All of these are
@@ -52,6 +57,85 @@ export interface CoverageRow {
   aps_unknown_band: number;
   channels_seen: string | null;
   notes: string | null;
+  /**
+   * Mission time with a fix or a reading no more than `gap_threshold_seconds`
+   * away, and the rest. Absent on rows computed before migration 024.
+   */
+  recorded_seconds?: number | null;
+  unrecorded_seconds?: number | null;
+  /** JSON `UnrecordedSpan[]`. */
+  unrecorded_spans?: string | null;
+}
+
+/** Why a stretch of a mission recorded nothing, as far as the record says. */
+export type UnrecordedCause = 'PAUSED' | 'SCAN_ERROR' | 'NO_ADAPTER' | 'SCAN_ABORTED' | 'UNEXPLAINED';
+
+/** A stretch of a mission with neither a fix nor a reading in it. */
+export interface UnrecordedSpan {
+  /** Database stamps (UTC), the edges of the stretch. */
+  from: string;
+  to: string;
+  seconds: number;
+  /** Where in the mission: before anything was recorded, between records, or after the last. */
+  where: 'start' | 'middle' | 'end';
+  cause: UnrecordedCause;
+  /** When the cause was logged, and whether recording was resumed inside the stretch. */
+  causeAt: string | null;
+  resumed: boolean;
+}
+
+/** The events that explain a stretch with no data, and the ones that end one. */
+const STOP_EVENTS: Record<string, UnrecordedCause> = {
+  PAUSED: 'PAUSED', SCAN_ERROR: 'SCAN_ERROR', NO_ADAPTER: 'NO_ADAPTER', SCAN_ABORTED: 'SCAN_ABORTED',
+};
+const START_EVENTS = new Set(['RESUMED', 'SCAN_RECOVERED']);
+
+/** A database stamp from milliseconds, in SQLite's own UTC form. */
+const dbStamp = (ms: number) => new Date(ms).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
+
+/**
+ * The stretches of `[startMs, endMs]` more than `thresholdS` from any record,
+ * the mission's own start and end included, each with the logged reason for it.
+ *
+ * `records` are the times of every fix and reading, sorted. An event explains a
+ * stretch when it was logged inside it or up to `thresholdS` before it began: a
+ * pause is pressed, and the scan already in flight still writes its rows.
+ */
+export function unrecordedSpans(
+  startMs: number,
+  endMs: number,
+  records: number[],
+  events: { at: string; kind: string }[],
+  thresholdS = GAP_THRESHOLD_SECONDS,
+): UnrecordedSpan[] {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return [];
+  const edges: [number, number, UnrecordedSpan['where']][] = [];
+  const inside = records.filter(t => Number.isFinite(t) && t >= startMs && t <= endMs);
+  if (inside.length === 0) {
+    edges.push([startMs, endMs, 'start']);
+  } else {
+    edges.push([startMs, inside[0], 'start']);
+    for (let i = 1; i < inside.length; i++) edges.push([inside[i - 1], inside[i], 'middle']);
+    edges.push([inside[inside.length - 1], endMs, 'end']);
+  }
+  const timed = events
+    .map(e => ({ ...e, ms: dbMs(e.at) }))
+    .filter(e => Number.isFinite(e.ms))
+    .sort((a, b) => a.ms - b.ms);
+  const out: UnrecordedSpan[] = [];
+  for (const [a, b, where] of edges) {
+    const seconds = (b - a) / 1000;
+    if (!(seconds > thresholdS)) continue;
+    const stop = timed.find(e => STOP_EVENTS[e.kind] && e.ms >= a - thresholdS * 1000 && e.ms <= b);
+    const resumed = !!stop && timed.some(e => START_EVENTS.has(e.kind) && e.ms >= stop.ms && e.ms <= b + thresholdS * 1000);
+    out.push({
+      from: dbStamp(a), to: dbStamp(b), seconds: Math.round(seconds), where,
+      cause: stop ? STOP_EVENTS[stop.kind] : 'UNEXPLAINED',
+      causeAt: stop ? stop.at : null,
+      resumed,
+    });
+  }
+  return out;
 }
 
 /** Great-circle distance in metres. */
@@ -111,14 +195,58 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
   const mission = await db.select<{ start_time: string; end_time: string | null; end_reason: string | null }[]>(
     `SELECT start_time, end_time, end_reason FROM missions WHERE id = $1`, [missionId]);
   let duration: number | null = null;
+  let startMs = NaN, endMs = NaN;
   if (mission.length) {
-    const start = dbMs(mission[0].start_time);
-    const end = mission[0].end_time
+    startMs = dbMs(mission[0].start_time);
+    endMs = mission[0].end_time
       ? dbMs(mission[0].end_time)
       : (track.length ? dbMs(track[track.length - 1].timestamp) : NaN);
-    if (Number.isFinite(start) && Number.isFinite(end) && end >= start) {
-      duration = Math.round((end - start) / 1000);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
+      duration = Math.round((endMs - startMs) / 1000);
     }
+  }
+
+  /*
+    The ends of the track are gaps too, by the same rule as the middle.
+
+    Only gaps between fixes were counted, so the time from START to the first
+    fix and from the last fix to END MISSION could not be seen at all: a drive
+    whose fixes stopped 36 minutes before it was ended reported no gaps. A
+    stretch before the mission started (a track recorded against a start time
+    written later) is not a gap and is skipped.
+  */
+  if (duration !== null && track.length > 0) {
+    const lead = (dbMs(track[0].timestamp) - startMs) / 1000;
+    const trail = (endMs - dbMs(track[track.length - 1].timestamp)) / 1000;
+    for (const edge of [lead, trail]) {
+      if (Number.isFinite(edge) && edge > GAP_THRESHOLD_SECONDS) {
+        gapCount++;
+        maxGap = Math.max(maxGap, Math.round(edge));
+      }
+    }
+  }
+
+  /*
+    Recorded and unrecorded time: every fix and every reading, against the
+    mission's whole span, with the reason for each stretch that has neither
+    where one was logged (`mission_events`).
+  */
+  let spans: UnrecordedSpan[] = [];
+  let unrecorded: number | null = null;
+  let recorded: number | null = null;
+  if (duration !== null) {
+    const times = await db.select<{ t: string }[]>(
+      `SELECT timestamp AS t FROM gps_logs WHERE mission_id = $1
+       UNION ALL
+       SELECT timestamp AS t FROM scan_logs WHERE mission_id = $1`,
+      [missionId]
+    );
+    const records = times.map(r => dbMs(r.t)).filter(Number.isFinite).sort((a, b) => a - b);
+    const events = await db.select<{ at: string; kind: string }[]>(
+      'SELECT at, kind FROM mission_events WHERE mission_id = $1 ORDER BY at ASC, id ASC', [missionId]);
+    spans = unrecordedSpans(startMs, endMs, records, events);
+    unrecorded = spans.reduce((sum, sp) => sum + sp.seconds, 0);
+    recorded = Math.max(0, duration - unrecorded);
   }
 
   // Fix quality, now that scan_logs actually stores it.
@@ -159,7 +287,10 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
 
   const notes: string[] = [];
   if (track.length === 0) notes.push('No GPS track was recorded for this mission; spatial coverage cannot be established.');
-  if (gapCount > 0) notes.push(`${gapCount} GPS dropout(s) over ${GAP_THRESHOLD_SECONDS}s; the longest was ${maxGap}s. Distance across dropouts is excluded.`);
+  if (gapCount > 0) notes.push(`${gapCount} gap(s) over ${GAP_THRESHOLD_SECONDS}s in the GPS track, counting the time before the first fix and after the last; the longest was ${maxGap}s. Distance across gaps is excluded.`);
+  if (duration && unrecorded) {
+    notes.push(`${formatSpan(unrecorded)} of the ${formatSpan(duration)} mission (${Math.round((100 * unrecorded) / duration)}%) recorded neither a fix nor a reading.`);
+  }
   if (!quality[0]?.avg_hdop) notes.push('No HDOP was recorded, so positional precision cannot be stated.');
   if (mission[0]?.end_reason === 'INTERRUPTED') {
     notes.push('This mission was never ended with END MISSION (the app was closed or restarted mid-survey). Its end, and so its duration, is taken from the last recorded observation.');
@@ -171,8 +302,9 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
        bbox_min_lat, bbox_min_lon, bbox_max_lat, bbox_max_lon,
        avg_hdop, worst_hdop, avg_satellites,
        gap_count, max_gap_seconds, gap_threshold_seconds,
-       aps_2g, aps_5g, aps_6g, aps_unknown_band, channels_seen, notes
-     ) VALUES ($1,datetime('now'),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+       aps_2g, aps_5g, aps_6g, aps_unknown_band, channels_seen, notes,
+       recorded_seconds, unrecorded_seconds, unrecorded_spans
+     ) VALUES ($1,datetime('now'),$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
      ON CONFLICT(mission_id) DO UPDATE SET
        computed_at = datetime('now'),
        duration_seconds = excluded.duration_seconds,
@@ -185,7 +317,10 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
        gap_count = excluded.gap_count, max_gap_seconds = excluded.max_gap_seconds,
        aps_2g = excluded.aps_2g, aps_5g = excluded.aps_5g, aps_6g = excluded.aps_6g,
        aps_unknown_band = excluded.aps_unknown_band,
-       channels_seen = excluded.channels_seen, notes = excluded.notes`,
+       channels_seen = excluded.channels_seen, notes = excluded.notes,
+       recorded_seconds = excluded.recorded_seconds,
+       unrecorded_seconds = excluded.unrecorded_seconds,
+       unrecorded_spans = excluded.unrecorded_spans`,
     [
       missionId, duration, Math.round(distance), track.length,
       minLat, minLon, maxLat, maxLon,
@@ -198,6 +333,7 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
       bandCount('2.4G'), bandCount('5G'), bandCount('6G'), unknownBand,
       JSON.stringify(channels.map(c => c.channel)),
       notes.join(' ') || null,
+      recorded, unrecorded, duration === null ? null : JSON.stringify(spans),
     ]
   );
 
@@ -209,6 +345,59 @@ export async function getCoverage(missionId: string): Promise<CoverageRow | null
   const rows = await db.select<CoverageRow[]>(
     `SELECT * FROM mission_coverage WHERE mission_id = $1`, [missionId]);
   return rows[0] ?? null;
+}
+
+/** "1h 3m", "36m", "45s": a length of time for a reader. */
+export function formatSpan(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}s`;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+/** The stored spans, or none when the column is absent or unreadable. */
+export function spansOf(c: CoverageRow | null): UnrecordedSpan[] {
+  if (!c?.unrecorded_spans) return [];
+  try {
+    const parsed = JSON.parse(c.unrecorded_spans);
+    return Array.isArray(parsed) ? parsed.filter(sp => sp && typeof sp.from === 'string' && typeof sp.to === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+/** "18:47" in the machine's zone; the full date when the stamp is unreadable is not invented. */
+const clock = (stamp: string | null | undefined) => {
+  const d = parseDbTime(stamp);
+  return d ? formatLocal(d).slice(11) : 'an unrecorded time';
+};
+
+/**
+ * One unrecorded stretch in words: when, how long, and why as far as the record
+ * says. No colon before the times, because the report splits each line into a
+ * label and a value at the first colon.
+ */
+export function describeSpan(sp: UnrecordedSpan): string {
+  const from = parseDbTime(sp.from);
+  const when = `${clock(sp.from)} to ${clock(sp.to)}${from ? ` ${zoneLabel(from)}` : ''} (${formatSpan(sp.seconds)})`;
+  const tail = sp.where === 'end' ? ' and not resumed before the mission ended' : '';
+  switch (sp.cause) {
+    case 'PAUSED':
+      return `${when}, paused by the operator at ${clock(sp.causeAt)}${sp.resumed ? '' : tail}`;
+    case 'SCAN_ERROR':
+      return `${when}, the adapter returned no scan results from ${clock(sp.causeAt)}${sp.resumed ? '' : tail}`;
+    case 'NO_ADAPTER':
+      return `${when}, no Wi-Fi adapter was found from ${clock(sp.causeAt)}${sp.resumed ? '' : tail}`;
+    case 'SCAN_ABORTED':
+      return `${when}, the scan stopped by itself at ${clock(sp.causeAt)}${sp.resumed ? '' : tail}`;
+    default:
+      return sp.where === 'start'
+        ? `${when}, between the start of the mission and the first fix or reading; no pause or fault was logged`
+        : sp.where === 'end'
+          ? `${when}, between the last fix or reading and the end of the mission; no pause or fault was logged`
+          : `${when}, no pause or fault was logged`;
+  }
 }
 
 /** Human-readable coverage lines for the report. Honest about what is missing. */
@@ -225,6 +414,18 @@ export function formatCoverage(c: CoverageRow | null, sixGhzNote?: string | null
     const m = Math.floor((c.duration_seconds % 3600) / 60);
     lines.push(`Duration: ${h > 0 ? `${h}h ` : ''}${m}m`);
   }
+  /*
+    Recorded against unrecorded, and each stretch that recorded nothing with
+    its reason. Rows computed before migration 024 have none of these and print
+    as they did.
+  */
+  if (c.duration_seconds != null && c.recorded_seconds != null && c.unrecorded_seconds != null) {
+    const pct = c.duration_seconds > 0 ? Math.round((100 * c.unrecorded_seconds) / c.duration_seconds) : 0;
+    lines.push(c.unrecorded_seconds > 0
+      ? `Time recorded: ${formatSpan(c.recorded_seconds)} of ${formatSpan(c.duration_seconds)}; ${formatSpan(c.unrecorded_seconds)} (${pct}%) recorded neither a fix nor a reading`
+      : `Time recorded: all of it (no stretch longer than ${c.gap_threshold_seconds}s without a fix or a reading)`);
+    for (const sp of spansOf(c)) lines.push(`Unrecorded stretch: ${describeSpan(sp)}`);
+  }
   if (c.point_count != null) lines.push(`GPS fixes recorded: ${c.point_count}`);
   if (c.bbox_min_lat != null && c.bbox_max_lat != null) {
     lines.push(`Area surveyed: ${c.bbox_min_lat.toFixed(5)}, ${c.bbox_min_lon?.toFixed(5)} to ${c.bbox_max_lat.toFixed(5)}, ${c.bbox_max_lon?.toFixed(5)}`);
@@ -236,8 +437,9 @@ export function formatCoverage(c: CoverageRow | null, sixGhzNote?: string | null
   }
   if (c.avg_satellites != null) lines.push(`Average satellites: ${c.avg_satellites.toFixed(1)}`);
 
+  const counted = c.recorded_seconds != null ? ', counting the time before the first fix and after the last' : '';
   if ((c.gap_count ?? 0) > 0) {
-    lines.push(`GPS dropouts: ${c.gap_count} (longest ${c.max_gap_seconds}s) — areas covered during a dropout are not represented`);
+    lines.push(`GPS dropouts: ${c.gap_count} (longest ${c.max_gap_seconds}s${counted}) — areas covered during a dropout are not represented`);
   } else {
     lines.push('GPS dropouts: none');
   }

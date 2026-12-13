@@ -164,6 +164,76 @@ test('a sighting during a GPS dropout is stored with no position, not the last o
   useMissionStore.getState().stopMission();
 });
 
+// ── What a reading is stored with, and why recording stopped (migration 024) ──
+
+test('a reading is stored with the fix the engine placed it from, and when it was heard', async () => {
+  /*
+    hdop, satellites and speed came from the store's latest fix whatever the
+    engine had placed the reading from, and the row's only time was its insert
+    time. The engine now names the fix; the store's is the fallback.
+  */
+  const id = await recording();
+  useEngineStore.setState({ hdop: 4.5, satellites: 4, speed: 99 });
+  const heard = Date.UTC(2026, 11, 12, 11, 40, 5) / 1000;
+  emit('aps_batch', { aps: [
+    { bssid: 'AA:BB:CC:00:00:11', encryption: 'WPA2', rssi: -60, latitude: 13.7, longitude: 100.5,
+      heard_at: heard, fix_at: heard - 0.4, fix_hdop: 0.8, fix_satellites: 12, fix_speed_kmh: 33.3 },
+    { bssid: 'AA:BB:CC:00:00:12', encryption: 'WPA2', rssi: -61, latitude: 13.7, longitude: 100.5 },
+  ], total: 2 });
+  await flush();
+  const db = await getDb();
+  const rows = await db.select('SELECT bssid, hdop, satellites, speed_kmh, speed, heard_at, fix_at FROM scan_logs WHERE mission_id = $1 ORDER BY bssid', [id]);
+  assert.deepEqual(
+    [rows[0].hdop, rows[0].satellites, rows[0].speed_kmh, rows[0].speed, rows[0].heard_at],
+    [0.8, 12, 33.3, null, '2026-12-12 11:40:05.000']);
+  assert.ok(rows[0].fix_at.startsWith('2026-12-12 11:40:04.6'));
+  // No fix named: the latest fix the app had, and no fix time claimed.
+  assert.deepEqual([rows[1].hdop, rows[1].satellites, rows[1].speed_kmh, rows[1].fix_at, rows[1].heard_at],
+    [4.5, 4, 99, null, null]);
+  useMissionStore.getState().stopMission();
+});
+
+test('the route is stored in km/h from the engine, never the receiver\'s knots', async () => {
+  const id = await recording();
+  emit('gps_update', { latitude: 13.7, longitude: 100.5, heading: 0, speed: 10, speed_kmh: 18.52, hdop: 1 });
+  emit('gps_update', { latitude: 13.71, longitude: 100.5, heading: 0, speed: 10, hdop: 1 }); // older engine: no speed_kmh
+  await flush();
+  assert.equal(useEngineStore.getState().speed, null, 'knots must not be shown as km/h');
+  const db = await getDb();
+  const rows = await db.select('SELECT speed, speed_kmh FROM gps_logs WHERE mission_id = $1 ORDER BY id', [id]);
+  assert.deepEqual(rows.map(r => [r.speed, r.speed_kmh]), [[null, 18.52], [null, null]]);
+  useMissionStore.getState().stopMission();
+});
+
+test('a scan fault, its recovery, a lost adapter and an aborted scan are written down once each', async () => {
+  const id = await recording();
+  emit('scan_error', { message: 'The wireless interface returned no scan results: driver.', recoverable: true });
+  emit('scan_error', { message: 'The wireless interface is returning scan results again.', recovered: true });
+  // Repeated every five seconds by the engine; one row.
+  emit('error', { message: 'No Wi-Fi interface found. Enable simulator.' });
+  emit('error', { message: 'No Wi-Fi interface found. Enable simulator.' });
+  emit('error', { message: 'Rogue AP analysis failed: boom' });
+  emit('aps_batch', { aps: [{ bssid: 'AA:BB:CC:00:00:13', encryption: 'WPA2', rssi: -60 }], total: 1 });
+  emit('scan_stopped', { aborted: true });
+  await flush();
+  const db = await getDb();
+  const events = await db.select('SELECT kind FROM mission_events WHERE mission_id = $1 ORDER BY id', [id]);
+  assert.deepEqual(events.map(e => e.kind),
+    ['SCAN_ERROR', 'SCAN_RECOVERED', 'NO_ADAPTER', 'SCAN_RECOVERED', 'SCAN_ABORTED']);
+  useMissionStore.getState().stopMission();
+});
+
+test('with no mission running nothing is written', async () => {
+  useMissionStore.getState().stopMission();
+  const db = await getDb();
+  const count = async () => (await db.select('SELECT count(*) AS n FROM mission_events'))[0].n;
+  const before = await count();
+  emit('scan_error', { message: 'no results' });
+  emit('error', { message: 'No Wi-Fi interface found. Enable simulator.' });
+  await flush();
+  assert.equal(await count(), before);
+});
+
 test('a weaker later sighting does not downgrade a stored rogue finding', async () => {
   const id = await recording();
   const bssid = 'AA:BB:CC:00:00:02';
