@@ -314,8 +314,9 @@ export function CriteriaPanel({ target, onClose }: {
           <Section id="encryption" title="Wi-Fi security rules">
             <Prose>
               The rule is chosen from the security family, the key management and the pairwise ciphers in the
-              beacon, asking these questions in order. No security mode reported: not assessed and no finding,
-              which is not a clearance.
+              beacon, and for an open network whether the beacon pairs it with an Enhanced Open (OWE) one,
+              asking these questions in order. No security mode reported: not assessed and no finding, which
+              is not a clearance.
             </Prose>
             <EncryptionFlow row={at('encryption')} step={target?.section === 'encryption' ? target.step : undefined} />
             <details className="group">
@@ -327,7 +328,10 @@ export function CriteriaPanel({ target, onClose }: {
                   <li key={`${step.rule}-${step.check}`} className={`${PROSE} text-gray-300`} data-prose>
                     {step.when}{' '}
                     <span className="font-mono text-[11px] text-gray-500">
-                      e.g. {[step.example.encryption, step.example.auth_type, step.example.cipher].filter(Boolean).join(' / ')} → {step.rule}
+                      e.g. {[
+                        step.example.encryption, step.example.auth_type, step.example.cipher,
+                        step.example.owe_transition_bssid ? `paired with OWE ${step.example.owe_transition_bssid}` : '',
+                      ].filter(Boolean).join(' / ')} → {step.rule}
                     </span>
                   </li>
                 ))}

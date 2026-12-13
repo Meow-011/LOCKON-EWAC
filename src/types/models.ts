@@ -35,6 +35,16 @@ export interface AccessPoint {
    */
   cipher?: string;
   auth_type?: string;
+  /**
+   * The other half of an Enhanced Open transition pair, from the Wi-Fi
+   * Alliance's OWE Transition Mode element in the beacon: on the open half, the
+   * OWE network's BSSID and (usually hidden) SSID; on the OWE half, the open
+   * network's. An open network carrying it is rated OWE_TRANSITION_OPEN (rule
+   * set 10). Absent when the element was not read (netsh or PyWiFi fallback,
+   * or an archive written before it was).
+   */
+  owe_transition_bssid?: string;
+  owe_transition_ssid?: string;
   is_vulnerable: boolean;
   /**
    * Set from the engine's rogue-AP scoring, which only raises it at LIKELY or
@@ -107,6 +117,18 @@ export interface AccessPoint {
   location_resolved?: boolean;
   /** Travelled with the receiver, so it has no position. See `detectMovingWithRig`. */
   location_moving?: boolean;
+  /** Placed from the readings of every network its device broadcasts. See `resolveDevices`. */
+  location_pooled?: boolean;
+  /**
+   * The device this network is broadcast by, in this survey: its lowest BSSID,
+   * how many networks it broadcast, this one's place among them, and for a
+   * hidden network the name of a sibling. Absent on archives written before
+   * devices were grouped. See `devices.ts`.
+   */
+  device_id?: string;
+  device_networks?: number;
+  device_index?: number;
+  device_named_ssid?: string | null;
   /** Radius in metres containing roughly 95% of the posterior mass. */
   location_error_m?: number | null;
   /**

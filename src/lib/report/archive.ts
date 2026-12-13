@@ -27,6 +27,7 @@ import {
   tlsObservations,
   dirbusterObservations,
   hostOfUrl,
+  pairOweTransitions,
   type Finding,
   type Severity,
   type Confidence,
@@ -392,10 +393,16 @@ export function provenanceOf(report: Pick<IntelReport, 'origin' | 'simulated'>):
   return report.simulated ? 'SIMULATED' : 'FIELD';
 }
 
-/** Every AP row an archive might carry, under either key the engine has used. */
+/**
+ * Every AP row an archive might carry, under either key the engine has used.
+ *
+ * An open row that an OWE row's transition element names is marked as that
+ * pair's open half (`pairOweTransitions`), so every table, map and export read
+ * from here rates it alike. The rows are otherwise returned as stored.
+ */
 export function apsOf(report: IntelReport): any[] {
   const raw = report.rawData?.accessPoints ?? report.rawData?.aps ?? [];
-  return Array.isArray(raw) ? raw : [];
+  return Array.isArray(raw) ? pairOweTransitions(raw) : [];
 }
 
 /**

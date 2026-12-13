@@ -1104,6 +1104,48 @@ test('a LAN-only document prints no wireless section and makes no wireless claim
   assert.deepEqual(tileValues(lines), { aps: 'N/A', nodes: '1' });
 });
 
+// ── Networks and the devices that broadcast them (v2.0.8) ───────────────────
+
+test('the headline and the coverage count networks from about so many devices', async () => {
+  const device = { device_id: '00:11:22:33:44:55', device_networks: 2 };
+  const aps = [
+    { bssid: '00:11:22:33:44:55', ssid: 'Office', encryption: 'WPA2', ...device, device_index: 1, device_named_ssid: null,
+      latitude: 13.7563, longitude: 100.5018, location_method: 'bayesian_grid', location_error_m: 30, location_pooled: true },
+    { bssid: '00:11:22:33:44:56', ssid: '', encryption: 'WPA2', ...device, device_index: 2, device_named_ssid: 'Office',
+      latitude: 13.7563, longitude: 100.5018, location_method: 'bayesian_grid', location_error_m: 30, location_pooled: true },
+    { bssid: 'AA:00:00:00:00:09', ssid: 'Cafe', encryption: 'WPA2', device_id: 'AA:00:00:00:00:09', device_networks: 1, device_index: 1, device_named_ssid: null },
+  ];
+  const coverage = {
+    distance_metres: 1200, duration_seconds: 900, point_count: 40, gap_count: 0, gap_threshold_seconds: 30,
+    aps_2g: 2, aps_5g: 1, aps_6g: 0, computed_at: '2026-12-08 10:00:00',
+  };
+  const { lines } = await renderDocument([wifi(aps, { rawData: { accessPoints: aps, missionId: 'M-DEV', coverage } })]);
+  const text = textOf(lines);
+  assert.match(text, /ACCESS POINTS counts networks: 3 networks \(BSSIDs\) from about 2 devices/);
+  assert.match(text, /Each network's findings are its own/);
+  assert.match(text, /Networks recorded 3 networks \(BSSIDs\) from about 2 devices/);
+  // The tile itself still counts networks, as it always did.
+  assert.deepEqual(tileValues(lines), { aps: '3', nodes: 'N/A' });
+  // The per-network table: the device under the address, a hidden one named by its sibling.
+  assert.match(text, /1 of 2 networks on this device/);
+  assert.match(text, /hidden network on the same device as Office/);
+  assert.match(text, /placed with its device/);
+  // The appendix names the method's version and the device rule.
+  assert.match(text, /Position method version 2/);
+  assert.match(text, /Networks and devices: Networks \(BSSIDs\) whose MAC addresses share the first 5 octets/);
+});
+
+test('an archive from before devices is counted in networks only', async () => {
+  const { lines } = await renderDocument([wifi([
+    { bssid: '00:11:22:33:44:55', ssid: 'Office', encryption: 'WPA2' },
+    { bssid: '00:11:22:33:44:56', ssid: 'Office-5G', encryption: 'WPA2' },
+  ])]);
+  const text = textOf(lines);
+  assert.match(text, /ACCESS POINTS counts networks: 2 networks \(BSSIDs\)\. /);
+  assert.doesNotMatch(text, /from about \d+ device/);
+  assert.doesNotMatch(text, /on this device/);
+});
+
 test('a Wi-Fi-only document makes no LAN claim', async () => {
   const { lines } = await renderDocument([wifi([{ bssid: 'AA:00:00:00:00:01', ssid: 'corp', encryption: 'WPA2' }])]);
   const text = textOf(lines);

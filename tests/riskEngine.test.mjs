@@ -49,9 +49,11 @@ import {
   severityForEncryption,
   ENCRYPTION_RULES,
   ENCRYPTION_FINDING_MIN_SCORE,
+  ENCRYPTION_RULE_SELECTION,
   WPS_RULES,
   ROGUE_RULES,
   wpsRuleKey,
+  pairOweTransitions,
 } from '../.test-build/riskEngine.mjs';
 
 const ap = (over = {}) => ({ bssid: 'AA:BB:CC:DD:EE:FF', ...over });
@@ -62,6 +64,14 @@ const one = (findings, category) => {
   assert.equal(hits.length, 1, `expected exactly one '${category}' finding, got ${hits.length}`);
   return hits[0];
 };
+/**
+ * An input scored by the encryption rule `key`: the family of that name, or for
+ * a rule no family reaches (the open half of an OWE pair) the example of the
+ * selection step that picks it.
+ */
+const ruleInput = key => encryptionRuleKey(key) === key
+  ? { encryption: key }
+  : ENCRYPTION_RULE_SELECTION.find(s => s.rule === key).example;
 
 // ── The score → level scale ─────────────────────────────────────────────────
 
@@ -370,10 +380,10 @@ test('rule set 9: the WPS fingerprint does not depend on version or lock state, 
   assert.equal(fp({ wps_version: '2.0', wps_locked: true }), 'AP|AA:BB:CC:DD:EE:FF|wps');
 });
 
-test('rule set 9: the methodology version moved with the WPS scores', () => {
-  assert.equal(METHODOLOGY_VERSION, 9);
+test('rule set 10: the methodology version moved with the OWE transition rule', () => {
+  assert.equal(METHODOLOGY_VERSION, 10);
   const f = one(assessAccessPoint(ap({ wps_enabled: true, wps_version: '2.0' })), 'wps');
-  assert.equal(f.methodology, `${METHODOLOGY_ID}@9/wps`);
+  assert.equal(f.methodology, `${METHODOLOGY_ID}@10/wps`);
 });
 
 // ── Rogue AP: severity and confidence are separate axes ─────────────────────
@@ -966,7 +976,7 @@ test('every encryption level the methodology prints matches the banding of its o
 test('the methodology block states the same encryption scores the assessor applies', () => {
   const m = describeMethodology();
   for (const [key, rule] of Object.entries(m.rules.encryption)) {
-    const findings = only(assessAccessPoint(ap({ encryption: key })), 'encryption');
+    const findings = only(assessAccessPoint(ap(ruleInput(key))), 'encryption');
     if (rule.score >= 15) {
       assert.equal(findings.length, 1, `${key} is published as reportable but raises nothing`);
       assert.equal(findings[0].risk_score, rule.score, `${key}: published score is not the score used`);
@@ -1547,6 +1557,78 @@ test('rule set 8: without cipher and key management the family decides, as befor
   assert.equal(encFinding({ encryption: 'WPA2', auth_type: 'WPA2-Personal', cipher: 'CCMP' }), undefined);
 });
 
+// ── Rule set 10: the open half of an Enhanced Open transition pair ──────────
+
+const OWE_BSSID = '00:11:22:33:44:56';
+const OPEN_BSSID = '00:11:22:33:44:55';
+
+test('rule set 10: an open network paired with an OWE one is MEDIUM, not CRITICAL', () => {
+  assert.equal(encryptionRuleKey('OPEN', 'Open', 'None', OWE_BSSID), 'OWE_TRANSITION_OPEN');
+  const f = encFinding({ bssid: OPEN_BSSID, encryption: 'OPEN', auth_type: 'Open', cipher: 'None', owe_transition_bssid: OWE_BSSID });
+  assert.equal(f.risk_score, 60);
+  assert.equal(f.severity, 'MEDIUM');
+  assert.equal(f.confidence, 'CONFIRMED');
+  assert.match(f.title, /Open half of an Enhanced Open \(OWE\) transition pair/);
+  assert.match(f.rationale, /does not support it joins this open half, where its traffic is readable/);
+  assert.equal(severityForEncryption('OPEN', 'Open', 'None', OWE_BSSID), 'MEDIUM');
+  // Between the OWE half (30) and a plain open network (95).
+  assert.ok(ENCRYPTION_RULES.OWE.score < f.risk_score && f.risk_score < ENCRYPTION_RULES.OPEN.score);
+});
+
+test('rule set 10: the finding keeps the OPEN fingerprint, so a retest sees a severity change, not a new issue', () => {
+  const before = encFinding({ bssid: OPEN_BSSID, encryption: 'OPEN' });
+  const after = encFinding({ bssid: OPEN_BSSID, encryption: 'OPEN', owe_transition_bssid: OWE_BSSID });
+  assert.equal(after.fingerprint, before.fingerprint);
+  assert.equal(after.fingerprint, `AP|${OPEN_BSSID}|encryption|OPEN`);
+  assert.notEqual(after.severity, before.severity);
+});
+
+test('rule set 10: the pairing decides only for an open network, and an archive without it is OPEN as before', () => {
+  assert.equal(encryptionRuleKey('OPEN'), 'OPEN');
+  assert.equal(encryptionRuleKey('OPEN', 'Open', 'None', ''), 'OPEN');
+  assert.equal(encryptionRuleKey('OPEN', 'Open', 'None', null), 'OPEN');
+  assert.equal(encryptionRuleKey('OWE', 'OWE', 'CCMP', OPEN_BSSID), 'OWE');
+  assert.equal(encryptionRuleKey('WPA2', 'WPA2-Personal', 'CCMP', OWE_BSSID), 'WPA2');
+  assert.equal(encryptionRuleKey('WEP', 'Open', 'WEP', OWE_BSSID), 'WEP');
+});
+
+test('rule set 10: the station count is stated for the open half, whose clients are the unencrypted ones', () => {
+  const f = encFinding({ encryption: 'OPEN', owe_transition_bssid: OWE_BSSID, connected_stations: 3 });
+  assert.match(f.rationale, /3 devices were associated with it/);
+});
+
+test('rule set 10: the open half is found from its own element', () => {
+  const aps = [
+    { bssid: OPEN_BSSID, ssid: 'Guest', encryption: 'OPEN', auth_type: 'Open', owe_transition_bssid: OWE_BSSID },
+    { bssid: OWE_BSSID, ssid: '', encryption: 'OWE', auth_type: 'OWE', owe_transition_bssid: OPEN_BSSID },
+  ];
+  const paired = pairOweTransitions(aps);
+  assert.equal(paired, aps, 'nothing to add: the same array comes back');
+  assert.equal(encFinding(paired[0]).risk_score, 60);
+  assert.equal(encFinding(paired[1]).risk_score, ENCRYPTION_RULES.OWE.score);
+});
+
+test('rule set 10: the open half is found from the OWE half naming it', () => {
+  const open = { bssid: OPEN_BSSID.toLowerCase(), ssid: '', encryption: 'OPEN', auth_type: 'Open' };
+  const owe = { bssid: OWE_BSSID, ssid: 'Guest', encryption: 'OWE', auth_type: 'OWE', owe_transition_bssid: OPEN_BSSID };
+  const other = { bssid: '00:11:22:33:44:57', ssid: 'Cafe', encryption: 'OPEN' };
+  const aps = [open, owe, other];
+  const paired = pairOweTransitions(aps);
+  assert.notEqual(paired, aps);
+  assert.equal(paired[0].owe_transition_bssid, OWE_BSSID);
+  assert.equal(encFinding(paired[0]).risk_score, 60);
+  assert.equal(paired[1], owe);
+  assert.equal(paired[2], other, 'an open network nobody names is untouched');
+  assert.equal(encFinding(paired[2]).risk_score, ENCRYPTION_RULES.OPEN.score);
+  assert.equal(open.owe_transition_bssid, undefined, 'the stored row is not modified');
+  // A secured network an element names is not made an open half.
+  const psk = { bssid: OPEN_BSSID, encryption: 'WPA2', auth_type: 'WPA2-Personal' };
+  assert.equal(pairOweTransitions([psk, owe])[0], psk);
+  // Nor is an open network named by another open network's element.
+  const liar = { bssid: '00:11:22:33:44:58', encryption: 'OPEN', owe_transition_bssid: '00:11:22:33:44:57' };
+  assert.equal(pairOweTransitions([liar, other])[1], other);
+});
+
 // ── The tables the CRITERIA panel prints ────────────────────────────────────
 
 /*
@@ -1558,7 +1640,7 @@ test('rule set 8: without cipher and key management the family decides, as befor
 */
 test('every row the CRITERIA panel prints is the score the assessor gives', () => {
   for (const [key, rule] of Object.entries(ENCRYPTION_RULES)) {
-    const f = only(assessAccessPoint(ap({ encryption: key })), 'encryption')[0];
+    const f = only(assessAccessPoint(ap(ruleInput(key))), 'encryption')[0];
     if (rule.score < ENCRYPTION_FINDING_MIN_SCORE) {
       assert.equal(f, undefined, `${key} scores below the floor and raises nothing`);
     } else {

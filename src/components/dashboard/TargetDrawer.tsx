@@ -32,8 +32,10 @@ function getBearing(lat1: number, lon1: number, lat2: number, lon2: number) {
  * decryption vector attacks", including an OPEN network, which has nothing to
  * decrypt. Each family has its own weakness and the reader should be told which.
  */
-export function securityExplanation(encryption: string | undefined, authType?: string, cipher?: string): string {
-  switch (encryptionRuleKey(encryption, authType, cipher)) {
+export function securityExplanation(
+  encryption: string | undefined, authType?: string, cipher?: string, oweTransitionBssid?: string,
+): string {
+  switch (encryptionRuleKey(encryption, authType, cipher, oweTransitionBssid)) {
     case 'OPEN':
       return 'No Wi-Fi encryption. Anyone in range can read this network\'s traffic; '
         + 'anything sensitive on it depends entirely on HTTPS or a VPN.';
@@ -52,6 +54,9 @@ export function securityExplanation(encryption: string | undefined, authType?: s
     case 'WPA3TRANSITION':
       return 'WPA3 transition mode also accepts WPA2-PSK clients, so it is only as strong '
         + 'as its WPA2 side: a long random passphrase is what protects it.';
+    case 'OWE_TRANSITION_OPEN':
+      return 'The open half of an Enhanced Open (OWE) transition pair: a client that supports OWE '
+        + 'is moved to the encrypted network, and one that does not joins here, readable by anyone in range.';
     case 'OWE':
       return 'Enhanced Open (OWE): traffic is encrypted per client, but no credential is '
         + 'asked, so anyone in range can join. Treat it as a guest network.';
@@ -265,12 +270,12 @@ export function TargetDrawer() {
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-sm text-gray-300">Security Layer</span>
                   <span
-                    title={encryptionBadgeTitle(ap.encryption, ap.auth_type, ap.cipher)}
-                    className={`text-sm font-mono font-bold ${encryptionTextClass(ap.encryption, ap.auth_type, ap.cipher)}`}
+                    title={encryptionBadgeTitle(ap.encryption, ap.auth_type, ap.cipher, ap.owe_transition_bssid)}
+                    className={`text-sm font-mono font-bold ${encryptionTextClass(ap.encryption, ap.auth_type, ap.cipher, ap.owe_transition_bssid)}`}
                   >{ap.encryption}</span>
                 </div>
                 <p className="text-xs text-gray-400 leading-relaxed font-mono" data-testid="security-explanation">
-                  {securityExplanation(ap.encryption, ap.auth_type, ap.cipher)}
+                  {securityExplanation(ap.encryption, ap.auth_type, ap.cipher, ap.owe_transition_bssid)}
                 </p>
                 {/* How clients authenticate: scored the same, not the same finding. */}
                 <div className="flex items-center justify-between mt-3 mb-1">

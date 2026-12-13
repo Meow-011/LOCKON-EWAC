@@ -10,6 +10,7 @@ import autoTable from 'jspdf-autotable';
 import { apsOf, ascii, hostsOf, isWirelessReport, MOVING_FLAG, positionCell, summarisePositions, UNRESOLVED_FLAG, worstBySubject } from '../archive';
 import { defaultCredsOf, rogueVerdictOf, wpsObserved } from '../../apRisk';
 import { AMBIGUOUS_FLAG, apMirror, formatLocationConfidence, formatMetres, isMirrorAmbiguous, isMovingWithRig, isUnresolved, locationMethodLabel, locationMethodNote, locationNotesOf } from '../../position';
+import { deviceShareLabel, hiddenSiblingLabel, isPlacedWithDevice, PLACED_WITH_DEVICE_LABEL } from '../../devices';
 import { coordinatePair } from '../../numbers';
 import { KEY_MANAGEMENT_SHORT, keyManagementOf, keyManagementSentence } from '../../keyManagement';
 import { SEVERITY_ORDER, wpsVersion2OrLater, type Severity } from '../../riskEngine';
@@ -178,11 +179,14 @@ export function renderPerReportDetail(layout: PdfLayout, data: ReportData): void
                 : '',
               // The notes themselves are in POSITION QUALITY; a row that has
               // them says so, so it cannot be read as an unqualified estimate.
+              isPlacedWithDevice(ap) ? PLACED_WITH_DEVICE_LABEL : '',
               locationNotesOf(ap).length > 0 ? 'estimator notes: see POSITION QUALITY' : '',
             ].filter(Boolean).join('\n');
             return [
-              ascii(ap.bssid || 'unknown'),
-              ascii(ap.ssid || '<Hidden>'),
+              // The device under the address: findings stay per network, but a
+              // reader counting boxes to visit needs to know which go together.
+              ascii([ap.bssid || 'unknown', deviceShareLabel(ap)].filter(Boolean).join('\n')),
+              ascii([ap.ssid || '<Hidden>', hiddenSiblingLabel(ap)].filter(Boolean).join('\n')),
               ascii(ap.vendor || 'Unknown'),
               // The family, then how clients authenticate: Personal and
               // Enterprise score the same and are not the same finding.

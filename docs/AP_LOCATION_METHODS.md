@@ -454,6 +454,30 @@ anyone can act on. `peakSpreadFactor95` uses the max-of-n spread: measured over
 Both sides are asserted in `tests/localization.test.mjs`, because they pull
 against each other and any radius covers if it is made large enough.
 
+**Then the sigma was the wrong one (v2.0.8).** Both corrections above used the
+6 dB shadowing, which is how much the signal differs *between places*. This
+gate is reached only when the receiver spanned less than `MIN_ALONG_TRACK_M`,
+so every reading was taken at one place and shares its shadowing; repeats there
+differ by the reading-to-reading spread, measured at about 2.2 dB parked
+(`TEMPORAL_SIGMA_DB`, 2.5 dB). The 400-survey figure above came from a simulator
+that drew 6 dB afresh for every reading, as though each were somewhere else.
+`estimateUnresolved` now takes `repeatBiasDb(k)` off the peak, as the grid does
+for a repeated cell, and keeps a single reading's spread
+(`SINGLE_READING_DISTANCE_FACTOR_95`), because one place's shadowing against
+the model is not reduced by reading it again. With the parked simulator drawing
+one shadowing value per survey plus 2.2 dB per reading:
+
+| Readings | 6 dB form: coverage, median radius / error | Temporal form |
+|---|---|---|
+| 10 | 100%, 4.4x | 98%, 3.5x |
+| 40 | 100%, 5.3x | 100%, 4.1x |
+| 400 | 100%, 5.5x | 98%, 3.7x |
+
+Under the old independent-draw simulator the temporal form still covers 93-98%.
+On the 510-network field survey, 386 networks are unresolved; their median
+radius goes from 116 m to 103 m (p90 266 m to 210 m), and half are unchanged
+because they were read once.
+
 ### What this looks like on the map
 
 Every unresolved estimate lands on the receiver, so they collapse together —
@@ -499,6 +523,88 @@ histories) the rule flags four, with median readings of -32 to -42 dBm, each
 heard strongly across 1.4 to 3.5 km. Lowering the threshold to -65 dBm adds
 three more and -70 dBm four, with 13 to 49 readings at medians of -60 to
 -73 dBm. Those are ambiguous, so the threshold was not lowered.
+
+## 4f. Networks and the devices that broadcast them
+
+A BSSID is one network, not one device. A home router broadcasting 2.4 and
+5 GHz networks, each with a guest SSID, is four BSSIDs; an enterprise access
+point can be twenty. Every estimator above places one BSSID from its own
+readings, so a router's networks were placed apart, or one placed and its
+sibling not, from the same drive past the same box. On the 510-network field
+survey, 365 BSSIDs shared their first five octets with another, in 88 groups,
+and 73 of those groups spanned both bands.
+
+`resolveDevices` in `src/lib/devices.ts` groups them and places each device
+once. Position method version 2 (`LOCALIZATION_VERSION`).
+
+**Structure.** Networks whose addresses share the first five octets
+(`DEVICE_PREFIX_OCTETS`) are candidates. A locally administered address (bit
+0x02 of the first octet) is not grouped by its prefix, which is not a vendor's:
+it joins only as a sibling's own address with the local bit set, octets two to
+five equal and the last within 7 (`DEVICE_LA_LAST_OCTET_WINDOW`), or with
+another local address sharing all five leading octets. No last-octet window
+applies to global addresses: on the 510-network drive pairs 32 or more apart
+were never heard from the same place, but on the two larger drives half of such
+pairs were, because vendors space radios differently.
+
+**Co-location.** Consecutive addresses can be an office's row of access points.
+Candidates are one device only when their strongest readings are no farther
+apart than their two spreads together, and never less than 40 m
+(`DEVICE_GATE_FLOOR_M`). A network's spread (`footprintOf`) is the larger of
+the farthest place it read within 6 dB of its strongest -- with 6 dB of
+shadowing any of those could have been nearest the transmitter -- and the range
+its strongest reading implies, which is all a network heard once or twice has.
+The floor is a scan's travel: a network's neighbouring readings were a median
+18 to 27 m apart on three drives, p75 36 to 58 m. Grouping is complete linkage
+(each member co-located with every other), so a chain of neighbours does not
+become one device. On the 510-network drive, same-band pairs under 8 apart (one
+radio's virtual networks) stay together in 600 of 604 cases; pairs 32 or more
+apart split in 72 of 99. Simulated, a dual-band device 20 m off the road with
+independent shadowing per band stays together in 95 runs of 100 or more, and
+two devices 150 m apart split in 75 or more. A group that fails stays split.
+
+**Motion.** A network that moves with the rig is never pooled into a fixed
+device. Moving siblings form a device of their own, with no position.
+
+**Pooled readings.** `pooledHistory` merges each band's readings across the
+device into ~2 m cells, so one radio's virtual networks are not counted as
+independent measurements of one spot, and keeps bands apart. Each reading keeps
+its own frequency, so the band correction is the per-band offset between a
+device's 2.4 and 5 GHz networks. The estimate runs as for any network. A pooled
+fit that `detectMovingWithRig` flags is not pooled at all.
+
+**Which estimate a network keeps.** One with no position alone takes the
+device's, flagged **placed with its device** (`location_pooled`). One placed
+alone keeps its own unless the device's radius is smaller and the two agree
+(within the sum of their radii): a network's own measured position is not
+replaced by a worse one or a suspect one. If the device does not resolve,
+every network keeps its own.
+
+**What it changes on the 510-network field survey** (counts only):
+
+| | Before | After |
+|---|---|---|
+| Devices | not counted (510 BSSIDs) | about 251 |
+| Candidate groups failing the co-location gate | - | 20 of 89 |
+| Multi-network devices with a position | 41 of 87 | 58 of 87 |
+| BSSIDs with a position | 123 | 242 |
+| Of those, placed with their device | - | 119 |
+| Placed alone, kept their own | - | 52 (12 because the device's disagreed) |
+| Placed alone, took the device's tighter one | - | 41 |
+| Hidden BSSIDs named by a sibling | - | 108 of 131 |
+
+The report counts "N networks (BSSIDs) from about M devices" in the executive
+summary and the coverage section; findings stay per network, because each
+network's security is its own. The archive table and the map popup say "1 of 3
+networks on this device", and a hidden network "hidden network on the same
+device as" its sibling. An archive from before this is counted in networks only.
+
+Limits. A device is inferred, not read from the air: office access points with
+consecutive addresses heard from one stretch of road can be taken as one, and
+a device heard only from places far apart is left as several. A pooled fit
+treats a device's 2.4 and 5 GHz shadowing as independent, which it is only in
+part, so a pooled radius may be slightly tight; simulated with that worst case,
+it covered the transmitter in every placed run of 60.
 
 ---
 

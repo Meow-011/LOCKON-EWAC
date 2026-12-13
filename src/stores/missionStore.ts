@@ -4,6 +4,7 @@ import { useEngineStore } from './engineStore';
 import type { Mission, AccessPoint, ScanLog } from '../types/models';
 import { isHighRiskAp } from '../lib/apRisk';
 import { estimateFields } from '../lib/estimateFields';
+import { resolveDevices } from '../lib/devices';
 
 /**
  * Location estimation lives in src/lib/localization.ts.
@@ -220,6 +221,10 @@ function mergeEngineFields(existing: any, ap: any): Record<string, unknown> {
     encryption: ap.encryption || existing.encryption,
     cipher: freshest(ap.cipher, existing.cipher),
     auth_type: freshest(ap.auth_type, existing.auth_type),
+    // The OWE transition pair (rule set 10), as the database keeps it: the
+    // freshest pairing, its SSID moving with it.
+    owe_transition_bssid: freshest(ap.owe_transition_bssid, existing.owe_transition_bssid),
+    owe_transition_ssid: ap.owe_transition_bssid ? ap.owe_transition_ssid : existing.owe_transition_ssid,
     radio_type: freshest(ap.radio_type, existing.radio_type),
     band: freshest(ap.band, existing.band),
     frequency: freshest(ap.frequency, existing.frequency),
@@ -391,18 +396,55 @@ export async function settleEstimates(): Promise<number> {
       sinceYield = performance.now();
     }
   }
-  if (updates.size === 0) return 0;
+  if (updates.size > 0) {
+    useMissionStore.setState((state) => {
+      const next = new Map(state.accessPoints);
+      // Only records that did not change while this ran: a sighting that landed
+      // in between carries its own, newer, history.
+      for (const [bssid, updated] of updates) {
+        const now = next.get(bssid) as LiveAccessPoint | undefined;
+        if (now && now._history === (updated as LiveAccessPoint)._history) next.set(bssid, updated);
+      }
+      return { accessPoints: next, ...countsOf(next) };
+    });
+  }
+  await settleDevices(method);
+  return updates.size;
+}
+
+/**
+ * Group the networks on screen into devices and place each device once, as a
+ * replay does (`getMissionData`), so an archive taken live and one taken from
+ * the replay of the same mission agree. See `resolveDevices` in devices.ts.
+ *
+ * `_estimate` stays each network's own: the next sighting re-estimates from
+ * it and clears `location_pooled`, and the next settle pools again from the
+ * own estimates rather than from a pooled one.
+ */
+async function settleDevices(method: LocationMethod): Promise<void> {
+  const aps = [...useMissionStore.getState().accessPoints.values()] as LiveAccessPoint[];
+  if (aps.length === 0) return;
+  const { outcomes } = await resolveDevices(aps.map(ap => ({
+    bssid: ap.bssid,
+    ssid: ap.ssid,
+    history: ap._history ?? [],
+    estimate: ap._estimate ?? null,
+  })), method);
   useMissionStore.setState((state) => {
     const next = new Map(state.accessPoints);
-    // Only records that did not change while this ran: a sighting that landed
-    // in between carries its own, newer, history.
-    for (const [bssid, updated] of updates) {
-      const now = next.get(bssid) as LiveAccessPoint | undefined;
-      if (now && now._history === (updated as LiveAccessPoint)._history) next.set(bssid, updated);
+    for (const ap of aps) {
+      const now = next.get(ap.bssid) as LiveAccessPoint | undefined;
+      const outcome = outcomes.get(ap.bssid);
+      if (!now || !outcome || now._history !== ap._history) continue;
+      const estimate = outcome.estimate ?? now._estimate ?? null;
+      next.set(ap.bssid, {
+        ...now,
+        ...outcome.fields,
+        ...(estimate ? { latitude: estimate.lat, longitude: estimate.lon, ...estimateFields(estimate) } : {}),
+      } as LiveAccessPoint);
     }
     return { accessPoints: next, ...countsOf(next) };
   });
-  return updates.size;
 }
 
 /** The dashboard's counters, recomputed from the map so they cannot drift. */

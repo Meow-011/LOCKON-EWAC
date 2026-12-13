@@ -20,6 +20,8 @@ export interface EstimateFields {
   location_resolved: boolean;
   /** True when the transmitter travelled with the receiver (`detectMovingWithRig`). */
   location_moving: boolean;
+  /** True when the position pooled every network of this one's device (`resolveDevices`). */
+  location_pooled: boolean;
   location_confidence: number | null;
   location_error_m: number | null;
   location_mode_error_m: number | null;
@@ -48,6 +50,10 @@ export function estimateFields(estimate: LocationEstimate | null): EstimateField
     // A hotspot in the car: no position at all, and said so by name rather than
     // left to read as a survey that did not move far enough.
     location_moving: estimate?.moving === true,
+    // Placed from the readings of every network its device broadcasts, not its
+    // own alone. False whenever its own estimate is applied, so a live update
+    // after an archive-time pooling cannot keep a stale flag.
+    location_pooled: typeof estimate?.pooledWith === 'number',
     location_confidence: estimate?.confidence ?? null,
     location_error_m: estimate?.errorRadiusM ?? null,
     location_mode_error_m: estimate?.modeRadiusM ?? null,

@@ -18,7 +18,7 @@
  * string.
  */
 import autoTable from 'jspdf-autotable';
-import { describeLocalizationMethodology, radiusToConfidence } from '../../localization';
+import { describeLocalizationMethodology, LOCALIZATION_VERSION, radiusToConfidence } from '../../localization';
 import {
   LOCATION_METHOD_LABEL, LOCATION_METHOD_NOTE, SEVERITY_RGB, ascii, dirbusterOf, hostsOf, isWirelessReport,
   serviceObservationsOf, smbEnumsOf, surveyKindsOf, sweepModeOf,
@@ -177,6 +177,9 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
       ['Engine version', ascii(engineVersion || 'engine not reachable at export time')],
       ['Engine platform', ascii(engineMethodology?.platform || 'not reported')],
       ['Risk rule set', `${methodology.id} version ${methodology.version}`],
+      // Positions have their own version: they changed without any severity
+      // changing (v2: networks pooled by device, the parked radius re-sized).
+      ...(kinds.wireless ? [['Position method', `version ${LOCALIZATION_VERSION}`]] : []),
       ['Rogue-AP rule set', evilTwinMethod?.name
         ? ascii(`${evilTwinMethod.name} version ${evilTwinMethod.version ?? '?'}`)
         : 'engine not reachable at export time; the rogue-AP verdicts above were read from the archived observations'],
@@ -391,6 +394,7 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
       `Band correction: ${loc.band_correction}`,
       `Route is treated as a line, and the position as mirror-ambiguous, below a cross-track / along-track ratio of ${loc.linearity_ambiguous_below}.`,
       `Error radius: ${loc.error_radius_meaning}`,
+      `Networks and devices: ${loc.device_rule}`,
       'Confidence figure: a display value derived from the error radius alone, clamped to 1-99. It is not a probability.',
     ]) {
       appY = paragraph(ascii(`- ${line}`), appY, { size: 8, color: [80, 80, 80], lead: 3.4 });

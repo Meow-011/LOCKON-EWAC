@@ -914,15 +914,25 @@ test('an unbounded power prior is a limit, not a division that yields NaN', () =
 
 // ── Reading counts, and the 0 m mirror (v2.0.7) ─────────────────────────────
 
-/** Readings from a receiver parked `distM` west of the AP, with GPS scatter. */
-function parkedHistory(seed, readings, scatterM, distM = 80) {
+/**
+ * Readings from a receiver parked `distM` west of the AP, with GPS scatter.
+ *
+ * The receiver is at one place, so its readings share that place's shadowing
+ * (one 6 dB draw) and differ by the measured reading-to-reading spread, 2.2 dB.
+ * `independent` draws 6 dB afresh for every reading instead, as though each
+ * were taken somewhere else -- the model these tests used before v2.0.8, kept
+ * to show the radius does not collapse if that assumption were the right one.
+ */
+function parkedHistory(seed, readings, scatterM, distM = 80, { independent = false } = {}) {
   const rng = mulberry32(seed);
   let h = [];
   const lat0 = AP_LAT, lon0 = AP_LON - distM / M_LON;
+  const shadow = gauss(rng, 6);
   for (let k = 0; k < readings; k++) {
     const x = gauss(rng, scatterM), y = gauss(rng, scatterM);
     const d = Math.hypot(distM - x, y);
-    const rssi = Math.round(referencePowerDbm(2437) - 25 * Math.log10(d) + gauss(rng, 6));
+    const noise = independent ? gauss(rng, 6) : shadow + gauss(rng, 2.2);
+    const rssi = Math.round(referencePowerDbm(2437) - 25 * Math.log10(d) + noise);
     h = mergeObservation(h, { lat: lat0 + y / M_PER_DEG_LAT, lon: lon0 + x / M_LON, rssi, frequency: 2437 }, HISTORY_CAP);
   }
   return h;
@@ -955,6 +965,52 @@ test('a parked receiver\'s 95% radius covers the transmitter however long it sit
       if (err <= est.errorRadiusM) covered++;
     }
     assert.ok(covered / runs >= 0.9, `${readings} readings, ${scatter} m scatter: covered ${covered}/${runs}`);
+  }
+});
+
+/*
+  The parked radius sizes its best-of-k correction with the temporal spread
+  (v2.0.8), as a repeated grid cell does. Every reading of a parked receiver is
+  taken at one place and shares its shadowing; the 6 dB form treated each as an
+  independent place, took 18 dB off a peak that was 8 dB high and then shrank
+  the spread as if a hundred places had been sampled.
+*/
+function parkedRadius(runs, readings, scatter, options) {
+  let covered = 0;
+  const ratios = [];
+  const oldRatios = [];
+  for (let s = 1; s <= runs; s++) {
+    const h = parkedHistory(s * 131 + readings, readings, scatter, 80, options);
+    const est = estimateLocation(h, 'bayesian_grid');
+    const err = Math.max(1, errM(est.lat, est.lon));
+    if (err <= est.errorRadiusM) covered++;
+    ratios.push(est.errorRadiusM / err);
+    // The radius before v2.0.8: the 6 dB best-of-n, then the max-of-n spread.
+    const p = h.reduce((a, b) => (b.rssi > a.rssi ? b : a));
+    const k = readingCount(h);
+    const factor = Math.pow(10, (RADIUS_95_SIGMA * SHADOWING_SIGMA_DB / Math.sqrt(2 * Math.log(k))) / 25);
+    oldRatios.push(rssiToDistanceM(p.rssi - peakBiasDb(k), 2437) * factor / err);
+  }
+  const med = (v) => [...v].sort((a, b) => a - b)[v.length >> 1];
+  return { covered: covered / runs, median: med(ratios), oldMedian: med(oldRatios) };
+}
+
+test('the parked radius corrects its peak with the temporal spread, as a repeated cell does', () => {
+  for (const [readings, scatter] of [[10, 1], [40, 0], [400, 1]]) {
+    const r = parkedRadius(120, readings, scatter);
+    assert.ok(r.covered >= 0.95, `${readings} readings: covered ${(r.covered * 100).toFixed(0)}%`);
+    assert.ok(r.median < 4.5, `${readings} readings: ${r.median.toFixed(2)}x the error`);
+    assert.ok(r.median < r.oldMedian, `${readings} readings: not narrower than the 6 dB form (${r.median.toFixed(2)} against ${r.oldMedian.toFixed(2)})`);
+  }
+  assert.match(describeLocalizationMethodology().repeat_correction, /parked/);
+});
+
+test('were every parked reading an independent place, the radius would still mostly cover', () => {
+  // Not the physics of a parked receiver, but the assumption the old form made:
+  // the radius narrows less than its error grows, and does not collapse.
+  for (const [readings, scatter] of [[40, 0], [400, 1]]) {
+    const r = parkedRadius(120, readings, scatter, { independent: true });
+    assert.ok(r.covered >= 0.85, `${readings} readings: covered ${(r.covered * 100).toFixed(0)}%`);
   }
 });
 
@@ -1006,7 +1062,7 @@ test('the best-of-k correction inside a cell uses the temporal spread, not the s
   assert.equal(repeatBiasDb(0), 0);
   assert.ok(Math.abs(repeatBiasDb(100) - 2.5 * Math.sqrt(2 * Math.log(100))) < 1e-12);
   assert.ok(Math.abs(repeatBiasDb(100) - 7.59) < 0.01, `k=100: ${repeatBiasDb(100)}`);
-  assert.ok(Math.abs(peakBiasDb(100) - 18.21) < 0.01, 'the spatial figure stays for the parked radius');
+  assert.ok(Math.abs(peakBiasDb(100) - 18.21) < 0.01, 'the spatial figure is unchanged');
   assert.ok(peakBiasDb(100) - repeatBiasDb(100) > 10, 'the over-correction this removes');
   const m = describeLocalizationMethodology();
   assert.equal(m.temporal_sigma_db, TEMPORAL_SIGMA_DB);

@@ -2211,8 +2211,8 @@ shadowing and differ by about 2.2 dB (measured parked). A cell read 100 times
 was lowered 18.2 dB instead of 7.6 dB, so the place the car had stopped read
 about 10 dB weaker than it was. `TEMPORAL_SIGMA_DB` (2.5 dB: the measured
 2.2 dB, plus rounding to whole dB, plus a small margin) now sizes that
-correction. The 6 dB figure stays for the shadowing likelihood and for the
-parked radius. On the anonymised readings of the 510-AP field mission, compared
+correction. The 6 dB figure stays for the shadowing likelihood (and stayed
+for the parked radius until the next section). On the anonymised readings of the 510-AP field mission, compared
 with the shipped estimator: 124 positions resolved before and 123 after (the one
 lost is the hotspot above). 73 of the 123 are exactly unchanged. Across all of
 them the median shift is 0 m (p90 13.7 m, max 43.4 m). The 28 with a cell read
@@ -2241,10 +2241,217 @@ event rows and the report line; a real adapter unplugged mid-survey, to confirm
 the engine's "No Wi-Fi interface found" wording is what NO_ADAPTER matches; the
 WLAN API path carrying `heard_at` and `fix_at` through; `speed_kmh` on a real
 receiver matching the speedometer; and a phone hotspot in the car being flagged
-while roadside access points are not. The map legends (live and report) still
-count a travelling hotspot among "not located", because those components were
-being changed on another branch, and the parked-radius estimate
-(`estimateUnresolved`) still uses the 6 dB figure.
+while roadside access points are not. The map legends (live and report) and
+the parked-radius estimate (`estimateUnresolved`) were left for the next
+section, because those components were being changed on another branch.
+
+### Networks and the devices that broadcast them
+
+A BSSID is a network, not a box. A home router with 2.4 and 5 GHz networks and
+a guest SSID on each is four BSSIDs, and the report counted four access points.
+Each was also placed from its own readings alone, so the same drive past the
+same router placed one of its networks and left the next "no position", and a
+hidden network was a bare address. On the 510-network field survey 365 BSSIDs
+shared their first five octets with another, in 88 groups; 73 of the groups
+spanned both bands.
+
+**Grouping.** `groupDevices` (`src/lib/devices.ts`) makes networks whose
+addresses share the first five octets (`DEVICE_PREFIX_OCTETS`) candidates. A
+locally administered address (bit 0x02 of the first octet) has no vendor
+prefix, so it joins only by structure: a sibling's own address with the local
+bit set and the last octet within 7 (`DEVICE_LA_LAST_OCTET_WINDOW`), or another
+local address with the same five leading octets. There is no last-octet window
+for global addresses: on the 510 drive pairs 32 or more apart were never heard
+from the same place, but on the two larger drives half of them were.
+
+**The co-location gate.** Consecutive addresses can be an office's row of
+access points. Candidates join only when their strongest readings are no
+farther apart than their two spreads together, and never less than 40 m
+(`DEVICE_GATE_FLOOR_M`, about a scan's travel: neighbouring readings were a
+median 18 to 27 m apart on three drives). A network's spread is the larger of
+the farthest place it read within 6 dB of its strongest and the range its
+strongest reading implies. The first version used the 6 dB footprint alone and
+split 33 of 89 groups, most of them a pair heard once each; with the implied
+range it splits 20. Linkage is complete, so a chain of neighbours does not
+become one device. Same-band pairs under 8 apart stay together in 600 of 604
+cases; pairs 32 or more apart split in 72 of 99. Simulated, one device stays
+together in 95 runs of 100 or more and two devices 150 m apart split in 75 or
+more.
+
+**One position per device.** `pooledHistory` merges the device's readings per
+band into ~2 m cells (one radio's virtual networks are one measurement, not
+several) and keeps the bands apart; each reading keeps its frequency, so the
+model's band correction is the per-band offset. A network with no position
+alone takes the device's, marked **placed with its device**
+(`location_pooled`). One placed alone keeps its own unless the device's radius
+is smaller and the two agree within the sum of their radii. A network that
+moves with the rig is never pooled into a fixed device, and a pooled fit that
+looks like it moves is refused. The replay (`getMissionData`) and the live
+settle before an archive (`settleEstimates`) both run `resolveDevices`; the
+store keeps each network's own estimate in `_estimate`, so pooling never feeds
+on itself. Fields travel in the archive's JSON, so no migration. Position method
+version 2 (`LOCALIZATION_VERSION`), printed in the appendix with the rule.
+
+On the anonymised readings of three field missions (counts only):
+
+| Mission | BSSIDs | Devices | Groups failing the gate | Positions before | After | Hidden named by a sibling |
+|---|---|---|---|---|---|---|
+| 510 | 510 | 251 | 20 of 89 | 123 | 242 | 108 of 131 |
+| 2,479 | 2,479 | 1,627 | 32 of 541 | 903 | 1,367 | 262 of 631 |
+| 3,020 | 3,020 | 1,883 | 38 of 629 | 923 | 1,479 | 456 of 830 |
+
+On the 510 mission, 119 positions are placed with their device, 41 networks
+placed alone took the device's tighter fit, 52 kept their own (12 of them
+because the device's disagreed), none was refused for moving, and placed
+multi-network devices went from 41 to 58 of 87.
+
+**What the report says.** Findings stay per network, because each network's
+security is its own. The executive summary and the coverage table say "510
+networks (BSSIDs) from about 251 devices"; the ACCESS POINTS tile still counts
+networks. The archive table, the per-report detail and the map popup say "1 of 3
+networks on this device", and a hidden network "hidden network on the same
+device as" its sibling's name. An archive from before this has no device fields
+and is counted in networks only.
+
+**Moves with the rig, counted apart.** The live map's SPREAD tooltip, the
+report map's POSITIONS chip ("2 unplaced · 1 ambiguous · 1 moves with the rig"),
+the route-advice chip and the counted circles' titles now count a travelling
+hotspot separately. It was counted as unplaced or ambiguous, the two numbers a
+better route reduces; no route reduces this one.
+
+**The parked radius, with the temporal sigma.** `estimateUnresolved` corrected
+its peak with the 6 dB shadowing and then shrank the spread with a max-of-n
+factor. Every reading there is at one place and shares its shadowing, so the
+best-of-k bias is the 2.5 dB temporal one (`repeatBiasDb`, as for a repeated
+grid cell), and the spread left is one place's shadowing against the model,
+which reading again does not reduce (`SINGLE_READING_DISTANCE_FACTOR_95`). With
+a simulator that draws one shadowing value per parked survey plus 2.2 dB per
+reading, the old form covered 100% at 4.4 to 5.5 times the error, the new 97 to
+100% at 3.1 to 4.1 times; under the old independent-draw simulator it still
+covers 93 to 98%. On the 510 mission the 386 unresolved radii fall from a
+median 116 m to 103 m (p90 266 to 210 m). `peakDistanceCorrection` and
+`peakSpreadFactor95` stay exported for the record in
+[AP location methods, §4d](AP_LOCATION_METHODS.md); nothing calls them.
+
+Not done here: the rule set's `METHODOLOGY_VERSION` (`riskEngine.ts` was being
+changed on another branch), so the position method carries its own version.
+
+What needs a field drive: a dual-band router heard once per band from
+different stops, to see the two placed together and close to the box; an
+office or campus with consecutive-address enterprise access points, to see
+whether the gate splits them; the live settle at END MISSION on real hardware,
+for time on a large survey (`resolveDevices` yields every 30 ms); and a real
+stop beside a known transmitter, to check the parked radius covers it without
+being several times too large.
+
+### Twins that copy the name but not the keys, and the open half of OWE
+
+A review of the rogue-AP scorer and the encryption rules against the last
+field drive (510 access points) found the scorer blind in three places and one
+rule scoring a network as worse than it is.
+
+**A shared-password copy of an Enterprise network scored nothing.** The scorer
+compared security families, and WPA2-Enterprise and WPA2-Personal are both
+"WPA2"; `auth_type` was never read. A PSK twin of an 802.1X network is the
+classic setup for collecting passwords: clients configured for the Enterprise
+network will not join it on their own, but a person offered "enter the
+password" types their account password, and the handshake is cracked offline.
+`key_management_mismatch` (45) marks an AP asking for a shared password (PSK,
+SAE or transition) for a name another AP serves with 802.1X. Only the password
+side is marked; an Enterprise copy of a PSK network collects nothing. It is an
+encryption indicator, so it is not held at SUSPECTED: an extender or a mesh
+node repeats the network's own security, and a pre-shared key is not a way of
+extending an Enterprise network, whose clients hold no key for it. 45 is
+`LIKELY_AT`, so the copy is LIKELY alone, and CONFIRMED beside a vendor
+mismatch, as an open copy is. SAE beside PSK is not compared: it is how WPA3 is
+rolled out, as transition mode in one BSS or as SAE-only on 6 GHz (which
+requires it) beside PSK on 2.4/5 GHz. A PSK copy of a WPA3-Personal network is
+therefore not caught by it, and the limitation says so.
+
+**Two beacon fields were read and thrown away.** `WLAN_BSS_ENTRY` carries the
+beacon's Timestamp (the TSF timer, which starts at zero when the radio comes
+up) and the information elements; neither reached the scorer. Both now do, as
+`_tsf_uptime_s` and `_ie_fingerprint`, underscored so the survey keeps them out
+of what it publishes and stores: the indicator's detail states the evidence.
+
+- `fresh_boot` (15): a radio up for under an hour while every other AP for the
+  name whose uptime is known has been up a day or more. A clone brought up for
+  an attack has run for minutes, the estate for days; an estate rebooted after
+  a power cut is young throughout and nothing fires. A TSF of zero (a driver
+  with no value) or past five years is not an uptime.
+- `element_fingerprint_mismatch` (15): one vendor's AP for the name whose
+  beacon carries two or more different band-neutral elements from most of the
+  same vendor's other APs. Only elements whose presence is a setting of the
+  network or the AP's software count: 802.11r Mobility Domain, 802.11k RM
+  capabilities, Interworking, Roaming Consortium, Extended Capabilities, and
+  vendor elements other than WPA, WPS, Wi-Fi Direct/Display and OWE Transition.
+  Rates, DS, ERP, power constraint, TPC, country, HT/VHT/HE/EHT and the other
+  extension elements differ between a 2.4 and a 5 GHz radio of one AP by design
+  and are left out; presence only, since Extended Capabilities carries a
+  2.4 GHz-only bit. One difference can be per radio (11r on one band, a second
+  chipset's element), so it takes two. Within one vendor only: across vendors
+  the elements differ anyway, and that is `vendor_mismatch`. With two members
+  that differ neither is the majority, and both are marked.
+
+Neither can tell a clone from an AP just restarted or another model, so neither
+is an encryption indicator and each alone is under SUSPECTED (25); together, or
+beside `oui_randomized` or a vendor mismatch, they reach SUSPECTED and stop
+there. Rogue methodology version 5; `describe_methodology()` publishes the new
+weights, the cap, both thresholds and four new limitations, and the CRITERIA
+panel prints them with a description of each new indicator.
+
+On the real data, replayed through both versions in 30 s windows, six recent
+missions (3,365 access points, the 510-AP drive among them) score identically:
+every AP CLEAR under v4 and v5, the same `oui_randomized` and `signal_outlier`
+marks, and `key_management_mismatch` never fires. No SSID in any of them has
+an Enterprise AP beside a Personal one, even across a whole mission. The TSF
+and the elements were never stored, so how often `fresh_boot` and
+`element_fingerprint_mismatch` fire on real estates cannot be measured from
+any archive; they are untested in the field.
+
+**The open half of Enhanced Open was scored as a plain open network.** OWE
+transition mode runs an open BSS and an OWE BSS under one name, and each beacon
+carries the Wi-Fi Alliance's OWE Transition Mode element (vendor-specific, OUI
+50-6F-9A, type 0x1C) naming the other's BSSID and SSID. Nothing read it, so the
+open half was OPEN: 95, CRITICAL, as though no client on it could be
+encrypted. On the drive every one of the 12 OWE BSSIDs sat on an access point
+that also had a hidden open BSSID, and all 22 hidden open BSSIDs were CRITICAL.
+
+`wlan_api.owe_transition_from_ies` parses the element; a short, overlong or
+truncated one, or an all-zero or group BSSID, names nothing. Each row carries
+`owe_transition_bssid` and `owe_transition_ssid`, and an open row that only the
+OWE row's element names is paired from it within the scan. Migration 025 stores
+both beside `auth_type` on the shared and the per-mission row, freshest
+non-null winning. Rule set 10 adds `OWE_TRANSITION_OPEN` (60, MEDIUM,
+CONFIRMED): a client that supports OWE is moved to the encrypted half, so the
+open half carries only the clients that cannot, and their traffic is readable.
+That is a weaker path kept open beside a sound one, the shape of `WPA2TKIP`
+(55) and worse than it, because this path has no encryption; but not the
+network-wide exposure of WPA1 (72) or OPEN (95). The station count is stated,
+because the open half's clients are the unencrypted ones. The open half is
+recognised from its own element or from the OWE half's naming it
+(`pairOweTransitions`, applied to every report's access points). The finding
+keeps the OPEN fingerprint, so a retest against an earlier baseline reports a
+severity change, not a new issue. The selection step sits before "the family
+name alone", reads the family and the OWE pair, and the CRITERIA flowchart,
+ruler and badges show it. `METHODOLOGY_VERSION` 9 to 10.
+
+The drive's archive predates the element being read, so none of its rows
+change: they carry no pairing and are scored OPEN as before. Estimated by
+device only (not implemented in the rating, which reads the element and
+nothing else): 15 of the 22 hidden open BSSIDs share an access point and a band
+with an OWE BSSID, 11 of them one or two apart in the last octet. A re-survey
+should rate those 15 (perhaps all 22, if the other OWE halves were not heard)
+as `OWE_TRANSITION_OPEN`.
+
+What needs a field test: an AP planted with a PSK copy of an Enterprise SSID
+(LIKELY expected, and nothing on the Enterprise APs); an AP restarted mid survey
+beside an estate up for days (`fresh_boot` expected, CLEAR alone); a laptop
+hotspot broadcasting a same-vendor SSID, to see the element fingerprint differ;
+how often both new indicators fire on a drive through ordinary estates, and on
+mesh nodes that restart independently; and a re-survey of the drive's OWE
+estate, to confirm both halves carry the element and the open half becomes
+MEDIUM.
 
 ### Known gaps, stated plainly
 

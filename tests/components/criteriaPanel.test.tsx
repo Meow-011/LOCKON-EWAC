@@ -165,8 +165,8 @@ describe('the panel is the rule set', () => {
     const steps = screen.getByTestId('criteria-selection').querySelectorAll('li');
     expect(steps.length).toBe(ENCRYPTION_RULE_SELECTION.length);
     for (const step of ENCRYPTION_RULE_SELECTION) {
-      const { encryption, auth_type, cipher } = step.example;
-      expect(encryptionRuleKey(encryption, auth_type, cipher), step.when).toBe(step.rule);
+      const { encryption, auth_type, cipher, owe_transition_bssid } = step.example;
+      expect(encryptionRuleKey(encryption, auth_type, cipher, owe_transition_bssid), step.when).toBe(step.rule);
       expect(step.rule in ENCRYPTION_RULES, step.rule).toBe(true);
     }
   });
@@ -311,8 +311,8 @@ describe('the diagrams are the tables, drawn', () => {
 
   test('every example the flowchart is built on takes its own step and ends at the rule encryptionRuleKey returns', () => {
     ENCRYPTION_RULE_SELECTION.forEach((s, i) => {
-      const { encryption, auth_type, cipher } = s.example;
-      const rule = encryptionRuleKey(encryption, auth_type, cipher);
+      const { encryption, auth_type, cipher, owe_transition_bssid } = s.example;
+      const rule = encryptionRuleKey(encryption, auth_type, cipher, owe_transition_bssid);
       const step = encryptionSelectionStep(s.example);
       expect(step, s.check).toBe(i);
       const { unmount } = render(<EncryptionFlow row={rule} step={step!} />);
@@ -474,6 +474,25 @@ describe('"Why this rating?" opens on the rule behind the rating', () => {
     expect(highlighted()).toBe('encryption:WPA');
     expect(pathNodes('criteria-flow')).toEqual(['start', 'step-0', 'step-1', 'step-1-leaf']);
     expect(pathEdges('criteria-flow')).toEqual(['start>step-0', 'step-0>step-1', 'step-1>leaf']);
+  });
+
+  test('the open half of an OWE pair, from the live drawer: its own element picks the transition rule', () => {
+    const owe = ENCRYPTION_RULE_SELECTION.findIndex(s => s.rule === 'OWE_TRANSITION_OPEN');
+    openDrawer(AP({ encryption: 'OPEN', auth_type: 'Open', cipher: 'None', owe_transition_bssid: 'AA:BB:CC:DD:EE:02' }));
+    expect(highlighted()).toBe('encryption:OWE_TRANSITION_OPEN');
+    expect(pathNodes('criteria-flow')).toEqual(['start', ...ALL_STEPS.slice(0, owe + 1), `step-${owe}-leaf`]);
+    expect(screen.getByTestId('criteria-ruler').querySelector('[data-on-path="true"]')!.getAttribute('data-tick')).toBe('encryption:OWE_TRANSITION_OPEN');
+  });
+
+  test('the open half of an OWE pair, from the report map: the OWE half naming it is enough', () => {
+    const owe = ENCRYPTION_RULE_SELECTION.findIndex(s => s.rule === 'OWE_TRANSITION_OPEN');
+    const open = AP({ ssid: '', encryption: 'OPEN', auth_type: 'Open', cipher: 'None' });
+    const twin = AP({ bssid: 'AA:BB:CC:DD:EE:02', encryption: 'OWE', auth_type: 'OWE', cipher: 'CCMP', owe_transition_bssid: BSSID });
+    render(<ReportMap report={report([open, twin])} focusBssid={BSSID} />);
+    act(() => { instances[0].emit('load'); });
+    fireEvent.click(screen.getByTestId('why-rating'));
+    expect(highlighted()).toBe('encryption:OWE_TRANSITION_OPEN');
+    expect(pathNodes('criteria-flow')).toEqual(['start', ...ALL_STEPS.slice(0, owe + 1), `step-${owe}-leaf`]);
   });
 
   test('a possible rogue outranks its encryption, from the live drawer: that verdict\'s step', () => {

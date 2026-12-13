@@ -110,6 +110,10 @@ export function toApInput(ap: any, reportSimulated: boolean): ApInput {
     encryption: ap?.encryption || undefined,
     auth_type: typeof ap?.auth_type === 'string' && ap.auth_type ? ap.auth_type : undefined,
     cipher: typeof ap?.cipher === 'string' && ap.cipher ? ap.cipher : undefined,
+    // Rule set 10: an open network paired with an OWE one is the transition
+    // pair's open half. Absent in archives written before it was read.
+    owe_transition_bssid: typeof ap?.owe_transition_bssid === 'string' && ap.owe_transition_bssid
+      ? ap.owe_transition_bssid : undefined,
     vendor: ap?.vendor || undefined,
     channel: typeof ap?.channel === 'number' ? ap.channel : undefined,
     band: ap?.band || undefined,

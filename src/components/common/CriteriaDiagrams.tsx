@@ -269,7 +269,7 @@ export function EncryptionFlow({ row, step }: { row?: string; step?: number }) {
     <Figure testId="criteria-flow" label={label} width={W} height={H}>
       <Arrows id={id} />
       <Node x={X} y={6} w={BW} h={28} on={known} node="start">
-        <text x={X + 10} y={24} fontSize={11} className={SANS} fill={INK.body}>From the beacon: family · key management · ciphers</text>
+        <text x={X + 10} y={24} fontSize={11} className={SANS} fill={INK.body}>From the beacon: family · key mgmt · ciphers · OWE pair</text>
       </Node>
       <Edge id={id} edge="start>step-0" on={known} d={`M${MID} 34 V${qy(0) - 2}`} />
       {steps.map((s, i) => {
