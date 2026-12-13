@@ -17,6 +17,7 @@ import { apMirror, formatLocationConfidence, isMirrorAmbiguous, isUnresolved, po
 import { toHostInput, worstOf, wpsLabel } from '../../apRisk';
 import { finiteNumber } from '../../numbers';
 import { apExportRows, exportTime } from './apRows';
+import { positionCodeCell } from '../positionCodes';
 import type { Report as IntelReport } from '../../../stores/reportStore';
 
 /** The archive as CSV text, without the byte-order mark the caller prepends. */
@@ -41,7 +42,9 @@ export function buildCsv(report: IntelReport): string {
         'RSSI_DBM', 'CONNECTED_STATIONS', 'CHANNEL_UTILIZATION_PCT',
         'LATITUDE', 'LONGITUDE', 'LOCATION_ERROR_M', 'LOCATION_MODE_ERROR_M', 'LOCATION_METHOD', 'LOCATION_RESOLVED', 'LOCATION_CONFIDENCE',
         'GEOMETRY_AMBIGUOUS', 'MIRROR_LATITUDE', 'MIRROR_LONGITUDE', 'MIRROR_SEPARATION_M',
-        'GEOMETRY_CROSS_TRACK_M', 'GEOMETRY_ALONG_TRACK_M', 'POSITION_NOTES',
+        // POSITION_CODES is the PDF's Pos. column (M, S, R, D, E, A, N, U; legend
+        // under POSITIONS), so a row in the report can be found here and sorted.
+        'GEOMETRY_CROSS_TRACK_M', 'GEOMETRY_ALONG_TRACK_M', 'POSITION_CODES', 'POSITION_NOTES',
         'WPS', 'ROGUE_VERDICT', 'SEVERITY', 'CONFIDENCE', 'RISK_SCORE',
         'FINDINGS', 'FIRST_SEEN', 'LAST_SEEN', 'DATA_SOURCE',
       ]);
@@ -81,6 +84,7 @@ export function buildCsv(report: IntelReport): string {
           mirror && mirror.distanceM !== null ? mirror.distanceM : '',
           finiteNumber(ap.geometry_cross_track_m) ?? '',
           finiteNumber(ap.geometry_along_track_m) ?? '',
+          positionCodeCell(ap),
           positionCaveats(ap).join(' | '),
           wpsLabel(ap),
           verdict,

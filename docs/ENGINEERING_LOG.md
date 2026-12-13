@@ -2881,6 +2881,99 @@ What needs the hardware: a lid-close test on battery mid-survey (the wake toast,
 the route break, the coverage note); the START warning, and its absence once the
 setting is Do nothing; and a survey across a clock resync.
 
+### A report a client can read in ten minutes
+
+A real export of one 35-minute survey of 545 networks ran to 151 pages. The
+owner's verdict: too much, some of it unusable, much of it hard to read. A
+synthetic survey built to the same shape (545 networks from about 334 devices,
+the real estimator note templates, the same mix of open, WEP, WPA, WPS and
+rogue verdicts, a coverage row with three GPS dropouts) drew 154 pages through
+the real builder in Node, 159 with a LAN audit beside it, and showed where they
+went:
+
+| Section | Before | After |
+|---|---|---|
+| Cover, contents | 2 | 2 |
+| Executive summary | 2 | 2 |
+| Survey coverage (map page not drawn in Node) | 1 | 1 |
+| Prioritised findings / rogue AP / WPS exposure | 17 + 4 + 12 | -- |
+| Position quality, with the estimator's notes per network | 47 | -- |
+| Positions (summary and code legend) | -- | 1 |
+| Findings, grouped by issue | -- | 11 |
+| Telemetry annexe (landscape, every network) | 64 | 0 |
+| Method appendix | 5 | 2 |
+| **Total, wireless only** | **154** | **19** |
+| **Total, with a 40-host LAN audit** | **159** | **23** |
+
+Most of the 151 pages said the same thing more than once. Each finding was a
+row under PRIORITISED FINDINGS; the rogue-AP and WPS ones were listed again in
+their own sections; every network was listed a fourth time in the landscape
+annexe; and 494 networks had a heading of their own under POSITION QUALITY over
+the same four sentences with different numbers in them.
+
+**What changed.** The body is drawn in reading order by `document.ts`:
+EXECUTIVE SUMMARY, SURVEY COVERAGE, SUBNET SWEEP COVERAGE, POSITIONS, FINDINGS,
+a per-archive NETWORKS or HOSTS inventory, RETEST, and the appendix.
+
+- The executive summary is two pages at most. It holds one table of archives,
+  giving when each was recorded, what it covered (duration, route, networks,
+  time with nothing recorded, dropouts) and its source. That table replaced the
+  TARGETS IN SCOPE list, which repeated it. Below it are the counts, a note on
+  what CRITICAL + HIGH counts, and TOP ACTIONS: one row per issue, with how many
+  networks or hosts it affects and what to do. TOP ACTIONS replaced the KEY
+  CRITICAL FINDINGS box and the remediation matrix, which named the same
+  categories twice. Last comes WHAT THIS REPORT CANNOT TELL YOU, a line for each
+  limit that applies to this document: coverage gaps, unprobed addresses,
+  SUSPECTED findings, unmeasured WPS, positions, ownership and the equipment.
+  These limits were each stated once, in their own section, so a reader who
+  stopped at the summary met none of them.
+- FINDINGS groups findings by issue (`findingGroups.ts`). An access point's
+  issue is keyed on the rule's title stem, and a host's on its remedy. Each
+  group prints its severity, score, confidence, reason and fix once, then one
+  row per affected network or host. A network row gives the position with its
+  95% radius, the position codes, and the evidence particular to that network:
+  stations seen on an open network, or each rogue indicator with its weight.
+  The rogue groups say once that a verdict is not an accusation. LOW and INFO
+  are counted by issue and pointed at the CSV. The WPS denominator ("read for M
+  of N; the others are unmeasured, not WPS-free") and the rogue "not proof"
+  line stay. TOP ACTIONS and FINDINGS read one grouping, so the count in the
+  summary is the number of rows in the section.
+- POSITIONS replaces POSITION QUALITY. A position's caveat is a one-letter code
+  (`positionCodes.ts`): M mirror-ambiguous, S too little travel, R moves with
+  the rig, D placed with its device, E lower bound, A approximate, N other note,
+  U no position. Each code is explained once with its count, and printed beside
+  every coordinate. A note the module does not recognise is coded N rather than
+  dropped, and the method's own description is not a caveat. The section comes
+  before FINDINGS so the legend precedes the first coordinate.
+- The per-network detail the PDF no longer prints is in the exports. That
+  covers both mirror candidates and the estimator's sentences with their
+  figures. The CSV gains `POSITION_CODES` beside `POSITION_NOTES`, so a row in
+  the report can be found and read in full there. The KMZ was unchanged.
+- The landscape annexe is gone. A survey of up to 50 networks (`INVENTORY_LIMIT`)
+  is still listed, one network per row on portrait pages. Five networks and no
+  list would read as a report that forgot them. A larger survey is not listed:
+  POSITIONS says so and points at the CSV. Every network with an issue is
+  listed under FINDINGS either way. As a side effect, the integrity stamp is no
+  longer drawn at y = 283.5 mm on a landscape page 210 mm tall.
+- The appendix is two pages. It keeps the tooling table, the severity bands on
+  one row, the confidence scale, the rogue-AP method, and the estimators
+  actually used. It keeps the 95% radius, the device rule, the limits of the
+  positions, the CVE vintage, the capability probe and its callout, and what
+  was not covered. Its last paragraph is the integrity statement. The full rule
+  score table moved out, because every group now states its score and the rule
+  set's name and version point at the CRITERIA panel. Also cut: the signal
+  model's constants beyond one line, the radius-to-confidence conversion row,
+  the paragraph on an estimator the survey may not have used, and the
+  duplicated "not filtered by ownership" and severity caveats.
+
+Nothing honest was cut. The simulated and imported marks, coverage gaps,
+unconfirmed severities, the WPS denominator, the "no finding is not secure"
+box and the integrity stamp are all still printed and still tested.
+`reportPdf.test.mjs` asserts the compact forms: the TOP ACTIONS rows, the
+code legend, the absence of per-network prose and of any landscape page, and a
+size that follows the findings. One test checks that a 400-network survey with
+30 open networks is at most 12 pages, with 30 network rows.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

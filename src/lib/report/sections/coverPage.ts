@@ -159,7 +159,10 @@ export async function renderCoverPage(
       } else {
         doc.setDrawColor(220, 38, 38);
         doc.setFillColor(30, 41, 59);
-        doc.rect(35, 120, 140, 60, 'FD');
+        // From the red rule to the right margin, so the labels at PANEL_LABEL_X
+        // sit inside it. It was drawn from x = 35, which left every label
+        // hanging out of its left edge.
+        doc.rect(PANEL_X - 2, 120, COVER_RIGHT - PANEL_X + 6, 60, 'FD');
       }
 
       doc.setFontSize(10);

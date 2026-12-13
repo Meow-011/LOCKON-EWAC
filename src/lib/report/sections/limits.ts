@@ -1,0 +1,99 @@
+/**
+ * WHAT THIS REPORT CANNOT TELL YOU: the limits a reader must hold the findings
+ * against, a line each, on the executive summary.
+ *
+ * Each of these was already stated somewhere in the document, at length and in
+ * the section it belongs to -- a coverage gap under SURVEY COVERAGE, the WPS
+ * denominator under WPS EXPOSURE, mirror-ambiguous positions under POSITION
+ * QUALITY. A reader who stopped at the summary met none of them. They are
+ * gathered here so the two pages most people read carry every limit that
+ * changes how the counts on them may be read, and only the limits that apply
+ * to this document: a line is printed only when its condition holds.
+ */
+import { apsOf, dedupeApsByBssid, isWirelessReport, surveyKindsOf, sweepScopesOf, wpsMeasured } from '../archive';
+import { formatSpan } from '../../coverageDB';
+import type { ReportData } from '../assemble';
+import { positionCodes } from '../positionCodes';
+import { scopeFigures } from './sweepCoverage';
+import { surveyedAps } from './positions';
+
+export function limitLines(data: ReportData): string[] {
+  const { reportsArray, coverageSections, allFindings, capabilities, cveData } = data;
+  const kinds = surveyKindsOf(reportsArray);
+  const lines: string[] = [];
+
+  // Where the survey did not go, or went without recording.
+  for (const s of coverageSections) {
+    const name = s.report.targetName;
+    if (s.error || !s.missionId || !s.row) {
+      lines.push(`${name}: no coverage record could be read, so where and for how long the survey went is not established.`);
+      continue;
+    }
+    const unrecorded = s.row.unrecorded_seconds ?? 0;
+    const gaps = s.row.gap_count ?? 0;
+    if (unrecorded > 0 || gaps > 0) {
+      lines.push(`${name}: ${unrecorded > 0 && s.row.duration_seconds
+        ? `for ${formatSpan(unrecorded)} of ${formatSpan(s.row.duration_seconds)} nothing was recorded${gaps > 0 ? `, and the GPS dropped out ${gaps} time(s)` : ''}`
+        : `the GPS dropped out ${gaps} time(s)`}. Nothing can be said about what was in range then (SURVEY COVERAGE).`);
+    }
+  }
+  if (kinds.wireless) {
+    lines.push('Only what was in radio range along the route, while the survey ran, was observed: a network that was off, out of range or not broadcasting is not in this report, and an area with no findings may not have been covered.');
+  }
+
+  // How much of each LAN range was probed.
+  for (const r of reportsArray.filter(r => !isWirelessReport(r))) {
+    const figures = sweepScopesOf(r).map(scopeFigures);
+    if (figures.length === 0) {
+      lines.push(`${r.targetName}: how much of the address range was probed was not recorded, so the host count may not be the whole subnet.`);
+      continue;
+    }
+    const short = figures.filter(f => f.ratio === null || f.ratio < 1 || f.aborted);
+    if (short.length === 0) continue;
+    lines.push(`${r.targetName}: ${short.map(f => (f.inRange !== null && f.probed !== null
+      ? `${f.probed} of ${f.inRange} addresses in ${f.subnet} were probed${f.aborted ? ' before the sweep was stopped' : ''}`
+      : `coverage of ${f.subnet} was not recorded`)).join('; ')}. Nothing is said about the rest (SUBNET SWEEP COVERAGE).`);
+  }
+
+  const suspected = allFindings.filter(f => f.confidence === 'SUSPECTED').length;
+  if (suspected > 0) {
+    lines.push(`${suspected} finding(s) are SUSPECTED: indicators only, which need checking by hand before anything is done about them.`);
+  }
+
+  if (kinds.wireless) {
+    // WPS: three states, not two. Unmeasured is not WPS-free.
+    const aps = dedupeApsByBssid(reportsArray.filter(isWirelessReport).flatMap(r => apsOf(r)));
+    const measured = aps.filter(wpsMeasured).length;
+    if (aps.length > 0 && measured === 0) {
+      lines.push(`WPS was not assessed: none of the ${aps.length} networks has a WPS reading, so the absence of a WPS finding is the absence of a measurement.`);
+    } else if (measured < aps.length) {
+      lines.push(`WPS was read from the beacons of ${measured} of ${aps.length} networks; the other ${aps.length - measured} were not measured, which is not the same as WPS being off.`);
+    }
+
+    const counts = { U: 0, R: 0, M: 0, S: 0 };
+    for (const { ap } of surveyedAps(reportsArray)) {
+      for (const c of positionCodes(ap)) if (c in counts) counts[c as keyof typeof counts]++;
+    }
+    const parts = [
+      counts.U + counts.R > 0 ? `${counts.U + counts.R} have no position` : '',
+      counts.M > 0 ? `${counts.M} have two equally likely positions (M)` : '',
+      counts.S > 0 ? `${counts.S} were not passed closely enough to place (S)` : '',
+    ].filter(Boolean);
+    lines.push(`Every position is estimated from signal strength, not surveyed${parts.length ? `: of the networks, ${parts.join(', ')}` : ''}. Read the 95% radius, not the coordinate (POSITIONS).`);
+
+    lines.push('Findings are not filtered by ownership: a neighbour\'s network in radio range is reported like yours. Confirm which networks are yours before acting.');
+
+    const unavailable: string[] = Array.isArray((capabilities as any)?.unavailable_features) ? (capabilities as any).unavailable_features : [];
+    if (!capabilities) {
+      lines.push('Which 802.11 features this equipment could exercise was not recorded, so an absence of a finding may be a limit of the equipment (appendix).');
+    } else if (unavailable.length > 0) {
+      lines.push(`${unavailable.length} 802.11 feature(s) could not run on this equipment (${unavailable.join(', ')}); a test that could not run looks like a clean result (appendix).`);
+    }
+  }
+
+  if (kinds.lan) {
+    if (!cveData) lines.push('The age of the CVE data is unknown, so the absence of a CVE finding says nothing (appendix).');
+    else if (cveData.stale) lines.push(`The CVE data is past its freshness threshold${cveData.age_days != null ? ` (${cveData.age_days} days old)` : ''}: a vulnerability published since cannot appear here (appendix).`);
+  }
+  return lines;
+}

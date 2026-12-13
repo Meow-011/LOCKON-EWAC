@@ -410,7 +410,7 @@ export function apsOf(report: IntelReport): any[] {
  *
  * Every population figure in the document is deduplicated this way, because two
  * archives of one estate are still one estate: `totalAPs` in `assemble.ts` sets the
- * rule, and `allFindings`, `wpsEntries`, `rogueEntries` and POSITION QUALITY all
+ * rule, and `allFindings`, `wpsEntries`, `rogueEntries` and POSITIONS all
  * follow it, each with a comment saying why.
  *
  * Two places did not. The WPS denominator and the survey map's AP set were plain

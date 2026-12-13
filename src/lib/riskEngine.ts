@@ -86,7 +86,7 @@ export const METHODOLOGY_ID = 'lockon-risk';
  *     different totals, so the version has to move with them:
  *
  *       - Findings, access-point and host totals, the WPS and rogue-AP tables and
- *         POSITION QUALITY are deduplicated by `fingerprint` / BSSID / IP across
+ *         POSITIONS are deduplicated by `fingerprint` / BSSID / IP across
  *         the archives in one export. A multi-archive export previously counted a
  *         device once per archive, so two surveys of one estate doubled the
  *         headline risk figure.

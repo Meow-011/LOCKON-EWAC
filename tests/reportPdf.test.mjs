@@ -26,18 +26,18 @@ import {
   jsPDF,
   createLayout,
   assembleReportData,
-  keyFindingLines,
   renderCoverPage,
   renderExecutiveSummary,
   renderSurveyCoverage,
   drawPdfMark,
   renderSweepCoverage,
   sweepReport,
-  renderRogueAssessment,
-  renderWpsExposure,
-  renderPositionQuality,
-  renderPerReportDetail,
-  renderPrioritisedFindings,
+  renderFindings,
+  renderReportBody,
+  groupFindings,
+  positionCodes,
+  POSITION_CODES,
+  INVENTORY_LIMIT,
   renderMethodAppendix,
   assessmentScopeLines,
   SNMP_COMMUNITIES,
@@ -131,14 +131,7 @@ async function renderDocument(reports, { surveyMap = NO_FIGURE, data: given, tha
   doc.addPage();
   const tocPageNum = doc.internal.getNumberOfPages();
   const layout = createLayout(doc);
-  renderExecutiveSummary(layout, data, { reportIdStr });
-  renderSurveyCoverage(layout, data, { surveyMap });
-  renderSweepCoverage(layout, data);
-  renderRogueAssessment(layout, data);
-  renderWpsExposure(layout, data);
-  renderPositionQuality(layout, data);
-  renderPerReportDetail(layout, data);
-  renderMethodAppendix(layout, data);
+  renderReportBody(layout, data, { reportIdStr, surveyMap, baselineId: null });
   renderPageFooter(layout, data, { reportIdStr });
   renderTableOfContents(layout, data, { tocPageNum, reportIdStr });
   return { data, doc, lines, layout };
@@ -166,15 +159,15 @@ async function summaryOf(reports) {
   return { data, doc, lines };
 }
 
-/** The lines drawn inside the KEY CRITICAL FINDINGS box. */
-function keyBox(lines) {
-  const at = lines.findIndex(l => l.text === 'KEY CRITICAL FINDINGS');
+/** The rows of the TOP ACTIONS table, as [severity, issue, affected] triples of drawn text. */
+function topActions(lines) {
+  const at = lines.findIndex(l => l.text === 'TOP ACTIONS');
   if (at < 0) return null;
-  const end = lines.findIndex((l, i) => i > at && l.text === 'ACTIONABLE REMEDIATION MATRIX');
-  return lines.slice(at + 1, end < 0 ? undefined : end);
+  const end = lines.findIndex((l, i) => i > at && (l.text.startsWith('FINDINGS lists') || l.text === 'WHAT THIS REPORT CANNOT TELL YOU'));
+  return lines.slice(at + 1, end < 0 ? undefined : end).map(l => l.text);
 }
 
-// ── KEY CRITICAL FINDINGS ────────────────────────────────────────────────────
+// ── TOP ACTIONS: findings grouped by issue ───────────────────────────────────
 
 /** Every category the rule set can raise, read from its source. */
 function ruleSetCategories() {
@@ -182,81 +175,99 @@ function ruleSetCategories() {
   return [...new Set([...src.matchAll(/category:\s*'([a-z_]+)'/g)].map(m => m[1]))].sort();
 }
 
-const NO_PROVENANCE = { anySimulated: false, allSimulated: false, simulatedCount: 0 };
-const highFinding = category => ({
-  subject_type: 'HOST', subject_id: '10.0.0.5', category, title: `${category} issue`,
-  severity: 'HIGH', risk_score: 80, confidence: 'CONFIRMED',
-  rationale: 'r', methodology: 'm', fingerprint: `HOST|10.0.0.5|${category}`,
+const highFinding = (category, over = {}) => ({
+  subject_type: 'HOST', subject_id: '10.0.0.5', category, title: `${category} issue — 10.0.0.5`,
+  severity: 'HIGH', risk_score: 80, confidence: 'CONFIRMED', remediation: `fix ${category}`,
+  rationale: 'r', methodology: 'm', fingerprint: `HOST|10.0.0.5|${category}`, ...over,
 });
 
-test('every category the rule set raises reaches the box at HIGH', () => {
+test('every category the rule set raises becomes a group at HIGH', () => {
   /*
-    The box was a fixed list of six categories. service_config, snmp and
-    segmentation were never in it, so a LAN audit whose only serious issue was
-    an unauthenticated Redis printed CRITICAL + HIGH = 1 over an empty red box.
-    Read from the rule set's own source, so a category added later is covered
-    without anyone remembering to add it here.
+    The old KEY CRITICAL FINDINGS box was a fixed list of six categories, and
+    service_config, snmp and segmentation were never in it: a LAN audit whose
+    only serious issue was an unauthenticated Redis printed CRITICAL + HIGH = 1
+    over an empty red box. A group is keyed on fields every finding carries,
+    so a category is never dropped. Read from the rule set's own source, so a
+    category added later is covered without anyone remembering to add it here.
   */
   const categories = ruleSetCategories();
   assert.ok(categories.includes('service_config') && categories.includes('snmp') && categories.includes('segmentation'),
     `the category scan found ${categories.join(', ')}`);
-  for (const category of categories) {
-    const lines = keyFindingLines([highFinding(category)], NO_PROVENANCE);
-    assert.equal(lines.length, 1, `${category} at HIGH produced ${lines.length} line(s)`);
-    assert.match(lines[0], /^• 1 /, `${category}: ${lines[0]}`);
+  for (const category of [...categories, 'future_rule']) {
+    const groups = groupFindings([highFinding(category)]);
+    assert.equal(groups.length, 1, `${category} produced ${groups.length} group(s)`);
+    assert.equal(groups[0].severity, 'HIGH');
+    assert.equal(groups[0].findings.length, 1);
+    assert.equal(groups[0].issue, `${category} issue`, 'the subject is not part of the issue');
   }
 });
 
-test('a category this module has never heard of is still named, not dropped', () => {
-  const [line] = keyFindingLines([highFinding('future_rule')], NO_PROVENANCE);
-  assert.match(line, /FUTURE RULE/);
+test('a group is one issue: same rule outcome on many subjects, never two severities', () => {
+  const a = highFinding('snmp', { subject_id: '10.0.0.5', fingerprint: 'a' });
+  const b = highFinding('snmp', { subject_id: '10.0.0.6', fingerprint: 'b', title: 'snmp issue — 10.0.0.6' });
+  const medium = highFinding('snmp', { subject_id: '10.0.0.7', fingerprint: 'c', severity: 'MEDIUM', risk_score: 50 });
+  const groups = groupFindings([medium, a, b]);
+  assert.deepEqual(groups.map(g => [g.severity, g.findings.length]), [['HIGH', 2], ['MEDIUM', 1]]);
+  assert.deepEqual(groups[0].findings.map(f => f.subject_id), ['10.0.0.5', '10.0.0.6']);
 });
 
-test('below HIGH a category stays out of the box, and provenance comes last', () => {
-  const medium = { ...highFinding('snmp'), severity: 'MEDIUM', risk_score: 50 };
-  assert.deepEqual(keyFindingLines([medium], NO_PROVENANCE), []);
-  const lines = keyFindingLines([highFinding('snmp')], { anySimulated: true, allSimulated: true, simulatedCount: 1 });
-  assert.match(lines.at(-1), /PROVENANCE/);
+test('banner CVE matches and OS-inferred ones keep their confidence apart in a group', () => {
+  // The SUSPECTED ones are inferred from the Windows version, not a banner match.
+  const cve = (confidence, n) => highFinding('service_cve', { severity: 'CRITICAL', risk_score: 95, confidence, fingerprint: `cve|${n}`, subject_id: `10.0.0.${n}` });
+  const [group] = groupFindings([cve('LIKELY', 1), cve('SUSPECTED', 2), cve('SUSPECTED', 3)]);
+  assert.equal(group.confidence.LIKELY, 1);
+  assert.equal(group.confidence.SUSPECTED, 2);
 });
 
-test('the CVE line names both sources: banner matches and OS-inferred advisories', () => {
-  // It said "from banner version matching only" over EternalBlue inferred from
-  // the Windows version, which is SUSPECTED and not a banner match at all.
-  const cve = (confidence, n) => ({ ...highFinding('service_cve'), severity: 'CRITICAL', confidence, fingerprint: `HOST|10.0.0.5|service_cve|${n}` });
-  const [both] = keyFindingLines([cve('LIKELY', 1), cve('SUSPECTED', 2), cve('SUSPECTED', 3)], NO_PROVENANCE);
-  assert.doesNotMatch(both, /banner version matching only/);
-  assert.match(both, /3 service port\(s\) with HIGH or CRITICAL CVE matches: 1 from a service's banner version; 2 SUSPECTED only, inferred from the Windows version a host reported/);
-  const [inferredOnly] = keyFindingLines([cve('SUSPECTED', 1)], NO_PROVENANCE);
-  assert.doesNotMatch(inferredOnly, /banner/);
+test('rogue-AP verdicts are separate issues, and SUSPECTED is never an accusation', async () => {
+  const twin = (n, verdict, score) => ({
+    bssid: `AA:00:00:00:00:0${n}`, ssid: 'corp', encryption: 'WPA2', rogue_verdict: verdict, rogue_score: score,
+    rogue_indicators: [{ code: 'ENC_MISMATCH', weight: 30, detail: 'Advertises WPA2 while the others advertise WPA3.' }],
+  });
+  const { lines } = await renderDocument([wifi([twin(1, 'LIKELY', 60), twin(2, 'SUSPECTED', 40), twin(3, 'CLEAR', 0)])]);
+  const rows = topActions(lines)?.join(' ');
+  assert.ok(rows, 'no TOP ACTIONS');
+  assert.match(rows, /HIGH Possible rogue access point \(LIKELY\) 1 network/);
+  assert.match(rows, /MEDIUM Possible rogue access point \(SUSPECTED\) 1 network/);
+  assert.doesNotMatch(rows, /\(SUSPECTED\).*SUSPECTED/, 'the verdict is said twice');
+  const text = textOf(lines);
+  assert.match(text, /It is not an accusation/);
+  // The indicator, with its weight, on the row, and no doubled full stop.
+  assert.match(text, /ENC_MISMATCH \(30\): Advertises WPA2 while the others advertise WPA3/);
+  assert.doesNotMatch(text, /WPA3\.;/);
 });
 
-test('the rogue-AP line counts LIKELY verdicts, so its parts add up', () => {
-  const rogue = (confidence, n) => ({ ...highFinding('rogue_ap'), confidence, fingerprint: `AP|${n}|rogue_ap` });
-  const [line] = keyFindingLines([rogue('CONFIRMED', 1), rogue('LIKELY', 2), rogue('LIKELY', 3), rogue('SUSPECTED', 4)], NO_PROVENANCE);
-  assert.match(line, /4 possible rogue access point\(s\) flagged \(1 confirmed, 2 likely, 1 suspected only/);
-});
-
-test('an audit whose only serious issue is an unauthenticated Redis fills the box', async () => {
+test('an audit whose only serious issue is an unauthenticated Redis fills TOP ACTIONS', async () => {
   const { data, lines } = await summaryOf([lan({
     serviceObservations: [{ target: '10.0.0.5', findings: [{ code: 'redis_no_auth', port: 6379 }] }],
   })]);
   assert.equal(data.overall.significant, 1);
-  const box = keyBox(lines);
-  assert.ok(box, 'no KEY CRITICAL FINDINGS box was drawn');
-  assert.ok(box.some(l => l.text.startsWith('• 1 service configuration finding')),
-    `the box held: ${JSON.stringify(box.map(l => l.text))}`);
+  const rows = topActions(lines);
+  assert.ok(rows, 'no TOP ACTIONS table was drawn');
+  assert.ok(rows.includes('1 host'), `TOP ACTIONS held: ${JSON.stringify(rows)}`);
+  assert.ok(rows.some(t => /Redis/i.test(t)), `TOP ACTIONS held: ${JSON.stringify(rows)}`);
 });
 
 test('no line of the executive summary runs past the right margin', async () => {
-  /*
-    The WPS bullet was one `doc.text` call and ended at 197.4 mm, past the box
-    edge at 194 mm. Measured here in the font each line was drawn in.
-  */
+  // Measured in the font each line was drawn in.
   const wpsAp = { bssid: 'AA:BB:CC:DD:EE:01', ssid: 'OFFICE', encryption: 'WPA2', wps_enabled: true, wps_locked: false, wps_scanned_at: '2026-12-08 10:00:00' };
   const { lines } = await summaryOf([wifi([wpsAp])]);
-  const box = keyBox(lines);
-  assert.ok(box?.some(l => /WPS/.test(l.text)), 'the WPS line is not in the box');
+  assert.ok(topActions(lines)?.some(t => /WPS/.test(t)), 'the WPS issue is not in TOP ACTIONS');
   assert.deepEqual(overrun(lines).map(l => `${l.text} -> ${l.right.toFixed(1)} mm`), []);
+});
+
+test('LOW and INFO are counted by issue, not listed network by network', async () => {
+  const owe = n => ({ bssid: `AA:00:00:00:01:0${n}`, ssid: `cafe-${n}`, encryption: 'OWE' });
+  const { lines } = await renderDocument([wifi([owe(1), owe(2), owe(3)])]);
+  const text = textOf(lines);
+  assert.match(text, /LOWER SEVERITY \(COUNTED, NOT LISTED\)/);
+  assert.match(text, /3 networks/);
+  assert.match(text, /CSV export \(FINDINGS column\)/);
+  // Listed once each in the small survey's inventory, not again under FINDINGS.
+  const findings = lines.find(l => l.text === 'FINDINGS' && l.size > 12).page;
+  const inventory = lines.find(l => l.text.startsWith('NETWORKS: ')).page;
+  assert.ok(!lines.some(l => l.text === 'AA:00:00:00:01:01' && l.page >= findings && l.page < inventory),
+    'a LOW finding was listed row by row under FINDINGS');
 });
 
 // ── Thai ─────────────────────────────────────────────────────────────────────
@@ -336,8 +347,9 @@ test('a Thai SSID in a table cell is drawn in the Thai font and inside the cell 
   /*
     Autotable measures a cell with `getTextWidth`/`splitTextToSize` and draws
     it with `text`, on the same document, so a cell needs no hook of its own --
-    which is what this holds: the telemetry, rogue-AP and WPS tables each
-    print the SSID in Sarabun, and no cell runs past the margin.
+    which is what this holds: the FINDINGS rows (rogue AP and WPS) and the
+    NETWORKS inventory each print the SSID in Sarabun, and no cell runs past
+    the margin.
   */
   const ssid = 'ผู้ใช้ที่นี่_5G';
   const rogue = { rogue_verdict: 'LIKELY', rogue_indicators: [{ code: 'ENC_MISMATCH', weight: 40, detail: 'd' }], rogue_score: 60 };
@@ -347,8 +359,8 @@ test('a Thai SSID in a table cell is drawn in the Thai font and inside the cell 
   ])]);
   const cells = lines.filter(l => l.text === ssid);
   const tablePages = [];
-  for (const heading of ['ROGUE AP / EVIL TWIN ASSESSMENT', 'WPS EXPOSURE']) {
-    const page = lines.find(l => l.text === heading)?.page;
+  for (const heading of ['FINDINGS', 'NETWORKS: FIELD SCAN']) {
+    const page = lines.find(l => l.text === heading && l.size > 12)?.page;
     assert.ok(cells.some(l => l.page === page), `${heading}: the SSID is not printed whole in a cell`);
     tablePages.push(page);
   }
@@ -398,26 +410,50 @@ test('a long target name is cut to the page on the cover, the headings and the c
 /** Every drawn line, joined, for asserting on wrapped prose. */
 const textOf = lines => lines.map(l => l.text).join(' ').replace(/\s+/g, ' ');
 
-test('a single-answer position prints the notes its estimator wrote', async () => {
+test('a position\'s caveats are codes beside it, explained once, with no per-network prose', async () => {
   /*
-    The notes were printed only for mirror-ambiguous access points. "A lower
-    bound on its distance", "treat the position as approximate" and "too
-    degenerate to solve" reached the CSV, the KML, the GeoJSON and the screen,
-    and not the PDF, for every position with one answer.
+    The estimator's notes were printed in full under a heading per access
+    point: 494 headings and about 45 pages on a 545-network survey, nearly all
+    the same four sentences. Each caveat is now a code on the row it qualifies,
+    and the legend under POSITIONS says what it means. "A lower bound on its
+    distance" and "treat the position as approximate" are still told apart:
+    E and A. The sentences themselves are in the CSV (POSITION_NOTES).
   */
   const lowerBound = 'The likelihood peak still sits on the edge of the search area; the transmitter is probably well outside the surveyed region and this position is a lower bound on its distance.';
   const approx = 'Solver stopped after 50 iterations without meeting the convergence tolerance; treat the position as approximate.';
-  const { lines } = await renderDocument([wifi([
-    { bssid: 'AA:BB:CC:DD:EE:01', ssid: 'EDGE', encryption: 'WPA2', latitude: 13.75, longitude: 100.5,
-      location_error_m: 60, geometry_ambiguous: 0, location_notes: JSON.stringify([lowerBound]) },
-    { bssid: 'AA:BB:CC:DD:EE:02', ssid: 'LOOSE', encryption: 'WPA2', latitude: 13.751, longitude: 100.501,
-      location_error_m: 40, geometry_ambiguous: 0, location_notes: [approx] },
-  ])]);
+  const edge = { bssid: 'AA:BB:CC:DD:EE:01', ssid: 'EDGE', encryption: 'WPA2', latitude: 13.75, longitude: 100.5,
+    location_error_m: 60, geometry_ambiguous: 0, location_notes: JSON.stringify([lowerBound]) };
+  const loose = { bssid: 'AA:BB:CC:DD:EE:02', ssid: 'LOOSE', encryption: 'WPA2', latitude: 13.751, longitude: 100.501,
+    location_error_m: 40, geometry_ambiguous: 0, location_notes: [approx] };
+  assert.deepEqual(positionCodes(edge), ['E']);
+  assert.deepEqual(positionCodes(loose), ['A']);
+
+  const { lines } = await renderDocument([wifi([edge, loose])]);
   const text = textOf(lines);
-  assert.match(text, /NOTES RECORDED BY THE ESTIMATOR \(2\)/);
-  assert.ok(text.includes('lower bound on its distance'), 'the lower-bound note is missing');
-  assert.ok(text.includes('treat the position as approximate'), 'the solver note is missing');
-  assert.ok(lines.some(l => l.text.startsWith('estimator notes:')), 'the telemetry row does not point to them');
+  assert.doesNotMatch(text, /NOTES RECORDED BY THE ESTIMATOR/);
+  assert.ok(!text.includes('lower bound on its distance'), 'the note is printed as prose');
+  // The legend: each code that occurs, its label and its count.
+  for (const label of ['Lower bound', 'Approximate']) {
+    const at = lines.findIndex(l => l.text === label);
+    assert.ok(at >= 0, `POSITIONS has no ${label} row`);
+    assert.equal(lines[at + 1].text, '1', `${label} is not counted`);
+  }
+  assert.ok(!lines.some(l => l.text === 'Mirror-ambiguous'), 'a code that does not occur is in the legend');
+  assert.match(text, /POSITION_CODES and POSITION_NOTES/);
+  // And on each network's row in the inventory.
+  const inventory = lines.find(l => l.text === 'NETWORKS: FIELD SCAN').page;
+  for (const code of ['E', 'A']) assert.ok(lines.some(l => l.page >= inventory && l.text === code), `no ${code} in the inventory`);
+});
+
+test('every position code has a label and a meaning, and an unknown note is coded N, not dropped', () => {
+  assert.deepEqual(POSITION_CODES.map(c => c.code), ['M', 'S', 'R', 'D', 'E', 'A', 'N', 'U']);
+  for (const c of POSITION_CODES) assert.ok(c.label && c.meaning.length > 30, c.code);
+  const fix = { latitude: 13.75, longitude: 100.5, location_error_m: 30 };
+  assert.deepEqual(positionCodes({ ...fix, location_notes: ['Something this build never wrote.'] }), ['N']);
+  // The method's own description qualifies nothing.
+  assert.deepEqual(positionCodes({ ...fix, location_notes: ['Maximum-likelihood fit over a log-distance path loss model.'] }), []);
+  assert.deepEqual(positionCodes({ latitude: 0, longitude: 0 }), ['U']);
+  assert.deepEqual(positionCodes({ ...fix, geometry_ambiguous: 1, location_mirror_lat: 13.7507, location_mirror_lon: 100.5004 }), ['M']);
 });
 
 test('an unresolved position is stated as unresolved, not counted well constrained', async () => {
@@ -426,38 +462,40 @@ test('an unresolved position is stated as unresolved, not counted well constrain
     constrained" was positioned minus ambiguous. So a parked survey's access
     point -- whose coordinate is where the operator stood -- was counted as one
     whose route geometry "was good enough to determine which side of it the
-    radio sits on", under a green NO MIRROR-AMBIGUOUS POSITION box that said
-    every coordinate was a single candidate. UNRESOLVED appeared nowhere.
+    radio sits on". It is code S now, and counted as such.
   */
   const parked = {
     bssid: 'AA:BB:CC:00:00:01', ssid: 'OFFICE', encryption: 'WPA2', latitude: 13.75, longitude: 100.5,
     location_method: 'bayesian_grid', location_error_m: 80, location_confidence: 20,
     geometry_ambiguous: 1, location_resolved: false,
   };
-  const { lines } = await renderDocument([wifi([parked])]);
+  assert.deepEqual(positionCodes(parked), ['S']);
+  const { doc, lines } = await renderDocument([wifi([parked])]);
   const text = textOf(lines);
 
   const at = lines.findIndex(l => l.text === 'Well constrained');
   assert.ok(at >= 0, 'no Well constrained row');
   assert.equal(lines[at + 1].text, '0', 'the unresolved position was counted well constrained');
-  assert.ok(lines.some(l => l.text === 'Unresolved'), 'POSITION QUALITY has no Unresolved row');
-  assert.ok(!text.includes('NO MIRROR-AMBIGUOUS POSITION'),
-    'the green box says every coordinate is a single candidate');
-  assert.match(text, /COULD NOT BE RESOLVED/);
-
-  // The telemetry row carries the flag beside its method, inside its column.
-  const annexe = lines.filter(l => l.pageWidth > 250);
-  assert.ok(annexe.some(l => l.text === 'UNRESOLVED'), 'the telemetry row is not flagged UNRESOLVED');
+  const s = lines.findIndex(l => l.text === 'Too little travel');
+  assert.ok(s >= 0, 'POSITIONS has no row for it');
+  assert.equal(lines[s + 1].text, '1');
+  assert.ok(!text.includes('NO MIRROR-AMBIGUOUS POSITION'), 'a box says every coordinate is a single candidate');
+  assert.match(text, /not passed closely enough to place \(S\)/, 'the summary does not say so');
+  // No page of the document is landscape any more.
+  for (let p = 1; p <= doc.internal.getNumberOfPages(); p++) {
+    const box = doc.internal.getPageInfo(p).pageContext.mediaBox;
+    assert.ok(box.topRightX - box.bottomLeftX < box.topRightY - box.bottomLeftY, `page ${p} is landscape`);
+  }
   assert.deepEqual(overrun(lines), []);
 });
 
-// ── Positions in the rogue-AP and WPS tables ─────────────────────────────────
+// ── Positions in the FINDINGS rows ──────────────────────────────────────────
 
-test('the rogue-AP and WPS tables print a position the way the telemetry table does', async () => {
+test('a FINDINGS row prints a position with its radius and codes, and never 0, 0', async () => {
   /*
-    Both printed `formatCoord` alone: no 95% radius, no AMBIGUOUS flag, and not
-    range-checked as a pair, so an absent column (0, 0) printed "0.00000,
-    0.00000" while the telemetry table said "no fix".
+    The old rogue-AP and WPS tables printed `formatCoord` alone: no 95%
+    radius, no ambiguity flag, and not range-checked as a pair, so an absent
+    column (0, 0) printed "0.00000, 0.00000".
   */
   const rogue = { rogue_verdict: 'LIKELY', rogue_indicators: [{ code: 'ENC_MISMATCH', weight: 40, detail: 'd' }], rogue_score: 60 };
   const wps = { wps_enabled: true, wps_locked: false, wps_scanned_at: '2026-12-08 10:00:00' };
@@ -468,15 +506,13 @@ test('the rogue-AP and WPS tables print a position the way the telemetry table d
       ...rogue, ...wps },
   ])]);
   assert.ok(!lines.some(l => l.text.includes('0.00000')), 'an absent position printed as 0, 0');
-
-  for (const heading of ['ROGUE AP / EVIL TWIN ASSESSMENT', 'WPS EXPOSURE']) {
-    const page = lines.find(l => l.text === heading)?.page;
-    assert.ok(page, `no ${heading} page`);
-    const onPage = lines.filter(l => l.page === page).map(l => l.text);
-    assert.ok(onPage.includes('no fix'), `${heading}: the 0, 0 row does not say no fix`);
-    assert.ok(onPage.includes('+/- 85 m'), `${heading}: no radius under the coordinate`);
-    assert.ok(onPage.includes('AMBIGUOUS'), `${heading}: the ambiguous row is not flagged`);
-  }
+  const findings = lines.find(l => l.text === 'FINDINGS' && l.size > 12).page;
+  const inventory = lines.find(l => l.text === 'NETWORKS: FIELD SCAN').page;
+  const onFindings = lines.filter(l => l.page >= findings && l.page < inventory).map(l => l.text);
+  assert.ok(onFindings.filter(t => t === 'no position').length >= 2, 'the 0, 0 rows do not say no position');
+  assert.ok(onFindings.filter(t => t.includes('13.75000, 100.50000 +/-85 m')).length >= 2, 'no radius beside the coordinate');
+  assert.ok(onFindings.filter(t => t === 'M').length >= 2, 'the ambiguous rows are not coded M');
+  assert.ok(onFindings.filter(t => t === 'U').length >= 2, 'the rows with no position are not coded U');
 });
 
 // ── One clock ───────────────────────────────────────────────────────────────
@@ -508,7 +544,7 @@ test('the cover, the summary, the page header and the appendix print one clock, 
   assert.match(value.text, STAMP, `appendix stamp: ${value.text}`);
   assert.equal(value.text.slice(0, 16), headers[0].text.slice(0, 16), 'the header and the appendix disagree');
 
-  // The TARGETS IN SCOPE table: each archive's own stamp, same clock.
+  // The summary's table of archives: each archive's own stamp, same clock.
   assert.ok(lines.filter(l => STAMP.test(l.text) && l.page > 1 && l.size !== 8).length >= 2,
     'the summary table does not print zoned stamps');
 });
@@ -628,20 +664,20 @@ test('an export with nothing to draw prints no survey-map notice', async () => {
   assert.doesNotMatch(textOf(lines), /COULD NOT BE PRODUCED/);
 });
 
-test('an imported archive is tagged imported in TARGETS IN SCOPE, as in the Source column', async () => {
-  // The tag read `simulated` alone and called an imported file [FIELD DATA].
+test('an imported archive is labelled imported in the summary\'s Source column', async () => {
+  // The tag read `simulated` alone and called an imported file field data.
   const { lines } = await summaryOf([
     wifi([], { targetName: 'FROM A FILE', origin: 'IMPORTED' }),
     wifi([], { targetName: 'DRIVEN TODAY' }),
   ]);
   const text = lines.map(l => l.text);
-  assert.ok(text.includes('[IMPORTED FILE - NOT GATHERED BY THIS RIG]'), JSON.stringify(text.filter(t => t.startsWith('['))));
-  assert.ok(text.includes('[LIVE HARDWARE - FIELD DATA]'));
-  assert.ok(!text.includes('[FIELD DATA]'));
+  assert.ok(text.includes('IMPORTED FILE'), JSON.stringify(text));
+  assert.ok(text.includes('live hardware'));
+  assert.ok(!text.includes('TARGETS IN SCOPE'), 'the archives are listed twice');
   assert.deepEqual(overrun(lines), []);
 });
 
-test("each archive's telemetry table labels its rows from that archive's own findings", async () => {
+test("each archive's network inventory labels its rows from that archive's own findings", async () => {
   // The label came from the worst sighting in any archive: an access point
   // OPEN before and WPA2 after printed CRITICAL in the after row.
   const bssid = 'AA:00:00:00:00:01';
@@ -649,7 +685,7 @@ test("each archive's telemetry table labels its rows from that archive's own fin
     wifi([{ bssid, ssid: 'guest', encryption: 'OPEN' }], { targetName: 'BEFORE' }),
     wifi([{ bssid, ssid: 'guest', encryption: 'WPA2PSK' }], { targetName: 'AFTER' }),
   ]);
-  const pageOf = name => lines.find(l => l.text === `TELEMETRY: ${name}`).page;
+  const pageOf = name => lines.find(l => l.text === `NETWORKS: ${name}`).page;
   const severities = page => lines.filter(l => l.page === page && /^(CRITICAL|HIGH|MEDIUM|LOW|INFO)\b/.test(l.text)).map(l => l.text);
   assert.ok(severities(pageOf('BEFORE')).some(t => t.startsWith('CRITICAL')));
   assert.ok(!severities(pageOf('AFTER')).some(t => t.startsWith('CRITICAL')), JSON.stringify(severities(pageOf('AFTER'))));
@@ -664,8 +700,8 @@ test('a WPS reading in a later archive is the WPS measurement for that radio', a
   ]);
   const text = textOf(lines);
   assert.doesNotMatch(text, /WPS WAS NOT ASSESSED/);
-  assert.match(text, /1 access point\(s\) advertise WPS/);
-  assert.match(text, /Of the 1 access point\(s\) in this archive, 1 had their beacon elements read for WPS/);
+  assert.match(text, /1 network\(s\) advertise WPS/);
+  assert.match(text, /Of the 1 network\(s\) in this report, 1 had their beacons read for WPS\./);
 });
 
 test('a passive capture is printed as heard, not probed, and a station also probed is not repeated', async () => {
@@ -804,7 +840,7 @@ test('the appendix scope lines stay inside the margin', async () => {
   assert.deepEqual(overrun(lines), []);
 });
 
-test('PRIORITISED FINDINGS has no STATUS column, and still fills the content width', async () => {
+test('FINDINGS has no STATUS column, and its tables fill the content width', async () => {
   // Owner decision: new and resolved are stated by the retest delta, against a
   // chosen baseline, not by whatever the local finding history held.
   const data = await assembleReportData([wifi([{ bssid: 'AA:00:00:00:00:01', ssid: 'guest', encryption: 'OPEN' }])], NO_BASELINE);
@@ -812,11 +848,15 @@ test('PRIORITISED FINDINGS has no STATUS column, and still fills the content wid
   const doc = new jsPDF();
   const lines = record(doc);
   const layout = createLayout(doc);
-  renderPrioritisedFindings(layout, data);
-  const head = ['Severity', 'Score', 'Confidence', 'Finding', 'Why'];
-  for (const h of head) assert.ok(lines.some(l => l.text === h), `no ${h} heading`);
+  renderFindings(layout, data);
+  for (const h of ['Network', 'BSSID', 'Ch', 'Position (95% radius)', 'Pos.', 'Evidence']) {
+    assert.ok(lines.some(l => l.text === h), `no ${h} heading`);
+  }
   assert.ok(!lines.some(l => l.text === 'Status' || l.text === 'NEW'), 'a STATUS column was drawn');
   assert.doesNotMatch(textOf(lines), /STATUS|REGRESSED/);
+  // The issue once, its reason and remedy once.
+  assert.match(textOf(lines), /CRITICAL Unencrypted network 1 network/);
+  assert.match(textOf(lines), /Fix: /);
   assert.deepEqual(overrun(lines), []);
   const wide = lines.rects.filter(r => r.right > r.pageWidth - MARGIN + SLACK);
   assert.deepEqual(wide.map(r => r.right.toFixed(1)), []);
@@ -824,22 +864,74 @@ test('PRIORITISED FINDINGS has no STATUS column, and still fills the content wid
   assert.ok(Math.abs(right - (210 - MARGIN)) < SLACK, `the table ends at ${right.toFixed(1)} mm`);
 });
 
-test('only the Wi-Fi telemetry annexe is landscape; what follows it is portrait again', async () => {
-  // jsPDF's addPage() repeats the last page's orientation, so a LAN archive
-  // after a Wi-Fi one, and the appendix after both, came out landscape.
+test('a small survey lists every network; a large one is not listed and says where the list is', async () => {
+  /*
+    The TELEMETRY annexe was landscape and listed every network of every
+    survey: 64 pages for 545 networks. A survey up to INVENTORY_LIMIT is still
+    listed one network per row, portrait -- five networks and no list reads as
+    a report that forgot them -- and a larger one points to the CSV.
+  */
+  const ap = n => ({ bssid: `AA:00:00:00:${String(Math.floor(n / 100)).padStart(2, '0')}:${String(n % 100).padStart(2, '0')}`, ssid: `net-${n}`, encryption: 'WPA2' });
+  const small = await renderDocument([wifi([ap(1), ap(2), ap(3)], { targetName: 'SMALL' })]);
+  assert.ok(small.lines.some(l => l.text === 'NETWORKS: SMALL'));
+  for (const n of [1, 2, 3]) assert.ok(small.lines.some(l => l.text === `net-${n}`), `net-${n} is not listed`);
+
+  const many = Array.from({ length: INVENTORY_LIMIT + 1 }, (_, i) => ap(i));
+  const large = await renderDocument([wifi(many, { targetName: 'LARGE' })]);
+  assert.ok(!large.lines.some(l => l.text.startsWith('NETWORKS: ')), 'a large survey is listed row by row');
+  assert.match(textOf(large.lines), new RegExp(`LARGE: ${INVENTORY_LIMIT + 1} networks were recorded, more than the ${INVENTORY_LIMIT} this report lists`));
+  // A survey of WPA2 networks with nothing to report is a short document.
+  assert.ok(large.doc.internal.getNumberOfPages() <= 9, `${large.doc.internal.getNumberOfPages()} pages`);
+});
+
+test('the size of the document follows the findings, not the number of networks', async () => {
+  // 400 networks, 30 of them open: the open ones are listed, the rest are not.
+  const aps = Array.from({ length: 400 }, (_, i) => ({
+    bssid: `AA:00:00:00:${String(Math.floor(i / 100)).padStart(2, '0')}:${String(i % 100).padStart(2, '0')}`,
+    ssid: `net-${i}`, encryption: i < 30 ? 'OPEN' : 'WPA2', latitude: 13.75 + i * 1e-5, longitude: 100.5, location_error_m: 40,
+  }));
+  const { doc, lines } = await renderDocument([wifi(aps)]);
+  const pages = doc.internal.getNumberOfPages();
+  assert.ok(pages <= 12, `${pages} pages for 30 findings`);
+  assert.equal(lines.filter(l => /^net-\d+$/.test(l.text)).length, 30, 'not one row per open network');
+  assert.deepEqual(overrun(lines), []);
+});
+
+test('nothing in the document is landscape; a LAN archive after a Wi-Fi one is portrait', async () => {
+  // jsPDF's addPage() repeats the last page's orientation: the landscape annexe
+  // once turned the LAN archive and the appendix after it landscape, and drew
+  // the integrity stamp off the page.
   const { doc, lines } = await renderDocument([
     wifi([{ bssid: 'AA:00:00:00:00:09', ssid: 'corp', encryption: 'WPA2PSK' }], { targetName: 'SITE A' }),
     lan({ hosts: [{ ip: '10.0.0.5', open_ports: [] }] }, { targetName: 'OFFICE LAN' }),
   ]);
-  const landscape = page => {
-    const box = doc.internal.getPageInfo(page).pageContext.mediaBox;
-    return box.topRightX - box.bottomLeftX > box.topRightY - box.bottomLeftY;
-  };
   const pageOf = text => lines.find(l => l.text === text)?.page;
-  assert.equal(landscape(pageOf('TELEMETRY: SITE A')), true);
-  const after = lines.filter(l => l.page > pageOf('TELEMETRY: SITE A') && /^TELEMETRY: OFFICE LAN|^APPENDIX/.test(l.text));
-  assert.ok(after.length >= 1, 'a section follows the annexe');
-  for (const l of after) assert.equal(landscape(l.page), false, `${l.text} on page ${l.page} is landscape`);
+  assert.ok(pageOf('NETWORKS: SITE A') < pageOf('HOSTS: OFFICE LAN'), 'the inventories are out of order');
+  for (let p = 1; p <= doc.internal.getNumberOfPages(); p++) {
+    const box = doc.internal.getPageInfo(p).pageContext.mediaBox;
+    assert.ok(box.topRightX - box.bottomLeftX < box.topRightY - box.bottomLeftY, `page ${p} is landscape`);
+  }
+});
+
+test('the summary states what the report cannot tell you, from this document\'s own limits', async () => {
+  const coverage = {
+    distance_metres: 1200, duration_seconds: 900, unrecorded_seconds: 120, point_count: 40, gap_count: 2, gap_threshold_seconds: 30,
+    aps_2g: 1, aps_5g: 0, aps_6g: 0, computed_at: '2026-12-08 10:00:00',
+  };
+  const aps = [
+    { bssid: 'AA:00:00:00:00:01', ssid: 'one', encryption: 'WPA2', wps_enabled: false, wps_scanned_at: '2026-12-08 10:00:00' },
+    { bssid: 'AA:00:00:00:00:02', ssid: 'two', encryption: 'WPA2' },
+  ];
+  const { lines } = await summaryOf([wifi(aps, { rawData: { accessPoints: aps, missionId: 'M-LIM', coverage } })]);
+  const text = textOf(lines);
+  assert.match(text, /WHAT THIS REPORT CANNOT TELL YOU/);
+  assert.match(text, /nothing was recorded, and the GPS dropped out 2 time\(s\)/);
+  assert.match(text, /WPS was read from the beacons of 1 of 2 networks; the other 1 were not measured/);
+  assert.match(text, /not filtered by ownership/);
+  assert.match(text, /2 have no position/);
+  // A LAN-only summary says nothing of radio range or positions.
+  const lanOnly = textOf((await summaryOf([lan({ hosts: [{ ip: '10.0.0.5', open_ports: [] }] })])).lines);
+  assert.doesNotMatch(lanOnly, /radio range|position|WPS/);
 });
 
 // ── The summary describes an audit, in audit language ───────────────────────
@@ -881,7 +973,7 @@ async function sweepCoverageText(sweepScopes, raw = {}) {
   const { lines } = await renderDocument([lan({ sweepScopes, ...raw })]);
   const start = lines.findIndex(l => l.text === 'SUBNET SWEEP COVERAGE' && l.size > 12);
   assert.ok(start >= 0, 'no SUBNET SWEEP COVERAGE section');
-  const end = lines.findIndex((l, i) => i > start && /^TELEMETRY: |^NETWORK (PATH|SEGMENTATION)/.test(l.text) && l.size > 12);
+  const end = lines.findIndex((l, i) => i > start && /^(FINDINGS|POSITIONS)$|^HOSTS: |^NETWORK (PATH|SEGMENTATION)/.test(l.text) && l.size > 12);
   return textOf(lines.slice(start, end < 0 ? undefined : end));
 }
 
@@ -1048,7 +1140,7 @@ test('a segmentation finding carries the rule set severity, or none', async () =
   /*
     The context section printed `[${f.severity}]` from the engine, which sends
     rogue DHCP as HIGH. The rule set scores it 60, MEDIUM / SUSPECTED, and that
-    is what PRIORITISED FINDINGS prints -- so one PDF said both. An engine label
+    is what FINDINGS prints -- so one PDF said both. An engine label
     on a type the rule set does not score (inter-VLAN reachability, a probe
     that could not run) was printed as though it were a verdict.
   */
@@ -1089,14 +1181,14 @@ test('a LAN-only document prints no wireless section and makes no wireless claim
   */
   const { lines } = await renderDocument([lan({ hosts: [{ ip: '10.0.0.5', open_ports: [] }] })]);
   const text = textOf(lines);
-  for (const heading of ['ROGUE AP / EVIL TWIN ASSESSMENT', 'WPS EXPOSURE', 'POSITION QUALITY']) {
+  for (const heading of ['POSITIONS', 'NETWORKS: ', 'SURVEY COVERAGE']) {
     assert.ok(!lines.some(l => l.text.includes(heading)), `${heading} is printed, or listed in the contents`);
   }
   for (const claim of [
     'NO ROGUE-AP INDICATORS', 'WPS WAS NOT ASSESSED', 'No access point in this export',
     'ROGUE AP / EVIL TWIN METHODOLOGY', 'POSITION ESTIMATION', 'SIGNAL MODEL AND UNCERTAINTY',
-    '802.11', 'Wi-Fi observation is passive', 'not beaconing during the survey', 'survey coverage section',
-    'BSS Load element',
+    '802.11', 'radio range', 'not beaconing during the survey', 'SURVEY COVERAGE',
+    'BSS Load element', 'rogue-AP reporting threshold', 'advertise WPS',
   ]) {
     assert.ok(!text.includes(claim), `a LAN-only document says "${claim}"`);
   }
@@ -1129,7 +1221,7 @@ test('the headline and the coverage count networks from about so many devices', 
   // The per-network table: the device under the address, a hidden one named by its sibling.
   assert.match(text, /1 of 2 networks on this device/);
   assert.match(text, /hidden network on the same device as Office/);
-  assert.match(text, /placed with its device/);
+  assert.match(text, /Placed with its device 2 D/, 'POSITIONS does not count the pooled networks');
   // The appendix names the method's version and the device rule.
   assert.match(text, /Position method version 2/);
   assert.match(text, /Networks and devices: Networks \(BSSIDs\) whose MAC addresses share the first 5 octets/);
@@ -1149,7 +1241,12 @@ test('an archive from before devices is counted in networks only', async () => {
 test('a Wi-Fi-only document makes no LAN claim', async () => {
   const { lines } = await renderDocument([wifi([{ bssid: 'AA:00:00:00:00:01', ssid: 'corp', encryption: 'WPA2' }])]);
   const text = textOf(lines);
-  assert.ok(lines.some(l => l.text === 'ROGUE AP / EVIL TWIN ASSESSMENT'), 'the wireless sections are still printed');
+  for (const heading of ['POSITIONS', 'FINDINGS']) {
+    assert.ok(lines.some(l => l.text === heading && l.size > 12), `${heading} is not printed`);
+  }
+  // Checked and found nothing is said, and not as proof.
+  assert.match(text, /No access point scored above the rogue-AP reporting threshold/);
+  assert.match(text, /this is not proof none was present/);
   assert.ok(!text.includes('CVE DATA VINTAGE'), 'a survey with no host is told the vintage of its CVE matches');
   assert.ok(!text.includes('CVE findings are matched from service banners'), 'the appendix explains CVE matching');
   assert.ok(text.includes('BSS Load element'), 'the wireless limitations are still stated');

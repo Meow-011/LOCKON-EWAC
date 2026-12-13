@@ -21,16 +21,7 @@ import { renderCoverPage } from '../../lib/report/sections/coverPage';
 import { renderIntegrityStamp } from '../../lib/report/sections/integrityStamp';
 import { renderTableOfContents } from '../../lib/report/sections/tableOfContents';
 import { renderPageFooter } from '../../lib/report/sections/pageFooter';
-import { renderRetestDelta } from '../../lib/report/sections/retestDelta';
-import { renderPerReportDetail } from '../../lib/report/sections/perReportDetail';
-import { renderWpsExposure } from '../../lib/report/sections/wpsExposure';
-import { renderRogueAssessment } from '../../lib/report/sections/rogueAssessment';
-import { renderPrioritisedFindings } from '../../lib/report/sections/prioritisedFindings';
-import { renderSurveyCoverage } from '../../lib/report/sections/surveyCoverage';
-import { renderExecutiveSummary } from '../../lib/report/sections/executiveSummary';
-import { renderMethodAppendix } from '../../lib/report/sections/methodAppendix';
-import { renderPositionQuality } from '../../lib/report/sections/positionQuality';
-import { renderSweepCoverage } from '../../lib/report/sections/sweepCoverage';
+import { renderReportBody } from '../../lib/report/document';
 import { captureSurveyMap, EMPTY_ROUTE, noShapes } from '../../lib/report/surveyMap';
 import { markBySubject } from '../../lib/apMarks';
 import { surveyTracksFor } from '../../lib/report/surveyTracks';
@@ -235,25 +226,18 @@ export function useArchiveExports({ showNotification, baselineId, baselineDelta 
   /*
     Where the document's sections live, because they are in two places.
 
-    All fourteen are modules under `src/lib/report/sections/`, in the order the
-    document draws them:
+    The body -- executive summary to appendix -- is drawn by
+    `src/lib/report/document.ts`, which holds the reading order and says why it
+    is that order. Around it, in the order the document draws them:
 
-      - 1.  COVER PAGE                    -> sections/coverPage.ts
-      - 3.  EXECUTIVE SUMMARY             -> sections/executiveSummary.ts
-      - 6.  SURVEY COVERAGE               -> sections/surveyCoverage.ts
-      - 6b. SUBNET SWEEP COVERAGE         -> sections/sweepCoverage.ts
-      - 7.  PRIORITISED FINDINGS          -> sections/prioritisedFindings.ts
-      - 8.  ROGUE AP / EVIL TWIN          -> sections/rogueAssessment.ts
-      - 9.  WPS EXPOSURE                  -> sections/wpsExposure.ts
-      - 9b. POSITION QUALITY              -> sections/positionQuality.ts
-      - 10. PER-ARCHIVE DETAIL            -> sections/perReportDetail.ts
-      - 12. RETEST / REMEDIATION DELTA    -> sections/retestDelta.ts
-      - 13. METHOD AND LIMITATIONS        -> sections/methodAppendix.ts
-      - 14. FOOTER ON ALL PAGES           -> sections/pageFooter.ts
-      - 15. POPULATE TOC PAGE             -> sections/tableOfContents.ts
-      - 16. EXPORT INTEGRITY              -> sections/integrityStamp.ts
+      - COVER PAGE                    -> sections/coverPage.ts
+      - (contents page reserved)
+      - BODY                          -> document.ts
+      - FOOTER ON ALL PAGES           -> sections/pageFooter.ts
+      - POPULATE TOC PAGE             -> sections/tableOfContents.ts
+      - EXPORT INTEGRITY              -> sections/integrityStamp.ts
 
-    Section 2 is thirteen lines that reserve a page and remember its number, which
+    The contents page is a few lines that reserve a page and remember its number, which
     is bookkeeping rather than a section, so it stays.
 
     What is left here is the order they run in, the values that travel between
@@ -373,46 +357,9 @@ export function useArchiveExports({ showNotification, baselineId, baselineDelta 
       without them.
     */
     const layout = createLayout(doc);
-    // --- 3. EXECUTIVE SUMMARY PAGE ---
-    // Lives in `src/lib/report/sections/executiveSummary.ts`.
-    renderExecutiveSummary(layout, reportData, { reportIdStr });
-
-    // --- 6. SURVEY COVERAGE ---
-    // Lives in `src/lib/report/sections/surveyCoverage.ts`.
-    renderSurveyCoverage(layout, reportData, { surveyMap });
-
-    // --- 6b. SUBNET SWEEP COVERAGE ---
-    // Lives in `src/lib/report/sections/sweepCoverage.ts`.
-    renderSweepCoverage(layout, reportData);
-
-    // --- 7. PRIORITISED FINDINGS ---
-    // Lives in `src/lib/report/sections/prioritisedFindings.ts`.
-    renderPrioritisedFindings(layout, reportData);
-
-    // --- 8. ROGUE ACCESS POINT / EVIL TWIN ASSESSMENT ---
-    // Lives in `src/lib/report/sections/rogueAssessment.ts`.
-    renderRogueAssessment(layout, reportData);
-
-    // --- 9. WPS EXPOSURE ---
-    // Lives in `src/lib/report/sections/wpsExposure.ts`.
-    renderWpsExposure(layout, reportData);
-
-    // --- 9b. POSITION QUALITY ---
-    // Lives in `src/lib/report/sections/positionQuality.ts`.
-    renderPositionQuality(layout, reportData);
-
-    // --- 10. LOOP THROUGH REPORTS ---
-    // Lives in `src/lib/report/sections/perReportDetail.ts`.
-    renderPerReportDetail(layout, reportData);
-
-    // --- 12. RETEST / REMEDIATION DELTA ---
-    // Lives in `src/lib/report/sections/retestDelta.ts`.
-    renderRetestDelta(layout, reportData, { baselineId });
-
-    // --- 13. METHOD AND LIMITATIONS APPENDIX ---
-    // What makes every severity above auditable. Lives in
-    // `src/lib/report/sections/methodAppendix.ts`.
-    renderMethodAppendix(layout, reportData);
+    // --- 3-13. THE BODY, in reading order ---
+    // Lives in `src/lib/report/document.ts`.
+    renderReportBody(layout, reportData, { reportIdStr, surveyMap, baselineId });
 
     // --- 14. FOOTER ON ALL PAGES ---
     // Lives in `src/lib/report/sections/pageFooter.ts`.
