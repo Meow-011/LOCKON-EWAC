@@ -351,7 +351,7 @@ This is the gap most likely to produce a *wrong* report. A passive capture with 
 
 **WPS needs no special hardware.** It is read from each access point's beacon elements on every survey scan, through the ordinary Wi-Fi interface, so there is no monitor-mode check and no WPS row in Settings. The separate monitor-mode WPS scan that once needed one has been removed.
 
-**Antenna Benchmarking:** a multi-pass scan that compares adapters and antennas — 2.4/5/6 GHz channel coverage and the RSSI distribution — so the hardware choice is made on measurements.
+**Antenna Benchmarking:** a multi-pass scan that compares adapters and antennas — 2.4/5/6 GHz channel coverage and the RSSI distribution — so the hardware choice is made on measurements. Its 0-100 score is drawn as the four parts it is made of, from the same table that computes it.
 
 <img src="img/for-readme/Hardware%20Readiness.jpg" alt="Hardware Readiness" width="100%">
 
@@ -365,7 +365,7 @@ Previously every source and layer was registered inside MapLibre's `load` event,
 
 **Nothing is fetched at startup any more.** The four interface typefaces are carried in the build rather than requested from Google: a security tool that opens a connection to a third party every time it starts is making a request somebody eventually has to explain, and the tool used to look like one application on a desk and a different one in the field. The shipped policy now names no font host at all.
 
-**Cartography can be carried too.** Install a PMTiles archive and the offline map is a real map — coastline, roads and place names, read straight off the disk with no tile server. It is not shipped, because the right extract depends on where the work is: the planet is tens of gigabytes and a city is a few. **Settings → Local Data → Offline basemap** shows the path, whether the file was readable, and what it covers; [INSTALL.md](docs/INSTALL.md#the-offline-basemap-optional-and-worth-it) has the one command that produces one. Without an archive the offline style is still a plain backdrop with your markers and track on it.
+**Cartography can be carried too.** Install a PMTiles archive and the offline map is a real map — coastline, roads and place names, read straight off the disk with no tile server. It is not shipped, because the right extract depends on where the work is: the planet is tens of gigabytes and a city is a few. **Settings → Local Data → Offline basemap** shows the path, whether the file was readable, what it covers, and which map this machine would draw offline; [INSTALL.md](docs/INSTALL.md#the-offline-basemap-optional-and-worth-it) has the one command that produces one. Without an archive the offline style is still a plain backdrop with your markers and track on it.
 
 <img src="img/for-readme/Offline%20Field%20Operation.jpg" alt="Offline Field Operation" width="100%">
 

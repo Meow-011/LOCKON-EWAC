@@ -68,7 +68,10 @@ export function HardwareReadinessCard() {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-4">
+          {/* Four tiles, one row. `sm:grid-cols-3` put three in the first row and
+              left the 6 GHz tile alone under them; below `lg` they are two by two,
+              which is still a whole grid. The detail wraps inside its quarter. */}
+          <div data-testid="readiness-tiles" className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
             {[
               { label: 'NPCAP DRIVER', ok: caps.npcap.available, detail: caps.npcap.available === null ? caps.npcap.note : (caps.npcap.available ? (caps.npcap.service_state || 'present') : 'not installed') },
               { label: 'RAW L2 SOCKET', ok: caps.raw_socket.available, detail: caps.raw_socket.available ? 'available' : (caps.raw_socket.error || 'unavailable') },
@@ -85,7 +88,7 @@ export function HardwareReadinessCard() {
                 };
               })(),
             ].map(item => (
-              <div key={item.label} className="p-3 bg-space-800/50 rounded border border-space-500/10">
+              <div key={item.label} data-testid="readiness-tile" className="min-w-0 p-3 bg-space-800/50 rounded border border-space-500/10">
                 <div className="text-[10px] text-gray-500 font-mono mb-1">{item.label}</div>
                 <div className="flex items-center gap-2">
                   <div className={`w-2 h-2 rounded-full shrink-0 ${
@@ -99,7 +102,7 @@ export function HardwareReadinessCard() {
                     {item.ok === true ? 'YES' : item.ok === false ? 'NO' : 'UNKNOWN'}
                   </span>
                 </div>
-                <div className="text-[9px] font-mono text-gray-600 mt-1 leading-tight">{item.detail}</div>
+                <div className="text-[9px] font-mono text-gray-600 mt-1 leading-snug break-words">{item.detail}</div>
               </div>
             ))}
           </div>

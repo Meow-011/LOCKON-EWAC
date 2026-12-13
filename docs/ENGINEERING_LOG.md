@@ -2629,6 +2629,76 @@ What needs a drive: GPS SETTLING showing for a few seconds at START and after a
 RESUME; a dashed bridge after a PAUSE and after a tunnel; the walked loops drawn
 without the zig-zag; and the HDOP share appearing in a report made on a poor fix.
 
+### Settings that show how they work
+
+Several Settings cards were a control and a paragraph. The paragraphs were
+right, but "the next scan is not asked for until the last has ended" and "the
+archive stands in when the remote map is unreachable" are sequences, and a
+sequence is quicker to see than to read. Four cards now carry a small drawing
+in the CRITERIA panel's vocabulary (its frame, boxes, arrows and ink, now
+exported from `CriteriaDiagrams.tsx`), in
+`src/components/settings/SettingsDiagrams.tsx`. Each is an inline SVG with
+`role="img"` and a label that says what it shows, at most 768 px wide so a
+full-width card does not scale it to poster height, and each is drawn from the
+value the setting holds now:
+
+- **RF Tuning: thirty seconds at this interval.** Each scan request, the scan
+  it starts, and the wait before the next, computed from the slider's value and
+  `MEASURED_SCAN_S`. The engine asks for the next scan once the interval since
+  the last request has passed, or at once when the scan took longer
+  (`survey.py`), so a cycle is the longer of the two. At 1, 2 or 3 s it draws
+  ten scans and "about 20 a minute" and says the scan, not the interval, sets
+  the pace; at 5 s, six and about 12. That is the measured table behind the
+  recommended 2-3 s, and the WHY paragraph reads the same constant for "a scan
+  takes about 3 s".
+- **Hardware Interfaces: where a reading comes from.** The saved adapter, the
+  COM port and baud rate, the engine pairing each reading with the fix taken
+  after its scan (a fix failing the quality check leaves it without a
+  position), and the live map and `ewac.db` it goes to. With SIMULATION
+  OVERRIDE on, the scenario stands in for both sources, the adapter and port
+  are drawn as not used, and the database box says the mission is marked
+  simulated.
+- **Antenna Benchmark: how the score is made.** The SCORE had no explanation
+  on screen; its weights were a comment beside the arithmetic. They are a
+  table now, `BENCHMARK_SCORE_PARTS` in `benchmarkScore.ts`: APs heard up to
+  40 (all at 50), average signal up to 30 (-90 to -50 dBm), weakest heard up
+  to 20 (-50 to -100 dBm), the share rated excellent or good up to 10. The
+  card's number and the bar are both read from it, so the bar cannot explain a
+  different formula. Before a run it is the rule; after one, each part is
+  filled by what the run earned and the total is the SCORE above it. The
+  arithmetic is unchanged, and a test holds it to the old inline formula.
+- **Local Data: which map is drawn.** The chain `basemapFallback.ts` follows:
+  the online style (its host read from `MAP_STYLES`, so it names cartocdn or
+  arcgisonline as the style chosen), then `basemap.pmtiles`, then the flat
+  grid, with the step this machine would land on offline marked from the
+  archive the card has just read. Nothing is marked until it has been read.
+
+**HARDWARE READINESS in one row.** The four tiles were `grid-cols-2
+sm:grid-cols-3`, so NPCAP DRIVER, RAW L2 SOCKET and ELEVATED filled a row and
+WI-FI 6 GHZ BAND wrapped alone beneath them. They are `grid-cols-2
+lg:grid-cols-4`: one row at the normal window width, two by two below it, never
+three and one. There are four in every state the card renders tiles in (an
+engine with no band report still gets the 6 GHz tile, as "not reported"), and
+the detail wraps inside its quarter (`min-w-0`, `break-words`), which the
+driver's longest 6 GHz sentence needs.
+
+Considered and left as they are, because a drawing there would decorate rather
+than explain: About (a logo and four sentences), Engine Log and Report (a
+button or a field whose paragraph already says exactly where the value goes),
+Live System Diagnostics (already four status tiles), Visual Preferences and
+Map Style (already pictures of what they choose), the location method (the
+live estimator preview already runs the real code over a drive), and Danger
+Zone (its steps are the controls). Hardware Readiness got no dependency
+drawing either: the engine sends each feature's `requires` as text and says
+nothing about which tile feeds which feature, so a drawn mapping would be
+written here and could go on claiming it after the engine changed.
+
+No setting, option or behaviour changed. `settingsDiagrams.test.tsx` holds
+each drawing to the value it is given and to having an accessible name, the
+score to the old formula, and the tiles to four in a `lg:grid-cols-4` grid.
+The README's images for these sections are illustrations, not screenshots of
+Settings, so none of them went stale.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

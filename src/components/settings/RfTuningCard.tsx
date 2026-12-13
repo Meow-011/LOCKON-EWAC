@@ -2,12 +2,18 @@
 import type { ReactNode } from 'react';
 import { useEngineStore, type EngineState } from '../../stores/engineStore';
 import { LocalizationPreview } from './LocalizationPreview';
+import { DiagramFrame, ScanCycleTimeline } from './SettingsDiagrams';
 import { engineIPC } from '../../lib/ipc';
 
 /** The slider's range, and the part of it worth using. */
 const INTERVAL_MIN_S = 1;
 const INTERVAL_MAX_S = 10;
 export const RECOMMENDED_INTERVAL_S: [number, number] = [2, 3];
+/**
+ * How long one scan took on the adapter the recommendation was measured on
+ * (Intel BE200, see WHY below). The timeline and the paragraph both read it.
+ */
+export const MEASURED_SCAN_S = 3;
 const pct = (s: number) => ((s - INTERVAL_MIN_S) / (INTERVAL_MAX_S - INTERVAL_MIN_S)) * 100;
 
 type LocationMethod = EngineState['config']['locationMethod'];
@@ -129,6 +135,13 @@ export function RfTuningCard({ updateConfig }: {
             <span>1s: more readings, more probe requests</span>
             <span>10s: fewer readings, quieter</span>
           </div>
+          {/* The interval as the engine runs it: what the slider changes, and,
+              below the length of a scan, what it does not. */}
+          <div className="mt-3">
+            <DiagramFrame title="THIRTY SECONDS AT THIS INTERVAL">
+              <ScanCycleTimeline intervalS={config.scanInterval} scanS={MEASURED_SCAN_S} />
+            </DiagramFrame>
+          </div>
           {/*
             What the number does. "More aggressive / more stealthy" said neither:
             each cycle asks the adapter to scan, which sends probe requests on
@@ -161,7 +174,7 @@ export function RfTuningCard({ updateConfig }: {
           */}
           <p data-testid="scan-interval-why" className="text-[10px] text-gray-500 font-mono leading-relaxed mt-2">
             <span className="text-signal-strong font-tactical tracking-wider mr-2">WHY {recLo}–{recHi}s:</span>
-            Measured on a laptop adapter: a scan takes about 3 s, and the next one is not asked for until the last has ended, so 1 s, 2 s and 3 s all ran 20–23 scans a minute, with about the same probe requests, and gave the same number of readings. At 5 s readings fell by about a fifth. Measured standing still with 52–70 access points in range; another adapter, or a busy street, may shift this.
+            Measured on a laptop adapter: a scan takes about {MEASURED_SCAN_S} s, and the next one is not asked for until the last has ended, so 1 s, 2 s and 3 s all ran 20–23 scans a minute, with about the same probe requests, and gave the same number of readings. At 5 s readings fell by about a fifth. Measured standing still with 52–70 access points in range; another adapter, or a busy street, may shift this.
           </p>
         </div>
 
