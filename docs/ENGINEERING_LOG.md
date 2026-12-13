@@ -1933,6 +1933,75 @@ render it in jsdom, which lays nothing out, so whether a highlighted row lands
 in view when the panel opens, and whether 56 rem is comfortable on a field
 laptop, are for a person to look at.
 
+### Scans that stop, and bands the adapter can't hear
+
+Two findings from an RF review of the code and a 64-minute drive, both about a
+silence the report could not explain.
+
+**A radio that stops scanning looked like an empty street.** A survey publishes
+what each scan newly heard, so airplane mode switched on mid-drive, an adapter
+that did not come back properly after resume, or a driver refusing every
+request all recorded nothing, with nothing said. Three signals were there and
+each was thrown away: PyWiFi's `scan()` calls `WlanScan` and discards its return
+code, the loop waited for the scan-complete notice and, on a timeout, counted
+nothing, and `stale_skipped` -- readings that were only the OS's cached copy --
+was set every cycle and never read. Now:
+
+- `trigger_scan` makes the same call through PyWiFi's own handle and helper and
+  keeps the code (`last_scan_rc`). PyWiFi is third-party and not edited; where
+  its internals are not as expected, its public `scan()` runs as before and the
+  code is unknown.
+- `ScanHealth` (`engine/scanner/scan_health.py`) judges each cycle on whether
+  the scan happened, never on whether anything was found. A refused request, a
+  `scan_fail` notice, a missing notice on an adapter that has been seen to send
+  them, or a cache that lists access points none of which were re-heard is a bad
+  cycle. A completed scan that heard nothing new is a good one: that is an empty
+  area and the radio is working. No notice support and nothing listed is no
+  evidence either way. Fresh readings make any cycle good, whatever became of
+  its own request: Windows runs scans of its own, and a handle gone stale after
+  resume refuses every request while those keep arriving.
+- `scan_stalled` is emitted once after `STALL_CYCLES` (5) consecutive bad
+  cycles spanning `STALL_SECONDS` (15 s), with the reason, the counts and the
+  `WlanScan` code; `scan_resumed` once when the radio is heard again. Both
+  conditions, because each alone is wrong at one end of the interval slider: a
+  busy driver refuses one or two requests while roaming, and five cycles at
+  the 0.5 s minimum are 2.5 s of noise. At the default 3 s interval the warning
+  comes on the sixth refused cycle, 15 s, about 150 m at 35 km/h. Logged at
+  WARNING.
+- A stall never stops the survey: whatever the radio hears once it is back is
+  worth keeping. Losing the adapter outright is still `scan_error`'s to report,
+  and a cycle with that error is not counted toward a stall.
+- The frontend shows it as the other survey warnings are shown: a toast, and a
+  WI-FI NOT SCANNING badge in the top bar (`scanStall` in the engine store)
+  until `scan_resumed`, or until the survey is started or stopped.
+
+**"0 on 6 GHz" said nothing about the adapter.** No survey has recorded a 6 GHz
+access point. The coverage comment said to read the count with the capability
+probe, which reported no bands. `check_wifi_bands` now reads
+`netsh wlan show drivers` and reports each band as supported, not supported or
+unknown, with its source (`engine/scanner/wifi_bands.py`). On Windows 11 the
+driver lists its bands with frequency ranges, which are parsed rather than the
+localized label. Without that list the radio types are used, and they say less
+than they seem to: 802.11b/g mean 2.4 GHz and 802.11a/ac mean 5 GHz, an adapter
+with neither 802.11ax nor 802.11be cannot tune 6 GHz, and 802.11ax alone is
+never read as 6 GHz. `WlanGetInterfaceCapability` returns the same radio types
+and no bands, so it is not asked. The coverage line now reads, for example,
+"0 on 6 GHz (adapter at export: 6 GHz not supported)"; the method appendix has a
+Wi-Fi bands row and Hardware Readiness a WI-FI 6 GHZ BAND tile.
+
+On the BE200 this was measured on, the driver lists 2.4, 5 and 6 GHz. So the
+zero on that rig is not the adapter. Whether Windows' active scan finds 6 GHz
+access points along the route (they are found mostly through PSC channels and
+the reduced neighbour reports of 2.4/5 GHz radios) needs a field check next to
+a known 6 GHz access point.
+
+What this does not do: the probe describes the adapter at the time of the
+probe, not the one a mission was surveyed with. Storing it per mission needs a
+migration, which was out of scope here, so the report says "adapter at export"
+and is right only while the rig is unchanged. And none of the stall detection
+has met airplane mode, a resume or a busy driver on real hardware yet; the
+tests script `WlanScan`, the notices and the cache.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

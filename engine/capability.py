@@ -249,6 +249,25 @@ def check_wifi_scan() -> dict:
                            else str(getattr(i, "name", i)) for i in interfaces]}
 
 
+def check_wifi_bands(adapter_name: str = None, text: str = None) -> dict:
+    """Which bands the Wi-Fi adapter can tune: supported / not_supported / unknown.
+
+    Read from `netsh wlan show drivers`; see `scanner.wifi_bands` for what each
+    source can and cannot establish (802.11ax alone never means 6 GHz). Never
+    raises: a probe that could not read the driver says "unknown".
+    """
+    try:
+        from scanner import wifi_bands
+        if text is None:
+            from scanner.netsh_wlan import _run
+            text = _run([system_tool("netsh"), "wlan", "show", "drivers"], timeout=6)
+        return wifi_bands.describe(text, adapter_name)
+    except Exception as e:  # noqa: BLE001 -- unknown, not a failed probe
+        return {"adapter": adapter_name, "source": "none", "error": f"{type(e).__name__}: {e}",
+                "bands": {b: {"state": "unknown", "source": "none"}
+                          for b in ("2.4 GHz", "5 GHz", "6 GHz")}}
+
+
 def probe(interface: str = None) -> dict:
     """Full capability report, and what each shortfall actually blocks.
 
@@ -301,6 +320,9 @@ def probe(interface: str = None) -> dict:
         "capture_interface": raw.get("probed_interface"),
         "capture_interface_requested": interface,
         "wifi_scan": wifi_scan,
+        # Per band, so a band count of zero in the report can be read against
+        # whether the adapter could hear that band at all.
+        "wifi_bands": check_wifi_bands(interface),
         "interfaces": list_interfaces() if scapy_info["available"] else [],
         "features": features,
         "unavailable_features": blocking,

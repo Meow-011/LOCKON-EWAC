@@ -989,6 +989,49 @@ test('a stale receiver and a GPS that failed still read as no fix', () => {
   assert.equal(useEngineStore.getState().gpsLocked, false);
 });
 
+/*
+  A radio that stops scanning looks exactly like an empty street: nothing is
+  heard, nothing is recorded, and nothing used to say why. The engine now says
+  so with scan_stalled and scan_resumed; the operator has to see both.
+*/
+const STALL = {
+  reason: 'scan_request_refused', error_code: '0x80342002', cycles: 6, seconds: 15,
+  message: 'The Wi-Fi adapter has not been scanning for 15 s (6 cycles): the radio is off.',
+  refused_requests: 6, notice_timeouts: 0, failed_scans: 0, recoverable: true,
+};
+
+test('a stalled radio is a warning the operator sees, and is held until it is back', () => {
+  useEngineStore.setState({ scanStall: null });
+  emit('scan_stalled', STALL);
+  const stall = useEngineStore.getState().scanStall;
+  assert.ok(stall, 'the stall never reached the store');
+  assert.equal(stall.reason, 'scan_request_refused');
+  assert.equal(stall.error_code, '0x80342002');
+  assert.equal(toasts.at(-1).type, 'warning');
+  assert.match(toasts.at(-1).message, /radio is off/);
+
+  emit('scan_resumed', { message: 'The Wi-Fi adapter is scanning again.', stalled_seconds: 30, fresh: 4 });
+  assert.equal(useEngineStore.getState().scanStall, null, 'recovery did not clear the warning');
+  assert.equal(toasts.at(-1).type, 'info');
+  assert.match(toasts.at(-1).message, /scanning again/);
+});
+
+test('a resume with no stall showing says nothing, and a malformed stall is ignored', () => {
+  useEngineStore.setState({ scanStall: null });
+  const before = toasts.length;
+  emit('scan_resumed', { message: 'The Wi-Fi adapter is scanning again.' });
+  emit('scan_stalled', { reason: 'scan_failed' });           // no message
+  assert.equal(toasts.length, before);
+  assert.equal(useEngineStore.getState().scanStall, null);
+});
+
+test('stopping the survey clears a stall it showed', () => {
+  emit('scan_stalled', STALL);
+  assert.ok(useEngineStore.getState().scanStall);
+  emit('scan_stopped', { total_aps: 3 });
+  assert.equal(useEngineStore.getState().scanStall, null);
+});
+
 // ── Unsubscribing has to actually unsubscribe ──────────────────────────────
 
 test('the returned cleanup detaches every handler', () => {
@@ -1032,7 +1075,7 @@ const ROUTED_EVENTS = [
   'intrusion_progress', 'intrusion_scope', 'intrusion_subnets_found',
   'join_network_completed', 'join_network_error', 'join_network_progress', 'net_context',
   'pong', 'ready', 'reconnect_failed', 'reconnected', 'reconnecting', 'saved_profile_status',
-  'scan_error', 'scan_stopped', 'simulation_started', 'smb_enum_completed', 'spawn_failed',
+  'scan_error', 'scan_resumed', 'scan_stalled', 'scan_stopped', 'simulation_started', 'smb_enum_completed', 'spawn_failed',
   'ssl_scan_error', 'status', 'sweep_targets', 'traceroute_completed', 'vlan_scan_completed', 'vuln_scan_completed',
   'web_exposure_completed', 'web_exposure_error', 'web_exposure_finding', 'web_exposure_started',
 ];

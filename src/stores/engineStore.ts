@@ -2,7 +2,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { metresBetween, gpsStepFloorM } from '../lib/localization';
-import type { ComPort, EngineStatus, SecurityDetailSource, EngineCapabilities, CveInfo, SimulationScenario, NetContext, JoinState } from '../types/engine';
+import type { ComPort, EngineStatus, SecurityDetailSource, EngineCapabilities, CveInfo, SimulationScenario, NetContext, JoinState, ScanStall } from '../types/engine';
 
 /**
  * The sidecar's self-description, from its `ready` event.
@@ -42,6 +42,11 @@ export interface EngineState {
   wifiReady: boolean;
   /** See SecurityDetailSource. */
   securityDetail: SecurityDetailSource | null;
+  /**
+   * The Wi-Fi adapter has stopped scanning (`scan_stalled`), until it is back
+   * (`scan_resumed`) or the survey is started or stopped. Never persisted.
+   */
+  scanStall: ScanStall | null;
   /*
     The raw fix, exactly as the receiver reported it.
 
@@ -171,6 +176,7 @@ const initialState = {
   gpsLocked: false,
   wifiReady: false,
   securityDetail: null as SecurityDetailSource | null,
+  scanStall: null as ScanStall | null,
   latitude: null as number | null,
   longitude: null as number | null,
   heading: null as number | null,
@@ -221,7 +227,8 @@ export const useEngineStore = create<EngineState>()(
       ...initialState,
 
       setConnected: (connected) => set({ connected }),
-      setScanning: (scanning) => set({ scanning }),
+      // A stall belongs to the survey it was seen in.
+      setScanning: (scanning) => set({ scanning, scanStall: null }),
       setGpsLocked: (gpsLocked) => set({ gpsLocked }),
       setWifiReady: (wifiReady) => set({ wifiReady }),
       setConfig: (c) => set((s) => ({ config: { ...s.config, ...c } })),

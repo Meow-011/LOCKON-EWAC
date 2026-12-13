@@ -140,7 +140,45 @@ export interface EngineCapabilities {
   unavailable_features: string[];
   /** Ready but not confirmed. Absent from engines older than v2.0. */
   unconfirmed_features?: string[];
+  /** Which bands the Wi-Fi adapter can tune. Absent from older engines: read as unknown. */
+  wifi_bands?: WifiBands;
   summary: string;
+}
+
+/** Whether the adapter can tune a band, as the driver states it. */
+export type BandSupportState = 'supported' | 'not_supported' | 'unknown';
+
+export interface BandSupport {
+  state: BandSupportState;
+  /** What said so: the driver's band list, its radio types, or "none". */
+  source: string;
+  note?: string;
+}
+
+/**
+ * The capability probe's per-band answer (`capabilities.wifi_bands`).
+ *
+ * 802.11ax is never read as 6 GHz: most Wi-Fi 6 adapters are not 6E. Only the
+ * driver's own band list can make 6 GHz "supported".
+ */
+export interface WifiBands {
+  adapter: string | null;
+  source: string;
+  bands: Partial<Record<'2.4 GHz' | '5 GHz' | '6 GHz', BandSupport>>;
+  error?: string;
+}
+
+/**
+ * A radio that has stopped scanning mid-survey (`scan_stalled`), until
+ * `scan_resumed`. Recording carries on; what is missing is anything to record.
+ */
+export interface ScanStall {
+  reason: string;
+  message: string;
+  /** WlanScan's refusal code as hex, when Windows refused the request. */
+  error_code: string | null;
+  cycles: number;
+  seconds: number;
 }
 
 /**

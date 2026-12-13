@@ -73,6 +73,17 @@ export function HardwareReadinessCard() {
               { label: 'NPCAP DRIVER', ok: caps.npcap.available, detail: caps.npcap.available === null ? caps.npcap.note : (caps.npcap.available ? (caps.npcap.service_state || 'present') : 'not installed') },
               { label: 'RAW L2 SOCKET', ok: caps.raw_socket.available, detail: caps.raw_socket.available ? 'available' : (caps.raw_socket.error || 'unavailable') },
               { label: 'ELEVATED', ok: caps.elevated, detail: caps.elevated ? 'administrator' : 'standard user' },
+              // Whether a 6 GHz count of zero can mean anything. 802.11ax alone
+              // is never read as 6 GHz; only the driver's band list says yes.
+              (() => {
+                const six = caps.wifi_bands?.bands?.['6 GHz'];
+                return {
+                  label: 'WI-FI 6 GHZ BAND',
+                  ok: six?.state === 'supported' ? true : six?.state === 'not_supported' ? false : null,
+                  detail: !six ? 'not reported by this engine'
+                    : six.note ?? (six.source && six.source !== 'none' ? `from the ${six.source}` : 'Windows did not say'),
+                };
+              })(),
             ].map(item => (
               <div key={item.label} className="p-3 bg-space-800/50 rounded border border-space-500/10">
                 <div className="text-[10px] text-gray-500 font-mono mb-1">{item.label}</div>

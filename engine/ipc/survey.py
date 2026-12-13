@@ -11,6 +11,7 @@ import threading
 import time
 
 from scanner import evil_twin
+from scanner.scan_health import CycleOutcome, ScanHealth, describe_scan_error
 
 logger = logging.getLogger('ewac.ipc')
 
@@ -244,7 +245,32 @@ class SurveyMixin:
         timeout = SCAN_COMPLETE_TIMEOUT_S if notifier.heard else interval
         return notifier.wait(timeout, stop)
 
+    def _note_scan_health(self, health, outcome):
+        """Feed one cycle to the stall check; say so when the radio stalls or is back.
+
+        Once per transition. Recording carries on either way: a radio that
+        comes back on its own is worth every reading it takes afterwards.
+        """
+        change = health.record(outcome)
+        if change is None:
+            return
+        kind, payload = change
+        if kind == "stalled":
+            self.emit("scan_stalled", payload)
+            logger.warning(
+                "Survey: Wi-Fi scanning stalled (mission %s): reason %s, %d cycles over %.0f s, "
+                "WlanScan refused %d, scan-complete notices missed %d, scans failed %d, last code %s",
+                getattr(self, "_survey_mission_id", None), payload["reason"], payload["cycles"],
+                payload["seconds"], payload["refused_requests"], payload["notice_timeouts"],
+                payload["failed_scans"], payload["error_code"] or "none")
+        else:
+            self.emit("scan_resumed", payload)
+            logger.info("Survey: Wi-Fi scanning resumed after %s s (%d cycles)",
+                        payload["stalled_seconds"], payload["stalled_cycles"])
+
     def _wifi_cycles(self, run, stop, notifier):
+        # Whether the radio is actually scanning; see `scanner.scan_health`.
+        health = ScanHealth()
         while self._run_live(run):
             if self.simulating:
                 # The scenario drives both position and signal. Fixes go through
@@ -289,10 +315,22 @@ class SurveyMixin:
             asked_at = time.monotonic()
             if notifier is not None:
                 notifier.arm()
-            self.wifi.trigger_scan()
-            self._wait_for_scan(notifier, stop, interval)
+            # Whether this driver has been seen to send scan-complete notices:
+            # only then is a missing one evidence that the scan did not finish.
+            notices_known = notifier is not None and notifier.heard > 0
+            failed_before = notifier.failed if notifier is not None else 0
+            rc = self.wifi.trigger_scan()
+            if rc not in (None, 0):
+                # Refused: there is no scan to wait for. The interval wait at
+                # the end of the cycle still paces the next request.
+                completed = None
+                logger.debug("Survey: WlanScan refused: %s", describe_scan_error(rc))
+            else:
+                done = self._wait_for_scan(notifier, stop, interval)
+                completed = True if done else (False if notices_known else None)
             if not self._run_live(run):
                 break
+            scan_failed = notifier is not None and notifier.failed > failed_before
             
             # Fetch GPS *AFTER* the scan so coordinates aren't behind the car!
             fix = self.gps.get_position()
@@ -340,6 +378,13 @@ class SurveyMixin:
                     "recovered": True,
                 })
                 logger.info("Survey: the wireless interface is returning scan results again")
+
+            if not wifi_error:
+                # A lost adapter is `scan_error`'s to report, above; this is
+                # the radio that is there but has stopped scanning.
+                self._note_scan_health(health, CycleOutcome(
+                    request_rc=rc, completed=completed, failed=scan_failed,
+                    fresh=len(results or ()), stale=getattr(self.wifi, "stale_skipped", 0) or 0))
 
             if self._run_live(run) and results:
                 self._publish_aps(results, lat, lon, simulated=False)

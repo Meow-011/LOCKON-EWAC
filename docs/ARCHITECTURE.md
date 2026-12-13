@@ -81,10 +81,11 @@ LOCKON-EWAC/
 │   ├── types/                    # TypeScript types (35 EngineCommands)
 │   └── lib/                      # IPC, engine routing, persistence, rules, report building
 │       ├── ipc.ts                # Engine IPC over the Rust host, with auto-reconnect
-│       ├── engineRouter.ts       # 45 engine events -> stores (no React, no DOM); connection events + poll
+│       ├── engineRouter.ts       # 49 engine events -> stores (no React, no DOM); connection events + poll
 │       ├── engineEvents/         #   the rest, one registrar per subject
 │       │   ├── context.ts        #   store aliases + the hooks routing cannot do itself
 │       │   ├── survey.ts         #   APs (WPS per row), GPS, survey stop/error/simulation
+│       │   ├── scanHealth.ts     #   scan_stalled / scan_resumed: a radio that stopped scanning
 │       │   ├── intrusion.ts      #   sweep progress/scope/hosts/diff + inspection results
 │       │   └── network.ts        #   net context, join/forget, audit profiles
 │       ├── database.ts           # SQLite helper (getDb, query, execute, executeTransaction)
@@ -126,6 +127,7 @@ LOCKON-EWAC/
 │       ├── apMarks.ts            # A map mark: colour from the worst finding's severity, shape from its kind
 │       ├── criteria.ts           # CRITERIA: the rule set's tables as rows, and where "Why this rating?" opens
 │       ├── engineMethodology.ts  # The engine's own methodology: asked by the report and the CRITERIA panel
+│       ├── bandSupport.ts        # Whether the adapter could tune 6 GHz, said beside the 6 GHz count
 │       └── report/
 │           ├── archive.ts        # Reading an archive and wording it for a document
 │           ├── assemble.ts       # Every figure the report states, gathered before drawing
@@ -164,6 +166,8 @@ LOCKON-EWAC/
 │   │   ├── net_context.py        # The one honest way to attach an IP to an AP
 │   │   ├── evil_twin.py          # Rogue-AP scoring (the only source of a verdict)
 │   │   ├── ap_track.py           # Shared sighting tracker (live scan and simulator)
+│   │   ├── scan_health.py        # A radio that stopped scanning, told apart from an empty street
+│   │   ├── wifi_bands.py         # Which bands the adapter can tune; 802.11ax is never read as 6 GHz
 │   │   └── simulator.py          # The rehearsal scenario, always flagged simulated
 │   ├── gps/
 │   │   └── reader.py             # NMEA GPS serial reader (HDOP)
@@ -174,7 +178,7 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 38 files, 860 tests; no third-party packages needed
+│   ├── tests/                    # 40 files, 891 tests; no third-party packages needed
 │   ├── models/                   # Pydantic data models
 │   ├── main.py                   # Sidecar entry point: logging, stdio encoding, the IPC loop
 │   ├── rf.py                     # Frequency and channel maths, shared by the scanner and the benchmark
@@ -199,10 +203,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (22), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 27 frontend suites (829 tests)
+├── tests/                        # 27 frontend suites (832 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 32 files, 427 tests: vitest + jsdom against real components
+│   └── components/               # 33 files, 438 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses
