@@ -273,8 +273,8 @@ cross-track spread and plenty of baseline: it is mirror-ambiguous, not
 stationary, and telling that operator to "drive past the access point" when they
 just did would be worse than silence. The live preview in Settings → RF Tuning
 reads the geometry as *stationary*, *straight — side unknown* or *shaped*, and
-during a survey the map shows STATIONARY or how many access points could be on
-either side.
+during a survey a chip under the map's title shows STATIONARY or how many access
+points could be on either side, with the advice in its tooltip and a click away.
 
 #### And below the baseline, nothing is estimated at all
 

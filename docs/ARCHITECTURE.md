@@ -40,7 +40,7 @@ LOCKON utilizes a **"Decoupled Triple-Stack Architecture"**:
 │  ├─ scanner/web_exposure.py → Exposed .env, .git, dumps│
 │  ├─ scanner/vuln_engine.py → Modular vulnerability scan│
 │  ├─ gps/reader.py       → NMEA 0183 + HDOP extraction  │
-│  │    └─ Port reopen (backoff 2 s, doubling to 30 s)   │
+│  │    └─ Re-find by USB identity / name / NMEA probe   │
 │  ├─ ipc/gps_track.py    → GPS loop + fix checks        │
 │  │    ├─ HDOP Quality Filter (>5.0 = reject)           │
 │  │    └─ Haversine Speed Outlier (>200km/h = reject)   │
@@ -66,7 +66,7 @@ LOCKON-EWAC/
 │   │   ├── intrusion/            # LAN audit page: HostList, drawer/, PassiveSigintView, TlsCertificatePanel
 │   │   ├── reports/              # Archive list and table, ReportMap, ExportMenu, PdfPreviewModal
 │   │   ├── settings/             # The Settings cards, one file each
-│   │   └── common/               # ConfirmModal, Dialog, ErrorBoundary, MarkKey, CriteriaPanel (shared UI components)
+│   │   └── common/               # ConfirmModal, Dialog, ErrorBoundary, MarkKey, CriteriaPanel, CriteriaDiagrams, MapChip, UncertaintyRingControl (shared UI components)
 │   ├── hooks/                    # useKeyboardShortcuts
 │   ├── pages/                    # Dashboard, LAN Audit (IntrusionPage), Reports, Settings
 │   ├── stores/                   # Zustand state (7 stores; 4 use persist middleware)
@@ -178,7 +178,7 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 40 files, 891 tests; no third-party packages needed
+│   ├── tests/                    # 41 files, 911 tests; no third-party packages needed
 │   ├── models/                   # Pydantic data models
 │   ├── main.py                   # Sidecar entry point: logging, stdio encoding, the IPC loop
 │   ├── rf.py                     # Frequency and channel maths, shared by the scanner and the benchmark
@@ -206,7 +206,7 @@ LOCKON-EWAC/
 ├── tests/                        # 27 frontend suites (832 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 33 files, 438 tests: vitest + jsdom against real components
+│   └── components/               # 33 files, 465 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

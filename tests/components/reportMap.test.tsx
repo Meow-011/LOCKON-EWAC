@@ -17,7 +17,7 @@
  * which filter. That is what this covers.
  */
 import { describe, expect, test, beforeEach, afterEach, vi } from 'vitest';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 import { ReportMap } from '../../src/components/reports/ReportMap';
 import { instances, markers, popups, resetMapStub } from './stubs/maplibre-gl';
@@ -53,6 +53,8 @@ function mount(aps: Record<string, unknown>[], focusBssid: string | null = null)
 const apFeatures = (map: any) => map.record.data.get('aps-data')?.features ?? [];
 const overlay = (map: any) => map.record.data.get('ap-uncertainty')?.features ?? [];
 const mirrors = (map: any) => map.record.data.get('ap-mirror')?.features ?? [];
+/** Open the POSITIONS chip, which is collapsed until the reader asks. */
+const openPositions = () => act(() => { fireEvent.click(screen.getByRole('button', { name: /POSITIONS/ })); });
 
 /*
   The installed offline archive, when a test wants one; null leaves the real
@@ -220,6 +222,7 @@ describe('a survey that did not move', () => {
     expect(apFeatures(map).map((f: any) => f.properties.bssid)).toEqual(['AA:BB:CC:DD:EE:01']);
     const groups = markers.filter(m => m.added && m.element?.dataset.testid === 'unresolved-group');
     expect(groups.map(g => g.element?.textContent).sort()).toEqual(['1', '2']);
+    openPositions();
     const note = screen.getByTestId('unresolved-note').textContent;
     expect(note).toMatch(/3 of the 4 access points have no position/);
     // The fixture's route is about 1.5 km: these were missed at a stop, not by
@@ -232,26 +235,58 @@ describe('a survey that did not move', () => {
     const aps = [unlocated(1, 13.7563), unlocated(2, 13.75631)];
     render(<ReportMap report={{ ...report(aps), rawData: { accessPoints: aps, pathCoords: [[100.5018, 13.7563], [100.50182, 13.75631]] } }} focusBssid={null} />);
     act(() => { instances[0].emit('load'); });
+    openPositions();
     expect(screen.getByTestId('unresolved-note').textContent)
       .toMatch(/None of the 2 access points has a position: the route is 2 m, too short to place any of them/);
   });
 
   test('the filter applies to the circles as it does to the dots', () => {
     mount([unlocated(1, 13.7563), unlocated(2, 13.75631, { encryption: 'OPEN' })]);
+    openPositions();
     expect(screen.getByTestId('unresolved-note').textContent).toMatch(/None of the 2 access points has a position/);
     act(() => { screen.getByRole('button', { name: 'OPEN' }).click(); });
     const groups = markers.filter(m => m.added && m.element?.dataset.testid === 'unresolved-group');
     expect(groups.map(g => g.element?.textContent)).toEqual(['1']);
   });
 
-  test('the position note is one line until it is opened, and the warning is not folded away', () => {
-    mount([unlocated(1, 13.7563)]);
+  test('POSITIONS is a collapsed chip with its counts on it, and opens onto the whole note', () => {
+    const ambiguousAp = AP({
+      bssid: 'AA:BB:CC:DD:EE:31', geometry_ambiguous: 1,
+      location_mirror_lat: 13.7571, location_mirror_lon: 100.5018, location_mirror_distance_m: 89,
+    });
+    mount([unlocated(1, 13.7563), unlocated(2, 13.7593), ambiguousAp, AP()]);
     const note = screen.getByTestId('position-note');
-    expect(note.textContent).toMatch(/not surveyed locations/);
+    const toggle = screen.getByRole('button', { name: /POSITIONS/ });
+    // Collapsed: the counts, zero parts left out, and no paragraphs.
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent).toBe('POSITIONS2 unplaced · 1 ambiguous');
     expect(note.textContent).not.toMatch(/roughly 95%/);
-    expect(screen.getByTestId('unresolved-note')).toBeTruthy();
-    act(() => { screen.getByRole('button', { name: /POSITIONS/ }).click(); });
+    expect(screen.queryByTestId('unresolved-note')).toBeNull();
+    expect(screen.queryByTestId('mark-key')).toBeNull();
+    // That they are estimates is in the tooltip while collapsed.
+    expect(toggle.getAttribute('title')).toMatch(/^Estimates from signal measurements, not surveyed locations\./);
+    expect(toggle.getAttribute('title')).toMatch(/2 of the 4 access points have no position/);
+    // CRITERIA stays on the chip, open or not.
+    expect(screen.getByTestId('criteria-open')).toBeTruthy();
+
+    openPositions();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(note.textContent).toMatch(/Estimates from signal measurements, not surveyed locations/);
     expect(note.textContent).toMatch(/roughly 95%/);
+    expect(screen.getByTestId('unresolved-note').textContent).toMatch(/2 of the 4 access points have no position/);
+    expect(note.textContent).toMatch(/1 access point has TWO equally good positions/);
+    expect(screen.getByTestId('mark-key')).toBeTruthy();
+    expect(screen.getByTestId('criteria-open')).toBeTruthy();
+
+    openPositions();
+    expect(screen.queryByTestId('mark-key')).toBeNull();
+  });
+
+  test('with nothing unplaced or ambiguous the chip is a bare POSITIONS, still saying they are estimates', () => {
+    mount([AP()]);
+    const toggle = screen.getByRole('button', { name: /POSITIONS/ });
+    expect(toggle.textContent).toBe('POSITIONS');
+    expect(toggle.getAttribute('title')).toMatch(/not surveyed locations/);
   });
 });
 
@@ -359,5 +394,41 @@ describe('the popups', () => {
   test('an SSID cannot close a tag', () => {
     const html = hover(mount([AP({ ssid: '</div><script>x</script>' })]));
     expect(html).not.toContain('<script>');
+  });
+});
+
+/*
+  UNCERTAINTY RING, now one component on both maps. This map draws every radius
+  it is asked for, so ALL leaves nothing out for being too wide; what it can
+  still not draw is a radius that was never stated.
+*/
+describe('UNCERTAINTY RING on the report map', () => {
+  const fillFilter = (map: any) => [...map.record.filters].reverse().find((f: any) => f.id === 'ap-uncertainty-fill')?.filter;
+  const fillVisibility = (map: any) => [...map.record.layout].reverse().find((l: any) => l.id === 'ap-uncertainty-fill' && l.prop === 'visibility')?.value;
+  const survey = () => [
+    AP({ location_error_m: 40 }),
+    AP({ bssid: 'AA:BB:CC:DD:EE:02', latitude: 13.7573, location_error_m: 400 }),
+    AP({ bssid: 'AA:BB:CC:DD:EE:03', latitude: 13.7583, location_error_m: null }),
+  ];
+
+  test('HOVER by default, ALL draws every ring, OFF hides them', () => {
+    const map = mount(survey());
+    expect(screen.getByTestId('ring-mode-HOVER').getAttribute('aria-pressed')).toBe('true');
+    expect(fillFilter(map)).toEqual(['==', ['get', 'bssid'], '__none__']);
+    fireEvent.click(screen.getByTestId('ring-mode-ALL'));
+    expect(fillFilter(map)).toBeNull();
+    expect(fillVisibility(map)).toBe('visible');
+    fireEvent.click(screen.getByTestId('ring-mode-OFF'));
+    expect(fillVisibility(map)).toBe('none');
+  });
+
+  test('a radius that was never stated is said in ALL under the control, and in the focus chip', () => {
+    mount(survey(), 'AA:BB:CC:DD:EE:03');
+    expect(screen.getByTestId('map-focus-ring').textContent).toBe('no stated radius');
+    expect(screen.queryByTestId('ring-caveat')).toBeNull();
+    fireEvent.click(screen.getByTestId('ring-mode-ALL'));
+    // 400 m is drawn here: no limit, so nothing is "too wide".
+    expect(screen.getByTestId('ring-caveat').textContent).toBe('Not drawn: 1 with no stated radius');
+    expect(screen.getByTestId('ring-control').contains(screen.getByTestId('ring-caveat'))).toBe(true);
   });
 });

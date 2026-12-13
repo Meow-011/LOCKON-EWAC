@@ -1933,6 +1933,167 @@ render it in jsdom, which lays nothing out, so whether a highlighted row lands
 in view when the panel opens, and whether 56 rem is comfortable on a field
 laptop, are for a person to look at.
 
+### CRITERIA, readable: diagrams first, reasons on demand
+
+The owner opened the CRITERIA panel in the app and found a wall of text. The
+screenshot showed why: every paragraph was set in the monospace face, lines ran
+to about 130 characters, each card was headed by a code key (`enabled_unlocked_v2`)
+followed by "WPS" again, every card printed its condition, its full rationale
+and its fix at once, and six long sections had no contents list.
+
+The panel keeps every word and every anchor it had, and is laid out to be read:
+
+- **A contents list** on the left, sticky, naming the six sections. A click
+  scrolls to one; while scrolling, the first section in the top third of the
+  panel is marked (`aria-current`), read from an `IntersectionObserver` on the
+  panel's own scroller, and the last once the end is reached. jsdom has none,
+  and the effect returns without one. Below the `md` width it wraps into a row
+  above the content.
+- **Prose in the sans face**, 13 px, justified with `hyphens: auto` under
+  `lang="en"`, at most 72 characters a line. The monospace stays for keys,
+  scores and numbers. Justification without hyphenation leaves rivers in a
+  column this narrow, which is why the two go together.
+- **Cards headed by what a reader calls the rule**: the rule's title for Wi-Fi
+  security, what the beacon showed for WPS (the table's `when`; it has no
+  titles, so "WPS" three times named nothing). The key is a small tag beside
+  it. The card shows the label, when it applies, the score, the level and the
+  confidence; the rationale and the fix sit behind a "Why, and what to do"
+  button with `aria-expanded`. Folded is `hidden`, not removed, so the rule's
+  own words are still in the page and the tests that hold the panel to the
+  tables still read them. Each row now carries a `label`, and each Wi-Fi rule a
+  `when` built from the selection table.
+- **A diagram first in each section**, an inline SVG in
+  `src/components/common/CriteriaDiagrams.tsx` with `role="img"` and a label
+  that says in words what it shows. None draws a number of its own:
+  - the severity ruler is `SEVERITY_BANDS` on a 0-100 bar with every rule from
+    `encryptionCriteriaRows`, `wpsCriteriaRows` and `rogueCriteriaRows` at its
+    score, labels pushed apart where scores crowd, and the band below
+    `ENCRYPTION_FINDING_MIN_SCORE` hatched as raising no finding;
+  - the Wi-Fi flowchart is `ENCRYPTION_RULE_SELECTION`, one question per step
+    in the order `encryptionRuleKey` asks, "yes" to the rule it picks, the last
+    step handing the family's name to every rule. The table was prose, so each
+    step gained a short `check` and the `reads` it looks at; neither decides
+    anything;
+  - the WPS tree is `WPS_TREE` in `src/lib/criteria.ts`: advertised, locked,
+    version 2.0 or later, each leaf a `WPS_RULES` row with its score and level,
+    and an example per leaf that the test runs through `wpsRuleKey`;
+  - the rogue pipeline goes from the shared name to the indicators, the sum and
+    the verdict. With the engine running the indicators are bars of its
+    weights, the ladder carries its thresholds, and its
+    `capped_at_suspected_without` list is printed; without it the indicators
+    are a list and the ladder is `ROGUE_RULES` alone;
+  - the positions sketch is a schematic in the map's marks (`MarkGlyph`, the
+    `MarkSwatch` drawing inside a larger figure): a route with its readings, an
+    estimate with its 95% ring, the hollow mirror candidate across the route on
+    a dashed line, and the counted dashed circle for radios heard from one spot;
+  - the mark grid is `AP_SHAPES` by `AP_MARK_COLOURS`, all twenty marks.
+- **The path an access point took** is drawn when the panel is opened by "Why
+  this rating?": heavier, in the accent colour and labelled "this one", so not
+  by colour alone. The WPS tree follows the leaf's answers; the rogue ladder
+  marks the verdict's rung; the ruler marks the rule's tick. The flowchart
+  needs to know which step chose the rule, and `encryptionRuleKey` returns only
+  the rule, so `encryptionSelectionStep` reads its answers rather than
+  repeating its logic: if the full answer equals the family's alone, the last
+  step applied; otherwise the one earlier step naming that rule did. The target
+  now carries that `step` when the access point's input is known.
+
+Every entry point is unchanged: CRITERIA on both maps, "Why this rating?" in the
+drawer, the report map's focus chip and the data table, the `criteria-<section>`
+and `criteria-<section>-<key>` anchors, Esc closing one layer, and the text the
+panel prints when the engine is not running. The modal stays the 56 rem `wide`
+dialog: a 9.5 rem contents column leaves the content about 650 px, enough for a
+72-character measure and the diagrams at their drawn size.
+
+The component suite grew from 15 tests to 29. What has not been checked is the
+running app: jsdom lays nothing out, so how the diagrams scale on a field
+laptop, whether the sticky list holds inside the dialog's scroller, and how
+hyphenation reads in WebView2 are for a person to look at. The diagrams were
+rendered to static markup and looked at in a headless browser while being
+built, which shows the drawing, not the panel around it.
+
+### The survey map: details where they belong
+
+A parked survey of 46 access points showed, on the live map: a sentence across
+the top ("Stationary: positions will not improve until the vehicle moves."), a
+line along the bottom ("Uncertainty not fully drawn: 2 radius over 120 m not
+drawn · 2 with no stated radius") and a dashed ring around every access point.
+The report's map had a yellow POSITIONS block over its north-west corner. Each
+said something true, and together they covered the map the operator was
+reading.
+
+Nothing was dropped. Each statement moved to where it applies:
+
+- **Rings.** The live map now has the report map's UNCERTAINTY RING control,
+  from one shared component (`src/components/common/UncertaintyRingControl.tsx`):
+  ON HOVER (the default: the ring of the access point under the cursor or in
+  focus), ALL, or OFF. Both maps decide what to draw with the same
+  `ringsDrawn`: focus narrows ALL and HOVER to one ring, and OFF stays off
+  under focus. The mode is each view's own state for the session, like the KEY.
+  It is not saved and has no Settings entry. The live map keeps `RING_LIMIT_M`.
+- **What a ring cannot show.** The bottom banner is gone. For one access point,
+  `ringNoteOf` says it in the focus chip ("+/- 150 m, too wide to draw", "no
+  stated radius", "second candidate not recorded"), and the live map's popup
+  adds "too wide to draw" to a radius over the limit. With ALL on, the
+  aggregate line from `uncertaintyCaveat` appears small and grey under the
+  control, and in the ALL button's tooltip. The report map draws every radius,
+  so its ALL line can only name radii that were never stated. That line is new
+  there, and so is the per-access-point note in its focus chip. The KEY's
+  footnote says where to look.
+- **Route advice** is a chip under SURVEY MAP (`src/components/common/MapChip.tsx`):
+  a dot and STATIONARY or n/m EITHER SIDE, in the same amber as before. The
+  sentence is in the tooltip and opens on a click, Enter or Space, with
+  `aria-expanded`. Every kind of advice uses the same chip, which shares one
+  top-left column with the focus chip so the two cannot overlap. It goes when
+  the advice clears.
+- **POSITIONS** on the report map is the same chip, collapsed: "POSITIONS · 386
+  unplaced · 74 ambiguous", with any zero part left out. It stays amber when
+  either count is non-zero, so a screenshot still carries the warning. The
+  tooltip and the first line inside both say the positions are estimates, not
+  surveyed locations. Opened, the chip holds the full note, including what was
+  under MORE and the mark key. CRITERIA stays beside the chip, open or closed.
+
+What has not been checked: how the chips and the control read on a real
+screen, and whether the bottom-right controls still fit on one row on a narrow
+window now that the live map has a third group. The tests assert what each map
+was told to draw and what the DOM holds, against the MapLibre stub.
+
+### A GPS that moves ports, or arrives late
+
+`GPSReader.reconnect()` reopened only the COM name the survey started with, and
+only for a port that had opened and then been dropped. Windows gives a USB
+receiver a different COM number in a different USB socket, so a receiver pulled
+out and plugged back in beside where it was never came back, and one plugged in
+after Start was never looked for. Either way the drive carried on with no
+positions until Stop and Start.
+
+The reader now takes the receiver's identity (USB VID/PID, serial number, hwid,
+description, from `serial.tools.list_ports`) each time its port opens, and while
+a survey runs without it, looks for it in this order: by identity under any COM
+name; by the name it last had, unless the listing shows another device there;
+and, only when no serial number names it, on a port that appeared since Start
+or since the loss, of the same VID/PID if known, that sends
+`NMEA_PROBE_SENTENCES` checksummed sentences within `NMEA_PROBE_SECONDS`, and
+only if exactly one such port does. A device that was plugged in before Start is
+never opened by the search; one that is probed and stays quiet is closed and not
+opened again while it stays plugged in. The search runs after one second, then
+backs off to `RETRY_MAX_SECONDS` (five). The identity outlives the survey, so the
+next Start finds a receiver that moved even though the setting still names the
+old port. The setting itself is not changed: there was no path from the engine
+to it, and this did not add one.
+
+What the operator sees uses the `gps_error` channel the UI already reads: a
+receiver that stops answering is a `waiting` warning, and one found again is
+`recovered` news naming the port it is on now (`_say_gps_notices`). A port that
+fails at Start says it is still waiting. A reconnect also re-baselines the jump
+check: the reference fix's age is measured on the monotonic clock, which need
+not count time the laptop slept, so a rig woken somewhere else would have had
+twenty fixes thrown away and a false jump warning first.
+
+Not field-tested yet: the same socket, a different socket, and plug-in after
+Start, on the real receiver. The tests drive a fake port listing; what Windows
+lists, and how fast, while a USB device re-enumerates is the part they cannot
+show.
+
 ### Scans that stop, and bands the adapter can't hear
 
 Two findings from an RF review of the code and a 64-minute drive, both about a
