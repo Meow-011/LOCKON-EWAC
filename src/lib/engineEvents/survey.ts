@@ -7,9 +7,10 @@
  * documents the contract every handler here keeps.
  */
 import { engineIPC } from '../ipc';
-import { logGps, logAccessPoint, markMissionSimulated, recordMissionEvent, type FixQuality, type MissionEventKind } from '../wardrivingDB';
+import { logGps, logAccessPoint, markMissionSimulated, recordMissionEvent, unixToDbTime, type FixQuality, type MissionEventKind } from '../wardrivingDB';
+import { asleepSentence, formatSleep } from '../coverageDB';
 import { metresBetween, gpsStepFloorM } from '../localization';
-import { settleStep, unsettled, type SettleState } from '../gpsSettling';
+import { settleStep, unsettled, jumpStep, noJump, type SettleState, type JumpState } from '../gpsSettling';
 import { isHighRiskAp } from '../apRisk';
 import { useEngineStore } from '../../stores/engineStore';
 import { useMissionStore } from '../../stores/missionStore';
@@ -51,6 +52,12 @@ export function readingFix(ap: AccessPoint, latest: { hdop: number | null; satel
   return fixAt !== null
     ? { hdop: num(a.fix_hdop), satellites: num(a.fix_satellites), speedKmh: num(a.fix_speed_kmh), heardAt: num(a.heard_at), fixAt }
     : { hdop: latest.hdop, satellites: latest.satellites, speedKmh: latest.speed, heardAt: num(a.heard_at), fixAt: null };
+}
+
+/** What the operator is told on wake when the computer slept during a survey. */
+export function sleptToast(seconds: number): string {
+  return `This computer slept for ${formatSleep(seconds)} during the survey; nothing was recorded. `
+    + 'Closing the lid puts it to sleep.';
 }
 
 /**
@@ -114,6 +121,8 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
   let lastGpsLog: { missionId: string; at: number } | null = null;
   /** Whether the receiver has settled for this mission; see src/lib/gpsSettling.ts. */
   let settle: { missionId: string; state: SettleState } | null = null;
+  /** The last fix used, for the jump gate; see src/lib/gpsSettling.ts. */
+  let jump: JumpState = noJump();
 
   const unsubAP = engineIPC.on('ap_found', (msg: EngineMessage) => {
     const ap = msg.data as unknown as AccessPoint;
@@ -185,6 +194,18 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
   const unsubGPS = engineIPC.on('gps_update', (msg: EngineMessage) => {
     const data = msg.data as any;
     /*
+      An impossible jump from the last fix used is not used at all: the marker
+      stays where it was and nothing is recorded (`jumpStep`,
+      src/lib/gpsSettling.ts). Judged first, so the store's accepted position
+      and the route never disagree about where the vehicle is.
+    */
+    const pair = coordinatePair(data.latitude, data.longitude);
+    if (pair) {
+      const step = jumpStep(jump, { lon: pair.lon, lat: pair.lat, t: Date.now() });
+      jump = step.state;
+      if (!step.use) return;
+    }
+    /*
       Speed is `speed_kmh`, which the engine converts where it knows the unit.
       `speed` is what the fix carried: knots from a real receiver, km/h from the
       simulator. It was stored as it came, unlabelled, and read as km/h it was
@@ -214,7 +235,7 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
       silently recorded nothing at all, and the one rule this project has for
       what counts as a position was written down two files away.
     */
-    const fix = coordinatePair(data.latitude, data.longitude);
+    const fix = pair;
     if (mState.activeMission && fix) {
       const missionId = mState.activeMission.id;
       const now = Date.now();
@@ -329,6 +350,36 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     }
   });
 
+  /*
+    The computer slept while the survey ran (engine/ipc/survey.py notices: a
+    thread that waits a second at a time found minutes had passed). Written
+    down as SUSPENDED at the last moment the engine ran and WOKE when it ran
+    again, so the report says why the stretch is empty and the route is not
+    joined across it; and the operator is told now, with the likely reason.
+  */
+  const unsubSlept = engineIPC.on('computer_slept', (msg: EngineMessage) => {
+    const data = (msg.data ?? {}) as { from?: number; to?: number; seconds?: number };
+    const from = typeof data.from === 'number' && Number.isFinite(data.from) ? data.from : null;
+    const to = typeof data.to === 'number' && Number.isFinite(data.to) ? data.to : null;
+    if (from === null || to === null || to <= from) return;
+    showEngineToast(sleptToast(to - from), 'warning', 12000);
+    const mState = useMissionStore.getState();
+    const mission = mState.activeMission;
+    if (!mission) return;
+    const detail = asleepSentence(from * 1000, to * 1000);
+    recordMissionEvent(mission.id, 'SUSPENDED', detail, unixToDbTime(from))
+      .then(() => recordMissionEvent(mission.id, 'WOKE', detail, unixToDbTime(to)))
+      .catch(err => console.error('[DB] recordMissionEvent error:', err));
+    mState.notePathPause(from * 1000);
+    mState.notePathPause(to * 1000);
+  });
+
+  /** Said once when a field survey starts: what closing the lid will do (engine/power.py). */
+  const unsubPowerWarning = engineIPC.on('power_warning', (msg: EngineMessage) => {
+    const text = (msg.data as { message?: string } | undefined)?.message;
+    if (text) showEngineToast(text, 'warning', 15000);
+  });
+
   const unsubScanStopped = engineIPC.on('scan_stopped', (msg: EngineMessage) => {
     const data = msg.data as { total_aps?: number; aborted?: boolean };
     useEngineStore.getState().setScanning(false);
@@ -373,6 +424,8 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     unsubGPS();
     unsubScanError();
     unsubGpsError();
+    unsubSlept();
+    unsubPowerWarning();
     unsubScanStopped();
     unsubSimulation();
   };

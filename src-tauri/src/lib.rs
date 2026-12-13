@@ -377,6 +377,12 @@ pub fn run() {
             sql: include_str!("../migrations/026_route_fix_quality.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 27,
+            description: "mission_sleep_events",
+            sql: include_str!("../migrations/027_mission_sleep_events.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     // Before anything is spawned, so the engine and whatever it starts are

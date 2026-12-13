@@ -44,12 +44,30 @@ export function TopBar() {
   const incrementElapsed = useMissionStore(s => s.incrementElapsed);
 
 
-  // Timer Tick
+  /*
+    Timer tick, by the clock rather than by counting ticks.
+
+    It added one second per tick, and a timer does not tick while the computer
+    sleeps (and a minimised window's timers may be slowed by the WebView), so a
+    survey with a 22-minute lid-closed sleep in it read 22 minutes short of
+    the duration its report states. Now each tick adds the whole seconds that
+    have actually passed: the timer is the mission's length, as in the report,
+    and the sleep itself is said on wake and in the coverage.
+  */
   useEffect(() => {
     let interval: number;
     if (activeMission || scanning) {
+      let last = Date.now();
+      let carry = 0;
       interval = window.setInterval(() => {
-        incrementElapsed();
+        const now = Date.now();
+        carry += Math.max(0, now - last);
+        last = now;
+        const whole = Math.floor(carry / 1000);
+        if (whole > 0) {
+          carry -= whole * 1000;
+          incrementElapsed(whole);
+        }
       }, 1000);
     }
     return () => window.clearInterval(interval);

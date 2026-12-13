@@ -537,7 +537,8 @@ interface MissionState {
   addAccessPoint: (ap: AccessPoint) => void;
   addAccessPoints: (aps: AccessPoint[]) => void;
   addScanLog: (log: ScanLog) => void;
-  incrementElapsed: () => void;
+  /** Add the whole seconds that passed (one when not given). */
+  incrementElapsed: (seconds?: number) => void;
   /** `at` is when it was recorded, ms; now when not given. */
   appendPathCoord: (coord: [number, number], at?: number) => void;
   /** The operator paused or resumed: the next point is not joined to the last. */
@@ -637,8 +638,8 @@ export const useMissionStore = create<MissionState>((set, get) => ({
     recentLogs: [log, ...state.recentLogs].slice(0, MAX_RECENT_LOGS),
   })),
 
-  incrementElapsed: () => set((state) => ({
-    elapsedSeconds: state.elapsedSeconds + 1,
+  incrementElapsed: (seconds = 1) => set((state) => ({
+    elapsedSeconds: state.elapsedSeconds + (Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0),
   })),
 
   appendPathCoord: (coord, at) => set((state) => {

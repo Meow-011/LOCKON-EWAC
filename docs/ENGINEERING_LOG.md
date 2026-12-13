@@ -2629,6 +2629,102 @@ What needs a drive: GPS SETTLING showing for a few seconds at START and after a
 RESUME; a dashed bridge after a PAUSE and after a tunnel; the walked loops drawn
 without the zig-zag; and the HDOP share appearing in a report made on a poor fix.
 
+### A survey that knows when the computer slept
+
+A walked survey on 13 December came back with a 22-minute hole and a route that
+jumped 529 m to a place nobody went, then 694 m back nine seconds later. The
+owner had closed the lid on battery. Windows put the laptop to sleep; nothing
+recorded, and nothing said so.
+
+**What happened, row by row.** The engine's GPS loop read the serial port on
+wake and got the oldest line the driver had kept: a fix from before the sleep,
+or from the receiver's own backlog. The engine's 200 km/h check passed it,
+because its reference was 22 minutes old and anything is plausible over 22
+minutes. That stale fix became the reference, the true fixes were refused for
+being 694 m from it, and after about twenty refusals (nine seconds) the engine
+rebuilt its reference and recording carried on. The page recorded the stale fix
+as a route point and drew the line out to it and back. The coverage notes said
+nothing about why 22 minutes were empty, and the top bar's timer, which added
+one second per tick, was 22 minutes short of the mission's own duration.
+
+**Stale NMEA is dropped in the engine.** Every GGA and RMC sentence carries the
+UTC time of its fix. `engine/gps/reader.py` compares that time of day with the
+system clock's (`_wrap_day` folds the difference into ±12 h, so midnight is not
+a day out), and never reads RMC's date, which a receiver with the GPS
+week-rollover fault gets 1024 weeks wrong. The computer's clock is not trusted
+to agree with the receiver: the offset is learned as the largest receiver-minus-
+system difference seen, which is the freshest fix, and a fix more than
+`STALE_NMEA_SECONDS` (5 s) behind it is dropped. If Windows steps the clock (it
+often does on wake), every fix suddenly looks behind; a run of them that agree
+within 2 s for 5 s of system time is taken as the new offset. And a read that
+resumes after more than `READ_GAP_FLUSH_SECONDS` (5 s), or that itself took that
+long, flushes the driver's input buffer and is not parsed. A sentence with no
+time is judged as before.
+
+**The page refuses an impossible jump too.** The engine's check is a gate in the
+engine; the page records what it is sent. `jumpStep` in `src/lib/gpsSettling.ts`
+judges each fix against the last one the page used, within 30 s, at the same
+200 km/h (`JUMP_KMH`, with the interval floored at one second so two fixes
+written in one instant are not infinitely fast). A fix over it moves neither the
+marker nor the route and is not written. If the reference was the wrong one,
+`JUMP_CONFIRM_FIXES` (3) refused fixes that agree with each other are believed
+and the reference moves to them. A 120 km/h motorway passes with room.
+
+**Existing tracks are drawn without the spike, and the raw rows are kept.**
+`spikeFlags` in `src/lib/track.ts` looks within each stretch of route (between
+bridges, never across one) for a point both of whose legs imply over 200 km/h
+while its neighbours agree; at either end of a stretch, a point whose only leg
+does while the next legs do not. Two such points in a row are left alone, since
+which side of a lasting jump is wrong cannot be told. Both maps, the PDF figure
+and coverage's distance and area leave the flagged point out; coverage still
+counts its row and its notes say how many were left out. On mission 8664d01a
+(56 route rows, read from a copy of the database) exactly one point is flagged,
+the stale one; the drawn route goes from 876 m to 182 m (the 694 m leg back was
+the difference; the 529 m leg out was already a 22-minute bridge), the bridge
+across the sleep now leads to the true fix, and the stored coverage distance of
+875 m recomputes to 181 m.
+
+**Sleep is seen by the engine, not the page.** The engine runs a `sleep-watch`
+thread for the life of a survey: it waits one second and reads the wall clock,
+and a jump of more than `SLEEP_GAP_SECONDS` (15 s) is a sleep. A timer in the
+page was the other candidate and was rejected: the WebView may slow a minimised
+window's timers, which would read as sleep when it was not. On a jump the engine
+resets its GPS reference (so the first true fix is not refused against a
+position from before the sleep) and emits `computer_slept` with `from` and `to`,
+the last moment it ran and the first moment it ran again. The page writes them
+as `SUSPENDED` and `WOKE` in `mission_events` at those times (migration 027
+widens the table's `CHECK`; RESUMED was not reused because it means the operator
+pressed Resume), breaks the route there as at a PAUSE, and says: *"This computer
+slept for 22 min during the survey; nothing was recorded. Closing the lid puts it
+to sleep."* Coverage gives the stretch the cause ASLEEP, preferred over a scan
+fault logged as the lid closed, and its notes say *"The computer was asleep from
+18:51 to 19:14 (22 min); nothing was recorded."* A sleep explains only the
+stretch it lies in: on the field mission the two silent minutes that ended a
+second before the lid closed are not called sleep. The top bar's timer now adds
+the whole seconds that actually passed, so it agrees with the duration the
+report states.
+
+**A mission recorded before this has no sleep events**, and its report cannot
+know. For an unexplained stretch in the middle of two minutes or more, with
+neither a fix nor a reading, the line now ends *"as when the computer is asleep
+or the app is not running"*: a likeness, not a claim. On the field mission both
+its silent stretches (2 min and 22 min) read that way.
+
+**START warns about the lid.** `engine/power.py` reads the active power scheme's
+battery lid action with `PowerGetActiveScheme` and `PowerReadDCValueIndex`
+(subgroup `4f971e89-…`, setting `5ca83367-…`) from `powrprof.dll`, loaded by its
+System32 path, and `GetPwrCapabilities` for whether there is a lid at all;
+nothing parses `powercfg` output and nothing writes a setting. On Sleep,
+Hibernate or Shut down, START in a field survey says *"Closing the lid will put
+this laptop to sleep and stop recording. To keep scanning with the lid closed,
+set 'When I close the lid' (on battery) to 'Do nothing'."*, once per mission.
+No lid, Do nothing, a rehearsal, or anything that cannot be read says nothing.
+The owner's laptop reads lid present, battery action Sleep.
+
+What needs the hardware: a lid-close test on battery mid-survey (the wake toast,
+the route break, the coverage note); the START warning, and its absence once the
+setting is Do nothing; and a survey across a clock resync.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

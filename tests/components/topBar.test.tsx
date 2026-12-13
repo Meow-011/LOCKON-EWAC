@@ -146,12 +146,13 @@ describe('the scan controls', () => {
     const { unmount } = mount({ scanning: true }, MISSION);
     fireEvent.click(screen.getByRole('button', { name: /Pause/i }));
     await vi.waitFor(() => expect(events()).toHaveLength(1));
-    expect(events()[0].args).toEqual([MISSION.id, 'PAUSED', 'Paused by the operator.']);
+    // The fourth binding is the time; null is "now". A sleep passes its own.
+    expect(events()[0].args).toEqual([MISSION.id, 'PAUSED', 'Paused by the operator.', null]);
     unmount();
     mount({ scanning: false }, MISSION);
     fireEvent.click(screen.getByRole('button', { name: /Resume/i }));
     await vi.waitFor(() => expect(events()).toHaveLength(2));
-    expect(events()[1].args).toEqual([MISSION.id, 'RESUMED', 'Resumed by the operator.']);
+    expect(events()[1].args).toEqual([MISSION.id, 'RESUMED', 'Resumed by the operator.', null]);
   });
 
   test('there is no WPS scan button: WPS is read from every beacon', () => {

@@ -23,6 +23,7 @@ import { GAP_THRESHOLD_SECONDS } from '../coverageDB';
 import { getDb } from '../database';
 import { coordinatePair } from '../numbers';
 import { parseDbTime } from '../time';
+import { spikeFlags } from '../track';
 import { isWirelessReport, missionIdOf } from './archive';
 import type { Report as IntelReport } from '../../stores/reportStore';
 
@@ -58,6 +59,13 @@ export interface SurveyTrack {
  * pair whose time cannot be read is not a dropout, exactly as there.
  */
 export function splitAtGaps(fixes: TimedFix[], thresholdS = GAP_THRESHOLD_SECONDS): { segments: LonLat[][]; gaps: number } {
+  /*
+    An isolated impossible position (a fix from a buffered backlog after the
+    computer slept, 278 km/h out and back) is left out of the figure, as on
+    both maps: `spikeFlags` in src/lib/track.ts.
+  */
+  const spike = spikeFlags({ coords: fixes.map(f => [f.lon, f.lat] as LonLat), times: fixes.map(f => f.t) }, thresholdS);
+  fixes = fixes.filter((_, i) => !spike[i]);
   const segments: LonLat[][] = [];
   let current: LonLat[] = [];
   let gaps = 0;
