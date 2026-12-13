@@ -120,9 +120,13 @@ export function unixToDbTime(seconds: number | null | undefined): string | null 
   return d.toISOString().replace('T', ' ').replace(/Z$/, '');
 }
 
-/** Why a survey stopped recording, or that it started again (migration 024). */
+/**
+ * Why a survey stopped recording, or that it started again (migration 024);
+ * SUSPENDED and WOKE are the computer going to sleep and waking (027).
+ */
 export type MissionEventKind =
-  | 'PAUSED' | 'RESUMED' | 'SCAN_ERROR' | 'SCAN_RECOVERED' | 'NO_ADAPTER' | 'SCAN_ABORTED';
+  | 'PAUSED' | 'RESUMED' | 'SCAN_ERROR' | 'SCAN_RECOVERED' | 'NO_ADAPTER' | 'SCAN_ABORTED'
+  | 'SUSPENDED' | 'WOKE';
 
 export interface MissionEvent {
   at: string;
@@ -133,12 +137,18 @@ export interface MissionEvent {
 /**
  * Write down that a survey paused, resumed, or stopped recording for a reason
  * of its own. Coverage reads these back to say why a stretch has no data.
+ *
+ * `at` (a database stamp, `unixToDbTime`) for an event that happened earlier
+ * than it is written: the computer went to sleep at the last moment the engine
+ * ran, and that is only known once it has woken.
  */
-export async function recordMissionEvent(missionId: string, kind: MissionEventKind, detail: string | null = null): Promise<void> {
+export async function recordMissionEvent(
+  missionId: string, kind: MissionEventKind, detail: string | null = null, at: string | null = null,
+): Promise<void> {
   const db = await getDb();
   await db.execute(
-    "INSERT INTO mission_events (mission_id, at, kind, detail) VALUES ($1, datetime('now'), $2, $3)",
-    [missionId, kind, detail ? String(detail).slice(0, 500) : null]
+    "INSERT INTO mission_events (mission_id, at, kind, detail) VALUES ($1, COALESCE($4, datetime('now')), $2, $3)",
+    [missionId, kind, detail ? String(detail).slice(0, 500) : null, at]
   );
 }
 
@@ -717,13 +727,14 @@ export async function getMissionData(missionId: string, locationMethod: 'bayesia
 }
 
 /**
- * When the operator paused or resumed a mission, in ms, for breaking its route
- * (`src/lib/track.ts`). A pause between two fixes is a bridge however short.
+ * When the operator paused or resumed a mission, or the computer slept or
+ * woke, in ms, for breaking its route (`src/lib/track.ts`). Either between two
+ * fixes is a bridge however short.
  */
 export async function getMissionPauses(missionId: string): Promise<number[]> {
   const db = await getDb();
   const rows = await db.select<{ at: string }[]>(
-    "SELECT at FROM mission_events WHERE mission_id = $1 AND kind IN ('PAUSED', 'RESUMED') ORDER BY at ASC, id ASC",
+    "SELECT at FROM mission_events WHERE mission_id = $1 AND kind IN ('PAUSED', 'RESUMED', 'SUSPENDED', 'WOKE') ORDER BY at ASC, id ASC",
     [missionId]
   );
   return rows.map(r => parseDbTime(r.at)?.getTime()).filter((t): t is number => typeof t === 'number' && Number.isFinite(t));

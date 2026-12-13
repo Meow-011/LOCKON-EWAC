@@ -23,7 +23,7 @@
  * fixes (a lost receiver, a pause), because what comes back after one is a
  * receiver re-acquiring.
  */
-import { GAP_THRESHOLD_SECONDS } from './track';
+import { GAP_THRESHOLD_SECONDS, JUMP_KMH, legKmh, type TimedPoint } from './track';
 import { gpsStepFloorM, M_PER_DEG_LAT, mPerDegLon } from './localization';
 
 /** Fixes in a row that must agree. At 1 Hz, five seconds. */
@@ -88,4 +88,49 @@ export function settleStep(state: SettleState, fix: SettleFix): SettleState {
   const since = base.since ?? fix.t;
   const settled = windowAgrees(window) || fix.t - since >= SETTLE_MAX_WAIT_MS;
   return { window: settled ? [] : window, since, lastAt: fix.t, settled };
+}
+
+/*
+  The jump gate: a fix that implies more than JUMP_KMH (src/lib/track.ts) from
+  the last fix used, within a gap of it, is not used -- not for the vehicle
+  marker, not for the route.
+
+  The engine has the same 200 km/h check, and believes the receiver again after
+  twenty refusals in a row; and a fix that arrives after a gap has nothing
+  recent to be judged against. Both are how a buffered fix from before a sleep
+  became a route point 694 m from the next one, nine seconds apart. Here the
+  same rule is applied to what is actually recorded, with the same way out: when
+  JUMP_CONFIRM_FIXES refused fixes in a row agree with each other, it is the
+  reference that was wrong, and the newest is used. The point already recorded
+  stays in the record; the drawn line leaves it out (`spikeFlags`).
+*/
+
+/** Refused fixes in a row, agreeing with each other, that are believed. A receiver sends GGA and RMC each second, so about a second and a half. */
+export const JUMP_CONFIRM_FIXES = 3;
+
+export interface JumpState {
+  /** The last fix used: where the next one is judged from. */
+  ref: TimedPoint | null;
+  /** Fixes refused since, while they agree with each other. */
+  held: TimedPoint[];
+}
+
+export const noJump = (): JumpState => ({ ref: null, held: [] });
+
+/** Whether one more fix is used, and the state after it. Pure: the caller keeps it. */
+export function jumpStep(state: JumpState, fix: TimedPoint): { state: JumpState; use: boolean; rebased: boolean } {
+  const ref = state.ref;
+  const recent = ref !== null && ref.t !== null && fix.t !== null
+    && (fix.t - ref.t) / 1000 <= GAP_THRESHOLD_SECONDS;
+  const k = recent ? legKmh(ref!, fix) : null;
+  if (k === null || k <= JUMP_KMH) {
+    return { state: { ref: fix, held: [] }, use: true, rebased: false };
+  }
+  const last = state.held[state.held.length - 1];
+  const agrees = last !== undefined && (legKmh(last, fix) ?? Infinity) <= JUMP_KMH;
+  const held = agrees ? [...state.held, fix] : [fix];
+  if (held.length >= JUMP_CONFIRM_FIXES) {
+    return { state: { ref: fix, held: [] }, use: true, rebased: true };
+  }
+  return { state: { ref, held }, use: false, rebased: false };
 }

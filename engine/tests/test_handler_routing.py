@@ -113,7 +113,7 @@ def test_every_name_the_handler_is_reached_by_is_still_on_it():
         "_position_at", "_record_fix", "_speed_kmh",
         "_gps_loop", "_gps_loop_inner", "_say_gps_notices", "_haversine", "_intrusion_not_started", "_normalize_ports",
         "_port_or_none", "_publish_aps", "_reset_gps_baseline", "_validate_gps", "_judge_fix",
-        "_run_live", "_run_wait",
+        "_run_live", "_run_wait", "_lid_warning", "_sleep_watch_loop", "_say_slept",
         "_wifi_loop", "_wifi_loop_inner", "_wifi_cycles", "_wait_for_scan",
         "_open_scan_notifier", "_note_scan_health", "emit", "handle", "shutdown",
     }

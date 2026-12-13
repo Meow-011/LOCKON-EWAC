@@ -35,6 +35,12 @@ import {
   SETTLE_MAX_WAIT_MS,
   trackArrows,
   metresBetween,
+  spikeFlags,
+  legKmh,
+  JUMP_KMH,
+  jumpStep,
+  noJump,
+  JUMP_CONFIRM_FIXES,
 } from '../.test-build/track.mjs';
 
 const LAT0 = 13.75, LON0 = 100.5;
@@ -253,4 +259,103 @@ test('a gap in the fixes starts the settling again', () => {
   assert.equal(st.settled, true);
   st = settleStep(st, fixAt(0, 0, SETTLE_FIXES + GAP_THRESHOLD_SECONDS + 1));
   assert.equal(st.settled, false, 'after a dropout the receiver is re-acquiring');
+});
+
+// ── Impossible jumps: left out of the line, refused by the recorder ─────────
+
+/*
+  The shape of the field case (mission of 13 December): a fix every few seconds
+  at walking pace, a 127 s gap, one fix, a 22-minute sleep, then a buffered fix
+  from before (529 m off) nine seconds before the true one (694 m further), and
+  the walk carries on from the true one.
+*/
+function sleptTrack() {
+  const coords = [at(0, 0), at(7, 0), at(14, 0), at(23, 0),     // walking
+    at(32, 0),                                                    // after a 127 s gap
+    at(32, 529),                                                  // the stale fix, 22 min on
+    at(32 + 694 * 0.6, 529 - 694 * 0.8),                         // the true fix, 9 s later: 694 m
+    at(32 + 694 * 0.6, 529 - 694 * 0.8), at(32 + 694 * 0.6 + 8, 529 - 694 * 0.8),
+    at(32 + 694 * 0.6 + 8, 529 - 694 * 0.8 + 6)];
+  const s = [0, 2, 4, 5, 5 + 127, 5 + 127 + 1333, 5 + 127 + 1333 + 9, 5 + 127 + 1333 + 19,
+    5 + 127 + 1333 + 28, 5 + 127 + 1333 + 38];
+  return { coords, times: s.map(x => T0 + x * 1000) };
+}
+
+test('the stale fix after a sleep is left out of the drawn line, and the leg it made with it', () => {
+  const track = sleptTrack();
+  assert.ok(Math.abs(metresBetween(...track.coords[5], ...track.coords[6]) - 694) < 1);
+  const flags = spikeFlags(track);
+  assert.deepEqual(flags.map((f, i) => (f ? i : -1)).filter(i => i >= 0), [5]);
+  const d = drawTrack(track);
+  assert.equal(d.spikes, 1);
+  // The segment after the sleep starts at the true fix, and the bridge leads to it.
+  const drawnPoints = d.segments.flat();
+  assert.ok(!drawnPoints.some(p => Math.abs(p[1] - track.coords[5][1]) < 1e-9), 'the stale fix was drawn');
+  assert.deepEqual(d.bridges.at(-1).to, track.coords[6]);
+  assert.ok(d.routeM < 60, `route ${d.routeM} m counts the jump`);
+});
+
+test('a genuine fast highway leg is drawn: 120 km/h is not a jump', () => {
+  // 33.3 m a second for a minute, fixes every 2 s.
+  const coords = Array.from({ length: 31 }, (_, i) => at(i * 66.7, 0));
+  const times = coords.map((_, i) => T0 + i * 2000);
+  assert.ok(spikeFlags({ coords, times }).every(f => !f));
+  const d = drawTrack({ coords, times });
+  assert.equal(d.spikes, 0);
+  assert.ok(Math.abs(d.routeM - 2001) < 2, `route ${d.routeM}`);
+});
+
+test('an isolated spike in the middle of a drive is dropped; two in a row are left alone', () => {
+  const base = [at(0, 0), at(10, 0), at(20, 0), at(30, 0), at(40, 0)];
+  const times = base.map((_, i) => T0 + i * 1000);
+  const one = base.map((c, i) => (i === 2 ? at(20, 400) : c));
+  assert.deepEqual(spikeFlags({ coords: one, times }), [false, false, true, false, false]);
+  const two = base.map((c, i) => (i === 2 || i === 3 ? at(i * 10, 400) : c));
+  assert.deepEqual(spikeFlags({ coords: two, times }), [false, false, false, false, false],
+    'which side of a lasting jump is wrong cannot be told');
+  // Untimed: nothing can be judged.
+  assert.deepEqual(spikeFlags({ coords: one }), [false, false, false, false, false]);
+});
+
+test('spikes are judged within a stretch, never across a bridge', () => {
+  // A fix far away after a pause is a new place, not a spike.
+  const coords = [at(0, 0), at(10, 0), at(20, 0), at(2000, 0), at(2010, 0), at(2020, 0)];
+  const times = [0, 1, 2, 3, 4, 5].map(s => T0 + s * 1000);
+  assert.ok(spikeFlags({ coords, times, pauses: [T0 + 2500] }).every(f => !f));
+  assert.ok(legKmh({ lon: 0, lat: 0, t: T0 }, { lon: 0, lat: 0, t: null }) === null);
+});
+
+test('the recorder refuses an impossible jump, and believes a run of fixes that agree', () => {
+  const p = (e, n, s) => ({ lon: at(e, n)[0], lat: at(e, n)[1], t: T0 + s * 1000 });
+  let st = noJump();
+  const step = (fix) => { const r = jumpStep(st, fix); st = r.state; return r; };
+  assert.equal(step(p(0, 0, 0)).use, true);
+  assert.equal(step(p(10, 0, 1)).use, true);
+  // One wild fix: refused, and the next ordinary one is used.
+  assert.equal(step(p(10, 600, 2)).use, false);
+  assert.equal(step(p(20, 0, 3)).use, true);
+  // The reference was the wrong one (a stale fix after a gap): the true fixes
+  // agree with each other and are believed after JUMP_CONFIRM_FIXES.
+  st = noJump();
+  step(p(0, 529, 0));                         // the stale fix, used: nothing recent to judge it by
+  const verdicts = [];
+  for (let i = 0; i < JUMP_CONFIRM_FIXES + 2; i++) verdicts.push(step(p(416 + i * 2, -26, 9 + i)));
+  assert.deepEqual(verdicts.map(v => v.use), [false, false, true, true, true]);
+  assert.equal(verdicts[JUMP_CONFIRM_FIXES - 1].rebased, true);
+});
+
+test('the recorder lets a highway through and does not judge across a gap', () => {
+  const p = (e, s) => ({ lon: at(e, 0)[0], lat: at(e, 0)[1], t: T0 + s * 1000 });
+  let st = noJump();
+  for (let i = 0; i < 60; i++) {
+    const r = jumpStep(st, p(i * 33.4, i));     // 120 km/h
+    assert.equal(r.use, true, `fix ${i}`);
+    st = r.state;
+  }
+  // 5 km after a 2-minute gap is not judged as a jump: there is nothing recent.
+  assert.equal(jumpStep(st, p(60 * 33.4 + 5000, 59 + 120)).use, true);
+  // Two fixes written in the same instant are a second apart, not zero.
+  st = jumpStep(noJump(), p(0, 0)).state;
+  assert.equal(jumpStep(st, { ...p(40, 0), t: T0 + 10 }).use, true);
+  assert.ok(JUMP_KMH >= 150 && JUMP_KMH <= 250);
 });

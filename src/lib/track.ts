@@ -76,9 +76,120 @@ export interface TrackPieces {
   bridges: TrackBridge[];
   /** Whether any time was known: an untimed track is one segment. */
   timed: boolean;
+  /** Isolated impossible positions left out of the line (`spikeFlags`). */
+  spikes: number;
 }
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/*
+  Impossible jumps.
+
+  On one survey the laptop slept for 22 minutes with the lid closed, and three
+  seconds after wake the receiver's buffered backlog delivered a fix from
+  before: recorded as current, 529 m from the last point and 694 m from the
+  next, nine seconds later -- 278 km/h, drawn as solid route straight across the
+  district and back. The engine now drops such a fix by its own time
+  (engine/gps/reader.py); this is for the tracks already recorded, and for
+  anything that still gets through.
+
+  `JUMP_KMH` is the speed nothing on this survey's roads does: the engine's own
+  outlier check uses the same 200 km/h. Above it, between two fixes at most a
+  gap apart, a leg is not travel. A highway at 120 km/h is well under it, and
+  at one fix a second so is a receiver wandering 40 m under a bridge.
+*/
+export const JUMP_KMH = 200;
+
+/**
+ * km/h between two points, or null where a time is missing. The interval is
+ * taken as at least a second: two fixes from one receiver are a second apart
+ * however close together they were written, so a sub-second interval would
+ * turn a few metres into an impossible speed.
+ */
+export function legKmh(a: TimedPoint, b: TimedPoint): number | null {
+  if (a.t === null || b.t === null) return null;
+  const dt = Math.max(1, (b.t - a.t) / 1000);
+  return (metresBetween(a.lon, a.lat, b.lon, b.lat) / dt) * 3.6;
+}
+
+const tooFast = (k: number | null) => k !== null && k > JUMP_KMH;
+const plausible = (k: number | null) => k !== null && k <= JUMP_KMH;
+
+/**
+ * Which points of one stretch of route (no bridge inside it) are isolated
+ * spikes: a point both of whose legs are impossibly fast while its neighbours
+ * agree with each other. At an end of the stretch, where there is one
+ * neighbour, the leg to it is impossible and the next two legs (or the one
+ * there is) are not: the route carries on from the neighbour, not from it.
+ *
+ * Only an isolated point. Two bad points in a row, or a jump the next fixes
+ * carry on from, are not dropped: which side is wrong cannot be told, and the
+ * line is left as recorded. A stretch of two points is left alone for the same
+ * reason.
+ */
+export function spikesIn(points: readonly TimedPoint[]): boolean[] {
+  const n = points.length;
+  const out = new Array<boolean>(n).fill(false);
+  if (n < 3) return out;
+  for (let i = 0; i < n; i++) {
+    if (i === 0) {
+      out[i] = tooFast(legKmh(points[0], points[1])) && plausible(legKmh(points[1], points[2]))
+        && (n < 4 || plausible(legKmh(points[2], points[3])));
+    } else if (i === n - 1) {
+      out[i] = tooFast(legKmh(points[n - 2], points[n - 1])) && plausible(legKmh(points[n - 3], points[n - 2]))
+        && (n < 4 || plausible(legKmh(points[n - 4], points[n - 3])));
+    } else {
+      out[i] = tooFast(legKmh(points[i - 1], points[i])) && tooFast(legKmh(points[i], points[i + 1]))
+        && plausible(legKmh(points[i - 1], points[i + 1]));
+    }
+  }
+  return out;
+}
+
+/** The track's valid points, in order, with their index in `coords`. */
+function timedPoints(track: TimedTrack): { p: TimedPoint; i: number }[] {
+  const times = track.times ?? null;
+  const out: { p: TimedPoint; i: number }[] = [];
+  for (let i = 0; i < track.coords.length; i++) {
+    const c = track.coords[i];
+    if (!Array.isArray(c) || !finite(c[0]) || !finite(c[1])) continue;
+    const t = times && finite(times[i]) ? (times[i] as number) : null;
+    out.push({ p: { lon: c[0], lat: c[1], t }, i });
+  }
+  return out;
+}
+
+/** Split points into stretches at every bridge: the indexes into `pts` of each. */
+function stretches(pts: readonly TimedPoint[], pauses: readonly number[], thresholdS: number): number[][] {
+  const out: number[][] = [];
+  let current: number[] = [];
+  for (let k = 0; k < pts.length; k++) {
+    const prev = current.length ? pts[current[current.length - 1]] : null;
+    if (prev && bridgeBetween(prev.t, pts[k].t, pauses, thresholdS)) {
+      out.push(current);
+      current = [];
+    }
+    current.push(k);
+  }
+  if (current.length) out.push(current);
+  return out;
+}
+
+/**
+ * For each entry of `track.coords`, whether it is an isolated spike
+ * (`spikesIn`), judged within the stretch between bridges it belongs to. The
+ * one rule for both maps, the PDF figure and the coverage distance.
+ */
+export function spikeFlags(track: TimedTrack, thresholdS = GAP_THRESHOLD_SECONDS): boolean[] {
+  const flags = new Array<boolean>(track.coords.length).fill(false);
+  const pts = timedPoints(track);
+  const pauses = (track.pauses ?? []).filter(finite);
+  for (const stretch of stretches(pts.map(x => x.p), pauses, thresholdS)) {
+    const spikes = spikesIn(stretch.map(k => pts[k].p));
+    stretch.forEach((k, j) => { if (spikes[j]) flags[pts[k].i] = true; });
+  }
+  return flags;
+}
 
 /**
  * Whether the stretch between two consecutive fixes is a bridge, and why.
@@ -99,20 +210,25 @@ export function bridgeBetween(
   return (tNext - tPrev) / 1000 > thresholdS ? 'gap' : null;
 }
 
-/** Split a track into the route and the bridges across what it did not record. */
+/**
+ * Split a track into the route and the bridges across what it did not record,
+ * leaving out isolated impossible positions (`spikeFlags`): the recorded rows
+ * keep them, the line and its length do not.
+ */
 export function trackPieces(track: TimedTrack, thresholdS = GAP_THRESHOLD_SECONDS): TrackPieces {
-  const times = track.times ?? null;
   const pauses = (track.pauses ?? []).filter(finite);
+  const spike = spikeFlags(track, thresholdS);
   const segments: TimedPoint[][] = [];
   const bridges: TrackBridge[] = [];
   let current: TimedPoint[] = [];
   let timed = false;
-  for (let i = 0; i < track.coords.length; i++) {
-    const c = track.coords[i];
-    if (!Array.isArray(c) || !finite(c[0]) || !finite(c[1])) continue;
-    const t = times && finite(times[i]) ? (times[i] as number) : null;
-    if (t !== null) timed = true;
-    const p: TimedPoint = { lon: c[0], lat: c[1], t };
+  let spikes = 0;
+  for (const { p, i } of timedPoints(track)) {
+    if (p.t !== null) timed = true;
+    if (spike[i]) {
+      spikes++;
+      continue;
+    }
     const prev = current[current.length - 1];
     if (prev) {
       const reason = bridgeBetween(prev.t, p.t, pauses, thresholdS);
@@ -131,7 +247,7 @@ export function trackPieces(track: TimedTrack, thresholdS = GAP_THRESHOLD_SECOND
     current.push(p);
   }
   if (current.length) segments.push(current);
-  return { segments, bridges, timed };
+  return { segments, bridges, timed, spikes };
 }
 
 /** Metres along a list of points, in order. */
@@ -249,6 +365,8 @@ export interface DrawnTrack {
   /** Metres the bridges span: drawn, never counted as travel. */
   bridgeM: number;
   timed: boolean;
+  /** Isolated impossible positions left out of the line. */
+  spikes: number;
 }
 
 export function drawTrack(track: TimedTrack, thresholdS = GAP_THRESHOLD_SECONDS): DrawnTrack {
@@ -259,6 +377,7 @@ export function drawTrack(track: TimedTrack, thresholdS = GAP_THRESHOLD_SECONDS)
     routeM: pieces.segments.reduce((sum, s) => sum + pathLengthM(s), 0),
     bridgeM: pieces.bridges.reduce((sum, b) => sum + b.metres, 0),
     timed: pieces.timed,
+    spikes: pieces.spikes,
   };
 }
 
