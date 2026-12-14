@@ -477,7 +477,12 @@ export function MapView() {
     });
 
     map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePitch: true }), 'top-right');
-    map.addControl(new maplibregl.ScaleControl({ maxWidth: 200 }), 'bottom-left');
+    // No scale bar on the live map. MapLibre's is a light box drawn in the
+    // bottom row beside KEY, CRITERIA and the ring and filter toggles, and it
+    // crowded them. Distance on this map is read from the uncertainty rings and
+    // the target drawer, which state metres. The archive map (`ReportMap`)
+    // keeps its scale bar: it is captured into the PDF figure, where a reader
+    // has nothing else to measure by.
 
     const container = document.createElement('div');
     container.dataset.testid = 'ego-vehicle';
