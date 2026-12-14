@@ -370,6 +370,30 @@ test('a Thai SSID in a table cell is drawn in the Thai font and inside the cell 
   assert.deepEqual(lines.rects.filter(r => tablePages.includes(r.page) && r.right > r.pageWidth - MARGIN + SLACK).map(r => r.right.toFixed(1)), []);
 });
 
+test('an accented Latin or Vietnamese SSID prints as typed, in Sarabun, inside the column', async () => {
+  /*
+    `ascii()` printed every accented letter as "?" -- "Café_5G" was "Caf?_5G"
+    and a Vietnamese SSID was mostly question marks -- because the built-in
+    fonts cannot draw Latin Extended or Vietnamese. Sarabun can, so a line
+    with any of them is drawn in it, by the same rule as Thai.
+  */
+  const ssids = ['Café_Müller_5G', 'Quán Phở Đà Nẵng', 'Łódź-Gość'];
+  const { lines } = await renderDocument([wifi(ssids.map((ssid, i) => (
+    { bssid: `AA:BB:CC:DD:EE:0${i + 1}`, ssid, encryption: 'OPEN', latitude: 13.75, longitude: 100.5 + i / 1000, location_error_m: 30 }
+  )), { targetName: 'Zürich Büro' })]);
+  for (const ssid of ssids) {
+    const cells = lines.filter(l => l.text === ssid);
+    assert.ok(cells.length >= 1, `${ssid} is not printed whole anywhere`);
+    assert.deepEqual(cells.filter(l => l.font !== THAI_FONT).map(l => `page ${l.page}: ${l.font}`), [], `${ssid} drawn in a font without its letters`);
+  }
+  // The cover prints the name in capitals, which keep their accents.
+  assert.ok(lines.some(l => l.page === 1 && l.text.includes('ZÜRICH BÜRO') && l.font === THAI_FONT), 'the accented target name is not on the cover');
+  assert.ok(!lines.some(l => /Caf\?|Z\?rich|\?\?ng/.test(l.text)), 'an accented letter still prints as "?"');
+  const bad = lines.filter(l => l.font !== THAI_FONT && !encodable(l.text)).map(l => `page ${l.page}: ${l.text}`);
+  assert.deepEqual(bad, [], 'text the built-in font cannot encode was drawn in it');
+  assert.deepEqual(overrun(lines).map(l => `page ${l.page}: ${l.text.slice(0, 40)} -> ${l.right.toFixed(1)} mm`), []);
+});
+
 test('a tone mark over a vowel is drawn with the font\'s raised form, and copies out as typed', async () => {
   /*
     Drawn as plain characters, the tone mark of ที่ lands inside the vowel

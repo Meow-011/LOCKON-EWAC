@@ -46,7 +46,23 @@ export function errText(err: unknown): string {
  * the font files into everything that imports this module.
  */
 export const THAI_CHARS = '\u0E01-\u0E3A\u0E3F-\u0E5B';
-const NOT_PRINTABLE = new RegExp(`[^\\t\\n\\x20-\\x7e${THAI_CHARS}]`, 'g');
+
+/**
+ * The Latin beyond ASCII that both bundled Sarabun weights draw, as a regex
+ * character-class body: Latin-1 and Latin Extended-A (\u00E9 \u00FC \u00F1 \u00DF \u00F8 \u0142 \u0151 ...), the
+ * Romanian and pinyin-tone letters, Vietnamese (\u01A1 \u01B0 and U+1EA0-U+1EF9), \u20AC and \u2122.
+ *
+ * Read from the fonts' own character maps (both weights, intersected), not
+ * from a list of what Latin "usually" needs: a code point here that the font
+ * lacked would print as a blank box, which is worse than "?". U+00A0 and the
+ * soft hyphen are left out on purpose -- `ascii()` turns the first into a space
+ * and the second is invisible.
+ */
+export const LATIN_EXTRA_CHARS = '\u00A1-\u00AC\u00AE-\u017E\u018F\u0192\u01A0\u01A1\u01AF\u01B0\u01CD-\u01DC\u0218-\u021B\u1E9E\u1EA0-\u1EF9\u20AC\u2122';
+
+/** Everything beyond ASCII the report draws, in Sarabun. */
+export const SARABUN_CHARS = THAI_CHARS + LATIN_EXTRA_CHARS;
+const NOT_PRINTABLE = new RegExp(`[^\\t\\n\\x20-\\x7e${SARABUN_CHARS}]`, 'g');
 
 /**
  * jsPDF's standard fonts are WinAnsi-encoded, so anything outside that set is
@@ -54,13 +70,17 @@ const NOT_PRINTABLE = new RegExp(`[^\\t\\n\\x20-\\x7e${THAI_CHARS}]`, 'g');
  * document goes through here, which also means field-captured data (an SSID
  * with a smart quote, a CVE description with an em dash) cannot corrupt a page.
  *
- * Thai is kept: the document draws any string containing it in the bundled
- * Thai font (`thaiFont.ts`). Every other script -- Cyrillic, CJK, accented
- * Latin -- still becomes "?", one per code unit, because no font in the
- * document can draw it.
+ * Thai and accented Latin are kept: the document draws any line containing
+ * them in the bundled Sarabun (`thaiFont.ts`), which carries both. Other
+ * scripts -- Cyrillic, Greek, CJK, Arabic -- still become "?", one per
+ * character, because no font in the document can draw them.
+ *
+ * The string is composed (NFC) first, so an "\u00E9" typed as "e" plus a combining
+ * accent, as macOS and some routers store it, is the one character Sarabun has
+ * rather than a letter and a "?".
  */
 export function ascii(value: unknown): string {
-  const s = value === null || value === undefined ? '' : String(value);
+  const s = value === null || value === undefined ? '' : String(value).normalize('NFC');
   return s
     .replace(/[‘’‚‛]/g, "'")
     .replace(/[“”„]/g, '"')

@@ -106,7 +106,7 @@ test('ascii() folds the punctuation a field capture actually contains', () => {
   assert.equal(ascii('‘q’ “q” – • … →'), "'q' \"q\" - - ... ->");
 });
 
-test('ascii() keeps Thai, and replaces anything else with a question mark rather than dropping it', () => {
+test('ascii() keeps Thai and accented Latin, and replaces anything else with a question mark rather than dropping it', () => {
   // jsPDF's standard fonts are WinAnsi: an un-mapped glyph is silently lost, so a
   // Cyrillic or Chinese SSID would leave a blank cell that reads as "no SSID".
   // It reaches the page as a run of question marks instead, one per code unit,
@@ -118,7 +118,12 @@ test('ascii() keeps Thai, and replaces anything else with a question mark rather
   // Code points in the Thai block that no font assigns a glyph to are not Thai.
   assert.equal(ascii('\u0E00\u0E3B\u0E5C\u0E7F'), '????');
   assert.equal(ascii('Привет 你好'), '?????? ??');
-  assert.equal(ascii('café'), 'caf?');
+  // Accented Latin and Vietnamese are drawn in the same font as Thai.
+  assert.equal(ascii('Café Müller Señor Łódź Đà Nẵng Phở Ţară €5™'), 'Café Müller Señor Łódź Đà Nẵng Phở Ţară €5™');
+  // Composed first: "e" + combining acute is the one "é" the font has.
+  assert.equal(ascii('Café'), 'Café');
+  // Greek and Cyrillic look Latin-adjacent but the font has neither.
+  assert.equal(ascii('Ωmega Ж'), '?mega ?');
   assert.equal(ascii(null), '');
   assert.equal(ascii(0), '0', 'a zero is a value, not an absent string');
 });

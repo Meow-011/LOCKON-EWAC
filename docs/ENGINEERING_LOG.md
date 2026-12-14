@@ -629,8 +629,9 @@ surveying Thai sites, that was most target names.
 
 **What was done.** Sarabun (Cadson Demak, OFL 1.1) is bundled in Regular and
 Bold (`src/assets/fonts/`, inlined into the bundle; no network). `ascii()` keeps
-Thai and still prints every other script — Cyrillic, CJK, accented Latin — as
-"?". `installThaiText` (`src/lib/report/thaiFont.ts`) wraps `text`,
+Thai and printed every other script — Cyrillic, CJK, accented Latin — as "?"
+(accented Latin was later kept too; see *Accented names in the report*).
+`installThaiText` (`src/lib/report/thaiFont.ts`) wraps `text`,
 `getStringUnitWidth` and `splitTextToSize` on the one jsPDF instance the export
 creates: a line that contains Thai is measured and drawn in Sarabun at the same
 size and weight, a line that does not exactly as before. Autotable measures and
@@ -2974,6 +2975,34 @@ code legend, the absence of per-network prose and of any landscape page, and a
 size that follows the findings. One test checks that a 400-network survey with
 30 open networks is at most 12 pages, with 30 network rows.
 
+### Accented names in the report
+
+**What was wrong.** `ascii()` kept ASCII and Thai and printed everything else
+as "?", so an SSID such as `Café_Müller_5G` reached the PDF as `Caf?_M?ller_5G`
+and a Vietnamese one was mostly question marks. The font that could draw them
+was already in the document: Sarabun carries Latin-1, Latin Extended-A and
+Vietnamese as well as Thai.
+
+**What was done.** `LATIN_EXTRA_CHARS` (`src/lib/report/archive.ts`) lists
+the code points beyond ASCII that both Sarabun weights map, read from the two
+fonts' character maps and intersected, not from a list of what Latin usually
+needs. A code point the font lacked would print as a blank box, which says less
+than "?". `ascii()` keeps them, after composing the string (NFC), so an "e"
+plus a combining accent is the one "é" the font has. `thaiFont.ts` draws any
+line containing them in Sarabun, by the same one-font-per-line rule as Thai.
+No new font, no new code path: a report with only ASCII names is the same file
+it was.
+
+**What checks it.** `archive.test.mjs` asserts German, Spanish, Polish,
+Romanian and Vietnamese names, the euro sign and ™ survive `ascii()`; that a
+decomposed "é" is composed; and that Greek and Cyrillic still become "?".
+`reportPdf.test.mjs` draws a report with accented and Vietnamese SSIDs and an
+accented target name, and asserts each is printed whole, in Sarabun, on the
+cover and in its table cells, with nothing past the margin. A sample PDF was
+checked by eye in Chrome's PDF viewer: `Café_Müller_5G`, `Quán Phở Đà Nẵng`,
+`Łódź-Gość`, `Señor_Niño™` and a Thai SSID print correctly. A Cyrillic SSID
+still prints as "?".
+
 ### The live map without a scale bar
 
 MapLibre's scale bar sat in the live map's bottom-left corner as a light box,
@@ -2991,10 +3020,10 @@ the PDF figure and a reader of the page has nothing else to measure by.
   answered Yes: it deleted all three data directories as designed, the database
   included. The wizard pages, the No answer and the per-user install have not
   been exercised.
-- **The PDF prints Latin and Thai, and nothing else.** A Thai target name or
-  SSID is drawn in the bundled Sarabun (see *Thai in the report*); Cyrillic,
-  CJK, Arabic and accented Latin still print as "?", one per character, because
-  no font in the document can draw them. Thai is placed by a few rules rather
+- **The PDF prints Latin (accents included), Vietnamese and Thai, and nothing
+  else.** Those are drawn in the bundled Sarabun (see *Thai in the report* and
+  *Accented names in the report*); Cyrillic, Greek, CJK and Arabic still print
+  as "?", one per character, because no font in the document can draw them. Thai is placed by a few rules rather
   than a shaper: a tone mark over a vowel on ป ฝ ฟ sits a little right of where
   a shaping renderer puts it, and it has been checked by eye in one PDF viewer
   (MuPDF), not in Acrobat or on paper.
