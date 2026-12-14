@@ -52,8 +52,9 @@
  * over a vowel is drawn inside it. The few substitutions Thai cannot be read
  * without are made here, with the font's own alternate glyphs -- see "Mark
  * placement" below, and "Thai in the report" in docs/ENGINEERING_LOG.md for
- * what the rendered page looked like before and after. Scripts other than
- * Latin and Thai still print as "?" (`ascii()`).
+ * what the rendered page looked like before and after. Accented Latin and
+ * Vietnamese are drawn in Sarabun too (see `THAI` below); other scripts still
+ * print as "?" (`ascii()`).
  *
  * Font files: `src/assets/fonts/Sarabun-{Regular,Bold}.ttf`, from
  * https://github.com/google/fonts/tree/main/ofl/sarabun (upstream
@@ -69,13 +70,21 @@
 import type jsPDF from 'jspdf';
 import sarabunRegular from '../../assets/fonts/Sarabun-Regular.ttf?inline';
 import sarabunBold from '../../assets/fonts/Sarabun-Bold.ttf?inline';
-import { THAI_CHARS } from './archive';
+import { SARABUN_CHARS } from './archive';
 
 /** The family name the Thai font is registered under in a document. */
 export const THAI_FONT = 'Sarabun';
 
-/** Every Thai character Sarabun draws, which is the set `ascii()` keeps. */
-const THAI = new RegExp(`[${THAI_CHARS}]`);
+/**
+ * Every character beyond ASCII that Sarabun draws, which is the set `ascii()`
+ * keeps: Thai, and accented Latin and Vietnamese as well. The
+ * built-in fonts could encode Latin-1 but not Latin Extended or Vietnamese,
+ * and drawing a line in two fonts by character class would break the
+ * one-font-per-line measuring rule below, so one rule covers all of it: a line
+ * with any of these is a Sarabun line. The names here still say "Thai", which
+ * is why the font was added.
+ */
+const THAI = new RegExp(`[${SARABUN_CHARS}]`);
 
 /**
  * A character and the Thai marks stacked on it, which have no advance width
