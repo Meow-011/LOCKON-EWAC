@@ -53,6 +53,7 @@ Get-FileHash .\lockon-ewac-setup.exe -Algorithm SHA256
 | v2.0.8 | 49,033,622 bytes (46.8 MiB) | `b16ff82ec8412cb8a6bae207efbca918470cc93845987ab3a2b1222f35274a04` |
 | v2.0.9 | 49,035,795 bytes (46.8 MiB) | `0456e39fc46408152e4ee2c9c8cfa492fb1102accc659447637c0f555a0516d0` |
 | v2.0.10 | 49,044,003 bytes (46.8 MiB) | `efbbb3005c39e8fa1ffe244b5591db976a4a9d720866c6bbe05dd1c413d3be1b` |
+| v2.0.11 | 49,068,926 bytes (46.8 MiB) | `9934a2bb02c7c6ace3ceb2a1764230cc2a8ff137d795c3b014ae70f3334aee0f` |
 | v2.0.7 | 48,972,388 bytes (46.7 MiB) | `c488d2a7fcb56b4d603e6e809754e8ecad2a8f5efcf5ffc72e77eb8eadf11ac2` |
 | v2.0.4 | 82,145,702 bytes (78.3 MiB) | `9b104227f393b3ead8e4f379fbcc593cc0f350d5c6cb1bf07d46a24319fb1966` |
 | v2.0.3 | 82,140,945 bytes (78.3 MiB) | `2db050c8c647b74663478eb50816e7727ed52f16153f7e07414a81107bc4317a` |
@@ -70,7 +71,7 @@ same commit gives a different SHA-256, and this page used to claim otherwise.
 The v2.0.0 asset (`fb6668b0…`) was built by a manual run of the release
 workflow on `main` at commit `11d1b5d`; the run started by the `v2.0.0` tag, on
 the same commit with the same Node, Python and Rust versions, produced
-`4cc4b3aa…`, which was not published. The v2.0.1 asset is the artifact of the run its tag started (run 48128138727, on commit de3242f), so the workflow ties the tag, the commit and the published file together. The v2.0.2 asset was built the same way (run 48145418452, on commit e9df291), and so were v2.0.3 (run 48311387135, on commit aef8c5a), v2.0.4 (run 48505355742, on commit 88e10fb), v2.0.7 (run 48963954029, on commit 56207d5), v2.0.8 (run 49076750878, on commit 5062e09), v2.0.9 (run 49102160603, on commit 65d2775) and v2.0.10 (run 49125170720, on commit cc311e2). v2.0.5 and v2.0.6 were built from their tags but never published, so they have no row. The difference is in what each build
+`4cc4b3aa…`, which was not published. The v2.0.1 asset is the artifact of the run its tag started (run 48128138727, on commit de3242f), so the workflow ties the tag, the commit and the published file together. The v2.0.2 asset was built the same way (run 48145418452, on commit e9df291), and so were v2.0.3 (run 48311387135, on commit aef8c5a), v2.0.4 (run 48505355742, on commit 88e10fb), v2.0.7 (run 48963954029, on commit 56207d5), v2.0.8 (run 49076750878, on commit 5062e09), v2.0.9 (run 49102160603, on commit 65d2775), v2.0.10 (run 49125170720, on commit cc311e2) and v2.0.11 (run 49368517082, on commit ce6c663). v2.0.5 and v2.0.6 were built from their tags but never published, so they have no row. The difference is in what each build
 stamps into its output rather than in the code: the engine recorded its own
 build time, and other tools in the chain record times too (Inno Setup, for
 one, stores each file's modification time, and every file was just built). Compiling
