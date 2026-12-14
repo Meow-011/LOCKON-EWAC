@@ -2975,7 +2975,6 @@ code legend, the absence of per-network prose and of any landscape page, and a
 size that follows the findings. One test checks that a 400-network survey with
 30 open networks is at most 12 pages, with 30 network rows.
 
-<<<<<<< HEAD
 ### Accented names in the report
 
 **What was wrong.** `ascii()` kept ASCII and Thai and printed everything else
@@ -3003,7 +3002,7 @@ cover and in its table cells, with nothing past the margin. A sample PDF was
 checked by eye in Chrome's PDF viewer: `Café_Müller_5G`, `Quán Phở Đà Nẵng`,
 `Łódź-Gość`, `Señor_Niño™` and a Thai SSID print correctly. A Cyrillic SSID
 still prints as "?".
-=======
+
 ### The live map without a scale bar
 
 MapLibre's scale bar sat in the live map's bottom-left corner as a light box,
@@ -3012,7 +3011,6 @@ found it crowded them. It is gone from the live map (`MapView.tsx`). Distances
 there are stated in metres by the uncertainty rings and the target drawer. The
 archive map (`ReportMap.tsx`) keeps its scale bar, because it is captured into
 the PDF figure and a reader of the page has nothing else to measure by.
->>>>>>> origin/main
 
 ### Known gaps, stated plainly
 
