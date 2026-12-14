@@ -2975,7 +2975,7 @@ code legend, the absence of per-network prose and of any landscape page, and a
 size that follows the findings. One test checks that a 400-network survey with
 30 open networks is at most 12 pages, with 30 network rows.
 
-### Accented names in the report
+### v2.0.11: Accented names in the report
 
 **What was wrong.** `ascii()` kept ASCII and Thai and printed everything else
 as "?", so an SSID such as `Café_Müller_5G` reached the PDF as `Caf?_M?ller_5G`
@@ -3003,7 +3003,7 @@ checked by eye in Chrome's PDF viewer: `Café_Müller_5G`, `Quán Phở Đà N�
 `Łódź-Gość`, `Señor_Niño™` and a Thai SSID print correctly. A Cyrillic SSID
 still prints as "?".
 
-### The live map without a scale bar
+### v2.0.11: The live map without a scale bar
 
 MapLibre's scale bar sat in the live map's bottom-left corner as a light box,
 in the same row as KEY, CRITERIA and the ring and filter toggles, and the owner
@@ -3012,7 +3012,7 @@ there are stated in metres by the uncertainty rings and the target drawer. The
 archive map (`ReportMap.tsx`) keeps its scale bar, because it is captured into
 the PDF figure and a reader of the page has nothing else to measure by.
 
-### A KMZ that can be read in Google Earth
+### v2.0.11: A KMZ that can be read in Google Earth
 
 **What was wrong.** The owner opened a KMZ of a 510-AP survey in Google Earth
 Pro and could not read it. Measured from that file:
