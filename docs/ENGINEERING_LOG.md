@@ -3012,6 +3012,91 @@ there are stated in metres by the uncertainty rings and the target drawer. The
 archive map (`ReportMap.tsx`) keeps its scale bar, because it is captured into
 the PDF figure and a reader of the page has nothing else to measure by.
 
+### A KMZ that can be read in Google Earth
+
+**What was wrong.** The owner opened a KMZ of a 510-AP survey in Google Earth
+Pro and could not read it. Measured from that file:
+
+- 658 placemarks in one flat list, with no folders;
+- every name drawn on the map at once;
+- 318 access points with no finding mixed in with the rest;
+- each of 74 ambiguous positions drawn as a pin named `[CANDIDATE A OF 2]`, a
+  diamond named `[CANDIDATE B OF 2 - MIRROR]` and a line;
+- 131 hidden networks named by their whole BSSID;
+- a 19-line plain-text description under every pin;
+- no route, key or summary.
+
+The biggest cause was not in the list at all. 386 of the 510 access points could
+not be placed, and each was drawn as its own mark where it was heard: a pile
+along the road, each mark implying a radio there. The app's maps have grouped
+those for some time (`groupUnresolved`). The KMZ never did. Its marks also used
+their own symbols: every access point a circle, the second candidate a diamond,
+which on the app's maps means "possible rogue".
+
+**What was done.** `src/lib/report/exports/kml.ts` was rewritten to organise the
+document the way the report is:
+
+| Folder | What is in it | At open |
+|---|---|---|
+| Survey route | the track from `surveyTracksFor`, broken where the GPS dropped out | on |
+| CRITICAL / HIGH / MEDIUM / LOW | placed access points, then one folder per issue, with counts | on |
+| No finding | placed access points that raised nothing | off |
+| Heard, not placed | one dashed ring per spot, by the same grouping as the app; its card lists the members | on |
+| Second possible positions | the hollow mark and its line, as one placemark per pair | off |
+| Position uncertainty (95%) | one ring per placed access point, by severity | off |
+
+Marks take the app's vocabulary (`apMarks.ts`): colour is the worst finding's
+severity and shape is its kind. Hollow is the second candidate. Labels are
+hidden until the pointer is on a mark. Each mark has a one-line summary in the
+Places panel and an HTML card instead of Google Earth's default balloon. The
+document opens with a summary and key and is framed straight down over
+everything it draws.
+
+`scripts/make-kml-icons.py` draws the nine icons: four shapes filled and hollow,
+and the dashed ring. `check:kmz` now reads the `KML_ICONS` table.
+
+On the survey that prompted it, the file opens with 135 placemarks visible
+instead of 658, and none of its names drawn. The KMZ is 84 KB, up from 42 KB.
+
+**What did not change.** Every value is escaped. The cards are CDATA, and each
+value is HTML-escaped first, so "]]>" in an SSID cannot end the section; a test
+holds that. An ambiguous position still carries both candidates. Nothing
+unplaced is drawn as a position.
+
+**The card, second pass.** The owner opened it in Google Earth Pro. The map
+and folders were readable, but the card was not. It was a table of eight rows,
+then the findings with their fix in grey, then the position written three times
+over. The card now answers in the order someone clicking a mark asks:
+
+1. The band names the finding and its confidence.
+2. The network's facts are one row of chips. Security is coloured by the worst
+   finding about it, and a rogue verdict that is not clear gets a red chip.
+3. The fix is the only boxed thing on the card. Any other finding follows it
+   under "Also found", named by its issue.
+4. The position takes three lines: a status pill and the radius, one sentence
+   if it needs one, and the figures in small type.
+
+The heard-here card lists its members under one heading per level. The radius
+rings have a card of their own, so they no longer fall back to Google Earth's
+balloon.
+
+The document line under the title used to count findings: "45 critical" above
+a folder "CRITICAL · 9". The 45 included access points that were never placed,
+so the two read as a contradiction. The line now counts placed and unplaced
+access points.
+
+The font is Segoe UI or Tahoma instead of Arial, because Google Earth's renderer
+spaced small Arial badly ("w as"). That is the reason for the change; it has
+not been checked that the change fixes the spacing.
+
+**What has been checked, and what has not.** The owner opened the first pass in
+Google Earth Pro, and the folders, marks, route and hover labels worked there.
+The second-pass card was built from the real archive and rendered in Chrome. It
+has not been opened in Google Earth, and Google Earth's balloon renderer is not
+Chrome's: chips with rounded corners and the font change are the parts most
+likely to look different there. Google Earth Web has not been tried, because
+the survey is not to be uploaded.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

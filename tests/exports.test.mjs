@@ -152,13 +152,23 @@ test('an ambiguous access point is drawn twice and joined', () => {
     location_mirror_distance_m: 89,
   })]);
   const kml = buildKml(report);
-  // Three placemarks, not two: KML has no bare geometry, so the line joining the
-  // pair is a placemark of its own. Counted by geometry rather than by element,
-  // which is the distinction that matters -- two *points* is the claim.
+  // Two placemarks: the first position, and the second as a hollow mark with the
+  // line joining it to the first in one MultiGeometry, so the list carries one
+  // entry per pair. Counted by geometry, which is what matters -- two *points*
+  // is the claim.
   assert.equal((kml.match(/<Point>/g) ?? []).length, 2, 'the second candidate was not drawn');
   assert.equal((kml.match(/<LineString>/g) ?? []).length, 1, 'the two candidates were not joined');
-  assert.equal((kml.match(/<Placemark>/g) ?? []).length, 3);
+  assert.equal((kml.match(/<Placemark>/g) ?? []).length, 2);
   assert.match(kml, /89(\.0)? m/, 'the separation was not stated');
+  // The first says it is one of two, in the line under its name and in its card.
+  assert.match(kml, /<Snippet maxLines="1">[^<]*1 of 2 possible positions<\/Snippet>/);
+  assert.match(kml, />1 of 2 possible<\/span>/);
+  assert.match(kml, /SECOND POSSIBLE POSITION[^]*>2 of 2 possible<\/span>/);
+  // The second is the same shape, hollow, in a folder that is off at open.
+  assert.match(kml, /icons\/mark-circle-hollow\.png/);
+  const mirrorFolder = kml.slice(kml.indexOf('<name>Second possible positions'));
+  assert.match(mirrorFolder, /^<name>Second possible positions · 1<\/name>\n<open>0<\/open>\n<visibility>0<\/visibility>/);
+  assert.match(mirrorFolder, /<MultiGeometry>\n<Point>/);
 });
 
 test('a mirror flag with no stored candidate draws one placemark, not two', () => {
@@ -167,6 +177,210 @@ test('a mirror flag with no stored candidate draws one placemark, not two', () =
   const kml = buildKml(wirelessReport([AP({ geometry_ambiguous: 1 })]));
   assert.equal((kml.match(/<Point>/g) ?? []).length, 1);
   assert.doesNotMatch(kml, /<LineString>/);
+});
+
+// ── How the document is organised ───────────────────────────────────────────
+//
+// The first version was one flat list with every label on the map at once: a
+// 510-AP survey opened as 658 entries and a wall of overlapping names, and the
+// owner could not read it in Google Earth.
+
+/** The `<name>` of every folder, in document order. */
+const folderNames = kml => [...kml.matchAll(/<Folder>\n<name>([^<]*)<\/name>/g)].map(m => m[1]);
+/** The XML of the folder whose name starts with `prefix`, up to its own close. */
+function folderXml(kml, prefix) {
+  const start = kml.indexOf(`<Folder>\n<name>${prefix}`);
+  assert.ok(start >= 0, `no folder named "${prefix}..."`);
+  let depth = 0;
+  for (const m of kml.slice(start).matchAll(/<\/?Folder>/g)) {
+    depth += m[0] === '<Folder>' ? 1 : -1;
+    if (depth === 0) return kml.slice(start, start + m.index + m[0].length);
+  }
+  throw new Error('unclosed folder');
+}
+const isHidden = xml => /^<Folder>\n<name>[^<]*<\/name>\n<open>\d<\/open>\n<visibility>0<\/visibility>/.test(xml);
+
+const MIXED = () => wirelessReport([
+  AP({ bssid: 'AA:BB:CC:DD:EE:01', ssid: 'OPEN-1', encryption: 'OPEN', location_error_m: 40 }),
+  AP({ bssid: 'AA:BB:CC:DD:EE:02', ssid: 'OPEN-2', encryption: 'OPEN', latitude: 13.7570 }),
+  AP({ bssid: 'AA:BB:CC:DD:EE:03', ssid: 'OLD-WEP', encryption: 'WEP', longitude: 100.5030 }),
+  AP({ bssid: 'AA:BB:CC:DD:EE:04', ssid: 'OFFICE', encryption: 'WPA2', location_error_m: 25 }),
+  AP({ bssid: 'AA:BB:CC:DD:EE:05', ssid: '', encryption: 'WPA2', latitude: 13.7550 }),
+]);
+
+test('access points are filed by severity, then by issue, with counts', () => {
+  const kml = buildKml(MIXED());
+  const names = folderNames(kml);
+  // OPEN and WEP are both CRITICAL in this rule set, as different issues.
+  assert.ok(names.includes('CRITICAL · 3'), names.join(' | '));
+  assert.ok(names.some(n => /^Unencrypted network · 2$/.test(n)), 'no issue folder for the two open networks');
+  assert.ok(names.includes('No finding · 2'), names.join(' | '));
+  // Worst level first.
+  assert.ok(names.indexOf('CRITICAL · 3') < names.indexOf('No finding · 2'));
+  const critical = folderXml(kml, 'CRITICAL');
+  assert.equal((critical.match(/<Placemark>/g) ?? []).length, 3);
+  assert.ok(!isHidden(critical), 'a severity folder is off at open');
+});
+
+test('no-finding access points, second positions and radius rings are off when the file opens', () => {
+  /*
+    Most of a survey raised nothing, and drawn at once they buried the marks
+    that matter. They are in the file, one click away, and the summary says so.
+  */
+  const report = MIXED();
+  report.rawData.accessPoints.push(AP({
+    bssid: 'AA:BB:CC:DD:EE:06', ssid: 'TWO-SIDES', geometry_ambiguous: 1, location_error_m: 60,
+    location_mirror_lat: 13.7571, location_mirror_lon: 100.5018, location_mirror_distance_m: 89,
+  }));
+  const kml = buildKml(report);
+  assert.ok(isHidden(folderXml(kml, 'No finding')), 'the no-finding folder is visible at open');
+  assert.ok(isHidden(folderXml(kml, 'Second possible positions')), 'the second positions are visible at open');
+  const rings = folderXml(kml, 'Position uncertainty (95%)');
+  assert.ok(isHidden(rings), 'the rings are visible at open');
+  // One ring per access point with a radius: OPEN-1, OFFICE, TWO-SIDES.
+  assert.equal((rings.match(/<Polygon>/g) ?? []).length, 3);
+  assert.match(kml, /off when the file opens/, 'the summary does not say what is off');
+});
+
+test('access points that could not be placed are grouped where they were heard, not drawn one by one', () => {
+  /*
+    In the survey that prompted this, 386 of 510 access points had no position:
+    each was drawn as its own mark where it was heard, a pile along the road
+    implying a radio at each. The app's maps group them (`groupUnresolved`);
+    the document does the same, one dashed ring per spot.
+  */
+  const unplaced = (bssid, ssid, over = {}) => AP({ bssid, ssid, location_resolved: false, ...over });
+  const kml = buildKml(wirelessReport([
+    AP({ bssid: 'AA:BB:CC:DD:EE:01', ssid: 'PLACED', location_resolved: true }),
+    unplaced('AA:BB:CC:DD:EE:02', 'CAFE', { encryption: 'OPEN' }),
+    unplaced('AA:BB:CC:DD:EE:03', 'HOME'),
+    unplaced('AA:BB:CC:DD:EE:04', 'FAR', { latitude: 13.7600 }),
+  ]));
+  const heard = folderXml(kml, 'Heard, not placed · 3');
+  assert.ok(!isHidden(heard), 'the groups are off at open');
+  assert.equal((heard.match(/<Placemark>/g) ?? []).length, 2, 'not one ring per spot');
+  assert.match(heard, /<name>2 heard here<\/name>\n<Snippet maxLines="1">Worst CRITICAL · 1 with a finding · position not derived<\/Snippet>/);
+  assert.match(heard, /<styleUrl>#g-CRITICAL<\/styleUrl>/);
+  assert.match(heard, /CRITICAL · 1<\/div>[^]*CAFE<div[^]*NO FINDING · 1<\/div>[^]*HOME<div/, 'the card does not list its members by level, worst first');
+  assert.match(kml, /<Icon><href>icons\/mark-group\.png<\/href><\/Icon>/);
+  // None of them is drawn as a mark of its own, in any folder.
+  for (const ssid of ['CAFE', 'HOME', 'FAR']) assert.doesNotMatch(kml, new RegExp(`<name>${ssid}</name>`));
+  assert.match(kml, /<name>PLACED<\/name>/);
+});
+
+test('names show under the pointer, not all at once', () => {
+  const kml = buildKml(MIXED());
+  const maps = [...kml.matchAll(/<StyleMap id="([^"]+)">/g)].map(m => m[1]);
+  assert.ok(maps.length > 0, 'no style maps');
+  for (const id of maps) {
+    assert.match(kml, new RegExp(`<Style id="${id}-n">.*<LabelStyle><scale>0</scale></LabelStyle>`), `${id}: label shown without the pointer`);
+    assert.match(kml, new RegExp(`<Style id="${id}-h">.*<LabelStyle><scale>1</scale></LabelStyle>`), `${id}: label not shown under the pointer`);
+  }
+  // Every access point placemark uses one of them.
+  const used = [...kml.matchAll(/<\/description>\n<styleUrl>#(m-[^<]+)<\/styleUrl>/g)].map(m => m[1]);
+  assert.equal(used.length, 5);
+  for (const id of used) assert.ok(maps.includes(id), id);
+});
+
+test('a mark takes the app\'s shape and colour for its worst finding', () => {
+  /*
+    Colour is severity and shape is the kind of finding, as on the app's maps
+    (`apMarks.ts`). The KMZ drew every access point as a circle and the second
+    candidate as a diamond, which on the app's maps means "possible rogue".
+  */
+  const kml = buildKml(MIXED());
+  const styleOf = ssid => kml.match(new RegExp(`<name>${ssid}</name>\\n<Snippet[^]*?<styleUrl>#([^<]+)</styleUrl>`))?.[1];
+  assert.equal(styleOf('OPEN-1'), 'm-CRITICAL-triangle');
+  assert.equal(styleOf('OLD-WEP'), 'm-CRITICAL-circle');
+  assert.equal(styleOf('OFFICE'), 'm-INFO-circle');
+  // #ef4444 (CRITICAL on screen) as aabbggrr.
+  assert.match(kml, /<Style id="m-CRITICAL-triangle-n"><IconStyle><color>ff4444ef<\/color>/);
+  assert.match(kml, /<Icon><href>icons\/mark-triangle\.png<\/href><\/Icon>/);
+});
+
+test('each access point carries a one-line summary and a card', () => {
+  const kml = buildKml(MIXED());
+  assert.match(kml, /<name>OPEN-1<\/name>\n<Snippet maxLines="1">CRITICAL · Unencrypted network · \+\/- 40 m<\/Snippet>/);
+  assert.match(kml, /<name>OFFICE<\/name>\n<Snippet maxLines="1">No finding · WPA2 · \+\/- 25 m<\/Snippet>/);
+  // Tables carry the card's font: in quirks mode they do not inherit it.
+  assert.doesNotMatch(kml, /<table cellspacing="0" cellpadding="2"(?! style="font-family)/);
+  // A hidden network is named by the end of its BSSID, not the whole of it.
+  assert.match(kml, /<name>\(hidden\) …DD:EE:05<\/name>/);
+  // The card replaces Google Earth's balloon, "Directions: To here" links and all.
+  assert.match(kml, /<BalloonStyle><text>\$\[description\]<\/text><\/BalloonStyle>/);
+  assert.match(kml, /<description><!\[CDATA\[<div [^\]]*NO FINDING RAISED/);
+});
+
+test('a card leads with what is wrong and what to do, then the facts, then the position', () => {
+  /*
+    The first card was a table of eight rows, then the findings with their fix
+    in grey, then the position three times over. Someone clicking a mark asks
+    what is wrong and what to do about it; the card answers in that order.
+  */
+  const kml = buildKml(wirelessReport([AP({
+    ssid: 'CAFE', encryption: 'OPEN', wps_enabled: 1, wps_scanned_at: '2026-12-08 10:00:00',
+    channel: 6, band: '2.4G', rssi: -61, location_error_m: 30,
+  })]));
+  const card = kml.match(/<name>CAFE<\/name>[^]*?<description><!\[CDATA\[([^]*?)\]\]><\/description>/)[1];
+  assert.match(card, /^<div [^>]*><table [^>]*background:#ef4444[^>]*><tr><td [^>]*>CRITICAL · Unencrypted network<\/td>/);
+  const at = s => card.indexOf(s);
+  assert.ok(at('CAFE') < at('WHAT TO DO') && at('WHAT TO DO') < at('ALSO FOUND') && at('ALSO FOUND') < at('POSITION'),
+    'not in the order: name, fix, other findings, position');
+  // The facts are chips, the security one in the colour of its finding.
+  assert.match(card, /background:#[0-9a-f]{6};color:#[0-9a-f]{6}">OPEN<\/span>/);
+  assert.match(card, />WPS on, unlocked<\/span>/);
+  assert.match(card, />ch 6 · 2\.4 GHz<\/span>/);
+  assert.match(card, />-61 dBm<\/span>/);
+  // The other finding is named by its issue, not repeated with the network's name.
+  assert.doesNotMatch(card.slice(at('ALSO FOUND')), /CAFE/);
+  // No row-per-fact table.
+  assert.doesNotMatch(card, />SSID<\/td>|>Vendor<\/td>/);
+});
+
+test('the document line counts placed and unplaced, as the folders do', () => {
+  // "45 critical" over a folder "CRITICAL · 9" read as a contradiction: the
+  // first counted access points that could not be placed, the second did not.
+  const kml = buildKml(wirelessReport([
+    AP({ bssid: 'AA:BB:CC:DD:EE:01', location_resolved: true }),
+    AP({ bssid: 'AA:BB:CC:DD:EE:02', location_resolved: false }),
+    AP({ bssid: 'AA:BB:CC:DD:EE:03', location_resolved: false }),
+  ]));
+  assert.match(kml, /<\/name>\n {2}<open>1<\/open>\n {2}<Snippet maxLines="1">3 access points · 1 placed · 2 heard, not placed<\/Snippet>/);
+});
+
+test('a value cannot end the card it is carried in', () => {
+  // The cards are CDATA. "]]>" in an SSID or vendor would end the section and
+  // put the rest of the value into the document as markup.
+  const kml = buildKml(wirelessReport([AP({ ssid: 'x]]><Folder>', vendor: ']]></description>' })]));
+  assert.equal(kml.split('<![CDATA[').length, kml.split(']]>').length, 'a CDATA section was closed early');
+  assert.doesNotMatch(kml, /<Folder>'/);
+});
+
+test('the route is drawn from the tracks, broken where the GPS dropped out', () => {
+  const tracks = [{ archiveId: 'WIFI-1', timed: true, gaps: 1, segments: [
+    [[100.5010, 13.7560], [100.5020, 13.7565]],
+    [[100.5040, 13.7570], [100.5050, 13.7575], [100.5060, 13.7580]],
+  ] }];
+  const kml = buildKml(MIXED(), tracks);
+  const route = folderXml(kml, 'Survey route');
+  assert.equal((route.match(/<LineString>/g) ?? []).length, 2, 'the dropout was drawn across');
+  assert.match(route, /Broken in 1 place where the GPS dropped out/);
+  assert.match(kml, /<Style id="route"><LineStyle><color>fff8bd38<\/color>/);
+  // Without tracks there is no route folder, and the summary says why.
+  const bare = buildKml(MIXED());
+  assert.ok(!folderNames(bare).includes('Survey route'));
+  assert.match(bare, /No route was recorded with this archive/);
+});
+
+test('the file opens looking straight down at everything it draws', () => {
+  const kml = buildKml(MIXED(), [{ archiveId: 'WIFI-1', timed: false, gaps: 0, segments: [[[100.50, 13.75], [100.51, 13.76]]] }]);
+  const look = kml.match(/<LookAt><longitude>([\d.]+)<\/longitude><latitude>([\d.]+)<\/latitude>.*<tilt>0<\/tilt><range>(\d+)<\/range>/);
+  assert.ok(look, 'no LookAt');
+  const [lon, lat, range] = look.slice(1).map(Number);
+  // The route reaches 100.51 / 13.76, so the centre and range cover it too.
+  assert.ok(lon > 100.501 && lon < 100.51 && lat > 13.75 && lat < 13.76, `${lon}, ${lat}`);
+  assert.ok(range > 1100 && range < 5000, `range ${range}`);
+  assert.match(kml, /Drawn whole: this archive has no fix times/);
 });
 
 // ── The GeoJSON document ────────────────────────────────────────────────────
@@ -271,8 +485,8 @@ test('first_seen and last_seen leave as UTC with a Z, not as a bare local-lookin
   assert.match(buildGeoJson(report).properties.exported_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
 
   const kml = buildKml(report);
-  assert.ok(kml.includes('First seen: 2026-12-08T10:00:00Z'), 'KML first_seen is not ISO UTC');
-  assert.match(kml, /exported \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\./);
+  assert.ok(kml.includes('Heard 10:00:00 – 10:05:30 UTC, 2026-12-08'), 'KML first_seen/last_seen are not UTC');
+  assert.match(kml, /exported \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ</);
 });
 
 test('a stamp that is not a time is kept as written, and an absent one stays absent', () => {
@@ -280,7 +494,7 @@ test('a stamp that is not a time is kept as written, and an absent one stays abs
   const props = buildGeoJson(report).features[0].properties;
   assert.equal(props.first_seen, 'garbled');
   assert.equal(props.last_seen, null);
-  assert.ok(buildKml(report).includes('Last seen: n/r'));
+  assert.ok(buildKml(report).includes('First heard garbled · last heard n/r'));
 });
 
 // ── Not scored is not clear ──────────────────────────────────────────────────
@@ -291,7 +505,7 @@ test('a stamp that is not a time is kept as written, and an absent one stays abs
 test('an AP nobody scored exports as NOT SCORED in every format', () => {
   const report = wirelessReport([AP()]);
   assert.match(buildCsv(report), /"NOT SCORED"/);
-  assert.match(buildKml(report), /Rogue-AP verdict: NOT SCORED/);
+  assert.match(buildKml(report), /Rogue check: not scored/);
   assert.equal(buildGeoJson(report).features[0].properties.rogue_verdict, 'NOT SCORED');
 });
 
@@ -312,8 +526,10 @@ const parked = () => AP({ location_resolved: false, geometry_ambiguous: 1, locat
 test('an unresolved AP is not called one of two candidates in the KML', () => {
   const kml = buildKml(wirelessReport([parked()]));
   assert.doesNotMatch(kml, /CANDIDATE A OF 2/);
-  assert.doesNotMatch(kml, /ONE OF TWO CANDIDATES/);
+  assert.doesNotMatch(kml, /ONE OF TWO/);
+  assert.doesNotMatch(kml, /possible positions/);
   assert.match(kml, /NO POSITION DERIVED/);
+  assert.match(kml, /position not derived<\/Snippet>/);
 });
 
 test('the GeoJSON says an unresolved position was not derived', () => {
