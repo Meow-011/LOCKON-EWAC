@@ -2974,6 +2974,15 @@ code legend, the absence of per-network prose and of any landscape page, and a
 size that follows the findings. One test checks that a 400-network survey with
 30 open networks is at most 12 pages, with 30 network rows.
 
+### The live map without a scale bar
+
+MapLibre's scale bar sat in the live map's bottom-left corner as a light box,
+in the same row as KEY, CRITERIA and the ring and filter toggles, and the owner
+found it crowded them. It is gone from the live map (`MapView.tsx`). Distances
+there are stated in metres by the uncertainty rings and the target drawer. The
+archive map (`ReportMap.tsx`) keeps its scale bar, because it is captured into
+the PDF figure and a reader of the page has nothing else to measure by.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
