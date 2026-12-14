@@ -16,10 +16,10 @@
  * `ReportsPage.tsx`, the entry name the exporter passes to `kmz()`, and the file
  * on disk that Vite emits. Nothing makes them agree; a rename touches one.
  *
- * The mirror-candidate pin matters more than decoration. Its placemark means
- * "this position is one of two that fit the measurements equally well", and the
- * whole reason it is a different shape is that a reader must not mistake it for
- * a fix. The description says so in words as well, which is what keeps this from
+ * The marks matter more than decoration. Shape says what kind of finding a
+ * mark is, as on the app's maps, and a hollow mark means "this position is one
+ * of two that fit the measurements equally well": a reader must not mistake it
+ * for a fix. The card says so in words as well, which is what keeps this from
  * being a correctness bug — but the shape is the part read at a glance.
  */
 import { readFileSync, existsSync } from 'node:fs';
@@ -41,11 +41,21 @@ const SOURCES = [
 const ASSET_DIR = 'src/assets/kml';
 const problems = [];
 
-const source = SOURCES.map(f => readFileSync(f, 'utf8')).join(String.fromCharCode(10));
+const [kmlSource, exporterSource] = SOURCES.map(f => readFileSync(f, 'utf8'));
+const source = kmlSource + String.fromCharCode(10) + exporterSource;
 
 // ── 1. What the document asks for ──────────────────────────────────────────
-const hrefs = [...source.matchAll(/<Icon><href>([^<]+)<\/href><\/Icon>/g)].map(m => m[1]);
-if (hrefs.length === 0) problems.push(`${SOURCES.join(' + ')} declare no <Icon><href>, so the styles lost their pins`);
+// The styles are generated, so their `<href>` is `${...}`; what they can name is
+// the `KML_ICONS` table in kml.ts, written as string literals for this check.
+// Any literal `<href>` written out in either file counts too.
+const hrefs = [...new Set([
+  ...[...kmlSource.matchAll(/'(icons\/[^']+\.png)'/g)].map(m => m[1]),
+  ...[...source.matchAll(/<Icon><href>([^<$]+)<\/href><\/Icon>/g)].map(m => m[1]),
+])];
+if (hrefs.length === 0) problems.push(`${SOURCES[0]} names no icon, so the styles lost their pins`);
+if (!/<Icon><href>\$\{/.test(kmlSource) && !/<Icon><href>[^<$]+<\/href>/.test(kmlSource)) {
+  problems.push(`${SOURCES[0]} writes no <Icon><href>, so no style draws an icon`);
+}
 
 for (const href of hrefs) {
   if (/^[a-z]+:/i.test(href)) {
@@ -60,7 +70,7 @@ for (const href of hrefs) {
 // ── 2. What the exporter puts in the archive ───────────────────────────────
 // The literal object list handed to `kmz()`, which is the only place the entry
 // names are written.
-const entries = [...source.matchAll(/path:\s*'(icons\/[^']+)'/g)].map(m => m[1]);
+const entries = [...exporterSource.matchAll(/path:\s*'(icons\/[^']+)'/g)].map(m => m[1]);
 
 for (const href of hrefs) {
   if (!entries.includes(href)) {

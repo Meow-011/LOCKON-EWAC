@@ -13,8 +13,15 @@ import { buildKml } from '../../lib/report/exports/kml';
 import { buildGeoJson } from '../../lib/report/exports/geojson';
 import { assembleReportData } from '../../lib/report/assemble';
 import { kmz, assetBytes } from '../../lib/report/kmz';
-import kmlCircleIcon from '../../assets/kml/placemark-circle.png';
-import kmlDiamondIcon from '../../assets/kml/mirror-diamond.png';
+import kmlCircle from '../../assets/kml/mark-circle.png';
+import kmlCircleHollow from '../../assets/kml/mark-circle-hollow.png';
+import kmlTriangle from '../../assets/kml/mark-triangle.png';
+import kmlTriangleHollow from '../../assets/kml/mark-triangle-hollow.png';
+import kmlSquare from '../../assets/kml/mark-square.png';
+import kmlSquareHollow from '../../assets/kml/mark-square-hollow.png';
+import kmlDiamond from '../../assets/kml/mark-diamond.png';
+import kmlDiamondHollow from '../../assets/kml/mark-diamond-hollow.png';
+import kmlGroup from '../../assets/kml/mark-group.png';
 import { createLayout } from '../../lib/report/layout';
 import { installThaiText } from '../../lib/report/thaiFont';
 import { renderCoverPage } from '../../lib/report/sections/coverPage';
@@ -134,15 +141,20 @@ export function useArchiveExports({ showNotification, baselineId, baselineDelta 
     const fileName = `${exportBaseName(report)}.kmz`;
 
     try {
-      // Lives in `src/lib/report/exports/kml.ts`.
-      const kml = buildKml(report);
+      // Lives in `src/lib/report/exports/kml.ts`. The route is the one the PDF
+      // figure draws: the mission's timed track broken at GPS dropouts, or the
+      // archived path when those rows are gone.
+      const tracks = await surveyTracksFor([report]).catch(() => []);
+      const kml = buildKml(report, tracks);
       if (kml === null) {
         showNotification('NO POSITIONED ACCESS POINTS: nothing in this archive carries an estimated coordinate, so no KML was written.', 'error');
         return;
       }
 
       /*
-        Written as KMZ, with the two icons inside it.
+        Written as KMZ, with the mark icons inside it: the four shapes of
+        `apMarks.ts`, filled and hollow, named as `KML_ICONS` names them, and
+        the dashed ring for access points heard but not placed.
 
         `assetBytes` handles both forms the bundler can produce. Vite inlines a
         small asset as a `data:` URI and emits a larger one as a file, and
@@ -156,8 +168,15 @@ export function useArchiveExports({ showNotification, baselineId, baselineDelta 
       */
       const icons = await Promise.all(
         [
-          { path: 'icons/placemark-circle.png', url: kmlCircleIcon },
-          { path: 'icons/mirror-diamond.png', url: kmlDiamondIcon },
+          { path: 'icons/mark-circle.png', url: kmlCircle },
+          { path: 'icons/mark-circle-hollow.png', url: kmlCircleHollow },
+          { path: 'icons/mark-triangle.png', url: kmlTriangle },
+          { path: 'icons/mark-triangle-hollow.png', url: kmlTriangleHollow },
+          { path: 'icons/mark-square.png', url: kmlSquare },
+          { path: 'icons/mark-square-hollow.png', url: kmlSquareHollow },
+          { path: 'icons/mark-diamond.png', url: kmlDiamond },
+          { path: 'icons/mark-diamond-hollow.png', url: kmlDiamondHollow },
+          { path: 'icons/mark-group.png', url: kmlGroup },
         ].map(async ({ path, url }) => {
           try {
             return { path, data: await assetBytes(url) };

@@ -2974,6 +2974,63 @@ code legend, the absence of per-network prose and of any landscape page, and a
 size that follows the findings. One test checks that a 400-network survey with
 30 open networks is at most 12 pages, with 30 network rows.
 
+### A KMZ that can be read in Google Earth
+
+**What was wrong.** The owner opened a KMZ of a 510-AP survey in Google Earth
+Pro and could not read it. Measured from that file:
+
+- 658 placemarks in one flat list, with no folders;
+- every name drawn on the map at once;
+- 318 access points with no finding mixed in with the rest;
+- each of 74 ambiguous positions drawn as a pin named `[CANDIDATE A OF 2]`, a
+  diamond named `[CANDIDATE B OF 2 - MIRROR]` and a line;
+- 131 hidden networks named by their whole BSSID;
+- a 19-line plain-text description under every pin;
+- no route, key or summary.
+
+The biggest cause was not in the list at all. 386 of the 510 access points could
+not be placed, and each was drawn as its own mark where it was heard: a pile
+along the road, each mark implying a radio there. The app's maps have grouped
+those for some time (`groupUnresolved`). The KMZ never did. Its marks also used
+their own symbols: every access point a circle, the second candidate a diamond,
+which on the app's maps means "possible rogue".
+
+**What was done.** `src/lib/report/exports/kml.ts` was rewritten to organise the
+document the way the report is:
+
+| Folder | What is in it | At open |
+|---|---|---|
+| Survey route | the track from `surveyTracksFor`, broken where the GPS dropped out | on |
+| CRITICAL / HIGH / MEDIUM / LOW | placed access points, then one folder per issue, with counts | on |
+| No finding | placed access points that raised nothing | off |
+| Heard, not placed | one dashed ring per spot, by the same grouping as the app; its card lists the members | on |
+| Second possible positions | the hollow mark and its line, as one placemark per pair | off |
+| Position uncertainty (95%) | one ring per placed access point, by severity | off |
+
+Marks take the app's vocabulary (`apMarks.ts`): colour is the worst finding's
+severity and shape is its kind. Hollow is the second candidate. Labels are
+hidden until the pointer is on a mark. Each mark has a one-line summary in the
+Places panel and an HTML card instead of Google Earth's default balloon. The
+document opens with a summary and key and is framed straight down over
+everything it draws.
+
+`scripts/make-kml-icons.py` draws the nine icons: four shapes filled and hollow,
+and the dashed ring. `check:kmz` now reads the `KML_ICONS` table.
+
+On the survey that prompted it, the file opens with 135 placemarks visible
+instead of 658, and none of its names drawn. The KMZ is 84 KB, up from 42 KB.
+
+**What did not change.** Every value is escaped. The cards are CDATA, and each
+value is HTML-escaped first, so "]]>" in an SSID cannot end the section; a test
+holds that. An ambiguous position still carries both candidates. Nothing
+unplaced is drawn as a position.
+
+**What has not been checked.** The document was built from the real archive and
+parsed as XML, the cards were rendered in Chrome, and the default view was
+drawn from the file by a script. It has not been opened in Google Earth Pro or
+Google Earth Web by this change's author, and Google Earth's balloon renderer
+is not Chrome's.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
