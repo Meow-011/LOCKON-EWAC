@@ -3025,6 +3025,32 @@ value is HTML-escaped first, so "]]>" in an SSID cannot end the section; a test
 holds that. An ambiguous position still carries both candidates. Nothing
 unplaced is drawn as a position.
 
+**The card, second pass.** The owner opened it in Google Earth Pro. The map
+and folders were readable, but the card was not. It was a table of eight rows,
+then the findings with their fix in grey, then the position written three times
+over. The card now answers in the order someone clicking a mark asks:
+
+1. The band names the finding and its confidence.
+2. The network's facts are one row of chips. Security is coloured by the worst
+   finding about it, and a rogue verdict that is not clear gets a red chip.
+3. The fix is the only boxed thing on the card. Any other finding follows it
+   under "Also found", named by its issue.
+4. The position takes three lines: a status pill and the radius, one sentence
+   if it needs one, and the figures in small type.
+
+The heard-here card lists its members under one heading per level. The radius
+rings have a card of their own, so they no longer fall back to Google Earth's
+balloon.
+
+The document line under the title used to count findings: "45 critical" above
+a folder "CRITICAL · 9". The 45 included access points that were never placed,
+so the two read as a contradiction. The line now counts placed and unplaced
+access points.
+
+The font is Segoe UI or Tahoma instead of Arial, because Google Earth's renderer
+spaced small Arial badly ("w as"). That is the reason for the change; it has
+not been checked that the change fixes the spacing.
+
 **What has not been checked.** The document was built from the real archive and
 parsed as XML, the cards were rendered in Chrome, and the default view was
 drawn from the file by a script. It has not been opened in Google Earth Pro or

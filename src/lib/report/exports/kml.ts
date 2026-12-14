@@ -35,7 +35,7 @@
  */
 import { PROVENANCE_LABEL, provenanceOf, xmlEscape } from '../archive';
 import { escapeHtml } from '../../html';
-import { apMirror, formatCoord, formatErrorRadius, formatMetres, isMirrorAmbiguous, isUnresolved, locationMethodLabel, positionCaveats, formatLocationConfidence } from '../../position';
+import { apMirror, formatCoord, formatErrorRadius, formatMetres, isMirrorAmbiguous, isUnresolved, locationMethodLabel, locationNotesOf, formatLocationConfidence } from '../../position';
 import { wpsLabel } from '../../apRisk';
 import { SEVERITY_ORDER, type Finding, type Severity } from '../../riskEngine';
 import { AP_SHAPES, findingShape, markHex, markOfFindings, type ApShape } from '../../apMarks';
@@ -132,6 +132,8 @@ interface Item {
   level: Severity;
   shape: ApShape;
   issue: string;
+  /** The finding the mark stands for; null when none was raised. */
+  headline: Finding | null;
   colour: string;
   lat: number;
   lon: number;
@@ -152,6 +154,7 @@ function itemOf(row: ApExportRow): Item {
     level: mark.severity,
     shape: mark.shape,
     issue: headline ? issueOf(headline.title) : 'No finding',
+    headline,
     colour: markHex(mark.severity),
     lat: fix!.lat,
     lon: fix!.lon,
@@ -180,100 +183,201 @@ function snippetOf(it: Item): string {
 // The description of a placemark is HTML, shown in the balloon a click opens.
 // Every value is escaped for HTML first, so a value cannot close the CDATA
 // section the card is carried in: "]]>" in an SSID is written "]]&gt;".
+//
+// A card is read in the order someone clicking a mark asks: what is wrong, what
+// to do about it, where it is and how sure that is. So the band names the
+// finding, the network's facts are one row of chips instead of a table, the fix
+// is the one boxed thing on the card, and position and provenance come last in
+// small type. The first version was a table of eight rows, then the findings with
+// their fix in grey, then the position in a paragraph, a table and a second
+// paragraph saying the same; the owner found it hard to read.
+//
+// Google Earth renders a balloon without a doctype, in quirks mode: a table does
+// not inherit the font of what it sits in, so every table states it.
 
-const FONT = 'font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#111827';
+const FONT = 'font-family:Segoe UI,Tahoma,Arial,sans-serif;font-size:13px;line-height:1.4;color:#0f172a';
 const MUTED = 'color:#64748b';
-const SECTION = 'margin:10px 0 3px;font-weight:bold;font-size:11px;letter-spacing:0.5px;color:#334155;border-bottom:1px solid #e2e8f0';
+const SMALL = `font-size:11px;${MUTED}`;
+const LABEL = 'font-size:11px;font-weight:bold;letter-spacing:0.4px;color:#475569';
+const MONO = 'font-family:Consolas,Menlo,monospace;font-size:12px';
+const GOOD = '#16a34a';
 
-function rows(pairs: [string, string][]): string {
-  // The font is set on the table itself: a page with no doctype is in quirks
-  // mode, where a table does not inherit the font size of what it sits in, and
-  // the cells came out at 16px beside 12px text.
-  return `<table cellspacing="0" cellpadding="2" style="${FONT};width:100%">`
-    + pairs.map(([k, v]) => `<tr><td style="${MUTED};width:38%;vertical-align:top">${escapeHtml(k)}</td><td>${escapeHtml(v)}</td></tr>`).join('')
-    + '</table>';
+/** A colour mixed toward white: `amount` 1 is the colour, 0 is white. */
+function tint(hex: string, amount: number): string {
+  const h = hex.replace('#', '');
+  return '#' + [0, 2, 4].map(i => {
+    const c = parseInt(h.slice(i, i + 2), 16);
+    return Math.round(255 - (255 - c) * amount).toString(16).padStart(2, '0');
+  }).join('');
 }
 
-function band(level: Severity, colour: string, text: string): string {
-  return `<div style="background:${colour};color:${inkOn(level)};padding:6px 8px;font-weight:bold">${escapeHtml(text)}</div>`;
+/** A colour darkened, for text on its own tint. */
+function shade(hex: string, amount = 0.6): string {
+  const h = hex.replace('#', '');
+  return '#' + [0, 2, 4].map(i => Math.round(parseInt(h.slice(i, i + 2), 16) * amount).toString(16).padStart(2, '0')).join('');
 }
 
-function positionStatus(it: Item): string {
+/** A short fact in a rounded tag; coloured when it is good or bad, grey when it is neither. */
+function chip(text: string, hex: string | null = null): string {
+  const look = hex ? `background:${tint(hex, 0.16)};color:${shade(hex)}` : 'background:#f1f5f9;color:#334155';
+  return `<span style="display:inline-block;padding:1px 8px;margin:0 4px 4px 0;border-radius:10px;font-size:12px;${look}">${escapeHtml(text)}</span>`;
+}
+
+/** The coloured band at the top of a card: what it is about on the left, a qualifier on the right. */
+function band(level: Severity, colour: string, text: string, right = ''): string {
+  return `<table cellspacing="0" cellpadding="0" style="${FONT};width:100%;background:${colour};color:${inkOn(level)}"><tr>`
+    + `<td style="padding:7px 10px;font-size:12px;font-weight:bold;letter-spacing:0.3px">${escapeHtml(text)}</td>`
+    + (right ? `<td style="padding:7px 10px;font-size:11px;text-align:right;white-space:nowrap">${escapeHtml(right)}</td>` : '')
+    + '</tr></table>';
+}
+
+function heading(name: string, sub: string): string {
+  return `<div style="font-size:18px;font-weight:bold;margin-top:10px;word-wrap:break-word">${escapeHtml(name)}</div>`
+    + `<div style="${MONO};${MUTED}">${escapeHtml(sub)}</div>`;
+}
+
+/** "2.4G" as "2.4 GHz"; anything else as written. */
+function bandLabel(value: unknown): string {
+  const s = String(value ?? '').trim();
+  const m = /^(\d+(?:\.\d+)?)\s*G(?:Hz)?$/i.exec(s);
+  return m ? `${m[1]} GHz` : s;
+}
+
+/**
+ * The network's facts as chips. Security is coloured by the worst finding about
+ * it, or green when it raised none; WPS is coloured when it is on and unlocked.
+ * A rogue verdict that is not clear is a red chip here, not a footnote.
+ */
+function chipsOf(it: Item): string {
+  const { ap, findings, verdict } = it.row;
+  const out: string[] = [];
+  const enc = String(ap.encryption ?? '').trim();
+  const encFinding = [...findings].filter(f => f.category === 'encryption')
+    .sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity])[0];
+  out.push(chip(enc || 'security unknown', encFinding ? markHex(encFinding.severity) : enc ? GOOD : null));
+  const wps = wpsLabel(ap);
+  if (wps === 'ENABLED (unlocked)') {
+    const f = findings.find(x => x.category === 'wps');
+    out.push(chip('WPS on, unlocked', markHex(f?.severity ?? 'MEDIUM')));
+  } else if (wps === 'ENABLED (rate-limited)') out.push(chip('WPS on, rate-limited'));
+  else if (wps === 'not measured') out.push(chip('WPS not measured'));
+  const channel = ap.channel ?? null;
+  if (channel !== null || ap.band) out.push(chip([channel !== null ? `ch ${channel}` : '', bandLabel(ap.band)].filter(Boolean).join(' · ')));
+  if (ap.rssi !== null && ap.rssi !== undefined) out.push(chip(`${ap.rssi} dBm`));
+  if (verdict !== 'CLEAR' && verdict !== 'NOT SCORED') out.push(chip(`Rogue: ${verdict}`, markHex('CRITICAL')));
+  return `<div style="margin:8px 0 2px">${out.join('')}</div>`;
+}
+
+/** The fix for the finding the mark stands for, boxed in its colour, then any other findings. */
+function actionOf(it: Item): string {
+  const { findings } = it.row;
+  if (!it.headline) {
+    return `<div style="margin:6px 0">No finding above the reporting threshold. <span style="${MUTED}">That is not a clearance.</span></div>`;
+  }
+  const fix = it.headline.remediation
+    ? `<div style="margin:8px 0;padding:8px 10px;background:${tint(it.colour, 0.1)};border-left:4px solid ${it.colour}">`
+      + `<div style="${LABEL};color:${shade(it.colour, 0.55)}">WHAT TO DO</div>${escapeHtml(it.headline.remediation)}</div>`
+    : '';
+  const others = [...findings].filter(f => f !== it.headline)
+    .sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity] || b.risk_score - a.risk_score);
+  const also = others.length
+    ? `<div style="${LABEL};margin-top:10px">ALSO FOUND</div>`
+      + others.map(f => `<div style="margin-top:3px"><b style="color:${markHex(f.severity)}">${escapeHtml(f.severity)}</b> ${escapeHtml(issueOf(f.title))}`
+        + ` <span style="${SMALL}">${escapeHtml(f.confidence)}</span>`
+        + (f.remediation ? `<div style="${SMALL}">${escapeHtml(f.remediation)}</div>` : '') + '</div>').join('')
+    : '';
+  return fix + also;
+}
+
+/** "Heard 18:22:17 – 18:22:25 UTC, 2026-12-12", or the stamps as written when they are not times. */
+function heardOf(ap: any): string {
+  const first = exportTime(ap.first_seen);
+  const last = exportTime(ap.last_seen);
+  const iso = /^(\d{4}-\d\d-\d\d)T(\d\d:\d\d:\d\d)Z$/;
+  const a = first ? iso.exec(first) : null;
+  const b = last ? iso.exec(last) : null;
+  if (!first && !last) return '';
+  if (a && b && a[1] === b[1]) return `Heard ${a[2]} – ${b[2]} UTC, ${a[1]}`;
+  return `First heard ${first ?? 'n/r'} · last heard ${last ?? 'n/r'}`;
+}
+
+function pill(text: string, hex: string): string {
+  return `<span style="display:inline-block;padding:0 7px;border-radius:10px;font-size:11px;font-weight:bold;letter-spacing:0;background:${tint(hex, 0.18)};color:${shade(hex, 0.55)}">${escapeHtml(text)}</span>`;
+}
+
+const AMBER = '#d97706';
+
+/** Position in three lines: a status and the radius, one sentence if it needs one, then the figures. */
+function positionOf(it: Item): string {
+  const { ap } = it.row;
+  const radius = it.radius !== null ? formatErrorRadius(it.radius) : '';
+  let status = '';
+  let say = '';
   if (it.unresolved) {
-    return 'NO POSITION DERIVED: the receiver did not move far enough past this access point to place it. '
-      + 'This mark is where the sightings were taken, not where the radio is.';
+    status = pill('NO POSITION DERIVED', '#64748b');
+    say = 'The receiver did not move far enough past it to place it. This mark is where it was heard from, not where it is.';
+  } else if (it.ambiguous) {
+    status = pill('1 of 2 possible', AMBER);
+    say = it.mirror
+      ? `The route here was a straight line, so the radio may be on the other side of it: ${formatCoord(it.mirror.lat, it.mirror.lon)}`
+        + `${it.mirror.distanceM !== null ? `, about ${formatMetres(it.mirror.distanceM)} away` : ''}, the hollow mark in "Second possible positions". `
+        + 'Neither is the better one; one more pass with a turn settles it.'
+      : 'The route here was a straight line, so the radio may be on the other side of it, and that position was not recorded. '
+        + 'One more pass with a turn settles it.';
   }
-  if (it.ambiguous) {
-    return it.mirror
-      ? `ONE OF TWO POSSIBLE POSITIONS. The other is ${formatCoord(it.mirror.lat, it.mirror.lon)}, about ${formatMetres(it.mirror.distanceM)} away, `
-        + 'drawn hollow in the folder "Second possible positions". The route past it was effectively straight, '
-        + 'so which side the radio is on cannot be told. Neither is the better one; a re-drive with one turn settles it.'
-      : 'ONE OF TWO POSSIBLE POSITIONS. The route past it was effectively straight, so which side the radio is on '
-        + 'cannot be told, and the other position was not recorded. Do not read this mark as a fix.';
-  }
-  return 'The route geometry was enough to tell which side of the route this access point is on.';
+  const spread = finiteNumber(ap.location_mode_error_m);
+  const figures = [
+    formatCoord(it.lat, it.lon),
+    ...(ap.location_method ? [locationMethodLabel(ap.location_method)] : []),
+    ...(spread !== null ? [`spread ${formatMetres(spread)}`] : []),
+    ...(finiteNumber(ap.location_confidence) !== null ? [`confidence ${formatLocationConfidence(ap.location_confidence)} (from the radius)`] : []),
+  ];
+  // The estimator's own notes, less the one about the mirror: the sentence above says it.
+  const notes = locationNotesOf(ap).filter(n => !(it.ambiguous && /mirror/i.test(n)));
+  return `<div style="${LABEL};margin-top:10px">POSITION &nbsp;${status}${radius ? ` &nbsp;<span style="font-weight:normal;color:#0f172a">${escapeHtml(radius)}</span>` : ''}</div>`
+    + (say ? `<div style="margin-top:2px">${escapeHtml(say)}</div>` : '')
+    + `<div style="${SMALL};margin-top:3px">${figures.map(escapeHtml).join(' &nbsp;·&nbsp; ')}</div>`
+    + (notes.length ? `<div style="${SMALL};margin-top:3px">${notes.map(escapeHtml).join('<br>')}</div>` : '');
+}
+
+function footer(lines: string[]): string {
+  return `<div style="${SMALL};margin-top:10px;padding-top:6px;border-top:1px solid #e2e8f0">${lines.map(escapeHtml).join('<br>')}</div>`;
 }
 
 function cardOf(it: Item, source: string): string {
-  const { ap, findings, verdict } = it.row;
-  const sorted = [...findings].sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity] || b.risk_score - a.risk_score);
-  const findingList = sorted.length
-    ? '<ul style="margin:2px 0 0 16px;padding:0">' + sorted.map(f =>
-      `<li style="margin-bottom:4px"><b style="color:${markHex(f.severity)}">${escapeHtml(f.severity)}</b> ${escapeHtml(f.title)}`
-      + ` <span style="${MUTED}">(${escapeHtml(f.confidence)})</span>`
-      + (f.remediation ? `<br><span style="${MUTED}">Fix: ${escapeHtml(f.remediation)}</span>` : '')
-      + '</li>').join('') + '</ul>'
-    : `<div>None above the reporting threshold. <span style="${MUTED}">That is not a clearance.</span></div>`;
-  const spread = finiteNumber(ap.location_mode_error_m);
-  const caveats = positionCaveats(ap);
+  const { ap, verdict } = it.row;
+  const rogue = verdict === 'CLEAR' ? 'Rogue check: clear' : verdict === 'NOT SCORED' ? 'Rogue check: not scored' : `Rogue check: ${verdict}`;
   return [
     `<div style="${FONT};width:380px">`,
-    band(it.level, it.colour, it.level === 'INFO' ? 'NO FINDING RAISED' : `${it.level} · ${it.issue}`),
-    `<div style="font-size:15px;font-weight:bold;margin:8px 0 4px">${escapeHtml(it.name)}</div>`,
-    rows([
-      ['SSID', ap.ssid || '(hidden or blank)'],
-      ['BSSID', ap.bssid || 'unknown'],
-      ['Vendor', ap.vendor || 'Unknown'],
-      ['Security', ap.encryption || 'Unknown'],
-      ['Channel', `${ap.channel ?? 'n/r'}${ap.band ? ` (${ap.band})` : ''}`],
-      ['Strongest signal', ap.rssi === null || ap.rssi === undefined ? 'n/r' : `${ap.rssi} dBm`],
-      ['WPS', wpsLabel(ap)],
-      ['Rogue-AP verdict', verdict],
+    it.headline
+      ? band(it.level, it.colour, `${it.level} · ${it.issue}`, it.headline.confidence)
+      : band(it.level, it.colour, 'NO FINDING RAISED'),
+    heading(it.name, [ap.bssid || 'BSSID unknown', ap.vendor || 'vendor unknown'].join(' · ')),
+    chipsOf(it),
+    actionOf(it),
+    positionOf(it),
+    footer([
+      [heardOf(ap), rogue].filter(Boolean).join(' · '),
+      `Estimate from signal strength, not a surveyed location · ${source}`,
     ]),
-    `<div style="${SECTION}">FINDINGS</div>`,
-    findingList,
-    `<div style="${SECTION}">POSITION</div>`,
-    `<div style="margin-bottom:3px">${escapeHtml(positionStatus(it))}</div>`,
-    rows([
-      ['Estimate', formatCoord(it.lat, it.lon)],
-      ['Uncertainty', `${formatErrorRadius(it.radius)} (95% radius)`],
-      ...(spread !== null ? [['Spread at this position', formatMetres(spread)] as [string, string]] : []),
-      ['Method', locationMethodLabel(ap.location_method)],
-      ['Confidence figure', `${formatLocationConfidence(ap.location_confidence)} (from the radius; not a probability)`],
-    ]),
-    caveats.length ? `<div style="${MUTED};font-size:11px;margin-top:4px">${caveats.map(escapeHtml).join('<br>')}</div>` : '',
-    `<div style="${MUTED};font-size:10px;margin-top:8px">An estimate from signal strength along the survey route, not a surveyed location.<br>`
-      + `First seen: ${escapeHtml(exportTime(ap.first_seen) ?? 'n/r')} · Last seen: ${escapeHtml(exportTime(ap.last_seen) ?? 'n/r')}<br>`
-      + `Data source: ${escapeHtml(source)}</div>`,
     '</div>',
   ].join('');
 }
 
 function mirrorCardOf(it: Item): string {
   const m = it.mirror!;
+  const { ap } = it.row;
   return [
-    `<div style="${FONT};width:340px">`,
+    `<div style="${FONT};width:360px">`,
     band(it.level, it.colour, 'SECOND POSSIBLE POSITION'),
-    `<div style="font-size:15px;font-weight:bold;margin:8px 0 4px">${escapeHtml(it.name)}</div>`,
-    `<div>The same access point (${escapeHtml(it.row.ap.bssid || 'unknown BSSID')}). This point and ${escapeHtml(formatCoord(it.lat, it.lon))} `
-      + `fit the measurements equally well; they are about ${escapeHtml(formatMetres(m.distanceM))} apart.</div>`,
-    `<div style="margin-top:4px">The route past it was effectively a straight line, which makes the signal model symmetric about it. `
-      + 'This candidate is not less likely than the other. A re-drive with at least one turn removes the ambiguity.</div>',
-    rows([
-      ['Position', formatCoord(m.lat, m.lon)],
-      ['Uncertainty of the pair', formatErrorRadius(it.radius)],
-      ['Method', locationMethodLabel(it.row.ap.location_method)],
-    ]),
+    heading(it.name, ap.bssid || 'BSSID unknown'),
+    `<div style="${LABEL};margin-top:10px">POSITION &nbsp;${pill('2 of 2 possible', AMBER)}`
+      + `${it.radius !== null ? ` &nbsp;<span style="font-weight:normal;color:#0f172a">${escapeHtml(formatErrorRadius(it.radius))}</span>` : ''}</div>`,
+    `<div style="margin-top:2px">${escapeHtml(`The same access point as the filled mark at ${formatCoord(it.lat, it.lon)}`
+      + `${m.distanceM !== null ? `, about ${formatMetres(m.distanceM)} away` : ''}. `
+      + 'The route here was a straight line, so both fit the measurements equally well; this one is not less likely. '
+      + 'One more pass with a turn settles it.')}</div>`,
+    `<div style="${SMALL};margin-top:3px">${escapeHtml(formatCoord(m.lat, m.lon))} &nbsp;·&nbsp; ${escapeHtml(locationMethodLabel(ap.location_method))}</div>`,
     '</div>',
   ].join('');
 }
@@ -341,7 +445,8 @@ function markStyle(level: Severity, shape: ApShape, hollow: boolean): string {
 
 function ringStyle(level: Severity): string {
   return `  <Style id="ring-${level}"><LineStyle><color>${kmlColour(markHex(level), 0xdd)}</color><width>1.5</width></LineStyle>`
-    + `<PolyStyle><color>${kmlColour(markHex(level), 0x26)}</color></PolyStyle></Style>`;
+    + `<PolyStyle><color>${kmlColour(markHex(level), 0x26)}</color></PolyStyle>`
+    + '<BalloonStyle><text>$[description]</text></BalloonStyle></Style>';
 }
 
 // ── Document ─────────────────────────────────────────────────────────────────
@@ -400,7 +505,8 @@ function ringPlacemarkOf(it: Item): string {
     '<Placemark>',
     `<name>${xmlEscape(it.name)}</name>`,
     '<Snippet maxLines="0"></Snippet>',
-    `<description>${xmlEscape(`${formatErrorRadius(it.radius)}: the radius containing roughly 95% of the position estimate.`)}</description>`,
+    `<description><![CDATA[<div style="${FONT};width:300px"><b>${escapeHtml(it.name)}</b> &nbsp;${escapeHtml(formatErrorRadius(it.radius))}`
+      + `<div style="${SMALL}">The radius containing roughly 95% of the position estimate.</div></div>]]></description>`,
     `<styleUrl>#ring-${it.level}</styleUrl>`,
     `<Polygon><tessellate>1</tessellate><altitudeMode>clampToGround</altitudeMode><outerBoundaryIs><LinearRing><coordinates>${ring(it.lat, it.lon, it.radius!)}</coordinates></LinearRing></outerBoundaryIs></Polygon>`,
     '</Placemark>',
@@ -456,21 +562,27 @@ function groupStyle(level: Severity): string {
 }
 
 function groupCardOf(g: UnresolvedGroup, members: Item[]): string {
-  const sorted = [...members].sort((a, b) => SEVERITY_ORDER[b.level] - SEVERITY_ORDER[a.level] || a.name.localeCompare(b.name));
   const flagged = members.filter(m => m.level !== 'INFO').length;
+  // Members by level, worst first, each level under its own coloured heading.
+  const sections = LEVELS.map(level => ({ level, list: members.filter(m => m.level === level).sort((a, b) => a.name.localeCompare(b.name)) }))
+    .filter(s => s.list.length > 0)
+    .map(({ level, list }) => [
+      `<div style="${LABEL};margin-top:10px;color:${level === 'INFO' ? '#475569' : shade(markHex(level), 0.8)}">`
+        + `<span style="display:inline-block;width:8px;height:8px;border-radius:4px;background:${markHex(level)}"></span> `
+        + `${escapeHtml(LEVEL_LABEL[level].toUpperCase())} · ${list.length}</div>`,
+      `<table cellspacing="0" cellpadding="0" style="${FONT};width:100%">`,
+      ...list.map(m => `<tr><td style="padding:2px 0;vertical-align:top">${escapeHtml(m.name)}`
+        + `<div style="${SMALL}">${escapeHtml(m.level === 'INFO' ? (m.row.ap.encryption || 'security unknown') : m.issue)}</div></td>`
+        + `<td style="padding:2px 0 2px 8px;vertical-align:top;text-align:right;${MONO};font-size:11px;${MUTED}">${escapeHtml(m.row.ap.bssid || '')}</td></tr>`),
+      '</table>',
+    ].join(''));
   return [
-    `<div style="${FONT};width:420px">`,
-    band(g.worst, markHex(g.worst), `${plural(g.n, 'ACCESS POINT')} HEARD HERE, NONE PLACED`),
-    `<div style="margin:8px 0 4px">NO POSITION DERIVED for any of these: the receiver did not move far enough past them `
-      + 'for a position to be estimated. This ring marks where they were heard from, not where any of them is. '
-      + 'Drive or walk past them to place them.</div>',
-    `<div style="${MUTED}">${flagged} with a finding; worst: ${escapeHtml(g.worst === 'INFO' ? 'none' : g.worst)}.</div>`,
-    `<table cellspacing="0" cellpadding="2" style="${FONT};width:100%;margin-top:6px">`,
-    `<tr style="${MUTED}"><td>Network</td><td>Finding</td><td>BSSID</td></tr>`,
-    ...sorted.map(m => `<tr><td>${escapeHtml(m.name)}</td>`
-      + `<td><b style="color:${markHex(m.level)}">${escapeHtml(m.level === 'INFO' ? '-' : m.level)}</b> ${escapeHtml(m.level === 'INFO' ? (m.row.ap.encryption || '') : m.issue)}</td>`
-      + `<td style="font-family:Consolas,monospace;font-size:11px">${escapeHtml(m.row.ap.bssid || '')}</td></tr>`),
-    '</table>',
+    `<div style="${FONT};width:400px">`,
+    band(g.worst, markHex(g.worst), `${plural(g.n, 'ACCESS POINT', 'ACCESS POINTS')} HEARD HERE`, flagged ? `${flagged} with a finding` : 'none with a finding'),
+    `<div style="${LABEL};margin-top:10px">POSITION &nbsp;${pill('NO POSITION DERIVED', '#64748b')}</div>`,
+    '<div style="margin-top:2px">None of these could be placed: the receiver did not move far enough past them. '
+      + 'The ring marks where they were heard from, not where any of them is. A pass by them places them.</div>',
+    ...sections,
     '</div>',
   ].join('');
 }
@@ -493,7 +605,8 @@ function groupPlacemarkOf(g: UnresolvedGroup, members: Item[]): string {
 function summaryOf(report: IntelReport, placed: Item[], unplaced: Item[], spots: number, mirrors: number, hasRoute: boolean): string {
   const ambiguous = placed.filter(it => it.ambiguous).length;
   const count = (list: Item[], l: Severity) => list.filter(it => it.level === l).length;
-  const swatch = (hex: string) => `<span style="display:inline-block;width:10px;height:10px;background:${hex};border:1px solid #334155"></span>`;
+  const swatch = (hex: string) => `<span style="display:inline-block;width:10px;height:10px;border-radius:5px;background:${hex}"></span>`;
+  const SECTION = `${LABEL};margin:12px 0 3px`;
   const warnings = [
     report.origin === 'IMPORTED' ? 'IMPORTED: this data came from a file and was not gathered by this rig; its provenance cannot be established from it.' : '',
     report.simulated ? 'SIMULATED: this data came from the hardware simulator and is not field-verified.' : '',
@@ -501,7 +614,7 @@ function summaryOf(report: IntelReport, placed: Item[], unplaced: Item[], spots:
   const total = placed.length + unplaced.length;
   return [
     `<div style="${FONT};width:440px">`,
-    `<div style="font-size:15px;font-weight:bold">${escapeHtml(report.targetName)}</div>`,
+    `<div style="font-size:18px;font-weight:bold">${escapeHtml(report.targetName)}</div>`,
     `<div style="${MUTED}">Wireless survey · ${plural(total, 'access point')} · exported ${escapeHtml(toIsoUtc(new Date()))}</div>`,
     ...warnings.map(w => `<div style="background:#b91c1c;color:#fff;padding:5px 7px;margin-top:6px;font-weight:bold">${escapeHtml(w)}</div>`),
     `<div style="${SECTION}">WHAT IS ON THE MAP</div>`,
@@ -531,8 +644,8 @@ function summaryOf(report: IntelReport, placed: Item[], unplaced: Item[], spots:
         + 'Neither position is the better one; a re-drive with one turn settles it.</div>'
       : '',
     hasRoute ? '' : '<div style="margin-top:4px">No route was recorded with this archive.</div>',
-    `<div style="${MUTED};font-size:10px;margin-top:8px">Data source: ${escapeHtml(PROVENANCE_LABEL[provenanceOf(report)].text)}<br>Report ${escapeHtml(report.id)}</div>`,
-    '<div style="color:#b91c1c;font-weight:bold;font-size:10px;margin-top:4px">CONFIDENTIAL / DO NOT DISTRIBUTE</div>',
+    footer([`Data source: ${PROVENANCE_LABEL[provenanceOf(report)].text}`, `Report ${report.id}`]),
+    '<div style="color:#b91c1c;font-weight:bold;font-size:11px;margin-top:4px">CONFIDENTIAL / DO NOT DISTRIBUTE</div>',
     '</div>',
   ].join('');
 }
@@ -623,9 +736,14 @@ export function buildKml(report: IntelReport, tracks: SurveyTrack[] = []): strin
     ...items.map(it => [it.lon, it.lat] as [number, number]),
     ...(route?.points ?? []),
   ];
-  const all = Object.fromEntries(LEVELS.map(l => [l, items.filter(it => it.level === l).length])) as Record<Severity, number>;
-  const findingsSnippet = LEVELS.filter(l => all[l] > 0)
-    .map(l => `${all[l]} ${l === 'INFO' ? 'no finding' : l.toLowerCase()}`).join(' · ');
+  // Counts of placed and unplaced, not of findings: the folders count placed
+  // access points only, and "45 critical" above "CRITICAL · 9" read as a
+  // contradiction. The summary card has the findings by level, both ways.
+  const docSnippet = [
+    plural(items.length, 'access point'),
+    ...(placed.length ? [`${placed.length} placed`] : []),
+    ...(unplaced.length ? [`${unplaced.length} heard, not placed`] : []),
+  ].join(' · ');
   const title = `LOCKON EWAC ${report.targetName}${report.origin === 'IMPORTED' ? ' [IMPORTED]' : ''}${report.simulated ? ' [SIMULATED]' : ''}`;
 
   return [
@@ -634,7 +752,7 @@ export function buildKml(report: IntelReport, tracks: SurveyTrack[] = []): strin
     '<Document>',
     `  <name>${xmlEscape(title)}</name>`,
     '  <open>1</open>',
-    `  <Snippet maxLines="1">${xmlEscape(`${items.length} access points · ${findingsSnippet}`)}</Snippet>`,
+    `  <Snippet maxLines="1">${xmlEscape(docSnippet)}</Snippet>`,
     `  <description><![CDATA[${summaryOf(report, placed, unplaced, groups.length, withMirror.length, route !== null)}]]></description>`,
     lookAt(framed),
     ...styles,

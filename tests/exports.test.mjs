@@ -162,7 +162,8 @@ test('an ambiguous access point is drawn twice and joined', () => {
   assert.match(kml, /89(\.0)? m/, 'the separation was not stated');
   // The first says it is one of two, in the line under its name and in its card.
   assert.match(kml, /<Snippet maxLines="1">[^<]*1 of 2 possible positions<\/Snippet>/);
-  assert.match(kml, /ONE OF TWO POSSIBLE POSITIONS/);
+  assert.match(kml, />1 of 2 possible<\/span>/);
+  assert.match(kml, /SECOND POSSIBLE POSITION[^]*>2 of 2 possible<\/span>/);
   // The second is the same shape, hollow, in a folder that is off at open.
   assert.match(kml, /icons\/mark-circle-hollow\.png/);
   const mirrorFolder = kml.slice(kml.indexOf('<name>Second possible positions'));
@@ -260,7 +261,7 @@ test('access points that could not be placed are grouped where they were heard, 
   assert.equal((heard.match(/<Placemark>/g) ?? []).length, 2, 'not one ring per spot');
   assert.match(heard, /<name>2 heard here<\/name>\n<Snippet maxLines="1">Worst CRITICAL · 1 with a finding · position not derived<\/Snippet>/);
   assert.match(heard, /<styleUrl>#g-CRITICAL<\/styleUrl>/);
-  assert.match(heard, /CAFE<\/td>[^]*HOME<\/td>/, 'the card does not list its members, worst first');
+  assert.match(heard, /CRITICAL · 1<\/div>[^]*CAFE<div[^]*NO FINDING · 1<\/div>[^]*HOME<div/, 'the card does not list its members by level, worst first');
   assert.match(kml, /<Icon><href>icons\/mark-group\.png<\/href><\/Icon>/);
   // None of them is drawn as a mark of its own, in any folder.
   for (const ssid of ['CAFE', 'HOME', 'FAR']) assert.doesNotMatch(kml, new RegExp(`<name>${ssid}</name>`));
@@ -308,6 +309,43 @@ test('each access point carries a one-line summary and a card', () => {
   // The card replaces Google Earth's balloon, "Directions: To here" links and all.
   assert.match(kml, /<BalloonStyle><text>\$\[description\]<\/text><\/BalloonStyle>/);
   assert.match(kml, /<description><!\[CDATA\[<div [^\]]*NO FINDING RAISED/);
+});
+
+test('a card leads with what is wrong and what to do, then the facts, then the position', () => {
+  /*
+    The first card was a table of eight rows, then the findings with their fix
+    in grey, then the position three times over. Someone clicking a mark asks
+    what is wrong and what to do about it; the card answers in that order.
+  */
+  const kml = buildKml(wirelessReport([AP({
+    ssid: 'CAFE', encryption: 'OPEN', wps_enabled: 1, wps_scanned_at: '2026-12-08 10:00:00',
+    channel: 6, band: '2.4G', rssi: -61, location_error_m: 30,
+  })]));
+  const card = kml.match(/<name>CAFE<\/name>[^]*?<description><!\[CDATA\[([^]*?)\]\]><\/description>/)[1];
+  assert.match(card, /^<div [^>]*><table [^>]*background:#ef4444[^>]*><tr><td [^>]*>CRITICAL · Unencrypted network<\/td>/);
+  const at = s => card.indexOf(s);
+  assert.ok(at('CAFE') < at('WHAT TO DO') && at('WHAT TO DO') < at('ALSO FOUND') && at('ALSO FOUND') < at('POSITION'),
+    'not in the order: name, fix, other findings, position');
+  // The facts are chips, the security one in the colour of its finding.
+  assert.match(card, /background:#[0-9a-f]{6};color:#[0-9a-f]{6}">OPEN<\/span>/);
+  assert.match(card, />WPS on, unlocked<\/span>/);
+  assert.match(card, />ch 6 · 2\.4 GHz<\/span>/);
+  assert.match(card, />-61 dBm<\/span>/);
+  // The other finding is named by its issue, not repeated with the network's name.
+  assert.doesNotMatch(card.slice(at('ALSO FOUND')), /CAFE/);
+  // No row-per-fact table.
+  assert.doesNotMatch(card, />SSID<\/td>|>Vendor<\/td>/);
+});
+
+test('the document line counts placed and unplaced, as the folders do', () => {
+  // "45 critical" over a folder "CRITICAL · 9" read as a contradiction: the
+  // first counted access points that could not be placed, the second did not.
+  const kml = buildKml(wirelessReport([
+    AP({ bssid: 'AA:BB:CC:DD:EE:01', location_resolved: true }),
+    AP({ bssid: 'AA:BB:CC:DD:EE:02', location_resolved: false }),
+    AP({ bssid: 'AA:BB:CC:DD:EE:03', location_resolved: false }),
+  ]));
+  assert.match(kml, /<\/name>\n {2}<open>1<\/open>\n {2}<Snippet maxLines="1">3 access points · 1 placed · 2 heard, not placed<\/Snippet>/);
 });
 
 test('a value cannot end the card it is carried in', () => {
@@ -447,7 +485,7 @@ test('first_seen and last_seen leave as UTC with a Z, not as a bare local-lookin
   assert.match(buildGeoJson(report).properties.exported_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
 
   const kml = buildKml(report);
-  assert.ok(kml.includes('First seen: 2026-12-08T10:00:00Z'), 'KML first_seen is not ISO UTC');
+  assert.ok(kml.includes('Heard 10:00:00 – 10:05:30 UTC, 2026-12-08'), 'KML first_seen/last_seen are not UTC');
   assert.match(kml, /exported \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ</);
 });
 
@@ -456,7 +494,7 @@ test('a stamp that is not a time is kept as written, and an absent one stays abs
   const props = buildGeoJson(report).features[0].properties;
   assert.equal(props.first_seen, 'garbled');
   assert.equal(props.last_seen, null);
-  assert.ok(buildKml(report).includes('Last seen: n/r'));
+  assert.ok(buildKml(report).includes('First heard garbled · last heard n/r'));
 });
 
 // ── Not scored is not clear ──────────────────────────────────────────────────
@@ -467,7 +505,7 @@ test('a stamp that is not a time is kept as written, and an absent one stays abs
 test('an AP nobody scored exports as NOT SCORED in every format', () => {
   const report = wirelessReport([AP()]);
   assert.match(buildCsv(report), /"NOT SCORED"/);
-  assert.match(buildKml(report), /Rogue-AP verdict<\/td><td>NOT SCORED</);
+  assert.match(buildKml(report), /Rogue check: not scored/);
   assert.equal(buildGeoJson(report).features[0].properties.rogue_verdict, 'NOT SCORED');
 });
 
