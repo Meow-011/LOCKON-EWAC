@@ -3051,11 +3051,13 @@ The font is Segoe UI or Tahoma instead of Arial, because Google Earth's renderer
 spaced small Arial badly ("w as"). That is the reason for the change; it has
 not been checked that the change fixes the spacing.
 
-**What has not been checked.** The document was built from the real archive and
-parsed as XML, the cards were rendered in Chrome, and the default view was
-drawn from the file by a script. It has not been opened in Google Earth Pro or
-Google Earth Web by this change's author, and Google Earth's balloon renderer
-is not Chrome's.
+**What has been checked, and what has not.** The owner opened the first pass in
+Google Earth Pro, and the folders, marks, route and hover labels worked there.
+The second-pass card was built from the real archive and rendered in Chrome. It
+has not been opened in Google Earth, and Google Earth's balloon renderer is not
+Chrome's: chips with rounded corners and the font change are the parts most
+likely to look different there. Google Earth Web has not been tried, because
+the survey is not to be uploaded.
 
 ### Known gaps, stated plainly
 
