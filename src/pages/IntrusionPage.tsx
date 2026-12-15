@@ -15,7 +15,7 @@ import { usePassiveSigintStore } from '../stores/passiveSigintStore';
 import { engineIPC } from '../lib/ipc';
 import { ipInCidr } from '../lib/cidr';
 import { sweepReport, nodeReport, sameSweepArchive } from '../lib/report/sweepArchive';
-import { getSessions, createSession, updateSessionSubnet, updateSessionSubnets, type ScanSession } from '../lib/intrusionDB';
+import { getSessions, createSession, completeSession, updateSessionSubnet, updateSessionSubnets, type ScanSession } from '../lib/intrusionDB';
 import { PassiveSigintView } from '../components/intrusion/PassiveSigintView';
 import { AuditHeader, type ViewMode, type ArchiveState } from '../components/intrusion/AuditHeader';
 import { HostFilters, FILTERS, filterOf, type FilterType, type SortType } from '../components/intrusion/HostListControls';
@@ -372,6 +372,20 @@ export function IntrusionPage() {
   const handleToggle = () => {
     if (isActive) {
       engineIPC.send('stop_intrusion').catch(console.error);
+      /*
+        The session row is completed here, not only on the engine's completion.
+
+        A DEEP host can hold a halted run for seconds, and a sweep started in
+        that time makes the old run's `intrusion_complete` another session's
+        event, which the router drops: the halted session was left with no
+        completion time and no host count. What it holds now is what it will
+        hold, because the engine drops what the stopped run finds after HALT.
+      */
+      const halted = useIntrusionStore.getState();
+      if (halted.currentSessionId) {
+        completeSession(halted.currentSessionId, Object.keys(halted.hosts).length)
+          .catch(err => console.error('[DB] completeSession error:', err));
+      }
       stopIntrusion();
       /*
         A halted sweep is a partial one, and is recorded as such: on the sweep

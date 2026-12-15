@@ -258,6 +258,21 @@ describe('a sweep stopped before it finished', () => {
     expect(scopes[0].addressesInRange).toBe(254);
   });
 
+  /*
+    The session row was completed only by the engine's completion, which a sweep
+    started before the halted run let go is dropped as another session's.
+  */
+  test('HALT completes the session row itself', async () => {
+    useIntrusionStore.setState({ isActive: true, sweepAborted: false, currentSessionId: 'halted-1' });
+    renderPage();
+    const hostCount = Object.keys(useIntrusionStore.getState().hosts).length;
+    await userEvent.click(screen.getByRole('button', { name: /STOP SWEEP/i }));
+    await waitFor(() => {
+      const done = sqlCalls.find(c => c.sql.includes('SET completed_at'));
+      expect(done?.args).toEqual([hostCount, 'halted-1']);
+    });
+  });
+
   test('while additional subnets are swept the bar stays full and says so', async () => {
     useIntrusionStore.setState({
       isActive: true, progress: 100, scannedCount: 10, totalCount: 10,
