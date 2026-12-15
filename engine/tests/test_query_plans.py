@@ -145,6 +145,38 @@ def test_distinct_bssids_per_mission_is_index_only():
     con.close()
 
 
+def test_the_risk_cache_triggers_find_missions_by_bssid_through_an_index():
+    # Migration 032's triggers on `access_points` clear the stored HIGH RISK
+    # count of every mission that saw the access point, and the one on update
+    # runs on every sighting whose security fields changed. The primary key
+    # of `mission_access_points` leads with the mission, so without
+    # `idx_map_bssid` each of those would read the whole table.
+    con = _db()
+    plan = _assert_indexed(
+        con, "missions naming a BSSID",
+        "UPDATE missions SET high_risk_cache = NULL WHERE id IN "
+        "(SELECT mission_id FROM mission_access_points WHERE bssid = 'AA' OR bssid = 'BB') "
+        "AND (high_risk_cache IS NOT NULL OR high_risk_cache_key IS NOT NULL)",
+    )
+    assert "idx_map_bssid" in plan, f"expected idx_map_bssid, got: {plan}"
+    con.close()
+
+
+def test_the_archive_list_counts_only_the_missions_it_asks_for():
+    # `HIGH_RISK_ROWS_SQL`, restricted to the missions whose stored count is
+    # not current: a search on the primary key, not a scan of every mission's
+    # rows.
+    con = _db()
+    plan = _plan(
+        con,
+        "SELECT p.mission_id FROM mission_access_points p "
+        "JOIN access_points a ON a.bssid = p.bssid "
+        "WHERE p.mission_id IN (SELECT value FROM json_each('[\"M\"]'))",
+    )
+    assert "SCAN p" not in plan and "SEARCH p" in plan, f"expected a search of p, got: {plan}"
+    con.close()
+
+
 # ── Indexes that no query can use are gone ────────────────────────────────
 
 def test_indexes_no_query_can_use_were_dropped():
@@ -174,7 +206,9 @@ def test_the_indexes_the_app_relies_on_are_present():
                    # SQLite look for `scan_logs` rows still naming it (the foreign
                    # key), and deleteMission now deletes the networks only that
                    # mission saw: without it, a full scan per network.
-                   "idx_scan_bssid"):
+                   "idx_scan_bssid",
+                   # Migration 032's triggers find a BSSID's missions with it.
+                   "idx_map_bssid"):
         assert needed in names, f"{needed} is missing"
     con.close()
 

@@ -41,7 +41,10 @@ import {
   MARK_NEUTRAL_HEX,
   NO_FINDING_MARK,
   SEVERITY_HEX,
+  HIGH_RISK_RULES_VERSION,
+  ENCRYPTION_RULES,
 } from '../.test-build/apRisk.mjs';
+import { createHash } from 'node:crypto';
 
 /** What the live map used to ask. Kept so the disagreement can be asserted. */
 const theOldWay = (ap) => Boolean(ap.is_vulnerable) || ap.encryption === 'OPEN';
@@ -124,6 +127,70 @@ test('a record with nothing in it is not high risk, and does not throw', () => {
   for (const thin of [{}, { bssid: '' }, ap({ encryption: undefined })]) {
     assert.equal(typeof isHighRiskAp(thin), 'boolean');
   }
+});
+
+// ── The version the archive list stores its counts under ────────────────────
+/*
+  The archive list keeps each mission's HIGH RISK count in the database
+  (migration 032) and uses it only while `HIGH_RISK_RULES_VERSION` is the one it
+  was counted under. A change to the answers that leaves the version alone
+  would leave every stored count wrong, with nothing to say so.
+
+  So the answers over a grid of records are held here by digest, one per
+  version. When this fails, the answers moved: raise `HIGH_RISK_REVISION` in
+  `apRisk.ts` (a new rule set raises the version by itself), then record the new
+  digest under the new version. Recording it under the old one is the mistake
+  this exists to stop.
+
+  The grid is every security reading the rule set tells apart, crossed in full,
+  each against a few WPS and rogue states, and every WPS and rogue state crossed
+  in full against a few security readings; then a seeded sample across all of
+  it, for the combinations neither covers. The records are rows as the archive
+  list reads them.
+*/
+const HIGH_RISK_DIGESTS = {
+  '10.1': '4c2d8b40713a0ff3',
+};
+
+function highRiskAnswers() {
+  const encryption = [...Object.keys(ENCRYPTION_RULES), 'UNKNOWN', '', null, 'wpa2-psk', 'WPA3 SAE', 'Open', 'NOT-A-MODE'];
+  const authType = [null, '', 'Open', 'OWE', 'WPA-Personal', 'WPA2-Personal', 'WPA/WPA2-Personal', 'WPA2-Enterprise',
+    'WPA3-Personal', 'WPA3-Personal (WPA2 transition)', 'SAE'];
+  const cipher = [null, 'None', 'WEP', 'CCMP', 'TKIP', 'CCMP+TKIP', 'TKIP+CCMP', 'GCMP-256', 'CCMP-256'];
+  const owe = [null, '', 'AA:BB:CC:DD:EE:02'];
+  const wpsStates = [];
+  for (const wps_enabled of [0, 1]) for (const wps_locked of [0, 1])
+    for (const wps_version of [null, '1.0', '2.0', '2', 'x'])
+      for (const wps_scanned_at of [null, '2026-12-01 10:00:00']) wpsStates.push({ wps_enabled, wps_locked, wps_version, wps_scanned_at });
+  const rogueStates = [];
+  for (const is_evil_twin of [0, 1]) for (const rogue_verdict of [null, '', 'CLEAR', 'SUSPECTED', 'LIKELY', 'CONFIRMED', 'likely'])
+    for (const rogue_score of [0, 90]) for (const connected_stations of [null, 0, 3])
+      rogueStates.push({ is_evil_twin, rogue_verdict, rogue_score, connected_stations });
+  const security = [];
+  for (const e of encryption) for (const a of authType) for (const c of cipher) for (const o of owe)
+    security.push({ encryption: e, auth_type: a, cipher: c, owe_transition_bssid: o });
+
+  const row = (s, w, r) => ({ mission_id: 'M', bssid: 'AA:BB:CC:DD:EE:01', ssid: 'NET', vendor: 'V', channel: 6, band: '2.4G', ...s, ...w, ...r });
+  const bits = [];
+  const few = (list, n) => list.filter((_, i) => i % Math.ceil(list.length / n) === 0);
+  for (const s of security) for (const w of few(wpsStates, 4)) for (const r of few(rogueStates, 4)) bits.push(isHighRiskAp(row(s, w, r)) ? 1 : 0);
+  for (const s of few(security, 8)) for (const w of wpsStates) for (const r of rogueStates) bits.push(isHighRiskAp(row(s, w, r)) ? 1 : 0);
+  let seed = 20261216;
+  const next = (n) => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) % n;
+  for (let i = 0; i < 50000; i++) {
+    bits.push(isHighRiskAp(row(security[next(security.length)], wpsStates[next(wpsStates.length)], rogueStates[next(rogueStates.length)])) ? 1 : 0);
+  }
+  return { count: bits.length, high: bits.reduce((a, b) => a + b, 0), digest: createHash('sha256').update(bits.join('')).digest('hex').slice(0, 16) };
+}
+
+test('the HIGH RISK answers have not moved without the version the archive stores counts under', () => {
+  const { count, high, digest } = highRiskAnswers();
+  assert.ok(high > 0 && high < count, 'the grid has to have answers both ways to say anything');
+  const recorded = HIGH_RISK_DIGESTS[HIGH_RISK_RULES_VERSION];
+  assert.ok(recorded, `no digest recorded for version ${HIGH_RISK_RULES_VERSION}: record '${digest}' for it`);
+  assert.equal(digest, recorded,
+    `isHighRiskAp answers differently under version ${HIGH_RISK_RULES_VERSION}: raise HIGH_RISK_REVISION in apRisk.ts, `
+    + `so every stored count is recounted, and record '${digest}' under the new version`);
 });
 
 // ── The mark on the map: shape for the problem, colour for the severity ────────

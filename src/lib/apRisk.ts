@@ -20,6 +20,7 @@
  */
 import {
   assessAccessPoint,
+  METHODOLOGY_VERSION,
   SEVERITY_ORDER,
   type ApInput,
   type HostInput,
@@ -240,3 +241,21 @@ export function isHighRiskAp(ap: any, simulated = false): boolean {
   const { severity } = worstOf(assessAccessPoint(toApInput(ap, simulated)));
   return SEVERITY_ORDER[severity] >= SEVERITY_ORDER.HIGH;
 }
+
+/**
+ * Raise when `isHighRiskAp` can answer differently for the same record and the
+ * rule-set version has not changed: an edit here, in `toApInput` or in
+ * `worstOf`. A new rule set changes `HIGH_RISK_RULES_VERSION` by itself.
+ */
+const HIGH_RISK_REVISION = 1;
+
+/**
+ * Which answers `isHighRiskAp` gives, as a version.
+ *
+ * The archive list keeps each mission's HIGH RISK count in the database
+ * (migration 032) and trusts it only under the version it was counted with, so
+ * this has to change whenever the answer for some record can. `apRisk.test.mjs`
+ * holds a digest of the answers over a grid of records for each version, and
+ * fails when they move while this stays the same.
+ */
+export const HIGH_RISK_RULES_VERSION = `${METHODOLOGY_VERSION}.${HIGH_RISK_REVISION}`;
