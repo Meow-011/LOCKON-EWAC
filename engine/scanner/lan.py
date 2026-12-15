@@ -670,7 +670,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
             })
             # A /22 the page offered as an adapter's narrowed network is still
             # part of that network, and the scope has to say the rest was not swept.
-            self._note_adapter_narrowing([target_cidr] + extra_subnets)
+            self._note_adapter_narrowing([target_cidr] + extra_subnets, scan_id)
 
         if not target_cidr:
             self.scanning = False
@@ -1455,10 +1455,6 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
         `narrowed_subnets` maps a caller's CIDR that was narrowed to the range it
         asked for, so the scope caveat says what was left out.
         """
-        # This sweep's own, not added to the last one's: a mapping left over from
-        # an earlier sweep put "the rest of X was not swept" on a range that was
-        # typed in whole.
-        self.narrowed_subnets = dict(narrowed_subnets or {})
         self.scanning = False # Signal any old threads to die
         # This machine's addresses, read again for every sweep. Read once per
         # process, they went stale when the laptop joined another network or took
@@ -1473,6 +1469,12 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
         if last is not None and scan_id <= last:
             scan_id = last + 1e-6
         self._last_scan_id = self.current_scan_id = scan_id
+        # This sweep's own, not added to the last one's: a mapping left over from
+        # an earlier sweep put "the rest of X was not swept" on a range that was
+        # typed in whole. A new mapping, set only once this run is the latest, so
+        # a halted run still reading ipconfig (`_note_adapter_narrowing`) can tell
+        # it is no longer its own.
+        self.narrowed_subnets = dict(narrowed_subnets or {})
         sessions =getattr(self, "_run_sessions", None)
         if sessions is None:
             sessions = self._run_sessions = {}

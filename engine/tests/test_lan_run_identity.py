@@ -256,6 +256,37 @@ def test_two_starts_in_one_clock_tick_are_two_runs():
     assert s._run_sessions[first] == "A" and s._run_sessions[s.current_scan_id] == "B"
 
 
+def test_a_halted_runs_adapter_read_leaves_the_next_runs_narrowing_alone():
+    """
+    The ipconfig read behind `_note_adapter_narrowing` takes up to 5 s. Run A
+    was halted and run B started during it; A then wrote back its copy of the
+    mapping, so B lost its own "rest of X was not swept" note and gained A's.
+    """
+    s, _ = _scanner()
+    s.start("10.20.0.0/22", session_id="A")
+    first = s.current_scan_id
+
+    def ipconfig_while_b_starts():
+        s.stop()
+        s.start("10.30.0.0/22", session_id="B",
+                narrowed_subnets={"10.30.0.0/22": "10.30.0.0/16"})
+        return [("10.20.1.5", 16)]
+
+    s._ipconfig_networks = ipconfig_while_b_starts
+    s._note_adapter_narrowing(["10.20.0.0/22"], first)
+    assert s.narrowed_subnets == {"10.30.0.0/22": "10.30.0.0/16"}, s.narrowed_subnets
+
+
+def test_a_current_runs_adapter_read_adds_to_its_own_narrowing():
+    s, _ = _scanner()
+    s.start("10.20.0.0/22", session_id="A",
+            narrowed_subnets={"10.30.0.0/22": "10.30.0.0/16"})
+    s._ipconfig_networks = lambda: [("10.20.1.5", 16)]
+    s._note_adapter_narrowing(["10.20.0.0/22"], s.current_scan_id)
+    assert s.narrowed_subnets == {"10.30.0.0/22": "10.30.0.0/16",
+                                  "10.20.0.0/22": "10.20.0.0/16"}, s.narrowed_subnets
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]
