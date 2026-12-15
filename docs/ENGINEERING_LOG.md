@@ -3339,6 +3339,71 @@ Not yet tried in the app or on hardware: the GPS changes on a u-blox receiver,
 the late Wi-Fi adapter, and migrations 029 and 030 through the app. Both
 migrations were applied to a copy of a real 159 MB database in under 0.1 s.
 
+### Untrusted input, and a database that keeps growing
+
+A fourth review looked at what comes from outside the app and at what changes
+as the database grows.
+
+**What comes from outside**
+
+- **An imported archive could take the whole app down, on every visit.** Only
+  six keys were checked for presence. `open_ports: "22"`, a null access point
+  or a route point at latitude 500 threw while the page was drawn, the one
+  error boundary around the app replaced every screen, and the Reports page
+  selected the same archive again after REINITIALIZE. Imports are now checked
+  field by field (`src/lib/report/normaliseArchive.ts`): wrong types are
+  converted or dropped, coordinates off the globe are removed, a future
+  timestamp is set to the import time, and the toast says how much was
+  corrected. The archive pane has its own boundary with DELETE THIS ARCHIVE,
+  so an archive stored before this cannot do it either, and a coverage row
+  stored with text figures still formats.
+- **An imported archive's mission id read this machine's data.** The report map
+  and the PDF drew this machine's route and coverage for that id. An imported
+  archive now uses only what it carries, and its CVE date is not printed for a
+  merge that includes local archives.
+- **Names with invisible characters.** An SSID with a right-to-left override can
+  display as another network's name, and one with a zero-width space looks the
+  same as the original. On screen, in popups, the KML and the CSV, invisible
+  format characters are now shown as a marker such as `⟨U+202E⟩` (the PDF
+  already printed "?"). The evil-twin scoring groups names by what they
+  display as, so such a copy is compared with the network it copies, and a
+  name that displays as another's but is a different string is an indicator
+  of its own (`lookalike_ssid`, methodology version 6). Look-alike letters
+  from another script are not caught.
+- **One odd ARP packet broke passive capture's results.** An ARP whose hardware
+  address is not Ethernet gave a bytes MAC, and every later summary failed to
+  serialise. Only a 6-byte address and a dotted IPv4 address are kept.
+
+**A database that keeps growing**
+
+- **A delete rewrote the whole file, even during a survey.** Deleting a mission
+  or a sweep ran VACUUM at once: 7.7 s on a 255 MB test database, holding the
+  file while the survey's writes, which are not retried, waited behind it.
+  While a survey, a sweep or a passive capture is running, the rewrite is left
+  for the next start (`reclaimSoon`); the rows are gone at once either way.
+  Deleting an archive now gives its space back in the same way.
+- **Every start read every archive's data.** Fifty archives were 37 MB parsed
+  and held for the session. The list now reads a small digest per archive
+  (migration 031) and an archive's data is read when it is opened, with the
+  six most recent kept in memory: 159 ms and 36.9 MB became 4 ms and 15 KB.
+  Older rows get their digest the first time they are listed.
+- **The archive drawer scanned all of `scan_logs` twice.** It counts from
+  `mission_access_points` now. A network heard without a signal reading now
+  counts toward its mission.
+- **A deleted mission left its networks behind** in `access_points`. They are
+  deleted with it unless another mission still names them. `idx_scan_bssid`,
+  which no query reads, is kept: the foreign key check on that delete uses it
+  (120 networks took 75 ms with it, 14.7 s without).
+- **The live track was redrawn in full on every fix.** It is redrawn at most
+  once a second, or less often when a draw is slow, and always ends on the
+  latest track. A draw still costs more as the track grows.
+- **The dashboard counters re-assessed every access point on every batch.**
+  Only new or changed ones are assessed now.
+
+Not yet tried in the app: the first start that fills in the digests on a real
+database (migration 031 itself ran on a copy of one in 0.01 s), and the
+deferred reclaim at the next start after a delete during a survey.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
