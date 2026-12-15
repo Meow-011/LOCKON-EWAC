@@ -110,12 +110,34 @@ export function buildCsv(report: IntelReport): string {
         was CRITICAL in the PDF and on screen and LOW or INFO here. The same
         `assessReport` the document uses, grouped by host.
       */
+      /*
+        A finding whose subject is not a host row still has to reach the CSV.
+
+        Rows were written for hosts only, matched on the IP, so what the PDF
+        filed elsewhere vanished here: a rogue DHCP server (a NETWORK finding
+        against the swept subnet) and every web path found (filed under the
+        URL's `host:port`). A `host:port` now joins its host's row; anything
+        else gets a row of its own after the hosts, its subject in IP and its
+        kind in HOSTNAME, so the header stays as it was.
+      */
+      const hosts = hostsOf(report);
+      const hostKeys = new Set(hosts.map(h => String(h.ip ?? '').toUpperCase()));
+      const rowKey = (subject: string): string => {
+        const key = subject.toUpperCase();
+        if (hostKeys.has(key)) return key;
+        const m = /^\[(.+)\]:\d+$/.exec(key) ?? /^([^:]+):\d+$/.exec(key);
+        return m && hostKeys.has(m[1]) ? m[1] : key;
+      };
       const byHost = new Map<string, ReturnType<typeof assessReport>>();
+      const others = new Map<string, { subject: string; type: string }>();
       for (const f of assessReport(report)) {
-        const key = String(f.subject_id).toUpperCase();
+        const key = rowKey(String(f.subject_id));
         byHost.set(key, [...(byHost.get(key) ?? []), f]);
+        if (!hostKeys.has(key) && !others.has(key)) {
+          others.set(key, { subject: String(f.subject_id), type: String(f.subject_type ?? 'OTHER') });
+        }
       }
-      for (const h of hostsOf(report)) {
+      for (const h of hosts) {
         const input = toHostInput(h, !!report.simulated);
         const findings = byHost.get(String(h.ip ?? '').toUpperCase()) ?? [];
         const worst = worstOf(findings);
@@ -131,6 +153,20 @@ export function buildCsv(report: IntelReport): string {
           (h.snmp_communities || []).length,
           // Services, not passwords: the CSV travels further than the report.
           (input.default_creds ?? []).map(c => `${c.service ?? 'service'}:${c.port ?? '?'}`).join(';'),
+          worst.severity,
+          worst.confidence ?? '',
+          findings.length ? Math.max(...findings.map(f => f.risk_score)) : 0,
+          findings.map(f => f.title).join(' | '),
+          PROVENANCE_LABEL[provenanceOf(report)].code,
+        ]);
+      }
+      for (const [key, { subject, type }] of others) {
+        const findings = byHost.get(key) ?? [];
+        const worst = worstOf(findings);
+        csvContent += csvRow([
+          subject,
+          `[${type}]`,
+          '', '', '', '', '',
           worst.severity,
           worst.confidence ?? '',
           findings.length ? Math.max(...findings.map(f => f.risk_score)) : 0,

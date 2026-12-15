@@ -464,6 +464,35 @@ test('a LAN row carries what the inspections found, as the PDF does', () => {
   assert.match(cells[cols.indexOf('FINDINGS')], /Redis accepts unauthenticated commands/);
 });
 
+test('a LAN finding that is not filed under a host IP still reaches the CSV', () => {
+  /*
+    Rows were written for hosts only, matched on the IP: a rogue DHCP server
+    (a NETWORK finding against the subnet) and the paths a web server answered
+    (filed under the URL's host:port) were in the PDF and nowhere in the CSV.
+  */
+  const csv = buildCsv({
+    id: 'SCAN-2', targetName: '10.0.0.0/24', type: 'INTRUSION', timestamp: 0, simulated: false,
+    rawData: {
+      subnet: '10.0.0.0/24',
+      hosts: [{ ip: '10.0.0.7', hostname: 'web', os: 'Linux', open_ports: [] }],
+      dirbuster: { hits: [{ url: 'http://10.0.0.7:8080/admin/', path: '/admin/', status: 200 }], complete: true },
+      segmentation: { findings: [{ type: 'rogue_dhcp', inconclusive: false, detail: { servers: ['10.0.0.1', '10.0.0.66'] } }] },
+    },
+  });
+  const [header, ...rows] = csv.trim().split(/\r?\n/);
+  const unquote = line => line.split('","').map(c => c.replace(/^"|"$/g, ''));
+  const cols = unquote(header);
+  const cells = rows.map(unquote);
+  const host = cells.find(c => c[cols.indexOf('IP')] === '10.0.0.7');
+  assert.match(host[cols.indexOf('FINDINGS')], /\/admin\//, 'the web path did not join its host');
+  const net = cells.find(c => c[cols.indexOf('IP')] === '10.0.0.0/24');
+  assert.ok(net, 'the network-level finding has no row');
+  assert.equal(net[cols.indexOf('HOSTNAME')], '[NETWORK]');
+  assert.match(net[cols.indexOf('FINDINGS')], /DHCP servers answered/);
+  assert.equal(net[cols.indexOf('RISK_SCORE')], '60');
+  assert.equal(rows.length, 2, 'a host:port subject got a row of its own as well as its host');
+});
+
 // ── Times a machine reads ───────────────────────────────────────────────────
 
 test('first_seen and last_seen leave as UTC with a Z, not as a bare local-looking stamp', () => {
