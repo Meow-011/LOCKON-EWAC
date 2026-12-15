@@ -49,7 +49,7 @@ import { severityRgb } from '../severityStyle';
 import { SEVERITY_LEVELS } from '../severityStyle';
 import { AP_SHAPES, type ApShape } from '../apMarks';
 import { addMarkImages, markIconExpression, MARK_ICON_RADIUS } from '../map/markIcons';
-import { circlePolygon, isMirrorAmbiguous, isUnresolved, apMirror } from './archive';
+import { circlePolygon, isMirrorAmbiguous, isUnresolved, isMovingWithRig, apMirror } from './archive';
 import { coordinatePair, finiteNumber } from '../numbers';
 import { GAP_THRESHOLD_SECONDS } from '../coverageDB';
 import type { SurveyTrack } from './surveyTracks';
@@ -75,6 +75,12 @@ export interface SurveyMapResult {
    * so a reader counting dots on the figure finds the text agrees with it.
    */
   mirrorsDrawn: number;
+  /**
+   * Devices that travelled with the receiver (`isMovingWithRig`): not drawn and
+   * in none of the counts above, because they have no position. Optional so a
+   * result built elsewhere without it reads as none.
+   */
+  moving?: number;
   /** Radii too large to draw at this scale; stated so the omission is visible. */
   ringsOmitted: number;
   /**
@@ -384,9 +390,23 @@ export function featuresFor(
   const counts: Record<string, number> = {};
   const shapes = noShapes();
 
+  let moving = 0;
+
   for (const ap of aps) {
     const pair = coordinatePair(ap.latitude, ap.longitude);
     if (!pair) continue;
+    /*
+      A device that travelled with the receiver has no position: the coordinate
+      it carries is the receiver's own. It was drawn hollow at the receiver and
+      counted as unresolved, so the caption said the receiver "never moved far
+      enough" for a radio no drive could ever place. The tables, the exports and
+      the report map leave it out of the position figures (`summarisePositions`);
+      so does this one, and the caption says how many.
+    */
+    if (isMovingWithRig(ap)) {
+      moving += 1;
+      continue;
+    }
     const { lat, lon } = pair;
     const amb = isMirrorAmbiguous(ap);
     if (amb) ambiguous += 1;
@@ -475,7 +495,7 @@ export function featuresFor(
   const routeLines = (tracks || []).flatMap(t => t.segments).filter(s => s.length > 1);
   const routeFixes = (tracks || []).flatMap(t => t.segments.flat());
 
-  return { points, rings, routeLines, routeFixes, ambiguous, ringsOmitted, counts, shapes, unresolvedCount, mirrorsDrawn };
+  return { points, rings, routeLines, routeFixes, ambiguous, ringsOmitted, counts, shapes, unresolvedCount, mirrorsDrawn, moving };
 }
 
 /** The radius of a mark on the figure, in canvas pixels. */
@@ -533,11 +553,11 @@ export async function captureSurveyMap(
   const TIMEOUT = opts?.timeoutMs ?? 20000;
 
   const severityFor = opts?.severityFor ?? (() => 'INFO');
-  const { points, rings, routeLines, routeFixes, ambiguous, ringsOmitted, counts, shapes, unresolvedCount, mirrorsDrawn } =
+  const { points, rings, routeLines, routeFixes, ambiguous, ringsOmitted, counts, shapes, unresolvedCount, mirrorsDrawn, moving } =
     featuresFor(aps, tracks, severityFor, opts?.shapeFor);
   const route = routeSummary(tracks);
   if (points.length === 0 && routeFixes.length === 0) {
-    return { ...EMPTY, reason: 'no positioned access points and no recorded route' };
+    return { ...EMPTY, moving, reason: 'no positioned access points and no recorded route' };
   }
 
   const host = document.createElement('div');
@@ -724,6 +744,7 @@ export async function captureSurveyMap(
       ringsOmitted,
       unresolved: unresolvedCount,
       mirrorsDrawn,
+      moving,
       hasRoute: route.moving > 0,
       routeSpanM: route.maxSpanM,
       routeFixes: route.fixes,
