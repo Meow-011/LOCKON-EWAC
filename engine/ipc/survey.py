@@ -504,9 +504,11 @@ class SurveyMixin:
         for ap in results:
             if ap.get('bssid'):
                 self._ap_cache[ap['bssid']] = dict(ap, _seen_at=now, _cycle=self._publish_cycle)
+        # pop, not del: purge_data rebinds _ap_cache from the stdin thread, and
+        # a KeyError here would end the survey as aborted.
         for bssid in [b for b, a in self._ap_cache.items()
                       if now - a.get("_seen_at", now) > evil_twin.PEER_WINDOW_S]:
-            del self._ap_cache[bssid]
+            self._ap_cache.pop(bssid, None)
         try:
             verdicts = evil_twin.analyze(list(self._ap_cache.values()), now=now)
             for ap in results:

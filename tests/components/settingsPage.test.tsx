@@ -261,6 +261,26 @@ describe('the purge', () => {
     expect(useEngineStore.getState().config.interfaceName).toBe('Wi-Fi');
   });
 
+  test('is refused while a survey is open, and says why', async () => {
+    /*
+      A purge mid-survey deleted the mission the engine was recording into:
+      every later sighting was skipped and START SCAN showed over a running scan.
+    */
+    useMissionStore.getState().startMission({ id: 'M-LIVE', name: 'LIVE' } as any);
+    try {
+      renderPage();
+      const review = await screen.findByRole('button', { name: /REVIEW & PURGE/i }) as HTMLButtonElement;
+      expect(review.disabled).toBe(true);
+      expect(screen.getByTestId('purge-busy').textContent).toMatch(/Wi-Fi survey first/);
+      // Ended: the button comes back without leaving the page.
+      act(() => useMissionStore.getState().stopMission());
+      await waitFor(() => expect(review.disabled).toBe(false));
+      expect(screen.queryByTestId('purge-busy')).toBeNull();
+    } finally {
+      useMissionStore.getState().reset();
+    }
+  });
+
   test('cancel returns without deleting anything', async () => {
     renderPage();
     await userEvent.click(await screen.findByRole('button', { name: /REVIEW & PURGE/i }));

@@ -86,6 +86,15 @@ def _mysql_server_version(data):
 #: seconds held a worker for as many receives as the limit allowed.
 RECV_DEADLINE_S = 5.0
 
+#: How long a port that accepted the connection is given to send its banner (or,
+#: for HTTPS, to finish the handshake and answer). The connect timeout -- 0.5 s
+#: in QUICK and DEEP -- used to bound the read as well, so an FTP daemon that
+#: looks up the caller before its greeting, or a slow printer, NAS or iLO web
+#: server, came back with an empty banner: the port listed open, no version
+#: read, and no CVE matched, with nothing to say why. Only ports that are
+#: already open wait this long, so a sweep of closed ports is no slower.
+BANNER_READ_S = 3.0
+
 #: An SNMPv3 GET with an empty user, engine id and security parameters, flagged
 #: reportable: the engine-discovery request (RFC 3414 section 4), as nmap sends it.
 #: It carries no community string and no credential. An agent that speaks v3
@@ -195,12 +204,15 @@ class ServiceProbeMixin:
         slower, with no way to tell from the outside.
         """
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.settimeout(self.timeout if timeout is None else timeout)
+        connect_s = self.timeout if timeout is None else timeout
+        s.settimeout(connect_s)
         result = s.connect_ex((ip, port))
         
         banner = ""
         server_header = ""
         if result == 0:
+            read_s = max(connect_s, BANNER_READ_S)
+            s.settimeout(read_s)
             # Grab banner for accurate OS detection
             try:
                 if port in [80, 8080, 8000, 8888, 9090]:
@@ -225,7 +237,7 @@ class ServiceProbeMixin:
                     s_ssl = None
                     raw_ssl = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                     try:
-                        raw_ssl.settimeout(self.timeout)
+                        raw_ssl.settimeout(read_s)
                         s_ssl = context.wrap_socket(raw_ssl, server_hostname=ip)
                         s_ssl.connect((ip, port))
                         s_ssl.sendall(f"GET / HTTP/1.0\r\nHost: {ip}\r\n\r\n".encode())

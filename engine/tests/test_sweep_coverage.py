@@ -708,7 +708,7 @@ def _failed_arp(lan):
                               "the parser recognised")
         return {}
     lan._read_arp_cache = read
-    lan._local_ips_cache = {"10.9.1.20", "10.9.2.20"}   # this machine is on both subnets
+    lan._get_all_local_ips = lambda: {"10.9.1.20", "10.9.2.20"}   # this machine is on both subnets
     del lan._filter_alive_ips                          # the real pre-filter
 
 

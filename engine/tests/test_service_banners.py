@@ -69,14 +69,14 @@ def _redirecting_socket_module(real_port_for):
     return shim
 
 
-def _probe(service_port, handler):
+def _probe(service_port, handler, connect_timeout=2):
     """Run `scan_port` against `service_port`, served by `handler`. Returns the entry and what was sent."""
     fake_port, stop, received = _serve(handler)
     original = lan_probe.socket
     lan_probe.socket = _redirecting_socket_module({service_port: fake_port})
     try:
         scanner = LANScanner(None)
-        scanner.timeout = 2
+        scanner.timeout = connect_timeout
         out = []
         scanner.scan_port("127.0.0.1", service_port, out, threading.Lock())
     finally:
@@ -98,6 +98,21 @@ def _read_request(conn, received, until=b"\r\n"):
 
 
 # -- Services that speak first -------------------------------------------------
+
+def test_a_greeting_slower_than_the_connect_timeout_is_still_read():
+    """
+    The 0.5 s connect timeout bounded the banner read too, so an FTP daemon that
+    looks the caller up before greeting came back with no banner and no CVE.
+    """
+    import time
+
+    def slow_greeting(c, r):
+        time.sleep(1.2)
+        c.sendall(b"220 (vsFTPd 2.3.4)\r\n")
+
+    entry, _ = _probe(21, slow_greeting, connect_timeout=0.5)
+    assert "vsFTPd 2.3.4" in entry["banner"], entry
+
 
 def _mysql_greeting(version):
     payload = b"\x0a" + version.encode() + b"\x00" + b"\x08\x00\x00\x00" + b"abcdefgh\x00" + b"\xff\xf7"
