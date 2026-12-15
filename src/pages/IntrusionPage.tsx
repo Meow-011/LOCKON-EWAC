@@ -378,8 +378,10 @@ export function IntrusionPage() {
         A DEEP host can hold a halted run for seconds, and a sweep started in
         that time makes the old run's `intrusion_complete` another session's
         event, which the router drops: the halted session was left with no
-        completion time and no host count. What it holds now is what it will
-        hold, because the engine drops what the stopped run finds after HALT.
+        completion time and no host count. The engine drops what the stopped
+        run finds after HALT, but hosts it had already sent are saved after
+        this count; the router counts the row again from the saved hosts when
+        the halted run's completion arrives (`recountSessionHosts`).
       */
       const halted = useIntrusionStore.getState();
       if (halted.currentSessionId) {

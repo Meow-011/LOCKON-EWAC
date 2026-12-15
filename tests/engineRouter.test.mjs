@@ -674,6 +674,38 @@ test('an earlier sweep finishing does not end the current one', () => {
   assert.equal(useIntrusionStore.getState().isActive, false);
 });
 
+test('a halted sweep finishing after the next one started still gets its full host count', async () => {
+  /*
+    HALT records the count on screen at the click. A host the engine had already
+    sent is saved after it, and once the next sweep has started the halted run's
+    completion was dropped whole, so the row kept the short count.
+  */
+  const db = await getDb();
+  await db.execute(
+    "INSERT INTO scan_sessions (id, subnet, scan_mode) VALUES ('S-HALT', '10.0.0.0/24', 'DEEP')");
+  useIntrusionStore.getState().reset();
+  useIntrusionStore.setState({ isActive: true, currentSessionId: 'S-HALT' });
+  emit('intrusion_host_found', { ip: '10.0.0.5', open_ports: [], session_id: 'S-HALT' });
+  await flush();
+  // HALT: the count at the click.
+  await db.execute(
+    "UPDATE scan_sessions SET completed_at = datetime('now'), host_count = 1 WHERE id = 'S-HALT'");
+  useIntrusionStore.getState().stopIntrusion();
+  // A host already on its way, handled after the click.
+  emit('intrusion_host_found', { ip: '10.0.0.6', open_ports: [], session_id: 'S-HALT' });
+  await flush();
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  const next = useIntrusionStore.getState().currentSessionId;
+  emit('intrusion_complete', { aborted: true, scanned_count: 2, session_id: 'S-HALT' });
+  await flush();
+  const [row] = await db.select("SELECT host_count FROM scan_sessions WHERE id = 'S-HALT'");
+  assert.equal(row.host_count, 2);
+  const s = useIntrusionStore.getState();
+  assert.equal(s.currentSessionId, next);
+  assert.equal(s.isActive, true, 'the halted run ended the current sweep');
+  assert.equal(s.sweepAborted, false, 'the halted run marked the current sweep stopped');
+});
+
 /*
   A stopped sweep must not look complete.
 

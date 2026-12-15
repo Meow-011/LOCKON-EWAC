@@ -6,7 +6,7 @@
  * documents the contract every handler here keeps.
  */
 import { engineIPC } from '../ipc';
-import { createSession, saveHost, completeSession, updateSessionSubnet, updateSessionSubnets, type SessionSubnet } from '../intrusionDB';
+import { createSession, saveHost, completeSession, recountSessionHosts, updateSessionSubnet, updateSessionSubnets, type SessionSubnet } from '../intrusionDB';
 import { ssidOf } from '../../components/intrusion/sweepTargets';
 import { upsertFindings } from '../findingsDB';
 import { assessHost, assessServiceObservations, smbObservations } from '../riskEngine';
@@ -420,7 +420,19 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
     reached, where the scope event said what was planned -- and tells the
     operator. A HALT has already said all of that; it is not said twice.
   */
-  const unsubIntrusionComplete = onSweep('intrusion_complete', (msg) => {
+  const unsubIntrusionComplete = engineIPC.on('intrusion_complete', (msg: EngineMessage) => {
+    /*
+      A halted sweep finishing after the next one started. Nothing about the
+      current sweep changes, but the halted one's row took its host count at the
+      HALT click, before the hosts already on their way were saved; it is
+      counted again from what was saved.
+    */
+    if (fromAnotherSweep(msg)) {
+      console.info('[Intrusion] intrusion_complete from an earlier sweep: its host count only');
+      recountSessionHosts(String((msg.data as any).session_id))
+        .catch(err => console.error('[DB] recountSessionHosts error:', err));
+      return;
+    }
     const d = (msg.data ?? {}) as any;
     const store = useIntrusionStore.getState();
     const sessionId = store.currentSessionId;
