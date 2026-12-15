@@ -307,7 +307,7 @@ export function apDotPaint(layer: DotLayer, heatmap: boolean, focus: string | nu
   if (focus === null) {
     return {
       'icon-color': MARK_COLOR,
-      'icon-opacity': opacity,
+      'icon-opacity': unlessUnheard(opacity),
       'icon-halo-color': MARK_EDGE,
       'icon-halo-width': edge,
       'icon-halo-blur': 0,
@@ -316,11 +316,26 @@ export function apDotPaint(layer: DotLayer, heatmap: boolean, focus: string | nu
   const is = isBssid(focus);
   return {
     'icon-color': MARK_COLOR,
-    'icon-opacity': ['case', is, 1, FOCUS_FADE],
+    'icon-opacity': unlessUnheard(['case', is, 1, FOCUS_FADE]),
     'icon-halo-color': ['case', is, '#f8fafc', MARK_EDGE],
     'icon-halo-width': ['case', is, FOCUS_EDGE, edge],
     'icon-halo-blur': 0,
   };
+}
+
+/**
+ * Hidden while its feature state says `unheard`: the report's replay, for an
+ * access point not yet heard at the moment shown.
+ *
+ * Feature state rather than a layer filter. A filter is layout, so each change
+ * re-laid out every mark and MapLibre faded them all in again: parked or
+ * crawling through a dense street, a new access point every second or so made
+ * the whole map blink. State is paint, and touches only the marks it names.
+ * Nothing on the live map sets it, so there it is always the base value.
+ */
+export const UNHEARD_STATE = 'unheard';
+function unlessUnheard(value: unknown): unknown {
+  return ['case', ['boolean', ['feature-state', UNHEARD_STATE], false], 0, value];
 }
 
 /** Fade every mark but `focus`, or with null put them all back. Paint only. */

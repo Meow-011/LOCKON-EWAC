@@ -25,8 +25,7 @@ import { ringNoteOf, uncertaintyCaveat, uncertaintyFeatures } from '../../lib/ma
 import { apsOf, isWirelessReport, missionIdOf } from '../../lib/report/archive';
 import {
   addApLayers,
-  AP_LAYER_FILTERS,
-  AP_LAYERS,
+  UNHEARD_STATE,
   addApSource,
   addFocusLayers,
   addHeatmapLayer,
@@ -107,12 +106,24 @@ type FocusReadings =
  * on the map alone; leaving focus, however it is left, calls `onClearFocus` so
  * the table's choice is cleared too and the same row can focus again.
  */
+/**
+ * The topmost mark under the pointer that is on show. In a replay the marks not
+ * yet heard are hidden by feature state but still there to be hit, so a hover
+ * or a click on an empty-looking spot found one of them.
+ */
+function shownMark(e: any): any | null {
+  const features: any[] = Array.isArray(e?.features) ? e.features : [];
+  return features.find(f => f?.state?.[UNHEARD_STATE] !== true) ?? null;
+}
+
 export function ReportMap({ report, focusBssid, onClearFocus }: {
   report: IntelReport;
   focusBssid: string | null;
   onClearFocus?: () => void;
 }) {
   const mapContainer = useRef<HTMLDivElement>(null);
+  /** The whole panel: what fullscreen enlarges, so the controls come along. */
+  const panelRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const [mapFilter, setMapFilter] = useState<'ALL' | 'HIGH_RISK' | 'OPEN'>('ALL');
@@ -199,6 +210,10 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
   const replayFrameRef = useRef<ReplayFrame | null>(null);
   const vehicleRef = useRef<maplibregl.Marker | null>(null);
   const heardSizeRef = useRef(-1);
+  /** Each drawn mark's feature id, by upper-cased BSSID: what replay state is set on. */
+  const markIdsRef = useRef<Map<string, number>>(new Map());
+  /** The marks a replay has hidden as not yet heard, by upper-cased BSSID. */
+  const unheardRef = useRef<Set<string>>(new Set());
   // Another archive is another route.
   useEffect(() => { setReplayOpen(false); }, [report.id]);
 
@@ -313,7 +328,13 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
       pitch: enable3DBuildings ? 60 : 0,
     });
     map.addControl(new maplibregl.NavigationControl({ showCompass: true }), 'top-right');
-    map.addControl(new maplibregl.FullscreenControl(), 'top-right');
+    /*
+      The panel, not the map's own container. MapLibre enlarges the map's
+      container by default, and REPLAY, the ring and filter switches, the
+      position note and the replay bar are this panel's, beside it: in
+      fullscreen every one of them was left behind.
+    */
+    map.addControl(new maplibregl.FullscreenControl({ container: panelRef.current ?? undefined }), 'top-right');
     map.addControl(new maplibregl.ScaleControl({ maxWidth: 200 }), 'bottom-left');
 
     popupRef.current = new maplibregl.Popup({
@@ -457,13 +478,15 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
       if (enableHeatmap) addHeatmapLayer(map, 'ap-uncertainty-fill');
 
       const handleMouseEnter = (e: any) => {
+        // A mark a replay hides as not yet heard is still under the pointer.
+        const feature = shownMark(e);
+        if (!feature || !popupRef.current) return;
         map.getCanvas().style.cursor = 'crosshair';
-        if (!e.features || e.features.length === 0 || !popupRef.current) return;
 
-        const props = e.features[0].properties;
+        const props = feature.properties;
         // Drives the uncertainty ring in HOVER mode.
         setHoveredBssid(typeof props.bssid === 'string' ? props.bssid : null);
-        const coords = e.features[0].geometry.coordinates.slice();
+        const coords = feature.geometry.coordinates.slice();
 
         while (Math.abs(e.lngLat.lng - coords[0]) > 180) {
           coords[0] += e.lngLat.lng > coords[0] ? 360 : -360;
@@ -489,8 +512,10 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
 
       /** A click on a dot focuses it; on the focused one's second candidate, keeps focus. */
       const handleDotClick = (e: any) => {
+        const feature = shownMark(e);
+        if (!feature) return;
         markClickRef.current = e?.originalEvent ?? e;
-        const bssid = e?.features?.[0]?.properties?.bssid;
+        const bssid = feature.properties?.bssid;
         if (typeof bssid === 'string' && bssid) setFocused(bssid);
       };
       const handleMarkClick = (e: any) => { markClickRef.current = e?.originalEvent ?? e; };
@@ -604,8 +629,9 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
       : mapFilter === 'OPEN' ? ap.encryption === 'OPEN'
       : true;
 
+    const markIds = new Map<string, number>();
     if (isWirelessReport(report)) {
-      apsOf(report).forEach((ap: any) => {
+      apsOf(report).forEach((ap: any, index: number) => {
         // `coordinatePair` rather than a truthiness test followed by `isNaN`:
         // the pair it rejects is exactly the pair the rest of the project
         // rejects, and longitude 0 is a place rather than an absent column.
@@ -636,8 +662,11 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
             plotted.push(ap);
             marks.set(ap.bssid, mark);
 
+            // A numeric id, its place in the archive, for the replay's feature state.
+            markIds.set(String(ap.bssid).toUpperCase(), index);
             features.push({
               type: 'Feature',
+              id: index,
               properties: {
                 bssid: ap.bssid,
                 ssid: ap.ssid,
@@ -668,6 +697,11 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
         features
       });
     }
+    // The ids are this archive's; state left from another one would land on
+    // whatever mark now has the same number. A replay re-applies its own below.
+    map.removeFeatureState({ source: 'aps-data' });
+    unheardRef.current = new Set();
+    markIdsRef.current = markIds;
 
     /*
       One builder, two sources.
@@ -813,9 +847,9 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
    *
    * The route so far is drawn bright over the full route dimmed, the vehicle
    * is a marker turned to its heading, and only the access points heard by
-   * then are shown: the dot layers get an extra filter on BSSID, and each
-   * unlocated circle counts only its heard members. The filters change only
-   * when the number heard does, which is at most once per access point.
+   * then are shown: a mark not yet heard has the `unheard` feature state, and
+   * each unlocated circle counts only its heard members. Nothing changes but
+   * when the number heard does, and then only the marks that changed.
    */
   const applyReplay = (f: ReplayFrame | null, force = false) => {
     replayFrameRef.current = f;
@@ -847,13 +881,21 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
     if (!force && size === heardSizeRef.current) return;
     heardSizeRef.current = size;
     const heard = f?.heard ?? null;
-    const heardList = heard ? ['literal', [...heard]] : null;
-    for (const id of AP_LAYERS) {
-      if (!map.getLayer(id)) continue;
-      map.setFilter(id, heardList
-        ? ['all', AP_LAYER_FILTERS[id], ['in', ['upcase', ['get', 'bssid']], heardList]] as any
-        : AP_LAYER_FILTERS[id]);
+    // Feature state, changed only for the marks whose answer changed: see
+    // UNHEARD_STATE for why this is not a layer filter.
+    const ids = markIdsRef.current;
+    const next = new Set<string>();
+    if (heard) for (const key of ids.keys()) if (!heard.has(key)) next.add(key);
+    const before = unheardRef.current;
+    for (const key of before) {
+      const id = ids.get(key);
+      if (!next.has(key) && id !== undefined) map.setFeatureState({ source: 'aps-data', id }, { [UNHEARD_STATE]: false });
     }
+    for (const key of next) {
+      const id = ids.get(key);
+      if ((force || !before.has(key)) && id !== undefined) map.setFeatureState({ source: 'aps-data', id }, { [UNHEARD_STATE]: true });
+    }
+    unheardRef.current = next;
     applyMirrorFilters();
     paintGroups();
   };
@@ -995,7 +1037,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
   }, [focusBssid, report, layersEpoch]);
 
   return (
-    <div className="w-full h-full relative group bg-space-950">
+    <div ref={panelRef} className="w-full h-full relative group bg-space-950">
       <div ref={mapContainer} className="w-full h-full" />
 
       {/* The top-left notes, stacked in one column so the basemap notice, whose
