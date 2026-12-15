@@ -68,3 +68,12 @@ export { useUIStore } from '../../src/stores/uiStore';
   the database produces can be held against it.
 */
 export { isHighRiskAp } from '../../src/lib/apRisk';
+
+/*
+  What the archive list knows about an archive without reading its data, and
+  the SAVE INTEL check that reads it, held against the real database.
+*/
+export { archivedMissionId, archivedApCount, archivedHostCount, archivedPathLength, digestOf } from '../../src/lib/report/archiveDigest';
+export { sameSweepArchive } from '../../src/lib/report/sweepArchive';
+export { withRawData, withRawDataAll } from '../../src/stores/reportStore';
+export { archiveCurrentSurvey } from '../../src/lib/archiveSurvey';

@@ -401,6 +401,12 @@ pub fn run() {
             sql: include_str!("../migrations/030_findings_per_scope.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 32,
+            description: "report_digest",
+            sql: include_str!("../migrations/032_report_digest.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     // Before anything is spawned, so the engine and whatever it starts are

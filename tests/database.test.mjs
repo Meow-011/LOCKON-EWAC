@@ -67,7 +67,8 @@ import {
   deleteAllSessions,
   saveReport,
   reportExists,
-  getAllReports,
+  listReports,
+  getReportRawData,
   removeReport,
   updateReportName,
   clearAllReports,
@@ -76,6 +77,10 @@ import {
   markImported,
   getDb,
   isHighRiskAp,
+  sameSweepArchive,
+  archivedMissionId,
+  archivedApCount,
+  archivedPathLength,
 } from '../.test-build/db.mjs';
 
 /*
@@ -163,11 +168,11 @@ test('every migration in the repository applies to a fresh database', async () =
   // already shipped is fatal at startup. This at least proves they all still
   // apply, and that a new one has not been written against a schema that does
   // not exist.
-  // 30 since `030_findings_per_scope.sql` (29 since `029_per_mission_wps.sql`, 28 since `028_session_subnets.sql`, 27 since `027_mission_sleep_events.sql`, 26 since `026_route_fix_quality.sql`, 25 since `025_owe_transition_pair.sql`, 24 since `024_recording_record.sql`). This number is deliberately
+  // 31 since `032_report_digest.sql` on a branch without 031 (30 since `030_findings_per_scope.sql`, 29 since `029_per_mission_wps.sql`, 28 since `028_session_subnets.sql`, 27 since `027_mission_sleep_events.sql`, 26 since `026_route_fix_quality.sql`, 25 since `025_owe_transition_pair.sql`, 24 since `024_recording_record.sql`). This number is deliberately
   // hard-coded: sqlx checksums each migration over its whole file text, so a *new*
   // file is safe and an edit to a shipped one is fatal at startup — bumping this is
   // the moment to confirm which of the two happened.
-  assert.equal(migrationFiles().length, 30);
+  assert.equal(migrationFiles().length, 31);
   const tables = await raw().select(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
   );
@@ -1681,12 +1686,14 @@ const report = (over = {}) => ({
 
 test('a report round-trips through storage', async () => {
   await saveReport(report());
-  const [loaded] = await getAllReports();
+  const [loaded] = await listReports();
   assert.equal(loaded.id, 'INT-1');
   assert.equal(loaded.targetName, '10.0.0.0/24');
-  assert.deepEqual(loaded.rawData, { subnet: '10.0.0.0/24', hosts: [] });
   assert.equal(loaded.simulated, false);
   assert.equal(loaded.origin, 'LOCAL');
+  // Its data is read when it is opened, not when it is listed.
+  assert.equal(loaded.rawData, undefined);
+  assert.deepEqual(await getReportRawData('INT-1'), { subnet: '10.0.0.0/24', hosts: [] });
 });
 
 test('a zero in the summary survives storage', async () => {
@@ -1728,13 +1735,13 @@ test('an unreadable archive does not empty the whole list', async () => {
   await saveReport(report({ id: 'BAD-1' }));
   raw().raw.exec(`UPDATE intel_reports SET raw_data = '{"hosts":[' WHERE id = 'BAD-1'`);
 
-  const reports = await getAllReports();
+  const reports = await listReports();
   assert.equal(reports.length, 2, 'both rows must still be listed');
-  const bad = reports.find(r => r.id === 'BAD-1');
-  assert.equal(bad.rawData.unreadable, true);
-  assert.match(bad.rawData.reason, /could not be parsed/);
-  const good = reports.find(r => r.id === 'GOOD-1');
-  assert.equal(good.rawData.unreadable, undefined);
+  const bad = await getReportRawData('BAD-1');
+  assert.equal(bad.unreadable, true);
+  assert.match(bad.reason, /could not be parsed/);
+  const good = await getReportRawData('GOOD-1');
+  assert.equal(good.unreadable, undefined);
 });
 
 test('stored data that parses to something other than an object is marked unreadable', async () => {
@@ -1742,8 +1749,7 @@ test('stored data that parses to something other than an object is marked unread
   // downstream reads properties off this value.
   await saveReport(report({ id: 'NULL-1' }));
   raw().raw.exec(`UPDATE intel_reports SET raw_data = 'null' WHERE id = 'NULL-1'`);
-  const [loaded] = await getAllReports();
-  assert.equal(loaded.rawData.unreadable, true);
+  assert.equal((await getReportRawData('NULL-1')).unreadable, true);
 });
 
 test('an existence check does not need the archive to be readable', async () => {
@@ -1755,7 +1761,7 @@ test('an existence check does not need the archive to be readable', async () => 
 test('an imported archive is marked so the cover cannot claim live hardware', async () => {
   await saveReport(report());
   await markImported('INT-1');
-  const [loaded] = await getAllReports();
+  const [loaded] = await listReports();
   assert.equal(loaded.origin, 'IMPORTED');
   const provenance = await getExportProvenance('INT-1');
   assert.equal(provenance.origin, 'IMPORTED');
@@ -1800,7 +1806,7 @@ test('provenance for a report that does not exist is null', async () => {
 test('reports come back newest first', async () => {
   await saveReport(report({ id: 'older', timestamp: 1 }));
   await saveReport(report({ id: 'newer', timestamp: 2 }));
-  assert.deepEqual((await getAllReports()).map(r => r.id), ['newer', 'older']);
+  assert.deepEqual((await listReports()).map(r => r.id), ['newer', 'older']);
 });
 
 test('renaming and removing a report touch only that report', async () => {
@@ -1808,7 +1814,7 @@ test('renaming and removing a report touch only that report', async () => {
   await saveReport(report({ id: 'b' }));
   await updateReportName('a', 'RENAMED');
   await removeReport('b');
-  const reports = await getAllReports();
+  const reports = await listReports();
   assert.deepEqual(reports.map(r => [r.id, r.targetName]), [['a', 'RENAMED']]);
 });
 
@@ -1816,7 +1822,101 @@ test('clearing every report leaves the table empty', async () => {
   await saveReport(report({ id: 'a' }));
   await saveReport(report({ id: 'b' }));
   await clearAllReports();
-  assert.deepEqual(await getAllReports(), []);
+  assert.deepEqual(await listReports(), []);
+});
+
+/*
+  ── The archive list read every archive's data at every start ────────────────
+
+  `getAllReports` was `SELECT *` with every row's `raw_data` parsed: 50 surveys
+  were 37 MB of JSON sent to the window and about 270 ms of parsing at every
+  start, held for the whole session, to show a list that prints none of it.
+*/
+
+const survey = (over = {}) => report({
+  id: 'WIFI-1', type: 'WIFI_WARDRIVE', targetName: 'DRIVE',
+  summary: { totalAPs: 2, vulnerableAPs: 0 },
+  rawData: {
+    missionId: 'M-1',
+    accessPoints: [{ bssid: 'AA:AA:AA:AA:AA:01' }, { bssid: 'AA:AA:AA:AA:AA:02' }],
+    pathCoords: [[100.5, 13.7], [100.51, 13.71], [100.52, 13.72]],
+  },
+  ...over,
+});
+
+/** Every row `select` returned while `fn` ran. */
+async function rowsSelectedDuring(fn) {
+  const db = await getDb();
+  const realSelect = db.select;
+  const rows = [];
+  db.select = async (...args) => {
+    const out = await realSelect.apply(db, args);
+    rows.push(...out);
+    return out;
+  };
+  try { await fn(); } finally { db.select = realSelect; }
+  return rows;
+}
+
+test('listing the archives moves no archive data to the window', async () => {
+  await saveReport(survey());
+  await saveReport(report());
+  const rows = await rowsSelectedDuring(() => listReports());
+  assert.equal(rows.length, 2);
+  for (const row of rows) assert.ok(!('raw_data' in row), 'the list must not read raw_data');
+});
+
+test('a listed archive still says how big it is and which mission it came from', async () => {
+  await saveReport(survey());
+  await saveReport(report({ rawData: { hosts: [{ ip: '10.0.0.1' }, { ip: '10.0.0.2' }, { ip: '10.0.0.3' }] } }));
+  const listed = await listReports();
+  const wifi = listed.find(r => r.id === 'WIFI-1');
+  const lan = listed.find(r => r.id === 'INT-1');
+  assert.equal(archivedMissionId(wifi), 'M-1');
+  assert.equal(archivedApCount(wifi), 2);
+  assert.equal(archivedPathLength(wifi), 3);
+  assert.equal(lan.digest.hosts, 3);
+  assert.equal(archivedApCount(lan), null, 'a list the archive does not have is not a zero');
+});
+
+test('archives written before the digest get one the first time they are listed', async () => {
+  /*
+    Migration 032 adds the column empty: the digest holds a hash SQLite cannot
+    compute, so the app fills it in, a few rows at a time.
+  */
+  for (let i = 0; i < 23; i++) await saveReport(survey({ id: `OLD-${i}`, timestamp: i }));
+  await saveReport(report({ id: 'BROKEN' }));
+  raw().raw.exec(`UPDATE intel_reports SET digest = NULL`);
+  raw().raw.exec(`UPDATE intel_reports SET raw_data = '{"hosts":[' WHERE id = 'BROKEN'`);
+
+  const listed = await listReports();
+  assert.equal(listed.length, 24);
+  const old = listed.find(r => r.id === 'OLD-7');
+  assert.equal(archivedMissionId(old), 'M-1');
+  assert.equal(archivedApCount(old), 2);
+  assert.equal(listed.find(r => r.id === 'BROKEN').digest.unreadable, true,
+    'an unreadable archive gets a digest too, so it is not read again at every start');
+  const [{ n }] = await raw().select('SELECT COUNT(*) AS n FROM intel_reports WHERE digest IS NULL');
+  assert.equal(n, 0);
+
+  // And the next listing reads no archive's data at all.
+  const rows = await rowsSelectedDuring(() => listReports());
+  assert.equal(rows.filter(r => 'raw_data' in r).length, 0);
+});
+
+test('a sweep listed without its data is still recognised as the one on screen', async () => {
+  // SAVE INTEL compares the sweep on screen with every stored one, and after a
+  // restart the stored ones carry only their digest.
+  const sweep = report({ rawData: { subnet: '10.0.0.0/24', hosts: [{ ip: '10.0.0.5', ports: [22, 80] }] } });
+  await saveReport(sweep);
+  const [listed] = await listReports();
+  assert.equal(listed.rawData, undefined);
+  assert.equal(sameSweepArchive(listed, { targetName: sweep.targetName, rawData: structuredClone(sweep.rawData) }), true);
+  assert.equal(sameSweepArchive(listed, {
+    targetName: sweep.targetName,
+    rawData: { ...sweep.rawData, hosts: [{ ip: '10.0.0.5', ports: [22, 443] }] },
+  }), false, 'a changed sweep is a different archive');
+  assert.equal(sameSweepArchive(listed, { targetName: 'other', rawData: sweep.rawData }), false);
 });
 
 /*

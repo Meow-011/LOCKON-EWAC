@@ -10,7 +10,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { useReportStore } from '../stores/reportStore';
+import { useReportStore, useArchiveData, withRawDataAll, type Report } from '../stores/reportStore';
 import { useUIStore } from '../stores/uiStore';
 import { summarise, countsInHeadline, type Finding } from '../lib/riskEngine';
 import { apsOf, assessReport, hostsOf, worstBySubject } from '../lib/report/archive';
@@ -58,6 +58,22 @@ export function ReportsPage() {
   });
   const { fileInputRef, handleImportClick, handleFileChange } = useArchiveImport({ showNotification, setSelectedReportId });
 
+  /*
+    A PDF of listed archives: their data read first, since the list holds none
+    (`listReports`). A read that fails is said, and nothing is built from an
+    archive that came back empty.
+  */
+  const exportPdf = async (picked: Report[]) => {
+    let full: Report[];
+    try {
+      full = await withRawDataAll(picked);
+    } catch (err) {
+      showNotification(`PDF GENERATION FAILED: ${err instanceof Error ? err.message : String(err)} — no file was written.`, 'error');
+      return;
+    }
+    await exports.handleExportPDF(full);
+  };
+
   // Consumed once. The ref keeps a second effect run from exporting twice.
   const intentDone = useRef(false);
   useEffect(() => {
@@ -65,12 +81,18 @@ export function ReportsPage() {
     intentDone.current = true;
     useUIStore.getState().setReportsIntent(null);
     if (intent?.exportPdf) {
-      exports.handleExportPDF(reports.filter(r => intent.select.includes(r.id))).catch(console.error);
+      exportPdf(reports.filter(r => intent.select.includes(r.id))).catch(console.error);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const selectedReport = reports.find(r => r.id === selectedReportId) || null;
+  /*
+    The selected archive with its data, read when it is selected: the list
+    holds none (`listReports`). Null for the moment it takes to read, so the
+    figures below are never those of an empty survey.
+  */
+  const listedReport = reports.find(r => r.id === selectedReportId) || null;
+  const { report: selectedReport, error: selectedError } = useArchiveData(listedReport);
 
   // ── Derived Table Data ── //
   //
@@ -175,7 +197,7 @@ export function ReportsPage() {
           fileInputRef={fileInputRef}
           handleFileChange={handleFileChange}
           handleImportClick={handleImportClick}
-          handleExportPDF={exports.handleExportPDF}
+          handleExportPDF={exportPdf}
           exportState={exports.exportState}
           initialMultiIds={intent && intent.select.length > 1 ? intent.select : undefined}
         />
@@ -224,6 +246,12 @@ export function ReportsPage() {
                 />
             </div>
           </>
+        ) : listedReport ? (
+          <div className="h-full flex flex-col items-center justify-center p-10 text-center" data-testid="archive-loading">
+            <p className={`text-sm font-mono ${selectedError ? 'text-risk-critical' : 'text-gray-500'}`}>
+              {selectedError ? `This archive could not be read: ${selectedError}` : 'Reading the archive…'}
+            </p>
+          </div>
         ) : (
           <div className="h-full flex flex-col items-center justify-center p-10 text-center">
             <img src="/illustrations/cat-intel-archive.svg" alt="No Archive Selected" className="w-24 h-24 opacity-40 mb-6" />

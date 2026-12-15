@@ -8,6 +8,7 @@
  */
 import type { Report as IntelReport } from '../../stores/reportStore';
 import { isWirelessReport } from './archive';
+import { archivedApCount, archivedHostCount } from './archiveDigest';
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -25,12 +26,13 @@ export function archiveFacts(r: IntelReport): string {
   const parts: string[] = [];
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
   if (isWirelessReport(r)) {
-    // The summary column, or the archive's own list when an older one has none.
-    const aps = num(s.totalAPs) ?? (Array.isArray(r.rawData?.accessPoints) ? r.rawData.accessPoints.length : null);
+    // The summary column, or the size of the archive's own list when an older
+    // one has none: from its digest, since a listed row carries no data.
+    const aps = num(s.totalAPs) ?? archivedApCount(r);
     if (aps !== null) parts.push(plural(aps, 'AP'));
     if (typeof s.vulnerableAPs === 'number' && s.vulnerableAPs > 0) parts.push(`${s.vulnerableAPs} high risk`);
   } else {
-    const hosts = num(s.totalNodes) ?? (Array.isArray(r.rawData?.hosts) ? r.rawData.hosts.length : null);
+    const hosts = num(s.totalNodes) ?? archivedHostCount(r);
     if (hosts !== null) parts.push(plural(hosts, 'host'));
     if (typeof s.criticalNodes === 'number' && s.criticalNodes > 0) parts.push(`${s.criticalNodes} critical`);
   }

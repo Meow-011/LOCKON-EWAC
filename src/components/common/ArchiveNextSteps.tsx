@@ -22,16 +22,18 @@ import { useReportStore, type Report } from '../../stores/reportStore';
 import { useUIStore } from '../../stores/uiStore';
 import { combineCandidates } from '../../lib/missionDebrief';
 import { showDbTime } from '../../lib/time';
+// A listed archive carries no data; its digest says how big it is.
+import { archivedApCount, archivedHostCount } from '../../lib/report/archiveDigest';
 
 const isLan = (r: Report) => r.type === 'INTRUSION';
 const kindOf = (r: Report) => (isLan(r) ? 'LAN audit' : 'Wi-Fi survey');
 
 function sizeOf(r: Report): string {
   if (isLan(r)) {
-    const n = r.summary?.totalNodes ?? (Array.isArray(r.rawData?.hosts) ? r.rawData.hosts.length : null);
+    const n = r.summary?.totalNodes ?? archivedHostCount(r);
     return n == null ? '' : `${n} host${n === 1 ? '' : 's'}`;
   }
-  const n = r.summary?.totalAPs ?? (Array.isArray(r.rawData?.accessPoints) ? r.rawData.accessPoints.length : null);
+  const n = r.summary?.totalAPs ?? archivedApCount(r);
   return n == null ? '' : `${n} access point${n === 1 ? '' : 's'}`;
 }
 
