@@ -30,7 +30,7 @@
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { useMissionStore, archivedAccessPoint, settleEstimates } from '../.test-build/db.mjs';
+import { useMissionStore, archivedAccessPoint, settleEstimates, apCounter, isHighRiskAp } from '../.test-build/db.mjs';
 
 const add = ap => useMissionStore.getState().addAccessPoint(ap);
 const get = bssid => useMissionStore.getState().accessPoints.get(bssid);
@@ -443,4 +443,94 @@ test('settleEstimates places the networks of one device together, as a replay do
   const archived = archivedAccessPoint(hidden);
   assert.equal(archived.device_id, '00:11:22:33:44:55');
   assert.equal(archived._estimate, undefined);
+});
+
+/*
+  ── The counters re-judged every access point on every batch ─────────────────
+
+  `countsOf` ran the whole rule set over every access point in the map each time
+  a scan batch arrived: 17-28 ms a batch at 10,000 access points, for a batch
+  that changes a few dozen. A verdict is now remembered against the record, and
+  records are replaced, never changed in place, so only new and changed ones are
+  judged. These hold the counts to what judging every one gives.
+*/
+
+/** A small deterministic generator, so a failure can be replayed. */
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+}
+
+function randomAp(rand, i) {
+  const pick = (xs) => xs[Math.floor(rand() * xs.length)];
+  return {
+    bssid: `02:00:00:00:${String(Math.floor(i / 256)).padStart(2, '0')}:${String(i % 256).padStart(2, '0')}`,
+    ssid: pick(['Guest', 'Corp', 'Cafe', '', 'Home']),
+    encryption: pick(['OPEN', 'WEP', 'WPA', 'WPA2', 'WPA3', 'WPA2-Enterprise']),
+    wps_enabled: pick([0, 1]),
+    wps_scanned_at: pick([null, '2026-12-16 10:00:00']),
+    wps_locked: pick([0, 1]),
+    is_evil_twin: rand() < 0.05,
+    simulated: rand() < 0.1,
+    rssi: -40 - Math.floor(rand() * 50),
+  };
+}
+
+function naiveCounts(aps) {
+  let highRiskCount = 0;
+  let evilTwinCount = 0;
+  const open = new Set();
+  for (const ap of aps.values()) {
+    if (isHighRiskAp(ap, !!ap.simulated)) highRiskCount++;
+    if (ap.encryption === 'OPEN') {
+      const ssid = typeof ap.ssid === 'string' ? ap.ssid.trim() : '';
+      open.add(ssid ? `SSID:${ssid}` : `BSSID:${ap.bssid}`);
+    }
+    if (ap.is_evil_twin) evilTwinCount++;
+  }
+  return { totalAPs: aps.size, highRiskCount, openNetworks: open.size, evilTwinCount };
+}
+
+test('the counters equal judging every access point, and only changed ones are judged', () => {
+  const rand = rng(20261216);
+  let judged = 0;
+  const counts = apCounter(ap => { judged++; return isHighRiskAp(ap, !!ap.simulated); });
+
+  let aps = new Map();
+  for (let i = 0; i < 2000; i++) { const ap = randomAp(rand, i); aps.set(ap.bssid, ap); }
+  assert.deepEqual(counts(aps), naiveCounts(aps));
+  assert.equal(judged, 2000);
+
+  for (let round = 0; round < 25; round++) {
+    judged = 0;
+    const next = new Map(aps);
+    const keys = [...aps.keys()];
+    const changed = new Set();
+    // Some records replaced with changed fields, some new ones, as a batch does.
+    for (let k = 0; k < 40; k++) {
+      const bssid = keys[Math.floor(rand() * keys.length)];
+      const fresh = randomAp(rand, 0);
+      next.set(bssid, { ...next.get(bssid), encryption: fresh.encryption, wps_enabled: fresh.wps_enabled,
+        wps_scanned_at: fresh.wps_scanned_at, is_evil_twin: fresh.is_evil_twin, ssid: fresh.ssid });
+      changed.add(bssid);
+    }
+    for (let k = 0; k < 10; k++) {
+      const ap = randomAp(rand, 2000 + round * 10 + k);
+      next.set(ap.bssid, ap);
+      changed.add(ap.bssid);
+    }
+    aps = next;
+    assert.deepEqual(counts(aps), naiveCounts(aps), `round ${round}`);
+    assert.equal(judged, changed.size, `round ${round}: only the changed and new records are judged`);
+  }
+});
+
+test('the store\'s counters still follow a sighting that changes an access point\'s risk', () => {
+  const store = useMissionStore.getState();
+  store.addAccessPoints([{ bssid: '02:AA:00:00:00:01', ssid: 'Shop', encryption: 'WPA2', rssi: -60 }]);
+  const before = useMissionStore.getState().highRiskCount;
+  store.addAccessPoints([{ bssid: '02:AA:00:00:00:01', ssid: 'Shop', encryption: 'WEP', rssi: -58 }]);
+  const after = useMissionStore.getState();
+  assert.equal(after.highRiskCount, naiveCounts(after.accessPoints).highRiskCount);
+  assert.equal(after.highRiskCount, before + 1, 'WEP is high risk; the remembered WPA2 verdict must not stand');
 });

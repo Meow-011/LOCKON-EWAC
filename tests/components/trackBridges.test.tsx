@@ -25,6 +25,7 @@ import { useEngineStore } from '../../src/stores/engineStore';
 import { instances, resetMapStub } from './stubs/maplibre-gl';
 import { whenInvoke } from './stubs/api-core';
 import { resetSqlStub, whenSql } from './stubs/plugin-sql';
+import { drawTrack, trackGeoJson } from '../../src/lib/track';
 
 const T0 = Date.parse('2026-12-13T08:00:00Z');
 /** A drive east, a 95 s dropout, and on again: four fixes, one bridge. */
@@ -90,6 +91,39 @@ describe('the live map', () => {
     act(() => { fireEvent.click(screen.getByRole('button', { name: 'KEY' })); });
     expect(screen.getByText('No position recorded')).toBeTruthy();
     expect(screen.getByText(/a GPS dropout or a pause; joins the two ends, not counted as distance/)).toBeTruthy();
+  });
+
+  test('fixes that arrive together are drawn once, and the last draw is exactly the latest route', async () => {
+    /*
+      Every fix redrew the whole route, at a cost that grows with the survey:
+      14 ms a fix at four hours, 31 ms at eight. Fixes now go through a throttle
+      (redrawThrottle.ts) that always ends on the latest track.
+    */
+    const drive: [number, number][] = Array.from({ length: 30 }, (_, i) => [100.5 + i * 0.0001, 13.75 + (i % 3) * 0.00002]);
+    const times = drive.map((_, i) => T0 + i * 1000);
+    const map = mountLive({ pathCoords: drive.slice(0, 2), pathTimes: times.slice(0, 2) });
+    let draws = 0;
+    const data = map.record.data;
+    const set = data.set.bind(data);
+    data.set = (id: string, d: unknown) => { if (id === 'gps-path') draws++; return set(id, d); };
+
+    for (let i = 3; i <= drive.length; i++) {
+      act(() => { useMissionStore.setState({ pathCoords: drive.slice(0, i), pathTimes: times.slice(0, i) } as any); });
+    }
+    expect(draws).toBe(0);
+    await waitFor(() => expect(draws).toBe(1), { timeout: 3000 });
+    const expected = trackGeoJson(drawTrack({ coords: drive, times, pauses: [] }));
+    expect(route(map)).toEqual((expected.route.geometry as any).coordinates);
+    expect(bridges(map)).toEqual((expected.bridges.geometry as any).coordinates);
+  });
+
+  test('a route replaced rather than extended is drawn at once', () => {
+    const map = mountLive({ pathCoords: COORDS.slice(0, 2), pathTimes: TIMES.slice(0, 2) });
+    act(() => { useMissionStore.setState({ pathCoords: COORDS, pathTimes: TIMES } as any); });
+    // Extended: may wait. Then a replay puts a different route in its place.
+    const other: [number, number][] = [[101, 14], [101.0001, 14], [101.0002, 14]];
+    act(() => { useMissionStore.setState({ pathCoords: other, pathTimes: [T0, T0 + 1000, T0 + 2000] } as any); });
+    expect(route(map)).toEqual([other]);
   });
 });
 

@@ -5,7 +5,7 @@ import { useMissionStore } from '../../stores/missionStore';
 import { useIntrusionStore } from '../../stores/intrusionStore';
 import { useAuditResultsStore } from '../../stores/auditResultsStore';
 import { usePassiveSigintStore } from '../../stores/passiveSigintStore';
-import { useReportStore } from '../../stores/reportStore';
+import { useReportStore, forgetArchiveData } from '../../stores/reportStore';
 import { engineIPC } from '../../lib/ipc';
 import { getDataFootprint, purgeCollectedData, type PurgeResult } from '../../lib/database';
 import { errText } from './format';
@@ -82,6 +82,7 @@ export function DangerZoneCard() {
       useAuditResultsStore.getState().clear();
       usePassiveSigintStore.getState().reset();
       useReportStore.setState({ reports: [] });
+      forgetArchiveData();
       /*
         And their copies in sessionStorage. A reset rewrites the stored state
         rather than removing it, and the LAN audit's reset kept the SSID, so

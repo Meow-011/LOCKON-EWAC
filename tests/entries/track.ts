@@ -9,3 +9,4 @@ export * from '../../src/lib/track';
 export * from '../../src/lib/gpsSettling';
 export { trackArrows } from '../../src/lib/map/trackDecor';
 export { metresBetween } from '../../src/lib/localization';
+export { redrawThrottle } from '../../src/lib/map/redrawThrottle';

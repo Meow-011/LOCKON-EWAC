@@ -447,8 +447,35 @@ async function settleDevices(method: LocationMethod): Promise<void> {
   });
 }
 
-/** The dashboard's counters, recomputed from the map so they cannot drift. */
-function countsOf(aps: Map<string, AccessPoint>) {
+/**
+ * The dashboard's counters, recomputed from the map so they cannot drift.
+ *
+ * Each access point's risk verdict is remembered against the record itself.
+ * Every scan batch recounted the whole map, and running the full rule set over
+ * every access point took 17-28 ms a batch at 10,000 of them, though a batch
+ * changes a few dozen. A record is never changed in place -- every sighting,
+ * settle and replay puts a new object in the map (`mergeSighting`) -- so a
+ * record already judged is judged the same, and only the new and changed ones
+ * reach the rule set. The counts are exactly what judging every one gives.
+ *
+ * `isHigh` is the rule; a test passes its own to count the calls.
+ */
+export function apCounter(isHigh: (ap: AccessPoint) => boolean = ap => isHighRiskAp(ap, !!(ap as any).simulated)) {
+  const verdicts = new WeakMap<AccessPoint, boolean>();
+  const highRisk = (ap: AccessPoint) => {
+    let v = verdicts.get(ap);
+    if (v === undefined) {
+      v = isHigh(ap);
+      verdicts.set(ap, v);
+    }
+    return v;
+  };
+  return (aps: Map<string, AccessPoint>) => countWith(aps, highRisk);
+}
+
+const countsOf = apCounter();
+
+function countWith(aps: Map<string, AccessPoint>, highRisk: (ap: AccessPoint) => boolean) {
   let highRiskCount = 0;
   let evilTwinCount = 0;
   /*
@@ -458,7 +485,7 @@ function countsOf(aps: Map<string, AccessPoint>) {
   */
   const open = new Set<string>();
   for (const ap of aps.values()) {
-    if (isHighRiskAp(ap, !!(ap as any).simulated)) highRiskCount++;
+    if (highRisk(ap)) highRiskCount++;
     if (ap.encryption === 'OPEN') {
       const ssid = typeof ap.ssid === 'string' ? ap.ssid.trim() : '';
       open.add(ssid ? `SSID:${ssid}` : `BSSID:${ap.bssid}`);

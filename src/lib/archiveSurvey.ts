@@ -8,6 +8,7 @@
  */
 import { useMissionStore, archivedAccessPoint, labelOf, settleEstimates, type MissionLabel } from '../stores/missionStore';
 import type { Report } from '../stores/reportStore';
+import { archivedApCount, archivedMissionId, archivedPathLength } from './report/archiveDigest';
 import { parseDbTime, formatLocal } from './time';
 
 /**
@@ -55,12 +56,16 @@ export async function archiveCurrentSurvey(): Promise<ArchiveOutcome> {
     in a real database, two seconds apart. Two copies of one survey in INTEL
     ARCHIVE invite merging them into one PDF, which counts every access point
     twice. Same mission, same access points, same route: it is already there.
+
+    Read through the archive digest, because an archive listed from the database
+    carries no data (`listReports`): reading `rawData` found nothing after a
+    restart, and the same survey was written again.
   */
   const archiveMissionId = missionId();
   const already = archiveMissionId
-    ? reports.find(r => r.rawData?.missionId === archiveMissionId
-        && Array.isArray(r.rawData?.accessPoints) && r.rawData.accessPoints.length === aps.length
-        && (r.rawData?.pathCoords?.length ?? 0) === pathCoords.length)
+    ? reports.find(r => archivedMissionId(r) === archiveMissionId
+        && archivedApCount(r) === aps.length
+        && archivedPathLength(r) === pathCoords.length)
     : undefined;
   if (already) return { status: 'already', report: already };
 

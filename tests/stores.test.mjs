@@ -65,6 +65,8 @@ const {
   useIntrusionStore,
   useAuditResultsStore,
   finishedWebExposure,
+  withRawData,
+  archiveCurrentSurvey,
 } = await import('../.test-build/db.mjs');
 
 const report = (over = {}) => ({
@@ -200,6 +202,81 @@ test('the provenance fields survive a round trip through the database', async ()
   const [r] = useReportStore.getState().reports;
   assert.equal(r.simulated, true);
   assert.ok(r.origin !== undefined, 'origin must come back from the database, not be inferred');
+});
+
+/*
+  ── An archive listed at start carries no data until it is opened ───────────
+
+  The list is read without any archive's data (`listReports`); opening, merging
+  or exporting reads it (`withRawData`). Every start used to parse every
+  archive -- 37 MB for 50 surveys -- and hold it for the session.
+*/
+
+test('an archive listed at start is read when it is opened, and once', async () => {
+  await useReportStore.getState().addReport(report({ id: 'R1', rawData: { accessPoints: [{ bssid: 'AA' }] } }));
+  useReportStore.setState({ reports: [] });
+  await useReportStore.getState().loadReports();
+  const [listed] = useReportStore.getState().reports;
+  assert.equal(listed.rawData, undefined);
+
+  const opened = await withRawData(listed);
+  assert.deepEqual(opened.rawData, { accessPoints: [{ bssid: 'AA' }] });
+  assert.equal(opened.targetName, listed.targetName);
+
+  // Opened again: from the cache, not the database.
+  const db = await getDb();
+  const realSelect = db.select;
+  let selects = 0;
+  db.select = async (...args) => { selects++; return realSelect.apply(db, args); };
+  try {
+    assert.deepEqual((await withRawData(listed)).rawData, opened.rawData);
+  } finally {
+    db.select = realSelect;
+  }
+  assert.equal(selects, 0);
+});
+
+test('a deleted archive cannot be opened from what was read before', async () => {
+  // An export of an archive that is gone must fail, not print what it held.
+  await useReportStore.getState().addReport(report({ id: 'R1' }));
+  useReportStore.setState({ reports: [] });
+  await useReportStore.getState().loadReports();
+  const [listed] = useReportStore.getState().reports;
+  await withRawData(listed);
+  await useReportStore.getState().deleteReport('R1');
+  await assert.rejects(() => withRawData(listed), /not in the database/);
+});
+
+test('a survey archived before a restart is still recognised as already archived', async () => {
+  /*
+    ARCHIVE checks the list for the same mission, access points and route before
+    writing. It read `rawData`, which a listed archive no longer carries, so
+    after a restart the same survey would have been written a second time.
+  */
+  const { useMissionStore } = await import('../.test-build/db.mjs');
+  const before = useMissionStore.getState();
+  useMissionStore.setState({
+    activeMission: null,
+    viewingMissionId: null,
+    lastMissionId: 'M-RESTART',
+    accessPoints: new Map([['AA:BB:CC:DD:EE:01', { bssid: 'AA:BB:CC:DD:EE:01', ssid: 'x', encryption: 'WPA2', rssi: -60 }]]),
+    highRiskCount: 0,
+    pathCoords: [[100.5, 13.7], [100.51, 13.71]],
+    pathTimes: [1, 2],
+    pathPauses: [],
+  });
+  try {
+    const first = await archiveCurrentSurvey();
+    assert.equal(first.status, 'saved');
+    useReportStore.setState({ reports: [] });
+    await useReportStore.getState().loadReports();
+    assert.equal(useReportStore.getState().reports[0].rawData, undefined);
+    const second = await archiveCurrentSurvey();
+    assert.equal(second.status, 'already');
+    assert.equal(second.report.id, first.report.id);
+  } finally {
+    useMissionStore.setState(before, true);
+  }
 });
 
 // ── passiveSigintStore: a run that lasts hours must stay bounded ─────────────

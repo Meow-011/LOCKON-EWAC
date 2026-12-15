@@ -12,6 +12,8 @@ import { toHostInput } from './archive';
 import { ipInCidr } from '../cidr';
 import type { DiscoveredHost, SweepScope } from '../../stores/intrusionStore';
 import type { WebExposureRun, VulnByTarget, TracePath } from '../../stores/auditResultsStore';
+import type { Report } from '../../stores/reportStore';
+import { storedTextIs } from './archiveDigest';
 
 /**
  * A host with a CRITICAL finding the headline counts: what `critical_nodes`
@@ -226,14 +228,18 @@ export function sweepReport({ hosts, targetSubnet, subnets = [], sessionId, swee
  * archive read back from the database and one still in memory serialise alike.
  * Anything that changed since, a host, an inspection, a passive row, makes it a
  * different archive, and it is written.
+ *
+ * An archive listed from the database carries no data, only its digest
+ * (`listReports`), so it is compared by the length and hash of the stored text
+ * instead (`storedTextIs`).
  */
 export function sameSweepArchive(
-  stored: { type: string; targetName: string; rawData: unknown },
+  stored: Pick<Report, 'type' | 'targetName' | 'rawData' | 'digest'>,
   fresh: { targetName: string; rawData: unknown },
 ): boolean {
-  return stored.type === 'INTRUSION'
-    && stored.targetName === fresh.targetName
-    && JSON.stringify(stored.rawData) === JSON.stringify(fresh.rawData);
+  if (stored.type !== 'INTRUSION' || stored.targetName !== fresh.targetName) return false;
+  const text = JSON.stringify(fresh.rawData);
+  return typeof text === 'string' && storedTextIs(stored, text);
 }
 
 /** The map's values, with `latest` added under its key when the map lacks it. */

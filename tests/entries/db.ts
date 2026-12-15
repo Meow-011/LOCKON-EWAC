@@ -48,7 +48,7 @@ export { useEngineStore } from '../../src/stores/engineStore';
   `AppShell`'s closure.
 */
 export { registerEngineHandlers } from '../../src/lib/engineRouter';
-export { useMissionStore, archivedAccessPoint, settleEstimates } from '../../src/stores/missionStore';
+export { useMissionStore, archivedAccessPoint, settleEstimates, apCounter } from '../../src/stores/missionStore';
 export { SETTLE_FIXES } from '../../src/lib/gpsSettling';
 export { useIntrusionStore } from '../../src/stores/intrusionStore';
 export { useAuditResultsStore, finishedWebExposure } from '../../src/stores/auditResultsStore';
@@ -68,3 +68,12 @@ export { useUIStore } from '../../src/stores/uiStore';
   the database produces can be held against it.
 */
 export { isHighRiskAp } from '../../src/lib/apRisk';
+
+/*
+  What the archive list knows about an archive without reading its data, and
+  the SAVE INTEL check that reads it, held against the real database.
+*/
+export { archivedMissionId, archivedApCount, archivedHostCount, archivedPathLength, digestOf } from '../../src/lib/report/archiveDigest';
+export { sameSweepArchive } from '../../src/lib/report/sweepArchive';
+export { withRawData, withRawDataAll } from '../../src/stores/reportStore';
+export { archiveCurrentSurvey } from '../../src/lib/archiveSurvey';
