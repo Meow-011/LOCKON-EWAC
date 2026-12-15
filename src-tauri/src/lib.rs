@@ -389,6 +389,12 @@ pub fn run() {
             sql: include_str!("../migrations/028_session_subnets.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 29,
+            description: "per_mission_wps",
+            sql: include_str!("../migrations/029_per_mission_wps.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     // Before anything is spawned, so the engine and whatever it starts are
