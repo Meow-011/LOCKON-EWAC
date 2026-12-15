@@ -467,6 +467,34 @@ test('a disconnect mid-sweep ends the sweep as interrupted instead of leaving it
   assert.equal(row.host_count, 1);
 });
 
+test('a subnet with no SSID at START takes the one the network context names now', async () => {
+  // START read a context that may be stale and stored null; the `in` check took
+  // that null over the context the engine had sent since.
+  const db = await getDb();
+  await db.execute(
+    "INSERT INTO scan_sessions (id, subnet, scan_mode) VALUES ('S-SSID', '10.0.0.0/24', 'QUICK')");
+  useIntrusionStore.getState().reset();
+  useIntrusionStore.setState({ isActive: true, currentSessionId: 'S-SSID', currentScanMode: 'QUICK',
+                               subnetSsids: { '10.0.0.0/24': null, '10.1.0.0/24': null } });
+  const saved = useEngineStore.getState().netContext;
+  useEngineStore.setState({ netContext: {
+    connected: true, ssid: 'Office', interface: 'Wi-Fi', local_ip: '10.0.0.7', subnet: '10.0.0.0/24',
+    wireless_adapters: [{ interface: 'Wi-Fi', guid: 'g', description: 'Wi-Fi', connected: true, ssid: 'Office',
+                          bssid: null, local_ip: '10.0.0.7', cidr: null, default_route: true }],
+  } });
+  try {
+    emit('intrusion_subnets_found', { subnets: ['10.0.0.0/24', '10.1.0.0/24'] });
+    await flush();
+    await flush();
+    const [row] = await db.select("SELECT subnet, subnets FROM scan_sessions WHERE id = 'S-SSID'");
+    assert.equal(row.subnet, '10.0.0.0/24 [Office]');
+    assert.deepEqual(JSON.parse(row.subnets),
+      [{ cidr: '10.0.0.0/24', ssid: 'Office' }, { cidr: '10.1.0.0/24', ssid: null }]);
+  } finally {
+    useEngineStore.setState({ netContext: saved });
+  }
+});
+
 test('a disconnect mid-join ends the join instead of leaving CONNECTING… for ever', () => {
   /*
     The join state was cleared only by the engine's own completion or error

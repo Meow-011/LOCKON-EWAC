@@ -134,10 +134,39 @@ describe('comparing two sweeps subnet by subnet', () => {
     expect(d.caveats.join(' ')).toMatch(/no subnet in common/);
   });
 
-  test('a sweep recorded before the list is compared whole, as before', () => {
-    const d = compareSweeps(sweep(null, [h('10.0.0.5'), h('10.1.0.5')]), sweep(['10.0.0.0/24'], [h('10.0.0.5')]));
+  test('two sweeps recorded before the list are compared whole, as before', () => {
+    const d = compareSweeps(sweep(null, [h('10.0.0.5'), h('10.1.0.5')]), sweep(null, [h('10.0.0.5')]));
     expect(d.gone.map(x => x.ip)).toEqual(['10.1.0.5']);
     expect(d.subnets).toBeNull();
+  });
+
+  /*
+    The first comparison after the upgrade: an older sweep of the Wi-Fi alone
+    against one of Wi-Fi and Ethernet, ticked by default now. Compared whole, it
+    called every Ethernet host new, and nothing said why.
+  */
+  test('an older sweep against one of two subnets does not call the second subnet\'s hosts new', () => {
+    const d = compareSweeps(sweep(null, [h('10.0.0.5')]),
+                            sweep(['10.0.0.0/24', '10.1.0.0/24'], [h('10.0.0.5'), h('10.1.0.5'), h('10.1.0.6')]));
+    expect(d.added).toEqual([]);
+    expect(d.subnets).toEqual([{ cidr: '10.0.0.0/24', added: 0, gone: 0, opened: 0, closed: 0 }]);
+    const said = d.caveats.join(' ');
+    expect(said).toMatch(/earlier sweep was recorded before each sweep listed its subnets: it is taken to have covered 10\.0\.0\.0\/24/);
+    expect(said).toMatch(/10\.1\.0\.0\/24 only in the later/);
+  });
+
+  test('an older sweep that found hosts on the second subnet is compared there too', () => {
+    const d = compareSweeps(sweep(null, [h('10.0.0.5'), h('10.1.0.5')]),
+                            sweep(['10.0.0.0/24', '10.1.0.0/24'], [h('10.0.0.5'), h('10.1.0.6')]));
+    expect(d.added.map(x => x.ip)).toEqual(['10.1.0.6']);
+    expect(d.gone.map(x => x.ip)).toEqual(['10.1.0.5']);
+    expect(d.caveats.join(' ')).toMatch(/taken to have covered 10\.0\.0\.0\/24, 10\.1\.0\.0\/24/);
+  });
+
+  test('hosts of an older sweep outside the later one\'s subnets are left out, and counted', () => {
+    const d = compareSweeps(sweep(null, [h('10.0.0.5'), h('10.1.0.5')]), sweep(['10.0.0.0/24'], [h('10.0.0.5')]));
+    expect(d.gone).toEqual([]);
+    expect(d.caveats.join(' ')).toMatch(/1 of its hosts lies outside the other sweep's subnets and are not compared/);
   });
 
   test('a session\'s subnets, from the list or from its one subnet', () => {

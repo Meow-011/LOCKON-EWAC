@@ -92,7 +92,9 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
       const net = useEngineStore.getState().netContext;
       const subnets: SessionSubnet[] = foundSubnets.map(cidr => ({
         cidr,
-        ssid: cidr in store.subnetSsids ? store.subnetSsids[cidr] : ssidOf(cidr, net),
+        // A null from START (read from a context that may be stale) is not an
+        // answer: the context now may name it.
+        ssid: store.subnetSsids[cidr] ?? ssidOf(cidr, net),
       }));
       const ssid = subnets[0].ssid;
       const ssidContext = ssid ? ` [${ssid}]` : '';

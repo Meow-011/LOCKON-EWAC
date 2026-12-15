@@ -3184,6 +3184,54 @@ real hardware with two adapters. Not yet seen in the field: the multicast
 queries leaving by the second adapter, the per-radio join, and the passive
 interface found by address.
 
+### Review of the unreleased changes
+
+A review of everything merged since v2.0.11 found these before any of it
+shipped. Each fix has a test that fails without it.
+
+- **SAVE VIDEO could save an empty or cut file as though it had worked.** The
+  recorder had no `error` handler and nothing checked that any data came back.
+  If the encoder failed mid-recording, the replay played on and the
+  0.0 MB file was downloaded with "Saved". The likely trigger is the codec
+  string: `avc1.42E01F` is H.264 Baseline level 3.1, which tops out at
+  1280x720, and the recorded canvas in fullscreen on a 1080p screen, or at
+  125 % scaling, is larger. Now the level is chosen for the frame
+  (`h264Codec`). An `error`, a recorder that stops by itself, or an empty
+  recording ends the run with a message and saves nothing. The container that
+  failed is tried last for the rest of the session, so SAVE VIDEO pressed again
+  records WebM.
+- **A recorder that could not be made or started was never cleaned up.**
+  `compose` stayed on the map's `render` event for the life of the map, and the
+  capture track kept running. Everything from the stream on is now undone in
+  `finally`.
+- **SPREAD was missing from the video.** A ring's root is transparent, so it was
+  drawn as one circle with its count. Its spokes, heard dots and centre are now
+  drawn.
+- **CONNECT & AUDIT re-ticked its network on every read of the list**, and the
+  configurator reads the list on every open. A RE-SCAN of another site's sweep
+  swept the joined network too, and an untick did not last past the next open.
+  It is added once per join now.
+- **COMPARE of a sweep from before migration 028 against a two-subnet sweep**
+  called every host on the second subnet new, with no caveat. The older sweep's
+  subnets are now inferred: the subnet its row names, and any of the other
+  sweep's subnets it found hosts on. The result says so, and counts its hosts
+  that fall outside.
+- **A subnet's SSID could stay null in the session row.** A null stored at START
+  was taken over the network context the engine had sent since. A name learned
+  later reached only the page's copy, not the row, so History and COMPARE
+  showed the subnet unnamed.
+- **After a two-radio CONNECT & AUDIT, passive capture listened on the
+  auditor's own network.** The join uses the radio without the default route,
+  but the subnet picked for the operator is the default route's. It now listens
+  on the joined network until a subnet chip is clicked.
+- **One engine test failed whenever the whole suite ran in one process.**
+  `test_scan_health.py` restored the `_run_wait` staticmethod as a plain
+  function, so every later loop received `self` as its stop event. CI runs each
+  file separately and never saw it.
+
+Not yet tried in the app: whether this WebView2 accepts the higher H.264
+levels, and the WebM fallback after a failure.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

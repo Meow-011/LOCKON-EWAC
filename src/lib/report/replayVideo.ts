@@ -15,7 +15,8 @@
  * open: a minimised window stops animation frames, and the recording with it.
  *
  * MP4 when this WebView can write it (H.264 plays everywhere a report goes),
- * WebM otherwise.
+ * WebM otherwise. A container whose recording failed here is not tried first
+ * again in this session: SAVE VIDEO pressed again records the next one.
  */
 import type { Map as MapLibreMap } from 'maplibre-gl';
 
@@ -24,22 +25,60 @@ export const VIDEO_FPS = 30;
 const VIDEO_BITS_PER_SECOND = 8_000_000;
 /** The last frame is held this long, so the video does not stop on a blink. */
 const END_HOLD_MS = 1500;
+/** How long to wait for a recorder that was stopped to hand over its last data. */
+const STOP_WAIT_MS = 3000;
 
 export interface VideoType { mimeType: string; ext: 'mp4' | 'webm' }
 
-const CANDIDATES: VideoType[] = [
-  { mimeType: 'video/mp4;codecs=avc1.42E01F', ext: 'mp4' },
-  { mimeType: 'video/mp4', ext: 'mp4' },
-  { mimeType: 'video/webm;codecs=vp9', ext: 'webm' },
-  { mimeType: 'video/webm;codecs=vp8', ext: 'webm' },
-  { mimeType: 'video/webm', ext: 'webm' },
+/**
+ * H.264 Baseline levels and the frame size, in 16x16 macroblocks, each allows.
+ * A level is a ceiling on the frame: Baseline 3.1, the usual `avc1.42E01F`,
+ * stops at 1280x720, and the map's canvas in fullscreen on a 1080p screen, or
+ * at 125 % scaling, is larger. An encoder given a frame over its level may
+ * refuse it mid-recording, so the level is chosen for the frame.
+ */
+const H264_LEVELS: ReadonlyArray<readonly [hex: string, maxMacroblocks: number]> = [
+  ['1F', 3_600], // 3.1
+  ['20', 5_120], // 3.2
+  ['28', 8_192], // 4.0
+  ['32', 22_080], // 5.0
+  ['33', 36_864], // 5.1
 ];
 
-/** The first container this WebView can record, or null when it can record none. */
+/** The H.264 codec string for a frame of this size: the lowest level that holds it. */
+export function h264Codec(width: number, height: number): string {
+  const blocks = Math.ceil(width / 16) * Math.ceil(height / 16);
+  const level = H264_LEVELS.find(([, max]) => blocks <= max) ?? H264_LEVELS[H264_LEVELS.length - 1];
+  return `avc1.42E0${level[0]}`;
+}
+
+function candidates(size?: { width: number; height: number }): VideoType[] {
+  return [
+    { mimeType: `video/mp4;codecs=${size ? h264Codec(size.width, size.height) : 'avc1.42E01F'}`, ext: 'mp4' },
+    { mimeType: 'video/mp4', ext: 'mp4' },
+    { mimeType: 'video/webm;codecs=vp9', ext: 'webm' },
+    { mimeType: 'video/webm;codecs=vp8', ext: 'webm' },
+    { mimeType: 'video/webm', ext: 'webm' },
+  ];
+}
+
+/** Containers whose recording failed in this session, tried last from then on. */
+const failedExts = new Set<VideoType['ext']>();
+
+/** Forget the failures above; for tests. */
+export function resetVideoFailures(): void { failedExts.clear(); }
+
+/**
+ * The first container this WebView can record, for a frame of `size` when
+ * given, or null when it can record none. One that already failed here comes
+ * after every other that is supported.
+ */
 export function pickVideoType(
   isSupported: (type: string) => boolean = t => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t),
+  size?: { width: number; height: number },
 ): VideoType | null {
-  return CANDIDATES.find(c => isSupported(c.mimeType)) ?? null;
+  const supported = candidates(size).filter(c => isSupported(c.mimeType));
+  return supported.find(c => !failedExts.has(c.ext)) ?? supported[0] ?? null;
 }
 
 /** Whether a replay can be saved as video here at all. */
@@ -87,10 +126,87 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.closePath();
 }
 
+/** One round element drawn as it looks; `alpha` is what its ancestors' opacity leaves. */
+function drawRound(
+  ctx: CanvasRenderingContext2D,
+  el: HTMLElement,
+  origin: { left: number; top: number },
+  alpha: number,
+  label: string,
+): void {
+  const cs = getComputedStyle(el);
+  const opacity = alpha * Number.parseFloat(cs.opacity || '1');
+  if (!(opacity > 0) || cs.display === 'none' || cs.visibility === 'hidden') return;
+  const r = el.getBoundingClientRect();
+  if (r.width <= 0) return;
+  const x = r.left - origin.left + r.width / 2;
+  const y = r.top - origin.top + r.height / 2;
+  const radius = r.width / 2;
+  const border = Number.parseFloat(cs.borderTopWidth || '0') || 0;
+  ctx.save();
+  ctx.globalAlpha = opacity;
+  ctx.beginPath();
+  ctx.arc(x, y, Math.max(0, radius - border / 2), 0, Math.PI * 2);
+  if (cs.backgroundColor && cs.backgroundColor !== 'transparent') {
+    ctx.fillStyle = cs.backgroundColor;
+    ctx.fill();
+  }
+  if (border > 0) {
+    ctx.lineWidth = border;
+    ctx.strokeStyle = cs.borderTopColor || '#94a3b8';
+    ctx.setLineDash(cs.borderTopStyle === 'dashed' ? [border * 2, border * 1.5] : []);
+    ctx.stroke();
+  }
+  if (label) {
+    ctx.setLineDash([]);
+    ctx.fillStyle = cs.color || '#f8fafc';
+    ctx.font = `${cs.fontWeight || 'bold'} ${cs.fontSize || '10px'} ${cs.fontFamily || 'sans-serif'}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, x, y + 0.5);
+  }
+  ctx.restore();
+}
+
 /**
- * The round DOM markers over the map -- the counted circles and the S/E dots --
- * drawn as they look: their size, fill, border, dash, opacity and label, read
- * from the computed style so this cannot drift from the elements themselves.
+ * A SPREAD ring (`spreadGroupElement`): its spokes, then the dots heard so far
+ * and the counted centre over them. Drawn as one circle, the ring's transparent
+ * root came out as its count alone.
+ */
+function drawSpreadRing(
+  ctx: CanvasRenderingContext2D,
+  el: HTMLElement,
+  origin: { left: number; top: number },
+): void {
+  const cs = getComputedStyle(el);
+  const alpha = Number.parseFloat(cs.opacity || '1');
+  if (!(alpha > 0) || cs.display === 'none' || cs.visibility === 'hidden') return;
+  const svg = el.querySelector('svg');
+  if (svg) {
+    const box = svg.getBoundingClientRect();
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    for (const line of Array.from(svg.querySelectorAll('line'))) {
+      const at = (name: string) => Number.parseFloat(line.getAttribute(name) ?? '0') || 0;
+      ctx.beginPath();
+      ctx.moveTo(box.left - origin.left + at('x1'), box.top - origin.top + at('y1'));
+      ctx.lineTo(box.left - origin.left + at('x2'), box.top - origin.top + at('y2'));
+      ctx.lineWidth = at('stroke-width') || 1;
+      ctx.strokeStyle = line.getAttribute('stroke') ?? 'rgba(148,163,184,0.35)';
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  for (const dot of Array.from(el.querySelectorAll<HTMLElement>('[data-bssid]'))) drawRound(ctx, dot, origin, alpha, '');
+  const count = el.querySelector<HTMLElement>('[data-part="count"]');
+  if (count) drawRound(ctx, count, origin, alpha, (count.textContent ?? '').trim());
+}
+
+/**
+ * The round DOM markers over the map -- the counted circles, the SPREAD rings
+ * and the S/E dots -- drawn as they look: their size, fill, border, dash,
+ * opacity and label, read from the computed style so this cannot drift from
+ * the elements themselves.
  */
 export function drawMarkerElements(
   ctx: CanvasRenderingContext2D,
@@ -100,39 +216,8 @@ export function drawMarkerElements(
 ): void {
   for (const el of Array.from(container.querySelectorAll<HTMLElement>('.maplibregl-marker'))) {
     if (skip(el)) continue;
-    const cs = getComputedStyle(el);
-    const opacity = Number.parseFloat(cs.opacity || '1');
-    if (!(opacity > 0) || cs.display === 'none' || cs.visibility === 'hidden') continue;
-    const r = el.getBoundingClientRect();
-    if (r.width <= 0) continue;
-    const x = r.left - origin.left + r.width / 2;
-    const y = r.top - origin.top + r.height / 2;
-    const radius = r.width / 2;
-    const border = Number.parseFloat(cs.borderTopWidth || '0') || 0;
-    ctx.save();
-    ctx.globalAlpha = opacity;
-    ctx.beginPath();
-    ctx.arc(x, y, Math.max(0, radius - border / 2), 0, Math.PI * 2);
-    if (cs.backgroundColor && cs.backgroundColor !== 'transparent') {
-      ctx.fillStyle = cs.backgroundColor;
-      ctx.fill();
-    }
-    if (border > 0) {
-      ctx.lineWidth = border;
-      ctx.strokeStyle = cs.borderTopColor || '#94a3b8';
-      ctx.setLineDash(cs.borderTopStyle === 'dashed' ? [border * 2, border * 1.5] : []);
-      ctx.stroke();
-    }
-    const label = (el.textContent ?? '').trim();
-    if (label) {
-      ctx.setLineDash([]);
-      ctx.fillStyle = cs.color || '#f8fafc';
-      ctx.font = `${cs.fontWeight || 'bold'} ${cs.fontSize || '10px'} ${cs.fontFamily || 'sans-serif'}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, x, y + 0.5);
-    }
-    ctx.restore();
+    if (el.querySelector('[data-part="count"]')) drawSpreadRing(ctx, el, origin);
+    else drawRound(ctx, el, origin, 1, (el.textContent ?? '').trim());
   }
 }
 
@@ -216,14 +301,14 @@ export async function recordReplay(opts: {
   signal?: AbortSignal;
 }): Promise<{ blob: Blob; type: VideoType }> {
   const { map, durationMs, speed, seek, onProgress, signal } = opts;
-  const type = pickVideoType();
-  if (!type) throw new Error('This computer cannot record video here (no MediaRecorder format available).');
-
   const source = map.getCanvas();
   const container = map.getContainer();
   const width = even(source.width);
   const height = even(source.height);
   const scale = source.clientWidth > 0 ? source.width / source.clientWidth : 1;
+
+  const type = pickVideoType(undefined, { width, height });
+  if (!type) throw new Error('This computer cannot record video here (no MediaRecorder format available).');
 
   const out = document.createElement('canvas');
   out.width = width;
@@ -252,21 +337,44 @@ export async function recordReplay(opts: {
     ctx.restore();
   };
 
-  const stream = out.captureStream(VIDEO_FPS);
-  const recorder = new MediaRecorder(stream, { mimeType: type.mimeType, videoBitsPerSecond: VIDEO_BITS_PER_SECOND });
+  /*
+    Everything from the stream on is undone in `finally`, whichever step
+    throws: a recorder that could not be made or started left `compose` drawing
+    on every render of this map, and the capture track running, for good.
+  */
   const chunks: Blob[] = [];
-  recorder.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
-  const stopped = new Promise<void>(resolve => { recorder.onstop = () => resolve(); });
-
-  map.on('render', compose);
-  map.triggerRepaint();
-  recorder.start(1000);
+  let stream: MediaStream | null = null;
+  let recorder: MediaRecorder | null = null;
+  let stopped: Promise<void> = Promise.resolve();
   try {
+    stream = out.captureStream(VIDEO_FPS);
+    const rec = new MediaRecorder(stream, { mimeType: type.mimeType, videoBitsPerSecond: VIDEO_BITS_PER_SECOND });
+    recorder = rec;
+    rec.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+    stopped = new Promise<void>(resolve => { rec.onstop = () => resolve(); });
+    map.on('render', compose);
+    map.triggerRepaint();
+
+    /*
+      An encoder that fails mid-recording says so with `error` and stops; the
+      replay used to play on to its end and the empty or cut file was saved
+      as though it had worked.
+    */
     await new Promise<void>((resolve, reject) => {
+      let over = false;
+      const end = (err?: Error) => {
+        if (over) return;
+        over = true;
+        if (err) reject(err); else resolve();
+      };
+      rec.onerror = (e: Event) => end(new RecordingFailed(type, describeError(e)));
+      rec.start(1000);
       const startedAt = performance.now();
       let endedAt: number | null = null;
       const tick = () => {
-        if (signal?.aborted) { reject(new RecordingCancelled()); return; }
+        if (over) return;
+        if (signal?.aborted) { end(new RecordingCancelled()); return; }
+        if (rec.state === 'inactive') { end(new RecordingFailed(type, 'the recorder stopped by itself')); return; }
         const now = performance.now();
         const t = Math.min(durationMs, (now - startedAt) * speed);
         current = seek(t);
@@ -274,17 +382,49 @@ export async function recordReplay(opts: {
         onProgress?.(durationMs > 0 ? t / durationMs : 1);
         if (t >= durationMs) {
           endedAt ??= now;
-          if (now - endedAt >= END_HOLD_MS) { resolve(); return; }
+          if (now - endedAt >= END_HOLD_MS) { end(); return; }
         }
         requestAnimationFrame(tick);
       };
       requestAnimationFrame(tick);
     });
+  } catch (err) {
+    if (err instanceof RecordingCancelled || err instanceof RecordingFailed) throw err;
+    throw new RecordingFailed(type, err instanceof Error ? err.message : String(err));
   } finally {
     map.off('render', compose);
-    if (recorder.state !== 'inactive') recorder.stop();
-    await stopped;
-    stream.getTracks().forEach(t => t.stop());
+    // Waited on only when stopped here: a recorder that never started, or that
+    // an error already stopped, may never say `stop` again.
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.stop();
+      await Promise.race([stopped, new Promise<void>(r => setTimeout(r, STOP_WAIT_MS))]);
+    }
+    stream?.getTracks().forEach(t => t.stop());
   }
-  return { blob: new Blob(chunks, { type: type.mimeType.split(';')[0] }), type };
+  const blob = new Blob(chunks, { type: type.mimeType.split(';')[0] });
+  if (blob.size === 0) throw new RecordingFailed(type, 'the recording came out empty');
+  return { blob, type };
+}
+
+function describeError(e: Event): string {
+  const err = (e as Event & { error?: unknown }).error;
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object' && 'name' in err) return String((err as { name: unknown }).name);
+  return 'the encoder stopped';
+}
+
+/**
+ * A recording that did not produce a video. The container is remembered as
+ * failed, so the next try records the next one, and the message says which.
+ */
+export class RecordingFailed extends Error {
+  constructor(type: VideoType, why: string) {
+    failedExts.add(type.ext);
+    const next = pickVideoType();
+    const again = next && next.ext !== type.ext
+      ? ` Press SAVE VIDEO again to record it as ${next.ext.toUpperCase()}.`
+      : '';
+    super(`The ${type.ext.toUpperCase()} recording failed (${why}); nothing was saved.${again}`);
+    this.name = 'RecordingFailed';
+  }
 }

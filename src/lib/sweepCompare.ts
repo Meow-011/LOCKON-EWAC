@@ -90,6 +90,17 @@ function recordedSubnets(sweep: ComparedSweep): string[] | null {
   return sweep.subnets ? sessionSubnets(sweep).map(s => s.cidr) : null;
 }
 
+/**
+ * What a sweep from before the list (migration 028) covered, as far as it can
+ * be told: the subnet its row names, and each of the other sweep's subnets it
+ * found a host on. Its row names only the first subnet it swept, although it
+ * may have swept more.
+ */
+function inferredSubnets(old: ComparedSweep, others: string[]): string[] {
+  const own = sessionTarget(old.subnet);
+  return [own, ...others.filter(c => c !== own && old.hosts.some(h => ipInCidr(h.ip, c)))];
+}
+
 const byIp = (a: { ip: string }, b: { ip: string }) => a.ip.localeCompare(b.ip, undefined, { numeric: true });
 
 export function compareSweeps(before: ComparedSweep, after: ComparedSweep): SweepDiff {
@@ -112,8 +123,24 @@ export function compareSweeps(before: ComparedSweep, after: ComparedSweep): Swee
     compared: a sweep of Wi-Fi and Ethernet against one of Wi-Fi alone called
     every Ethernet host gone, and against the reverse, new.
   */
-  const nets0 = recordedSubnets(before);
-  const nets1 = recordedSubnets(after);
+  let nets0 = recordedSubnets(before);
+  let nets1 = recordedSubnets(after);
+  /*
+    One sweep from before the list: it used to be compared whole, so the first
+    comparison after the upgrade, against a sweep of Wi-Fi and Ethernet, called
+    every Ethernet host new without a word. Its subnets are inferred instead,
+    and the result says so.
+  */
+  if ((nets0 === null) !== (nets1 === null)) {
+    const earlier = nets0 === null;
+    const old = earlier ? before : after;
+    const inferred = inferredSubnets(old, (earlier ? nets1 : nets0)!);
+    if (earlier) nets0 = inferred; else nets1 = inferred;
+    const outside = old.hosts.filter(h => !inferred.some(c => ipInCidr(h.ip, c))).length;
+    caveats.push(`The ${earlier ? 'earlier' : 'later'} sweep was recorded before each sweep listed its subnets: `
+      + `it is taken to have covered ${inferred.join(', ')} (the subnet it names, and any it found hosts on)`
+      + (outside ? `; ${outside} of its hosts ${outside === 1 ? 'lies' : 'lie'} outside the other sweep's subnets and are not compared.` : '.'));
+  }
   const common = nets0 && nets1 ? nets0.filter(c => nets1.includes(c)) : null;
   if (nets0 && nets1) {
     const onlyBefore = nets0.filter(c => !nets1.includes(c));

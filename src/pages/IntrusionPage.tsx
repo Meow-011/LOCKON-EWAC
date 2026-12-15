@@ -15,7 +15,7 @@ import { usePassiveSigintStore } from '../stores/passiveSigintStore';
 import { engineIPC } from '../lib/ipc';
 import { ipInCidr } from '../lib/cidr';
 import { sweepReport, nodeReport, sameSweepArchive } from '../lib/report/sweepArchive';
-import { getSessions, createSession, type ScanSession } from '../lib/intrusionDB';
+import { getSessions, createSession, updateSessionSubnet, updateSessionSubnets, type ScanSession } from '../lib/intrusionDB';
 import { PassiveSigintView } from '../components/intrusion/PassiveSigintView';
 import { AuditHeader, type ViewMode, type ArchiveState } from '../components/intrusion/AuditHeader';
 import { HostFilters, FILTERS, filterOf, type FilterType, type SortType } from '../components/intrusion/HostListControls';
@@ -68,6 +68,8 @@ export function IntrusionPage() {
   const [sortType, setSortType] = useState<SortType>('RISK');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeSubnet, setActiveSubnet] = useState<string | null>(null);
+  /** Whether the operator clicked a subnet chip, rather than the page choosing the first. */
+  const [subnetPicked, setSubnetPicked] = useState(false);
   const [selectedHostIp, setSelectedHostIp] = useState<string | null>(null);
   const selectedHost = selectedHostIp ? hosts[selectedHostIp] || null : null;
 
@@ -100,14 +102,30 @@ export function IntrusionPage() {
   const defaults = () => defaultSelection(useIntrusionStore.getState().sweepTargets ?? [], [joinedIp]);
   const selected = orderedSelection(sweepTargets ?? [], typedRanges,
                                     chosen ?? defaultSelection(sweepTargets ?? [], [joinedIp]));
+  /*
+    Once per join, when its subnet first shows up in the list. It ran on every
+    re-read of the list, and the configurator reads it on every open: a RE-SCAN
+    of another site's sweep swept the joined network too, and an operator who
+    unticked it found it ticked again the next time the configurator opened.
+  */
+  const joinAdded = useRef<string | null>(null);
   useEffect(() => {
-    if (!joinedIp) return;
-    setChosen(prev => {
-      if (prev === null) return prev;
-      const joined = (useIntrusionStore.getState().sweepTargets ?? []).find(t => ipInCidr(joinedIp, t.cidr));
-      return joined && !prev.includes(joined.cidr) ? [...prev, joined.cidr] : prev;
-    });
+    if (!joinedIp) { joinAdded.current = null; return; }
+    if (joinAdded.current === joinedIp) return;
+    const joined = (sweepTargets ?? []).find(t => ipInCidr(joinedIp, t.cidr));
+    if (!joined) return;
+    joinAdded.current = joinedIp;
+    setChosen(prev => (prev === null || prev.includes(joined.cidr) ? prev : [...prev, joined.cidr]));
   }, [joinedIp, sweepTargets]);
+
+  /*
+    Where PASSIVE listens. After CONNECT & AUDIT, on the network joined: with two
+    radios the join is made on the one without the default route, and the first
+    subnet, chosen for the operator, is the default route's -- the capture
+    listened on the auditor's own network. A chip the operator clicks still wins,
+    until the next join.
+  */
+  useEffect(() => { setSubnetPicked(false); }, [joinedIp]);
   /*
     Asks the engine for this machine's networks, and says so when it does not
     answer. An engine that predates the command never answers, and the picker
@@ -213,6 +231,13 @@ export function IntrusionPage() {
     duplicate implementation along with all three faults.
   */
   const netContext = useEngineStore(s => s.netContext);
+  // The joined address only while this machine still holds it: a join stays
+  // 'done' until it is forgotten, after the laptop may have left that network.
+  const joinedHere = !!joinedIp && ((sweepTargets ?? []).some(t => t.address === joinedIp)
+    || (netContext?.wireless_adapters ?? []).some(a => a.local_ip === joinedIp));
+  const passiveAddress = joinedHere && !subnetPicked
+    ? joinedIp
+    : addressOn(activeSubnet ?? targetSubnet, sweepTargets, netContext);
   // Temporary profiles CONNECT & AUDIT left in Windows, as Windows reports them.
   const auditProfiles = useEngineStore(s => s.auditProfiles);
   /*
@@ -229,6 +254,10 @@ export function IntrusionPage() {
     While a sweep runs, its subnets' SSIDs are filled from the net context read
     when it started, which lands just after. A null never replaces a name: the
     sweep was of that network whatever the Wi-Fi did since.
+
+    A name learned after the engine announced the subnets is written to the
+    session row as well: only the page's copy was filled, so History and
+    COMPARE showed the subnet with no SSID while the archive named it.
   */
   useEffect(() => {
     if (!isActive || !netContext) return;
@@ -240,7 +269,16 @@ export function IntrusionPage() {
     for (const [cidr, ssid] of Object.entries(fresh)) {
       if (ssid && merged[cidr] !== ssid) { merged[cidr] = ssid; changed = true; }
     }
-    if (changed) useIntrusionStore.setState({ subnetSsids: merged });
+    if (!changed) return;
+    useIntrusionStore.setState({ subnetSsids: merged });
+    const sessionId = current.currentSessionId;
+    if (sessionId && current.subnets.length > 0) {
+      const primary = current.subnets[0];
+      const ssid = merged[primary] ?? null;
+      updateSessionSubnet(sessionId, ssid ? `${primary} [${ssid}]` : primary).catch(console.error);
+      updateSessionSubnets(sessionId, current.subnets.map(cidr => ({ cidr, ssid: merged[cidr] ?? null })))
+        .catch(console.error);
+    }
   }, [netContext, isActive, subnets]);
 
   // Ask once on arrival, so the page is current if the operator changed network
@@ -514,7 +552,7 @@ export function IntrusionPage() {
         subnets={subnets}
         targetSubnet={targetSubnet}
         activeSubnet={activeSubnet}
-        onSubnet={setActiveSubnet}
+        onSubnet={sub => { setActiveSubnet(sub); setSubnetPicked(true); }}
         sweepInterrupted={sweepInterrupted}
         sweepStopped={sweepStopped}
         auditProfiles={auditProfiles}
@@ -540,7 +578,7 @@ export function IntrusionPage() {
 
       {viewMode === 'PASSIVE' ? (
         <div className="flex-1 min-h-0 mt-2">
-          <PassiveSigintView address={addressOn(activeSubnet ?? targetSubnet, sweepTargets, netContext)} />
+          <PassiveSigintView address={passiveAddress} />
         </div>
       ) : (
         <>

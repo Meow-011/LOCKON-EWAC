@@ -298,7 +298,10 @@ def _run_loop(radio, notifier=None, cycles=12):
     # Three cycles and no time floor, so the loop runs at test speed; the
     # thresholds themselves are held by the tests above.
     survey.ScanHealth = lambda: saved(3, 0.0)
-    saved_wait = survey.SurveyMixin._run_wait
+    # From __dict__, so the staticmethod itself is put back: read off the class it
+    # is a plain function, and restored as one it became a method, and every later
+    # test's loop got `self` as its stop event and ended at its first wait.
+    saved_wait = survey.SurveyMixin.__dict__["_run_wait"]
     survey.SurveyMixin._run_wait = staticmethod(lambda stop, seconds: None)
     try:
         loop = threading.Thread(target=h._wifi_cycles, args=(1, stop, notifier), daemon=True)
