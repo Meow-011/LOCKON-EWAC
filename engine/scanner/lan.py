@@ -649,6 +649,9 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
             self._emit_run(scan_id, "intrusion_subnets_found", {
                 "subnets": [target_cidr] + extra_subnets,
             })
+            # A /22 the page offered as an adapter's narrowed network is still
+            # part of that network, and the scope has to say the rest was not swept.
+            self._note_adapter_narrowing([target_cidr] + extra_subnets)
 
         if not target_cidr:
             self.scanning = False
@@ -1424,9 +1427,10 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
         `narrowed_subnets` maps a caller's CIDR that was narrowed to the range it
         asked for, so the scope caveat says what was left out.
         """
-        if narrowed_subnets:
-            self.narrowed_subnets = {**(getattr(self, "narrowed_subnets", None) or {}),
-                                     **narrowed_subnets}
+        # This sweep's own, not added to the last one's: a mapping left over from
+        # an earlier sweep put "the rest of X was not swept" on a range that was
+        # typed in whole.
+        self.narrowed_subnets = dict(narrowed_subnets or {})
         self.scanning = False # Signal any old threads to die
         # This machine's addresses, read again for every sweep. Read once per
         # process, they went stale when the laptop joined another network or took

@@ -462,6 +462,30 @@ class HostIdentityMixin:
         self.narrowed_subnets = narrowed
         return subnets
 
+    def _note_adapter_narrowing(self, cidrs):
+        """
+        Record, for a caller's subnets, any that is an adapter's network narrowed.
+
+        The page offers `sweep_targets`, where a /16 adapter is already cut to its
+        /22, and sends that /22 back. Swept as given, nothing recorded that it was
+        part of something wider, so the scope said nothing of the rest of the /16.
+        Only a /22 can be such a part, so nothing else costs an ipconfig read.
+        """
+        narrowed = dict(getattr(self, "narrowed_subnets", None) or {})
+        wanted = [c for c in cidrs if c not in narrowed
+                  and str(c).endswith(f"/{MAX_SWEEP_PREFIX}")]
+        if not wanted:
+            return
+        try:
+            networks = self._ipconfig_networks()
+        except Exception:
+            return
+        for ip, prefix in networks:
+            subnet, real = sweep_network(ip, prefix)
+            if real and subnet in wanted:
+                narrowed[subnet] = real
+        self.narrowed_subnets = narrowed
+
     def discover_subnets(self):
         """`(subnets, narrowed)`: every active interface's sweep CIDR, and which were narrowed.
 
