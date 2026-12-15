@@ -100,6 +100,19 @@ describe('the list', () => {
     expect(screen.getByText('SIMULATED DATA')).toBeTruthy();
   });
 
+  test('each row says what kind of archive it is, how big, and the worst of it', async () => {
+    // The stored enum, the date and a UUID told two archives of one day apart only by opening them.
+    render(<ReportsPage />);
+    await screen.findByText('SAVED ARCHIVES (2)');
+    const lan = document.querySelector('[data-report-row="LAN-1"]') as HTMLElement;
+    const wifi = document.querySelector('[data-report-row="WIFI-1"]') as HTMLElement;
+    expect(lan.textContent).toMatch(/LAN audit/);
+    expect(lan.querySelector('[data-testid="archive-facts"]')!.textContent).toMatch(/^\d+ hosts?/);
+    expect(wifi.textContent).toMatch(/Wi-Fi survey/);
+    expect(wifi.querySelector('[data-testid="archive-facts"]')!.textContent).toBe('2 APs');
+    expect(lan.textContent).not.toMatch(/ID: /);
+  });
+
   test('multi-select names a mixed selection before the merge', async () => {
     render(<ReportsPage />);
     await userEvent.click(await screen.findByRole('button', { name: /MULTI/ }));

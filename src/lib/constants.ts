@@ -128,7 +128,7 @@ export const MAP_TERRAIN_TILES = [
 export const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: 'radar', path: '/' },
   { id: 'intrusion', label: 'LAN AUDIT', icon: 'zap', path: '/intrusion' },
-  { id: 'reports', label: 'Reports', icon: 'file-text', path: '/reports' },
+  { id: 'reports', label: 'Archive', icon: 'file-text', path: '/reports' },
   { id: 'settings', label: 'Settings', icon: 'settings', path: '/settings' },
 ] as const;
 

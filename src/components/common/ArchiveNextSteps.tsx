@@ -42,8 +42,8 @@ function sizeOf(r: Report): string {
 */
 function openDetail(r: Report): string {
   return isLan(r)
-    ? 'See it in INTEL ARCHIVE: the summary and the host table. Export it as PDF or CSV from there.'
-    : 'See it in INTEL ARCHIVE: the summary, the table and the map. Export it as PDF, CSV, KMZ or GeoJSON from there.';
+    ? 'See it in the ARCHIVE: the summary and the host table. Export it as PDF or CSV from there.'
+    : 'See it in the ARCHIVE: the summary, the table and the map. Export it as PDF, CSV, KMZ or GeoJSON from there.';
 }
 
 /** "1 h 26 min before this", for how far apart two archives were saved. */
@@ -118,7 +118,7 @@ export function ArchiveNextSteps({
   return (
     <Dialog
       open={!!saved}
-      title={already ? 'ALREADY IN INTEL ARCHIVE' : 'SAVED TO INTEL ARCHIVE'}
+      title={already ? 'ALREADY IN THE ARCHIVE' : 'SAVED TO THE ARCHIVE'}
       tone="success"
       onClose={onClose}
       initialFocus={doneRef}
@@ -161,7 +161,7 @@ export function ArchiveNextSteps({
                   Combine into one PDF with a {other}
                 </div>
                 <div className="text-[11px] font-mono text-gray-500 mt-1 leading-relaxed">
-                  Opens INTEL ARCHIVE with the two ticked under MULTI; press MERGE TO PDF there.
+                  Opens the ARCHIVE with the two ticked under MULTI; press MERGE TO PDF there.
                 </div>
               </div>
               {partners.map((p, i) => (
@@ -185,7 +185,7 @@ export function ArchiveNextSteps({
           {partners.length === 0 && (
             <p className="text-[11px] font-mono text-gray-500 leading-relaxed border-t border-space-500/15 pt-3">
               A Wi-Fi survey and a LAN audit are saved as separate archives and put together
-              when the report is made: in INTEL ARCHIVE press MULTI, tick them, and MERGE TO PDF.
+              when the report is made: in the ARCHIVE press MULTI, tick them, and MERGE TO PDF.
               {` No ${other} was saved within 12 hours of this one, so none is offered here.`}
             </p>
           )}

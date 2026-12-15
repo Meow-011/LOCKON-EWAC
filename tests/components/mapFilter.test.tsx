@@ -89,7 +89,7 @@ describe('MAP FILTER', () => {
 describe('the empty map and the crosshair', () => {
   test('an empty map says what puts something on it', () => {
     mount([]);
-    expect(screen.getByTestId('map-empty').textContent).toMatch(/Start Scan.*Mission Archive/);
+    expect(screen.getByTestId('map-empty').textContent).toMatch(/Start Scan.*Past Surveys/);
   });
 
   test('the hint goes as soon as there is a survey, or a scan is running', () => {

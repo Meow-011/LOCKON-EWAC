@@ -1348,7 +1348,7 @@ export function MapView() {
           <div className="px-4 py-3 rounded-lg bg-space-950/80 border border-space-500/30 backdrop-blur-sm text-center max-w-xs">
             <div className="text-xs font-tactical tracking-widest text-gray-300">NO SURVEY ON THE MAP</div>
             <div className="text-[11px] font-mono text-gray-500 mt-1 leading-relaxed">
-              Press Start Scan to begin one, or open a past survey from Mission Archive.
+              Press Start Scan to begin one, or open one from Past Surveys.
             </div>
           </div>
         </div>

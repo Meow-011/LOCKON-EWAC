@@ -611,7 +611,7 @@ describe('archiving', () => {
 
     await userEvent.click(await screen.findByRole('button', { name: /^SAVED \d{2}:\d{2}$/ }));
     const panel = await screen.findByTestId('archive-next-steps');
-    expect(panel.textContent).toMatch(/ALREADY IN INTEL ARCHIVE/);
+    expect(panel.textContent).toMatch(/ALREADY IN THE ARCHIVE/);
     expect(panel.textContent).toMatch(/Nothing has changed since, so it was not saved again/);
     expect(stored).toHaveLength(1);
   });
@@ -629,7 +629,7 @@ describe('archiving', () => {
     expect(stored[1].summary.totalNodes).toBe(3);
   });
 
-  test('deleted from INTEL ARCHIVE, it no longer reads SAVED', async () => {
+  test('deleted from the ARCHIVE, it no longer reads SAVED', async () => {
     renderPage();
     await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
     await waitFor(() => expect(stored).toHaveLength(1));
@@ -1165,10 +1165,15 @@ describe('triage', () => {
 });
 
 describe('layout', () => {
-  test('the segmentation check starts from the RECON SUMMARY row, not a bar of its own', async () => {
+  test('the segmentation check starts from the filter row; the counts are the chips, not a summary row', async () => {
     renderPage();
     const start = await screen.findByRole('button', { name: /ANALYSE NETWORK SEGMENTATION/i });
-    expect(start.parentElement?.textContent).toMatch(/RECON SUMMARY/);
+    expect(start.parentElement?.querySelector('[data-testid="filter-ALL"]')).toBeTruthy();
+    expect(screen.queryByText(/RECON SUMMARY/)).toBeNull();
+    // A severity some host has is drawn in its colour; one nobody has is dimmed.
+    const med = screen.getByTestId('filter-MEDIUM');
+    expect(med.className).toMatch(/text-risk-medium|text-amber|text-risk-/);
+    expect(screen.getByTestId('filter-CRITICAL').className).toMatch(/text-gray-600/);
     await userEvent.click(start);
     expect(await screen.findByText(/PROBING SEGMENT BOUNDARIES/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /ANALYSE NETWORK SEGMENTATION/i })).toBeNull();
