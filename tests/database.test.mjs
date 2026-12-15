@@ -913,6 +913,29 @@ test('a sighting without a WPS reading leaves the mission’s measurement as it 
   assert.ok(row.wps_scanned_at);
 });
 
+test('a measured sighting with WPS off clears the version an earlier one recorded', async () => {
+  // It sends no version, and COALESCE kept the earlier one: "WPS 1.0" beside
+  // wps_enabled = 0, in the mission's row and in the shared one.
+  const m = await createMission('M');
+  await logAccessPoint(m, ap({ wps_measured: true, wps_enabled: true, wps_locked: false, wps_version: '1.0' }), 13.7, 100.5);
+  await logAccessPoint(m, ap({ wps_measured: true, wps_enabled: false, wps_locked: false }), 13.7, 100.5);
+  const [mine] = await raw().select('SELECT wps_enabled, wps_version FROM mission_access_points');
+  assert.equal(mine.wps_enabled, 0);
+  assert.equal(mine.wps_version, null);
+  const [shared] = await raw().select('SELECT wps_enabled, wps_version FROM access_points');
+  assert.equal(shared.wps_enabled, 0);
+  assert.equal(shared.wps_version, null);
+});
+
+test('a sighting without a WPS reading leaves the shared row’s measured version as it was', async () => {
+  const m = await createMission('M');
+  await logAccessPoint(m, ap({ wps_measured: true, wps_enabled: true, wps_locked: false, wps_version: '2.0' }), 13.7, 100.5);
+  await logAccessPoint(m, ap({ wps_enabled: false, wps_version: '1.0' }), 13.7, 100.5);
+  const [shared] = await raw().select('SELECT wps_enabled, wps_version FROM access_points');
+  assert.equal(shared.wps_enabled, 1);
+  assert.equal(shared.wps_version, '2.0');
+});
+
 test('migration 029 gives an older mission the shared WPS reading only if it was taken during that mission', async () => {
   /*
     A database as it stood at 028: the shared row's reading was taken during

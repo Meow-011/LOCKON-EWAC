@@ -234,7 +234,12 @@ export async function logAccessPoint(
                         ELSE MAX(access_points.wps_locked, excluded.wps_locked) END,
       wps_scanned_at = CASE WHEN $22 = 1 THEN excluded.wps_scanned_at
                             ELSE access_points.wps_scanned_at END,
-      wps_version = CASE WHEN excluded.wps_version IS NOT NULL THEN excluded.wps_version ELSE access_points.wps_version END,
+      -- The version goes with the rest of the reading. A measured sighting with
+      -- WPS off carries none, and keeping the earlier one left "WPS 1.0" beside
+      -- wps_enabled = 0.
+      wps_version = CASE WHEN $22 = 1 THEN excluded.wps_version
+                         WHEN access_points.wps_scanned_at IS NOT NULL THEN access_points.wps_version
+                         ELSE COALESCE(excluded.wps_version, access_points.wps_version) END,
       -- Once an AP has been seen for real, a later simulated sighting must not
       -- downgrade it, and a real sighting clears a simulated-only record.
       is_simulated = MIN(access_points.is_simulated, excluded.is_simulated),
@@ -308,9 +313,10 @@ export async function logAccessPoint(
                          THEN excluded.wps_enabled ELSE mission_access_points.wps_enabled END,
       wps_locked = CASE WHEN excluded.wps_scanned_at IS NOT NULL
                         THEN excluded.wps_locked ELSE mission_access_points.wps_locked END,
+      -- As measured, NULL included: a measured sighting with WPS off carries no
+      -- version, and the earlier one stayed beside wps_enabled = 0.
       wps_version = CASE WHEN excluded.wps_scanned_at IS NOT NULL
-                         THEN COALESCE(excluded.wps_version, mission_access_points.wps_version)
-                         ELSE mission_access_points.wps_version END,
+                         THEN excluded.wps_version ELSE mission_access_points.wps_version END,
       wps_scanned_at = COALESCE(excluded.wps_scanned_at, mission_access_points.wps_scanned_at),
       last_seen = datetime('now'),
       ssid = COALESCE(excluded.ssid, mission_access_points.ssid),
