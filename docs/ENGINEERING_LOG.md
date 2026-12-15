@@ -3097,7 +3097,7 @@ Chrome's: chips with rounded corners and the font change are the parts most
 likely to look different there. Google Earth Web has not been tried, because
 the survey is not to be uploaded.
 
-### LAN audit across two adapters
+### v2.0.12: LAN audit across two adapters
 
 **What was wrong.** The owner plugged in a USB Wi-Fi adapter beside the built-in
 one, so the laptop was on two networks, and LAN AUDIT behaved as if it were on
@@ -3184,7 +3184,7 @@ real hardware with two adapters. Not yet seen in the field: the multicast
 queries leaving by the second adapter, the per-radio join, and the passive
 interface found by address.
 
-### Review of the unreleased changes
+### v2.0.12: Review of the unreleased changes
 
 A review of everything merged since v2.0.11 found these before any of it
 shipped. Each fix has a test that fails without it.
