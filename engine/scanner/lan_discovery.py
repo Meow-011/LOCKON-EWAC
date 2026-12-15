@@ -140,6 +140,21 @@ def mdns_host_name(data, src_ip):
     return srv_target
 
 
+
+def _multicast_on_each(sock, payload, group, interface_ips):
+    """Send `payload` to `group` once more out of each adapter in `interface_ips`.
+
+    A multicast query leaves by the default route's adapter unless told
+    otherwise, so a second network never heard it. IP_MULTICAST_IF names the
+    adapter by its own address. An adapter that has gone is skipped.
+    """
+    for ip in interface_ips:
+        try:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
+            sock.sendto(payload, group)
+        except OSError:
+            continue
+
 class DiscoveryMixin:
     def _udp_ping_sweep(self, target_cidr):
         """
@@ -242,9 +257,15 @@ class DiscoveryMixin:
         """Stop the current discovery listeners within one receive timeout."""
         self._intel_runs().stop()
 
-    def start_advanced_intel(self, subnet_prefix, broadcast=None):
+    def start_advanced_intel(self, subnet_prefix, broadcast=None, also=None):
         """
         Listen for SSDP, NetBIOS and mDNS answers while the sweep runs.
+
+        `also` lists the run's additional subnets, each as {"broadcast",
+        "interface_ip"}: NetBIOS is asked on each one's broadcast, and SSDP and
+        mDNS out of the adapter holding `interface_ip`. They were asked on the
+        primary's segment alone, so on a machine with two adapters no host on the
+        second network was ever named by them.
 
         The listeners looped on `self.scanning`, which a restart sets again: a
         Stop then Start left the old run's three listeners going beside the new
@@ -252,6 +273,10 @@ class DiscoveryMixin:
         its own token, stopped by the next start and by `stop()`, and closes
         its socket on the way out.
         """
+        also = [a for a in (also or []) if isinstance(a, dict)]
+        extra_broadcasts = [a["broadcast"] for a in also
+                            if a.get("broadcast") and a.get("broadcast") != broadcast]
+        extra_ifaces = [a["interface_ip"] for a in also if a.get("interface_ip")]
         runs = self._intel_runs()
         token = runs.start()
         with self._intel_lock:
@@ -273,6 +298,7 @@ class DiscoveryMixin:
                 s.settimeout(2)
                 msg = b'M-SEARCH * HTTP/1.1\r\nHost: 239.255.255.250:1900\r\nMan: "ssdp:all"\r\nST: ssdp:all\r\nMX: 1\r\n\r\n'
                 s.sendto(msg, ('239.255.255.250', 1900))
+                _multicast_on_each(s, msg, ('239.255.255.250', 1900), extra_ifaces)
                 while listening():
                     try:
                         data, addr = s.recvfrom(1024)
@@ -304,6 +330,11 @@ class DiscoveryMixin:
                 # broadcast addresses, so the query reached a fraction of the
                 # segment. The caller now computes it from the CIDR.
                 s.sendto(payload, (broadcast or f"{subnet_prefix}.255", 137))
+                for extra_broadcast in extra_broadcasts:
+                    try:
+                        s.sendto(payload, (extra_broadcast, 137))
+                    except OSError:
+                        pass  # that adapter went away; the others still ask
                 while listening():
                     try:
                         data, addr = s.recvfrom(1024)
@@ -327,6 +358,7 @@ class DiscoveryMixin:
                 s.settimeout(2)
                 payload = b'\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x09_services\x07_dns-sd\x04_udp\x05local\x00\x00\x0c\x00\x01'
                 s.sendto(payload, ('224.0.0.251', 5353))
+                _multicast_on_each(s, payload, ('224.0.0.251', 5353), extra_ifaces)
                 while listening():
                     try:
                         # A reply can exceed 1,024 bytes; a truncated one parses short.

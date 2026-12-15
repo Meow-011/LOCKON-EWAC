@@ -383,6 +383,12 @@ pub fn run() {
             sql: include_str!("../migrations/027_mission_sleep_events.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 28,
+            description: "session_subnets",
+            sql: include_str!("../migrations/028_session_subnets.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     // Before anything is spawned, so the engine and whatever it starts are

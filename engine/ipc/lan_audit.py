@@ -158,7 +158,9 @@ class LanAuditMixin:
     def _handle_start_passive(self, data):
         interface = data.get("interface")
         duration = data.get("duration")  # None = unlimited
-        self.passive.start(interface=interface, duration=duration)
+        # This machine's address on the audited network: its adapter is listened on.
+        address = data.get("address") if isinstance(data.get("address"), str) else None
+        self.passive.start(interface=interface, duration=duration, address=address)
 
     def _handle_stop_passive(self, data):
         self.passive.stop()

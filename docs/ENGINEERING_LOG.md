@@ -3097,6 +3097,93 @@ Chrome's: chips with rounded corners and the font change are the parts most
 likely to look different there. Google Earth Web has not been tried, because
 the survey is not to be uploaded.
 
+### LAN audit across two adapters
+
+**What was wrong.** The owner plugged in a USB Wi-Fi adapter beside the built-in
+one, so the laptop was on two networks, and LAN AUDIT behaved as if it were on
+one. Reading the code path by path:
+
+- Only the default route's network was ticked. The other was offered unticked,
+  as v2.0.7 decided (above), and nothing on the page said it had been left out.
+- Ticked anyway, the second network was barely swept. The UDP ping sweep that
+  fills the ARP table, and the NetBIOS, mDNS and SSDP queries, went to the
+  primary subnet only. The second subnet's pre-filter read an ARP table nothing
+  had filled for it: in QUICK it fell back to .1, .254 and this machine, and
+  its scope said every other address was never contacted. What it did probe,
+  it probed one host at a time while the primary ran fifty.
+- One SSID was shown for the whole sweep: the first connected radio's, which
+  need not be the radio in use. It went on the session label and was never
+  cleared when the Wi-Fi dropped. CONNECT & AUDIT joined on that same radio, so
+  it took the laptop off its own network while the second radio sat idle.
+- The engine kept one NEW/GONE baseline per machine. A sweep of one network
+  replaced the other's, and the next sweep of the first was "a different
+  network" with nothing reported.
+- A session recorded the primary subnet and one SSID. RE-SCAN swept that
+  subnet alone. COMPARE called every host on the second subnet new or gone
+  against a sweep that never covered it.
+- An archive was named after the primary subnet. A host's report was labelled
+  with the primary's subnet wherever the host was, and was called `NODE: <ip>`.
+- Passive capture listened on the Wi-Fi survey adapter from Settings, whichever
+  network was being audited, and its header said `ALL`.
+
+**The v2.0.7 decision is reversed.** Every real network with an active default
+route's gateway is now ticked, the default route's first. v2.0.7 ticked only the
+network in use. That was meant to keep the auditor's own networks out of the
+client's results, and the cause of that problem was the virtual adapters, which
+stay unticked and marked VIRTUAL. A second real adapter with a gateway is a
+network the laptop has deliberately joined, usually the one under audit. Leaving
+it unticked lost half the audit without saying so. Ticking it costs one untick
+when it is not wanted. The engine now says which networks have a gateway
+(`has_gateway`). An engine that does not say gets the old default.
+
+**What was done.**
+
+- **Every swept subnet is discovered the same way.** `_run_scan` sends each
+  additional subnet its own UDP ping sweep before the single ARP read, and the
+  scope reports it. NetBIOS asks on each subnet's broadcast. SSDP and mDNS go out
+  of each adapter, named by its own address (`IP_MULTICAST_IF`). An additional
+  subnet's hosts are probed by a pool of `max_threads` workers; STEALTH keeps
+  its ten. A subnet swept on its own still says that nothing contacted its
+  unprobed addresses.
+- **The net context lists every wireless adapter** (`wireless_adapters`). For
+  each it gives the name, GUID, SSID, address and network, read by layout in any
+  language, and whether the default route leaves from it. The radio described as
+  "in use" is that one, not the first connected one.
+- **Each subnet has its own SSID**, read when the configurator opens and again
+  when the sweep starts. It is shown on the subnet's chip, stored in the
+  session, and used in the archive name. The single SSID follows the engine
+  both ways, so it is cleared when the machine is on no network.
+- **CONNECT & AUDIT joins on the radio that does not carry the default route**,
+  preferring one that is free. With one radio it joins as before. The network it
+  joined is ticked next time, whether or not it has a gateway. FORGET removes the
+  temporary profile from every radio, since the join may have used either.
+- **One baseline per subnet.** Each subnet is compared with the last sweep that
+  covered it. A subnet with no earlier sweep says nothing, and a different
+  gateway on one subnet does not silence the other.
+- **Sessions record every subnet** (migration 028, `scan_sessions.subnets`,
+  JSON of `{cidr, ssid}`). RE-SCAN sweeps them all again. COMPARE compares only
+  the subnets both sweeps covered, says which ones only one sweep covered, and
+  counts the changes per subnet. Older rows compare as before.
+- **Archives.** `rawData.subnets` lists every subnet with its SSID, and
+  `rawData.subnet` is still the primary. A LAN archive is named `SSID · subnet`,
+  or `SSID · N subnets` for several. A host's report is `Host <ip>`, labelled
+  with the host's own subnet.
+- **Passive capture** sends this machine's address on the subnet being viewed.
+  The engine listens on the interface that holds that address, and the header
+  names the interface the engine reports (`passive_started`).
+- The header buttons read START SWEEP, STOP SWEEP and SAVE TO ARCHIVE.
+
+**What was not changed.** Two networks with the same CIDR, one per adapter,
+still collapse into one target, and hosts are still keyed by IP alone. 172.31.x
+is still dropped as WSL. Wired adapters are listed by `list_sweep_targets`, not
+by the net context.
+
+**What has been checked, and what has not.** The engine, front-end and component
+suites cover each rule above, with stubbed adapters. None of it has been tried on
+real hardware with two adapters. Not yet seen in the field: the multicast
+queries leaving by the second adapter, the per-radio join, and the passive
+interface found by address.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

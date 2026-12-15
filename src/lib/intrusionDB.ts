@@ -31,11 +31,22 @@ export async function createSession(
    * the wrong thing to leave in place for the day a host simulator lands.
    */
   simulated = false,
+  /** Every subnet the sweep covers, with its SSID (migration 028); the primary first. */
+  subnets: SessionSubnet[] | null = null,
 ) {
   const conn = await getDB();
   await conn.execute(
-    'INSERT INTO scan_sessions (id, subnet, scan_mode, is_simulated) VALUES ($1, $2, $3, $4)',
-    [id, subnet, scanMode, simulated ? 1 : 0]
+    'INSERT INTO scan_sessions (id, subnet, scan_mode, is_simulated, subnets) VALUES ($1, $2, $3, $4, $5)',
+    [id, subnet, scanMode, simulated ? 1 : 0, subnets && subnets.length ? JSON.stringify(subnets) : null]
+  );
+}
+
+/** Record every subnet the sweep covers, as the engine announced them. */
+export async function updateSessionSubnets(id: string, subnets: SessionSubnet[]) {
+  const conn = await getDB();
+  await conn.execute(
+    "UPDATE scan_sessions SET subnets = $1 WHERE id = $2",
+    [JSON.stringify(subnets), id]
   );
 }
 
@@ -111,9 +122,18 @@ export async function saveHost(
 
 // ─── Query Functions ───
 
+/** One subnet of a sweep, and the SSID it was reached through (null when wired or unknown). */
+export interface SessionSubnet {
+  cidr: string;
+  ssid: string | null;
+}
+
 export interface ScanSession {
   id: string;
+  /** The primary subnet, with its SSID appended as " [SSID]". */
   subnet: string;
+  /** JSON of `SessionSubnet[]`, every subnet swept; null before migration 028. */
+  subnets?: string | null;
   scan_mode: string;
   host_count: number;
   started_at: string;

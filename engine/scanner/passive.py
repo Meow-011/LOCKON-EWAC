@@ -42,6 +42,33 @@ def _duration_or_none(value):
     return int(min(max(seconds, 1), MAX_DURATION_S))
 
 
+
+def interface_for_address(address, ifaces=None):
+    """The name of the capture interface holding IPv4 `address`, or None.
+
+    Passive capture listened on the survey adapter chosen in Settings, which on a
+    machine with two adapters is not necessarily the one on the network being
+    audited: it heard the other network, and the header said "ALL". The audited
+    network's adapter is found by the address this machine holds on it.
+    """
+    if ifaces is None:
+        try:
+            from scapy.all import conf
+            ifaces = list(conf.ifaces.values())
+        except Exception:
+            return None
+    for iface in ifaces:
+        held = set()
+        ip = getattr(iface, "ip", None)
+        if ip:
+            held.add(ip)
+        ips = getattr(iface, "ips", None)
+        if isinstance(ips, dict):
+            held.update(ips.get(4) or [])
+        if address in held:
+            return getattr(iface, "name", None) or None
+    return None
+
 class PassiveAnalyzer:
     def __init__(self, ipc_handler):
         self.ipc = ipc_handler
@@ -63,11 +90,14 @@ class PassiveAnalyzer:
         """Whether a capture is under way (and not stopped)."""
         return self._runs.active
 
-    def start(self, interface=None, duration=None):
+    def start(self, interface=None, duration=None, address=None):
         """Start passive traffic analysis.
         
         Args:
             interface: Network interface to sniff on (None = default)
+            address: This machine's address on the network being audited. The
+                interface holding it is listened on, and named, in place of
+                `interface` when one is found (`interface_for_address`).
             duration: How long to sniff in seconds (None = until stopped).
                 Anything that is not a positive number means until stopped.
         """
@@ -75,6 +105,8 @@ class PassiveAnalyzer:
             return
 
         duration = _duration_or_none(duration)
+        if isinstance(address, str) and address:
+            interface = interface_for_address(address) or interface
         token = self._runs.start()
         # This run's own record, so its completion counts its own hosts even
         # if a newer capture has started and replaced `self.discovered`.
@@ -84,7 +116,10 @@ class PassiveAnalyzer:
         self._last_emit = {}
         self._suppressed_events = 0
         self._names_by_mac = {}
-        self.ipc.emit("passive_started", {"interface": interface, "duration": duration})
+        # The interface actually listened on, for the page to name. It showed the
+        # survey adapter from Settings, or "ALL", whichever network was audited.
+        self.ipc.emit("passive_started", {"interface": interface, "address": address,
+                                          "duration": duration})
 
         def _analyze_loop():
             try:

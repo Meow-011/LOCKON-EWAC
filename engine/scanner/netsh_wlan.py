@@ -272,6 +272,34 @@ def adapter_ipv4(interface_name):
     return None
 
 
+def adapter_ipv4_network(interface_name):
+    """
+    (address, network) of a named adapter, either None when not read.
+
+    The same output as `adapter_ipv4`, read the same way, by layout: the address
+    is the first bare dotted quad, and the network the first value that starts
+    with `a.b.c.d/n` (the subnet prefix line, "192.168.2.0/24 (mask ...)").
+    Used to say which network each wireless adapter is on, so a machine with two
+    can say which SSID a swept subnet belongs to.
+    """
+    if not interface_name:
+        return None, None
+    out = _run([system_tool("netsh"), "interface", "ip", "show", "address", str(interface_name)],
+               timeout=6)
+    address = network = None
+    for raw in (out or "").splitlines():
+        parsed = _field(raw.strip())
+        if not parsed:
+            continue
+        value = parsed[1]
+        if address is None and re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", value):
+            address = value
+        m = re.match(r"(\d{1,3}(?:\.\d{1,3}){3}/\d{1,2})\b", value)
+        if network is None and m:
+            network = m.group(1)
+    return address, network
+
+
 _GUID = re.compile(r"^\{?[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\}?$")
 
 

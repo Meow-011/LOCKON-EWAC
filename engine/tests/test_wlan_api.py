@@ -546,6 +546,101 @@ def test_describe_on_a_localised_windows_says_it_is_associated():
     assert "Not associated" not in d["note"], d["note"]
 
 
+
+# -- Two radios: which one is in use, and which network each is on -----------------
+#
+# Only the first connected radio was described. With a USB dongle beside the
+# built-in card, the SSID shown, the session label and the radio CONNECT & AUDIT
+# joined on could all belong to the other network.
+
+_GUID_A, _GUID_B = "aaaaaaaa-0000-1111-2222-333344445555", "bbbbbbbb-0000-1111-2222-333344445555"
+_TWO_ROWS = [
+    {"guid": _GUID_A, "description": "Intel", "connected": True, "ssid": "Office", "bssid": "aa:00:00:00:00:01"},
+    {"guid": _GUID_B, "description": "Dongle", "connected": True, "ssid": "Lab", "bssid": "bb:00:00:00:00:01"},
+]
+_NETWORKS = {"Wi-Fi": ("192.168.1.50", "192.168.1.0/24"), "Wi-Fi 2": ("10.20.0.9", "10.20.0.0/22")}
+
+
+def _two_radios(route_ip, rows=None):
+    from scanner import net_context
+    return net_context.wireless_adapters(
+        api=lambda: rows or _TWO_ROWS, route_local_ip=route_ip,
+        guids=lambda: {"Wi-Fi": _GUID_A, "Wi-Fi 2": _GUID_B},
+        network=lambda name: _NETWORKS[name])
+
+
+def test_every_radio_is_reported_with_its_own_network():
+    out = _two_radios("10.20.0.9")
+    assert [(a["interface"], a["ssid"], a["local_ip"], a["cidr"]) for a in out] == [
+        ("Wi-Fi", "Office", "192.168.1.50", "192.168.1.0/24"),
+        ("Wi-Fi 2", "Lab", "10.20.0.9", "10.20.0.0/22")], out
+    assert [a["default_route"] for a in out] == [False, True], out
+
+
+def test_a_radio_that_is_not_connected_has_no_network_and_no_route():
+    idle = [_TWO_ROWS[0], {**_TWO_ROWS[1], "connected": False, "ssid": None, "bssid": None}]
+    out = _two_radios("192.168.1.50", rows=idle)
+    assert out[1]["connected"] is False and out[1]["ssid"] is None and out[1]["local_ip"] is None, out
+    assert out[1]["default_route"] is False and out[0]["default_route"] is True, out
+
+
+def test_without_the_api_no_radio_is_claimed():
+    from scanner import net_context
+    assert net_context.wireless_adapters(api=lambda: None) == []
+
+
+def test_the_preferred_radio_is_the_one_described():
+    from scanner import netsh_wlan, net_context
+    saved = (netsh_wlan._run, netsh_wlan.available)
+    netsh_wlan._run = lambda *a, **k: ""
+    netsh_wlan.available = lambda: True
+    try:
+        first = net_context.wireless_connection(api=lambda: _TWO_ROWS)
+        chosen = net_context.wireless_connection(api=lambda: _TWO_ROWS, prefer_guid=_GUID_B)
+    finally:
+        netsh_wlan._run, netsh_wlan.available = saved
+    assert first["ssid"] == "Office", first
+    assert chosen["ssid"] == "Lab", chosen
+
+
+def test_describe_names_the_radio_that_carries_the_default_route():
+    from scanner import net_context, netsh_wlan
+    saved = (wlan_api.current_connections, netsh_wlan._run, netsh_wlan.available,
+             netsh_wlan.interface_guids, netsh_wlan.adapter_ipv4_network, netsh_wlan.adapter_ipv4,
+             net_context.default_route, net_context.arp_lookup)
+    wlan_api.current_connections = lambda: _TWO_ROWS
+    netsh_wlan._run = lambda *a, **k: ""
+    netsh_wlan.available = lambda: True
+    netsh_wlan.interface_guids = lambda *a: {"Wi-Fi": _GUID_A, "Wi-Fi 2": _GUID_B}
+    netsh_wlan.adapter_ipv4_network = lambda name: _NETWORKS[name]
+    netsh_wlan.adapter_ipv4 = lambda name: _NETWORKS[name][0] if name in _NETWORKS else None
+    net_context.default_route = lambda: {"gateway_ip": "10.20.0.1", "local_ip": "10.20.0.9", "metric": 25}
+    net_context.arp_lookup = lambda ip: None
+    try:
+        d = net_context.describe()
+    finally:
+        (wlan_api.current_connections, netsh_wlan._run, netsh_wlan.available,
+         netsh_wlan.interface_guids, netsh_wlan.adapter_ipv4_network, netsh_wlan.adapter_ipv4,
+         net_context.default_route, net_context.arp_lookup) = saved
+    assert d["ssid"] == "Lab" and d["interface"] == "Wi-Fi 2", d
+    assert [a["ssid"] for a in d["wireless_adapters"] if a["default_route"]] == ["Lab"], d
+
+
+def test_an_adapters_address_and_network_are_read_by_layout():
+    from scanner import netsh_wlan
+    thai = ("\nการกำหนดค่าสำหรับอินเทอร์เฟซ \"Wi-Fi 2\"\n"
+            "    DHCP เปิดใช้งาน                       : ใช่\n"
+            "    ที่อยู่ IP                             : 10.20.0.9\n"
+            "    คำนำหน้าซับเน็ต                       : 10.20.0.0/22 (มาสก์ 255.255.252.0)\n"
+            "    เกตเวย์เริ่มต้น                        : 10.20.0.1\n")
+    saved = netsh_wlan._run
+    netsh_wlan._run = lambda *a, **k: thai
+    try:
+        assert netsh_wlan.adapter_ipv4_network("Wi-Fi 2") == ("10.20.0.9", "10.20.0.0/22")
+        assert netsh_wlan.adapter_ipv4_network(None) == (None, None)
+    finally:
+        netsh_wlan._run = saved
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

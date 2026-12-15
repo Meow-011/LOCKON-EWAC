@@ -41,12 +41,18 @@ interface PassiveSigintState {
   feedStats: FeedStats | null;
   /** When the authoritative counts were last read, so the panel can say. */
   lastSummaryAt: number | null;
+  /**
+   * The interface the engine says it is listening on (`passive_started`), and
+   * the address on the audited network it was found by. Null until it says.
+   */
+  listening: { interface: string | null; address: string | null } | null;
 
   setActive: (v: boolean) => void;
   addPassiveHost: (host: PassiveHost) => void;
   clearHosts: () => void;
   setStartTime: (t: number | null) => void;
   applyPassiveSummary: (feed: FeedStats | null) => void;
+  setListening: (l: { interface: string | null; address: string | null } | null) => void;
   reset: () => void;
 }
 
@@ -57,6 +63,7 @@ export const usePassiveSigintStore = create<PassiveSigintState>((set) => ({
   startTime: null,
   feedStats: null,
   lastSummaryAt: null,
+  listening: null,
 
   setActive: (isActive) => set({ isActive }),
   addPassiveHost: (host) => set((state) => {
@@ -84,5 +91,6 @@ export const usePassiveSigintStore = create<PassiveSigintState>((set) => ({
   clearHosts: () => set({ passiveHosts: [], droppedHosts: 0 }),
   setStartTime: (startTime) => set({ startTime }),
   applyPassiveSummary: (feedStats) => set({ feedStats, lastSummaryAt: Date.now() }),
-  reset: () => set({ isActive: false, passiveHosts: [], droppedHosts: 0, startTime: null, feedStats: null, lastSummaryAt: null }),
+  setListening: (listening) => set({ listening }),
+  reset: () => set({ isActive: false, passiveHosts: [], droppedHosts: 0, startTime: null, feedStats: null, lastSummaryAt: null, listening: null }),
 }));

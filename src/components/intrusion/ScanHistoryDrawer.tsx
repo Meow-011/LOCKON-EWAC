@@ -12,6 +12,7 @@ import { SweepComparison } from './SweepComparison';
 import { getSessions, getSessionHosts, deleteSession, deleteAllSessions, type ScanSession } from '../../lib/intrusionDB';
 import type { ScanMode } from './SweepConfigModal';
 import { showDbTime } from '../../lib/time';
+import { sessionSubnets } from '../../lib/sweepCompare';
 
 export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSweep, onRescan }: {
   open: boolean;
@@ -20,8 +21,8 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
   onClose: () => void;
   /** From the empty state: close this and open the sweep configurator. */
   onNewSweep: () => void;
-  /** RE-SCAN: close this and open the configurator on that subnet and mode. */
-  onRescan: (subnet: string, mode: ScanMode) => void;
+  /** RE-SCAN: close this and open the configurator on that sweep's subnets and mode. */
+  onRescan: (subnets: string[], mode: ScanMode) => void;
 }) {
   const [historySearch, setHistorySearch] = useState('');
   const [selectedSession, setSelectedSession] = useState<any>(null);
@@ -140,7 +141,7 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
                   </button>
                 </div>
               ) : sessions
-                  .filter(s => s.subnet.toLowerCase().includes(historySearch.toLowerCase()) || s.scan_mode.toLowerCase().includes(historySearch.toLowerCase()))
+                  .filter(s => `${s.subnet} ${s.subnets ?? ''}`.toLowerCase().includes(historySearch.toLowerCase()) || s.scan_mode.toLowerCase().includes(historySearch.toLowerCase()))
                   .map(session => (
                 <div key={session.id} className="flex flex-col gap-1">
                   <div
@@ -151,7 +152,12 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
                   >
                     <div className="flex justify-between items-start mb-2 gap-3">
                       <div className="flex-1 cursor-pointer pr-2" onClick={() => toggleSession(session)}>
-                        <span className="text-xs font-mono text-neon-400 line-clamp-2 break-all">{session.subnet}</span>
+                        {/* Every subnet the sweep covered, each with its own SSID. */}
+                        {sessionSubnets(session).map(n => (
+                          <span key={n.cidr} className="block text-xs font-mono text-neon-400 break-all">
+                            {n.cidr}{n.ssid ? ` [${n.ssid}]` : ''}
+                          </span>
+                        ))}
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span className="text-[10px] font-tactical text-gray-500 px-2 py-0.5 rounded bg-space-800 border border-space-500/20">
@@ -197,8 +203,8 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
                         <button 
                           onClick={(e) => {
                             e.stopPropagation();
-                            const cleanSubnet = session.subnet.split(' [')[0];
-                            onRescan(cleanSubnet, session.scan_mode as ScanMode);
+                            // All of them: it re-swept the first subnet alone.
+                            onRescan(sessionSubnets(session).map(n => n.cidr), session.scan_mode as ScanMode);
                           }}
                           className="text-[9px] font-tactical tracking-wider flex items-center gap-1.5 text-neon-400 border border-neon-500/30 px-2 py-1 rounded hover:bg-neon-500/10 transition-colors mt-1"
                         >

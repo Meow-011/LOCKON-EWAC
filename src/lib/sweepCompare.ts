@@ -9,6 +9,7 @@
  */
 import { tcpPorts, udpPorts } from '../components/intrusion/sweepModes';
 import type { ScanMode } from '../components/intrusion/SweepConfigModal';
+import { ipInCidr } from './cidr';
 
 export interface ComparedHost {
   ip: string;
@@ -18,12 +19,23 @@ export interface ComparedHost {
 
 export interface ComparedSweep {
   subnet: string;
+  /** JSON of every subnet swept, `[{cidr, ssid}]` (migration 028); null for an older row. */
+  subnets?: string | null;
   scan_mode: string;
   completed_at: string | null;
   hosts: ComparedHost[];
 }
 
 export interface PortChange { ip: string; port: number; service: string }
+
+/** One subnet's share of a comparison, for a sweep of more than one. */
+export interface SubnetDiff {
+  cidr: string;
+  added: number;
+  gone: number;
+  opened: number;
+  closed: number;
+}
 
 export interface SweepDiff {
   added: ComparedHost[];
@@ -34,6 +46,11 @@ export interface SweepDiff {
   comparedPorts: number[] | null;
   /** What a reader must know before trusting the lists. */
   caveats: string[];
+  /**
+   * The subnets both sweeps covered and that were compared, each with its count
+   * of changes; null when a sweep's subnets are not recorded (before migration 028).
+   */
+  subnets: SubnetDiff[] | null;
 }
 
 const MODES = new Set(['QUICK', 'DEEP', 'STEALTH']);
@@ -46,6 +63,31 @@ function probedBy(mode: string): Set<number> | null {
 /** The subnet a session row names, without the " [SSID]" the page appends. */
 export function sessionTarget(subnet: string): string {
   return subnet.split(' [')[0].trim();
+}
+
+/**
+ * Every subnet a session swept, with its SSID: from `subnets` when the row has
+ * it, otherwise the one subnet (and SSID) `subnet` names.
+ */
+export function sessionSubnets(session: { subnet: string; subnets?: string | null }): { cidr: string; ssid: string | null }[] {
+  if (session.subnets) {
+    try {
+      const list = JSON.parse(session.subnets);
+      if (Array.isArray(list)) {
+        const out = list
+          .filter(x => x && typeof x.cidr === 'string' && x.cidr)
+          .map(x => ({ cidr: String(x.cidr), ssid: typeof x.ssid === 'string' && x.ssid ? x.ssid : null }));
+        if (out.length > 0) return out;
+      }
+    } catch { /* an unreadable list: fall back to the row's own subnet */ }
+  }
+  const ssid = /\[(.*)\]\s*$/.exec(session.subnet)?.[1] ?? null;
+  return [{ cidr: sessionTarget(session.subnet), ssid: ssid || null }];
+}
+
+/** The subnets the row records, or null when it predates the list. */
+function recordedSubnets(sweep: ComparedSweep): string[] | null {
+  return sweep.subnets ? sessionSubnets(sweep).map(s => s.cidr) : null;
 }
 
 const byIp = (a: { ip: string }, b: { ip: string }) => a.ip.localeCompare(b.ip, undefined, { numeric: true });
@@ -65,22 +107,43 @@ export function compareSweeps(before: ComparedSweep, after: ComparedSweep): Swee
       caveats.push('A sweep\'s mode is not recorded, so a port difference may be one sweep not asking.');
     }
   }
-  if (sessionTarget(before.subnet) !== sessionTarget(after.subnet)) {
+  /*
+    Per subnet, when both sweeps record theirs. Only the subnets both covered are
+    compared: a sweep of Wi-Fi and Ethernet against one of Wi-Fi alone called
+    every Ethernet host gone, and against the reverse, new.
+  */
+  const nets0 = recordedSubnets(before);
+  const nets1 = recordedSubnets(after);
+  const common = nets0 && nets1 ? nets0.filter(c => nets1.includes(c)) : null;
+  if (nets0 && nets1) {
+    const onlyBefore = nets0.filter(c => !nets1.includes(c));
+    const onlyAfter = nets1.filter(c => !nets0.includes(c));
+    if (onlyBefore.length || onlyAfter.length) {
+      const parts = [
+        onlyBefore.length ? `${onlyBefore.join(', ')} only in the earlier` : '',
+        onlyAfter.length ? `${onlyAfter.join(', ')} only in the later` : '',
+      ].filter(Boolean).join('; ');
+      caveats.push(common && common.length
+        ? `The sweeps covered different subnets (${parts}): only ${common.join(', ')} ${common.length === 1 ? 'is' : 'are'} compared.`
+        : `The sweeps covered no subnet in common (${parts}): nothing is compared.`);
+    }
+  } else if (sessionTarget(before.subnet) !== sessionTarget(after.subnet)) {
     caveats.push('The sweeps covered different targets: a host in one list may simply be outside the other sweep.');
   }
   if (!before.completed_at || !after.completed_at) {
     caveats.push('A sweep did not complete: a host or port it never reached reads as gone.');
   }
 
-  const old = new Map(before.hosts.map(h => [h.ip, h]));
-  const now = new Map(after.hosts.map(h => [h.ip, h]));
-  const added = after.hosts.filter(h => !old.has(h.ip)).sort(byIp);
-  const gone = before.hosts.filter(h => !now.has(h.ip)).sort(byIp);
+  const inScope = (h: ComparedHost) => common === null || common.some(c => ipInCidr(h.ip, c));
+  const old = new Map(before.hosts.filter(inScope).map(h => [h.ip, h]));
+  const now = new Map(after.hosts.filter(inScope).map(h => [h.ip, h]));
+  const added = [...now.values()].filter(h => !old.has(h.ip)).sort(byIp);
+  const gone = [...old.values()].filter(h => !now.has(h.ip)).sort(byIp);
 
   const opened: PortChange[] = [];
   const closed: PortChange[] = [];
   const counts = (p: number) => compared === null || compared.has(p);
-  for (const h of after.hosts) {
+  for (const h of now.values()) {
     const prev = old.get(h.ip);
     if (!prev) continue;
     const was = new Set(prev.ports.map(p => p.port));
@@ -89,10 +152,18 @@ export function compareSweeps(before: ComparedSweep, after: ComparedSweep): Swee
     for (const p of prev.ports) if (!is.has(p.port) && counts(p.port)) closed.push({ ip: h.ip, port: p.port, service: p.service });
   }
   const order = (a: PortChange, b: PortChange) => byIp(a, b) || a.port - b.port;
+  const within = (cidr: string) => (x: { ip: string }) => ipInCidr(x.ip, cidr);
   return {
     added, gone,
     opened: opened.sort(order), closed: closed.sort(order),
     comparedPorts: compared ? [...compared].sort((a, b) => a - b) : null,
     caveats,
+    subnets: common === null ? null : common.map(cidr => ({
+      cidr,
+      added: added.filter(within(cidr)).length,
+      gone: gone.filter(within(cidr)).length,
+      opened: opened.filter(within(cidr)).length,
+      closed: closed.filter(within(cidr)).length,
+    })),
   };
 }
