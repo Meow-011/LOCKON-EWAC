@@ -112,25 +112,35 @@ describe('END MISSION asks first', () => {
     expect(screen.getByTestId('moving-note').textContent).toMatch(/1 access point\(s\) moved with the rig/);
   });
 
-  test('END ONLY ends the mission, saves nothing, and says where it went', async () => {
-    mountMission([ap(1)]);
+  test('with nothing heard END MISSION ends it, saves nothing, and says why', async () => {
+    mountMission([]);
     fireEvent.click(screen.getByRole('button', { name: /^End Mission$/i }));
-    fireEvent.click(dialog('end-mission').getByRole('button', { name: 'END ONLY' }));
+    fireEvent.click(dialog('end-mission').getByRole('button', { name: 'END MISSION' }));
     await vi.waitFor(() => expect(useMissionStore.getState().activeMission).toBeNull());
     expect(missionUpdates()).toHaveLength(1);
     expect(stored).toHaveLength(0);
-    await vi.waitFor(() => expect(toasts.join(' ')).toMatch(/MISSION ARCHIVE; ARCHIVE in the top bar saves it/));
+    await vi.waitFor(() => expect(toasts.join(' ')).toMatch(/Nothing was heard, so there was nothing to save/));
     expect(screen.queryByTestId('archive-next-steps')).toBeNull();
   });
 
-  test('END & SAVE writes the mission end before the archive, then says what to do next', async () => {
+  test('there is one way to end a survey that heard something: END MISSION, which saves it', () => {
+    // END ONLY and END & SAVE were two answers to a question nobody needed asked.
+    mountMission([ap(1)]);
+    fireEvent.click(screen.getByRole('button', { name: /^End Mission$/i }));
+    const d = dialog('end-mission');
+    expect(d.queryByRole('button', { name: 'END ONLY' })).toBeNull();
+    expect(d.queryByRole('button', { name: 'END & SAVE' })).toBeNull();
+    expect(d.getByText(/ends the survey and saves it to the ARCHIVE/)).toBeTruthy();
+  });
+
+  test('END MISSION writes the mission end before the archive, then says what to do next', async () => {
     let endWrittenFirst = false;
     useReportStore.setState({
       addReport: async (r: Report) => { endWrittenFirst = missionUpdates().length === 1; stored.push(r); },
     } as any);
     mountMission([ap(1), ap(2)]);
     fireEvent.click(screen.getByRole('button', { name: /^End Mission$/i }));
-    fireEvent.click(dialog('end-mission').getByRole('button', { name: 'END & SAVE' }));
+    fireEvent.click(dialog('end-mission').getByRole('button', { name: 'END MISSION' }));
 
     const next = await screen.findByTestId('archive-next-steps');
     expect(stored).toHaveLength(1);
@@ -138,7 +148,7 @@ describe('END MISSION asks first', () => {
     expect(stored[0].rawData.missionId).toBe('M1');
     expect(useMissionStore.getState().activeMission).toBeNull();
     await vi.waitFor(() => expect(screen.queryByTestId('end-mission')).toBeNull());
-    expect(within(next).getByText(/SAVED TO INTEL ARCHIVE/)).toBeTruthy();
+    expect(within(next).getByText(/SAVED TO THE ARCHIVE/)).toBeTruthy();
     expect(within(next).getByText(/2 access points/)).toBeTruthy();
     // Named as the top bar named it, not "FIELD SCAN 7:31:03 PM".
     expect(stored[0].targetName).toBe('WARDESK-2026-12-10');
@@ -160,7 +170,7 @@ describe('END MISSION asks first', () => {
     useReportStore.setState({ addReport: async () => { throw new Error('SQLITE_BUSY'); } } as any);
     mountMission([ap(1)]);
     fireEvent.click(screen.getByRole('button', { name: /^End Mission$/i }));
-    fireEvent.click(dialog('end-mission').getByRole('button', { name: 'END & SAVE' }));
+    fireEvent.click(dialog('end-mission').getByRole('button', { name: 'END MISSION' }));
     expect((await screen.findByRole('alert')).textContent).toMatch(/has ended, but it was NOT saved: SQLITE_BUSY/);
     expect(useMissionStore.getState().activeMission).toBeNull();
     expect(screen.queryByTestId('archive-next-steps')).toBeNull();
@@ -170,7 +180,6 @@ describe('END MISSION asks first', () => {
     mountMission([]);
     fireEvent.click(screen.getByRole('button', { name: /^End Mission$/i }));
     const d = dialog('end-mission');
-    expect(d.queryByRole('button', { name: 'END & SAVE' })).toBeNull();
     expect(d.getByRole('button', { name: 'END MISSION' })).toBeTruthy();
     expect(d.getByText(/nothing to save/)).toBeTruthy();
   });
@@ -200,7 +209,7 @@ describe('what to do next', () => {
     );
   }
 
-  test('COMBINE sends the operator to INTEL ARCHIVE with both ticked', () => {
+  test('COMBINE sends the operator to the ARCHIVE with both ticked', () => {
     useReportStore.setState({ reports: [WIFI, LAN_NEAR, LAN_OLD] });
     mountNext(WIFI);
     expect(screen.queryByTestId('next-combine-LAN-OLD')).toBeNull();
@@ -209,7 +218,7 @@ describe('what to do next', () => {
     expect(screen.getByTestId('where').textContent).toBe('/reports');
   });
 
-  test('EXPORT PDF asks INTEL ARCHIVE to build this one', () => {
+  test('EXPORT PDF asks the ARCHIVE to build this one', () => {
     useReportStore.setState({ reports: [WIFI] });
     mountNext(WIFI);
     fireEvent.click(screen.getByTestId('next-pdf'));
@@ -266,7 +275,7 @@ describe('what to do next', () => {
   });
 });
 
-describe('INTEL ARCHIVE opens where it was sent', () => {
+describe('the ARCHIVE opens where it was sent', () => {
   test('two archives arrive ticked under MULTI, ready to merge, and the request is used once', () => {
     useReportStore.setState({ reports: [WIFI, LAN_NEAR, LAN_OLD] });
     useUIStore.setState({ reportsIntent: { select: ['WIFI-1', 'LAN-1'] } });

@@ -51,7 +51,7 @@ export function renderPassiveCapture(layout: PdfLayout, r: any): void {
   let y = (doc as any).lastAutoTable.finalY + 8;
   y = paragraph('HEARD PASSIVELY, NOT PROBED', y, { size: 11, bold: true, color: [0, 0, 0] });
   y = paragraph(ascii(
-    `PASSIVE SIGINT listened on ${cap.interface ? `adapter ${cap.interface}` : "the engine's default adapter"} from ${started}, `
+    `Passive listening ran on ${cap.interface ? `adapter ${cap.interface}` : "the engine's default adapter"} from ${started}, `
     + `and heard ${heard.length} station(s) in ARP, DHCP and mDNS broadcasts. Nothing was sent to them. `
     + (alsoProbed > 0 ? `${alsoProbed} of them were also probed and are listed above. ` : '')
     + 'A row below establishes only that the station was on the link: with no probe, nothing is known about its services, so it carries no severity.'

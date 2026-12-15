@@ -160,7 +160,7 @@ describe('a popup for a radio with no position', () => {
     // Driving past a hotspot in your own car never places it: the unresolved
     // wording would send the operator round the block for nothing.
     const html = positionQualifier(apPopupFacts(AP({ location_resolved: false, location_moving: true }), false));
-    expect(html).toContain('MOVES WITH THE RIG');
+    expect(html).toContain('MOBILE DEVICE (moved with the survey vehicle)');
     expect(html).not.toContain('POSITION UNRESOLVED');
     expect(html).not.toMatch(/Drive or walk past/);
   });
@@ -168,7 +168,7 @@ describe('a popup for a radio with no position', () => {
   test('a parked survey still reads as unresolved', () => {
     const html = positionQualifier(apPopupFacts(AP({ location_resolved: false }), false));
     expect(html).toContain('POSITION UNRESOLVED');
-    expect(html).not.toContain('MOVES WITH THE RIG');
+    expect(html).not.toContain('MOBILE DEVICE');
   });
 });
 

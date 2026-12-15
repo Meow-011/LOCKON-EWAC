@@ -5,6 +5,7 @@ import { isWirelessReport } from '../../lib/report/archive';
 // One clock for every stamp on screen: Gregorian, 24-hour, local, and a
 // baseline's `created_at` read as the UTC SQLite wrote it.
 import { showDbTime } from '../../lib/time';
+import { archiveKind } from '../../lib/report/archiveLabels';
 import { ExportMenu } from './ExportMenu';
 import type { ArchiveExports } from './useArchiveExports';
 import type { Baselines } from './useBaselines';
@@ -239,7 +240,7 @@ export function ArchiveHeader({ selectedReport, exports, baselines: baselineStat
           across two lines reads as two facts. */}
       <div className="mt-3 flex flex-wrap items-center gap-x-8 gap-y-1 text-xs font-mono text-gray-400">
         <span className="whitespace-nowrap">DATETIME: {showDbTime(selectedReport.timestamp, { zone: true })}</span>
-        <span className="whitespace-nowrap">TYPE: {selectedReport.type}</span>
+        <span className="whitespace-nowrap">TYPE: {archiveKind(selectedReport).toUpperCase()}</span>
         {/*
           Three sources, not two.
 
@@ -261,7 +262,7 @@ export function ArchiveHeader({ selectedReport, exports, baselines: baselineStat
             selectedReport.simulated && selectedReport.origin === 'IMPORTED'
               ? 'IMPORTED SIMULATOR ARCHIVE'
               : selectedReport.simulated ? 'HARDWARE SIMULATOR'
-              : selectedReport.origin === 'IMPORTED' ? 'IMPORTED — NOT THIS RIG'
+              : selectedReport.origin === 'IMPORTED' ? 'IMPORTED — NOT FROM THIS TOOL'
               : 'LIVE HARDWARE'
           }
         </span>

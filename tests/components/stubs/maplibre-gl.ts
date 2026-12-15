@@ -136,7 +136,16 @@ export class FakeMap {
   }
   getContainer() { return this.container; }
   /** No projection: a fixed point, enough for what draws over the map. */
-  project(_lngLat: any) { return { x: 400, y: 300 }; }
+  /*
+    A flat projection, a million pixels a degree: far enough apart that two
+    30 m cells never land within a merge distance, and close enough that a
+    test can put two groups a few pixels apart on purpose.
+  */
+  project(lngLat: any) {
+    const lng = Number(Array.isArray(lngLat) ? lngLat[0] : lngLat?.lng);
+    const lat = Number(Array.isArray(lngLat) ? lngLat[1] : lngLat?.lat);
+    return Number.isFinite(lng) && Number.isFinite(lat) ? { x: lng * 1e6, y: -lat * 1e6 } : { x: 400, y: 300 };
+  }
   getBearing() { return 0; }
   /** A repaint is a `render` event, as MapLibre fires one after drawing. */
   triggerRepaint() { this.emit('render'); }

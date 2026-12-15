@@ -6,6 +6,7 @@ import type { ExportState } from './useArchiveExports';
 // Gregorian and zero-padded: `toLocaleDateString()` printed the Buddhist year
 // on a Thai-locale Windows, beside the Gregorian dates everywhere else.
 import { showDbTime } from '../../lib/time';
+import { archiveFacts, archiveKind } from '../../lib/report/archiveLabels';
 
 export function ArchiveList({
   reports, selectedReportId, setSelectedReportId,
@@ -111,8 +112,8 @@ export function ArchiveList({
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between mb-2 gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className={`text-[10px] font-tactical px-2 py-0.5 rounded shrink-0 ${r.type === 'INTRUSION' ? 'bg-neon-500/20 text-neon-400' : 'bg-risk-high/20 text-risk-high'}`}>
-                          {r.type}
+                        <span className={`text-[10px] font-tactical tracking-wider uppercase px-2 py-0.5 rounded shrink-0 ${r.type === 'INTRUSION' ? 'bg-neon-500/20 text-neon-400' : 'bg-risk-high/20 text-risk-high'}`}>
+                          {archiveKind(r)}
                         </span>
                         {r.simulated && (
                           <span
@@ -123,12 +124,15 @@ export function ArchiveList({
                           </span>
                         )}
                       </div>
-                      <span className="text-[10px] font-mono text-gray-500 shrink-0">
-                        {showDbTime(r.timestamp, { dateOnly: true })}
+                      <span className="text-[11px] font-mono text-gray-400 shrink-0 tabular-nums">
+                        {showDbTime(r.timestamp)}
                       </span>
                     </div>
                     <div className="text-sm font-bold text-white font-mono truncate">{r.targetName}</div>
-                    <div className="text-xs font-mono text-gray-500 mt-1 truncate">ID: {r.id}</div>
+                    {/* What tells two archives apart; the id stays in the tooltip. */}
+                    <div className="text-xs font-mono text-gray-400 mt-1 truncate" title={`ID: ${r.id}`} data-testid="archive-facts">
+                      {archiveFacts(r) || `ID: ${r.id}`}
+                    </div>
                     {r.simulated && (
                       <div className="text-[10px] font-mono text-amber-400/80 mt-1 truncate">NOT FIELD-VERIFIED</div>
                     )}

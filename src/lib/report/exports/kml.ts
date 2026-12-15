@@ -608,7 +608,7 @@ function summaryOf(report: IntelReport, placed: Item[], unplaced: Item[], spots:
   const swatch = (hex: string) => `<span style="display:inline-block;width:10px;height:10px;border-radius:5px;background:${hex}"></span>`;
   const SECTION = `${LABEL};margin:12px 0 3px`;
   const warnings = [
-    report.origin === 'IMPORTED' ? 'IMPORTED: this data came from a file and was not gathered by this rig; its provenance cannot be established from it.' : '',
+    report.origin === 'IMPORTED' ? 'IMPORTED: this data came from a file and was not gathered by this tool; its provenance cannot be established from it.' : '',
     report.simulated ? 'SIMULATED: this data came from the hardware simulator and is not field-verified.' : '',
   ].filter(Boolean);
   const total = placed.length + unplaced.length;

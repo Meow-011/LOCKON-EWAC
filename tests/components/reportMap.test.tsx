@@ -254,6 +254,42 @@ describe('a survey that did not move', () => {
     expect(groups.map(g => g.element?.textContent)).toEqual(['1']);
   });
 
+  test('circles that would overlap on screen are drawn as one, and come apart zoomed in', () => {
+    // Two 30 m cells, about 33 m apart: separate at the stub's scale.
+    const map = mount([unlocated(1, 13.7563), unlocated(2, 13.75631), unlocated(3, 13.7566)]);
+    const shown = () => markers.filter(m => m.added && m.element?.dataset.testid === 'unresolved-group')
+      .map(g => g.element?.textContent).sort();
+    expect(shown()).toEqual(['1', '2']);
+    // Zoomed out a thousandfold, 33 m is a fraction of a pixel.
+    const project = map.project.bind(map);
+    map.project = (p: any) => { const q = project(p); return { x: q.x / 1000, y: q.y / 1000 }; };
+    act(() => { map.emit('zoomend'); });
+    expect(shown()).toEqual(['3']);
+    map.project = project;
+    act(() => { map.emit('zoomend'); });
+    expect(shown()).toEqual(['1', '2']);
+  });
+
+  test('SPREAD draws each unplaced access point as its own dot, and a dot focuses it', () => {
+    mount([unlocated(1, 13.7563), unlocated(2, 13.75631, { encryption: 'OPEN' })]);
+    fireEvent.click(screen.getByTestId('spread-toggle'));
+    const ring = markers.find(m => m.added && m.element?.dataset.testid === 'spread-group');
+    expect(ring).toBeTruthy();
+    const dots = ring!.element!.querySelectorAll('[data-bssid]');
+    expect(dots).toHaveLength(2);
+    expect(markers.filter(m => m.added && m.element?.dataset.testid === 'unresolved-group')).toHaveLength(0);
+    act(() => { (dots[1] as HTMLElement).click(); });
+    expect(ring!.element!.style.opacity).toBe('');
+    fireEvent.click(screen.getByTestId('spread-toggle'));
+    expect(screen.getByTestId('spread-toggle').textContent).toBe('SPREAD');
+    expect(markers.filter(m => m.added && m.element?.dataset.testid === 'unresolved-group')).toHaveLength(1);
+  });
+
+  test('with nothing unplaced there is nothing to spread', () => {
+    mount([AP()]);
+    expect(screen.queryByTestId('spread-toggle')).toBeNull();
+  });
+
   test('POSITIONS is a collapsed chip with its counts on it, and opens onto the whole note', () => {
     const ambiguousAp = AP({
       bssid: 'AA:BB:CC:DD:EE:31', geometry_ambiguous: 1,

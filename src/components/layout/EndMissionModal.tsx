@@ -3,9 +3,14 @@
  *
  * The button ended the mission at once and said nothing more. The survey then
  * sat on the dashboard until the operator found ARCHIVE in the top bar, which
- * is what puts it in INTEL ARCHIVE where reports are made; ending by mistake
+ * is what puts it in the ARCHIVE where reports are made; ending by mistake
  * could not be taken back. This says what was recorded, what is wrong with it
- * that can still be fixed by driving on, and what each way of ending does.
+ * that can still be fixed by driving on, and then ends and saves in one step.
+ *
+ * There was a choice here, END ONLY or END & SAVE, and a paragraph explaining
+ * two archives to choose between. Saving is what an ended survey is for, and a
+ * save of the same survey twice is already refused as "already archived", so
+ * the choice only added a step and a way to forget the save.
  */
 import { useRef, useState } from 'react';
 import { Dialog, dialogButton } from '../common/Dialog';
@@ -74,14 +79,10 @@ export function EndMissionModal({
           <button ref={keepRef} type="button" onClick={close} disabled={!!busy} className={`${dialogButton.quiet} mr-auto`}>
             KEEP SURVEYING
           </button>
-          <button type="button" onClick={() => run('end')} disabled={!!busy} className={dialogButton.danger}>
-            {busy === 'end' ? 'ENDING…' : nothing ? 'END MISSION' : 'END ONLY'}
+          <button type="button" onClick={() => run(nothing ? 'end' : 'save')} disabled={!!busy}
+            className={nothing ? dialogButton.danger : dialogButton.primary}>
+            {busy === 'end' ? 'ENDING…' : busy === 'save' ? 'SAVING…' : 'END MISSION'}
           </button>
-          {!nothing && (
-            <button type="button" onClick={() => run('save')} disabled={!!busy} className={dialogButton.primary}>
-              {busy === 'save' ? 'SAVING…' : 'END & SAVE'}
-            </button>
-          )}
         </>
       )}
     >
@@ -117,19 +118,18 @@ export function EndMissionModal({
 
           {nothing ? (
             <p className="text-xs font-mono text-gray-400 leading-relaxed">
-              No access point was heard, so there is nothing to save to INTEL ARCHIVE.
+              No access point was heard, so there is nothing to save to the ARCHIVE.
             </p>
           ) : (
-            <div className="text-xs font-mono text-gray-400 leading-relaxed space-y-1.5">
-              <p><span className="text-white">END &amp; SAVE</span> ends the mission and puts it in INTEL ARCHIVE, where reports are made.</p>
-              <p><span className="text-white">END ONLY</span> ends it without that. It stays in MISSION ARCHIVE, and ARCHIVE in the top bar can still save it.</p>
-            </div>
+            <p className="text-xs font-mono text-gray-400 leading-relaxed">
+              <span className="text-white">END MISSION</span> ends the survey and saves it to the ARCHIVE, where reports are made.
+            </p>
           )}
 
           {error && (
             <p role="alert" className="text-xs font-mono text-risk-critical border border-risk-critical/40 bg-risk-critical/10 rounded px-3 py-2">
               {error.which === 'save'
-                ? <>The mission has ended, but it was NOT saved: {error.text}. ARCHIVE in the top bar can try again.</>
+                ? <>The mission has ended, but it was NOT saved: {error.text}. SAVE TO ARCHIVE in the top bar can try again.</>
                 : <>The mission could not be ended: {error.text}.</>}
             </p>
           )}

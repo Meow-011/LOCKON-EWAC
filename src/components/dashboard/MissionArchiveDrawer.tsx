@@ -123,7 +123,7 @@ export function MissionArchiveDrawer() {
             <div className="flex items-center justify-between p-4 border-b border-space-500/20 bg-space-800/50">
               <div className="flex items-center gap-3">
                 <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4 text-neon-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
-                <h2 className="text-lg font-bold text-white font-tactical tracking-wider">MISSION ARCHIVE</h2>
+                <h2 className="text-lg font-bold text-white font-tactical tracking-wider">PAST SURVEYS</h2>
               </div>
               <button 
                 onClick={() => setShowMissionArchive(false)}

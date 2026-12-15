@@ -239,7 +239,7 @@ export function TopBar() {
                       }));
                     } else {
                       window.dispatchEvent(new CustomEvent('lockon:toast', {
-                        detail: { message: `Archived ${outcome.report.rawData.accessPoints.length} AP(s) to Intel Reports`, type: 'success' }
+                        detail: { message: `Archived ${outcome.report.rawData.accessPoints.length} AP(s) to the Archive`, type: 'success' }
                       }));
                       setNextSteps({ report: outcome.report, already: false });
                     }
@@ -263,7 +263,7 @@ export function TopBar() {
                 {archiveState === 'saving' ? 'Saving…'
                   : archiveState === 'saved' ? 'Saved'
                   : archiveState === 'error' ? 'Failed'
-                  : 'Archive'}
+                  : 'Save to Archive'}
               </button>
             )}
             
@@ -274,7 +274,7 @@ export function TopBar() {
               className="text-xs px-3 py-1 rounded bg-space-800 text-gray-300 hover:bg-space-700 hover:text-white border border-space-500/30 transition-colors uppercase font-tactical flex items-center gap-2"
             >
               <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
-              Mission Archive
+              Past Surveys
             </button>
 
             <button 
@@ -443,7 +443,7 @@ export function TopBar() {
           await endMission();
           setEndDebrief(null);
           window.dispatchEvent(new CustomEvent('lockon:toast', {
-            detail: { message: 'Mission ended. It is in MISSION ARCHIVE; ARCHIVE in the top bar saves it to INTEL ARCHIVE.', type: 'info' }
+            detail: { message: 'Mission ended. Nothing was heard, so there was nothing to save.', type: 'info' }
           }));
         }}
         onEndAndSave={async () => {

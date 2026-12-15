@@ -172,11 +172,12 @@ export const UNRESOLVED_FLAG = 'UNRESOLVED';
  * as a confident fix. The telemetry table carries the flag in its method
  * column, so it does not ask for it here.
  */
-export const MOVING_FLAG = 'MOVES WITH THE RIG';
+// "MOVES WITH THE RIG" was field slang a client reading the report would not know.
+export const MOVING_FLAG = 'MOBILE DEVICE';
 
 export function positionCell(ap: any, opts: { flag?: boolean } = {}): string {
   // No position at all: the coordinate it carries is the receiver's own.
-  if (isMovingWithRig(ap)) return `${MOVING_FLAG}\nnot placed`;
+  if (isMovingWithRig(ap)) return `${MOVING_FLAG}\nmoved with the survey vehicle; not placed`;
   const pair = coordinatePair(ap?.latitude, ap?.longitude);
   if (!pair) return 'no fix';
   const lines = [formatCoord(pair.lat, pair.lon), formatErrorRadius(ap?.location_error_m)];
@@ -403,7 +404,7 @@ export const PROVENANCE_LABEL: Record<Provenance, {
   /** For a sentence or a tag a reader sees. */
   text: string;
 }> = {
-  IMPORTED: { code: 'IMPORTED', short: 'IMPORTED FILE', text: 'IMPORTED FILE - NOT GATHERED BY THIS RIG' },
+  IMPORTED: { code: 'IMPORTED', short: 'IMPORTED FILE', text: 'IMPORTED FILE - NOT GATHERED BY THIS TOOL' },
   SIMULATED: { code: 'SIMULATED', short: 'SIMULATOR', text: 'HARDWARE SIMULATOR - NOT FIELD-VERIFIED' },
   FIELD: { code: 'FIELD', short: 'live hardware', text: 'LIVE HARDWARE - FIELD DATA' },
 };

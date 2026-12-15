@@ -123,7 +123,7 @@ export function positionQualifier(props: ApPopupFacts): string {
   if (truthy(props.moving)) {
     return `
       <div class="mt-1.5 pt-1.5 border-t border-space-500/30 text-[9px] font-mono leading-snug">
-        <div class="text-amber-400/90">MOVES WITH THE RIG</div>
+        <div class="text-amber-400/90">MOBILE DEVICE (moved with the survey vehicle)</div>
         <div class="text-gray-400 mt-0.5">
           Heard strongly from places too far apart for a fixed transmitter: a phone
           hotspot or a device in the vehicle. Not placed; this mark is where it was

@@ -169,7 +169,8 @@ export async function renderCoverPage(
       doc.setTextColor(LABEL[0], LABEL[1], LABEL[2]);
       // "CLASSIFIED TARGET" was v1's framing: nothing here is classified, and
       // "N NETWORKS" counted archives, which may be several of one network.
-      doc.text(isMulti ? 'TARGETS:' : 'TARGET:', PANEL_LABEL_X, panelY);
+      // TARGET then read as an attack word on an audit's cover: it is the site.
+      doc.text(isMulti ? 'SITES:' : 'SITE:', PANEL_LABEL_X, panelY);
       panelY += 10;
       doc.setFontSize(14);
       doc.setTextColor(VALUE[0], VALUE[1], VALUE[2]);
@@ -349,7 +350,7 @@ export async function renderCoverPage(
       if (importedReports.length > 0) {
         coverBanner(
           importedReports.length === reportsArray.length
-            ? '!! IMPORTED DATA - NOT GATHERED BY THIS RIG !!'
+            ? '!! IMPORTED DATA - NOT GATHERED BY THIS TOOL !!'
             : '!! CONTAINS IMPORTED DATA !!',
           importedReports.length === reportsArray.length
             ? 'EVERY ARCHIVE IN THIS REPORT WAS IMPORTED FROM A FILE. NOTHING HERE WAS OBSERVED BY THIS INSTALLATION, AND ITS PROVENANCE CANNOT BE ESTABLISHED FROM THIS DOCUMENT.'

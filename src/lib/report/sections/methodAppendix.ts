@@ -369,20 +369,20 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
         appY = callout(
           appY,
           `${unavailable.length} 802.11 FEATURE(S) WERE UNAVAILABLE - A COVERAGE LIMITATION`,
-          ascii(`These could not run on this rig: ${named(unavailable)}. A test that could not be performed produces a result indistinguishable from a clean one, so read every absence in this document against this list. It is a limit of the equipment and privilege level, not evidence that the targets are secure.`),
+          ascii(`These could not run on this machine: ${named(unavailable)}. A test that could not be performed produces a result indistinguishable from a clean one, so read every absence in this document against this list. It is a limit of the equipment and privilege level, not evidence that the targets are secure.`),
           [254, 252, 232], [234, 179, 8], [161, 98, 7]
         );
       } else if (unconfirmed.length > 0) {
         // Not "every capability was available": a feature whose precondition
         // was never verified is a limitation of the same kind.
         appY = paragraph(
-          ascii(`No 802.11 capability was blocked on this rig, but these could run without their precondition being confirmed: ${named(unconfirmed)}. A result from these that found nothing is inconclusive, not clean.`),
+          ascii(`No 802.11 capability was blocked on this machine, but these could run without their precondition being confirmed: ${named(unconfirmed)}. A result from these that found nothing is inconclusive, not clean.`),
           appY, { size: 8, color: [161, 98, 7] }
         );
         appY += 3;
       } else {
         appY = paragraph(
-          'Every 802.11 capability this build probes for was available on this rig, so no finding in this document is limited by adapter capability.',
+          'Every 802.11 capability this build probes for was available on this machine, so no finding in this document is limited by adapter capability.',
           appY, { size: 8, color: [13, 148, 136] }
         );
         appY += 3;

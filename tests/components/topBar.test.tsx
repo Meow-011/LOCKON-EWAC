@@ -341,7 +341,7 @@ describe('the archive button', () => {
     window.addEventListener('lockon:toast', onToast);
     try {
       render(<MemoryRouter><TopBar /></MemoryRouter>);
-      fireEvent.click(screen.getByRole('button', { name: /^Archive$/i }));
+      fireEvent.click(screen.getByRole('button', { name: /^Save to Archive$/i }));
       await vi.waitFor(() => expect(toasts.some(t => t.includes('Already archived as "FIELD SCAN 12:20:18"'))).toBe(true));
       expect(useReportStore.getState().reports).toHaveLength(1);
     } finally {
@@ -381,7 +381,7 @@ describe('simulated or measured', () => {
   test('a replayed field survey archived with the override on stays field data', async () => {
     archiveState(false, true);
     render(<MemoryRouter><TopBar /></MemoryRouter>);
-    fireEvent.click(screen.getByRole('button', { name: /^Archive$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Save to Archive$/i }));
     await vi.waitFor(() => expect(stored).toHaveLength(1));
     expect(stored[0].simulated).toBe(false);
   });
@@ -389,7 +389,7 @@ describe('simulated or measured', () => {
   test('a mission recorded as simulated is archived as simulated with the override off', async () => {
     archiveState(true, false);
     render(<MemoryRouter><TopBar /></MemoryRouter>);
-    fireEvent.click(screen.getByRole('button', { name: /^Archive$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Save to Archive$/i }));
     await vi.waitFor(() => expect(stored).toHaveLength(1));
     expect(stored[0].simulated).toBe(true);
   });

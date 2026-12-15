@@ -17,8 +17,7 @@ import { useEngineStore } from '../../stores/engineStore';
 import { observationsOf, useMissionStore } from '../../stores/missionStore';
 import { useUIStore } from '../../stores/uiStore';
 import { FeatureLedger } from '../../lib/map/featureDiff';
-import { spreadOffsets, spreadRadius } from '../../lib/map/spread';
-import { groupFocusState, groupFocusStyle, groupUnresolved, SPREAD_DOT_CLASSES, unresolvedGroupElement, type UnresolvedGroup } from '../../lib/map/unresolvedGroups';
+import { groupFocusState, groupFocusStyle, groupUnresolved, spreadGroupElement, unresolvedGroupElement } from '../../lib/map/unresolvedGroups';
 import { mapFilterCounts, passesMapFilter, type MapFilter } from '../../lib/map/mapFilter';
 import { drawTrack } from '../../lib/track';
 import {
@@ -163,80 +162,6 @@ function MapKeyPanel({ onClose }: { onClose: () => void }) {
       </div>
     </div>
   );
-}
-
-/**
- * One unlocated group, spread out: a dot per access point on rings around the
- * spot it was heard from, each joined to the centre by a thin line.
- *
- * The offsets are pixels (see src/lib/map/spread.ts), so the ring keeps its size
- * at every zoom and cannot be read as positions. The dots are dashed, like the
- * grouped marker, because the position of each is still unknown. Only the dots
- * take the pointer, so the map can still be dragged through the ring.
- */
-function spreadGroupElement(g: UnresolvedGroup) {
-  const offsets = spreadOffsets(g.aps.length);
-  const half = Math.ceil(spreadRadius(g.aps.length)) + 10;
-  const size = half * 2;
-
-  const root = document.createElement('div');
-  root.dataset.testid = 'spread-group';
-  root.style.width = `${size}px`;
-  root.style.height = `${size}px`;
-  root.style.position = 'relative';
-  root.style.pointerEvents = 'none';
-
-  const svgNs = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(svgNs, 'svg');
-  svg.setAttribute('width', String(size));
-  svg.setAttribute('height', String(size));
-  svg.style.position = 'absolute';
-  svg.style.inset = '0';
-  for (const o of offsets) {
-    const line = document.createElementNS(svgNs, 'line');
-    line.setAttribute('x1', String(half));
-    line.setAttribute('y1', String(half));
-    line.setAttribute('x2', String(half + o.x));
-    line.setAttribute('y2', String(half + o.y));
-    line.setAttribute('stroke', 'rgba(148,163,184,0.35)');
-    line.setAttribute('stroke-width', '1');
-    svg.appendChild(line);
-  }
-  root.appendChild(svg);
-
-  const centre = document.createElement('div');
-  centre.className = 'absolute rounded-full border border-dashed border-gray-400 text-[9px] font-tactical text-gray-300 flex items-center justify-center';
-  centre.style.width = '20px';
-  centre.style.height = '20px';
-  centre.style.left = `${half - 10}px`;
-  centre.style.top = `${half - 10}px`;
-  centre.style.background = 'rgba(2,6,23,0.75)';
-  centre.textContent = String(g.n);
-  root.appendChild(centre);
-
-  g.aps.forEach((ap, i) => {
-    const o = offsets[i];
-    const dot = document.createElement('div');
-    dot.dataset.bssid = ap.bssid;
-    // Coloured by its own worst finding, like a located mark; still a dashed
-    // circle, because its position is still unknown.
-    dot.className = 'absolute rounded-full border-2 border-dashed cursor-pointer transition-transform hover:scale-125 '
-      + (SPREAD_DOT_CLASSES[ap.severity] ?? SPREAD_DOT_CLASSES.INFO);
-    dot.style.width = '14px';
-    dot.style.height = '14px';
-    dot.style.left = `${half + o.x - 7}px`;
-    dot.style.top = `${half + o.y - 7}px`;
-    dot.style.pointerEvents = 'auto';
-    dot.title = `${ap.ssid || '(hidden network)'}  ${ap.bssid}${ap.severity !== 'INFO' ? `  -  ${ap.severity}` : ''}\n`
-      + 'Position not determined: it was heard from this spot, and the ring only '
-      + 'arranges it so it can be clicked. Click for details.';
-    dot.addEventListener('click', (e) => {
-      e.stopPropagation();
-      useUIStore.getState().setSelectedBssid(ap.bssid);
-    });
-    root.appendChild(dot);
-  });
-  return root;
 }
 
 /** The store's sightings as points to draw; a pair that is not a position is not one. */
@@ -1093,7 +1018,9 @@ export function MapView() {
       setMovingCount(groups.reduce((sum, g) => sum + g.moving, 0));
 
       for (const g of groups) {
-        const el = spreadUnresolved ? spreadGroupElement(g) : unresolvedGroupElement(g);
+        const el = spreadUnresolved
+          ? spreadGroupElement(g, bssid => useUIStore.getState().setSelectedBssid(bssid))
+          : unresolvedGroupElement(g);
         unresolvedGroupsRef.current.push({ el, bssids: g.aps.map(a => String(a.bssid).toUpperCase()), spread: spreadUnresolved });
         unresolvedMarkersRef.current.push(
           new maplibregl.Marker({ element: el })
@@ -1348,7 +1275,7 @@ export function MapView() {
           <div className="px-4 py-3 rounded-lg bg-space-950/80 border border-space-500/30 backdrop-blur-sm text-center max-w-xs">
             <div className="text-xs font-tactical tracking-widest text-gray-300">NO SURVEY ON THE MAP</div>
             <div className="text-[11px] font-mono text-gray-500 mt-1 leading-relaxed">
-              Press Start Scan to begin one, or open a past survey from Mission Archive.
+              Press Start Scan to begin one, or open one from Past Surveys.
             </div>
           </div>
         </div>
@@ -1364,9 +1291,14 @@ export function MapView() {
           survives a quick look at one viewport. Giving it its own row above the
           controls makes the collision impossible rather than unlikely.
       */}
-      <div className="absolute bottom-4 right-4 z-20 flex flex-col items-end gap-2 pointer-events-none">
+      {/*
+          The row is about 800px of buttons and did not wrap: in a narrow
+          window it ran off the left edge of the map. It now wraps, right-aligned,
+          inside the map's width.
+      */}
+      <div data-testid="map-controls" className="absolute bottom-4 right-4 z-20 flex flex-col items-end gap-2 pointer-events-none max-w-[calc(100%-2rem)]">
         {showKey && <MapKeyPanel onClose={() => setShowKey(false)} />}
-        <div className="flex items-end gap-3">
+        <div className="flex flex-wrap justify-end items-end gap-3 max-w-full">
         {/*
             What the marks mean.
 

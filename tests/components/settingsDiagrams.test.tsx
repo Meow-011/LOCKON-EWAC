@@ -23,7 +23,7 @@ import { render, screen, fireEvent, within } from '@testing-library/react';
 import { SettingsPage } from '../../src/pages/SettingsPage';
 import { RfTuningCard, MEASURED_SCAN_S } from '../../src/components/settings/RfTuningCard';
 import {
-  BenchmarkScoreBar, MapSourceChain, ScanCycleTimeline, SurveyDataPath, TIMELINE_S, scanSchedule, styleHost,
+  BenchmarkScoreBar, DiagramFrame, diagramWidthFor, MapSourceChain, ScanCycleTimeline, SurveyDataPath, TIMELINE_S, scanSchedule, styleHost,
 } from '../../src/components/settings/SettingsDiagrams';
 import { BENCHMARK_SCORE_PARTS, benchmarkScore, benchmarkScoreParts } from '../../src/components/settings/benchmarkScore';
 import type { BenchmarkResult } from '../../src/lib/benchmarkDB';
@@ -266,5 +266,24 @@ describe('which map is drawn', () => {
     render(<SettingsPage />);
     const figure = await screen.findByTestId('map-source-chain');
     expect(figure.querySelector('[data-node="grid"]')!.getAttribute('data-on-path')).toBe('true');
+  });
+});
+
+describe('the frame', () => {
+  test('a drawing is laid out for the card it is in, not drawn at one width and stretched', () => {
+    // Left at 640 units in a max-w-3xl box it filled half a wide card; scaled
+    // to the card it became poster-sized. Laid out again, the text keeps its size.
+    expect(diagramWidthFor(0)).toBe(640);
+    expect(diagramWidthFor(600)).toBe(640);
+    expect(diagramWidthFor(1200)).toBe(1000);
+    expect(diagramWidthFor(5000)).toBe(1100);
+    const rect = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function () { return { width: 1200, height: 0 } as DOMRect; };
+    try {
+      render(<DiagramFrame title="T"><BenchmarkScoreBar result={null} /></DiagramFrame>);
+      expect(screen.getByTestId('benchmark-score-bar').getAttribute('viewBox')).toBe('0 0 1000 ' + screen.getByTestId('benchmark-score-bar').getAttribute('viewBox')!.split(' ')[3]);
+    } finally {
+      Element.prototype.getBoundingClientRect = rect;
+    }
   });
 });
