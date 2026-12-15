@@ -42,8 +42,10 @@ export interface FindingRow extends Finding {
  * finding. Recognising the same issue across surveys is the retest's job, and
  * it compares the fingerprints a baseline recorded, not these rows.
  *
- * A finding that had been marked FIXED and is seen again becomes REGRESSED,
- * which is a more useful thing to hand a manager than a fresh OPEN row.
+ * A finding marked FIXED (or ACCEPTED) and seen again becomes REGRESSED. With a
+ * row per mission or sweep that can only happen within the survey that marked
+ * it: a later survey seeing the issue writes a new OPEN row of its own, and
+ * whether it came back since an earlier survey is the retest's answer.
  */
 export async function upsertFindings(
   findings: Finding[],
