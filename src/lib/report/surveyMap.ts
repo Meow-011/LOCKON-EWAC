@@ -393,8 +393,6 @@ export function featuresFor(
   let moving = 0;
 
   for (const ap of aps) {
-    const pair = coordinatePair(ap.latitude, ap.longitude);
-    if (!pair) continue;
     /*
       A device that travelled with the receiver has no position: the coordinate
       it carries is the receiver's own. It was drawn hollow at the receiver and
@@ -402,11 +400,17 @@ export function featuresFor(
       enough" for a radio no drive could ever place. The tables, the exports and
       the report map leave it out of the position figures (`summarisePositions`);
       so does this one, and the caption says how many.
+
+      Counted before the coordinate check, as `summarisePositions` counts it:
+      one with no coordinate was left out of the caption's figure and kept in
+      the tables', so the two disagreed.
     */
     if (isMovingWithRig(ap)) {
       moving += 1;
       continue;
     }
+    const pair = coordinatePair(ap.latitude, ap.longitude);
+    if (!pair) continue;
     const { lat, lon } = pair;
     const amb = isMirrorAmbiguous(ap);
     if (amb) ambiguous += 1;

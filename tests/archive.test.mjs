@@ -929,6 +929,18 @@ test('a device that moved with the rig is left off the figure and out of its cou
   assert.equal(f.moving, 1);
 });
 
+test('the figure counts a device that moved with the rig as the tables do, coordinate or not', () => {
+  // `featuresFor` counted it only after the coordinate check and
+  // `summarisePositions` before it, so the caption and the tables disagreed.
+  const aps = [
+    { bssid: 'AA:BB:CC:DD:EE:05', latitude: 13.75, longitude: 100.5 },
+    { bssid: 'AA:BB:CC:DD:EE:06', latitude: 13.75, longitude: 100.5, location_resolved: false, location_moving: true },
+    { bssid: 'AA:BB:CC:DD:EE:07', latitude: null, longitude: null, location_resolved: false, location_moving: true },
+  ];
+  assert.equal(featuresFor(aps, [], sevInfo).moving, 2);
+  assert.equal(featuresFor(aps, [], sevInfo).moving, summarisePositions(aps).moving);
+});
+
 test('a mirror twin is excluded from the plotted count', () => {
   // It is a second answer for one radio, not a second radio on the street.
   const f = featuresFor([{
