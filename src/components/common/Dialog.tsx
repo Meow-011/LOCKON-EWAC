@@ -5,7 +5,9 @@
  *
  * Rendered into document.body: a parent with a backdrop filter (the top bar has
  * one) becomes the containing block of anything fixed inside it, and the panel
- * would be laid out inside a 48-pixel bar.
+ * would be laid out inside a 48-pixel bar. Into the fullscreen element instead
+ * when there is one: a fullscreen survey map shows nothing outside itself, so
+ * CRITERIA opened from it was drawn behind the map where nobody could see it.
  */
 import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
@@ -61,6 +63,7 @@ export function Dialog({
   const head = tone === 'critical' ? 'bg-risk-critical/10'
     : tone === 'success' ? 'bg-signal-strong/10' : 'bg-neon-500/10';
 
+  const host = (typeof document !== 'undefined' && document.fullscreenElement) || document.body;
   return createPortal(
     <AnimatePresence>
       {open && (
@@ -92,7 +95,7 @@ export function Dialog({
         </>
       )}
     </AnimatePresence>,
-    document.body,
+    host,
   );
 }
 

@@ -298,9 +298,13 @@ describe('focus and the replay', () => {
     await waitFor(() => expect(markers.some(m => m.added && m.element?.dataset.testid === 'replay-vehicle')).toBe(true));
     fireEvent.change(screen.getByRole('slider', { name: 'Replay position' }), { target: { value: '10000' } });
 
-    const narrowed = filterOf(map, 'aps-low-risk');
-    expect(JSON.stringify(narrowed)).toContain('AA:BB:CC:00:00:01');
-    expect(JSON.stringify(narrowed)).not.toContain('AA:BB:CC:00:00:02');
+    // The second not heard yet: hidden by feature state (see UNHEARD_STATE).
+    const hidden = () => {
+      const states = map.featureState.get('aps-data') ?? new Map();
+      return (map.record.data.get('aps-data')?.features ?? [])
+        .filter((f: any) => states.get(f.id)?.unheard === true).map((f: any) => f.properties.bssid);
+    };
+    expect(hidden()).toEqual(['AA:BB:CC:00:00:02']);
     const dotFilters = map.record.filters.filter((f: any) => f.id.startsWith('aps-')).length;
 
     clickDot(map, 'aps-low-risk', featureOf(map, 'aa:bb:cc:00:00:01'));
@@ -312,7 +316,7 @@ describe('focus and the replay', () => {
 
     act(() => { fireEvent.keyDown(document, { key: 'Escape' }); });
     expect(map.record.filters.filter((f: any) => f.id.startsWith('aps-')).length).toBe(dotFilters);
-    expect(filterOf(map, 'aps-low-risk')).toEqual(narrowed);
+    expect(hidden()).toEqual(['AA:BB:CC:00:00:02']);
     expect(filterOf(map, 'ap-mirror-point')).toEqual(['all', ['==', ['get', 'kind'], 'mirror'], ['in', ['upcase', ['get', 'bssid']], ['literal', ['AA:BB:CC:00:00:01']]]]);
     expect(layoutOf(map, 'ap-mirror-point', 'visibility')).toBe('none');
   });
@@ -418,7 +422,7 @@ describe('the live map: focus on the selected access point', () => {
     expect(JSON.stringify(paintOf(rebuilt, 'aps-low-risk', 'icon-opacity'))).toContain(String(FOCUS_FADE));
     expect(readingsDrawn(rebuilt)).toHaveLength(3);
     select(null);
-    expect(paintOf(rebuilt, 'aps-low-risk', 'icon-opacity')).toBe(0.2);
+    expect(paintOf(rebuilt, 'aps-low-risk', 'icon-opacity')).toEqual(['case', ['boolean', ['feature-state', 'unheard'], false], 0, 0.2]);
     expect(paintOf(rebuilt, 'aps-low-risk', 'icon-halo-width')).toBe(0);
   });
 });

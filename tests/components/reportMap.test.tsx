@@ -640,3 +640,21 @@ describe('the survey map\'s box', () => {
     expect(box.className).not.toMatch(/overflow-/);
   });
 });
+
+describe('fullscreen', () => {
+  test('enlarges the whole panel, so the controls beside the map come too', () => {
+    /*
+      MapLibre enlarges the map's own container by default. REPLAY, the ring
+      and filter switches and the position note sit beside it in the panel, and
+      in fullscreen every one of them was left behind.
+    */
+    mount([]);
+    const map: any = instances[0];
+    const control = map.controls.find((c: any) => c && 'options' in c);
+    const panel = control?.options?.container as HTMLElement | undefined;
+    expect(panel).toBeTruthy();
+    expect(panel!.contains(screen.getByRole('button', { name: 'RISK' }))).toBe(true);
+    expect(panel!.contains(screen.getByRole('button', { name: 'REPLAY' }))).toBe(true);
+    expect(panel!.contains(screen.getByTestId('position-note'))).toBe(true);
+  });
+});

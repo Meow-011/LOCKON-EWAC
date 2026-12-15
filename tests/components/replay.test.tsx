@@ -58,6 +58,12 @@ async function openReplay(r = report()) {
 const scrub = (s: number) => fireEvent.change(screen.getByRole('slider', { name: 'Replay position' }), { target: { value: String(s * 1000) } });
 function vehicle() { return markers.find(m => m.added && m.element?.dataset.testid === 'replay-vehicle'); }
 const lastFilter = (map: any, id: string) => [...map.record.filters].reverse().find((f: any) => f.id === id)?.filter;
+/** The marks a replay has hidden as not yet heard, by BSSID. */
+function hidden(map: any): string[] {
+  const states = map.featureState.get('aps-data') ?? new Map();
+  const features = map.record.data.get('aps-data')?.features ?? [];
+  return features.filter((f: any) => states.get(f.id)?.unheard === true).map((f: any) => f.properties.bssid);
+}
 
 beforeEach(() => {
   resetMapStub();
@@ -75,13 +81,19 @@ describe('playing the route back', () => {
     expect(trail[0][0]).toEqual([100.5, 13.75]);
     expect(trail[0].at(-1)[1]).toBeCloseTo(13.7525, 6);
     // Heard at 5 s: the first; the second not until 30 s.
-    expect(JSON.stringify(lastFilter(map, 'aps-low-risk'))).toContain('AA:BB:CC:00:00:01');
-    expect(JSON.stringify(lastFilter(map, 'aps-low-risk'))).not.toContain('AA:BB:CC:00:00:02');
+    expect(hidden(map)).toEqual(['AA:BB:CC:00:00:02']);
     expect(screen.getByTestId('replay-heard').textContent).toMatch(/^1 \/ 2/);
+    /*
+      By feature state, never by changing the layers' filters: a filter is
+      layout, and each change faded every mark in again, so a parked or slow
+      stretch with a new access point every second made the whole map blink.
+    */
+    const filtersBefore = map.record.filters.filter((f: any) => f.id.startsWith('aps-')).length;
 
     scrub(35);
     expect(screen.getByTestId('replay-heard').textContent).toMatch(/^2 \/ 2/);
-    expect(JSON.stringify(lastFilter(map, 'aps-high-risk'))).toContain('AA:BB:CC:00:00:02');
+    expect(hidden(map)).toEqual([]);
+    expect(map.record.filters.filter((f: any) => f.id.startsWith('aps-')).length).toBe(filtersBefore);
   });
 
   test('PLAY runs the clock to the end and stops there', async () => {
@@ -101,7 +113,7 @@ describe('playing the route back', () => {
     scrub(10);
     fireEvent.click(screen.getByRole('button', { name: 'Close replay' }));
     expect(vehicle()).toBeUndefined();
-    expect(lastFilter(map, 'aps-low-risk')).toEqual(['!=', ['get', 'isHighRisk'], true]);
+    expect(hidden(map)).toEqual([]);
     expect(map.record.data.get('replay-trail').geometry.coordinates).toEqual([]);
     expect([...map.record.paint].reverse().find((p: any) => p.id === 'gps-path-line')?.value).toBe(0.9);
   });

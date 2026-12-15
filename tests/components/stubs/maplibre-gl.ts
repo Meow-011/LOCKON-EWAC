@@ -124,7 +124,8 @@ export class FakeMap {
   }
   once(event: string, handler: Handler) { return this.on(event, handler); }
 
-  addControl() { return this; }
+  controls: any[] = [];
+  addControl(control: any) { this.controls.push(control); return this; }
   getCanvas() { return this.canvas; }
   /*
     The layers the application added, as a style lists them. 3D terrain walks
@@ -197,6 +198,19 @@ export class FakeMap {
   getLayer(id: string) { return this.record.layers.find(l => l.id === id); }
 
   setFilter(id: string, filter: any) { this.record.filters.push({ id, filter }); return this; }
+  /** Feature state, as the map would hold it: per source, per feature id. */
+  featureState = new NativeMap<string, NativeMap<string | number, Record<string, unknown>>>();
+  setFeatureState(f: { source: string; id: string | number }, state: Record<string, unknown>) {
+    if (!this.featureState.has(f.source)) this.featureState.set(f.source, new NativeMap());
+    const bySource = this.featureState.get(f.source)!;
+    bySource.set(f.id, { ...(bySource.get(f.id) ?? {}), ...state });
+    return this;
+  }
+  removeFeatureState(f: { source: string; id?: string | number }) {
+    if (f.id === undefined) this.featureState.delete(f.source);
+    else this.featureState.get(f.source)?.delete(f.id);
+    return this;
+  }
   setPaintProperty(id: string, prop: string, value: any) { this.record.paint.push({ id, prop, value }); return this; }
   setLayoutProperty(id: string, prop: string, value: any) { this.record.layout.push({ id, prop, value }); return this; }
   setTerrain(t: any) { this.record.terrain.push(t); return this; }
@@ -268,7 +282,7 @@ const api = {
   LngLatBounds: FakeLngLatBounds,
   NavigationControl: class { },
   ScaleControl: class { },
-  FullscreenControl: class { },
+  FullscreenControl: class { constructor(public options?: any) { } },
   addProtocol: (name: string) => { protocols.push(name); },
   removeProtocol: () => { },
 };
