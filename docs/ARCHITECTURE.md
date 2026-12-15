@@ -81,12 +81,13 @@ LOCKON-EWAC/
 │   ├── types/                    # TypeScript types (35 EngineCommands)
 │   └── lib/                      # IPC, engine routing, persistence, rules, report building
 │       ├── ipc.ts                # Engine IPC over the Rust host, with auto-reconnect
-│       ├── engineRouter.ts       # 51 engine events -> stores (no React, no DOM); connection events + poll
+│       ├── engineRouter.ts       # 55 engine events -> stores (no React, no DOM); connection events + poll
 │       ├── engineEvents/         #   the rest, one registrar per subject
 │       │   ├── context.ts        #   store aliases + the hooks routing cannot do itself
 │       │   ├── survey.ts         #   APs (WPS per row), GPS, survey stop/error/simulation
 │       │   ├── scanHealth.ts     #   scan_stalled / scan_resumed: a radio that stopped scanning
 │       │   ├── intrusion.ts      #   sweep progress/scope/hosts/diff + inspection results
+│       │   ├── passive.ts        #   passive capture hosts/counts/state, whichever tab is shown
 │       │   └── network.ts        #   net context, join/forget, audit profiles
 │       ├── database.ts           # SQLite helper (getDb, query, execute, executeTransaction)
 │       ├── wardrivingDB.ts       # Mission & AP persistence
@@ -184,7 +185,7 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 43 files, 986 tests; no third-party packages needed
+│   ├── tests/                    # 43 files, 1009 tests; no third-party packages needed
 │   ├── models/                   # Pydantic data models
 │   ├── main.py                   # Sidecar entry point: logging, stdio encoding, the IPC loop
 │   ├── rf.py                     # Frequency and channel maths, shared by the scanner and the benchmark
@@ -210,10 +211,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (27), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 29 frontend suites (957 tests)
+├── tests/                        # 29 frontend suites (968 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 38 files, 583 tests: vitest + jsdom against real components
+│   └── components/               # 38 files, 586 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses
