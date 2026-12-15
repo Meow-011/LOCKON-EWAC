@@ -20,6 +20,7 @@ import { FeatureLedger } from '../../lib/map/featureDiff';
 import { groupFocusState, groupFocusStyle, groupUnresolved, spreadGroupElement, unresolvedGroupElement } from '../../lib/map/unresolvedGroups';
 import { mapFilterCounts, passesMapFilter, type MapFilter } from '../../lib/map/mapFilter';
 import { drawTrack } from '../../lib/track';
+import { redrawThrottle } from '../../lib/map/redrawThrottle';
 import {
   applyFollowZoom, displayHeading, followDoubleClickZoom, sameLonLat, stepVehicleHold,
   VEHICLE_HOLD_START, type LonLat, type VehicleHold,
@@ -206,6 +207,9 @@ export function MapView() {
   /** The readings last drawn, so a scan batch that did not change them sends nothing. */
   const drawnReadingsRef = useRef<{ history: unknown; epoch: number }>({ history: null, epoch: -1 });
   // What each source last received, so a batch sends only what changed.
+  /** The route's redraws, and what was last handed to them. See the route effect. */
+  const [trackThrottle] = useState(redrawThrottle);
+  const trackDrawnRef = useRef<{ coords: readonly unknown[]; layersReady: unknown }>({ coords: [], layersReady: null });
   const apLedgerRef = useRef(new FeatureLedger());
   const ringLedgerRef = useRef(new FeatureLedger());
   const egoPulseRef = useRef<HTMLDivElement | null>(null);
@@ -838,11 +842,28 @@ export function MapView() {
         : null);
     };
 
-    // No `map.once('load', ...)` here: the sources are guaranteed to exist by
-    // the time `layersReady` bumps, and one-shot listeners piled up per effect
-    // run while the map was unloaded.
-    updateSource();
+    /*
+      A fix added to the route is drawn through the throttle: the whole track is
+      redrawn each time, at a cost that grows with the survey (see
+      redrawThrottle.ts), and the last draw is always of the latest track.
+      Anything else -- a rebuilt map whose source is empty, a replay or a reset
+      that replaced the route -- is drawn at once.
+
+      No `map.once('load', ...)` here: the sources are guaranteed to exist by
+      the time `layersReady` bumps, and one-shot listeners piled up per effect
+      run while the map was unloaded.
+    */
+    const prev = trackDrawnRef.current;
+    const appended = prev.layersReady === layersReady && prev.coords.length > 0
+      && pathCoords.length > prev.coords.length
+      && pathCoords[prev.coords.length - 1] === prev.coords[prev.coords.length - 1];
+    trackDrawnRef.current = { coords: pathCoords, layersReady };
+    if (appended) trackThrottle.request(updateSource);
+    else trackThrottle.now(updateSource);
   }, [pathCoords, pathTimes, pathPauses, layersReady]);
+
+  // A draw held for the end of the interval must not land on a map that is gone.
+  useEffect(() => () => trackThrottle.cancel(), [trackThrottle]);
 
   // Handle FitBounds when loading an archive (re-framed after a map rebuild too,
   // so switching to satellite view for a report screenshot keeps the framing)
