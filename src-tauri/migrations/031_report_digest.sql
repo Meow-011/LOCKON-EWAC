@@ -1,0 +1,15 @@
+-- A small summary of each archive, so the archive list can be read without its data.
+--
+-- Every start of the app read every archive's whole `raw_data` and parsed it:
+-- 50 surveys were 37 MB of JSON, about 270 ms of parsing and 40-80 MB held for
+-- the rest of the session, and it grows with every survey kept. The list needs
+-- none of it. The few things that are read from an archive without opening it
+-- -- the mission it came from and how many access points, hosts and route
+-- points it holds, which SAVE checks before writing the same survey twice, and
+-- a hash of the stored text, which SAVE INTEL compares a sweep against -- are
+-- kept here as JSON, written with the archive (`reportDB.ts`).
+--
+-- Left NULL on the rows that exist already. The hash has to be computed by the
+-- app, so the app fills them in, a few rows at a time, the first time it lists
+-- the archives after this migration.
+ALTER TABLE intel_reports ADD COLUMN digest TEXT;

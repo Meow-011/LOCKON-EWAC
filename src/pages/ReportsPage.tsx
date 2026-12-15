@@ -3,22 +3,21 @@
  * everything it can be exported as.
  *
  * The page holds what more than one part reads -- which archive is selected,
- * the data view and its search and sort, and the figures derived from the
- * archive -- and the order of the parts. They live in `components/reports/`:
+ * the data view and its search and sort -- and the order of the parts. The
+ * figures derived from the selected archive are worked out in ArchiveDetail,
+ * inside an error boundary of its own, so one archive's bad data cannot take
+ * the page down with it. The parts live in `components/reports/`:
  * the list, the header with its exports, the summary, the data views, and the
  * hooks for exports, import, baselines and the notice.
  */
 import { useEffect, useRef, useState } from 'react';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { useReportStore } from '../stores/reportStore';
+import { useReportStore, useArchiveData, withRawDataAll, type Report } from '../stores/reportStore';
 import { useUIStore } from '../stores/uiStore';
-import { summarise, countsInHeadline, type Finding } from '../lib/riskEngine';
-import { apsOf, assessReport, hostsOf, worstBySubject } from '../lib/report/archive';
 import { ArchiveList } from '../components/reports/ArchiveList';
-import { ArchiveHeader } from '../components/reports/ArchiveHeader';
-import { SimulatedStrip } from '../components/reports/SimulatedStrip';
-import { ArchiveSummary } from '../components/reports/ArchiveSummary';
-import { ArchiveDataViews, type ViewMode, type SortConfig } from '../components/reports/ArchiveDataViews';
+import { ArchiveDetail, ArchiveFault } from '../components/reports/ArchiveDetail';
+import { ErrorBoundary } from '../components/common/ErrorBoundary';
+import { type ViewMode, type SortConfig } from '../components/reports/ArchiveDataViews';
 import { ReportToast } from '../components/reports/ReportToast';
 import { PdfPreviewModal } from '../components/reports/PdfPreviewModal';
 import { useReportNotice } from '../components/reports/useReportNotice';
@@ -49,7 +48,6 @@ export function ReportsPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortConfig, setSortConfig] = useState<SortConfig>(null);
   const [focusBssid, setFocusBssid] = useState<string | null>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
 
   const { notification, showNotification, dismissNotification } = useReportNotice();
   const baselines = useBaselines(showNotification);
@@ -58,6 +56,22 @@ export function ReportsPage() {
   });
   const { fileInputRef, handleImportClick, handleFileChange } = useArchiveImport({ showNotification, setSelectedReportId });
 
+  /*
+    A PDF of listed archives: their data read first, since the list holds none
+    (`listReports`). A read that fails is said, and nothing is built from an
+    archive that came back empty.
+  */
+  const exportPdf = async (picked: Report[]) => {
+    let full: Report[];
+    try {
+      full = await withRawDataAll(picked);
+    } catch (err) {
+      showNotification(`PDF GENERATION FAILED: ${err instanceof Error ? err.message : String(err)} — no file was written.`, 'error');
+      return;
+    }
+    await exports.handleExportPDF(full);
+  };
+
   // Consumed once. The ref keeps a second effect run from exporting twice.
   const intentDone = useRef(false);
   useEffect(() => {
@@ -65,82 +79,18 @@ export function ReportsPage() {
     intentDone.current = true;
     useUIStore.getState().setReportsIntent(null);
     if (intent?.exportPdf) {
-      exports.handleExportPDF(reports.filter(r => intent.select.includes(r.id))).catch(console.error);
+      exportPdf(reports.filter(r => intent.select.includes(r.id))).catch(console.error);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const selectedReport = reports.find(r => r.id === selectedReportId) || null;
-
-  // ── Derived Table Data ── //
-  //
-  // Severity comes from `riskEngine` and nowhere else. The two counts here used
-  // to disagree with the document: the WLAN tile read the engine's binary
-  // `is_vulnerable` (which calls WPA1 vulnerable) while the PDF table recomputed
-  // `WEP || OPEN`, and the LAN tile filtered `risk_score >= 7.0` on a column
-  // nothing has ever written, so it was permanently zero.
-  let tableData: any[] = [];
-  let computedTotal = 0;
-
-  const selectedFindings: Finding[] = selectedReport ? assessReport(selectedReport) : [];
-  const selectedSummary = summarise(selectedFindings);
-
-  /** Worst severity per subject, keyed upper-case, for the on-screen table. */
-  // One rule, shared with the PDF and every export. See worstBySubject.
-  const subjectSeverity = worstBySubject(selectedFindings);
-
-  /**
-   * Subjects carrying at least one HIGH or CRITICAL finding.
-   *
-   * Counted from the findings rather than from a Map of labels, so the on-screen
-   * dial uses the same definition of "significant" as `summarise()` does for the
-   * headline figure.
-   */
-  const significantSubjectCount = new Set(
-    selectedFindings
-      .filter(countsInHeadline)
-      .map(f => f.subject_id.toUpperCase())
-  ).size;
-
-  if (selectedReport) {
-    if (selectedReport.type === 'INTRUSION') {
-      tableData = [...hostsOf(selectedReport)];
-    } else {
-      tableData = [...apsOf(selectedReport)];
-    }
-    computedTotal = tableData.length;
-  }
-  /** CRITICAL + HIGH, which is the only honest reading of a headline figure. */
-  const computedSignificant = selectedSummary.significant;
-
-  if (searchQuery) {
-    const q = searchQuery.toLowerCase();
-    tableData = tableData.filter(item =>
-      Object.values(item).some(val => String(val).toLowerCase().includes(q))
-    );
-  }
-
-  if (sortConfig) {
-    tableData.sort((a, b) => {
-      let valA = a[sortConfig.key];
-      let valB = b[sortConfig.key];
-      // Handle undefined or null
-      if (valA === undefined || valA === null) valA = '';
-      if (valB === undefined || valB === null) valB = '';
-
-      if (valA < valB) return sortConfig.direction === 'asc' ? -1 : 1;
-      if (valA > valB) return sortConfig.direction === 'asc' ? 1 : -1;
-      return 0;
-    });
-  }
-
-  const handleSort = (key: string) => {
-    let direction: 'asc' | 'desc' = 'desc';
-    if (sortConfig && sortConfig.key === key && sortConfig.direction === 'desc') {
-      direction = 'asc';
-    }
-    setSortConfig({ key, direction });
-  };
+  /*
+    The selected archive with its data, read when it is selected: the list
+    holds none (`listReports`). Null for the moment it takes to read, so the
+    figures below are never those of an empty survey.
+  */
+  const listedReport = reports.find(r => r.id === selectedReportId) || null;
+  const { report: selectedReport, error: selectedError } = useArchiveData(listedReport);
 
   const handleDelete = (id: string) => {
     const isCurrentlySelected = id === selectedReportId;
@@ -175,7 +125,7 @@ export function ReportsPage() {
           fileInputRef={fileInputRef}
           handleFileChange={handleFileChange}
           handleImportClick={handleImportClick}
-          handleExportPDF={exports.handleExportPDF}
+          handleExportPDF={exportPdf}
           exportState={exports.exportState}
           initialMultiIds={intent && intent.select.length > 1 ? intent.select : undefined}
         />
@@ -183,47 +133,35 @@ export function ReportsPage() {
     {/* Right Column: Report Details */}
     <div className="flex-1 glass-card border-space-500/20 flex flex-col overflow-hidden relative bg-space-900/20">
       {selectedReport ? (
-        <>
-              <ArchiveHeader
-                selectedReport={selectedReport}
-                exports={exports}
-                baselines={baselines}
-                handleDelete={handleDelete}
-              />
-
-    {/* PROVENANCE / DISCLOSURE STRIPS — a simulated archive must never
-        read as field evidence, in the UI or in the PDF. */}
-              <SimulatedStrip selectedReport={selectedReport} />
-    {/* The one box on this side that scrolls: the summary scrolls away and
-        the data views below fill exactly its height. Nothing between it and
-        the tab row clips. See ArchiveDataViews. */}
-    <div ref={scrollRef} data-testid="archive-scroll" className="flex-1 min-h-0 overflow-y-auto no-scrollbar p-6 space-y-6 flex flex-col">
-
-                <ArchiveSummary
-                  selectedReport={selectedReport}
-                  computedTotal={computedTotal}
-                  computedSignificant={computedSignificant}
-                  selectedSummary={selectedSummary}
-                  significantSubjectCount={significantSubjectCount}
-                />
-
-    {/* Data View Tabs */}
-                <ArchiveDataViews
-                  selectedReport={selectedReport}
-                  viewMode={viewMode}
-                  setViewMode={setViewMode}
-                  searchQuery={searchQuery}
-                  setSearchQuery={setSearchQuery}
-                  sortConfig={sortConfig}
-                  handleSort={handleSort}
-                  focusBssid={focusBssid}
-                  setFocusBssid={setFocusBssid}
-                  tableData={tableData}
-                  subjectSeverity={subjectSeverity}
-                  scrollRef={scrollRef}
-                />
-            </div>
-          </>
+        /*
+          Keyed on the archive, so picking another one starts a fresh boundary
+          rather than staying on the fault of the last.
+        */
+        <ErrorBoundary
+          key={selectedReport.id}
+          fallback={error => <ArchiveFault report={selectedReport} error={error} handleDelete={handleDelete} />}
+        >
+          <ArchiveDetail
+            selectedReport={selectedReport}
+            exports={exports}
+            baselines={baselines}
+            handleDelete={handleDelete}
+            viewMode={viewMode}
+            setViewMode={setViewMode}
+            searchQuery={searchQuery}
+            setSearchQuery={setSearchQuery}
+            sortConfig={sortConfig}
+            setSortConfig={setSortConfig}
+            focusBssid={focusBssid}
+            setFocusBssid={setFocusBssid}
+          />
+        </ErrorBoundary>
+        ) : listedReport ? (
+          <div className="h-full flex flex-col items-center justify-center p-10 text-center" data-testid="archive-loading">
+            <p className={`text-sm font-mono ${selectedError ? 'text-risk-critical' : 'text-gray-500'}`}>
+              {selectedError ? `This archive could not be read: ${selectedError}` : 'Reading the archive…'}
+            </p>
+          </div>
         ) : (
           <div className="h-full flex flex-col items-center justify-center p-10 text-center">
             <img src="/illustrations/cat-intel-archive.svg" alt="No Archive Selected" className="w-24 h-24 opacity-40 mb-6" />

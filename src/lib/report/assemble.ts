@@ -162,9 +162,21 @@ export interface ReportData {
  * says there was more than one.
  */
 export function recordedCveDataOf(reports: IntelReport[]): EngineMethodology['cve_data'] | null {
-  const recorded = reports
+  /*
+    An imported archive's `cveData` is the file's own statement about matches
+    made on another computer, and nothing here can check it. The appendix prints
+    one date for the whole document, so in a merge with this rig's own sweeps an
+    imported date would stand for them -- and, being free text, could claim to be
+    the oldest. It is left out there, and the note says so. When every archive is
+    imported it is the only account of how their matches were made, so it is
+    stated, as their claim.
+  */
+  const isImported = (r: IntelReport) => r.origin === 'IMPORTED';
+  const allImported = reports.length > 0 && reports.every(isImported);
+  const recordedOf = (rs: IntelReport[]) => rs
     .map(r => (r.rawData as any)?.cveData)
     .filter((c: any) => c && typeof c === 'object' && c.generated_at);
+  const recorded = recordedOf(allImported ? reports : reports.filter(r => !isImported(r)));
   if (!recorded.length) return null;
   const sorted = [...recorded].sort((a: any, b: any) => String(a.generated_at).localeCompare(String(b.generated_at)));
   const distinct = new Set(sorted.map((c: any) => String(c.generated_at))).size;
@@ -172,7 +184,13 @@ export function recordedCveDataOf(reports: IntelReport[]): EngineMethodology['cv
   const note = distinct > 1
     ? `The archives in this report were matched against ${distinct} different CVE data sets; the oldest is stated here.`
     : 'Recorded when the sweep was saved.';
-  return { ...oldest, coverage_note: [oldest.coverage_note, note].filter(Boolean).join(' ') };
+  const leftOut = allImported ? 0 : recordedOf(reports.filter(isImported)).length;
+  const provenance = allImported
+    ? 'As stated by the imported archive(s): those matches were made on another computer and this tool cannot verify the data set.'
+    : leftOut > 0
+      ? `${leftOut} imported archive(s) state a CVE data set of their own; it is not counted here, because their matches were made on another computer and cannot be verified.`
+      : '';
+  return { ...oldest, coverage_note: [oldest.coverage_note, note, provenance].filter(Boolean).join(' ') };
 }
 
 export async function assembleReportData(
@@ -357,6 +375,21 @@ export async function assembleReportData(
     const frozen = (r.rawData as any)?.coverage;
     if (frozen && typeof frozen === 'object') {
       coverageSections.push({ report: r, missionId, row: frozen as CoverageRow, error: null });
+      continue;
+    }
+    /*
+      An imported archive with no coverage of its own stops here. Its mission id
+      names a mission on the computer that recorded it; looked up in this one it
+      either finds nothing or finds a different survey that shares the id -- whose
+      coverage was then computed, written to `mission_coverage` and printed as the
+      imported survey's. Said instead, in the section's own words for a coverage
+      that could not be established.
+    */
+    if (r.origin === 'IMPORTED') {
+      coverageSections.push({
+        report: r, missionId, row: null,
+        error: 'this archive was imported and carries no coverage record of its own; this computer\'s records are not consulted for a mission recorded elsewhere',
+      });
       continue;
     }
     try {

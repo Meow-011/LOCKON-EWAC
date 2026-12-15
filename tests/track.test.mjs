@@ -17,6 +17,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  redrawThrottle,
   bridgeBetween,
   trackPieces,
   drawTrack,
@@ -358,4 +359,83 @@ test('the recorder lets a highway through and does not judge across a gap', () =
   st = jumpStep(noJump(), p(0, 0)).state;
   assert.equal(jumpStep(st, { ...p(40, 0), t: T0 + 10 }).use, true);
   assert.ok(JUMP_KMH >= 150 && JUMP_KMH <= 250);
+});
+
+/*
+  ── The live route is redrawn through a throttle ─────────────────────────────
+
+  Every fix redrew the whole track (`drawTrack` over every point, and the whole
+  GeoJSON to the map): 14 ms a fix at four hours, 31 ms at eight. The drawing
+  is not prefix-stable -- whether a point is a spike, and where it is drawn
+  once smoothed, depend on the points after it -- so the tail cannot simply be
+  appended. `redrawThrottle` draws at most once an interval and always ends on
+  the latest request.
+*/
+
+/** A throttle on a hand-driven clock, and the timers it set. */
+function manual(opts = {}) {
+  let t = 0;
+  const timers = [];
+  const throttle = redrawThrottle({
+    clock: () => t,
+    schedule: (fn, ms) => { const h = { fn, at: t + ms, live: true }; timers.push(h); return h; },
+    unschedule: h => { h.live = false; },
+    ...opts,
+  });
+  return {
+    throttle,
+    advance(ms) {
+      t += ms;
+      for (const h of timers) if (h.live && h.at <= t) { h.live = false; h.fn(); }
+    },
+    spend(ms) { t += ms; },
+  };
+}
+
+test('a request after a quiet spell runs at once; a burst runs once more, with the latest', () => {
+  const m = manual();
+  const ran = [];
+  m.throttle.request(() => ran.push(1));
+  assert.deepEqual(ran, [1]);
+  m.advance(100);
+  for (let i = 2; i <= 6; i++) m.throttle.request(() => ran.push(i));
+  assert.deepEqual(ran, [1], 'held until the interval ends');
+  m.advance(900);
+  assert.deepEqual(ran, [1, 6], 'only the latest of the held requests runs');
+  m.advance(5000);
+  assert.deepEqual(ran, [1, 6], 'and nothing after it');
+});
+
+test('the interval grows with what a draw costs, so a long survey is drawn less often', () => {
+  const m = manual({ minMs: 1000, costFactor: 50 });
+  let runs = 0;
+  const expensive = () => { runs++; m.spend(40); };   // 40 ms a draw -> 2 s apart
+  m.throttle.request(expensive);
+  for (let s = 1; s <= 10; s++) { m.advance(1000); m.throttle.request(expensive); }
+  // One fix a second for ten seconds: drawn about every other one, never more
+  // than one draw per 2 s, and the held latest is drawn at the end.
+  assert.ok(runs <= 7, `${runs} draws`);
+  m.advance(3000);
+  const settled = runs;
+  m.advance(10000);
+  assert.equal(runs, settled);
+
+  const cheap = manual({ minMs: 1000, costFactor: 50 });
+  let cheapRuns = 0;
+  cheap.throttle.request(() => cheapRuns++);
+  for (let s = 1; s <= 10; s++) { cheap.advance(1000); cheap.throttle.request(() => cheapRuns++); }
+  assert.equal(cheapRuns, 11, 'a cheap draw at one fix a second is drawn on every fix, as before');
+});
+
+test('now() runs at once and drops what was held; cancel() drops it too', () => {
+  const m = manual();
+  const ran = [];
+  m.throttle.request(() => ran.push('a'));
+  m.throttle.request(() => ran.push('held'));
+  m.throttle.now(() => ran.push('now'));
+  // Inside the interval the 'now' draw started: held, then dropped.
+  m.throttle.request(() => ran.push('held2'));
+  m.throttle.cancel();
+  m.advance(5000);
+  assert.deepEqual(ran, ['a', 'now']);
 });

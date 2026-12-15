@@ -1,5 +1,5 @@
 /** LOCKON EWAC — Intrusion Database Access Layer */
-import { getDb, reclaimFreePages, executeTransaction } from './database';
+import { getDb, reclaimSoon, executeTransaction } from './database';
 
 /*
   One connection layer for the whole app.
@@ -275,7 +275,9 @@ export async function deleteSession(id: string) {
 
     `evidence_files` carries `session_id` with no foreign key, so nothing
     cascades to it; it is deleted explicitly, and the pages are reclaimed
-    afterwards because a deleted row leaves the index, not the file.
+    afterwards because a deleted row leaves the index, not the file -- at the
+    next start instead if a survey, a sweep or a passive capture is running
+    (see `reclaimSoon`).
   */
   await executeTransaction([
     { sql: 'DELETE FROM intrusion_ports WHERE host_id IN (SELECT id FROM intrusion_hosts WHERE session_id = $1)', values: [id] },
@@ -286,7 +288,7 @@ export async function deleteSession(id: string) {
     { sql: 'DELETE FROM evidence_files WHERE session_id = $1', values: [id] },
     { sql: 'DELETE FROM scan_sessions WHERE id = $1', values: [id] },
   ]);
-  await reclaimFreePages();
+  await reclaimSoon();
 }
 
 export async function deleteAllSessions() {
@@ -304,6 +306,7 @@ export async function deleteAllSessions() {
     { sql: 'DELETE FROM evidence_files WHERE session_id IS NOT NULL' },
     { sql: 'DELETE FROM scan_sessions' },
   ]);
-  // A deleted row leaves the index, not the file; see `reclaimFreePages`.
-  await reclaimFreePages();
+  // A deleted row leaves the index, not the file; see `reclaimFreePages`. Now,
+  // or at the next start if something is recording: see `reclaimSoon`.
+  await reclaimSoon();
 }

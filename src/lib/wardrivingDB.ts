@@ -1,4 +1,4 @@
-import { getDb, reclaimFreePages, executeTransaction } from './database';
+import { getDb, reclaimSoon, executeTransaction } from './database';
 import type { Mission, AccessPoint } from '../types/models';
 import { estimateLocation, historyFromReadings, HISTORY_CAP, type LocationEstimate, type Observation } from './localization';
 import { resolveDevices } from './devices';
@@ -457,15 +457,31 @@ export async function saveApLocation(
   }
 }
 
+/*
+  The archive list reads `mission_access_points`, not `scan_logs`.
+
+  Both of its queries used to go through `scan_logs`, the largest table: the
+  count grouped every reading of every mission, and the HIGH RISK query took
+  DISTINCT (mission, access point) over all of them. On a test database of 50
+  missions and 500,000 readings that was close to a second each time the
+  drawer opened. `mission_access_points` already holds one row per mission and
+  access point (written with every sighting since migration 022, and filled in
+  from `scan_logs` for older missions), so the same answers come from a table
+  with one row where `scan_logs` has dozens.
+
+  One difference, on purpose: an access point heard without a signal reading
+  writes a `mission_access_points` row but no `scan_logs` row (see
+  `logAccessPoint`), so it is now counted in the mission's access points and
+  can count towards HIGH RISK. It was heard in that mission, so it belongs in
+  the count; the replay still lists only access points it has readings for.
+*/
 export async function getMissions(): Promise<Mission[]> {
   const db = await getDb();
   const missions = await db.select<Mission[]>(`
     SELECT
       m.*,
-      COUNT(DISTINCT s.bssid) as total_aps
+      (SELECT COUNT(*) FROM mission_access_points p WHERE p.mission_id = m.id) as total_aps
     FROM missions m
-    LEFT JOIN scan_logs s ON m.id = s.mission_id
-    GROUP BY m.id
     ORDER BY m.start_time DESC
   `);
 
@@ -479,11 +495,12 @@ export async function getMissions(): Promise<Mission[]> {
 
     One query for every mission, carrying only what `isHighRiskAp` reads, judged
     on what each mission saw (migration 022) rather than on the shared row. The
-    work is one pass over the distinct (mission, access point) pairs, which is
-    what the SQL count already had to visit.
+    work is one pass over the (mission, access point) rows, the same rows the
+    count above counts. The shared row fills in only what that mission's row
+    left empty, as `getMissionData` does when it has a mission row.
   */
   const rows = await db.select<(Record<string, unknown> & { mission_id: string })[]>(`
-    SELECT s.mission_id                               AS mission_id,
+    SELECT p.mission_id                               AS mission_id,
            a.bssid                                    AS bssid,
            COALESCE(p.ssid, a.ssid)                   AS ssid,
            COALESCE(p.encryption, a.encryption)       AS encryption,
@@ -493,20 +510,19 @@ export async function getMissions(): Promise<Mission[]> {
            COALESCE(p.cipher, a.cipher)               AS cipher,
            COALESCE(p.auth_type, a.auth_type)         AS auth_type,
            -- Rule set 10: an open network paired with an OWE one is MEDIUM.
-           CASE WHEN p.bssid IS NOT NULL THEN p.owe_transition_bssid ELSE a.owe_transition_bssid END AS owe_transition_bssid,
+           p.owe_transition_bssid                     AS owe_transition_bssid,
            a.vendor, a.channel, a.band,
            -- WPS as this mission measured it (migration 029), as getMissionData.
-           CASE WHEN p.bssid IS NOT NULL THEN COALESCE(p.wps_enabled, 0) ELSE a.wps_enabled END AS wps_enabled,
-           CASE WHEN p.bssid IS NOT NULL THEN COALESCE(p.wps_locked, 0) ELSE a.wps_locked END   AS wps_locked,
-           CASE WHEN p.bssid IS NOT NULL THEN p.wps_version ELSE a.wps_version END               AS wps_version,
-           CASE WHEN p.bssid IS NOT NULL THEN p.wps_scanned_at ELSE a.wps_scanned_at END         AS wps_scanned_at,
+           COALESCE(p.wps_enabled, 0)                 AS wps_enabled,
+           COALESCE(p.wps_locked, 0)                  AS wps_locked,
+           p.wps_version                              AS wps_version,
+           p.wps_scanned_at                           AS wps_scanned_at,
            COALESCE(p.is_evil_twin, a.is_evil_twin)   AS is_evil_twin,
-           CASE WHEN p.bssid IS NOT NULL THEN p.rogue_verdict ELSE a.rogue_verdict END AS rogue_verdict,
-           CASE WHEN p.bssid IS NOT NULL THEN p.rogue_score ELSE a.rogue_score END     AS rogue_score,
-           CASE WHEN p.bssid IS NOT NULL THEN p.connected_stations ELSE a.connected_stations END AS connected_stations
-    FROM (SELECT DISTINCT mission_id, bssid FROM scan_logs) s
-    JOIN access_points a ON a.bssid = s.bssid
-    LEFT JOIN mission_access_points p ON p.mission_id = s.mission_id AND p.bssid = s.bssid
+           p.rogue_verdict                            AS rogue_verdict,
+           p.rogue_score                              AS rogue_score,
+           p.connected_stations                       AS connected_stations
+    FROM mission_access_points p
+    JOIN access_points a ON a.bssid = p.bssid
   `);
   const highRisk = new Map<string, number>();
   for (const row of rows) {
@@ -554,14 +570,40 @@ export async function deleteMission(missionId: string): Promise<void> {
     `evidence_files` (written by v1.x captures) is the same omission and holds
     capture paths, so it is cleared too.
 
+    `access_points` is shared between missions, so it was never touched here,
+    and a network seen only in the deleted mission kept its row -- name,
+    security, stored position -- with nothing left in the archive that saw it.
+    Those rows go now; a network any other mission saw stays. "Saw" is read from
+    `mission_access_points` (one row per mission and network, including
+    networks heard without a signal reading) and, after this mission's own
+    readings are gone, from any `scan_logs` row left, since a reading keeps its
+    network's row by foreign key. `vulnerability_results` references it too; v2
+    never writes that table, but a row from v1 must not make the whole delete
+    fail. The statement sits after this mission's readings are deleted and
+    before its `mission_access_points` rows, which name the candidates.
+
+    The foreign key is also why `idx_scan_bssid` stays, although no query reads
+    it: with `foreign_keys` on, every deleted `access_points` row makes SQLite
+    look for readings that still name it. Without the index that is a full scan
+    of `scan_logs` per network -- 120 networks took 14.7 s on a 500,000-reading
+    test database, against 75 ms with it.
+
     One transaction, so a failure part-way cannot leave half a mission behind.
-    The pages are reclaimed afterwards: rows leave the index, not the file.
+    The pages are reclaimed afterwards, or at the next start if a survey or a
+    sweep is running: rows leave the index, not the file.
   */
   await executeTransaction([
     { sql: 'DELETE FROM gps_logs WHERE mission_id = $1', values: [missionId] },
     { sql: 'DELETE FROM scan_logs WHERE mission_id = $1', values: [missionId] },
     { sql: 'DELETE FROM mission_events WHERE mission_id = $1', values: [missionId] },
     { sql: 'DELETE FROM mission_coverage WHERE mission_id = $1', values: [missionId] },
+    { sql: `DELETE FROM access_points
+            WHERE bssid IN (SELECT bssid FROM mission_access_points WHERE mission_id = $1
+                            EXCEPT
+                            SELECT bssid FROM mission_access_points WHERE mission_id <> $1)
+              AND NOT EXISTS (SELECT 1 FROM scan_logs s WHERE s.bssid = access_points.bssid)
+              AND NOT EXISTS (SELECT 1 FROM vulnerability_results v WHERE v.bssid = access_points.bssid)`,
+      values: [missionId] },
     { sql: 'DELETE FROM mission_access_points WHERE mission_id = $1', values: [missionId] },
     { sql: 'DELETE FROM findings WHERE mission_id = $1', values: [missionId] },
     { sql: `DELETE FROM baseline_findings WHERE baseline_id IN
@@ -570,7 +612,8 @@ export async function deleteMission(missionId: string): Promise<void> {
     { sql: 'DELETE FROM evidence_files WHERE mission_id = $1', values: [missionId] },
     { sql: 'DELETE FROM missions WHERE id = $1', values: [missionId] },
   ]);
-  await reclaimFreePages();
+  // Now if nothing is recording, otherwise at the next start: see `reclaimSoon`.
+  await reclaimSoon();
 }
 
 export interface MissionData {

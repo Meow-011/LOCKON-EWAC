@@ -7,6 +7,7 @@ import type { ExportState } from './useArchiveExports';
 // on a Thai-locale Windows, beside the Gregorian dates everywhere else.
 import { showDbTime } from '../../lib/time';
 import { archiveFacts, archiveKind } from '../../lib/report/archiveLabels';
+import { visibleText } from '../../lib/html';
 
 export function ArchiveList({
   reports, selectedReportId, setSelectedReportId,
@@ -128,7 +129,7 @@ export function ArchiveList({
                         {showDbTime(r.timestamp)}
                       </span>
                     </div>
-                    <div className="text-sm font-bold text-white font-mono truncate">{r.targetName}</div>
+                    <div className="text-sm font-bold text-white font-mono truncate">{visibleText(r.targetName)}</div>
                     {/* What tells two archives apart; the id stays in the tooltip. */}
                     <div className="text-xs font-mono text-gray-400 mt-1 truncate" title={`ID: ${r.id}`} data-testid="archive-facts">
                       {archiveFacts(r) || `ID: ${r.id}`}

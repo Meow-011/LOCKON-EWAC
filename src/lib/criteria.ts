@@ -201,6 +201,10 @@ export const ROGUE_INDICATORS: readonly { code: string; encryption: boolean; mea
     meaning: 'Serves the name on another company\'s hardware than the rest of the access points carrying it. Vendors are compared by company, and an unknown maker is never a mismatch.',
   },
   {
+    code: 'lookalike_ssid', encryption: false,
+    meaning: 'Its name displays the same as another access point\'s but is a different string: invisible characters (zero-width, direction controls) or other Unicode forms of the same letters. Look-alike letters from another script are not caught.',
+  },
+  {
     code: 'encryption_downgrade', encryption: true,
     meaning: 'Offers WEP or WPA1 for the name while other access points offer WPA2 or WPA3.',
   },

@@ -3,6 +3,7 @@ import { useState } from 'react';
 import type { Report as IntelReport } from '../../stores/reportStore';
 import { SEVERITY_ORDER } from '../../lib/riskEngine';
 import { finiteNumber } from '../../lib/numbers';
+import { visibleText } from '../../lib/html';
 import { severityClasses } from '../../lib/severityStyle';
 import { signalTextClass } from '../../lib/signalStyle';
 import { defaultCredsOf } from '../../lib/apRisk';
@@ -125,7 +126,7 @@ export function ArchiveTable({ selectedReport, tableData, sortConfig, handleSort
                 <tr key={i} className="hover:bg-space-800/30 transition-colors cursor-pointer" onClick={() => { setFocusBssid(ap.bssid); setViewMode('MAP'); }}>
                   <td className="p-3 max-w-[240px]">
                     <div className={`font-bold truncate ${SEVERITY_ORDER[sev.severity] >= SEVERITY_ORDER.HIGH ? 'text-risk-critical' : 'text-white'}`}>
-                      {ap.ssid || '<Hidden>'}
+                      {ap.ssid ? visibleText(ap.ssid) : '<Hidden>'}
                     </div>
                     {/* Never truncated: a partial MAC address
                         identifies nothing, and this is the
@@ -297,16 +298,17 @@ export function ArchiveTable({ selectedReport, tableData, sortConfig, handleSort
             tableData.map((h: any, i: number) => (
               <tr key={i} className="hover:bg-space-800/30 transition-colors">
                 <td className="p-3 text-neon-400 font-mono tracking-tight">{h.ip}</td>
-                <td className="p-3 text-white truncate max-w-[200px]">{h.hostname || '<Unknown>'}</td>
-                <td className="p-3 text-gray-400 truncate max-w-[150px]" title={h.os}>{h.os || '<Unknown>'}</td>
+                <td className="p-3 text-white truncate max-w-[200px]">{h.hostname ? visibleText(h.hostname) : '<Unknown>'}</td>
+                <td className="p-3 text-gray-400 truncate max-w-[150px]" title={h.os ? visibleText(h.os) : undefined}>{h.os ? visibleText(h.os) : '<Unknown>'}</td>
                 <td className="p-3">
                   <div className="flex flex-wrap gap-1 max-w-[150px]">
-                    {(h.open_ports || []).slice(0, 3).map((p: any, portIdx: number) => (
+                    {/* A list or nothing: a string here (`"22"`) has `slice` but no `map`. */}
+                    {(Array.isArray(h.open_ports) ? h.open_ports : []).slice(0, 3).map((p: any, portIdx: number) => (
                       <span key={portIdx} className="px-1.5 py-0.5 bg-space-800 text-gray-300 rounded text-[9px] font-mono border border-space-500/30">
-                        {p.port}
+                        {p?.port}
                       </span>
                     ))}
-                    {(h.open_ports || []).length > 3 && (
+                    {Array.isArray(h.open_ports) && h.open_ports.length > 3 && (
                       <span className="px-1.5 py-0.5 bg-space-800 text-gray-500 rounded text-[9px] font-mono border border-space-500/10">
                         +{(h.open_ports.length - 3)}
                       </span>

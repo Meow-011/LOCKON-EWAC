@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import { useReportStore, type Report as IntelReport } from '../../stores/reportStore';
 import { isWirelessReport } from '../../lib/report/archive';
+import { visibleText } from '../../lib/html';
 // One clock for every stamp on screen: Gregorian, 24-hour, local, and a
 // baseline's `created_at` read as the UTC SQLite wrote it.
 import { showDbTime } from '../../lib/time';
@@ -68,7 +69,7 @@ export function ArchiveHeader({ selectedReport, exports, baselines: baselineStat
               />
             ) : (
               <>
-                <span className="truncate">{selectedReport.targetName}</span>
+                <span className="truncate">{visibleText(selectedReport.targetName)}</span>
                 <button
                   onClick={() => {
                     setEditTitleValue(selectedReport.targetName);

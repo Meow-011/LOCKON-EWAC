@@ -136,7 +136,8 @@ def test_the_audit_export_filter_uses_an_index():
 
 
 def test_distinct_bssids_per_mission_is_index_only():
-    # The archive list does this over `scan_logs`, the highest-volume table.
+    # Replay and the coverage figures do this over `scan_logs`, the
+    # highest-volume table.
     con = _db()
     plan = _plan(con, "SELECT DISTINCT bssid FROM scan_logs WHERE mission_id = 'M'")
     assert "COVERING INDEX" in plan, f"expected an index-only scan, got: {plan}"
@@ -168,7 +169,12 @@ def test_the_indexes_the_app_relies_on_are_present():
     for needed in ("idx_ap_bssid_upper", "idx_evidence_bssid_upper",
                    "idx_findings_subject_upper",
                    "idx_findings_subject_score", "idx_audit_scope",
-                   "idx_scan_mission_bssid"):
+                   "idx_scan_mission_bssid",
+                   # No query reads it, but deleting an `access_points` row makes
+                   # SQLite look for `scan_logs` rows still naming it (the foreign
+                   # key), and deleteMission now deletes the networks only that
+                   # mission saw: without it, a full scan per network.
+                   "idx_scan_bssid"):
         assert needed in names, f"{needed} is missing"
     con.close()
 

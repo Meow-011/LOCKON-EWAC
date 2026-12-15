@@ -341,4 +341,55 @@ describe('the survey map on a short window', () => {
   });
 });
 
+/*
+  An archive listed from the database carries no data (`listReports`): the
+  page reads it when the archive is selected. Every start of the app used to
+  read and parse every archive's data to show this list.
+*/
+describe('an archive listed without its data', () => {
+  const listed = (id: string) => ({ ...LAN, id, rawData: undefined, digest: { hosts: 3, aps: null, path: 0, missionId: null, len: 1, hash: '0' } });
+
+  test('is read when it is selected, and shown only once it has arrived', async () => {
+    const realRows = [{ raw_data: JSON.stringify(LAN.rawData) }];
+    let asked: unknown[] = [];
+    resetSqlStub();
+    whenSql({ match: 'SELECT raw_data FROM intel_reports', rows: (args) => { asked = args; return realRows; } });
+    scriptSql();
+    useReportStore.setState({ reports: [listed('LAN-LISTED') as never] });
+
+    render(<ReportsPage />);
+    // Never the figures of an empty sweep while it reads.
+    expect(screen.queryByText('nas')).toBeNull();
+    expect(await screen.findByText('nas')).toBeTruthy();
+    expect(asked).toEqual(['LAN-LISTED']);
+    expect(screen.queryByTestId('archive-loading')).toBeNull();
+  });
+
+  test('that is no longer in the database says so instead of showing an empty archive', async () => {
+    resetSqlStub();
+    whenSql({ match: 'SELECT raw_data FROM intel_reports', rows: [] });
+    scriptSql();
+    useReportStore.setState({ reports: [listed('LAN-GONE') as never] });
+
+    render(<ReportsPage />);
+    expect((await screen.findByTestId('archive-loading')).textContent).toMatch(/could not be read: archive LAN-GONE is not in the database/);
+  });
+
+  test('a merge reads the data of every archive it merges', async () => {
+    resetSqlStub();
+    const stored: Record<string, unknown> = { 'LAN-A': LAN.rawData, 'WIFI-A': WIFI.rawData };
+    whenSql({ match: 'SELECT raw_data FROM intel_reports', rows: (args) => [{ raw_data: JSON.stringify(stored[args[0] as string]) }] });
+    scriptSql();
+    useReportStore.setState({ reports: [listed('LAN-A') as never, { ...WIFI, id: 'WIFI-A', rawData: undefined } as never] });
+
+    render(<ReportsPage />);
+    await screen.findByText('nas');
+    await userEvent.click(screen.getByRole('button', { name: /MULTI/ }));
+    await userEvent.click(document.querySelector('[data-report-row="LAN-A"]')!);
+    await userEvent.click(document.querySelector('[data-report-row="WIFI-A"]')!);
+    await userEvent.click(screen.getByRole('button', { name: /MERGE TO PDF \(2\)/ }));
+    await waitFor(() => expect(sqlCalls.filter(c => c.sql.includes('SELECT raw_data')).map(c => c.args[0])).toContain('WIFI-A'));
+  });
+});
+
 vi.setConfig({ testTimeout: 20000 });

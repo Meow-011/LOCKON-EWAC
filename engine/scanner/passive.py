@@ -4,6 +4,8 @@ without performing any active scanning.
 Captures: ARP requests, DHCP hostname leaks, mDNS announcements.
 Requires: Npcap (managed mode is sufficient for broadcast traffic)
 """
+import ipaddress
+import re
 import threading
 import time
 from datetime import datetime
@@ -40,6 +42,32 @@ def _duration_or_none(value):
     if seconds != seconds or seconds <= 0:  # NaN, zero, negative
         return None
     return int(min(max(seconds, 1), MAX_DURATION_S))
+
+
+# Values taken from a captured packet are checked before they are kept. Scapy
+# reads an ARP sender as a MAC and an IPv4 address only when the packet says
+# it carries those (hardware type 1, length 6; protocol 0x0800, length 4); any
+# other ARP gives raw bytes. Kept as they were, bytes in a host record made
+# the passive_host event and every later summary fail to serialise -- one odd
+# packet from any machine on the link broke the capture's results for good.
+
+def _mac_or_none(value):
+    """An Ethernet address as 'aa:bb:cc:dd:ee:ff', or None for anything else."""
+    if isinstance(value, (bytes, bytearray)):
+        return ":".join(f"{b:02x}" for b in value) if len(value) == 6 else None
+    if isinstance(value, str) and re.fullmatch(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}", value):
+        return value.lower()
+    return None
+
+
+def _ipv4_or_none(value):
+    """A dotted IPv4 address as a string, or None for anything else."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return str(ipaddress.IPv4Address(value))
+    except ValueError:
+        return None
 
 
 
@@ -276,13 +304,15 @@ class PassiveAnalyzer:
         (ciaddr); with neither, the name is kept against the MAC and given to
         that MAC's address when it is next seen.
         """
-        hostname = (hostname or "").strip()
+        hostname = hostname.strip() if isinstance(hostname, str) else ""
         if not hostname:
             return
+        mac = _mac_or_none(mac)
         ip = None
         for candidate in (src_ip, requested_addr, ciaddr):
-            if candidate and not str(candidate).startswith("0.0.0") and candidate != "255.255.255.255":
-                ip = str(candidate)
+            candidate = _ipv4_or_none(candidate)
+            if candidate and not candidate.startswith("0.0.0") and candidate != "255.255.255.255":
+                ip = candidate
                 break
         if ip is None:
             if mac:
@@ -297,7 +327,17 @@ class PassiveAnalyzer:
         self._register_host(ip, mac, hostname, "DHCP", f"Hostname: {hostname}", timestamp)
 
     def _register_host(self, ip, mac, hostname, source, detail, timestamp):
-        """Register or update a passively discovered host."""
+        """Register or update a passively discovered host.
+
+        Every packet path ends here, so this is where what a packet said is
+        checked (see `_mac_or_none`). A sender that is not an IPv4 address is
+        not a host to record; a MAC that is not an Ethernet address is dropped
+        and the host kept without one, as an mDNS sender without Ethernet is.
+        """
+        ip = _ipv4_or_none(ip)
+        mac = _mac_or_none(mac)
+        if not isinstance(hostname, str):
+            hostname = None
         if not ip or ip.startswith("0.0.0") or ip == "255.255.255.255":
             return
         if not hostname and mac:

@@ -17,6 +17,7 @@
  */
 import { type Report as IntelReport } from '../../stores/reportStore';
 import { finiteNumber, coordinatePair } from '../../lib/numbers';
+import { visibleText } from '../html';
 import {
   assessAccessPoint,
   assessHost,
@@ -96,9 +97,14 @@ export function ascii(value: unknown): string {
 // neutralise spreadsheet formula injection now, and an SSID is a string the
 // owner of the access point chooses.
 
-/** XML text/attribute escaping for KML. Control characters are illegal in XML 1.0. */
+/**
+ * XML text/attribute escaping for KML. Control characters are illegal in XML 1.0.
+ *
+ * Invisible format characters are shown as markers (`visibleText`): Google Earth
+ * renders a bidi override, so `‮TSEUG-PROC` read as "CORP-GUEST" on the pin.
+ */
 export function xmlEscape(value: unknown): string {
-  const s = value === null || value === undefined ? '' : String(value);
+  const s = visibleText(value);
   return s
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
     .replace(/&/g, '&amp;')
@@ -423,8 +429,12 @@ export function provenanceOf(report: Pick<IntelReport, 'origin' | 'simulated'>):
  */
 export function apsOf(report: IntelReport): any[] {
   const raw = report.rawData?.accessPoints ?? report.rawData?.aps ?? [];
-  return Array.isArray(raw) ? pairOweTransitions(raw) : [];
+  // Rows only: a `null` in the list (an archive stored before imports were
+  // checked) was read as `ap.bssid` by the table and threw.
+  return Array.isArray(raw) ? pairOweTransitions(raw.filter(isRecord)) : [];
 }
+
+const isRecord = (v: unknown): boolean => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 /**
  * One entry per physical radio, by BSSID, keeping the first sighting of each.
@@ -477,7 +487,7 @@ export function dedupeApsByBssid(aps: any[]): any[] {
 
 export function hostsOf(report: IntelReport): any[] {
   const raw = report.rawData?.hosts ?? [];
-  return Array.isArray(raw) ? raw : [];
+  return Array.isArray(raw) ? raw.filter(isRecord) : [];
 }
 
 /**
@@ -517,6 +527,22 @@ export function missionIdOf(report: IntelReport): string | null {
   const raw = report.rawData ?? {};
   const candidate = raw.missionId ?? raw.mission_id ?? raw.mission?.id ?? null;
   return typeof candidate === 'string' && candidate.trim() ? candidate : null;
+}
+
+/**
+ * The mission id to look up in this computer's database: `missionIdOf`, except
+ * for an imported archive, which gets null.
+ *
+ * An imported archive's id names a mission on the computer that recorded it.
+ * Looked up here it finds nothing, or finds a mission of this computer's that
+ * happens to share the id -- and then its GPS track was drawn as the imported
+ * survey's route, and its coverage computed, frozen into `mission_coverage` and
+ * printed as the imported survey's. The file's id is still shown as what the
+ * file says; only the lookups go through here, so an imported archive is drawn
+ * and reported from what it carries.
+ */
+export function localMissionIdOf(report: IntelReport): string | null {
+  return report.origin === 'IMPORTED' ? null : missionIdOf(report);
 }
 
 /** Sweep session id, if a LAN audit archive carries one (written since v2.0). */

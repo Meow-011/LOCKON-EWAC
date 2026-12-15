@@ -274,7 +274,7 @@ def test_enhanced_open_beside_its_open_twin_is_not_a_clone():
 
 def test_methodology_states_the_cap():
     m = describe_methodology()
-    assert m["version"] == 5
+    assert m["version"] == 6
     assert set(m["capped_at_suspected_without"]) == {
         "open_clone_of_secured", "key_management_mismatch", "encryption_downgrade",
         "unexpected_encryption_split"}
@@ -433,6 +433,79 @@ def test_an_enterprise_copy_from_fresh_other_hardware_is_confirmed():
            km("00:BB:CC:00:00:03", "CORP", "WPA2-Personal", "Aruba", 11, _ie_fingerprint=("id:127",), _tsf_uptime_s=90.0)]
     v = analyze(aps)["00:BB:CC:00:00:03"]
     assert v["score"] == 45 + 15 + 15 and v["verdict"] == "CONFIRMED", v
+
+
+# ── version 6: names that display alike ─────────────────────────────────────
+#
+# Access points were grouped by the exact SSID string, so a copy whose name
+# only displays as the real one's was never compared with it.
+
+def _codes(entry):
+    return [i["code"] for i in entry["indicators"]]
+
+
+def test_a_copy_with_an_invisible_character_in_its_name_is_compared_and_marked():
+    for copy in ("CORP-GUEST\u200b", "CORP\u200d-GUEST", "\ufeffCORP-GUEST", "CORP-\u2066GUEST\u2069",
+                 "CORP-GUEST\u200e", "\u200fCORP-GUEST"):
+        aps = [ap("00:BB:CC:00:00:01", "CORP-GUEST", "WPA2", "Cisco", 1),
+               ap("00:BB:CC:00:00:02", "CORP-GUEST", "WPA2", "Cisco", 11),
+               ap("00:BB:CC:00:00:03", copy, "WPA2", "Cisco", 6)]
+        r = analyze(aps)
+        twin = r["00:BB:CC:00:00:03"]
+        assert twin["peers"] == ["00:BB:CC:00:00:01", "00:BB:CC:00:00:02"], (ascii(copy), twin)
+        assert _codes(twin) == ["lookalike_ssid"], (ascii(copy), twin)
+        assert "U+" in twin["indicators"][0]["detail"] and "'CORP-GUEST'" in twin["indicators"][0]["detail"]
+        # Alone it is SUSPECTED, not an evil twin; the real network is not marked.
+        assert twin["verdict"] == "SUSPECTED" and not twin["is_evil_twin"], twin
+        assert not r["00:BB:CC:00:00:01"]["indicators"] and not r["00:BB:CC:00:00:02"]["indicators"]
+
+
+def test_a_name_reversed_behind_a_right_to_left_override_is_compared():
+    """'\u202eTSEUG-PROC' displays as 'CORP-GUEST'."""
+    for copy in ("\u202eTSEUG-PROC", "CORP-\u202eTSEUG\u202c", "\u202eTSEUG-PROC\u202c"):
+        r = analyze([ap("00:BB:CC:00:00:01", "CORP-GUEST", "WPA2", "Cisco", 1),
+                     ap("00:BB:CC:00:00:02", copy, "OPEN", "Cisco", 6)])
+        twin = r["00:BB:CC:00:00:02"]
+        assert {"lookalike_ssid", "open_clone_of_secured"} <= set(_codes(twin)), (ascii(copy), twin)
+        assert twin["verdict"] == "CONFIRMED" and twin["is_evil_twin"], twin
+        assert not r["00:BB:CC:00:00:01"]["indicators"]
+
+
+def test_full_width_letters_are_folded_but_case_is_not():
+    r = analyze([ap("00:BB:CC:00:00:01", "CORP", "WPA2", "Cisco", 1),
+                 ap("00:BB:CC:00:00:02", "ＣＯＲＰ", "WPA2", "Cisco", 6)])
+    assert _codes(r["00:BB:CC:00:00:02"]) == ["lookalike_ssid"], r
+    assert "Unicode forms" in r["00:BB:CC:00:00:02"]["indicators"][0]["detail"]
+    r = analyze([ap("00:BB:CC:00:00:01", "CORP", "WPA2", "Cisco", 1),
+                 ap("00:BB:CC:00:00:02", "corp", "WPA2", "Cisco", 6)])
+    assert all(not v["peers"] and not v["indicators"] for v in r.values()), r
+
+
+def test_ordinary_names_thai_and_emoji_included_group_as_before():
+    names = ["CORP", "Corp", "บ้านน้ำใส", "บ้านน้ำ", "café", "Home \U0001F3E0", "\U0001F468\u200d\U0001F469\u200d\U0001F467 Fam",
+             "A  B", "Guest-5G"]
+    aps = [ap(f"00:BB:CC:00:{i:02X}:01", n, "WPA2", "Cisco", 1) for i, n in enumerate(names)]
+    aps += [ap(f"00:BB:CC:00:{i:02X}:02", n, "WPA2", "Cisco", 6) for i, n in enumerate(names)]
+    r = analyze(aps)
+    for i, _ in enumerate(names):
+        a, b = f"00:BB:CC:00:{i:02X}:01", f"00:BB:CC:00:{i:02X}:02"
+        assert r[a]["peers"] == [b] and r[b]["peers"] == [a], (i, r[a], r[b])
+    assert all(not v["indicators"] for v in r.values()), r
+
+
+def test_with_no_clear_original_both_spellings_are_marked():
+    """Two Unicode spellings of one Thai name ('ำ' and 'ํ' + 'า'), one AP each:
+    neither is the majority and neither carries an invisible character, so
+    which is the real one is not guessed."""
+    r = analyze([ap("00:BB:CC:00:00:01", "น้ำ", "WPA2", "Cisco", 1),
+                 ap("00:BB:CC:00:00:02", "น้ํา", "WPA2", "Cisco", 6)])
+    assert all(_codes(v) == ["lookalike_ssid"] and v["verdict"] == "SUSPECTED" for v in r.values()), r
+
+
+def test_a_name_of_nothing_but_invisible_characters_is_not_grouped():
+    r = analyze([ap("00:BB:CC:00:00:01", "\u200b", "WPA2", "Cisco", 1),
+                 ap("00:BB:CC:00:00:02", "\u200b\u200b", "OPEN", "Cisco", 6)])
+    assert all(not v["peers"] and v["verdict"] == "CLEAR" for v in r.values()), r
 
 
 def _main():

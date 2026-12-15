@@ -131,6 +131,22 @@ test('an SSID cannot close a tag', () => {
   assert.match(kml, /&lt;Placemark&gt;/, 'the angle brackets were not escaped');
 });
 
+test('an SSID cannot pass for another network by reversing its own text', () => {
+  /*
+    `‮` reverses what follows it, so this SSID displays as "CORP-GUEST" in
+    Google Earth and in Excel: a rogue access point named to read as the
+    client's guest network. Both exports show the character instead.
+  */
+  const spoof = '‮TSEUG-PROC';
+  const report = wirelessReport([AP({ ssid: spoof })]);
+  const kml = buildKml(report);
+  assert.ok(!kml.includes('‮'), 'the override reached the KML');
+  assert.match(kml, /⟨U\+202E⟩TSEUG-PROC/);
+  const csv = buildCsv(report);
+  assert.ok(!csv.includes('‮'), 'the override reached the CSV');
+  assert.match(csv, /⟨U\+202E⟩TSEUG-PROC/);
+});
+
 test('coordinates are written longitude first, as KML requires', () => {
   // The one ordering mistake that produces a plausible-looking map in the wrong
   // hemisphere, and the reason this is asserted rather than eyeballed.

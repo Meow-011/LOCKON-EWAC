@@ -1,8 +1,9 @@
 /**
  * LOCKON EWAC — Intel Reports Database Layer
  */
-import { getDb } from './database';
+import { getDb, reclaimSoon } from './database';
 import type { Report } from '../stores/reportStore';
+import { digestOf, parseDigest } from './report/archiveDigest';
 
 /**
  * Save a report.
@@ -12,9 +13,10 @@ import type { Report } from '../stores/reportStore';
  */
 export async function saveReport(report: Report): Promise<void> {
   const db = await getDb();
+  const text = JSON.stringify(report.rawData);
   await db.execute(
-    `INSERT INTO intel_reports (id, type, target_name, timestamp, total_nodes, critical_nodes, total_aps, vulnerable_aps, raw_data, is_simulated)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    `INSERT INTO intel_reports (id, type, target_name, timestamp, total_nodes, critical_nodes, total_aps, vulnerable_aps, raw_data, is_simulated, digest)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
     [
       report.id,
       report.type,
@@ -38,8 +40,10 @@ export async function saveReport(report: Report): Promise<void> {
       report.summary.criticalNodes ?? null,
       report.summary.totalAPs ?? null,
       report.summary.vulnerableAPs ?? null,
-      JSON.stringify(report.rawData),
-      report.simulated ? 1 : 0
+      text,
+      report.simulated ? 1 : 0,
+      // What the list reads instead of the data. See archiveDigest.ts.
+      JSON.stringify(digestOf(text ?? '', report.rawData)),
     ]
   );
 }
@@ -64,7 +68,9 @@ export async function reportExists(id: string): Promise<boolean> {
  *
  * The row is kept and marked instead. An archive whose contents cannot be read
  * is still a fact about the engagement, and the operator needs to see that it is
- * there and broken rather than that it is gone.
+ * there and broken rather than that it is gone. (The list no longer reads the
+ * data at all -- `listReports` -- and opening the broken archive shows the
+ * marker.)
  */
 function parseRawData(id: string, raw: unknown): any {
   if (typeof raw !== 'string' || raw.length === 0) {
@@ -87,9 +93,52 @@ function parseRawData(id: string, raw: unknown): any {
   }
 }
 
-export async function getAllReports(): Promise<Report[]> {
+/** Rows the digest backfill reads at a time: a few archives' data, not all of it. */
+const DIGEST_BACKFILL_BATCH = 10;
+
+/**
+ * Fill in the digest of every archive written before it existed (migration 031).
+ *
+ * Done here rather than in the migration because the digest holds a hash SQLite
+ * cannot compute. It reads a few archives' data at a time, so the first start
+ * after the upgrade pays once what every start used to pay, without holding it
+ * all at once; after that the query finds nothing. A row whose digest cannot be
+ * written stops the loop rather than being read again forever: the list still
+ * works without it, and the next start tries again.
+ */
+async function backfillDigests(): Promise<void> {
   const db = await getDb();
-  const rows: any[] = await db.select('SELECT * FROM intel_reports ORDER BY timestamp DESC');
+  for (;;) {
+    const rows = await db.select<{ id: string; raw_data: unknown }[]>(
+      'SELECT id, raw_data FROM intel_reports WHERE digest IS NULL LIMIT $1',
+      [DIGEST_BACKFILL_BATCH],
+    );
+    if (rows.length === 0) return;
+    for (const r of rows) {
+      const text = typeof r.raw_data === 'string' ? r.raw_data : '';
+      const result = await db.execute('UPDATE intel_reports SET digest = $1 WHERE id = $2',
+        [JSON.stringify(digestOf(text)), r.id]);
+      if (!result.rowsAffected) return;
+    }
+  }
+}
+
+/**
+ * Every archive, newest first, without its data.
+ *
+ * This is what the app reads at start and the archive list shows. It used to be
+ * `SELECT *` with every row's `raw_data` parsed -- 37 MB of JSON for 50 surveys,
+ * held for the whole session -- when the list shows none of it. A row comes back
+ * with `rawData` undefined and its `digest`; `getReportRawData` reads the data
+ * of one archive when it is opened, merged or exported.
+ */
+export async function listReports(): Promise<Report[]> {
+  await backfillDigests();
+  const db = await getDb();
+  const rows: any[] = await db.select(
+    `SELECT id, type, target_name, timestamp, is_simulated, total_nodes, critical_nodes,
+            total_aps, vulnerable_aps, origin, digest
+     FROM intel_reports ORDER BY timestamp DESC`);
 
   return rows.map(r => ({
     id: r.id,
@@ -103,7 +152,8 @@ export async function getAllReports(): Promise<Report[]> {
       totalAPs: r.total_aps,
       vulnerableAPs: r.vulnerable_aps,
     },
-    rawData: parseRawData(r.id, r.raw_data),
+    rawData: undefined,
+    digest: parseDigest(r.digest),
     // Carried through so the PDF cover can state where an archive came from.
     // This column was written, and read only by `getExportProvenance` for one
     // report at a time — the export path never saw it, so an imported archive
@@ -112,9 +162,24 @@ export async function getAllReports(): Promise<Report[]> {
   }));
 }
 
+/**
+ * One archive's data, parsed, or a marker that it could not be read
+ * (`parseRawData`). Null when there is no such archive.
+ */
+export async function getReportRawData(id: string): Promise<any | null> {
+  const db = await getDb();
+  const rows = await db.select<{ raw_data: unknown }[]>(
+    'SELECT raw_data FROM intel_reports WHERE id = $1', [id]);
+  return rows.length ? parseRawData(id, rows[0].raw_data) : null;
+}
+
 export async function removeReport(id: string): Promise<void> {
   const db = await getDb();
   await db.execute('DELETE FROM intel_reports WHERE id = $1', [id]);
+  // The space is given back as after deleting a mission: now when nothing is
+  // recording, else at the next start (`reclaimSoon`). Not awaited, so the list
+  // does not wait on a rewrite of the whole file.
+  void reclaimSoon();
 }
 
 export async function updateReportName(id: string, newName: string): Promise<void> {
@@ -125,6 +190,10 @@ export async function updateReportName(id: string, newName: string): Promise<voi
 export async function clearAllReports(): Promise<void> {
   const db = await getDb();
   await db.execute('DELETE FROM intel_reports');
+  // The space is given back as after deleting a mission: now when nothing is
+  // recording, else at the next start (`reclaimSoon`). Not awaited, so the list
+  // does not wait on a rewrite of the whole file.
+  void reclaimSoon();
 }
 
 // ── Export integrity ────────────────────────────────────────────────────────

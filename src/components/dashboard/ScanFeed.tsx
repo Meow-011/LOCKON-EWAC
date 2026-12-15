@@ -10,6 +10,7 @@ import { rssiToDistanceM } from '../../lib/localization';
 import { signalBars, signalTextClass } from '../../lib/signalStyle';
 import { isHighRiskAp } from '../../lib/apRisk';
 import { finiteNumber } from '../../lib/numbers';
+import { visibleText } from '../../lib/html';
 import { parseDbTime } from '../../lib/time';
 
 /*
@@ -406,7 +407,7 @@ export function ScanFeed() {
                       <td className="py-2 px-3">
                         <div className="flex items-center gap-2">
                           <span className={`text-xs font-semibold truncate max-w-[180px] ${isHighRiskAp(ap, !!ap.simulated) ? 'text-risk-high' : 'text-gray-200'}`}>
-                            {ap.ssid || '(Hidden)'}
+                            {ap.ssid ? visibleText(ap.ssid) : '(Hidden)'}
                           </span>
                           {ap.simulated && (
                             <span className="px-1 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/40 text-[8px] font-tactical">SIM</span>
@@ -564,7 +565,7 @@ export function ScanFeed() {
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-2">
                   <span className={`font-semibold truncate text-sm sm:text-base ${isHighRiskAp(entry.ap, !!entry.ap.simulated) ? 'text-risk-high' : 'text-gray-200'}`}>
-                    {entry.ap.ssid || '(Hidden)'}
+                    {entry.ap.ssid ? visibleText(entry.ap.ssid) : '(Hidden)'}
                   </span>
                   {entry.ap.is_evil_twin && (
                     <span className="px-2 py-0.5 bg-risk-critical/20 text-risk-critical border border-risk-critical/50 text-[10px] font-tactical rounded animate-pulse">EVIL TWIN</span>

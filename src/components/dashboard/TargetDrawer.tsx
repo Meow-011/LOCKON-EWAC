@@ -9,6 +9,7 @@ import { useEngineStore } from '../../stores/engineStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useMissionStore } from '../../stores/missionStore';
 import { coordinatePair } from '../../lib/numbers';
+import { visibleText } from '../../lib/html';
 import { isHighRiskAp } from '../../lib/apRisk';
 import { apMirror, formatMetres, isMirrorAmbiguous, isMovingWithRig } from '../../lib/position';
 import { joinPlan, startJoin, checkSavedProfile, STAGE_TEXT } from '../../lib/joinNetwork';
@@ -244,7 +245,7 @@ export function TargetDrawer() {
               <div>
                 <h3 className="text-[10px] font-mono text-gray-500 mb-1">NETWORK IDENTITY</h3>
                 <div className="text-2xl font-medium text-white truncate mb-1">
-                  {ap.ssid || '(Hidden SSID)'}
+                  {ap.ssid ? visibleText(ap.ssid) : '(Hidden SSID)'}
                 </div>
                 <div className="flex items-center gap-2 mt-2">
                   <span className="text-sm font-mono text-neon-400 bg-neon-500/10 px-2 py-0.5 rounded border border-neon-500/20">
