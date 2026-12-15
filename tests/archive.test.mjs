@@ -912,6 +912,23 @@ test('an unresolved access point is still drawn hollow', () => {
   assert.equal(f.unresolvedCount, 1);
 });
 
+test('a device that moved with the rig is left off the figure and out of its counts', () => {
+  /*
+    It is always unresolved too, so it was drawn hollow at the receiver, counted
+    in `unresolvedCount`, and the caption said the receiver "never moved far
+    enough" for it. Everywhere else in the report it has no position and is
+    counted apart (`summarisePositions`).
+  */
+  const f = featuresFor([
+    { bssid: 'AA:BB:CC:DD:EE:05', latitude: 13.75, longitude: 100.5 },
+    { bssid: 'AA:BB:CC:DD:EE:06', latitude: 13.75, longitude: 100.5, location_resolved: false, location_moving: true },
+  ], [], sevInfo);
+  assert.equal(plottedCount(f.points), 1, 'the mobile device was plotted');
+  assert.equal(f.unresolvedCount, 0, 'the mobile device was counted as unresolved');
+  assert.equal(Object.values(f.counts).reduce((a, b) => a + b, 0), 1, 'the KEY counted the mobile device');
+  assert.equal(f.moving, 1);
+});
+
 test('a mirror twin is excluded from the plotted count', () => {
   // It is a second answer for one radio, not a second radio on the street.
   const f = featuresFor([{

@@ -29,6 +29,7 @@ import {
   MIN_CROSS_TRACK_M,
   MIRROR_MIN_SEPARATION_M,
   selectDiverse,
+  metresBetween,
   mergeObservation,
   historyFromReadings,
   readingCount,
@@ -1206,4 +1207,35 @@ test('one stray position does not make a transmitter move', () => {
   // Two strong places at each end is a different matter.
   const far = (dy, r) => ({ lat: h[0].lat + dy / M_PER_DEG_LAT, lon: h[0].lon, rssi: r, frequency: 2437 });
   assert.ok(detectMovingWithRig([...h, far(400, -45), far(420, -47)]));
+});
+
+// ── The antimeridian ────────────────────────────────────────────────────────
+
+test('a survey across the antimeridian is measured across it, not round the world', () => {
+  /*
+    179.9999 and -179.9999 are about 22 m apart, and were measured as most of
+    the way round the world; the mean longitude of a drive straddling the line
+    put the origin on the far side of the planet. The same drive, moved so the
+    transmitter sits on the antimeridian, has to give the same answer.
+  */
+  const near = (a, b, tol, what) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} against ${b}`);
+  near(metresBetween(179.9999, 0, -179.9999, 0), 22.26, 0.01, 'metres across the line');
+
+  const toLine = lon => { const l = lon - AP_LON + 180; return l > 180 ? l - 360 : l; };
+  const history = collect(L_SHAPED);
+  const across = history.map(o => ({ ...o, lon: toLine(o.lon) }));
+  assert.ok(across.some(o => o.lon > 0) && across.some(o => o.lon < 0), 'the drive does not straddle the line');
+
+  near(assessGeometry(across).alongTrackM, assessGeometry(history).alongTrackM, 0.5, 'along-track span');
+  for (const estimate of [estimateTrilateration, estimateBayesian]) {
+    const here = estimate(history);
+    const there = estimate(across);
+    assert.ok(there.lon >= -180 && there.lon <= 180, `${there.lon} is not a longitude`);
+    near(metresBetween(there.lon, there.lat, 180, AP_LAT), errM(here.lat, here.lon), 1, `${here.method} error`);
+  }
+  // Farthest-point selection spreads across both sides rather than treating
+  // the two halves as the two ends of the earth.
+  const kept = selectDiverse(across, 20);
+  assert.ok(kept.some(o => o.lon > 0) && kept.some(o => o.lon < 0));
+  near(assessGeometry(kept).alongTrackM, assessGeometry(selectDiverse(history, 20)).alongTrackM, 5, 'selected span');
 });

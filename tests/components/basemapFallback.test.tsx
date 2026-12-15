@@ -27,7 +27,9 @@ import { act, render, screen } from '@testing-library/react';
 
 import { MapView } from '../../src/components/dashboard/MapView';
 import { useMissionStore } from '../../src/stores/missionStore';
-import { instances, resetMapStub } from './stubs/maplibre-gl';
+import { useUIStore } from '../../src/stores/uiStore';
+import { useEngineStore } from '../../src/stores/engineStore';
+import { instances, markers, resetMapStub } from './stubs/maplibre-gl';
 import { whenInvoke } from './stubs/api-core';
 
 /*
@@ -178,6 +180,33 @@ describe('an archive installed while the application runs', () => {
     expect(Object.keys(style.sources ?? {})).toContain('protomaps');
     expect(style.sources.protomaps.maxzoom).toBe(12);
     resetOfflineStyle();
+  });
+});
+
+describe('the vehicle after RETRY', () => {
+  test('the rebuilt marker keeps its skin and the scanning ring', () => {
+    /*
+      RETRY rebuilds the map while the view stays mounted, and every rebuild
+      makes a new vehicle element. The skin and the scanning ring were applied
+      by effects keyed only on the skin and on `scanning`, so neither ran again:
+      the new vehicle had no image at all and the ring was gone.
+    */
+    act(() => {
+      useUIStore.setState({ egoVehicle: 'car_blue' } as any);
+      useEngineStore.setState({ scanning: true } as any);
+    });
+    const first = mount();
+    act(() => { first.emit('error', { error: new Error('style 404') }); });
+    act(() => { screen.getByText('RETRY').click(); });
+    expect(instances[instances.length - 1]).not.toBe(first);
+
+    const egos = markers.filter(m => m.element?.dataset.testid === 'ego-vehicle');
+    const el = egos[egos.length - 1].element as HTMLElement;
+    const car = el.querySelector<HTMLElement>('.z-10')!;
+    const ring = el.querySelector<HTMLElement>('.rounded-full')!;
+    expect(car.style.backgroundImage).toContain('car_blue');
+    expect(ring.classList.contains('opacity-100')).toBe(true);
+    act(() => { useEngineStore.setState({ scanning: false } as any); });
   });
 });
 

@@ -701,15 +701,22 @@ export function MapView() {
     };
   }, [mapStyle, enable3DBuildings, enableHeatmap, basemapRetry]);
 
-  // Handle Vehicle Skin Updates
+  /*
+    The skin and the scanning ring, on whichever vehicle element is current.
+
+    Every map rebuild (a style, 3D or heatmap change, or RETRY on a failed
+    basemap) makes a new, blank vehicle element. Keyed on the skin and on
+    `scanning` alone, these did not run again, so after RETRY the vehicle had
+    no image and the ring was gone. They run after the build effect above, in
+    the same commit, so the refs already point at the new elements.
+  */
   useEffect(() => {
     if (egoVehicleNodeRef.current) {
       const bgUrl = egoVehicle.includes('.') ? egoVehicle : `${egoVehicle}.png`;
       egoVehicleNodeRef.current.style.backgroundImage = `url('/map/vehicles/${bgUrl}')`;
     }
-  }, [egoVehicle]);
+  }, [egoVehicle, mapStyle, enable3DBuildings, enableHeatmap, basemapRetry]);
 
-  // Handle Pulse Animation state
   useEffect(() => {
     if (egoPulseRef.current) {
       if (scanning) {
@@ -720,7 +727,7 @@ export function MapView() {
         egoPulseRef.current.classList.remove('opacity-100');
       }
     }
-  }, [scanning]);
+  }, [scanning, mapStyle, enable3DBuildings, enableHeatmap, basemapRetry]);
 
   /*
     Where the vehicle is drawn: the accepted fix, held while the vehicle is
