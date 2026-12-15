@@ -394,6 +394,25 @@ test('an accented Latin or Vietnamese SSID prints as typed, in Sarabun, inside t
   assert.deepEqual(overrun(lines).map(l => `page ${l.page}: ${l.text.slice(0, 40)} -> ${l.right.toFixed(1)} mm`), []);
 });
 
+test('names that differ only in an emoji print differently, and other scripts print as code points inside the column', async () => {
+  /*
+    Every character no font in the document draws was "?", one per UTF-16
+    unit: the two networks below were both "??Home" in the report, and a
+    Chinese name was a row of question marks. They print as code points now.
+  */
+  const ssids = ['\u{1F337}Home', '\u{1F33B}Home', '\u4E2D\u56FD\u79FB\u52A8-5G'];
+  const { lines } = await renderDocument([wifi(ssids.map((ssid, i) => (
+    { bssid: `AA:BB:CC:DD:EE:1${i + 1}`, ssid, encryption: 'OPEN', latitude: 13.75, longitude: 100.5 + i / 1000, location_error_m: 30 }
+  )))]);
+  assert.ok(lines.some(l => l.text === '<U+1F337>Home'), 'the tulip network is not printed whole');
+  assert.ok(lines.some(l => l.text === '<U+1F33B>Home'), 'the sunflower network is not printed whole');
+  assert.ok(lines.some(l => l.text.startsWith('<U+4E2D>')), 'the Chinese name is not printed as code points');
+  assert.ok(!lines.some(l => /\?\?Home|\?\?\?\?-5G/.test(l.text)), 'a name still prints as question marks');
+  const bad = lines.filter(l => l.font !== THAI_FONT && !encodable(l.text)).map(l => `page ${l.page}: ${l.text}`);
+  assert.deepEqual(bad, [], 'text the built-in font cannot encode was drawn in it');
+  assert.deepEqual(overrun(lines).map(l => `page ${l.page}: ${l.text.slice(0, 40)} -> ${l.right.toFixed(1)} mm`), []);
+});
+
 test('a tone mark over a vowel is drawn with the font\'s raised form, and copies out as typed', async () => {
   /*
     Drawn as plain characters, the tone mark of ที่ lands inside the vowel

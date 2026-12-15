@@ -3414,8 +3414,9 @@ deferred reclaim at the next start after a delete during a survey.
   been exercised.
 - **The PDF prints Latin (accents included), Vietnamese and Thai, and nothing
   else.** Those are drawn in the bundled Sarabun (see *Thai in the report* and
-  *Accented names in the report*); Cyrillic, Greek, CJK and Arabic still print
-  as "?", one per character, because no font in the document can draw them. Thai is placed by a few rules rather
+  *Accented names in the report*); Cyrillic, Greek, CJK, Arabic and emoji
+  print as code points (`<U+1F337>`), because no font in the document can draw
+  them: names that differ only there can be told apart, but not read. Thai is placed by a few rules rather
   than a shaper: a tone mark over a vowel on ป ฝ ฟ sits a little right of where
   a shaping renderer puts it, and it has been checked by eye in one PDF viewer
   (MuPDF), not in Acrobat or on paper.

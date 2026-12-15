@@ -63,7 +63,15 @@ export const LATIN_EXTRA_CHARS = '\u00A1-\u00AC\u00AE-\u017E\u018F\u0192\u01A0\u
 
 /** Everything beyond ASCII the report draws, in Sarabun. */
 export const SARABUN_CHARS = THAI_CHARS + LATIN_EXTRA_CHARS;
-const NOT_PRINTABLE = new RegExp(`[^\\t\\n\\x20-\\x7e${SARABUN_CHARS}]`, 'g');
+// `u`: an emoji is one code point and one marker, not two halves of a pair.
+const NOT_PRINTABLE = new RegExp(`[^\\t\\n\\x20-\\x7e${SARABUN_CHARS}]`, 'gu');
+/** Emoji presentation selectors: they change how a character is drawn, not which. */
+const PRESENTATION_SELECTORS = /[\uFE0E\uFE0F]/g;
+
+/** `<U+1F337>`: the code point of a character no font in the document draws. */
+function codePointMarker(ch: string): string {
+  return `<U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`;
+}
 
 /**
  * jsPDF's standard fonts are WinAnsi-encoded, so anything outside that set is
@@ -72,9 +80,14 @@ const NOT_PRINTABLE = new RegExp(`[^\\t\\n\\x20-\\x7e${SARABUN_CHARS}]`, 'g');
  * with a smart quote, a CVE description with an em dash) cannot corrupt a page.
  *
  * Thai and accented Latin are kept: the document draws any line containing
- * them in the bundled Sarabun (`thaiFont.ts`), which carries both. Other
- * scripts -- Cyrillic, Greek, CJK, Arabic -- still become "?", one per
- * character, because no font in the document can draw them.
+ * them in the bundled Sarabun (`thaiFont.ts`), which carries both. Any other
+ * character -- Cyrillic, Greek, CJK, Arabic, an emoji, an invisible format
+ * character -- is printed as its code point, `<U+1F337>`, because no font in the
+ * document can draw it. It was "?", one per UTF-16 unit, so "\u{1F337}Home" and
+ * "\u{1F33B}Home" were both "??Home" and two networks could not be told apart
+ * in the report. The screens mark only invisible characters (`visibleText`),
+ * with the same code point. Emoji presentation selectors (U+FE0E, U+FE0F) are
+ * dropped: on screen they change how an emoji is drawn, not which one it is.
  *
  * The string is composed (NFC) first, so an "\u00E9" typed as "e" plus a combining
  * accent, as macOS and some routers store it, is the one character Sarabun has
@@ -90,7 +103,8 @@ export function ascii(value: unknown): string {
     .replace(/…/g, '...')
     .replace(/[   ]/g, ' ')
     .replace(/→/g, '->')
-    .replace(NOT_PRINTABLE, '?');
+    .replace(PRESENTATION_SELECTORS, '')
+    .replace(NOT_PRINTABLE, codePointMarker);
 }
 
 // csvCell / csvRow moved to src/lib/csv.ts so they can be tested: they also
