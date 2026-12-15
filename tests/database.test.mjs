@@ -176,11 +176,11 @@ test('every migration in the repository applies to a fresh database', async () =
   // already shipped is fatal at startup. This at least proves they all still
   // apply, and that a new one has not been written against a schema that does
   // not exist.
-  // 32 since `032_mission_risk_cache.sql` (31 since `031_report_digest.sql`, 30 since `030_findings_per_scope.sql`, 29 since `029_per_mission_wps.sql`, 28 since `028_session_subnets.sql`, 27 since `027_mission_sleep_events.sql`, 26 since `026_route_fix_quality.sql`, 25 since `025_owe_transition_pair.sql`, 24 since `024_recording_record.sql`). This number is deliberately
+  // 33 since `033_drop_unsurveyed_access_points.sql` (32 since `032_mission_risk_cache.sql`, 31 since `031_report_digest.sql`, 30 since `030_findings_per_scope.sql`, 29 since `029_per_mission_wps.sql`, 28 since `028_session_subnets.sql`, 27 since `027_mission_sleep_events.sql`, 26 since `026_route_fix_quality.sql`, 25 since `025_owe_transition_pair.sql`, 24 since `024_recording_record.sql`). This number is deliberately
   // hard-coded: sqlx checksums each migration over its whole file text, so a *new*
   // file is safe and an edit to a shipped one is fatal at startup — bumping this is
   // the moment to confirm which of the two happened.
-  assert.equal(migrationFiles().length, 32);
+  assert.equal(migrationFiles().length, 33);
   const tables = await raw().select(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
   );
@@ -1115,6 +1115,45 @@ test('a network still referenced elsewhere stays, and does not make the delete f
   const left = (await raw().select('SELECT bssid FROM access_points ORDER BY bssid')).map(r => r.bssid);
   assert.deepEqual(left, ['AA:00:00:00:00:01', 'AA:00:00:00:00:02']);
   assert.equal((await getMissions()).length, 1, 'the mission was deleted');
+});
+
+test('networks left behind by deletes before v2.0.13 are removed once, and nothing any mission saw goes (migration 033)', async () => {
+  /*
+    `deleteMission` never touched `access_points` before v2.0.13, so a network
+    seen only in a deleted survey kept its row with nothing left that saw it:
+    163 of 5,801 rows on one real database. 033 removes those, by the test
+    `deleteMission` now uses.
+  */
+  const { DatabaseSync } = await import('node:sqlite');
+  const { readFileSync } = await import('node:fs');
+  const dir = new URL('../src-tauri/migrations/', import.meta.url);
+  const files = migrationFiles();
+  const old = new DatabaseSync(':memory:');
+  old.exec('PRAGMA foreign_keys = ON');
+  for (const f of files.filter(f => f < '033')) old.exec(readFileSync(new URL(f, dir), 'utf8'));
+  old.exec(`
+    INSERT INTO missions (id, name, status, start_time) VALUES ('A', 'A', 'COMPLETED', '2026-12-10 09:00:00');
+    INSERT INTO access_points (bssid, encryption) VALUES
+      ('AA:00:00:00:00:01', 'WPA2'),  -- A saw it, with a reading
+      ('AA:00:00:00:00:02', 'OPEN'),  -- A saw it, without a reading
+      ('AA:00:00:00:00:03', 'OPEN'),  -- a reading names it, no mission row (not written by v2)
+      ('AA:00:00:00:00:04', 'WPA2'),  -- a v1 vulnerability_results row names it
+      ('AA:00:00:00:00:05', 'OPEN'),  -- left behind by a delete
+      ('AA:00:00:00:00:06', 'WPA2');  -- left behind by a delete
+    INSERT INTO mission_access_points (mission_id, bssid, encryption) VALUES
+      ('A', 'AA:00:00:00:00:01', 'WPA2'), ('A', 'AA:00:00:00:00:02', 'OPEN');
+    INSERT INTO scan_logs (mission_id, bssid, rssi) VALUES ('A', 'AA:00:00:00:00:01', -60), ('A', 'AA:00:00:00:00:03', -70);
+    INSERT INTO vulnerability_results (bssid) VALUES ('AA:00:00:00:00:04');
+    UPDATE missions SET high_risk_cache = 1, high_risk_cache_key = 'k';
+  `);
+  for (const f of files.filter(f => f >= '033' && f < '034')) old.exec(readFileSync(new URL(f, dir), 'utf8'));
+  const left = old.prepare('SELECT bssid FROM access_points ORDER BY bssid').all().map(r => r.bssid);
+  const stored = { ...old.prepare("SELECT high_risk_cache c, high_risk_cache_key k FROM missions WHERE id = 'A'").get() };
+  const fkProblems = old.prepare('PRAGMA foreign_key_check').all();
+  old.close();
+  assert.deepEqual(left, ['AA:00:00:00:00:01', 'AA:00:00:00:00:02', 'AA:00:00:00:00:03', 'AA:00:00:00:00:04']);
+  assert.deepEqual(stored, { c: 1, k: 'k' }, "removing networks no mission saw changed a mission's stored count");
+  assert.deepEqual(fkProblems, []);
 });
 
 test('a replayed mission shows what that mission saw, not a later one', async () => {
