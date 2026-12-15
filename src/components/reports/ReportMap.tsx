@@ -1250,7 +1250,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
       </div>
       {replayOpen && (
         <div className="w-full pointer-events-auto">
-          <ReplayPanel report={report} onFrame={f => applyReplay(f)} onClose={() => setReplayOpen(false)} />
+          <ReplayPanel report={report} onFrame={f => applyReplay(f)} onClose={() => setReplayOpen(false)} getMap={() => mapRef.current} />
         </div>
       )}
       </div>
