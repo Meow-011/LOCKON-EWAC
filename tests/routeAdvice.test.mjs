@@ -74,3 +74,12 @@ test('a rig parked after a drive is stationary, though its last points are the d
   // No route yet says nothing, however long it has been.
   assert.equal(recentRouteState([], STATIONARY_AFTER_MS * 10), 'no-data');
 });
+
+test('a stop\'s heartbeat repeats do not push the drive out of the recent window', () => {
+  // A stopped rig repeats its last point every heartbeat so the track does not
+  // read as a dropout; a long stop is then many copies of one point, which on
+  // their own would look like no baseline at all once the rig drives on.
+  const last = corner[corner.length - 1];
+  const stopped = [...corner, ...Array.from({ length: RECENT_PATH_POINTS * 2 }, () => [last[0], last[1]])];
+  assert.equal(recentRouteState(stopped), 'shaped');
+});

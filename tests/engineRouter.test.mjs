@@ -352,7 +352,41 @@ test('standing still keeps writing the track, so a stop is not a GPS dropout', a
     const rows = await db.select('SELECT latitude FROM gps_logs WHERE mission_id = $1', [id]);
     assert.ok(rows.length >= 6, `only ${rows.length} row(s) for a minute stationary`);
     assert.ok(rows.every(r => r.latitude === 13.7), 'the heartbeat repeats the accepted position, not the scatter');
-    assert.equal(useMissionStore.getState().pathCoords.length, 1, 'no step was added to the track');
+    const { pathCoords } = useMissionStore.getState();
+    assert.ok(pathCoords.every(([lon, lat]) => lon === 100.5 && lat === 13.7), 'no step was added to the track');
+  } finally {
+    mock.timers.reset();
+    useMissionStore.getState().stopMission();
+  }
+});
+
+test('a 45 s stop leaves no gap of over 30 s in the in-memory track', async () => {
+  /*
+    The heartbeat reached gps_logs but not the in-memory track, which only grew
+    on movement: a red light longer than 30 s was drawn as a dashed "no position
+    recorded" bridge, dropped from the debrief distance, and archived as a GPS
+    dropout the PDF did not have.
+  */
+  await recording();
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-15T00:00:00Z') });
+  try {
+    const fix = { latitude: 13.7, longitude: 100.5, heading: 0, speed: 0, hdop: 1 };
+    settleAt(fix);
+    const movedAt = useMissionStore.getState().lastMovedAt;
+    for (let s = 0; s < 9; s++) {                 // 45 s at the light, a fix every 5 s
+      mock.timers.tick(5_000);
+      emit('gps_update', fix);
+    }
+    assert.equal(useMissionStore.getState().lastMovedAt, movedAt, 'a heartbeat counted as movement');
+    mock.timers.tick(1_000);
+    emit('gps_update', { ...fix, latitude: 13.7002 });  // ~22 m: driving off
+    const { pathCoords, pathTimes } = useMissionStore.getState();
+    assert.equal(pathTimes.length, pathCoords.length, 'the track lost its times');
+    assert.ok(pathCoords.length >= 2);
+    for (let i = 1; i < pathTimes.length; i++) {
+      assert.ok((pathTimes[i] - pathTimes[i - 1]) / 1000 <= 30,
+        `${(pathTimes[i] - pathTimes[i - 1]) / 1000} s between two points of the track: read as a dropout`);
+    }
   } finally {
     mock.timers.reset();
     useMissionStore.getState().stopMission();

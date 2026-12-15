@@ -541,6 +541,12 @@ interface MissionState {
   incrementElapsed: (seconds?: number) => void;
   /** `at` is when it was recorded, ms; now when not given. */
   appendPathCoord: (coord: [number, number], at?: number) => void;
+  /**
+   * The receiver is standing still and still answering: the last point again,
+   * at `at`, so a stop is not read as a dropout. Not movement: `lastMovedAt`
+   * is left alone.
+   */
+  notePathHeartbeat: (at?: number) => void;
   /** The operator paused or resumed: the next point is not joined to the last. */
   notePathPause: (at?: number) => void;
   setGpsSettling: (settling: boolean) => void;
@@ -650,6 +656,25 @@ export const useMissionStore = create<MissionState>((set, get) => ({
       pathCoords: [...state.pathCoords, coord],
       pathTimes: timed ? [...state.pathTimes, t] : state.pathTimes,
       lastMovedAt: Date.now(),
+    };
+  }),
+
+  /*
+    The heartbeat was written to gps_logs only, so the in-memory track went
+    silent for as long as the rig stood still: a 45 s red light was a gap of
+    over 30 s between two points, drawn as a dashed "no position recorded"
+    bridge, left out of the debrief distance, and archived as a GPS dropout the
+    PDF (read from gps_logs) did not have. The repeated point adds no distance
+    and is drawn once (`smoothSegment`). A track without times has no bridges
+    to break, so it is left as it is.
+  */
+  notePathHeartbeat: (at) => set((state) => {
+    const last = state.pathCoords[state.pathCoords.length - 1];
+    if (!last || state.pathTimes.length !== state.pathCoords.length) return {};
+    const t = typeof at === 'number' && Number.isFinite(at) ? at : Date.now();
+    return {
+      pathCoords: [...state.pathCoords, [last[0], last[1]]],
+      pathTimes: [...state.pathTimes, t],
     };
   }),
 
