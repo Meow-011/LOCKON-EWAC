@@ -46,8 +46,17 @@ band-neutral elements in the beacon (one vendor's access points serving one
 network carry the same ones; other hardware behind a copied vendor address
 does not). Neither can tell a clone from an access point that was just
 restarted or is another model, so neither alone raises anything.
+
+Version 6, from a review of how access points were grouped. The grouping key
+was the SSID string exactly, so a copy named "CORP-GUEST" plus a zero-width
+space, or one whose letters are reversed behind a right-to-left override so
+that it displays as "CORP-GUEST", was never compared with the real network:
+it scored nothing. Names are now grouped by what they display as (see
+`_ssid_key`), and a name that displays as another's but is not the same
+string is an indicator of its own.
 """
 import re
+import unicodedata
 
 # Encryption families that legitimately coexist on one SSID. A difference inside
 # a family is a normal deployment, not an indicator.
@@ -65,6 +74,7 @@ WEIGHTS = {
     "open_clone_of_secured": 50,   # strongest single indicator
     "key_management_mismatch": 45,
     "vendor_mismatch": 25,
+    "lookalike_ssid": 25,
     "encryption_downgrade": 20,
     "unexpected_encryption_split": 15,
     "fresh_boot": 15,
@@ -115,6 +125,64 @@ PEER_WINDOW_S = 30.0
 
 def _norm_enc(value):
     return (value or "").upper().replace("-", "").replace("_", "").strip()
+
+
+def _ssid_key(ssid):
+    """The name an SSID displays as, for grouping access points.
+
+    Invisible format characters (Unicode category Cf: zero-width spaces and
+    joiners, the byte-order mark, and the bidirectional controls that reorder
+    what follows them) are removed, and NFKC folds compatibility forms such as
+    full-width letters into the ordinary ones. Case is kept: "corp" and "CORP"
+    look different and are different networks. Two names share a key only when
+    they differ by nothing but those characters and forms, so ordinary names,
+    Thai and emoji included, group exactly as they did. (The zero-width joiner
+    inside an emoji sequence is removed too, so two names that differ only by
+    one are compared as lookalikes.)
+
+    Removing a right-to-left override (U+202E) is not enough: it makes the
+    letters after it display in reverse, so "\\u202eTSEUG-PROC" shows as
+    "CORP-GUEST". The text it governs, up to the pop (U+202C), a left-to-right
+    override (U+202D), an isolate's end (U+2069) or the end of the name, is
+    reversed first, as it is shown. The other controls do not reorder letters
+    of one direction, and removing them is enough.
+    """
+    shown, run, reversing = [], [], False
+    for c in ssid:
+        if c in "\u202e\u202c\u202d\u2069":
+            shown.extend(reversed(run) if reversing else run)
+            run, reversing = [], c == "\u202e"
+        else:
+            run.append(c)
+    shown.extend(reversed(run) if reversing else run)
+    folded = unicodedata.normalize("NFKC", "".join(shown))
+    return "".join(c for c in folded if unicodedata.category(c) != "Cf").strip()
+
+
+def _hidden_characters(ssid):
+    """'U+200B, U+202E': the invisible characters in a name, for the report."""
+    found = sorted({c for c in ssid if unicodedata.category(c) == "Cf"})
+    return ", ".join(f"U+{ord(c):04X}" for c in found)
+
+
+def _baseline_names(group):
+    """Which raw SSID strings in a lookalike group are the network copied.
+
+    The same reasoning as `_baseline_vendors`: the string most of the APs
+    broadcast; failing a clear majority, the one leader free of invisible
+    characters, because they are the tool of the copy and a real network's name
+    rarely carries them; failing both, nothing, and every name that differs from
+    another is marked.
+    """
+    counts = {}
+    for ap in group:
+        raw = (ap.get("ssid") or "").strip()
+        counts[raw] = counts.get(raw, 0) + 1
+    top = max(counts.values())
+    leaders = [s for s, c in counts.items() if c == top]
+    if len(leaders) > 1:
+        leaders = [s for s in leaders if not _hidden_characters(s)]
+    return set(leaders) if len(leaders) == 1 else set()
 
 
 def _oui(bssid):
@@ -274,14 +342,20 @@ def analyze(access_points, now=None):
         access_points = [ap for ap in access_points
                          if ap.get("_seen_at") is None or now - ap["_seen_at"] <= PEER_WINDOW_S]
 
-    # Group by SSID. Hidden/blank SSIDs are excluded: two hidden networks sharing
-    # "no name" tells us nothing.
+    # Group by the name the SSID displays as (`_ssid_key`), not the exact
+    # string: a copy that adds an invisible character is still compared with
+    # the network it copies. Hidden/blank SSIDs are excluded, and so is a name
+    # of nothing but invisible characters: two hidden networks sharing "no
+    # name" tells us nothing.
     by_ssid = {}
     for ap in access_points:
         ssid = (ap.get("ssid") or "").strip()
         if not ssid or "<Hidden>" in ssid:
             continue
-        by_ssid.setdefault(ssid, []).append(ap)
+        shown = _ssid_key(ssid)
+        if not shown:
+            continue
+        by_ssid.setdefault(shown, []).append(ap)
 
     for ap in access_points:
         bssid = ap.get("bssid", "")
@@ -292,7 +366,7 @@ def analyze(access_points, now=None):
             "peers": [], "is_evil_twin": False,
         }
 
-    for ssid, group in by_ssid.items():
+    for group in by_ssid.values():
         if len(group) < 2:
             # A single AP for an SSID cannot be a twin of anything. The only
             # standalone indicator worth noting is a spoofed-looking MAC, and on
@@ -326,12 +400,16 @@ def analyze(access_points, now=None):
             key, fp = _vendor_key(ap.get("vendor")), _fingerprint(ap)
             if key and fp is not None:
                 by_vendor_fp.setdefault(key, []).append((ap.get("bssid"), fp))
+        raw_names = {(ap.get("ssid") or "").strip() for ap in group}
+        baseline_names = _baseline_names(group) if len(raw_names) > 1 else raw_names
 
         for ap in group:
             bssid = ap.get("bssid", "")
             if not bssid:
                 continue
             entry = results[bssid]
+            # Each AP's details quote the name it broadcasts itself.
+            ssid = (ap.get("ssid") or "").strip()
             entry["peers"] = [p.get("bssid") for p in group if p.get("bssid") != bssid]
             enc = _norm_enc(ap.get("encryption"))
             vendor = ap.get("vendor") or "Unknown"
@@ -374,6 +452,27 @@ def analyze(access_points, now=None):
                     "weight": WEIGHTS["vendor_mismatch"],
                     "detail": (f"Serves '{ssid}' on {vendor} hardware while the rest of the SSID "
                                f"is served by {', '.join(others) if others else 'other vendors'}."),
+                })
+
+            # A name that displays as another AP's but is not the same string:
+            # an invisible character added, or letters reordered behind a
+            # direction control, or full-width forms. Nobody types that by
+            # accident and no extender or mesh node renames the network it
+            # repeats, so it is the shape of a copy made to be picked from a
+            # list. It weighs as much as a vendor difference, enough for
+            # SUSPECTED alone, and is not an encryption indicator: two
+            # firmwares can store one Thai name in two Unicode spellings, so
+            # on its own it is not called an evil twin.
+            if ssid not in baseline_names:
+                differing = sum(1 for p in group if (p.get("ssid") or "").strip() != ssid)
+                hidden = _hidden_characters("".join(raw_names))
+                how = (f"invisible characters ({hidden})" if hidden
+                       else "other Unicode forms of the same characters")
+                entry["indicators"].append({
+                    "code": "lookalike_ssid",
+                    "weight": WEIGHTS["lookalike_ssid"],
+                    "detail": (f"Its name displays as '{_ssid_key(ssid)}', as the name of {differing} other "
+                               f"AP(s) here does, but is a different string: the names differ by {how}."),
                 })
 
             # Only the weaker side of a split is the finding. An AP running the
@@ -490,7 +589,7 @@ def describe_methodology() -> dict:
     """
     return {
         "name": "Rogue AP / Evil Twin indicator scoring",
-        "version": 5,
+        "version": 6,
         "weights": WEIGHTS,
         "capped_at_suspected_without": sorted(ENCRYPTION_INDICATORS),
         "peer_window_s": PEER_WINDOW_S,
@@ -523,6 +622,10 @@ def describe_methodology() -> dict:
             "Vendors are compared by company; a locally administered BSSID names no vendor and is "
             "not counted as a different one.",
             "Hidden and blank SSIDs are excluded from twin grouping.",
+            "SSIDs are grouped by what they display as: invisible format characters (zero-width, "
+            "direction controls) are ignored and compatibility forms folded (NFKC); case is kept. "
+            "Letters from another script that merely look alike (a Cyrillic 'а' for a Latin 'a') "
+            "are not folded, so such a copy is not compared.",
             f"Only APs heard within {PEER_WINDOW_S:.0f} s of each other are compared, and "
             "signal strength only within one scan cycle; a clone heard at a different "
             "point of the route from the AP it copies is not compared with it.",
