@@ -122,8 +122,10 @@ describe('installWorkGuard', () => {
 
   test('holds the computer awake only while collecting, once per change', () => {
     uninstall = installWorkGuard();
-    // Nothing held at install, so nothing to tell the host.
-    expect(awakeCalls()).toEqual([]);
+    // Told once at install: a page reloaded mid-survey must release what the
+    // page before it held, because the host keeps it for the whole process.
+    expect(awakeCalls()).toEqual([{ on: false, reason: null }]);
+    invoked.length = 0;
 
     useMissionStore.setState({ activeMission: mission });
     expect(awakeCalls()).toEqual([]);

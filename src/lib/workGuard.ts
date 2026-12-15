@@ -95,7 +95,14 @@ export function installWorkGuard(): () => void {
   window.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('beforeunload', onBeforeUnload);
 
-  let held = false;
+  /*
+    Unknown until the first sync tells the host, not "off". The host holds the
+    request for the life of the process, and a reload (Leave on the prompt, or
+    WebView2 recovering a crashed page) does not run the cleanup below: a page
+    that started out assuming "off" never released a request its predecessor
+    took, and the laptop stayed awake until the app was closed.
+  */
+  let held: boolean | null = null;
   let reason = '';
   const sync = () => {
     const work = collecting();
