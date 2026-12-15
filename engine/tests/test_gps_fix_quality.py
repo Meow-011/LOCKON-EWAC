@@ -302,6 +302,21 @@ def test_an_rmc_one_epoch_after_its_gga_keeps_the_quality():
     assert r.last_fix['hdop'] == 0.9
 
 
+def test_a_gga_every_few_epochs_keeps_the_quality_between_them():
+    """
+    A receiver that sends GGA less often than RMC, or a link that drops some,
+    left every RMC more than one epoch from its GGA with no HDOP -- and no HDOP
+    turns the HDOP gate off. Up to five seconds apart it stays.
+    """
+    r = _reader(GGA_FIX)                        # 12:35:19
+    r.update()
+    for time in ('123520', '123522', '123524'):
+        r.serial = _FakeSerial(_rmc_mode('A', time=time))
+        assert r.update() is True
+        assert r.last_fix['hdop'] == 0.9, time
+        assert r.last_fix['fix_quality'] == 1, time
+
+
 # -- A line cut short is not a sentence ---------------------------------------
 
 def test_a_truncated_rmc_is_not_a_fix_on_the_prime_meridian():

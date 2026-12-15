@@ -262,11 +262,15 @@ _MEASURED_RMC_MODES = ("A", "D", "P", "R", "F")
 #: How far apart, by the receiver's own clock, the GGA that measured the
 #: quality and an RMC position may be for that quality to stay beside it. A
 #: u-blox sends RMC before GGA in each epoch, so at one fix a second an RMC's
-#: quality is the previous epoch's GGA, one second older; anything further
-#: apart means GGA has stopped being accepted (no fix, dead reckoning) while
-#: RMC carries on, and its last HDOP would be describing a position it was not
-#: measured with.
-QUALITY_EPOCH_SECONDS = 1.5
+#: quality is the previous epoch's GGA, one second older. It was 1.5 s, one
+#: epoch, and that was too tight: a receiver set to send GGA every few epochs,
+#: or a Bluetooth link that drops a sentence now and then, left most RMC
+#: positions with no HDOP, and no HDOP switches the HDOP gate off. Five seconds
+#: keeps the quality across a GGA every five epochs at 1 Hz (or a few lost in a
+#: row), and still clears it within five seconds of GGA no longer being accepted
+#: (no fix, dead reckoning) while RMC carries on -- after that its last HDOP
+#: would be describing positions it was not measured with.
+QUALITY_MAX_AGE_SECONDS = 5.0
 
 
 def _sentence_type(line):
@@ -778,13 +782,13 @@ class GPSReader:
                     # distinguishes them.
                     #
                     # A GGA quality is kept beside this position only when it
-                    # was measured in this epoch or the one before
-                    # (QUALITY_EPOCH_SECONDS). `quality_at` was meant to show an
+                    # was measured in the last few seconds
+                    # (QUALITY_MAX_AGE_SECONDS). `quality_at` was meant to show an
                     # older one as stale, but nothing reads it: the HDOP gate and
                     # the stored reading took the last good GGA's HDOP as this
                     # position's for as long as RMC kept coming, after GGA had
                     # gone to no fix or dead reckoning. Unknown is the truth then.
-                    if not self._quality_is_this_epoch(msg):
+                    if not self._quality_is_recent(msg):
                         self.last_fix.update({"hdop": None, "fix_quality": None,
                                               "satellites": None, "quality_at": None})
                     self.last_fix.update({
@@ -802,9 +806,9 @@ class GPSReader:
 
         return False
 
-    def _quality_is_this_epoch(self, msg) -> bool:
+    def _quality_is_recent(self, msg) -> bool:
         """Whether the GGA quality in `last_fix` was measured within
-        QUALITY_EPOCH_SECONDS of this RMC, by the receiver's clock. False when
+        QUALITY_MAX_AGE_SECONDS of this RMC, by the receiver's clock. False when
         there is none, or either sentence carries no time to compare."""
         if not self.last_fix or self.last_fix.get("fix_quality") is None:
             return False
@@ -812,7 +816,7 @@ class GPSReader:
         here = _seconds_of_day(getattr(msg, "timestamp", None))
         if measured is None or here is None:
             return False
-        return abs(_wrap_day(here - measured)) <= QUALITY_EPOCH_SECONDS
+        return abs(_wrap_day(here - measured)) <= QUALITY_MAX_AGE_SECONDS
 
     def _flush_input(self, gap_seconds):
         """Empty the port's input buffer after the reader was not running."""
