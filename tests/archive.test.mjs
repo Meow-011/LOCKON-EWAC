@@ -586,7 +586,7 @@ test('an access point that moved with the rig is in none of the position figures
 
   assert.equal(isMovingWithRig(tether), true);
   assert.equal(isMovingWithRig({ ...tether, location_resolved: true }), false, 'the flag alone, on a resolved row, is not trusted');
-  assert.equal(positionCell(tether), `${MOVING_FLAG}\nnot placed`, 'no coordinate is printed for it');
+  assert.equal(positionCell(tether), `${MOVING_FLAG}\nmoved with the survey vehicle; not placed`, 'no coordinate is printed for it');
   const caveats = positionCaveats(tether);
   assert.equal(caveats[0], MOVING_CAVEAT);
   assert.ok(!caveats.some(c => /did not move far enough/.test(c)));

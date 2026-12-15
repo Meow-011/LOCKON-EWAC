@@ -7,17 +7,23 @@
  * back as it was.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Map as MapLibreMap } from 'maplibre-gl';
 
 import { formatElapsed, loadReplay, replayFrame, UNTIMED_STEP_MS, type Replay } from '../../lib/report/replay';
 import type { ReplayFrame } from '../../lib/report/replay';
 import type { Report as IntelReport } from '../../stores/reportStore';
+import { canRecordVideo, recordReplay, RecordingCancelled } from '../../lib/report/replayVideo';
+import { downloadBlob } from '../../lib/report/archive';
+import { exportBaseName } from '../../lib/report/exports/apRows';
 
 const SPEEDS = [1, 10, 60] as const;
 
-export function ReplayPanel({ report, onFrame, onClose }: {
+export function ReplayPanel({ report, onFrame, onClose, getMap }: {
   report: IntelReport;
   onFrame: (frame: ReplayFrame | null) => void;
   onClose: () => void;
+  /** The map being drawn on, for SAVE VIDEO. Without it there is no button. */
+  getMap?: () => MapLibreMap | null;
 }) {
   const [replay, setReplay] = useState<Replay | null | undefined>(undefined);
   const [playing, setPlaying] = useState(false);
@@ -28,6 +34,12 @@ export function ReplayPanel({ report, onFrame, onClose }: {
   const [frame, setFrame] = useState<ReplayFrame | null>(null);
   const onFrameRef = useRef(onFrame);
   onFrameRef.current = onFrame;
+  /** Recording progress, 0..1, or null when not recording. */
+  const [recording, setRecording] = useState<number | null>(null);
+  const [videoNote, setVideoNote] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  // Leaving the panel mid-recording stops it rather than leaving it running.
+  useEffect(() => () => abortRef.current?.abort(), []);
 
   useEffect(() => {
     let live = true;
@@ -42,6 +54,7 @@ export function ReplayPanel({ report, onFrame, onClose }: {
     const f = replayFrame(r, r.start + at);
     setFrame(f);
     onFrameRef.current(f);
+    return f;
   }, []);
 
   // The first frame as soon as there is something to show, and the map put
@@ -79,9 +92,47 @@ export function ReplayPanel({ report, onFrame, onClose }: {
   };
 
   const heard = frame?.heard ? frame.heard.size : replay?.bssids.length ?? 0;
-  const clock = replay?.timed
-    ? new Date(replay.start + pos).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  const clockAt = (r: Replay, at: number) => r.timed
+    ? new Date(r.start + at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     : null;
+  const clock = replay ? clockAt(replay, pos) : null;
+
+  const videoOk = !!getMap && canRecordVideo();
+  const saveVideo = async () => {
+    const map = getMap?.();
+    if (!replay || !map || recording !== null) return;
+    setPlaying(false);
+    setVideoNote(null);
+    const ctl = new AbortController();
+    abortRef.current = ctl;
+    setRecording(0);
+    try {
+      const { blob, type } = await recordReplay({
+        map, durationMs: duration, speed, signal: ctl.signal,
+        onProgress: f => setRecording(f),
+        seek: at => {
+          const f = show(replay, at);
+          return {
+            title: report.targetName,
+            clock: clockAt(replay, at),
+            elapsed: `${formatElapsed(at)} / ${formatElapsed(duration)}`,
+            heard: `${f.heard ? f.heard.size : replay.bssids.length} / ${replay.bssids.length}`,
+            speed,
+            at: f.at,
+            bearing: f.bearing,
+          };
+        },
+      });
+      const fileName = `${exportBaseName(report)}_replay.${type.ext}`;
+      downloadBlob(blob, fileName);
+      setVideoNote(`Saved ${fileName} (${(blob.size / 1_048_576).toFixed(1)} MB) to the download folder.`);
+    } catch (err) {
+      setVideoNote(err instanceof RecordingCancelled ? 'Recording cancelled; nothing was saved.' : `Could not record the video: ${err}`);
+    } finally {
+      abortRef.current = null;
+      setRecording(null);
+    }
+  };
 
   return (
     <div data-testid="replay-panel" className="w-full bg-space-900/95 backdrop-blur-sm border border-space-500/40 rounded-lg shadow-xl px-3 py-2">
@@ -98,6 +149,7 @@ export function ReplayPanel({ report, onFrame, onClose }: {
             <button
               type="button"
               onClick={toggle}
+              disabled={recording !== null}
               aria-label={playing ? 'Pause' : 'Play'}
               className="w-8 h-8 shrink-0 rounded-full bg-neon-500/20 border border-neon-500/60 text-neon-300 hover:bg-neon-500/30 flex items-center justify-center"
             >
@@ -111,6 +163,7 @@ export function ReplayPanel({ report, onFrame, onClose }: {
                   key={s}
                   type="button"
                   aria-pressed={speed === s}
+                  disabled={recording !== null}
                   onClick={() => setSpeed(s)}
                   className={`px-2 py-1 text-[10px] font-mono rounded ${speed === s ? 'bg-space-700 text-white' : 'text-gray-400 hover:text-gray-200'}`}
                 >
@@ -125,6 +178,7 @@ export function ReplayPanel({ report, onFrame, onClose }: {
               max={duration}
               step={replay.timed ? 1000 : UNTIMED_STEP_MS}
               value={pos}
+              disabled={recording !== null}
               onChange={e => { setPlaying(false); show(replay, Number(e.target.value)); }}
               className="flex-1 min-w-0 accent-neon-400 cursor-pointer"
             />
@@ -138,6 +192,26 @@ export function ReplayPanel({ report, onFrame, onClose }: {
               <div className="text-[11px] text-white">{heard} / {replay.bssids.length}</div>
               <div className="text-[9px] font-tactical tracking-widest text-gray-500">APS HEARD</div>
             </div>
+            {videoOk && (recording === null ? (
+              <button
+                type="button"
+                onClick={saveVideo}
+                title={`Save the replay as a video, recorded at ${speed}×: about ${formatElapsed(duration / speed)} long. Keep this window open while it records.`}
+                className="shrink-0 px-2 py-1 text-[10px] font-tactical tracking-widest rounded border border-neon-500/40 text-neon-300 hover:bg-neon-500/20"
+              >
+                SAVE VIDEO
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => abortRef.current?.abort()}
+                data-testid="replay-recording"
+                title="Stop recording; nothing is saved"
+                className="shrink-0 px-2 py-1 text-[10px] font-tactical tracking-widest rounded border border-risk-high/50 text-risk-high hover:bg-risk-high/15 tabular-nums"
+              >
+                ● REC {Math.round(recording * 100)}% · CANCEL
+              </button>
+            ))}
             <button
               type="button"
               onClick={onClose}
@@ -156,6 +230,12 @@ export function ReplayPanel({ report, onFrame, onClose }: {
                   ? `${replay.untimedAps} access point${replay.untimedAps === 1 ? ' has' : 's have'} no first-heard time and ${replay.untimedAps === 1 ? 'is' : 'are'} shown throughout.`
                   : ''}
             </div>
+          )}
+          {recording !== null && (
+            <div className="mt-1.5 text-[10px] font-mono text-gray-300">Recording at {speed}×: keep this window open and in front until it finishes.</div>
+          )}
+          {videoNote && recording === null && (
+            <div className="mt-1.5 text-[10px] font-mono text-gray-300" data-testid="replay-video-note">{videoNote}</div>
           )}
           <div className="mt-1 text-[9px] font-mono text-gray-600">Positions are the final estimates, not what was known at each moment.</div>
         </>

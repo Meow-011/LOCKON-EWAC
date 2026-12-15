@@ -553,7 +553,7 @@ test('an AP that moved with the rig is not placed in any export, and keeps its r
   const cols = csvCells(header), cells = csvCells(row);
   assert.equal(cells[cols.indexOf('LOCATION_RESOLVED')], '0');
   assert.equal(cells[cols.indexOf('LATITUDE')], '');
-  assert.match(row, /MOVES WITH THE RIG/);
+  assert.match(row, /MOBILE DEVICE/);
 });
 
 // Every CSV cell is quoted; none of these fixtures puts a quote inside one.
@@ -610,7 +610,7 @@ test('an imported archive is not exported as field data', () => {
   const report = wirelessReport([AP()], { origin: 'IMPORTED' });
   assert.deepEqual(sourceOf(report), {
     csv: 'IMPORTED', feature: 'IMPORTED', collection: 'IMPORTED',
-    kml: 'IMPORTED FILE - NOT GATHERED BY THIS RIG',
+    kml: 'IMPORTED FILE - NOT GATHERED BY THIS TOOL',
   });
   assert.match(buildKml(report), /\[IMPORTED\]<\/name>/);
 });

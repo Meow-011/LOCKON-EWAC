@@ -1,9 +1,13 @@
 /**
- * Above the host list: the recon summary, and the filter and search that decide
- * which cards are shown. The counts are the rule set's, the same figures the
- * report states.
+ * Above the host list: the filter and search that decide which cards are
+ * shown. The counts are the rule set's, the same figures the report states.
+ *
+ * A RECON SUMMARY row sat above this with HOSTS, VULN and CRITICAL: the same
+ * numbers the chips below already carried, in a second place and a second
+ * vocabulary. The chips now carry them alone, each in its severity's colour.
  */
 import type { ReactNode } from 'react';
+import { severityClasses } from '../../lib/severityStyle';
 
 /*
   Filtered by what the rule set says, not by operating system.
@@ -26,47 +30,7 @@ export function filterOf(worst: string | null): Exclude<FilterType, 'ALL'> {
   return worst ? 'LOW' : 'NONE';
 }
 
-export function ReconSummary({ totalHosts, vulnerableHosts, criticalHosts, totalPorts, children }: {
-  totalHosts: number;
-  vulnerableHosts: number;
-  criticalHosts: number;
-  totalPorts: number;
-  /** An action at the right end of the row (the segmentation check). */
-  children?: ReactNode;
-}) {
-  return (
-    <>
-      {totalHosts > 0 && (
-        <div className="flex items-center gap-1 mb-3 py-2 px-3 bg-space-900/60 rounded border border-space-500/15">
-          <span className="text-[9px] font-tactical text-gray-500 tracking-wider mr-2">RECON SUMMARY</span>
-          <div className="w-px h-4 bg-space-500/30" />
-          <div className="flex items-center gap-1.5 px-3">
-            <span className="text-sm font-mono font-bold text-white">{totalHosts}</span>
-            <span className="text-[9px] font-tactical text-gray-500">HOSTS</span>
-          </div>
-          <div className="w-px h-4 bg-space-500/30" />
-          <div className="flex items-center gap-1.5 px-3">
-            <span className={`text-sm font-mono font-bold ${vulnerableHosts > 0 ? 'text-risk-high' : 'text-gray-500'}`}>{vulnerableHosts}</span>
-            <span className="text-[9px] font-tactical text-gray-500">VULN</span>
-          </div>
-          <div className="w-px h-4 bg-space-500/30" />
-          <div className="flex items-center gap-1.5 px-3">
-            <span className={`text-sm font-mono font-bold ${criticalHosts > 0 ? 'text-risk-critical animate-pulse' : 'text-gray-500'}`}>{criticalHosts}</span>
-            <span className="text-[9px] font-tactical text-gray-500">CRITICAL</span>
-          </div>
-          <div className="w-px h-4 bg-space-500/30" />
-          <div className="flex items-center gap-1.5 px-3">
-            <span className="text-sm font-mono font-bold text-amber-400">{totalPorts}</span>
-            <span className="text-[9px] font-tactical text-gray-500">PORTS</span>
-          </div>
-          {children}
-        </div>
-      )}
-    </>
-  );
-}
-
-export function HostFilters({ show, filterType, onFilterType, counts, sortType, onSortType, searchQuery, onSearchQuery, shownCount }: {
+export function HostFilters({ show, filterType, onFilterType, counts, sortType, onSortType, searchQuery, onSearchQuery, shownCount, children }: {
   show: boolean;
   filterType: FilterType;
   onFilterType: (f: FilterType) => void;
@@ -77,25 +41,30 @@ export function HostFilters({ show, filterType, onFilterType, counts, sortType, 
   searchQuery: string;
   onSearchQuery: (q: string) => void;
   shownCount: number;
+  /** An action at the end of the row (the segmentation check). */
+  children?: ReactNode;
 }) {
   return (
     <>
       {show && (
-        <div className="flex items-center gap-2 mb-4 border-b border-space-500/20 pb-3">
+        <div className="flex flex-wrap items-center gap-2 mb-4 border-b border-space-500/20 pb-3">
           {FILTERS.map((f) => {
             // A severity no host has is shown, dimmed: "0 CRITICAL" is a result.
             const empty = f !== 'ALL' && counts[f] === 0;
+            const sev = f === 'ALL' || f === 'NONE' ? null : severityClasses(f);
+            const tone = sev && !empty ? sev.text : empty ? 'text-gray-600' : 'text-gray-400';
             return (
               <button
                 key={f}
                 onClick={() => onFilterType(f)}
                 aria-pressed={filterType === f}
-                className={`px-3 py-1.5 rounded-sm text-[10px] font-tactical tracking-wider border transition-colors whitespace-nowrap ${filterType === f
-                  ? 'bg-space-700 text-white border-space-400'
-                  : `bg-transparent border-space-500/30 hover:bg-space-800 hover:text-gray-300 ${empty ? 'text-gray-600' : 'text-gray-500'}`
+                data-testid={`filter-${f}`}
+                className={`flex items-baseline gap-1.5 px-3 py-1.5 rounded-sm text-[10px] font-tactical tracking-wider border transition-colors whitespace-nowrap ${filterType === f
+                  ? `bg-space-700 border-space-400 ${sev ? sev.text : 'text-white'}`
+                  : `bg-transparent border-space-500/30 hover:bg-space-800 ${tone}`
                   }`}
               >
-                {f} <span className="opacity-70">{counts[f]}</span>
+                {f} <span className={`text-xs font-bold font-mono tabular-nums ${empty ? '' : sev ? sev.text : 'text-white'}`}>{counts[f]}</span>
               </button>
             );
           })}
@@ -125,6 +94,7 @@ export function HostFilters({ show, filterType, onFilterType, counts, sortType, 
             )}
           </div>
           <span className="text-[10px] text-gray-500 font-mono whitespace-nowrap">{shownCount} Nodes</span>
+          {children}
         </div>
       )}
     </>

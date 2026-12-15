@@ -41,7 +41,7 @@ import {
   mirrorMarkLayout,
   MIRROR_MARK_PAINT,
 } from '../../lib/map/surveyLayers';
-import { groupFocusState, groupFocusStyle, groupUnresolved, unresolvedGroupElement } from '../../lib/map/unresolvedGroups';
+import { groupFocusState, groupFocusStyle, groupUnresolved, mergeNearbyGroups, spreadGroupElement, unresolvedGroupElement, type UnresolvedGroup } from '../../lib/map/unresolvedGroups';
 import { getApReadings, getMissionPauses } from '../../lib/wardrivingDB';
 import { readMissionTrack } from '../../lib/report/surveyTracks';
 import { drawTrack, GAP_THRESHOLD_SECONDS, type TimedTrack } from '../../lib/track';
@@ -204,7 +204,19 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
   /** DOM markers: the unlocated groups and the two ends of the route. */
   const markersRef = useRef<maplibregl.Marker[]>([]);
   /** Each unlocated circle and its members, for the replay's running count. */
-  const groupsRef = useRef<{ el: HTMLElement; bssids: string[] }[]>([]);
+  const groupsRef = useRef<{ el: HTMLElement; count: HTMLElement; bssids: string[] }[]>([]);
+  /*
+    The unlocated groups as the 30 m cells make them, and their markers as
+    drawn: merged by screen distance at the zoom of the moment, so they are
+    drawn again on every zoom (`drawGroups`). SPREAD draws each as a ring of
+    clickable dots instead, as the live map's does.
+  */
+  const rawGroupsRef = useRef<UnresolvedGroup[]>([]);
+  const groupMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const [spread, setSpread] = useState(false);
+  const spreadRef = useRef(spread);
+  spreadRef.current = spread;
+  const drawGroupsRef = useRef<() => void>(() => {});
   /** The replay: open or not, the frame on the map, the vehicle, the count last drawn. */
   const [replayOpen, setReplayOpen] = useState(false);
   const replayFrameRef = useRef<ReplayFrame | null>(null);
@@ -552,6 +564,8 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
     // A drag, a wheel, a pinch or a zoom button: MapLibre passes the input
     // event. Its own moves -- fitBounds, flyTo, a resize -- carry none.
     map.on('movestart', (e: any) => { if (e?.originalEvent) holdFrameRef.current(); });
+    // The circles are merged by how close they are on screen, which a zoom changes.
+    map.on('zoomend', () => drawGroupsRef.current());
 
     map.on('load', registerLayers);
     // `styledata` covers every later style swap, including the offline fallback
@@ -579,6 +593,8 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
     return () => {
       for (const m of markersRef.current) m.remove();
       markersRef.current = [];
+      for (const m of groupMarkersRef.current) m.remove();
+      groupMarkersRef.current = [];
       vehicleRef.current?.remove();
       vehicleRef.current = null;
       fallback.dispose();
@@ -752,14 +768,8 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
     const groups = isWirelessReport(report)
       ? groupUnresolved(apsOf(report), ap => apMark(ap, simulated), passes)
       : [];
-    groupsRef.current = [];
-    for (const g of groups) {
-      const el = unresolvedGroupElement(g);
-      groupsRef.current.push({ el, bssids: g.aps.map(a => String(a.bssid).toUpperCase()) });
-      markersRef.current.push(
-        new maplibregl.Marker({ element: el }).setLngLat([g.lon, g.lat]).addTo(map)
-      );
-    }
+    rawGroupsRef.current = groups;
+    drawGroups();
     const unresolved = groups.reduce((s, g) => s + g.n, 0);
     const moving = groups.reduce((s, g) => s + g.moving, 0);
     setUnresolvedOnMap({ unresolved, moving, of: plotted.length + unresolved });
@@ -830,15 +840,42 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
     }
   };
 
+  /** The unlocated groups' markers, for the zoom of the moment and the SPREAD switch. */
+  const drawGroups = () => {
+    const map = mapRef.current;
+    for (const m of groupMarkersRef.current) m.remove();
+    groupMarkersRef.current = [];
+    groupsRef.current = [];
+    if (!map) return;
+    const merged = mergeNearbyGroups(rawGroupsRef.current, g => map.project([g.lon, g.lat]));
+    for (const g of merged) {
+      const el = spreadRef.current ? spreadGroupElement(g, bssid => setFocused(bssid)) : unresolvedGroupElement(g);
+      const count = (el.querySelector('[data-part="count"]') as HTMLElement | null) ?? el;
+      groupsRef.current.push({ el, count, bssids: g.aps.map(a => String(a.bssid).toUpperCase()) });
+      groupMarkersRef.current.push(new maplibregl.Marker({ element: el }).setLngLat([g.lon, g.lat]).addTo(map));
+    }
+    paintGroups();
+  };
+  drawGroupsRef.current = drawGroups;
+  useEffect(() => { drawGroupsRef.current(); }, [spread]);
+
   /** Each unlocated circle: its heard count in a replay, and faded or outlined under focus. */
   const paintGroups = () => {
     const heard = replayFrameRef.current?.heard ?? null;
     const focus = focusedRef.current;
     for (const g of groupsRef.current) {
       const n = heard ? g.bssids.filter(b => heard.has(b)).length : g.bssids.length;
-      g.el.textContent = String(n);
+      g.count.textContent = String(n);
       groupFocusStyle(g.el, groupFocusState(g.bssids, focus), FOCUS_FADE);
       if (n === 0) g.el.style.opacity = '0';
+      // A spread ring shows only the dots heard so far, as the marks do.
+      if (heard && g.count !== g.el) {
+        for (const dot of g.el.querySelectorAll<HTMLElement>('[data-bssid]')) {
+          dot.style.visibility = heard.has(String(dot.dataset.bssid).toUpperCase()) ? '' : 'hidden';
+        }
+      } else if (g.count !== g.el) {
+        for (const dot of g.el.querySelectorAll<HTMLElement>('[data-bssid]')) dot.style.visibility = '';
+      }
     }
   };
 
@@ -1196,7 +1233,27 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
       {/* The bottom edge: the controls, and under them the replay bar when it
           is open, in one column so the bar can never cover the controls. */}
       <div className="absolute left-3 right-4 bottom-4 z-20 flex flex-col items-end gap-2 pointer-events-none">
-      <div className="flex items-end gap-3 pointer-events-auto">
+      <div className="flex flex-wrap justify-end items-end gap-3 pointer-events-auto max-w-full">
+        {/* Unlocated access points as one dot each around where they were heard, as on the live map. */}
+        {unresolvedOnMap.unresolved > 0 && (
+          <div className="flex flex-col items-end gap-1.5">
+            <div className="text-[10px] font-tactical text-gray-400 mb-1 mr-1 tracking-widest drop-shadow-md">UNPLACED</div>
+            <div className="flex bg-space-900/90 backdrop-blur-sm border border-space-500/30 rounded-lg p-1 shadow-lg w-max">
+              <button
+                type="button"
+                data-testid="spread-toggle"
+                aria-pressed={spread}
+                onClick={() => setSpread(v => !v)}
+                title={spread
+                  ? 'Draw the unplaced access points as counted circles again'
+                  : 'Draw each unplaced access point as its own dot around where it was heard, so each can be clicked. The ring arranges them; it is not their positions.'}
+                className={`px-3 py-1.5 text-[10px] font-tactical rounded transition-colors ${spread ? 'bg-space-700 text-white shadow-sm' : 'text-gray-400 hover:text-gray-200'}`}
+              >
+                {spread ? 'REGROUP' : 'SPREAD'}
+              </button>
+            </div>
+          </div>
+        )}
         {/* The route, played back from its start. */}
         {isWirelessReport(report) && (
           <div className="flex flex-col items-end gap-1.5">
@@ -1250,7 +1307,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
       </div>
       {replayOpen && (
         <div className="w-full pointer-events-auto">
-          <ReplayPanel report={report} onFrame={f => applyReplay(f)} onClose={() => setReplayOpen(false)} />
+          <ReplayPanel report={report} onFrame={f => applyReplay(f)} onClose={() => setReplayOpen(false)} getMap={() => mapRef.current} />
         </div>
       )}
       </div>

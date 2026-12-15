@@ -23,7 +23,7 @@
  * label that says in words what it shows, the path in use is heavier and
  * labelled rather than only tinted, and nothing glows (`npm run check:glow`).
  */
-import type { ReactNode } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Arrows, Edge, Figure, INK, MONO, Node, SANS, useSvgId } from '../common/CriteriaDiagrams';
 import { BENCHMARK_SCORE_PARTS, benchmarkScore, benchmarkScoreParts } from './benchmarkScore';
 import type { BenchmarkResult } from '../../lib/benchmarkDB';
@@ -35,12 +35,51 @@ const secs = (n: number) => (Number.isInteger(n) ? `${n}` : n.toFixed(1));
 /** A string cut to fit a box, the whole of it kept for the label. */
 const fit = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
 
-/** A figure at a reading size: a full-width card would otherwise scale it to poster height. */
+/*
+  How wide a drawing is laid out, in its own units.
+
+  The frame was `max-w-3xl` around a fixed 640-unit drawing: on a full-width
+  card that left the drawing in the left half with the right half empty, and
+  its labels crowded into gaps sized for 640. Scaling one fixed drawing to the
+  card instead makes it poster-sized. So the drawing is laid out again for the
+  card's width, at one scale: the text stays the size it was, and the boxes,
+  the gaps between them and the bars take the width there is.
+*/
+/** Screen pixels per drawing unit: the size the text was drawn at before. */
+export const DIAGRAM_SCALE = 1.2;
+const MIN_W = 640, MAX_W = 1100;
+const DiagramWidth = createContext(MIN_W);
+
+/** The width a diagram lays itself out to, in drawing units. */
+export function useDiagramWidth(): number {
+  return useContext(DiagramWidth);
+}
+
+/** The card's width in drawing units, clamped: narrower squeezes the labels, wider strays from the eye. */
+export function diagramWidthFor(px: number): number {
+  if (!(px > 0)) return MIN_W;
+  return Math.round(Math.min(MAX_W, Math.max(MIN_W, px / DIAGRAM_SCALE)));
+}
+
+/** A figure across the card, laid out for its width. */
 export function DiagramFrame({ title, children }: { title: string; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [w, setW] = useState(MIN_W);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const read = () => setW(diagramWidthFor(el.getBoundingClientRect().width));
+    read();
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   return (
-    <div className="max-w-3xl">
-      <div className="text-[9px] font-tactical tracking-wider text-gray-500 mb-1.5">{title}</div>
-      {children}
+    <div ref={ref} data-diagram-width={w}>
+      <div className="text-[9px] font-tactical tracking-wider text-gray-500 mb-2">{title}</div>
+      <div style={{ maxWidth: w * DIAGRAM_SCALE }}>
+        <DiagramWidth.Provider value={w}>{children}</DiagramWidth.Provider>
+      </div>
     </div>
   );
 }
@@ -68,11 +107,11 @@ export function scanSchedule(intervalS: number, scanS: number): { cycleS: number
  */
 export function ScanCycleTimeline({ intervalS, scanS }: { intervalS: number; scanS: number }) {
   const { cycleS, starts, perMinute } = scanSchedule(intervalS, scanS);
-  const W = 640, X0 = 20, X1 = 620, BAR_Y = 38, BAR_H = 14;
+  const W = useDiagramWidth(), X0 = 20, X1 = W - 20, BAR_Y = 46, BAR_H = 14;
   const x = (t: number) => X0 + (Math.min(t, TIMELINE_S) / TIMELINE_S) * (X1 - X0);
   const scanBound = intervalS <= scanS;
   const wait = cycleS - scanS;
-  const H = 96;
+  const H = 106;
 
   const verdict = scanBound
     ? `shorter than a scan: the scan sets the pace, not the interval`
@@ -84,10 +123,10 @@ export function ScanCycleTimeline({ intervalS, scanS }: { intervalS: number; sca
 
   return (
     <Figure testId="scan-cycle-timeline" label={label} width={W} height={H}>
-      <text x={X0} y={12} fontSize={10.5} className={SANS} fill={INK.strong} fontWeight={600} data-part="per-minute">
+      <text x={X0} y={13} fontSize={10.5} className={SANS} fill={INK.strong} fontWeight={600} data-part="per-minute">
         {starts.length} scans in {TIMELINE_S} s · about {perMinute} a minute
       </text>
-      <text x={X1} y={12} fontSize={9.5} textAnchor="end" className={SANS} fill={scanBound ? INK.path : INK.muted} fontWeight={scanBound ? 600 : 400} data-part="verdict">
+      <text x={X1} y={13} fontSize={9.5} textAnchor="end" className={SANS} fill={scanBound ? INK.path : INK.muted} fontWeight={scanBound ? 600 : 400} data-part="verdict">
         {secs(intervalS)} s: {verdict}
       </text>
       <line x1={X0} x2={X1} y1={BAR_Y + BAR_H / 2} y2={BAR_Y + BAR_H / 2} stroke={INK.boxEdge} strokeDasharray="2 3" />
@@ -103,7 +142,7 @@ export function ScanCycleTimeline({ intervalS, scanS }: { intervalS: number; sca
           )}
         </g>
       ))}
-      <text x={X0 - 3} y={BAR_Y - 9} fontSize={9} className={SANS} fill={INK.path}>▼ each tick: a scan request, probe requests on every channel</text>
+      <text x={X0 - 3} y={BAR_Y - 12} fontSize={9} className={SANS} fill={INK.path}>▼ each tick: a scan request, probe requests on every channel</text>
       {Array.from({ length: TIMELINE_S / 5 + 1 }, (_, i) => i * 5).map(t => (
         <g key={t}>
           <line x1={x(t)} x2={x(t)} y1={BAR_Y + BAR_H + 6} y2={BAR_Y + BAR_H + 10} stroke={INK.edge} />
@@ -133,8 +172,15 @@ export function SurveyDataPath({ adapter, comPort, baudRate, intervalS, simulate
   scenarioAps: number;
 }) {
   const id = useSvgId();
-  const W = 640, H = 150;
-  const LX = 10, LW = 196, MX = 248, MW = 164, RX = 454, RW = 176;
+  const W = useDiagramWidth(), H = 150;
+  // Boxes take a share of the width; the gap into the engine is the wider of
+  // the two, since it carries the "readings" and "position" labels.
+  const inner = W - 20;
+  const LW = Math.round(Math.min(240, inner * 0.27)), MW = Math.round(Math.min(220, inner * 0.25)), RW = LW;
+  const gaps = inner - LW - MW - RW;
+  const LX = 10, MX = LX + LW + Math.round(gaps * 0.58), RX = W - 10 - RW;
+  const JOG = 14;
+  const nameChars = Math.floor((LW - 20) / 6.2);
   const A = { y: 8, h: 58 }, B = { y: 84, h: 58 };
   const M = { y: 32, h: 86 };
   const adapterName = adapter || 'none selected';
@@ -163,7 +209,7 @@ export function SurveyDataPath({ adapter, comPort, baudRate, intervalS, simulate
           {srcTitle(LX, A.y, 'SIMULATED SCENARIO', true)}
           {line(LX, A.y + 34, `${scenarioAps} access points along a route`, INK.body)}
           {line(LX, A.y + 50, 'drives the signal and the position', INK.body)}
-          {line(LX, A.y + 74, `not used: ${fit(adapterName, 22)}`, INK.faint)}
+          {line(LX, A.y + 74, `not used: ${fit(adapterName, nameChars - 8)}`, INK.faint)}
           {line(LX, A.y + 90, `not used: GPS on ${comPort}`, INK.faint)}
           {line(LX, A.y + 120, 'not field evidence', INK.path)}
         </Node>
@@ -171,7 +217,7 @@ export function SurveyDataPath({ adapter, comPort, baudRate, intervalS, simulate
         <>
           <Node x={LX} y={A.y} w={LW} h={A.h} on node="adapter">
             {srcTitle(LX, A.y, 'WI-FI ADAPTER', true)}
-            {line(LX, A.y + 33, fit(adapterName, 30), adapter ? INK.body : INK.path, true)}
+            {line(LX, A.y + 33, fit(adapterName, nameChars), adapter ? INK.body : INK.path, true)}
             {line(LX, A.y + 49, `asked to scan every ${secs(intervalS)} s`, INK.muted)}
           </Node>
           <Node x={LX} y={B.y} w={LW} h={B.h} on node="gps">
@@ -185,8 +231,9 @@ export function SurveyDataPath({ adapter, comPort, baudRate, intervalS, simulate
         <Edge id={id} edge="scenario>engine" on d={`M${LX + LW} ${M.y + M.h / 2} H${MX - 2}`} label="both" lx={(LX + LW + MX) / 2} ly={M.y + M.h / 2 - 5} anchor="middle" />
       ) : (
         <>
-          <Edge id={id} edge="adapter>engine" on={live} d={`M${LX + LW} ${A.y + A.h / 2} H${LX + LW + 18} V${M.y + 22} H${MX - 2}`} label="readings" lx={LX + LW + 24} ly={A.y + A.h / 2 - 4} />
-          <Edge id={id} edge="gps>engine" on={live} d={`M${LX + LW} ${B.y + B.h / 2} H${LX + LW + 18} V${M.y + M.h - 22} H${MX - 2}`} label="position" lx={LX + LW + 24} ly={B.y + B.h / 2 + 13} />
+          {/* Each label sits on the run into the engine, clear of the box it points at. */}
+          <Edge id={id} edge="adapter>engine" on={live} d={`M${LX + LW} ${A.y + A.h / 2} H${LX + LW + JOG} V${M.y + 22} H${MX - 2}`} label="readings" lx={LX + LW + JOG + 6} ly={M.y + 22 - 5} />
+          <Edge id={id} edge="gps>engine" on={live} d={`M${LX + LW} ${B.y + B.h / 2} H${LX + LW + JOG} V${M.y + M.h - 22} H${MX - 2}`} label="position" lx={LX + LW + JOG + 6} ly={M.y + M.h - 22 + 13} />
         </>
       )}
       <Node x={MX} y={M.y} w={MW} h={M.h} on={false} node="engine">
@@ -196,8 +243,8 @@ export function SurveyDataPath({ adapter, comPort, baudRate, intervalS, simulate
         {line(MX, M.y + 67, 'a fix failing the quality', INK.muted)}
         {line(MX, M.y + 80, 'check: no position', INK.muted)}
       </Node>
-      <Edge id={id} edge="engine>map" on={false} d={`M${MX + MW} ${M.y + 22} H${MX + MW + 16} V${A.y + A.h / 2} H${RX - 2}`} />
-      <Edge id={id} edge="engine>db" on={false} d={`M${MX + MW} ${M.y + M.h - 22} H${MX + MW + 16} V${B.y + B.h / 2} H${RX - 2}`} />
+      <Edge id={id} edge="engine>map" on={false} d={`M${MX + MW} ${M.y + 22} H${(MX + MW + RX) / 2} V${A.y + A.h / 2} H${RX - 2}`} />
+      <Edge id={id} edge="engine>db" on={false} d={`M${MX + MW} ${M.y + M.h - 22} H${(MX + MW + RX) / 2} V${B.y + B.h / 2} H${RX - 2}`} />
       <Node x={RX} y={A.y} w={RW} h={A.h} on={false} node="map">
         {srcTitle(RX, A.y, 'LIVE MAP', true)}
         {line(RX, A.y + 33, 'marks, the route, positions', INK.body)}
@@ -220,12 +267,12 @@ export function SurveyDataPath({ adapter, comPort, baudRate, intervalS, simulate
  * the total is the SCORE the card prints; without one, the bar is the rule.
  */
 export function BenchmarkScoreBar({ result }: { result: BenchmarkResult | null }) {
-  const W = 640, X0 = 20, X1 = 620, BAR_Y = 6, BAR_H = 20;
+  const W = useDiagramWidth(), X0 = 20, X1 = W - 20, BAR_Y = 6, BAR_H = 20;
   const unit = (X1 - X0) / 100;
   const earned = result ? benchmarkScoreParts(result) : null;
   const score = result ? benchmarkScore(result) : null;
   const COL = (X1 - X0) / BENCHMARK_SCORE_PARTS.length;
-  const LEG_Y = BAR_Y + BAR_H + 18;
+  const LEG_Y = BAR_Y + BAR_H + 22;
   const H = LEG_Y + (result ? 46 : 32);
 
   let at = X0;
@@ -298,7 +345,9 @@ export function MapSourceChain({ mapStyle, archive, zoom }: {
   zoom?: { min: number; max: number } | null;
 }) {
   const id = useSvgId();
-  const W = 640, H = 92, BW = 164, BH = 64, Y = 8, GAP = (W - 20 - 3 * BW) / 2;
+  // The boxes take about a quarter of the width each; the gaps keep their labels clear of both boxes.
+  const W = useDiagramWidth(), H = 96, BW = Math.round(Math.min(260, Math.max(154, (W - 20) * 0.24))), BH = 64, Y = 8, GAP = (W - 20 - 3 * BW) / 2;
+  const hostChars = Math.floor((BW - 16) / 6);
   const xs = [10, 10 + BW + GAP, 10 + 2 * (BW + GAP)];
   const host = styleHost(MAP_STYLES[mapStyle]) ?? 'the online style';
   const styleName = mapStyle === 'SATELLITE' ? 'ORBITAL IMAGERY' : 'DARK MATTER';
@@ -326,7 +375,7 @@ export function MapSourceChain({ mapStyle, archive, zoom }: {
       <Arrows id={id} />
       <Node x={xs[0]} y={Y} w={BW} h={BH} on={false} node="online">
         {title(xs[0], 'ONLINE MAP', false)}
-        {line(xs[0], 33, fit(host, 28), INK.body, true)}
+        {line(xs[0], 33, fit(host, hostChars), INK.body, true)}
         {line(xs[0], 49, 'while the network answers', INK.muted)}
       </Node>
       <Edge id={id} edge="online>archive" on={archiveOn || gridOn} d={`M${xs[0] + BW} ${Y + BH / 2} H${xs[1] - 2}`} label="unreachable" lx={(xs[0] + BW + xs[1]) / 2} ly={Y + BH / 2 - 5} anchor="middle" />

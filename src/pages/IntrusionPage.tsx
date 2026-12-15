@@ -18,7 +18,7 @@ import { sweepReport, nodeReport, sameSweepArchive } from '../lib/report/sweepAr
 import { getSessions, createSession, type ScanSession } from '../lib/intrusionDB';
 import { PassiveSigintView } from '../components/intrusion/PassiveSigintView';
 import { AuditHeader, type ViewMode, type ArchiveState } from '../components/intrusion/AuditHeader';
-import { ReconSummary, HostFilters, FILTERS, filterOf, type FilterType, type SortType } from '../components/intrusion/HostListControls';
+import { HostFilters, FILTERS, filterOf, type FilterType, type SortType } from '../components/intrusion/HostListControls';
 import { SEVERITY_ORDER } from '../lib/riskEngine';
 import { SegmentationPanel, SegmentationStartButton } from '../components/intrusion/SegmentationPanel';
 import { HostList } from '../components/intrusion/HostList';
@@ -503,10 +503,6 @@ export function IntrusionPage() {
     sweep did not have to agree, and for an SSH-only host they did not: the rule
     set has no rule for port 22.
   */
-  const totalHosts = subnetHosts.length;
-  const vulnerableHosts = subnetHosts.filter(h => hostFindings(h).length > 0).length;
-  const criticalHosts = subnetHosts.filter(h => hostSeverity(h) === 'CRITICAL').length;
-  const totalPorts = subnetHosts.reduce((sum, h) => sum + h.open_ports.length, 0);
 
   return (
     <div className="h-full flex flex-col pt-2 pb-6 px-4 overflow-hidden select-none relative">
@@ -548,10 +544,6 @@ export function IntrusionPage() {
         </div>
       ) : (
         <>
-          <ReconSummary totalHosts={totalHosts} vulnerableHosts={vulnerableHosts} criticalHosts={criticalHosts} totalPorts={totalPorts}>
-            {insp.vlan.state === 'IDLE' && <SegmentationStartButton onStart={insp.startVlanDetect} />}
-          </ReconSummary>
-
           {!isActive && (
             // Not one the sweep found anyway: the diff is the ARP table's, and a
             // host can answer a probe while missing from it.
@@ -579,7 +571,9 @@ export function IntrusionPage() {
             searchQuery={searchQuery}
             onSearchQuery={setSearchQuery}
             shownCount={hostList.length}
-          />
+          >
+            {insp.vlan.state === 'IDLE' && <SegmentationStartButton onStart={insp.startVlanDetect} />}
+          </HostFilters>
 
           <HostList
             hostList={hostList}

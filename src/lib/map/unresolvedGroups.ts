@@ -19,6 +19,7 @@ import { coordinatePair } from '../numbers';
 import { isHighRiskSeverity, type ApMark } from '../apMarks';
 import { SEVERITY_ORDER, type Severity } from '../riskEngine';
 import { isMovingWithRig } from '../position';
+import { spreadOffsets, spreadRadius } from './spread';
 
 export interface UnresolvedGroup {
   lat: number;
@@ -154,4 +155,119 @@ export function unresolvedGroupElement(g: UnresolvedGroup): HTMLDivElement {
   el.textContent = String(g.n);
   el.title = unresolvedGroupTitle(g);
   return el;
+}
+
+/** Circles closer than this on screen are drawn as one: their 28-64 px circles would overlap. */
+export const MERGE_PX = 48;
+
+/**
+ * Groups that would overlap on screen at the current zoom, drawn as one.
+ *
+ * The 30 m cells are fixed on the ground, the circles are fixed on the screen:
+ * zoomed out, a stop on two sides of a cell edge, or a slow crawl along a road,
+ * drew a heap of overlapping counted circles whose numbers could not be read.
+ * Merged here by screen distance and recomputed on every zoom, they come apart
+ * again as the map is zoomed in, where the cells are far enough apart to read.
+ * Largest first, so a busy stop absorbs its stragglers rather than the reverse;
+ * the merged one sits at the mean of every member, like a single group.
+ */
+export function mergeNearbyGroups(
+  groups: readonly UnresolvedGroup[],
+  toScreen: (g: UnresolvedGroup) => { x: number; y: number },
+  px = MERGE_PX,
+): UnresolvedGroup[] {
+  const order = [...groups].sort((a, b) => b.n - a.n);
+  const out: { at: { x: number; y: number }; g: UnresolvedGroup; latSum: number; lonSum: number }[] = [];
+  for (const g of order) {
+    const at = toScreen(g);
+    const near = out.find(o => Math.hypot(o.at.x - at.x, o.at.y - at.y) < px);
+    if (!near) {
+      out.push({ at, g: { ...g, aps: [...g.aps] }, latSum: g.lat * g.n, lonSum: g.lon * g.n });
+      continue;
+    }
+    const m = near.g;
+    m.n += g.n; m.risk += g.risk; m.moving += g.moving; m.aps.push(...g.aps);
+    if (SEVERITY_ORDER[g.worst] > SEVERITY_ORDER[m.worst]) m.worst = g.worst;
+    near.latSum += g.lat * g.n; near.lonSum += g.lon * g.n;
+  }
+  return out.map(o => ({ ...o.g, lat: o.latSum / o.g.n, lon: o.lonSum / o.g.n }));
+}
+
+/**
+ * One unlocated group, spread out: a dot per access point on rings around the
+ * spot it was heard from, each joined to the centre by a thin line.
+ *
+ * The offsets are pixels (see src/lib/map/spread.ts), so the ring keeps its size
+ * at every zoom and cannot be read as positions. The dots are dashed, like the
+ * grouped marker, because the position of each is still unknown. Only the dots
+ * take the pointer, so the map can still be dragged through the ring.
+ *
+ * Shared by the live map and the report's map; `onPick` is what a click on a
+ * dot does in each. The centre is `[data-part="count"]`, so a replay can
+ * recount it without rebuilding the ring.
+ */
+export function spreadGroupElement(g: UnresolvedGroup, onPick: (bssid: string) => void): HTMLDivElement {
+  const offsets = spreadOffsets(g.aps.length);
+  const half = Math.ceil(spreadRadius(g.aps.length)) + 10;
+  const size = half * 2;
+
+  const root = document.createElement('div');
+  root.dataset.testid = 'spread-group';
+  root.style.width = `${size}px`;
+  root.style.height = `${size}px`;
+  root.style.position = 'relative';
+  root.style.pointerEvents = 'none';
+
+  const svgNs = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNs, 'svg');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.style.position = 'absolute';
+  svg.style.inset = '0';
+  for (const o of offsets) {
+    const line = document.createElementNS(svgNs, 'line');
+    line.setAttribute('x1', String(half));
+    line.setAttribute('y1', String(half));
+    line.setAttribute('x2', String(half + o.x));
+    line.setAttribute('y2', String(half + o.y));
+    line.setAttribute('stroke', 'rgba(148,163,184,0.35)');
+    line.setAttribute('stroke-width', '1');
+    svg.appendChild(line);
+  }
+  root.appendChild(svg);
+
+  const centre = document.createElement('div');
+  centre.dataset.part = 'count';
+  centre.className = 'absolute rounded-full border border-dashed border-gray-400 text-[9px] font-tactical text-gray-300 flex items-center justify-center';
+  centre.style.width = '20px';
+  centre.style.height = '20px';
+  centre.style.left = `${half - 10}px`;
+  centre.style.top = `${half - 10}px`;
+  centre.style.background = 'rgba(2,6,23,0.75)';
+  centre.textContent = String(g.n);
+  root.appendChild(centre);
+
+  g.aps.forEach((ap, i) => {
+    const o = offsets[i];
+    const dot = document.createElement('div');
+    dot.dataset.bssid = ap.bssid;
+    // Coloured by its own worst finding, like a located mark; still a dashed
+    // circle, because its position is still unknown.
+    dot.className = 'absolute rounded-full border-2 border-dashed cursor-pointer transition-transform hover:scale-125 '
+      + (SPREAD_DOT_CLASSES[ap.severity] ?? SPREAD_DOT_CLASSES.INFO);
+    dot.style.width = '14px';
+    dot.style.height = '14px';
+    dot.style.left = `${half + o.x - 7}px`;
+    dot.style.top = `${half + o.y - 7}px`;
+    dot.style.pointerEvents = 'auto';
+    dot.title = `${ap.ssid || '(hidden network)'}  ${ap.bssid}${ap.severity !== 'INFO' ? `  -  ${ap.severity}` : ''}\n`
+      + 'Position not determined: it was heard from this spot, and the ring only '
+      + 'arranges it so it can be clicked. Click for details.';
+    dot.addEventListener('click', (e) => {
+      e.stopPropagation();
+      onPick(ap.bssid);
+    });
+    root.appendChild(dot);
+  });
+  return root;
 }

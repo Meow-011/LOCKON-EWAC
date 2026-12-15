@@ -234,7 +234,7 @@ export const UNRESOLVED_CAVEAT =
   + 'The coordinate is where the sightings were taken, not where the radio is; only the radius is a claim.';
 
 export const MOVING_CAVEAT =
-  'MOVES WITH THE RIG: heard strongly from places too far apart for a fixed transmitter, so it travelled with the receiver '
+  'MOBILE DEVICE (moved with the survey vehicle): heard strongly from places too far apart for a fixed transmitter, so it travelled with the receiver '
   + '(a phone hotspot or an in-vehicle device). It has no position; its security findings stand.';
 
 export function positionCaveats(ap: any): string[] {
