@@ -1252,6 +1252,57 @@ describe('a machine on two networks', () => {
     expect((await startDialog()).subnets).toEqual(['10.0.0.0/24', '10.2.0.0/24']);
   });
 
+  /*
+    The joined network used to be added again on every re-read of the list, and
+    the configurator re-reads it on every open.
+  */
+  test('a joined network the operator unticked stays unticked when the list is read again', async () => {
+    useIntrusionStore.setState({ sweepTargets: [WIFI, LAB] });
+    useEngineStore.setState({ join: { status: 'done', ssid: 'Lab', stage: null, error: null,
+      result: { ok: true, ssid: 'Lab', ip: '10.2.0.20' } as any } });
+    renderPage();
+    await userEvent.click(screen.getByRole('button', { name: /^START SWEEP$/i }));
+    const lab = await screen.findByRole('checkbox', { name: 'Sweep 10.2.0.0/24' }) as HTMLInputElement;
+    expect(lab.checked).toBe(true);
+    await userEvent.click(lab);
+    act(() => emit('sweep_targets', { targets: [WIFI, LAB] }));
+    expect((screen.getByRole('checkbox', { name: 'Sweep 10.2.0.0/24' }) as HTMLInputElement).checked).toBe(false);
+    await userEvent.click(within(screen.getByRole('dialog', { name: 'Sweep configurator' }))
+      .getByRole('button', { name: 'START SWEEP' }));
+    await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
+    expect(sent.find(s => s.cmd === 'start_intrusion')!.args.subnets).toEqual(['10.0.0.0/24']);
+  });
+
+  test('RE-SCAN of another site\'s sweep does not take the joined network along', async () => {
+    useIntrusionStore.setState({ sweepTargets: [WIFI, LAB] });
+    useEngineStore.setState({ join: { status: 'done', ssid: 'Lab', stage: null, error: null,
+      result: { ok: true, ssid: 'Lab', ip: '10.2.0.20' } as any } });
+    renderPage([{ id: 'S-A', subnet: '10.0.0.0/24 [Office]', scan_mode: 'QUICK', host_count: 3,
+      started_at: '2026-12-14 08:00:00', completed_at: '2026-12-14 08:05:00',
+      subnets: JSON.stringify([{ cidr: '10.0.0.0/24', ssid: 'Office' }]) }]);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /RE-SCAN/i }));
+    const dialog = await screen.findByRole('dialog', { name: 'Sweep configurator' });
+    act(() => emit('sweep_targets', { targets: [WIFI, LAB] }));
+    await userEvent.click(within(dialog).getByRole('button', { name: 'START SWEEP' }));
+    await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
+    expect(sent.find(s => s.cmd === 'start_intrusion')!.args.subnets).toEqual(['10.0.0.0/24']);
+  });
+
+  test('a join made after the operator chose is added to their choice', async () => {
+    useIntrusionStore.setState({ sweepTargets: [WIFI, WIRED] });
+    renderPage();
+    await userEvent.click(screen.getByRole('button', { name: /^START SWEEP$/i }));
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Sweep 10.1.0.0/24' }));
+    act(() => {
+      useEngineStore.setState({ join: { status: 'done', ssid: 'Lab', stage: null, error: null,
+        result: { ok: true, ssid: 'Lab', ip: '10.2.0.20' } as any } });
+      emit('sweep_targets', { targets: [WIFI, WIRED, LAB] });
+    });
+    expect((await screen.findByRole('checkbox', { name: 'Sweep 10.2.0.0/24' }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole('checkbox', { name: 'Sweep 10.1.0.0/24' }) as HTMLInputElement).checked).toBe(false);
+  });
+
   test('each subnet carries its own SSID, on its chip and in the session record', async () => {
     useIntrusionStore.setState({ sweepTargets: [WIFI, LAB] });
     useEngineStore.setState({ join: { status: 'done', ssid: 'Lab', stage: null, error: null,
@@ -1266,6 +1317,25 @@ describe('a machine on two networks', () => {
     act(() => useIntrusionStore.setState({ subnets: ['10.0.0.0/24', '10.2.0.0/24'] }));
     expect(screen.getByRole('button', { name: /Lab ·\s*10\.2\.0\.0\/24/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: /Office ·\s*10\.0\.0\.0\/24/ })).toBeTruthy();
+  });
+
+  test('an SSID learned once the sweep is under way is written to the session row too', async () => {
+    // Only the page's copy was filled: History and COMPARE showed the subnet unnamed.
+    useIntrusionStore.setState({ sweepTargets: [WIFI, LAB] });
+    useEngineStore.setState({
+      netContext: { ...NET, wireless_adapters: [radio('Wi-Fi', 'Office', '10.0.0.7', true)] } as any,
+      join: { status: 'done', ssid: 'Lab', stage: null, error: null, result: { ok: true, ssid: 'Lab', ip: '10.2.0.20' } as any },
+    });
+    renderPage();
+    await startDialog();
+    expect(useIntrusionStore.getState().subnetSsids['10.2.0.0/24'] ?? null).toBeNull();
+    act(() => useIntrusionStore.setState({ subnets: ['10.0.0.0/24', '10.2.0.0/24'] }));
+    act(() => useEngineStore.setState({ netContext: NET as any }));
+    await waitFor(() => expect(sqlCalls.some(c => c.sql.includes('SET subnets'))).toBe(true));
+    const update = sqlCalls.filter(c => c.sql.includes('SET subnets')).at(-1)!;
+    expect(JSON.parse(update.args[0] as string)).toEqual([
+      { cidr: '10.0.0.0/24', ssid: 'Office' }, { cidr: '10.2.0.0/24', ssid: 'Lab' }]);
+    expect(sqlCalls.some(c => c.sql.includes('SET subnet =') && c.args[0] === '10.0.0.0/24 [Office]')).toBe(true);
   });
 
   test('the SSID shown is cleared when the engine says this machine is on none', async () => {
@@ -1312,5 +1382,46 @@ describe('a machine on two networks', () => {
     expect(sent.find(s => s.cmd === 'start_passive')!.args.address).toBe('10.2.0.20');
     act(() => emit('passive_started', { interface: 'Wi-Fi 2', address: '10.2.0.20', duration: null }));
     expect(await screen.findByText(/IFACE: Wi-Fi 2/)).toBeTruthy();
+  });
+
+  /*
+    The join is made on the radio without the default route, and the first
+    subnet, picked for the operator, is the default route's: the capture
+    listened on the auditor's own network.
+  */
+  test('after CONNECT & AUDIT, passive capture listens on the joined network unless a chip is clicked', async () => {
+    useIntrusionStore.setState({ subnets: ['10.0.0.0/24', '10.2.0.0/24'], sweepTargets: [WIFI, LAB] });
+    useEngineStore.setState({ join: { status: 'done', ssid: 'Lab', stage: null, error: null,
+      result: { ok: true, ssid: 'Lab', ip: '10.2.0.20' } as any } });
+    renderPage();
+    await userEvent.click(screen.getByRole('button', { name: 'PASSIVE SIGINT' }));
+    await userEvent.click(await screen.findByRole('button', { name: /INITIATE SIGINT/i }));
+    await waitFor(() => expect(sent.find(s => s.cmd === 'start_passive')).toBeTruthy());
+    expect(sent.find(s => s.cmd === 'start_passive')!.args.address).toBe('10.2.0.20');
+  });
+
+  test('a joined network this machine has since left is not where passive capture listens', async () => {
+    useIntrusionStore.setState({ subnets: ['10.0.0.0/24'], sweepTargets: [WIFI] });
+    useEngineStore.setState({
+      netContext: { ...NET, wireless_adapters: [radio('Wi-Fi', 'Office', '10.0.0.7', true)] } as any,
+      join: { status: 'done', ssid: 'Lab', stage: null, error: null, result: { ok: true, ssid: 'Lab', ip: '10.2.0.20' } as any },
+    });
+    renderPage();
+    await userEvent.click(screen.getByRole('button', { name: 'PASSIVE SIGINT' }));
+    await userEvent.click(await screen.findByRole('button', { name: /INITIATE SIGINT/i }));
+    await waitFor(() => expect(sent.find(s => s.cmd === 'start_passive')).toBeTruthy());
+    expect(sent.find(s => s.cmd === 'start_passive')!.args.address).toBe('10.0.0.7');
+  });
+
+  test('a subnet chip clicked after the join still chooses where passive capture listens', async () => {
+    useIntrusionStore.setState({ subnets: ['10.0.0.0/24', '10.2.0.0/24'], sweepTargets: [WIFI, LAB] });
+    useEngineStore.setState({ join: { status: 'done', ssid: 'Lab', stage: null, error: null,
+      result: { ok: true, ssid: 'Lab', ip: '10.2.0.20' } as any } });
+    renderPage();
+    await userEvent.click(screen.getByRole('button', { name: /10\.0\.0\.0\/24/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'PASSIVE SIGINT' }));
+    await userEvent.click(await screen.findByRole('button', { name: /INITIATE SIGINT/i }));
+    await waitFor(() => expect(sent.find(s => s.cmd === 'start_passive')).toBeTruthy());
+    expect(sent.find(s => s.cmd === 'start_passive')!.args.address).toBe('10.0.0.7');
   });
 });

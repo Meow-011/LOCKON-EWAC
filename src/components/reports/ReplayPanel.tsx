@@ -12,7 +12,7 @@ import type { Map as MapLibreMap } from 'maplibre-gl';
 import { formatElapsed, loadReplay, replayFrame, UNTIMED_STEP_MS, type Replay } from '../../lib/report/replay';
 import type { ReplayFrame } from '../../lib/report/replay';
 import type { Report as IntelReport } from '../../stores/reportStore';
-import { canRecordVideo, recordReplay, RecordingCancelled } from '../../lib/report/replayVideo';
+import { canRecordVideo, recordReplay, RecordingCancelled, RecordingFailed } from '../../lib/report/replayVideo';
 import { downloadBlob } from '../../lib/report/archive';
 import { exportBaseName } from '../../lib/report/exports/apRows';
 
@@ -127,7 +127,9 @@ export function ReplayPanel({ report, onFrame, onClose, getMap }: {
       downloadBlob(blob, fileName);
       setVideoNote(`Saved ${fileName} (${(blob.size / 1_048_576).toFixed(1)} MB) to the download folder.`);
     } catch (err) {
-      setVideoNote(err instanceof RecordingCancelled ? 'Recording cancelled; nothing was saved.' : `Could not record the video: ${err}`);
+      setVideoNote(err instanceof RecordingCancelled ? 'Recording cancelled; nothing was saved.'
+        : err instanceof RecordingFailed ? err.message
+          : `Could not record the video: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       abortRef.current = null;
       setRecording(null);

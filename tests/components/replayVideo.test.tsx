@@ -13,7 +13,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { ReportMap } from '../../src/components/reports/ReportMap';
-import { captionLines, pickVideoType } from '../../src/lib/report/replayVideo';
+import { captionLines, drawMarkerElements, h264Codec, pickVideoType, resetVideoFailures } from '../../src/lib/report/replayVideo';
+import { spreadGroupElement } from '../../src/lib/map/unresolvedGroups';
 import { instances, resetMapStub } from './stubs/maplibre-gl';
 import { whenSql } from './stubs/plugin-sql';
 
@@ -39,23 +40,42 @@ function scriptMission() {
 
 /** Stand-ins for what jsdom lacks, and what they were asked to do. */
 let recorded: { started: number; stopped: number; mimeType: string | null };
+/** What the stand-in recorder does: work, fail mid-way, hand back nothing, or refuse to start. */
+let behaviour: 'ok' | 'error' | 'empty' | 'throw-on-start';
+let supported: (t: string) => boolean;
+let tracksStopped: number;
 let downloads: string[];
 const saved: Record<string, any> = {};
 
 function installMedia() {
   recorded = { started: 0, stopped: 0, mimeType: null };
   downloads = [];
+  behaviour = 'ok';
+  supported = t => t === 'video/webm;codecs=vp9';
+  tracksStopped = 0;
+  resetVideoFailures();
   class FakeRecorder {
-    static isTypeSupported(t: string) { return t === 'video/webm;codecs=vp9'; }
+    static isTypeSupported(t: string) { return supported(t); }
     state = 'inactive';
     ondataavailable: ((e: any) => void) | null = null;
     onstop: (() => void) | null = null;
-    constructor(_stream: any, opts: any) { recorded.mimeType = opts?.mimeType ?? null; }
-    start() { this.state = 'recording'; recorded.started++; }
-    stop() {
+    onerror: ((e: any) => void) | null = null;
+    private mime: string | null;
+    constructor(_stream: any, opts: any) { this.mime = opts?.mimeType ?? null; recorded.mimeType = this.mime; }
+    start() {
+      if (behaviour === 'throw-on-start') throw new Error('NotSupportedError');
+      this.state = 'recording';
+      recorded.started++;
+      // Like Chromium's encoder refusing a frame: `error`, then the recorder stops.
+      if (behaviour === 'error' && this.mime?.startsWith('video/mp4')) {
+        setTimeout(() => { this.onerror?.({ error: new Error('EncodingError') }); this.halt(false); }, 50);
+      }
+    }
+    stop() { recorded.stopped++; this.halt(behaviour !== 'empty'); }
+    private halt(withData: boolean) {
+      if (this.state === 'inactive') return;
       this.state = 'inactive';
-      recorded.stopped++;
-      this.ondataavailable?.({ data: new Blob(['frames'], { type: 'video/webm' }) });
+      if (withData) this.ondataavailable?.({ data: new Blob(['frames'], { type: 'video/webm' }) });
       this.onstop?.();
     }
   }
@@ -69,7 +89,7 @@ function installMedia() {
   saved.createObjectURL = URL.createObjectURL;
   saved.click = HTMLAnchorElement.prototype.click;
   (globalThis as any).MediaRecorder = FakeRecorder;
-  (HTMLCanvasElement.prototype as any).captureStream = () => ({ getTracks: () => [{ stop() {} }] });
+  (HTMLCanvasElement.prototype as any).captureStream = () => ({ getTracks: () => [{ stop() { tracksStopped++; } }] });
   (HTMLCanvasElement.prototype as any).getContext = () => ctx;
   URL.createObjectURL = vi.fn(() => 'blob:video');
   HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) { downloads.push(this.download); };
@@ -132,11 +152,106 @@ describe('saving the replay as a video', () => {
   });
 });
 
+describe('a recording that fails', () => {
+  test('an encoder error mid-recording saves nothing, says so, and the next try records WebM', async () => {
+    supported = t => t.startsWith('video/mp4') || t === 'video/webm;codecs=vp9';
+    behaviour = 'error';
+    await openReplay();
+    fireEvent.click(screen.getByRole('button', { name: '1×' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'SAVE VIDEO' }));
+    await waitFor(() => expect(screen.getByTestId('replay-video-note').textContent)
+      .toMatch(/The MP4 recording failed \(EncodingError\); nothing was saved\. Press SAVE VIDEO again to record it as WEBM\./));
+    expect(downloads).toEqual([]);
+    expect(recorded.mimeType).toMatch(/^video\/mp4;codecs=avc1\./);
+
+    fireEvent.click(screen.getByRole('button', { name: '60×' }));
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE VIDEO' }));
+    await waitFor(() => expect(downloads).toHaveLength(1), { timeout: 6000 });
+    expect(downloads[0]).toMatch(/_replay\.webm$/);
+    expect(recorded.mimeType).toBe('video/webm;codecs=vp9');
+  }, 10000);
+
+  test('a recording that comes out empty is not saved as though it worked', async () => {
+    behaviour = 'empty';
+    await openReplay();
+    fireEvent.click(screen.getByRole('button', { name: '60×' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'SAVE VIDEO' }));
+    await waitFor(() => expect(screen.getByTestId('replay-video-note').textContent)
+      .toMatch(/recording failed \(the recording came out empty\); nothing was saved/), { timeout: 6000 });
+    expect(downloads).toEqual([]);
+  }, 10000);
+
+  test('a recorder that will not start leaves nothing drawing on the map and no capture running', async () => {
+    behaviour = 'throw-on-start';
+    await openReplay();
+    const renders = () => ((instances[0] as any).handlers.get('render') ?? []).length;
+    const before = renders();
+    fireEvent.click(await screen.findByRole('button', { name: 'SAVE VIDEO' }));
+    await waitFor(() => expect(screen.getByTestId('replay-video-note').textContent).toMatch(/recording failed \(NotSupportedError\)/));
+    expect(renders()).toBe(before);
+    expect(tracksStopped).toBe(1);
+    expect(downloads).toEqual([]);
+  });
+});
+
+describe('what is drawn over the map', () => {
+  test('a SPREAD ring is drawn with its spokes, the dots heard so far and its count', () => {
+    const group = {
+      n: 3, worst: 'INFO',
+      aps: [
+        { bssid: 'AA:00:00:00:00:01', ssid: 'A', severity: 'HIGH' },
+        { bssid: 'AA:00:00:00:00:02', ssid: 'B', severity: 'INFO' },
+        { bssid: 'AA:00:00:00:00:03', ssid: 'C', severity: 'INFO' },
+      ],
+    } as any;
+    const ring = spreadGroupElement(group, () => {});
+    ring.classList.add('maplibregl-marker');
+    // One not heard yet in the replay: hidden, as paintGroups leaves it.
+    (ring.querySelectorAll<HTMLElement>('[data-bssid]')[2]).style.visibility = 'hidden';
+    const container = document.createElement('div');
+    container.appendChild(ring);
+    document.body.appendChild(container);
+    const rect = HTMLElement.prototype.getBoundingClientRect;
+    const svgRect = SVGElement.prototype.getBoundingClientRect;
+    const box = function (this: Element) {
+      const w = Number.parseFloat((this as HTMLElement).style?.width || '') || Number(this.getAttribute('width')) || 0;
+      return { left: 0, top: 0, width: w, height: w, right: w, bottom: w, x: 0, y: 0, toJSON() {} } as DOMRect;
+    };
+    HTMLElement.prototype.getBoundingClientRect = box;
+    SVGElement.prototype.getBoundingClientRect = box;
+    const calls: string[] = [];
+    const ctx = new Proxy({} as any, {
+      get: (_t, prop) => (...args: any[]) => { calls.push(String(prop)); if (prop === 'fillText') calls.push(`text:${args[0]}`); },
+      set: () => true,
+    });
+    try {
+      drawMarkerElements(ctx, container, { left: 0, top: 0 }, () => false);
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = rect;
+      SVGElement.prototype.getBoundingClientRect = svgRect;
+      container.remove();
+    }
+    expect(calls.filter(c => c === 'lineTo')).toHaveLength(3); // a spoke to every dot
+    expect(calls.filter(c => c === 'arc')).toHaveLength(3); // two heard dots and the centre
+    expect(calls).toContain('text:3');
+  });
+});
+
 describe('the video format and caption', () => {
   test('MP4 when it can be written, WebM otherwise, nothing when neither', () => {
     expect(pickVideoType(t => t.startsWith('video/mp4'))).toEqual({ mimeType: 'video/mp4;codecs=avc1.42E01F', ext: 'mp4' });
     expect(pickVideoType(t => t === 'video/webm')).toEqual({ mimeType: 'video/webm', ext: 'webm' });
     expect(pickVideoType(() => false)).toBeNull();
+  });
+
+  test('the H.264 level is chosen for the frame, so a fullscreen 1080p map is not over its ceiling', () => {
+    expect(h264Codec(1280, 720)).toBe('avc1.42E01F');
+    expect(h264Codec(1366, 768)).toBe('avc1.42E020');
+    expect(h264Codec(1920, 1080)).toBe('avc1.42E028');
+    expect(h264Codec(2560, 1440)).toBe('avc1.42E032');
+    expect(h264Codec(3840, 2160)).toBe('avc1.42E033');
+    expect(pickVideoType(t => t.startsWith('video/mp4'), { width: 1920, height: 1080 }))
+      .toEqual({ mimeType: 'video/mp4;codecs=avc1.42E028', ext: 'mp4' });
   });
 
   test('the caption names the survey, the moment and what had been heard', () => {
