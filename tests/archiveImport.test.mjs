@@ -217,6 +217,14 @@ test('frozen coverage figures written as text become numbers, so the PDF can for
   assert.doesNotThrow(() => formatCoverage(c));
 });
 
+test('a coverage row stored with text figures before imports were checked still formats', () => {
+  // Already in the database, so the import check never saw it.
+  const lines = formatCoverage({ ...COVERAGE, bbox_min_lat: '13.7', bbox_min_lon: '100.5', bbox_max_lat: '13.8',
+    bbox_max_lon: '100.6', avg_hdop: '0.9', worst_hdop: 'bad' });
+  assert.ok(lines.some(l => l.startsWith('Area surveyed: 13.70000, 100.50000')));
+  assert.ok(lines.some(l => l === 'Positional quality: average HDOP 0.90'));
+});
+
 test('lists and objects of the wrong kind are dropped', () => {
   const { report } = imported(lan({
     hosts: 'none', sweepScopes: {}, serviceObservations: [null, { target: 'x', findings: [] }],

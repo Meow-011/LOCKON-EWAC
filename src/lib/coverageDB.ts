@@ -23,6 +23,7 @@
  *    recorded nothing was reported as 64 minutes with no gaps.
  */
 import { getDb } from './database';
+import { finiteNumber } from './numbers';
 import { parseDbTime, formatLocal, zoneLabel } from './time';
 import { bridgeBetween, spikeFlags, GAP_THRESHOLD_SECONDS, JUMP_KMH } from './track';
 
@@ -531,9 +532,29 @@ export function describeSpan(sp: UnrecordedSpan): string {
   }
 }
 
+/** The numeric figures `formatCoverage` does arithmetic or `.toFixed` on. */
+const COVERAGE_FIGURES = [
+  'duration_seconds', 'distance_metres', 'point_count', 'bbox_min_lat', 'bbox_min_lon',
+  'bbox_max_lat', 'bbox_max_lon', 'avg_hdop', 'worst_hdop', 'avg_satellites', 'gap_count',
+  'max_gap_seconds', 'recorded_seconds', 'unrecorded_seconds',
+] as const;
+
 /** Human-readable coverage lines for the report. Honest about what is missing. */
-export function formatCoverage(c: CoverageRow | null, sixGhzNote?: string | null): string[] {
-  if (!c) return ['No coverage data was recorded for this operation.'];
+export function formatCoverage(row: CoverageRow | null, sixGhzNote?: string | null): string[] {
+  if (!row) return ['No coverage data was recorded for this operation.'];
+  /*
+    The figures as numbers, whatever the row holds.
+
+    A frozen coverage row travels inside an archive, and an archive imported
+    before imports were checked could carry "13.7" or "bad" where a number
+    belongs. `.toFixed` on a string threw, and the merged PDF export that
+    included it failed. Text that reads as a number is taken as one; anything
+    else is treated as not recorded.
+  */
+  const c: CoverageRow = { ...row };
+  for (const key of COVERAGE_FIGURES) {
+    if ((row as any)[key] != null) (c as any)[key] = finiteNumber((row as any)[key]);
+  }
 
   const lines: string[] = [];
   if (c.distance_metres != null) {
