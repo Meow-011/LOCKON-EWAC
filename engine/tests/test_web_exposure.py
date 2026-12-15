@@ -253,6 +253,24 @@ def test_a_root_that_redirects_to_a_plain_http_login_is_followed_once():
     assert len(f) == 1 and f[0]["path"] == "/login.cgi"
 
 
+def test_a_redirect_to_another_address_or_port_is_not_named_as_this_login():
+    """
+    The redirect was followed when its Location began with "http://10.0.0.5",
+    which 10.0.0.50 does too, and the port was never compared. The path was then
+    asked of *this* service and reported as its login page.
+    """
+    for location in ("http://10.0.0.50/login.cgi", "http://10.0.0.5:8080/login.cgi",
+                     "//10.0.0.50/login.cgi"):
+        r = _check_with({"/": _redirect(location), "/login.cgi": LOGIN_PAGE})
+        assert "web_cleartext_login" not in _codes(r), (location, r["findings"])
+    # The same address and port, spelled out, is still this service.
+    for location in ("http://10.0.0.5/login.cgi", "http://10.0.0.5:80/login.cgi",
+                     "HTTP://10.0.0.5/login.cgi"):
+        r = _check_with({"/": _redirect(location), "/login.cgi": LOGIN_PAGE})
+        f = [x for x in r["findings"] if x["code"] == "web_cleartext_login"]
+        assert len(f) == 1 and f[0]["path"] == "/login.cgi", (location, r["findings"])
+
+
 def test_a_redirect_to_https_is_neither_finding():
     r = _check_with({"/": _redirect("https://10.0.0.5/")}, https_available=True)
     assert _codes(r) == []

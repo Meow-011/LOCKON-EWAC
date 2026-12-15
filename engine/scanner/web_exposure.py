@@ -29,6 +29,7 @@ import re
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -479,12 +480,22 @@ def _cleartext_checks(base, ip, port, context, https_available):
     redirects_to_https = False
     if 300 <= status < 400 and location:
         loc = location.strip()
-        if loc.lower().startswith("https://"):
+        parts = urllib.parse.urlsplit(loc)
+        scheme = parts.scheme.lower()
+        # Same host means the same address *and* port. A prefix test on
+        # "http://192.168.1.1" also matched 192.168.1.10, and ignored the port,
+        # so the login page of another device or service was named as this one's.
+        try:
+            same_host = not parts.netloc or (
+                parts.hostname == str(ip).lower() and (parts.port or 80) == int(port))
+        except ValueError:
+            same_host = False         # a port that is not a number
+        if scheme == "https":
             redirects_to_https = True
-        elif loc.startswith("/") or loc.lower().startswith(f"http://{ip}"):
+        elif scheme in ("", "http") and (parts.netloc or loc.startswith("/")) and same_host:
             # One hop, on the same plain-HTTP host: a root that redirects to
             # /login is still a login page served in cleartext.
-            target = loc if loc.startswith("/") else "/" + loc.split("/", 3)[3] if loc.count("/") >= 3 else "/"
+            target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
             try:
                 s2, _, b2 = _fetch_page(base + target, context)
                 if s2 == 200:
