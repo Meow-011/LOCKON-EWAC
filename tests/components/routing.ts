@@ -13,6 +13,7 @@
  */
 import { afterEach, beforeEach } from 'vitest';
 import { registerIntrusionEvents } from '../../src/lib/engineEvents/intrusion';
+import { registerPassiveEvents } from '../../src/lib/engineEvents/passive';
 import { routerContext } from '../../src/lib/engineEvents/context';
 
 /** What the router asked to show, per test. */
@@ -20,12 +21,18 @@ export const routedToasts: { message: string; type?: string }[] = [];
 
 export function attachLanAuditRouting() {
   let detach: (() => void) | null = null;
+  let detachPassive: (() => void) | null = null;
   beforeEach(() => {
     routedToasts.length = 0;
     detach = registerIntrusionEvents(routerContext({
       showToast: (message, type) => { routedToasts.push({ message, type }); },
       setConnError: () => {},
     }));
+    // The passive capture's hosts and state, which its view only reads.
+    detachPassive = registerPassiveEvents();
   });
-  afterEach(() => { detach?.(); detach = null; });
+  afterEach(() => {
+    detach?.(); detach = null;
+    detachPassive?.(); detachPassive = null;
+  });
 }

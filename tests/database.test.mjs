@@ -163,11 +163,11 @@ test('every migration in the repository applies to a fresh database', async () =
   // already shipped is fatal at startup. This at least proves they all still
   // apply, and that a new one has not been written against a schema that does
   // not exist.
-  // 28 since `028_session_subnets.sql` (27 since `027_mission_sleep_events.sql`, 26 since `026_route_fix_quality.sql`, 25 since `025_owe_transition_pair.sql`, 24 since `024_recording_record.sql`). This number is deliberately
+  // 30 since `030_findings_per_scope.sql` (29 since `029_per_mission_wps.sql`, 28 since `028_session_subnets.sql`, 27 since `027_mission_sleep_events.sql`, 26 since `026_route_fix_quality.sql`, 25 since `025_owe_transition_pair.sql`, 24 since `024_recording_record.sql`). This number is deliberately
   // hard-coded: sqlx checksums each migration over its whole file text, so a *new*
   // file is safe and an edit to a shipped one is fatal at startup — bumping this is
   // the moment to confirm which of the two happened.
-  assert.equal(migrationFiles().length, 28);
+  assert.equal(migrationFiles().length, 30);
   const tables = await raw().select(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
   );
@@ -866,6 +866,91 @@ test('the OWE transition pairing is stored with the open half, and the replay an
   assert.equal(shared.owe_transition_bssid, pair.owe_transition_bssid);
 });
 
+test('a replayed mission shows the WPS that mission measured, not a later one (migration 029)', async () => {
+  // WPS was read from the shared row, which holds the latest reading from any
+  // mission: A's unlocked WPS 1.0 (HIGH) was gone once B read WPS off, and C,
+  // which never measured WPS, gained B's reading as its own.
+  const a = await createMission('A');
+  await logAccessPoint(a, ap({ wps_measured: true, wps_enabled: true, wps_locked: false, wps_version: '1.0' }), 13.7, 100.5);
+  await completeMission(a);
+  const c = await createMission('C');
+  await logAccessPoint(c, ap({ bssid: 'AA:BB:CC:DD:EE:02' }), 13.7, 100.5);
+  await completeMission(c);
+  const b = await createMission('B');
+  await logAccessPoint(b, ap({ wps_measured: true, wps_enabled: false, wps_locked: false }), 13.7, 100.5);
+  await logAccessPoint(b, ap({ bssid: 'AA:BB:CC:DD:EE:02', wps_measured: true, wps_enabled: true, wps_locked: false, wps_version: '1.0' }), 13.7, 100.5);
+
+  const [replayA] = (await getMissionData(a)).aps;
+  assert.equal(Number(replayA.wps_enabled), 1, "A's finding is A's to keep");
+  assert.equal(replayA.wps_version, '1.0');
+  assert.ok(replayA.wps_scanned_at);
+  assert.equal(isHighRiskAp(replayA), true);
+
+  const [replayC] = (await getMissionData(c)).aps;
+  assert.equal(replayC.wps_scanned_at, null, 'C never measured WPS');
+  assert.equal(Number(replayC.wps_enabled), 0);
+  assert.equal(isHighRiskAp(replayC), false);
+
+  const byBssid = Object.fromEntries((await getMissionData(b)).aps.map(r => [r.bssid, r]));
+  assert.equal(Number(byBssid['AA:BB:CC:DD:EE:01'].wps_enabled), 0);
+  assert.ok(byBssid['AA:BB:CC:DD:EE:01'].wps_scanned_at, 'B measured it: off is a reading');
+  assert.equal(Number(byBssid['AA:BB:CC:DD:EE:02'].wps_enabled), 1);
+
+  const byId = Object.fromEntries((await getMissions()).map(m => [m.id, m.high_risk_aps]));
+  assert.equal(byId[a], 1, 'the archive list keeps A high risk');
+  assert.equal(byId[c], 0, 'and does not make C high risk for what B found');
+  assert.equal(byId[b], 1);
+});
+
+test('a sighting without a WPS reading leaves the mission’s measurement as it was', async () => {
+  const m = await createMission('M');
+  await logAccessPoint(m, ap({ wps_measured: true, wps_enabled: true, wps_locked: true, wps_version: '2.0' }), 13.7, 100.5);
+  await logAccessPoint(m, ap({ wps_enabled: false }), 13.7, 100.5);
+  const [row] = await raw().select('SELECT wps_enabled, wps_locked, wps_version, wps_scanned_at FROM mission_access_points');
+  assert.equal(row.wps_enabled, 1);
+  assert.equal(row.wps_locked, 1);
+  assert.equal(row.wps_version, '2.0');
+  assert.ok(row.wps_scanned_at);
+});
+
+test('migration 029 gives an older mission the shared WPS reading only if it was taken during that mission', async () => {
+  /*
+    A database as it stood at 028: the shared row's reading was taken during
+    mission B, so it is B's. A, earlier, gets "not measured" rather than B's
+    reading; the pre-013 positive with no time stays with every mission, as it
+    replayed until now.
+  */
+  const { DatabaseSync } = await import('node:sqlite');
+  const { readFileSync } = await import('node:fs');
+  const dir = new URL('../src-tauri/migrations/', import.meta.url);
+  const files = migrationFiles();
+  const old = new DatabaseSync(':memory:');
+  for (const f of files.filter(f => f < '029')) old.exec(readFileSync(new URL(f, dir), 'utf8'));
+  old.exec(`
+    INSERT INTO missions (id, name, status, start_time, end_time) VALUES
+      ('A', 'A', 'COMPLETED', '2026-11-01 09:00:00', '2026-11-01 10:00:00'),
+      ('B', 'B', 'COMPLETED', '2026-11-02 09:00:00', '2026-11-02 10:00:00');
+    INSERT INTO access_points (bssid, encryption, wps_enabled, wps_locked, wps_version, wps_scanned_at) VALUES
+      ('AA:01', 'WPA2', 1, 0, '1.0', '2026-11-02T09:30:00Z'),
+      ('AA:02', 'WPA2', 1, 0, NULL, NULL);
+    INSERT INTO mission_access_points (mission_id, bssid, first_seen, last_seen) VALUES
+      ('A', 'AA:01', '2026-11-01 09:10:00', '2026-11-01 09:50:00'),
+      ('B', 'AA:01', '2026-11-02 09:10:00', '2026-11-02 09:50:00'),
+      ('A', 'AA:02', '2026-11-01 09:10:00', '2026-11-01 09:50:00');
+  `);
+  for (const f of files.filter(f => f >= '029' && f < '030')) old.exec(readFileSync(new URL(f, dir), 'utf8'));
+  const rows = Object.fromEntries(old.prepare(
+    'SELECT mission_id, bssid, wps_enabled, wps_version, wps_scanned_at FROM mission_access_points').all()
+    .map(r => [`${r.mission_id}/${r.bssid}`, { ...r }]));
+  old.close();
+  assert.equal(rows['B/AA:01'].wps_enabled, 1, "B's own reading");
+  assert.equal(rows['B/AA:01'].wps_version, '1.0');
+  assert.ok(rows['B/AA:01'].wps_scanned_at);
+  assert.equal(rows['A/AA:01'].wps_scanned_at, null, "B's reading is not A's");
+  assert.equal(rows['A/AA:01'].wps_enabled, null);
+  assert.equal(rows['A/AA:02'].wps_enabled, 1, 'an untimed positive stays');
+});
+
 // ── Coverage ────────────────────────────────────────────────────────────────
 
 const gpsAt = async (missionId, lat, lon, timestamp) => {
@@ -1549,6 +1634,37 @@ test('deleting every sweep does not delete a wardriving mission’s findings', a
 
   const remaining = await getFindings({});
   assert.deepEqual(remaining.map(f => f.fingerprint), ['from-survey']);
+});
+
+test('the same issue seen by two missions is a row each, so deleting one keeps the other (migration 030)', async () => {
+  // Unique on the fingerprint alone, B's sighting took over A's row and moved
+  // its mission_id to B, and deleting B deleted the finding that described A.
+  const a = await createMission('A');
+  await upsertFindings([apFinding('AA:01')], { mission_id: a });
+  const b = await createMission('B');
+  await upsertFindings([apFinding('AA:01')], { mission_id: b });
+  await upsertFindings([apFinding('AA:01', { severity: 'CRITICAL', risk_score: 90 })], { mission_id: b });
+
+  assert.equal((await getFindings({ mission_id: a })).length, 1, "A's row stays A's");
+  const ofB = await getFindings({ mission_id: b });
+  assert.equal(ofB.length, 1, 'seen again in the same mission is still one row');
+  assert.equal(ofB[0].severity, 'CRITICAL');
+
+  await deleteMission(b);
+  const left = await getFindings({});
+  assert.deepEqual(left.map(f => f.mission_id), [a]);
+});
+
+test('the same issue seen by two sweeps is a row each, so deleting one keeps the other (migration 030)', async () => {
+  const hostFinding = finding({ fingerprint: 'HOST|192.168.1.10|exposed_service|445' });
+  await createSession('s1', '192.168.1.0/24', 'QUICK');
+  await upsertFindings([hostFinding], { session_id: 's1' });
+  await createSession('s2', '192.168.1.0/24', 'QUICK');
+  await upsertFindings([hostFinding], { session_id: 's2' });
+
+  await deleteSession('s2');
+  const left = await getFindings({});
+  assert.deepEqual(left.map(f => f.session_id), ['s1']);
 });
 
 // ── Archived reports ────────────────────────────────────────────────────────

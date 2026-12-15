@@ -4,26 +4,6 @@ import { engineIPC } from '../../lib/ipc';
 import { useEngineStore } from '../../stores/engineStore';
 import { MAX_PASSIVE_HOSTS, usePassiveSigintStore } from '../../stores/passiveSigintStore';
 
-/**
- * Shapes as the engine actually emits them.
- *
- * These used to declare `vendor`, `os` and `protocol`, none of which the engine
- * sends — so the vendor column read "Unknown" for every host, the protocol cell
- * rendered empty, and vendor search never matched anything. The engine's own
- * field is `source` (ARP / DHCP / DNS), which is what "protocol" meant, plus a
- * `detail` string that was never displayed at all.
- */
-interface PassiveHost {
-  ip: string;
-  mac: string;
-  hostname: string | null;
-  source: string;
-  detail?: string | null;
-  is_new?: boolean;
-  /** ISO string from the engine, not a number. */
-  timestamp: string;
-}
-
 export function PassiveSigintView({ address = null }: {
   /**
    * This machine's address on the network being audited: the capture listens on
@@ -39,9 +19,7 @@ export function PassiveSigintView({ address = null }: {
   const listening = usePassiveSigintStore(s => s.listening);
   const feedStats = usePassiveSigintStore(s => s.feedStats);
   const droppedHosts = usePassiveSigintStore(s => s.droppedHosts);
-  const applyPassiveSummary = usePassiveSigintStore(s => s.applyPassiveSummary);
   const setActive = usePassiveSigintStore(s => s.setActive);
-  const addPassiveHost = usePassiveSigintStore(s => s.addPassiveHost);
   const clearHosts = usePassiveSigintStore(s => s.clearHosts);
   const setStartTime = usePassiveSigintStore(s => s.setStartTime);
 
@@ -63,14 +41,16 @@ export function PassiveSigintView({ address = null }: {
 
   const containerRef = useRef<HTMLDivElement>(null);
 
+  /*
+    The hosts, the stop, the summary and the adapter are routed into the store
+    by `src/lib/engineEvents/passive.ts`, whether or not this view is on screen:
+    it was mounted only on the PASSIVE tab, and a host heard while it was not
+    was never recorded. What is left here is only about the screen.
+  */
   useEffect(() => {
-    // Passive Host Events
+    // Counted for the sparkline only; the host itself is stored by the router.
     const unsubPassiveHost = engineIPC.on('passive_host', (msg) => {
-      if (msg.data) {
-        ppsRefs.current.hosts++;
-        const host = msg.data as unknown as PassiveHost;
-        addPassiveHost(host);
-      }
+      if (msg.data) ppsRefs.current.hosts++;
     });
 
     // Sparkline updater. Reads the live flag from the store: a closure over the
@@ -89,41 +69,12 @@ export function PassiveSigintView({ address = null }: {
       setErrorMsg(`Passive Error: ${msg.data?.message ?? 'unknown'}`);
     });
 
-    // The engine guarantees a terminal *_stopped event on every exit path, so
-    // clearing the active flag there covers errors, timeouts and cancellation
-    // alike — no local timeout needed.
-    // The authoritative counts: `passive_host` is rate limited per host, so the
-    // engine's summary is what says how busy the segment really is.
-    const unsubPassiveSummary = engineIPC.on('passive_summary', (msg) => {
-      const d = msg.data as any;
-      const feed = d?.feed;
-      applyPassiveSummary(
-        feed && typeof feed.suppressed_repeat_events === 'number'
-          ? { suppressed_repeat_events: feed.suppressed_repeat_events,
-              min_interval_seconds: Number(feed.min_interval_seconds) || 0 }
-          : null
-      );
-    });
-
-    const unsubPassiveStopped = engineIPC.on('passive_stopped', () => setActive(false));
-    // Which adapter the engine actually listens on, to name it in the header.
-    const unsubPassiveStarted = engineIPC.on('passive_started', (msg) => {
-      const d = (msg.data ?? {}) as { interface?: unknown; address?: unknown };
-      usePassiveSigintStore.getState().setListening({
-        interface: typeof d.interface === 'string' && d.interface ? d.interface : null,
-        address: typeof d.address === 'string' && d.address ? d.address : null,
-      });
-    });
-
     return () => {
       clearInterval(ppsTimer);
       unsubPassiveHost();
       unsubErrorP();
-      unsubPassiveSummary();
-      unsubPassiveStopped();
-      unsubPassiveStarted();
     };
-  }, [addPassiveHost, setActive, applyPassiveSummary]);
+  }, []);
 
   /*
     Ask for the authoritative counts while the capture runs, and once after it

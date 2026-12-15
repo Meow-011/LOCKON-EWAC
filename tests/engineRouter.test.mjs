@@ -1224,6 +1224,28 @@ test('a trace that did not run is not kept as a path', () => {
   assert.equal(useAuditResultsStore.getState().traceByTarget['10.0.0.7'], undefined);
 });
 
+/*
+  The passive capture's listeners lived in its view, mounted only on the
+  PASSIVE tab. The engine sends a host's first sighting once, so a host heard
+  while the operator was elsewhere was missing from the list, the archive and
+  the PDF, and a capture that ended meanwhile stayed ACTIVE.
+*/
+test('a passive capture keeps its hosts, counts and end with its view closed', () => {
+  const passive = usePassiveSigintStore.getState();
+  passive.reset();
+  passive.setActive(true);
+  emit('passive_started', { interface: 'Ethernet', address: '10.0.0.2' });
+  emit('passive_host', { ip: '10.0.0.9', mac: 'aa:bb:cc:00:00:09', hostname: 'nas', source: 'DHCP',
+                         timestamp: '2026-09-30T00:00:00Z' });
+  emit('passive_summary', { feed: { suppressed_repeat_events: 7, min_interval_seconds: 5 } });
+  emit('passive_stopped', {});
+  const s = usePassiveSigintStore.getState();
+  assert.deepEqual(s.passiveHosts.map(h => h.ip), ['10.0.0.9']);
+  assert.equal(s.listening?.interface, 'Ethernet');
+  assert.equal(s.feedStats?.suppressed_repeat_events, 7);
+  assert.equal(s.isActive, false, 'the capture ended; it is not shown running');
+});
+
 // ── Whether Windows remembers a network ─────────────────────────────────────
 
 test('a saved-profile answer is kept per SSID, and an unclear one stays unknown', () => {
@@ -1369,6 +1391,7 @@ const ROUTED_EVENTS = [
   'intrusion_complete', 'intrusion_diff', 'intrusion_error', 'intrusion_host_found',
   'intrusion_progress', 'intrusion_scope', 'intrusion_subnets_found',
   'join_network_completed', 'join_network_error', 'join_network_progress', 'net_context',
+  'passive_host', 'passive_started', 'passive_stopped', 'passive_summary',
   'pong', 'power_warning', 'ready', 'reconnect_failed', 'reconnected', 'reconnecting', 'saved_profile_status',
   'scan_error', 'scan_resumed', 'scan_stalled', 'scan_stopped', 'simulation_started', 'smb_enum_completed', 'spawn_failed',
   'ssl_scan_error', 'status', 'sweep_targets', 'traceroute_completed', 'vlan_scan_completed', 'vuln_scan_completed',
