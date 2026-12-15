@@ -19,8 +19,11 @@ export const SAME_SPOT_M = 25;
 /** Shorter than this, the route has no direction worth drawing. */
 export const ARROW_MIN_ROUTE_M = 40;
 
+// On the globe as well as finite: a marker placed at latitude 500 makes
+// MapLibre throw, from inside the effect that draws the route.
 const finite = (c: unknown): c is LonLat =>
-  Array.isArray(c) && c.length >= 2 && Number.isFinite(c[0]) && Number.isFinite(c[1]);
+  Array.isArray(c) && c.length >= 2 && Number.isFinite(c[0]) && Number.isFinite(c[1])
+  && Math.abs(c[0]) <= 180 && Math.abs(c[1]) <= 90;
 
 export interface TrackEnds {
   start: LonLat;

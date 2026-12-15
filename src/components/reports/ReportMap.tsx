@@ -19,10 +19,11 @@ import * as maplibregl from 'maplibre-gl';
 
 import { MAP_DEFAULT_CENTER, MAP_STYLES, isRemoteMapStyle } from '../../lib/constants';
 import { coordinatePair, finiteNumber } from '../../lib/numbers';
+import { visibleText } from '../../lib/html';
 import { apMark, isHighRiskSeverity, type ApMark } from '../../lib/apMarks';
 import { apMirror, isMirrorAmbiguous, isUnresolved } from '../../lib/position';
 import { ringNoteOf, uncertaintyCaveat, uncertaintyFeatures } from '../../lib/mapUncertainty';
-import { apsOf, isWirelessReport, missionIdOf } from '../../lib/report/archive';
+import { apsOf, isWirelessReport, localMissionIdOf } from '../../lib/report/archive';
 import {
   addApLayers,
   UNHEARD_STATE,
@@ -70,8 +71,11 @@ const STATIONARY_ROUTE_M = 50;
  */
 function archivedTrack(report: IntelReport): TimedTrack {
   const raw = report.rawData ?? {};
+  // On the globe, not merely finite: `setLngLat([0, 500])` on the route's end
+  // marker throws, and it threw from an effect for an archive stored before
+  // imports were checked.
   const coords: [number, number][] = Array.isArray(raw.pathCoords)
-    ? raw.pathCoords.filter((c: any) => Array.isArray(c))
+    ? raw.pathCoords.filter((c: any) => Array.isArray(c) && Math.abs(c[0]) <= 180 && Math.abs(c[1]) <= 90)
     : [];
   const times = Array.isArray(raw.pathTimes) && raw.pathTimes.length === coords.length ? raw.pathTimes : null;
   const pauses = Array.isArray(raw.pathPauses) ? raw.pathPauses : [];
@@ -182,7 +186,9 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
    */
   const [timedTrack, setTimedTrack] = useState<{ reportId: string; track: TimedTrack } | null>(null);
   useEffect(() => {
-    const missionId = missionIdOf(report);
+    // Not for an imported archive: its mission is on another computer, and a
+    // mission here with the same id would be drawn as its route.
+    const missionId = localMissionIdOf(report);
     if (!missionId) { setTimedTrack(null); return; }
     let live = true;
     (async () => {
@@ -1001,7 +1007,8 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
   */
   useEffect(() => {
     if (!focused) { setReadings(null); return; }
-    const missionId = missionIdOf(report);
+    // An imported archive's readings are not on this computer, whatever its id.
+    const missionId = localMissionIdOf(report);
     if (!missionId) { setReadings({ bssid: focused, status: 'absent' }); return; }
     let live = true;
     setReadings({ bssid: focused, status: 'loading' });
@@ -1083,7 +1090,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
         {/* What is focused, and the way out of it. */}
         {focused && (() => {
           const ap = apsOf(report).find((a: any) => typeof a?.bssid === 'string' && a.bssid.toUpperCase() === focused.toUpperCase());
-          const ssid = typeof ap?.ssid === 'string' && ap.ssid.trim() ? ap.ssid : 'hidden network';
+          const ssid = typeof ap?.ssid === 'string' && ap.ssid.trim() ? visibleText(ap.ssid) : 'hidden network';
           const r = readings?.bssid === focused ? readings : null;
           const places = r?.status === 'ok' ? r.points.length : 0;
           const note = !r || r.status === 'loading' ? 'reading…'

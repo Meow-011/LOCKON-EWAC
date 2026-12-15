@@ -24,7 +24,7 @@ import { getDb } from '../database';
 import { coordinatePair } from '../numbers';
 import { parseDbTime } from '../time';
 import { spikeFlags } from '../track';
-import { isWirelessReport, missionIdOf } from './archive';
+import { isWirelessReport, localMissionIdOf } from './archive';
 import type { Report as IntelReport } from '../../stores/reportStore';
 
 /** One GPS fix with its time, in milliseconds since the epoch. */
@@ -130,7 +130,9 @@ export async function surveyTracksFor(
   const tracks: SurveyTrack[] = [];
   for (const r of reports) {
     if (!isWirelessReport(r)) continue;
-    const missionId = missionIdOf(r);
+    // An imported archive is drawn from its own path: its mission id names a
+    // mission on another computer, not this one's `gps_logs`.
+    const missionId = localMissionIdOf(r);
     let timed: TimedFix[] = [];
     if (missionId) {
       try {

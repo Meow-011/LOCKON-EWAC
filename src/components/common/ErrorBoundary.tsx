@@ -3,6 +3,12 @@ import { Component, type ReactNode } from 'react';
 
 interface Props {
   children: ReactNode;
+  /**
+   * What to draw instead of the children once they have thrown. Without it, the
+   * whole-app fault screen below. A part of a page that can fail on its own data
+   * passes one, so the rest of the page -- and a way out -- stays usable.
+   */
+  fallback?: (error: Error) => ReactNode;
 }
 
 interface State {
@@ -25,6 +31,9 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   render() {
+    if (this.state.hasError && this.props.fallback) {
+      return this.props.fallback(this.state.error ?? new Error('Unknown error'));
+    }
     if (this.state.hasError) {
       return (
         <div className="flex flex-col items-center justify-center h-full gap-6 p-8 bg-space-950">

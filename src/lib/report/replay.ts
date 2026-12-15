@@ -17,7 +17,7 @@
 import { GAP_THRESHOLD_SECONDS } from '../coverageDB';
 import { getDb } from '../database';
 import { parseDbTime } from '../time';
-import { apsOf, missionIdOf } from './archive';
+import { apsOf, localMissionIdOf } from './archive';
 import { readMissionTrack, untimedPath, type LonLat, type TimedFix } from './surveyTracks';
 import type { Report as IntelReport } from '../../stores/reportStore';
 
@@ -82,7 +82,8 @@ export async function loadReplay(
     .map((ap: any) => (typeof ap?.bssid === 'string' ? ap.bssid.toUpperCase() : null))
     .filter((b: string | null): b is string => !!b);
 
-  const missionId = missionIdOf(report);
+  // Never this computer's track for an imported archive; see `localMissionIdOf`.
+  const missionId = localMissionIdOf(report);
   let fixes: TimedFix[] = [];
   let firstHeard = new Map<string, number>();
   if (missionId) {
