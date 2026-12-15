@@ -12,12 +12,13 @@
  * while capturing and once more before stopping, and that what it says reaches
  * the screen with its meaning attached.
  */
-import { describe, expect, test, beforeEach } from 'vitest';
+import { describe, expect, test, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { PassiveSigintView } from '../../src/components/intrusion/PassiveSigintView';
 import { engineIPC } from '../../src/lib/ipc';
+import { registerPassiveEvents } from '../../src/lib/engineEvents/passive';
 import { usePassiveSigintStore } from '../../src/stores/passiveSigintStore';
 import { useEngineStore } from '../../src/stores/engineStore';
 
@@ -34,10 +35,20 @@ function engineRecords() {
   (engineIPC as unknown as { send: unknown }).send = async (cmd: string) => { sent.push(cmd); };
 }
 
+// The summary reaches the store through the app's engine routing, as in the
+// app; the view only reads it.
+let detachPassive: (() => void) | null = null;
+
 beforeEach(() => {
   usePassiveSigintStore.getState().reset?.();
   useEngineStore.setState({ config: { ...useEngineStore.getState().config, interfaceName: 'Wi-Fi' } });
   engineRecords();
+  detachPassive = registerPassiveEvents();
+});
+
+afterEach(() => {
+  detachPassive?.();
+  detachPassive = null;
 });
 
 /** Start the capture, which is what begins the polling. */

@@ -32,7 +32,7 @@
  * **Where the handlers are.** This file keeps the connection's own events --
  * ready, pong, disconnect, reconnect, status, capabilities, CVE data -- and the
  * status poll. The rest are registered from `src/lib/engineEvents/`, one file
- * per subject: `survey.ts`, `intrusion.ts`, `network.ts`.
+ * per subject: `survey.ts`, `intrusion.ts`, `network.ts`, `passive.ts`.
  */
 import { engineIPC } from './ipc';
 import { ENGINE_LOG_PATH } from './constants';
@@ -52,6 +52,7 @@ import { registerSurveyEvents, noteEngineError } from './engineEvents/survey';
 import { registerScanHealthEvents } from './engineEvents/scanHealth';
 import { registerIntrusionEvents } from './engineEvents/intrusion';
 import { registerNetworkEvents } from './engineEvents/network';
+import { registerPassiveEvents } from './engineEvents/passive';
 
 export type { ToastType, EngineRouterHooks } from './engineEvents/context';
 
@@ -331,6 +332,7 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
   const detachScanHealth = registerScanHealthEvents(ctx);
   const detachIntrusion = registerIntrusionEvents(ctx);
   const detachNetwork = registerNetworkEvents(ctx);
+  const detachPassive = registerPassiveEvents();
 
   // Poll for status
   const interval = setInterval(() => {
@@ -361,6 +363,7 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     detachScanHealth();
     detachIntrusion();
     detachNetwork();
+    detachPassive();
     // The sidecar is deliberately NOT shut down here. It is an app-lifetime
     // singleton, and React's development double-mount runs this cleanup
     // between the two mounts — killing the engine there is what left the app
