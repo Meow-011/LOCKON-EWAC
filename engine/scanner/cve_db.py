@@ -800,9 +800,14 @@ OS_INFERRED_CVES = {
 
 
 def _nt_version(os_version):
-    """(major, minor) from "Windows 6.1 build 7601", or None."""
-    m = re.fullmatch(r"\s*Windows (\d+)\.(\d+)(?: build \d+)?\s*", str(os_version or ""))
-    return (int(m.group(1)), int(m.group(2))) if m else None
+    """(major, minor) from "Windows 6.1 build 7601", or None.
+
+    Build 0 is Samba's fixed placeholder, not a Windows release, so it is None too.
+    """
+    m = re.fullmatch(r"\s*Windows (\d+)\.(\d+)(?: build (\d+))?\s*", str(os_version or ""))
+    if not m or m.group(3) == "0":
+        return None
+    return (int(m.group(1)), int(m.group(2)))
 
 
 def infer_os_cves(os_version, port, smbv1_enabled=None):

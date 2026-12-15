@@ -874,6 +874,29 @@ def test_an_smb1_only_host_reports_its_windows_version():
     assert [c["cve"] for c in infer_os_cves(result["os_version"], 445)] == ["CVE-2017-0144"]
 
 
+def test_a_samba_version_block_is_not_read_as_windows_7():
+    """
+    Samba's NTLM server sends a fixed 6.1 build 0. It was reported as
+    "Windows 6.1 build 0", and a DEEP sweep then raised EternalBlue and BlueKeep
+    as CRITICAL against the Samba box. No Windows release has build 0.
+    """
+    server = _Smb1OnlyServer(version=(6, 1, 0))
+    try:
+        result = _enumerate(server)
+    finally:
+        server.close()
+    assert "Windows" not in str(result["os_version"]), result["os_version"]
+    assert result["computer_name"] == "XPBOX"           # the rest of the read still stands
+    from scanner.cve_db import infer_os_cves, smbv1_bears_on
+    for port in (445, 3389):
+        assert infer_os_cves(result["os_version"], port) == []
+        # Even if the string reaches the inference some other way, it is not a match.
+        assert infer_os_cves("Windows 6.1 build 0", port) == []
+    assert not smbv1_bears_on("Windows 6.1 build 0")
+    # Real Windows 7 still is.
+    assert [c["cve"] for c in infer_os_cves("Windows 6.1 build 7601", 445)] == ["CVE-2017-0144"]
+
+
 def test_the_smb1_session_setup_is_framed_and_counted_correctly():
     packet = smb_enum._smb1_session_setup_request(smb_enum._ntlm_negotiate())
     declared, message = _unframe(packet)
