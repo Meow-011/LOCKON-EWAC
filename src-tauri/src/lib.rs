@@ -407,6 +407,12 @@ pub fn run() {
             sql: include_str!("../migrations/031_report_digest.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 32,
+            description: "mission_risk_cache",
+            sql: include_str!("../migrations/032_mission_risk_cache.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     // Before anything is spawned, so the engine and whatever it starts are

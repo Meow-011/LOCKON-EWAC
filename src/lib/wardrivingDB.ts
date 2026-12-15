@@ -2,7 +2,7 @@ import { getDb, reclaimSoon, executeTransaction } from './database';
 import type { Mission, AccessPoint } from '../types/models';
 import { estimateLocation, historyFromReadings, HISTORY_CAP, type LocationEstimate, type Observation } from './localization';
 import { resolveDevices } from './devices';
-import { isHighRiskAp } from './apRisk';
+import { isHighRiskAp, HIGH_RISK_RULES_VERSION } from './apRisk';
 import { estimateFields } from './estimateFields';
 import { coordinatePair } from './numbers';
 import { parseDbTime } from './time';
@@ -458,48 +458,26 @@ export async function saveApLocation(
 }
 
 /*
-  The archive list reads `mission_access_points`, not `scan_logs`.
+  HIGH RISK is the rule set's answer, so it is computed in the app rather than
+  in SQL.
 
-  Both of its queries used to go through `scan_logs`, the largest table: the
-  count grouped every reading of every mission, and the HIGH RISK query took
-  DISTINCT (mission, access point) over all of them. On a test database of 50
-  missions and 500,000 readings that was close to a second each time the
-  drawer opened. `mission_access_points` already holds one row per mission and
-  access point (written with every sighting since migration 022, and filled in
-  from `scan_logs` for older missions), so the same answers come from a table
-  with one row where `scan_logs` has dozens.
+  The tile counted `is_vulnerable OR encryption = 'OPEN'`, a rule of its own.
+  A likely or confirmed rogue and an unlocked WPS PIN are HIGH to the rule set
+  -- counted by the live KPI, red on both maps, raised in the report -- and the
+  archive listed the same mission with nothing high risk in it.
 
-  One difference, on purpose: an access point heard without a signal reading
-  writes a `mission_access_points` row but no `scan_logs` row (see
-  `logAccessPoint`), so it is now counted in the mission's access points and
-  can count towards HIGH RISK. It was heard in that mission, so it belongs in
-  the count; the replay still lists only access points it has readings for.
+  These are the rows it is computed from: one per (mission, access point),
+  carrying only what `isHighRiskAp` reads, judged on what each mission saw
+  (migration 022) rather than on the shared row. The shared row fills in only
+  what that mission's row left empty, as `getMissionData` does when it has a
+  mission row. `$1` is a JSON array of the missions to count.
+
+  Migration 032's trigger on `access_points` clears a mission's stored count
+  when one of the columns read here from `a` changes; a test holds the two
+  lists together. Any edit to this text changes `highRiskCacheKey`, so every
+  stored count is recomputed under it.
 */
-export async function getMissions(): Promise<Mission[]> {
-  const db = await getDb();
-  const missions = await db.select<Mission[]>(`
-    SELECT
-      m.*,
-      (SELECT COUNT(*) FROM mission_access_points p WHERE p.mission_id = m.id) as total_aps
-    FROM missions m
-    ORDER BY m.start_time DESC
-  `);
-
-  /*
-    HIGH RISK is the rule set's answer, so it is computed here rather than in SQL.
-
-    The tile counted `is_vulnerable OR encryption = 'OPEN'`, a rule of its own.
-    A likely or confirmed rogue and an unlocked WPS PIN are HIGH to the rule set
-    -- counted by the live KPI, red on both maps, raised in the report -- and the
-    archive listed the same mission with nothing high risk in it.
-
-    One query for every mission, carrying only what `isHighRiskAp` reads, judged
-    on what each mission saw (migration 022) rather than on the shared row. The
-    work is one pass over the (mission, access point) rows, the same rows the
-    count above counts. The shared row fills in only what that mission's row
-    left empty, as `getMissionData` does when it has a mission row.
-  */
-  const rows = await db.select<(Record<string, unknown> & { mission_id: string })[]>(`
+export const HIGH_RISK_ROWS_SQL = `
     SELECT p.mission_id                               AS mission_id,
            a.bssid                                    AS bssid,
            COALESCE(p.ssid, a.ssid)                   AS ssid,
@@ -523,12 +501,129 @@ export async function getMissions(): Promise<Mission[]> {
            p.connected_stations                       AS connected_stations
     FROM mission_access_points p
     JOIN access_points a ON a.bssid = p.bssid
-  `);
-  const highRisk = new Map<string, number>();
-  for (const row of rows) {
-    if (isHighRiskAp(row)) highRisk.set(row.mission_id, (highRisk.get(row.mission_id) ?? 0) + 1);
+    WHERE p.mission_id IN (SELECT value FROM json_each($1))
+`;
+
+/**
+ * What a stored HIGH RISK count must have been computed with to be used: the
+ * rule set's answers (`HIGH_RISK_RULES_VERSION`) and the rows it read
+ * (`HIGH_RISK_ROWS_SQL`, by an FNV-1a digest of its text).
+ */
+export function highRiskCacheKey(): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < HIGH_RISK_ROWS_SQL.length; i++) {
+    hash ^= HIGH_RISK_ROWS_SQL.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
   }
-  for (const m of missions) m.high_risk_aps = highRisk.get(m.id) ?? 0;
+  return `rules ${HIGH_RISK_RULES_VERSION}; rows ${hash.toString(16).padStart(8, '0')}`;
+}
+
+/** The two columns of migration 032, which are the list's business only. */
+type MissionRow = Mission & { high_risk_cache?: number | null; high_risk_cache_key?: string | null };
+
+/*
+  The archive list reads `mission_access_points`, not `scan_logs`.
+
+  Both of its queries used to go through `scan_logs`, the largest table: the
+  count grouped every reading of every mission, and the HIGH RISK query took
+  DISTINCT (mission, access point) over all of them. On a test database of 50
+  missions and 500,000 readings that was close to a second each time the
+  drawer opened. `mission_access_points` already holds one row per mission and
+  access point (written with every sighting since migration 022, and filled in
+  from `scan_logs` for older missions), so the same answers come from a table
+  with one row where `scan_logs` has dozens.
+
+  One difference, on purpose: an access point heard without a signal reading
+  writes a `mission_access_points` row but no `scan_logs` row (see
+  `logAccessPoint`), so it is now counted in the mission's access points and
+  can count towards HIGH RISK. It was heard in that mission, so it belongs in
+  the count; the replay still lists only access points it has readings for.
+*/
+export async function getMissions(): Promise<Mission[]> {
+  const db = await getDb();
+  const missions = await db.select<MissionRow[]>(`
+    SELECT
+      m.*,
+      (SELECT COUNT(*) FROM mission_access_points p WHERE p.mission_id = m.id) as total_aps
+    FROM missions m
+    ORDER BY m.start_time DESC
+  `);
+
+  /*
+    Each mission's HIGH RISK count is kept with it (migration 032), and only
+    the missions without a current one are counted here.
+
+    Counting every mission on every open carried one row per (mission, access
+    point) to the window, with every field the rule set reads: about 11 MB per
+    open on a test database of 50 missions and 30,000 such rows, growing with
+    every survey kept.
+
+    A stored count is used only if it is set and carries the current key.
+    The database clears it itself on any write that could change it (the
+    triggers in 032), so a survey being recorded is simply recounted after
+    each sighting, and an earlier one when a later survey changes a shared
+    row it reads.
+
+    A sighting can land while this counts. So the missions to count are first
+    marked with a token of this call's own, which those triggers clear like a
+    count, and a result is stored only where the token is still there. A
+    count that raced a write is returned, as any read would be, and left for
+    the next open to redo. Storing is a convenience: if it fails, the counts
+    are still right and only the next open pays for them again.
+  */
+  const key = highRiskCacheKey();
+  const highRisk = new Map<string, number>();
+  const stale: string[] = [];
+  for (const m of missions) {
+    if (m.high_risk_cache !== null && m.high_risk_cache !== undefined && m.high_risk_cache_key === key) {
+      highRisk.set(m.id, Number(m.high_risk_cache));
+    } else {
+      stale.push(m.id);
+    }
+  }
+
+  if (stale.length) {
+    const ids = JSON.stringify(stale);
+    const token = `counting ${crypto.randomUUID()}`;
+    let marked = false;
+    try {
+      await db.execute(
+        `UPDATE missions SET high_risk_cache = NULL, high_risk_cache_key = $1
+          WHERE id IN (SELECT value FROM json_each($2))`,
+        [token, ids]
+      );
+      marked = true;
+    } catch (err) {
+      console.warn('[DB] could not mark HIGH RISK counts for storing; they are counted, not stored:', err);
+    }
+
+    const rows = await db.select<(Record<string, unknown> & { mission_id: string })[]>(HIGH_RISK_ROWS_SQL, [ids]);
+    const counted: Record<string, number> = Object.fromEntries(stale.map(id => [id, 0]));
+    for (const row of rows) {
+      if (isHighRiskAp(row)) counted[row.mission_id] = (counted[row.mission_id] ?? 0) + 1;
+    }
+    for (const id of stale) highRisk.set(id, counted[id]);
+
+    if (marked) {
+      try {
+        await db.execute(
+          `UPDATE missions
+              SET high_risk_cache = (SELECT j.value FROM json_each($1) j WHERE j.key = missions.id),
+                  high_risk_cache_key = $2
+            WHERE high_risk_cache_key = $3`,
+          [JSON.stringify(counted), key, token]
+        );
+      } catch (err) {
+        console.warn('[DB] could not store HIGH RISK counts; the next open counts them again:', err);
+      }
+    }
+  }
+
+  for (const m of missions) {
+    m.high_risk_aps = highRisk.get(m.id) ?? 0;
+    delete m.high_risk_cache;
+    delete m.high_risk_cache_key;
+  }
   return missions;
 }
 

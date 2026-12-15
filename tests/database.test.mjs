@@ -77,6 +77,9 @@ import {
   markImported,
   getDb,
   isHighRiskAp,
+  HIGH_RISK_RULES_VERSION,
+  HIGH_RISK_ROWS_SQL,
+  highRiskCacheKey,
   reclaimSoon,
   runPendingReclaim,
   useMissionStore,
@@ -173,11 +176,11 @@ test('every migration in the repository applies to a fresh database', async () =
   // already shipped is fatal at startup. This at least proves they all still
   // apply, and that a new one has not been written against a schema that does
   // not exist.
-  // 31 since `031_report_digest.sql` (30 since `030_findings_per_scope.sql`, 29 since `029_per_mission_wps.sql`, 28 since `028_session_subnets.sql`, 27 since `027_mission_sleep_events.sql`, 26 since `026_route_fix_quality.sql`, 25 since `025_owe_transition_pair.sql`, 24 since `024_recording_record.sql`). This number is deliberately
+  // 32 since `032_mission_risk_cache.sql` (31 since `031_report_digest.sql`, 30 since `030_findings_per_scope.sql`, 29 since `029_per_mission_wps.sql`, 28 since `028_session_subnets.sql`, 27 since `027_mission_sleep_events.sql`, 26 since `026_route_fix_quality.sql`, 25 since `025_owe_transition_pair.sql`, 24 since `024_recording_record.sql`). This number is deliberately
   // hard-coded: sqlx checksums each migration over its whole file text, so a *new*
   // file is safe and an edit to a shipped one is fatal at startup — bumping this is
   // the moment to confirm which of the two happened.
-  assert.equal(migrationFiles().length, 31);
+  assert.equal(migrationFiles().length, 32);
   const tables = await raw().select(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
   );
@@ -754,7 +757,11 @@ test('opening the archive list does not read scan_logs, and still returns every 
   assert.equal(byId[empty].total_aps, 0);
   assert.equal(byId[empty].high_risk_aps, 0);
   const columns = (await raw().select('PRAGMA table_info(missions)')).map(c => c.name);
-  assert.deepEqual(Object.keys(byId[id]).sort(), [...columns, 'total_aps', 'high_risk_aps'].sort());
+  // Less the stored HIGH RISK count and its key (migration 032), which are the
+  // list's own business: `high_risk_aps` is the answer.
+  const stored = ['high_risk_cache', 'high_risk_cache_key'];
+  assert.deepEqual(Object.keys(byId[id]).sort(),
+    [...columns.filter(c => !stored.includes(c)), 'total_aps', 'high_risk_aps'].sort());
 });
 
 test('a network heard without a signal reading counts in its mission\'s archive totals', async () => {
@@ -796,6 +803,207 @@ test("the archive's HIGH RISK tile counts what the rule set rates HIGH, not its 
   assert.equal(m.high_risk_aps, replay.aps.filter(a => isHighRiskAp(a)).length,
     'the tile and the rule set disagree');
   assert.equal(m.high_risk_aps, 4, 'open, likely rogue, unlocked WPS 1.0 and TKIP-only WPA2 are each HIGH or worse; WPS 2.0 is not');
+});
+
+// ── The archive list's stored HIGH RISK counts (migration 032) ──────────────
+
+/** Every mission's HIGH RISK count, computed now from the rows, with nothing stored. */
+async function freshHighRisk() {
+  const ids = (await raw().select('SELECT id FROM missions')).map(r => r.id);
+  const rows = await raw().select(HIGH_RISK_ROWS_SQL, [JSON.stringify(ids)]);
+  const out = Object.fromEntries(ids.map(id => [id, 0]));
+  for (const r of rows) if (isHighRiskAp(r)) out[r.mission_id]++;
+  return out;
+}
+
+const storedHighRisk = async () => Object.fromEntries(
+  (await raw().select('SELECT id, high_risk_cache c, high_risk_cache_key k FROM missions'))
+    .map(r => [r.id, { count: r.c, key: r.k }]));
+
+/**
+ * The list agrees with a fresh count, and what it stored is that count under
+ * the current key.
+ */
+async function assertListedHighRiskIsFresh(label) {
+  const listed = Object.fromEntries((await getMissions()).map(m => [m.id, m.high_risk_aps]));
+  const fresh = await freshHighRisk();
+  assert.deepEqual(listed, fresh, `${label}: the list disagrees with a fresh count`);
+  const stored = await storedHighRisk();
+  for (const [id, n] of Object.entries(fresh)) {
+    assert.deepEqual(stored[id], { count: n, key: highRiskCacheKey() }, `${label}: stored count of ${id}`);
+  }
+}
+
+/** Two finished surveys of the same street, counted once so both are stored. */
+async function twoStoredSurveys() {
+  const a = await createMission('A');
+  await logAccessPoint(a, ap({ bssid: 'AA:00:00:00:00:01', encryption: 'OPEN' }), 13.7, 100.5);
+  await logAccessPoint(a, ap({ bssid: 'AA:00:00:00:00:02' }), 13.7, 100.5);
+  // Heard without a security reading: this mission's row is empty there, so
+  // the count reads the shared row's.
+  await logAccessPoint(a, ap({ bssid: 'AA:00:00:00:00:03', encryption: '' }), 13.7, 100.5);
+  await completeMission(a);
+  const b = await createMission('B');
+  await logAccessPoint(b, ap({ bssid: 'AA:00:00:00:00:02' }), 13.7, 100.5);
+  await completeMission(b);
+  await assertListedHighRiskIsFresh('first open');
+  assert.deepEqual(Object.values(await storedHighRisk()).map(s => s.count).sort(), [0, 1]);
+  return { a, b };
+}
+
+test('the archive list stores each mission\'s HIGH RISK count, and the next open reads no access-point rows', async () => {
+  /*
+    Every open carried one row per (mission, access point) to the window,
+    with every field the rule set reads, to recount what had not changed:
+    about 11 MB per open on a test database of 50 missions and 30,000 rows.
+  */
+  const { a, b } = await twoStoredSurveys();
+  const rows = await rowsSelectedDuring(() => getMissions());
+  assert.equal(rows.length, 2, 'a second open read access-point rows again');
+  assert.deepEqual(rows.map(r => r.id).sort(), [a, b].sort());
+
+  // A sighting in A: only A is recounted, from A's rows.
+  await logAccessPoint(a, ap({ bssid: 'AA:00:00:00:00:04', encryption: 'WEP' }), 13.7, 100.5);
+  const again = await rowsSelectedDuring(() => getMissions());
+  const accessPointRows = again.filter(r => 'mission_id' in r);
+  assert.ok(accessPointRows.length > 0, 'A was not recounted');
+  assert.ok(accessPointRows.every(r => r.mission_id === a), 'B was recounted though nothing it read changed');
+  await assertListedHighRiskIsFresh('after a sighting');
+});
+
+test('a stored count is used as it is: it is not recounted while its key is current', async () => {
+  // The other half of the test above: if the list still recounted, a wrong
+  // stored number would not show. It must, or the store would be decoration.
+  const { a } = await twoStoredSurveys();
+  await raw().execute('UPDATE missions SET high_risk_cache = 7 WHERE id = $1', [a]);
+  const byId = Object.fromEntries((await getMissions()).map(m => [m.id, m.high_risk_aps]));
+  assert.equal(byId[a], 7);
+});
+
+test('a count stored under another rule set or query is recounted', async () => {
+  const { a, b } = await twoStoredSurveys();
+  await raw().execute("UPDATE missions SET high_risk_cache = 7, high_risk_cache_key = 'rules 9.1; rows 00000000'");
+  await assertListedHighRiskIsFresh('after a version change');
+  // A key the app never wrote, and an empty one, are not the current one either.
+  await raw().execute("UPDATE missions SET high_risk_cache = 7, high_risk_cache_key = NULL WHERE id = $1", [a]);
+  await raw().execute("UPDATE missions SET high_risk_cache = NULL, high_risk_cache_key = $2 WHERE id = $1", [b, highRiskCacheKey()]);
+  await assertListedHighRiskIsFresh('after a missing key or count');
+  assert.match(highRiskCacheKey(), new RegExp(`^rules ${HIGH_RISK_RULES_VERSION.replace('.', '\\.')}; rows [0-9a-f]{8}$`));
+});
+
+test('every write a count depends on clears it, so the list always matches a fresh count', async () => {
+  const { a, b } = await twoStoredSurveys();
+  const cleared = async (id, label) => {
+    const s = (await storedHighRisk())[id];
+    assert.deepEqual(s, { count: null, key: null }, `${label}: the stored count of ${id} survived`);
+  };
+
+  // A new network in A.
+  await logAccessPoint(a, ap({ bssid: 'AA:00:00:00:00:05', encryption: 'OPEN' }), 13.7, 100.5);
+  await cleared(a, 'new sighting');
+  assert.equal((await storedHighRisk())[b].key, highRiskCacheKey(), 'B saw nothing new and keeps its count');
+  await assertListedHighRiskIsFresh('new sighting');
+
+  // A rogue verdict on a network A already had.
+  await logAccessPoint(a, ap({ bssid: 'AA:00:00:00:00:02', rogue_verdict: 'LIKELY', rogue_score: 80 }), 13.7, 100.5);
+  await cleared(a, 'verdict');
+  await assertListedHighRiskIsFresh('verdict');
+
+  // WPS measured on, unlocked 1.0 (HIGH), then measured off.
+  await logAccessPoint(b, ap({ bssid: 'AA:00:00:00:00:02', wps_measured: true, wps_enabled: true, wps_locked: false, wps_version: '1.0' }), 13.7, 100.5);
+  await cleared(b, 'WPS on');
+  await assertListedHighRiskIsFresh('WPS on');
+  const withWps = (await freshHighRisk())[b];
+  await logAccessPoint(b, ap({ bssid: 'AA:00:00:00:00:02', wps_measured: true, wps_enabled: false, wps_locked: false }), 13.7, 100.5);
+  await cleared(b, 'WPS off');
+  await assertListedHighRiskIsFresh('WPS off');
+  assert.equal((await freshHighRisk())[b], withWps - 1, 'the WPS reading moved the count');
+
+  // Another mission updates the shared row A's empty reading falls back to.
+  const before = (await freshHighRisk())[a];
+  const c = await createMission('C');
+  await logAccessPoint(c, ap({ bssid: 'AA:00:00:00:00:03', encryption: 'OPEN' }), 13.7, 100.5);
+  await cleared(a, 'shared row');
+  await assertListedHighRiskIsFresh('shared row');
+  assert.equal((await freshHighRisk())[a], before + 1, 'A reads the shared row where its own is empty');
+
+  // Deletion: one of A's rows, a shared row, and a whole mission.
+  await raw().execute("DELETE FROM mission_access_points WHERE mission_id = $1 AND bssid = 'AA:00:00:00:00:01'", [a]);
+  await cleared(a, 'mission row deleted');
+  await assertListedHighRiskIsFresh('mission row deleted');
+  await logAccessPoint(b, ap({ bssid: 'AA:00:00:00:00:06', encryption: 'OPEN', rssi: null }), 13.7, 100.5);
+  await assertListedHighRiskIsFresh('before the shared row goes');
+  await raw().execute("DELETE FROM access_points WHERE bssid = 'AA:00:00:00:00:06'");
+  await cleared(b, 'shared row deleted');
+  await assertListedHighRiskIsFresh('shared row deleted');
+  await deleteMission(c);
+  await assertListedHighRiskIsFresh('mission deleted');
+
+  // A write from outside this module is covered as well: the database clears it.
+  raw().raw.exec(`UPDATE mission_access_points SET rogue_verdict = 'CONFIRMED' WHERE mission_id = '${b}'`);
+  await cleared(b, 'raw SQL');
+  await assertListedHighRiskIsFresh('raw SQL');
+});
+
+test('a later sighting that changes nothing a count reads leaves every stored count in place', async () => {
+  /*
+    Every sighting rewrites the shared row's `last_seen`. Clearing on that
+    would clear every earlier survey of the same streets each time the area
+    was driven again, and the list would recount them all.
+  */
+  const { a, b } = await twoStoredSurveys();
+  const c = await createMission('C');
+  await logAccessPoint(c, ap({ bssid: 'AA:00:00:00:00:02' }), 13.7, 100.5);
+  await saveApLocation('AA:00:00:00:00:02', 13.71, 100.51, 'centroid', 50);
+  const stored = await storedHighRisk();
+  assert.equal(stored[a].key, highRiskCacheKey());
+  assert.equal(stored[b].key, highRiskCacheKey());
+  assert.deepEqual(stored[c], { count: null, key: null });
+  await assertListedHighRiskIsFresh('after an unchanged sighting');
+});
+
+test('a count that raced a sighting is returned but not stored', async () => {
+  /*
+    The drawer can open during a survey. A sighting that lands after the
+    missions to count were read, but before or while their rows are, would
+    otherwise leave a count stored that the database never cleared.
+  */
+  for (const when of ['before the rows are read', 'after the rows are read']) {
+    const a = await createMission(`A ${when}`);
+    await logAccessPoint(a, ap({ bssid: 'AA:00:00:00:00:01', encryption: 'OPEN' }), 13.7, 100.5);
+    const realSelect = db.select;
+    db.select = async (sql, values) => {
+      const sighting = () => db.raw.prepare(
+        `INSERT INTO mission_access_points (mission_id, bssid, encryption) VALUES ('${a}', 'AA:00:00:00:00:09', 'OPEN')`).run();
+      if (sql !== HIGH_RISK_ROWS_SQL) return realSelect.call(db, sql, values);
+      if (when === 'before the rows are read') sighting();
+      const out = await realSelect.call(db, sql, values);
+      if (when === 'after the rows are read') sighting();
+      return out;
+    };
+    try { await getMissions(); } finally { db.select = realSelect; }
+    assert.deepEqual((await storedHighRisk())[a], { count: null, key: null }, `${when}: a count was stored that the sighting outdated`);
+    await raw().execute("INSERT INTO access_points (bssid, encryption) VALUES ('AA:00:00:00:00:09', 'OPEN') ON CONFLICT DO NOTHING");
+    await assertListedHighRiskIsFresh(when);
+    raw().raw.exec('DELETE FROM mission_access_points; DELETE FROM scan_logs; DELETE FROM access_points; DELETE FROM missions');
+  }
+});
+
+test('the shared-row trigger watches every column the count reads from the shared row', async () => {
+  /*
+    The trigger on `access_points` clears a count only when a column it lists
+    changes, so that a sighting that changes nothing keeps the earlier
+    surveys' counts. A column the query reads and the trigger does not list
+    would leave a count stored after the value it was counted from changed.
+  */
+  const read = new Set([...HIGH_RISK_ROWS_SQL.matchAll(/\ba\.(\w+)/g)].map(m => m[1]));
+  const [{ sql }] = await raw().select("SELECT sql FROM sqlite_master WHERE name = 'trg_risk_cache_ap_update'");
+  const watched = new Set(/UPDATE OF ([\w\s,]+?)\s+ON access_points/.exec(sql)[1].split(',').map(s => s.trim()));
+  const compared = new Set([...sql.matchAll(/OLD\.(\w+) IS NOT NEW\.\1/g)].map(m => m[1]));
+  for (const col of read) {
+    assert.ok(watched.has(col), `the trigger does not fire on ${col}`);
+    assert.ok(compared.has(col), `the trigger does not compare ${col}`);
+  }
 });
 
 /*
