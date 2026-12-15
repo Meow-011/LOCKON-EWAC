@@ -350,7 +350,7 @@ across two scans, while a whole-session view grouped a chain's SSID heard
 kilometres apart and scored the branches as clones of each other. This is why a
 verdict can be upgraded on a later cycle than the first sighting.
 
-**Ten weighted indicators** (methodology version 5), kept explicit so the report can quote the
+**Eleven weighted indicators** (methodology version 7), kept explicit so the report can quote the
 methodology instead of presenting a black-box verdict:
 
 | Indicator | Weight | What it means |
@@ -358,6 +358,7 @@ methodology instead of presenting a black-box verdict:
 | `open_clone_of_secured` | 50 | An open network sharing an SSID with a secured one. The strongest single signal. Encryption indicator. |
 | `key_management_mismatch` | 45 | A shared password (PSK or SAE) for an SSID another AP serves with 802.1X (Enterprise) logins. Reaches LIKELY alone. SAE beside PSK (WPA3 transition, or SAE-only on 6 GHz) is not a mismatch. Encryption indicator. |
 | `vendor_mismatch` | 25 | Another company's hardware than the rest of the SSID (compared by company; an unknown maker is never a mismatch). |
+| `lookalike_ssid` | 25 | A name that displays as another AP's but is a different string (invisible characters such as a zero-width space or a right-to-left override, or other Unicode forms of the same letters), or that is written with Cyrillic or Greek letters that look like the Latin letters of another AP's name ("HOME" with a Cyrillic O). Only the name with the look-alike letters is marked, and only beside a name in a script it does not use. The letters are 72 from the Unicode confusables table (UTS #39); Latin look-alikes such as "rn" for "m" are not folded. |
 | `encryption_downgrade` | 20 | WEP or WPA1 while its peers offer WPA2/WPA3. Encryption indicator. |
 | `unexpected_encryption_split` | 15 | An encryption pair that is not a known-legitimate combination, on the weaker side. Encryption indicator. |
 | `fresh_boot` | 15 | Its radio up for under an hour (beacon TSF) while every other AP for the SSID with a known uptime has been up a day or more. A TSF of zero or past five years is not an uptime. |

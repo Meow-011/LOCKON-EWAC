@@ -3404,6 +3404,27 @@ Not yet tried in the app: the first start that fills in the digests on a real
 database (migration 031 itself ran on a copy of one in 0.01 s), and the
 deferred reclaim at the next start after a delete during a survey.
 
+### Unreleased: look-alike letters in network names
+
+v2.0.13 grouped network names by what they display as, but "HOME" with a
+Cyrillic or Greek capital O in place of the Latin one displays as "HOME" too,
+and it was still compared with nothing. The evil-twin scoring now reads a name
+through a table of 72 Cyrillic and Greek letters that look like Latin ones,
+taken from the Unicode confusables table (UTS #39, `confusables.txt` 18.0.0)
+and kept in `engine/scanner/evil_twin.py` with no new dependency. Names that
+read the same are grouped, and a name written with those letters, beside a name
+in a script it does not use, carries `lookalike_ssid` (methodology version 7).
+The Latin original is never the one marked, a Russian or Greek name with no
+Latin look-alike heard beside it is not marked, and two identical names are
+one network.
+
+Not caught: Latin look-alikes ("rn" for "m", "0" for "O", "I" for "l"), which
+would set ordinary names beside each other; other scripts (Armenian,
+Cherokee); and a Latin copy of a Cyrillic or Greek network's name. A genuine
+Cyrillic name heard within 30 s of an unrelated Latin name that reads the same
+is grouped with it and marked: SUSPECTED on that indicator alone, more if the
+two also differ in encryption.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
