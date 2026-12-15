@@ -8,7 +8,7 @@
  */
 export * from '../../src/lib/wardrivingDB';
 export * from '../../src/lib/coverageDB';
-export { getDb, reclaimFreePages, closeInterruptedMissions } from '../../src/lib/database';
+export { getDb, reclaimFreePages, reclaimSoon, runPendingReclaim, closeInterruptedMissions } from '../../src/lib/database';
 export {
   upsertFindings,
   createBaseline,
