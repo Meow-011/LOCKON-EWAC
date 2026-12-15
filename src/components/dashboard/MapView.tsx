@@ -1364,9 +1364,14 @@ export function MapView() {
           survives a quick look at one viewport. Giving it its own row above the
           controls makes the collision impossible rather than unlikely.
       */}
-      <div className="absolute bottom-4 right-4 z-20 flex flex-col items-end gap-2 pointer-events-none">
+      {/*
+          The row is about 800px of buttons and did not wrap: in a narrow
+          window it ran off the left edge of the map. It now wraps, right-aligned,
+          inside the map's width.
+      */}
+      <div data-testid="map-controls" className="absolute bottom-4 right-4 z-20 flex flex-col items-end gap-2 pointer-events-none max-w-[calc(100%-2rem)]">
         {showKey && <MapKeyPanel onClose={() => setShowKey(false)} />}
-        <div className="flex items-end gap-3">
+        <div className="flex flex-wrap justify-end items-end gap-3 max-w-full">
         {/*
             What the marks mean.
 

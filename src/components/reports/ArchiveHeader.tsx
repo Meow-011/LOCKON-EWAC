@@ -262,7 +262,7 @@ export function ArchiveHeader({ selectedReport, exports, baselines: baselineStat
             selectedReport.simulated && selectedReport.origin === 'IMPORTED'
               ? 'IMPORTED SIMULATOR ARCHIVE'
               : selectedReport.simulated ? 'HARDWARE SIMULATOR'
-              : selectedReport.origin === 'IMPORTED' ? 'IMPORTED — NOT THIS RIG'
+              : selectedReport.origin === 'IMPORTED' ? 'IMPORTED — NOT FROM THIS TOOL'
               : 'LIVE HARDWARE'
           }
         </span>
