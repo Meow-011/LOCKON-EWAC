@@ -35,6 +35,21 @@ const TIMES = [0, 1, 96, 97].map(s => T0 + s * 1000);
 const layerDef = (map: any, id: string) => map.record.layers.find((l: any) => l.id === id)?.def;
 const route = (map: any) => map.record.data.get('gps-path')?.geometry.coordinates;
 const bridges = (map: any) => map.record.data.get('gps-bridge')?.geometry.coordinates;
+/*
+  The live map draws its route in two parts (src/lib/map/trackSplit.ts): the
+  older part in `gps-path` / `gps-bridge` and the latest fixes in
+  `gps-path-tail` / `gps-bridge-tail`. They share the vertex they meet at, so
+  read as one they are the line the map shows.
+*/
+const lines = (map: any, id: string) => map.record.data.get(id)?.geometry.coordinates ?? [];
+const liveRoute = (map: any) => {
+  const frozen = lines(map, 'gps-path'), tail = lines(map, 'gps-path-tail');
+  if (!frozen.length || !tail.length) return [...frozen, ...tail];
+  const seam = frozen[frozen.length - 1];
+  expect(seam[seam.length - 1]).toEqual(tail[0][0]);
+  return [...frozen.slice(0, -1), [...seam, ...tail[0].slice(1)], ...tail.slice(1)];
+};
+const liveBridges = (map: any) => [...lines(map, 'gps-bridge'), ...lines(map, 'gps-bridge-tail')];
 
 beforeEach(() => {
   resetMapStub();
@@ -59,21 +74,21 @@ describe('the live map', () => {
 
   test('a dropout breaks the line, and the stretch is drawn as a bridge', () => {
     const map = mountLive({ pathCoords: COORDS, pathTimes: TIMES });
-    expect(route(map)).toEqual([COORDS.slice(0, 2), COORDS.slice(2)]);
-    expect(bridges(map)).toEqual([[COORDS[1], COORDS[2]]]);
+    expect(liveRoute(map)).toEqual([COORDS.slice(0, 2), COORDS.slice(2)]);
+    expect(liveBridges(map)).toEqual([[COORDS[1], COORDS[2]]]);
   });
 
   test('a pause breaks it too, however short', () => {
     const times = [0, 1, 8, 9].map(s => T0 + s * 1000);
     const map = mountLive({ pathCoords: COORDS, pathTimes: times, pathPauses: [T0 + 2000, T0 + 7000] });
-    expect(bridges(map)).toHaveLength(1);
-    expect(route(map)).toHaveLength(2);
+    expect(liveBridges(map)).toHaveLength(1);
+    expect(liveRoute(map)).toHaveLength(2);
   });
 
   test('a path with no times is drawn whole, as before', () => {
     const map = mountLive({ pathCoords: COORDS, pathTimes: [] });
-    expect(route(map)).toEqual([COORDS]);
-    expect(bridges(map)).toEqual([]);
+    expect(liveRoute(map)).toEqual([COORDS]);
+    expect(liveBridges(map)).toEqual([]);
   });
 
   test('the bridge is thin, dashed and muted, and under the route', () => {
@@ -93,28 +108,52 @@ describe('the live map', () => {
     expect(screen.getByText(/a GPS dropout or a pause; joins the two ends, not counted as distance/)).toBeTruthy();
   });
 
-  test('fixes that arrive together are drawn once, and the last draw is exactly the latest route', async () => {
+  test('every fix is drawn at once, and only the latest fixes are sent again', () => {
     /*
-      Every fix redrew the whole route, at a cost that grows with the survey:
-      14 ms a fix at four hours, 31 ms at eight. Fixes now go through a throttle
-      (redrawThrottle.ts) that always ends on the latest track.
+      Every fix redrew the whole route, at a cost that grew with the survey: 14 ms
+      a fix at four hours, 31 ms at eight, and the whole GeoJSON to the map's
+      worker each time. v2.0.13 drew it at most once a second instead. The route
+      is now two parts, and a fix redraws only the tail: here a 1,200-fix route
+      takes 530 more fixes, each drawn straight away, the tail never past a few
+      hundred points, the older part sent again once.
     */
-    const drive: [number, number][] = Array.from({ length: 30 }, (_, i) => [100.5 + i * 0.0001, 13.75 + (i % 3) * 0.00002]);
-    const times = drive.map((_, i) => T0 + i * 1000);
-    const map = mountLive({ pathCoords: drive.slice(0, 2), pathTimes: times.slice(0, 2) });
-    let draws = 0;
+    const drive: [number, number][] = Array.from({ length: 1730 }, (_, i) => [100.5 + i * 0.0001, 13.75 + (i % 3) * 0.00002]);
+    const times = drive.map((_, i) => T0 + i * 1000 + (i >= 1500 ? 60_000 : 0));   // and a dropout late on
+    const map = mountLive({ pathCoords: drive.slice(0, 1200), pathTimes: times.slice(0, 1200) });
+    const whole = (n: number) => (trackGeoJson(drawTrack({ coords: drive.slice(0, n), times: times.slice(0, n), pauses: [] })).route.geometry as any).coordinates;
+    expect(liveRoute(map)).toEqual(whole(1200));
+
+    const sent: Record<string, number> = {};
+    let longestTail = 0;
     const data = map.record.data;
     const set = data.set.bind(data);
-    data.set = (id: string, d: unknown) => { if (id === 'gps-path') draws++; return set(id, d); };
-
-    for (let i = 3; i <= drive.length; i++) {
-      act(() => { useMissionStore.setState({ pathCoords: drive.slice(0, i), pathTimes: times.slice(0, i) } as any); });
+    data.set = (id: string, d: any) => {
+      sent[id] = (sent[id] ?? 0) + 1;
+      if (id === 'gps-path-tail') longestTail = Math.max(longestTail, d.geometry.coordinates.flat().length);
+      return set(id, d);
+    };
+    for (let n = 1201; n <= drive.length; n++) {
+      act(() => { useMissionStore.setState({ pathCoords: drive.slice(0, n), pathTimes: times.slice(0, n) } as any); });
+      if (n % 53 === 0 || n === drive.length) expect(liveRoute(map)).toEqual(whole(n));
     }
-    expect(draws).toBe(0);
-    await waitFor(() => expect(draws).toBe(1), { timeout: 3000 });
+    expect(sent['gps-path-tail']).toBe(530);
+    expect(sent['gps-path']).toBe(1);
+    expect(longestTail).toBeLessThanOrEqual(510);
     const expected = trackGeoJson(drawTrack({ coords: drive, times, pauses: [] }));
-    expect(route(map)).toEqual((expected.route.geometry as any).coordinates);
-    expect(bridges(map)).toEqual((expected.bridges.geometry as any).coordinates);
+    expect(liveBridges(map)).toEqual((expected.bridges.geometry as any).coordinates);
+    expect(liveBridges(map)).toHaveLength(1);
+  });
+
+  test('a map rebuilt under the route is given both parts again', () => {
+    const drive: [number, number][] = Array.from({ length: 900 }, (_, i) => [100.5 + i * 0.0001, 13.75 + (i % 3) * 0.00002]);
+    const times = drive.map((_, i) => T0 + i * 1000);
+    const map = mountLive({ pathCoords: drive, pathTimes: times });
+    const before = liveRoute(map);
+    expect(lines(map, 'gps-path').length).toBeGreaterThan(0);
+    // A style swap drops the sources and what they held; the map re-registers them.
+    act(() => { map.setStyle({ version: 8, sources: {}, layers: [] }); map.record.data.clear(); map.emit('styledata'); });
+    expect(lines(map, 'gps-path').length).toBeGreaterThan(0);
+    expect(liveRoute(map)).toEqual(before);
   });
 
   test('a route replaced rather than extended is drawn at once', () => {
@@ -123,7 +162,7 @@ describe('the live map', () => {
     // Extended: may wait. Then a replay puts a different route in its place.
     const other: [number, number][] = [[101, 14], [101.0001, 14], [101.0002, 14]];
     act(() => { useMissionStore.setState({ pathCoords: other, pathTimes: [T0, T0 + 1000, T0 + 2000] } as any); });
-    expect(route(map)).toEqual([other]);
+    expect(liveRoute(map)).toEqual([other]);
   });
 });
 

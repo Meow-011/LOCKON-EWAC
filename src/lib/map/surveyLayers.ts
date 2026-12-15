@@ -47,6 +47,7 @@ import { MAP_TERRAIN_TILES } from '../constants';
 import { AP_MARK_COLOURS, MARK_NEUTRAL_HEX } from '../apMarks';
 import { addMarkImages, markIconExpression, MARK_ICON_RADIUS } from './markIcons';
 import { trackGeoJson, type DrawnTrack } from '../track';
+import type { TrackLines } from './trackSplit';
 
 /**
  * Where the dots sit relative to everything else, by layer id.
@@ -113,45 +114,65 @@ export const BRIDGE_HEX = '#94a3b8';
 /** Its dash, in line widths. The key's swatch repeats it. */
 export const BRIDGE_DASH = [2, 2];
 
+/*
+  Where nothing was recorded: a GPS dropout, or a pause. The two fixes either
+  side are joined, so the reader can see where the route picks up again, but
+  thin, dashed and muted, under the route, with no arrows -- it is not where
+  anyone was seen to go. See src/lib/track.ts.
+*/
+const BRIDGE_LAYOUT = { 'line-join': 'round', 'line-cap': 'butt' } as const;
+const BRIDGE_PAINT = {
+  'line-color': BRIDGE_HEX,
+  'line-width': 1.5,
+  'line-opacity': 0.7,
+  'line-dasharray': BRIDGE_DASH,
+};
+const PATH_LAYOUT = { 'line-join': 'round', 'line-cap': 'round' } as const;
+const PATH_PAINT = {
+  'line-color': '#38bdf8',   // neon-400
+  'line-width': 3,
+  'line-opacity': 0.9,
+};
+
+/*
+  The live map draws its route in two parts (src/lib/map/trackSplit.ts): the
+  older part in `gps-path` / `gps-bridge`, rarely touched, and the last few
+  hundred fixes in `gps-path-tail` / `gps-bridge-tail`, redrawn on every fix.
+  The tail's layers are the route's own, each right above its counterpart, so
+  every bridge stays under every stretch of route. The report map draws its
+  route whole and leaves the tail empty.
+*/
+const TRACK_SOURCES = ['gps-path', 'gps-bridge', 'gps-path-tail', 'gps-bridge-tail'] as const;
+
 export function addTrackLayers(map: maplibregl.Map): void {
-  if (!map.getSource('gps-path')) {
-    map.addSource('gps-path', {
-      type: 'geojson',
-      data: {
-        type: 'Feature',
-        properties: {},
-        geometry: { type: 'MultiLineString', coordinates: [] },
-      },
-    });
-  }
-  /*
-    Where nothing was recorded: a GPS dropout, or a pause. The two fixes either
-    side are joined, so the reader can see where the route picks up again, but
-    thin, dashed and muted, under the route, with no arrows -- it is not where
-    anyone was seen to go. See src/lib/track.ts.
-  */
-  if (!map.getSource('gps-bridge')) {
-    map.addSource('gps-bridge', {
-      type: 'geojson',
-      data: {
-        type: 'Feature',
-        properties: {},
-        geometry: { type: 'MultiLineString', coordinates: [] },
-      },
-    });
+  for (const id of TRACK_SOURCES) {
+    if (!map.getSource(id)) {
+      map.addSource(id, {
+        type: 'geojson',
+        data: {
+          type: 'Feature',
+          properties: {},
+          geometry: { type: 'MultiLineString', coordinates: [] },
+        },
+      });
+    }
   }
   if (!map.getLayer('gps-bridge-line')) {
     map.addLayer({
       id: 'gps-bridge-line',
       type: 'line',
       source: 'gps-bridge',
-      layout: { 'line-join': 'round', 'line-cap': 'butt' },
-      paint: {
-        'line-color': BRIDGE_HEX,
-        'line-width': 1.5,
-        'line-opacity': 0.7,
-        'line-dasharray': BRIDGE_DASH,
-      },
+      layout: { ...BRIDGE_LAYOUT },
+      paint: { ...BRIDGE_PAINT },
+    });
+  }
+  if (!map.getLayer('gps-bridge-tail-line')) {
+    map.addLayer({
+      id: 'gps-bridge-tail-line',
+      type: 'line',
+      source: 'gps-bridge-tail',
+      layout: { ...BRIDGE_LAYOUT },
+      paint: { ...BRIDGE_PAINT },
     });
   }
   if (!map.getLayer('gps-path-line')) {
@@ -159,26 +180,48 @@ export function addTrackLayers(map: maplibregl.Map): void {
       id: 'gps-path-line',
       type: 'line',
       source: 'gps-path',
-      layout: { 'line-join': 'round', 'line-cap': 'round' },
-      paint: {
-        'line-color': '#38bdf8',   // neon-400
-        'line-width': 3,
-        'line-opacity': 0.9,
-      },
+      layout: { ...PATH_LAYOUT },
+      paint: { ...PATH_PAINT },
+    });
+  }
+  if (!map.getLayer('gps-path-tail-line')) {
+    map.addLayer({
+      id: 'gps-path-tail-line',
+      type: 'line',
+      source: 'gps-path-tail',
+      layout: { ...PATH_LAYOUT },
+      paint: { ...PATH_PAINT },
     });
   }
 }
 
+const EMPTY_LINES: GeoJSON.Feature = { type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: [] } };
+
+function setLines(map: maplibregl.Map, route: string, bridges: string, lines: TrackLines | null): void {
+  const geo = lines ? trackGeoJson(lines) : { route: EMPTY_LINES, bridges: EMPTY_LINES };
+  (map.getSource(route) as maplibregl.GeoJSONSource | undefined)?.setData(geo.route as any);
+  (map.getSource(bridges) as maplibregl.GeoJSONSource | undefined)?.setData(geo.bridges as any);
+}
+
 /**
- * Put a drawn route on a map: the route in `gps-path`, the bridges across what
- * was not recorded in `gps-bridge`. Both maps call this, so they cannot draw
- * the same track two ways.
+ * Put a drawn route on a map, whole: the route in `gps-path`, the bridges
+ * across what was not recorded in `gps-bridge`, and the live map's tail
+ * emptied. The report map calls this, and the live map draws the same lines
+ * through `setTrackParts`, so the two cannot draw the same track two ways.
  */
 export function setTrackData(map: maplibregl.Map, drawn: DrawnTrack | null): void {
-  const empty: GeoJSON.Feature = { type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: [] } };
-  const geo = drawn ? trackGeoJson(drawn) : { route: empty, bridges: empty };
-  (map.getSource('gps-path') as maplibregl.GeoJSONSource | undefined)?.setData(geo.route as any);
-  (map.getSource('gps-bridge') as maplibregl.GeoJSONSource | undefined)?.setData(geo.bridges as any);
+  setLines(map, 'gps-path', 'gps-bridge', drawn);
+  setLines(map, 'gps-path-tail', 'gps-bridge-tail', null);
+}
+
+/**
+ * Put the live route on a map in its two parts (`TrackSplitter`): the frozen
+ * part only when it is given, the tail always. They meet at a vertex both
+ * carry, so the line runs on without a break.
+ */
+export function setTrackParts(map: maplibregl.Map, frozen: TrackLines | undefined, tail: TrackLines): void {
+  if (frozen) setLines(map, 'gps-path', 'gps-bridge', frozen);
+  setLines(map, 'gps-path-tail', 'gps-bridge-tail', tail);
 }
 
 /** The access-point source. Separate because both maps fill it differently. */

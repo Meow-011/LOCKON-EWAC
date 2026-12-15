@@ -4,7 +4,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import { MAP_DEFAULT_CENTER, MAP_DEFAULT_ZOOM, MAP_STYLES } from '../../lib/constants';
 import {
   addApLayers, addApSource, addFocusLayers, addHeatmapLayer, addTerrain, addTrackLayers,
-  BRIDGE_DASH, BRIDGE_HEX, setTrackData, applyApFocus, FOCUS_FADE, isBssid, setFocusReadings, type FocusReading,
+  BRIDGE_DASH, BRIDGE_HEX, setTrackParts, applyApFocus, FOCUS_FADE, isBssid, setFocusReadings, type FocusReading,
   isMarkerClick, mirrorMarkLayout, MIRROR_MARK_PAINT,
 } from '../../lib/map/surveyLayers';
 import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap } from '../../lib/map/basemapFallback';
@@ -19,8 +19,7 @@ import { useUIStore } from '../../stores/uiStore';
 import { FeatureLedger } from '../../lib/map/featureDiff';
 import { groupFocusState, groupFocusStyle, groupUnresolved, spreadGroupElement, unresolvedGroupElement } from '../../lib/map/unresolvedGroups';
 import { mapFilterCounts, passesMapFilter, type MapFilter } from '../../lib/map/mapFilter';
-import { drawTrack } from '../../lib/track';
-import { redrawThrottle } from '../../lib/map/redrawThrottle';
+import { TrackSplitter } from '../../lib/map/trackSplit';
 import {
   applyFollowZoom, displayHeading, followDoubleClickZoom, sameLonLat, stepVehicleHold,
   VEHICLE_HOLD_START, type LonLat, type VehicleHold,
@@ -207,9 +206,9 @@ export function MapView() {
   /** The readings last drawn, so a scan batch that did not change them sends nothing. */
   const drawnReadingsRef = useRef<{ history: unknown; epoch: number }>({ history: null, epoch: -1 });
   // What each source last received, so a batch sends only what changed.
-  /** The route's redraws, and what was last handed to them. See the route effect. */
-  const [trackThrottle] = useState(redrawThrottle);
-  const trackDrawnRef = useRef<{ coords: readonly unknown[]; layersReady: unknown }>({ coords: [], layersReady: null });
+  /** The route in its two parts, and the map build they were last put on. See the route effect. */
+  const [trackSplit] = useState(() => new TrackSplitter());
+  const trackLayersRef = useRef<number | null>(null);
   const apLedgerRef = useRef(new FeatureLedger());
   const ringLedgerRef = useRef(new FeatureLedger());
   const egoPulseRef = useRef<HTMLDivElement | null>(null);
@@ -835,35 +834,28 @@ export function MapView() {
       Broken where nothing was recorded, and steadied where the rig crawled:
       src/lib/track.ts. A path with no times (a test, or a store set by hand)
       is drawn whole, as it always was.
-    */
-    const updateSource = () => {
-      setTrackData(map, pathCoords.length > 1
-        ? drawTrack({ coords: pathCoords, times: pathTimes.length === pathCoords.length ? pathTimes : null, pauses: pathPauses })
-        : null);
-    };
 
-    /*
-      A fix added to the route is drawn through the throttle: the whole track is
-      redrawn each time, at a cost that grows with the survey (see
-      redrawThrottle.ts), and the last draw is always of the latest track.
-      Anything else -- a rebuilt map whose source is empty, a replay or a reset
-      that replaced the route -- is drawn at once.
+      Drawn in two parts (src/lib/map/trackSplit.ts): every fix redraws only
+      the tail, the last few hundred fixes, and the older part is sent again
+      once every few hundred fixes, so a fix costs the same at hour eight as at
+      minute one. Joined, the two are exactly the route drawn whole. A route
+      replaced rather than extended -- a reset, a replay, an archive, a pause
+      -- is drawn from scratch; a rebuilt map, whose sources are empty, is sent
+      both parts again.
 
       No `map.once('load', ...)` here: the sources are guaranteed to exist by
       the time `layersReady` bumps, and one-shot listeners piled up per effect
       run while the map was unloaded.
     */
-    const prev = trackDrawnRef.current;
-    const appended = prev.layersReady === layersReady && prev.coords.length > 0
-      && pathCoords.length > prev.coords.length
-      && pathCoords[prev.coords.length - 1] === prev.coords[prev.coords.length - 1];
-    trackDrawnRef.current = { coords: pathCoords, layersReady };
-    if (appended) trackThrottle.request(updateSource);
-    else trackThrottle.now(updateSource);
+    const out = trackSplit.update({
+      coords: pathCoords,
+      times: pathTimes.length === pathCoords.length ? pathTimes : null,
+      pauses: pathPauses,
+    });
+    const freshMap = trackLayersRef.current !== layersReady;
+    trackLayersRef.current = layersReady;
+    setTrackParts(map, out.frozen ?? (freshMap ? trackSplit.frozen : undefined), out.tail);
   }, [pathCoords, pathTimes, pathPauses, layersReady]);
-
-  // A draw held for the end of the interval must not land on a map that is gone.
-  useEffect(() => () => trackThrottle.cancel(), [trackThrottle]);
 
   // Handle FitBounds when loading an archive (re-framed after a map rebuild too,
   // so switching to satellite view for a report screenshot keeps the framing)
