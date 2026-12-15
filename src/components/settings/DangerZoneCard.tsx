@@ -9,6 +9,7 @@ import { useReportStore } from '../../stores/reportStore';
 import { engineIPC } from '../../lib/ipc';
 import { getDataFootprint, purgeCollectedData, type PurgeResult } from '../../lib/database';
 import { errText } from './format';
+import { workAtRisk } from '../../lib/workGuard';
 
 /** Typed verbatim before collected data is deleted. */
 const PURGE_PHRASE = 'PURGE';
@@ -19,6 +20,19 @@ export function DangerZoneCard() {
   const [purgeConfirmText, setPurgeConfirmText] = useState('');
   const [purgeResult, setPurgeResult] = useState<PurgeResult[] | null>(null);
   const [purgeError, setPurgeError] = useState<string | null>(null);
+  /*
+    Not while anything is collecting. A purge mid-survey deleted the mission
+    the engine was still recording into: the store dropped it, every later
+    sighting was skipped, and the top bar offered START SCAN over a running
+    engine. Subscribed here so the button follows the work as it starts and ends.
+  */
+  useMissionStore(s => s.activeMission);
+  useIntrusionStore(s => s.isActive);
+  usePassiveSigintStore(s => s.isActive);
+  const busy = workAtRisk();
+  const busyText = busy.length
+    ? `Stop or end the ${busy.join(' and ')} first: a purge would delete what it is recording.`
+    : null;
 
   const openPurgeReview = async () => {
     setPurgeError(null);
@@ -42,6 +56,7 @@ export function DangerZoneCard() {
 
   const executePurge = async () => {
     if (purgeConfirmText.trim().toUpperCase() !== PURGE_PHRASE) return;
+    if (workAtRisk().length > 0) return;
     setPurgeStage('RUNNING');
     setPurgeError(null);
     try {
@@ -122,12 +137,18 @@ export function DangerZoneCard() {
             {purgeStage === 'IDLE' && (
               <button
                 onClick={openPurgeReview}
-                className="px-4 py-2 rounded text-xs font-tactical uppercase transition-all bg-space-800 border border-risk-critical/30 text-risk-critical hover:bg-risk-critical/20"
+                disabled={busy.length > 0}
+                title={busyText ?? undefined}
+                className="px-4 py-2 rounded text-xs font-tactical uppercase transition-all bg-space-800 border border-risk-critical/30 text-risk-critical hover:bg-risk-critical/20 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-space-800"
               >
                 REVIEW & PURGE
               </button>
             )}
           </div>
+
+          {busyText && purgeStage !== 'DONE' && (
+            <div data-testid="purge-busy" className="mt-3 text-[11px] font-mono text-risk-high">{busyText}</div>
+          )}
 
           {/* What is NOT purgeable — stated up front, not discovered afterwards */}
           <div className="mt-4 flex items-start gap-2 rounded border border-space-500/20 bg-space-900/60 p-3">
@@ -195,10 +216,10 @@ export function DangerZoneCard() {
                   />
                   <button
                     onClick={executePurge}
-                    disabled={purgeStage === 'RUNNING' || purgeConfirmText.trim().toUpperCase() !== PURGE_PHRASE || footprintTotal === 0}
+                    disabled={purgeStage === 'RUNNING' || purgeConfirmText.trim().toUpperCase() !== PURGE_PHRASE || footprintTotal === 0 || busy.length > 0}
                     className={`px-4 py-2 rounded text-xs font-tactical uppercase tracking-widest transition-all ${purgeStage === 'RUNNING'
                       ? 'bg-space-800 border border-space-500/30 text-gray-400 cursor-wait'
-                      : purgeConfirmText.trim().toUpperCase() === PURGE_PHRASE && footprintTotal > 0
+                      : purgeConfirmText.trim().toUpperCase() === PURGE_PHRASE && footprintTotal > 0 && busy.length === 0
                         ? 'bg-risk-critical text-white'
                         : 'bg-space-800 border border-space-500/20 text-gray-600 cursor-not-allowed'}`}
                   >

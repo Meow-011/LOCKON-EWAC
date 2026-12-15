@@ -44,6 +44,7 @@ import { useAuditResultsStore } from '../stores/auditResultsStore';
 import { useReportStore } from '../stores/reportStore';
 import { usePassiveSigintStore } from '../stores/passiveSigintStore';
 import { completeSession } from './intrusionDB';
+import { recordMissionEvent } from './wardrivingDB';
 import type { EngineMessage } from '../types/engine';
 import { mapEngineStatus } from '../types/engine';
 import { routerContext, type EngineRouterHooks } from './engineEvents/context';
@@ -195,6 +196,25 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
       inspections, the CVE update) end themselves on the same event.
     */
     const cut: string[] = sweepCut ? ['the LAN sweep'] : [];
+    /*
+      A survey that was recording stops too: the replacement engine starts idle.
+      It is written down as SCAN_ABORTED, so the report says why the stretch is
+      empty, the route is not joined across it, and the top bar shows PAUSED
+      with RESUME rather than SCANNING and the last fix until a restart.
+    */
+    const engine = useEngineStore.getState();
+    const mission = useMissionStore.getState().activeMission;
+    if (engine.scanning) {
+      engine.setScanning(false);
+      if (mission) {
+        recordMissionEvent(mission.id, 'SCAN_ABORTED',
+          'The engine stopped while the survey was recording; nothing was recorded until it was resumed.')
+          .catch(err => console.error('[DB] recordMissionEvent error:', err));
+        useMissionStore.getState().notePathPause();
+        cut.push('the survey');
+      }
+    }
+    engine.setGpsLocked(false);
     const join = useEngineStore.getState().join;
     if (join.status === 'joining') {
       useEngineStore.setState({ join: {
