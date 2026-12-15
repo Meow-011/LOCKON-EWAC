@@ -337,6 +337,23 @@ class VLANDetector:
     #: Fixed part of a BOOTP message, before the magic cookie.
     _BOOTP_FIXED_LEN = 236
 
+    def _dhcp_server_id(self, data):
+        """The server identifier (option 54) in a DHCP reply, or None."""
+        i = self._BOOTP_FIXED_LEN + 4
+        while i < len(data):
+            code = data[i]
+            if code == 0:                 # pad
+                i += 1
+                continue
+            if code == 255 or i + 1 >= len(data):
+                return None
+            length = data[i + 1]
+            value = data[i + 2:i + 2 + length]
+            if code == 54 and length == 4 and len(value) == 4:
+                return socket.inet_ntoa(value)
+            i += 2 + length
+        return None
+
     def _build_dhcp_discover(self, xid, chaddr):
         """
         A DHCP Discover as it belongs in a UDP datagram.
@@ -463,11 +480,12 @@ class VLANDetector:
                     continue
                 if data[self._BOOTP_FIXED_LEN:self._BOOTP_FIXED_LEN + 4] != b'\x63\x82\x53\x63':
                     continue
-                # siaddr, falling back to the sender — a relay rewrites one but
-                # not the other.
-                siaddr = socket.inet_ntoa(data[20:24])
-                key = siaddr if siaddr != '0.0.0.0' else addr[0]
-                servers.setdefault(key, {"responder": addr[0], "siaddr": siaddr})
+                # The server identifier (option 54), falling back to the sender.
+                # This used siaddr, which is the next-server (TFTP) address: two
+                # DHCP servers pointing PXE clients at one boot server shared it
+                # and were counted as one, so the second server was missed.
+                key = self._dhcp_server_id(data) or addr[0]
+                servers.setdefault(key, {"responder": addr[0]})
 
             if len(servers) > 1:
                 findings.append({

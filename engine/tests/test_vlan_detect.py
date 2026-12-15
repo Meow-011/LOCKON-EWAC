@@ -227,6 +227,78 @@ def test_the_check_never_returns_an_empty_list():
     assert findings[0]["inconclusive"] is True
 
 
+def _offer(xid, server_id, siaddr):
+    """A DHCP OFFER naming `server_id` in option 54, with `siaddr` as next-server."""
+    import socket as _socket
+    fixed = bytearray(BOOTP_FIXED_LEN)
+    fixed[0] = 2                                          # BOOTREPLY
+    fixed[4:8] = struct.pack('!I', xid)
+    fixed[20:24] = _socket.inet_aton(siaddr)
+    options = b'\x35\x01\x02' + b'\x00' + b'\x36\x04' + _socket.inet_aton(server_id) + b'\xff'
+    return bytes(fixed) + MAGIC_COOKIE + options
+
+
+def _rogue_dhcp_with_replies(replies):
+    """`_check_rogue_dhcp` with `replies` as (server_id, siaddr, sender) OFFERs."""
+    import socket as _socket
+
+    class _Answering:
+        def __init__(self, *a, **k):
+            self.queue = []
+
+        def setsockopt(self, *a, **k):
+            pass
+
+        def bind(self, *a, **k):
+            pass
+
+        def settimeout(self, *a, **k):
+            pass
+
+        def sendto(self, packet, addr):
+            xid = struct.unpack('!I', packet[4:8])[0]
+            self.queue = [(_offer(xid, sid, si), (sender, 67)) for sid, si, sender in replies]
+
+        def recvfrom(self, n):
+            if not self.queue:
+                raise OSError("done")              # ends the listening loop at once
+            return self.queue.pop(0)
+
+        def close(self):
+            pass
+
+    original = _socket.socket
+    try:
+        _socket.socket = _Answering
+        return _detector()._check_rogue_dhcp(["10.0.0.0/24"])
+    finally:
+        _socket.socket = original
+
+
+def test_two_dhcp_servers_sharing_a_boot_server_are_two_servers():
+    """
+    Servers were told apart by siaddr, the next-server (TFTP) address. Two DHCP
+    servers that point PXE clients at the same boot server, answering through
+    one relay, were counted as one and the second server went unreported.
+    The server identifier, option 54, is what names a DHCP server.
+    """
+    findings = _rogue_dhcp_with_replies([
+        ("10.0.0.1", "10.0.0.50", "10.0.0.254"),
+        ("10.0.0.2", "10.0.0.50", "10.0.0.254"),
+    ])
+    [f] = findings
+    assert f["severity"] == "HIGH" and f["inconclusive"] is False, f
+    assert f["detail"]["servers"] == ["10.0.0.1", "10.0.0.2"], f
+
+
+def test_one_dhcp_server_answering_twice_is_one_server():
+    findings = _rogue_dhcp_with_replies([
+        ("10.0.0.1", "0.0.0.0", "10.0.0.1"),
+        ("10.0.0.1", "10.0.0.50", "10.0.0.1"),
+    ])
+    assert not [f for f in findings if f.get("severity") == "HIGH"], findings
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]
