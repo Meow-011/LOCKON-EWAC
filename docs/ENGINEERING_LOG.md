@@ -3318,6 +3318,23 @@ it found was older than v2.0.12. Each fix has a test that fails without it.
   030); deleting that survey deleted it for the earlier one too. Nothing reads
   the table yet, but each row now belongs to one mission or sweep.
 
+**A second read of these fixes** found five smaller things, fixed with them:
+
+- A halted run still reading ipconfig could give the next sweep its "rest of X
+  was not swept" note, or write over the next sweep's own. Each run now keeps
+  to its own mapping.
+- HALT records the host count shown at the click. Hosts already on their way
+  are saved after it, so when the next sweep has started by the time the
+  halted run completes, the halted row is counted again from the saved hosts.
+- A measured sighting with WPS off kept the WPS version of an earlier one. The
+  version now goes with the rest of the reading, on the mission's row and the
+  shared one.
+- A GGA quality was kept beside an RMC position only within 1.5 s, which
+  blanked the HDOP between GGAs on a receiver that sends them every few
+  epochs. It is kept for 5 s.
+- The survey figure counted mobile devices only when they had a coordinate,
+  and the tables counted all of them.
+
 Not yet tried in the app or on hardware: the GPS changes on a u-blox receiver,
 the late Wi-Fi adapter, and migrations 029 and 030 through the app. Both
 migrations were applied to a copy of a real 159 MB database in under 0.1 s.
