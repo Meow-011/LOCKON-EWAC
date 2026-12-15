@@ -274,7 +274,7 @@ def test_enhanced_open_beside_its_open_twin_is_not_a_clone():
 
 def test_methodology_states_the_cap():
     m = describe_methodology()
-    assert m["version"] == 6
+    assert m["version"] == 7
     assert set(m["capped_at_suspected_without"]) == {
         "open_clone_of_secured", "key_management_mismatch", "encryption_downgrade",
         "unexpected_encryption_split"}
@@ -506,6 +506,176 @@ def test_a_name_of_nothing_but_invisible_characters_is_not_grouped():
     r = analyze([ap("00:BB:CC:00:00:01", "\u200b", "WPA2", "Cisco", 1),
                  ap("00:BB:CC:00:00:02", "\u200b\u200b", "OPEN", "Cisco", 6)])
     assert all(not v["peers"] and v["verdict"] == "CLEAR" for v in r.values()), r
+
+
+# ── version 7: look-alike letters from another script ───────────────────────
+#
+# "HOME" spelled with a Cyrillic or Greek O displays as "HOME", and was grouped
+# with nothing. Names are escaped here so the test reads what it sends.
+
+CYR_O, GRK_O = "\u041e", "\u039f"   # capital O in Cyrillic and in Greek
+HOME_CYR = "\u041d\u041e\u041c\u0415"  # "HOME" with every letter Cyrillic
+
+
+def _lookalike(entry):
+    return [i for i in entry["indicators"] if i["code"] == "lookalike_ssid"]
+
+
+def test_a_cyrillic_o_in_home_is_compared_with_the_latin_home_and_marked():
+    for copy in (f"H{CYR_O}ME", HOME_CYR):
+        r = analyze([ap("00:BB:CC:00:00:01", "HOME", "WPA2", "Cisco", 1),
+                     ap("00:BB:CC:00:00:02", "HOME", "WPA2", "Cisco", 11),
+                     ap("00:BB:CC:00:00:03", copy, "WPA2", "Cisco", 6)])
+        twin = r["00:BB:CC:00:00:03"]
+        assert twin["peers"] == ["00:BB:CC:00:00:01", "00:BB:CC:00:00:02"], (ascii(copy), twin)
+        assert _codes(twin) == ["lookalike_ssid"], (ascii(copy), twin)
+        detail = twin["indicators"][0]["detail"]
+        assert "Cyrillic U+041E" in detail and "'HOME'" in detail and "2 other AP(s)" in detail, detail
+        assert twin["verdict"] == "SUSPECTED" and not twin["is_evil_twin"], twin
+        # The network copied is not marked.
+        assert not r["00:BB:CC:00:00:01"]["indicators"] and not r["00:BB:CC:00:00:02"]["indicators"], r
+
+
+def test_a_greek_omicron_in_home_is_marked_likewise():
+    for copy in (f"H{GRK_O}ME", "\u0397\u039f\u039c\u0395"):   # a Greek O; every letter Greek
+        r = analyze([ap("00:BB:CC:00:00:01", "HOME", "WPA2", "Cisco", 1),
+                     ap("00:BB:CC:00:00:02", copy, "WPA2", "Cisco", 6)])
+        twin = r["00:BB:CC:00:00:02"]
+        assert twin["peers"] == ["00:BB:CC:00:00:01"], (ascii(copy), twin)
+        assert _codes(twin) == ["lookalike_ssid"], (ascii(copy), twin)
+        assert "Greek U+039F" in twin["indicators"][0]["detail"], twin
+        assert not r["00:BB:CC:00:00:01"]["indicators"], r
+
+
+def test_lowercase_look_alikes_are_marked():
+    pairs = [("paypal", "\u0440\u0430\u0443\u0440\u0430l"),   # all Cyrillic but the l
+             ("google", "g\u043e\u043egle"),                  # two Cyrillic o
+             ("apple", "\u0430\u0440\u0440l\u0435"),          # Cyrillic a, p, p, e
+             ("coffee", "c\u03bfffee"),                       # Greek omicron
+             ("Starbucks", "\u0405t\u0430rbu\u0441k\u0455")]  # Cyrillic S, a, c, s
+    for real, copy in pairs:
+        r = analyze([ap("00:BB:CC:00:00:01", real, "WPA2", "Cisco", 1),
+                     ap("00:BB:CC:00:00:02", copy, "WPA2", "Cisco", 6)])
+        assert _codes(r["00:BB:CC:00:00:02"]) == ["lookalike_ssid"], (real, ascii(copy), r)
+        assert f"'{real}'" in r["00:BB:CC:00:00:02"]["indicators"][0]["detail"], r
+        assert not r["00:BB:CC:00:00:01"]["indicators"], (real, r)
+
+
+def test_a_cyrillic_or_greek_name_with_no_latin_twin_is_not_marked():
+    """Russian and Greek names heard on their own, two APs each, beside a
+    Cyrillic "HOME" that does have a Latin twin in the same scan: only that
+    one is marked."""
+    names = ["\u0420\u041e\u0421\u0410",                            # "Rosa": every letter a look-alike, read "POCA"
+             "\u041f\u0440\u0438\u0432\u0435\u0442",                # "Privet"
+             "\u0394\u03b9\u03ba\u03c4\u03c5\u03bf",                # "Diktyo"
+             "\u041a\u0430\u0444\u0435 5G"]                         # "Kafe 5G"
+    aps = [ap(f"00:BB:CC:00:{i:02X}:01", n, "WPA2", "Cisco", 1) for i, n in enumerate(names)]
+    aps += [ap(f"00:BB:CC:00:{i:02X}:02", n, "WPA2", "Cisco", 6) for i, n in enumerate(names)]
+    aps += [ap("00:BB:CC:00:FF:01", "HOME", "WPA2", "Cisco", 1),
+            ap("00:BB:CC:00:FF:02", HOME_CYR, "WPA2", "Cisco", 6)]
+    r = analyze(aps)
+    for i, _ in enumerate(names):
+        a, b = f"00:BB:CC:00:{i:02X}:01", f"00:BB:CC:00:{i:02X}:02"
+        assert r[a]["peers"] == [b] and not r[a]["indicators"] and not r[b]["indicators"], (i, r[a], r[b])
+    assert _codes(r["00:BB:CC:00:FF:02"]) == ["lookalike_ssid"], r
+    assert not r["00:BB:CC:00:FF:01"]["indicators"], r
+
+
+def test_identical_names_are_not_lookalikes_of_each_other():
+    """Two APs both broadcasting the all-Cyrillic "HOME" are one network. Beside a
+    Latin "HOME" each is marked once, against the Latin one only, and the Latin
+    one is not marked even though it is the minority."""
+    r = analyze([ap("00:BB:CC:00:00:01", HOME_CYR, "WPA2", "Cisco", 1),
+                 ap("00:BB:CC:00:00:02", HOME_CYR, "WPA2", "Cisco", 6)])
+    assert all(len(v["peers"]) == 1 and not v["indicators"] for v in r.values()), r
+    r = analyze([ap("00:BB:CC:00:00:01", HOME_CYR, "WPA2", "Cisco", 1),
+                 ap("00:BB:CC:00:00:02", HOME_CYR, "WPA2", "Cisco", 6),
+                 ap("00:BB:CC:00:00:03", HOME_CYR, "WPA2", "Cisco", 11),
+                 ap("00:BB:CC:00:00:04", "HOME", "WPA2", "Cisco", 11)])
+    for b in ("00:BB:CC:00:00:01", "00:BB:CC:00:00:02", "00:BB:CC:00:00:03"):
+        marks = _lookalike(r[b])
+        assert len(marks) == 1 and "the name of 1 other AP(s) here ('HOME')" in marks[0]["detail"], (b, r[b])
+    assert not r["00:BB:CC:00:00:04"]["indicators"], r
+
+
+def test_a_mixed_script_name_imitates_the_all_cyrillic_one_but_not_the_reverse():
+    r = analyze([ap("00:BB:CC:00:00:01", HOME_CYR, "WPA2", "Cisco", 1),
+                 ap("00:BB:CC:00:00:02", f"H{CYR_O}ME", "WPA2", "Cisco", 6)])
+    assert _codes(r["00:BB:CC:00:00:02"]) == ["lookalike_ssid"], r
+    assert not r["00:BB:CC:00:00:01"]["indicators"], r
+
+
+def test_look_alike_letters_combine_with_invisible_characters():
+    # A Cyrillic O and a zero-width space in one name: one indicator, both named.
+    r = analyze([ap("00:BB:CC:00:00:01", "HOME", "WPA2", "Cisco", 1),
+                 ap("00:BB:CC:00:00:02", "HOME", "WPA2", "Cisco", 11),
+                 ap("00:BB:CC:00:00:03", f"H{CYR_O}ME\u200b", "WPA2", "Cisco", 6)])
+    twin = r["00:BB:CC:00:00:03"]
+    assert _codes(twin) == ["lookalike_ssid"] and twin["score"] == 25, twin
+    assert "U+041E" in twin["indicators"][0]["detail"] and "U+200B" in twin["indicators"][0]["detail"], twin
+    # Beside the same look-alike without the space, both carry the indicator
+    # once; the one with the space is also told apart from the other.
+    r = analyze([ap("00:BB:CC:00:00:01", "HOME", "WPA2", "Cisco", 1),
+                 ap("00:BB:CC:00:00:02", "HOME", "WPA2", "Cisco", 11),
+                 ap("00:BB:CC:00:00:03", f"H{CYR_O}ME", "WPA2", "Cisco", 6),
+                 ap("00:BB:CC:00:00:04", f"H{CYR_O}\u200bME", "WPA2", "Cisco", 1)])
+    assert _codes(r["00:BB:CC:00:00:03"]) == ["lookalike_ssid"], r
+    assert _codes(r["00:BB:CC:00:00:04"]) == ["lookalike_ssid"], r
+    assert "U+200B" in r["00:BB:CC:00:00:04"]["indicators"][0]["detail"], r
+    assert "U+200B" not in r["00:BB:CC:00:00:03"]["indicators"][0]["detail"], r
+    assert not r["00:BB:CC:00:00:01"]["indicators"] and not r["00:BB:CC:00:00:02"]["indicators"], r
+    # The Cyrillic letters reversed behind a right-to-left override display
+    # as the all-Cyrillic "HOME", which reads as the Latin one.
+    r = analyze([ap("00:BB:CC:00:00:01", "HOME", "WPA2", "Cisco", 1),
+                 ap("00:BB:CC:00:00:02", "\u202e" + HOME_CYR[::-1], "WPA2", "Cisco", 6)])
+    assert _codes(r["00:BB:CC:00:00:02"]) == ["lookalike_ssid"], r
+
+
+def test_an_open_look_alike_of_a_secured_network_is_confirmed():
+    r = analyze([ap("00:BB:CC:00:00:01", "CORP-GUEST", "WPA2", "Cisco", 1),
+                 ap("00:BB:CC:00:00:02", "C\u041eRP-GUE\u0405T", "OPEN", "Cisco", 6)])
+    twin = r["00:BB:CC:00:00:02"]
+    assert {"lookalike_ssid", "open_clone_of_secured"} <= set(_codes(twin)), twin
+    assert twin["verdict"] == "CONFIRMED" and twin["is_evil_twin"], twin
+    assert not r["00:BB:CC:00:00:01"]["indicators"], r
+
+
+def test_latin_look_alikes_are_not_folded_and_case_is_kept():
+    """'rn' for 'm', '0' for 'O', 'I' for 'l' are how ordinary names are
+    written. A Cyrillic a in the same scan is still caught."""
+    pairs = [("Barn", "Bam"), ("C0RP", "CORP"), ("WIFI", "WlFl"), ("vvave", "wave")]
+    aps = []
+    for i, (x, y) in enumerate(pairs):
+        aps += [ap(f"00:BB:CC:00:{i:02X}:01", x, "WPA2", "Cisco", 1),
+                ap(f"00:BB:CC:00:{i:02X}:02", y, "WPA2", "Cisco", 6)]
+    aps += [ap("00:BB:CC:00:FF:01", "Farm", "WPA2", "Cisco", 1),
+            ap("00:BB:CC:00:FF:02", "F\u0430rm", "WPA2", "Cisco", 6),
+            # Cyrillic small o is "o", not "O": a case difference is kept.
+            ap("00:BB:CC:00:FE:01", "HOME", "WPA2", "Cisco", 1),
+            ap("00:BB:CC:00:FE:02", "H\u043eME", "WPA2", "Cisco", 6)]
+    r = analyze(aps)
+    for i, _ in enumerate(pairs):
+        a, b = f"00:BB:CC:00:{i:02X}:01", f"00:BB:CC:00:{i:02X}:02"
+        assert not r[a]["peers"] and not r[b]["peers"], (pairs[i], r[a], r[b])
+        assert not r[a]["indicators"] and not r[b]["indicators"], (pairs[i], r[a], r[b])
+    assert _codes(r["00:BB:CC:00:FF:02"]) == ["lookalike_ssid"], r
+    assert not r["00:BB:CC:00:FE:02"]["peers"] and not r["00:BB:CC:00:FE:02"]["indicators"], r
+
+
+def test_the_look_alike_table_is_cyrillic_and_greek_onto_one_ascii_letter():
+    import unicodedata
+    from scanner.evil_twin import _LOOKALIKE_LATIN
+    assert 60 <= len(_LOOKALIKE_LATIN) <= 120, len(_LOOKALIKE_LATIN)
+    for c, latin in _LOOKALIKE_LATIN.items():
+        assert 0x370 <= ord(c) <= 0x52F and unicodedata.category(c).startswith("L"), hex(ord(c))
+        assert unicodedata.normalize("NFKC", c) == c, hex(ord(c))
+        assert len(latin) == 1 and latin.isascii() and latin.isalpha(), (hex(ord(c)), latin)
+    shown = set(_LOOKALIKE_LATIN)
+    for c in "\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0501\u04bb\u04cf" \
+             "\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425\u0405\u0406\u0408" \
+             "\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7" \
+             "\u03bf\u03bd\u03b9":
+        assert c in shown, hex(ord(c))
 
 
 def _main():
