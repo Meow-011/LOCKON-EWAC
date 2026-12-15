@@ -341,3 +341,18 @@ describe('CONNECT & AUDIT', () => {
     }
   });
 });
+
+describe('the signal history', () => {
+  test('the first reading of a new selection is kept', () => {
+    /*
+      Two effects: append on a new RSSI, clear on a new selection. On a new
+      selection the append ran first and the clear wiped it, so the second
+      reading drew one bar, too few for the sparkline, and a steady RSSI never
+      drew one at all.
+    */
+    mount(AP({ rssi: -62 }));
+    expect(screen.queryByText('SIGNAL HISTORY')).toBeNull();
+    act(() => { useMissionStore.setState({ accessPoints: new Map([[BSSID, AP({ rssi: -70 }) as any]]) } as any); });
+    expect(screen.getByText('SIGNAL HISTORY')).toBeTruthy();
+  });
+});
