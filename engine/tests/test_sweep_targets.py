@@ -276,7 +276,7 @@ def test_an_off_link_range_says_how_it_was_covered():
     lan._udp_ping_sweep = lambda cidr: {"attempted": 254, "cap": 1024}
     lan._read_arp_cache = lambda: {}
     lan.arp_read_error = None
-    lan._local_ips_cache = {"192.168.2.178"}
+    lan._get_all_local_ips = lambda: {"192.168.2.178"}
     lan.max_threads = 4
     lan.scan_host = lambda ip, scan_mode="QUICK", scan_id=None: None
     saved = (lanmod.ARP_SETTLE_SECONDS, lanmod.net_context.default_gateways)
@@ -316,3 +316,22 @@ def _main():
 
 if __name__ == "__main__":
     sys.exit(_main())
+
+
+def test_this_machines_addresses_are_read_again_for_every_sweep():
+    """
+    They were read once per process. After the laptop moved to another network
+    or took a new lease, a client holding the old address was marked as this
+    machine and dropped from the report.
+    """
+    lan = LANScanner(_IPC())
+    lan.run_scan = lambda *a, **k: None          # no sweep thread; only the start bookkeeping
+    addresses = iter([{"192.168.1.23"}, {"10.0.0.7"}])
+    lan._get_all_local_ips = lambda: next(addresses)
+    lan.start(target_cidr="192.168.1.0/24", session_id="A")
+    assert lan._is_this_machine("192.168.1.23")
+    lan.stop()
+    lan.start(target_cidr="192.168.1.0/24", session_id="B")
+    assert not lan._is_this_machine("192.168.1.23"), "the old address is someone else's now"
+    assert lan._is_this_machine("10.0.0.7")
+    lan.stop()

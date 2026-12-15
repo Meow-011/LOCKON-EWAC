@@ -491,6 +491,41 @@ test('a disconnect ends a web exposure run that was still going', () => {
   assert.match(run.message ?? '', /engine disconnected/i);
 });
 
+test('a disconnect mid-survey is written down and shows the survey paused, not still scanning', async () => {
+  /*
+    The disconnect handler ended the LAN sweep, the join and web checks, and
+    left a recording survey alone: SCANNING and FIX stayed on screen with the
+    last coordinates, and the report had a hole with no reason given.
+  */
+  const id = await recording();
+  useEngineStore.getState().setScanning(true);
+  useEngineStore.getState().setGpsLocked(true);
+  const pausesBefore = useMissionStore.getState().pathPauses.length;
+  emit('disconnected');
+  await flush();
+  assert.equal(useEngineStore.getState().scanning, false);
+  assert.equal(useEngineStore.getState().gpsLocked, false);
+  assert.equal(useMissionStore.getState().activeMission?.id, id, 'the mission stays open to be resumed');
+  assert.equal(useMissionStore.getState().pathPauses.length, pausesBefore + 1, 'the route is broken across it');
+  const db = await getDb();
+  const rows = await db.select('SELECT kind, detail FROM mission_events WHERE mission_id = $1', [id]);
+  assert.deepEqual(rows.map(r => r.kind), ['SCAN_ABORTED']);
+  assert.match(rows[0].detail, /engine stopped/i);
+  assert.ok(toasts.some(t => /the survey/.test(t.message) && /interrupted/i.test(t.message)));
+  useMissionStore.getState().stopMission();
+});
+
+test('a disconnect while a survey is paused records nothing more', async () => {
+  const id = await recording();
+  useEngineStore.getState().setScanning(false);
+  emit('disconnected');
+  await flush();
+  const db = await getDb();
+  const rows = await db.select('SELECT kind FROM mission_events WHERE mission_id = $1', [id]);
+  assert.deepEqual(rows, []);
+  useMissionStore.getState().stopMission();
+});
+
 test('a disconnect with nothing running does not report an interrupted join', () => {
   useEngineStore.setState({ join: { status: 'done', ssid: 'CORP', stage: null, result: null, error: null } });
   emit('disconnected');

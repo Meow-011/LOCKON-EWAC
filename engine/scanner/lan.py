@@ -1316,6 +1316,12 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
             self.narrowed_subnets = {**(getattr(self, "narrowed_subnets", None) or {}),
                                      **narrowed_subnets}
         self.scanning = False # Signal any old threads to die
+        # This machine's addresses, read again for every sweep. Read once per
+        # process, they went stale when the laptop joined another network or took
+        # a new DHCP lease: a client now holding the old address was marked as
+        # this machine and left out of the report, and a range holding none of
+        # the cached addresses was treated as off-link.
+        self.__dict__.pop('_local_ips_cache', None)
         # Unique ID for this run. Strictly increasing: two starts inside one
         # clock tick would otherwise share an id, and with it a session.
         scan_id = time.time()
