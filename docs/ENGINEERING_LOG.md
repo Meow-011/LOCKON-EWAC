@@ -3232,7 +3232,7 @@ shipped. Each fix has a test that fails without it.
 Not yet tried in the app: whether this WebView2 accepts the higher H.264
 levels, and the WebM fallback after a failure.
 
-### A review of the whole code
+### v2.0.13: A review of the whole code
 
 A second review read the whole code rather than the latest changes. Everything
 it found was older than v2.0.12. Each fix has a test that fails without it.
@@ -3339,7 +3339,7 @@ Not yet tried in the app or on hardware: the GPS changes on a u-blox receiver,
 the late Wi-Fi adapter, and migrations 029 and 030 through the app. Both
 migrations were applied to a copy of a real 159 MB database in under 0.1 s.
 
-### Untrusted input, and a database that keeps growing
+### v2.0.13: Untrusted input, and a database that keeps growing
 
 A fourth review looked at what comes from outside the app and at what changes
 as the database grows.
