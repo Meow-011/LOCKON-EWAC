@@ -102,7 +102,13 @@ export class FakeMap {
   };
   private handlers = new NativeMap<string, Handler[]>();
   private styleLoaded = true;
-  private canvas = { style: {} as Record<string, string> };
+  private canvas = {
+    style: {} as Record<string, string>,
+    // Enough of a canvas for the replay's video recorder to size its frames.
+    width: 800, height: 600, clientWidth: 800, clientHeight: 600,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+  };
+  private container = typeof document !== 'undefined' ? document.createElement('div') : null;
 
   constructor(opts: any) {
     this.record.styles.push(opts?.style);
@@ -123,6 +129,17 @@ export class FakeMap {
     return this;
   }
   once(event: string, handler: Handler) { return this.on(event, handler); }
+  off(event: string, a?: any, b?: any) {
+    const [key, handler] = typeof a === 'string' ? [`${event}:${a}`, b] : [event, a];
+    this.handlers.set(key, (this.handlers.get(key) ?? []).filter(h => h !== handler));
+    return this;
+  }
+  getContainer() { return this.container; }
+  /** No projection: a fixed point, enough for what draws over the map. */
+  project(_lngLat: any) { return { x: 400, y: 300 }; }
+  getBearing() { return 0; }
+  /** A repaint is a `render` event, as MapLibre fires one after drawing. */
+  triggerRepaint() { this.emit('render'); }
 
   controls: any[] = [];
   addControl(control: any) { this.controls.push(control); return this; }
