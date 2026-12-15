@@ -462,6 +462,42 @@ class HostIdentityMixin:
         self.narrowed_subnets = narrowed
         return subnets
 
+    def _note_adapter_narrowing(self, cidrs, scan_id=None):
+        """
+        Record, for a caller's subnets, any that is an adapter's network narrowed.
+
+        The page offers `sweep_targets`, where a /16 adapter is already cut to its
+        /22, and sends that /22 back. Swept as given, nothing recorded that it was
+        part of something wider, so the scope said nothing of the rest of the /16.
+        Only a /22 can be such a part, so nothing else costs an ipconfig read.
+
+        `scan_id` is the run asking. The ipconfig read takes up to 5 s, and the
+        operator can halt this run and start the next one meanwhile; this used to
+        copy the mapping, read, then write the copy back, which gave the new run
+        this one's "rest of X was not swept" note or wrote over the new run's own.
+        So it takes this run's mapping before the read and adds to that one in
+        place: `start` hands each run a new mapping only after making it the
+        latest run, so a mapping taken while this run is still the latest is its
+        own, and a later run's is never touched.
+        """
+        narrowed = getattr(self, "narrowed_subnets", None)
+        if narrowed is None:
+            narrowed = self.narrowed_subnets = {}
+        if scan_id is not None and getattr(self, "_last_scan_id", None) != scan_id:
+            return
+        wanted = [c for c in cidrs if c not in narrowed
+                  and str(c).endswith(f"/{MAX_SWEEP_PREFIX}")]
+        if not wanted:
+            return
+        try:
+            networks = self._ipconfig_networks()
+        except Exception:
+            return
+        for ip, prefix in networks:
+            subnet, real = sweep_network(ip, prefix)
+            if real and subnet in wanted:
+                narrowed[subnet] = real
+
     def discover_subnets(self):
         """`(subnets, narrowed)`: every active interface's sweep CIDR, and which were narrowed.
 

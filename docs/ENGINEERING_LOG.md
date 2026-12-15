@@ -3232,6 +3232,113 @@ shipped. Each fix has a test that fails without it.
 Not yet tried in the app: whether this WebView2 accepts the higher H.264
 levels, and the WebM fallback after a failure.
 
+### A review of the whole code
+
+A second review read the whole code rather than the latest changes. Everything
+it found was older than v2.0.12. Each fix has a test that fails without it.
+
+**What the reports said**
+
+- **Samba was reported as Windows 7, with EternalBlue and BlueKeep.** Samba's
+  NTLM server sends a fixed version block, 6.1 build 0, and the SMB read turned
+  it into "Windows 6.1 build 0". A Linux server or NAS with 445 open therefore
+  got CRITICAL Windows 7 findings. No Windows release has build 0, so that
+  block is no longer read as a Windows version, and `_nt_version` refuses it
+  too.
+- **A downloaded CVE snapshot dropped OpenSSL findings across series.** Fixes
+  are grouped by the first two version numbers, so 1.0.1 and 1.0.2 shared one
+  group, and the 1.0.1 fix (1.0.1t) was stamped on the 1.0.2 entry: 1.0.2g read
+  as fixed. A fix below an entry's own first affected release is no longer
+  applied to it. This happens when the snapshot is merged, so a snapshot
+  already downloaded is repaired too. The release after a lettered version is
+  now the next letter (1.0.2u, then 1.0.2v), and the same for OpenSSH's p
+  numbers.
+- **A stop of more than 30 s was drawn and archived as a GPS dropout.** The
+  heartbeat written while standing still went to `gps_logs` only, so the
+  in-memory track had a gap at every red light: a dashed bridge on the live
+  map, a missing leg in the debrief distance, and "a GPS dropout of over 30 s"
+  on the archive's map, while the PDF, read from `gps_logs`, said there were
+  none. The heartbeat now repeats the last point in the track as well.
+- **GPS took dead-reckoning positions from RMC.** GGA quality 6 was refused, but
+  RMC with status A and mode E (u-blox's dead reckoning) was accepted, and kept
+  the last real GGA's HDOP beside it. RMC now needs a measured mode where the
+  receiver sends one, and keeps a GGA quality only from the same or the
+  previous epoch.
+- **A line cut short became a position on the prime meridian.** `readline()`
+  returns what arrived before its timeout, pynmea2 takes the checksum as
+  optional, and a missing E/W read as longitude 0. Only lines whose checksum
+  is right are parsed, and a fix needs both hemispheres.
+- **The PDF survey figure counted mobile devices as unplaced radios** and said
+  the receiver had not moved far enough to place them. They are left off the
+  figure and out of its counts, as everywhere else, and the caption says how
+  many.
+- **The LAN CSV left out findings not filed under a host's IP**: a rogue DHCP
+  server (a network finding) and the web paths filed under `host:port`. A
+  `host:port` joins its host's row; anything else gets a row of its own.
+- **One survey's WPS reading was replayed as every survey's** (migration 029).
+  WPS stayed on the shared `access_points` row when 022 moved the rest per
+  mission, so a later survey that found WPS off took an earlier one's finding
+  away. It is now recorded per mission. Older missions keep the shared reading
+  only if it was taken during them.
+- **A /16 narrowed to a /22 lost "the rest was not swept".** The picker offers
+  the narrowed /22, and the engine saw a /22 asked for and recorded no
+  narrowing. It now recognises an adapter's narrowed range, and the narrowing
+  is no longer carried over from one sweep to the next.
+
+**What was lost or held up**
+
+- **Passive capture lost hosts while its tab was not shown.** Its listeners
+  lived in the PASSIVE view, and the engine sends a host's first sighting once.
+  They are in the router now (`src/lib/engineEvents/passive.ts`).
+- **HALT in DEEP could take a minute, and lose the run's completion.** The only
+  stop check came after the port probes; reverse DNS, TLS, UDP and SMB followed.
+  They now check before each phase, and a stopped primary waits no longer than
+  a secondary's grace for its workers. A stopped run with a session sends its
+  completion even after a new sweep started, and HALT completes the session row
+  itself, since the page drops another session's events. A second Stop no
+  longer clears the first one's id.
+- **A Wi-Fi adapter plugged in after Start was never used.** The loop said it
+  was retrying every 5 s but only re-read the interface found at Start. It
+  looks for one again on each retry.
+- **A Wi-Fi loop that died left the GPS port open**, so the next Start was told
+  the port was in use, "most often LOCKON itself". The abort now stops the GPS
+  as Stop does. A Stop and a quick Resume can no longer let the old run's port
+  search take the new run's port.
+
+**Smaller**
+
+- Two DHCP servers behind one relay, or pointing at the same boot server, are
+  told apart by their server identifier (option 54), not `siaddr`.
+- A cleartext-login redirect is followed only to the same host and port;
+  `http://192.168.1.10` no longer matched a target of 192.168.1.1.
+- RETRY on a failed basemap left the vehicle blank and the scanning ring off.
+- The target drawer's RSSI line dropped a new selection's first reading.
+- Distances and averages of longitude are taken across the antimeridian.
+- A `findings` row belonged to whichever survey saw the issue last (migration
+  030); deleting that survey deleted it for the earlier one too. Nothing reads
+  the table yet, but each row now belongs to one mission or sweep.
+
+**A second read of these fixes** found five smaller things, fixed with them:
+
+- A halted run still reading ipconfig could give the next sweep its "rest of X
+  was not swept" note, or write over the next sweep's own. Each run now keeps
+  to its own mapping.
+- HALT records the host count shown at the click. Hosts already on their way
+  are saved after it, so when the next sweep has started by the time the
+  halted run completes, the halted row is counted again from the saved hosts.
+- A measured sighting with WPS off kept the WPS version of an earlier one. The
+  version now goes with the rest of the reading, on the mission's row and the
+  shared one.
+- A GGA quality was kept beside an RMC position only within 1.5 s, which
+  blanked the HDOP between GGAs on a receiver that sends them every few
+  epochs. It is kept for 5 s.
+- The survey figure counted mobile devices only when they had a coordinate,
+  and the tables counted all of them.
+
+Not yet tried in the app or on hardware: the GPS changes on a u-blox receiver,
+the late Wi-Fi adapter, and migrations 029 and 030 through the app. Both
+migrations were applied to a copy of a real 159 MB database in under 0.1 s.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

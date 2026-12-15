@@ -210,6 +210,17 @@ def test_a_range_becomes_a_line_key_with_a_fixed_in():
     assert entry["fixed_in"] == "2.4.54"
 
 
+def test_the_release_after_a_lettered_version_is_the_next_letter():
+    # Bumping the digits made "<= 1.0.2u" into "< 1.0.3", so 1.0.2v onwards
+    # were read as affected.
+    assert cve_feed._next_version_after("1.0.2u") == "1.0.2v"
+    assert cve_feed._next_version_after("0.9.8z") == "0.9.8za"
+    assert cve_feed._next_version_after("8.9p1") == "8.9p2"
+    # Plain dotted versions are unchanged.
+    assert cve_feed._next_version_after("2.4.52") == "2.4.53"
+    assert cve_feed._next_version_after("2.4") == "2.5"
+
+
 def _pulled(items, product="apache"):
     """The matrix `fetch_from_nvd` would save for `items`, with no network or disk."""
     saved = (cve_feed._fetch_cpe_items, cve_feed.save_snapshot)

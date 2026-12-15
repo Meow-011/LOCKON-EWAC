@@ -192,15 +192,25 @@ class SurveyMixin:
         else:
             stop.wait(seconds)
 
-    def _handle_stop_scan(self, data):
-        was_simulating = self.simulating
+    def _halt_survey(self):
+        """End the survey's loops and let go of its hardware.
+
+        Shared by Stop and by a Wi-Fi loop that dies. The dying loop used only
+        to clear `scanning`, so the GPS thread ended with the serial port still
+        open and the reader still running, and the next Start could not open it:
+        "COM3 is already open by another program... most often LOCKON itself".
+        """
         self.scanning = False
         stop = getattr(self, "_scan_stop", None)
         if stop is not None:
             stop.set()
         self.wifi.stop()
         self.gps.stop()
-        
+
+    def _handle_stop_scan(self, data):
+        was_simulating = self.simulating
+        self._halt_survey()
+
         if self.wifi_thread:
             self.wifi_thread.join(timeout=2)
         if self.gps_thread:
@@ -233,7 +243,11 @@ class SurveyMixin:
             if not self._run_live(run):
                 logger.debug("Wi-Fi loop of a finished run raised", exc_info=True)
                 return  # a finished run's loop must not end the current one
-            self.scanning = False
+            try:
+                self._halt_survey()
+            except Exception:
+                # `scanning` is already false; the UI must still hear the stop.
+                logger.exception("Survey: releasing the hardware after the abort failed")
             total = len(self.wifi.get_discovered_aps())
             logger.exception("Survey aborted: Wi-Fi scan loop stopped on an exception "
                              "(mission %s, %d access points)",
@@ -248,20 +262,7 @@ class SurveyMixin:
             import pywifi
             self.wifi.wifi = pywifi.PyWiFi()
             self.wifi.set_interface(getattr(self, 'target_interface_name', None))
-            missing = getattr(self.wifi, "fallback_from", None)
-            if missing and self.wifi.iface is not None:
-                self.emit("scan_error", {
-                    "message": (
-                        f"The adapter chosen in Settings ({missing}) was not found, so this survey "
-                        f"is scanning with {self.wifi.iface.name()} instead. A different adapter "
-                        "hears with a different sensitivity, which moves the estimated positions; "
-                        "stop and reconnect it if this survey should use it."
-                    ),
-                    "recoverable": True,
-                    "adapter_fallback": True,
-                })
-                logger.warning("Survey: adapter %s not found, scanning with %s instead",
-                               missing, self.wifi.iface.name())
+            self._say_adapter_fallback()
             self.wifi.start()
             notifier = self._open_scan_notifier()
         try:
@@ -272,6 +273,41 @@ class SurveyMixin:
                     notifier.close()
                 except Exception:
                     logger.debug("scan notifier did not close", exc_info=True)
+
+    def _say_adapter_fallback(self):
+        """Warn when the adapter chosen in Settings is missing and another scans."""
+        missing = getattr(self.wifi, "fallback_from", None)
+        if missing and self.wifi.iface is not None:
+            self.emit("scan_error", {
+                "message": (
+                    f"The adapter chosen in Settings ({missing}) was not found, so this survey "
+                    f"is scanning with {self.wifi.iface.name()} instead. A different adapter "
+                    "hears with a different sensitivity, which moves the estimated positions; "
+                    "stop and reconnect it if this survey should use it."
+                ),
+                "recoverable": True,
+                "adapter_fallback": True,
+            })
+            logger.warning("Survey: adapter %s not found, scanning with %s instead",
+                           missing, self.wifi.iface.name())
+
+    def _find_wifi_interface(self):
+        """Look for an adapter again, as Start does. True when there is one now.
+
+        The loop said "retrying every 5 s" for a survey started with no adapter,
+        but only re-read the interface picked at Start, so a USB adapter plugged
+        in afterwards was never scanned with until Stop and Start.
+        """
+        try:
+            self.wifi.set_interface(getattr(self, 'target_interface_name', None))
+        except Exception:
+            logger.debug("Wi-Fi interfaces could not be listed", exc_info=True)
+            return False
+        if not self.wifi.has_interface():
+            return False
+        logger.info("Survey: Wi-Fi interface %s found; scanning", self.wifi.iface.name())
+        self._say_adapter_fallback()
+        return True
 
     def _open_scan_notifier(self):
         """The scanned adapter's scan-complete notices, or None to wait the interval."""
@@ -356,7 +392,7 @@ class SurveyMixin:
                 continue
 
             # Hardware Mode
-            if not self.wifi.has_interface():
+            if not self.wifi.has_interface() and not self._find_wifi_interface():
                 self.emit("error", {"message": "No Wi-Fi interface found. Enable simulator."})
                 # Emitted every cycle; logged once until an interface is back.
                 if not getattr(self, "_no_iface_logged", False):

@@ -58,6 +58,25 @@ export async function completeSession(id: string, hostCount: number) {
   );
 }
 
+/**
+ * Set a sweep's host count from the hosts saved under it.
+ *
+ * For a halted sweep whose completion arrives after the next sweep started. HALT
+ * records the count on screen at the click, and hosts the engine had already
+ * sent are saved after it; the engine's completion would have recorded them,
+ * but by then it belongs to another sweep and the page does not act on it.
+ * Distinct addresses, as the page counts them: a host seen twice is one host.
+ */
+export async function recountSessionHosts(id: string) {
+  const conn = await getDB();
+  await conn.execute(
+    `UPDATE scan_sessions
+        SET host_count = (SELECT COUNT(DISTINCT ip) FROM intrusion_hosts WHERE session_id = $1)
+      WHERE id = $1`,
+    [id]
+  );
+}
+
 export async function updateSessionSubnet(id: string, subnet: string) {
   const conn = await getDB();
   await conn.execute(

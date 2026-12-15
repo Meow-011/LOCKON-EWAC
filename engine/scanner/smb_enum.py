@@ -347,7 +347,12 @@ class SMBEnumerator:
         flags = struct.unpack("<I", blob[20:24])[0]
         if flags & 0x02000000 and len(blob) >= 56:
             major, minor, build = struct.unpack("<BBH", blob[48:52])
-            info["os_version"] = "Windows %d.%d build %d" % (major, minor, build)
+            # Samba's NTLM server sends a fixed 6.1 with build 0, which no Windows
+            # release has ever shipped (7 is 7600/7601). Reading that as Windows 7
+            # put EternalBlue and BlueKeep against every Samba box, so a build-0
+            # block is not reported as a Windows version at all.
+            if build:
+                info["os_version"] = "Windows %d.%d build %d" % (major, minor, build)
         return info
 
     def _parse_target_info(self, data):

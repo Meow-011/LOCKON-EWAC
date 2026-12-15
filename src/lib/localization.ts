@@ -167,8 +167,44 @@ export const M_PER_DEG_LAT = 111320;
  */
 export function metresBetween(lon1: number, lat1: number, lon2: number, lat2: number): number {
   const dy = (lat2 - lat1) * M_PER_DEG_LAT;
-  const dx = (lon2 - lon1) * mPerDegLon((lat1 + lat2) / 2);
+  const dx = lonDeltaDeg(lon2, lon1) * mPerDegLon((lat1 + lat2) / 2);
   return Math.hypot(dx, dy);
+}
+
+/*
+  The antimeridian.
+
+  Longitude jumps from +180 to -180 there, so 179.9999 and -179.9999, about
+  22 m apart, differed by 359.9998 degrees and were measured as most of the way
+  round the world, and a mean of the two put the origin on the far side of it.
+  Each of these leaves a longitude exactly as it was unless it is more than
+  half a turn away, so nothing changes anywhere else.
+*/
+
+/** `lon` moved by a whole turn, if need be, to within 180 degrees of `ref`. */
+export function unwrapLon(lon: number, ref: number): number {
+  const d = lon - ref;
+  return d > 180 ? lon - 360 : d < -180 ? lon + 360 : lon;
+}
+
+/** Degrees east from `from` to `to`, the short way round. */
+export function lonDeltaDeg(to: number, from: number): number {
+  return unwrapLon(to, from) - from;
+}
+
+/** A longitude back in -180..180 after arithmetic on an unwrapped one. */
+export function normalizeLon(lon: number): number {
+  return lon > 180 ? lon - 360 : lon < -180 ? lon + 360 : lon;
+}
+
+/** The mean longitude of some points, across the antimeridian if they straddle it. */
+export function meanLon(points: readonly { lon: number }[]): number {
+  const n = points.length;
+  let min = Infinity, max = -Infinity;
+  for (const p of points) { if (p.lon < min) min = p.lon; if (p.lon > max) max = p.lon; }
+  if (max - min <= 180) return points.reduce((a, p) => a + p.lon, 0) / n;
+  const ref = points[0].lon;
+  return normalizeLon(points.reduce((a, p) => a + unwrapLon(p.lon, ref), 0) / n);
 }
 
 /**
@@ -257,12 +293,12 @@ export function makeProjection(originLat: number, originLon: number) {
   const mLon = mPerDegLon(originLat);
   return {
     toMetres: (lat: number, lon: number) => ({
-      x: (lon - originLon) * mLon,
+      x: lonDeltaDeg(lon, originLon) * mLon,
       y: (lat - originLat) * M_PER_DEG_LAT,
     }),
     toDegrees: (x: number, y: number) => ({
       lat: originLat + y / M_PER_DEG_LAT,
-      lon: originLon + x / mLon,
+      lon: normalizeLon(originLon + x / mLon),
     }),
   };
 }
@@ -494,7 +530,7 @@ export function mergeObservation(
   const mLon = mPerDegLon(next.lat);
 
   for (let i = 0; i < out.length; i++) {
-    const dx = (out[i].lon - next.lon) * mLon;
+    const dx = lonDeltaDeg(out[i].lon, next.lon) * mLon;
     const dy = (out[i].lat - next.lat) * M_PER_DEG_LAT;
     if (Math.hypot(dx, dy) < CELL_MERGE_M) {
       const count = countOf(out[i]) + countOf(next);
@@ -525,7 +561,7 @@ export function historyFromReadings(readings: Observation[], cap = HISTORY_CAP):
     const mLon = mPerDegLon(next.lat);
     let merged = false;
     for (let i = 0; i < cells.length; i++) {
-      const dx = (cells[i].lon - next.lon) * mLon;
+      const dx = lonDeltaDeg(cells[i].lon, next.lon) * mLon;
       const dy = (cells[i].lat - next.lat) * M_PER_DEG_LAT;
       if (Math.hypot(dx, dy) < CELL_MERGE_M) {
         const count = countOf(cells[i]) + countOf(next);
@@ -562,6 +598,7 @@ export function selectDiverse(history: Observation[], cap = 100): Observation[] 
   if (remaining.length === 0) return chosen;
 
   const originLat = history[0].lat;
+  const originLon = history[0].lon;
   const mLon = mPerDegLon(originLat);
   // RSSI is scaled into metres so one dB trades against a fixed distance; this
   // keeps a point that is spatially close but much weaker (a different part of
@@ -569,7 +606,7 @@ export function selectDiverse(history: Observation[], cap = 100): Observation[] 
   const RSSI_WEIGHT_M_PER_DB = 4;
 
   const coord = (o: Observation) => ({
-    x: o.lon * mLon,
+    x: unwrapLon(o.lon, originLon) * mLon,
     y: o.lat * M_PER_DEG_LAT,
     z: o.rssi * RSSI_WEIGHT_M_PER_DB,
   });
@@ -658,7 +695,7 @@ export function assessGeometry(history: Observation[]): GeometryAssessment {
   }
 
   const lat0 = history.reduce((a, o) => a + o.lat, 0) / n;
-  const lon0 = history.reduce((a, o) => a + o.lon, 0) / n;
+  const lon0 = meanLon(history);
   const proj = makeProjection(lat0, lon0);
   const pts = history.map((o) => proj.toMetres(o.lat, o.lon));
 
@@ -735,7 +772,7 @@ export function mirrorAcrossTrack(
   if (n < 3) return null;
 
   const lat0 = history.reduce((a, o) => a + o.lat, 0) / n;
-  const lon0 = history.reduce((a, o) => a + o.lon, 0) / n;
+  const lon0 = meanLon(history);
   const proj = makeProjection(lat0, lon0);
   const pts = history.map((o) => proj.toMetres(o.lat, o.lon));
 
@@ -856,7 +893,7 @@ export function estimateTrilateration(history: Observation[], maxIterations = 10
   }
 
   const lat0 = history.reduce((a, o) => a + o.lat, 0) / history.length;
-  const lon0 = history.reduce((a, o) => a + o.lon, 0) / history.length;
+  const lon0 = meanLon(history);
   const proj = makeProjection(lat0, lon0);
 
   const pts = history.map((o) => {
@@ -1016,7 +1053,7 @@ export function estimateTrilateration(history: Observation[], maxIterations = 10
 
   if (mirrored) {
     const separation = Math.hypot(
-      (mirrored.lon - result.lon) * mPerDegLon(result.lat),
+      lonDeltaDeg(mirrored.lon, result.lon) * mPerDegLon(result.lat),
       (mirrored.lat - result.lat) * M_PER_DEG_LAT,
     );
 
@@ -1130,7 +1167,7 @@ export function estimateBayesian(history: Observation[], options: BayesianOption
   let halfWidth = options.coarseHalfWidthM ?? 150;
 
   const lat0 = history.reduce((a, o) => a + o.lat, 0) / history.length;
-  const lon0 = history.reduce((a, o) => a + o.lon, 0) / history.length;
+  const lon0 = meanLon(history);
   const proj = makeProjection(lat0, lon0);
 
   // The grid search is the expensive part of the whole app: it evaluates the
@@ -1660,7 +1697,7 @@ export function estimateUnresolved(
   // between scatter points as the signal flickers, and a position that twitches
   // is read as information when it is noise.
   const lat = history.reduce((a, o) => a + o.lat, 0) / history.length;
-  const lon = history.reduce((a, o) => a + o.lon, 0) / history.length;
+  const lon = meanLon(history);
 
   const p = peak(history);
   /*

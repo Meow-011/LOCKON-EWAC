@@ -220,33 +220,42 @@ def _apply_known_fixes(matrix, exempt=frozenset()):
     different fix in each: a CVE fixed in 1.0.5 that also affects exactly 2.0.3
     would, under a product-wide rule, have 1.0.5 applied to the 2.0.3 entry and
     the genuine 2.0.3 finding would disappear.
+
+    Two components is still too wide for OpenSSL, whose 1.0.1 and 1.0.2 (and
+    1.1.0 and 1.1.1) are separate series sharing the key "1.0" (or "1.1").
+    CVE-2016-2105 is fixed in 1.0.1t and in 1.0.2h; the earliest, 1.0.1t, was
+    stamped onto the 1.0.2 entry, so 1.0.2g read as fixed and the finding went.
+    A fix below the first release an entry affects cannot be that entry's fix,
+    so only fixes at or past the entry's own start are considered for it. This
+    is applied when the snapshot is merged, so it also repairs a snapshot that
+    was downloaded before it.
     """
     def line_of(version):
         bits = [b for b in (version or "").split(".") if b]
         return ".".join(bits[:2])
 
     for product, versions in matrix.items():
-        earliest = {}
+        known_fixes = {}
         for key, entries in versions.items():
             line = line_of(key)
             for entry in entries:
                 fixed = entry.get("fixed_in")
-                if not fixed:
-                    continue
-                slot = (line, entry.get("cve"))
-                known = earliest.get(slot)
-                if known is None or _version_tuple(fixed) < _version_tuple(known):
-                    earliest[slot] = fixed
-        if not earliest:
+                if fixed:
+                    known_fixes.setdefault((line, entry.get("cve")), []).append(fixed)
+        if not known_fixes:
             continue
         for key, entries in versions.items():
             line = line_of(key)
             for entry in entries:
                 if (product, key, entry.get("cve")) in exempt:
                     continue      # a curated seed entry governs itself
-                fixed = earliest.get((line, entry.get("cve")))
-                if fixed:
-                    entry["fixed_in"] = fixed
+                # The entry's own start: a range's lower bound, else the key,
+                # which for an exact entry is the one release it names.
+                floor = entry.get("affected_from") or key
+                usable = [f for f in known_fixes.get((line, entry.get("cve")), ())
+                          if _is_fixed(f, floor)]
+                if usable:
+                    entry["fixed_in"] = min(usable, key=_version_tuple)
 
 
 def active_matrix():
@@ -800,9 +809,14 @@ OS_INFERRED_CVES = {
 
 
 def _nt_version(os_version):
-    """(major, minor) from "Windows 6.1 build 7601", or None."""
-    m = re.fullmatch(r"\s*Windows (\d+)\.(\d+)(?: build \d+)?\s*", str(os_version or ""))
-    return (int(m.group(1)), int(m.group(2))) if m else None
+    """(major, minor) from "Windows 6.1 build 7601", or None.
+
+    Build 0 is Samba's fixed placeholder, not a Windows release, so it is None too.
+    """
+    m = re.fullmatch(r"\s*Windows (\d+)\.(\d+)(?: build (\d+))?\s*", str(os_version or ""))
+    if not m or m.group(3) == "0":
+        return None
+    return (int(m.group(1)), int(m.group(2)))
 
 
 def infer_os_cves(os_version, port, smbv1_enabled=None):

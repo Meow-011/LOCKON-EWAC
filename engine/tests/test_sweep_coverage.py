@@ -91,6 +91,35 @@ def _run_primary(lan, ipc, cidr="10.9.1.0/24", mode="QUICK", extra=None):
     return complete
 
 
+# -- A wide network offered narrowed --------------------------------------------------
+
+def test_an_offered_narrowed_subnet_still_says_the_rest_was_not_swept():
+    """
+    The page lists a /16 adapter as its /22 (`sweep_targets`) and sends that /22
+    back. It was swept as typed, so the scope had `interface_network: null` and
+    no "the rest of 10.9.0.0/16 was not swept" -- the report read as if the /22
+    were the whole network.
+    """
+    lan, ipc, _ = _sweeper()
+    lan._ipconfig_networks = lambda: [("10.9.1.37", 16)]
+    _run_primary(lan, ipc, cidr="10.9.0.0/22")
+    scope = [d for d in ipc.named("intrusion_scope") if d["subnet"] == "10.9.0.0/22"][0]
+    assert scope["interface_network"] == "10.9.0.0/16", scope
+    assert "The rest of 10.9.0.0/16 was not swept" in scope["caveat"], scope["caveat"]
+
+
+def test_a_narrowing_from_an_earlier_sweep_does_not_carry_over():
+    # The earlier sweep was a /8 typed in and narrowed; this one is that /22 typed
+    # in whole on a machine with no adapter on it, so nothing was left out.
+    lan, ipc, _ = _sweeper()
+    lan._ipconfig_networks = lambda: []
+    lan.narrowed_subnets = {"10.9.0.0/22": "10.0.0.0/8"}
+    _run_primary(lan, ipc, cidr="10.9.0.0/22")
+    scope = [d for d in ipc.named("intrusion_scope") if d["subnet"] == "10.9.0.0/22"][0]
+    assert scope["interface_network"] is None, scope
+    assert "was not swept" not in scope["caveat"], scope["caveat"]
+
+
 # -- A stopped primary sweep ----------------------------------------------------------
 
 def test_a_stopped_sweep_reports_what_it_probed_not_what_it_planned():

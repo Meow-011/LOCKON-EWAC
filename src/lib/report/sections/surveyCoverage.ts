@@ -366,6 +366,12 @@ export function renderSurveyCoverage(
                 + `at all - the receiver never moved far enough for any estimator to run, so the mark is `
                 + `where it stood and the radius is the only claim being made. `
               : '')
+            // Not plotted at all, and said in the words the position tables use
+            // (MOVING_FLAG): driving on would never have placed them.
+            + ((surveyMap.moving ?? 0) > 0
+              ? `${surveyMap.moving} mobile device(s) moved with the survey vehicle and are not plotted: `
+                + `they have no position, and their findings are in the tables. `
+              : '')
             + `${routeSentence} `
             + `No mark is a surveyed position; every one is inferred from signal strength `
             + `measured ${surveyMap.hasRoute ? 'along the route' : 'from where the receiver stood'}, `

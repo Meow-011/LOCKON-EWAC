@@ -57,7 +57,10 @@ export const STATIONARY_AFTER_MS = 20_000;
 
 export function recentRouteState(pathCoords: [number, number][], idleMs: number | null = null): RouteState {
   if (pathCoords.length > 0 && idleMs !== null && idleMs >= STATIONARY_AFTER_MS) return 'stationary';
-  const recent = pathCoords.slice(-RECENT_PATH_POINTS);
+  // A stop repeats its position every heartbeat (`notePathHeartbeat`); those
+  // repeats are time, not route, and must not push the drive out of the window.
+  const steps = pathCoords.filter((c, i) => i === 0 || c[0] !== pathCoords[i - 1][0] || c[1] !== pathCoords[i - 1][1]);
+  const recent = steps.slice(-RECENT_PATH_POINTS);
   if (recent.length < 3) return 'no-data';
   const g = assessGeometry(recent.map(([lon, lat]) => ({ lat, lon, rssi: 0 })));
   if (g.insufficientBaseline) return 'stationary';

@@ -5,7 +5,12 @@ import { create } from 'zustand';
  * Mirrors what the engine emits on `passive_host`.
  *
  * `source` (ARP / DHCP / DNS) and `detail` are the engine's real fields;
- * `timestamp` is an ISO string, not epoch millis.
+ * `timestamp` is an ISO string, not epoch millis. An older copy of this type
+ * declared `vendor`, `os` and `protocol`, none of which the engine sends, and
+ * the panel showed "Unknown" for every one of them.
+ *
+ * Written from `src/lib/engineEvents/passive.ts`, so it fills while the panel
+ * is not on screen.
  */
 export interface PassiveHost {
   ip: string;

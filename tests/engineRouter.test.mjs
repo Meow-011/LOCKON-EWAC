@@ -352,7 +352,41 @@ test('standing still keeps writing the track, so a stop is not a GPS dropout', a
     const rows = await db.select('SELECT latitude FROM gps_logs WHERE mission_id = $1', [id]);
     assert.ok(rows.length >= 6, `only ${rows.length} row(s) for a minute stationary`);
     assert.ok(rows.every(r => r.latitude === 13.7), 'the heartbeat repeats the accepted position, not the scatter');
-    assert.equal(useMissionStore.getState().pathCoords.length, 1, 'no step was added to the track');
+    const { pathCoords } = useMissionStore.getState();
+    assert.ok(pathCoords.every(([lon, lat]) => lon === 100.5 && lat === 13.7), 'no step was added to the track');
+  } finally {
+    mock.timers.reset();
+    useMissionStore.getState().stopMission();
+  }
+});
+
+test('a 45 s stop leaves no gap of over 30 s in the in-memory track', async () => {
+  /*
+    The heartbeat reached gps_logs but not the in-memory track, which only grew
+    on movement: a red light longer than 30 s was drawn as a dashed "no position
+    recorded" bridge, dropped from the debrief distance, and archived as a GPS
+    dropout the PDF did not have.
+  */
+  await recording();
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-15T00:00:00Z') });
+  try {
+    const fix = { latitude: 13.7, longitude: 100.5, heading: 0, speed: 0, hdop: 1 };
+    settleAt(fix);
+    const movedAt = useMissionStore.getState().lastMovedAt;
+    for (let s = 0; s < 9; s++) {                 // 45 s at the light, a fix every 5 s
+      mock.timers.tick(5_000);
+      emit('gps_update', fix);
+    }
+    assert.equal(useMissionStore.getState().lastMovedAt, movedAt, 'a heartbeat counted as movement');
+    mock.timers.tick(1_000);
+    emit('gps_update', { ...fix, latitude: 13.7002 });  // ~22 m: driving off
+    const { pathCoords, pathTimes } = useMissionStore.getState();
+    assert.equal(pathTimes.length, pathCoords.length, 'the track lost its times');
+    assert.ok(pathCoords.length >= 2);
+    for (let i = 1; i < pathTimes.length; i++) {
+      assert.ok((pathTimes[i] - pathTimes[i - 1]) / 1000 <= 30,
+        `${(pathTimes[i] - pathTimes[i - 1]) / 1000} s between two points of the track: read as a dropout`);
+    }
   } finally {
     mock.timers.reset();
     useMissionStore.getState().stopMission();
@@ -638,6 +672,38 @@ test('an earlier sweep finishing does not end the current one', () => {
   assert.equal(useIntrusionStore.getState().isActive, true);
   emit('intrusion_complete', { host_count: 0, session_id: useIntrusionStore.getState().currentSessionId });
   assert.equal(useIntrusionStore.getState().isActive, false);
+});
+
+test('a halted sweep finishing after the next one started still gets its full host count', async () => {
+  /*
+    HALT records the count on screen at the click. A host the engine had already
+    sent is saved after it, and once the next sweep has started the halted run's
+    completion was dropped whole, so the row kept the short count.
+  */
+  const db = await getDb();
+  await db.execute(
+    "INSERT INTO scan_sessions (id, subnet, scan_mode) VALUES ('S-HALT', '10.0.0.0/24', 'DEEP')");
+  useIntrusionStore.getState().reset();
+  useIntrusionStore.setState({ isActive: true, currentSessionId: 'S-HALT' });
+  emit('intrusion_host_found', { ip: '10.0.0.5', open_ports: [], session_id: 'S-HALT' });
+  await flush();
+  // HALT: the count at the click.
+  await db.execute(
+    "UPDATE scan_sessions SET completed_at = datetime('now'), host_count = 1 WHERE id = 'S-HALT'");
+  useIntrusionStore.getState().stopIntrusion();
+  // A host already on its way, handled after the click.
+  emit('intrusion_host_found', { ip: '10.0.0.6', open_ports: [], session_id: 'S-HALT' });
+  await flush();
+  useIntrusionStore.getState().startIntrusion(undefined, 'QUICK');
+  const next = useIntrusionStore.getState().currentSessionId;
+  emit('intrusion_complete', { aborted: true, scanned_count: 2, session_id: 'S-HALT' });
+  await flush();
+  const [row] = await db.select("SELECT host_count FROM scan_sessions WHERE id = 'S-HALT'");
+  assert.equal(row.host_count, 2);
+  const s = useIntrusionStore.getState();
+  assert.equal(s.currentSessionId, next);
+  assert.equal(s.isActive, true, 'the halted run ended the current sweep');
+  assert.equal(s.sweepAborted, false, 'the halted run marked the current sweep stopped');
 });
 
 /*
@@ -1190,6 +1256,28 @@ test('a trace that did not run is not kept as a path', () => {
   assert.equal(useAuditResultsStore.getState().traceByTarget['10.0.0.7'], undefined);
 });
 
+/*
+  The passive capture's listeners lived in its view, mounted only on the
+  PASSIVE tab. The engine sends a host's first sighting once, so a host heard
+  while the operator was elsewhere was missing from the list, the archive and
+  the PDF, and a capture that ended meanwhile stayed ACTIVE.
+*/
+test('a passive capture keeps its hosts, counts and end with its view closed', () => {
+  const passive = usePassiveSigintStore.getState();
+  passive.reset();
+  passive.setActive(true);
+  emit('passive_started', { interface: 'Ethernet', address: '10.0.0.2' });
+  emit('passive_host', { ip: '10.0.0.9', mac: 'aa:bb:cc:00:00:09', hostname: 'nas', source: 'DHCP',
+                         timestamp: '2026-09-30T00:00:00Z' });
+  emit('passive_summary', { feed: { suppressed_repeat_events: 7, min_interval_seconds: 5 } });
+  emit('passive_stopped', {});
+  const s = usePassiveSigintStore.getState();
+  assert.deepEqual(s.passiveHosts.map(h => h.ip), ['10.0.0.9']);
+  assert.equal(s.listening?.interface, 'Ethernet');
+  assert.equal(s.feedStats?.suppressed_repeat_events, 7);
+  assert.equal(s.isActive, false, 'the capture ended; it is not shown running');
+});
+
 // ── Whether Windows remembers a network ─────────────────────────────────────
 
 test('a saved-profile answer is kept per SSID, and an unclear one stays unknown', () => {
@@ -1335,6 +1423,7 @@ const ROUTED_EVENTS = [
   'intrusion_complete', 'intrusion_diff', 'intrusion_error', 'intrusion_host_found',
   'intrusion_progress', 'intrusion_scope', 'intrusion_subnets_found',
   'join_network_completed', 'join_network_error', 'join_network_progress', 'net_context',
+  'passive_host', 'passive_started', 'passive_stopped', 'passive_summary',
   'pong', 'power_warning', 'ready', 'reconnect_failed', 'reconnected', 'reconnecting', 'saved_profile_status',
   'scan_error', 'scan_resumed', 'scan_stalled', 'scan_stopped', 'simulation_started', 'smb_enum_completed', 'spawn_failed',
   'ssl_scan_error', 'status', 'sweep_targets', 'traceroute_completed', 'vlan_scan_completed', 'vuln_scan_completed',

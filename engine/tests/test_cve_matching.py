@@ -254,6 +254,54 @@ def test_a_fix_bound_does_not_leak_into_another_line():
         assert "CVE-2010-0001" not in _ids(lookup_cves("nginx", "1.0.5"))
 
 
+def _openssl_snapshot(cve_id, *ranges):
+    """The snapshot `cve_feed` builds for one OpenSSL CVE given as NVD ranges."""
+    import cve_feed
+    item = {"cve": {
+        "id": cve_id,
+        "descriptions": [{"lang": "en", "value": "A described flaw."}],
+        "metrics": {"cvssMetricV31": [{"cvssData": {"baseSeverity": "HIGH"}}]},
+        "configurations": [{"nodes": [{"cpeMatch": [
+            dict(criteria="cpe:2.3:a:openssl:openssl:*:*:*:*:*:*:*:*", vulnerable=True, **r)
+            for r in ranges]}]}],
+    }}
+    table = {}
+    for key, entry in cve_feed.entries_from_cve(item, {"openssl:openssl"}):
+        table.setdefault(key, []).append(entry)
+    return {"openssl": table}
+
+
+def test_a_fix_in_one_openssl_series_does_not_mark_another_fixed():
+    """
+    OpenSSL 1.0.1 and 1.0.2 are separate series that share the line key "1.0".
+    CVE-2016-2105 is fixed in 1.0.1t and in 1.0.2h; the earlier fix was applied to
+    the 1.0.2 entry, so a host on 1.0.2g read as fixed and the finding vanished.
+    The same for 1.1.0 and 1.1.1.
+    """
+    snap = _openssl_snapshot(
+        "CVE-2099-2105",
+        {"versionStartIncluding": "1.0.1", "versionEndExcluding": "1.0.1t"},
+        {"versionStartIncluding": "1.0.2", "versionEndExcluding": "1.0.2h"},
+        {"versionStartIncluding": "1.1.0", "versionEndExcluding": "1.1.0l"},
+        {"versionStartIncluding": "1.1.1", "versionEndExcluding": "1.1.1d"},
+    )
+    with _with_snapshot(snap):
+        for vulnerable in ("1.0.1s", "1.0.2g", "1.1.0k", "1.1.1c"):
+            assert "CVE-2099-2105" in _ids(lookup_cves("openssl", vulnerable)), vulnerable
+        for patched in ("1.0.1t", "1.0.2h", "1.1.0l", "1.1.1d"):
+            assert "CVE-2099-2105" not in _ids(lookup_cves("openssl", patched)), patched
+
+
+def test_an_inclusive_lettered_end_stops_at_that_letter():
+    # NVD's "up to and including 1.0.2u" means 1.0.2v is past it. The bound was
+    # bumped to 1.0.3, which put 1.0.2v onwards inside the range.
+    snap = _openssl_snapshot(
+        "CVE-2099-0002", {"versionStartIncluding": "1.0.2", "versionEndIncluding": "1.0.2u"})
+    with _with_snapshot(snap):
+        assert "CVE-2099-0002" in _ids(lookup_cves("openssl", "1.0.2u"))
+        assert "CVE-2099-0002" not in _ids(lookup_cves("openssl", "1.0.2v"))
+
+
 def test_a_patch_release_matches_its_line_and_is_labelled_a_prefix():
     with seed_only():
         # A key of "5.0" stands for the 5.0.x line, so 5.0.99 is in it — unless the

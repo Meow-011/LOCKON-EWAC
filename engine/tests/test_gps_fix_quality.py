@@ -245,6 +245,107 @@ def test_each_sentence_records_which_one_set_the_position():
     assert r.last_fix['position_from'] == 'RMC'
 
 
+def _checksummed(body):
+    check = 0
+    for ch in body:
+        check ^= ord(ch)
+    return f"${body}*{check:02X}"
+
+
+def _rmc_mode(mode, time='123519'):
+    """An active RMC with an NMEA 2.3 mode indicator, at the given UTC time."""
+    return _checksummed(f"GNRMC,{time},A,1345.3780,N,10030.1080,E,0.0,084.4,230394,,,{mode}")
+
+
+def test_an_rmc_marked_as_dead_reckoning_is_not_a_position():
+    """
+    u-blox reports dead reckoning as RMC status A with mode E. GGA's quality 6
+    for the same estimate was refused, the RMC was taken as a fix. M (typed in),
+    S (simulator) and N (no fix) are no more a measurement.
+    """
+    for mode in ("E", "M", "S", "N"):
+        r = _reader(_rmc_mode(mode))
+        assert r.update() is False, mode
+        assert r.last_fix is None, mode
+
+
+def test_an_rmc_with_a_measured_mode_is_accepted():
+    # A autonomous, D differential, and the precise and RTK modes GGA accepts too.
+    for mode in ("A", "D", "P", "R", "F"):
+        r = _reader(_rmc_mode(mode))
+        assert r.update() is True, mode
+
+
+def test_an_rmc_long_after_the_last_gga_does_not_carry_its_quality():
+    """
+    GGA gone to no fix or dead reckoning while RMC carries on: the last good
+    GGA's HDOP stayed beside every later RMC position, and the HDOP gate and the
+    stored reading took it as that position's.
+    """
+    r = _reader(GGA_FIX)                        # 12:35:19
+    r.update()
+    assert r.last_fix['hdop'] == 0.9
+
+    r.serial = _FakeSerial(_rmc_mode('A', time='123525'))   # six seconds on
+    assert r.update() is True
+    assert r.last_fix['hdop'] is None
+    assert r.last_fix['fix_quality'] is None
+    assert r.last_fix['satellites'] is None
+
+
+def test_an_rmc_one_epoch_after_its_gga_keeps_the_quality():
+    # u-blox sends RMC before GGA, so each RMC follows the previous second's GGA.
+    r = _reader(GGA_FIX)                        # 12:35:19
+    r.update()
+    r.serial = _FakeSerial(_rmc_mode('A', time='123520'))
+    assert r.update() is True
+    assert r.last_fix['hdop'] == 0.9
+
+
+def test_a_gga_every_few_epochs_keeps_the_quality_between_them():
+    """
+    A receiver that sends GGA less often than RMC, or a link that drops some,
+    left every RMC more than one epoch from its GGA with no HDOP -- and no HDOP
+    turns the HDOP gate off. Up to five seconds apart it stays.
+    """
+    r = _reader(GGA_FIX)                        # 12:35:19
+    r.update()
+    for time in ('123520', '123522', '123524'):
+        r.serial = _FakeSerial(_rmc_mode('A', time=time))
+        assert r.update() is True
+        assert r.last_fix['hdop'] == 0.9, time
+        assert r.last_fix['fix_quality'] == 1, time
+
+
+# -- A line cut short is not a sentence ---------------------------------------
+
+def test_a_truncated_rmc_is_not_a_fix_on_the_prime_meridian():
+    """
+    readline() hands back what arrived before its timeout, and pynmea2 takes the
+    checksum as optional: this line, cut before its ',E', parsed as latitude 48.1
+    and longitude 0.0, and only the latitude was checked for zero.
+    """
+    r = _reader('$GPRMC,123519,A,4807.038,N,01131.000')
+    assert r.update() is False
+    assert r.last_fix is None
+
+
+def test_a_sentence_without_a_checksum_is_refused():
+    r = _reader(GGA_FIX[:GGA_FIX.index('*')])
+    assert r.update() is False
+    assert r.last_fix is None
+
+
+def test_a_fix_without_a_hemisphere_is_refused():
+    # Checksummed, so only the hemisphere check stands between it and the map:
+    # pynmea2 reads a missing E/W as east.
+    for body in ("GPRMC,123519,A,1345.3780,N,10030.1080,,0.0,084.4,230394,003.1,W",
+                 "GPGGA,123519,1345.3780,,10030.1080,E,1,09,0.9,10.0,M,46.9,M,,"):
+        r = _reader(_checksummed(body))
+        assert r.update() is False, body
+        assert r.last_fix is None, body
+
+
 def test_get_position_hands_back_a_copy():
     """
     Read from the Wi-Fi scan thread while the GPS thread calls `update()`.

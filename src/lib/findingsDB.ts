@@ -33,12 +33,19 @@ export interface FindingRow extends Finding {
 /**
  * Insert or refresh findings.
  *
- * Upserts on `fingerprint` so a retest updates the existing row rather than
- * creating a duplicate — that is what lets the tool say "this is the same issue
- * we reported last time" instead of reporting everything as new every run.
+ * Upserts on `fingerprint` within one mission or sweep, so seeing the same
+ * issue again in that survey updates its row rather than adding a duplicate.
  *
- * A finding that had been marked FIXED and is seen again becomes REGRESSED,
- * which is a more useful thing to hand a manager than a fresh OPEN row.
+ * Within, not across (migration 030). Keyed on the fingerprint alone, a later
+ * survey took over an earlier one's row and moved its mission_id or session_id
+ * to itself, and deleting the later survey then deleted the earlier one's
+ * finding. Recognising the same issue across surveys is the retest's job, and
+ * it compares the fingerprints a baseline recorded, not these rows.
+ *
+ * A finding marked FIXED (or ACCEPTED) and seen again becomes REGRESSED. With a
+ * row per mission or sweep that can only happen within the survey that marked
+ * it: a later survey seeing the issue writes a new OPEN row of its own, and
+ * whether it came back since an earlier survey is the retest's answer.
  */
 export async function upsertFindings(
   findings: Finding[],
@@ -55,7 +62,7 @@ export async function upsertFindings(
          status, first_seen, last_seen, is_simulated, fingerprint
        )
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'OPEN',datetime('now'),datetime('now'),$13,$14)
-       ON CONFLICT(fingerprint) DO UPDATE SET
+       ON CONFLICT(fingerprint, COALESCE(mission_id, ''), COALESCE(session_id, '')) DO UPDATE SET
          last_seen   = datetime('now'),
          severity    = excluded.severity,
          risk_score  = excluded.risk_score,
@@ -64,8 +71,6 @@ export async function upsertFindings(
          methodology = excluded.methodology,
          remediation = excluded.remediation,
          title       = excluded.title,
-         mission_id  = COALESCE(excluded.mission_id, findings.mission_id),
-         session_id  = COALESCE(excluded.session_id, findings.session_id),
          -- Seen again after being closed: that is a regression, not a new issue.
          status      = CASE WHEN findings.status IN ('FIXED','ACCEPTED') THEN 'REGRESSED' ELSE findings.status END,
          resolved_at = CASE WHEN findings.status IN ('FIXED','ACCEPTED') THEN NULL ELSE findings.resolved_at END,

@@ -300,10 +300,12 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
           and "areas covered during a dropout are not represented". The
           position repeated is the one already on the track, so no scatter is
           added and no distance is counted; only the time says the receiver
-          was still answering.
+          was still answering. The in-memory track gets it too, or the maps
+          and the archive would call the stop a dropout the database does not.
         */
         logGps(missionId, prev[1], prev[0], data.heading, speedKmh, { hdop, satellites })
           .catch(err => console.error('[DB] logGps heartbeat error:', err));
+        mState.notePathHeartbeat(now);
         lastGpsLog = { missionId, at: now };
       }
     }

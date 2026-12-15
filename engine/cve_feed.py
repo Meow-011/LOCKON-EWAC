@@ -25,6 +25,7 @@ to the services the scanner fingerprints. It is not a complete view of NVD, and
 """
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 
@@ -401,8 +402,27 @@ def _next_version_after(version):
     versions these products use. Returns None when there is no numeric component
     to bump, in which case the caller keeps no upper bound rather than inventing
     one.
+
+    A release letter or portable number on the last component is bumped instead
+    of the digits before it: the release after OpenSSL 1.0.2u is 1.0.2v, not
+    1.0.3, and after OpenSSH 8.9p1 it is 8.9p2. Bumping the digits put the bound
+    past 1.0.2v..1.0.2zz, so releases after the last affected one were reported.
+    The order is the one `cve_db._version_tuple` uses, where "z" is followed by
+    "za" as OpenSSL numbers it.
     """
     bits = (version or "").split(".")
+    last = re.fullmatch(r"(\d+)(?:p(\d+)|([A-Za-z]+))", bits[-1])
+    if last and last.group(2):
+        bits[-1] = f"{last.group(1)}p{int(last.group(2)) + 1}"
+        return ".".join(bits)
+    if last and last.group(3):
+        letters = last.group(3)
+        if letters[-1] in "zZ":
+            letters += "a"
+        else:
+            letters = letters[:-1] + chr(ord(letters[-1]) + 1)
+        bits[-1] = last.group(1) + letters
+        return ".".join(bits)
     for i in range(len(bits) - 1, -1, -1):
         digits = ""
         for ch in bits[i]:

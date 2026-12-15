@@ -1363,6 +1363,88 @@ def test_a_wifi_loop_that_dies_is_logged_with_its_traceback():
     assert h.scanning is False
 
 
+def test_a_wifi_loop_that_dies_lets_go_of_the_gps_port():
+    """
+    The abort cleared `scanning` and nothing else: the GPS thread ended with
+    the serial port open and the reader running, and the next Start failed with
+    "COM3 is already open by another program... most often LOCKON itself".
+    """
+    import threading
+    h = make_handler()
+    h.wifi = _SurveyWifi()
+    h.scanning = True
+    h._scan_run = 1
+    h._scan_stop = threading.Event()
+
+    def boom(run, stop):
+        raise RuntimeError("driver went away")
+
+    h._wifi_loop_inner = boom
+    h._wifi_loop(1, None)
+    assert h.gps.called("stop"), h.gps.calls
+    assert h._scan_stop.is_set(), "the GPS loop was left waiting out its sleep"
+    assert events(h, "scan_stopped") == [{"total_aps": 2, "aborted": True}]
+
+
+class _LateAdapter(_SurveyWifi):
+    """No adapter at Start; one is plugged in by the third time it is looked for."""
+
+    class _Iface:
+        def name(self):
+            return "Wi-Fi 2"
+
+    def __init__(self):
+        super().__init__(results=[{"bssid": "AA:BB:CC:00:00:09"}])
+        self.iface = None
+        self.fallback_from = None
+        self.lookups = 0
+        self.stale_skipped = 0
+
+    def has_interface(self):
+        return self.iface is not None
+
+    def set_interface(self, name=None):
+        self.lookups += 1
+        if self.lookups >= 3:
+            self.iface = self._Iface()
+        return self.iface is not None
+
+
+def test_an_adapter_plugged_in_after_start_is_scanned_with():
+    """
+    The loop said "retrying every 5 s" but only looked at the interface picked
+    at Start, so a USB adapter plugged in afterwards was never used until Stop
+    and Start.
+    """
+    from ipc import survey
+    h = make_handler()
+    h.wifi = _LateAdapter()
+    h.gps = type("G", (), {"get_position": lambda self: None})()
+    h._validate_gps = lambda *a, **k: (None, None)
+    batches = []
+
+    def publish(results, lat, lon, simulated):
+        batches.append(results)
+        h.scanning = False                     # one cycle is enough
+    h._publish_aps = publish
+    h.scanning, h.scan_interval = True, 0.5
+
+    def emit(event, data=None):
+        h.emitted.append((event, data or {}))
+        if len(events(h, "error")) >= 10:
+            h.scanning = False                 # the old loop waited forever
+    h.emit = emit
+    # From __dict__, so the staticmethod itself is put back.
+    saved_wait = survey.SurveyMixin.__dict__["_run_wait"]
+    survey.SurveyMixin._run_wait = staticmethod(lambda stop, seconds: None)
+    try:
+        h._wifi_cycles(None, None, None)
+    finally:
+        survey.SurveyMixin._run_wait = saved_wait
+    assert batches, "the adapter was never picked up"
+    assert len(events(h, "error")) == 2, h.emitted
+
+
 def test_a_gps_loop_that_dies_is_logged_with_its_traceback():
     import logging
     h = make_handler()

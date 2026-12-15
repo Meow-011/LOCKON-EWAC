@@ -3,7 +3,7 @@ import { encryptionBadgeTitle, encryptionTextClass } from '../../lib/severitySty
 import { encryptionRuleKey } from '../../lib/riskEngine';
 import { KEY_MANAGEMENT_EXPLANATION, KEY_MANAGEMENT_SHORT, keyManagementOf } from '../../lib/keyManagement';
 import { signalBarClass } from '../../lib/signalStyle';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useEngineStore } from '../../stores/engineStore';
 import { useUIStore } from '../../stores/uiStore';
@@ -98,16 +98,21 @@ export function TargetDrawer() {
   const ap = selectedBssid ? accessPoints.get(selectedBssid) : null;
   const targetFix = ap ? coordinatePair(ap.latitude, ap.longitude) : null;
   const [rssiHistory, setRssiHistory] = useState<number[]>([]);
+  const historyOf = useRef<string | null>(null);
 
-  useEffect(() => {
-    if (ap?.rssi) {
-      setRssiHistory(prev => [...prev, ap.rssi!].slice(-20));
-    }
-  }, [ap?.rssi]);
+  /*
+    One effect, so a new selection starts from its current reading.
 
+    There were two: append on a new RSSI, clear on a new selection. On a new
+    selection both ran, the append first, so the clear wiped the first sample;
+    and a steady RSSI never appended again, so the sparkline stayed empty.
+  */
   useEffect(() => {
-    setRssiHistory([]);
-  }, [selectedBssid]);
+    const reading = ap?.rssi ? [ap.rssi] : [];
+    const fresh = historyOf.current !== selectedBssid;
+    historyOf.current = selectedBssid;
+    setRssiHistory(prev => (fresh ? reading : [...prev, ...reading].slice(-20)));
+  }, [selectedBssid, ap?.rssi]);
 
   // One verdict, from the rule set that produces every other severity in the app.
   const highRisk = ap ? isHighRiskAp(ap, !!(ap as any).simulated) : false;

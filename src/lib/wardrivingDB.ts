@@ -234,7 +234,12 @@ export async function logAccessPoint(
                         ELSE MAX(access_points.wps_locked, excluded.wps_locked) END,
       wps_scanned_at = CASE WHEN $22 = 1 THEN excluded.wps_scanned_at
                             ELSE access_points.wps_scanned_at END,
-      wps_version = CASE WHEN excluded.wps_version IS NOT NULL THEN excluded.wps_version ELSE access_points.wps_version END,
+      -- The version goes with the rest of the reading. A measured sighting with
+      -- WPS off carries none, and keeping the earlier one left "WPS 1.0" beside
+      -- wps_enabled = 0.
+      wps_version = CASE WHEN $22 = 1 THEN excluded.wps_version
+                         WHEN access_points.wps_scanned_at IS NOT NULL THEN access_points.wps_version
+                         ELSE COALESCE(excluded.wps_version, access_points.wps_version) END,
       -- Once an AP has been seen for real, a later simulated sighting must not
       -- downgrade it, and a real sighting clears a simulated-only record.
       is_simulated = MIN(access_points.is_simulated, excluded.is_simulated),
@@ -287,15 +292,32 @@ export async function logAccessPoint(
   //     archive's risk counts read this one. Within a mission the security
   //     fields take the freshest non-null reading, and the rogue verdict keeps
   //     its best-informed value, as the shared row does.
+  //
+  //     WPS too (migration 029). It was read from the shared row, which holds
+  //     the latest measurement from any mission, so a later survey that found
+  //     WPS off took an earlier one's unlocked-PIN finding away. Only a sighting
+  //     the engine measured ($18 not NULL) writes it, as on the shared row.
+  const wpsMeasured = ap.wps_measured === true;
   await db.execute(`
     INSERT INTO mission_access_points (
       mission_id, bssid, ssid, encryption, cipher, auth_type, is_vulnerable,
       is_evil_twin, rogue_verdict, rogue_score, rogue_indicators, radio_type,
       connected_stations, channel_utilization_pct, is_simulated, first_seen, last_seen,
-      owe_transition_bssid, owe_transition_ssid
+      owe_transition_bssid, owe_transition_ssid,
+      wps_enabled, wps_locked, wps_version, wps_scanned_at
     )
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, datetime('now'), datetime('now'), $16, $17)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, datetime('now'), datetime('now'), $16, $17,
+            $18, $19, $20, CASE WHEN $18 IS NOT NULL THEN datetime('now') END)
     ON CONFLICT(mission_id, bssid) DO UPDATE SET
+      wps_enabled = CASE WHEN excluded.wps_scanned_at IS NOT NULL
+                         THEN excluded.wps_enabled ELSE mission_access_points.wps_enabled END,
+      wps_locked = CASE WHEN excluded.wps_scanned_at IS NOT NULL
+                        THEN excluded.wps_locked ELSE mission_access_points.wps_locked END,
+      -- As measured, NULL included: a measured sighting with WPS off carries no
+      -- version, and the earlier one stayed beside wps_enabled = 0.
+      wps_version = CASE WHEN excluded.wps_scanned_at IS NOT NULL
+                         THEN excluded.wps_version ELSE mission_access_points.wps_version END,
+      wps_scanned_at = COALESCE(excluded.wps_scanned_at, mission_access_points.wps_scanned_at),
       last_seen = datetime('now'),
       ssid = COALESCE(excluded.ssid, mission_access_points.ssid),
       encryption = CASE WHEN excluded.encryption IS NOT NULL AND excluded.encryption <> ''
@@ -326,6 +348,9 @@ export async function logAccessPoint(
     typeof ap.channel_utilization_pct === 'number' ? ap.channel_utilization_pct : null,
     simulated,
     ap.owe_transition_bssid || null, ap.owe_transition_ssid || null,
+    wpsMeasured ? (ap.wps_enabled ? 1 : 0) : null,
+    wpsMeasured ? (ap.wps_locked ? 1 : 0) : null,
+    wpsMeasured ? (ap.wps_version || null) : null,
   ]);
 
   // 2. Add a scan log entry linked to the mission.
@@ -470,7 +495,11 @@ export async function getMissions(): Promise<Mission[]> {
            -- Rule set 10: an open network paired with an OWE one is MEDIUM.
            CASE WHEN p.bssid IS NOT NULL THEN p.owe_transition_bssid ELSE a.owe_transition_bssid END AS owe_transition_bssid,
            a.vendor, a.channel, a.band,
-           a.wps_enabled, a.wps_locked, a.wps_version, a.wps_scanned_at,
+           -- WPS as this mission measured it (migration 029), as getMissionData.
+           CASE WHEN p.bssid IS NOT NULL THEN COALESCE(p.wps_enabled, 0) ELSE a.wps_enabled END AS wps_enabled,
+           CASE WHEN p.bssid IS NOT NULL THEN COALESCE(p.wps_locked, 0) ELSE a.wps_locked END   AS wps_locked,
+           CASE WHEN p.bssid IS NOT NULL THEN p.wps_version ELSE a.wps_version END               AS wps_version,
+           CASE WHEN p.bssid IS NOT NULL THEN p.wps_scanned_at ELSE a.wps_scanned_at END         AS wps_scanned_at,
            COALESCE(p.is_evil_twin, a.is_evil_twin)   AS is_evil_twin,
            CASE WHEN p.bssid IS NOT NULL THEN p.rogue_verdict ELSE a.rogue_verdict END AS rogue_verdict,
            CASE WHEN p.bssid IS NOT NULL THEN p.rogue_score ELSE a.rogue_score END     AS rogue_score,
@@ -559,9 +588,13 @@ export async function getMissionData(missionId: string, locationMethod: 'bayesia
   // 1. Get all unique APs for this mission.
   //
   //    What this mission observed comes from `mission_access_points`; the shared
-  //    row supplies only what is not per survey (vendor, channel, WPS
-  //    measurement). Reading the shared row alone replayed another mission's
-  //    encryption and flags as this one's.
+  //    row supplies only what is not per survey (vendor, channel). Reading the
+  //    shared row alone replayed another mission's encryption and flags as this
+  //    one's.
+  //
+  //    WPS is per mission too (migration 029). No measurement in this mission
+  //    is "not measured" (0, with no wps_scanned_at), not whatever a later
+  //    survey of the same access point found.
   const aps = await db.select<AccessPoint[]>(`
     SELECT a.*,
            COALESCE(p.ssid, a.ssid)                   AS ssid,
@@ -580,7 +613,11 @@ export async function getMissionData(missionId: string, locationMethod: 'bayesia
            CASE WHEN p.bssid IS NOT NULL THEN p.channel_utilization_pct ELSE a.channel_utilization_pct END AS channel_utilization_pct,
            COALESCE(p.is_simulated, a.is_simulated)   AS is_simulated,
            COALESCE(p.first_seen, a.first_seen)       AS first_seen,
-           COALESCE(p.last_seen, a.last_seen)         AS last_seen
+           COALESCE(p.last_seen, a.last_seen)         AS last_seen,
+           CASE WHEN p.bssid IS NOT NULL THEN COALESCE(p.wps_enabled, 0) ELSE a.wps_enabled END AS wps_enabled,
+           CASE WHEN p.bssid IS NOT NULL THEN COALESCE(p.wps_locked, 0) ELSE a.wps_locked END   AS wps_locked,
+           CASE WHEN p.bssid IS NOT NULL THEN p.wps_version ELSE a.wps_version END               AS wps_version,
+           CASE WHEN p.bssid IS NOT NULL THEN p.wps_scanned_at ELSE a.wps_scanned_at END         AS wps_scanned_at
     FROM access_points a
     JOIN (SELECT DISTINCT bssid FROM scan_logs WHERE mission_id = $1) m ON a.bssid = m.bssid
     LEFT JOIN mission_access_points p ON p.mission_id = $1 AND p.bssid = a.bssid

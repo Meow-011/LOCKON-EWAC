@@ -250,6 +250,28 @@ _TALKERS = ("GP", "GN", "GL", "GA", "GB", "BD", "GI", "GQ")
 #: them is where the rig was, so none is placed as though it were.
 _MEASURED_FIX_QUALITIES = (1, 2, 3, 4, 5)
 
+#: RMC mode indicators (NMEA 2.3 and later) that are a measured position: the
+#: same solutions as the GGA qualities above -- A autonomous, D differential,
+#: P precise, R RTK fixed, F RTK float. E is dead reckoning, M manual input, S
+#: the simulator and N no fix. A u-blox receiver reports dead reckoning as RMC
+#: status A with mode E, so the status alone let through the estimates GGA
+#: was already refusing. A receiver older than NMEA 2.3 sends no mode, and then
+#: the status is all there is to go on.
+_MEASURED_RMC_MODES = ("A", "D", "P", "R", "F")
+
+#: How far apart, by the receiver's own clock, the GGA that measured the
+#: quality and an RMC position may be for that quality to stay beside it. A
+#: u-blox sends RMC before GGA in each epoch, so at one fix a second an RMC's
+#: quality is the previous epoch's GGA, one second older. It was 1.5 s, one
+#: epoch, and that was too tight: a receiver set to send GGA every few epochs,
+#: or a Bluetooth link that drops a sentence now and then, left most RMC
+#: positions with no HDOP, and no HDOP switches the HDOP gate off. Five seconds
+#: keeps the quality across a GGA every five epochs at 1 Hz (or a few lost in a
+#: row), and still clears it within five seconds of GGA no longer being accepted
+#: (no fix, dead reckoning) while RMC carries on -- after that its last HDOP
+#: would be describing positions it was not measured with.
+QUALITY_MAX_AGE_SECONDS = 5.0
+
 
 def _sentence_type(line):
     """'GGA' or 'RMC' for a position sentence from any known talker, else None."""
@@ -257,6 +279,16 @@ def _sentence_type(line):
         return None
     kind = line[3:6]
     return kind if kind in ("GGA", "RMC") else None
+
+
+def _has_position(msg) -> bool:
+    """Whether a parsed GGA or RMC has a latitude and longitude, each with its
+    hemisphere. pynmea2 reads a missing E/W as east and a missing longitude as
+    0.0, so a sentence cut short after its latitude was a position on the
+    prime meridian."""
+    return (bool(getattr(msg, "lat", None)) and bool(getattr(msg, "lon", None))
+            and getattr(msg, "lat_dir", None) in ("N", "S")
+            and getattr(msg, "lon_dir", None) in ("E", "W"))
 
 
 class GPSReader:
@@ -312,6 +344,11 @@ class GPSReader:
         self.configured_port = port
         self.baudrate = baudrate
         self.running = True
+        # Which survey this is. Stop waits two seconds for the GPS thread, and a
+        # search for the receiver can take longer: after Stop and a quick
+        # Resume the old thread finishes its search with `running` true again,
+        # and `reconnect()` checks this to keep it off the new run's port.
+        self._generation = getattr(self, "_generation", 0) + 1
         self.last_error = None
         self._lost = False
         self._ever_opened = False
@@ -328,6 +365,7 @@ class GPSReader:
         # receiver that had never been opened.
         self.last_fix = None
         self._fix_clock = None
+        self._quality_sod = None
         # The receiver's clock against this one is learned again each survey.
         self._clock_offset = None
         self._behind = []
@@ -462,7 +500,17 @@ class GPSReader:
         if _now() < getattr(self, "_next_reopen_at", 0.0):
             return False
         previous = self.port
+        generation = getattr(self, "_generation", 0)
         found = self._refind()
+        if getattr(self, "_generation", 0) != generation:
+            # Stopped and started again while the search ran: this call is the
+            # old survey's, and what it found, or did not, is not the new one's.
+            if found is not None:
+                try:
+                    found[0].close()
+                except Exception:
+                    pass
+            return False
         if found is None:
             wait = getattr(self, "_retry_wait", 0.0)
             self._retry_wait = min(RETRY_MAX_SECONDS, max(RETRY_FIRST_SECONDS, wait * 2))
@@ -650,6 +698,13 @@ class GPSReader:
             line = raw.decode('ascii', errors='ignore').strip()
             if not line:
                 return None
+            # Only a whole sentence whose checksum is right. pynmea2 takes the
+            # `*hh` as optional, and readline() hands back whatever arrived
+            # before its one-second timeout, so a line cut short mid-sentence
+            # was parsed as if it were complete. A receiver always sends the
+            # checksum; a line without one is a fragment.
+            if not _is_nmea(line):
+                return False
 
             sentence = _sentence_type(line)
             if sentence == 'GGA':
@@ -663,7 +718,7 @@ class GPSReader:
                 # sitting somewhere it had never been before the first real fix.
                 # A fix the receiver does not stand behind is not a position.
                 qual = int(getattr(msg, 'gps_qual', 0) or 0)
-                if qual in _MEASURED_FIX_QUALITIES and msg.latitude != 0.0:
+                if qual in _MEASURED_FIX_QUALITIES and _has_position(msg) and msg.latitude != 0.0:
                     if not self._fix_is_current(msg):
                         return False
                     self.satellites = int(getattr(msg, 'num_sats', 0) or 0)
@@ -689,6 +744,9 @@ class GPSReader:
                         "position_from": "GGA",
                         "timestamp": datetime.now().isoformat()
                     })
+                    # The epoch it was measured in, by the receiver's clock, for
+                    # the RMC branch to tell whether it still describes a position.
+                    self._quality_sod = _seconds_of_day(getattr(msg, "timestamp", None))
                     self._note_fix_clock()
                     return True
             elif sentence == 'RMC':
@@ -700,7 +758,11 @@ class GPSReader:
                 # heading like any other -- which is also where a heading comes
                 # from on a vehicle that has not moved.
                 status = str(getattr(msg, 'status', '') or '').upper()
-                if status == 'A' and msg.latitude != 0.0:
+                # And the mode indicator, where the receiver sends one: status A
+                # with mode E is dead reckoning (see _MEASURED_RMC_MODES).
+                mode = str(getattr(msg, 'mode_indicator', '') or '').upper()
+                measured = not mode or mode in _MEASURED_RMC_MODES
+                if status == 'A' and measured and _has_position(msg) and msg.latitude != 0.0:
                     if not self._fix_is_current(msg):
                         return False
                     if not self.last_fix:
@@ -717,12 +779,18 @@ class GPSReader:
                     # `hdop` is therefore set to None rather than left absent:
                     # "this receiver does not report it" and "it was measured as
                     # excellent" are different statements, and the caller now
-                    # distinguishes them. `quality_at` is left as the GGA set it,
-                    # so a stale quality is visible as stale instead of being
-                    # silently attributed to this position.
-                    self.last_fix.setdefault("hdop", None)
-                    self.last_fix.setdefault("fix_quality", None)
-                    self.last_fix.setdefault("satellites", None)
+                    # distinguishes them.
+                    #
+                    # A GGA quality is kept beside this position only when it
+                    # was measured in the last few seconds
+                    # (QUALITY_MAX_AGE_SECONDS). `quality_at` was meant to show an
+                    # older one as stale, but nothing reads it: the HDOP gate and
+                    # the stored reading took the last good GGA's HDOP as this
+                    # position's for as long as RMC kept coming, after GGA had
+                    # gone to no fix or dead reckoning. Unknown is the truth then.
+                    if not self._quality_is_recent(msg):
+                        self.last_fix.update({"hdop": None, "fix_quality": None,
+                                              "satellites": None, "quality_at": None})
                     self.last_fix.update({
                         "latitude": msg.latitude,
                         "longitude": msg.longitude,
@@ -737,6 +805,18 @@ class GPSReader:
             logger.debug("GPS line could not be parsed: %s", e)
 
         return False
+
+    def _quality_is_recent(self, msg) -> bool:
+        """Whether the GGA quality in `last_fix` was measured within
+        QUALITY_MAX_AGE_SECONDS of this RMC, by the receiver's clock. False when
+        there is none, or either sentence carries no time to compare."""
+        if not self.last_fix or self.last_fix.get("fix_quality") is None:
+            return False
+        measured = getattr(self, "_quality_sod", None)
+        here = _seconds_of_day(getattr(msg, "timestamp", None))
+        if measured is None or here is None:
+            return False
+        return abs(_wrap_day(here - measured)) <= QUALITY_MAX_AGE_SECONDS
 
     def _flush_input(self, gap_seconds):
         """Empty the port's input buffer after the reader was not running."""

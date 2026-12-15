@@ -396,6 +396,32 @@ def test_a_search_stopped_halfway_leaves_no_port_open():
     assert world.handles and not any(h.is_open for h in world.handles)
 
 
+def test_a_search_from_a_stopped_run_does_not_take_the_port_of_the_next_one():
+    """
+    Stop and Resume within the two seconds Stop waits for the GPS thread: the old
+    thread, still in its search, saw `running` true again (the new run's) and
+    put the handle it found in place of the one the new run had opened.
+    """
+    world = _World()
+    with _Patched(world):
+        r = GPSReader()
+        r.start("COM4")
+        world.plug("COM4", GPS_STREAM, **UBLOX)
+
+        def resumed_while_opening(port, baudrate, timeout=None):
+            handle = world.Serial(port, baudrate, timeout)
+            reader_module.serial.Serial = world.Serial
+            r.stop()                                # Stop pressed meanwhile
+            assert r.start("COM4")[0] is True       # and Resume straight after
+            return handle
+        reader_module.serial.Serial = resumed_while_opening
+        old_search = r.reconnect()
+    new_handle = world.handles[-1]
+    assert old_search is False
+    assert r.serial is new_handle and new_handle.is_open
+    assert not world.handles[0].is_open, "the old run's handle was left open"
+
+
 # ── The GPS loop: what is said, and the jump check across a gap ────────────
 
 def _handler(reader):
