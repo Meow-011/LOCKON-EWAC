@@ -33,6 +33,7 @@ is capped and reports the cap.
 No packets are sent by these tests: the socket is replaced with one that records
 destinations.
 """
+import json as _json
 import os
 import socket as _socket
 import sys
@@ -670,6 +671,106 @@ def test_a_dhcp_name_with_no_address_waits_for_the_mac():
     assert not p.discovered
     p._register_host("192.168.1.31", "aa:bb:cc:00:00:03", None, "ARP", "x", "t")
     assert p.discovered["192.168.1.31"]["hostname"] == "phone"
+
+
+# ── One odd ARP packet does not break the capture's results ────────────────
+#
+# Scapy reads an ARP sender as a MAC and an IPv4 address only for hardware
+# type 1 / length 6 and protocol 0x0800 / length 4; otherwise as raw bytes. A
+# bytes MAC was kept in the host record, so the passive_host event and every
+# later summary failed to serialise ("bytes is not JSON serializable").
+
+class _JsonIPC:
+    """Serialises every event as `IPCHandler.emit` does, and records it."""
+
+    def __init__(self):
+        self.events = []
+
+    def emit(self, event, data=None):
+        _json.dumps({"event": event, "data": data or {}})
+        self.events.append((event, data))
+
+
+def _passive_capture(packets):
+    """Feed dissected packets through PassiveAnalyzer's capture loop."""
+    import scapy.all as scapy_all
+    from runctl import RunToken
+    from scanner.passive import PassiveAnalyzer
+    p = PassiveAnalyzer(_JsonIPC())
+    original = scapy_all.sniff
+    token = RunToken()
+
+    def fake_sniff(prn=None, **_kw):
+        for pkt in packets:
+            prn(pkt)
+        token.stop()
+
+    scapy_all.sniff = fake_sniff
+    try:
+        p._run_analysis(token=token)
+    finally:
+        scapy_all.sniff = original
+    return p
+
+
+def _arp(**fields):
+    from scapy.layers.l2 import Ether, ARP
+    base = dict(op=1, psrc="192.168.1.50", pdst="192.168.1.1")
+    base.update(fields)
+    return Ether(bytes(Ether(src="aa:bb:cc:00:00:50", dst="ff:ff:ff:ff:ff:ff") / ARP(**base)))
+
+
+def test_an_arp_with_an_odd_hardware_address_keeps_the_summary_serialisable():
+    try:
+        import scapy.all  # noqa: F401
+    except ImportError:
+        return
+    odd = _arp(hwlen=8, hwsrc=b"\x00\x11\x22\x33\x44\x55\x66\x77", hwdst=bytes(8))
+    assert isinstance(odd["ARP"].hwsrc, bytes), "scapy no longer reads it as bytes"
+    p = _passive_capture([odd, _arp(psrc="192.168.1.51", hwsrc="aa:bb:cc:00:00:51")])
+    assert not [e for e, _ in p.ipc.events if e == "passive_error"], p.ipc.events
+    summary = {h["ip"]: h for h in p.get_summary()}
+    _json.dumps(summary)
+    # The host was seen; its eight-byte "MAC" is no Ethernet address.
+    assert summary["192.168.1.50"]["mac"] is None, summary
+    assert summary["192.168.1.51"]["mac"] == "aa:bb:cc:00:00:51", summary
+
+
+def test_a_six_byte_address_under_another_hardware_type_is_formatted():
+    try:
+        import scapy.all  # noqa: F401
+    except ImportError:
+        return
+    p = _passive_capture([_arp(hwtype=6, hwsrc=b"\x00\x11\x22\x33\x44\x55", hwdst=bytes(6))])
+    summary = p.get_summary()
+    _json.dumps(summary)
+    assert [h["mac"] for h in summary] == ["00:11:22:33:44:55"], summary
+
+
+def test_an_arp_whose_sender_is_not_ipv4_is_not_a_host_and_does_not_stop_the_capture():
+    try:
+        import scapy.all  # noqa: F401
+    except ImportError:
+        return
+    odd = _arp(ptype=0x86DD, psrc=b"\xc0\xa8\x01\x32")
+    assert isinstance(odd["ARP"].psrc, bytes), "scapy no longer reads it as bytes"
+    p = _passive_capture([odd, _arp(psrc="192.168.1.51")])
+    assert not [e for e, _ in p.ipc.events if e == "passive_error"], p.ipc.events
+    assert [h["ip"] for h in p.get_summary()] == ["192.168.1.51"]
+
+
+def test_packet_values_of_the_wrong_type_are_not_kept():
+    from scanner.passive import PassiveAnalyzer
+    p = PassiveAnalyzer(_JsonIPC())
+    p._register_host(b"192.168.1.9", "aa:bb:cc:00:00:09", None, "ARP", "x", "t")
+    p._register_host("192.168.1.10", "not-a-mac", b"name", "mDNS", "x", "t")
+    p._dhcp_hostname(b"laptop", "0.0.0.0", "192.168.1.11", None, None, "t")
+    p._dhcp_hostname("phone", "0.0.0.0", b"\xc0\xa8\x01\x0c", None, b"\xaa\xbb\xcc\x00\x00\x0c", "t")
+    assert list(p.discovered) == ["192.168.1.10"], p.discovered
+    assert p.discovered["192.168.1.10"]["mac"] is None and p.discovered["192.168.1.10"]["hostname"] is None
+    # The DHCP name with no usable address waits for its MAC, formatted.
+    assert p._names_by_mac == {"aa:bb:cc:00:00:0c": "phone"}
+    _json.dumps(p.get_summary())
 
 
 def _main():
