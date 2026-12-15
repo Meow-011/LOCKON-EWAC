@@ -334,8 +334,14 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
 
         # Stopped while the ports were probed: the result would be dropped at the
         # end anyway, so do not spend seconds more on TLS, UDP, SNMP and SMB for it.
-        # This is what lets Stop end a sweep promptly.
-        if scan_id is not None and not self._run_is_current(scan_id):
+        # This is what lets Stop end a sweep promptly. Asked again before each
+        # slow phase below: a DEEP host that Stop landed in the middle of still
+        # ran its reverse DNS, TLS scan (up to ~30 s), UDP probes and SMB reads,
+        # and the run's completion waited for all of it.
+        def stopped():
+            return scan_id is not None and not self._run_is_current(scan_id)
+
+        if stopped():
             return
 
         # Try to get MAC and Vendor from ARP cache
@@ -348,6 +354,8 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
             ttl_hint = self.ttl_to_os_hint(ttl)
             
         if open_ports or mac is not None:
+            if stopped():
+                return
             # DNS Reverse Lookup — try to resolve hostname from IP
             dns_hostname = self._reverse_dns(ip)
             
@@ -396,6 +404,8 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
             smb_os_version = None
             smbv1_enabled = None
             if scan_mode == "DEEP":
+                if stopped():
+                    return
                 # B1: SSL/TLS Deep Analysis on HTTPS ports (Phase 7 upgrade)
                 ssl_cert = None
                 https_ports = [p["port"] for p in open_ports if p["port"] in (443, 8443, 9443, 5986, 6443)]
@@ -406,6 +416,8 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
                     except Exception:
                         pass
 
+                if stopped():
+                    return
                 # B2: UDP Port Scanning
                 udp_results = []
                 udp_lock = threading.Lock()
@@ -424,6 +436,8 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
                 # credential is sent -- and it is the only release-level
                 # evidence the sweep has, which is what the EternalBlue and
                 # BlueKeep inferences below need. The OS guess says "Windows".
+                if stopped():
+                    return
                 if any(p["port"] == 445 for p in open_ports if p.get("protocol") != "UDP"):
                     try:
                         from scanner.smb_enum import SMBEnumerator
@@ -435,7 +449,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
                         # measured refusal drops the inference; it used to stand
                         # on the version alone. Asked only when the version would
                         # raise it, so a modern host costs no extra probe.
-                        if smbv1_bears_on(smb_os_version):
+                        if smbv1_bears_on(smb_os_version) and not stopped():
                             smbv1_enabled, _note = smb._check_smbv1(ip, 445)
                     except Exception:
                         logger.debug("SMB version read failed for %s", ip, exc_info=True)
@@ -502,8 +516,13 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
             probed = total_ips
         current = getattr(self, 'current_scan_id', None)
         is_current = current == scan_id
-        # Stopped by the user: only speak if no newer scan has taken over meanwhile
-        was_stopped = current is None and getattr(self, 'stopped_scan_id', None) == scan_id
+        # Stopped by the user. It must still speak when a newer sweep has started
+        # meanwhile -- a DEEP host can hold a halted run for seconds, and staying
+        # silent left it with no completion at all. Its events carry its own
+        # session, which the UI tells apart from the new one's; a run with no
+        # session could not be told apart, so it speaks only if nothing replaced it.
+        was_stopped = getattr(self, 'stopped_scan_id', None) == scan_id and (
+            current is None or getattr(self, "_run_sessions", {}).get(scan_id) is not None)
         if not (is_current or was_stopped):
             return
 
@@ -833,9 +852,18 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
             t = threading.Thread(target=worker, daemon=True)
             t.start()
             threads.append(t)
-            
+
+        # Waited for in full while the run is current. Once it is stopped, a
+        # worker still inside a host has only the grace a secondary gets: what it
+        # finds now is dropped anyway, and the completion must not wait on it.
+        stopped_at = None
         for t in threads:
-            t.join()
+            while t.is_alive():
+                if not self._run_is_current(scan_id):
+                    stopped_at = stopped_at or time.monotonic()
+                    if time.monotonic() - stopped_at >= SECONDARY_STOP_GRACE_SECONDS:
+                        break
+                t.join(0.2)
 
         # Said as soon as the primary has probed its whole plan, for the reason
         # `_finished_scope` gives: a HALT or a disconnect while the secondaries
@@ -1464,6 +1492,10 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
     def stop(self):
         self.scanning = False
         self.stop_advanced_intel()
-        # Remember who was torn down so run_scan can still emit its terminal event
-        self.stopped_scan_id = getattr(self, 'current_scan_id', None)
+        # Remember who was torn down so run_scan can still emit its terminal event.
+        # A second Stop, after the first cleared the current run, has nothing new
+        # to name; writing None over the first one's id cost that run its completion.
+        current = getattr(self, 'current_scan_id', None)
+        if current is not None:
+            self.stopped_scan_id = current
         self.current_scan_id = None

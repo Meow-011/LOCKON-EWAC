@@ -126,6 +126,79 @@ def test_a_stopped_run_completes_under_its_own_session_not_the_next_one():
     assert [d.get("session_id") for d in ipc.named("intrusion_complete")] == ["A", "B"], ipc.emitted
 
 
+def test_a_halted_run_still_completes_after_a_new_sweep_starts():
+    """
+    A DEEP host can hold a halted run for seconds, and the operator can start the
+    next sweep meanwhile. The halted run then saw itself neither current nor
+    the stopped one with no current run, so it sent no completion at all. It
+    completes under its own session, which the UI does not file under B's.
+    """
+    s, ipc = _scanner()
+    s.start("10.0.0.0/24", session_id="A")
+    first = s.current_scan_id
+    s.stop()
+    s.start("10.0.0.0/24", session_id="B")
+    s._emit_terminal(first, 1, aborted=True)
+    assert [(d.get("session_id"), d.get("aborted")) for d in ipc.named("intrusion_complete")] \
+        == [("A", True)], ipc.emitted
+
+
+def test_a_halted_run_with_no_session_stays_silent_once_replaced():
+    # Nothing would tell its completion from the new run's, so it must not send one.
+    s, ipc = _scanner()
+    s.start("10.0.0.0/24")
+    first = s.current_scan_id
+    s.stop()
+    s.start("10.0.0.0/24")
+    s._emit_terminal(first, 1, aborted=True)
+    assert ipc.named("intrusion_complete") == [], ipc.emitted
+
+
+def test_a_second_stop_keeps_the_first_runs_completion():
+    # The second Stop found no current run and wrote None over the stopped id.
+    s, ipc = _scanner()
+    s.start("10.0.0.0/24", session_id="A")
+    first = s.current_scan_id
+    s.stop()
+    s.stop()
+    s._emit_terminal(first, 1, aborted=True)
+    assert [d.get("session_id") for d in ipc.named("intrusion_complete")] == ["A"], ipc.emitted
+
+
+def test_a_deep_host_skips_its_remaining_phases_once_stopped():
+    """
+    The only stop check was after the port probes. A DEEP host Stop landed in
+    then ran its TLS scan, UDP probes and SMB reads anyway, so Stop waited on all
+    of them for a result that was dropped at the end.
+    """
+    import scanner.ssl_check as ssl_check
+    from scanner import smb_enum
+    s, ipc = _scanner()
+    called = []
+
+    def scan_port(ip, port, out, lock, timeout=None):
+        if port in (443, 445):
+            out.append({"port": port, "banner": ""})
+
+    def tls(*a, **k):
+        called.append("tls")
+        s.stop()                            # the operator presses Stop mid-TLS
+        return {}
+
+    s.scan_port = scan_port
+    s._scan_udp_port = lambda *a, **k: called.append("udp")
+    saved = (ssl_check.deep_ssl_scan, smb_enum.SMBEnumerator._get_ntlm_info)
+    ssl_check.deep_ssl_scan = tls
+    smb_enum.SMBEnumerator._get_ntlm_info = lambda self, ip, port: called.append("smb") or {}
+    try:
+        s.start("10.0.0.0/24", scan_mode="DEEP", session_id="A")
+        _scan(s, s.current_scan_id, "DEEP")
+    finally:
+        ssl_check.deep_ssl_scan, smb_enum.SMBEnumerator._get_ntlm_info = saved
+    assert called == ["tls"], called
+    assert ipc.named("intrusion_host_found") == [], ipc.emitted
+
+
 def test_a_run_started_without_a_session_carries_no_session_field():
     s, ipc = _scanner()
     s.start("10.0.0.0/24")
