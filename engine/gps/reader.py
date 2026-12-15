@@ -340,6 +340,11 @@ class GPSReader:
         self.configured_port = port
         self.baudrate = baudrate
         self.running = True
+        # Which survey this is. Stop waits two seconds for the GPS thread, and a
+        # search for the receiver can take longer: after Stop and a quick
+        # Resume the old thread finishes its search with `running` true again,
+        # and `reconnect()` checks this to keep it off the new run's port.
+        self._generation = getattr(self, "_generation", 0) + 1
         self.last_error = None
         self._lost = False
         self._ever_opened = False
@@ -491,7 +496,17 @@ class GPSReader:
         if _now() < getattr(self, "_next_reopen_at", 0.0):
             return False
         previous = self.port
+        generation = getattr(self, "_generation", 0)
         found = self._refind()
+        if getattr(self, "_generation", 0) != generation:
+            # Stopped and started again while the search ran: this call is the
+            # old survey's, and what it found, or did not, is not the new one's.
+            if found is not None:
+                try:
+                    found[0].close()
+                except Exception:
+                    pass
+            return False
         if found is None:
             wait = getattr(self, "_retry_wait", 0.0)
             self._retry_wait = min(RETRY_MAX_SECONDS, max(RETRY_FIRST_SECONDS, wait * 2))
