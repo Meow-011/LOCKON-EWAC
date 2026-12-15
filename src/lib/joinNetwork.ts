@@ -9,6 +9,7 @@
  */
 import { engineIPC } from './ipc';
 import { useEngineStore } from '../stores/engineStore';
+import type { NetContext } from '../types/engine';
 
 export type JoinFamily = 'OPEN' | 'WPA2' | 'WPA3';
 
@@ -63,6 +64,25 @@ export const STAGE_TEXT: Record<string, string> = {
 };
 
 /**
+ * The radio a join uses.
+ *
+ * With two radios, the one that does not carry the default route: joining on
+ * the radio this machine is using took it off its own network for the audit
+ * while the second radio sat idle. A free (unconnected) radio is preferred to
+ * one on another network. With one radio, the one netsh reported, as before.
+ * Null lets Windows choose.
+ */
+export function joinInterface(net: NetContext | null | undefined): string | null {
+  const radios = (net?.wireless_adapters ?? []).filter(a => a.interface);
+  if (radios.length >= 2) {
+    const spare = radios.filter(a => !a.default_route);
+    const pick = spare.find(a => !a.connected) ?? spare[0];
+    if (pick?.interface) return pick.interface;
+  }
+  return net?.interface ?? null;
+}
+
+/**
  * Ask the engine to join. The passphrase goes straight into the command and is
  * not kept anywhere: not in a store, not in the join state, not in a log.
  */
@@ -82,9 +102,9 @@ export async function startJoin(
       encryption: ap.encryption ?? null,
       auth_type: ap.auth_type ?? null,
       passphrase: plan.needsPassphrase && passphrase ? passphrase : null,
-      // The adapter netsh reported, not the capture interface in Settings: those
-      // are named differently, and netsh needs its own name for it.
-      interface_name: useEngineStore.getState().netContext?.interface ?? null,
+      // A netsh adapter name, not the capture interface in Settings: those are
+      // named differently, and netsh needs its own name for it.
+      interface_name: joinInterface(useEngineStore.getState().netContext),
     });
   } catch (err) {
     useEngineStore.setState({
@@ -102,14 +122,19 @@ export async function startJoin(
 export function checkSavedProfile(ssid: string): Promise<void> {
   return engineIPC.send('check_saved_profile', {
     ssid,
-    interface_name: useEngineStore.getState().netContext?.interface ?? null,
+    // Windows keeps profiles per radio: asked of the one the join would use.
+    interface_name: joinInterface(useEngineStore.getState().netContext),
   });
 }
 
-/** Remove a temporary profile this tool created. Windows then rejoins its usual network. */
+/**
+ * Remove a temporary profile this tool created. Windows then rejoins its usual
+ * network. From every radio: the join may have used either, and the name is this
+ * tool's own, so nothing else can match it.
+ */
 export function forgetProfile(profileName: string): Promise<void> {
   return engineIPC.send('forget_network', {
     profile_name: profileName,
-    interface_name: useEngineStore.getState().netContext?.interface ?? null,
+    interface_name: null,
   });
 }

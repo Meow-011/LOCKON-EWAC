@@ -61,6 +61,22 @@ export function SweepComparison({ a, b, onClear }: { a: ScanSession; b: ScanSess
             <div key={c} className="text-[10px] font-mono text-risk-high leading-relaxed">{c}</div>
           ))}
           {none && <div className="text-[10px] font-mono text-gray-400">No host or port differs between these two sweeps.</div>}
+          {/* A sweep of more than one subnet is compared subnet by subnet. */}
+          {diff.subnets && diff.subnets.length > 1 && (
+            <div data-testid="compare-subnets" className="text-[10px] font-mono text-gray-400 space-y-0.5">
+              {diff.subnets.map(n => (
+                <div key={n.cidr}>
+                  <span className="text-neon-400">{n.cidr}</span>
+                  {': '}
+                  {n.added + n.gone + n.opened + n.closed === 0
+                    ? 'no change'
+                    : [n.added && `${n.added} new`, n.gone && `${n.gone} gone`,
+                       n.opened && `${n.opened} port${n.opened > 1 ? 's' : ''} opened`,
+                       n.closed && `${n.closed} port${n.closed > 1 ? 's' : ''} closed`].filter(Boolean).join(', ')}
+                </div>
+              ))}
+            </div>
+          )}
           <List title="NEW HOSTS" tone="text-neon-400" items={diff.added.map(h => h.ip)} />
           <List title="GONE" tone="text-gray-400" items={diff.gone.map(h => h.ip)} />
           <List title="PORTS OPENED" tone="text-risk-high" items={diff.opened.map(p => `${p.ip} :${p.port} ${p.service}`)} />

@@ -8,7 +8,7 @@ import { forgetProfile } from '../../lib/joinNetwork';
 import { formatLocal } from '../../lib/time';
 
 export type ViewMode = 'ACTIVE' | 'PASSIVE';
-/** SAVE INTEL: nothing in hand, the write in flight, or the write done. */
+/** SAVE TO ARCHIVE: nothing in hand, the write in flight, or the write done. */
 export type ArchiveState = 'IDLE' | 'SAVING' | 'ARCHIVED';
 
 /*
@@ -27,6 +27,12 @@ export function sweepStatusText(scanned: number, total: number) {
   return `PROBING HOSTS: ${scanned} OF ${total}`;
 }
 
+function WifiIcon() {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><circle cx="12" cy="20" r="1"></circle></svg>
+  );
+}
+
 /** "19:42", local, 24-hour; empty when not known. */
 function savedLabel(at: number | null | undefined): string {
   if (at == null || !Number.isFinite(at)) return '';
@@ -35,7 +41,7 @@ function savedLabel(at: number | null | undefined): string {
 
 export function AuditHeader({
   viewMode, onViewMode,
-  activeSsid, subnets, targetSubnet, activeSubnet, onSubnet,
+  activeSsid, subnetSsids = {}, subnets, targetSubnet, activeSubnet, onSubnet,
   sweepInterrupted, sweepStopped, auditProfiles,
   isActive, progress, scannedCount = 0, totalCount = 0, allSubnetsProgress = null, hasHosts, archiveState, savedAt = null,
   onHistory, onArchive, onToggle,
@@ -43,6 +49,12 @@ export function AuditHeader({
   viewMode: ViewMode;
   onViewMode: (m: ViewMode) => void;
   activeSsid: string | null;
+  /**
+   * The SSID each subnet of the sweep was reached through, shown on its chip.
+   * One SSID was shown for the whole sweep, so with two adapters the second
+   * network's subnet sat beside the first network's name.
+   */
+  subnetSsids?: Record<string, string | null>;
   subnets: string[];
   targetSubnet: string | null;
   activeSubnet: string | null;
@@ -83,8 +95,8 @@ export function AuditHeader({
     /*
       The left side takes what is left and wraps inside it; the controls keep
       their own width. Both sides were content-sized, so five subnet chips
-      pushed against the buttons and SCAN HISTORY and SAVE INTEL broke onto two
-      lines each.
+      pushed against the buttons and SCAN HISTORY and SAVE TO ARCHIVE broke onto
+      two lines each.
     */
     <div className="flex justify-between items-end gap-6 mb-4">
       <div className="min-w-0 flex-1">
@@ -100,32 +112,47 @@ export function AuditHeader({
         </div>
         {viewMode === 'ACTIVE' && <p className="text-sm text-gray-500 font-mono mt-2">Audits the hosts and services on the networks this machine is joined to.</p>}
 
-        {/* Subnet Selector */}
-        {(subnets.length > 0 || targetSubnet || activeSsid) && (
-          <div className="flex flex-wrap items-center gap-2 mt-3">
-            {activeSsid && (
-              <div className="px-3 py-1 bg-neon-500/10 border border-neon-500/30 text-neon-400 rounded text-[10px] font-tactical flex items-center gap-2">
-                <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"></path><path d="M1.42 9a16 16 0 0 1 21.16 0"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><circle cx="12" cy="20" r="1"></circle></svg>
-                {activeSsid}
-              </div>
-            )}
-            {activeSsid && (subnets.length > 0 || targetSubnet) && (
-              <div className="w-px h-4 bg-space-500/50 mx-1"></div>
-            )}
-            {(subnets.length > 0 ? subnets : targetSubnet ? [targetSubnet] : []).map(sub => (
-              <button
-                key={sub}
-                onClick={() => onSubnet(sub)}
-                className={`px-3 py-1 rounded text-[10px] font-mono tracking-wider transition-colors border ${activeSubnet === sub
-                  ? 'bg-neon-500/20 text-neon-400 border-neon-500/50'
-                  : 'bg-space-800 text-gray-400 border-space-500/30 hover:bg-space-700 hover:text-gray-200'
-                  }`}
-              >
-                {sub}
-              </button>
-            ))}
-          </div>
-        )}
+        {/* Subnet Selector: each subnet with the SSID it was reached through.
+            The network this machine is on is shown alone until a sweep has
+            subnets to name. */}
+        {(() => {
+          const chips = subnets.length > 0 ? subnets : targetSubnet ? [targetSubnet] : [];
+          const perChip = chips.some(c => subnetSsids[c]);
+          const loneSsid = perChip ? null : activeSsid;
+          if (chips.length === 0 && !loneSsid) return null;
+          return (
+            <div className="flex flex-wrap items-center gap-2 mt-3">
+              {loneSsid && (
+                <div data-testid="active-ssid" className="px-3 py-1 bg-neon-500/10 border border-neon-500/30 text-neon-400 rounded text-[10px] font-tactical flex items-center gap-2">
+                  <WifiIcon />
+                  {loneSsid}
+                </div>
+              )}
+              {loneSsid && chips.length > 0 && (
+                <div className="w-px h-4 bg-space-500/50 mx-1"></div>
+              )}
+              {chips.map(sub => (
+                <button
+                  key={sub}
+                  onClick={() => onSubnet(sub)}
+                  className={`px-3 py-1 rounded text-[10px] font-mono tracking-wider transition-colors border flex items-center gap-2 ${activeSubnet === sub
+                    ? 'bg-neon-500/20 text-neon-400 border-neon-500/50'
+                    : 'bg-space-800 text-gray-400 border-space-500/30 hover:bg-space-700 hover:text-gray-200'
+                    }`}
+                >
+                  {subnetSsids[sub] && (
+                    <span className="font-tactical flex items-center gap-1">
+                      <WifiIcon />
+                      {`${subnetSsids[sub]} `}
+                      <span className="text-gray-500">{'· '}</span>
+                    </span>
+                  )}
+                  {sub}
+                </button>
+              ))}
+            </div>
+          );
+        })()}
 
         {/* A reload restarts the engine, which stops a running sweep. What it
             had found is kept, and said to be partial. */}
@@ -205,7 +232,7 @@ export function AuditHeader({
                 // Pressed again while SAVED, it writes nothing and shows where the archive is.
                 disabled={archiveState === 'SAVING'}
                 title={archiveState === 'ARCHIVED'
-                  ? `In INTEL ARCHIVE since ${savedLabel(savedAt)}. Nothing on this page has changed since; press to see what can be done with it.`
+                  ? `In the ARCHIVE since ${savedLabel(savedAt)}. Nothing on this page has changed since; press to see what can be done with it.`
                   : undefined}
                 className={`px-4 py-2 rounded text-sm font-tactical uppercase tracking-wider transition-colors border flex items-center gap-2 ${archiveState === 'ARCHIVED'
                   ? 'bg-risk-info/20 border-risk-info/50 text-risk-info hover:bg-risk-info/30'
@@ -222,7 +249,7 @@ export function AuditHeader({
                   )}
                 </svg>
                 {/* SAVED only once the write resolved; SAVING… while it is in flight. */}
-                {archiveState === 'ARCHIVED' ? `SAVED ${savedLabel(savedAt)}`.trim() : archiveState === 'SAVING' ? 'SAVING…' : 'SAVE INTEL'}
+                {archiveState === 'ARCHIVED' ? `SAVED ${savedLabel(savedAt)}`.trim() : archiveState === 'SAVING' ? 'SAVING…' : 'SAVE TO ARCHIVE'}
               </button>
             )}
           </div>
@@ -235,7 +262,7 @@ export function AuditHeader({
             : 'bg-neon-600 border border-neon-400 text-white hover:bg-neon-500'
             }`}
         >
-          {isActive ? 'HALT SCAN' : 'INITIATE SWEEP'}
+          {isActive ? 'STOP SWEEP' : 'START SWEEP'}
         </button>
       </div>
     </div>

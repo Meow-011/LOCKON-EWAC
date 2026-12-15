@@ -24,7 +24,7 @@ import { SegmentationPanel, SegmentationStartButton } from '../components/intrus
 import { HostList } from '../components/intrusion/HostList';
 import { GoneDevices } from '../components/intrusion/GoneDevices';
 import { SweepConfigModal, type ScanMode } from '../components/intrusion/SweepConfigModal';
-import { defaultSelection, orderedSelection } from '../components/intrusion/sweepTargets';
+import { defaultSelection, orderedSelection, ssidsOf, addressOn } from '../components/intrusion/sweepTargets';
 import { ArchiveNextSteps } from '../components/common/ArchiveNextSteps';
 import { HostDrawer } from '../components/intrusion/drawer/HostDrawer';
 import { ScanHistoryDrawer } from '../components/intrusion/ScanHistoryDrawer';
@@ -44,6 +44,7 @@ export function IntrusionPage() {
   const allSubnetsProgress = useIntrusionStore(s => s.allSubnetsProgress);
   const targetSubnet = useIntrusionStore(s => s.targetSubnet);
   const activeSsid = useIntrusionStore(s => s.activeSsid);
+  const subnetSsids = useIntrusionStore(s => s.subnetSsids);
   const subnets = useIntrusionStore(s => s.subnets);
   const newDevices = useIntrusionStore(s => s.newDevices);
   const disappearedDevices = useIntrusionStore(s => s.disappearedDevices);
@@ -77,9 +78,10 @@ export function IntrusionPage() {
     A sweep used to cover every adapter's subnet without asking, which on a
     laptop with VMware or WSL swept the auditor's own virtual networks into the
     client's results. `chosen` is null until the operator changes anything, and
-    then the default (`defaultSelection`) applies: the network in use.
+    then the default (`defaultSelection`) applies: every real network with a
+    gateway, and the one CONNECT & AUDIT joined.
 
-    A History RE-SCAN ticks the one subnet it was asked for. That used to be a
+    A History RE-SCAN ticks the subnets it was asked for. That used to be a
     separate path whose subnet was only shown: the start message carried none,
     so the engine swept whatever was local and the page then filtered the
     result to the historical range and showed nothing.
@@ -88,8 +90,24 @@ export function IntrusionPage() {
   const sweepTargetsError = useIntrusionStore(s => s.sweepTargetsError);
   const [chosen, setChosen] = useState<string[] | null>(null);
   const [typedRanges, setTypedRanges] = useState<string[]>([]);
+  /*
+    The address a CONNECT & AUDIT join was given. Its network is ticked next
+    time, gateway or not: the join was made to audit it. The join itself may
+    have left another subnet ticked by the operator, so it is added to their
+    choice as well (below).
+  */
+  const joinedIp = useEngineStore(s => (s.join.status === 'done' ? s.join.result?.ip ?? null : null));
+  const defaults = () => defaultSelection(useIntrusionStore.getState().sweepTargets ?? [], [joinedIp]);
   const selected = orderedSelection(sweepTargets ?? [], typedRanges,
-                                    chosen ?? defaultSelection(sweepTargets ?? []));
+                                    chosen ?? defaultSelection(sweepTargets ?? [], [joinedIp]));
+  useEffect(() => {
+    if (!joinedIp) return;
+    setChosen(prev => {
+      if (prev === null) return prev;
+      const joined = (useIntrusionStore.getState().sweepTargets ?? []).find(t => ipInCidr(joinedIp, t.cidr));
+      return joined && !prev.includes(joined.cidr) ? [...prev, joined.cidr] : prev;
+    });
+  }, [joinedIp, sweepTargets]);
   /*
     Asks the engine for this machine's networks, and says so when it does not
     answer. An engine that predates the command never answers, and the picker
@@ -115,6 +133,9 @@ export function IntrusionPage() {
   };
   const openConfigurator = () => {
     requestSweepTargets(false);
+    // Which network each adapter is on, read again: the SSID per subnet and
+    // the network CONNECT & AUDIT just joined come from it.
+    if (engineIPC.connected) engineIPC.send('get_net_context').catch(console.error);
     setShowConfig(true);
   };
   /** AUTO DETECT: the networks read again, and the one in use ticked. */
@@ -123,27 +144,26 @@ export function IntrusionPage() {
     requestSweepTargets(true);
   };
   const toggleTarget = (cidr: string) => setChosen(prev => {
-    const current = prev ?? defaultSelection(useIntrusionStore.getState().sweepTargets ?? []);
+    const current = prev ?? defaults();
     return current.includes(cidr) ? current.filter(c => c !== cidr) : [...current, cidr];
   });
   const addRange = (cidr: string) => {
     setTypedRanges(prev => (prev.includes(cidr) ? prev : [...prev, cidr]));
     setChosen(prev => {
-      const current = prev ?? defaultSelection(useIntrusionStore.getState().sweepTargets ?? []);
+      const current = prev ?? defaults();
       return current.includes(cidr) ? current : [...current, cidr];
     });
   };
   const removeRange = (cidr: string) => {
     setTypedRanges(prev => prev.filter(c => c !== cidr));
-    setChosen(prev => (prev ?? defaultSelection(useIntrusionStore.getState().sweepTargets ?? []))
-      .filter(c => c !== cidr));
+    setChosen(prev => (prev ?? defaults()).filter(c => c !== cidr));
   };
   const [scanMode, setScanMode] = useState<ScanMode>('QUICK');
 
   const [showHistory, setShowHistory] = useState(false);
   const [sessions, setSessions] = useState<ScanSession[]>([]);
   /*
-    SAVE INTEL's own state. It was a boolean set on click and cleared on a
+    SAVE TO ARCHIVE's own state. It was a boolean set on click and cleared on a
     timer, and the button read ARCHIVED whenever it was true -- while the write
     was still in flight, and on the path where the write then failed. ARCHIVED
     is now said only after `addReport` resolved.
@@ -153,7 +173,7 @@ export function IntrusionPage() {
     archive, and pressing it again wrote a second copy. It now reads SAVED
     with the time for as long as the archive exists and nothing it holds has
     changed on the page: a new host, an inspection result or a passive row
-    turns it back into SAVE INTEL.
+    turns it back into SAVE TO ARCHIVE.
   */
   const [saving, setSaving] = useState(false);
   const [lastSaved, setLastSaved] = useState<{ id: string; at: number } | null>(null);
@@ -192,14 +212,36 @@ export function IntrusionPage() {
     is already in `engineStore.netContext`. Reading it here removes the
     duplicate implementation along with all three faults.
   */
-  const netContextSsid = useEngineStore(s => s.netContext?.ssid ?? null);
+  const netContext = useEngineStore(s => s.netContext);
   // Temporary profiles CONNECT & AUDIT left in Windows, as Windows reports them.
   const auditProfiles = useEngineStore(s => s.auditProfiles);
+  /*
+    Follows the engine both ways. It was only ever set, never cleared, so after
+    the Wi-Fi dropped or the laptop moved to Ethernet the header went on naming
+    a network this machine was no longer on.
+  */
   useEffect(() => {
-    if (netContextSsid && netContextSsid !== activeSsid) {
-      useIntrusionStore.setState({ activeSsid: netContextSsid });
+    if (!netContext) return;
+    const ssid = netContext.connected ? netContext.ssid ?? null : null;
+    if (ssid !== activeSsid) useIntrusionStore.setState({ activeSsid: ssid });
+  }, [netContext, activeSsid]);
+  /*
+    While a sweep runs, its subnets' SSIDs are filled from the net context read
+    when it started, which lands just after. A null never replaces a name: the
+    sweep was of that network whatever the Wi-Fi did since.
+  */
+  useEffect(() => {
+    if (!isActive || !netContext) return;
+    const current = useIntrusionStore.getState();
+    const swept = current.subnets.length > 0 ? current.subnets : Object.keys(current.subnetSsids);
+    const fresh = ssidsOf(swept, netContext);
+    const merged = { ...current.subnetSsids };
+    let changed = false;
+    for (const [cidr, ssid] of Object.entries(fresh)) {
+      if (ssid && merged[cidr] !== ssid) { merged[cidr] = ssid; changed = true; }
     }
-  }, [netContextSsid, activeSsid]);
+    if (changed) useIntrusionStore.setState({ subnetSsids: merged });
+  }, [netContext, isActive, subnets]);
 
   // Ask once on arrival, so the page is current if the operator changed network
   // since the engine last reported. The engine also sends this on connect and
@@ -313,15 +355,22 @@ export function IntrusionPage() {
     if (subnetsToSweep.length === 0) return;
     setShowConfig(false);
     insp.resetForNewSweep();
-    startIntrusion(subnetsToSweep[0], scanMode);
+    // Each subnet's own SSID: one name was put on the whole sweep, the first
+    // connected radio's, whichever network a subnet was on.
+    const ssids = ssidsOf(subnetsToSweep, useEngineStore.getState().netContext);
+    startIntrusion(subnetsToSweep[0], scanMode, ssids);
+    // Read again as the sweep starts; the answer fills any SSID missing above.
+    if (engineIPC.connected) engineIPC.send('get_net_context').catch(console.error);
 
     // Save new session to DB to satisfy foreign keys
     const currentSessionId = useIntrusionStore.getState().currentSessionId;
     if (currentSessionId) {
       try {
-        const ssidContext = activeSsid ? ` [${activeSsid}]` : '';
+        const primarySsid = ssids[subnetsToSweep[0]];
+        const ssidContext = primarySsid ? ` [${primarySsid}]` : '';
         await createSession(currentSessionId, `${subnetsToSweep[0]}${ssidContext}`, scanMode,
-                            useEngineStore.getState().config.emulateHardware);
+                            useEngineStore.getState().config.emulateHardware,
+                            subnetsToSweep.map(cidr => ({ cidr, ssid: ssids[cidr] ?? null })));
       } catch (err) {
         console.error('[DB] createSession error:', err);
       }
@@ -356,9 +405,11 @@ export function IntrusionPage() {
       return;
     }
 
+    const swept = subnets.length > 0 ? subnets : targetSubnet ? [targetSubnet] : [];
     const report = sweepReport({
       hosts: Object.values(hosts),
       targetSubnet,
+      subnets: swept.map(cidr => ({ cidr, ssid: useIntrusionStore.getState().subnetSsids[cidr] ?? null })),
       sessionId: useIntrusionStore.getState().currentSessionId ?? null,
       sweepScopes: Object.values(useIntrusionStore.getState().sweepScopes),
       aborted: useIntrusionStore.getState().sweepAborted,
@@ -376,7 +427,8 @@ export function IntrusionPage() {
       passive: {
         hosts: passiveState.passiveHosts,
         startedAt: passiveState.startTime,
-        interface: useEngineStore.getState().config.interfaceName || null,
+        // The adapter the engine said it listened on.
+        interface: passiveState.listening?.interface ?? (useEngineStore.getState().config.interfaceName || null),
         dropped: passiveState.droppedHosts,
       },
     });
@@ -429,7 +481,8 @@ export function IntrusionPage() {
     // over a failed INSERT is the exact defect `addReport` was changed to
     // reject for, and a double-click is the easiest way to reach it.
     try {
-      await addReport(nodeReport(host, targetSubnet));
+      // Labelled with the host's own subnet, out of every one swept.
+      await addReport(nodeReport(host, subnets.length > 0 ? subnets : targetSubnet));
     } catch (err) {
       console.error('[Intrusion] node report failed:', err);
       showToast(
@@ -438,7 +491,7 @@ export function IntrusionPage() {
       );
       return;
     }
-    showToast("Sweep saved to INTEL ARCHIVE.", 'success');
+    showToast("Sweep saved to the ARCHIVE.", 'success');
   };
 
   /*
@@ -457,6 +510,7 @@ export function IntrusionPage() {
         viewMode={viewMode}
         onViewMode={setViewMode}
         activeSsid={activeSsid}
+        subnetSsids={subnetSsids}
         subnets={subnets}
         targetSubnet={targetSubnet}
         activeSubnet={activeSubnet}
@@ -486,7 +540,7 @@ export function IntrusionPage() {
 
       {viewMode === 'PASSIVE' ? (
         <div className="flex-1 min-h-0 mt-2">
-          <PassiveSigintView />
+          <PassiveSigintView address={addressOn(activeSubnet ?? targetSubnet, sweepTargets, netContext)} />
         </div>
       ) : (
         <>
@@ -570,12 +624,14 @@ export function IntrusionPage() {
         onSessions={setSessions}
         onClose={() => setShowHistory(false)}
         onNewSweep={() => { setShowHistory(false); openConfigurator(); }}
-        onRescan={(subnet, mode) => {
-          setActiveSubnet(subnet);
-          // Offered as a typed range when it is not one of this machine's now;
+        onRescan={(rescan, mode) => {
+          if (rescan.length === 0) return;
+          setActiveSubnet(rescan[0]);
+          // Every subnet the sweep covered, not the first alone. Each is offered
+          // as a typed range when it is not one of this machine's now;
           // `orderedSelection` shows it once either way.
-          setTypedRanges(prev => (prev.includes(subnet) ? prev : [...prev, subnet]));
-          setChosen([subnet]);
+          setTypedRanges(prev => [...prev, ...rescan.filter(c => !prev.includes(c))]);
+          setChosen([...rescan]);
           setScanMode(mode);
           setShowHistory(false);
           openConfigurator();

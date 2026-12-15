@@ -6,7 +6,8 @@
  * documents the contract every handler here keeps.
  */
 import { engineIPC } from '../ipc';
-import { createSession, saveHost, completeSession, updateSessionSubnet } from '../intrusionDB';
+import { createSession, saveHost, completeSession, updateSessionSubnet, updateSessionSubnets, type SessionSubnet } from '../intrusionDB';
+import { ssidOf } from '../../components/intrusion/sweepTargets';
 import { upsertFindings } from '../findingsDB';
 import { assessHost, assessServiceObservations, smbObservations } from '../riskEngine';
 import { useEngineStore } from '../../stores/engineStore';
@@ -82,16 +83,27 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
     }
 
     const sessionId = store.currentSessionId;
-    const activeSsid = store.activeSsid;
     if (sessionId && primary) {
-      const ssidContext = activeSsid ? ` [${activeSsid}]` : '';
+      /*
+        Every subnet, each with its own SSID. The row recorded the primary and
+        one SSID, the first connected radio's, so a sweep of two networks was
+        recorded as one and RE-SCAN and COMPARE knew only that one.
+      */
+      const net = useEngineStore.getState().netContext;
+      const subnets: SessionSubnet[] = foundSubnets.map(cidr => ({
+        cidr,
+        ssid: cidr in store.subnetSsids ? store.subnetSsids[cidr] : ssidOf(cidr, net),
+      }));
+      const ssid = subnets[0].ssid;
+      const ssidContext = ssid ? ` [${ssid}]` : '';
       // Create the session if the page has not already done so, then record
-      // the subnet it resolved to.
+      // the subnets it resolved to.
       createSession(sessionId, primary, store.currentScanMode,
                     useEngineStore.getState().config.emulateHardware)
-        .catch(() => { /* already exists — the update below is what matters */ })
+        .catch(() => { /* already exists — the updates below are what matter */ })
         .finally(() => {
           updateSessionSubnet(sessionId, primary + ssidContext).catch(console.error);
+          updateSessionSubnets(sessionId, subnets).catch(console.error);
         });
     }
   });

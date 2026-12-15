@@ -172,7 +172,7 @@ def _subnet_of(ip: str):
     return f"{a}.{b}.{c}.0/24"
 
 
-def wireless_connection(api=None) -> dict:
+def wireless_connection(api=None, prefer_guid=None) -> dict:
     """The wireless adapter's current association, in the shape `connection_info` returns.
 
     Whether the machine is associated, and with which SSID and BSSID, comes from
@@ -197,7 +197,13 @@ def wireless_connection(api=None) -> dict:
     if rows is None:
         return netsh_wlan.connection_info()
 
-    row = next((r for r in rows if r.get("connected")), None)
+    # With two radios connected, the one `prefer_guid` names: `describe()` passes
+    # the radio that carries the default route. The first connected one was taken
+    # whatever it was, so the SSID shown, the session label and the radio CONNECT &
+    # AUDIT joined on could all describe the other network.
+    connected = [r for r in rows if r.get("connected")]
+    row = next((r for r in connected if prefer_guid and r.get("guid") == prefer_guid),
+               connected[0] if connected else None)
     if row is None:
         return dict(netsh_wlan.EMPTY_CONNECTION)
 
@@ -225,12 +231,68 @@ def wireless_connection(api=None) -> dict:
     return out
 
 
+def wireless_adapters(api=None, route_local_ip=None, guids=None, network=None) -> list:
+    """Every wireless adapter: its name, GUID, association, address and network.
+
+    A list of {"interface", "guid", "description", "connected", "ssid", "bssid",
+    "local_ip", "cidr", "default_route"}. `default_route` is True for the adapter
+    whose address the default route leaves from: the network this machine is
+    using. Empty when the WLAN API cannot be asked.
+
+    The rest of this module describes one adapter, the first connected one. A
+    machine with a second radio, or Wi-Fi beside Ethernet, has two networks, and
+    which SSID a swept subnet belongs to, and which radio is free to join another
+    network, could not be said.
+    """
+    from . import wlan_api
+    api = api or wlan_api.current_connections
+    network = network or netsh_wlan.adapter_ipv4_network
+    try:
+        rows = api()
+    except Exception:
+        rows = None
+    if not rows:
+        return []
+    try:
+        names = {guid: name for name, guid in ((guids or netsh_wlan.interface_guids)() or {}).items()}
+    except Exception:
+        names = {}
+    out = []
+    for row in rows:
+        name = names.get(row.get("guid"))
+        connected = bool(row.get("connected"))
+        address = cidr = None
+        if connected and name:
+            try:
+                address, cidr = network(name)
+            except Exception:
+                address = cidr = None
+        out.append({
+            "interface": name,
+            "guid": row.get("guid"),
+            "description": row.get("description"),
+            "connected": connected,
+            "ssid": row.get("ssid") if connected else None,
+            "bssid": row.get("bssid") if connected else None,
+            "local_ip": address,
+            "cidr": cidr,
+            "default_route": bool(address and route_local_ip and address == route_local_ip),
+        })
+    return out
+
+
 def describe() -> dict:
     """Full picture of the network this machine is on, for the UI and report."""
-    wireless = wireless_connection()
     route = default_route()
     gateway_ip = route.get("gateway_ip")
     local_ip = route.get("local_ip")
+    try:
+        adapters = wireless_adapters(route_local_ip=local_ip)
+    except Exception:
+        adapters = []
+    # The radio in use is the one carrying the default route, when one does.
+    in_use = next((a["guid"] for a in adapters if a["connected"] and a["default_route"]), None)
+    wireless = wireless_connection(prefer_guid=in_use) if in_use else wireless_connection()
     gateway_mac = arp_lookup(gateway_ip) if gateway_ip else None
     bssid = wireless.get("bssid")
 
@@ -296,6 +358,7 @@ def describe() -> dict:
             "metric": route.get("metric"),
             "same_adapter": False,
             "note": note,
+            "wireless_adapters": adapters,
         }
 
     if not wireless.get("connected"):
@@ -343,4 +406,7 @@ def describe() -> dict:
         # None means "could not be determined", which is not the same as False.
         "gateway_is_ap": gateway_is_ap,
         "note": note,
+        # Every wireless adapter, with its own SSID, address and network, and
+        # which one the default route leaves from (`wireless_adapters`).
+        "wireless_adapters": adapters,
     }

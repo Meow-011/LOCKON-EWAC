@@ -167,16 +167,31 @@ class _Done:
         self.returncode = 0
 
 
-def _targets(text=IPCONFIG_ALL, primary="192.168.2.0/24"):
+def _targets(text=IPCONFIG_ALL, primary="192.168.2.0/24", gateways=("192.168.2.1",)):
+    from scanner import net_context
     lan = LANScanner(_IPC())
     lan._default_route_subnet = lambda networks=None: primary
-    saved = (lan_host.platform.system, lan_host.subprocess.run)
+    saved = (lan_host.platform.system, lan_host.subprocess.run, net_context.default_gateways)
     lan_host.platform.system = lambda: "Windows"
     lan_host.subprocess.run = lambda *a, **k: _Done(text)
+    net_context.default_gateways = lambda: set(gateways)
     try:
         return lan.sweep_targets()
     finally:
-        lan_host.platform.system, lan_host.subprocess.run = saved
+        lan_host.platform.system, lan_host.subprocess.run, net_context.default_gateways = saved
+
+
+def test_a_network_with_a_default_route_gateway_says_so():
+    # Wi-Fi and Ethernet both up: both have a gateway, and the page ticks both.
+    targets = {t["cidr"]: t for t in _targets(gateways=("192.168.2.1", "10.20.3.254"))}
+    assert targets["192.168.2.0/24"]["has_gateway"] is True, targets
+    # Read against the adapter's real network, not the narrowed sweep range.
+    assert targets["10.20.0.0/22"]["has_gateway"] is True, targets
+    assert targets["192.168.203.0/24"]["has_gateway"] is False, targets
+
+
+def test_with_no_route_read_no_network_claims_a_gateway():
+    assert not any(t["has_gateway"] for t in _targets(gateways=()))
 
 
 def test_the_default_route_subnet_comes_first_and_is_marked():

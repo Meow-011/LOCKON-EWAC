@@ -1,6 +1,6 @@
 /**
- * The archive records the LAN audit writes: a whole sweep (SAVE INTEL) and a
- * single host (EXPORT NODE REPORT).
+ * The archive records the LAN audit writes: a whole sweep (SAVE TO ARCHIVE) and
+ * a single host (EXPORT NODE REPORT).
  *
  * Built here rather than inline in the page so what goes into an archive can be
  * read in one place. The PDF derives every finding from these blobs, not from
@@ -9,6 +9,7 @@
  */
 import { assessHost, countsInHeadline, type Finding } from '../riskEngine';
 import { toHostInput } from './archive';
+import { ipInCidr } from '../cidr';
 import type { DiscoveredHost, SweepScope } from '../../stores/intrusionStore';
 import type { WebExposureRun, VulnByTarget, TracePath } from '../../stores/auditResultsStore';
 
@@ -74,11 +75,33 @@ function recordedCveData(info: any): RecordedCveData | null {
   return { generated_at: generated_at ?? null, source, origin, entry_count, age_days: age_days ?? null, stale: !!stale, coverage_note };
 }
 
-export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, aborted = false, inspections, passive = null, cveData = null, now = Date.now() }: {
+/** A swept subnet and the SSID it was reached through (null when wired or unknown). */
+export interface SweptSubnet {
+  cidr: string;
+  ssid: string | null;
+}
+
+/**
+ * A LAN archive's name: the network's SSID and the subnet, `Office · 10.0.0.0/24`,
+ * or `Office + Lab · 2 subnets` for a sweep of several. Just the subnet when no
+ * SSID is known (a wired network).
+ *
+ * It was the primary subnet alone, so a sweep of two networks was filed under
+ * one of them, and nothing in ARCHIVE said which network a subnet belonged to.
+ */
+export function sweepArchiveName(subnets: readonly SweptSubnet[]): string {
+  const ssids = [...new Set(subnets.map(s => s.ssid).filter((x): x is string => !!x))];
+  const body = subnets.length === 1 ? subnets[0].cidr : `${subnets.length} subnets`;
+  return ssids.length ? `${ssids.join(' + ')} · ${body}` : body;
+}
+
+export function sweepReport({ hosts, targetSubnet, subnets = [], sessionId, sweepScopes, aborted = false, inspections, passive = null, cveData = null, now = Date.now() }: {
   /** The engine's `cve_info` when the sweep is saved; see `RecordedCveData`. */
   cveData?: unknown;
   hosts: DiscoveredHost[];
   targetSubnet: string | null;
+  /** Every subnet swept, the primary first, with its SSID. */
+  subnets?: readonly SweptSubnet[];
   sessionId: string | null;
   sweepScopes: SweepScope[];
   /**
@@ -88,7 +111,7 @@ export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, abort
    */
   aborted?: boolean;
   inspections: SweepInspections;
-  /** The passive capture held when SAVE INTEL was pressed; left out when it heard nothing. */
+  /** The passive capture held when SAVE TO ARCHIVE was pressed; left out when it heard nothing. */
   passive?: PassiveCapture | null;
   now?: number;
 }) {
@@ -97,7 +120,7 @@ export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, abort
     id: `INT-${now}-${Math.floor(Math.random() * 1000)}`,
     type: 'INTRUSION' as const,
     // A capture saved with no sweep behind it is named for what it is.
-    targetName: targetSubnet
+    targetName: (subnets.length > 0 ? sweepArchiveName(subnets) : targetSubnet)
       || (hosts.length === 0 && (passive?.hosts.length ?? 0) > 0 ? 'PASSIVE CAPTURE' : 'UNKNOWN SUBNET'),
     timestamp: now,
     summary: {
@@ -111,7 +134,10 @@ export function sweepReport({ hosts, targetSubnet, sessionId, sweepScopes, abort
       criticalNodes: hosts.filter(h => hasHeadlineCritical(assessHost(toHostInput(h, false)))).length,
     },
     rawData: {
+      // The primary, as before, for every reader that knows one subnet.
       subnet: targetSubnet,
+      // Every subnet swept, and the network (SSID) each was on.
+      ...(subnets.length > 0 ? { subnets: subnets.map(s => ({ cidr: s.cidr, ssid: s.ssid })) } : {}),
       ...(aborted ? { aborted: true } : {}),
       // So a retest baseline taken from this archive is scoped to this sweep.
       sessionId,
@@ -220,13 +246,20 @@ function mergeLatest<T>(byKey: Record<string, T> | undefined, latest: T | null |
   return Object.values(out);
 }
 
-export function nodeReport(host: DiscoveredHost, targetSubnet: string | null, now = Date.now()) {
+/**
+ * One host's archive. Labelled with the host's own subnet, out of `subnets`
+ * (the sweep's, primary first): it was labelled with the primary's, so a host
+ * on the second adapter's network was filed under the first.
+ */
+export function nodeReport(host: DiscoveredHost, subnets: string | null | readonly string[], now = Date.now()) {
+  const list = typeof subnets === 'string' ? [subnets] : [...(subnets ?? [])];
+  const subnet = list.find(c => ipInCidr(host.ip, c)) ?? list[0] ?? null;
   return {
     // `NODE-<ip>-<time>` collides on a double-click; `addReport` rejects the
     // duplicate and the caller says so.
     id: `NODE-${host.ip.replace(/\./g, '-')}-${now}`,
     type: 'INTRUSION' as const,
-    targetName: `NODE: ${host.ip}`,
+    targetName: `Host ${host.ip}`,
     timestamp: now,
     summary: {
       totalNodes: 1,
@@ -240,7 +273,7 @@ export function nodeReport(host: DiscoveredHost, targetSubnet: string | null, no
       criticalNodes: hasHeadlineCritical(assessHost(toHostInput(host, false))) ? 1 : 0,
     },
     rawData: {
-      subnet: targetSubnet,
+      subnet,
       hosts: [host],
     },
   };

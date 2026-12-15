@@ -238,8 +238,32 @@ export interface NetContext {
   gateway_ip: string | null;
   gateway_mac: string | null;
   gateway_is_ap: boolean | null;
+  /** The wireless adapter and the default route are one path; null when not known. */
+  same_adapter?: boolean | null;
   note: string;
+  /**
+   * Every wireless adapter, connected or not, with its own network. Absent from
+   * an engine that predates it. `interface`/`ssid` above describe the one the
+   * default route leaves from when one does.
+   */
+  wireless_adapters?: WirelessAdapter[];
   error?: string;
+}
+
+/** One wireless adapter, as `net_context.wireless_adapters` reports it. */
+export interface WirelessAdapter {
+  /** The name netsh knows it by, e.g. "Wi-Fi 2"; null when it could not be read. */
+  interface: string | null;
+  guid: string | null;
+  description: string | null;
+  connected: boolean;
+  ssid: string | null;
+  bssid: string | null;
+  local_ip: string | null;
+  /** Its network as Windows configured it, e.g. "10.20.0.0/22". */
+  cidr: string | null;
+  /** The default route leaves from this adapter: the network this machine is using. */
+  default_route: boolean;
 }
 
 /**
@@ -259,6 +283,8 @@ export interface SweepTarget {
   primary: boolean;
   /** The adapter's real network when it is wider than one sweep covers. */
   narrowed_from: string | null;
+  /** An active default route's gateway is on it. Absent from an older engine. */
+  has_gateway?: boolean;
 }
 
 /** Provenance and age of the CVE data (`cve_info` / `cve_update_complete`). */

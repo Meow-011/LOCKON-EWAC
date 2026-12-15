@@ -24,11 +24,19 @@ interface PassiveHost {
   timestamp: string;
 }
 
-export function PassiveSigintView() {
+export function PassiveSigintView({ address = null }: {
+  /**
+   * This machine's address on the network being audited: the capture listens on
+   * the adapter that holds it. It listened on the Wi-Fi survey adapter from
+   * Settings, which on a machine with two adapters can be on the other network.
+   */
+  address?: string | null;
+} = {}) {
   // Persistent state (survives navigation)
   const isActive = usePassiveSigintStore(s => s.isActive);
   const passiveHosts = usePassiveSigintStore(s => s.passiveHosts);
   const startTime = usePassiveSigintStore(s => s.startTime);
+  const listening = usePassiveSigintStore(s => s.listening);
   const feedStats = usePassiveSigintStore(s => s.feedStats);
   const droppedHosts = usePassiveSigintStore(s => s.droppedHosts);
   const applyPassiveSummary = usePassiveSigintStore(s => s.applyPassiveSummary);
@@ -98,6 +106,14 @@ export function PassiveSigintView() {
     });
 
     const unsubPassiveStopped = engineIPC.on('passive_stopped', () => setActive(false));
+    // Which adapter the engine actually listens on, to name it in the header.
+    const unsubPassiveStarted = engineIPC.on('passive_started', (msg) => {
+      const d = (msg.data ?? {}) as { interface?: unknown; address?: unknown };
+      usePassiveSigintStore.getState().setListening({
+        interface: typeof d.interface === 'string' && d.interface ? d.interface : null,
+        address: typeof d.address === 'string' && d.address ? d.address : null,
+      });
+    });
 
     return () => {
       clearInterval(ppsTimer);
@@ -105,6 +121,7 @@ export function PassiveSigintView() {
       unsubErrorP();
       unsubPassiveSummary();
       unsubPassiveStopped();
+      unsubPassiveStarted();
     };
   }, [addPassiveHost, setActive, applyPassiveSummary]);
 
@@ -170,11 +187,11 @@ export function PassiveSigintView() {
       setHostPps(new Array(20).fill(0));
       setStartTime(Date.now());
       setDurationMs(0);
-      // The interface was never sent, so the engine picked a default adapter
-      // even though the operator had selected one — on a multi-adapter rig that
-      // silently listened on the wrong NIC. The header already claims to show
-      // which interface is in use.
+      // The audited network's adapter, found by the engine from this machine's
+      // address on it; the Settings adapter only when there is no address. The
+      // header names what the engine says it listens on.
       const iface = config.interfaceName || undefined;
+      usePassiveSigintStore.getState().setListening(null);
       /*
         ACTIVE only if the engine actually took the command.
 
@@ -187,7 +204,7 @@ export function PassiveSigintView() {
         above had already cleared the one row that might have said so.
       */
       try {
-        await engineIPC.send('start_passive', { duration: null, interface: iface });
+        await engineIPC.send('start_passive', { duration: null, interface: iface, address: address ?? null });
       } catch (err) {
         console.error('[Passive SIGINT] start failed:', err);
         setErrorMsg(
@@ -255,7 +272,7 @@ export function PassiveSigintView() {
             {isActive && (
               <>
                 <span className="ml-3 px-2 py-0.5 border border-space-500/30 bg-space-800 text-[9px] font-mono text-gray-400 rounded">
-                  IFACE: {config.interfaceName || 'ALL'}
+                  IFACE: {listening?.interface ?? (address ? `adapter on ${address}` : config.interfaceName || 'default route adapter')}
                 </span>
                 <span className="ml-2 px-2 py-0.5 border border-neon-500/30 bg-neon-500/10 text-[9px] font-mono text-neon-400 rounded flex items-center gap-1">
                   <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>

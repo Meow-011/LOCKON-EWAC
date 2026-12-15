@@ -1,7 +1,7 @@
 /**
  * The LAN audit page end to end: starting a sweep, the per-host checks that had
  * no test of their own (web exposure, traceroute, the vulnerability scan),
- * SAVE INTEL, the node report and the scan history.
+ * SAVE TO ARCHIVE, the node report and the scan history.
  *
  *     npm run test:components
  *
@@ -20,6 +20,8 @@ import { engineIPC } from '../../src/lib/ipc';
 import { useIntrusionStore } from '../../src/stores/intrusionStore';
 import { useReportStore } from '../../src/stores/reportStore';
 import { usePassiveSigintStore } from '../../src/stores/passiveSigintStore';
+import { useEngineStore } from '../../src/stores/engineStore';
+import { sqlCalls } from './stubs/plugin-sql';
 import { whenSql, resetSqlStub } from './stubs/plugin-sql';
 import { whenInvoke, invoked } from './stubs/api-core';
 import { attachLanAuditRouting } from './routing';
@@ -125,12 +127,12 @@ describe('starting a sweep', () => {
     // Removed in v2.0.7: trying logins on a client's devices can lock accounts
     // and goes past an audit. Nothing to tick, and nothing sent.
     renderPage();
-    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+    await userEvent.click(screen.getByRole('button', { name: /^START SWEEP$/i }));
     await userEvent.click(screen.getByRole('button', { name: /DEEP SCAN/i }));
     expect(screen.queryByTestId('default-creds-toggle')).toBeNull();
     expect(screen.queryByText(/CHECK DEFAULT CREDENTIALS/)).toBeNull();
     expect(screen.getByTestId('mode-explanation').textContent).toMatch(/no password or SNMP community string is tried/);
-    await userEvent.click(screen.getByRole('button', { name: /START SWEEP/i }));
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Sweep configurator' })).getByRole('button', { name: 'START SWEEP' }));
 
     await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
     const start = sent.find(s => s.cmd === 'start_intrusion')!;
@@ -143,13 +145,13 @@ describe('starting a sweep', () => {
     // The method appendix tells these apart from older DEEP sweeps, which tried
     // six SNMP community strings and, when ticked, factory logins.
     renderPage();
-    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+    await userEvent.click(screen.getByRole('button', { name: /^START SWEEP$/i }));
     await userEvent.click(screen.getByRole('button', { name: /DEEP SCAN/i }));
-    await userEvent.click(screen.getByRole('button', { name: /START SWEEP/i }));
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Sweep configurator' })).getByRole('button', { name: 'START SWEEP' }));
     await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
 
     useIntrusionStore.setState({ hosts: { [WEB]: host(WEB, [[80, 'http']]) }, isActive: false });
-    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
     await waitFor(() => expect(stored).toHaveLength(1));
     expect(stored[0].rawData.credentialFree).toBe(true);
     expect('defaultCredentialCheck' in stored[0].rawData).toBe(false);
@@ -160,8 +162,8 @@ describe('starting a sweep', () => {
     emit('vuln_scan_completed', {
       target: WEB, findings: [{ vuln: 'Exposed admin panel', severity: 'HIGH', description: 'x', port: 80, cve: 'N/A' }],
     });
-    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
-    await userEvent.click(screen.getByRole('button', { name: /START SWEEP/i }));
+    await userEvent.click(screen.getByRole('button', { name: /^START SWEEP$/i }));
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Sweep configurator' })).getByRole('button', { name: 'START SWEEP' }));
     // The sweep is running; stop it so the host list is back.
     useIntrusionStore.setState({ isActive: false });
     await openHost(WEB);
@@ -193,8 +195,8 @@ describe('starting a sweep', () => {
     expect(screen.getByText(/NO FINDING FROM THE CHECKS THAT RAN/)).toBeTruthy();
 
     // A new sweep, of the same network.
-    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
-    await userEvent.click(screen.getByRole('button', { name: /START SWEEP/i }));
+    await userEvent.click(screen.getByRole('button', { name: /^START SWEEP$/i }));
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Sweep configurator' })).getByRole('button', { name: 'START SWEEP' }));
     useIntrusionStore.setState({
       isActive: false,
       hosts: { [TLS]: host(TLS, [[443, 'https']]), [SMB]: host(SMB, [[445, 'smb']]) },
@@ -244,11 +246,11 @@ describe('a sweep stopped before it finished', () => {
       },
     });
     renderPage();
-    await userEvent.click(screen.getByRole('button', { name: /HALT SCAN/i }));
+    await userEvent.click(screen.getByRole('button', { name: /STOP SWEEP/i }));
     expect(sent.map(s => s.cmd)).toContain('stop_intrusion');
     expect(await screen.findByTestId('sweep-stopped')).toBeTruthy();
 
-    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
     await waitFor(() => expect(stored).toHaveLength(1));
     const scopes = stored[0].rawData.sweepScopes;
     expect(scopes).toHaveLength(1);
@@ -486,7 +488,7 @@ describe('an engine that goes away mid-check', () => {
 });
 
 describe('archiving', () => {
-  test('SAVE INTEL freezes the inspection results into the archive', async () => {
+  test('SAVE TO ARCHIVE freezes the inspection results into the archive', async () => {
     renderPage();
     emit('vuln_scan_completed', {
       target: WEB, findings: [{ vuln: 'Exposed admin panel', severity: 'HIGH', description: 'x', port: 80, cve: 'N/A' }],
@@ -496,7 +498,7 @@ describe('archiving', () => {
     emit('web_exposure_completed', { target: WEB, port: 80, complete: true, findings: [] });
     emit('smb_enum_completed', { target: SMB, smbv1_enabled: false, shares: [] });
 
-    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
     await waitFor(() => expect(stored).toHaveLength(1));
     const r = stored[0];
     expect(r.type).toBe('INTRUSION');
@@ -521,7 +523,7 @@ describe('archiving', () => {
     emit('deep_ssl_scan_completed', { target: SMB, port: 443, expired: true });
     emit('deep_ssl_scan_completed', { target: WEB, port: 8443, expired: true });
 
-    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
     await waitFor(() => expect(stored).toHaveLength(1));
     const raw = stored[0].rawData;
     expect(raw.smbEnums.map((x: any) => x.target).sort()).toEqual([SMB, WEB].sort());
@@ -543,7 +545,7 @@ describe('archiving', () => {
     emit('vlan_scan_completed', { subnets_analyzed: 1, vlan_map: [], findings: [] });
 
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
     await waitFor(() => expect(stored).toHaveLength(1));
     const raw = stored[0].rawData;
     expect(raw.tlsInspections.map((x: any) => `${x.target}:${x.port}`)).toEqual([`${WEB}:443`]);
@@ -555,12 +557,12 @@ describe('archiving', () => {
     screen, while the archive is built from every host of the sweep. A search
     that matched nothing turned SAVE INTEL into a button that did nothing.
   */
-  test('SAVE INTEL archives the sweep when the search hides every host', async () => {
+  test('SAVE TO ARCHIVE archives the sweep when the search hides every host', async () => {
     renderPage();
     expect(await screen.findByText('2 Nodes')).toBeTruthy();
     await userEvent.type(screen.getByPlaceholderText(/Search IP/), 'no-such-host');
     expect(screen.getByText('0 Nodes')).toBeTruthy();
-    await userEvent.click(screen.getByRole('button', { name: /SAVE INTEL/i }));
+    await userEvent.click(screen.getByRole('button', { name: /SAVE TO ARCHIVE/i }));
     await waitFor(() => expect(stored).toHaveLength(1));
     expect(stored[0].summary.totalNodes).toBe(2);
   });
@@ -570,13 +572,13 @@ describe('archiving', () => {
     and stayed there while the write was in flight -- including when the write
     then failed.
   */
-  test('SAVE INTEL reads SAVED only once the write has succeeded', async () => {
+  test('SAVE TO ARCHIVE reads SAVED only once the write has succeeded', async () => {
     let finish!: () => void;
     useReportStore.setState({
       addReport: (r: any) => new Promise<void>(res => { finish = () => { keep(r); res(); }; }),
     } as any);
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
     expect(await screen.findByRole('button', { name: /SAVING/i })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^SAVED/ })).toBeNull();
     finish();
@@ -589,12 +591,12 @@ describe('archiving', () => {
       addReport: () => new Promise<void>((_, rej) => { fail = () => rej(new Error('disk full')); }),
     } as any);
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
     expect(screen.queryByRole('button', { name: /^SAVED/ })).toBeNull();
     fail();
     expect(await screen.findByText(/ARCHIVE FAILED: this sweep was NOT stored \(disk full\)/)).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^SAVED/ })).toBeNull();
-    expect(screen.getByRole('button', { name: /SAVE INTEL/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /SAVE TO ARCHIVE/i })).toBeTruthy();
   });
 
   /*
@@ -605,7 +607,7 @@ describe('archiving', () => {
   */
   test('pressed again with nothing changed, it writes nothing and says the sweep is already there', async () => {
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
     await waitFor(() => expect(stored).toHaveLength(1));
     await userEvent.click(screen.getByRole('button', { name: 'DONE' }));
 
@@ -616,33 +618,33 @@ describe('archiving', () => {
     expect(stored).toHaveLength(1);
   });
 
-  test('a new host turns SAVED back into SAVE INTEL, and the next press writes it', async () => {
+  test('a new host turns SAVED back into SAVE TO ARCHIVE, and the next press writes it', async () => {
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
     await waitFor(() => expect(stored).toHaveLength(1));
     await userEvent.click(screen.getByRole('button', { name: 'DONE' }));
     await screen.findByRole('button', { name: /^SAVED/ });
 
     act(() => useIntrusionStore.setState(s => ({ hosts: { ...s.hosts, '10.0.0.99': host('10.0.0.99', [[22, 'ssh']]) } })));
-    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
     await waitFor(() => expect(stored).toHaveLength(2));
     expect(stored[1].summary.totalNodes).toBe(3);
   });
 
   test('deleted from the ARCHIVE, it no longer reads SAVED', async () => {
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
     await waitFor(() => expect(stored).toHaveLength(1));
     await userEvent.click(screen.getByRole('button', { name: 'DONE' }));
     await screen.findByRole('button', { name: /^SAVED/ });
     act(() => useReportStore.setState({ reports: [] }));
-    expect(await screen.findByRole('button', { name: /SAVE INTEL/i })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i })).toBeTruthy();
   });
 
   test('a failed archive says nothing was stored', async () => {
     useReportStore.setState({ addReport: async () => { throw new Error('SQLITE_BUSY'); } } as any);
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
     expect(await screen.findByText(/ARCHIVE FAILED: this sweep was NOT stored \(SQLITE_BUSY\)/)).toBeTruthy();
   });
 
@@ -654,7 +656,7 @@ describe('archiving', () => {
     await waitFor(() => expect(stored).toHaveLength(1));
     expect(stored[0].id).toMatch(/^NODE-10-0-0-45-/);
     expect(stored[0].rawData.hosts.map((h: any) => h.ip)).toEqual([SMB]);
-    expect(await screen.findByText(/Sweep saved to INTEL ARCHIVE\./)).toBeTruthy();
+    expect(await screen.findByText(/Sweep saved to the ARCHIVE\./)).toBeTruthy();
   });
 });
 
@@ -683,7 +685,7 @@ describe('the scan history', () => {
     await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
     await screen.findByText('2 sessions recorded');
     await userEvent.click(screen.getAllByRole('button', { name: /RE-SCAN/i })[0]);
-    await userEvent.click(await screen.findByRole('button', { name: /START SWEEP/i }));
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Sweep configurator' })).getByRole('button', { name: 'START SWEEP' }));
     await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
     expect(sent.find(s => s.cmd === 'start_intrusion')!.args.subnets).toEqual(['192.168.1.0/24']);
   });
@@ -692,9 +694,9 @@ describe('the scan history', () => {
     // It named no subnet, so the engine swept every adapter's: VMware's and
     // Hyper-V's included, and their hosts were reported as the client's.
     renderPage(SESSIONS);
-    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+    await userEvent.click(screen.getByRole('button', { name: /^START SWEEP$/i }));
     expect(sent.some(s => s.cmd === 'list_sweep_targets')).toBe(true);
-    await userEvent.click(await screen.findByRole('button', { name: /START SWEEP/i }));
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Sweep configurator' })).getByRole('button', { name: 'START SWEEP' }));
     await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
     expect(sent.find(s => s.cmd === 'start_intrusion')!.args.subnets).toEqual(['10.0.0.0/24']);
   });
@@ -702,7 +704,7 @@ describe('the scan history', () => {
   test('the engine\'s list reaches the configurator', async () => {
     useIntrusionStore.setState({ sweepTargets: null });
     renderPage(SESSIONS);
-    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+    await userEvent.click(screen.getByRole('button', { name: /^START SWEEP$/i }));
     expect(screen.getByTestId('sweep-targets').textContent).toMatch(/Reading this machine's networks/);
     act(() => emit('sweep_targets', { targets: [
       { cidr: '10.8.0.0/24', address: '10.8.0.5', adapter: 'Ethernet adapter Ethernet', virtual: false, primary: true, narrowed_from: null },
@@ -712,7 +714,7 @@ describe('the scan history', () => {
 
   test('AUTO DETECT reads the networks again and ticks the one in use', async () => {
     renderPage(SESSIONS);
-    await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+    await userEvent.click(screen.getByRole('button', { name: /^START SWEEP$/i }));
     const inUse = await screen.findByRole('checkbox', { name: 'Sweep 10.0.0.0/24' }) as HTMLInputElement;
     await userEvent.click(inUse);
     expect(inUse.checked).toBe(false);
@@ -733,7 +735,7 @@ describe('the scan history', () => {
     try {
       useIntrusionStore.setState({ sweepTargets: null });
       renderPage(SESSIONS);
-      await userEvent.click(screen.getByRole('button', { name: /INITIATE SWEEP/i }));
+      await userEvent.click(screen.getByRole('button', { name: /^START SWEEP$/i }));
       expect(screen.getByTestId('sweep-targets').textContent).toMatch(/Reading this machine's networks/);
       act(() => { vi.advanceTimersByTime(8000); });
       expect(screen.getByTestId('sweep-targets').textContent)
@@ -908,7 +910,7 @@ describe('what the page claims', () => {
     renderPage();
     const controls = (await screen.findByRole('button', { name: /SCAN HISTORY/i })).closest('.shrink-0');
     expect(controls?.className).toMatch(/whitespace-nowrap/);
-    expect(within(controls as HTMLElement).getByRole('button', { name: /INITIATE SWEEP/i })).toBeTruthy();
+    expect(within(controls as HTMLElement).getByRole('button', { name: /^START SWEEP$/i })).toBeTruthy();
   });
 });
 
@@ -999,10 +1001,10 @@ describe('devices not seen this sweep', () => {
 describe('the passive capture', () => {
   const heard = (ip: string) => ({ ip, mac: `aa:bb:${ip}`, hostname: null, source: 'ARP', timestamp: '2026-12-10T10:00:00Z' });
 
-  test('SAVE INTEL keeps it beside the sweep, with when it started', async () => {
+  test('SAVE TO ARCHIVE keeps it beside the sweep, with when it started', async () => {
     usePassiveSigintStore.setState({ passiveHosts: [heard('10.0.0.77')], startTime: 1700000000000, droppedHosts: 0 });
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
     await waitFor(() => expect(stored).toHaveLength(1));
     const cap = stored[0].rawData.passiveCapture;
     expect(cap.hosts.map((h: any) => h.ip)).toEqual(['10.0.0.77']);
@@ -1015,7 +1017,7 @@ describe('the passive capture', () => {
     useIntrusionStore.setState({ hosts: {}, targetSubnet: null });
     usePassiveSigintStore.setState({ passiveHosts: [heard('10.0.0.77')], startTime: 1, droppedHosts: 0 });
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
     await waitFor(() => expect(stored).toHaveLength(1));
     expect(stored[0].targetName).toBe('PASSIVE CAPTURE');
     expect(stored[0].rawData.hosts).toEqual([]);
@@ -1024,7 +1026,7 @@ describe('the passive capture', () => {
   test('a capture that heard nothing adds nothing to the archive', async () => {
     usePassiveSigintStore.setState({ passiveHosts: [], droppedHosts: 0 });
     renderPage();
-    await userEvent.click(await screen.findByRole('button', { name: /SAVE INTEL/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
     await waitFor(() => expect(stored).toHaveLength(1));
     expect('passiveCapture' in stored[0].rawData).toBe(false);
   });
@@ -1190,3 +1192,125 @@ describe('layout', () => {
 });
 
 vi.setConfig({ testTimeout: 15000 });
+
+
+/*
+  Two adapters: Wi-Fi and Ethernet both up, or a second radio joined to the
+  network under audit. The page ticked the default route's network alone, put
+  one SSID on the whole sweep, recorded one subnet in the History and re-swept
+  only that one.
+*/
+describe('a machine on two networks', () => {
+  const WIFI = { cidr: '10.0.0.0/24', address: '10.0.0.7', adapter: 'Wireless LAN adapter Wi-Fi', virtual: false, primary: true, narrowed_from: null, has_gateway: true };
+  const WIRED = { cidr: '10.1.0.0/24', address: '10.1.0.7', adapter: 'Ethernet adapter Ethernet', virtual: false, primary: false, narrowed_from: null, has_gateway: true };
+  const LAB = { cidr: '10.2.0.0/24', address: '10.2.0.20', adapter: 'Wireless LAN adapter Wi-Fi 2', virtual: false, primary: false, narrowed_from: null, has_gateway: false };
+  const radio = (iface: string, ssid: string | null, ip: string | null, route: boolean) => ({
+    interface: iface, guid: iface, description: iface, connected: !!ssid, ssid, bssid: null,
+    local_ip: ip, cidr: null, default_route: route,
+  });
+  const NET = {
+    connected: true, ssid: 'Office', bssid: null, auth_type: null, cipher: null, radio_type: null,
+    channel: null, rssi: null, rx_mbps: null, tx_mbps: null, interface: 'Wi-Fi', local_ip: '10.0.0.7',
+    subnet: '10.0.0.0/24', gateway_ip: '10.0.0.1', gateway_mac: null, gateway_is_ap: null, note: '',
+    wireless_adapters: [radio('Wi-Fi', 'Office', '10.0.0.7', true), radio('Wi-Fi 2', 'Lab', '10.2.0.20', false)],
+  };
+  const startDialog = async () => {
+    await userEvent.click(screen.getByRole('button', { name: /^START SWEEP$/i }));
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Sweep configurator' }))
+      .getByRole('button', { name: 'START SWEEP' }));
+    await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
+    return sent.find(s => s.cmd === 'start_intrusion')!.args;
+  };
+
+  beforeEach(() => {
+    (engineIPC as unknown as { _connected: boolean })._connected = true;
+    useEngineStore.setState({ netContext: NET as any, join: { status: 'idle', ssid: null, stage: null, result: null, error: null } });
+    useIntrusionStore.setState({ sweepTargets: [WIFI, WIRED], activeSsid: null, subnetSsids: {} });
+    return () => { (engineIPC as unknown as { _connected: boolean })._connected = false; };
+  });
+
+  test('every network with a gateway is ticked, the one in use first', async () => {
+    renderPage();
+    expect((await startDialog()).subnets).toEqual(['10.0.0.0/24', '10.1.0.0/24']);
+  });
+
+  test('the network context is read again when the configurator opens and when the sweep starts', async () => {
+    renderPage();
+    const before = sent.filter(s => s.cmd === 'get_net_context').length;
+    await userEvent.click(screen.getByRole('button', { name: /^START SWEEP$/i }));
+    expect(sent.filter(s => s.cmd === 'get_net_context').length).toBe(before + 1);
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Sweep configurator' }))
+      .getByRole('button', { name: 'START SWEEP' }));
+    await waitFor(() => expect(sent.filter(s => s.cmd === 'get_net_context').length).toBe(before + 2));
+  });
+
+  test('after CONNECT & AUDIT the joined network is ticked, gateway or not', async () => {
+    useIntrusionStore.setState({ sweepTargets: [WIFI, LAB] });
+    useEngineStore.setState({ join: { status: 'done', ssid: 'Lab', stage: null, error: null,
+      result: { ok: true, ssid: 'Lab', ip: '10.2.0.20' } as any } });
+    renderPage();
+    expect((await startDialog()).subnets).toEqual(['10.0.0.0/24', '10.2.0.0/24']);
+  });
+
+  test('each subnet carries its own SSID, on its chip and in the session record', async () => {
+    useIntrusionStore.setState({ sweepTargets: [WIFI, LAB] });
+    useEngineStore.setState({ join: { status: 'done', ssid: 'Lab', stage: null, error: null,
+      result: { ok: true, ssid: 'Lab', ip: '10.2.0.20' } as any } });
+    renderPage();
+    await startDialog();
+    expect(useIntrusionStore.getState().subnetSsids).toEqual({ '10.0.0.0/24': 'Office', '10.2.0.0/24': 'Lab' });
+    const insert = sqlCalls.find(c => c.sql.includes('INSERT INTO scan_sessions'))!;
+    expect(insert.args[1]).toBe('10.0.0.0/24 [Office]');
+    expect(JSON.parse(insert.args[4] as string)).toEqual([
+      { cidr: '10.0.0.0/24', ssid: 'Office' }, { cidr: '10.2.0.0/24', ssid: 'Lab' }]);
+    act(() => useIntrusionStore.setState({ subnets: ['10.0.0.0/24', '10.2.0.0/24'] }));
+    expect(screen.getByRole('button', { name: /Lab ·\s*10\.2\.0\.0\/24/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Office ·\s*10\.0\.0\.0\/24/ })).toBeTruthy();
+  });
+
+  test('the SSID shown is cleared when the engine says this machine is on none', async () => {
+    useIntrusionStore.setState({ activeSsid: 'Old Network' });
+    useEngineStore.setState({ netContext: { ...NET, connected: false, ssid: null, wireless_adapters: [] } as any });
+    renderPage();
+    await waitFor(() => expect(useIntrusionStore.getState().activeSsid).toBeNull());
+    expect(screen.queryByText('Old Network')).toBeNull();
+  });
+
+  test('RE-SCAN of a sweep of two subnets sweeps both again', async () => {
+    renderPage([{ id: 'S-2', subnet: '10.0.0.0/24 [Office]', scan_mode: 'QUICK', host_count: 3,
+      started_at: '2026-12-15 08:00:00', completed_at: '2026-12-15 08:05:00',
+      subnets: JSON.stringify([{ cidr: '10.0.0.0/24', ssid: 'Office' }, { cidr: '10.2.0.0/24', ssid: 'Lab' }]) }]);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    expect(await screen.findByText('10.2.0.0/24 [Lab]')).toBeTruthy();
+    await userEvent.click(screen.getByRole('button', { name: /RE-SCAN/i }));
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Sweep configurator' }))
+      .getByRole('button', { name: 'START SWEEP' }));
+    await waitFor(() => expect(sent.find(s => s.cmd === 'start_intrusion')).toBeTruthy());
+    expect(sent.find(s => s.cmd === 'start_intrusion')!.args.subnets).toEqual(['10.0.0.0/24', '10.2.0.0/24']);
+  });
+
+  test('SAVE TO ARCHIVE names the archive by its networks and records every subnet', async () => {
+    useIntrusionStore.setState({ subnets: ['10.0.0.0/24', '10.2.0.0/24'],
+      subnetSsids: { '10.0.0.0/24': 'Office', '10.2.0.0/24': 'Lab' } });
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    expect(stored[0].targetName).toBe('Office + Lab · 2 subnets');
+    expect(stored[0].rawData.subnet).toBe('10.0.0.0/24');
+    expect(stored[0].rawData.subnets).toEqual([
+      { cidr: '10.0.0.0/24', ssid: 'Office' }, { cidr: '10.2.0.0/24', ssid: 'Lab' }]);
+  });
+
+  test('passive capture listens on the audited network\'s adapter, and names it', async () => {
+    useIntrusionStore.setState({ subnets: ['10.0.0.0/24', '10.2.0.0/24'] });
+    useIntrusionStore.setState({ sweepTargets: [WIFI, LAB] });
+    renderPage();
+    await userEvent.click(screen.getByRole('button', { name: '10.2.0.0/24' }));
+    await userEvent.click(screen.getByRole('button', { name: 'PASSIVE SIGINT' }));
+    await userEvent.click(await screen.findByRole('button', { name: /INITIATE SIGINT/i }));
+    await waitFor(() => expect(sent.find(s => s.cmd === 'start_passive')).toBeTruthy());
+    expect(sent.find(s => s.cmd === 'start_passive')!.args.address).toBe('10.2.0.20');
+    act(() => emit('passive_started', { interface: 'Wi-Fi 2', address: '10.2.0.20', duration: null }));
+    expect(await screen.findByText(/IFACE: Wi-Fi 2/)).toBeTruthy();
+  });
+});

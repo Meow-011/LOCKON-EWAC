@@ -169,6 +169,49 @@ def test_a_passive_duration_that_is_not_a_number_means_until_stopped():
     assert not ipc.named("passive_error"), ipc.emitted
 
 
+# -- Passive capture listens on the audited network's adapter ---------------------
+
+class _Iface:
+    def __init__(self, name, ip=None, ips=None):
+        self.name, self.ip, self.ips = name, ip, ips
+
+
+def test_the_capture_interface_is_found_by_the_address_held_on_it():
+    from scanner.passive import interface_for_address
+    ifaces = [_Iface("Wi-Fi", ip="192.168.1.50"),
+              _Iface("Wi-Fi 2", ip=None, ips={4: ["10.20.0.9"], 6: ["fe80::1"]})]
+    assert interface_for_address("10.20.0.9", ifaces) == "Wi-Fi 2"
+    assert interface_for_address("192.168.1.50", ifaces) == "Wi-Fi"
+    assert interface_for_address("172.16.0.1", ifaces) is None
+
+
+def test_a_capture_started_for_an_address_listens_on_and_names_its_adapter():
+    from scanner import passive
+    fake = _FakeSniff()
+    fake.release.set()
+    asked = []
+
+    def scenario():
+        ipc = _IPC()
+        p = passive.PassiveAnalyzer(ipc)
+        saved = passive.interface_for_address
+        passive.interface_for_address = lambda a: asked.append(a) or "Wi-Fi 2"
+        try:
+            p.start(interface="Wi-Fi", address="10.20.0.9")
+        finally:
+            passive.interface_for_address = saved
+        p.stop()
+        p.analysis_thread.join(5)
+        return ipc
+
+    ipc = _with_sniff(fake, scenario)
+    if ipc is None:
+        return
+    assert asked == ["10.20.0.9"], asked
+    started = ipc.named("passive_started")[0]
+    assert started["interface"] == "Wi-Fi 2" and started["address"] == "10.20.0.9", started
+
+
 # -- LAN discovery listeners --------------------------------------------------------
 
 def _fake_socket_module(opened):

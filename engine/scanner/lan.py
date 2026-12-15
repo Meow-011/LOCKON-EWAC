@@ -103,6 +103,14 @@ def _sweep_range(cidr):
     return ips
 
 
+def _broadcast_of(cidr):
+    """The subnet's broadcast address, or None (/31, /32 and malformed ranges have none)."""
+    try:
+        return str(IPy.IP(cidr, make_net=True).broadcast())
+    except Exception:
+        return None
+
+
 class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
     def __init__(self, ipc_handler):
         self.ipc = ipc_handler
@@ -110,8 +118,10 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
         self.target_subnet = None
         self.max_threads = 50
         self.timeout = 0.5
-        self.previous_scan = {}  # Scan history for diff detection: {ip: mac} in scope
-        self.previous_network = None  # ...and which network that was (see _emit_scan_diff)
+        # Scan history for diff detection, per subnet: {cidr: {"devices": {ip: mac},
+        # "gateway_macs": [...]}}, and the subnets the last sweep covered.
+        self._baselines = {}
+        self._last_swept = []
         self._swept_subnets = []
         # One shared pool for every port probe, built on first use. See
         # MAX_PORT_PROBE_THREADS for why this is not a thread per port.
@@ -656,16 +666,32 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
         # reports what it covered — see _udp_ping_sweep for what the old version
         # did instead.
         subnet_prefix = '.'.join(target_cidr.split('/')[0].split('.')[:3])
-        try:
-            broadcast = str(IPy.IP(target_cidr).broadcast())
-        except Exception:
-            # /31, /32 and malformed ranges have no usable broadcast address.
-            broadcast = None
+        broadcast = _broadcast_of(target_cidr)
 
-        # Start Advanced Intel Gatherers (NetBIOS, mDNS, SSDP)
-        self.start_advanced_intel(subnet_prefix, broadcast=broadcast)
+        # Start Advanced Intel Gatherers (NetBIOS, mDNS, SSDP), on every swept
+        # subnet. They used to ask the primary's segment only, so a host on the
+        # second adapter's network was never named by NetBIOS or mDNS. Each
+        # additional subnet gets its own broadcast, and the multicast queries go
+        # out of the adapter that holds an address on it.
+        self.start_advanced_intel(subnet_prefix, broadcast=broadcast, also=[
+            {"broadcast": _broadcast_of(c), "interface_ip": self._local_ip_in(c)}
+            for c in extra_subnets])
 
         udp_sweep = self._udp_ping_sweep(target_cidr)
+        # Every additional subnet is swept too, before the one ARP read below.
+        #
+        # The ARP-populating sweep covered the primary subnet only, so on a
+        # machine with two adapters the second network's pre-filter read an ARP
+        # table nothing had filled for it: in QUICK it fell back to .1, .254 and
+        # this machine, and the report said every other address was never
+        # contacted. With Wi-Fi and Ethernet both up, that was half the audit.
+        run["udp"] = {}
+        for extra in extra_subnets:
+            try:
+                run["udp"][extra] = self._udp_ping_sweep(extra)
+            except Exception as e:  # noqa: BLE001 -- said in that subnet's scope
+                run["udp"][extra] = {"attempted": 0, "sent": 0, "failed": 0,
+                                     "cap": MAX_UDP_SWEEP_ADDRESSES, "error": str(e)}
         time.sleep(ARP_SETTLE_SECONDS)  # Let replies land before reading ARP
             
         # 2. Global ARP Cache Population (built locally, rebound in one statement so
@@ -723,44 +749,8 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
         # can only find a host the UDP sweep reached, so when the sweep was
         # capped the caveat has to say which addresses were never contacted at
         # all rather than lumping them in with the silent ones.
-        never_swept = max(0, len(ip_list) - udp_sweep.get("attempted", 0))
         arp_error = getattr(self, "arp_read_error", None)
-        caveat = ("Addresses that did not answer ARP in time were not probed. "
-                  "A host that is powered on but silent, firewalled against "
-                  "ARP, or simply slow will be absent from these results — "
-                  "absence here is not evidence that nothing is there.")
-        off_link = len(scan_ips) >= len(ip_list) and self._range_is_off_link(ip_list)
-        if off_link:
-            caveat = _OFF_LINK_CAVEAT
-        elif arp_error and len(scan_ips) >= len(ip_list):
-            # DEEP falls back to the whole range when ARP found nothing, so the
-            # failed read cost nothing here, and saying "fallback sample, re-run
-            # in DEEP" described a full sweep as unsurveyed.
-            caveat = (
-                f"The ARP table could not be read ({arp_error}), {_WHOLE_RANGE_PROBED} "
-                "A host that is powered on but firewalled or slow to answer may still be "
-                "absent from these results.")
-        elif arp_error:
-            # The pre-filter decides what gets probed, so a failed read is the
-            # most consequential failure in the sweep and the least visible: the
-            # fallback quietly narrows 253 addresses to two and the run
-            # completes looking normal.
-            caveat = (
-                f"The ARP table could not be read ({arp_error}), so the pre-filter that decides "
-                "which addresses to probe had nothing to work from. This sweep covered only a "
-                "fallback sample. Treat this subnet as unsurveyed rather than quiet, and re-run "
-                "in DEEP mode, which ignores the pre-filter entirely."
-            )
-        elif udp_sweep.get("error"):
-            caveat = (f"The UDP ping sweep that populates the ARP table failed "
-                      f"({udp_sweep['error']}), so the pre-filter had little or nothing to work "
-                      "from. Treat this subnet as unsurveyed rather than quiet.")
-        elif never_swept > 0:
-            caveat = (f"{never_swept} of the {len(ip_list)} addresses in this range were never "
-                      f"contacted: the ARP-populating sweep is capped at {udp_sweep.get('cap')} "
-                      "addresses per subnet to avoid flooding the segment with broadcasts. "
-                      "Nothing in this result describes those addresses. Of the rest, any that "
-                      "did not answer ARP in time were also not probed.")
+        caveat, never_swept, off_link = self._coverage_caveat(ip_list, len(scan_ips), udp_sweep)
 
         scope = {
             "subnet": target_cidr,
@@ -878,6 +868,89 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
                 scope, probed_done, probed_count, failures=primary_failures))
         self._emit_terminal(scan_id, probed_count, aborted=aborted,
                             range_size=len(ip_list), probed=probed_done)
+
+    def _coverage_caveat(self, ip_list, probed_count, udp_sweep):
+        """
+        What a subnet's scope says about the addresses it did not probe.
+
+        Returns (caveat, never_swept, off_link). `udp_sweep` is the subnet's own
+        ARP-populating sweep, or None when it had none -- an additional subnet
+        swept on its own, outside `_run_scan` -- in which case nothing in the
+        range was contacted before the pre-filter read the ARP table.
+        """
+        arp_error = getattr(self, "arp_read_error", None)
+        off_link = probed_count >= len(ip_list) and self._range_is_off_link(ip_list)
+        if udp_sweep is None:
+            never_swept = 0 if off_link else max(0, len(ip_list) - probed_count)
+        else:
+            never_swept = max(0, len(ip_list) - udp_sweep.get("attempted", 0))
+        caveat = ("Addresses that did not answer ARP in time were not probed. "
+                  "A host that is powered on but silent, firewalled against "
+                  "ARP, or simply slow will be absent from these results — "
+                  "absence here is not evidence that nothing is there.")
+        if off_link:
+            caveat = _OFF_LINK_CAVEAT
+        elif arp_error and probed_count >= len(ip_list):
+            # DEEP falls back to the whole range when ARP found nothing, so the
+            # failed read cost nothing here, and saying "fallback sample, re-run
+            # in DEEP" described a full sweep as unsurveyed.
+            caveat = (
+                f"The ARP table could not be read ({arp_error}), {_WHOLE_RANGE_PROBED} "
+                "A host that is powered on but firewalled or slow to answer may still be "
+                "absent from these results.")
+        elif arp_error:
+            # The pre-filter decides what gets probed, so a failed read is the
+            # most consequential failure in the sweep and the least visible: the
+            # fallback quietly narrows 253 addresses to two and the run
+            # completes looking normal.
+            caveat = (
+                f"The ARP table could not be read ({arp_error}), so the pre-filter that decides "
+                "which addresses to probe had nothing to work from. This sweep covered only a "
+                "fallback sample. Treat this subnet as unsurveyed rather than quiet, and re-run "
+                "in DEEP mode, which ignores the pre-filter entirely."
+            )
+        elif udp_sweep is None:
+            caveat = (
+                "No ARP-populating sweep was sent to this subnet, so only addresses already "
+                "in this machine's ARP table were probed here; the rest were never contacted. "
+                "Absence here is not evidence that nothing is there.")
+        elif udp_sweep.get("error"):
+            caveat = (f"The UDP ping sweep that populates the ARP table failed "
+                      f"({udp_sweep['error']}), so the pre-filter had little or nothing to work "
+                      "from. Treat this subnet as unsurveyed rather than quiet.")
+        elif never_swept > 0:
+            caveat = (f"{never_swept} of the {len(ip_list)} addresses in this range were never "
+                      f"contacted: the ARP-populating sweep is capped at {udp_sweep.get('cap')} "
+                      "addresses per subnet to avoid flooding the segment with broadcasts. "
+                      "Nothing in this result describes those addresses. Of the rest, any that "
+                      "did not answer ARP in time were also not probed.")
+        return caveat, never_swept, off_link
+
+    def _local_ip_in(self, cidr):
+        """This machine's address on `cidr`, or None when it holds none there."""
+        try:
+            net = IPy.IP(cidr, make_net=True)
+            for ip in sorted(self._get_all_local_ips() or ()):
+                try:
+                    if IPy.IP(ip) in net:
+                        return ip
+                except Exception:
+                    continue
+        except Exception:
+            logger.debug("no local address for %s", cidr, exc_info=True)
+        return None
+
+    def _secondary_threads(self, scan_mode):
+        """How many hosts an additional subnet probes at once.
+
+        It probed one at a time while the primary ran fifty, which on a second
+        adapter turned a QUICK sweep into the longest part of the run. It now
+        gets the ordinary pool, never DEEP's hundred: it runs beside the
+        primary's, not after it. STEALTH keeps its slow, spread-out pace.
+        """
+        if scan_mode == "STEALTH":
+            return max(1, min(10, self.max_threads))
+        return max(1, self.max_threads)
 
     def _wait_for_secondaries(self, scan_id, threads):
         """
@@ -1085,55 +1158,76 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
             # had been swept and wherever. After auditing a second site, every
             # device from the first was announced as no longer responding; a VM
             # adapter's neighbours and a multicast group came and went as devices.
+            #
+            # And one baseline per subnet. There was one per machine: a sweep of
+            # the Wi-Fi network alone after a sweep of Wi-Fi and Ethernet compared
+            # fine, but a sweep of Ethernet alone in between replaced the Wi-Fi
+            # baseline, and the next Wi-Fi sweep was "a different network" with
+            # nothing reported. Each subnet is now compared with the last sweep
+            # that covered it, and a subnet with no earlier sweep says nothing.
             nets = self._swept_networks()
             current = self._devices_in(getattr(self, 'arp_cache', {}) or {}, nets)
-            network = {
-                "subnets": sorted(str(n) for n in nets),
+            baselines = dict(getattr(self, '_baselines', None) or {})
+            last_swept = list(getattr(self, '_last_swept', None) or [])
+            compared, other_gateway = [], []
+            new_devices, disappeared_devices = set(), set()
+            for net in nets:
+                cidr = str(net)
+                here = self._devices_in(current, [net])
                 # The gateway's MAC is what tells two sites that both use
                 # 192.168.1.0/24 apart.
-                "gateway_macs": sorted({mac for ip, mac in current.items() if ip in self._gateways}),
-            }
-            previous_network = getattr(self, 'previous_network', None)
+                gateway_macs = sorted({mac for ip, mac in here.items() if ip in self._gateways})
+                before = baselines.get(cidr)
+                if before and before["devices"]:
+                    if (before["gateway_macs"] and gateway_macs
+                            and not set(before["gateway_macs"]) & set(gateway_macs)):
+                        other_gateway.append(cidr)
+                    else:
+                        compared.append(cidr)
+                        new_devices |= set(here) - set(before["devices"])
+                        disappeared_devices |= set(before["devices"]) - set(here)
+                baselines[cidr] = {"devices": here, "gateway_macs": gateway_macs}
 
-            if self.previous_scan and previous_network is not None:
-                common = set(previous_network["subnets"]) & set(network["subnets"])
-                gateway_changed = bool(previous_network["gateway_macs"] and network["gateway_macs"]
-                                       and not set(previous_network["gateway_macs"])
-                                       & set(network["gateway_macs"]))
-                if not common or gateway_changed:
-                    self._emit_run(scan_id, "intrusion_diff", {
-                        "type": "unavailable",
-                        "devices": [],
-                        "count": 0,
-                        "reason": (
-                            "The previous sweep was of a different network "
-                            f"({', '.join(previous_network['subnets']) or 'unknown'}"
-                            + (", behind a different gateway" if gateway_changed else "")
-                            + "), so no device is reported as new or gone."
-                        ),
-                    })
-                else:
-                    common_nets = [n for n in nets if str(n) in common]
-                    now = set(self._devices_in(current, common_nets))
-                    before = set(self._devices_in(self.previous_scan, common_nets))
-                    new_devices = sorted(now - before)
-                    disappeared_devices = sorted(before - now)
-                    if new_devices:
-                        self._emit_run(scan_id, "intrusion_diff", {
-                            "type": "new",
-                            "devices": new_devices,
-                            "count": len(new_devices)
-                        })
-                    if disappeared_devices:
-                        self._emit_run(scan_id, "intrusion_diff", {
-                            "type": "disappeared",
-                            "devices": disappeared_devices,
-                            "count": len(disappeared_devices)
-                        })
+            if other_gateway:
+                self._emit_run(scan_id, "intrusion_diff", {
+                    "type": "unavailable",
+                    "devices": [],
+                    "count": 0,
+                    "subnets": other_gateway,
+                    "reason": (
+                        f"The previous sweep of {', '.join(other_gateway)} was of a different "
+                        "network, behind a different gateway, so no device on it is reported "
+                        "as new or gone."
+                    ),
+                })
+            elif not compared and last_swept and not set(last_swept) & {str(n) for n in nets}:
+                self._emit_run(scan_id, "intrusion_diff", {
+                    "type": "unavailable",
+                    "devices": [],
+                    "count": 0,
+                    "reason": (
+                        "The previous sweep was of a different network "
+                        f"({', '.join(last_swept)}), so no device is reported as new or gone."
+                    ),
+                })
+            if new_devices:
+                self._emit_run(scan_id, "intrusion_diff", {
+                    "type": "new",
+                    "devices": sorted(new_devices),
+                    "count": len(new_devices),
+                    "subnets": compared,
+                })
+            if disappeared_devices:
+                self._emit_run(scan_id, "intrusion_diff", {
+                    "type": "disappeared",
+                    "devices": sorted(disappeared_devices),
+                    "count": len(disappeared_devices),
+                    "subnets": compared,
+                })
 
-            # Save current scan as history for next comparison
-            self.previous_scan = current
-            self.previous_network = network
+            # This sweep becomes each of its subnets' baseline; the others keep theirs.
+            self._baselines = baselines
+            self._last_swept = sorted(str(n) for n in nets)
 
     def _swept_networks(self):
         """The subnets this run swept, as IPy networks. Unparseable ones are dropped."""
@@ -1168,9 +1262,10 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
 
     def _scan_single_subnet(self, target_cidr, scan_id, scan_mode):
         """
-        Lightweight scanner for additional subnets (no duplicate UDP sweep).
+        Sweep one additional subnet: its ARP pre-filter, its scope, its hosts.
 
-        Runs on its own thread, started by `_run_scan`, which waits for it before
+        Its UDP ping sweep was sent by `_run_scan`, with the primary's, before the
+        one ARP read (`run["udp"]`). Runs on its own thread, started by `_run_scan`, which waits for it before
         the terminal event (`_wait_for_secondaries`). Two things here used to cost
         the run its honesty.
 
@@ -1221,31 +1316,13 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
             # terminal event described the primary subnet alone, so a report
             # could read "scanned 2 addresses, found 6 hosts".
             self._note_sweep(scan_id, len(ip_list), len(probed))
-            # The UDP sweep that populates the ARP table covers the primary subnet
-            # only. So an address here that the pre-filter dropped was never
-            # contacted by this run at all -- not asked and silent, never asked.
-            # This was not emitted, and the UI, defaulting it to 0, reported every
-            # unprobed address of an additional subnet as "asked, stayed silent".
-            never_swept = max(0, len(ip_list) - len(probed))
+            # This subnet's own ARP-populating sweep, sent by `_run_scan` before
+            # the ARP read. None when there was none (this subnet swept on its
+            # own): then an address the pre-filter dropped was never contacted at
+            # all -- not asked and silent, never asked -- and the scope says so.
+            udp_sweep = ((self._runs.get(scan_id) or {}).get("udp") or {}).get(target_cidr)
             arp_error = getattr(self, "arp_read_error", None)
-            off_link = len(probed) >= len(ip_list) and self._range_is_off_link(ip_list)
-            if off_link:
-                caveat = f"Additional subnet. {_OFF_LINK_CAVEAT}"
-                never_swept = 0
-            elif arp_error and len(probed) >= len(ip_list):
-                caveat = (f"Additional subnet. The ARP table could not be read ({arp_error}), "
-                          f"{_WHOLE_RANGE_PROBED}")
-            elif arp_error:
-                caveat = (
-                    f"Additional subnet. The ARP table could not be read ({arp_error}), so "
-                    "the pre-filter had nothing to work from and only a fallback sample "
-                    "was probed. Treat this subnet as unsurveyed rather than quiet.")
-            else:
-                caveat = (
-                    "Additional subnet. This run's ARP-populating sweep covers the primary "
-                    "subnet only, so only addresses already in this machine's ARP table "
-                    "were probed here; the rest were never contacted. Absence here is not "
-                    "evidence that nothing is there.")
+            caveat, never_swept, off_link = self._coverage_caveat(ip_list, len(probed), udp_sweep)
             scope = {
                 "subnet": target_cidr,
                 "addresses_in_range": len(ip_list),
@@ -1253,35 +1330,70 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
                 "skipped_by_arp_filter": max(0, len(ip_list) - len(probed)),
                 "addresses_never_swept": never_swept,
                 "arp_read_error": arp_error,
-                # No UDP sweep is sent to an additional subnet.
-                "udp_sweep": None,
+                "udp_sweep": udp_sweep,
                 "scan_mode": scan_mode,
                 "discovery": (_OFF_LINK_DISCOVERY if off_link
-                              else "ARP cache from the primary subnet's sweep"
-                              if scan_mode != "DEEP" or len(probed) != len(ip_list)
-                              else "full range (DEEP ignores the ARP pre-filter)"),
+                              else "full range (DEEP ignores the ARP pre-filter)"
+                              if scan_mode == "DEEP" and len(probed) == len(ip_list)
+                              else "ARP cache after a UDP ping sweep" if udp_sweep is not None
+                              else "ARP cache, with no sweep of this subnet"),
                 "interface_network": self._interface_network(target_cidr),
-                "caveat": self._with_narrowing(target_cidr, caveat),
+                "caveat": self._with_narrowing(target_cidr, f"Additional subnet. {caveat}"),
             }
             with self._subnet_lock:
                 state["scope"], state["planned"] = scope, planned
             self._emit_run(scan_id, "intrusion_scope", scope)
             ip_list = probed
-            for ip in ip_list:
+
+            # Probed by a pool, as the primary is. One host at a time made a
+            # second adapter's QUICK sweep the longest part of the run.
+            q = queue.Queue()
+            for ip in probed:
+                q.put(ip)
+            counted = {"probed": 0}
+            # Anything but a host probe raising (which `_probe_host` names and
+            # skips) ends the subnet with the error, as it did one host at a time:
+            # the first one stops every worker and is raised below.
+            errors = []
+
+            def worker():
+                try:
+                    work()
+                except Exception as e:  # noqa: BLE001 -- raised again on this subnet's thread
+                    errors.append(e)
+
+            def work():
+                import random as _rnd
                 # `current_scan_id` only. `self.scanning` is cleared by whichever
                 # subnet finishes first, which is not a stop and must not read as one.
-                if not self._secondary_goes_on(scan_id, state):
-                    break
-                finished = self._probe_host(ip, scan_mode, scan_id, failures, self._subnet_lock)
-                # A host finished after Stop is dropped unreported by `scan_host`,
-                # so it is not counted as probed either.
-                if not self._secondary_goes_on(scan_id, state):
-                    break
-                if finished:
-                    probed_here += 1
-                    with self._subnet_lock:
-                        state["probed"] = probed_here
-                    self._note_reached(scan_id)
+                while self._secondary_goes_on(scan_id, state) and not errors:
+                    try:
+                        ip = q.get_nowait()
+                    except queue.Empty:
+                        return
+                    finished = self._probe_host(ip, scan_mode, scan_id, failures, self._subnet_lock)
+                    # A host finished after Stop is dropped unreported by `scan_host`,
+                    # so it is not counted as probed either.
+                    if not self._secondary_goes_on(scan_id, state):
+                        return
+                    if finished:
+                        with self._subnet_lock:
+                            counted["probed"] += 1
+                            state["probed"] = counted["probed"]
+                        self._note_reached(scan_id)
+                    if scan_mode == "STEALTH":
+                        time.sleep(_rnd.uniform(0.5, 2.0))
+
+            pool = [threading.Thread(target=worker, daemon=True)
+                    for _ in range(min(self._secondary_threads(scan_mode), max(1, len(probed))))]
+            for t in pool:
+                t.start()
+            for t in pool:
+                t.join()
+            with self._subnet_lock:
+                probed_here = counted["probed"]
+            if errors:
+                raise errors[0]
         except Exception as e:
             logger.exception("secondary subnet sweep failed for %s", target_cidr)
             self._secondary_last_word(scan_id, state, self._stopped_scope(

@@ -199,7 +199,7 @@ def test_the_snmp_probe_is_one_credential_free_v3_discovery():
 def test_every_name_the_scanner_is_reached_by_is_still_on_it():
     expected = {
         "UDP_SERVICE_MAP", "_HEADER_PRODUCT_RE",
-        "_header_product_cves",
+        "_header_product_cves", "_coverage_caveat", "_local_ip_in", "_secondary_threads",
         "_RUN_SESSIONS_KEPT", "_default_route_subnet", "_devices_in",
         "_emit_run", "_emit_scan_diff", "_end_failed_run", "_finished_scope",
         "_swept_networks", "_failure_fields", "_give_up_secondaries", "_note_failed",

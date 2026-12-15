@@ -345,16 +345,18 @@ def _diff_after(previous, arp_cache, arp_error, subnets=("10.0.0.0/24",),
 
     Reaching it through `_run_scan` would need a real sweep, so the state it reads is
     set directly and the method is called with the scan it belongs to. The previous
-    sweep is described the way `_emit_scan_diff` records it: the in-scope devices,
-    and the network they were on.
+    sweep is described the way `_emit_scan_diff` records it: per subnet, the
+    devices in it and its gateway's MAC.
     """
     ipc = _DiffIpc()
     scanner = LANScanner(ipc)
-    scanner.previous_scan = dict(previous)
-    scanner.previous_network = {
-        "subnets": sorted(previous_subnets or subnets),
-        "gateway_macs": sorted(previous_gateway_macs),
+    import IPy
+    scanner._baselines = {
+        cidr: {"devices": {ip: mac for ip, mac in previous.items() if IPy.IP(ip) in IPy.IP(cidr)},
+               "gateway_macs": sorted(previous_gateway_macs)}
+        for cidr in (previous_subnets or subnets)
     }
+    scanner._last_swept = sorted(previous_subnets or subnets)
     scanner._swept_subnets = list(subnets)
     scanner._gateways = frozenset(gateways)
     scanner.arp_cache = dict(arp_cache)
@@ -364,6 +366,11 @@ def _diff_after(previous, arp_cache, arp_error, subnets=("10.0.0.0/24",),
     scanner._emit_terminal = lambda *a, **k: None
     scanner._emit_scan_diff("S1")
     return ipc, scanner
+
+
+def _history(scanner, cidr):
+    """The devices `cidr`'s baseline holds for the next sweep of it."""
+    return (scanner._baselines.get(cidr) or {}).get("devices")
 
 
 def test_a_failed_arp_read_claims_nothing_about_devices_leaving():
@@ -388,7 +395,7 @@ def test_a_failed_arp_read_does_not_destroy_the_history():
     # gated on the previous scan being non-empty.
     _, scanner = _diff_after(
         previous={"10.0.0.1": AA}, arp_cache={}, arp_error="timed out")
-    assert scanner.previous_scan == {"10.0.0.1": AA}
+    assert _history(scanner, "10.0.0.0/24") == {"10.0.0.1": AA}
 
 
 def test_a_successful_read_still_reports_devices_that_left():
@@ -412,7 +419,7 @@ def test_a_successful_read_updates_the_history():
     _, scanner = _diff_after(
         previous={"10.0.0.1": AA},
         arp_cache={"10.0.0.1": AA, "10.0.0.9": ZZ}, arp_error=None)
-    assert set(scanner.previous_scan) == {"10.0.0.1", "10.0.0.9"}
+    assert set(_history(scanner, "10.0.0.0/24")) == {"10.0.0.1", "10.0.0.9"}
 
 
 # -- The diff is about the swept network, and only that network ------------------
@@ -435,7 +442,7 @@ def test_entries_outside_the_swept_subnet_are_not_devices():
             "255.255.255.255": "ff:ff:ff:ff:ff:ff",
         }, arp_error=None)
     assert ipc.named("intrusion_diff") == [], ipc.named("intrusion_diff")
-    assert scanner.previous_scan == {"10.0.0.1": AA}, scanner.previous_scan
+    assert _history(scanner, "10.0.0.0/24") == {"10.0.0.1": AA}, scanner._baselines
 
 
 def test_a_multicast_mac_inside_the_subnet_is_not_a_device():
@@ -455,7 +462,7 @@ def test_a_sweep_of_another_network_does_not_say_the_last_one_left():
     assert all(d["type"] not in ("disappeared", "new") for d in diffs), diffs
     assert diffs and diffs[0]["type"] == "unavailable" and "different network" in diffs[0]["reason"], diffs
     # The new site becomes the history, so its next sweep compares against it.
-    assert set(scanner.previous_scan) == {"172.16.5.1", "172.16.5.20"}
+    assert set(_history(scanner, "172.16.5.0/24")) == {"172.16.5.1", "172.16.5.20"}
 
 
 def test_the_same_addresses_behind_a_different_gateway_are_another_network():
@@ -477,6 +484,59 @@ def test_the_same_gateway_is_compared_as_usual():
         arp_cache={"192.168.1.1": GW_HOME}, arp_error=None)
     gone = [d for d in ipc.named("intrusion_diff") if d["type"] == "disappeared"]
     assert gone and gone[0]["devices"] == ["192.168.1.20"], ipc.named("intrusion_diff")
+
+
+# -- One baseline per subnet --------------------------------------------------------
+#
+# There was one per machine. With Wi-Fi and Ethernet both up, a sweep of the
+# Ethernet network alone replaced the Wi-Fi network's baseline, and the next Wi-Fi
+# sweep was "a different network" with nothing reported new or gone.
+
+WIFI, WIRED = "192.168.1.0/24", "10.0.0.0/24"
+
+
+def _diff_sweep(scanner, ipc, subnets, arp_cache, gateways=()):
+    ipc.events.clear()
+    scanner._swept_subnets = list(subnets)
+    scanner._gateways = frozenset(gateways)
+    scanner.arp_cache = dict(arp_cache)
+    scanner.arp_read_error = None
+    scanner.current_scan_id = "S1"
+    scanner._emit_scan_diff("S1")
+    return {d["type"]: d for d in ipc.named("intrusion_diff")}
+
+
+def test_a_subnet_is_compared_with_the_last_sweep_that_covered_it():
+    ipc = _DiffIpc()
+    scanner = LANScanner(ipc)
+    _diff_sweep(scanner, ipc, [WIFI, WIRED], {"192.168.1.20": AA, "10.0.0.5": BB})
+    _diff_sweep(scanner, ipc, [WIRED], {"10.0.0.5": BB})
+    diffs = _diff_sweep(scanner, ipc, [WIFI], {"192.168.1.20": AA, "192.168.1.30": CC})
+    assert "unavailable" not in diffs, diffs
+    assert diffs["new"]["devices"] == ["192.168.1.30"], diffs
+    assert diffs["new"]["subnets"] == [WIFI], diffs
+
+
+def test_a_subnet_with_no_earlier_sweep_says_nothing_beside_one_that_has():
+    ipc = _DiffIpc()
+    scanner = LANScanner(ipc)
+    _diff_sweep(scanner, ipc, [WIFI], {"192.168.1.20": AA})
+    diffs = _diff_sweep(scanner, ipc, [WIFI, WIRED], {"10.0.0.5": BB, "10.0.0.6": CC})
+    # The Wi-Fi host left; the Ethernet hosts are not new, they were never swept before.
+    assert diffs["disappeared"]["devices"] == ["192.168.1.20"], diffs
+    assert "new" not in diffs and "unavailable" not in diffs, diffs
+
+
+def test_another_gateway_on_one_subnet_does_not_silence_the_other():
+    ipc = _DiffIpc()
+    scanner = LANScanner(ipc)
+    _diff_sweep(scanner, ipc, [WIFI, WIRED], {"192.168.1.1": GW_HOME, "10.0.0.5": BB},
+           gateways=("192.168.1.1",))
+    diffs = _diff_sweep(scanner, ipc, [WIFI, WIRED],
+                   {"192.168.1.1": GW_SITE_B, "10.0.0.5": BB, "10.0.0.9": ZZ},
+                   gateways=("192.168.1.1",))
+    assert diffs["unavailable"]["subnets"] == [WIFI], diffs
+    assert diffs["new"]["devices"] == ["10.0.0.9"], diffs
 
 
 # ── mDNS names a host, never a service label ────────────────────────────────

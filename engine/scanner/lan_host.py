@@ -388,6 +388,15 @@ def _is_overlay(ip):
     return False
 
 
+
+def _holds_any(cidr, addresses):
+    """Whether any of `addresses` lies in `cidr`. False for a malformed range."""
+    try:
+        net = ipaddress.ip_network(cidr, strict=False)
+    except ValueError:
+        return False
+    return any(a in net for a in addresses)
+
 class HostIdentityMixin:
 
     def get_local_ip(self):
@@ -515,7 +524,7 @@ class HostIdentityMixin:
         The subnets this machine could sweep, for the operator to choose from.
 
         A list of {"cidr", "address", "adapter", "virtual", "primary",
-        "narrowed_from"}, the default route's subnet first. Reads only.
+        "narrowed_from", "has_gateway"}, the default route's subnet first. Reads only.
 
         A sweep used to cover every adapter's subnet without asking, so the
         VMware and Hyper-V networks on the auditor's own laptop were swept, and
@@ -533,6 +542,14 @@ class HostIdentityMixin:
                         for ip, prefix in self._ipconfig_networks()]
 
         primary = self._default_route_subnet([(a["address"], a["prefix"]) for a in adapters])
+        # Which networks have a gateway, from the routing table's active default
+        # routes. The page ticks every real one that does: on a machine with
+        # Wi-Fi and Ethernet both up, both are networks it is on.
+        try:
+            from . import net_context
+            gateways = [ipaddress.ip_address(g) for g in net_context.default_gateways()]
+        except Exception:
+            gateways = []
         targets = []
         for a in adapters:
             ip = a["address"]
@@ -549,6 +566,7 @@ class HostIdentityMixin:
                 "virtual": a["virtual"],
                 "primary": subnet == primary,
                 "narrowed_from": real,
+                "has_gateway": _holds_any(real or subnet, gateways),
             })
         targets.sort(key=lambda t: not t["primary"])
         return targets

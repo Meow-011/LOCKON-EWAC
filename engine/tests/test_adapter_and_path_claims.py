@@ -303,6 +303,8 @@ def _describe_with(wireless, route):
     orig_conn = net_context.wireless_connection
     orig_route = net_context.default_route
     orig_arp = net_context.arp_lookup
+    orig_adapters = net_context.wireless_adapters
+    net_context.wireless_adapters = lambda **k: []
     net_context.wireless_connection = lambda: wireless
     net_context.default_route = lambda: route
     net_context.arp_lookup = lambda ip: "99:99:99:99:99:99"
@@ -312,6 +314,7 @@ def _describe_with(wireless, route):
         net_context.wireless_connection = orig_conn
         net_context.default_route = orig_route
         net_context.arp_lookup = orig_arp
+        net_context.wireless_adapters = orig_adapters
 
 
 def test_a_route_on_another_adapter_makes_no_claim_about_the_access_point():

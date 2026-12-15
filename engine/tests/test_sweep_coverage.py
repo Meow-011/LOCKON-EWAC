@@ -19,6 +19,7 @@ No network: every probe is stubbed.
 """
 import os
 import sys
+import socket
 import threading
 import time
 
@@ -771,6 +772,85 @@ def test_a_deep_secondary_after_a_failed_arp_read_says_the_whole_range_was_probe
     assert "fallback sample" not in scope["caveat"], scope["caveat"]
     assert "whole range" in scope["caveat"], scope["caveat"]
 
+
+
+# -- An additional subnet is discovered as the primary is ---------------------------
+#
+# On a machine with two adapters the second network got no UDP ping sweep, no
+# NetBIOS/mDNS/SSDP query and one probe at a time, so its pre-filter read an ARP
+# table nothing had filled for it and the report called most of it never contacted.
+
+def test_every_swept_subnet_gets_its_own_udp_sweep_before_the_arp_read():
+    lan, ipc, _ = _sweeper()
+    order = []
+    lan._udp_ping_sweep = lambda cidr: order.append(("udp", cidr)) or {"attempted": 254, "cap": 1024}
+    lan._read_arp_cache = lambda: order.append(("arp", None)) or {}
+    _run_primary(lan, ipc, extra=["10.9.2.0/24"])
+    assert order[:3] == [("udp", "10.9.1.0/24"), ("udp", "10.9.2.0/24"), ("arp", None)], order
+
+
+def test_an_additional_subnet_that_was_swept_does_not_say_it_was_never_contacted():
+    lan, ipc, _ = _sweeper()
+    lan._filter_alive_ips = lambda ips, mode: list(ips)[:5]   # five answered ARP
+    _run_primary(lan, ipc, extra=["10.9.2.0/24"])
+    [scope] = [d for d in ipc.named("intrusion_scope")
+               if d["subnet"] == "10.9.2.0/24" and not d.get("finished")]
+    assert scope["udp_sweep"] == {"attempted": 254, "cap": 1024}, scope
+    assert scope["addresses_never_swept"] == 0, scope
+    assert scope["discovery"] == "ARP cache after a UDP ping sweep", scope
+    assert "never contacted" not in scope["caveat"], scope["caveat"]
+    assert scope["caveat"].startswith("Additional subnet."), scope["caveat"]
+
+
+def test_name_discovery_asks_on_every_swept_subnet():
+    lan, ipc, _ = _sweeper()
+    asked = []
+    lan.start_advanced_intel = lambda prefix, broadcast=None, also=None: asked.append((broadcast, also))
+    lan._get_all_local_ips = lambda: {"10.9.1.7", "10.9.2.7"}
+    _run_primary(lan, ipc, extra=["10.9.2.0/24"])
+    assert asked == [("10.9.1.255", [{"broadcast": "10.9.2.255", "interface_ip": "10.9.2.7"}])], asked
+
+
+def test_an_additional_subnets_hosts_are_probed_in_parallel():
+    lan, ipc, _ = _sweeper()
+    lan.max_threads = 4
+    busy = {"now": 0, "most": 0}
+    lock = threading.Lock()
+
+    def scan_host(ip, scan_mode="QUICK", scan_id=None):
+        with lock:
+            busy["now"] += 1
+            busy["most"] = max(busy["most"], busy["now"])
+        time.sleep(0.01)
+        with lock:
+            busy["now"] -= 1
+
+    lan.scan_host = scan_host
+    lan._filter_alive_ips = lambda ips, mode: list(ips)[:12]
+    _secondary(lan)
+    last = ipc.named("intrusion_scope")[-1]
+    assert last["finished"] is True and last["addresses_probed"] == 12, last
+    assert busy["most"] > 1, busy
+
+
+def test_the_multicast_queries_leave_by_each_additional_adapter():
+    from scanner.lan_discovery import _multicast_on_each
+
+    class _Sock:
+        def __init__(self):
+            self.sent, self.iface = [], None
+
+        def setsockopt(self, level, opt, value):
+            if value == socket.inet_aton("10.9.3.7"):
+                raise OSError("adapter gone")
+            self.iface = socket.inet_ntoa(value)
+
+        def sendto(self, payload, addr):
+            self.sent.append((self.iface, addr))
+
+    s = _Sock()
+    _multicast_on_each(s, b"q", ("224.0.0.251", 5353), ["10.9.2.7", "10.9.3.7"])
+    assert s.sent == [("10.9.2.7", ("224.0.0.251", 5353))], s.sent
 
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())

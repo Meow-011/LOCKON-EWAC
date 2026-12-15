@@ -4,12 +4,12 @@
  *
  * A sweep used to cover every adapter's subnet without asking. On a laptop with
  * VMware or WSL that meant the auditor's own virtual networks, and the laptop
- * itself, were swept and reported beside the network being audited. Now the
- * network carrying the default route is ticked, other real adapters are offered
- * unticked, and virtual ones are offered unticked and marked as such.
+ * itself, were swept and reported beside the network being audited. Now every
+ * real network with a gateway is ticked, the one carrying the default route
+ * first, and virtual ones are offered unticked and marked as such.
  */
-import { parseCidr } from '../../lib/cidr';
-import type { SweepTarget } from '../../types/engine';
+import { parseCidr, ipInCidr } from '../../lib/cidr';
+import type { SweepTarget, NetContext } from '../../types/engine';
 
 /** The widest range one sweep covers: 1,024 addresses, as the engine's MAX_SWEEP_PREFIX. */
 export const WIDEST_TYPED_PREFIX = 22;
@@ -40,15 +40,53 @@ export function readTypedRange(text: string): { cidr: string } | { error: string
 }
 
 /**
- * What is ticked before the operator touches anything: the subnet carrying the
- * default route, which is the network this machine is using. Without one, the
- * first real adapter's. Never a virtual adapter's.
+ * What is ticked before the operator touches anything: every real network this
+ * machine has a gateway on, the one carrying the default route first. Without
+ * any, the first real adapter's. Never a virtual adapter's.
+ *
+ * It was the default route's network alone (v2.0.7), with the others offered
+ * unticked. With Wi-Fi and Ethernet both up, or a second radio joined to the
+ * network under audit, that swept half of what the operator was on, and nothing
+ * on the page said the other half had been left out.
+ *
+ * `alsoAddresses` ticks the network holding any of them too: the address a
+ * CONNECT & AUDIT join was given, whether or not its network has a gateway.
+ * An engine that does not say which networks have a gateway (`has_gateway`
+ * absent) gets the default route's network, as before.
  */
-export function defaultSelection(targets: readonly SweepTarget[]): string[] {
-  const primary = targets.find(t => t.primary && !t.virtual);
-  if (primary) return [primary.cidr];
-  const real = targets.find(t => !t.virtual);
-  return real ? [real.cidr] : [];
+export function defaultSelection(
+  targets: readonly SweepTarget[], alsoAddresses: readonly (string | null | undefined)[] = [],
+): string[] {
+  const real = targets.filter(t => !t.virtual);
+  const gatewaysKnown = targets.some(t => t.has_gateway !== undefined);
+  const also = alsoAddresses.filter((a): a is string => !!a);
+  let picked = real.filter(t => t.primary || (gatewaysKnown && t.has_gateway)
+    || also.some(a => ipInCidr(a, t.cidr)));
+  if (picked.length === 0 && real.length > 0) picked = [real[0]];
+  picked = [...picked.filter(t => t.primary), ...picked.filter(t => !t.primary)];
+  return picked.map(t => t.cidr);
+}
+
+/**
+ * The SSID a subnet is reached through, from the engine's list of wireless
+ * adapters: the one whose own address is in it. Null for a wired network, an
+ * adapter not associated, or an engine that does not list them.
+ */
+export function ssidOf(cidr: string, net: NetContext | null | undefined): string | null {
+  const adapter = (net?.wireless_adapters ?? [])
+    .find(a => a.connected && a.local_ip && ipInCidr(a.local_ip, cidr));
+  if (adapter) return adapter.ssid ?? null;
+  // An engine without the list: its one SSID belongs to the network it describes.
+  if (!net?.wireless_adapters && net?.connected && net.same_adapter !== false
+      && net.local_ip && ipInCidr(net.local_ip, cidr)) {
+    return net.ssid ?? null;
+  }
+  return null;
+}
+
+/** Each subnet's SSID, for a sweep's chips and its session and archive records. */
+export function ssidsOf(cidrs: readonly string[], net: NetContext | null | undefined): Record<string, string | null> {
+  return Object.fromEntries(cidrs.map(c => [c, ssidOf(c, net)]));
 }
 
 /** The ticked ranges, in the order the list shows them: the first is swept as primary. */
@@ -57,4 +95,21 @@ export function orderedSelection(
 ): string[] {
   const rows = [...targets.map(t => t.cidr), ...typed.filter(c => !targets.some(t => t.cidr === c))];
   return rows.filter(c => chosen.includes(c));
+}
+
+/**
+ * This machine's address on `cidr`: from the configurator's list of networks,
+ * then the engine's wireless adapters, then the default route's own address.
+ * With no subnet, the default route's address, the network in use. Null when
+ * none is known, and the engine's default applies.
+ */
+export function addressOn(
+  cidr: string | null, targets: readonly SweepTarget[] | null | undefined, net: NetContext | null | undefined,
+): string | null {
+  if (!cidr) return net?.local_ip ?? null;
+  const target = (targets ?? []).find(t => t.cidr === cidr || ipInCidr(t.address, cidr));
+  if (target) return target.address;
+  const radio = (net?.wireless_adapters ?? []).find(a => a.local_ip && ipInCidr(a.local_ip, cidr));
+  if (radio?.local_ip) return radio.local_ip;
+  return net?.local_ip && ipInCidr(net.local_ip, cidr) ? net.local_ip : null;
 }

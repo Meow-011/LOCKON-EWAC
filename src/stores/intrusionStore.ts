@@ -177,6 +177,13 @@ interface IntrusionState {
   sweepScopes: Record<string, SweepScope>;
   targetSubnet: string | null;
   activeSsid: string | null;
+  /**
+   * The SSID each subnet of the current sweep was reached through, read when it
+   * started (null for a wired network). One SSID was shown for the whole sweep,
+   * the first connected radio's, so with two adapters the second network's
+   * subnet was labelled with the first network's name.
+   */
+  subnetSsids: Record<string, string | null>;
   currentSessionId: string | null;
   currentScanMode: string;
   hosts: Record<string, DiscoveredHost>;
@@ -211,7 +218,7 @@ interface IntrusionState {
   sweepAborted: boolean;
 
   // Actions
-  startIntrusion: (subnet?: string, scanMode?: string) => void;
+  startIntrusion: (subnet?: string, scanMode?: string, subnetSsids?: Record<string, string | null>) => void;
   stopIntrusion: () => void;
   setProgress: (progress: number, scanned: number, total: number) => void;
   recordSweepScope: (scope: SweepScopeUpdate) => void;
@@ -242,6 +249,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
   sweepScopes: {},
   targetSubnet: null,
   activeSsid: null,
+  subnetSsids: {},
   currentSessionId: null,
   currentScanMode: 'QUICK',
   hosts: {},
@@ -252,7 +260,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
   disappearedDevices: [],
   hasScanned: false,
 
-  startIntrusion: (subnet, scanMode) => set((state) => {
+  startIntrusion: (subnet, scanMode, subnetSsids) => set((state) => {
     return {
       isActive: true,
       progress: 0,
@@ -266,6 +274,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
       newDevices: [],
       disappearedDevices: [],
       targetSubnet: subnet || state.targetSubnet,
+      subnetSsids: subnetSsids ?? {},
       currentSessionId: `SCAN-${Date.now()}`,
       currentScanMode: scanMode || 'QUICK',
       /*
@@ -358,6 +367,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
     // The audited network's name is collected data too; it outlived a purge in
     // sessionStorage. The page sets it again from the engine's net context.
     activeSsid: null,
+    subnetSsids: {},
     currentSessionId: null,
     currentScanMode: 'QUICK',
     hosts: {},
@@ -373,7 +383,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
   storage: safeSessionStorage,
   partialize: (s) => ({
     hosts: s.hosts, sweepScopes: s.sweepScopes, targetSubnet: s.targetSubnet,
-    activeSsid: s.activeSsid, currentSessionId: s.currentSessionId,
+    activeSsid: s.activeSsid, subnetSsids: s.subnetSsids, currentSessionId: s.currentSessionId,
     currentScanMode: s.currentScanMode, subnets: s.subnets, newDevices: s.newDevices,
     disappearedDevices: s.disappearedDevices, hasScanned: s.hasScanned,
     // Kept only to tell, on the way back in, whether a sweep was cut short.
