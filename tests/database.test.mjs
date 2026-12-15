@@ -163,11 +163,11 @@ test('every migration in the repository applies to a fresh database', async () =
   // already shipped is fatal at startup. This at least proves they all still
   // apply, and that a new one has not been written against a schema that does
   // not exist.
-  // 29 since `029_per_mission_wps.sql` (28 since `028_session_subnets.sql`, 27 since `027_mission_sleep_events.sql`, 26 since `026_route_fix_quality.sql`, 25 since `025_owe_transition_pair.sql`, 24 since `024_recording_record.sql`). This number is deliberately
+  // 30 since `030_findings_per_scope.sql` (29 since `029_per_mission_wps.sql`, 28 since `028_session_subnets.sql`, 27 since `027_mission_sleep_events.sql`, 26 since `026_route_fix_quality.sql`, 25 since `025_owe_transition_pair.sql`, 24 since `024_recording_record.sql`). This number is deliberately
   // hard-coded: sqlx checksums each migration over its whole file text, so a *new*
   // file is safe and an edit to a shipped one is fatal at startup — bumping this is
   // the moment to confirm which of the two happened.
-  assert.equal(migrationFiles().length, 29);
+  assert.equal(migrationFiles().length, 30);
   const tables = await raw().select(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
   );
@@ -1636,6 +1636,36 @@ test('deleting every sweep does not delete a wardriving mission’s findings', a
   assert.deepEqual(remaining.map(f => f.fingerprint), ['from-survey']);
 });
 
+test('the same issue seen by two missions is a row each, so deleting one keeps the other (migration 030)', async () => {
+  // Unique on the fingerprint alone, B's sighting took over A's row and moved
+  // its mission_id to B, and deleting B deleted the finding that described A.
+  const a = await createMission('A');
+  await upsertFindings([apFinding('AA:01')], { mission_id: a });
+  const b = await createMission('B');
+  await upsertFindings([apFinding('AA:01')], { mission_id: b });
+  await upsertFindings([apFinding('AA:01', { severity: 'CRITICAL', risk_score: 90 })], { mission_id: b });
+
+  assert.equal((await getFindings({ mission_id: a })).length, 1, "A's row stays A's");
+  const ofB = await getFindings({ mission_id: b });
+  assert.equal(ofB.length, 1, 'seen again in the same mission is still one row');
+  assert.equal(ofB[0].severity, 'CRITICAL');
+
+  await deleteMission(b);
+  const left = await getFindings({});
+  assert.deepEqual(left.map(f => f.mission_id), [a]);
+});
+
+test('the same issue seen by two sweeps is a row each, so deleting one keeps the other (migration 030)', async () => {
+  const hostFinding = finding({ fingerprint: 'HOST|192.168.1.10|exposed_service|445' });
+  await createSession('s1', '192.168.1.0/24', 'QUICK');
+  await upsertFindings([hostFinding], { session_id: 's1' });
+  await createSession('s2', '192.168.1.0/24', 'QUICK');
+  await upsertFindings([hostFinding], { session_id: 's2' });
+
+  await deleteSession('s2');
+  const left = await getFindings({});
+  assert.deepEqual(left.map(f => f.session_id), ['s1']);
+});
 
 // ── Archived reports ────────────────────────────────────────────────────────
 

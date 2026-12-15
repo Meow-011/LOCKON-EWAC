@@ -395,6 +395,12 @@ pub fn run() {
             sql: include_str!("../migrations/029_per_mission_wps.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 30,
+            description: "findings_per_scope",
+            sql: include_str!("../migrations/030_findings_per_scope.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     // Before anything is spawned, so the engine and whatever it starts are
