@@ -166,7 +166,9 @@ export function toHostInput(host: any, reportSimulated: boolean): HostInput {
     ip: String(host?.ip ?? ''),
     hostname: host?.hostname || undefined,
     os: host?.os || undefined,
-    open_ports: (host?.open_ports || [])
+    // `Array.isArray`, not `|| []`: an imported archive with `open_ports: "22"`
+    // reached `.filter` on a string during render and took the app down.
+    open_ports: (Array.isArray(host?.open_ports) ? host.open_ports : [])
       .filter((p: any) => p && p.port !== undefined && p.port !== null)
       .map((p: any) => ({
         port: Number(p.port),

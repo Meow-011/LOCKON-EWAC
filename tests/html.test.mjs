@@ -26,7 +26,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { escapeHtml, HIDDEN_SSID_LABEL } from '../.test-build/html.mjs';
+import { escapeHtml, visibleText, HIDDEN_SSID_LABEL } from '../.test-build/html.mjs';
 
 test('the five significant characters are all escaped', () => {
   assert.equal(escapeHtml('&<>"\''), '&amp;&lt;&gt;&quot;&#39;');
@@ -105,4 +105,37 @@ test('escaping is idempotent in the sense that matters', () => {
   const once = escapeHtml('</div>');
   const twice = escapeHtml(once);
   assert.ok(!twice.includes('<') && !twice.includes('>'));
+});
+
+// ── Invisible format characters ─────────────────────────────────────────────
+
+test('a bidi override is shown, not obeyed', () => {
+  /*
+    U+202E reverses what follows it, so `\u202ETSEUG-PROC` displayed as
+    "CORP-GUEST": a rogue access point named to read as the client's guest
+    network, in the table, the popup and every export.
+  */
+  assert.equal(visibleText('\u202ETSEUG-PROC'), '⟨U+202E⟩TSEUG-PROC');
+  assert.equal(escapeHtml('\u202ETSEUG-PROC'), '⟨U+202E⟩TSEUG-PROC');
+});
+
+test('every invisible format character is marked, by code point', () => {
+  // Isolates, marks, zero-width space and joiner, the BOM, the soft hyphen.
+  for (const cp of [0x202A, 0x202B, 0x202C, 0x202D, 0x2066, 0x2067, 0x2068, 0x2069, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF, 0x00AD]) {
+    const hex = cp.toString(16).toUpperCase().padStart(4, '0');
+    assert.equal(visibleText(`A${String.fromCodePoint(cp)}B`), `A⟨U+${hex}⟩B`, `U+${hex}`);
+  }
+});
+
+test('an emoji built with a joiner is left whole', () => {
+  // The joiner after an emoji is how the emoji is spelled, and it is visible.
+  const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}';
+  assert.equal(visibleText(`Home ${family}`), `Home ${family}`);
+});
+
+test('ordinary text, Thai included, is untouched', () => {
+  // Thai uses no format characters; its combining marks are a different category.
+  assert.equal(visibleText('บ้านคุณสมชาย CAFE-5G'), 'บ้านคุณสมชาย CAFE-5G');
+  assert.equal(visibleText(null), '');
+  assert.equal(visibleText(-72), '-72');
 });

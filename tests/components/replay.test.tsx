@@ -159,6 +159,15 @@ describe('the replay model', () => {
     expect([...replayFrame(r!, 0).heard!]).toEqual(['AA:BB:CC:00:00:02']);
   });
 
+  test("an imported archive replays its own path, not this computer's track for its mission id", async () => {
+    // The file's mission id names a mission on another computer; one here
+    // that shares the id is a different survey.
+    const localTrack = async () => [{ lon: 120, lat: 15, t: 0 }, { lon: 120.1, lat: 15.1, t: 1000 }];
+    const r = await loadReplay({ ...report(), origin: 'IMPORTED' }, localTrack, async () => new Map());
+    expect(r?.timed).toBe(false);
+    expect(r?.fixes.map(f => [f.lon, f.lat])).toEqual([[100.5, 13.75], [100.5, 13.76]]);
+  });
+
   test('a route of one point has nothing to replay', async () => {
     expect(await loadReplay(report({ pathCoords: [[100.5, 13.75]], missionId: undefined }))).toBeNull();
   });

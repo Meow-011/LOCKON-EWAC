@@ -33,3 +33,12 @@ export { splitAtGaps, untimedPath, surveyTracksFor } from '../../src/lib/report/
   constant should fail with the constant.
 */
 export { PATH_LOSS_EXPONENT } from '../../src/lib/localization';
+
+/*
+  An archive file from outside, put into the shape every reader assumes before
+  it is stored; and the builders of the archives this app writes, so a test can
+  show that one of those imports unchanged.
+*/
+export { normaliseArchive } from '../../src/lib/report/normaliseArchive';
+export { sweepReport, nodeReport } from '../../src/lib/report/sweepArchive';
+export { formatCoverage } from '../../src/lib/coverageDB';

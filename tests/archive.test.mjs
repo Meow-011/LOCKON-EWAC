@@ -420,11 +420,18 @@ test('malformed indicators are dropped rather than rendered as blank rows', () =
 // ── Reading an archive ─────────────────────────────────────────────────────
 
 test('AP rows are found under either key the engine has used', () => {
-  assert.deepEqual(apsOf(report({ rawData: { accessPoints: [1] } })), [1]);
-  assert.deepEqual(apsOf(report({ rawData: { aps: [2] } })), [2]);
+  assert.deepEqual(apsOf(report({ rawData: { accessPoints: [{ bssid: 'A' }] } })), [{ bssid: 'A' }]);
+  assert.deepEqual(apsOf(report({ rawData: { aps: [{ bssid: 'B' }] } })), [{ bssid: 'B' }]);
   assert.deepEqual(apsOf(report({ rawData: {} })), []);
   assert.deepEqual(apsOf(report({ rawData: { accessPoints: 'nope' } })), []);
   assert.deepEqual(apsOf(report({ rawData: null })), []);
+});
+
+test('a row that is not an object is not an access point or a host', () => {
+  // The table read `ap.bssid` off each row, so `accessPoints: [null]` in an
+  // archive stored before imports were checked threw on every visit to Reports.
+  assert.deepEqual(apsOf(report({ rawData: { accessPoints: [null, 7, 'x', [1], { bssid: 'A' }] } })), [{ bssid: 'A' }]);
+  assert.deepEqual(hostsOf(report({ type: 'INTRUSION', rawData: { hosts: [null, { ip: '10.0.0.1' }] } })), [{ ip: '10.0.0.1' }]);
 });
 
 test('every archive that is not an INTRUSION sweep is a wireless survey', () => {

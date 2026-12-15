@@ -3,6 +3,7 @@ import { useRef } from 'react';
 import { useReportStore, type Report as IntelReport } from '../../stores/reportStore';
 import { reportExists, markImported } from '../../lib/reportDB';
 import { errText } from '../../lib/report/archive';
+import { normaliseArchive } from '../../lib/report/normaliseArchive';
 import type { ShowNotification } from './useReportNotice';
 
 export function useArchiveImport({ showNotification, setSelectedReportId }: {
@@ -22,7 +23,12 @@ export function useArchiveImport({ showNotification, setSelectedReportId }: {
    * here: tell the operator the archive is already stored, and offer a re-import
    * under a fresh id when they genuinely want a second copy.
    */
-  const importReport = async (candidate: IntelReport, forceNewId = false) => {
+  const importReport = async (candidate: IntelReport, forceNewId = false, repaired = 0) => {
+    // Said in the toast rather than only in the console: the archive stored is
+    // not byte for byte the file that was chosen, and the operator should know.
+    const repairNote = repaired > 0
+      ? ` ${repaired} malformed field(s) were corrected or dropped on the way in.`
+      : '';
     /*
       `origin` is stamped here, on the way in.
 
@@ -60,7 +66,7 @@ export function useArchiveImport({ showNotification, setSelectedReportId }: {
         showNotification(
           `ALREADY ARCHIVED: report ${record.id} is already in this archive — nothing was imported. CLICK TO IMPORT A SECOND COPY UNDER A NEW ID.`,
           'error',
-          () => { void importReport(candidate, true); }
+          () => { void importReport(candidate, true, repaired); }
         );
         return;
       }
@@ -94,12 +100,12 @@ export function useArchiveImport({ showNotification, setSelectedReportId }: {
       showNotification(
         provenanceRecorded
           ? (forceNewId
-              ? `ARCHIVE IMPORTED AS A NEW COPY: ${record.targetName} (ID ${record.id}) — marked IMPORTED, not field data.`
-              : `ARCHIVE IMPORTED: ${record.targetName} (ID ${record.id}) — marked IMPORTED, not field data.`)
+              ? `ARCHIVE IMPORTED AS A NEW COPY: ${record.targetName} (ID ${record.id}) — marked IMPORTED, not field data.${repairNote}`
+              : `ARCHIVE IMPORTED: ${record.targetName} (ID ${record.id}) — marked IMPORTED, not field data.${repairNote}`)
           // The in-memory record is marked regardless, so this session exports
           // correctly. What failed is the database write, which means the mark is
           // lost at the next restart — and then it would export as field data.
-          : `IMPORTED, BUT PROVENANCE WAS NOT SAVED: ${record.targetName} (ID ${record.id}). It is marked IMPORTED for this session only; after a restart it would export as LIVE HARDWARE. Re-import it or correct the record before delivering.`,
+          : `IMPORTED, BUT PROVENANCE WAS NOT SAVED: ${record.targetName} (ID ${record.id}). It is marked IMPORTED for this session only; after a restart it would export as LIVE HARDWARE. Re-import it or correct the record before delivering.${repairNote}`,
         provenanceRecorded ? 'success' : 'error'
       );
     } catch (err) {
@@ -115,10 +121,20 @@ export function useArchiveImport({ showNotification, setSelectedReportId }: {
     reader.onload = (event) => {
       try {
         const json = JSON.parse(event.target?.result as string);
-        if (json.id && json.type && json.targetName && json.timestamp && json.summary && json.rawData) {
-          void importReport(json as IntelReport);
+        /*
+          Put into the shape every reader of an archive assumes before it is
+          stored. Checking that six keys were truthy let `open_ports: "22"` or a
+          route point at latitude 500 through, and the first render of it threw
+          and took the app down -- on every visit to this page, because the page
+          opens on the newest archive and the file chose its own date. See
+          normaliseArchive.ts.
+        */
+        const checked = normaliseArchive(json);
+        if (checked.ok) {
+          if (checked.repairs.length) console.warn('[Reports] imported archive repaired:', checked.repairs);
+          void importReport(checked.report, false, checked.repairs.length);
         } else {
-          showNotification("INVALID ARCHIVE: The provided file does not match the classified report schema.", 'error');
+          showNotification(`INVALID ARCHIVE: ${checked.reason} The file was not imported.`, 'error');
         }
       } catch (err) {
         showNotification(`DECRYPTION FAILED: Unable to parse the JSON archive (${errText(err)}).`, 'error');

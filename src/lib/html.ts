@@ -24,6 +24,35 @@
  * layer into its chunk for one function.
  */
 
+/*
+  Invisible format characters (Unicode category Cf): the bidi overrides and
+  isolates (U+202A-202E, U+2066-2069), the marks (U+200E/F), zero-width spaces
+  and joiners (U+200B-200D), the BOM (U+FEFF), the soft hyphen and the rest.
+
+  A zero-width joiner directly after an emoji is left alone: it is how a family
+  or a profession emoji is spelled, and it is visible as the emoji it builds.
+*/
+const FORMAT_CHARS = /(?<!\p{Extended_Pictographic}[\u{FE0F}\u{1F3FB}-\u{1F3FF}]?)‍|(?!‍)\p{Cf}/gu;
+
+/**
+ * `value` with every invisible format character shown as a marker: `⟨U+202E⟩`.
+ *
+ * An SSID is up to 32 bytes chosen by whoever owns the access point, and these
+ * characters render as nothing or reorder what follows. `‮TSEUG-PROC`
+ * displayed as "CORP-GUEST" -- a rogue access point named to read as the
+ * client's guest network, in the table, on the map and in every export. A
+ * zero-width space makes two different SSIDs look identical. The marker says
+ * the character is there and which one it is.
+ *
+ * For display and export only. Stored values, matching and sorting keep the
+ * original text: the marker is not the network's name.
+ */
+export function visibleText(value: unknown): string {
+  const s = value === null || value === undefined ? '' : String(value);
+  return s.replace(FORMAT_CHARS, ch =>
+    `⟨U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`);
+}
+
 /**
  * `value` as HTML text, safe to interpolate into markup or a quoted attribute.
  *
@@ -35,9 +64,12 @@
  * SSID is 32 arbitrary bytes and nothing is gained by rendering a C0 control.
  * Null and undefined become the empty string, so a missing field cannot print
  * the word "undefined" into a document.
+ *
+ * Invisible format characters are shown as markers (`visibleText`): a popup
+ * is screenshotted into reports, and a bidi override in it rewrites the name.
  */
 export function escapeHtml(value: unknown): string {
-  const s = value === null || value === undefined ? '' : String(value);
+  const s = visibleText(value);
   return s
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
     .replace(/&/g, '&amp;')

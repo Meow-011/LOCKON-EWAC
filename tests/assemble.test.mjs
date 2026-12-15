@@ -30,7 +30,7 @@ import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { migrationFiles } from './stubs/plugin-sql-sqlite.mjs';
-import { assembleReportData, createBaseline, recordedCveDataOf, useEngineStore } from '../.test-build/db.mjs';
+import { assembleReportData, createBaseline, recordedCveDataOf, useEngineStore, createMission, getCoverage, getDb } from '../.test-build/db.mjs';
 
 beforeEach(() => migrationFiles.reset?.());
 
@@ -304,6 +304,63 @@ test('an archive with no mission id gets a coverage section that says so', async
   assert.equal(data.coverageSections.length, 1);
   assert.equal(data.coverageSections[0].missionId, null);
   assert.equal(data.coverageSections[0].row, null);
+});
+
+test("an imported archive is never given this computer's coverage for its mission id", async () => {
+  /*
+    The id in an imported file names a mission on the computer that recorded it.
+    Looked up here it found this computer's mission of the same id, computed its
+    coverage, wrote it to `mission_coverage` and printed it as the imported
+    survey's. A file can name any id it likes.
+  */
+  const local = await createMission('LOCAL DRIVE', false);
+  const db = await getDb();
+  await db.execute("INSERT INTO gps_logs (mission_id, latitude, longitude, timestamp) VALUES ($1, 13.70, 100.50, '2026-05-06 01:00:00')", [local]);
+  await db.execute("INSERT INTO gps_logs (mission_id, latitude, longitude, timestamp) VALUES ($1, 13.71, 100.51, '2026-05-06 01:01:00')", [local]);
+  const imported = wifi([openAp('AA:BB:CC:DD:EE:01')], {
+    origin: 'IMPORTED',
+    rawData: { accessPoints: [openAp('AA:BB:CC:DD:EE:01')], missionId: local },
+  });
+  const data = await assembleReportData([imported], NO_BASELINE);
+  const [section] = data.coverageSections;
+  assert.equal(section.row, null, 'the local mission\'s coverage was reported as the imported survey\'s');
+  assert.match(section.error, /imported/);
+  assert.equal(await getCoverage(local), null, 'coverage was computed and stored for a mission the file named');
+
+  // Its own frozen copy is still what it carries, and is used.
+  const frozen = { mission_id: local, distance_metres: 12 };
+  const carried = await assembleReportData([{ ...imported, rawData: { ...imported.rawData, coverage: frozen } }], NO_BASELINE);
+  assert.deepEqual(carried.coverageSections[0].row, frozen);
+
+  // A local archive of the same mission is still looked up, as before.
+  const own = await assembleReportData([wifi([openAp('AA:BB:CC:DD:EE:01')], {
+    rawData: { accessPoints: [openAp('AA:BB:CC:DD:EE:01')], missionId: local },
+  })], NO_BASELINE);
+  assert.ok(own.coverageSections[0].row, 'a local archive lost its coverage');
+});
+
+test("an imported archive's CVE data date does not stand for this rig's sweeps", async () => {
+  /*
+    The appendix prints one CVE data date for the whole document. An imported
+    file's `cveData` is its own unverifiable claim, and the oldest date wins, so
+    an imported date older than the local one became the document's.
+  */
+  const lan = (id, cveData, over = {}) => ({ id, type: 'INTRUSION', targetName: '10.0.0.0/24', timestamp: Date.now(),
+    rawData: { hosts: [], ...(cveData ? { cveData } : {}) }, ...over });
+  const mixed = recordedCveDataOf([
+    lan('LOCAL', { generated_at: '2026-11-20T00:00:00Z' }),
+    lan('FILE', { generated_at: '2020-01-01T00:00:00Z' }, { origin: 'IMPORTED' }),
+  ]);
+  assert.equal(mixed.generated_at, '2026-11-20T00:00:00Z');
+  assert.match(mixed.coverage_note, /1 imported archive\(s\) state a CVE data set of their own; it is not counted here/);
+
+  // Every archive imported: theirs is the only account there is, stated as their claim.
+  const allImported = recordedCveDataOf([lan('FILE', { generated_at: '2020-01-01T00:00:00Z' }, { origin: 'IMPORTED' })]);
+  assert.equal(allImported.generated_at, '2020-01-01T00:00:00Z');
+  assert.match(allImported.coverage_note, /As stated by the imported archive/);
+
+  // Local archives alone read exactly as before.
+  assert.equal(recordedCveDataOf([lan('LOCAL', { generated_at: '2026-11-20T00:00:00Z' })]).coverage_note, 'Recorded when the sweep was saved.');
 });
 
 // ── Shape ───────────────────────────────────────────────────────────────────
