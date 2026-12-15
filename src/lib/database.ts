@@ -2,6 +2,9 @@
 import Database from '@tauri-apps/plugin-sql';
 import { invoke } from '@tauri-apps/api/core';
 import { DB_NAME } from './constants';
+import { useMissionStore } from '../stores/missionStore';
+import { useIntrusionStore } from '../stores/intrusionStore';
+import { usePassiveSigintStore } from '../stores/passiveSigintStore';
 
 /*
   The open is shared as a promise, not as the handle.
@@ -124,31 +127,105 @@ export async function closeInterruptedMissions(database?: Database): Promise<num
   return result.rowsAffected;
 }
 
+/*
+  The `maintenance_flags` keys that ask the next start for a reclaim.
+
+  `reclaim_after_020` is the one migration 020 writes, and it is still honoured
+  for a database that has not opened since. `reclaim_pending` is the general
+  one: `reclaimSoon` sets it when a delete happens while something is recording.
+*/
+const RECLAIM_KEYS = "('reclaim_after_020', 'reclaim_pending')";
+
 /**
- * The one-time reclaim migration 020 asks for.
+ * A reclaim an earlier session asked for, run as the database opens.
  *
- * 020 drops the tables that held recovered credentials, cracked passphrases and
- * client MAC history. A DROP leaves their bytes in free pages, and a VACUUM
- * cannot run inside the migration's transaction, so 020 leaves a flag and the
- * first open after it does the rewrite. Failure leaves the flag pending so the
- * next start tries again; it never stops the app opening.
+ * Migration 020 drops the tables that held recovered credentials, cracked
+ * passphrases and client MAC history. A DROP leaves their bytes in free pages,
+ * and a VACUUM cannot run inside the migration's transaction, so 020 leaves a
+ * flag and the first open after it does the rewrite. A delete made during a
+ * survey or a sweep leaves the same kind of flag (see `reclaimSoon`). Failure
+ * leaves the flag pending so the next start tries again; it never stops the app
+ * opening.
  */
-async function runPendingReclaim(database: Database): Promise<void> {
+export async function runPendingReclaim(database: Database): Promise<void> {
   try {
-    const rows = await database.select<{ value: string }[]>(
-      "SELECT value FROM maintenance_flags WHERE key = 'reclaim_after_020'"
+    const rows = await database.select<{ key: string; value: string }[]>(
+      `SELECT key, value FROM maintenance_flags WHERE key IN ${RECLAIM_KEYS}`
     );
-    if (rows[0]?.value !== 'pending') return;
+    if (!rows.some(r => r.value === 'pending')) return;
     const outcome = await vacuumAndCheckpoint(database);
     if (outcome.checkpointed) {
       await database.execute(
-        "UPDATE maintenance_flags SET value = 'done' WHERE key = 'reclaim_after_020'"
+        `UPDATE maintenance_flags SET value = 'done' WHERE key IN ${RECLAIM_KEYS}`
       );
     }
   } catch (err) {
     // No flags table means an older schema; anything else is retried next start.
-    console.warn('[DB] post-migration reclaim did not complete:', err);
+    console.warn('[DB] pending reclaim did not complete:', err);
   }
+}
+
+/**
+ * Whether a survey, a LAN sweep or a passive capture is running.
+ *
+ * These are the moments the app writes on its own: a survey stores every
+ * sighting and GPS fix as it arrives, without waiting for the result, so a
+ * write that fails is simply gone.
+ */
+export function recordingInProgress(): boolean {
+  return useMissionStore.getState().activeMission != null
+    || useIntrusionStore.getState().isActive
+    || usePassiveSigintStore.getState().isActive;
+}
+
+/**
+ * Reclaim the space a delete freed: now if nothing is recording, otherwise at
+ * the next start.
+ *
+ * A reclaim is a VACUUM, which rewrites the whole file, followed by a full WAL
+ * checkpoint. On a 255 MB test database that held the file for 7.7 seconds and
+ * grew the WAL to about the size of the database. Done in the middle of a
+ * drive -- the archive lets any mission but the running one be deleted -- the
+ * survey's own writes waited behind it and could fail with "database is
+ * locked", and those writes are not retried. So while something is recording,
+ * the reclaim is left as a `maintenance_flags` row and `runPendingReclaim` does
+ * it as the database next opens, when nothing can be recording yet.
+ *
+ * Only the reclaim waits. The rows are deleted at once and no query returns
+ * them; what waits is overwriting their bytes, which stay in free pages of the
+ * file until the rewrite, exactly as after any DELETE (see `reclaimFreePages`).
+ *
+ * A reclaim that fails or cannot finish its checkpoint is also left for the
+ * next start rather than thrown: the delete it follows has already happened,
+ * and reporting it as failed would be wrong.
+ */
+export async function reclaimSoon(): Promise<'reclaimed' | 'deferred'> {
+  const database = await getDb();
+  if (!recordingInProgress()) {
+    try {
+      const outcome = await vacuumAndCheckpoint(database);
+      if (outcome.checkpointed) {
+        // This rewrite also covers any reclaim an earlier delete left for the
+        // next start, so that one need not rewrite the file again.
+        await database.execute(
+          `UPDATE maintenance_flags SET value = 'done' WHERE key IN ${RECLAIM_KEYS} AND value = 'pending'`
+        );
+        return 'reclaimed';
+      }
+      console.warn(`[DB] reclaim incomplete (${outcome.detail}); it will be finished at the next start`);
+    } catch (err) {
+      console.warn('[DB] reclaim failed; it will be retried at the next start:', err);
+    }
+  }
+  try {
+    await database.execute(
+      `INSERT INTO maintenance_flags (key, value) VALUES ('reclaim_pending', 'pending')
+       ON CONFLICT(key) DO UPDATE SET value = 'pending'`
+    );
+  } catch (err) {
+    console.warn('[DB] could not leave a reclaim for the next start:', err);
+  }
+  return 'deferred';
 }
 
 /**
