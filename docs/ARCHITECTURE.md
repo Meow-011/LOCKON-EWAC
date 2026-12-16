@@ -1,7 +1,7 @@
 # Architecture and project layout
 
 > **[← Back to the README](../README.md)** ·
-> [Install](INSTALL.md) · [Architecture](ARCHITECTURE.md) · [Testing](TESTING.md) · [Troubleshooting](TROUBLESHOOTING.md) ·
+> [Features](FEATURES.md) · [Install](INSTALL.md) · [Architecture](ARCHITECTURE.md) · [Testing](TESTING.md) · [Troubleshooting](TROUBLESHOOTING.md) ·
 > [Engineering log](ENGINEERING_LOG.md) · [Playbook](PLAYBOOK.md) · [AP location methods](AP_LOCATION_METHODS.md) · [GPS & survey](GPS_AND_SURVEY.md)
 
 
@@ -34,7 +34,7 @@ LOCKON utilizes a **"Decoupled Triple-Stack Architecture"**:
 │  ├─ scanner/smb_enum.py → NTLMSSP & EternalBlue checks │
 │  ├─ scanner/ssl_check.py→ TLS Certificate Deep Scan    │
 │  ├─ scanner/traceroute.py→ Visual Hop-by-Hop Trace     │
-│  ├─ scanner/vlan_detect.py→ 802.1Q VLAN Discovery      │
+│  ├─ scanner/vlan_detect.py→ Segmentation (VLAN inferred)│
 │  ├─ scanner/cve_db.py   → Offline Threat Intelligence  │
 │  ├─ scanner/passive.py  → Passive LAN discovery        │
 │  ├─ scanner/web_exposure.py → Exposed .env, .git, dumps│
@@ -52,7 +52,7 @@ LOCKON utilizes a **"Decoupled Triple-Stack Architecture"**:
 
 > 📖 **[View the Operational Playbook (PLAYBOOK.md)](PLAYBOOK.md)** for detailed technical workflows on how SCAN, LAN AUDIT, the web exposure check and ANTENNA BENCHMARK execute under the hood.
 
-> 📡 **[View the AP Location Methods Encyclopedia (AP_LOCATION_METHODS.md)](AP_LOCATION_METHODS.md)** for a deep dive into the mathematical models behind our Wardriving GPS tracking (Centroid, FSPL, Bayesian, and Machine Learning GPR).
+> 📡 **[View the AP Location Methods Encyclopedia (AP_LOCATION_METHODS.md)](AP_LOCATION_METHODS.md)** for a deep dive into the mathematical models behind our Wardriving GPS tracking (Likelihood Grid, Track Position and Multilateration; GPR was removed in v2.0.6).
 
 ```
 LOCKON-EWAC/
@@ -64,7 +64,7 @@ LOCKON-EWAC/
 │   │   ├── layout/               # AppShell, Sidebar, TopBar
 │   │   ├── dashboard/            # MapView, ScanFeed, KpiGrid, Drawers
 │   │   ├── intrusion/            # LAN audit page: HostList, drawer/, PassiveSigintView, TlsCertificatePanel
-│   │   ├── reports/              # Archive list and table, ReportMap, ExportMenu, PdfPreviewModal
+│   │   ├── reports/              # Archive list and table, ReportMap, ReplayPanel (replay + SAVE VIDEO), ExportMenu, PdfPreviewModal
 │   │   ├── settings/             # The Settings cards, one file each, and SettingsDiagrams (how a setting works, drawn from its value)
 │   │   └── common/               # ConfirmModal, Dialog, ErrorBoundary, MarkKey, CriteriaPanel, CriteriaDiagrams, MapChip, UncertaintyRingControl (shared UI components)
 │   ├── hooks/                    # useKeyboardShortcuts
@@ -78,10 +78,10 @@ LOCKON-EWAC/
 │   │   ├── passiveSigintStore.ts # Passive LAN discovery session state
 │   │   ├── uiStore.ts            # UI preferences & visual settings (localStorage)
 │   │   └── sessionPersist.ts     # sessionStorage for persist, safe when storage fails
-│   ├── types/                    # TypeScript types (35 EngineCommands)
+│   ├── types/                    # TypeScript types (33 EngineCommands)
 │   └── lib/                      # IPC, engine routing, persistence, rules, report building
 │       ├── ipc.ts                # Engine IPC over the Rust host, with auto-reconnect
-│       ├── engineRouter.ts       # 55 engine events -> stores (no React, no DOM); connection events + poll
+│       ├── engineRouter.ts       # 56 engine events -> stores (no React, no DOM); connection events + poll
 │       ├── engineEvents/         #   the rest, one registrar per subject
 │       │   ├── context.ts        #   store aliases + the hooks routing cannot do itself
 │       │   ├── survey.ts         #   APs (WPS per row), GPS, survey stop/error/simulation
@@ -147,6 +147,8 @@ LOCKON-EWAC/
 │           ├── findingGroups.ts  # Findings grouped by issue: TOP ACTIONS and FINDINGS read one grouping
 │           ├── positionCodes.ts  # A position's caveats as one-letter codes, for the PDF and the CSV
 │           ├── surveyTracks.ts   # One GPS track per archive, broken at dropouts
+│           ├── replay.ts         # A survey's route and first-heard times, as replay frames
+│           ├── replayVideo.ts    # SAVE VIDEO: the replay recorded at Standard, High or Sharpest
 │           ├── sweepArchive.ts   # The records SAVE INTEL and EXPORT NODE REPORT write
 │           ├── sections/         # Each document section, one module each (limits.ts: the summary's limits)
 │           └── exports/          # CSV, KML, GeoJSON: archive in, document text out
@@ -162,7 +164,7 @@ LOCKON-EWAC/
 │   │   ├── lan_http.py           # HTTP to a device, never through the system proxy
 │   │   ├── ssl_check.py          # TLS Certificate Deep Scan
 │   │   ├── traceroute.py         # Visual Hop-by-Hop Traceroute
-│   │   ├── vlan_detect.py        # 802.1Q VLAN Discovery
+│   │   ├── vlan_detect.py        # Segmentation check; the VLAN id is inferred, no 802.1Q frames are sent
 │   │   ├── smb_enum.py           # NTLMSSP & EternalBlue checks
 │   │   ├── cve_db.py             # Offline CVE Intelligence Matrix
 │   │   ├── passive.py            # Passive LAN discovery (ARP, DHCP, mDNS)
@@ -173,6 +175,7 @@ LOCKON-EWAC/
 │   │   ├── net_context.py        # The one honest way to attach an IP to an AP
 │   │   ├── evil_twin.py          # Rogue-AP scoring (the only source of a verdict)
 │   │   ├── ap_track.py           # Shared sighting tracker (live scan and simulator)
+│   │   ├── adapter_cal.py        # A second adapter's signal put on the first one's scale, per band
 │   │   ├── scan_health.py        # A radio that stopped scanning, told apart from an empty street
 │   │   ├── wifi_bands.py         # Which bands the adapter can tune; 802.11ax is never read as 6 GHz
 │   │   └── simulator.py          # The rehearsal scenario, always flagged simulated
@@ -209,12 +212,12 @@ LOCKON-EWAC/
 │   │   ├── db.rs                 # db_transaction: a batch of statements in one transaction
 │   │   ├── sql_guard.rs          # SQLite authorizer: the page's SQL cannot ATTACH or VACUUM INTO a file
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
-│   ├── migrations/               # SQLite database schemas (27), pinned to LF by .gitattributes
+│   ├── migrations/               # SQLite database schemas (33), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
 ├── tests/                        # 31 frontend suites (1038 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 39 files, 607 tests: vitest + jsdom against real components
+│   └── components/               # 39 files, 610 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses
@@ -259,7 +262,9 @@ LOCKON-EWAC/
 
 Every stage here exists because the stage was missing once and something wrong
 was drawn on the map. Nothing is stamped on an access point or added to the
-track until it has passed all four.
+track until it has passed all four, and nothing is recorded at all until the
+first fixes agree (GPS SETTLING, `src/lib/gpsSettling.ts`; see
+[GPS and survey technique](GPS_AND_SURVEY.md)).
 
 ```
   NMEA Sentence (GPGGA / GPRMC)

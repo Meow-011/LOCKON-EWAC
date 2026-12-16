@@ -51,11 +51,16 @@ let behaviour: 'ok' | 'error' | 'empty' | 'throw-on-start';
 let supported: (t: string) => boolean;
 let tracksStopped: number;
 let downloads: string[];
+/** What the bar told the operator, through the app's toast. */
+let toasts: { message: string; type: string }[];
+/** Every line of text drawn into the video's frames. */
+let drawnText: string[];
 const saved: Record<string, any> = {};
 
 function installMedia() {
   recorded = { started: 0, stopped: 0, mimeType: null, bitsPerSecond: null, frame: null };
   downloads = [];
+  drawnText = [];
   behaviour = 'ok';
   supported = t => t === 'video/webm;codecs=vp9';
   tracksStopped = 0;
@@ -90,7 +95,9 @@ function installMedia() {
     }
   }
   const ctx = new Proxy({}, {
-    get: (_t, prop) => prop === 'measureText' ? () => ({ width: 10 }) : () => {},
+    get: (_t, prop) => prop === 'measureText' ? () => ({ width: 10 })
+      : prop === 'fillText' ? (text: string) => { drawnText.push(text); }
+        : () => {},
     set: () => true,
   });
   saved.MediaRecorder = (globalThis as any).MediaRecorder;
@@ -109,14 +116,21 @@ function installMedia() {
   HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) { downloads.push(this.download); };
 }
 
+const onToast = (e: Event) => { toasts.push((e as CustomEvent).detail); };
+/** The last toast, which is what the operator is looking at. */
+const lastToast = () => toasts.at(-1)?.message ?? '';
+
 beforeEach(() => {
   resetMapStub();
   Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
   installMedia();
   useUIStore.setState({ videoQuality: 'high' });
+  toasts = [];
+  window.addEventListener('lockon:toast', onToast);
 });
 
 afterEach(() => {
+  window.removeEventListener('lockon:toast', onToast);
   (globalThis as any).MediaRecorder = saved.MediaRecorder;
   (HTMLCanvasElement.prototype as any).captureStream = saved.captureStream;
   HTMLCanvasElement.prototype.getContext = saved.getContext;
@@ -146,16 +160,46 @@ describe('saving the replay as a video', () => {
     expect(recorded).toMatchObject({ started: 1, stopped: 1, mimeType: 'video/webm;codecs=vp9' });
     // The whole route was played: both access points heard by the end.
     expect(screen.getByTestId('replay-heard').textContent).toMatch(/^2 \/ 2/);
-    expect(screen.getByTestId('replay-video-note').textContent).toMatch(/Saved Drive_12_10_WIFI-V_replay\.webm/);
+    // Told once as it starts, and once with the file: toasts, not lines under the bar.
+    expect(toasts[0]).toEqual({ type: 'info', message: 'Recording at 60×: keep this window open and in front until it finishes.' });
+    expect(toasts.at(-1)?.type).toBe('success');
+    expect(lastToast()).toMatch(/Saved Drive_12_10_WIFI-V_replay\.webm/);
     expect(screen.queryByTestId('replay-recording')).toBeNull();
+    // Nothing of it is left as text in the bar.
+    expect(screen.getByTestId('replay-panel').textContent).not.toMatch(/Saved|Recording at|Video:/);
+    expect(drawnText).toContain('2 / 2 APs heard  ·  60×');
   }, 10000);
+
+  test('under MAP FILTER the bar and the video count only what the map shows, and say which', async () => {
+    await openReplay();
+    // AP2 is the open one: OPEN keeps it alone.
+    fireEvent.click(screen.getByRole('button', { name: 'OPEN' }));
+    expect(screen.getByTestId('replay-heard').textContent).toBe('0 / 1OPEN APS HEARD');
+    fireEvent.click(screen.getByRole('button', { name: '60×' }));
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE VIDEO' }));
+    await waitFor(() => expect(downloads).toHaveLength(1), { timeout: 6000 });
+    expect(screen.getByTestId('replay-heard').textContent).toBe('1 / 1OPEN APS HEARD');
+    expect(drawnText).toContain('1 / 1 OPEN APs heard  ·  60×');
+    expect(drawnText.some(t => /\/ 2 /.test(t))).toBe(false);
+    // Back to ALL: every access point again.
+    // The rings have an ALL too; MAP FILTER's is the last one.
+    fireEvent.click(screen.getAllByRole('button', { name: 'ALL' }).at(-1)!);
+    expect(screen.getByTestId('replay-heard').textContent).toBe('2 / 2APS HEARD');
+  }, 10000);
+
+  test('a failed recording is an error toast', async () => {
+    behaviour = 'throw-on-start';
+    await openReplay();
+    fireEvent.click(await screen.findByRole('button', { name: 'SAVE VIDEO' }));
+    await waitFor(() => expect(toasts.at(-1)?.type).toBe('error'));
+  });
 
   test('cancel stops the recording and saves nothing', async () => {
     await openReplay();
     fireEvent.click(screen.getByRole('button', { name: '1×' }));
     fireEvent.click(await screen.findByRole('button', { name: 'SAVE VIDEO' }));
     fireEvent.click(screen.getByTestId('replay-recording'));
-    await waitFor(() => expect(screen.getByTestId('replay-video-note').textContent).toMatch(/cancelled; nothing was saved/));
+    await waitFor(() => expect(lastToast()).toMatch(/cancelled; nothing was saved/));
     expect(downloads).toEqual([]);
     expect(recorded.stopped).toBe(1);
   });
@@ -174,7 +218,7 @@ describe('the video quality', () => {
   };
   const chooseQuality = (label: string) => {
     const select = screen.getByRole('combobox', { name: 'Video quality' }) as HTMLSelectElement;
-    const option = Array.from(select.options).find(o => o.text === label)!;
+    const option = Array.from(select.options).find(o => o.text.startsWith(`${label} · `))!;
     fireEvent.change(select, { target: { value: option.value } });
   };
 
@@ -183,13 +227,19 @@ describe('the video quality', () => {
     fullHdMap();
     fireEvent.click(screen.getByRole('button', { name: '60×' }));
     expect((screen.getByRole('combobox', { name: 'Video quality' }) as HTMLSelectElement).value).toBe('high');
-    expect(screen.getByTestId('replay-video-quality').textContent)
-      .toBe('Video: High, 1920×1080 (the map as on screen), up to about 60 MB a minute.');
+    // What each costs is in the choice itself, and what this window records in its tooltip.
+    const select = screen.getByTestId('replay-video-quality') as HTMLSelectElement;
+    expect(Array.from(select.options).map(o => o.text)).toEqual([
+      'Standard · up to 720p · ~30 MB/min',
+      'High · as on screen · ~60 MB/min',
+      'Sharpest · up to 4K · ~150 MB/min',
+    ]);
+    expect(select.title).toMatch(/This window records 1920×1080\.$/);
     fireEvent.click(screen.getByRole('button', { name: 'SAVE VIDEO' }));
     await waitFor(() => expect(downloads).toHaveLength(1), { timeout: 6000 });
     expect(recorded).toMatchObject({ frame: [1920, 1080], bitsPerSecond: 8_000_000 });
     expect((instances[0] as any).pixelRatios).toEqual([]);
-    expect(screen.getByTestId('replay-video-note').textContent).toMatch(/\(1920×1080, /);
+    expect(lastToast()).toMatch(/\(1920×1080, /);
   }, 10000);
 
   test('Standard scales the frame down to 720p at half the bitrate', async () => {
@@ -198,7 +248,7 @@ describe('the video quality', () => {
     fullHdMap();
     chooseQuality('Standard');
     fireEvent.click(screen.getByRole('button', { name: '60×' }));
-    expect(screen.getByTestId('replay-video-quality').textContent).toMatch(/^Video: Standard, 1280×720 .*30 MB a minute\.$/);
+    expect(screen.getByTestId('replay-video-quality').title).toMatch(/This window records 1280×720\.$/);
     fireEvent.click(screen.getByRole('button', { name: 'SAVE VIDEO' }));
     await waitFor(() => expect(downloads).toHaveLength(1), { timeout: 6000 });
     expect(recorded).toMatchObject({ frame: [1280, 720], bitsPerSecond: 4_000_000, mimeType: 'video/mp4;codecs=avc1.42E01F' });
@@ -212,7 +262,7 @@ describe('the video quality', () => {
     fullHdMap();
     chooseQuality('Sharpest');
     fireEvent.click(screen.getByRole('button', { name: '60×' }));
-    expect(screen.getByTestId('replay-video-quality').textContent).toMatch(/^Video: Sharpest, 3840×2160 .*150 MB a minute\.$/);
+    expect(screen.getByTestId('replay-video-quality').title).toMatch(/This window records 3840×2160\.$/);
     fireEvent.click(screen.getByRole('button', { name: 'SAVE VIDEO' }));
     await waitFor(() => expect(downloads).toHaveLength(1), { timeout: 6000 });
     // 3840x2160 is over level 5.0, so the codec names 5.1.
@@ -221,7 +271,7 @@ describe('the video quality', () => {
     // Back to no override, so the map follows the screen again, not pinned at 1.
     expect(map.pixelRatios).toEqual([2, null]);
     expect(map.getCanvas().width).toBe(1920);
-    expect(screen.getByTestId('replay-video-note').textContent).toMatch(/\(3840×2160, /);
+    expect(lastToast()).toMatch(/\(3840×2160, /);
   }, 10000);
 
   test('the pixel ratio is put back when the recording fails too', async () => {
@@ -229,7 +279,7 @@ describe('the video quality', () => {
     await openReplay();
     chooseQuality('Sharpest');
     fireEvent.click(screen.getByRole('button', { name: 'SAVE VIDEO' }));
-    await waitFor(() => expect(screen.getByTestId('replay-video-note').textContent).toMatch(/recording failed/));
+    await waitFor(() => expect(lastToast()).toMatch(/recording failed/));
     expect((instances[0] as any).pixelRatios).toEqual([2, null]);
     expect(downloads).toEqual([]);
   });
@@ -240,7 +290,6 @@ describe('the video quality', () => {
     expect(useUIStore.getState().videoQuality).toBe('sharpest');
     act(() => { useUIStore.setState({ videoQuality: 'ultra' as any }); });
     expect((screen.getByRole('combobox', { name: 'Video quality' }) as HTMLSelectElement).value).toBe('high');
-    expect(screen.getByTestId('replay-video-quality').textContent).toMatch(/^Video: High/);
   });
 
   test('every frame stays within H.264 level 5.1 and MapLibre\'s canvas limit, and is never scaled up', () => {
@@ -275,7 +324,7 @@ describe('a recording that fails', () => {
     await openReplay();
     fireEvent.click(screen.getByRole('button', { name: '1×' }));
     fireEvent.click(await screen.findByRole('button', { name: 'SAVE VIDEO' }));
-    await waitFor(() => expect(screen.getByTestId('replay-video-note').textContent)
+    await waitFor(() => expect(lastToast())
       .toMatch(/The MP4 recording failed \(EncodingError\); nothing was saved\. Press SAVE VIDEO again to record it as WEBM\./));
     expect(downloads).toEqual([]);
     expect(recorded.mimeType).toMatch(/^video\/mp4;codecs=avc1\./);
@@ -292,7 +341,7 @@ describe('a recording that fails', () => {
     await openReplay();
     fireEvent.click(screen.getByRole('button', { name: '60×' }));
     fireEvent.click(await screen.findByRole('button', { name: 'SAVE VIDEO' }));
-    await waitFor(() => expect(screen.getByTestId('replay-video-note').textContent)
+    await waitFor(() => expect(lastToast())
       .toMatch(/recording failed \(the recording came out empty\); nothing was saved/), { timeout: 6000 });
     expect(downloads).toEqual([]);
   }, 10000);
@@ -303,7 +352,7 @@ describe('a recording that fails', () => {
     const renders = () => ((instances[0] as any).handlers.get('render') ?? []).length;
     const before = renders();
     fireEvent.click(await screen.findByRole('button', { name: 'SAVE VIDEO' }));
-    await waitFor(() => expect(screen.getByTestId('replay-video-note').textContent).toMatch(/recording failed \(NotSupportedError\)/));
+    await waitFor(() => expect(lastToast()).toMatch(/recording failed \(NotSupportedError\)/));
     expect(renders()).toBe(before);
     expect(tracksStopped).toBe(1);
     expect(downloads).toEqual([]);
@@ -374,5 +423,8 @@ describe('the video format and caption', () => {
     expect(captionLines({ title: 'Drive', clock: '10:00:05', elapsed: '0:05 / 0:40', heard: '1 / 2', speed: 10 }))
       .toEqual(['Drive', '10:00:05  ·  0:05 / 0:40', '1 / 2 APs heard  ·  10×']);
     expect(captionLines({ title: 'Drive', clock: null, elapsed: '0:05 / 0:40', heard: '2 / 2', speed: 60 })[1]).toBe('0:05 / 0:40');
+    // Under a filter the count is of what the map shows, and the caption names the filter.
+    expect(captionLines({ title: 'Drive', clock: null, elapsed: '0:05', heard: '3 / 12', speed: 60, filter: 'RISK' })[2])
+      .toBe('3 / 12 RISK APs heard  ·  60×');
   });
 });

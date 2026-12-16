@@ -1,13 +1,11 @@
 # Installing and building LOCKON EWAC
 
 > **[← Back to the README](../README.md)** ·
-> [Install](INSTALL.md) · [Architecture](ARCHITECTURE.md) · [Testing](TESTING.md) · [Troubleshooting](TROUBLESHOOTING.md) ·
+> [Features](FEATURES.md) · [Install](INSTALL.md) · [Architecture](ARCHITECTURE.md) · [Testing](TESTING.md) · [Troubleshooting](TROUBLESHOOTING.md) ·
 > [Engineering log](ENGINEERING_LOG.md) · [Playbook](PLAYBOOK.md) · [AP location methods](AP_LOCATION_METHODS.md) · [GPS & survey](GPS_AND_SURVEY.md)
 
 Everything needed to get from a clone to a running build, and the hardware
 that decides what the tool can actually do on your machine.
-
-<img src="../img/for-install/Installing%20and%20building%20LOCKON%20EWAC.jpg" alt="Installing and building LOCKON EWAC" width="100%">
 
 ## Installing a released build
 
@@ -50,13 +48,13 @@ Get-FileHash .\lockon-ewac-setup.exe -Algorithm SHA256
 
 | Release | Size | SHA-256 |
 |---|---|---|
-| v2.0.8 | 49,033,622 bytes (46.8 MiB) | `b16ff82ec8412cb8a6bae207efbca918470cc93845987ab3a2b1222f35274a04` |
-| v2.0.9 | 49,035,795 bytes (46.8 MiB) | `0456e39fc46408152e4ee2c9c8cfa492fb1102accc659447637c0f555a0516d0` |
-| v2.0.10 | 49,044,003 bytes (46.8 MiB) | `efbbb3005c39e8fa1ffe244b5591db976a4a9d720866c6bbe05dd1c413d3be1b` |
-| v2.0.11 | 49,068,926 bytes (46.8 MiB) | `9934a2bb02c7c6ace3ceb2a1764230cc2a8ff137d795c3b014ae70f3334aee0f` |
-| v2.0.13 | 49,100,878 bytes (46.8 MiB) | `0f2801b5ea2ba26b5717966fe6175b0ca4dbbc8f4bb9ce35e0a745d552615015` |
-| v2.0.14 | 49,104,759 bytes (46.8 MiB) | `b4048456f96a723415309b8e1ffe6bd832bf5a53a51cef4eed9eebf2996fecaf` |
 | v2.0.15 | 49,170,203 bytes (46.9 MiB) | `2bcd3ac3b6c49b461e9edf1254f627d389313a90f8cc1ab16dad9d181fd3a741` |
+| v2.0.14 | 49,104,759 bytes (46.8 MiB) | `b4048456f96a723415309b8e1ffe6bd832bf5a53a51cef4eed9eebf2996fecaf` |
+| v2.0.13 | 49,100,878 bytes (46.8 MiB) | `0f2801b5ea2ba26b5717966fe6175b0ca4dbbc8f4bb9ce35e0a745d552615015` |
+| v2.0.11 | 49,068,926 bytes (46.8 MiB) | `9934a2bb02c7c6ace3ceb2a1764230cc2a8ff137d795c3b014ae70f3334aee0f` |
+| v2.0.10 | 49,044,003 bytes (46.8 MiB) | `efbbb3005c39e8fa1ffe244b5591db976a4a9d720866c6bbe05dd1c413d3be1b` |
+| v2.0.9 | 49,035,795 bytes (46.8 MiB) | `0456e39fc46408152e4ee2c9c8cfa492fb1102accc659447637c0f555a0516d0` |
+| v2.0.8 | 49,033,622 bytes (46.8 MiB) | `b16ff82ec8412cb8a6bae207efbca918470cc93845987ab3a2b1222f35274a04` |
 | v2.0.7 | 48,972,388 bytes (46.7 MiB) | `c488d2a7fcb56b4d603e6e809754e8ecad2a8f5efcf5ffc72e77eb8eadf11ac2` |
 | v2.0.4 | 82,145,702 bytes (78.3 MiB) | `9b104227f393b3ead8e4f379fbcc593cc0f350d5c6cb1bf07d46a24319fb1966` |
 | v2.0.3 | 82,140,945 bytes (78.3 MiB) | `2db050c8c647b74663478eb50816e7727ed52f16153f7e07414a81107bc4317a` |
@@ -310,6 +308,13 @@ The built-in adapter (e.g. Intel AX200) does the Wi-Fi survey and the LAN audit.
 An external adapter adds **range and sensitivity**: a better antenna hears more
 access points from the road. Nothing in LOCKON needs monitor mode; WPS is read
 from the beacon elements Windows returns with every survey scan.
+
+**Two adapters scan more than one.** Plug a USB adapter in beside the built-in
+one, before or during a survey, and the survey scans with both, with nothing to
+set up. Windows lets one adapter scan only about every three seconds, so a
+second one adds its own readings: on the bench, 37 readings a minute with one
+adapter and 199 with two. The adapter chosen in Settings stays the reference,
+and the other's signal readings are put on its scale, band by band.
 
 **Recommended Chipsets:**
 

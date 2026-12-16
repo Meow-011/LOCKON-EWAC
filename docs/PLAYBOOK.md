@@ -1,7 +1,7 @@
 # LOCKON EWAC - Operational Playbook
 
 > **[← Back to the README](../README.md)** ·
-> [Install](INSTALL.md) · [Architecture](ARCHITECTURE.md) · [Testing](TESTING.md) · [Troubleshooting](TROUBLESHOOTING.md) ·
+> [Features](FEATURES.md) · [Install](INSTALL.md) · [Architecture](ARCHITECTURE.md) · [Testing](TESTING.md) · [Troubleshooting](TROUBLESHOOTING.md) ·
 > [Engineering log](ENGINEERING_LOG.md) · [Playbook](PLAYBOOK.md) · [AP location methods](AP_LOCATION_METHODS.md) · [GPS & survey](GPS_AND_SURVEY.md)
 
 
@@ -18,12 +18,12 @@ This playbook documents the internal architecture, data flow, and logic sequence
    - `createMission` (`src/lib/wardrivingDB.ts`) writes the SQLite mission record; `startMission` in `missionStore.ts` then puts it in state.
    - IPC payload `{"cmd": "start_scan", "data": {"mission_id", "simulate", "com_port", "baud_rate", "interface_name", "scan_interval"}}` is sent via `engineIPC`.
 2. **Backend Execution (`engine/ipc/survey.py`)**:
-   - Python spawns two background daemon threads: `_wifi_loop` (in `survey.py`) and `_gps_loop` (in `engine/ipc/gps_track.py`).
+   - Python spawns two background daemon threads: `_wifi_loop` (in `survey.py`) and `_gps_loop` (in `engine/ipc/gps_track.py`). The Wi-Fi loop starts a third, `_extra_adapters_loop`, which looks for other Wi-Fi adapters every 10 s (`EXTRA_ADAPTER_POLL_S`) and scans with each on its own thread. A second adapter's readings are put on the selected adapter's scale per band by `RssiCalibrator` (`engine/scanner/adapter_cal.py`): the median difference of at least 8 readings of one access point both heard within 2 s. Until then they are held back; a band with no such pairs after 30 s is published as read.
    - `engine/scanner/wifi.py` triggers a scan on the Wi-Fi adapter via `pywifi`, and the loop reads the results as soon as the WLAN service says the scan is complete (`ScanNotifier` in `engine/scanner/wlan_api.py`), or after the scan interval when no such notice comes. The readings are built from the Windows WLAN API's rows when it answers for the scanned adapter, which takes about 0.03 s against `pywifi`'s 0.5–0.7 s; otherwise from `pywifi`, filled in from the WLAN API and then `netsh`. A reading the OS has not heard again since the last cycle is skipped rather than re-reported.
    - **Scan interval**: 3 s by default, the gap between scan requests. The engine accepts 0.5–300 s; the Settings slider (RF Tuning → SCAN INTERVAL) offers 1–10 s and recommends 2–3 s. A change while a scan is running is sent as `set_scan_interval` and takes effect without restarting.
    - `engine/gps/reader.py` continuously parses NMEA 0183 sentences from the Serial COM port (e.g., U-blox receiver), extracting lat, lon, altitude, HDOP, satellites, speed, and heading.
 3. **GPS Quality Pipeline (`reader.py`, then `engine/ipc/gps_track.py` → `_validate_gps`)**:
-   - Four stages, each of which exists because it was once missing and something wrong was drawn on the map:
+   - Four stages, each of which exists because it was once missing and something wrong was drawn on the map. Before any of them records anything, the survey waits for the first fixes to agree (GPS SETTLING, `src/lib/gpsSettling.ts`; see [GPS and survey technique](GPS_AND_SURVEY.md)):
      - **Stage 0: Fix validity** (`engine/gps/reader.py`) — GGA's `gps_qual` (0 = no fix) and RMC's `status` ('V' = void) are read. Nothing read them until v1.0.0, and both sentences still carry a latitude and a course when they are saying the position is unusable. A receiver that *loses* lock keeps emitting them and overwrote the last good fix each time, which is where a parked vehicle got both a moving track and a heading.
      - **Stage 1: HDOP Quality Filter** — Rejects readings with HDOP > 5.0 (poor satellite geometry). HDOP of 0 ("not reported") is accepted, which is why Stage 0 matters: a receiver with no fix often reports no HDOP either.
      - **Stage 2: Speed Outlier Detection** — Uses Haversine distance to calculate implied speed between consecutive valid readings. Rejects readings implying > 200 km/h (GPS multipath/jump). After 20 rejections in a row (`_GPS_REJECTS_BEFORE_REBASELINE`) the reference position is rebuilt from the current fix and a `gps_error` says so, so a stale reference (the rig was moved, or the simulator ran first) cannot reject every fix for the rest of the drive.
@@ -209,7 +209,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
    - The Python engine (`ewac-engine.exe`) is spawned by Rust as a sidecar process.
 2. **Standard I/O JSON Protocol**:
    - React sends commands via `engineIPC.send()`: e.g., `{"cmd": "start_scan", "data": {...}}`.
-   - Every command is typed via the `EngineCommand` union in `src/types/engine.ts` for compile-time safety. The union and the `handlers` dict in `engine/ipc/handler.py` currently hold the same **35** keys, and every one has a caller in the UI; `engine/tests/test_handler_routing.py` holds which method each reaches.
+   - Every command is typed via the `EngineCommand` union in `src/types/engine.ts` for compile-time safety. The union and the `handlers` dict in `engine/ipc/handler.py` currently hold the same **33** keys, and every one has a caller in the UI; `engine/tests/test_handler_routing.py` holds which method each reaches.
    - Rust forwards this to Python's `stdin`.
    - Python processes the command and emits data back via `stdout`: e.g., `{"event": "aps_batch", "data": {"aps": [...], "total": n}, "ts": ...}`.
    - **Auto-Reconnect**: If the sidecar crashes, the IPC layer automatically retries with exponential backoff, emitting `reconnecting`/`reconnected`/`reconnect_failed` events.
@@ -531,6 +531,11 @@ scanner.
 5. **In-App PDF Viewer (Modal Overlay)**:
    - When a PDF export completes, instead of forcing the user into restrictive OS-level PDF viewer flows (which are often blocked by Tauri's webview sandbox), the application keeps a `blob:` URL of the document.
    - The notification ("PDF WRITTEN … CLICK TO VIEW") is clickable for 8 seconds. Clicking it opens the **PDF REPORT PREVIEW** modal (`PdfPreviewModal.tsx`), which shows the PDF in an `iframe`. If saving to disk failed, the same notification offers the in-app view of the document that was built.
+6. **Replay and SAVE VIDEO (`src/components/reports/ReplayPanel.tsx`)**:
+   - **REPLAY** under ROUTE on a survey's map opens a one-row bar: play, 1× / 10× / 60×, a scrubber, the clock, and how many access points had been heard by then. Frames come from the mission's own times (`src/lib/report/replay.ts`: `gps_logs` for the route, the first `scan_logs` row of each access point), and each access point appears when it was first heard.
+   - The count follows **MAP FILTER**: under RISK or OPEN it counts only the access points the map shows, and says which (`RISK APS HEARD`).
+   - The caveats are marks with their text on hover: **NO FIX** beside the clock during a GPS dropout, ⚠ when the archive has no GPS times or some access points have no first-heard time, and ⓘ for what the positions are (the final estimates, not what was known at each moment).
+   - **SAVE VIDEO** plays the replay once at the chosen speed and records it in real time (`src/lib/report/replayVideo.ts`), MP4 where the WebView can write it and WebM otherwise, with the vehicle, the unplaced circles and a caption drawn over the map. The quality beside it says what each costs: Standard (up to 720p, about 30 MB a minute), High (as on screen, the default, about 60) or Sharpest (the map drawn at up to twice the screen's pixel ratio, up to 4K, about 150). Recording started, saved, cancelled or failed is a toast. Keep the window open and in front until it finishes: a minimised window stops the frames.
 
 ---
 
@@ -597,7 +602,7 @@ scanner.
 5. **Non-Blocking Toast System (`AppShell.tsx`)**:
    - Engine errors, disconnections, and reconnection events use color-coded toasts (red for errors, orange for warnings, purple otherwise). Engine toasts last 5 seconds by default, toasts raised elsewhere in the app 4 seconds (6 for errors), and "Engine reconnected" 3 seconds.
 6. **Type-Safe IPC (`src/types/engine.ts`)**:
-   - All 35 engine commands are mapped to the `EngineCommand` union type, ensuring compile-time safety for every IPC call.
+   - All 33 engine commands are mapped to the `EngineCommand` union type, ensuring compile-time safety for every IPC call.
 7. **Report DB Sync (`reportStore.ts` + `reportDB.ts`)**:
    - `clearAll()` action now executes `DELETE FROM intel_reports` before clearing UI state, preventing zombie reports on reload.
 

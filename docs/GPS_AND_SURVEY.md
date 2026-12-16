@@ -1,7 +1,7 @@
 # GPS and survey technique
 
 > **[← Back to the README](../README.md)** ·
-> [Install](INSTALL.md) · [Architecture](ARCHITECTURE.md) · [Testing](TESTING.md) · [Troubleshooting](TROUBLESHOOTING.md) ·
+> [Features](FEATURES.md) · [Install](INSTALL.md) · [Architecture](ARCHITECTURE.md) · [Testing](TESTING.md) · [Troubleshooting](TROUBLESHOOTING.md) ·
 > [Engineering log](ENGINEERING_LOG.md) · [Playbook](PLAYBOOK.md) · [AP location methods](AP_LOCATION_METHODS.md)
 
 This is the one part of the tool where **what you do decides whether the output
@@ -264,6 +264,10 @@ adapter this was measured on, so at the default a cycle takes about 3 s, roughly
 not say when a scan is done is read on the interval instead. Much faster and
 each radio gets a handful of sightings spread too thinly. Stopped, you get many
 sightings from one place, which is the case that cannot be solved at all.
+
+A second USB Wi-Fi adapter, plugged in, scans on its own schedule alongside the
+first, so each access point gets several times the readings at the same speed
+(37 a minute with one adapter, 199 with two, on the bench).
 
 A reading is placed where it was heard, not where the car was when the cycle
 ended. Windows' WLAN API stamps each reading with when it received the beacon,

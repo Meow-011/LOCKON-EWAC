@@ -1,7 +1,7 @@
 # Engineering log
 
 > **[← Back to the README](../README.md)** ·
-> [Install](INSTALL.md) · [Architecture](ARCHITECTURE.md) · [Testing](TESTING.md) · [Troubleshooting](TROUBLESHOOTING.md) ·
+> [Features](FEATURES.md) · [Install](INSTALL.md) · [Architecture](ARCHITECTURE.md) · [Testing](TESTING.md) · [Troubleshooting](TROUBLESHOOTING.md) ·
 > [Engineering log](ENGINEERING_LOG.md) · [Playbook](PLAYBOOK.md) · [AP location methods](AP_LOCATION_METHODS.md) · [GPS & survey](GPS_AND_SURVEY.md)
 
 What has been built, what was taken out, and what is known to be missing.
@@ -3608,6 +3608,53 @@ plugged in mid-survey joins within 10 s.
 
 Not yet tried on a drive: how much the second adapter adds at speed, and how
 steady the offsets stay as the access points change.
+
+### Unreleased: the replay bar in one row, and its count under MAP FILTER
+
+The replay bar grew up to five lines under its controls: the quality's frame
+size and MB a minute, "Recording at 60×: keep this window open", the saved
+file's name and size, the GPS dropout and missing-times notes, and "Positions
+are the final estimates". Each came and went with the state, so the bar rose
+and fell over the map, and most of it was not needed most of the time. It is
+one row now, the same height whatever is happening:
+
+- **The quality** says what it costs in the choice itself
+  (`Standard · up to 720p · ~30 MB/min`); the frame this window would record
+  is in its tooltip.
+- **Recording started, saved, cancelled or failed** is a toast (the app's
+  `lockon:toast`, which AppShell shows): info, success, or an error that stays
+  longer.
+- **The caveats** are marks beside the clock with their text on hover: NO FIX
+  (amber) while the replay is in a GPS dropout, ⚠ when the archive has no GPS
+  times or some access points have no first-heard time, and ⓘ beside the count
+  for what the positions are.
+
+The video already showed only what MAP FILTER kept: its frames are the map's
+canvas and the DOM markers on it, and both are drawn from the filtered set.
+But the count beside the bar and in the video's caption counted every access
+point in the archive, so a RISK replay of 140 networks said "981 / 1084 APs
+heard" and read as though the filter did nothing. Both now count within the
+filter and name it ("3 / 140 RISK APs heard"), from the same rule the dots and
+the unplaced circles use (`passesFilter` in `ReportMap.tsx`), read on each
+frame so a filter changed mid-recording is followed.
+
+### Unreleased: the README as an overview, and the docs brought up to date
+
+The README had grown to 450 lines of detail. It is now a page that says what
+the program is, what it does, how to start and where to read more; everything
+it carried moved, unchanged, to `docs/FEATURES.md`, which `check:docs` reads
+like the others. The v1 screenshots and the install illustration are gone, to
+be replaced with ones of v2; the Jegan banner stays, cut from 19 MB to 4 MB
+(880 px wide, 10 frames a second, 64 colours).
+
+A read of every doc against the code found these out of date, and fixed them:
+SECURITY still described the SNMP community strings and default logins that
+v2.0.7 removed; the engine commands were 33, not 35; the migrations 33, not 27;
+the engine events 56, not 55; ARCHITECTURE still named GPR and an 802.1Q VLAN
+discovery that sends no 802.1Q frames; the GPS pipeline left out the settling
+gate; and the second Wi-Fi adapter and the replay bar were described nowhere
+outside this log (now in PLAYBOOK, INSTALL, GPS_AND_SURVEY and
+TROUBLESHOOTING). INSTALL's digest table is newest first throughout.
 
 ### Known gaps, stated plainly
 

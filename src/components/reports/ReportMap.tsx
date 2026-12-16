@@ -14,7 +14,7 @@
  * last fifth of a page about exporting documents, and the two subjects had
  * nothing to say to each other.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as maplibregl from 'maplibre-gl';
 
 import { MAP_DEFAULT_CENTER, MAP_STYLES, isRemoteMapStyle } from '../../lib/constants';
@@ -49,7 +49,7 @@ import { drawTrack, GAP_THRESHOLD_SECONDS, type TimedTrack } from '../../lib/tra
 import { useEscapeToClose } from '../common/useEscapeToClose';
 import { trackArrows, trackEndElement, trackEnds, vehicleElement } from '../../lib/map/trackDecor';
 import type { ReplayFrame } from '../../lib/report/replay';
-import { ReplayPanel } from './ReplayPanel';
+import { ReplayPanel, type ReplayScope } from './ReplayPanel';
 import { formatDistance } from '../../lib/missionDebrief';
 import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap, type BasemapFallback } from '../../lib/map/basemapFallback';
 import { apPopupFacts, apPopupHtml, mirrorPopupHtml } from '../../lib/map/popups';
@@ -120,6 +120,30 @@ function shownMark(e: any): any | null {
   return features.find(f => f?.state?.[UNHEARD_STATE] !== true) ?? null;
 }
 
+type MapFilter = 'ALL' | 'HIGH_RISK' | 'OPEN';
+
+/** MAP FILTER: whether an access point is drawn. One rule for the dots, the unplaced groups and the replay's count. */
+function passesFilter(filter: MapFilter, ap: any, highRisk: boolean): boolean {
+  return filter === 'HIGH_RISK' ? highRisk
+    : filter === 'OPEN' ? ap.encryption === 'OPEN'
+    : true;
+}
+
+/**
+ * The replay's scope under a filter other than ALL: the BSSIDs the map draws,
+ * so the bar's count and the video's caption count what is on the map.
+ */
+function replayScopeOf(report: IntelReport, filter: MapFilter): ReplayScope | null {
+  if (filter === 'ALL' || !isWirelessReport(report)) return null;
+  const simulated = !!report.simulated;
+  const bssids = new Set<string>();
+  for (const ap of apsOf(report)) {
+    if (typeof ap?.bssid !== 'string') continue;
+    if (passesFilter(filter, ap, isHighRiskSeverity(apMark(ap, simulated).severity))) bssids.add(ap.bssid.toUpperCase());
+  }
+  return { label: filter === 'HIGH_RISK' ? 'RISK' : 'OPEN', bssids };
+}
+
 export function ReportMap({ report, focusBssid, onClearFocus }: {
   report: IntelReport;
   focusBssid: string | null;
@@ -130,7 +154,8 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
   const panelRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
-  const [mapFilter, setMapFilter] = useState<'ALL' | 'HIGH_RISK' | 'OPEN'>('ALL');
+  const [mapFilter, setMapFilter] = useState<MapFilter>('ALL');
+  const replayScope = useMemo(() => replayScopeOf(report, mapFilter), [report, mapFilter]);
   /**
    * How much of the position uncertainty to draw.
    *
@@ -646,10 +671,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
     const marks = new Map<string, ApMark>();
     // One filter for the dots and the unlocated groups, so the two cannot keep
     // different sets.
-    const passes = (ap: any, highRisk: boolean) =>
-      mapFilter === 'HIGH_RISK' ? highRisk
-      : mapFilter === 'OPEN' ? ap.encryption === 'OPEN'
-      : true;
+    const passes = (ap: any, highRisk: boolean) => passesFilter(mapFilter, ap, highRisk);
 
     const markIds = new Map<string, number>();
     if (isWirelessReport(report)) {
@@ -1314,7 +1336,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
       </div>
       {replayOpen && (
         <div className="w-full pointer-events-auto">
-          <ReplayPanel report={report} onFrame={f => applyReplay(f)} onClose={() => setReplayOpen(false)} getMap={() => mapRef.current} />
+          <ReplayPanel report={report} onFrame={f => applyReplay(f)} onClose={() => setReplayOpen(false)} getMap={() => mapRef.current} scope={replayScope} />
         </div>
       )}
       </div>
