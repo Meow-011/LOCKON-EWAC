@@ -13,8 +13,11 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { ReportMap } from '../../src/components/reports/ReportMap';
-import { captionLines, drawMarkerElements, h264Codec, pickVideoType, resetVideoFailures } from '../../src/lib/report/replayVideo';
+import {
+  captionLines, drawMarkerElements, h264Codec, pickVideoType, recordingPixelRatio, resetVideoFailures, videoFrameSize,
+} from '../../src/lib/report/replayVideo';
 import { spreadGroupElement } from '../../src/lib/map/unresolvedGroups';
+import { useUIStore } from '../../src/stores/uiStore';
 import { instances, resetMapStub } from './stubs/maplibre-gl';
 import { whenSql } from './stubs/plugin-sql';
 
@@ -39,7 +42,10 @@ function scriptMission() {
 }
 
 /** Stand-ins for what jsdom lacks, and what they were asked to do. */
-let recorded: { started: number; stopped: number; mimeType: string | null };
+let recorded: {
+  started: number; stopped: number; mimeType: string | null;
+  bitsPerSecond: number | null; frame: [number, number] | null;
+};
 /** What the stand-in recorder does: work, fail mid-way, hand back nothing, or refuse to start. */
 let behaviour: 'ok' | 'error' | 'empty' | 'throw-on-start';
 let supported: (t: string) => boolean;
@@ -48,7 +54,7 @@ let downloads: string[];
 const saved: Record<string, any> = {};
 
 function installMedia() {
-  recorded = { started: 0, stopped: 0, mimeType: null };
+  recorded = { started: 0, stopped: 0, mimeType: null, bitsPerSecond: null, frame: null };
   downloads = [];
   behaviour = 'ok';
   supported = t => t === 'video/webm;codecs=vp9';
@@ -61,7 +67,11 @@ function installMedia() {
     onstop: (() => void) | null = null;
     onerror: ((e: any) => void) | null = null;
     private mime: string | null;
-    constructor(_stream: any, opts: any) { this.mime = opts?.mimeType ?? null; recorded.mimeType = this.mime; }
+    constructor(_stream: any, opts: any) {
+      this.mime = opts?.mimeType ?? null;
+      recorded.mimeType = this.mime;
+      recorded.bitsPerSecond = opts?.videoBitsPerSecond ?? null;
+    }
     start() {
       if (behaviour === 'throw-on-start') throw new Error('NotSupportedError');
       this.state = 'recording';
@@ -89,7 +99,11 @@ function installMedia() {
   saved.createObjectURL = URL.createObjectURL;
   saved.click = HTMLAnchorElement.prototype.click;
   (globalThis as any).MediaRecorder = FakeRecorder;
-  (HTMLCanvasElement.prototype as any).captureStream = () => ({ getTracks: () => [{ stop() { tracksStopped++; } }] });
+  // Called on the canvas the frames are drawn into, so its size is the video's.
+  (HTMLCanvasElement.prototype as any).captureStream = function (this: HTMLCanvasElement) {
+    recorded.frame = [this.width, this.height];
+    return { getTracks: () => [{ stop() { tracksStopped++; } }] };
+  };
   (HTMLCanvasElement.prototype as any).getContext = () => ctx;
   URL.createObjectURL = vi.fn(() => 'blob:video');
   HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) { downloads.push(this.download); };
@@ -99,6 +113,7 @@ beforeEach(() => {
   resetMapStub();
   Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
   installMedia();
+  useUIStore.setState({ videoQuality: 'high' });
 });
 
 afterEach(() => {
@@ -149,6 +164,107 @@ describe('saving the replay as a video', () => {
     (globalThis as any).MediaRecorder = undefined;
     await openReplay();
     expect(screen.queryByRole('button', { name: 'SAVE VIDEO' })).toBeNull();
+  });
+});
+
+describe('the video quality', () => {
+  /** The map as a 1080p screen at 100 % shows it fullscreen. */
+  const fullHdMap = () => {
+    Object.assign(instances[0].getCanvas(), { width: 1920, height: 1080, clientWidth: 1920, clientHeight: 1080 });
+  };
+  const chooseQuality = (label: string) => {
+    const select = screen.getByRole('combobox', { name: 'Video quality' }) as HTMLSelectElement;
+    const option = Array.from(select.options).find(o => o.text === label)!;
+    fireEvent.change(select, { target: { value: option.value } });
+  };
+
+  test('High is the default and records the map as on screen, as SAVE VIDEO always did', async () => {
+    await openReplay();
+    fullHdMap();
+    fireEvent.click(screen.getByRole('button', { name: '60×' }));
+    expect((screen.getByRole('combobox', { name: 'Video quality' }) as HTMLSelectElement).value).toBe('high');
+    expect(screen.getByTestId('replay-video-quality').textContent)
+      .toBe('Video: High, 1920×1080 (the map as on screen), up to about 60 MB a minute.');
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE VIDEO' }));
+    await waitFor(() => expect(downloads).toHaveLength(1), { timeout: 6000 });
+    expect(recorded).toMatchObject({ frame: [1920, 1080], bitsPerSecond: 8_000_000 });
+    expect((instances[0] as any).pixelRatios).toEqual([]);
+    expect(screen.getByTestId('replay-video-note').textContent).toMatch(/\(1920×1080, /);
+  }, 10000);
+
+  test('Standard scales the frame down to 720p at half the bitrate', async () => {
+    supported = t => t.startsWith('video/mp4') || t === 'video/webm;codecs=vp9';
+    await openReplay();
+    fullHdMap();
+    chooseQuality('Standard');
+    fireEvent.click(screen.getByRole('button', { name: '60×' }));
+    expect(screen.getByTestId('replay-video-quality').textContent).toMatch(/^Video: Standard, 1280×720 .*30 MB a minute\.$/);
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE VIDEO' }));
+    await waitFor(() => expect(downloads).toHaveLength(1), { timeout: 6000 });
+    expect(recorded).toMatchObject({ frame: [1280, 720], bitsPerSecond: 4_000_000, mimeType: 'video/mp4;codecs=avc1.42E01F' });
+    // The map itself is not touched: only the copy that is recorded is smaller.
+    expect((instances[0] as any).pixelRatios).toEqual([]);
+  }, 10000);
+
+  test('Sharpest draws the map at twice the pixel ratio while it records, and puts it back', async () => {
+    supported = t => t.startsWith('video/mp4') || t === 'video/webm;codecs=vp9';
+    await openReplay();
+    fullHdMap();
+    chooseQuality('Sharpest');
+    fireEvent.click(screen.getByRole('button', { name: '60×' }));
+    expect(screen.getByTestId('replay-video-quality').textContent).toMatch(/^Video: Sharpest, 3840×2160 .*150 MB a minute\.$/);
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE VIDEO' }));
+    await waitFor(() => expect(downloads).toHaveLength(1), { timeout: 6000 });
+    // 3840x2160 is over level 5.0, so the codec names 5.1.
+    expect(recorded).toMatchObject({ frame: [3840, 2160], bitsPerSecond: 20_000_000, mimeType: 'video/mp4;codecs=avc1.42E033' });
+    const map = instances[0] as any;
+    // Back to no override, so the map follows the screen again, not pinned at 1.
+    expect(map.pixelRatios).toEqual([2, null]);
+    expect(map.getCanvas().width).toBe(1920);
+    expect(screen.getByTestId('replay-video-note').textContent).toMatch(/\(3840×2160, /);
+  }, 10000);
+
+  test('the pixel ratio is put back when the recording fails too', async () => {
+    behaviour = 'throw-on-start';
+    await openReplay();
+    chooseQuality('Sharpest');
+    fireEvent.click(screen.getByRole('button', { name: 'SAVE VIDEO' }));
+    await waitFor(() => expect(screen.getByTestId('replay-video-note').textContent).toMatch(/recording failed/));
+    expect((instances[0] as any).pixelRatios).toEqual([2, null]);
+    expect(downloads).toEqual([]);
+  });
+
+  test('the choice is kept for next time, and a stored value that is not a quality reads as High', async () => {
+    await openReplay();
+    chooseQuality('Sharpest');
+    expect(useUIStore.getState().videoQuality).toBe('sharpest');
+    act(() => { useUIStore.setState({ videoQuality: 'ultra' as any }); });
+    expect((screen.getByRole('combobox', { name: 'Video quality' }) as HTMLSelectElement).value).toBe('high');
+    expect(screen.getByTestId('replay-video-quality').textContent).toMatch(/^Video: High/);
+  });
+
+  test('every frame stays within H.264 level 5.1 and MapLibre\'s canvas limit, and is never scaled up', () => {
+    const blocks = (f: { width: number; height: number }) => Math.ceil(f.width / 16) * Math.ceil(f.height / 16);
+    expect(videoFrameSize(800, 600, 1280 * 720)).toEqual({ width: 800, height: 600 });
+    expect(videoFrameSize(1366, 768, 1280 * 720)).toEqual({ width: 1280, height: 720 });
+    // A canvas over the level is scaled into it rather than refused mid-recording.
+    const big = videoFrameSize(4096, 3072, 36_864 * 256);
+    expect(blocks(big)).toBeLessThanOrEqual(36_864);
+    // Never below the screen's ratio; up to twice it where it fits.
+    expect(recordingPixelRatio('sharpest', 1280, 720, 1)).toBe(2);
+    expect(recordingPixelRatio('high', 1280, 720, 1.25)).toBe(1.25);
+    expect(recordingPixelRatio('sharpest', 3000, 1800, 2)).toBe(2);
+    for (const [w, h, dpr] of [[2560, 1440, 1.5], [1536, 864, 1.25], [1000, 4000, 1], [1920, 1080, 1]] as const) {
+      const r = recordingPixelRatio('sharpest', w, h, dpr);
+      const canvas = { width: Math.round(w * r), height: Math.round(h * r) };
+      expect(r).toBeGreaterThanOrEqual(dpr);
+      expect(Math.max(canvas.width, canvas.height)).toBeLessThanOrEqual(4096);
+      expect(blocks(canvas)).toBeLessThanOrEqual(36_864);
+      // The canvas fits as drawn, so it is recorded without a rescale.
+      expect(videoFrameSize(canvas.width, canvas.height, 36_864 * 256)).toEqual({
+        width: Math.floor(canvas.width / 2) * 2, height: Math.floor(canvas.height / 2) * 2,
+      });
+    }
   });
 });
 

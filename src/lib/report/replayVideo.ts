@@ -17,12 +17,15 @@
  * MP4 when this WebView can write it (H.264 plays everywhere a report goes),
  * WebM otherwise. A container whose recording failed here is not tried first
  * again in this session: SAVE VIDEO pressed again records the next one.
+ *
+ * Three qualities, chosen beside the button (`VIDEO_QUALITIES`). The frame is
+ * the map's canvas, so a sharper video cannot come from bitrate alone: the
+ * sharpest draws the map at twice the screen's pixel ratio while it records,
+ * and the smallest scales the frame down to 720p.
  */
 import type { Map as MapLibreMap } from 'maplibre-gl';
 
 export const VIDEO_FPS = 30;
-/** Enough for satellite imagery at 1080p without visible blocking. */
-const VIDEO_BITS_PER_SECOND = 8_000_000;
 /** The last frame is held this long, so the video does not stop on a blink. */
 const END_HOLD_MS = 1500;
 /** How long to wait for a recorder that was stopped to hand over its last data. */
@@ -50,6 +53,132 @@ export function h264Codec(width: number, height: number): string {
   const blocks = Math.ceil(width / 16) * Math.ceil(height / 16);
   const level = H264_LEVELS.find(([, max]) => blocks <= max) ?? H264_LEVELS[H264_LEVELS.length - 1];
   return `avc1.42E0${level[0]}`;
+}
+
+/** Level 5.1's ceiling, the highest level named above: 4096x2304 or its area in another shape. */
+const MAX_MACROBLOCKS = H264_LEVELS[H264_LEVELS.length - 1][1];
+const MAX_FRAME_PIXELS = MAX_MACROBLOCKS * 256;
+/**
+ * MapLibre's default `maxCanvasSize`, which the report's map keeps. Asked for
+ * a larger canvas it lowers the pixel ratio itself, and warns.
+ */
+const MAX_CANVAS_SIDE = 4096;
+
+export type VideoQuality = 'standard' | 'high' | 'sharpest';
+
+export interface VideoPreset {
+  label: string;
+  /** What the operator is told besides the frame size, or '' for nothing. */
+  hint: string;
+  bitsPerSecond: number;
+  /** The frame's ceiling in pixels: a larger canvas is scaled down to it. */
+  maxPixels: number;
+  /** The map is drawn at up to this many times the screen's pixel ratio while recording. */
+  renderScale: number;
+}
+
+/**
+ * Bitrates for what each frame size needs to show satellite imagery without
+ * visible blocking: 8 Mbps was found enough at 1080p, so half that at 720p,
+ * and 20 for up to four times the pixels, where a still map compresses well.
+ */
+export const VIDEO_QUALITIES: Readonly<Record<VideoQuality, VideoPreset>> = {
+  standard: { label: 'Standard', hint: 'smallest file', bitsPerSecond: 4_000_000, maxPixels: 1280 * 720, renderScale: 1 },
+  high: { label: 'High', hint: 'the map as on screen', bitsPerSecond: 8_000_000, maxPixels: MAX_FRAME_PIXELS, renderScale: 1 },
+  sharpest: {
+    label: 'Sharpest',
+    hint: 'the map drawn at up to twice the screen\'s detail; works the graphics card hardest',
+    bitsPerSecond: 20_000_000,
+    maxPixels: MAX_FRAME_PIXELS,
+    renderScale: 2,
+  },
+};
+
+/** What SAVE VIDEO recorded before there was a choice. */
+export const DEFAULT_VIDEO_QUALITY: VideoQuality = 'high';
+
+export function isVideoQuality(v: unknown): v is VideoQuality {
+  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(VIDEO_QUALITIES, v);
+}
+
+/**
+ * Megabytes a minute of video comes to at most: the bitrate is the encoder's
+ * target, and a map that barely changes often comes in under it.
+ */
+export function megabytesPerMinute(q: VideoQuality): number {
+  return Math.round((VIDEO_QUALITIES[q].bitsPerSecond * 60) / 8 / 1_000_000);
+}
+
+/**
+ * The frame for a canvas of this size: scaled down, never up, to at most
+ * `maxPixels`, with even sides, and within level 5.1. A frame over the level
+ * may be refused by the encoder mid-recording.
+ */
+export function videoFrameSize(width: number, height: number, maxPixels: number): { width: number; height: number } {
+  let s = width > 0 && height > 0 ? Math.min(1, Math.sqrt(maxPixels / (width * height))) : 1;
+  // Scaled sides are rounded to the nearer even number, so 1366x768 comes out 1280x720, not 1280x718.
+  const side = (n: number) => (s < 1 ? Math.max(2, 2 * Math.round((n * s) / 2)) : even(n));
+  for (;;) {
+    const w = side(width);
+    const h = side(height);
+    if (Math.ceil(w / 16) * Math.ceil(h / 16) <= MAX_MACROBLOCKS || s < 0.05) return { width: w, height: h };
+    s *= 0.99;
+  }
+}
+
+/**
+ * The pixel ratio to draw the map at while recording, for a map of this size
+ * in CSS pixels on a screen of `screenRatio`. Never below the screen's, so a
+ * recording cannot make the map blurrier than it is. The sharpest stops where
+ * the canvas would be over MapLibre's limit or the frame over level 5.1, with a
+ * little room for the sides rounding up to whole macroblocks, so the frame is
+ * the canvas as drawn and not a rescaled copy of it.
+ */
+export function recordingPixelRatio(q: VideoQuality, cssWidth: number, cssHeight: number, screenRatio: number): number {
+  const preset = VIDEO_QUALITIES[q];
+  if (preset.renderScale <= 1 || !(cssWidth > 0) || !(cssHeight > 0)) return screenRatio;
+  const fits = Math.min(
+    MAX_CANVAS_SIDE / cssWidth,
+    MAX_CANVAS_SIDE / cssHeight,
+    Math.sqrt((preset.maxPixels * 0.97) / (cssWidth * cssHeight)),
+  );
+  return Math.max(screenRatio, Math.min(screenRatio * preset.renderScale, fits));
+}
+
+/**
+ * The frame a recording at `q` would make of this map as it is now, for
+ * saying so before it starts; null while the map has no size.
+ */
+export function plannedVideoFrame(q: VideoQuality, map: MapLibreMap): { width: number; height: number } | null {
+  const canvas = map.getCanvas();
+  const cssW = canvas.clientWidth;
+  const cssH = canvas.clientHeight;
+  if (!(cssW > 0) || !(cssH > 0)) return null;
+  const screen = map.getPixelRatio();
+  const ratio = recordingPixelRatio(q, cssW, cssH, screen);
+  // MapLibre's own rounding, when the ratio is changed for the recording.
+  const w = ratio > screen ? Math.round(cssW * ratio) : canvas.width;
+  const h = ratio > screen ? Math.round(cssH * ratio) : canvas.height;
+  return videoFrameSize(w, h, VIDEO_QUALITIES[q].maxPixels);
+}
+
+/**
+ * Draw the map at the pixel ratio `q` records at, and return what puts it
+ * back. Put back to the override the map had, which on the report's map is
+ * none: `null` lets it follow the screen again, as when the window moves to
+ * another monitor; pinning today's ratio would stop that.
+ */
+function drawMapFor(q: VideoQuality, map: MapLibreMap): () => void {
+  const canvas = map.getCanvas();
+  const screen = map.getPixelRatio();
+  const ratio = recordingPixelRatio(q, canvas.clientWidth, canvas.clientHeight, screen);
+  if (!(ratio > screen)) return () => {};
+  const override = map._overridePixelRatio ?? null;
+  map.setPixelRatio(ratio);
+  return () => {
+    // `null` is what MapLibre documents for "no override"; its type leaves it out.
+    try { map.setPixelRatio(override as number); } catch { /* the map was removed meanwhile */ }
+  };
 }
 
 function candidates(size?: { width: number; height: number }): VideoType[] {
@@ -288,24 +417,50 @@ export class RecordingCancelled extends Error {
   constructor() { super('Recording cancelled.'); this.name = 'RecordingCancelled'; }
 }
 
-/**
- * Play the replay once at `speed` and record it. `seek(t)` moves the replay to
- * `t` ms from its start (drawing it on the map) and says what to caption.
- */
-export async function recordReplay(opts: {
+interface RecordOptions {
   map: MapLibreMap;
   durationMs: number;
   speed: number;
   seek: (t: number) => VideoFrame;
   onProgress?: (fraction: number) => void;
   signal?: AbortSignal;
-}): Promise<{ blob: Blob; type: VideoType }> {
+  /** How sharp, and so how big; what SAVE VIDEO always recorded when left out. */
+  quality?: VideoQuality;
+}
+
+interface Recorded { blob: Blob; type: VideoType; width: number; height: number }
+
+/**
+ * Play the replay once at `speed` and record it. `seek(t)` moves the replay to
+ * `t` ms from its start (drawing it on the map) and says what to caption.
+ *
+ * The map's pixel ratio, when the quality raises it, is put back whatever
+ * happens: left raised, the map would go on drawing four times the pixels on
+ * every frame after the video was saved.
+ */
+export async function recordReplay(opts: RecordOptions): Promise<Recorded> {
+  const restore = drawMapFor(opts.quality ?? DEFAULT_VIDEO_QUALITY, opts.map);
+  try {
+    return await record(opts);
+  } finally {
+    restore();
+  }
+}
+
+async function record(opts: RecordOptions): Promise<Recorded> {
   const { map, durationMs, speed, seek, onProgress, signal } = opts;
+  const preset = VIDEO_QUALITIES[opts.quality ?? DEFAULT_VIDEO_QUALITY];
+  // Read after the pixel ratio is set: the canvas has been resized to it.
   const source = map.getCanvas();
   const container = map.getContainer();
-  const width = even(source.width);
-  const height = even(source.height);
-  const scale = source.clientWidth > 0 ? source.width / source.clientWidth : 1;
+  const { width, height } = videoFrameSize(source.width, source.height, preset.maxPixels);
+  /*
+    Markers, the vehicle and the caption are placed in CSS pixels, as the page
+    lays them out, and scaled to the frame: at any pixel ratio or scaled-down
+    size they land where they are on screen and keep their size against the map.
+  */
+  const cssW = source.clientWidth || width;
+  const cssH = source.clientHeight || height;
 
   const type = pickVideoType(undefined, { width, height });
   if (!type) throw new Error('This computer cannot record video here (no MediaRecorder format available).');
@@ -315,6 +470,8 @@ export async function recordReplay(opts: {
   out.height = height;
   const ctx = out.getContext('2d');
   if (!ctx) throw new Error('Could not draw the video frames (no 2D canvas).');
+  // Scaled down to 720p, the default smoothing leaves roads and labels jagged.
+  ctx.imageSmoothingQuality = 'high';
 
   let current = seek(0);
   /*
@@ -325,7 +482,7 @@ export async function recordReplay(opts: {
     ctx.clearRect(0, 0, width, height);
     ctx.drawImage(source, 0, 0, width, height);
     ctx.save();
-    ctx.scale(width / (source.clientWidth || width), height / (source.clientHeight || height));
+    ctx.scale(width / cssW, height / cssH);
     const origin = source.getBoundingClientRect();
     drawMarkerElements(ctx, container, origin, el => el.dataset.testid === 'replay-vehicle'
       || !!el.querySelector('[data-testid="replay-vehicle"]'));
@@ -333,7 +490,7 @@ export async function recordReplay(opts: {
       const p = map.project([current.at[0], current.at[1]]);
       drawVehicle(ctx, p.x, p.y, current.bearing - map.getBearing());
     }
-    drawCaption(ctx, source.clientWidth || width / scale, source.clientHeight || height / scale, current);
+    drawCaption(ctx, cssW, cssH, current);
     ctx.restore();
   };
 
@@ -348,7 +505,7 @@ export async function recordReplay(opts: {
   let stopped: Promise<void> = Promise.resolve();
   try {
     stream = out.captureStream(VIDEO_FPS);
-    const rec = new MediaRecorder(stream, { mimeType: type.mimeType, videoBitsPerSecond: VIDEO_BITS_PER_SECOND });
+    const rec = new MediaRecorder(stream, { mimeType: type.mimeType, videoBitsPerSecond: preset.bitsPerSecond });
     recorder = rec;
     rec.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
     stopped = new Promise<void>(resolve => { rec.onstop = () => resolve(); });
@@ -403,7 +560,7 @@ export async function recordReplay(opts: {
   }
   const blob = new Blob(chunks, { type: type.mimeType.split(';')[0] });
   if (blob.size === 0) throw new RecordingFailed(type, 'the recording came out empty');
-  return { blob, type };
+  return { blob, type, width, height };
 }
 
 function describeError(e: Event): string {
