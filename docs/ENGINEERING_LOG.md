@@ -3609,7 +3609,7 @@ plugged in mid-survey joins within 10 s.
 Not yet tried on a drive: how much the second adapter adds at speed, and how
 steady the offsets stay as the access points change.
 
-### Unreleased: the replay bar in one row, and its count under MAP FILTER
+### v2.0.16: The replay bar in one row, and its count under MAP FILTER
 
 The replay bar grew up to five lines under its controls: the quality's frame
 size and MB a minute, "Recording at 60×: keep this window open", the saved
@@ -3638,7 +3638,7 @@ filter and name it ("3 / 140 RISK APs heard"), from the same rule the dots and
 the unplaced circles use (`passesFilter` in `ReportMap.tsx`), read on each
 frame so a filter changed mid-recording is followed.
 
-### Unreleased: the README as an overview, and the docs brought up to date
+### v2.0.16: The README as an overview, and the docs brought up to date
 
 The README had grown to 450 lines of detail. It is now a page that says what
 the program is, what it does, how to start and where to read more; everything

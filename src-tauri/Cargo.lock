@@ -2266,7 +2266,7 @@ dependencies = [
 
 [[package]]
 name = "lockon-ewac"
-version = "2.0.15"
+version = "2.0.16"
 dependencies = [
  "libsqlite3-sys",
  "serde",
