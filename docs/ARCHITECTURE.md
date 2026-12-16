@@ -185,7 +185,7 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 43 files, 1034 tests; no third-party packages needed
+│   ├── tests/                    # 43 files, 1048 tests; no third-party packages needed
 │   ├── models/                   # Pydantic data models
 │   ├── main.py                   # Sidecar entry point: logging, stdio encoding, the IPC loop
 │   ├── rf.py                     # Frequency and channel maths, shared by the scanner and the benchmark
@@ -214,7 +214,7 @@ LOCKON-EWAC/
 ├── tests/                        # 31 frontend suites (1037 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 39 files, 597 tests: vitest + jsdom against real components
+│   └── components/               # 39 files, 607 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

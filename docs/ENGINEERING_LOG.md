@@ -3526,6 +3526,50 @@ laptop's graphics keep 30 frames a second at Sharpest (a stutter would show as
 a jerky vehicle, not a wrong timeline, since the recording is real time), and
 how each looks and how big it comes out in the WebView's own encoder.
 
+### Unreleased: sweep targets on 172.31.x, and two adapters on one range
+
+Two things v2.0.12 left alone in the list of networks a sweep is offered.
+
+- **172.31.x and 100.64/10 are decided by the adapter, not the range.** Every
+  address there was dropped as WSL or Tailscale, but 172.31.0.0/16 is AWS's
+  default VPC range and part of the 172.16/12 many offices use, and some ISPs
+  give CGNAT addresses on the LAN side: an auditor on such a network could not
+  sweep it. The Sweep Configurator now lists every adapter's network and leaves
+  the virtual ones unticked, whatever their range, so WSL on 172.31.x is offered
+  marked VIRTUAL as WSL on 172.28.x always was, and a real adapter there is an
+  ordinary network. A sweep given no list (and the segmentation check before any
+  sweep) reads plain `ipconfig`, which prints adapter headings but no MAC; there,
+  an address in those ranges is left out only when its heading names a virtual
+  adapter (vEthernet, WSL, Tailscale, VMware...) or, off Windows, when no adapter
+  can be named. Nothing else that path does changed.
+- **Two adapters on one range are one row that names both.** The second one
+  vanished from the list. Windows sends every probe to a range out of one
+  adapter, so there is one sweep, and the row is now the adapter it goes through
+  (asked of the routing table by connecting a UDP socket, which sends nothing),
+  with the other listed under it (`also_on`). When the two are shown to be
+  different networks that share the range -- a different gateway on each one's
+  default route, different SSIDs, or one virtual and one real -- the row says the
+  other network is not swept and that disconnecting the adapter the sweep goes
+  through is how to audit it. Otherwise it says "Swept once, through ...", which
+  is true either way. The same gateway address is not taken as one network: two
+  home routers are both 192.168.1.1, so only a difference counts. A sweep's SSID
+  (chips, session, archive) is now the adapter it went through, not the first
+  radio found on the range.
+
+Not done: binding each probe to an adapter so both networks could be swept in
+one run; it would rebuild the sweep for a case one disconnect solves. Two
+networks on one range that differ in nothing read here (both wired, or wired
+and wireless, behind gateways with the same address) are not told apart, and
+the row claims only that the range is swept once. `arp -a` lists every
+adapter's table, and the sweep reads them all, so a host the other adapter
+already knew can still appear in such a sweep. Ranges that overlap without
+being equal (a /22 on one adapter, a /24 inside it on another) are two rows, as
+before.
+
+Not yet tried on real hardware: two adapters on one range. The route read and
+the per-route gateways were checked on this machine with one network up; the
+second USB radio was not joined to anything.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
