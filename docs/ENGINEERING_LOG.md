@@ -3494,6 +3494,38 @@ alone each time. It now has 30 s. `.vitest/`, `.pytest_cache/` and Claude
 Code's agent worktrees are ignored; `check:ci` fails on a file git ignores, so
 a stale `engine/.pytest_cache` in the tree fails it locally.
 
+### Unreleased: SAVE VIDEO quality
+
+SAVE VIDEO recorded one quality: the map's canvas as it is on screen, at
+8 Mbps. A small choice beside the button now sets how sharp, and so how big,
+the file is, and the line under the bar says what this window would record:
+
+| Quality | Frame | Bitrate | Up to about |
+|---|---|---|---|
+| Standard | the canvas scaled down to 1280x720 (never up) | 4 Mbps | 30 MB a minute |
+| High (default) | the canvas as on screen, as before | 8 Mbps | 60 MB a minute |
+| Sharpest | the map drawn at up to twice the screen's pixel ratio | 20 Mbps | 150 MB a minute |
+
+The frame is the map's canvas, so a sharper video cannot come from bitrate
+alone. Sharpest raises MapLibre's pixel ratio (`setPixelRatio`) for the
+recording and sets it back in `finally`, whatever happens, to no override, so
+the map goes on following the screen; pinning today's ratio would stop that
+when the window moves to another monitor. It stops short of twice where the
+canvas would pass MapLibre's 4096-pixel side or the frame H.264 level 5.1
+(36,864 macroblocks, about 4096x2304), so a 1080p map at 100 % becomes a
+3840x2160 video. Every quality is capped at level 5.1 by scaling the frame
+down, so the codec string always names a level the frame fits. Markers, the
+vehicle and the caption are placed in CSS pixels and scaled to the frame, so
+they sit where they are on screen and keep their size against the map at any
+quality. The choice is kept in `uiStore` with the vehicle, the only other
+preference that outlives the session.
+
+The sizes are ceilings: the bitrate is the encoder's target, and a map that
+barely changes often comes in under it. Not tried in the app yet: whether this
+laptop's graphics keep 30 frames a second at Sharpest (a stutter would show as
+a jerky vehicle, not a wrong timeline, since the recording is real time), and
+how each looks and how big it comes out in the WebView's own encoder.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
