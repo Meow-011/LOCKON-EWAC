@@ -3570,6 +3570,45 @@ Not yet tried on real hardware: two adapters on one range. The route read and
 the per-route gateways were checked on this machine with one network up; the
 second USB radio was not joined to anything.
 
+### Unreleased: a second Wi-Fi adapter scans too
+
+Windows scans one adapter about every three seconds, and no faster however the
+interval is set (measured in December: 1, 2 and 3 s all gave a ~3 s cycle). At
+driving speed that is a few readings per access point. A survey now also scans
+with every other Wi-Fi adapter the machine has, each on its own thread, with
+nothing to set: the adapter chosen in Settings is the first, and a USB adapter
+plugged in mid-survey joins within 10 s.
+
+- **More readings.** The survey loop itself, stationary, 90 s each (BE200 +
+  TP-Link MU-MIMO USB): one adapter 37 readings a minute of 8 access points,
+  both 199 a minute of 22. The BE200 heard little that evening: it was also
+  carrying Windows' Mobile Hotspot, which leaves a radio less time to scan.
+- **On one signal scale.** Two adapters do not report the same strength for
+  the same beacon, and the localizer turns strength into distance and pins an
+  access point at its peak. So each extra adapter's readings are put on the
+  first adapter's scale (`engine/scanner/adapter_cal.py`): whenever both hear
+  the same access point within 2 s by the OS's own receive times, the
+  difference is a sample, and the offset is the median of the latest 150, per
+  band. Measured that way the USB adapter was +2 dB on 5 GHz and -4 dB on
+  2.4 GHz; paired by read time it had looked like +17 dB, which is why it is
+  measured on every survey and not written down. A band's readings are held
+  back until it has 8 samples (about 40 s on the bench); a band the first
+  adapter never hears alongside is published unadjusted after 30 s.
+- **Only readings with a receive time.** An extra adapter's readings come from
+  the WLAN API alone, since its receive time is what pairs them and places
+  them on the route; the PyWiFi fallback has none, so an adapter that only
+  answers through it adds nothing.
+- **The first adapter stays in charge.** Scan-health checks, the "adapter
+  disconnected" message and the GPS fix it reads are the first adapter's;
+  while it is missing the others pause, since its message says nothing is
+  recorded until it is back. An extra adapter pulled out is said once, as a
+  toast (`extra_adapter`), and the survey carries on.
+- **Two threads publish.** `_publish_aps` (the rogue-AP cache) and the shared
+  `ApTracker` (trend and peak) are each behind a lock.
+
+Not yet tried on a drive: how much the second adapter adds at speed, and how
+steady the offsets stay as the access points change.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

@@ -21,8 +21,16 @@ logger = logging.getLogger('ewac.ipc')
 #: (`WlanScan`); the BE200 this was measured on took 2.2-3.3 s.
 SCAN_COMPLETE_TIMEOUT_S = 4.0
 
+#: How often the survey looks for a Wi-Fi adapter besides the one it scans
+#: with, so a USB adapter plugged in mid-drive joins without a restart.
+EXTRA_ADAPTER_POLL_S = 10.0
+
 
 class SurveyMixin:
+    #: `_publish_aps` runs on the first adapter's loop and on each extra
+    #: adapter's. The rogue-AP cache it updates and scores over is one dict.
+    _publish_lock = threading.Lock()
+
     # _handle_status is defined below (after _gps_loop) with full GPS/WiFi status
 
     def _handle_start_scan(self, data):
@@ -265,6 +273,13 @@ class SurveyMixin:
             self._say_adapter_fallback()
             self.wifi.start()
             notifier = self._open_scan_notifier()
+            # Started here, once this run's first adapter is chosen: started
+            # beside this thread, it could read the previous run's adapter and
+            # scan the one this run is about to use a second time.
+            from scanner.adapter_cal import RssiCalibrator
+            self._calibrator = RssiCalibrator()
+            threading.Thread(target=self._extra_adapters_loop, args=(run, stop, self._calibrator),
+                             daemon=True, name="wifi-extra-watch").start()
         try:
             self._wifi_cycles(run, stop, notifier)
         finally:
@@ -445,6 +460,9 @@ class SurveyMixin:
                 self._record_fix(lat, lon, when=fix_time, quality=self._fix_quality(fix))
             
             results = self.wifi.get_results()
+            calibrator = getattr(self, "_calibrator", None)
+            if calibrator is not None and results:
+                calibrator.note_reference(results)
 
             # A scan that could not read the radio is not a scan that found
             # nothing. Reported once per transition rather than every cycle, so
@@ -486,6 +504,111 @@ class SurveyMixin:
             # passed; at once when the scan itself took longer.
             self._run_wait(stop, max(0.0, interval - (time.monotonic() - asked_at)))
 
+    def _extra_adapters_loop(self, run, stop, calibrator):
+        """
+        Scan with every other Wi-Fi adapter too, each on its own thread.
+
+        One adapter is heard from about every three seconds and no faster,
+        which at driving speed is a few readings per access point. Each extra
+        adapter scans on its own schedule; its readings are put on the first
+        adapter's scale by `calibrator` (see `scanner.adapter_cal`) and
+        published like the first's. Nothing to set up: an adapter that is there
+        is used, and one plugged in mid-survey joins within
+        `EXTRA_ADAPTER_POLL_S`.
+        """
+        from scanner import wlan_api
+        workers = {}
+        try:
+            while self._run_live(run):
+                primary = wlan_api._guid_key(self.wifi._iface_guid())
+                try:
+                    adapters = wlan_api.current_connections() or []
+                except Exception:
+                    logger.debug("Wi-Fi adapters could not be listed", exc_info=True)
+                    adapters = []
+                for a in adapters:
+                    guid = wlan_api._guid_key(a.get("guid"))
+                    if not guid or guid == primary or not a.get("description"):
+                        continue
+                    worker = workers.get(guid)
+                    if worker is not None and worker.is_alive():
+                        continue
+                    worker = threading.Thread(target=self._extra_adapter_loop,
+                                              args=(a["description"], run, stop, calibrator),
+                                              daemon=True, name="wifi-extra")
+                    workers[guid] = worker
+                    worker.start()
+                self._run_wait(stop, EXTRA_ADAPTER_POLL_S)
+        except Exception:
+            logger.exception("Survey: the watch for extra Wi-Fi adapters stopped")
+
+    def _extra_adapter_loop(self, name, run, stop, calibrator):
+        """One extra adapter's scans, until the run ends or the adapter goes."""
+        from scanner.wifi import WiFiScanner
+        from scanner.wlan_api import ScanNotifier
+        reference = self.wifi.iface.name() if self.wifi.iface is not None else "the first adapter"
+        scanner = WiFiScanner(name)
+        if scanner.iface is None or scanner.fallback_from:
+            return  # listed a moment ago, gone now
+        scanner.tracker = self.wifi.tracker
+        scanner.direct_only = True
+        scanner.adjust_reading = calibrator.adjust
+        scanner.start()
+        notifier = ScanNotifier(scanner._iface_guid())
+        if not notifier.open():
+            notifier = None
+        logger.info("Survey: also scanning with %s; its readings are put on %s's scale", name, reference)
+        self.emit("extra_adapter", {
+            "name": name, "state": "scanning", "reference": reference,
+            "message": (f"Also scanning with {name}. Its readings join the survey once it and "
+                        f"{reference} have heard the same networks (usually within a minute), "
+                        f"adjusted to {reference}'s signal scale."),
+        })
+        calibrated = {}
+        try:
+            while self._run_live(run):
+                interval = getattr(self, "scan_interval", 3.0)
+                asked_at = time.monotonic()
+                if getattr(self.wifi, "adapter_missing", False):
+                    # The first adapter's own message says nothing is recorded
+                    # until it is back; readings on its scale with it gone
+                    # would contradict that.
+                    self._run_wait(stop, interval)
+                    continue
+                if notifier is not None:
+                    notifier.arm()
+                rc = scanner.trigger_scan()
+                if rc in (None, 0):
+                    self._wait_for_scan(notifier, stop, interval)
+                if not self._run_live(run):
+                    break
+                results = scanner.get_results()
+                if getattr(scanner, "adapter_missing", False):
+                    logger.info("Survey: %s was disconnected; carrying on with %s", name, reference)
+                    self.emit("extra_adapter", {
+                        "name": name, "state": "lost", "reference": reference,
+                        "message": f"{name} was disconnected; the survey carries on with {reference}.",
+                    })
+                    return
+                if results and self._run_live(run):
+                    self._publish_aps(results, None, None, simulated=False)
+                now = calibrator.describe()
+                for band, (offset, samples) in now.items():
+                    if band not in calibrated:
+                        logger.info("Survey: %s on %s is %+.1f dB from %s (%d paired readings)",
+                                    name, band, -offset, reference, samples)
+                calibrated = now
+                self._run_wait(stop, max(0.0, interval - (time.monotonic() - asked_at)))
+        except Exception:
+            logger.exception("Survey: scanning with %s stopped", name)
+        finally:
+            scanner.stop()
+            if notifier is not None:
+                try:
+                    notifier.close()
+                except Exception:
+                    logger.debug("scan notifier did not close", exc_info=True)
+
     def _handle_set_scan_interval(self, data):
         """Change the interval of a running scan.
 
@@ -504,6 +627,10 @@ class SurveyMixin:
         went through a different publish path would not rehearse the verdicts,
         the position stamping or the batch shape the report is built from.
         """
+        with self._publish_lock:
+            self._publish_aps_locked(results, lat, lon, simulated)
+
+    def _publish_aps_locked(self, results, lat, lon, simulated):
         for ap in results:
             # Stamp the position the reading was heard at, when the OS says when
             # that was (WLAN API). Otherwise the cycle's own fix, as before.

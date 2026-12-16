@@ -9,6 +9,7 @@ import pywifi
 from pywifi import const
 
 logger = logging.getLogger("ewac.wifi")
+from rf import normalize_freq, freq_to_band
 from .oui import lookup_vendor
 from .ap_track import ApTracker
 from . import netsh_wlan
@@ -174,6 +175,13 @@ class WiFiScanner:
         #: WlanScan's return code for the last request; None when unknown.
         self.last_scan_rc = None
 
+        #: Set on a second adapter's scanner (see `ipc/survey.py`): readings
+        #: only from the WLAN API, whose receive times pair and place them, each
+        #: put on the first adapter's scale by `adjust_reading(bssid, band,
+        #: rssi, heard_at)`, which returns None to hold one back.
+        self.direct_only = False
+        self.adjust_reading = None
+
         self.set_interface(target_iface_name)
 
     def get_available_interfaces(self) -> list:
@@ -330,6 +338,12 @@ class WiFiScanner:
         direct = self._readings_from_wlanapi(enrichment)
         if direct is not None:
             return direct
+        if getattr(self, "direct_only", False):
+            # A second adapter's PyWiFi readings carry no receive time, so they
+            # could be neither paired with the first adapter's nor placed by
+            # when they were heard. Nothing is better than a reading on an
+            # unknown scale at an unknown moment.
+            return []
 
         try:
             results = self.iface.scan_results()
@@ -481,10 +495,16 @@ class WiFiScanner:
         if not all(isinstance(r.get("rssi"), int) and r.get("frequency") for r in rows.values()):
             return None
         self.security_source = "wlanapi"
+        adjust = getattr(self, "adjust_reading", None)
         readings = []
         for key, row in rows.items():
             if self._read_again(key, row.get("heard_at")):
                 continue
+            rssi = row["rssi"]
+            if adjust is not None:
+                rssi = adjust(key, freq_to_band(normalize_freq(row["frequency"])), rssi, row.get("heard_at"))
+                if rssi is None:
+                    continue
             # A hidden network's name is sent as NULs, or as nothing.
             ssid = (row.get("ssid") or "").split("\x00", 1)[0].strip()
             encryption = row.get("encryption")
@@ -495,7 +515,7 @@ class WiFiScanner:
                 vendor=lookup_vendor(key),
                 encryption=encryption,
                 is_vulnerable=is_vulnerable,
-                rssi=row["rssi"],
+                rssi=rssi,
                 frequency=row["frequency"],
                 extra={
                     "cipher": row.get("cipher"),
