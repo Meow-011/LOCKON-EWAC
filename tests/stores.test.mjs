@@ -398,7 +398,7 @@ test('clearing focus returns to the split view from either panel', () => {
   assert.equal(useUIStore.getState().dashboardFocus, null);
 });
 
-test('only the vehicle choice is persisted, not the rest of the session', () => {
+test('only the vehicle and the video quality are persisted, not the rest of the session', () => {
   /*
     `partialize` is the whole point. Persisting `selectedBssid` or
     `showMissionArchive` would reopen a drawer about an access point from a
@@ -407,6 +407,7 @@ test('only the vehicle choice is persisted, not the rest of the session', () => 
   */
   const s = useUIStore.getState();
   s.setEgoVehicle('car3.svg');
+  s.setVideoQuality('sharpest');
   s.setSelectedBssid('AA:BB:CC:DD:EE:FF');
   s.setShowMissionArchive(true);
   s.toggleDashboardFocus('map');
@@ -415,8 +416,9 @@ test('only the vehicle choice is persisted, not the rest of the session', () => 
   const raw = shim.getItem('lockon-uistore-storage');
   assert.ok(raw, 'nothing was persisted at all');
   const persisted = JSON.parse(raw).state;
-  assert.deepEqual(Object.keys(persisted), ['egoVehicle']);
+  assert.deepEqual(Object.keys(persisted), ['egoVehicle', 'videoQuality']);
   assert.equal(persisted.egoVehicle, 'car3.svg');
+  assert.equal(persisted.videoQuality, 'sharpest');
 });
 
 test('toggles flip and flip back', () => {

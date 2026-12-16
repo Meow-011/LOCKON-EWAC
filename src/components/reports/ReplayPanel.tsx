@@ -12,9 +12,13 @@ import type { Map as MapLibreMap } from 'maplibre-gl';
 import { formatElapsed, loadReplay, replayFrame, UNTIMED_STEP_MS, type Replay } from '../../lib/report/replay';
 import type { ReplayFrame } from '../../lib/report/replay';
 import type { Report as IntelReport } from '../../stores/reportStore';
-import { canRecordVideo, recordReplay, RecordingCancelled, RecordingFailed } from '../../lib/report/replayVideo';
+import {
+  canRecordVideo, DEFAULT_VIDEO_QUALITY, isVideoQuality, megabytesPerMinute, plannedVideoFrame,
+  recordReplay, RecordingCancelled, RecordingFailed, VIDEO_QUALITIES, type VideoQuality,
+} from '../../lib/report/replayVideo';
 import { downloadBlob } from '../../lib/report/archive';
 import { exportBaseName } from '../../lib/report/exports/apRows';
+import { useUIStore } from '../../stores/uiStore';
 
 const SPEEDS = [1, 10, 60] as const;
 
@@ -38,6 +42,10 @@ export function ReplayPanel({ report, onFrame, onClose, getMap }: {
   const [recording, setRecording] = useState<number | null>(null);
   const [videoNote, setVideoNote] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // A value from an older or edited store falls back to the default.
+  const storedQuality = useUIStore(s => s.videoQuality);
+  const setVideoQuality = useUIStore(s => s.setVideoQuality);
+  const quality: VideoQuality = isVideoQuality(storedQuality) ? storedQuality : DEFAULT_VIDEO_QUALITY;
   // Leaving the panel mid-recording stops it rather than leaving it running.
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -98,6 +106,16 @@ export function ReplayPanel({ report, onFrame, onClose, getMap }: {
   const clock = replay ? clockAt(replay, pos) : null;
 
   const videoOk = !!getMap && canRecordVideo();
+  /*
+    The frame size is worked out from the map as it is when the bar draws, so
+    the line under the bar says what this window would record, not a nominal
+    1080p. A resize since then changes the real frame, and the saved note
+    gives that.
+  */
+  const videoMap = videoOk ? getMap?.() ?? null : null;
+  const planned = videoMap ? plannedVideoFrame(quality, videoMap) : null;
+  const videoLength = duration / speed;
+  const videoMaxMb = Math.max(1, Math.ceil((megabytesPerMinute(quality) * videoLength) / 60_000));
   const saveVideo = async () => {
     const map = getMap?.();
     if (!replay || !map || recording !== null) return;
@@ -107,8 +125,8 @@ export function ReplayPanel({ report, onFrame, onClose, getMap }: {
     abortRef.current = ctl;
     setRecording(0);
     try {
-      const { blob, type } = await recordReplay({
-        map, durationMs: duration, speed, signal: ctl.signal,
+      const { blob, type, width, height } = await recordReplay({
+        map, durationMs: duration, speed, quality, signal: ctl.signal,
         onProgress: f => setRecording(f),
         seek: at => {
           const f = show(replay, at);
@@ -125,7 +143,7 @@ export function ReplayPanel({ report, onFrame, onClose, getMap }: {
       });
       const fileName = `${exportBaseName(report)}_replay.${type.ext}`;
       downloadBlob(blob, fileName);
-      setVideoNote(`Saved ${fileName} (${(blob.size / 1_048_576).toFixed(1)} MB) to the download folder.`);
+      setVideoNote(`Saved ${fileName} (${width}×${height}, ${(blob.size / 1_048_576).toFixed(1)} MB) to the download folder.`);
     } catch (err) {
       setVideoNote(err instanceof RecordingCancelled ? 'Recording cancelled; nothing was saved.'
         : err instanceof RecordingFailed ? err.message
@@ -194,11 +212,25 @@ export function ReplayPanel({ report, onFrame, onClose, getMap }: {
               <div className="text-[11px] text-white">{heard} / {replay.bssids.length}</div>
               <div className="text-[9px] font-tactical tracking-widest text-gray-500">APS HEARD</div>
             </div>
+            {videoOk && (
+              <select
+                aria-label="Video quality"
+                value={quality}
+                disabled={recording !== null}
+                onChange={e => { if (isVideoQuality(e.target.value)) setVideoQuality(e.target.value); }}
+                title="How sharp SAVE VIDEO records, and so how big the file is"
+                className="shrink-0 bg-space-950/70 border border-space-500/30 rounded px-1 py-1 text-[10px] font-mono text-gray-300 hover:text-white cursor-pointer"
+              >
+                {(Object.keys(VIDEO_QUALITIES) as VideoQuality[]).map(q => (
+                  <option key={q} value={q} className="bg-space-900">{VIDEO_QUALITIES[q].label}</option>
+                ))}
+              </select>
+            )}
             {videoOk && (recording === null ? (
               <button
                 type="button"
                 onClick={saveVideo}
-                title={`Save the replay as a video, recorded at ${speed}×: about ${formatElapsed(duration / speed)} long. Keep this window open while it records.`}
+                title={`Save the replay as a video, recorded at ${speed}×: about ${formatElapsed(videoLength)} long, up to about ${videoMaxMb} MB. Keep this window open while it records.`}
                 className="shrink-0 px-2 py-1 text-[10px] font-tactical tracking-widest rounded border border-neon-500/40 text-neon-300 hover:bg-neon-500/20"
               >
                 SAVE VIDEO
@@ -235,6 +267,13 @@ export function ReplayPanel({ report, onFrame, onClose, getMap }: {
           )}
           {recording !== null && (
             <div className="mt-1.5 text-[10px] font-mono text-gray-300">Recording at {speed}×: keep this window open and in front until it finishes.</div>
+          )}
+          {videoOk && recording === null && (
+            <div className="mt-1.5 text-[10px] font-mono text-gray-500" data-testid="replay-video-quality">
+              Video: {VIDEO_QUALITIES[quality].label}
+              {planned ? `, ${planned.width}×${planned.height}` : ''} ({VIDEO_QUALITIES[quality].hint}),
+              up to about {megabytesPerMinute(quality)} MB a minute.
+            </div>
           )}
           {videoNote && recording === null && (
             <div className="mt-1.5 text-[10px] font-mono text-gray-300" data-testid="replay-video-note">{videoNote}</div>

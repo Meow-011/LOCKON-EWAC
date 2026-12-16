@@ -154,6 +154,21 @@ export class FakeMap {
   addControl(control: any) { this.controls.push(control); return this; }
   getCanvas() { return this.canvas; }
   /*
+    The pixel ratio, as MapLibre keeps it: an override or the screen's (1 in
+    jsdom), and a canvas resized to it. `pixelRatios` is every one set, so a
+    test can see the recorder raise it and put it back.
+  */
+  _overridePixelRatio: number | null = null;
+  pixelRatios: Array<number | null> = [];
+  getPixelRatio() { return this._overridePixelRatio ?? 1; }
+  setPixelRatio(ratio: number | null) {
+    this._overridePixelRatio = ratio;
+    this.pixelRatios.push(ratio);
+    this.canvas.width = Math.round(this.canvas.clientWidth * this.getPixelRatio());
+    this.canvas.height = Math.round(this.canvas.clientHeight * this.getPixelRatio());
+    this.emit('resize');
+  }
+  /*
     The layers the application added, as a style lists them. 3D terrain walks
     this list to hide the basemap's labels, and it must not hide the marks.
   */

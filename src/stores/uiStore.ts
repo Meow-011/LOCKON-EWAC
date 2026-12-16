@@ -2,6 +2,8 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
+import type { VideoQuality } from '../lib/report/replayVideo';
+
 /** `null` means the normal split view: map beside feed, KPI row below. */
 export type DashboardFocus = 'map' | 'feed' | null;
 
@@ -32,6 +34,8 @@ interface UIState {
   egoVehicle: string;
   showMissionArchive: boolean;
   reportsIntent: ReportsIntent | null;
+  /** SAVE VIDEO's quality, kept so the operator chooses it once. */
+  videoQuality: VideoQuality;
 
   // Actions
   toggleSidebar: () => void;
@@ -43,6 +47,7 @@ interface UIState {
   setEgoVehicle: (vehicle: string) => void;
   setShowMissionArchive: (show: boolean) => void;
   setReportsIntent: (intent: ReportsIntent | null) => void;
+  setVideoQuality: (quality: VideoQuality) => void;
 }
 
 export const useUIStore = create<UIState>()(
@@ -55,6 +60,7 @@ export const useUIStore = create<UIState>()(
       egoVehicle: 'car1.svg',
       showMissionArchive: false,
       reportsIntent: null,
+      videoQuality: 'high' as VideoQuality,
 
       toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
       toggleDashboardFocus: (panel) =>
@@ -65,10 +71,11 @@ export const useUIStore = create<UIState>()(
       setEgoVehicle: (vehicle) => set({ egoVehicle: vehicle }),
       setShowMissionArchive: (show) => set({ showMissionArchive: show }),
       setReportsIntent: (intent) => set({ reportsIntent: intent }),
+      setVideoQuality: (quality) => set({ videoQuality: quality }),
     }),
     {
       name: 'lockon-uistore-storage',
-      partialize: (state) => ({ egoVehicle: state.egoVehicle }),
+      partialize: (state) => ({ egoVehicle: state.egoVehicle, videoQuality: state.videoQuality }),
     }
   )
 );
