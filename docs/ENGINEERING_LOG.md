@@ -3466,7 +3466,7 @@ Cyrillic name heard within 30 s of an unrelated Latin name that reads the same
 is grouped with it and marked: SUSPECTED on that indicator alone, more if the
 two also differ in encryption.
 
-### Unreleased: dependency advisories and a test that timed out under load
+### v2.0.15: Dependency advisories and a test that timed out under load
 
 `cargo audit` had never been run on the Rust host. It found nine advisories;
 eight are fixed by updates the existing version ranges already allow:
@@ -3494,7 +3494,7 @@ alone each time. It now has 30 s. `.vitest/`, `.pytest_cache/` and Claude
 Code's agent worktrees are ignored; `check:ci` fails on a file git ignores, so
 a stale `engine/.pytest_cache` in the tree fails it locally.
 
-### Unreleased: SAVE VIDEO quality
+### v2.0.15: SAVE VIDEO quality
 
 SAVE VIDEO recorded one quality: the map's canvas as it is on screen, at
 8 Mbps. A small choice beside the button now sets how sharp, and so how big,
@@ -3526,7 +3526,7 @@ laptop's graphics keep 30 frames a second at Sharpest (a stutter would show as
 a jerky vehicle, not a wrong timeline, since the recording is real time), and
 how each looks and how big it comes out in the WebView's own encoder.
 
-### Unreleased: sweep targets on 172.31.x, and two adapters on one range
+### v2.0.15: Sweep targets on 172.31.x, and two adapters on one range
 
 Two things v2.0.12 left alone in the list of networks a sweep is offered.
 
@@ -3570,7 +3570,7 @@ Not yet tried on real hardware: two adapters on one range. The route read and
 the per-route gateways were checked on this machine with one network up; the
 second USB radio was not joined to anything.
 
-### Unreleased: a second Wi-Fi adapter scans too
+### v2.0.15: A second Wi-Fi adapter scans too
 
 Windows scans one adapter about every three seconds, and no faster however the
 interval is set (measured in December: 1, 2 and 3 s all gave a ~3 s cycle). At
