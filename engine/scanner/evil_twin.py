@@ -54,6 +54,15 @@ that it displays as "CORP-GUEST", was never compared with the real network:
 it scored nothing. Names are now grouped by what they display as (see
 `_ssid_key`), and a name that displays as another's but is not the same
 string is an indicator of its own.
+
+Version 7: letters from another script that look like Latin ones. "HOME"
+spelled with a Cyrillic or Greek capital O displays as "HOME" in any font, and
+version 6 compared it with nothing. Names are now grouped by a skeleton that
+maps those letters onto the Latin ones they look like (`_skeleton`, from the
+Unicode confusables table), and a name written with them, beside another name
+of the same skeleton written in a script it does not use, carries
+`lookalike_ssid` too. A Russian or Greek name with no Latin look-alike heard
+beside it is not marked.
 """
 import re
 import unicodedata
@@ -157,6 +166,151 @@ def _ssid_key(ssid):
     shown.extend(reversed(run) if reversing else run)
     folded = unicodedata.normalize("NFKC", "".join(shown))
     return "".join(c for c in folded if unicodedata.category(c) != "Cf").strip()
+
+
+#: Cyrillic and Greek letters that look like a Latin letter, and the Latin
+#: letter each is taken for. Taken from Unicode Technical Standard #39 (Unicode
+#: Security Mechanisms), confusables.txt version 18.0.0, dated 2026-08-06
+#: (https://www.unicode.org/Public/security/latest/confusables.txt): every
+#: entry whose source is one Greek (U+0370-U+03FF) or Cyrillic (U+0400-U+052F)
+#: letter and whose prototype is one ASCII letter. Two changes from it:
+#:
+#:   - TR39's prototype for the capital-I shapes is 'l', because Latin "I" and
+#:     "l" look alike, and that fold is Latin to Latin. Here a capital (Greek
+#:     Iota, Cyrillic I, Palochka) maps to 'I' and the small Palochka to 'l'.
+#:   - The four entries NFKC rewrites are left out, because a name is folded by
+#:     NFKC (`_ssid_key`) before this table is read: the lunate sigmas U+03F2
+#:     and U+03F9, and U+03F1 and U+03D2, which become U+03C1 and U+03A5 and are
+#:     here under those.
+#:
+#: Deliberately not here: Latin-to-Latin look-alikes ("rn" for "m", "I" for
+#: "l", "0" for "O", "vv" for "w"). They are how ordinary names are written, and
+#: folding them would set "Barn" beside "Bam". Nor letters TR39 takes for a
+#: Latin letter outside ASCII (Greek and Cyrillic small kappa/ka for the kra,
+#: Cyrillic small en and te for small capitals), or for two letters (Cyrillic
+#: Yeru for "bl", Yu for "lO"). Nor other scripts with Latin look-alikes
+#: (Armenian, Cherokee, Lisu): only Cyrillic and Greek are covered.
+#: Mathematical and full-width letters need no table: NFKC folds them.
+_LOOKALIKE_LATIN = {
+    "\u037f": "J",  # Ϳ Greek Capital Letter Yot
+    "\u0391": "A",  # Α Greek Capital Letter Alpha
+    "\u0392": "B",  # Β Greek Capital Letter Beta
+    "\u0395": "E",  # Ε Greek Capital Letter Epsilon
+    "\u0396": "Z",  # Ζ Greek Capital Letter Zeta
+    "\u0397": "H",  # Η Greek Capital Letter Eta
+    "\u0399": "I",  # Ι Greek Capital Letter Iota (TR39: l)
+    "\u039a": "K",  # Κ Greek Capital Letter Kappa
+    "\u039c": "M",  # Μ Greek Capital Letter Mu
+    "\u039d": "N",  # Ν Greek Capital Letter Nu
+    "\u039f": "O",  # Ο Greek Capital Letter Omicron
+    "\u03a1": "P",  # Ρ Greek Capital Letter Rho
+    "\u03a4": "T",  # Τ Greek Capital Letter Tau
+    "\u03a5": "Y",  # Υ Greek Capital Letter Upsilon
+    "\u03a7": "X",  # Χ Greek Capital Letter Chi
+    "\u03b1": "a",  # α Greek Small Letter Alpha
+    "\u03b3": "y",  # γ Greek Small Letter Gamma
+    "\u03b9": "i",  # ι Greek Small Letter Iota
+    "\u03bd": "v",  # ν Greek Small Letter Nu
+    "\u03bf": "o",  # ο Greek Small Letter Omicron
+    "\u03c1": "p",  # ρ Greek Small Letter Rho
+    "\u03c3": "o",  # σ Greek Small Letter Sigma
+    "\u03c5": "u",  # υ Greek Small Letter Upsilon
+    "\u03dc": "F",  # Ϝ Greek Letter Digamma
+    "\u03ed": "o",  # ϭ Coptic Small Letter Shima
+    "\u03f3": "j",  # ϳ Greek Letter Yot
+    "\u03f8": "p",  # ϸ Greek Small Letter Sho
+    "\u03fa": "M",  # Ϻ Greek Capital Letter San
+    "\u0405": "S",  # Ѕ Cyrillic Capital Letter Dze
+    "\u0406": "I",  # І Cyrillic Capital Letter Byelorussian-Ukrainian I (TR39: l)
+    "\u0408": "J",  # Ј Cyrillic Capital Letter Je
+    "\u0410": "A",  # А Cyrillic Capital Letter A
+    "\u0412": "B",  # В Cyrillic Capital Letter Ve
+    "\u0415": "E",  # Е Cyrillic Capital Letter Ie
+    "\u041a": "K",  # К Cyrillic Capital Letter Ka
+    "\u041c": "M",  # М Cyrillic Capital Letter Em
+    "\u041d": "H",  # Н Cyrillic Capital Letter En
+    "\u041e": "O",  # О Cyrillic Capital Letter O
+    "\u0420": "P",  # Р Cyrillic Capital Letter Er
+    "\u0421": "C",  # С Cyrillic Capital Letter Es
+    "\u0422": "T",  # Т Cyrillic Capital Letter Te
+    "\u0423": "Y",  # У Cyrillic Capital Letter U
+    "\u0425": "X",  # Х Cyrillic Capital Letter Ha
+    "\u042c": "b",  # Ь Cyrillic Capital Letter Soft Sign
+    "\u0430": "a",  # а Cyrillic Small Letter A
+    "\u0433": "r",  # г Cyrillic Small Letter Ghe
+    "\u0435": "e",  # е Cyrillic Small Letter Ie
+    "\u043e": "o",  # о Cyrillic Small Letter O
+    "\u0440": "p",  # р Cyrillic Small Letter Er
+    "\u0441": "c",  # с Cyrillic Small Letter Es
+    "\u0443": "y",  # у Cyrillic Small Letter U
+    "\u0445": "x",  # х Cyrillic Small Letter Ha
+    "\u0448": "w",  # ш Cyrillic Small Letter Sha
+    "\u0455": "s",  # ѕ Cyrillic Small Letter Dze
+    "\u0456": "i",  # і Cyrillic Small Letter Byelorussian-Ukrainian I
+    "\u0458": "j",  # ј Cyrillic Small Letter Je
+    "\u0461": "w",  # ѡ Cyrillic Small Letter Omega
+    "\u0474": "V",  # Ѵ Cyrillic Capital Letter Izhitsa
+    "\u0475": "v",  # ѵ Cyrillic Small Letter Izhitsa
+    "\u04ae": "Y",  # Ү Cyrillic Capital Letter Straight U
+    "\u04af": "y",  # ү Cyrillic Small Letter Straight U
+    "\u04ba": "h",  # Һ Cyrillic Capital Letter Shha
+    "\u04bb": "h",  # һ Cyrillic Small Letter Shha
+    "\u04bd": "e",  # ҽ Cyrillic Small Letter Abkhasian Che
+    "\u04c0": "I",  # Ӏ Cyrillic Letter Palochka (TR39: l)
+    "\u04cf": "l",  # ӏ Cyrillic Small Letter Palochka
+    "\u0501": "d",  # ԁ Cyrillic Small Letter Komi De
+    "\u050c": "G",  # Ԍ Cyrillic Capital Letter Komi Sje
+    "\u051a": "Q",  # Ԛ Cyrillic Capital Letter Qa
+    "\u051b": "q",  # ԛ Cyrillic Small Letter Qa
+    "\u051c": "W",  # Ԝ Cyrillic Capital Letter We
+    "\u051d": "w",  # ԝ Cyrillic Small Letter We
+}
+
+
+def _skeleton(shown):
+    """The Latin letters a displayed name is read as (`_LOOKALIKE_LATIN`).
+
+    Applied to `_ssid_key`, so "HOME" with a Cyrillic or Greek O and the Latin
+    "HOME" share one. Case is kept, as there: the Cyrillic small o (U+043E) is
+    "o", not "O".
+    """
+    return "".join(_LOOKALIKE_LATIN.get(c, c) for c in shown)
+
+
+def _script(c):
+    """'LATIN', 'CYRILLIC', 'GREEK', 'THAI' ...: the first word of a letter's name."""
+    name = unicodedata.name(c, "")
+    return name.split()[0] if name else ""
+
+
+def _scripts(shown):
+    """The scripts of the letters in a name; digits, spaces and symbols have none."""
+    return {_script(c) for c in shown if unicodedata.category(c).startswith("L")} - {""}
+
+
+def _imitated_names(shown, others):
+    """Which of `others` (other displayed names of the same skeleton) `shown`
+    imitates with look-alike letters.
+
+    Only a name that carries a letter from `_LOOKALIKE_LATIN` imitates, and
+    only a name written in a script it does not use. Of three names that all
+    display as "HOME" -- Latin; Latin with a Cyrillic O (U+041E); all Cyrillic
+    (U+041D U+041E U+041C U+0415) -- the mixed one imitates the Latin one and
+    the all-Cyrillic one (it has Latin letters that one lacks), and the
+    all-Cyrillic one imitates the Latin one but not the mixed one. The Latin
+    one carries no look-alike letter and imitates nothing, so the network a
+    copy is made of is never the one marked.
+    """
+    if not any(c in _LOOKALIKE_LATIN for c in shown):
+        return []
+    mine = _scripts(shown)
+    return sorted(o for o in others if o != shown and mine - _scripts(o))
+
+
+def _lookalike_letters(shown):
+    """'Cyrillic U+041D, Cyrillic U+041E': the look-alike letters in a name, for the report."""
+    found = sorted({c for c in shown if c in _LOOKALIKE_LATIN})
+    return ", ".join(f"{_script(c).title()} U+{ord(c):04X}" for c in found)
 
 
 def _hidden_characters(ssid):
@@ -342,11 +496,12 @@ def analyze(access_points, now=None):
         access_points = [ap for ap in access_points
                          if ap.get("_seen_at") is None or now - ap["_seen_at"] <= PEER_WINDOW_S]
 
-    # Group by the name the SSID displays as (`_ssid_key`), not the exact
-    # string: a copy that adds an invisible character is still compared with
-    # the network it copies. Hidden/blank SSIDs are excluded, and so is a name
-    # of nothing but invisible characters: two hidden networks sharing "no
-    # name" tells us nothing.
+    # Group by the name the SSID displays as (`_ssid_key`), read as Latin
+    # letters (`_skeleton`), not the exact string: a copy that adds an
+    # invisible character, or spells "HOME" with a Cyrillic O, is still
+    # compared with the network it copies. Hidden/blank SSIDs are excluded, and
+    # so is a name of nothing but invisible characters: two hidden networks
+    # sharing "no name" tells us nothing.
     by_ssid = {}
     for ap in access_points:
         ssid = (ap.get("ssid") or "").strip()
@@ -355,7 +510,7 @@ def analyze(access_points, now=None):
         shown = _ssid_key(ssid)
         if not shown:
             continue
-        by_ssid.setdefault(shown, []).append(ap)
+        by_ssid.setdefault(_skeleton(shown), []).append(ap)
 
     for ap in access_points:
         bssid = ap.get("bssid", "")
@@ -400,8 +555,17 @@ def analyze(access_points, now=None):
             key, fp = _vendor_key(ap.get("vendor")), _fingerprint(ap)
             if key and fp is not None:
                 by_vendor_fp.setdefault(key, []).append((ap.get("bssid"), fp))
-        raw_names = {(ap.get("ssid") or "").strip() for ap in group}
-        baseline_names = _baseline_names(group) if len(raw_names) > 1 else raw_names
+        # The members by the name they display as. Two strings that display
+        # alike are judged within that name (`_baseline_names`); two displayed
+        # names of one skeleton, by which one is written in look-alike letters
+        # (`_imitated_names`).
+        by_shown = {}
+        for ap in group:
+            by_shown.setdefault(_ssid_key((ap.get("ssid") or "").strip()), []).append(ap)
+        baseline_names = {}
+        for shown, members in by_shown.items():
+            raw = {(p.get("ssid") or "").strip() for p in members}
+            baseline_names[shown] = _baseline_names(members) if len(raw) > 1 else raw
 
         for ap in group:
             bssid = ap.get("bssid", "")
@@ -463,16 +627,37 @@ def analyze(access_points, now=None):
             # SUSPECTED alone, and is not an encryption indicator: two
             # firmwares can store one Thai name in two Unicode spellings, so
             # on its own it is not called an evil twin.
-            if ssid not in baseline_names:
-                differing = sum(1 for p in group if (p.get("ssid") or "").strip() != ssid)
-                hidden = _hidden_characters("".join(raw_names))
+            #
+            # A name written with letters of another script that look like
+            # another AP's name ("HOME" with a Cyrillic O beside the Latin
+            # "HOME") is the same indicator, on the name that carries them.
+            shown = _ssid_key(ssid)
+            imitated = _imitated_names(shown, by_shown)
+            details = []
+            if imitated:
+                copied = sum(len(by_shown[o]) for o in imitated)
+                quoted = ", ".join("'" + o + "'" for o in imitated)
+                details.append(
+                    f"Its name displays as '{shown}', which reads as the name of {copied} other AP(s) here "
+                    f"({quoted}), but is written with look-alike letters from another script "
+                    f"({_lookalike_letters(shown)}).")
+            if ssid not in baseline_names[shown]:
+                same = by_shown[shown]
+                differing = sum(1 for p in same if (p.get("ssid") or "").strip() != ssid)
+                hidden = _hidden_characters("".join({(p.get("ssid") or "").strip() for p in same}))
                 how = (f"invisible characters ({hidden})" if hidden
                        else "other Unicode forms of the same characters")
+                details.append(
+                    f"It also differs from {differing} AP(s) whose name displays the same, by {how}." if imitated
+                    else (f"Its name displays as '{shown}', as the name of {differing} other "
+                          f"AP(s) here does, but is a different string: the names differ by {how}."))
+            elif imitated and _hidden_characters(ssid):
+                details.append(f"It also carries invisible characters ({_hidden_characters(ssid)}).")
+            if details:
                 entry["indicators"].append({
                     "code": "lookalike_ssid",
                     "weight": WEIGHTS["lookalike_ssid"],
-                    "detail": (f"Its name displays as '{_ssid_key(ssid)}', as the name of {differing} other "
-                               f"AP(s) here does, but is a different string: the names differ by {how}."),
+                    "detail": " ".join(details),
                 })
 
             # Only the weaker side of a split is the finding. An AP running the
@@ -589,7 +774,7 @@ def describe_methodology() -> dict:
     """
     return {
         "name": "Rogue AP / Evil Twin indicator scoring",
-        "version": 6,
+        "version": 7,
         "weights": WEIGHTS,
         "capped_at_suspected_without": sorted(ENCRYPTION_INDICATORS),
         "peer_window_s": PEER_WINDOW_S,
@@ -623,9 +808,15 @@ def describe_methodology() -> dict:
             "not counted as a different one.",
             "Hidden and blank SSIDs are excluded from twin grouping.",
             "SSIDs are grouped by what they display as: invisible format characters (zero-width, "
-            "direction controls) are ignored and compatibility forms folded (NFKC); case is kept. "
-            "Letters from another script that merely look alike (a Cyrillic 'а' for a Latin 'a') "
-            "are not folded, so such a copy is not compared.",
+            "direction controls) are ignored and compatibility forms folded (NFKC); case is kept.",
+            f"Cyrillic and Greek letters that look like Latin ones ({len(_LOOKALIKE_LATIN)} of them, "
+            "from the Unicode confusables table, UTS #39) are read as those Latin letters, and a name "
+            "written with them beside another of the same reading in a script it does not use is "
+            "marked. Latin look-alikes ('rn' for 'm', '0' for 'O', 'I' for 'l') and other scripts "
+            "are not folded, so such a copy is not compared. Only the name with the look-alike "
+            "letters is marked: a Latin copy of a Cyrillic or Greek network's name is not, and a "
+            "genuinely Cyrillic or Greek name heard beside an unrelated Latin name that reads the "
+            "same is.",
             f"Only APs heard within {PEER_WINDOW_S:.0f} s of each other are compared, and "
             "signal strength only within one scan cycle; a clone heard at a different "
             "point of the route from the AP it copies is not compared with it.",

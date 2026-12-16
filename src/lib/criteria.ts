@@ -202,7 +202,7 @@ export const ROGUE_INDICATORS: readonly { code: string; encryption: boolean; mea
   },
   {
     code: 'lookalike_ssid', encryption: false,
-    meaning: 'Its name displays the same as another access point\'s but is a different string: invisible characters (zero-width, direction controls) or other Unicode forms of the same letters. Look-alike letters from another script are not caught.',
+    meaning: 'Its name displays the same as another access point\'s but is a different string: invisible characters (zero-width, direction controls), other Unicode forms of the same letters, or Cyrillic or Greek letters that look like Latin ones ("HOME" with a Cyrillic O). Only the name written with the look-alike letters is marked, and only beside a name in a script it does not use; a Russian or Greek name with no Latin look-alike nearby is not. Latin look-alikes such as "rn" for "m" or "0" for "O" are not caught.',
   },
   {
     code: 'encryption_downgrade', encryption: true,

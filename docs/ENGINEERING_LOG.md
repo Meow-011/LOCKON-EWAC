@@ -3404,6 +3404,68 @@ Not yet tried in the app: the first start that fills in the digests on a real
 database (migration 031 itself ran on a copy of one in 0.01 s), and the
 deferred reclaim at the next start after a delete during a survey.
 
+### Unreleased: the follow-ups left after v2.0.13
+
+Four of the five things v2.0.13 knowingly left alone; the fifth, look-alike
+letters, has its own section below.
+
+- **The live route no longer costs more with every hour driven.** v2.0.13 only
+  limited how often the whole route was redrawn. It is now drawn as two parts:
+  an older part sent again about every 500 fixes, and a tail of at most about
+  500 fixes sent on every fix (`src/lib/map/trackSplit.ts`). The two parts meet
+  only at a fix with three clean fixes either side, so spike removal,
+  smoothing and gaps never reach across the join, and the parts joined are
+  exactly the whole route drawn at once (a test checks this on random routes
+  with gaps, pauses and spikes at and around the join). Per fix: 0.3 ms at
+  20,000 and 100,000 points, from 30 ms and 117 ms; the older part costs
+  13–73 ms once every ~500 fixes. The throttle is gone, so the route follows
+  every fix again. Not yet seen on a real map: where the parts meet, the line's
+  rounded ends overlap, which may leave a dot slightly more solid than the
+  90 %-opaque line about every 500 fixes.
+- **The Past Surveys drawer reads each mission's HIGH RISK count from the
+  mission.** It used to send every (mission, network) row to the window to judge
+  them, 11 MB at 30,000 rows. Migration 032 stores the count with the version of
+  the rules it was judged by, and triggers clear it whenever a row it depends on
+  changes, the shared network row included, so the stored number cannot drift
+  from a fresh count. A count that raced a sighting is returned but not stored.
+  `tests/apRisk.test.mjs` pins a digest of the rules' answers, so a change to
+  the rules that forgets to raise the version fails. On a copy of a real
+  database the counts are identical and the drawer reads 0.01 MB instead of
+  3.7 MB. Measured on a 250,000-row database, the triggers add nothing
+  measurable to a survey's writes.
+- **Networks left behind by deleting a mission before v2.0.13 are removed**
+  (migration 033), the same rule `deleteMission` uses: 163 of 5,801 on a real
+  database, in 12 ms. No reader needed them.
+- **The PDF prints a character no font in it draws as its code point**,
+  `<U+1F337>`, instead of "?" per UTF-16 unit. Two networks named with
+  different emoji were both "??Home"; about 20 names on a real database carry
+  one.
+
+Migrations 032 and 033 were also applied through sqlx's own migrator to a copy
+of a real database: the earlier 31 checksums matched, and the triggers exist
+and fire.
+
+### Unreleased: look-alike letters in network names
+
+v2.0.13 grouped network names by what they display as, but "HOME" with a
+Cyrillic or Greek capital O in place of the Latin one displays as "HOME" too,
+and it was still compared with nothing. The evil-twin scoring now reads a name
+through a table of 72 Cyrillic and Greek letters that look like Latin ones,
+taken from the Unicode confusables table (UTS #39, `confusables.txt` 18.0.0)
+and kept in `engine/scanner/evil_twin.py` with no new dependency. Names that
+read the same are grouped, and a name written with those letters, beside a name
+in a script it does not use, carries `lookalike_ssid` (methodology version 7).
+The Latin original is never the one marked, a Russian or Greek name with no
+Latin look-alike heard beside it is not marked, and two identical names are
+one network.
+
+Not caught: Latin look-alikes ("rn" for "m", "0" for "O", "I" for "l"), which
+would set ordinary names beside each other; other scripts (Armenian,
+Cherokee); and a Latin copy of a Cyrillic or Greek network's name. A genuine
+Cyrillic name heard within 30 s of an unrelated Latin name that reads the same
+is grouped with it and marked: SUSPECTED on that indicator alone, more if the
+two also differ in encryption.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
@@ -3414,8 +3476,9 @@ deferred reclaim at the next start after a delete during a survey.
   been exercised.
 - **The PDF prints Latin (accents included), Vietnamese and Thai, and nothing
   else.** Those are drawn in the bundled Sarabun (see *Thai in the report* and
-  *Accented names in the report*); Cyrillic, Greek, CJK and Arabic still print
-  as "?", one per character, because no font in the document can draw them. Thai is placed by a few rules rather
+  *Accented names in the report*); Cyrillic, Greek, CJK, Arabic and emoji
+  print as code points (`<U+1F337>`), because no font in the document can draw
+  them: names that differ only there can be told apart, but not read. Thai is placed by a few rules rather
   than a shaper: a tone mark over a vowel on ป ฝ ฟ sits a little right of where
   a shaping renderer puts it, and it has been checked by eye in one PDF viewer
   (MuPDF), not in Acrobat or on paper.

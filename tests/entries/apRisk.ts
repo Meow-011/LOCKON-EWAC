@@ -8,7 +8,7 @@
  * it has to be the same copy the bridge calls, which one bundle guarantees.
  */
 export * from '../../src/lib/apRisk';
-export { assessAccessPoint, SEVERITY_ORDER } from '../../src/lib/riskEngine';
+export { assessAccessPoint, SEVERITY_ORDER, ENCRYPTION_RULES } from '../../src/lib/riskEngine';
 // The map marks are the rule set's answer drawn as a shape and a colour; they
 // are tested here, against the same copy of the rule set the bridge calls.
 export * from '../../src/lib/apMarks';

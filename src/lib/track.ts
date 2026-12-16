@@ -382,7 +382,7 @@ export function drawTrack(track: TimedTrack, thresholdS = GAP_THRESHOLD_SECONDS)
 }
 
 /** The drawn route as GeoJSON: one MultiLineString for the route, one for the bridges. */
-export function trackGeoJson(drawn: DrawnTrack): { route: GeoJSON.Feature; bridges: GeoJSON.Feature } {
+export function trackGeoJson(drawn: Pick<DrawnTrack, 'segments' | 'bridges'>): { route: GeoJSON.Feature; bridges: GeoJSON.Feature } {
   return {
     route: {
       type: 'Feature',

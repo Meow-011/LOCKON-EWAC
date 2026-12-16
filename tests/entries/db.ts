@@ -67,7 +67,7 @@ export { useUIStore } from '../../src/stores/uiStore';
   The rule set's one answer to "is this access point high risk", so a count
   the database produces can be held against it.
 */
-export { isHighRiskAp } from '../../src/lib/apRisk';
+export { isHighRiskAp, HIGH_RISK_RULES_VERSION } from '../../src/lib/apRisk';
 
 /*
   What the archive list knows about an archive without reading its data, and

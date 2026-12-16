@@ -53,8 +53,8 @@
  * without are made here, with the font's own alternate glyphs -- see "Mark
  * placement" below, and "Thai in the report" in docs/ENGINEERING_LOG.md for
  * what the rendered page looked like before and after. Accented Latin and
- * Vietnamese are drawn in Sarabun too (see `THAI` below); other scripts still
- * print as "?" (`ascii()`).
+ * Vietnamese are drawn in Sarabun too (see `THAI` below); any other character
+ * prints as its code point, `<U+1F337>` (`ascii()`).
  *
  * Font files: `src/assets/fonts/Sarabun-{Regular,Bold}.ttf`, from
  * https://github.com/google/fonts/tree/main/ofl/sarabun (upstream

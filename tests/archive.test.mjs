@@ -106,24 +106,40 @@ test('ascii() folds the punctuation a field capture actually contains', () => {
   assert.equal(ascii('‘q’ “q” – • … →'), "'q' \"q\" - - ... ->");
 });
 
-test('ascii() keeps Thai and accented Latin, and replaces anything else with a question mark rather than dropping it', () => {
+test('ascii() tells apart two names that differ only in an emoji or an invisible character', () => {
+  // Both printed "??Home": two networks the report could not tell apart.
+  assert.equal(ascii('\u{1F337}Home'), '<U+1F337>Home');
+  assert.equal(ascii('\u{1F33B}Home'), '<U+1F33B>Home');
+  assert.notEqual(ascii('\u{1F337}Home'), ascii('\u{1F33B}Home'));
+  // One marker per emoji, not one per half of its surrogate pair.
+  assert.equal(ascii('\u{1F43A}'), '<U+1F43A>');
+  // The presentation selector changes how the emoji is drawn, not which it is.
+  assert.equal(ascii('\u2728\uFE0F Star'), '<U+2728> Star');
+  // An invisible format character gets the code point the screens show for it.
+  assert.equal(ascii('Free\u200BWiFi'), 'Free<U+200B>WiFi');
+  assert.equal(ascii('\u202ETSEUG'), '<U+202E>TSEUG');
+  // A lone surrogate, as a malformed capture can carry, is a marker too.
+  assert.equal(ascii('a\uD800b'), 'a<U+D800>b');
+});
+
+test('ascii() keeps Thai and accented Latin, and prints anything else as its code point rather than dropping it', () => {
   // jsPDF's standard fonts are WinAnsi: an un-mapped glyph is silently lost, so a
   // Cyrillic or Chinese SSID would leave a blank cell that reads as "no SSID".
-  // It reaches the page as a run of question marks instead, one per code unit,
-  // which is the point — an empty cell reads as "this network has no name".
+  // It reaches the page as the characters' code points instead -- an empty cell
+  // reads as "this network has no name". (It was a run of question marks.)
   // Thai is the exception: the report carries a Thai font and draws it, every
   // vowel and tone mark included (it printed '??????' here before that).
   assert.equal(ascii('สวัสดี'), 'สวัสดี');
   assert.equal(ascii('ผู้ใช้ น้ำ ที่นี่ ปั๊ม ฿๑๒'), 'ผู้ใช้ น้ำ ที่นี่ ปั๊ม ฿๑๒');
   // Code points in the Thai block that no font assigns a glyph to are not Thai.
-  assert.equal(ascii('\u0E00\u0E3B\u0E5C\u0E7F'), '????');
-  assert.equal(ascii('Привет 你好'), '?????? ??');
+  assert.equal(ascii('\u0E00\u0E3B\u0E5C\u0E7F'), '<U+0E00><U+0E3B><U+0E5C><U+0E7F>');
+  assert.equal(ascii('Привет 你好'), '<U+041F><U+0440><U+0438><U+0432><U+0435><U+0442> <U+4F60><U+597D>');
   // Accented Latin and Vietnamese are drawn in the same font as Thai.
   assert.equal(ascii('Café Müller Señor Łódź Đà Nẵng Phở Ţară €5™'), 'Café Müller Señor Łódź Đà Nẵng Phở Ţară €5™');
   // Composed first: "e" + combining acute is the one "é" the font has.
   assert.equal(ascii('Café'), 'Café');
   // Greek and Cyrillic look Latin-adjacent but the font has neither.
-  assert.equal(ascii('Ωmega Ж'), '?mega ?');
+  assert.equal(ascii('Ωmega Ж'), '<U+03A9>mega <U+0416>');
   assert.equal(ascii(null), '');
   assert.equal(ascii(0), '0', 'a zero is a value, not an absent string');
 });
