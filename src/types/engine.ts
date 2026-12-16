@@ -285,6 +285,27 @@ export interface SweepTarget {
   narrowed_from: string | null;
   /** An active default route's gateway is on it. Absent from an older engine. */
   has_gateway?: boolean;
+  /**
+   * Other adapters with an address in this range. Windows sends the sweep
+   * through one adapter, the one `address` and `adapter` name; these are not
+   * swept through. Absent from an older engine, which listed only the first.
+   */
+  also_on?: SharedRangeAdapter[];
+}
+
+/** An adapter on the same range as a sweep target, which the sweep does not go through. */
+export interface SharedRangeAdapter {
+  adapter: string | null;
+  address: string;
+  /** Its SSID, when it is a connected wireless adapter. */
+  ssid: string | null;
+  virtual: boolean;
+  /**
+   * A different network that uses the same range: its default route's gateway
+   * or its SSID differs, or one adapter is virtual and the other is not. False
+   * when nothing says so, which claims only that the range is swept once.
+   */
+  other_network: boolean;
 }
 
 /** Provenance and age of the CVE data (`cve_info` / `cve_update_complete`). */

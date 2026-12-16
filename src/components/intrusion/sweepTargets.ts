@@ -71,10 +71,17 @@ export function defaultSelection(
  * The SSID a subnet is reached through, from the engine's list of wireless
  * adapters: the one whose own address is in it. Null for a wired network, an
  * adapter not associated, or an engine that does not list them.
+ *
+ * `via` is the address the sweep leaves from, the configurator row's `address`.
+ * With two adapters on one range the first one found was named, which could be
+ * the one the sweep does not go through, or a radio beside the wired adapter
+ * that carries it. Given `via`, it is that adapter's SSID, or none if it is not
+ * a radio.
  */
-export function ssidOf(cidr: string, net: NetContext | null | undefined): string | null {
-  const adapter = (net?.wireless_adapters ?? [])
-    .find(a => a.connected && a.local_ip && ipInCidr(a.local_ip, cidr));
+export function ssidOf(cidr: string, net: NetContext | null | undefined, via?: string | null): string | null {
+  const radios = (net?.wireless_adapters ?? [])
+    .filter(a => a.connected && a.local_ip && ipInCidr(a.local_ip, cidr));
+  const adapter = via && ipInCidr(via, cidr) ? radios.find(a => a.local_ip === via) : radios[0];
   if (adapter) return adapter.ssid ?? null;
   // An engine without the list: its one SSID belongs to the network it describes.
   if (!net?.wireless_adapters && net?.connected && net.same_adapter !== false
@@ -84,9 +91,21 @@ export function ssidOf(cidr: string, net: NetContext | null | undefined): string
   return null;
 }
 
-/** Each subnet's SSID, for a sweep's chips and its session and archive records. */
-export function ssidsOf(cidrs: readonly string[], net: NetContext | null | undefined): Record<string, string | null> {
-  return Object.fromEntries(cidrs.map(c => [c, ssidOf(c, net)]));
+/**
+ * Each subnet's SSID, for a sweep's chips and its session and archive records.
+ * `targets` is the configurator's list, which says which adapter each range is
+ * swept through.
+ */
+export function ssidsOf(
+  cidrs: readonly string[], net: NetContext | null | undefined,
+  targets?: readonly SweepTarget[] | null,
+): Record<string, string | null> {
+  return Object.fromEntries(cidrs.map(c => [c, ssidOf(c, net, viaOf(c, targets))]));
+}
+
+/** The address a sweep of `cidr` leaves from, when the configurator listed it. */
+export function viaOf(cidr: string, targets: readonly SweepTarget[] | null | undefined): string | null {
+  return (targets ?? []).find(t => t.cidr === cidr)?.address ?? null;
 }
 
 /** The ticked ranges, in the order the list shows them: the first is swept as primary. */

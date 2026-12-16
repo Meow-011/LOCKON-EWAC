@@ -263,7 +263,7 @@ export function IntrusionPage() {
     if (!isActive || !netContext) return;
     const current = useIntrusionStore.getState();
     const swept = current.subnets.length > 0 ? current.subnets : Object.keys(current.subnetSsids);
-    const fresh = ssidsOf(swept, netContext);
+    const fresh = ssidsOf(swept, netContext, current.sweepTargets);
     const merged = { ...current.subnetSsids };
     let changed = false;
     for (const [cidr, ssid] of Object.entries(fresh)) {
@@ -411,7 +411,8 @@ export function IntrusionPage() {
     insp.resetForNewSweep();
     // Each subnet's own SSID: one name was put on the whole sweep, the first
     // connected radio's, whichever network a subnet was on.
-    const ssids = ssidsOf(subnetsToSweep, useEngineStore.getState().netContext);
+    const ssids = ssidsOf(subnetsToSweep, useEngineStore.getState().netContext,
+                          useIntrusionStore.getState().sweepTargets);
     startIntrusion(subnetsToSweep[0], scanMode, ssids);
     // Read again as the sweep starts; the answer fills any SSID missing above.
     if (engineIPC.connected) engineIPC.send('get_net_context').catch(console.error);

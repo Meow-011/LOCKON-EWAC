@@ -167,18 +167,28 @@ class _Done:
         self.returncode = 0
 
 
-def _targets(text=IPCONFIG_ALL, primary="192.168.2.0/24", gateways=("192.168.2.1",)):
+def _targets(text=IPCONFIG_ALL, primary="192.168.2.0/24", gateways=("192.168.2.1",),
+             routes=(), radios=(), route_via=None):
+    """`sweep_targets` on canned output. `routes` is [(gateway, local)] for the
+    default routes, `radios` is [(local address, SSID)] for connected wireless
+    adapters, and `route_via` is the address the routing table sends a range from."""
     from scanner import net_context
     lan = LANScanner(_IPC())
     lan._default_route_subnet = lambda networks=None: primary
-    saved = (lan_host.platform.system, lan_host.subprocess.run, net_context.default_gateways)
+    saved = (lan_host.platform.system, lan_host.subprocess.run, net_context.default_gateways,
+             net_context.default_routes, net_context.wireless_adapters, lan_host._route_address)
     lan_host.platform.system = lambda: "Windows"
     lan_host.subprocess.run = lambda *a, **k: _Done(text)
     net_context.default_gateways = lambda: set(gateways)
+    net_context.default_routes = lambda: list(routes)
+    net_context.wireless_adapters = lambda **k: [
+        {"local_ip": ip, "ssid": ssid, "connected": True} for ip, ssid in radios]
+    lan_host._route_address = lambda cidr, own=(): route_via
     try:
         return lan.sweep_targets()
     finally:
-        lan_host.platform.system, lan_host.subprocess.run, net_context.default_gateways = saved
+        (lan_host.platform.system, lan_host.subprocess.run, net_context.default_gateways,
+         net_context.default_routes, net_context.wireless_adapters, lan_host._route_address) = saved
 
 
 def test_a_network_with_a_default_route_gateway_says_so():
@@ -311,6 +321,233 @@ def test_an_off_link_range_says_how_it_was_covered():
     assert "fallback sample" not in scope["caveat"], scope["caveat"]
 
 
+# -- 172.31.x and 100.64/10: decided by the adapter, not the range ------------------------
+#
+# Every 172.31.x and 100.64/10 address was dropped as WSL or Tailscale. 172.31.0.0/16
+# is AWS's default VPC range and part of the 172.16/12 offices use, so an auditor on
+# such a network could not sweep it.
+
+def _block(heading, description, mac, ip, mask="255.255.255.0", gateway=""):
+    """One adapter as `ipconfig /all` prints it."""
+    return (f"\n{heading}:\n\n"
+            f"   Connection-specific DNS Suffix  . :\n"
+            f"   Description . . . . . . . . . . . : {description}\n"
+            f"   Physical Address. . . . . . . . . : {mac}\n"
+            f"   IPv4 Address. . . . . . . . . . . : {ip}(Preferred)\n"
+            f"   Subnet Mask . . . . . . . . . . . : {mask}\n"
+            f"   Default Gateway . . . . . . . . . : {gateway}\n")
+
+
+WSL_31 = _block("Ethernet adapter vEthernet (WSL (Hyper-V firewall))",
+                "Hyper-V Virtual Ethernet Adapter #2", "00-15-5D-38-5C-AF",
+                "172.31.208.1", "255.255.240.0")
+OFFICE_31 = _block("Ethernet adapter Ethernet", "Intel(R) Ethernet Connection (17) I219-LM",
+                   "6C-1F-F7-C0-22-95", "172.31.40.12", "255.255.240.0", "172.31.32.1")
+CGNAT_LAN = _block("Wireless LAN adapter Wi-Fi", "Intel(R) Wi-Fi 7 BE200 320MHz",
+                   "40-D1-33-30-E2-97", "100.70.3.9", "255.255.255.0", "100.70.3.1")
+
+
+def test_a_real_adapter_on_172_31_is_offered_like_any_other_network():
+    targets = {t["address"]: t for t in _targets(WSL_31 + OFFICE_31, primary="172.31.40.0/22",
+                                                  gateways=("172.31.32.1",))}
+    office = targets["172.31.40.12"]
+    assert office["virtual"] is False and office["primary"] is True, office
+    assert office["cidr"] == "172.31.40.0/22" and office["has_gateway"] is True, office
+
+
+def test_wsl_on_172_31_is_offered_marked_virtual_as_wsl_elsewhere_always_was():
+    targets = {t["address"]: t for t in _targets(WSL_31 + OFFICE_31, primary="172.31.40.0/22")}
+    assert targets["172.31.208.1"]["virtual"] is True, targets
+
+
+def test_a_real_adapter_given_a_cgnat_address_is_offered():
+    # Some ISPs and mobile routers hand out 100.64/10 on the LAN side.
+    [target] = _targets(CGNAT_LAN, primary="100.70.3.0/24", gateways=("100.70.3.1",))
+    assert target["cidr"] == "100.70.3.0/24" and target["virtual"] is False, target
+
+
+#: Plain `ipconfig`, which a sweep with no list given reads: no MAC, no description.
+IPCONFIG_PLAIN = """
+Windows IP Configuration
+
+Unknown adapter Tailscale:
+
+   Connection-specific DNS Suffix  . : tail71ec39.ts.net
+   IPv6 Address. . . . . . . . . . . : fd7a:115c:a1e0::cd38:d828
+   IPv4 Address. . . . . . . . . . . : 100.109.216.40
+   Subnet Mask . . . . . . . . . . . : 255.255.255.255
+   Default Gateway . . . . . . . . . :
+
+Ethernet adapter vEthernet (WSL (Hyper-V firewall)):
+
+   Connection-specific DNS Suffix  . :
+   Link-local IPv6 Address . . . . . : fe80::ba79:1d83:2090:8aca%95
+   IPv4 Address. . . . . . . . . . . : 172.31.208.1
+   Subnet Mask . . . . . . . . . . . : 255.255.240.0
+   Default Gateway . . . . . . . . . :
+
+Ethernet adapter VMware Network Adapter VMnet8:
+
+   Connection-specific DNS Suffix  . :
+   IPv4 Address. . . . . . . . . . . : 192.168.203.1
+   Subnet Mask . . . . . . . . . . . : 255.255.255.0
+   Default Gateway . . . . . . . . . :
+
+Ethernet adapter Ethernet:
+
+   Connection-specific DNS Suffix  . : ec2.internal
+   IPv4 Address. . . . . . . . . . . : 172.31.40.12
+   Subnet Mask . . . . . . . . . . . : 255.255.240.0
+   Default Gateway . . . . . . . . . : 172.31.32.1
+""".replace("\n", "\r\n")
+
+
+def _discovered(text=IPCONFIG_PLAIN, system="Windows", adapters=None):
+    lan = LANScanner(_IPC())
+    lan._default_route_subnet = lambda networks=None: None
+    lan.get_subnet = lambda: None
+    if adapters is not None:
+        lan._ipconfig_adapters = lambda: adapters
+    saved = (lan_host.platform.system, lan_host.subprocess.run)
+    lan_host.platform.system = lambda: system
+    lan_host.subprocess.run = lambda *a, **k: _Done(text)
+    try:
+        return lan.discover_subnets()[0]
+    finally:
+        lan_host.platform.system, lan_host.subprocess.run = saved
+
+
+def test_a_sweep_with_no_list_keeps_a_real_172_31_network_and_drops_wsl_and_tailscale():
+    # Named by heading alone, which plain `ipconfig` does print.
+    subnets = _discovered()
+    assert "172.31.40.0/22" in subnets, subnets
+    assert not any(s.startswith("172.31.208.") or s.startswith("100.") for s in subnets), subnets
+    # A virtual adapter outside those ranges is still listed, as before.
+    assert "192.168.203.0/24" in subnets, subnets
+
+
+def test_an_overlay_address_whose_adapter_cannot_be_named_is_still_left_out():
+    subnets = _discovered(adapters=[
+        {"address": "172.31.0.5", "prefix": 24, "adapter": None, "virtual": None},
+        {"address": "192.168.5.20", "prefix": 24, "adapter": None, "virtual": None}])
+    assert subnets == ["192.168.5.0/24"], subnets
+
+
+# -- Two adapters on one range --------------------------------------------------------------
+#
+# The second adapter on a range vanished from the list. Windows sends every probe to
+# that range out of one adapter, so the row now says which, and names the other.
+
+WIRED_HOME = _block("Ethernet adapter Ethernet", "Realtek PCIe GbE Family Controller",
+                    "6C-1F-F7-C0-22-95", "192.168.1.20", gateway="192.168.1.1")
+WIFI_HOME = _block("Wireless LAN adapter Wi-Fi", "Intel(R) Wi-Fi 7 BE200 320MHz",
+                   "40-D1-33-30-E2-97", "192.168.1.34", gateway="192.168.1.1")
+USB_WIFI = _block("Wireless LAN adapter Wi-Fi 4", "TP-Link Wireless MU-MIMO USB Adapter",
+                  "AC-15-A2-17-81-1B", "192.168.1.101", gateway="192.168.1.1")
+VMNET_1 = _block("Ethernet adapter VMware Network Adapter VMnet1",
+                 "VMware Virtual Ethernet Adapter for VMnet1", "00-50-56-C0-00-01", "192.168.1.1")
+
+
+def test_two_adapters_on_one_network_are_one_row_that_names_both():
+    [row] = _targets(WIRED_HOME + WIFI_HOME, primary="192.168.1.0/24", gateways=("192.168.1.1",),
+                     routes=[("192.168.1.1", "192.168.1.20"), ("192.168.1.1", "192.168.1.34")],
+                     radios=[("192.168.1.34", "Office")], route_via="192.168.1.20")
+    assert row["cidr"] == "192.168.1.0/24" and row["address"] == "192.168.1.20", row
+    assert row["adapter"] == "Ethernet adapter Ethernet", row
+    [other] = row["also_on"]
+    assert other["adapter"] == "Wireless LAN adapter Wi-Fi" and other["address"] == "192.168.1.34"
+    assert other["ssid"] == "Office"
+    # Wired and wireless to the same gateway: nothing says they are two networks.
+    assert other["other_network"] is False, other
+
+
+def test_the_row_is_the_adapter_windows_routes_the_range_through():
+    [row] = _targets(WIFI_HOME + USB_WIFI, primary="192.168.1.0/24",
+                     radios=[("192.168.1.34", "Home"), ("192.168.1.101", "Home")],
+                     route_via="192.168.1.101")
+    assert row["address"] == "192.168.1.101", row
+    assert row["adapter"] == "Wireless LAN adapter Wi-Fi 4", row
+    [other] = row["also_on"]
+    assert other["address"] == "192.168.1.34" and other["other_network"] is False, other
+
+
+def test_two_networks_on_one_range_are_told_apart_by_ssid():
+    # Two home routers, both 192.168.1.1: the gateway alone could not tell them apart.
+    [row] = _targets(WIFI_HOME + USB_WIFI, primary="192.168.1.0/24",
+                     routes=[("192.168.1.1", "192.168.1.34"), ("192.168.1.1", "192.168.1.101")],
+                     radios=[("192.168.1.34", "Home"), ("192.168.1.101", "Client-Guest")],
+                     route_via="192.168.1.34")
+    [other] = row["also_on"]
+    assert other["ssid"] == "Client-Guest" and other["other_network"] is True, other
+
+
+def test_two_networks_on_one_range_are_told_apart_by_gateway():
+    wired_elsewhere = WIRED_HOME.replace("192.168.1.1\n", "192.168.1.254\n")
+    [row] = _targets(wired_elsewhere + WIFI_HOME, primary="192.168.1.0/24",
+                     routes=[("192.168.1.254", "192.168.1.20"), ("192.168.1.1", "192.168.1.34")],
+                     radios=[("192.168.1.34", "Home")], route_via="192.168.1.20")
+    assert row["also_on"][0]["other_network"] is True, row
+
+
+def test_a_vm_network_on_the_same_range_is_another_network():
+    [row] = _targets(VMNET_1 + WIFI_HOME, primary="192.168.1.0/24", route_via="192.168.1.34")
+    assert row["virtual"] is False, row
+    [other] = row["also_on"]
+    assert other["virtual"] is True and other["other_network"] is True, other
+
+
+def test_without_a_route_read_the_first_adapter_listed_is_the_row():
+    [row] = _targets(WIRED_HOME + WIFI_HOME, primary="192.168.1.0/24", route_via=None)
+    assert row["address"] == "192.168.1.20", row
+    assert row["also_on"][0]["other_network"] is False, row
+
+
+def test_a_range_on_one_adapter_names_no_other():
+    assert all(t["also_on"] == [] for t in _targets())
+    # Two addresses on one adapter are not two ways in.
+    second = WIRED_HOME.replace(
+        "   Subnet Mask . . . . . . . . . . . : 255.255.255.0\n",
+        "   Subnet Mask . . . . . . . . . . . : 255.255.255.0\n"
+        "   IPv4 Address. . . . . . . . . . . : 192.168.1.21(Preferred)\n"
+        "   Subnet Mask . . . . . . . . . . . : 255.255.255.0\n")
+    [row] = _targets(second, primary="192.168.1.0/24", route_via="192.168.1.20")
+    assert row["address"] == "192.168.1.20" and row["also_on"] == [], row
+
+
+def test_the_route_is_read_from_the_routing_table_without_sending():
+    # Loopback: the answer is fixed on every machine, and nothing leaves it.
+    assert lan_host._route_address("127.0.0.0/30").startswith("127."), "loopback"
+    assert lan_host._route_address("not a range") is None
+    # A /32 has no address to ask of but this machine's own.
+    assert lan_host._route_address("10.9.9.9/32", own={"10.9.9.9"}) is None
+
+
+def test_each_default_route_is_read_with_the_address_it_leaves_from():
+    import sys
+    from scanner import net_context
+    if sys.platform != "win32":
+        return
+    table = """
+IPv4 Route Table
+===========================================================================
+Active Routes:
+Network Destination        Netmask          Gateway       Interface  Metric
+          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.34     35
+          0.0.0.0          0.0.0.0      192.168.1.1    192.168.1.101     40
+===========================================================================
+Persistent Routes:
+  Network Address          Netmask  Gateway Address  Metric
+          0.0.0.0          0.0.0.0      10.250.32.1  Default
+"""
+    saved = net_context._run
+    net_context._run = lambda *a, **k: table
+    try:
+        routes = net_context.default_routes()
+    finally:
+        net_context._run = saved
+    assert routes == [("192.168.1.1", "192.168.1.34"), ("192.168.1.1", "192.168.1.101")], routes
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]
@@ -327,10 +564,6 @@ def _main():
             print(f"  ERROR {name}: {type(e).__name__}: {e}")
     print(f"\n{len(tests) - len(failed)}/{len(tests)} passed")
     return 1 if failed else 0
-
-
-if __name__ == "__main__":
-    sys.exit(_main())
 
 
 def test_this_machines_addresses_are_read_again_for_every_sweep():
@@ -350,3 +583,8 @@ def test_this_machines_addresses_are_read_again_for_every_sweep():
     assert not lan._is_this_machine("192.168.1.23"), "the old address is someone else's now"
     assert lan._is_this_machine("10.0.0.7")
     lan.stop()
+
+
+# The block that runs the tests comes last: a test defined below it never ran.
+if __name__ == "__main__":
+    sys.exit(_main())
