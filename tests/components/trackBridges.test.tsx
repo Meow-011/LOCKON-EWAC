@@ -142,7 +142,12 @@ describe('the live map', () => {
     const expected = trackGeoJson(drawTrack({ coords: drive, times, pauses: [] }));
     expect(liveBridges(map)).toEqual((expected.bridges.geometry as any).coordinates);
     expect(liveBridges(map)).toHaveLength(1);
-  });
+    /*
+      530 renders of the live map, on purpose. About 1.2 s alone, but 6-7 s on a
+      busy machine with the other 38 files running beside it, which failed the
+      default 5 s three times on 2026-12-16 and passed alone each time.
+    */
+  }, 30_000);
 
   test('a map rebuilt under the route is given both parts again', () => {
     const drive: [number, number][] = Array.from({ length: 900 }, (_, i) => [100.5 + i * 0.0001, 13.75 + (i % 3) * 0.00002]);
