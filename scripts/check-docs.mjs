@@ -31,6 +31,8 @@ import { spawnSync } from 'node:child_process';
 */
 const DOCS = [
   'README.md',
+  // The detail the README carried until it was cut to an overview.
+  'docs/FEATURES.md',
   'docs/INSTALL.md',
   'docs/ARCHITECTURE.md',
   'docs/TESTING.md',

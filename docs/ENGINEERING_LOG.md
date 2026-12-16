@@ -1,7 +1,7 @@
 # Engineering log
 
 > **[← Back to the README](../README.md)** ·
-> [Install](INSTALL.md) · [Architecture](ARCHITECTURE.md) · [Testing](TESTING.md) · [Troubleshooting](TROUBLESHOOTING.md) ·
+> [Features](FEATURES.md) · [Install](INSTALL.md) · [Architecture](ARCHITECTURE.md) · [Testing](TESTING.md) · [Troubleshooting](TROUBLESHOOTING.md) ·
 > [Engineering log](ENGINEERING_LOG.md) · [Playbook](PLAYBOOK.md) · [AP location methods](AP_LOCATION_METHODS.md) · [GPS & survey](GPS_AND_SURVEY.md)
 
 What has been built, what was taken out, and what is known to be missing.
@@ -3637,6 +3637,24 @@ heard" and read as though the filter did nothing. Both now count within the
 filter and name it ("3 / 140 RISK APs heard"), from the same rule the dots and
 the unplaced circles use (`passesFilter` in `ReportMap.tsx`), read on each
 frame so a filter changed mid-recording is followed.
+
+### Unreleased: the README as an overview, and the docs brought up to date
+
+The README had grown to 450 lines of detail. It is now a page that says what
+the program is, what it does, how to start and where to read more; everything
+it carried moved, unchanged, to `docs/FEATURES.md`, which `check:docs` reads
+like the others. The v1 screenshots and the install illustration are gone, to
+be replaced with ones of v2; the Jegan banner stays, cut from 19 MB to 4 MB
+(880 px wide, 10 frames a second, 64 colours).
+
+A read of every doc against the code found these out of date, and fixed them:
+SECURITY still described the SNMP community strings and default logins that
+v2.0.7 removed; the engine commands were 33, not 35; the migrations 33, not 27;
+the engine events 56, not 55; ARCHITECTURE still named GPR and an 802.1Q VLAN
+discovery that sends no 802.1Q frames; the GPS pipeline left out the settling
+gate; and the second Wi-Fi adapter and the replay bar were described nowhere
+outside this log (now in PLAYBOOK, INSTALL, GPS_AND_SURVEY and
+TROUBLESHOOTING). INSTALL's digest table is newest first throughout.
 
 ### Known gaps, stated plainly
 

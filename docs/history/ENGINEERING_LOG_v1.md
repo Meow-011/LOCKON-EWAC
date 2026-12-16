@@ -62,7 +62,7 @@ not overstate itself.
 - [x] **COLLAPSIBLE ACTION PANELS:** Toggle-style UI for scan action buttons to declutter the tactical interface.
 - [x] **VEHICLE ICON SELECTOR:** Arrow/vehicle icon preferences for the wardriving map overlay.
 - [x] **TACTICAL CONFIRM MODAL:** Replaced all native `confirm()` dialogs with branded, animated modal component.
-- [x] **KEYBOARD SHORTCUTS:** `Ctrl+1-5`, `Esc`, `Ctrl+B`, `Ctrl+,`, `Ctrl+S`, `F11` — see [Key Capabilities](../README.md#key-capabilities).
+- [x] **KEYBOARD SHORTCUTS:** `Ctrl+1-5`, `Esc`, `Ctrl+B`, `Ctrl+,`, `Ctrl+S`, `F11` — see [Features](../FEATURES.md).
 - [x] **ENGINE AUTO-RECONNECT:** Exponential backoff reconnection with real-time UI feedback (toast notifications).
 - [x] **CONFIG PERSISTENCE:** Zustand `persist` middleware preserving engine settings across app restarts.
 - [x] **ENGINE COMMAND TYPE SAFETY:** `EngineCommand` and the `handlers` dict in `handler.py` hold the same 58 keys, so a typo is a compile error. Nine of those handlers have no caller in the UI — see the known gaps.

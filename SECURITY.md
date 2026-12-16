@@ -49,10 +49,8 @@ no attack capability: deauthentication, interception, brute force, spraying,
 handshake capture and cracking were removed from the engine, not hidden in the
 interface. What it still does actively is ordinary audit traffic — a port sweep,
 banner reads, TLS handshakes, requests for files a web server should not serve,
-a DEEP sweep's SNMP read with six common community strings (`public`,
-`private`, `community`, `snmp`, `monitor`, `admin`), which a monitored device
-may log as failed authentications, and, only when the operator ticks it for a DEEP sweep, a short list of factory
-default logins.
+and, on a DEEP sweep, one SNMPv3 discovery request that carries no community
+string. No login or community string is tried (both were removed in v2.0.7).
 
 Even that is unwelcome on a network that is not yours, and may be unlawful
 where you are.
@@ -65,7 +63,7 @@ None of them is secret, and all are documented in more detail in
 
 | Area | Position |
 |---|---|
-| **Secrets** | v2.0 stores none. The credential vault and the tables it guarded are dropped by migration 020, and the free pages they occupied are reclaimed once (VACUUM plus a WAL checkpoint) so the old rows do not survive in the file. An accepted default login is recorded by account name and service; the web exposure check names an `.env`'s keys, never its values. |
+| **Secrets** | v2.0 stores none. The credential vault and the tables it guarded are dropped by migration 020, and the free pages they occupied are reclaimed once (VACUUM plus a WAL checkpoint) so the old rows do not survive in the file. An archive made before v2.0.7 may still hold an accepted default login, recorded by account name and service; the web exposure check names an `.env`'s keys, never its values. |
 | **Renderer privileges** | The renderer holds `sql:allow-select` and `sql:allow-execute` on `ewac.db` only, and **no shell permission**. It cannot open another database (the host preloads the one it uses and `sql:allow-load` is withheld), and an authorizer on every SQLite connection (`src-tauri/src/sql_guard.rs`) refuses `ATTACH`, `VACUUM INTO` and loading an extension, so SQL from the page cannot write a file outside the database; `cargo test` proves both. The engine is started, fed and stopped by the Rust host (`src-tauri/src/engine.rs`) with a fixed working directory, so the page cannot launch a process or choose what the engine runs with. A navigation guard keeps the window on the application, and the Content-Security-Policy covers exactly the origins the app uses, with `form-action 'none'` and `worker-src 'self'` (MapLibre v6 loads its worker as a same-origin file, so `blob:` is no longer allowed); `npm run test:csp:release` exercises the shipped policy over the DevTools Protocol. There is no `dangerouslySetInnerHTML`, `innerHTML`, `eval` or `new Function` anywhere in `src/`. The one place markup is built from strings is the map popups, which MapLibre's `setHTML` renders; every value in them goes through `escapeHtml` (`src/lib/html.ts`). |
 | **Joining a network** | CONNECT & AUDIT takes the network's passphrase from the operator. It is sent to the engine once, written into a Windows Wi-Fi profile through a file in a private temp directory that is deleted immediately, and then held by Windows (DPAPI-protected) under a `LOCKON-AUDIT-` profile set to connect manually. It is not stored by the app, logged, or echoed in any event or error -- an engine exception reports only its type, and a malformed input line has secret-looking values withheld before it is shown. FORGET deletes only profiles with that prefix. |
 | **Child processes** | The engine runs Windows tools (`netsh`, `arp`, `ipconfig`, `route`, `tracert`, `ping`, `sc`) by their System32 path, never by bare name, and sets `NoDefaultCurrentDirectoryInExePath`, so a file planted in the working directory is not run in their place. |
