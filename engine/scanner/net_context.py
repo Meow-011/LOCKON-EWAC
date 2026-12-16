@@ -97,6 +97,19 @@ def default_gateways() -> set:
     return set(re.findall(r"default via (\d+\.\d+\.\d+\.\d+)", text))
 
 
+def default_routes() -> list:
+    """(gateway, local address) for every active default route. Empty if none could be read.
+
+    `default_gateways` with the address each route leaves from, which says
+    whose gateway is whose when two adapters hold addresses in one range.
+    """
+    if sys.platform == "win32":
+        text = _run([system_tool("route"), "print", "0.0.0.0"])
+        return [(gw, local) for _, gw, local in _windows_default_rows(text or "")]
+    text = _run(["ip", "route", "show", "default"]) or ""
+    return re.findall(r"default via (\d+\.\d+\.\d+\.\d+).*?src (\d+\.\d+\.\d+\.\d+)", text)
+
+
 def _windows_default_rows(text):
     """Every active default route in `route print 0.0.0.0` as (metric, gateway, local)."""
     rows = []

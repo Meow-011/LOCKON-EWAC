@@ -7,7 +7,7 @@
  */
 import { engineIPC } from '../ipc';
 import { createSession, saveHost, completeSession, recountSessionHosts, updateSessionSubnet, updateSessionSubnets, type SessionSubnet } from '../intrusionDB';
-import { ssidOf } from '../../components/intrusion/sweepTargets';
+import { ssidOf, viaOf } from '../../components/intrusion/sweepTargets';
 import { upsertFindings } from '../findingsDB';
 import { assessHost, assessServiceObservations, smbObservations } from '../riskEngine';
 import { useEngineStore } from '../../stores/engineStore';
@@ -94,7 +94,7 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
         cidr,
         // A null from START (read from a context that may be stale) is not an
         // answer: the context now may name it.
-        ssid: store.subnetSsids[cidr] ?? ssidOf(cidr, net),
+        ssid: store.subnetSsids[cidr] ?? ssidOf(cidr, net, viaOf(cidr, store.sweepTargets)),
       }));
       const ssid = subnets[0].ssid;
       const ssidContext = ssid ? ` [${ssid}]` : '';

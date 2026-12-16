@@ -566,7 +566,7 @@ def test_ipconfig_is_read_by_position_in_any_language():
 def _scanner_with(ipconfig_text, route):
     from scanner.lan import LANScanner
     s = LANScanner(None)
-    s._ipconfig_networks = lambda: __import__("scanner.lan_host", fromlist=["x"]).parse_ipconfig_ipv4(ipconfig_text)
+    s._ipconfig_adapters = lambda: __import__("scanner.lan_host", fromlist=["x"]).parse_ipconfig_adapters(ipconfig_text)
     original = net_context.default_route
     net_context.default_route = lambda: route
     return s, original

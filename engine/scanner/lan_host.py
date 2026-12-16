@@ -378,14 +378,109 @@ def _os_from_text(text):
     return None
 
 
-def _is_overlay(ip):
-    """VPN/overlay ranges that only add noise to a sweep."""
+def _in_overlay_range(ip):
+    """
+    Whether `ip` is in a range a VPN or WSL commonly takes: Tailscale's CGNAT
+    100.64.0.0/10, or 172.31.x, where WSL and Docker often put their network.
+
+    Only a clue, never the whole decision. Every 172.31.x and 100.64/10 address
+    used to be dropped from a sweep on this alone, but 172.31.0.0/16 is AWS's
+    default VPC range and part of the 172.16/12 many offices use, and some ISPs
+    hand out CGNAT addresses on the LAN side: an auditor on such a network could
+    not sweep it. The adapter is what says whether an address is this machine's
+    own overlay, and this is used only beside it, or where it cannot be read.
+    """
     first, second = (int(x) for x in ip.split(".")[:2])
-    if first == 100 and second >= 64:
-        return True  # Tailscale CGNAT range (100.64.0.0/10)
-    if ip.startswith("172.31."):
-        return True  # WSL/Docker overlay
-    return False
+    return (first == 100 and 64 <= second <= 127) or (first == 172 and second == 31)
+
+
+def _route_address(cidr, own=()):
+    """
+    The address of this machine's that Windows sends traffic for `cidr` from,
+    or None if it cannot be told.
+
+    Connecting a UDP socket only looks the destination up in the routing table:
+    nothing is sent. Asked of an address in the range that is not one of this
+    machine's own, since those route to loopback.
+    """
+    try:
+        network = ipaddress.ip_network(cidr, strict=False)
+        destination = next((str(h) for h in network.hosts() if str(h) not in own), None)
+    except ValueError:
+        return None
+    if destination is None:
+        return None
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect((destination, 9))
+        return s.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
+def _one_sweep_path(subnet, members, own):
+    """
+    For adapters that share the sweep range `subnet`, the one a sweep goes
+    through and what to say of the others: (adapter entry, real network, also_on).
+
+    `members` is [(adapter entry, real network or None)], in ipconfig order;
+    `own` is every address of this machine's;
+    `also_on` lists every other adapter as {"adapter", "address", "ssid",
+    "virtual", "other_network"}.
+
+    The second adapter on a range used to vanish from the list. Windows sends
+    every probe to that range out of one adapter, the one its routes prefer, so
+    one sweep is all there can be. When both reach the same network (Ethernet
+    and Wi-Fi to one office), that is right, and the row names both. When they
+    are two networks that happen to use the same range (two home routers on
+    192.168.1.0/24, a second radio joined to another network by CONNECT &
+    AUDIT), only the one Windows routes to is swept, and `other_network` says
+    so. Binding each probe to an adapter would mean rebuilding the sweep for a
+    case one disconnect solves.
+
+    Two networks are told apart only on evidence: a different gateway on each
+    adapter's default route, different SSIDs, or one adapter virtual and the
+    other not. Without any, `other_network` is False, which claims nothing
+    beyond "swept once, through this adapter". The same gateway address is not
+    taken as proof of one network either way: two consumer routers are both
+    192.168.1.1, so it is only a difference that counts.
+    """
+    from . import net_context
+    address = _route_address(subnet, own)
+    # Without a route read, the first adapter listed: what the row showed before.
+    chosen = next((m for m in members if m[0]["address"] == address), members[0])
+    try:
+        gateway_of = {local: gw for gw, local in net_context.default_routes()}
+    except Exception:
+        gateway_of = {}
+    try:
+        ssid_of = {a["local_ip"]: a["ssid"] for a in net_context.wireless_adapters()
+                   if a.get("connected") and a.get("local_ip")}
+    except Exception:
+        ssid_of = {}
+
+    def differ(x, y):
+        return x is not None and y is not None and x != y
+
+    via = chosen[0]
+    also_on = []
+    for a, _real in members:
+        # A second address on the same adapter is not another way in.
+        if a is via or (a["adapter"] is not None and a["adapter"] == via["adapter"]):
+            continue
+        also_on.append({
+            "adapter": a["adapter"],
+            "address": a["address"],
+            "ssid": ssid_of.get(a["address"]),
+            "virtual": a["virtual"],
+            "other_network": bool(
+                differ(gateway_of.get(a["address"]), gateway_of.get(via["address"]))
+                or differ(ssid_of.get(a["address"]), ssid_of.get(via["address"]))
+                or bool(a["virtual"]) != bool(via["virtual"])),
+        })
+    return via, chosen[1], also_on
 
 
 
@@ -443,14 +538,27 @@ class HostIdentityMixin:
 
     def _ipconfig_networks(self):
         """(address, prefix) for each local IPv4 address. [] when unreadable."""
+        return [(a["address"], a["prefix"]) for a in self._ipconfig_adapters()]
+
+    def _ipconfig_adapters(self):
+        """
+        Each local IPv4 address with its adapter, from plain `ipconfig`:
+        [{"address", "prefix", "adapter", "virtual"}]. [] when unreadable.
+
+        Plain `ipconfig` prints no MAC and no description, so `virtual` rests on
+        the adapter's heading ("vEthernet (WSL)", "Tailscale", "VMware Network
+        Adapter VMnet8"). Off Windows nothing names the adapter, and `virtual`
+        is None: not known.
+        """
         if platform.system().lower() == "windows":
             result = subprocess.run([system_tool("ipconfig")], capture_output=True, text=True,
                                     encoding="utf-8", errors="replace", timeout=5,
                                     creationflags=0x08000000)
-            return parse_ipconfig_ipv4(result.stdout)
+            return parse_ipconfig_adapters(result.stdout)
         result = subprocess.run(["hostname", "-I"], capture_output=True, text=True,
                                 encoding="utf-8", errors="replace", timeout=5)
-        return [(ip, 24) for ip in result.stdout.strip().split() if ip.count(".") == 3]
+        return [{"address": ip, "prefix": 24, "adapter": None, "virtual": None}
+                for ip in result.stdout.strip().split() if ip.count(".") == 3]
 
     def get_all_subnets(self):
         """Discover all active network interfaces and return their subnets.
@@ -520,15 +628,23 @@ class HostIdentityMixin:
         Reads only. A caller outside a sweep (the segmentation check) used
         `get_all_subnets`, which reset `narrowed_subnets` under a running sweep
         and dropped the "rest of X was not swept" caveat from its later events.
+
+        An address in an overlay range is left out only when its adapter is
+        virtual, or cannot be named: WSL on 172.31.x is this machine's own, an
+        office or AWS network on 172.31.x is the one being audited.
         """
         subnets = []
         narrowed = {}
         try:
-            networks = self._ipconfig_networks()
+            adapters = self._ipconfig_adapters()
         except Exception:
-            networks = []
-        for ip, prefix in networks:
-            if ip.startswith('127.') or ip.startswith('169.254.') or _is_overlay(ip):
+            adapters = []
+        networks = [(a["address"], a["prefix"]) for a in adapters]
+        for a in adapters:
+            ip, prefix = a["address"], a["prefix"]
+            if ip.startswith('127.') or ip.startswith('169.254.'):
+                continue
+            if a["virtual"] is not False and _in_overlay_range(ip):
                 continue
             subnet, real = sweep_network(ip, prefix)
             if real:
@@ -560,12 +676,23 @@ class HostIdentityMixin:
         The subnets this machine could sweep, for the operator to choose from.
 
         A list of {"cidr", "address", "adapter", "virtual", "primary",
-        "narrowed_from", "has_gateway"}, the default route's subnet first. Reads only.
+        "narrowed_from", "has_gateway", "also_on"}, the default route's subnet
+        first. Reads only.
 
         A sweep used to cover every adapter's subnet without asking, so the
         VMware and Hyper-V networks on the auditor's own laptop were swept, and
         their hosts reported, beside the network being audited. The page now
         asks for this list and sweeps what the operator ticks.
+
+        Every virtual adapter is offered, marked, for the page to leave
+        unticked, whatever its range: WSL on 172.31.x is offered as the WSL
+        network on 172.28.x always was, and a real adapter on 172.31.x or
+        100.64/10 is an ordinary network. Off Windows the adapter cannot be
+        named, and the range is the only clue to an overlay.
+
+        Two adapters on one range are one row: `address` and `adapter` are the
+        one Windows sends the sweep through, and `also_on` names the others
+        (`_one_sweep_path`).
         """
         adapters = []
         if platform.system().lower() == "windows":
@@ -574,8 +701,8 @@ class HostIdentityMixin:
                                     creationflags=0x08000000)
             adapters = parse_ipconfig_adapters(result.stdout)
         else:
-            adapters = [{"address": ip, "prefix": prefix, "adapter": None, "virtual": False}
-                        for ip, prefix in self._ipconfig_networks()]
+            adapters = [{**a, "virtual": _in_overlay_range(a["address"])}
+                        for a in self._ipconfig_adapters()]
 
         primary = self._default_route_subnet([(a["address"], a["prefix"]) for a in adapters])
         # Which networks have a gateway, from the routing table's active default
@@ -586,23 +713,29 @@ class HostIdentityMixin:
             gateways = [ipaddress.ip_address(g) for g in net_context.default_gateways()]
         except Exception:
             gateways = []
-        targets = []
+        ranges = {}
         for a in adapters:
             ip = a["address"]
-            if (ip.startswith('127.') or ip.startswith('169.254.') or _is_overlay(ip)
-                    or a["prefix"] > 30):
+            if ip.startswith('127.') or ip.startswith('169.254.') or a["prefix"] > 30:
                 continue
             subnet, real = sweep_network(ip, a["prefix"])
-            if any(t["cidr"] == subnet for t in targets):
-                continue
+            ranges.setdefault(subnet, []).append((a, real))
+        own = {a["address"] for a in adapters}
+        targets = []
+        for subnet, members in ranges.items():
+            a, real = members[0]
+            also_on = []
+            if len(members) > 1:
+                a, real, also_on = _one_sweep_path(subnet, members, own)
             targets.append({
                 "cidr": subnet,
-                "address": ip,
+                "address": a["address"],
                 "adapter": a["adapter"],
                 "virtual": a["virtual"],
                 "primary": subnet == primary,
                 "narrowed_from": real,
                 "has_gateway": _holds_any(real or subnet, gateways),
+                "also_on": also_on,
             })
         targets.sort(key=lambda t: not t["primary"])
         return targets

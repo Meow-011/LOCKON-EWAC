@@ -205,7 +205,7 @@ def test_every_name_the_scanner_is_reached_by_is_still_on_it():
         "_swept_networks", "_failure_fields", "_give_up_secondaries", "_note_failed",
         "_probe_host", "_range_is_off_link", "_is_this_machine", "_secondary_goes_on", "_secondary_last_word",
         "_emit_terminal", "_filter_alive_ips", "_get_all_local_ips", "_intel_runs",
-        "_get_local_mac_for_ip", "_interface_network", "_ipconfig_networks",
+        "_get_local_mac_for_ip", "_interface_network", "_ipconfig_adapters", "_ipconfig_networks",
         "_lookup_vendor", "_note_adapter_narrowing",
         "_note_reached", "_note_sweep", "_stopped_scope", "_with_narrowing",
         "_parse_service_version", "_port_probe_pool",

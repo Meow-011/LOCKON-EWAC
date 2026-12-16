@@ -12,7 +12,8 @@
 import { describe, expect, test } from 'vitest';
 import { render, screen } from '@testing-library/react';
 
-import { defaultSelection, ssidOf, addressOn } from '../../src/components/intrusion/sweepTargets';
+import { defaultSelection, ssidOf, ssidsOf, addressOn } from '../../src/components/intrusion/sweepTargets';
+import { SweepTargetPicker } from '../../src/components/intrusion/SweepTargetPicker';
 import { joinInterface } from '../../src/lib/joinNetwork';
 import { compareSweeps, sessionSubnets } from '../../src/lib/sweepCompare';
 import { sweepArchiveName, nodeReport } from '../../src/lib/report/sweepArchive';
@@ -71,11 +72,61 @@ describe('which SSID a subnet belongs to', () => {
     expect(ssidOf('10.0.0.0/24', { ...old, same_adapter: false })).toBeNull();
   });
 
+  /*
+    Two adapters on one range: the first radio found was named, whichever one the
+    sweep went through.
+  */
+  test('two adapters on one range: the SSID of the one the sweep goes through', () => {
+    const same = net([radio('Wi-Fi', 'Home', '192.168.1.34', true), radio('Wi-Fi 4', 'Client', '192.168.1.101')]);
+    expect(ssidOf('192.168.1.0/24', same, '192.168.1.101')).toBe('Client');
+    expect(ssidOf('192.168.1.0/24', same, '192.168.1.34')).toBe('Home');
+    // Swept through the Ethernet beside them: no SSID, not the radio's.
+    expect(ssidOf('192.168.1.0/24', same, '192.168.1.20')).toBeNull();
+    // Without the configurator's list, the first radio, as before.
+    expect(ssidOf('192.168.1.0/24', same)).toBe('Home');
+    const rows = [target('192.168.1.0/24', '192.168.1.101')];
+    expect(ssidsOf(['192.168.1.0/24', '10.2.0.0/24'], same, rows))
+      .toEqual({ '192.168.1.0/24': 'Client', '10.2.0.0/24': null });
+  });
+
   test('the address passive capture listens from is this machine\'s on that subnet', () => {
     expect(addressOn('10.2.0.0/24', [], two)).toBe('10.2.0.20');
     expect(addressOn('10.1.0.0/24', [target('10.1.0.0/24', '10.1.0.7')], two)).toBe('10.1.0.7');
     expect(addressOn(null, [], two)).toBe('10.0.0.7');
     expect(addressOn('172.16.0.0/24', [], two)).toBeNull();
+  });
+});
+
+describe('two adapters on one range, in the Sweep Configurator', () => {
+  const picker = (t: SweepTarget) => render(
+    <SweepTargetPicker targets={[t]} targetsError={null} typedRanges={[]} selected={[t.cidr]}
+      onToggle={() => {}} onAddRange={() => {}} onRemoveRange={() => {}} onAutoDetect={() => {}} />,
+  );
+  const wifi = { adapter: 'Wireless LAN adapter Wi-Fi', address: '192.168.1.34', ssid: 'Home', virtual: false };
+
+  test('the same network: one row, naming both adapters and the one the sweep goes through', () => {
+    picker(target('192.168.1.0/24', '192.168.1.20', {
+      adapter: 'Ethernet adapter Ethernet', also_on: [{ ...wifi, other_network: false }],
+    }));
+    const text = screen.getByTestId('sweep-targets').textContent ?? '';
+    expect(text).toContain('Also reached through Wireless LAN adapter Wi-Fi (192.168.1.34, "Home"). '
+      + 'Swept once, through Ethernet adapter Ethernet.');
+    expect(text).not.toMatch(/different network/);
+  });
+
+  test('another network on the same range: says it is not swept and how to reach it', () => {
+    picker(target('192.168.1.0/24', '192.168.1.20', {
+      adapter: 'Ethernet adapter Ethernet', also_on: [{ ...wifi, other_network: true }],
+    }));
+    const text = screen.getByTestId('sweep-targets').textContent ?? '';
+    expect(text).toContain('Wireless LAN adapter Wi-Fi (192.168.1.34, "Home") is on a different network '
+      + 'that uses the same range. Windows sends this sweep through Ethernet adapter Ethernet only, so that '
+      + 'network is not swept: to audit it, disconnect Ethernet adapter Ethernet and sweep again.');
+  });
+
+  test('an engine that does not list the others says nothing of them', () => {
+    picker(target('192.168.1.0/24', '192.168.1.20', { adapter: 'Ethernet adapter Ethernet' }));
+    expect(screen.getByTestId('sweep-targets').textContent).not.toMatch(/Also reached|different network/);
   });
 });
 

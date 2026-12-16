@@ -5,7 +5,7 @@
  */
 import { useState, type ReactNode } from 'react';
 
-import type { SweepTarget } from '../../types/engine';
+import type { SharedRangeAdapter, SweepTarget } from '../../types/engine';
 import { readTypedRange } from './sweepTargets';
 
 function Row({ cidr, checked, onToggle, children, onRemove }: {
@@ -47,6 +47,31 @@ function Tag({ tone, children }: { tone: 'neon' | 'amber' | 'gray'; children: Re
     ? 'text-neon-300 border-neon-500/40'
     : tone === 'amber' ? 'text-amber-300 border-amber-500/40' : 'text-gray-400 border-space-500/40';
   return <span className={`text-[9px] font-mono tracking-wider border rounded px-1 py-px ${cls}`}>{children}</span>;
+}
+
+/*
+  A second adapter on the same range. It used to vanish from the list. Windows
+  sends every probe to the range out of one adapter, so there is one sweep and
+  this says which adapter it goes through. When the other adapter is on a
+  different network that only shares the range, that network is not swept, and
+  disconnecting the adapter the sweep goes through is how to reach it.
+*/
+function SharedRange({ target, other }: { target: SweepTarget; other: SharedRangeAdapter }) {
+  const via = target.adapter ?? target.address;
+  const name = `${other.adapter ?? 'Another adapter'} (${other.address}${other.ssid ? `, "${other.ssid}"` : ''})`;
+  if (other.other_network) {
+    return (
+      <div className="text-[10px] font-mono text-amber-300/80 mt-0.5 leading-snug">
+        {name} is on a different network that uses the same range. Windows sends this sweep
+        through {via} only, so that network is not swept: to audit it, disconnect {via} and sweep again.
+      </div>
+    );
+  }
+  return (
+    <div className="text-[10px] font-mono text-gray-500 mt-0.5 leading-snug">
+      Also reached through {name}. Swept once, through {via}.
+    </div>
+  );
 }
 
 export function SweepTargetPicker({
@@ -111,6 +136,9 @@ export function SweepTargetPicker({
               The adapter is on {t.narrowed_from}; a sweep covers the 1,024 addresses around this machine.
             </div>
           )}
+          {(t.also_on ?? []).map(o => (
+            <SharedRange key={o.address} target={t} other={o} />
+          ))}
         </Row>
       ))}
 
