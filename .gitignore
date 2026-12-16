@@ -23,6 +23,13 @@ dist-ssr
 *.sln
 *.sw?
 
+# Test runners' own output and caches: vitest's JSON reporter, pytest's cache
+# (check:ci fails on a file git ignores, so a stale .pytest_cache in the tree
+# is worth deleting too), and Claude Code's agent worktrees.
+.vitest/
+.pytest_cache/
+.claude/worktrees/
+
 # LOCKON Python Backend
 __pycache__/
 *.py[cod]

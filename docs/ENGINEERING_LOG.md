@@ -3466,6 +3466,34 @@ Cyrillic name heard within 30 s of an unrelated Latin name that reads the same
 is grouped with it and marked: SUSPECTED on that indicator alone, more if the
 two also differ in encryption.
 
+### Unreleased: dependency advisories and a test that timed out under load
+
+`cargo audit` had never been run on the Rust host. It found nine advisories;
+eight are fixed by updates the existing version ranges already allow:
+
+- **libsqlite3-sys 0.30.1 → 0.40.0** (RUSTSEC-2026-0459, a CVE in the bundled C
+  SQLite). Our own dependency on it was pinned to 0.30 (it is reached for the
+  authorizer in `src-tauri/src/sql_guard.rs`); sqlx-sqlite 0.9.1 accepts up to
+  0.40, so the pin moved there and both resolve to the same crate, as before.
+- **serde_json 1.0.157** (three advisories), **url 2.5.9**, **crossbeam-epoch
+  0.9.21**, **tokio 1.54.2**, and **plist 1.10.5**, which brings **quick-xml
+  0.42** (two advisories; plist reaches it through tauri-utils, at build time).
+- Left: **rkyv 0.7.46** (RUSTSEC-2026-0235) is in `Cargo.lock` but is built
+  for no target (`cargo tree -i rkyv --target all` prints nothing): an optional
+  dependency the lock lists and nothing compiles.
+
+npm: six patch updates within the declared ranges (vite 8.4.4, maplibre-gl
+6.22.0, framer-motion 15.0.3, @tauri-apps/cli 2.13.1, @types/react,
+@testing-library/user-event); `npm audit` and `pip-audit` on the engine's lock
+found nothing.
+
+`tests/components/trackBridges.test.tsx`'s 530-render live-route test took
+about 1.2 s alone and 6-7 s beside the other files on a busy machine, past
+vitest's default 5 s; it failed that way three times in one day and passed
+alone each time. It now has 30 s. `.vitest/`, `.pytest_cache/` and Claude
+Code's agent worktrees are ignored; `check:ci` fails on a file git ignores, so
+a stale `engine/.pytest_cache` in the tree fails it locally.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
