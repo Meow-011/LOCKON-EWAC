@@ -121,9 +121,23 @@ describe('playing the route back', () => {
   test('an archive with no GPS times plays point by point, shows everything, and says so', async () => {
     scriptMission({ fixes: false });
     await openReplay();
-    expect(screen.getByTestId('replay-note').textContent).toMatch(/no GPS times/);
+    // A mark beside the clock, its text on hover, rather than a paragraph under the bar.
+    expect(screen.getByTestId('replay-note').getAttribute('title')).toMatch(/no GPS times/);
+    expect(screen.getByTestId('replay-panel').textContent).not.toMatch(/no GPS times/);
     expect(screen.getByTestId('replay-heard').textContent).toMatch(/^2 \/ 2/);
     expect(screen.getByTestId('replay-clock').textContent).toBe('point 1 of 2');
+  });
+
+  test('the bar is one row: the caveats are marks with their text on hover', async () => {
+    scriptMission();
+    await openReplay();
+    scrub(10);
+    const panel = screen.getByTestId('replay-panel');
+    expect(screen.getByTestId('replay-info').getAttribute('title')).toBe('Positions are the final estimates, not what was known at each moment.');
+    expect(panel.textContent).not.toMatch(/Positions are the final estimates/);
+    // Every access point has a time here: no ⚠, and no NO FIX on a stretch with fixes.
+    expect(screen.queryByTestId('replay-note')).toBeNull();
+    expect(screen.queryByTestId('replay-dropout')).toBeNull();
   });
 });
 

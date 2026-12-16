@@ -3609,6 +3609,35 @@ plugged in mid-survey joins within 10 s.
 Not yet tried on a drive: how much the second adapter adds at speed, and how
 steady the offsets stay as the access points change.
 
+### Unreleased: the replay bar in one row, and its count under MAP FILTER
+
+The replay bar grew up to five lines under its controls: the quality's frame
+size and MB a minute, "Recording at 60×: keep this window open", the saved
+file's name and size, the GPS dropout and missing-times notes, and "Positions
+are the final estimates". Each came and went with the state, so the bar rose
+and fell over the map, and most of it was not needed most of the time. It is
+one row now, the same height whatever is happening:
+
+- **The quality** says what it costs in the choice itself
+  (`Standard · up to 720p · ~30 MB/min`); the frame this window would record
+  is in its tooltip.
+- **Recording started, saved, cancelled or failed** is a toast (the app's
+  `lockon:toast`, which AppShell shows): info, success, or an error that stays
+  longer.
+- **The caveats** are marks beside the clock with their text on hover: NO FIX
+  (amber) while the replay is in a GPS dropout, ⚠ when the archive has no GPS
+  times or some access points have no first-heard time, and ⓘ beside the count
+  for what the positions are.
+
+The video already showed only what MAP FILTER kept: its frames are the map's
+canvas and the DOM markers on it, and both are drawn from the filtered set.
+But the count beside the bar and in the video's caption counted every access
+point in the archive, so a RISK replay of 140 networks said "981 / 1084 APs
+heard" and read as though the filter did nothing. Both now count within the
+filter and name it ("3 / 140 RISK APs heard"), from the same rule the dots and
+the unplaced circles use (`passesFilter` in `ReportMap.tsx`), read on each
+frame so a filter changed mid-recording is followed.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

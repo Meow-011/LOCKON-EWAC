@@ -68,7 +68,7 @@ export type VideoQuality = 'standard' | 'high' | 'sharpest';
 
 export interface VideoPreset {
   label: string;
-  /** What the operator is told besides the frame size, or '' for nothing. */
+  /** A few words on the frame, shown in the choice itself beside the label and the size. */
   hint: string;
   bitsPerSecond: number;
   /** The frame's ceiling in pixels: a larger canvas is scaled down to it. */
@@ -83,11 +83,12 @@ export interface VideoPreset {
  * and 20 for up to four times the pixels, where a still map compresses well.
  */
 export const VIDEO_QUALITIES: Readonly<Record<VideoQuality, VideoPreset>> = {
-  standard: { label: 'Standard', hint: 'smallest file', bitsPerSecond: 4_000_000, maxPixels: 1280 * 720, renderScale: 1 },
-  high: { label: 'High', hint: 'the map as on screen', bitsPerSecond: 8_000_000, maxPixels: MAX_FRAME_PIXELS, renderScale: 1 },
+  standard: { label: 'Standard', hint: 'up to 720p', bitsPerSecond: 4_000_000, maxPixels: 1280 * 720, renderScale: 1 },
+  high: { label: 'High', hint: 'as on screen', bitsPerSecond: 8_000_000, maxPixels: MAX_FRAME_PIXELS, renderScale: 1 },
   sharpest: {
     label: 'Sharpest',
-    hint: 'the map drawn at up to twice the screen\'s detail; works the graphics card hardest',
+    // Twice the screen's pixel ratio, up to level 5.1: about 4K on a 1080p map.
+    hint: 'up to 4K',
     bitsPerSecond: 20_000_000,
     maxPixels: MAX_FRAME_PIXELS,
     renderScale: 2,
@@ -218,6 +219,12 @@ export function canRecordVideo(): boolean {
     && pickVideoType() !== null;
 }
 
+/** One quality as the choice beside SAVE VIDEO names it: what it is and what it costs. */
+export function videoQualityOption(q: VideoQuality): string {
+  const p = VIDEO_QUALITIES[q];
+  return `${p.label} · ${p.hint} · ~${megabytesPerMinute(q)} MB/min`;
+}
+
 /** What the caption says at one moment. */
 export interface Caption {
   title: string;
@@ -226,6 +233,11 @@ export interface Caption {
   elapsed: string;
   heard: string;
   speed: number;
+  /**
+   * The map's filter when it is not ALL ('RISK', 'OPEN'): the video shows only
+   * those access points, so its count and its caption say so.
+   */
+  filter?: string | null;
 }
 
 /** Where the vehicle is and which way it points, for the frame being recorded. */
@@ -239,7 +251,7 @@ export function captionLines(c: Caption): string[] {
   return [
     c.title,
     [c.clock, c.elapsed].filter(Boolean).join('  ·  '),
-    `${c.heard} APs heard  ·  ${c.speed}×`,
+    `${c.heard} ${c.filter ? `${c.filter} ` : ''}APs heard  ·  ${c.speed}×`,
   ];
 }
 
