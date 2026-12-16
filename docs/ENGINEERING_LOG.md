@@ -3404,7 +3404,7 @@ Not yet tried in the app: the first start that fills in the digests on a real
 database (migration 031 itself ran on a copy of one in 0.01 s), and the
 deferred reclaim at the next start after a delete during a survey.
 
-### Unreleased: the follow-ups left after v2.0.13
+### v2.0.14: The follow-ups left after v2.0.13
 
 Four of the five things v2.0.13 knowingly left alone; the fifth, look-alike
 letters, has its own section below.
@@ -3445,7 +3445,7 @@ Migrations 032 and 033 were also applied through sqlx's own migrator to a copy
 of a real database: the earlier 31 checksums matched, and the triggers exist
 and fire.
 
-### Unreleased: look-alike letters in network names
+### v2.0.14: Look-alike letters in network names
 
 v2.0.13 grouped network names by what they display as, but "HOME" with a
 Cyrillic or Greek capital O in place of the Latin one displays as "HOME" too,
