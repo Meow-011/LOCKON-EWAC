@@ -382,6 +382,16 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     if (text) showEngineToast(text, 'warning', 15000);
   });
 
+  /*
+    A second Wi-Fi adapter joined the survey, or was pulled out
+    (engine/ipc/survey.py, `_extra_adapter_loop`). Told, not recorded: neither
+    leaves a gap in the survey, since the first adapter scans throughout.
+  */
+  const unsubExtraAdapter = engineIPC.on('extra_adapter', (msg: EngineMessage) => {
+    const text = (msg.data as { message?: string } | undefined)?.message;
+    if (text) showEngineToast(`SCAN: ${text}`, 'info', 10000);
+  });
+
   const unsubScanStopped = engineIPC.on('scan_stopped', (msg: EngineMessage) => {
     const data = msg.data as { total_aps?: number; aborted?: boolean };
     useEngineStore.getState().setScanning(false);
@@ -428,6 +438,7 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     unsubGpsError();
     unsubSlept();
     unsubPowerWarning();
+    unsubExtraAdapter();
     unsubScanStopped();
     unsubSimulation();
   };

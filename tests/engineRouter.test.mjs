@@ -265,6 +265,24 @@ test('the lid warning at START is shown as it was said', () => {
   assert.match(toasts.at(-1).message, /^Closing the lid will put this laptop to sleep/);
 });
 
+test('a second adapter joining or leaving is told, and leaves no mission event', async () => {
+  const id = await recording();
+  const db = await getDb();
+  const before = (await db.select('SELECT COUNT(*) AS n FROM mission_events WHERE mission_id = $1', [id]))[0].n;
+  emit('extra_adapter', { name: 'USB adapter', state: 'scanning', reference: 'Built-in', message: 'Also scanning with USB adapter.' });
+  assert.equal(toasts.at(-1).type, 'info');
+  assert.equal(toasts.at(-1).message, 'SCAN: Also scanning with USB adapter.');
+  emit('extra_adapter', { name: 'USB adapter', state: 'lost', message: 'USB adapter was disconnected; the survey carries on with Built-in.' });
+  assert.match(toasts.at(-1).message, /disconnected; the survey carries on/);
+  const n = toasts.length;
+  emit('extra_adapter', {});
+  assert.equal(toasts.length, n, 'nothing to say, nothing shown');
+  await flush();
+  const after = (await db.select('SELECT COUNT(*) AS n FROM mission_events WHERE mission_id = $1', [id]))[0].n;
+  assert.equal(after, before);
+  useMissionStore.getState().stopMission();
+});
+
 test('an impossible jump moves neither the marker nor the route; fixes that agree are believed', async () => {
   const id = await recording();
   settleAt({ latitude: 13.7, longitude: 100.5, hdop: 1 });
@@ -1418,7 +1436,8 @@ test('the returned cleanup detaches every handler', () => {
  */
 const ROUTED_EVENTS = [
   'ap_found', 'aps_batch', 'audit_profiles', 'capabilities', 'capabilities_error', 'computer_slept', 'cve_info',
-  'data_purged', 'deep_ssl_scan_completed', 'disconnected', 'engine_error', 'error', 'forget_network_completed',
+  'data_purged', 'deep_ssl_scan_completed', 'disconnected', 'engine_error', 'error', 'extra_adapter',
+  'forget_network_completed',
   'gps_error', 'gps_update', 'interfaces_list',
   'intrusion_complete', 'intrusion_diff', 'intrusion_error', 'intrusion_host_found',
   'intrusion_progress', 'intrusion_scope', 'intrusion_subnets_found',

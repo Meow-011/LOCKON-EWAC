@@ -13,6 +13,7 @@ worth very little.
 Nothing here touches hardware, so it is importable (and testable) on a machine
 with no pywifi and no wireless adapter.
 """
+import threading
 from datetime import datetime
 
 from rf import normalize_freq, freq_to_band, freq_to_channel
@@ -33,6 +34,10 @@ class ApTracker:
     """Per-BSSID smoothing, trend detection and first/last-seen bookkeeping."""
 
     def __init__(self):
+        #: A survey with a second adapter builds from two threads; a trend is a
+        #: read, a comparison and a write, and two interleaved would each
+        #: compare against a value the other is about to replace.
+        self._lock = threading.Lock()
         self.discovered_aps = {}   # {bssid: {first_seen, last_seen}}
         self._prev_rssi = {}       # {bssid: last smoothed rssi}
         self._peak_rssi = {}       # {bssid: best smoothed rssi ever seen}
@@ -92,8 +97,9 @@ class ApTracker:
         values are merged, so an enrichment that could not determine a field
         leaves it absent rather than blanking one the caller already had.
         """
-        _smoothed, trend = self.trend_for(bssid, rssi)
-        seen = self.mark_seen(bssid)
+        with self._lock:
+            _smoothed, trend = self.trend_for(bssid, rssi)
+            seen = dict(self.mark_seen(bssid))
 
         # Band is left unknown when the driver reports no frequency.
         #
