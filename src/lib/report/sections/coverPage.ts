@@ -304,21 +304,71 @@ export async function renderCoverPage(
 
       // ── Cover banners: unmissable markers for anything that limits how this
       //    document may be relied on or handled. ──
+      const BANNER_GAP = 6;
+      const bannerBody = (body: string): string[] => {
+        doc.setFont('courier', 'bold');
+        doc.setFontSize(7.5);
+        return doc.splitTextToSize(body, 132);
+      };
+      const bannerHeight = (body: string) => 14 + bannerBody(body).length * 3.2;
+
+      // Imported data gets its own banner, and it comes first.
+      //
+      // A simulated archive at least came from this rig's own simulator, whose
+      // behaviour is known. An imported one is a file: nothing in this document
+      // can vouch for how it was produced, by what, or by whom. That is the
+      // broadest limitation on the page, so it leads.
+      const AMBER: [number, number, number] = [234, 179, 8];
+      const INK: [number, number, number] = [13, 16, 23];
+      const banners: Array<{ title: string; body: string }> = [];
+      if (importedReports.length > 0) {
+        banners.push({
+          title: importedReports.length === reportsArray.length
+            ? '!! IMPORTED DATA - NOT GATHERED BY THIS TOOL !!'
+            : '!! CONTAINS IMPORTED DATA !!',
+          body: importedReports.length === reportsArray.length
+            ? 'EVERY ARCHIVE IN THIS REPORT WAS IMPORTED FROM A FILE. NOTHING HERE WAS OBSERVED BY THIS INSTALLATION, AND ITS PROVENANCE CANNOT BE ESTABLISHED FROM THIS DOCUMENT.'
+            : ascii(`${importedReports.length} OF ${reportsArray.length} ARCHIVES WERE IMPORTED FROM A FILE RATHER THAN OBSERVED BY THIS INSTALLATION. THEIR PROVENANCE CANNOT BE ESTABLISHED FROM THIS DOCUMENT.`),
+        });
+      }
+      if (allSimulated) {
+        banners.push({
+          title: '!! SIMULATED DATA !!',
+          body: 'EVERY OPERATION IN THIS REPORT WAS PRODUCED BY THE HARDWARE SIMULATOR. THESE FINDINGS ARE NOT FIELD-VERIFIED AND ARE NOT EVIDENCE OF REAL EXPOSURE.',
+        });
+      } else if (isMixedProvenance) {
+        banners.push({
+          title: '!! CONTAINS SIMULATED DATA !!',
+          body: `${simulatedReports.length} OF ${reportsArray.length} OPERATIONS CAME FROM THE HARDWARE SIMULATOR AND ARE NOT FIELD-VERIFIED. SEE THE EXECUTIVE SUMMARY FOR WHICH IS WHICH.`,
+        });
+      }
+
       /*
-        Below the identification panel, not at the old fixed 195mm — on the artwork
-        the panel now occupies that band. These are the markers that limit how the
-        document may be relied on, so they must not land underneath it.
+        Where the banners go.
+
+        On the artwork they sit over the foot of the photograph, ending at
+        ART_BANNER_FLOOR, 4 mm above its lower edge at 194 mm. They were drawn
+        below the identification panel, and there is no room there: the
+        artwork's strapline is at 263..271 and its classification line at 279,
+        so the first banner covered "LOCKON: Built by Heart" and ran on to the red
+        bar. The photograph is the one part of the artwork with nothing on it
+        that has to be read. The tallest stack -- a three-line imported banner
+        over a simulated one, 50 mm -- starts at 140, clear of the title panel,
+        which ends at 123.
+
+        On the fallback cover they start at 195, under the panel, as before.
       */
-      let coverBannerY = coverOnArt ? panelY + 10 : 195;
+      const ART_BANNER_FLOOR = 190;
+      const stackHeight = banners.reduce((sum, b) => sum + bannerHeight(b.body), 0)
+        + BANNER_GAP * Math.max(0, banners.length - 1);
+      let coverBannerY = coverOnArt ? ART_BANNER_FLOOR - stackHeight : 195;
       const coverBanner = (
         title: string,
         body: string,
         fill: [number, number, number],
         textColor: [number, number, number]
       ) => {
-        doc.setFont('courier', 'bold');
-        doc.setFontSize(7.5);
-        const bodyLines = doc.splitTextToSize(body, 132);
+        const bodyLines = bannerBody(body);
         const height = 14 + bodyLines.length * 3.2;
 
         doc.setFillColor(fill[0], fill[1], fill[2]);
@@ -336,45 +386,12 @@ export async function renderCoverPage(
         doc.setFontSize(7.5);
         doc.text(bodyLines, 105, coverBannerY + 15, { align: 'center' });
 
-        coverBannerY += height + 6;
+        coverBannerY += height + BANNER_GAP;
         doc.setFont('helvetica', 'normal');
         doc.setLineWidth(0.5);
       };
 
-      // Imported data gets its own banner, and it comes first.
-      //
-      // A simulated archive at least came from this rig's own simulator, whose
-      // behaviour is known. An imported one is a file: nothing in this document
-      // can vouch for how it was produced, by what, or by whom. That is the
-      // broadest limitation on the page, so it leads.
-      if (importedReports.length > 0) {
-        coverBanner(
-          importedReports.length === reportsArray.length
-            ? '!! IMPORTED DATA - NOT GATHERED BY THIS TOOL !!'
-            : '!! CONTAINS IMPORTED DATA !!',
-          importedReports.length === reportsArray.length
-            ? 'EVERY ARCHIVE IN THIS REPORT WAS IMPORTED FROM A FILE. NOTHING HERE WAS OBSERVED BY THIS INSTALLATION, AND ITS PROVENANCE CANNOT BE ESTABLISHED FROM THIS DOCUMENT.'
-            : ascii(`${importedReports.length} OF ${reportsArray.length} ARCHIVES WERE IMPORTED FROM A FILE RATHER THAN OBSERVED BY THIS INSTALLATION. THEIR PROVENANCE CANNOT BE ESTABLISHED FROM THIS DOCUMENT.`),
-          [234, 179, 8],
-          [13, 16, 23]
-        );
-      }
-
-      if (allSimulated) {
-        coverBanner(
-          '!! SIMULATED DATA !!',
-          'EVERY OPERATION IN THIS REPORT WAS PRODUCED BY THE HARDWARE SIMULATOR. THESE FINDINGS ARE NOT FIELD-VERIFIED AND ARE NOT EVIDENCE OF REAL EXPOSURE.',
-          [234, 179, 8],
-          [13, 16, 23]
-        );
-      } else if (isMixedProvenance) {
-        coverBanner(
-          '!! CONTAINS SIMULATED DATA !!',
-          `${simulatedReports.length} OF ${reportsArray.length} OPERATIONS CAME FROM THE HARDWARE SIMULATOR AND ARE NOT FIELD-VERIFIED. SEE THE EXECUTIVE SUMMARY FOR WHICH IS WHICH.`,
-          [234, 179, 8],
-          [13, 16, 23]
-        );
-      }
+      for (const banner of banners) coverBanner(banner.title, banner.body, AMBER, INK);
 
       /*
         Classification footer.
@@ -390,11 +407,21 @@ export async function renderCoverPage(
         doc.text('CONFIDENTIAL // DO NOT DISTRIBUTE', 105, 280, { align: 'center' });
       }
       if (anySimulated) {
+        const marker = allSimulated ? 'SIMULATED DATA // NOT FIELD-VERIFIED' : 'CONTAINS SIMULATED DATA // NOT FIELD-VERIFIED';
         doc.setFontSize(10);
-        doc.setTextColor(234, 179, 8);
-        doc.text(
-          allSimulated ? 'SIMULATED DATA // NOT FIELD-VERIFIED' : 'CONTAINS SIMULATED DATA // NOT FIELD-VERIFIED',
-          105, 288, { align: 'center' }
-        );
+        if (coverOnArt) {
+          /*
+            On the artwork, y 288 is the top edge of its red bar (285..297), and
+            amber on red could barely be read. White, centred in the bar's height,
+            and set to the right end: the integrity stamp is written later at the
+            left end of the same bar, from x 35 to about 83.
+          */
+          doc.setFont('helvetica', 'bold');
+          doc.setTextColor(255, 255, 255);
+          doc.text(marker, COVER_RIGHT, 292.5, { align: 'right' });
+        } else {
+          doc.setTextColor(AMBER[0], AMBER[1], AMBER[2]);
+          doc.text(marker, 105, 288, { align: 'center' });
+        }
       }
 }
