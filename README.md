@@ -20,7 +20,11 @@
   </p>
 </div>
 
-<!-- Screenshot: the live survey map -->
+<p align="center">
+  <img src="img/for-readme/survey-live.png" alt="A survey in progress: the route and the access points placed so far on the map, with the scan feed beside it" width="100%" />
+  <br />
+  <sub>The survey in these screenshots is simulated, in a made-up town; its networks are made up too. The LAN audit screenshot has its addresses redacted.</sub>
+</p>
 
 LOCKON EWAC (Early Warning And Control) is a Windows desktop application for
 auditing networks you own or are permitted to assess. Drive or walk a site to
@@ -36,7 +40,9 @@ what it finds. One installer, nothing else to set up, no account and no cloud.
 - A second USB Wi-Fi adapter, if plugged in, scans too, with nothing to set up.
 - Replay the drive afterwards and save it as a video.
 
-<!-- Screenshot: replay and video -->
+<p align="center">
+  <img src="img/for-readme/replay.png" alt="A saved survey in the Archive, replaying the drive on its map, with the bar for saving it as a video" width="100%" />
+</p>
 
 ### 🖧 LAN audit
 - Sweeps a subnet for live hosts, open ports, services and their known CVEs.
@@ -44,14 +50,18 @@ what it finds. One installer, nothing else to set up, no account and no cloud.
 - Joins a surveyed access point's network to audit it (CONNECT &amp; AUDIT), and can forget the profile afterwards.
 - Never guesses passwords and has no attack features.
 
-<!-- Screenshot: LAN audit -->
+<p align="center">
+  <img src="img/for-readme/lan-audit.png" alt="The sweep settings for a LAN audit: the networks to sweep, the three sweep modes, and the ports a deep scan probes" width="100%" />
+</p>
 
 ### 📄 Reports
 - A PDF written for the network's owner: an executive summary, top actions, and findings grouped by issue.
 - Exports to CSV, JSON, KMZ (Google Earth) and GeoJSON.
 - Every finding shows the rule and evidence behind it, and a retest shows what is still open.
 
-<!-- Screenshot: report -->
+<p align="center">
+  <img src="img/for-readme/report.png" alt="Three pages of a PDF report: the executive summary, the survey map and the findings" width="100%" />
+</p>
 
 ## Built to be trusted
 
