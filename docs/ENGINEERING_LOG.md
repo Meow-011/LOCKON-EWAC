@@ -3656,6 +3656,54 @@ gate; and the second Wi-Fi adapter and the replay bar were described nowhere
 outside this log (now in PLAYBOOK, INSTALL, GPS_AND_SURVEY and
 TROUBLESHOOTING). INSTALL's digest table is newest first throughout.
 
+### Review of what v2.0.14 to v2.0.16 added
+
+A cold review of everything merged since v2.0.13 found these. Each fix has a
+test that fails without it.
+
+- **A second adapter plugged in mid-survey published on its own scale at
+  once.** Its readings are held back for up to 30 s while the offset is
+  measured, but the 30 s was counted from when the calibrator was made, at
+  START. An adapter plugged in a minute or more later skipped the wait, and
+  every band went in uncalibrated until 8 pairs had built up. The wait now
+  starts at the adapter's first reading on each band.
+- **A survey started with no adapter could scan the one plugged in twice.**
+  With no first adapter there was no GUID to tell an extra one from, so the
+  watch for extra adapters (every 10 s) could start one on the adapter the
+  first loop (every 5 s) was about to take. Both then scanned it, every reading
+  was published twice, and it was calibrated against itself. The watch now
+  waits for a first adapter, and an extra adapter that becomes the first stops
+  its own scan.
+- **A band published uncalibrated was said nowhere.** The calibrator recorded
+  it and nothing read it. It is now a warning in the engine log and a toast
+  (`extra_adapter`, state `uncalibrated`), once per band.
+- **A second adapter's batch could arrive after `scan_stopped`.** Stop joined
+  only the first Wi-Fi loop and the GPS loop. An extra adapter's loop that had
+  seen its run live could wait on the publish lock and publish afterwards, or,
+  after a quick Stop and Start, into the new run's rogue-AP cache.
+  `_publish_aps` now checks the run under the lock, and Stop waits for a batch
+  being published before it says the survey stopped.
+- **Evil twin v7 could mark the network a look-alike imitates.** Grouping by
+  skeleton compared every name of one reading with every other for all the
+  indicators, so the original was the odd one out whenever the copy was the
+  secured one or on more common hardware: an open Latin "HOME" beside a WPA2
+  copy with a Cyrillic O came out LIKELY as an open clone, and an open
+  "Starbucks" on Cisco beside an open look-alike on Espressif went from CLEAR
+  to SUSPECTED by its vendor. Version 8 compares only the name written in
+  look-alike letters across the names it reads as; every other AP is compared
+  with those that display as its own name does, as in version 6.
+- **The H.264 level was chosen by frame size alone.** A level also caps
+  macroblocks a second and the bitrate. At 30 fps, Sharpest on a 1200x700 map
+  at 125 % (a 3000x1750 frame) was tagged 5.0 and is over 5.0's rate; a
+  2560x1440 map at 150 % was tagged 5.1 and is over 5.1's; and a small
+  Sharpest frame was tagged 3.1, whose bitrate cap is 14 Mbps, at 20 Mbps.
+  `h264Codec` now takes the frame rate and bitrate into account, with levels
+  4.1, 4.2 and 5.2 added. Whether this WebView2's encoder refused the lower
+  tags was never seen; a stream over its level is what an encoder may refuse.
+
+Left as they are: with three or more adapters, the extra ones share one
+calibrator, so their offsets mix; two extra adapters are rare.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
