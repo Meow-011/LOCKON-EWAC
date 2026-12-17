@@ -274,7 +274,7 @@ def test_enhanced_open_beside_its_open_twin_is_not_a_clone():
 
 def test_methodology_states_the_cap():
     m = describe_methodology()
-    assert m["version"] == 7
+    assert m["version"] == 8
     assert set(m["capped_at_suspected_without"]) == {
         "open_clone_of_secured", "key_management_mismatch", "encryption_downgrade",
         "unexpected_encryption_split"}
@@ -638,6 +638,39 @@ def test_an_open_look_alike_of_a_secured_network_is_confirmed():
     assert {"lookalike_ssid", "open_clone_of_secured"} <= set(_codes(twin)), twin
     assert twin["verdict"] == "CONFIRMED" and twin["is_evil_twin"], twin
     assert not r["00:BB:CC:00:00:01"]["indicators"], r
+
+
+def test_the_network_a_look_alike_imitates_is_not_the_one_marked():
+    """Version 8. Compared across every name of one skeleton, the Latin original
+    was the odd one out beside its copy: open beside a secured copy it came out
+    LIKELY as an open clone, and on Cisco beside a copy on Espressif SUSPECTED
+    by its vendor. It is now compared only with APs of its own name."""
+    r = analyze([ap("00:BB:CC:00:00:01", "HOME", "OPEN", "Cisco", 1),
+                 ap("00:BB:CC:00:00:02", f"H{CYR_O}ME", "WPA2", "Cisco", 6)])
+    real, copy = r["00:BB:CC:00:00:01"], r["00:BB:CC:00:00:02"]
+    assert real["verdict"] == "CLEAR" and not real["indicators"] and not real["peers"], real
+    assert _codes(copy) == ["lookalike_ssid"] and copy["peers"] == ["00:BB:CC:00:00:01"], copy
+
+    star = "\u0405t\u0430rbu\u0441k\u0455"                 # Cyrillic S, a, c, s
+    r = analyze([ap("00:BB:CC:00:00:01", "Starbucks", "OPEN", "Cisco", 1),
+                 ap("24:0A:C4:00:00:02", star, "OPEN", "Espressif", 6)])
+    real, copy = r["00:BB:CC:00:00:01"], r["24:0A:C4:00:00:02"]
+    assert real["verdict"] == "CLEAR" and not real["indicators"], real
+    assert {"lookalike_ssid", "vendor_mismatch"} <= set(_codes(copy)), copy
+    assert copy["verdict"] == "SUSPECTED" and not copy["is_evil_twin"], copy
+
+
+def test_the_original_is_still_judged_among_the_aps_of_its_own_name():
+    # Beside a look-alike, the Latin name's own APs are compared as before: an
+    # open AP among secured ones of the same Latin name is still an open clone.
+    r = analyze([ap("00:BB:CC:00:00:01", "HOME", "WPA2", "Cisco", 1),
+                 ap("00:BB:CC:00:00:02", "HOME", "OPEN", "Cisco", 11),
+                 ap("00:BB:CC:00:00:03", f"H{CYR_O}ME", "WPA2", "Cisco", 6)])
+    clone = r["00:BB:CC:00:00:02"]
+    assert "open_clone_of_secured" in _codes(clone) and clone["peers"] == ["00:BB:CC:00:00:01"], clone
+    assert not r["00:BB:CC:00:00:01"]["indicators"], r
+    # The look-alike itself is compared with every AP it reads as, the open one included.
+    assert r["00:BB:CC:00:00:03"]["peers"] == ["00:BB:CC:00:00:01", "00:BB:CC:00:00:02"], r
 
 
 def test_latin_look_alikes_are_not_folded_and_case_is_kept():
