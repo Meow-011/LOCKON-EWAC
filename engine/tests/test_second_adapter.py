@@ -15,6 +15,9 @@ access point; until then they are held back, and never for good.
 """
 import os
 import sys
+import threading
+import time
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -108,6 +111,36 @@ def test_a_band_never_paired_is_published_raw_after_the_wait_and_says_so():
     assert cal.uncalibrated == set()
 
 
+def test_an_adapter_plugged_in_mid_survey_is_held_back_for_the_whole_wait():
+    """The calibrator is made at START. The wait was counted from then, so an
+    adapter plugged in ten minutes later published on its own scale at once."""
+    clock = Clock()
+    cal = RssiCalibrator(clock=clock)
+    clock.t = 600.0
+    assert cal.adjust("BA:00:00:00:00:01", "5G", -50, 600.0) is None
+    clock.t = 600.0 + adapter_cal.CALIBRATION_WAIT_S - 1
+    assert cal.adjust("BA:00:00:00:00:02", "5G", -50, 601.0) is None, "held back for the wait"
+    clock.t = 600.0 + adapter_cal.CALIBRATION_WAIT_S + 1
+    assert cal.adjust("BA:00:00:00:00:03", "5G", -50, 602.0) == -50
+    assert cal.uncalibrated_bands() == {"5G"}
+
+
+def test_each_band_waits_from_its_own_first_reading():
+    clock = Clock()
+    cal = RssiCalibrator(clock=clock)
+    assert cal.adjust("BB:00:00:00:00:01", "5G", -50, 1.0) is None
+    clock.t = 25.0
+    assert cal.adjust("BB:00:00:00:00:02", "6G", -50, 2.0) is None
+    clock.t = adapter_cal.CALIBRATION_WAIT_S + 1
+    assert cal.adjust("BB:00:00:00:00:03", "5G", -50, 3.0) == -50
+    assert cal.adjust("BB:00:00:00:00:04", "6G", -50, 3.0) is None, "6 GHz was first heard at 25 s"
+    clock.t = 25.0 + adapter_cal.CALIBRATION_WAIT_S + 1
+    assert cal.adjust("BB:00:00:00:00:05", "6G", -50, 4.0) == -50
+    bands = cal.uncalibrated_bands()
+    bands.clear()
+    assert cal.uncalibrated_bands() == {"5G", "6G"}, "a copy, not the calibrator's own set"
+
+
 def test_readings_without_a_receive_time_or_band_pair_with_nothing():
     cal = RssiCalibrator(clock=Clock())
     cal.note_reference([{"bssid": "AD:00:00:00:00:01", "rssi": -70, "heard_at": None, "band": "5G"},
@@ -159,6 +192,178 @@ def test_a_second_adapter_without_wlan_api_readings_publishes_nothing():
     s._netsh_enrichment = lambda: {}
     s.iface = type("I", (), {"scan_results": lambda self: [object()], "name": lambda self: "x"})()
     assert s.get_results() == []
+
+
+# ── The survey's side: which adapter is extra, what is said, what is published ──
+
+USB = "{0000AAAA-0000-0000-0000-00000000B0B0}"
+BUILT_IN = "{0000AAAA-0000-0000-0000-00000000A1A1}"
+
+
+def _survey(first_guid):
+    """A survey handler with no hardware: `first_guid[0]` is the first adapter's GUID."""
+    try:
+        from ipc.handler import IPCHandler
+    except ImportError:          # no pywifi on this machine
+        return None
+    h = object.__new__(IPCHandler)
+    h.emitted = []
+    h.emit = lambda event, data=None: h.emitted.append((event, data or {}))
+    h.scanning, h._scan_run = True, 1
+    h.wifi = types.SimpleNamespace(_iface_guid=lambda: first_guid[0], iface=None,
+                                   tracker=None, adapter_missing=False)
+    return h
+
+
+class _FakeScanner:
+    made = []
+
+    def __init__(self, name):
+        self.name, self.iface, self.fallback_from = name, object(), None
+        self.scans, self.stopped = 0, False
+        _FakeScanner.made.append(self)
+
+    def _iface_guid(self):
+        return USB
+
+    def start(self):
+        pass
+
+    def stop(self):
+        self.stopped = True
+
+    def trigger_scan(self):
+        self.scans += 1
+        return 0
+
+    def get_results(self):
+        return []
+
+
+class _NoNotices:
+    def __init__(self, guid):
+        pass
+
+    def open(self):
+        return False
+
+
+def _with_fake_adapter(fn):
+    """Run `fn` with the extra adapter's scanner and scan notices replaced."""
+    from scanner import wifi, wlan_api
+    saved = wifi.WiFiScanner, wlan_api.ScanNotifier
+    wifi.WiFiScanner, wlan_api.ScanNotifier = _FakeScanner, _NoNotices
+    _FakeScanner.made = []
+    try:
+        return fn()
+    finally:
+        wifi.WiFiScanner, wlan_api.ScanNotifier = saved
+
+
+def test_no_adapter_is_scanned_as_extra_while_there_is_no_first_one():
+    """A survey started with no adapter: the one plugged in became extra (no
+    first GUID to tell it from) and, once the first loop took it, was scanned
+    twice for the rest of the survey."""
+    first = [None]
+    h = _survey(first)
+    if h is None:
+        return
+    from scanner import wlan_api
+    started = threading.Event()
+    h._extra_adapter_loop = lambda *a: started.set()
+    polls = []
+
+    def wait(stop, seconds):
+        polls.append(seconds)
+        if len(polls) == 1:
+            first[0] = USB          # the first loop has found it meanwhile
+        elif len(polls) == 2:
+            h.scanning = False
+
+    h._run_wait = wait
+    saved = wlan_api.current_connections
+    wlan_api.current_connections = lambda: [{"guid": USB, "description": "USB adapter"}]
+    try:
+        h._extra_adapters_loop(1, threading.Event(), RssiCalibrator())
+    finally:
+        wlan_api.current_connections = saved
+    assert not started.wait(0.2), "the first adapter was also started as an extra one"
+    assert len(polls) == 2
+
+
+def test_an_extra_adapter_that_becomes_the_first_one_stops_its_own_scan():
+    first = [BUILT_IN]
+    h = _survey(first)
+    if h is None:
+        return
+    waits = []
+
+    def wait(stop, seconds):
+        waits.append(seconds)
+        first[0] = USB              # the first loop now scans the USB adapter
+        if len(waits) > 5:
+            h.scanning = False      # only if it never stopped
+
+    h._run_wait = wait
+    _with_fake_adapter(lambda: h._extra_adapter_loop("USB adapter", 1, threading.Event(), RssiCalibrator()))
+    scanner = _FakeScanner.made[0]
+    assert h.scanning, "it ran until the survey ended"
+    assert scanner.scans == 1 and scanner.stopped, (scanner.scans, scanner.stopped)
+
+
+def test_a_band_published_uncalibrated_is_said_once():
+    h = _survey([BUILT_IN])
+    if h is None:
+        return
+    h.wifi.iface = types.SimpleNamespace(name=lambda: "Built-in")
+    cycles = []
+
+    def wait(stop, seconds):
+        cycles.append(seconds)
+        if len(cycles) >= 6:
+            h.scanning = False
+
+    h._run_wait = wait
+    cal = types.SimpleNamespace(adjust=lambda *a: None, describe=lambda: {},
+                                uncalibrated_bands=lambda: {"6G"} if len(cycles) >= 2 else set())
+    _with_fake_adapter(lambda: h._extra_adapter_loop("USB adapter", 1, threading.Event(), cal))
+    said = [d for e, d in h.emitted if e == "extra_adapter" and d.get("state") == "uncalibrated"]
+    assert len(said) == 1 and said[0]["band"] == "6G", said
+    assert "6 GHz" in said[0]["message"] and "Built-in" in said[0]["message"], said
+
+
+def test_a_batch_from_an_ended_run_is_not_published():
+    h = _survey([BUILT_IN])
+    if h is None:
+        return
+    published = []
+    h._publish_aps_locked = lambda results, *a: published.append(results)
+    h._publish_aps([{"bssid": "AA"}], None, None, simulated=False, run=1)
+    h._scan_run = 2                 # Stop, then Start: run 1 has ended
+    h._publish_aps([{"bssid": "BB"}], None, None, simulated=False, run=1)
+    h._scan_run, h.scanning = 1, False
+    h._publish_aps([{"bssid": "CC"}], None, None, simulated=False, run=1)
+    assert published == [[{"bssid": "AA"}]], published
+
+
+def test_stop_waits_for_a_batch_being_published():
+    h = _survey([BUILT_IN])
+    if h is None:
+        return
+    held = threading.Event()
+
+    def publishing():
+        with h._publish_lock:
+            held.set()
+            time.sleep(0.2)
+
+    t = threading.Thread(target=publishing)
+    t.start()
+    held.wait(2)
+    started = time.monotonic()
+    h._wait_for_publishing()
+    assert time.monotonic() - started >= 0.1, "scan_stopped could go out before the batch"
+    t.join()
 
 
 def _main():

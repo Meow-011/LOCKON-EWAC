@@ -1423,7 +1423,7 @@ def test_an_adapter_plugged_in_after_start_is_scanned_with():
     h._validate_gps = lambda *a, **k: (None, None)
     batches = []
 
-    def publish(results, lat, lon, simulated):
+    def publish(results, lat, lon, simulated, run=None):
         batches.append(results)
         h.scanning = False                     # one cycle is enough
     h._publish_aps = publish

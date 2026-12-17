@@ -12,6 +12,7 @@ import time
 
 import power
 from scanner import evil_twin
+from scanner.adapter_cal import CALIBRATION_WAIT_S
 from scanner.scan_health import CycleOutcome, ScanHealth, describe_scan_error
 
 logger = logging.getLogger('ewac.ipc')
@@ -223,6 +224,8 @@ class SurveyMixin:
             self.wifi_thread.join(timeout=2)
         if self.gps_thread:
             self.gps_thread.join(timeout=2)
+        # Extra adapters' loops are not joined; one may be mid-publish.
+        self._wait_for_publishing()
 
         # A simulated survey never touches the live scanner's tracker, so
         # counting that one reported 0 access points at the end of a rehearsal.
@@ -256,6 +259,7 @@ class SurveyMixin:
             except Exception:
                 # `scanning` is already false; the UI must still hear the stop.
                 logger.exception("Survey: releasing the hardware after the abort failed")
+            self._wait_for_publishing()
             total = len(self.wifi.get_discovered_aps())
             logger.exception("Survey aborted: Wi-Fi scan loop stopped on an exception "
                              "(mission %s, %d access points)",
@@ -402,7 +406,7 @@ class SurveyMixin:
                         frequency=raw["frequency"],
                     ))
                 if self._run_live(run) and results:
-                    self._publish_aps(results, lat, lon, simulated=True)
+                    self._publish_aps(results, lat, lon, simulated=True, run=run)
                 self._run_wait(stop, getattr(self, 'scan_interval', 2.0))
                 continue
 
@@ -498,7 +502,7 @@ class SurveyMixin:
                     fresh=len(results or ()), stale=getattr(self.wifi, "stale_skipped", 0) or 0))
 
             if self._run_live(run) and results:
-                self._publish_aps(results, lat, lon, simulated=False)
+                self._publish_aps(results, lat, lon, simulated=False, run=run)
 
             # The next scan once the interval since this one was asked for has
             # passed; at once when the scan itself took longer.
@@ -521,6 +525,12 @@ class SurveyMixin:
         try:
             while self._run_live(run):
                 primary = wlan_api._guid_key(self.wifi._iface_guid())
+                if primary is None:
+                    # No first adapter yet (a survey started with none). Every
+                    # adapter would look extra, and the one plugged in would be
+                    # scanned here and again once the first loop picks it up.
+                    self._run_wait(stop, EXTRA_ADAPTER_POLL_S)
+                    continue
                 try:
                     adapters = wlan_api.current_connections() or []
                 except Exception:
@@ -544,12 +554,14 @@ class SurveyMixin:
 
     def _extra_adapter_loop(self, name, run, stop, calibrator):
         """One extra adapter's scans, until the run ends or the adapter goes."""
+        from scanner import wlan_api
         from scanner.wifi import WiFiScanner
         from scanner.wlan_api import ScanNotifier
         reference = self.wifi.iface.name() if self.wifi.iface is not None else "the first adapter"
         scanner = WiFiScanner(name)
         if scanner.iface is None or scanner.fallback_from:
             return  # listed a moment ago, gone now
+        mine = wlan_api._guid_key(scanner._iface_guid())
         scanner.tracker = self.wifi.tracker
         scanner.direct_only = True
         scanner.adjust_reading = calibrator.adjust
@@ -565,10 +577,18 @@ class SurveyMixin:
                         f"adjusted to {reference}'s signal scale."),
         })
         calibrated = {}
+        said_uncalibrated = set()
         try:
             while self._run_live(run):
                 interval = getattr(self, "scan_interval", 3.0)
                 asked_at = time.monotonic()
+                if mine is not None and wlan_api._guid_key(self.wifi._iface_guid()) == mine:
+                    # The first loop now scans this adapter itself (it took the
+                    # first one that came, or the chosen one went). Scanned
+                    # here too, every reading would be published twice and the
+                    # adapter calibrated against itself.
+                    logger.info("Survey: %s is now the first adapter; its extra scan stops", name)
+                    return
                 if getattr(self.wifi, "adapter_missing", False):
                     # The first adapter's own message says nothing is recorded
                     # until it is back; readings on its scale with it gone
@@ -591,13 +611,16 @@ class SurveyMixin:
                     })
                     return
                 if results and self._run_live(run):
-                    self._publish_aps(results, None, None, simulated=False)
+                    self._publish_aps(results, None, None, simulated=False, run=run)
                 now = calibrator.describe()
                 for band, (offset, samples) in now.items():
                     if band not in calibrated:
                         logger.info("Survey: %s on %s is %+.1f dB from %s (%d paired readings)",
                                     name, band, -offset, reference, samples)
                 calibrated = now
+                for band in sorted(calibrator.uncalibrated_bands() - said_uncalibrated):
+                    said_uncalibrated.add(band)
+                    self._say_uncalibrated(name, reference, band)
                 self._run_wait(stop, max(0.0, interval - (time.monotonic() - asked_at)))
         except Exception:
             logger.exception("Survey: scanning with %s stopped", name)
@@ -608,6 +631,22 @@ class SurveyMixin:
                     notifier.close()
                 except Exception:
                     logger.debug("scan notifier did not close", exc_info=True)
+
+    def _say_uncalibrated(self, name, reference, band):
+        """Once per band: the second adapter's readings there join on its own scale.
+
+        The calibrator recorded it and nothing read it, so readings that could
+        be several dB off the first adapter's went into the survey unsaid.
+        """
+        band_name = {"2.4G": "2.4 GHz", "5G": "5 GHz", "6G": "6 GHz"}.get(band, band)
+        logger.warning("Survey: %s on %s published uncalibrated: no readings paired with %s "
+                       "within %.0f s", name, band, reference, CALIBRATION_WAIT_S)
+        self.emit("extra_adapter", {
+            "name": name, "state": "uncalibrated", "band": band, "reference": reference,
+            "message": (f"{name} and {reference} have not heard the same {band_name} networks at the "
+                        f"same moments, so {name}'s {band_name} readings join the survey on its own "
+                        "signal scale. Positions worked out from them may be less accurate."),
+        })
 
     def _handle_set_scan_interval(self, data):
         """Change the interval of a running scan.
@@ -620,15 +659,31 @@ class SurveyMixin:
         self.scan_interval = self._bounded_float(
             (data or {}).get("scan_interval"), getattr(self, "scan_interval", 3.0), 0.5, 300.0)
 
-    def _publish_aps(self, results, lat, lon, simulated):
+    def _publish_aps(self, results, lat, lon, simulated, run=None):
         """Stamp position, score for rogue APs and emit one batch.
 
         Shared by the live scan and the simulator on purpose: a rehearsal that
         went through a different publish path would not rehearse the verdicts,
         the position stamping or the batch shape the report is built from.
+
+        With `run`, nothing is published once that run has ended, checked
+        under the lock: a second adapter's loop that saw its run live before
+        Stop could otherwise wait here and publish after `scan_stopped`, or
+        into the next run's rogue-AP cache.
         """
         with self._publish_lock:
+            if run is not None and not self._run_live(run):
+                return
             self._publish_aps_locked(results, lat, lon, simulated)
+
+    def _wait_for_publishing(self):
+        """Let a batch being published finish, so none follows `scan_stopped`.
+
+        `scanning` is already false when this is called, so a loop that takes
+        the lock after it publishes nothing (`_publish_aps` with its run).
+        """
+        with self._publish_lock:
+            pass
 
     def _publish_aps_locked(self, results, lat, lon, simulated):
         for ap in results:

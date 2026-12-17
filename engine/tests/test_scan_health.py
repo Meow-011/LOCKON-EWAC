@@ -288,7 +288,7 @@ def _run_loop(radio, notifier=None, cycles=12):
     h.emitted = []
     h.emit = lambda event, data=None: h.emitted.append((event, data))
     h._ap_cache = {}
-    h._publish_aps = lambda results, lat, lon, simulated: h.emitted.append(("aps_batch", results))
+    h._publish_aps = lambda results, lat, lon, simulated, run=None: h.emitted.append(("aps_batch", results))
     h.wifi = radio
     h.gps = type("G", (), {"get_position": lambda self: None})()
     h._validate_gps = lambda *a, **k: (None, None)

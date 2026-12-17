@@ -26,6 +26,9 @@ scale it would have had with that adapter alone. Until a band has
 `MIN_PAIRS` samples the second adapter's readings on it are held back; after
 `CALIBRATION_WAIT_S` without them (the first adapter hears nothing on that band
 at the same moments) they are published as they are, and `uncalibrated` says so.
+The wait starts at the second adapter's first reading on the band, not when the
+survey started, so an adapter plugged in mid-drive is held back like one there
+from the start.
 
 Nothing here touches hardware, so it is testable anywhere.
 """
@@ -49,7 +52,11 @@ class RssiCalibrator:
 
     def __init__(self, clock=time.monotonic):
         self._clock = clock
-        self._started = clock()
+        #: When the second adapter's first reading on each band came, which is
+        #: where that band's wait starts. The calibrator is made when the survey
+        #: starts, and a wait counted from then let an adapter plugged in a
+        #: minute or more later publish on its own scale at once.
+        self._waiting_since = {}
         self._lock = threading.Lock()
         #: The latest unpaired reading per BSSID from each side: (heard_at, rssi, band).
         self._reference = {}
@@ -100,10 +107,16 @@ class RssiCalibrator:
             if off is not None:
                 self.uncalibrated.discard(band)
                 return int(round(rssi + off))
-            if self._clock() - self._started < CALIBRATION_WAIT_S:
+            now = self._clock()
+            if now - self._waiting_since.setdefault(band, now) < CALIBRATION_WAIT_S:
                 return None
             self.uncalibrated.add(band)
             return rssi
+
+    def uncalibrated_bands(self):
+        """The bands published so far on the second adapter's own scale."""
+        with self._lock:
+            return set(self.uncalibrated)
 
     def describe(self):
         """{band: (offset dB, samples)} for the bands calibrated so far."""
