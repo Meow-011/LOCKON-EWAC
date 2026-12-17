@@ -117,3 +117,7 @@ scripts/candidate-*.pdf
 # call hands the blob to the browser — but one of these was committed once, and a
 # client's survey landing in version control is a worse accident than the clutter.
 LOCKON_*.pdf
+
+# What scripts/readme-shots/ generates: the made-up town's tiles, its simulator
+# scenario, a build copy of the engine and a Python venv for the tools.
+.readme-shots/
