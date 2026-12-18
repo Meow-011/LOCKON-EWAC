@@ -6,9 +6,14 @@
 // since MapLibre fetches tiles from workers, and answers each carto.streets tile
 // request from .readme-shots/tiles, or with an all-ocean tile outside the town.
 // Nothing leaves the machine for those requests. Runs until stopped; logs to
-// .readme-shots/serve-tiles.log.
+// .readme-shots/serve-tiles.log. It refuses to run unless the app on the port
+// is the preview copy: it turns the HTTP cache off, and that is the real
+// profile's cache if the app was started without its own identifier.
 import { readFileSync, existsSync, appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { assertPreviewApp } from './preview.mjs';
+
+const { connect, Session } = await import('../cdp.mjs');
 
 const PORT = 9224;
 const WORK = fileURLToPath(new URL('../../.readme-shots/', import.meta.url));
@@ -23,6 +28,9 @@ const log = m => appendFileSync(LOG, `${new Date().toISOString()} ${m}\n`);
 
 const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
 const page = list.find(t => t.type === 'page');
+const guard = await connect(page, Session);
+await assertPreviewApp(guard);
+guard.ws.close();
 const ws = new WebSocket(page.webSocketDebuggerUrl);
 await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
 

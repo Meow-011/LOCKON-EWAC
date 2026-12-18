@@ -10,12 +10,17 @@
 //   {"wheel": [x, y, dy]}                        scroll; prefer the Zoom buttons,
 //                                                -260 is about three zoom levels
 //   {"eval": js} | {"sleep": ms} | {"text": true}
-//   {"redact": true}  replace the joined Wi-Fi network's name, this computer's
-//                     name and the user's name with [redacted], wherever shown
-//   {"find": true}    count how many of those are still on the page; must be 0
-//                     before a shot
+//   {"redact": true}  replace with [redacted], wherever shown: the joined Wi-Fi
+//                     network's name, this computer's name, the user's name, this
+//                     machine's own addresses and MACs, and every IPv4 address,
+//                     range and MAC address on the page
+//   {"find": true}    count how many of those are still on the page; both
+//                     counts must be 0 before a shot
 //   {"shot": path, "settle": ms}                 write a PNG of the window
+//
+// It refuses to run unless the app on the port is the preview copy.
 import { writeFileSync } from 'node:fs';
+import { assertPreviewApp, privateStrings, scrubScript } from './preview.mjs';
 
 const { waitForDebugger, connect, Session } = await import('../cdp.mjs');
 
@@ -27,6 +32,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 const page = await waitForDebugger(PORT, 30000);
 const s = await connect(page, Session);
+await assertPreviewApp(s);
 await s.send('Runtime.enable');
 await s.send('Page.enable');
 await s.send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false });
@@ -70,37 +76,12 @@ for (const step of steps) {
     writeFileSync(step.shot, Buffer.from(data, 'base64'));
     console.log('shot ->', step.shot, Math.round(Buffer.from(data, 'base64').length / 1024), 'KB');
   } else if (step.redact) {
-    // The joined network's name, this computer's name and the user's name, wherever they show.
-    const { execSync } = await import('node:child_process');
-    const os = await import('node:os');
-    const out = execSync('netsh wlan show interfaces', { encoding: 'utf8' });
-    const secrets = [...out.matchAll(/^\s+SSID\s+:\s(.+)$/gm)].map(m => m[1].trim()).filter(Boolean);
-    secrets.push(os.hostname(), os.userInfo().username);
-    const n = await s.evaluate(`(() => {
-      const secrets = ${JSON.stringify(secrets)}.filter(x => x && x.length > 2);
-      let n = 0;
-      const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      for (let t = walk.nextNode(); t; t = walk.nextNode()) {
-        for (const x of secrets) if (t.textContent.includes(x)) { t.textContent = t.textContent.split(x).join('[redacted]'); n++; }
-      }
-      for (const el of document.querySelectorAll('input,option,[title]')) {
-        for (const x of secrets) {
-          if (el.value && el.value.includes?.(x)) { el.value = el.value.split(x).join('[redacted]'); n++; }
-          if (el.title && el.title.includes(x)) { el.title = el.title.split(x).join('[redacted]'); n++; }
-        }
-      }
-      return n;
-    })()`);
-    console.log('redacted', n, 'place(s)');
+    const n = await s.evaluate(scrubScript(privateStrings(), 'redact'));
+    console.log(`redacted ${n.names} name(s) and ${n.addresses} address(es)`);
   } else if (step.find) {
-    // Does any secret still appear on the page? Prints only a count.
-    const { execSync } = await import('node:child_process');
-    const os = await import('node:os');
-    const out = execSync('netsh wlan show interfaces', { encoding: 'utf8' });
-    const secrets = [...out.matchAll(/^\s+SSID\s+:\s(.+)$/gm)].map(m => m[1].trim()).filter(Boolean);
-    secrets.push(os.hostname(), os.userInfo().username);
-    const n = await s.evaluate(`(() => { const t = document.body.innerText + ' ' + [...document.querySelectorAll('input,[title]')].map(e => (e.value||'') + ' ' + (e.title||'')).join(' '); return ${JSON.stringify(secrets)}.filter(x => x && x.length > 2 && t.includes(x)).length; })()`);
-    console.log('secrets still on the page:', n);
+    // Is anything private still on the page? Prints only counts, never the values.
+    const n = await s.evaluate(scrubScript(privateStrings(), 'find'));
+    console.log(`still on the page: ${n.names} name(s), ${n.addresses} address(es)`);
   } else if (step.text) {
     console.log((await s.evaluate('document.body.innerText')).slice(0, step.max || 3000));
   }

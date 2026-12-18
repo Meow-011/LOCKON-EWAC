@@ -9,9 +9,13 @@ How it works:
 - `town.py` draws the town as vector tiles and writes a simulator scenario
   (a route along its roads and 26 access points).
 - `build_engine.py` builds an engine whose simulator runs that scenario.
-  `engine/` itself is not changed.
+  `engine/` itself is not changed. It saves the sidecar that was there first,
+  and that engine writes its log to `.readme-shots/engine-logs/`, not to the
+  real engine log.
 - The app runs under its own identifier, so it has its own database and WebView2
-  profile. Your real one is not touched.
+  profile. Your real one is not touched. `drive.mjs` and `serve-town-tiles.mjs`
+  check this: they stop unless the app on port 9224 keeps its data in
+  `com.lockon.ewac.previews`.
 - `serve-town-tiles.mjs` answers the map's tile requests with the town over CDP,
   so the app draws it in its normal dark style, and the PDF in its light one.
 
@@ -32,7 +36,8 @@ Everything generated goes into `.readme-shots/`, which git ignores.
    .readme-shots/venv/Scripts/python scripts/readme-shots/town.py
    ```
 
-3. **Engine** with the town's scenario. This replaces the dev sidecar until step 7:
+3. **Engine** with the town's scenario. This replaces the dev sidecar until step 7.
+   The one that was there is saved to `.readme-shots/sidecar-backup/` first:
 
    ```sh
    engine/.venv/Scripts/python.exe scripts/readme-shots/build_engine.py
@@ -65,7 +70,10 @@ Everything generated goes into `.readme-shots/`, which git ignores.
    ```
 
    - **LAN audit:** open the sweep dialog, then run `{"redact":true}` and
-     `{"find":true}`. Take the shot only when `find` reports 0.
+     `{"find":true}`. `redact` replaces the joined network's name, this
+     computer's name, your user name, this machine's addresses and MACs, and
+     every IPv4 address, range and MAC address on the page with `[redacted]`.
+     Take the shot only when `find` reports 0 names and 0 addresses.
    - **Report:** export the PDF from the archive. It saves to Downloads; move it
      out, then:
 
@@ -79,11 +87,18 @@ Everything generated goes into `.readme-shots/`, which git ignores.
    engine/.venv/Scripts/python.exe scripts/readme-shots/build_engine.py --restore
    ```
 
+   This puts back the sidecar saved at step 3, as it was. With no saved copy, it
+   builds the normal engine from `engine/` instead. Run it too if step 3 stopped
+   half way: the build empties `src-tauri/binaries/ewac-engine` before it writes.
+
    Delete `%APPDATA%\com.lockon.ewac.previews` and
    `%LOCALAPPDATA%\com.lockon.ewac.previews` when the images are final.
 
 ## When it goes wrong
 
+- **"The app on this port is not the preview copy".** The app was started
+  without `--config '{"identifier":"com.lockon.ewac.previews"}'`, so it is using
+  your real database and profile. Close it and start it as in step 4.
 - **The map shows BASEMAP OFFLINE or black tiles.** A map worker started before
   the tile server attached to it. Switch tabs (for example DATA TABLE and back to
   SURVEY MAP) so the map is created again.
