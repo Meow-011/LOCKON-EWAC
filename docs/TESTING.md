@@ -38,7 +38,6 @@ npm run check:map                  # the two MapLibre maps draw the same layers 
 npm run check:risk-claims          # only the rule set decides how bad something is
 npm run check:sidecar              # after `tauri build`: the bundle is the sidecar that was built
 npm run benchmark                 # what the built app costs a machine, by phase
-npm run previews                  # retake the README screenshots from the running app
 npm run check:fonts:runtime        # after `tauri build`: which family the shipped WebView2 uses
 npm run test:basemap:runtime       # after `tauri build`: blocks the tile hosts, reads the archive
 npm run check:map:onscreen         # after `tauri build`: the offline basemap and 10,000 APs, on screen
@@ -62,9 +61,13 @@ in the table below.
 | `npm run check:map` | That the two MapLibre maps draw the same things the same way. There are two — the live tactical map in `MapView.tsx` and the interactive survey map on the archive page (`src/components/reports/ReportMap.tsx`) — sharing most of their layers by name while being separate implementations three thousand lines apart, which is a shape in which a fix reaches one and not the other. It has done so twice: the heatmap weighted an access point with **no reading** at the top of its scale (`interpolate` clamps outside its domain, so a null `rssi` became the brightest thing on a map of signal strength), and the same heatmap was inserted *over* the uncertainty rings so switching it on erased the overlay. Both were fixed on the live map and neither reached the report’s. A third difference appeared **while the two files were being edited in the same change**: the track line ended up `line-opacity` 0.9 on one and 0.8 on the other. The check compares every layer defined under the same id in both files with comments and layout normalised away, and fails on any difference not declared in `ALLOWED` with a reason — an entry there is a claim that the two maps answer different questions, which is true of the uncertainty overlay (both maps share the OFF/HOVER/ALL control, but the live map leaves out radii over `RING_LIMIT_M` and draws an outline only; the report draws every radius and can afford a fill) and of nothing else so far. Removing the `hasReading` filter again turns it red, naming the layer and saying which map filters. |
 | `npm run check:risk-claims` | That only the rule set decides how bad something is. `access_points.is_vulnerable` is a boolean the engine sets from its own checks, and reading it to decide **high risk** answers a different question from `assessAccessPoint` — a WEP network is CRITICAL to the rule set whether or not that flag was set. The divergence was fixed **four separate times in four phases**: the report’s survey map, the live tactical map (green on the screen the operator surveys from, red in the document made from the same data), the scan feed (whose HIGH RISK filter *excluded* radios the map was drawing in red), and the target drawer (status dot green, warning paragraph absent, AUDIT button **disabled** for a radio the rest of the application treated as critical). Three of the four were found by measuring for a refactor rather than by anyone noticing the screen was wrong, and the fourth turned up in a file that had been fixed ten minutes earlier and still had three more. The check flags a read of `is_vulnerable` or `wps_enabled` landing in an expression that picks a risk colour, assigns a severity, disables a control or answers "is this high risk"; `riskEngine.ts`, `apRisk.ts` and the modules that *write* the columns are exempt. Reintroducing all four historical defects produces four failures, each naming what the read was being used to decide. Its first version also flagged `rogue_verdict` and `rogue_score` and both hits were correct code — a verdict the engine computed and the document prints is a measurement, not a judgement made at the call site — so the field list narrowed to the two booleans that invite `flag ? red : grey`. |
 
-The five after `check:sidecar` launch the application, and need a built one like
-`check:sidecar` does (`benchmark` and `previews` take `--dev` to use the dev
-server instead).
+The four after `check:sidecar` launch the application, and need a built one like
+`check:sidecar` does (`benchmark` takes `--dev` to use the dev server instead).
+
+The README screenshots are not one of these commands. They are retaken with the
+tools in [`scripts/readme-shots/`](../scripts/readme-shots/README.md), which
+draw a made-up town and run a simulated survey of it in a copy of the app that
+has its own database, so no real place, network or address reaches the images.
 
 `check:sidecar` is the one to run between `npm run tauri build` and compiling
 the installer. See below for the engine that would not start.
