@@ -131,8 +131,8 @@ def _wps_fields(row):
 
 class WiFiScanner:
     """Captures nearby WiFi access points using native OS scan.
-    
-    Compatible with standard Windows/Linux built-in wireless cards.
+
+    Works with any Windows Wi-Fi adapter, built-in or USB.
     """
 
     def __init__(self, target_iface_name: str = None):

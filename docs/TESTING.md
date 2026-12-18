@@ -44,6 +44,12 @@ npm run test:basemap:runtime       # after `tauri build`: blocks the tile hosts,
 npm run check:map:onscreen         # after `tauri build`: the offline basemap and 10,000 APs, on screen
 ```
 
+GitHub also runs `.github/workflows/audit.yml`, which is not a local command:
+`npm audit`, `cargo audit` and `pip-audit` against the lock files, every Monday
+and on any pull request that changes one. It fails on a known vulnerability, so a
+new advisory reaches the maintainer as a failed-run email instead of waiting for
+the next review to find it.
+
 The ten between `check:docs` and `check:sidecar` need nothing but the source
 tree and take a second or two each. They exist because every one of them covers
 a fault that is **silent**: a migration checked out with the wrong line endings

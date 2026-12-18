@@ -3656,6 +3656,38 @@ gate; and the second Wi-Fi adapter and the replay bar were described nowhere
 outside this log (now in PLAYBOOK, INSTALL, GPS_AND_SURVEY and
 TROUBLESHOOTING). INSTALL's digest table is newest first throughout.
 
+### A weekly dependency audit, and what the docs still had wrong
+
+Every dependency advisory fixed so far (#89, #96) was found by someone running
+`cargo audit` or `npm audit` by hand during a review. CI runs on a push or a
+pull request, so an advisory published between two changes waited for the next
+review. `.github/workflows/audit.yml` now runs `npm audit`, `cargo audit` and
+`pip-audit` against the lock files every Monday and on any pull request that
+changes one, and a failed scheduled run emails the maintainer.
+
+- Each job reads lock files only and builds nothing; the Python lock files pin
+  by hash, so `pip-audit --no-deps --disable-pip` audits the Windows packages
+  on Linux without installing them.
+- It fails on a known vulnerability. cargo audit's notices (unmaintained,
+  unsound, yanked) are printed but do not fail it: several have no newer
+  version to move to and would fail every week.
+- RUSTSEC-2026-0235 (rkyv 0.7.46) is ignored by name. It is in `Cargo.lock`
+  through an optional `rust_decimal` feature nothing enables, and
+  `cargo tree --target all -i rkyv` prints nothing. The ignore is guarded: a
+  step runs that same `cargo tree` and fails the job if rkyv ever appears.
+
+A read of the docs against the code found four more claims out of date:
+TROUBLESHOOTING called Linux support experimental, though there is no Linux
+build and the engine reads Wi-Fi through the Windows WLAN API; `wifi.py`'s
+scanner said the same; FEATURES still said an accepted default login is
+reported, which only an archive from before v2.0.7 can show; and CI's step
+names said 27 suites and 43 engine files where there were 31 and 44. The step
+names no longer carry a count; `docs/TESTING.md` holds the checked ones.
+
+The LAN audit screenshot in the README showed the simulator's default position
+in the top bar, a real place in Bangkok. That text is now `[redacted]`, like the
+addresses beside it.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

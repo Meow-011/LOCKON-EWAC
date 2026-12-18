@@ -23,7 +23,7 @@
 <p align="center">
   <img src="img/for-readme/survey-live.png" alt="A survey in progress: the route and the access points placed so far on the map, with the scan feed beside it" width="100%" />
   <br />
-  <sub>The survey in these screenshots is simulated, in a made-up town; its networks are made up too. The LAN audit screenshot has its addresses redacted.</sub>
+  <sub>The survey in these screenshots is simulated, in a made-up town; its networks are made up too. The LAN audit screenshot has its addresses and position redacted.</sub>
 </p>
 
 LOCKON EWAC (Early Warning And Control) is a Windows desktop application for

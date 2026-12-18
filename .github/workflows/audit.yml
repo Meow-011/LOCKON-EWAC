@@ -1,0 +1,84 @@
+# Known vulnerabilities in the dependencies, checked every week and whenever a
+# lock file changes.
+#
+# CI runs on a push or a pull request, so an advisory published between two
+# changes went unseen until someone audited by hand: the advisories fixed in
+# #89 and #96 were all found that way, in reviews. A scheduled run that
+# fails sends GitHub's failed-workflow email to the repository owner, so a new
+# advisory now reaches someone without anyone looking for it.
+#
+# Each job reads lock files only. Nothing is built or installed from them, and no
+# secret is used. A job fails on a known vulnerability; cargo audit's notices
+# (unmaintained, unsound, yanked) are listed in its log but do not fail it,
+# because several have no fix to move to and would fail every week.
+name: Dependency audit
+
+on:
+  schedule:
+    - cron: '23 2 * * 1'   # Mondays 02:23 UTC, 09:23 in Bangkok
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'package-lock.json'
+      - 'src-tauri/Cargo.lock'
+      - 'engine/requirements.lock.txt'
+      - 'engine/requirements-build.lock.txt'
+      - '.github/workflows/audit.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  npm:
+    name: npm (package-lock.json)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+      # Reads package-lock.json; with no node_modules it audits the locked tree.
+      # Development packages are included: they build the release.
+      - name: npm audit
+        run: npm audit --audit-level=moderate
+
+  cargo:
+    name: cargo (src-tauri/Cargo.lock)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      # RUSTSEC-2026-0235 (rkyv 0.7.46) is in Cargo.lock but compiled for no
+      # target: only an optional rust_decimal feature that nothing enables would
+      # bring it in. The ignore below holds only while that stays true, so this
+      # step fails the day rkyv becomes part of the build.
+      - name: rkyv is still built for no target
+        working-directory: src-tauri
+        run: |
+          tree=$(cargo tree --locked --target all -i rkyv 2>&1 || true)
+          if printf '%s\n' "$tree" | grep -q '^rkyv '; then
+            echo "rkyv is now part of the build, so RUSTSEC-2026-0235 can no longer be ignored:"
+            printf '%s\n' "$tree"
+            exit 1
+          fi
+      - name: cargo audit
+        working-directory: src-tauri
+        run: cargo audit --ignore RUSTSEC-2026-0235
+
+  pip:
+    name: pip (engine lock files)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install pip-audit
+        run: python -m pip install pip-audit==2.10.1
+      # Both lock files pin every package by version and hash, so nothing is
+      # resolved or installed: each pinned version is looked up, which is why the
+      # Windows-only packages in them can be audited on Linux.
+      - name: pip-audit
+        run: pip-audit --no-deps --disable-pip -r engine/requirements.lock.txt -r engine/requirements-build.lock.txt
