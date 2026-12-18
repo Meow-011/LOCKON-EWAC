@@ -3656,7 +3656,7 @@ gate; and the second Wi-Fi adapter and the replay bar were described nowhere
 outside this log (now in PLAYBOOK, INSTALL, GPS_AND_SURVEY and
 TROUBLESHOOTING). INSTALL's digest table is newest first throughout.
 
-### Unreleased: a database backup in one click
+### A database backup in one click
 
 Keeping a copy of the surveys meant finding `ewac.db` under AppData and copying
 it by hand, with its `-wal` file or with the app closed, or the copy could miss
