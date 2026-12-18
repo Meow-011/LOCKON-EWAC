@@ -3656,7 +3656,7 @@ gate; and the second Wi-Fi adapter and the replay bar were described nowhere
 outside this log (now in PLAYBOOK, INSTALL, GPS_AND_SURVEY and
 TROUBLESHOOTING). INSTALL's digest table is newest first throughout.
 
-### v2.0.17: The web exposure check, reviewed
+### The web exposure check, reviewed
 
 A review of the web exposure check found that it could miss a whole server,
 asked for one URL that changes the server, and called runs complete that were
@@ -3670,6 +3670,9 @@ not. Changed:
   path to HTTPS on the same address is checked there, and each finding names
   the port it was found on. The result carries `scheme`, `url` and
   `scheme_note`, and the panel shows them. A scheme the caller chose is kept.
+  The vulnerability scan's header check (Server, X-Powered-By, clickjacking)
+  asks a port in the scheme this check found it speaking, where it went by the
+  port number and skipped a TLS service on 9090 without a word.
 - **The same answer to every path is not a result.** One redirect, 400, 421 or
   5xx for every path, including those that cannot exist, read as a clean run.
   It is now incomplete, and the caveat names the status and the redirect

@@ -622,6 +622,50 @@ def test_a_redirect_to_an_https_port_that_does_not_answer_is_incomplete():
     assert "did not answer" in result["caveat"], result["caveat"]
 
 
+# -- The header check asks in the scheme the port was found to speak ---------------
+#
+# The vulnerability scan's response-header check (Server, X-Powered-By,
+# clickjacking) chose its scheme from the port number after the exposure check
+# had read the real one. A TLS service on 9090 was asked over plain HTTP,
+# answered 400 or not at all, and its headers went unchecked without a word.
+
+def _header_urls_after_exposure(port, answer):
+    """The URLs the header check asked, after a vuln scan of `port` on a scripted server."""
+    from scanner import lan_http
+    asked = []
+
+    def record(request, timeout, context=None):
+        asked.append(request.full_url)
+        raise OSError("no network in tests")
+
+    saved_urlopen, saved_open = lan_http.urlopen, web_exposure._open
+    lan_http.urlopen = record
+    web_exposure._open = _serve_urls(answer)
+    try:
+        vuln_engine.VulnEngine(lambda *a, **k: None).run_checks("10.0.0.5", [port])
+    finally:
+        lan_http.urlopen, web_exposure._open = saved_urlopen, saved_open
+    return asked
+
+
+def test_the_header_check_asks_a_tls_port_over_https():
+    def answer(url):
+        return _error(url, 400, NGINX_TLS_400) if url.startswith("http://") else 404
+    asked = _header_urls_after_exposure(9090, answer)
+    assert asked == ["https://10.0.0.5:9090/"], asked
+
+
+def test_a_port_whose_check_moved_to_another_port_keeps_its_own_scheme():
+    # Port 80 redirects everything to 443: the exposure check ran there, which
+    # says nothing about what port 80 itself speaks.
+    def answer(url):
+        if url.startswith("http://10.0.0.5:80/"):
+            return _redirect("https://10.0.0.5" + _path_of(url), 301)
+        return 404
+    asked = _header_urls_after_exposure(80, answer)
+    assert asked == ["http://10.0.0.5:80/"], asked
+
+
 # -- The heap dump endpoint is never requested -------------------------------------
 
 ACTUATOR_INDEX = ('{"_links":{"self":{"href":"http://10.0.0.5:8080/actuator","templated":false},'

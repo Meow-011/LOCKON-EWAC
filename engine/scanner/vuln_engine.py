@@ -3,6 +3,7 @@ import socket
 import logging
 import urllib.request
 import urllib.error
+import urllib.parse
 from ftplib import FTP
 
 from scanner.web_exposure import WEB_PORTS
@@ -10,6 +11,21 @@ from scanner.web_exposure import WEB_PORTS
 #: Ports this engine actually has a check for. Anything else in a scan result
 #: is simply not examined, which the completion event now says out loud.
 _CHECKED_PORTS = {21, 22, 23, 445, 3306, 6379} | WEB_PORTS
+
+
+def _scheme_found(exposure, port):
+    """The scheme the exposure check found `port` speaking, or None to go by its number.
+
+    Only when that check stayed on this port. One that followed a redirect to
+    HTTPS on another port learned what that port speaks, not this one.
+    """
+    try:
+        parts = urllib.parse.urlsplit(exposure.get("url") or "")
+        if parts.scheme in ("http", "https") and parts.port == int(port):
+            return parts.scheme
+    except ValueError:
+        pass
+    return None
 
 
 class VulnEngine:
@@ -63,7 +79,8 @@ class VulnEngine:
                         "port": port,
                         "caveat": exposure.get("caveat") or "Not every path was tested.",
                     })
-                header_res = self.check_server_headers(target_ip, port)
+                header_res = self.check_server_headers(target_ip, port,
+                                                       scheme=_scheme_found(exposure, port))
                 if header_res: findings.extend(header_res)
                 
         # What was examined, not only what was found.
@@ -379,13 +396,20 @@ class VulnEngine:
             self.logger.debug("SMB signing check failed for %s: %s", ip, e)
         return None
 
-    def check_server_headers(self, ip, port):
-        """Check HTTP response headers for information leakage."""
+    def check_server_headers(self, ip, port, scheme=None):
+        """Check HTTP response headers for information leakage.
+
+        `scheme` is what the exposure check found the port speaking. Chosen by
+        the port number alone, a TLS service on a port outside the usual three
+        (Cockpit's 9090, a NAS's 5001) was asked over plain HTTP, answered with
+        an error or not at all, and these checks were skipped without a word.
+        """
         findings = []
-        # The same HTTPS set the exposure check uses. 9443 was asked over
-        # plain HTTP, which a TLS port answers with an error or not at all.
+        # Without a scheme, the same HTTPS set the exposure check starts from.
+        # 9443 was asked over plain HTTP, which a TLS port answers with an
+        # error or not at all.
         from scanner.web_exposure import HTTPS_PORTS
-        protocol = "https" if port in HTTPS_PORTS else "http"
+        protocol = scheme or ("https" if port in HTTPS_PORTS else "http")
         
         try:
             # Not through the system proxy, whose own Server header would be
