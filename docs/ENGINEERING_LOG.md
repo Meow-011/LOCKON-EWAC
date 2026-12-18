@@ -3656,6 +3656,52 @@ gate; and the second Wi-Fi adapter and the replay bar were described nowhere
 outside this log (now in PLAYBOOK, INSTALL, GPS_AND_SURVEY and
 TROUBLESHOOTING). INSTALL's digest table is newest first throughout.
 
+### Unreleased: a database backup in one click
+
+Keeping a copy of the surveys meant finding `ewac.db` under AppData and copying
+it by hand, with its `-wal` file or with the app closed, or the copy could miss
+the latest writes. And an uninstall answered Yes deletes that folder, with any
+copy kept in it. Settings → Local Data now has a **Database backup** row with
+one button, BACK UP NOW.
+
+- **Where.** Downloads, where every export already lands. Not Documents, which
+  is often synced to OneDrive, while the app promises the data stays on the
+  machine. Not the app's own folders, which the uninstaller can delete.
+- **The name.** `LOCKON-EWAC-backup-2026-12-18-143005.db`, local time. A taken
+  name gets `-2`, `-3` and so on. The copy is written into a new
+  `….db.partial` file and renamed when it is complete, by a rename that
+  refuses to replace a file, so a file already there is never written over.
+  SQLite says an interrupted `VACUUM INTO` can leave a corrupt file. If the
+  app is closed during a backup, which the uninstaller does when it closes the
+  app, what is left is a `.partial`, never a file named like a finished backup.
+- **How.** `VACUUM INTO`, by the host on the SQL plugin's own pool. It copies
+  from one read transaction, so the copy is consistent, and a survey keeps
+  writing meanwhile: a test holds a write open during a backup, and the backup
+  neither waits for it nor contains it. Freed pages are not copied, so rows a
+  delete removed are not in the copy even before the space is reclaimed. The
+  copy is flushed to disk before the size is reported.
+- **The guard still holds.** `sql_guard.rs` refuses `VACUUM INTO` on every
+  connection, because the page must never write a file. The backup takes a
+  connection out of the pool for good, tells only that connection's guard the
+  one file name, and closes it. The page still cannot write that file, or any
+  other, during a backup or after it, and the backup's connection cannot write
+  any other file. The commands take no argument: the host picks the folder and
+  the name, and remembers the file for SHOW IN FOLDER.
+- **What the row shows.** While it runs, the button is disabled and reads
+  "Backing up…". Then the size, the name, the full path and SHOW IN FOLDER, or
+  the error in plain words, such as no free space. Only this session's last
+  result is kept, and nothing is persisted.
+- **Restore stays manual** (docs/TROUBLESHOOTING.md): close the app, move
+  `ewac.db` and its `-wal` and `-shm` files aside, copy the backup in as
+  `ewac.db`, and start the app.
+- **Explorer** is opened by one helper (`src-tauri/src/explorer.rs`), which
+  OPEN FOLDER for the basemap now uses too.
+
+Not yet tried in the built app: the button itself, SHOW IN FOLDER on a path
+with spaces, and how long a 250 MB database takes. A full `VACUUM` of a 255 MB
+test database took 7.7 s; a copy should take about as long, without holding up
+the survey's writes.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

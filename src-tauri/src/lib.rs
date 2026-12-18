@@ -1,6 +1,8 @@
+mod backup;
 mod basemap;
 mod db;
 mod engine;
+mod explorer;
 mod keep_awake;
 mod sql_guard;
 
@@ -491,8 +493,11 @@ pub fn run() {
         .manage(SystemState(Mutex::new(sys)))
         .manage(engine::EngineHost::default())
         .manage(keep_awake::KeepAwake::default())
+        .manage(backup::LastBackup::default())
         .invoke_handler(tauri::generate_handler![
             get_system_vitals,
+            backup::backup_database,
+            backup::show_backup_in_folder,
             basemap::basemap_status,
             basemap::read_basemap_range,
             basemap::open_basemap_folder,

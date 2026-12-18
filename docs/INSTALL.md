@@ -34,6 +34,9 @@ no account.
   the fix is a certificate, not something an installer should talk you past.
 - **Uninstalling keeps your surveys** and asks before removing them. See
   [What an uninstall keeps](#what-an-uninstall-keeps).
+- **Before you uninstall or reinstall, press BACK UP NOW** in Settings → Local
+  Data. It saves a copy of the database in your Downloads folder, which the
+  uninstaller never touches.
 
 ### Check what you downloaded
 
@@ -579,12 +582,18 @@ offers to remove it, because the database is a map of the networks surveyed and
 their weaknesses, and anyone passing the machine on needs telling. **Yes** removes
 all four rows above, and everything else in those folders: the offline basemap
 (`basemap.pmtiles`, beside `ewac.db`) and any backup you made there. To keep a
-copy, copy `ewac.db` somewhere else before answering; the prompt waits, and says so. The WebView2 profile was not among them until this was
+copy, press **BACK UP NOW** in Settings → Local Data before you uninstall or
+reinstall: the copy goes to your Downloads folder, which the uninstaller never
+touches. Or copy `ewac.db` somewhere else before answering; the prompt waits, and says so. The WebView2 profile was not among them until this was
 fixed: it is a separate directory from the database's (local rather than roaming
 app data), and its tile cache shows where the surveys were done.
 
 A silent uninstall (`/SILENT` or `/VERYSILENT`) does not ask, and keeps all of
 it.
+
+A backup made with BACK UP NOW is not removed by **Yes** either: it is in your
+Downloads folder, outside every folder above. It is a full copy of the
+database, so delete it yourself before passing the machine on.
 
 Note those paths resolve for whoever runs the uninstaller. On a per-machine
 install removed by a different account, that account's data is what the prompt

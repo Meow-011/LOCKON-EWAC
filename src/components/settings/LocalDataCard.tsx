@@ -17,16 +17,17 @@
  * belongs to. The rewrite was about the container; what each one is allowed to
  * claim is unchanged.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import { useEngineStore } from '../../stores/engineStore';
 import { engineIPC } from '../../lib/ipc';
 import { basemapStatus, basemapCoverage, registerBasemapProtocol, openBasemapFolder, type BasemapStatus } from '../../lib/basemap';
 import { describeBounds, surveysCovered, basemapState } from '../../lib/basemapStyle';
 import { getRecentSurveyCentres } from '../../lib/wardrivingDB';
+import { backUpDatabase, backupState, subscribeBackup, showBackupInFolder } from '../../lib/databaseBackup';
 import type { EngineMessage } from '../../types/engine';
 import { DataRow, RowNote, RowCallout } from './DataRow';
-import { errText, dayLabel } from './format';
+import { errText, dayLabel, sizeLabel } from './format';
 import { DiagramFrame, MapSourceChain } from './SettingsDiagrams';
 
 export function LocalDataCard() {
@@ -58,6 +59,11 @@ export function LocalDataCard() {
   // No survey record (or none readable) is nothing to compare against: READY.
   const basemapStateNow = basemapState(basemapCover ?? { covered: 0, total: 0 });
   const [basemapError, setBasemapError] = useState<string | null>(null);
+
+  // This session's last backup. Kept outside the card, so it is still shown
+  // after leaving Settings; nothing is persisted.
+  const backup = useSyncExternalStore(subscribeBackup, backupState);
+  const [backupFolderError, setBackupFolderError] = useState<string | null>(null);
 
   useEffect(() => {
     // CVE refresh lifecycle. A failed update must say so and name the data that
@@ -290,6 +296,53 @@ export function LocalDataCard() {
             />
           </DiagramFrame>
         )}
+      </DataRow>
+
+      {/* ── Database backup ── */}
+      <DataRow
+        name="Database backup"
+        badge={backup.status === 'saved' ? 'SAVED' : backup.status === 'failed' ? 'FAILED' : null}
+        tone={backup.status === 'saved' ? 'ok' : backup.status === 'failed' ? 'bad' : 'idle'}
+        facts={backup.status === 'saved'
+          ? <>{sizeLabel(backup.backup.size_bytes)} · {backup.backup.path.split(/[\\/]/).pop()}</>
+          : backup.status === 'running' ? 'Copying ewac.db to your Downloads folder…'
+            : backup.status === 'failed' ? 'no copy was made'
+              : 'a copy of ewac.db, saved to your Downloads folder'}
+        action={
+          <>
+            {backup.status === 'saved' && (
+              <button
+                data-testid="backup-show-in-folder"
+                onClick={() => {
+                  setBackupFolderError(null);
+                  showBackupInFolder().catch(e => setBackupFolderError(`The folder could not be opened: ${errText(e)}.`));
+                }}
+                className="text-[10px] px-2 py-1 rounded bg-space-800 text-gray-300 hover:bg-space-700 border border-space-500/30 font-tactical uppercase"
+              >
+                Show in folder
+              </button>
+            )}
+            <button
+              data-testid="backup-now"
+              onClick={() => { setBackupFolderError(null); void backUpDatabase(); }}
+              disabled={backup.status === 'running'}
+              title="Save a copy of the database in your Downloads folder. An existing file is never overwritten."
+              className="text-[10px] px-2 py-1 rounded bg-neon-600/20 text-neon-400 hover:bg-neon-600/40 border border-neon-500/30 font-tactical uppercase disabled:opacity-40"
+            >
+              {backup.status === 'running' ? 'Backing up…' : 'Back up now'}
+            </button>
+          </>
+        }
+      >
+        {backup.status === 'failed' && <RowCallout tone="bad">{errText(backup.error)}</RowCallout>}
+        {backup.status === 'saved' && (
+          <RowNote title={backup.backup.path}>Saved as <span className="break-all">{backup.backup.path}</span></RowNote>
+        )}
+        {backupFolderError && <RowCallout tone="bad">{backupFolderError}</RowCallout>}
+        <RowNote>
+          Safe to press while a survey records. Downloads is not a folder the uninstaller
+          deletes. To restore a backup, see docs/TROUBLESHOOTING.md.
+        </RowNote>
       </DataRow>
 
     </div>

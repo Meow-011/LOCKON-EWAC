@@ -198,6 +198,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
    - Multi-statement writes go through `executeTransaction` (`src/lib/database.ts`), which runs them in one transaction on the host (`src-tauri/src/db.rs`).
    - Data is explicitly flushed to the DB at strategic intervals (e.g., `completeMission()` when stopping a scan, or `createSession()` when archiving a sweep).
    - This ensures that if the app crashes, the UI reloads gracefully without losing archived intelligence.
+   - **Backup**: Settings → Local Data → Database backup has one button, BACK UP NOW. The host writes a copy with `VACUUM INTO` to the Downloads folder as `LOCKON-EWAC-backup-YYYY-MM-DD-HHMMSS.db`, adding `-2`, `-3` when that name is taken, so no file is overwritten (`src-tauri/src/backup.rs`). While it is written the file ends in `.partial`, so an interrupted copy never looks finished. The page sends no path. The row shows the path and size and a SHOW IN FOLDER button. Restoring is manual: see docs/TROUBLESHOOTING.md.
 
 ---
 
