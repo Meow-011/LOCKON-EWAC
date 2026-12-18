@@ -355,6 +355,22 @@ describe('the web exposure check', () => {
     expect(within(panel).getByRole('button', { name: /RE-CHECK WEB EXPOSURE/i })).toBeTruthy();
   });
 
+  test('says where the paths were asked when the server sent the check elsewhere', async () => {
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    emit('web_exposure_started', { target: WEB, port: 80 });
+    emit('web_exposure_completed', {
+      target: WEB, port: 80, complete: true, paths_attempted: 58, paths_answered: 58, findings: [],
+      url: `https://${WEB}:443`, scheme: 'https',
+      scheme_note: `Port 80 answered every request 301 to https://${WEB}/, so the paths were checked at https://${WEB}:443.`,
+    });
+    const panel = screen.getByTestId('web-exposure-80');
+    expect(await within(panel).findByText(`ASKED AT https://${WEB}:443`)).toBeTruthy();
+    expect(within(panel).getByText(/answered every request 301/)).toBeTruthy();
+    expect(within(panel).queryByText(/Incomplete:/)).toBeNull();
+  });
+
   test('is not offered on a host with no web port', async () => {
     renderPage();
     await openHost(SMB);
@@ -466,6 +482,26 @@ describe('the vulnerability scan', () => {
     emit('vuln_scan_completed', { target: WEB, findings: [], ports_examined: [80], ports_without_a_check: [8081] });
     expect(await screen.findByText(/NO FINDING FROM THE CHECKS THAT RAN/)).toBeTruthy();
     expect(screen.getByText(/were open but not examined|was open but not examined/)).toBeTruthy();
+  });
+
+  test('a web port whose exposure check did not test every path is named, with or without findings', async () => {
+    renderPage();
+    await openHost(WEB);
+    const incomplete = [{ port: 80, caveat: 'Every request was answered 400, so this check could not tell.' }];
+    emit('vuln_scan_completed', { target: WEB, findings: [], ports_examined: [], ports_incomplete: incomplete });
+    const note = await screen.findByTestId('vuln-incomplete-ports');
+    expect(within(note).getByText(/Port 80 was not fully checked for exposed files/)).toBeTruthy();
+    expect(note.textContent).toMatch(/answered 400/);
+    // The port has a check behind it; the check did not finish.
+    expect(screen.queryByText(/No port on this host has a check behind it/)).toBeNull();
+    expect(screen.getByText(/No port was checked in full/)).toBeTruthy();
+
+    emit('vuln_scan_completed', {
+      target: WEB, ports_examined: [], ports_incomplete: incomplete,
+      findings: [{ vuln: 'Plain HTTP not redirected to HTTPS', code: 'web_http_no_https_redirect', port: 80, description: 'x', cve: 'CWE-319' }],
+    });
+    expect(await screen.findByText(/VULNERABILITY SCAN FINDINGS/)).toBeTruthy();
+    expect(screen.getByTestId('vuln-incomplete-ports').textContent).toMatch(/Port 80 was not fully checked/);
   });
 });
 

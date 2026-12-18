@@ -290,7 +290,7 @@ not affect this project's:
 
 v1.x shipped eight credential, passphrase and directory wordlists under
 `engine/wordlists/`, whose per-entry provenance could not be fully established.
-v2.0 ships none. The web exposure check carries its own list of about forty-five
-paths in `engine/scanner/web_exposure.py`, written by this project. The short list
+v2.0 ships none. The web exposure check carries its own list of 58 paths in
+`engine/scanner/web_exposure.py`, written by this project. The short list
 of factory logins the default credential check carried went with that check in
 v2.0.7.

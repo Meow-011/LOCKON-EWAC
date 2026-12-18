@@ -285,6 +285,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
                 1433:  "MSSQL",
                 1521:  "Oracle DB",
                 2049:  "NFS",
+                3000:  "Grafana/Node",
                 5000:  "Docker/Flask",
                 5985:  "WinRM",
                 5986:  "WinRM-HTTPS",

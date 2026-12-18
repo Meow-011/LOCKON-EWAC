@@ -19,12 +19,18 @@ export interface WebExposureRun {
   target: string; port: number; state: 'SCANNING' | 'DONE' | 'ERROR';
   findings: any[]; complete?: boolean; caveat?: string | null; catch_all?: boolean;
   paths_attempted?: number; paths_answered?: number; message?: string;
+  /** Where the paths were asked in the end, and why there when it is not the port's usual scheme. */
+  url?: string; scheme?: string; scheme_note?: string | null;
 }
+
+/** A web port the vulnerability scan's exposure check could not test fully, and why. */
+export interface IncompletePort { port: number; caveat?: string }
 
 export interface VulnByTarget {
   findings: any[];
   ports_examined?: number[];
   ports_without_a_check?: number[];
+  ports_incomplete?: IncompletePort[];
   caveat?: string;
   error?: string;
   at: number;
@@ -114,6 +120,7 @@ export const useAuditResultsStore = create<AuditResultsState>()(
               findings,
               ports_examined: Array.isArray(d?.ports_examined) ? d.ports_examined : undefined,
               ports_without_a_check: Array.isArray(d?.ports_without_a_check) ? d.ports_without_a_check : undefined,
+              ports_incomplete: Array.isArray(d?.ports_incomplete) ? d.ports_incomplete : undefined,
               caveat: d?.caveat ? String(d.caveat) : undefined,
               error: d?.error ? String(d.error) : undefined,
               at: Date.now(),
@@ -166,10 +173,13 @@ export const useAuditResultsStore = create<AuditResultsState>()(
         target: String(d?.target), port: Number(d?.port), state: 'SCANNING', findings: [],
       } } })),
 
+      // `run_port` is the run a finding came from: one that followed a
+      // redirect to HTTPS finds its files on another port.
       webExposureFinding: (d) => set(s => {
-        const cur = s.webExposure[weKey(d)];
+        const key = weKey({ target: d?.target, port: d?.run_port ?? d?.port });
+        const cur = s.webExposure[key];
         if (!cur) return {};
-        return { webExposure: { ...s.webExposure, [weKey(d)]: { ...cur, findings: [...cur.findings, d] } } };
+        return { webExposure: { ...s.webExposure, [key]: { ...cur, findings: [...cur.findings, d] } } };
       }),
 
       webExposureDone: (d) => set(s => ({ webExposure: { ...s.webExposure, [weKey(d)]: {
@@ -177,6 +187,9 @@ export const useAuditResultsStore = create<AuditResultsState>()(
         findings: Array.isArray(d?.findings) ? d.findings : [],
         complete: d?.complete === true, caveat: d?.caveat ?? null, catch_all: !!d?.catch_all,
         paths_attempted: d?.paths_attempted, paths_answered: d?.paths_answered,
+        url: typeof d?.url === 'string' ? d.url : undefined,
+        scheme: typeof d?.scheme === 'string' ? d.scheme : undefined,
+        scheme_note: typeof d?.scheme_note === 'string' ? d.scheme_note : null,
       } } })),
 
       webExposureError: (d) => {

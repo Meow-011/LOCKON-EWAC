@@ -243,7 +243,7 @@ const ALWAYS_EVALUATED = new Set(['encryption', 'rogue_ap']);
 */
 export const SWEEP_TCP_PORTS: readonly number[] = [21, 22, 23, 80, 139, 443, 445, 3389, 8080];
 export const DEEP_TCP_PORTS: readonly number[] = [
-  25, 53, 88, 110, 135, 143, 389, 636, 1433, 1521, 2049, 3306, 5000, 5432, 5900,
+  25, 53, 88, 110, 135, 143, 389, 636, 1433, 1521, 2049, 3000, 3306, 5000, 5432, 5900,
   5985, 5986, 6379, 6443, 8000, 8443, 8888, 9090, 9200, 9443, 11211, 27017,
 ];
 export const DEEP_UDP_PORTS: readonly number[] = [53, 123, 137, 161, 500, 1900, 5353];

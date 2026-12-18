@@ -3853,6 +3853,72 @@ Not yet tried in the built app: the button itself, SHOW IN FOLDER on a path
 with spaces, and how long a 250 MB database takes. A full `VACUUM` of a 255 MB
 test database took 7.7 s; a copy should take about as long, without holding up
 the survey's writes.
+### The web exposure check, reviewed
+
+A review of the web exposure check found that it could miss a whole server,
+asked for one URL that changes the server, and called runs complete that were
+not. Changed:
+
+- **The scheme is read from the server.** A TLS port asked in plain HTTP
+  answers a 400 ("The plain HTTP request was sent to HTTPS port") or resets
+  the connection. Every path got that answer, so nothing could be found. The
+  check now runs over HTTPS when the first answer says so, and over HTTP when
+  an HTTPS handshake is answered in plain text. A port that redirects every
+  path to HTTPS on the same address is checked there, and each finding names
+  the port it was found on. The result carries `scheme`, `url` and
+  `scheme_note`, and the panel shows them. A scheme the caller chose is kept.
+  The vulnerability scan's header check (Server, X-Powered-By, clickjacking)
+  asks a port in the scheme this check found it speaking, where it went by the
+  port number and skipped a TLS service on 9090 without a word.
+- **The same answer to every path is not a result.** One redirect, 400, 421 or
+  5xx for every path, including those that cannot exist, read as a clean run.
+  It is now incomplete, and the caveat names the status and the redirect
+  target.
+- **No request to `/actuator/heapdump`.** A GET there makes a Spring Boot
+  process write a dump of its memory: a side effect, and a large download. The
+  check reads `/actuator` instead and grades what its index lists: a heap dump
+  CRITICAL, env, configprops and jolokia HIGH, the rest MEDIUM. Nothing listed
+  is called. A test fails if any request goes to the heap dump.
+- **Incomplete when any path went unanswered.** It meant "nothing answered",
+  so a run with one path timed out was complete and its empty table read as
+  clean. The vulnerability scan lists such web ports in `ports_incomplete`,
+  not among the ports examined. The drawer names them, and the PDF lists them
+  under WHAT THIS REPORT CANNOT TELL YOU.
+- **One deadline per request.** Each request has 10 s from connecting to its
+  last byte. One thread watches them and shuts a socket down when its time is
+  up or STOP is pressed. Before, the timeout was per read, so a server that
+  sent its headers a byte at a time held a worker as long as it liked, and
+  STOP waited for every request in flight.
+- **Validators.** A byte order mark or UTF-16 no longer hides a file. A body
+  cut at the 8 KiB read limit is judged on its whole lines. Secret key names
+  match whole parts of the name: `author` and `passiveMode` are not secrets,
+  `db_pass` and `AWS_SECRET_ACCESS_KEY` are. A JSON config that names no
+  secret is LOW, not MEDIUM. A fourth baseline ends in `.json`, because
+  servers route that shape apart.
+- **Ranges.** Every request asks for its first 8 KiB (`Range: bytes=0-8191`),
+  and a 206 is read like a 200. A database dump, SQLite file or archive states
+  its size and date from the headers.
+- **New checks, each with a strict signature.** Directory listings on `/`,
+  `/.git/`, `/backup/` and `/uploads/` (entries counted, names withheld). The
+  debug pages of Django, Rails, ASP.NET and IIS, read from the answer to a
+  path that does not exist. The Werkzeug console at `/console`: HIGH, and
+  CRITICAL when its page says it asks for no PIN; nothing is entered. The
+  Symfony profiler. `.git-credentials` (host names only), ed25519 and ECDSA
+  keys, and SQLite files. 58 paths now, from 46.
+- **A remedy per file.** The rule set printed one remedy per grade, so an
+  `.env` and an SSH key said the same thing. A web finding now keeps the
+  engine's remedy for its file. Rule set 11 (`METHODOLOGY_VERSION` 10 to 11)
+  adds `web_debug_console` (HIGH, 80) and `web_debug_console_open` (CRITICAL,
+  95). No earlier score changes.
+- **Port 3000** (Grafana, and Node and Rails development servers) is in DEEP:
+  37 TCP ports.
+- **Wording.** A finding said a file was "publicly readable". It now says
+  readable without logging in, from this network: nothing showed the internet
+  can reach it.
+
+Left out: a retry with the host name for virtual hosts, reading an OpenAPI
+index, and a per-host guess at whether HTTPS is available. Each adds requests
+or guesses for little gain.
 
 ### Known gaps, stated plainly
 

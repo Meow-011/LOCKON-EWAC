@@ -381,9 +381,15 @@ test('rule set 9: the WPS fingerprint does not depend on version or lock state, 
 });
 
 test('rule set 10: the methodology version moved with the OWE transition rule', () => {
-  assert.equal(METHODOLOGY_VERSION, 10);
+  assert.ok(METHODOLOGY_VERSION >= 10);
   const f = one(assessAccessPoint(ap({ wps_enabled: true, wps_version: '2.0' })), 'wps');
-  assert.equal(f.methodology, `${METHODOLOGY_ID}@10/wps`);
+  assert.equal(f.methodology, `${METHODOLOGY_ID}@${METHODOLOGY_VERSION}/wps`);
+});
+
+test('rule set 11: the methodology version moved with the debugger console rules', () => {
+  assert.equal(METHODOLOGY_VERSION, 11);
+  const [f] = assessServiceObservations('10.0.0.9', [{ code: 'web_debug_console', port: 5000, detail: '/console' }]);
+  assert.equal(f.methodology, `${METHODOLOGY_ID}@11/service_config/web_debug_console`);
 });
 
 // ── Rogue AP: severity and confidence are separate axes ─────────────────────
@@ -1496,6 +1502,39 @@ test("a segmentation finding's label is the rule set's, and null where it scores
   assert.equal(segmentationFindingRating({ type: 'inter_vlan', severity: 'INFO' }), null);
   assert.equal(segmentationFindingRating({ type: 'rogue_dhcp', severity: 'INFO', inconclusive: true }), null);
   assert.equal(segmentationFindingRating(null), null);
+});
+
+test('rule set 11: a debugger console is scored, HIGH behind its PIN and CRITICAL without one', () => {
+  // These were unassessed observations at the floor score before the rules existed.
+  const f = assessServiceObservations('10.0.0.9', [
+    { code: 'web_debug_console', port: 5000, detail: '/console' },
+    { code: 'web_debug_console_open', port: 5000, detail: '/console' },
+  ]);
+  assert.deepEqual(f.map(x => [x.severity, x.confidence, x.risk_score]), [['HIGH', 'CONFIRMED', 80], ['CRITICAL', 'CONFIRMED', 95]]);
+  assert.ok(f.every(x => !x.title.startsWith('Unassessed')), f.map(x => x.title));
+  const published = describeMethodology().rules.service_config;
+  assert.equal(published.web_debug_console.score, 80);
+  assert.equal(published.web_debug_console_open.score, 95);
+});
+
+test('rule set 11: a web finding keeps the remedy the engine wrote for that file', () => {
+  /*
+    Every exposed file printed its grade's general remedy, so an .env, an SSH
+    key and a directory listing at one grade all said the same thing, though
+    the engine had sent what to do about each.
+  */
+  const [env, key, plain] = assessServiceObservations('10.0.0.9', [
+    { code: 'web_exposure_critical', port: 80, detail: '/.env', remediation: 'Move the file outside the web root and rotate every value it held.' },
+    { code: 'web_exposure_critical', port: 80, detail: '/id_rsa', remediation: 'Remove the key and revoke it wherever it is authorised.' },
+    { code: 'web_exposure_critical', port: 80, detail: '/.aws/credentials', remediation: '  ' },
+  ]);
+  assert.equal(env.remediation, 'Move the file outside the web root and rotate every value it held.');
+  assert.equal(key.remediation, 'Remove the key and revoke it wherever it is authorised.');
+  // No remedy sent: the rule's own.
+  assert.match(plain.remediation, /treat every secret it held as disclosed/);
+  // Only the web checks send one; another code keeps its rule's remedy whatever arrives.
+  const [ftp] = assessServiceObservations('10.0.0.9', [{ code: 'ftp_anonymous', port: 21, remediation: 'Something else.' }]);
+  assert.match(ftp.remediation, /Disable the anonymous account/);
 });
 
 test('a login over plain HTTP and a missing HTTPS redirect are scored, not unassessed', () => {

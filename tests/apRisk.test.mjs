@@ -150,6 +150,8 @@ test('a record with nothing in it is not high risk, and does not throw', () => {
 */
 const HIGH_RISK_DIGESTS = {
   '10.1': '4c2d8b40713a0ff3',
+  // Rule set 11 added web rules only: the access-point answers are the same.
+  '11.1': '4c2d8b40713a0ff3',
 };
 
 function highRiskAnswers() {
