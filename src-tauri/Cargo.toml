@@ -51,14 +51,22 @@ tauri-plugin-single-instance = "2.5.0"
 #
 # And one it cannot do at all without it: **keep the computer awake** while a
 # survey or sweep is collecting (src/keep_awake.rs), with a power request.
+#
+# Also two things for a database backup (src/backup.rs) that the standard
+# library does not give: the local time, which names it, and a rename that
+# refuses to replace a file.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     # CreateJobObjectW is gated on this: its first parameter is a
     # SECURITY_ATTRIBUTES pointer.
     "Win32_Security",
+    # MoveFileExW.
+    "Win32_Storage_FileSystem",
     "Win32_System_JobObjects",
     "Win32_System_Power",
+    # GetLocalTime.
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }

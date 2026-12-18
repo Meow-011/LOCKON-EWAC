@@ -1,6 +1,6 @@
 /**
  * The LOCAL DATA card in Settings: what it claims about the offline basemap and
- * the CVE snapshot.
+ * the CVE snapshot, and what BACK UP NOW does.
  *
  *     npm run test:components
  *
@@ -21,6 +21,7 @@ vi.mock('../../src/lib/basemap', async (importOriginal) => ({
 import { SettingsPage } from '../../src/pages/SettingsPage';
 import { engineIPC } from '../../src/lib/ipc';
 import { useEngineStore } from '../../src/stores/engineStore';
+import { resetBackupState } from '../../src/lib/databaseBackup';
 import { whenSql, resetSqlStub } from './stubs/plugin-sql';
 import { whenInvoke, invoked } from './stubs/api-core';
 
@@ -120,5 +121,76 @@ describe('the CVE row', () => {
     expect(r.textContent).toMatch(/40,631 CVEs across 21 products/);
     expect(r.textContent).toMatch(/generated 29 Nov 2026/);
     expect(r.textContent).not.toMatch(/11\/29\/2026/);
+  });
+});
+
+describe('the database backup row', () => {
+  const SAVED = {
+    path: 'C:\\Users\\x\\Downloads\\LOCKON-EWAC-backup-2026-12-18-143005.db',
+    size_bytes: 13_107_200,
+  };
+
+  // The last result is kept for the session, outside the card; each test starts with none.
+  beforeEach(() => { resetBackupState(); });
+
+  const calls = (cmd: string) => invoked.filter(c => c.cmd === cmd);
+
+  test('BACK UP NOW asks the host, sends no path, and shows where the copy went', async () => {
+    script([]);
+    whenInvoke('backup_database', () => SAVED);
+    whenInvoke('show_backup_in_folder', () => null);
+    render(<SettingsPage />);
+    const r = await row(/^Database backup$/i);
+    expect(within(r).queryByTestId('backup-show-in-folder')).toBeNull();
+
+    await act(async () => { fireEvent.click(within(r).getByTestId('backup-now')); });
+    expect(calls('backup_database')).toHaveLength(1);
+    expect(calls('backup_database')[0].args ?? {}).toEqual({});
+    expect((await within(r).findByText('SAVED')).className).toMatch(/signal-strong/);
+    expect(r.textContent).toMatch(/12\.5 MB · LOCKON-EWAC-backup-2026-12-18-143005\.db/);
+    expect(within(r).getByTitle(SAVED.path).textContent).toContain(SAVED.path);
+
+    // The host remembers the file; the page does not name it.
+    await act(async () => { fireEvent.click(within(r).getByTestId('backup-show-in-folder')); });
+    expect(calls('show_backup_in_folder')).toHaveLength(1);
+    expect(calls('show_backup_in_folder')[0].args ?? {}).toEqual({});
+  });
+
+  test('while it runs the button is disabled and says so, and a second press starts nothing', async () => {
+    script([]);
+    let finish: (b: typeof SAVED) => void = () => {};
+    whenInvoke('backup_database', () => new Promise(resolve => { finish = resolve; }));
+    render(<SettingsPage />);
+    const r = await row(/^Database backup$/i);
+    const button = within(r).getByTestId('backup-now') as HTMLButtonElement;
+    expect(button.textContent).toMatch(/^Back up now$/i);
+
+    await act(async () => { fireEvent.click(button); });
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toBe('Backing up…');
+    await act(async () => { fireEvent.click(button); });
+    expect(calls('backup_database')).toHaveLength(1);
+
+    await act(async () => { finish(SAVED); });
+    expect(button.disabled).toBe(false);
+    expect(button.textContent).toMatch(/^Back up now$/i);
+    expect(within(r).getByText('SAVED')).toBeTruthy();
+  });
+
+  test('a failure is shown in plain words, with no folder to show', async () => {
+    script([]);
+    // The host rejects with a sentence, as a Tauri command's Err does.
+    whenInvoke('backup_database', () => {
+      throw 'There is not enough free space in C:\\Users\\x\\Downloads for the backup.';
+    });
+    render(<SettingsPage />);
+    const r = await row(/^Database backup$/i);
+
+    await act(async () => { fireEvent.click(within(r).getByTestId('backup-now')); });
+    expect(await within(r).findByText('There is not enough free space in C:\\Users\\x\\Downloads for the backup.'))
+      .toBeTruthy();
+    expect(within(r).getByText('FAILED').className).toMatch(/risk-critical/);
+    expect(within(r).queryByTestId('backup-show-in-folder')).toBeNull();
+    expect((within(r).getByTestId('backup-now') as HTMLButtonElement).disabled).toBe(false);
   });
 });
