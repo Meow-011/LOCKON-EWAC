@@ -3656,6 +3656,46 @@ gate; and the second Wi-Fi adapter and the replay bar were described nowhere
 outside this log (now in PLAYBOOK, INSTALL, GPS_AND_SURVEY and
 TROUBLESHOOTING). INSTALL's digest table is newest first throughout.
 
+### Unreleased: a check of position accuracy on a real drive
+
+Every accuracy figure in the docs comes from the simulator, whose radio model
+is the estimator's own inverse. `scripts/field-accuracy.mjs` measures the
+estimator against the real world instead: drive past access points whose
+positions you know, end the mission, write their positions in a CSV, and run
+it. It adds nothing to the app or to the survey. How to use it is in
+[AP_LOCATION_METHODS §4g](AP_LOCATION_METHODS.md#4g-measuring-accuracy-on-a-real-drive).
+
+- **It reads the database, not an export.** An archive keeps each access
+  point's final position and drops the readings behind it
+  (`archivedAccessPoint`), so nothing exported can be estimated again. The
+  readings are in `scan_logs`.
+- **It runs the app's own replay.** `getMissionData`, which opens a mission
+  from Past Surveys, is bundled with esbuild the way the test scripts bundle
+  `src/`, with its `./database` import swapped for a read-only connection. The
+  readings reach `estimateLocation` exactly as in the app: positioned readings
+  only, merged into cells and capped, through the baseline and
+  moving-transmitter gates and the device pooling. The script re-implements
+  none of it.
+- **It does not open the database the app's way**, because that writes:
+  `getDb` turns on WAL, closes interrupted missions and may VACUUM. With no
+  `-wal` file beside the database, it opens the file as immutable, because a
+  plain read-only connection to a WAL database leaves `-wal` and `-shm` files
+  in the app's folder. With one, the app may be open and rows may still be in
+  the WAL, so it uses SQLite's read-only connection, which reads them.
+- **The replay leaves an old position in place.** An access point heard in a
+  mission only without a GPS fix keeps the position on its shared row, which
+  another mission may have stored. The script counts the readings itself and
+  refuses that access point, rather than score a position this drive did not
+  produce.
+- **It prints no coordinates.** Output like this gets pasted into issues, so
+  each access point is named by its note and the last two octets of its BSSID.
+  `--reveal` prints the rest.
+
+`tests/fieldAccuracy.test.mjs` writes a drive through the app's own writers,
+in open ocean, and holds the script to the replay's positions, its refusals,
+its summary and its silence about coordinates. No field figures have been
+recorded yet.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
@@ -3685,7 +3725,9 @@ TROUBLESHOOTING). INSTALL's digest table is newest first throughout.
 - **CVE coverage is a curated set**, keyed to the services the scanner
   fingerprints. Absence of a CVE is not evidence a host is unaffected.
 - **The localization accuracy figures come from the simulator**, whose radio
-  model is the estimator's own inverse.
+  model is the estimator's own inverse. A field check now exists
+  (`scripts/field-accuracy.mjs`), but no field figures have been recorded with
+  it yet.
 - **The LAN sweep probes what answers ARP**, capped at 1,024 addresses per
   subnet. When the ARP table cannot be read, DEEP probes the whole range and
   QUICK a fallback sample. A typed range off this machine's segment is probed

@@ -214,7 +214,7 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (33), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 31 frontend suites (1038 tests)
+├── tests/                        # 32 frontend suites (1051 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
 │   └── components/               # 39 files, 610 tests: vitest + jsdom against real components
@@ -243,6 +243,7 @@ LOCKON-EWAC/
 │   ├── check-kmz-assets.mjs      # Every icon the KML names is packed and on disk
 │   ├── check-basemap-runtime.mjs # Blocks the tile hosts and reads the archive from disk
 │   ├── check-map-onscreen.mjs    # The offline basemap and a 10,000-AP map, measured on screen
+│   ├── field-accuracy.mjs        # Position error on a real drive, against APs at known positions
 │   ├── refresh-fonts.mjs         # Re-fetches the self-hosted woff2 (needs a network)
 │   ├── fetch-basemap-glyphs.mjs  # Map label glyphs; fontstacks read from the theme
 │   ├── make-kml-icons.py         # Draws the two placemark pins, so none are borrowed
