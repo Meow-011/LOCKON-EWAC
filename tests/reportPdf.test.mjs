@@ -977,6 +977,31 @@ test('the summary states what the report cannot tell you, from this document\'s 
   assert.doesNotMatch(lanOnly, /radio range|position|WPS/);
 });
 
+test('a web exposure check that did not test every path is a limit the summary states', async () => {
+  /*
+    A run where some paths got no answer, or every path the same redirect, says
+    nothing about the files it did not see. The drawer said "Incomplete"; the
+    report said nothing, so an empty table read as clean.
+  */
+  const report = lan({
+    hosts: [{ ip: '10.0.0.5', open_ports: [] }, { ip: '10.0.0.6', open_ports: [] }],
+    serviceObservations: [
+      { target: '10.0.0.5', source: 'web_exposure', port: 80, findings: [], complete: false, caveat: 'Every request was answered 301.' },
+      { target: '10.0.0.5', source: 'web_exposure', port: 8080, findings: [], complete: true },
+      { target: '10.0.0.6', findings: [], ports_examined: [], ports_incomplete: [{ port: 443, caveat: 'No answer.' }] },
+    ],
+  });
+  const text = textOf((await summaryOf([report])).lines);
+  assert.match(text, /OFFICE LAN: the web exposure check did not test every path on 10\.0\.0\.5:80, 10\.0\.0\.6:443\./);
+  assert.doesNotMatch(text, /10\.0\.0\.5:8080/);
+  // A drawer run that tested every path settles what the scan left open.
+  const settled = lan({ hosts: [{ ip: '10.0.0.6', open_ports: [] }], serviceObservations: [
+    { target: '10.0.0.6', findings: [], ports_incomplete: [{ port: 443 }] },
+    { target: '10.0.0.6', source: 'web_exposure', port: 443, findings: [], complete: true },
+  ] });
+  assert.doesNotMatch(textOf((await summaryOf([settled])).lines), /did not test every path/);
+});
+
 // ── The summary describes an audit, in audit language ───────────────────────
 
 test('the summary and cover say what was assessed, and claim no external scanning', async () => {

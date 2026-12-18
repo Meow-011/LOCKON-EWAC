@@ -23,7 +23,7 @@ export const DEEP_EXTRA_TCP: readonly Port[] = [
   [3306, 'MySQL'], [5432, 'PostgreSQL'], [5900, 'VNC'],
   [6379, 'Redis'], [8443, 'HTTPS-Alt'], [27017, 'MongoDB'],
   [88, 'Kerberos'], [135, 'MSRPC'], [389, 'LDAP'], [636, 'LDAPS'],
-  [1433, 'MSSQL'], [1521, 'Oracle DB'], [2049, 'NFS'], [5000, 'Docker/Flask'],
+  [1433, 'MSSQL'], [1521, 'Oracle DB'], [2049, 'NFS'], [3000, 'Grafana/Node'], [5000, 'Docker/Flask'],
   [5985, 'WinRM'], [5986, 'WinRM-HTTPS'], [6443, 'Kubernetes API'], [8000, 'HTTP-Dev'],
   [8888, 'Jupyter'], [9090, 'Prometheus'], [9200, 'Elasticsearch'], [9443, 'vSphere'],
   [11211, 'Memcached'],
@@ -109,7 +109,7 @@ export const MODE_DETAIL: Record<ScanMode, ModeDetail> = {
       'If SMB (445) is open, reads the Windows version the service volunteers. No credential is sent.',
     ],
     seen: [
-      'TCP connection attempts on 36 ports and UDP queries on 7, per live host.',
+      `TCP connection attempts on ${BASE_TCP.length + DEEP_EXTRA_TCP.length} ports and UDP queries on ${DEEP_UDP.length}, per live host.`,
       'No logins of any kind, and no password or SNMP community string is tried.',
     ],
     use: 'A vulnerability assessment: databases, remote access, directory services, APIs and certificates.',

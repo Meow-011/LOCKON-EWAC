@@ -229,8 +229,20 @@ export const METHODOLOGY_ID = 'lockon-risk';
  *     fingerprint keeps the OPEN key (`AP|<bssid>|encryption|OPEN`), so a
  *     retest matches the finding recorded under an earlier version and reports
  *     its severity change rather than a new finding.
+ * 11. The web exposure check's debugger consoles, and its own remedies. No
+ *     score of an earlier observation changes: the new codes were not sent
+ *     before.
+ *
+ *       - `web_debug_console` (80, HIGH, CONFIRMED): a Werkzeug debugger
+ *         console served at /console, which runs code once its PIN is entered.
+ *       - `web_debug_console_open` (95, CRITICAL, CONFIRMED): one whose page
+ *         says it trusts the visitor without a PIN, so anyone who reaches it
+ *         can run code.
+ *       - A web finding keeps the remedy the engine wrote for that file (rotate
+ *         the keys in an .env, revoke an SSH key) instead of the rule's general
+ *         one. The rule's remedy stands when the engine sent none.
  */
-export const METHODOLOGY_VERSION = 10;
+export const METHODOLOGY_VERSION = 11;
 
 /** Score -> level. Printed in the report so a severity label can be checked. */
 export const SEVERITY_BANDS: { min: number; level: Severity }[] = [
@@ -1219,6 +1231,11 @@ export interface ServiceObservation {
    * in every count the report prints.
    */
   detail?: string;
+  /**
+   * The engine's remedy for this one observation. The web exposure check
+   * writes one per file; a web rule prints it instead of its general one.
+   */
+  remediation?: string;
 }
 
 /**
@@ -1329,20 +1346,36 @@ const SERVICE_RULES: Record<string, {
   web_exposure_high: {
     score: 80, confidence: 'CONFIRMED',
     title: 'Sensitive file served by the web server',
-    rationale: 'The web server returned a file whose content was verified (for example source-control metadata, a database dump or a configuration file naming secrets). It discloses internal structure or data that should not be public.',
+    rationale: 'The web server returned a file or page whose content was verified (for example source-control metadata, a database dump, a configuration file naming secrets or a debug profiler). It discloses internal structure or data that should not be readable without logging in.',
     remediation: 'Block the path at the web server and remove the file from the deployment; rotate anything it names.',
   },
   web_exposure_medium: {
     score: 55, confidence: 'CONFIRMED',
     title: 'Configuration or diagnostic page served by the web server',
-    rationale: 'The web server exposes a configuration file or a diagnostic page whose content was verified. It does not hand over a secret by itself but tells an attacker a great deal about the system.',
+    rationale: 'The web server exposes a configuration file, a diagnostic page or a framework\'s debug error page whose content was verified. It does not hand over a secret by itself but tells an attacker a great deal about the system.',
     remediation: 'Restrict diagnostic pages to administrators and keep configuration files out of the web root.',
   },
   web_exposure_low: {
     score: 25, confidence: 'CONFIRMED',
     title: 'Minor information exposure from the web server',
-    rationale: 'The web server returns a file that lists directory contents or server rules. Low impact on its own.',
+    rationale: 'The web server returns a directory listing, a server rules file or a configuration file that names no secret. Low impact on its own.',
     remediation: 'Remove the file from the deployment or deny access to dot-files.',
+  },
+  /*
+    A Werkzeug debugger console (Flask in debug mode). The page is read, and
+    whether it asks for a PIN is what the page itself says; nothing is run.
+  */
+  web_debug_console: {
+    score: 80, confidence: 'CONFIRMED',
+    title: 'Debugger console served by the web server',
+    rationale: 'The server answered /console with the Werkzeug debugger console, which is served only when the application runs in debug mode. Once its PIN is entered it runs Python code inside the application, so the PIN is all that stands between anyone on this network and the server. Debug mode also shows source code and variables on every error. The page was read; nothing was entered or run.',
+    remediation: 'Turn debug mode off in production, and do not serve the development server on the network.',
+  },
+  web_debug_console_open: {
+    score: 95, confidence: 'CONFIRMED',
+    title: 'Debugger console that runs code without a PIN',
+    rationale: 'The server answered /console with the Werkzeug debugger console, and the page says it trusts this visitor without a PIN: the PIN is switched off. Anyone who can reach the server can run Python code inside the application. The page was read; nothing was run.',
+    remediation: 'Turn debug mode off in production, and do not serve the development server on the network.',
   },
   ssh_openssh_outdated: {
     score: 45, confidence: 'SUSPECTED',
@@ -1453,6 +1486,19 @@ const SERVICE_RULES: Record<string, {
 };
 
 /**
+ * The engine's own remedy for a web observation, when it sent one.
+ *
+ * The web exposure check writes a remedy per file -- rotate every value an
+ * .env held, revoke an SSH key, turn directory listing off -- and the rule for
+ * its grade printed one general sentence for all of them.
+ */
+function engineRemedy(code: string, obs: ServiceObservation): string | null {
+  if (!code.startsWith('web_')) return null;
+  const text = typeof obs?.remediation === 'string' ? obs.remediation.trim() : '';
+  return text || null;
+}
+
+/**
  * Turn the deep inspection modules' output into findings this report can carry.
  *
  * These results used to reach no further than React component state. `findings`
@@ -1497,7 +1543,7 @@ export function assessServiceObservations(
           ? `${rule.rationale} Engine detail: ${obs.description}`
           : rule.rationale,
         methodology: methodologyTag(`service_config/${code}`),
-        remediation: rule.remediation,
+        remediation: engineRemedy(code, obs) ?? rule.remediation,
         fingerprint: fingerprint('HOST', subject, 'service_config', `${port ?? '-'}:${code}${detail ? `:${detail}` : ''}`),
         is_simulated: simulated,
       });

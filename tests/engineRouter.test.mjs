@@ -1268,6 +1268,31 @@ test('vulnerability, SMB, trace and web exposure results reach the archive maps'
   assert.equal(s.webExposure['10.0.0.8:80']?.complete, true);
 });
 
+test('a web port the vulnerability scan could not check fully is kept, and where a web run was asked', () => {
+  /*
+    The scan's completion now names the web ports whose exposure check did not
+    test every path, and a web exposure run says which URL it checked in the
+    end -- the server can move it to HTTPS, on another port. A finding from
+    that other port is filed under the run it came from.
+  */
+  useAuditResultsStore.getState().clear();
+  emit('vuln_scan_completed', { target: '10.0.0.5', findings: [], ports_examined: [22],
+                                ports_incomplete: [{ port: 80, caveat: 'Every request was answered 400.' }] });
+  emit('web_exposure_started', { target: '10.0.0.8', port: 80 });
+  emit('web_exposure_finding', { target: '10.0.0.8', run_port: 80, port: 443, path: '/.env' });
+  assert.equal(useAuditResultsStore.getState().webExposure['10.0.0.8:80']?.findings.length, 1);
+  assert.equal(useAuditResultsStore.getState().webExposure['10.0.0.8:443'], undefined);
+  emit('web_exposure_completed', { target: '10.0.0.8', port: 80, findings: [{ path: '/.env', port: 443 }], complete: true,
+                                   url: 'https://10.0.0.8:443', scheme: 'https',
+                                   scheme_note: 'Port 80 answered every request 301 to https://10.0.0.8/, so the paths were checked at https://10.0.0.8:443.' });
+  const s = useAuditResultsStore.getState();
+  assert.deepEqual(s.vulnByTarget['10.0.0.5']?.ports_incomplete, [{ port: 80, caveat: 'Every request was answered 400.' }]);
+  const run = s.webExposure['10.0.0.8:80'];
+  assert.equal(run?.url, 'https://10.0.0.8:443');
+  assert.equal(run?.scheme, 'https');
+  assert.match(run?.scheme_note ?? '', /answered every request 301/);
+});
+
 test('a trace that did not run is not kept as a path', () => {
   useAuditResultsStore.getState().clear();
   emit('traceroute_completed', { target: '10.0.0.7', ok: false, error: 'tracert not found', hops: [], analysis: [] });

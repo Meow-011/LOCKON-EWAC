@@ -20,7 +20,12 @@ class VulnEngine:
     def run_checks(self, target_ip, open_ports):
         """Run modular vulnerability checks against open ports on a target."""
         findings = []
-        
+        # Web ports whose exposure check did not test every path, with why.
+        incomplete = []
+        # Two ports can lead to one service (80 redirecting to 443): its files
+        # are reported once.
+        web_seen = set()
+
         self.emit("vuln_scan_started", {"target": target_ip, "message": "Initializing vulnerability checks..."})
 
         for port in open_ports:
@@ -47,8 +52,17 @@ class VulnEngine:
             
             # Web Secrets Scanner + Header Leak
             if port in WEB_PORTS:
-                web_res = self.check_web_secrets(target_ip, port)
-                if web_res: findings.extend(web_res)
+                exposure = self.check_web_exposure(target_ip, port)
+                for f in exposure["findings"]:
+                    key = (f.get("port"), f.get("code"), f.get("detail"))
+                    if key not in web_seen:
+                        web_seen.add(key)
+                        findings.append(f)
+                if not exposure.get("complete"):
+                    incomplete.append({
+                        "port": port,
+                        "caveat": exposure.get("caveat") or "Not every path was tested.",
+                    })
                 header_res = self.check_server_headers(target_ip, port)
                 if header_res: findings.extend(header_res)
                 
@@ -59,14 +73,17 @@ class VulnEngine:
         # different statements: "we checked and it is fine" and "nothing
         # answered". Naming the ports at least bounds the claim — a reader can
         # see that a host with one open port was not given a clean bill of
-        # health for the other forty.
-        examined = sorted({p for p in open_ports if p in _CHECKED_PORTS})
+        # health for the other forty. A web port whose exposure check could not
+        # test every path is listed apart, with the reason: it was not examined.
+        unfinished = {i["port"] for i in incomplete}
+        examined = sorted({p for p in open_ports if p in _CHECKED_PORTS} - unfinished)
         skipped = sorted({p for p in open_ports if p not in _CHECKED_PORTS})
         self.emit("vuln_scan_completed", {
             "target": target_ip,
             "findings": findings,
             "ports_examined": examined,
             "ports_without_a_check": skipped,
+            "ports_incomplete": incomplete,
             "caveat": (
                 "Only the ports listed in ports_examined have a check behind them, and a "
                 "check that could not reach its service is indistinguishable here from one "
@@ -433,10 +450,15 @@ class VulnEngine:
         
         return findings
 
-    def check_web_secrets(self, ip, port):
-        """Exposed files on one web service. See scanner/web_exposure.py."""
+    def check_web_exposure(self, ip, port):
+        """The whole web exposure result for one service, its completeness
+        included. See scanner/web_exposure.py."""
         from scanner import web_exposure
-        return web_exposure.check(ip, port)["findings"]
+        return web_exposure.check(ip, port)
+
+    def check_web_secrets(self, ip, port):
+        """Exposed files on one web service, the findings only."""
+        return self.check_web_exposure(ip, port)["findings"]
 
     def start_scan(self, target_ip, open_ports):
         """Starts the scan in a background thread."""

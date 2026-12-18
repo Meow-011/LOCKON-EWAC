@@ -200,7 +200,7 @@ def _web_secrets(body):
     import urllib.error
     from scanner import web_exposure
 
-    def fake_open(url, timeout, context):
+    def fake_open(url, timeout, context, **kw):
         # Every baseline probe (plain, dot-file and nested) is a 404 here.
         if "lockon-exposure-" in url:
             raise urllib.error.HTTPError(url, 404, "not found", {}, None)

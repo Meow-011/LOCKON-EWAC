@@ -169,7 +169,7 @@ LOCKON-EWAC/
 │   │   ├── cve_db.py             # Offline CVE Intelligence Matrix
 │   │   ├── passive.py            # Passive LAN discovery (ARP, DHCP, mDNS)
 │   │   ├── vuln_engine.py        # Modular Vulnerability Scanner
-│   │   ├── web_exposure.py       # Files a web server should never serve, proven by body
+│   │   ├── web_exposure.py       # Files and pages a web server should never serve, proven by body
 │   │   ├── netsh_wlan.py         # Windows netsh parser: cipher, auth, BSS Load (fallback)
 │   │   ├── wlan_api.py           # WLAN API + beacon RSN and WPS: security in any Windows language
 │   │   ├── net_context.py        # The one honest way to attach an IP to an AP
@@ -188,7 +188,7 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 44 files, 1058 tests; no third-party packages needed
+│   ├── tests/                    # 44 files, 1087 tests; no third-party packages needed
 │   ├── models/                   # Pydantic data models
 │   ├── main.py                   # Sidecar entry point: logging, stdio encoding, the IPC loop
 │   ├── rf.py                     # Frequency and channel maths, shared by the scanner and the benchmark
@@ -214,10 +214,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (33), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 31 frontend suites (1038 tests)
+├── tests/                        # 31 frontend suites (1043 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 39 files, 610 tests: vitest + jsdom against real components
+│   └── components/               # 39 files, 612 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

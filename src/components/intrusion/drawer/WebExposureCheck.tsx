@@ -49,6 +49,13 @@ export function WebExposureCheck({ selectedHost, insp }: { selectedHost: Discove
                       {run.paths_answered ?? 0}/{run.paths_attempted ?? 0} PATHS ANSWERED
                     </span>
                   </div>
+                  {/* Where the paths were asked: the server can move the check to HTTPS, or to another port. */}
+                  {run.url && (
+                    <div className="text-[10px] font-mono text-gray-500 break-all">ASKED AT {run.url}</div>
+                  )}
+                  {run.scheme_note && (
+                    <div className="text-[10px] font-mono text-neon-400/80">{run.scheme_note}</div>
+                  )}
                   {run.findings.map((f: any, i: number) => (
                     <div key={i} className="text-[10px] font-mono leading-relaxed">
                       <div className="flex justify-between gap-2">

@@ -90,7 +90,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
      - **The range is the CIDR, not an assumed /24.** `_udp_ping_sweep` enumerates the actual network. It previously took the first three octets and swept 1-254 regardless of prefix length, which sent datagrams *outside* a `/25` and covered 254 of 65,534 addresses on a `/16`.
      - **Capped at `MAX_UDP_SWEEP_ADDRESSES` (1,024) per subnet.** Each datagram to an unused address causes an ARP broadcast the whole segment must process, so sweeping a `/16` in full would degrade the network under assessment. Addresses beyond the cap are never contacted.
      - **This narrows the sweep, and it is reported.** On a wireless guest network 254 addresses routinely reduce to 2. The engine emits `intrusion_scope` per subnet with `addresses_in_range`, `addresses_probed`, `skipped_by_arp_filter` and `addresses_never_swept`, plus the raw `udp_sweep` counters; `intrusion_complete` carries the totals across every subnet. Two different caveats, kept apart on purpose: a host that is powered on but silent, firewalled against ARP, or slow is **asked and absent**, while an address past the cap was **never asked**. Only the first is even a weak observation, and **absence in either case is not evidence that nothing is there**.
-   - **Phase 2 (Service Enumeration)**: TCP connect scans against the live hosts. **QUICK and STEALTH = 9 ports** (`TARGET_PORTS`); **DEEP = 36 TCP + 7 UDP**. Grabs service banners and HTTP `<title>` tags for context. The counts shown in the Sweep Configurator have to match these lists — they describe the scope of the sweep in the report, and they drifted once already.
+   - **Phase 2 (Service Enumeration)**: TCP connect scans against the live hosts. **QUICK and STEALTH = 9 ports** (`TARGET_PORTS`); **DEEP = 37 TCP + 7 UDP**. Grabs service banners and HTTP `<title>` tags for context. The counts shown in the Sweep Configurator have to match these lists — they describe the scope of the sweep in the report, and they drifted once already.
      - **DEEP also does, per host:** TLS inspection (`deep_ssl_scan`) on the first open port of 443, 8443, 9443, 5986, 6443; UDP probes of 53, 123, 137, 161, 500, 1900 and 5353; on 161, one SNMPv3 discovery request with no community string (an agent that speaks only v1/v2c does not answer it); the Windows version from the SMB NTLM challenge when 445 is open, and, when that version is Windows 7 / Server 2008 R2 or older, whether SMBv1 is accepted (a measured refusal drops the EternalBlue inference). No login or community string is tried.
      - Probes run through one shared pool capped at `MAX_PORT_PROBE_THREADS` (128). Host workers: 50 for QUICK, 100 for DEEP, 10 for STEALTH. DEEP's 100 workers used to spawn a thread per port each, so the scanner could ask the OS for roughly 3,600 threads at once.
      - **STEALTH** shuffles the port order, probes one port at a time with a 0.1-0.5 s gap and 0.5-2.0 s between hosts, and uses a longer per-connection timeout. It is quieter and far less bursty than a normal sweep — but a full-subnet scan is still a pattern an IDS correlates. Describe it as lower-noise, never as evasion. Its timeout is passed to `scan_port` as a parameter: it used to be assigned to `self.timeout` while ten workers raced, which could leave the scanner permanently slow.
@@ -427,31 +427,59 @@ in `riskEngine.ts` on why this one rule lets the verdict scale severity as well 
 
 ## 16. WEB EXPOSURE CHECK
 
-Files a web server should never hand out — `.env`, `.git/config`, database
-dumps, private keys, Spring Boot actuator endpoints, `phpinfo()`, Apache
-`server-status` and about thirty more. Replaces the v1 wordlist-driven directory
-scanner.
+Files and pages a web server should never hand out — `.env`, `.git/config`,
+database dumps, private keys, directory listings, a debugger console, Spring
+Boot actuator endpoints, `phpinfo()`, Apache `server-status` and more: 58 paths,
+plus the debug error pages of four frameworks. Replaces the v1 wordlist-driven
+directory scanner.
 
 ### Flow Sequence
 1. **Trigger:** In the LAN AUDIT host drawer, **CHECK WEB EXPOSURE — PORT n** for
    each web port the sweep found open; the vulnerability scan (**ANALYZE
    VULNERABILITIES**, §17) runs the same check on every open web port. The DEEP
    sweep itself does not run it.
-2. **Baseline:** `engine/scanner/web_exposure.py` first requests a random path.
-   A 200 there means the server answers everything, and any later body identical
-   to that baseline is discarded.
-3. **Checks:** each path is requested once, redirects are not followed, and a
-   200 counts only when the path's validator recognises the body (KEY=value
-   lines for `.env`, a `[core]` section for a git config, `HPROF` magic for a
-   heap dump, and so on).
-4. **Secrets withheld:** a finding records what the file *is* — an `.env`'s key
-   names, a git remote with credentials stripped — never the values.
-5. **Completeness:** `web_exposure_completed` carries `paths_attempted`,
-   `paths_answered` and `complete`; a run where nothing answered is never
-   complete, and the panel says so.
-6. **Findings:** graded per file (`web_exposure_critical|high|medium|low`),
-   CONFIRMED, and written to `findings` and the archive like every other
-   inspection result.
+2. **Baselines:** `engine/scanner/web_exposure.py` first requests four paths
+   that cannot exist: a plain one, a dot-file, a nested one and a `.json`.
+   Servers route these shapes differently. A 200 for one of them means a
+   catch-all, and any later body that resembles that answer is discarded.
+   Resembles, not equals: the echoed path, long hex ids and numbers are taken
+   out first, and a 90% match is the same page.
+3. **Scheme:** unless the caller says, the port's usual scheme is tried first.
+   If the first answer shows the port speaks the other one (a 400 saying plain
+   HTTP was sent to an HTTPS port, a connection reset, or a TLS handshake
+   answered in plain text), the check runs over that one. If every path gets
+   one redirect to HTTPS on the same address, the paths are checked there, and
+   the findings name that port. The panel shows the URL that was checked, and
+   why.
+4. **Checks:** each path is asked once, with a GET for its first 8 KiB (a
+   Range header; a 206 counts like a 200). Redirects are not followed, and an
+   answer counts only when the path's validator recognises the body (KEY=value
+   lines for `.env`, a `[core]` section for a git config, a SQLite header for a
+   database file, the title a server gives a directory listing, and so on).
+   Nothing that changes the server is asked: a GET on `/actuator/heapdump`
+   makes the process write a dump of its memory, so the actuator's index is
+   read instead and an exposed heap dump is reported from it. Each request has
+   one deadline (10 s) from connecting to its last byte, and STOP cuts the
+   requests in flight.
+5. **Debug pages:** the answers to the baselines are read too. Django with
+   `DEBUG = True`, Rails' detailed exceptions, ASP.NET with custom errors off
+   and IIS's detailed errors each answer a missing path with a page of their
+   own.
+6. **Secrets withheld:** a finding records what the file *is* — an `.env`'s key
+   names, a git remote with credentials stripped, a listing's entry count —
+   never the values or the file names.
+7. **Completeness:** `web_exposure_completed` carries `paths_attempted`,
+   `paths_answered`, `complete`, `scheme` and `url`. A run is complete only
+   when every path got an answer that says something. A path with no answer
+   makes it incomplete, and so does the same redirect, 400, 421 or 5xx for
+   every path, including those that cannot exist; the caveat names the status
+   and the redirect target. The panel then says Incomplete, and the report
+   lists the run under WHAT THIS REPORT CANNOT TELL YOU.
+8. **Findings:** graded per file (`web_exposure_critical|high|medium|low`),
+   CONFIRMED, each with the engine's remedy for that file. A Werkzeug debugger
+   console is `web_debug_console` (HIGH), or `web_debug_console_open`
+   (CRITICAL) when it asks for no PIN. Written to `findings` and the archive
+   like every other inspection result.
 
 ## 17. MODULAR VULNERABILITY ENGINE
 **Objective:** Automatically verify the existence of known vulnerabilities or misconfigurations on discovered open ports.
@@ -470,7 +498,7 @@ scanner.
      - **Port 445 (SMB):** Whether signing is required, over SMB2 or SMB1.
      - **Web ports (HTTP/HTTPS):** The full web exposure check (§16) plus the response headers: server version disclosure, `X-Powered-By`, and missing clickjacking protection.
 3. **Result Mapping**:
-   - Emits `vuln_scan_completed` with `findings` (each with `vuln`, `code`, `severity`, `port`, `description` and `cve`), `ports_examined`, `ports_without_a_check` and a `caveat`: a check that could not reach its service looks the same as one that found nothing, so an empty result is not a clean bill of health.
+   - Emits `vuln_scan_completed` with `findings` (each with `vuln`, `code`, `severity`, `port`, `description` and `cve`), `ports_examined`, `ports_without_a_check`, `ports_incomplete` and a `caveat`: a check that could not reach its service looks the same as one that found nothing, so an empty result is not a clean bill of health. `ports_incomplete` lists each web port whose exposure check did not test every path, with its caveat; such a port is not in `ports_examined`, and the drawer names it. A service's files found through two ports (80 redirecting to 443) are reported once.
    - The drawer shows them under **VULNERABILITY SCAN FINDINGS**, with the severity the rule set gives each finding rather than the engine's own label.
 
 ---

@@ -11,7 +11,9 @@ every per-receive timeout -- held the worker for 8,192 receives: over four hours
 for one port of one host.
 
 Each read now has an overall deadline. These run a trickling server on
-127.0.0.1 and check the read gives up on time with what it had.
+127.0.0.1 and check the read gives up on time with what it had. A web
+exposure request also has one deadline from connecting to its last byte, so
+headers sent a byte at a time are cut too.
 """
 import os
 import socket
@@ -122,9 +124,41 @@ def test_a_trickled_web_body_stops_at_its_deadline():
     assert 0 < len(body) < 50, body
 
 
+def test_a_web_request_whose_headers_trickle_stops_at_its_deadline():
+    """
+    The body read had a deadline and the headers did not. A server that sent its
+    status line and then a header one byte at a time held the request as long as
+    it liked, because every receive arrived inside the socket timeout.
+    """
+    port, stop = _trickle_server(prefix=b"HTTP/1.1 200 OK\r\nX-Slow: ")
+    saved = getattr(web_exposure, "REQUEST_DEADLINE_S", None)
+    web_exposure.REQUEST_DEADLINE_S = 1.0
+    out = {}
+
+    def fetch():
+        started = time.monotonic()
+        try:
+            web_exposure._fetch(f"http://127.0.0.1:{port}/", None)
+            out["error"] = None
+        except Exception as e:
+            out["error"] = e
+        out["took"] = time.monotonic() - started
+
+    worker = threading.Thread(target=fetch, daemon=True)
+    try:
+        worker.start()
+        worker.join(4)
+    finally:
+        web_exposure.REQUEST_DEADLINE_S = saved
+        stop()
+    assert not worker.is_alive(), "the request was still reading its headers after 4 s"
+    assert out["took"] < 2.5 and isinstance(out["error"], TimeoutError), out
+
+
 def test_the_default_deadlines_are_seconds_not_hours():
     assert 0 < lan_probe.RECV_DEADLINE_S <= 10
     assert 0 < web_exposure.READ_DEADLINE_S <= 10
+    assert web_exposure.READ_DEADLINE_S < web_exposure.REQUEST_DEADLINE_S <= 15
 
 
 def _main():

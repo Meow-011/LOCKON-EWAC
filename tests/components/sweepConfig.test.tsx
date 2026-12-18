@@ -56,8 +56,10 @@ describe('the explanation matches the engine', () => {
     expect(DEEP_UDP).toEqual(ports.map(p => [p, names.get(p)]));
   });
 
-  test('the card counts are 9, 43 and 9', () => {
-    expect([portCount('QUICK'), portCount('DEEP'), portCount('STEALTH')]).toEqual([9, 43, 9]);
+  test('the card counts are 9, 44 and 9', () => {
+    // 44: port 3000 (Grafana, Gitea, Node apps) joined DEEP, so its web check is offered.
+    expect([portCount('QUICK'), portCount('DEEP'), portCount('STEALTH')]).toEqual([9, 44, 9]);
+    expect(DEEP_EXTRA_TCP).toContainEqual([3000, 'Grafana/Node']);
   });
 
   test('the TLS ports, and no password or community string anywhere in the sweep', () => {
@@ -126,8 +128,9 @@ describe('the configurator', () => {
 
     await userEvent.click(screen.getByRole('button', { name: /DEEP SCAN/ }));
     expect(explanation().getByRole('heading', { name: 'DEEP SCAN' })).toBeTruthy();
-    expect(explanation().getByText('36 TCP + 7 UDP')).toBeTruthy();
-    expect(explanation().getByTestId('ports-TCP').children).toHaveLength(36);
+    expect(explanation().getByText('37 TCP + 7 UDP')).toBeTruthy();
+    expect(explanation().getByTestId('ports-TCP').children).toHaveLength(37);
+    expect(explanation().getByText(/TCP connection attempts on 37 ports and UDP queries on 7/)).toBeTruthy();
     expect(explanation().getByTestId('ports-UDP').children).toHaveLength(7);
     expect(explanation().getByText(/SNMPv3 discovery request, which carries no community string/)).toBeTruthy();
 
@@ -139,7 +142,7 @@ describe('the configurator', () => {
 
   test('every mode card states the count the engine probes', () => {
     render(<Harness />);
-    for (const [name, count] of [[/QUICK SWEEP/, 9], [/DEEP SCAN/, 43], [/STEALTH MODE/, 9]] as const) {
+    for (const [name, count] of [[/QUICK SWEEP/, 9], [/DEEP SCAN/, 44], [/STEALTH MODE/, 9]] as const) {
       expect(within(screen.getByRole('button', { name })).getByText(`${count} PORTS`)).toBeTruthy();
     }
   });
