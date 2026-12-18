@@ -70,8 +70,7 @@
     "test:export:release": "node scripts/export-smoke-test.mjs --release",
     "test:pdfdiff": "node scripts/pdfdiff.mjs --self-test",
     "benchmark": "node scripts/benchmark.mjs",
-    "check:ci": "node scripts/check-ci-parity.mjs",
-    "previews": "node scripts/capture-previews.mjs"
+    "check:ci": "node scripts/check-ci-parity.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.0",

@@ -1,0 +1,8 @@
+# For town.py and report_spread.py only; the engine does not use these.
+# Tested with Python 3.12.
+mapbox-vector-tile==2.3.0
+numpy==2.5.5
+pillow==13.0.0
+pmtiles==3.8.2
+pymupdf==2.2
+shapely==2.2.0

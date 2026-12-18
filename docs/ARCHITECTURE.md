@@ -225,7 +225,7 @@ LOCKON-EWAC/
 │   ├── export-smoke-test.mjs     # Exports a real PDF and diffs it against the baseline
 │   ├── pdfdiff.mjs               # Compares what two PDFs *say*, ignoring dates and digests
 │   ├── benchmark.mjs             # Memory and CPU of the app's own process tree, by phase
-│   ├── capture-previews.mjs      # The README screenshots, taken from the running app
+│   ├── readme-shots/             # Retakes the README screenshots: a made-up town, a simulated survey of it
 │   ├── check-docs.mjs            # Every mechanically checkable claim in the docs
 │   ├── check-ci-parity.mjs       # No source file is hidden from a fresh clone; $? survives -e
 │   ├── check-report-margins.mjs  # Nothing in the report PDF is drawn off the page
