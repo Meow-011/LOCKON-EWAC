@@ -214,7 +214,7 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (33), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 32 frontend suites (1051 tests)
+├── tests/                        # 32 frontend suites (1052 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
 │   └── components/               # 39 files, 610 tests: vitest + jsdom against real components

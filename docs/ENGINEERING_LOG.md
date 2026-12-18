@@ -3656,7 +3656,7 @@ gate; and the second Wi-Fi adapter and the replay bar were described nowhere
 outside this log (now in PLAYBOOK, INSTALL, GPS_AND_SURVEY and
 TROUBLESHOOTING). INSTALL's digest table is newest first throughout.
 
-### Unreleased: a check of position accuracy on a real drive
+### A check of position accuracy on a real drive
 
 Every accuracy figure in the docs comes from the simulator, whose radio model
 is the estimator's own inverse. `scripts/field-accuracy.mjs` measures the
@@ -3695,6 +3695,15 @@ it. It adds nothing to the app or to the survey. How to use it is in
 in open ocean, and holds the script to the replay's positions, its refusals,
 its summary and its silence about coordinates. No field figures have been
 recorded yet.
+
+Writing it found one fault in the report. Trilateration ends a fix it
+converged on with its own description, "Least-squares fit of modelled ranges;
+converged.", and that note was missing from the ones that qualify nothing
+(`BENIGN` in `src/lib/report/positionCodes.ts`), so every such fix carried
+the caveat code N, "Other note", in the PDF and the CSV. The grid's description
+was on the list from the start, so only trilateration chosen in Settings showed
+it. A test now takes the notes from the real estimator, for both solvers, so a
+change to their wording fails there rather than in a report.
 
 ### Known gaps, stated plainly
 

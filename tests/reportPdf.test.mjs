@@ -37,6 +37,9 @@ import {
   groupFindings,
   positionCodes,
   POSITION_CODES,
+  estimateLocation,
+  expectedRssi,
+  M_PER_DEG_LAT,
   INVENTORY_LIMIT,
   renderMethodAppendix,
   assessmentScopeLines,
@@ -497,6 +500,38 @@ test('every position code has a label and a meaning, and an unknown note is code
   assert.deepEqual(positionCodes({ ...fix, location_notes: ['Maximum-likelihood fit over a log-distance path loss model.'] }), []);
   assert.deepEqual(positionCodes({ latitude: 0, longitude: 0 }), ['U']);
   assert.deepEqual(positionCodes({ ...fix, geometry_ambiguous: 1, location_mirror_lat: 13.7507, location_mirror_lon: 100.5004 }), ['M']);
+});
+
+test('a clean fix carries no caveat code, from either solver that states a radius', () => {
+  /*
+    Trilateration's own description ("Least-squares fit of modelled ranges;
+    converged.") was missing from the notes that qualify nothing, so every fix
+    it converged on was coded N in the report. The notes come from the real
+    estimator here, so a change to their wording fails this rather than the
+    reader. The weighted centroid stays N: its note says not to read the
+    position as the transmitter's.
+  */
+  const lat0 = 0.5;
+  const lon0 = -30.5;
+  const mLon = M_PER_DEG_LAT * Math.cos(lat0 * Math.PI / 180);
+  const ap = { east: 60, north: 30 };
+  const route = [];
+  for (let east = 0; east <= 120; east += 6) route.push([east, 0]);
+  for (let north = 6; north <= 90; north += 6) route.push([120, north]);
+  const history = route.map(([east, north]) => ({
+    lat: lat0 + north / M_PER_DEG_LAT,
+    lon: lon0 + east / mLon,
+    rssi: Math.round(expectedRssi(Math.max(1, Math.hypot(east - ap.east, north - ap.north)), 2437)),
+    frequency: 2437,
+  }));
+  for (const method of ['bayesian_grid', 'trilateration']) {
+    const estimate = estimateLocation(history, method);
+    const record = {
+      latitude: estimate.lat, longitude: estimate.lon,
+      location_error_m: estimate.errorRadiusM, location_notes: estimate.notes,
+    };
+    assert.deepEqual(positionCodes(record), [], `${method}: ${JSON.stringify(estimate.notes)}`);
+  }
 });
 
 test('an unresolved position is stated as unresolved, not counted well constrained', async () => {
