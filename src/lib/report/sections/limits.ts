@@ -10,12 +10,38 @@
  * changes how the counts on them may be read, and only the limits that apply
  * to this document: a line is printed only when its condition holds.
  */
-import { apsOf, dedupeApsByBssid, isWirelessReport, surveyKindsOf, sweepScopesOf, wpsMeasured } from '../archive';
+import {
+  apsOf, dedupeApsByBssid, isWirelessReport, serviceObservationsOf, surveyKindsOf, sweepScopesOf, wpsMeasured,
+} from '../archive';
 import { formatSpan } from '../../coverageDB';
 import type { ReportData } from '../assemble';
 import { positionCodes } from '../positionCodes';
 import { scopeFigures } from './sweepCoverage';
 import { surveyedAps } from './positions';
+
+/**
+ * Each web service, as "host:port", whose exposure check did not test every
+ * path: from the drawer's runs and from the vulnerability scan's web ports. A
+ * drawer run that did test every path there settles it.
+ */
+export function incompleteWebChecks(observations: any[]): string[] {
+  const where = new Set<string>();
+  const settled = new Set<string>();
+  for (const o of observations ?? []) {
+    if (o?.source === 'web_exposure') {
+      const key = `${o.target}:${o.port}`;
+      if (o.complete === false) where.add(key);
+      else if (o.complete === true) settled.add(key);
+    } else if (Array.isArray(o?.ports_incomplete)) {
+      for (const p of o.ports_incomplete) if (p?.port != null) where.add(`${o.target}:${p.port}`);
+    }
+  }
+  return [...where].filter(k => !settled.has(k));
+}
+
+const listed = (items: string[], max = 6) => (items.length <= max
+  ? items.join(', ')
+  : `${items.slice(0, max).join(', ')} and ${items.length - max} more`);
 
 export function limitLines(data: ReportData): string[] {
   const { reportsArray, coverageSections, allFindings, capabilities, cveData } = data;
@@ -53,6 +79,13 @@ export function limitLines(data: ReportData): string[] {
     lines.push(`${r.targetName}: ${short.map(f => (f.inRange !== null && f.probed !== null
       ? `${f.probed} of ${f.inRange} addresses in ${f.subnet} were probed${f.aborted ? ' before the sweep was stopped' : ''}`
       : `coverage of ${f.subnet} was not recorded`)).join('; ')}. Nothing is said about the rest (SUBNET SWEEP COVERAGE).`);
+  }
+
+  // Web services where a missing file finding says nothing.
+  for (const r of reportsArray.filter(r => !isWirelessReport(r))) {
+    const where = incompleteWebChecks(serviceObservationsOf(r));
+    if (where.length === 0) continue;
+    lines.push(`${r.targetName}: the web exposure check did not test every path on ${listed(where)}. Some requests got no answer, or every path got the same redirect or error. No finding there does not mean the files are absent.`);
   }
 
   const suspected = allFindings.filter(f => f.confidence === 'SUSPECTED').length;

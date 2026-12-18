@@ -3,6 +3,7 @@ import socket
 import logging
 import urllib.request
 import urllib.error
+import urllib.parse
 from ftplib import FTP
 
 from scanner.web_exposure import WEB_PORTS
@@ -10,6 +11,21 @@ from scanner.web_exposure import WEB_PORTS
 #: Ports this engine actually has a check for. Anything else in a scan result
 #: is simply not examined, which the completion event now says out loud.
 _CHECKED_PORTS = {21, 22, 23, 445, 3306, 6379} | WEB_PORTS
+
+
+def _scheme_found(exposure, port):
+    """The scheme the exposure check found `port` speaking, or None to go by its number.
+
+    Only when that check stayed on this port. One that followed a redirect to
+    HTTPS on another port learned what that port speaks, not this one.
+    """
+    try:
+        parts = urllib.parse.urlsplit(exposure.get("url") or "")
+        if parts.scheme in ("http", "https") and parts.port == int(port):
+            return parts.scheme
+    except ValueError:
+        pass
+    return None
 
 
 class VulnEngine:
@@ -20,7 +36,12 @@ class VulnEngine:
     def run_checks(self, target_ip, open_ports):
         """Run modular vulnerability checks against open ports on a target."""
         findings = []
-        
+        # Web ports whose exposure check did not test every path, with why.
+        incomplete = []
+        # Two ports can lead to one service (80 redirecting to 443): its files
+        # are reported once.
+        web_seen = set()
+
         self.emit("vuln_scan_started", {"target": target_ip, "message": "Initializing vulnerability checks..."})
 
         for port in open_ports:
@@ -47,9 +68,19 @@ class VulnEngine:
             
             # Web Secrets Scanner + Header Leak
             if port in WEB_PORTS:
-                web_res = self.check_web_secrets(target_ip, port)
-                if web_res: findings.extend(web_res)
-                header_res = self.check_server_headers(target_ip, port)
+                exposure = self.check_web_exposure(target_ip, port)
+                for f in exposure["findings"]:
+                    key = (f.get("port"), f.get("code"), f.get("detail"))
+                    if key not in web_seen:
+                        web_seen.add(key)
+                        findings.append(f)
+                if not exposure.get("complete"):
+                    incomplete.append({
+                        "port": port,
+                        "caveat": exposure.get("caveat") or "Not every path was tested.",
+                    })
+                header_res = self.check_server_headers(target_ip, port,
+                                                       scheme=_scheme_found(exposure, port))
                 if header_res: findings.extend(header_res)
                 
         # What was examined, not only what was found.
@@ -59,14 +90,17 @@ class VulnEngine:
         # different statements: "we checked and it is fine" and "nothing
         # answered". Naming the ports at least bounds the claim — a reader can
         # see that a host with one open port was not given a clean bill of
-        # health for the other forty.
-        examined = sorted({p for p in open_ports if p in _CHECKED_PORTS})
+        # health for the other forty. A web port whose exposure check could not
+        # test every path is listed apart, with the reason: it was not examined.
+        unfinished = {i["port"] for i in incomplete}
+        examined = sorted({p for p in open_ports if p in _CHECKED_PORTS} - unfinished)
         skipped = sorted({p for p in open_ports if p not in _CHECKED_PORTS})
         self.emit("vuln_scan_completed", {
             "target": target_ip,
             "findings": findings,
             "ports_examined": examined,
             "ports_without_a_check": skipped,
+            "ports_incomplete": incomplete,
             "caveat": (
                 "Only the ports listed in ports_examined have a check behind them, and a "
                 "check that could not reach its service is indistinguishable here from one "
@@ -362,13 +396,20 @@ class VulnEngine:
             self.logger.debug("SMB signing check failed for %s: %s", ip, e)
         return None
 
-    def check_server_headers(self, ip, port):
-        """Check HTTP response headers for information leakage."""
+    def check_server_headers(self, ip, port, scheme=None):
+        """Check HTTP response headers for information leakage.
+
+        `scheme` is what the exposure check found the port speaking. Chosen by
+        the port number alone, a TLS service on a port outside the usual three
+        (Cockpit's 9090, a NAS's 5001) was asked over plain HTTP, answered with
+        an error or not at all, and these checks were skipped without a word.
+        """
         findings = []
-        # The same HTTPS set the exposure check uses. 9443 was asked over
-        # plain HTTP, which a TLS port answers with an error or not at all.
+        # Without a scheme, the same HTTPS set the exposure check starts from.
+        # 9443 was asked over plain HTTP, which a TLS port answers with an
+        # error or not at all.
         from scanner.web_exposure import HTTPS_PORTS
-        protocol = "https" if port in HTTPS_PORTS else "http"
+        protocol = scheme or ("https" if port in HTTPS_PORTS else "http")
         
         try:
             # Not through the system proxy, whose own Server header would be
@@ -433,10 +474,15 @@ class VulnEngine:
         
         return findings
 
-    def check_web_secrets(self, ip, port):
-        """Exposed files on one web service. See scanner/web_exposure.py."""
+    def check_web_exposure(self, ip, port):
+        """The whole web exposure result for one service, its completeness
+        included. See scanner/web_exposure.py."""
         from scanner import web_exposure
-        return web_exposure.check(ip, port)["findings"]
+        return web_exposure.check(ip, port)
+
+    def check_web_secrets(self, ip, port):
+        """Exposed files on one web service, the findings only."""
+        return self.check_web_exposure(ip, port)["findings"]
 
     def start_scan(self, target_ip, open_ports):
         """Starts the scan in a background thread."""

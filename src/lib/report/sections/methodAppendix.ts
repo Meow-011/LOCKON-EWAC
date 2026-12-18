@@ -114,7 +114,7 @@ export function assessmentScopeLines(reports: IntelReport[]): string[] {
   }
 
   const app = webRuns || dirHits
-    ? `Application-layer testing went no further than ${webRuns ? `the web exposure check (requests for a fixed list of files a web server should never serve, on ${plural(webRuns, 'port')})` : 'directory enumeration'}: no application logic, session handling or input validation was tested.`
+    ? `Application-layer testing went no further than ${webRuns ? `the web exposure check (one request each for a fixed list of files and pages a web server should never serve, on ${plural(webRuns, 'port')})` : 'directory enumeration'}: no application logic, session handling or input validation was tested.`
     : null;
   if (!app) outOfScope.unshift('application-layer testing');
   lines.push(

@@ -4,6 +4,25 @@ import { assessServiceObservations, type Severity } from '../../../lib/riskEngin
 import type { VulnByTarget } from '../../../stores/auditResultsStore';
 
 /*
+  Web ports whose exposure check did not test every path: nothing answered,
+  some paths went unanswered, or every path got the same redirect or error.
+  They are not among the ports examined, whatever else was found.
+*/
+function IncompleteWebPorts({ scan }: { scan: VulnByTarget | undefined }) {
+  const ports = scan?.ports_incomplete ?? [];
+  if (ports.length === 0) return null;
+  return (
+    <div className="mt-3 p-3 rounded-lg border border-amber-400/30 bg-amber-400/5 text-[10px] font-mono text-gray-400 leading-relaxed" data-testid="vuln-incomplete-ports">
+      {ports.map(p => (
+        <div key={p.port}>
+          <span className="text-amber-300">Port {p.port} was not fully checked for exposed files.</span> {p.caveat}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/*
   The severity the rule set gives an observation.
 
   This printed `f.severity`, the label `vuln_engine.py` attaches for its own
@@ -41,6 +60,7 @@ export function VulnScanResults({ target, findings, scan }: { target: string; fi
           </div>
           );
         })}
+        <IncompleteWebPorts scan={scan} />
       </div>
     );
   }
@@ -57,6 +77,7 @@ export function VulnScanResults({ target, findings, scan }: { target: string; fi
   // `scan` is the full payload for this host, kept for exactly this.
   const examined = scan?.ports_examined ?? [];
   const unchecked = scan?.ports_without_a_check ?? [];
+  const partly = scan?.ports_incomplete ?? [];
   return (
     <div className="mt-4 p-4 rounded-lg border border-amber-400/30 bg-amber-400/5">
       <div className="flex items-start gap-3">
@@ -66,12 +87,15 @@ export function VulnScanResults({ target, findings, scan }: { target: string; fi
           <div className="text-[10px] font-mono text-gray-400 mt-1 leading-relaxed">
             {examined.length > 0
               ? <>Checked port{examined.length === 1 ? '' : 's'} <span className="text-gray-200">{examined.join(', ')}</span>. </>
-              : <>No port on this host has a check behind it. </>}
+              : partly.length > 0
+                ? <>No port was checked in full. </>
+                : <>No port on this host has a check behind it. </>}
             {unchecked.length > 0 && (
               <>Port{unchecked.length === 1 ? '' : 's'} <span className="text-amber-200">{unchecked.join(', ')}</span> {unchecked.length === 1 ? 'was' : 'were'} open but not examined. </>
             )}
             {scan?.caveat ?? 'A check that could not reach its service looks the same here as one that found nothing. This is not a clean bill of health.'}
           </div>
+          <IncompleteWebPorts scan={scan} />
         </div>
       </div>
     </div>

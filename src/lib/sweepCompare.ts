@@ -3,7 +3,7 @@
  * ports that opened or closed on a host both sweeps found.
  *
  * Only what both sweeps could have seen is compared. A QUICK sweep probes 9
- * ports and a DEEP one 43, so "port 3306 closed" between a DEEP sweep and a
+ * ports and a DEEP one 44, so "port 3306 closed" between a DEEP sweep and a
  * QUICK one would be a port the second sweep never asked about. The ports are
  * narrowed to those both modes probe, and the result says so.
  */
