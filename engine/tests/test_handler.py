@@ -999,6 +999,39 @@ def test_a_loop_from_a_finished_run_ends_when_the_next_run_starts():
     assert not alive, "the previous run's GPS loop kept running into the new one"
 
 
+def test_a_loop_from_a_finished_run_publishes_nothing_while_the_next_run_starts():
+    """
+    Start set `scanning` first and moved to the new run last, with the GPS port
+    opened in between (seconds, for a Bluetooth receiver). A loop of the run
+    just stopped -- a second adapter's, which Stop does not join -- that got to
+    its publish meanwhile saw `scanning` true and its own run still current,
+    and its batch went into the new survey's freshly emptied rogue-AP cache.
+    """
+    import threading
+    h = make_handler()
+    h._scan_run = 1                     # run 1 was stopped: `scanning` is false
+    published = []
+    h._publish_aps_locked = lambda results, *a: published.append(results)
+
+    def gps_start(**_kwargs):
+        # While the port opens, run 1's loop gets the publish lock.
+        h._publish_aps([{"bssid": "AA:AA:AA:AA:AA:01"}], None, None, simulated=False, run=1)
+        return True, "ok"
+
+    h.gps.start = gps_start
+    h._handle_get_net_context = lambda data: None
+    h._fixes = None
+    saved = threading.Thread.start
+    threading.Thread.start = lambda self: None   # no loops for this test
+    try:
+        h._handle_start_scan({"mission_id": "m2"})
+    finally:
+        threading.Thread.start = saved
+        h.scanning = False
+    assert h._scan_run == 2
+    assert published == [], f"run 1's batch was published into run 2: {published}"
+
+
 def test_the_gps_loop_keeps_up_with_a_receiver_that_sends_more_than_fixes():
     """
     It pauses only when the port is empty, not after every line without a fix.
@@ -1423,7 +1456,7 @@ def test_an_adapter_plugged_in_after_start_is_scanned_with():
     h._validate_gps = lambda *a, **k: (None, None)
     batches = []
 
-    def publish(results, lat, lon, simulated):
+    def publish(results, lat, lon, simulated, run=None):
         batches.append(results)
         h.scanning = False                     # one cycle is enough
     h._publish_aps = publish
