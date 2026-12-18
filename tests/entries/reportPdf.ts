@@ -22,6 +22,7 @@ export { renderPerReportDetail } from '../../src/lib/report/sections/perReportDe
 export { renderReportBody } from '../../src/lib/report/document';
 export { groupFindings } from '../../src/lib/report/findingGroups';
 export { positionCodes, POSITION_CODES } from '../../src/lib/report/positionCodes';
+export { estimateLocation, expectedRssi, M_PER_DEG_LAT } from '../../src/lib/localization';
 export { renderMethodAppendix, assessmentScopeLines, SNMP_COMMUNITIES } from '../../src/lib/report/sections/methodAppendix';
 export { renderPageFooter } from '../../src/lib/report/sections/pageFooter';
 export { renderTableOfContents } from '../../src/lib/report/sections/tableOfContents';

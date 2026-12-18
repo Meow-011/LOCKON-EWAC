@@ -116,6 +116,8 @@ The previous heuristic was "same SSID with two encryption types → both are evi
 
 Measured, not asserted. `tests/localization.test.mjs` runs a simulated drive — transmitter 40 m off a road, 300 m pass, 6 dB shadowing — and assert on the error in metres, so a regression shows up as a number.
 
+Every figure in this section comes from simulation. To measure the error on a real drive, against access points whose positions you know, use `scripts/field-accuracy.mjs` ([how](AP_LOCATION_METHODS.md#4g-measuring-accuracy-on-a-real-drive)). No field figures have been recorded with it yet.
+
 **What the estimators scored before this was tested:**
 
 | method | error | what was actually wrong |
