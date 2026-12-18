@@ -583,7 +583,11 @@ class SurveyMixin:
                         f"adjusted to {reference}'s signal scale."),
         })
         calibrated = {}
-        said_uncalibrated = set()
+        # Plugged back in, this adapter paired nothing while it was out: each
+        # band not yet calibrated waits again rather than going in on its own
+        # scale because its first wait ran out meanwhile.
+        calibrator.restart_wait()
+        paused = False
         try:
             while self._run_live(run):
                 interval = getattr(self, "scan_interval", 3.0)
@@ -599,8 +603,14 @@ class SurveyMixin:
                     # The first adapter's own message says nothing is recorded
                     # until it is back; readings on its scale with it gone
                     # would contradict that.
+                    paused = True
                     self._run_wait(stop, interval)
                     continue
+                if paused:
+                    # The first adapter is back. Nothing was paired while it
+                    # was gone, so the wait starts again, as on a replug.
+                    paused = False
+                    calibrator.restart_wait()
                 if notifier is not None:
                     notifier.arm()
                 rc = scanner.trigger_scan()
@@ -624,8 +634,9 @@ class SurveyMixin:
                         logger.info("Survey: %s on %s is %+.1f dB from %s (%d paired readings)",
                                     name, band, -offset, reference, samples)
                 calibrated = now
-                for band in sorted(calibrator.uncalibrated_bands() - said_uncalibrated):
-                    said_uncalibrated.add(band)
+                # Once per band per survey: the calibrator remembers what was
+                # said, so a replug does not say it again.
+                for band in calibrator.newly_uncalibrated():
                     self._say_uncalibrated(name, reference, band)
                 self._run_wait(stop, max(0.0, interval - (time.monotonic() - asked_at)))
         except Exception:
@@ -639,7 +650,7 @@ class SurveyMixin:
                     logger.debug("scan notifier did not close", exc_info=True)
 
     def _say_uncalibrated(self, name, reference, band):
-        """Once per band: the second adapter's readings there join on its own scale.
+        """Once per band per survey: the second adapter's readings there join on its own scale.
 
         The calibrator recorded it and nothing read it, so readings that could
         be several dB off the first adapter's went into the survey unsaid.

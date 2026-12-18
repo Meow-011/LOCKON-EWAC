@@ -141,6 +141,25 @@ def test_each_band_waits_from_its_own_first_reading():
     assert cal.uncalibrated_bands() == {"5G", "6G"}, "a copy, not the calibrator's own set"
 
 
+def test_the_wait_starts_again_only_for_bands_not_yet_calibrated():
+    """`restart_wait`, when an adapter is plugged in again or carries on after the
+    first one was missing: the time it could not pair is no part of the wait.
+    A band published uncalibrated is said once all the same."""
+    clock = Clock()
+    cal = RssiCalibrator(clock=clock)
+    _calibrate(cal, adapter_cal.MIN_PAIRS, 17, band="5G")
+    assert cal.adjust("BD:00:00:00:00:01", "6G", -60, 1.0) is None
+    clock.t = adapter_cal.CALIBRATION_WAIT_S + 1
+    assert cal.adjust("BD:00:00:00:00:02", "6G", -60, 2.0) == -60
+    assert cal.newly_uncalibrated() == ["6G"] and cal.newly_uncalibrated() == []
+    cal.restart_wait()
+    assert cal.adjust("BD:00:00:00:00:03", "6G", -60, 3.0) is None, "6 GHz waits again"
+    assert cal.adjust("BD:00:00:00:00:04", "5G", -60, 3.0) == -77, "5 GHz keeps its offset"
+    clock.t += adapter_cal.CALIBRATION_WAIT_S
+    assert cal.adjust("BD:00:00:00:00:05", "6G", -60, 4.0) == -60
+    assert cal.newly_uncalibrated() == [], "said once"
+
+
 def test_readings_without_a_receive_time_or_band_pair_with_nothing():
     cal = RssiCalibrator(clock=Clock())
     cal.note_reference([{"bssid": "AD:00:00:00:00:01", "rssi": -70, "heard_at": None, "band": "5G"},
@@ -248,16 +267,50 @@ class _NoNotices:
         return False
 
 
-def _with_fake_adapter(fn):
-    """Run `fn` with the extra adapter's scanner and scan notices replaced."""
+def _with_fake_adapter(fn, scanner=None):
+    """Run `fn` with the extra adapter's scanner (`_FakeScanner` unless given)
+    and scan notices replaced."""
     from scanner import wifi, wlan_api
     saved = wifi.WiFiScanner, wlan_api.ScanNotifier
-    wifi.WiFiScanner, wlan_api.ScanNotifier = _FakeScanner, _NoNotices
+    wifi.WiFiScanner, wlan_api.ScanNotifier = scanner or _FakeScanner, _NoNotices
     _FakeScanner.made = []
     try:
         return fn()
     finally:
         wifi.WiFiScanner, wlan_api.ScanNotifier = saved
+
+
+def _hearing(clock, pulled_out_after=None):
+    """A scanner that hears one 6 GHz access point on every scan, through the
+    calibrator as the WLAN API path does; pulled out after `pulled_out_after`
+    scans when given."""
+    class Hearing(_FakeScanner):
+        def get_results(self):
+            if pulled_out_after is not None and self.scans > pulled_out_after:
+                self.adapter_missing = True
+                return []
+            rssi = self.adjust_reading("BC:00:00:00:00:06", "6G", -60, clock.t)
+            return [] if rssi is None else [{"bssid": "BC:00:00:00:00:06", "rssi": rssi}]
+    return Hearing
+
+
+def _session(h, cal, scanner, clock, waits, on_wait=None):
+    """One start of an extra adapter's scans: every wait moves `clock` on 5 s
+    (a scan cycle has two), and the survey ends after `waits` of them unless
+    the adapter is pulled out first. `on_wait(n)` runs at the nth wait."""
+    count = [0]
+
+    def wait(stop, seconds):
+        count[0] += 1
+        clock.t += 5.0
+        if on_wait:
+            on_wait(count[0])
+        if count[0] >= waits:
+            h.scanning = False
+
+    h._run_wait = wait
+    h.scanning = True
+    _with_fake_adapter(lambda: h._extra_adapter_loop("USB adapter", 1, threading.Event(), cal), scanner)
 
 
 def test_no_adapter_is_scanned_as_extra_while_there_is_no_first_one():
@@ -311,25 +364,67 @@ def test_an_extra_adapter_that_becomes_the_first_one_stops_its_own_scan():
     assert scanner.scans == 1 and scanner.stopped, (scanner.scans, scanner.stopped)
 
 
-def test_a_band_published_uncalibrated_is_said_once():
+def test_a_band_published_uncalibrated_is_said_once_a_survey():
+    """Once per band per survey. Remembered by each start of the adapter's
+    scans, it was said again every time the adapter was plugged back in."""
     h = _survey([BUILT_IN])
     if h is None:
         return
     h.wifi.iface = types.SimpleNamespace(name=lambda: "Built-in")
-    cycles = []
-
-    def wait(stop, seconds):
-        cycles.append(seconds)
-        if len(cycles) >= 6:
-            h.scanning = False
-
-    h._run_wait = wait
-    cal = types.SimpleNamespace(adjust=lambda *a: None, describe=lambda: {},
-                                uncalibrated_bands=lambda: {"6G"} if len(cycles) >= 2 else set())
-    _with_fake_adapter(lambda: h._extra_adapter_loop("USB adapter", 1, threading.Event(), cal))
+    clock = Clock()
+    cal = RssiCalibrator(clock=clock)
+    published = []
+    h._publish_aps_locked = lambda results, *a: published.append(clock.t)
+    _session(h, cal, _hearing(clock, pulled_out_after=6), clock, waits=30)
+    assert published, "the band went uncalibrated before the adapter was pulled out"
+    _session(h, cal, _hearing(clock), clock, waits=16)
     said = [d for e, d in h.emitted if e == "extra_adapter" and d.get("state") == "uncalibrated"]
     assert len(said) == 1 and said[0]["band"] == "6G", said
     assert "6 GHz" in said[0]["message"] and "Built-in" in said[0]["message"], said
+
+
+def test_an_adapter_plugged_in_again_waits_again():
+    """The wait is time both adapters scan side by side. Pulled out ten seconds
+    into it and plugged back in ten minutes later, the second adapter published
+    on its own scale at once: its wait had run out while it was out."""
+    h = _survey([BUILT_IN])
+    if h is None:
+        return
+    clock = Clock()
+    cal = RssiCalibrator(clock=clock)
+    published = []
+    h._publish_aps_locked = lambda results, *a: published.append(clock.t)
+    _session(h, cal, _hearing(clock, pulled_out_after=2), clock, waits=10)
+    assert not published and any(d.get("state") == "lost" for _, d in h.emitted), h.emitted
+    clock.t += 600.0
+    back = clock.t
+    _session(h, cal, _hearing(clock), clock, waits=14)
+    assert published, "never published"
+    assert published[0] >= back + adapter_cal.CALIBRATION_WAIT_S, (back, published)
+
+
+def test_after_the_first_adapter_was_missing_the_wait_starts_again():
+    """Paused while the first adapter was gone, the second came back to a wait
+    that had run out meanwhile and published on its own scale at once."""
+    h = _survey([BUILT_IN])
+    if h is None:
+        return
+    clock = Clock()
+    cal = RssiCalibrator(clock=clock)
+    published, back = [], []
+    h._publish_aps_locked = lambda results, *a: published.append(clock.t)
+
+    def first_adapter(n):
+        if n == 2:
+            h.wifi.adapter_missing = True        # pulled out after one cycle ...
+        elif n == 3:
+            clock.t += 600.0                     # ... for ten minutes
+            h.wifi.adapter_missing = False
+            back.append(clock.t)
+
+    _session(h, cal, _hearing(clock), clock, waits=16, on_wait=first_adapter)
+    assert published and back, (published, back)
+    assert published[0] >= back[0] + adapter_cal.CALIBRATION_WAIT_S, (back, published)
 
 
 def test_a_batch_from_an_ended_run_is_not_published():
