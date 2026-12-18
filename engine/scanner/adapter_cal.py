@@ -62,10 +62,11 @@ class RssiCalibrator:
 
     def __init__(self, clock=time.monotonic):
         self._clock = clock
-        #: When the second adapter's first reading on each band came, which is
-        #: where that band's wait starts. The calibrator is made when the survey
-        #: starts, and a wait counted from then let an adapter plugged in a
-        #: minute or more later publish on its own scale at once.
+        #: When the second adapter's first reading on each band came (since the
+        #: last `restart_wait`), which is where that band's wait starts. The
+        #: calibrator is made when the survey starts, and a wait counted from
+        #: then let an adapter plugged in a minute or more later publish on its
+        #: own scale at once.
         self._waiting_since = {}
         self._lock = threading.Lock()
         #: The latest unpaired reading per BSSID from each side: (heard_at, rssi, band).

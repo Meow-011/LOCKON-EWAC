@@ -634,8 +634,8 @@ class SurveyMixin:
                         logger.info("Survey: %s on %s is %+.1f dB from %s (%d paired readings)",
                                     name, band, -offset, reference, samples)
                 calibrated = now
-                # Once per band per survey: the calibrator remembers what was
-                # said, so a replug does not say it again.
+                # Once per band per run: the run's calibrator remembers what
+                # was said, so a replug does not say it again.
                 for band in calibrator.newly_uncalibrated():
                     self._say_uncalibrated(name, reference, band)
                 self._run_wait(stop, max(0.0, interval - (time.monotonic() - asked_at)))
@@ -650,7 +650,7 @@ class SurveyMixin:
                     logger.debug("scan notifier did not close", exc_info=True)
 
     def _say_uncalibrated(self, name, reference, band):
-        """Once per band per survey: the second adapter's readings there join on its own scale.
+        """Once per band per run: the second adapter's readings there join on its own scale.
 
         The calibrator recorded it and nothing read it, so readings that could
         be several dB off the first adapter's went into the survey unsaid.

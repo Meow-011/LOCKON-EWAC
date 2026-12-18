@@ -3666,7 +3666,11 @@ test that fails without it.
   measured, but the 30 s was counted from when the calibrator was made, at
   START. An adapter plugged in a minute or more later skipped the wait, and
   every band went in uncalibrated until 8 pairs had built up. The wait now
-  starts at the adapter's first reading on each band.
+  starts at the adapter's first reading on each band. It also starts again,
+  for every band not yet calibrated, when the adapter is plugged back in or
+  carries on after the first adapter was missing: counted from the first
+  reading only, an adapter pulled out ten seconds into its wait came back to a
+  wait already over, though it had paired nothing in between.
 - **A survey started with no adapter could scan the one plugged in twice.**
   With no first adapter there was no GUID to tell an extra one from, so the
   watch for extra adapters (every 10 s) could start one on the adapter the
@@ -3676,13 +3680,30 @@ test that fails without it.
   its own scan.
 - **A band published uncalibrated was said nowhere.** The calibrator recorded
   it and nothing read it. It is now a warning in the engine log and a toast
-  (`extra_adapter`, state `uncalibrated`), once per band.
+  (`extra_adapter`, state `uncalibrated`), once per band a run (Start or
+  Resume to Pause). What has been said is kept by the run's calibrator, not
+  by the adapter's loop, which said it again on every replug.
+- **A reading on no known band could end the second adapter's scans.** A
+  frequency outside 2.4, 5 and 6 GHz has no band. Its reading waited like any
+  other, then went in on the adapter's own scale with a band of None, and the
+  bands to report could not be sorted with None beside "5G": the adapter's loop
+  ended, and the watch started it again every 10 s with a new "Also scanning"
+  toast. No offset can ever be measured for such a reading, so it is now held
+  back for good.
 - **A second adapter's batch could arrive after `scan_stopped`.** Stop joined
   only the first Wi-Fi loop and the GPS loop. An extra adapter's loop that had
   seen its run live could wait on the publish lock and publish afterwards, or,
   after a quick Stop and Start, into the new run's rogue-AP cache.
   `_publish_aps` now checks the run under the lock, and Stop waits for a batch
-  being published before it says the survey stopped.
+  being published before it says the survey stopped. Start left such a loop a
+  window: it set `scanning` first and gave the new run its number only after
+  the GPS port had opened (seconds, for a Bluetooth receiver), so meanwhile the
+  stopped run looked current again and its batch went into the caches Start
+  had just emptied. The new run is now numbered before `scanning` is set. The
+  first test of the ordering called `_wait_for_publishing()` itself, and the
+  suite passed with both calls to it and the extra loop's `run=run` removed;
+  the tests now go through `_handle_stop_scan`, a Wi-Fi loop that dies, and an
+  extra adapter's loop, with another thread holding the publish lock.
 - **Evil twin v7 could mark the network a look-alike imitates.** Grouping by
   skeleton compared every name of one reading with every other for all the
   indicators, so the original was the odd one out whenever the copy was the
@@ -3701,8 +3722,13 @@ test that fails without it.
   4.1, 4.2 and 5.2 added. Whether this WebView2's encoder refused the lower
   tags was never seen; a stream over its level is what an encoder may refuse.
 
-Left as they are: with three or more adapters, the extra ones share one
-calibrator, so their offsets mix; two extra adapters are rare.
+Left as they are: the extra adapters share one calibrator a run. With three
+or more adapters their offsets mix, and one starting makes the others'
+uncalibrated bands wait again. An adapter swapped mid-run for a different
+model starts from the offset measured for the first, until its own pairs make
+up most of the latest 150 (Pause and Resume measures afresh). One calibrator
+per adapter would answer both; two extra adapters, or a swap mid-drive, are
+rare enough not to.
 
 ### Known gaps, stated plainly
 
