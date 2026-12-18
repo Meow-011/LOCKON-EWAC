@@ -34,29 +34,41 @@ const STOP_WAIT_MS = 3000;
 export interface VideoType { mimeType: string; ext: 'mp4' | 'webm' }
 
 /**
- * H.264 Baseline levels and the frame size, in 16x16 macroblocks, each allows.
- * A level is a ceiling on the frame: Baseline 3.1, the usual `avc1.42E01F`,
- * stops at 1280x720, and the map's canvas in fullscreen on a 1080p screen, or
- * at 125 % scaling, is larger. An encoder given a frame over its level may
- * refuse it mid-recording, so the level is chosen for the frame.
+ * H.264 Baseline levels (H.264 Table A-1): the frame size each allows in 16x16
+ * macroblocks, the macroblocks a second, and the bitrate in kbit/s. Baseline
+ * 3.1, the usual `avc1.42E01F`, stops at 1280x720, and the map's canvas in
+ * fullscreen on a 1080p screen, or at 125 % scaling, is larger. An encoder
+ * given a stream over its level may refuse it mid-recording, so the level is
+ * chosen for the stream. By the frame alone it was not enough: at 30 fps a
+ * 3000x1750 frame is within 5.0's frame size and over its macroblock rate, and
+ * Sharpest's 20 Mbps is over 3.1's bitrate.
  */
-const H264_LEVELS: ReadonlyArray<readonly [hex: string, maxMacroblocks: number]> = [
-  ['1F', 3_600], // 3.1
-  ['20', 5_120], // 3.2
-  ['28', 8_192], // 4.0
-  ['32', 22_080], // 5.0
-  ['33', 36_864], // 5.1
+interface H264Level { hex: string; maxFrame: number; maxRate: number; maxKbps: number }
+const H264_LEVELS: ReadonlyArray<H264Level> = [
+  { hex: '1F', maxFrame: 3_600, maxRate: 108_000, maxKbps: 14_000 }, // 3.1
+  { hex: '20', maxFrame: 5_120, maxRate: 216_000, maxKbps: 20_000 }, // 3.2
+  { hex: '28', maxFrame: 8_192, maxRate: 245_760, maxKbps: 20_000 }, // 4.0
+  { hex: '29', maxFrame: 8_192, maxRate: 245_760, maxKbps: 50_000 }, // 4.1
+  { hex: '2A', maxFrame: 8_704, maxRate: 522_240, maxKbps: 50_000 }, // 4.2
+  { hex: '32', maxFrame: 22_080, maxRate: 589_824, maxKbps: 135_000 }, // 5.0
+  { hex: '33', maxFrame: 36_864, maxRate: 983_040, maxKbps: 240_000 }, // 5.1
+  { hex: '34', maxFrame: 36_864, maxRate: 2_073_600, maxKbps: 240_000 }, // 5.2
 ];
 
-/** The H.264 codec string for a frame of this size: the lowest level that holds it. */
-export function h264Codec(width: number, height: number): string {
+/**
+ * The H.264 codec string for a frame of this size recorded at `fps` and
+ * `bitsPerSecond`: the lowest level that holds all three.
+ */
+export function h264Codec(width: number, height: number, bitsPerSecond = 0, fps = VIDEO_FPS): string {
   const blocks = Math.ceil(width / 16) * Math.ceil(height / 16);
-  const level = H264_LEVELS.find(([, max]) => blocks <= max) ?? H264_LEVELS[H264_LEVELS.length - 1];
-  return `avc1.42E0${level[0]}`;
+  const level = H264_LEVELS.find(l => blocks <= l.maxFrame && blocks * fps <= l.maxRate
+      && bitsPerSecond <= l.maxKbps * 1000)
+    ?? H264_LEVELS[H264_LEVELS.length - 1];
+  return `avc1.42E0${level.hex}`;
 }
 
-/** Level 5.1's ceiling, the highest level named above: 4096x2304 or its area in another shape. */
-const MAX_MACROBLOCKS = H264_LEVELS[H264_LEVELS.length - 1][1];
+/** The largest frame any level above allows (5.1 and 5.2): 4096x2304 or its area in another shape. */
+const MAX_MACROBLOCKS = Math.max(...H264_LEVELS.map(l => l.maxFrame));
 const MAX_FRAME_PIXELS = MAX_MACROBLOCKS * 256;
 /**
  * MapLibre's default `maxCanvasSize`, which the report's map keeps. Asked for
@@ -87,7 +99,7 @@ export const VIDEO_QUALITIES: Readonly<Record<VideoQuality, VideoPreset>> = {
   high: { label: 'High', hint: 'as on screen', bitsPerSecond: 8_000_000, maxPixels: MAX_FRAME_PIXELS, renderScale: 1 },
   sharpest: {
     label: 'Sharpest',
-    // Twice the screen's pixel ratio, up to level 5.1: about 4K on a 1080p map.
+    // Twice the screen's pixel ratio, up to level 5.1's frame: about 4K on a 1080p map.
     hint: 'up to 4K',
     bitsPerSecond: 20_000_000,
     maxPixels: MAX_FRAME_PIXELS,
@@ -112,7 +124,7 @@ export function megabytesPerMinute(q: VideoQuality): number {
 
 /**
  * The frame for a canvas of this size: scaled down, never up, to at most
- * `maxPixels`, with even sides, and within level 5.1. A frame over the level
+ * `maxPixels`, with even sides, and within level 5.1's frame. A frame over the level
  * may be refused by the encoder mid-recording.
  */
 export function videoFrameSize(width: number, height: number, maxPixels: number): { width: number; height: number } {
@@ -131,7 +143,7 @@ export function videoFrameSize(width: number, height: number, maxPixels: number)
  * The pixel ratio to draw the map at while recording, for a map of this size
  * in CSS pixels on a screen of `screenRatio`. Never below the screen's, so a
  * recording cannot make the map blurrier than it is. The sharpest stops where
- * the canvas would be over MapLibre's limit or the frame over level 5.1, with a
+ * the canvas would be over MapLibre's limit or the frame over level 5.1's, with a
  * little room for the sides rounding up to whole macroblocks, so the frame is
  * the canvas as drawn and not a rescaled copy of it.
  */
@@ -182,9 +194,9 @@ function drawMapFor(q: VideoQuality, map: MapLibreMap): () => void {
   };
 }
 
-function candidates(size?: { width: number; height: number }): VideoType[] {
+function candidates(size?: { width: number; height: number }, bitsPerSecond?: number): VideoType[] {
   return [
-    { mimeType: `video/mp4;codecs=${size ? h264Codec(size.width, size.height) : 'avc1.42E01F'}`, ext: 'mp4' },
+    { mimeType: `video/mp4;codecs=${size ? h264Codec(size.width, size.height, bitsPerSecond) : 'avc1.42E01F'}`, ext: 'mp4' },
     { mimeType: 'video/mp4', ext: 'mp4' },
     { mimeType: 'video/webm;codecs=vp9', ext: 'webm' },
     { mimeType: 'video/webm;codecs=vp8', ext: 'webm' },
@@ -199,15 +211,16 @@ const failedExts = new Set<VideoType['ext']>();
 export function resetVideoFailures(): void { failedExts.clear(); }
 
 /**
- * The first container this WebView can record, for a frame of `size` when
- * given, or null when it can record none. One that already failed here comes
- * after every other that is supported.
+ * The first container this WebView can record, for a frame of `size` at
+ * `bitsPerSecond` when given, or null when it can record none. One that
+ * already failed here comes after every other that is supported.
  */
 export function pickVideoType(
   isSupported: (type: string) => boolean = t => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(t),
   size?: { width: number; height: number },
+  bitsPerSecond?: number,
 ): VideoType | null {
-  const supported = candidates(size).filter(c => isSupported(c.mimeType));
+  const supported = candidates(size, bitsPerSecond).filter(c => isSupported(c.mimeType));
   return supported.find(c => !failedExts.has(c.ext)) ?? supported[0] ?? null;
 }
 
@@ -474,7 +487,7 @@ async function record(opts: RecordOptions): Promise<Recorded> {
   const cssW = source.clientWidth || width;
   const cssH = source.clientHeight || height;
 
-  const type = pickVideoType(undefined, { width, height });
+  const type = pickVideoType(undefined, { width, height }, preset.bitsPerSecond);
   if (!type) throw new Error('This computer cannot record video here (no MediaRecorder format available).');
 
   const out = document.createElement('canvas');

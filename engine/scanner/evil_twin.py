@@ -63,9 +63,19 @@ Unicode confusables table), and a name written with them, beside another name
 of the same skeleton written in a script it does not use, carries
 `lookalike_ssid` too. A Russian or Greek name with no Latin look-alike heard
 beside it is not marked.
+
+Version 8: version 7 compared every name of one skeleton with every other for
+all the indicators, so the network a copy imitates could be the one marked. An
+open Latin "HOME" beside a WPA2 copy spelled with a Cyrillic O came out LIKELY
+as an open clone of it; an open "Starbucks" on Cisco beside an open look-alike
+on Espressif went from CLEAR to SUSPECTED by its vendor. Now only a name
+written in look-alike letters is compared across the names it reads as; any
+other name is compared only with the APs that display as it does, as in
+version 6.
 """
 import re
 import unicodedata
+from types import SimpleNamespace
 
 # Encryption families that legitimately coexist on one SSID. A difference inside
 # a family is a normal deployment, not an indicator.
@@ -467,6 +477,41 @@ def _encryption_split_is_expected(encryptions):
     return False
 
 
+def _peer_view(members):
+    """What the group-level indicators read from the APs an AP is compared with."""
+    encryptions = [_norm_enc(ap.get("encryption")) for ap in members]
+    known_vendors = {_vendor_key(ap.get("vendor")) for ap in members} - {None}
+    names = {}
+    for ap in members:
+        key = _vendor_key(ap.get("vendor"))
+        if key:
+            names.setdefault(key, ap.get("vendor"))
+    # Fingerprints compared within one vendor: different makers' beacons
+    # differ anyway, and that is what vendor_mismatch is for.
+    by_vendor_fp = {}
+    for ap in members:
+        key, fp = _vendor_key(ap.get("vendor")), _fingerprint(ap)
+        if key and fp is not None:
+            by_vendor_fp.setdefault(key, []).append((ap.get("bssid"), fp))
+    return SimpleNamespace(
+        members=members,
+        encryptions=encryptions,
+        channels=[ap.get("channel") for ap in members if ap.get("channel") is not None],
+        has_open=any(e == "OPEN" for e in encryptions),
+        has_secured=any(e not in ("OPEN", "OWE", "", "UNKNOWN") for e in encryptions),
+        split_unexpected=not _encryption_split_is_expected(encryptions),
+        known_vendors=known_vendors,
+        vendor_mismatch=len(known_vendors) > 1,
+        names=names,
+        multi_oui=len({o for o in (_oui(ap.get("bssid")) for ap in members) if o}) > 1,
+        max_strength=max(_strength(ap.get("encryption")) for ap in members),
+        baseline=_baseline_vendors(members),
+        has_8021x=any(_key_management(ap) == "8021X" for ap in members),
+        uptimes={ap.get("bssid"): _uptime(ap) for ap in members},
+        by_vendor_fp=by_vendor_fp,
+    )
+
+
 def analyze(access_points, now=None):
     """Score every AP in a scan for rogue/evil-twin indicators.
 
@@ -529,32 +574,6 @@ def analyze(access_points, now=None):
             # some APs randomise legitimately.
             continue
 
-        encryptions = [_norm_enc(ap.get("encryption")) for ap in group]
-        ouis = {_oui(ap.get("bssid")) for ap in group}
-        channels = [ap.get("channel") for ap in group if ap.get("channel") is not None]
-
-        has_open = any(e == "OPEN" for e in encryptions)
-        has_secured = any(e not in ("OPEN", "OWE", "", "UNKNOWN") for e in encryptions)
-        split_unexpected = not _encryption_split_is_expected(encryptions)
-        known_vendors = {_vendor_key(ap.get("vendor")) for ap in group} - {None}
-        vendor_mismatch = len(known_vendors) > 1
-        names = {}
-        for ap in group:
-            key = _vendor_key(ap.get("vendor"))
-            if key:
-                names.setdefault(key, ap.get("vendor"))
-        multi_oui = len([o for o in ouis if o]) > 1
-        max_strength = max(_strength(ap.get("encryption")) for ap in group)
-        baseline = _baseline_vendors(group)
-        has_8021x = any(_key_management(ap) == "8021X" for ap in group)
-        uptimes = {ap.get("bssid"): _uptime(ap) for ap in group}
-        # Fingerprints compared within one vendor: different makers' beacons
-        # differ anyway, and that is what vendor_mismatch is for.
-        by_vendor_fp = {}
-        for ap in group:
-            key, fp = _vendor_key(ap.get("vendor")), _fingerprint(ap)
-            if key and fp is not None:
-                by_vendor_fp.setdefault(key, []).append((ap.get("bssid"), fp))
         # The members by the name they display as. Two strings that display
         # alike are judged within that name (`_baseline_names`); two displayed
         # names of one skeleton, by which one is written in look-alike letters
@@ -567,6 +586,17 @@ def analyze(access_points, now=None):
             raw = {(p.get("ssid") or "").strip() for p in members}
             baseline_names[shown] = _baseline_names(members) if len(raw) > 1 else raw
 
+        # Who an AP is compared with. A name written in look-alike letters is
+        # compared with every name it reads as, so an open copy of a secured
+        # network is an open clone however it spells the name. Any other name
+        # is compared only with the APs that display as it does, as before the
+        # look-alike letters were read: the network a copy imitates is the
+        # odd one out beside its copy when the copy is the secured one or the
+        # one on more common hardware, and marking it then would mark the
+        # network copied instead of the copy.
+        whole = _peer_view(group)
+        own = {shown: _peer_view(members) for shown, members in by_shown.items()}
+
         for ap in group:
             bssid = ap.get("bssid", "")
             if not bssid:
@@ -574,7 +604,14 @@ def analyze(access_points, now=None):
             entry = results[bssid]
             # Each AP's details quote the name it broadcasts itself.
             ssid = (ap.get("ssid") or "").strip()
-            entry["peers"] = [p.get("bssid") for p in group if p.get("bssid") != bssid]
+            shown = _ssid_key(ssid)
+            imitated = _imitated_names(shown, by_shown)
+            view = whole if imitated else own[shown]
+            if len(view.members) < 2:
+                continue  # alone under its own name, as a single AP above
+            entry["peers"] = [p.get("bssid") for p in view.members if p.get("bssid") != bssid]
+            encryptions, channels, uptimes = view.encryptions, view.channels, view.uptimes
+            known_vendors, names, baseline = view.known_vendors, view.names, view.baseline
             enc = _norm_enc(ap.get("encryption"))
             vendor = ap.get("vendor") or "Unknown"
             vendor_key = _vendor_key(vendor)
@@ -586,7 +623,7 @@ def analyze(access_points, now=None):
 
             # The classic karma/captive attack: an open clone alongside a secured
             # network of the same name. Only the open one is suspect.
-            if has_open and has_secured and enc == "OPEN":
+            if view.has_open and view.has_secured and enc == "OPEN":
                 entry["indicators"].append({
                     "code": "open_clone_of_secured",
                     "weight": WEIGHTS["open_clone_of_secured"],
@@ -599,7 +636,7 @@ def analyze(access_points, now=None):
             # types their account password, and the handshake that follows is
             # captured and cracked offline. Only the personal side is marked:
             # an Enterprise copy of a PSK network collects nothing.
-            if has_8021x and _key_management(ap) == "PERSONAL":
+            if view.has_8021x and _key_management(ap) == "PERSONAL":
                 entry["indicators"].append({
                     "code": "key_management_mismatch",
                     "weight": WEIGHTS["key_management_mismatch"],
@@ -609,7 +646,7 @@ def analyze(access_points, now=None):
 
             # Same name, different hardware vendor — the shape of a deliberate
             # clone, and the signal the old heuristic could not see at all.
-            if vendor_mismatch and multi_oui and deviates:
+            if view.vendor_mismatch and view.multi_oui and deviates:
                 others = sorted(names[k] for k in known_vendors - {vendor_key})
                 entry["indicators"].append({
                     "code": "vendor_mismatch",
@@ -631,8 +668,6 @@ def analyze(access_points, now=None):
             # A name written with letters of another script that look like
             # another AP's name ("HOME" with a Cyrillic O beside the Latin
             # "HOME") is the same indicator, on the name that carries them.
-            shown = _ssid_key(ssid)
-            imitated = _imitated_names(shown, by_shown)
             details = []
             if imitated:
                 copied = sum(len(by_shown[o]) for o in imitated)
@@ -662,7 +697,7 @@ def analyze(access_points, now=None):
 
             # Only the weaker side of a split is the finding. An AP running the
             # strongest encryption in its group is not the anomaly.
-            if split_unexpected and _strength(enc) < max_strength:
+            if view.split_unexpected and _strength(enc) < view.max_strength:
                 if enc in ("WEP", "WPA") and any(e in ("WPA2", "WPA3") for e in encryptions):
                     entry["indicators"].append({
                         "code": "encryption_downgrade",
@@ -697,7 +732,7 @@ def analyze(access_points, now=None):
             # and both are marked -- the ambiguity reported, not resolved by
             # guessing.
             fp = _fingerprint(ap)
-            peers_fp = [(b, f) for b, f in by_vendor_fp.get(vendor_key, []) if b != bssid]
+            peers_fp = [(b, f) for b, f in view.by_vendor_fp.get(vendor_key, []) if b != bssid]
             if fp is not None and peers_fp:
                 differ = [len(fp ^ f) for _, f in peers_fp if len(fp ^ f) >= FINGERPRINT_MIN_DIFFERENCES]
                 if len(differ) > len(peers_fp) - len(differ):
@@ -721,7 +756,7 @@ def analyze(access_points, now=None):
             # A mesh shares one channel by design, so only beside a real
             # vendor difference does a shared channel say anything.
             if (ap.get("channel") is not None and channels.count(ap.get("channel")) > 1
-                    and multi_oui and vendor_mismatch and deviates):
+                    and view.multi_oui and view.vendor_mismatch and deviates):
                 entry["indicators"].append({
                     "code": "channel_conflict",
                     "weight": WEIGHTS["channel_conflict"],
@@ -731,7 +766,7 @@ def analyze(access_points, now=None):
             # A clone sitting far closer than the rest of the estate -- judged
             # against readings from the same scan cycle when cycles are known.
             cycle = ap.get("_cycle")
-            rssis = [p.get("rssi") for p in group
+            rssis = [p.get("rssi") for p in view.members
                      if isinstance(p.get("rssi"), (int, float))
                      and (cycle is None or p.get("_cycle") == cycle)]
             if len(rssis) >= 2 and isinstance(ap.get("rssi"), (int, float)):
@@ -774,7 +809,7 @@ def describe_methodology() -> dict:
     """
     return {
         "name": "Rogue AP / Evil Twin indicator scoring",
-        "version": 7,
+        "version": 8,
         "weights": WEIGHTS,
         "capped_at_suspected_without": sorted(ENCRYPTION_INDICATORS),
         "peer_window_s": PEER_WINDOW_S,
@@ -816,7 +851,9 @@ def describe_methodology() -> dict:
             "are not folded, so such a copy is not compared. Only the name with the look-alike "
             "letters is marked: a Latin copy of a Cyrillic or Greek network's name is not, and a "
             "genuinely Cyrillic or Greek name heard beside an unrelated Latin name that reads the "
-            "same is.",
+            "same is. Only that name is compared across the names it reads as (encryption, "
+            "vendor, channel, signal); every other AP is compared with those that display as "
+            "its own name does.",
             f"Only APs heard within {PEER_WINDOW_S:.0f} s of each other are compared, and "
             "signal strength only within one scan cycle; a clone heard at a different "
             "point of the route from the AP it copies is not compared with it.",

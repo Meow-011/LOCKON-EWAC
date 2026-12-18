@@ -419,6 +419,34 @@ describe('the video format and caption', () => {
       .toEqual({ mimeType: 'video/mp4;codecs=avc1.42E028', ext: 'mp4' });
   });
 
+  test('the level holds the frame rate and the bitrate too, not only the frame', () => {
+    // Within 5.0's frame size, over its 589,824 macroblocks a second at 30 fps:
+    // a 1200x700 report map at 250 % (Sharpest on a 125 % screen).
+    expect(h264Codec(3000, 1750)).toBe('avc1.42E033');
+    // Within 5.1's frame size, over its 983,040 a second: 5.2.
+    expect(h264Codec(4034, 2269)).toBe('avc1.42E034');
+    // 720p at Sharpest's 20 Mbps is over 3.1's 14 Mbps.
+    expect(h264Codec(1280, 720, 20_000_000)).toBe('avc1.42E020');
+    expect(h264Codec(1280, 720, 4_000_000)).toBe('avc1.42E01F');
+    expect(pickVideoType(t => t.startsWith('video/mp4'), { width: 1280, height: 720 }, 20_000_000))
+      .toEqual({ mimeType: 'video/mp4;codecs=avc1.42E020', ext: 'mp4' });
+    // Every Sharpest frame the pixel ratio allows gets a level that holds it at 30 fps.
+    const levels: Record<string, [frame: number, rate: number, kbps: number]> = {
+      '1F': [3_600, 108_000, 14_000], '20': [5_120, 216_000, 20_000], '28': [8_192, 245_760, 20_000],
+      '29': [8_192, 245_760, 50_000], '2A': [8_704, 522_240, 50_000], '32': [22_080, 589_824, 135_000],
+      '33': [36_864, 983_040, 240_000], '34': [36_864, 2_073_600, 240_000],
+    };
+    for (const [w, h, dpr] of [[2560, 1440, 1.5], [1200, 700, 1.25], [1536, 864, 1.25], [1920, 1080, 1], [640, 360, 1]] as const) {
+      const r = recordingPixelRatio('sharpest', w, h, dpr);
+      const frame = videoFrameSize(Math.round(w * r), Math.round(h * r), 36_864 * 256);
+      const blocks = Math.ceil(frame.width / 16) * Math.ceil(frame.height / 16);
+      const [maxFrame, maxRate, maxKbps] = levels[h264Codec(frame.width, frame.height, 20_000_000).slice(-2)];
+      expect(blocks).toBeLessThanOrEqual(maxFrame);
+      expect(blocks * 30).toBeLessThanOrEqual(maxRate);
+      expect(20_000).toBeLessThanOrEqual(maxKbps);
+    }
+  });
+
   test('the caption names the survey, the moment and what had been heard', () => {
     expect(captionLines({ title: 'Drive', clock: '10:00:05', elapsed: '0:05 / 0:40', heard: '1 / 2', speed: 10 }))
       .toEqual(['Drive', '10:00:05  ·  0:05 / 0:40', '1 / 2 APs heard  ·  10×']);
