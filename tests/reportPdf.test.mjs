@@ -1295,3 +1295,96 @@ test('a Wi-Fi-only document makes no LAN claim', async () => {
   assert.ok(text.includes('BSS Load element'), 'the wireless limitations are still stated');
   assert.deepEqual(tileValues(lines), { aps: '1', nodes: 'N/A' });
 });
+
+// ── The cover on its artwork ─────────────────────────────────────────────────
+
+/**
+ * Render only the cover, on the real artwork.
+ *
+ * Every other test here takes the fallback cover, because Node has no `Image`.
+ * This one stands in a loader that hands over the bundled JPEG, so the page is
+ * laid out the way an export in the app lays it out. Records each rectangle
+ * with its fill and each line with its colour.
+ */
+async function coverOnArtwork(reports) {
+  const jpeg = `data:image/jpeg;base64,${readFileSync('public/report/lockon-ewac-report.jpg').toString('base64')}`;
+  const { Image: noImage, document: noDocument } = globalThis;
+  globalThis.Image = class {
+    set src(_) { setTimeout(() => this.onload?.(), 0); }
+  };
+  globalThis.document = {
+    createElement: () => ({ getContext: () => ({ drawImage() {} }), toDataURL: () => jpeg }),
+  };
+  try {
+    const data = await assembleReportData(reports, NO_BASELINE);
+    const doc = new jsPDF();
+    const rects = [];
+    const rect = doc.rect.bind(doc);
+    doc.rect = (x, y, w, h, style, ...rest) => {
+      rects.push({ x, y, w, h, style, fill: doc.getFillColor() });
+      return rect(x, y, w, h, style, ...rest);
+    };
+    const texts = [];
+    const text = doc.text.bind(doc);
+    doc.text = (t, x, y, opts, ...rest) => {
+      const s = Array.isArray(t) ? t.join(' ') : String(t);
+      const w = doc.getTextWidth(Array.isArray(t) ? t[0] : s);
+      const align = opts && typeof opts === 'object' ? opts.align : undefined;
+      const left = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x;
+      texts.push({ text: s, y, left, right: left + w, size: doc.getFontSize(), color: doc.getTextColor() });
+      return text(t, x, y, opts, ...rest);
+    };
+    await renderCoverPage({ doc, data, reportIdStr: 'R-TEST' });
+    return { rects, texts };
+  } finally {
+    globalThis.Image = noImage;
+    globalThis.document = noDocument;
+  }
+}
+
+test('on the artwork, the provenance banners sit on the photograph and cover none of its text', async () => {
+  /*
+    The banners were drawn under the identification panel. On the artwork that
+    band holds the strapline ("LOCKON: Built by Heart. Driven by Efficiency",
+    263..271 mm) and the classification line (279), and the red bar starts at
+    285: a simulated report's banner covered the strapline and ended on the bar.
+
+    Measured from the artwork: the title panel ends at 123.1 mm, the photograph
+    at 194, the identification panel's rule starts at 207. The biggest stack is
+    a mixed import over mixed simulated data.
+  */
+  const cases = [
+    [wifi([], { simulated: true })],
+    [wifi([], { origin: 'IMPORTED' }), wifi([], { simulated: true }), wifi([])],
+  ];
+  for (const reports of cases) {
+    const { rects, texts } = await coverOnArtwork(reports);
+    // The amber fill (234, 179, 8), which jsPDF hands back rounded through 0..1.
+    const amber = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
+      .every((c, k) => Math.abs(c - [234, 179, 8][k]) <= 2);
+    const banners = rects.filter(r => r.style === 'F' && amber(r.fill));
+    assert.ok(banners.length >= 1, 'no banner drawn');
+    for (const b of banners) {
+      assert.ok(b.y >= 123.1, `a banner starts at ${b.y.toFixed(1)} mm, inside the title panel`);
+      assert.ok(b.y + b.h <= 194, `a banner ends at ${(b.y + b.h).toFixed(1)} mm, past the photograph`);
+    }
+    assert.ok(texts.some(t => t.text.includes('SIMULATED DATA !!')), 'the simulated banner has no title');
+  }
+});
+
+test('on the artwork, the simulated marker is legible on the red bar and clear of the integrity stamp', async () => {
+  const { texts } = await coverOnArtwork([wifi([], { simulated: true })]);
+  const marker = texts.find(t => t.text === 'SIMULATED DATA // NOT FIELD-VERIFIED');
+  assert.ok(marker, 'the marker is not printed');
+  // The bar runs from 285.4 to the foot of the page; the line sits inside it.
+  assert.ok(marker.y - 0.72 * marker.size * 0.3528 >= 285.4 && marker.y <= 297, `marker at ${marker.y} mm is not inside the red bar`);
+  assert.equal(marker.color.toLowerCase(), '#ffffff', 'amber on the red bar cannot be read');
+  assert.ok(marker.right <= 210 - MARGIN + SLACK, 'the marker runs past the margin');
+
+  // integrityStamp.ts writes the stamp at x 35, y 292 on the cover, after this.
+  const doc = new jsPDF();
+  doc.setFont('courier', 'bold');
+  doc.setFontSize(6.5);
+  const stampRight = 35 + doc.getTextWidth('PRE-STAMP SHA-256 0123456789ABCDEF');
+  assert.ok(marker.left > stampRight + 2, `the marker starts at ${marker.left.toFixed(1)} mm, over the stamp that ends at ${stampRight.toFixed(1)}`);
+});
