@@ -60,7 +60,9 @@ jobs:
       - name: Type check
         run: npx tsc --noEmit
 
-      - name: Unit tests (27 suites)
+      # No count in the name: it said 27 suites while npm test ran 31, and
+      # nothing checks a step name. docs/TESTING.md carries the checked counts.
+      - name: Unit tests (every suite npm test runs)
         run: npm test
 
       # Must precede check:severity-css, which reads the built stylesheet: a
@@ -244,5 +246,5 @@ jobs:
       # fails, which is what gates this step. The suite needs no wireless
       # adapter: the one test that reaches into scanner/wifi.py imports a pure
       # string function, and pywifi imports fine on a machine with no radio.
-      - name: Engine suite (43 files)
+      - name: Engine suite (every engine/tests/test_*.py)
         run: python engine/tests/run_all.py

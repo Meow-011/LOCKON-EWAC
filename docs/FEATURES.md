@@ -79,7 +79,7 @@ The output of this tool is a report someone acts on, so the data behind it has t
 
 - **Simulator runs are flagged.** `is_simulated` is recorded on missions, access points, scan logs, sessions and reports. The PDF marks it on the cover, in the executive summary and its table of archives, and in every page footer, and a mixed export names which operations were which. On screen, the top bar reads SIMULATED SURVEY while one runs, and SIMULATION ON while the override is set.
 - **No fabricated measurements.** The dashboard's satellite count and every position, coverage and signal figure are read from real sources. Where a value is unavailable the UI shows a dash instead of a placeholder.
-- **No secrets in a finding.** The web exposure check reports that an `.env` is readable by naming its keys, never its values; an accepted default login is reported by account name and service.
+- **No secrets in a finding.** The web exposure check reports that an `.env` is readable by naming its keys, never its values. No sweep tries a login since v2.0.7; an archive made before then may still show an accepted default login, by account name and service only.
 - **The exported report carries a digest.** A digest cannot appear inside the bytes it measures, so there are two. Every page of the PDF prints the first 16 characters of the SHA-256 of the document as built, before that stamp was added. The SHA-256 of the file as saved is stored on the report row with who exported it and when.
 
 ---
