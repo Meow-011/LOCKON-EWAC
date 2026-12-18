@@ -70,7 +70,14 @@ class SurveyMixin:
         # scan that never ticks again and a Stop button with nothing to stop.
         self.scan_interval = self._bounded_float(data.get("scan_interval"), 3.0, 0.5, 300.0)
 
-
+        # This run's number before `scanning` is set, so no loop of the run
+        # just stopped sees its run as live again. Moved to the new run last,
+        # after the GPS port had opened (seconds, for a Bluetooth receiver), a
+        # second adapter's loop -- Stop does not join those -- that got to its
+        # publish meanwhile found `scanning` true and its own run current, and
+        # its batch went into the caches emptied above.
+        self._scan_run = getattr(self, "_scan_run", 0) + 1
+        self._scan_stop = threading.Event()
         self.scanning = True
         self.simulating = use_simulator
 
@@ -135,9 +142,8 @@ class SurveyMixin:
         # after the next Start, saw `scanning` true again and carried on: two
         # Wi-Fi loops sharing one pywifi object, two GPS loops splitting one
         # serial port's sentences between them. A loop now runs only while its
-        # run is the current one, and sleeps on an event Stop sets.
-        self._scan_run = getattr(self, "_scan_run", 0) + 1
-        self._scan_stop = threading.Event()
+        # run is the current one (numbered above), and sleeps on an event Stop
+        # sets.
         run = (self._scan_run, self._scan_stop)
         self.wifi_thread = threading.Thread(target=self._wifi_loop, args=run, daemon=True)
         self.gps_thread = threading.Thread(target=self._gps_loop, args=run, daemon=True)
