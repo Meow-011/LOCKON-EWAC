@@ -3656,7 +3656,7 @@ gate; and the second Wi-Fi adapter and the replay bar were described nowhere
 outside this log (now in PLAYBOOK, INSTALL, GPS_AND_SURVEY and
 TROUBLESHOOTING). INSTALL's digest table is newest first throughout.
 
-### Review of what v2.0.14 to v2.0.16 added
+### v2.0.17: Review of what v2.0.14 to v2.0.16 added
 
 A cold review of everything merged since v2.0.13 found these. Each fix has a
 test that fails without it.
@@ -3729,7 +3729,7 @@ model starts from the offset measured for the first, until its own pairs make
 up most of the latest 150 (Pause and Resume measures afresh). One calibrator
 per adapter would answer both; two extra adapters, or a swap mid-drive, are
 rare enough not to.
-### A weekly dependency audit, and what the docs still had wrong
+### v2.0.17: A weekly dependency audit, and what the docs still had wrong
 
 Every dependency advisory fixed so far (#89, #96) was found by someone running
 `cargo audit` or `npm audit` by hand during a review. CI runs on a push or a
@@ -3760,7 +3760,7 @@ names no longer carry a count; `docs/TESTING.md` holds the checked ones.
 The LAN audit screenshot in the README showed the simulator's default position
 in the top bar, a real place in Bangkok. That text is now `[redacted]`, like the
 addresses beside it.
-### A check of position accuracy on a real drive
+### v2.0.17: A check of position accuracy on a real drive
 
 Every accuracy figure in the docs comes from the simulator, whose radio model
 is the estimator's own inverse. `scripts/field-accuracy.mjs` measures the
@@ -3808,7 +3808,7 @@ the caveat code N, "Other note", in the PDF and the CSV. The grid's description
 was on the list from the start, so only trilateration chosen in Settings showed
 it. A test now takes the notes from the real estimator, for both solvers, so a
 change to their wording fails there rather than in a report.
-### A database backup in one click
+### v2.0.17: A database backup in one click
 
 Keeping a copy of the surveys meant finding `ewac.db` under AppData and copying
 it by hand, with its `-wal` file or with the app closed, or the copy could miss
@@ -3853,7 +3853,7 @@ Not yet tried in the built app: the button itself, SHOW IN FOLDER on a path
 with spaces, and how long a 250 MB database takes. A full `VACUUM` of a 255 MB
 test database took 7.7 s; a copy should take about as long, without holding up
 the survey's writes.
-### The web exposure check, reviewed
+### v2.0.17: The web exposure check, reviewed
 
 A review of the web exposure check found that it could miss a whole server,
 asked for one URL that changes the server, and called runs complete that were
