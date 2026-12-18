@@ -30,7 +30,9 @@ The wait starts at the second adapter's first reading on the band, not when the
 survey started, so an adapter plugged in mid-drive is held back like one there
 from the start. It starts again (`restart_wait`) for every band not yet
 calibrated when the adapter is plugged back in, or carries on after the first
-adapter was missing: nothing could be paired in the meantime.
+adapter was missing: nothing could be paired in the meantime. A reading on no
+known band (a frequency outside 2.4, 5 and 6 GHz) is never published, since no
+offset can be measured for it.
 
 One calibrator serves a survey run, whichever extra adapter reads through it.
 With three adapters the two extra ones share it, so their offsets mix (and one
@@ -110,9 +112,16 @@ class RssiCalibrator:
 
         The reading itself is also a pairing sample, taken before the offset is
         applied so the samples stay raw.
+
+        A reading with no band (a frequency outside 2.4, 5 and 6 GHz) is held
+        back for good: no offset can be measured for it, and it is not put in
+        on the second adapter's own scale unsaid. It went in as a band of None
+        after the wait, beside which the bands to report could not be sorted.
         """
         with self._lock:
             self._pair(bssid, heard_at, rssi, band, self._reference, self._other, False)
+            if not band:
+                return None
             off = self._offset(band)
             if off is not None:
                 self.uncalibrated.discard(band)

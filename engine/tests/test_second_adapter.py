@@ -11,7 +11,9 @@ Two adapters report the same beacon at different strengths, and by a different
 amount on each band (see `scanner/adapter_cal.py` for what the bench measured). The localizer turns signal into distance and pins an access point
 at its peak, so the second adapter's readings are published only once that
 difference has been measured, band by band, from moments both heard the same
-access point; until then they are held back, and never for good.
+access point; until then they are held back, and never for good. The one
+exception is a reading on no known band, for which no difference can be
+measured: it is never published.
 """
 import os
 import sys
@@ -160,6 +162,21 @@ def test_the_wait_starts_again_only_for_bands_not_yet_calibrated():
     assert cal.newly_uncalibrated() == [], "said once"
 
 
+def test_a_reading_outside_the_known_bands_is_held_back_and_not_reported():
+    """A frequency outside 2.4, 5 and 6 GHz has no band, and no offset can ever
+    be measured for it. It waited, then went in on the second adapter's own
+    scale as a band of None, which the uncalibrated report could not sort."""
+    clock = Clock()
+    cal = RssiCalibrator(clock=clock)
+    assert cal.adjust("AE:00:00:00:00:01", None, -60, 1.0) is None
+    assert cal.adjust("AE:00:00:00:00:02", "5G", -60, 1.0) is None
+    clock.t = adapter_cal.CALIBRATION_WAIT_S + 1
+    assert cal.adjust("AE:00:00:00:00:01", None, -60, 2.0) is None, "never on its own scale"
+    assert cal.adjust("AE:00:00:00:00:02", "5G", -60, 2.0) == -60
+    assert cal.uncalibrated_bands() == {"5G"}
+    assert cal.newly_uncalibrated() == ["5G"]
+
+
 def test_readings_without_a_receive_time_or_band_pair_with_nothing():
     cal = RssiCalibrator(clock=Clock())
     cal.note_reference([{"bssid": "AD:00:00:00:00:01", "rssi": -70, "heard_at": None, "band": "5G"},
@@ -280,17 +297,22 @@ def _with_fake_adapter(fn, scanner=None):
         wifi.WiFiScanner, wlan_api.ScanNotifier = saved
 
 
-def _hearing(clock, pulled_out_after=None):
-    """A scanner that hears one 6 GHz access point on every scan, through the
-    calibrator as the WLAN API path does; pulled out after `pulled_out_after`
-    scans when given."""
+def _hearing(clock, pulled_out_after=None, bands=("6G",)):
+    """A scanner that hears one access point per band in `bands` on every scan
+    (None: a frequency outside them all), through the calibrator as the WLAN
+    API path does; pulled out after `pulled_out_after` scans when given."""
     class Hearing(_FakeScanner):
         def get_results(self):
             if pulled_out_after is not None and self.scans > pulled_out_after:
                 self.adapter_missing = True
                 return []
-            rssi = self.adjust_reading("BC:00:00:00:00:06", "6G", -60, clock.t)
-            return [] if rssi is None else [{"bssid": "BC:00:00:00:00:06", "rssi": rssi}]
+            heard = []
+            for i, band in enumerate(bands):
+                bssid = f"BC:00:00:00:00:{i:02X}"
+                rssi = self.adjust_reading(bssid, band, -60, clock.t)
+                if rssi is not None:
+                    heard.append({"bssid": bssid, "rssi": rssi, "band": band})
+            return heard
     return Hearing
 
 
@@ -425,6 +447,24 @@ def test_after_the_first_adapter_was_missing_the_wait_starts_again():
     _session(h, cal, _hearing(clock), clock, waits=16, on_wait=first_adapter)
     assert published and back, (published, back)
     assert published[0] >= back[0] + adapter_cal.CALIBRATION_WAIT_S, (back, published)
+
+
+def test_a_reading_with_no_band_does_not_end_the_adapter_s_scans():
+    """A band of None beside "5G" in the bands to report made sorting them
+    raise, which ended the adapter's scans at the end of the wait; restarted by
+    the watch every 10 s, it said "Also scanning" each time."""
+    h = _survey([BUILT_IN])
+    if h is None:
+        return
+    clock = Clock()
+    cal = RssiCalibrator(clock=clock)
+    published = []
+    h._publish_aps_locked = lambda results, *a: published.extend(r["band"] for r in results)
+    _session(h, cal, _hearing(clock, bands=("5G", None)), clock, waits=16)
+    said = [d["band"] for e, d in h.emitted if e == "extra_adapter" and d.get("state") == "uncalibrated"]
+    assert said == ["5G"], said
+    assert _FakeScanner.made[0].scans == 8, "the adapter's scans ended early"
+    assert published and set(published) == {"5G"}, published
 
 
 def test_a_batch_from_an_ended_run_is_not_published():
