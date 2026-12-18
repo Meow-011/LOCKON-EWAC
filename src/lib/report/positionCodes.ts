@@ -66,9 +66,15 @@ export const POSITION_CODES: { code: PositionCode; label: string; meaning: strin
   Notes that say nothing about how far to trust the coordinate: the method's
   own description, which every estimate from that method carries, a route that
   was good enough, and a search that widened and then found its peak.
+
+  Trilateration's description was missing, so every fix it converged on was
+  coded N, "Other note", for a note that qualifies nothing. The weighted
+  centroid's is not here on purpose: it says the position must not be read as
+  the transmitter's, which is a caveat.
 */
 const BENIGN = [
   /^Maximum-likelihood fit\b/i,
+  /^Least-squares fit of modelled ranges\b/i,
   /^The route deviated .* enough to determine/i,
   /lay outside the initial search area, which was expanded/i,
 ];

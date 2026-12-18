@@ -20,6 +20,11 @@ This document serves as an encyclopedia of the various geolocation algorithms de
 > transmit powers are not in the model, so field accuracy will differ from these
 > figures, by an amount nobody has measured. Read them as a comparison between
 > methods, not as the accuracy of a real survey.
+>
+> A field check now exists: `scripts/field-accuracy.mjs` measures the error on a
+> real drive, against access points whose positions you know
+> ([§4g](#4g-measuring-accuracy-on-a-real-drive)). No field figures have been
+> recorded with it yet.
 
 ---
 
@@ -605,6 +610,60 @@ a device heard only from places far apart is left as several. A pooled fit
 treats a device's 2.4 and 5 GHz shadowing as independent, which it is only in
 part, so a pooled radius may be slightly tight; simulated with that worst case,
 it covered the transmitter in every placed run of 60.
+
+---
+
+## 4g. Measuring accuracy on a real drive
+
+Every figure above comes from the simulator. `scripts/field-accuracy.mjs`
+measures the real thing: how far from the truth the app places access points
+whose positions you know. Nothing changes in the app or in the survey. The
+script reads the app's database, replays the mission the way the app does when
+you open it from Past Surveys, and prints the error in metres.
+
+It reads the database because no export holds the readings. An archive, and its
+JSON export, keep each access point's final position but not the signal
+readings behind it.
+
+1. Pick three to five access points of your own, or ones you are allowed to
+   survey. More gives a better figure; one gives an anecdote.
+2. Note where each one really is. Stand under it with the GPS receiver and read
+   the position, or take it from a building plan.
+3. Drive past each one at normal speed, on at least two sides. A pass along one
+   side cannot tell which side of the road it is on (§4c).
+4. End the mission.
+5. Write a truth file, one line per access point: `bssid,lat,lon,note`. Use
+   decimal degrees, with south and west negative. The note is optional; it names
+   the row in the output. A header line, and lines that start with `#`, are
+   skipped. One bad line stops the run, and the message names the line.
+6. From a checkout of the repository (after `npm ci`), run:
+
+   ```bash
+   node scripts/field-accuracy.mjs --truth truth.csv
+   ```
+
+It scores the newest mission that heard any of your access points. `--list`
+shows the missions, and `--mission <id>` picks another. The method is the app's
+default, the likelihood grid; `--method all` scores all three that Settings
+offers. `--db <file>` reads a copy of the database instead of the one under
+`%APPDATA%`. The app can stay open.
+
+For each access point it prints the method, how many readings with a position
+it had, the error in metres, the stated radius, and whether the radius covered
+the truth. An access point the app does not place is listed with the reason: not
+heard, no reading with a GPS position, too little travel (§4d), or moves with
+the rig (§4e). The summary gives, for each method, the median and the 90th
+percentile of the error, and how many radii covered the truth. Both use placed
+access points only.
+
+The output names each access point by its note and the last two octets of its
+BSSID, and prints no coordinates. `--reveal` adds full BSSIDs and coordinates.
+`--json <file>` also saves the results to that file. The script writes nothing
+else, and never writes to the database.
+
+Do not commit the truth file, a copy of the database, or any output that holds
+coordinates. The repository is public, and a BSSID next to a position is an
+address.
 
 ---
 
