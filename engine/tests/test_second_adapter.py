@@ -481,24 +481,126 @@ def test_a_batch_from_an_ended_run_is_not_published():
     assert published == [[{"bssid": "AA"}]], published
 
 
-def test_stop_waits_for_a_batch_being_published():
+def _stoppable(h):
+    """What Stop and a dying Wi-Fi loop reach, on a handler from `_survey`."""
+    h.simulating, h.simulator, h.sim_tracker = False, None, None
+    h.wifi_thread = h.gps_thread = None
+    h._scan_stop = threading.Event()
+    h.wifi.stop = lambda: None
+    h.wifi.get_discovered_aps = lambda: {}
+    h.gps = types.SimpleNamespace(stop=lambda: None)
+    return h
+
+
+def _publishing_slowly(h, seconds=0.3):
+    """Another loop's batch in `_publish_aps`, holding the lock for `seconds`.
+    Returns its thread once the lock is held."""
+    inside = threading.Event()
+
+    def publish(results, *a):
+        inside.set()
+        time.sleep(seconds)
+        h.emit("aps_batch", {"aps": results})
+
+    h._publish_aps_locked = publish
+    t = threading.Thread(target=h._publish_aps, args=([{"bssid": "AA:00:00:00:00:01"}], None, None),
+                         kwargs={"simulated": False, "run": 1})
+    t.start()
+    assert inside.wait(2), "the batch never started"
+    return t
+
+
+def _ending(h):
+    return [e for e, _ in h.emitted if e in ("aps_batch", "scan_stopped")]
+
+
+def test_stop_says_scan_stopped_after_the_batch_being_published():
+    """Stop joined only the first Wi-Fi loop and the GPS loop. A second
+    adapter's batch being published when Stop came went out after
+    `scan_stopped`, which the app takes for the end of the survey."""
     h = _survey([BUILT_IN])
     if h is None:
         return
-    held = threading.Event()
+    _stoppable(h)
+    t = _publishing_slowly(h)
+    h._handle_stop_scan({})
+    t.join(2)
+    assert _ending(h) == ["aps_batch", "scan_stopped"], _ending(h)
 
-    def publishing():
-        with h._publish_lock:
-            held.set()
-            time.sleep(0.2)
 
-    t = threading.Thread(target=publishing)
-    t.start()
-    held.wait(2)
-    started = time.monotonic()
-    h._wait_for_publishing()
-    assert time.monotonic() - started >= 0.1, "scan_stopped could go out before the batch"
-    t.join()
+def test_a_survey_that_aborts_says_scan_stopped_after_the_batch_being_published():
+    """The same on the way out of a Wi-Fi loop that died."""
+    h = _survey([BUILT_IN])
+    if h is None:
+        return
+    _stoppable(h)
+    t = _publishing_slowly(h)
+
+    def dies(run, stop):
+        raise RuntimeError("the driver went away")
+
+    h._wifi_loop_inner = dies
+    h._wifi_loop(1, h._scan_stop)
+    t.join(2)
+    assert _ending(h) == ["aps_batch", "scan_stopped"], _ending(h)
+
+
+class _WatchedLock:
+    """The publish lock, saying when a thread has had to wait for it."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.waited = threading.Event()
+
+    def __enter__(self):
+        if not self._lock.acquire(blocking=False):
+            self.waited.set()
+            self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self._lock.release()
+
+
+def test_an_extra_adapter_whose_run_ends_while_it_waits_to_publish_publishes_nothing():
+    """It saw its run live, read its results, and waited for the lock while the
+    first adapter's batch went out; Stop came meanwhile. Published once it had
+    the lock, its batch followed `scan_stopped`, or went into the next run."""
+    h = _survey([BUILT_IN])
+    if h is None:
+        return
+    _stoppable(h)
+    h._publish_lock = _WatchedLock()
+    h._run_wait = lambda stop, seconds: None
+    stopping, first_inside = threading.Event(), threading.Event()
+    h.gps = types.SimpleNamespace(stop=stopping.set)     # Stop has cleared `scanning`
+    published = []
+
+    def publish(results, *a):
+        published.append(results[0]["bssid"])
+        if results[0]["bssid"] == "FIRST":
+            first_inside.set()
+            stopping.wait(2)
+            time.sleep(0.1)
+
+    h._publish_aps_locked = publish
+
+    class Hears(_FakeScanner):
+        def get_results(self):
+            return [{"bssid": "EXTRA"}]
+
+    first = threading.Thread(target=h._publish_aps, args=([{"bssid": "FIRST"}], None, None),
+                             kwargs={"simulated": False, "run": 1})
+    first.start()
+    assert first_inside.wait(2), "the first adapter's batch never started"
+    extra = threading.Thread(target=_with_fake_adapter, args=(
+        lambda: h._extra_adapter_loop("USB adapter", 1, h._scan_stop, RssiCalibrator()), Hears))
+    extra.start()
+    assert h._publish_lock.waited.wait(2), "the extra adapter never got to the lock"
+    h._handle_stop_scan({})
+    extra.join(2)
+    first.join(2)
+    assert not extra.is_alive() and published == ["FIRST"], published
 
 
 def _main():
