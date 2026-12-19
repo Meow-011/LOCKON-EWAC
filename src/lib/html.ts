@@ -34,8 +34,35 @@
 */
 const FORMAT_CHARS = /(?<!\p{Extended_Pictographic}[\u{FE0F}\u{1F3FB}-\u{1F3FF}]?)‍|(?!‍)\p{Cf}/gu;
 
+/*
+  Code points that are not characters at all: the 66 noncharacters (U+FFFE,
+  U+FFFF, U+FDD0-FDEF and the last two of every plane) and half of a surrogate
+  pair with no other half. Neither is drawn as anything, so "Depot" and "Depot"
+  plus U+FFFF read alike. And U+FFFE, U+FFFF and a lone surrogate are not XML
+  1.0 characters: one beacon named with one made every KML of its survey
+  unreadable, refused whole by the expat-based readers (Google Earth's libkml,
+  GDAL and QGIS). `u`: a well-formed pair is one code point, so only a half
+  standing alone is matched.
+*/
+const NOT_CHARACTERS = /[\p{Noncharacter_Code_Point}\p{Cs}]/gu;
+
+/**
+ * Everything XML 1.0 does not allow in a document (its `Char` production): the
+ * C0 controls but tab, line feed and carriage return, U+FFFE, U+FFFF and a lone
+ * surrogate. What `xmlEscape` and `escapeHtml` take out last, after
+ * `visibleText` has marked the ones a reader should see, so whatever reaches a
+ * KML is a well-formed document.
+ */
+export const NOT_XML_CHAR = /[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu;
+
+/** `⟨U+202E⟩`: which code point is there. A lone surrogate is named by its own value. */
+function marker(ch: string): string {
+  return `⟨U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`;
+}
+
 /**
  * `value` with every invisible format character shown as a marker: `⟨U+202E⟩`.
+ * So is every code point that is not a character (`NOT_CHARACTERS`).
  *
  * An SSID is up to 32 bytes chosen by whoever owns the access point, and these
  * characters render as nothing or reorder what follows. `‮TSEUG-PROC`
@@ -49,8 +76,7 @@ const FORMAT_CHARS = /(?<!\p{Extended_Pictographic}[\u{FE0F}\u{1F3FB}-\u{1F3FF}]
  */
 export function visibleText(value: unknown): string {
   const s = value === null || value === undefined ? '' : String(value);
-  return s.replace(FORMAT_CHARS, ch =>
-    `⟨U+${ch.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}⟩`);
+  return s.replace(FORMAT_CHARS, marker).replace(NOT_CHARACTERS, marker);
 }
 
 /**
@@ -62,8 +88,9 @@ export function visibleText(value: unknown): string {
  *
  * Control characters are stripped rather than escaped, matching `xmlEscape`: an
  * SSID is 32 arbitrary bytes and nothing is gained by rendering a C0 control.
- * Null and undefined become the empty string, so a missing field cannot print
- * the word "undefined" into a document.
+ * So is anything else XML 1.0 refuses (`NOT_XML_CHAR`): the KML cards are this
+ * markup inside CDATA, which is still XML. Null and undefined become the empty
+ * string, so a missing field cannot print the word "undefined" into a document.
  *
  * Invisible format characters are shown as markers (`visibleText`): a popup
  * is screenshotted into reports, and a bidi override in it rewrites the name.
@@ -71,7 +98,7 @@ export function visibleText(value: unknown): string {
 export function escapeHtml(value: unknown): string {
   const s = visibleText(value);
   return s
-    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
+    .replace(NOT_XML_CHAR, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')

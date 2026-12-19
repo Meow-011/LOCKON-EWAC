@@ -17,7 +17,7 @@
  */
 import { type Report as IntelReport } from '../../stores/reportStore';
 import { finiteNumber, coordinatePair } from '../../lib/numbers';
-import { visibleText } from '../html';
+import { NOT_XML_CHAR, visibleText } from '../html';
 import {
   assessAccessPoint,
   assessHost,
@@ -112,7 +112,10 @@ export function ascii(value: unknown): string {
 // owner of the access point chooses.
 
 /**
- * XML text/attribute escaping for KML. Control characters are illegal in XML 1.0.
+ * XML text/attribute escaping for KML. Control characters are illegal in XML 1.0,
+ * and so are U+FFFE, U+FFFF and a lone surrogate: `visibleText` marks those, and
+ * anything XML refuses that is left (`NOT_XML_CHAR`) is taken out, so one SSID
+ * cannot make the whole document unreadable.
  *
  * Invisible format characters are shown as markers (`visibleText`): Google Earth
  * renders a bidi override, so `‮TSEUG-PROC` read as "CORP-GUEST" on the pin.
@@ -120,7 +123,7 @@ export function ascii(value: unknown): string {
 export function xmlEscape(value: unknown): string {
   const s = visibleText(value);
   return s
-    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')
+    .replace(NOT_XML_CHAR, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
