@@ -1325,9 +1325,9 @@ const retestDelta = (over = {}) => ({
   baseline_label: 'BEFORE THE FIX', baseline_at: '2026-12-01 10:00:00', baseline_unrecorded: false,
   baseline_sweep_mode: 'DEEP', ...over,
 });
-const portIssue = (port, title) => ({
-  fingerprint: `HOST|192.0.2.10|exposed_service|${port}`, subject_type: 'HOST', subject_id: '192.0.2.10',
-  category: 'exposed_service', title, severity: 'HIGH', risk_score: 70,
+const portIssue = (category, key, title) => ({
+  fingerprint: `HOST|192.0.2.10|${category}|${key}`, subject_type: 'HOST', subject_id: '192.0.2.10',
+  category, title, severity: 'HIGH', risk_score: 70,
 });
 
 /** The RETEST / REMEDIATION DELTA section alone, against a baseline chosen for the export. */
@@ -1347,8 +1347,8 @@ test('a finding on a port the baseline sweep did not probe is counted and listed
     NEWLY FOUND SINCE THE BASELINE.
   */
   const lines = await retestSection(retestDelta({
-    newly_found: [portIssue(3306, 'MySQL reachable')],
-    not_checked_then: [portIssue(3000, 'Grafana reachable')],
+    newly_found: [portIssue('exposed_service', '3306', 'MySQL reachable')],
+    not_checked_then: [portIssue('service_cve', '3000', 'Web server on 3000 matches a known CVE')],
   }));
   const texts = lines.map(l => l.text);
   // Its own column in the counts, the header on one line, after the four there were.
@@ -1364,7 +1364,8 @@ test('a finding on a port the baseline sweep did not probe is counted and listed
   const gone = at('NO LONGER SEEN (0)');
   assert.ok(newly >= 0 && apart > newly && gone > apart, `groups out of order: ${newly}, ${apart}, ${gone}`);
   assert.ok(at('MySQL reachable') > newly && at('MySQL reachable') < apart, 'the new finding is not under NEWLY FOUND');
-  assert.ok(at('Grafana reachable') > apart && at('Grafana reachable') < gone, 'the unprobed one is not in its own group');
+  const unprobed = at('Web server on 3000 matches a known CVE');
+  assert.ok(unprobed > apart && unprobed < gone, 'the unprobed one is not in its own group');
 
   // And the reader is told why it is apart.
   assert.match(textOf(lines), /listed apart from NEWLY FOUND because nobody looked for it then/);
@@ -1374,7 +1375,9 @@ test('a finding on a port the baseline sweep did not probe is counted and listed
 
 test('an empty NOT CHECKED IN THE BASELINE says whether the baseline sweep could be told', async () => {
   // Nothing new apart from what the baseline sweep did not look for.
-  const only = textOf(await retestSection(retestDelta({ not_checked_then: [portIssue(3000, 'Grafana reachable')] })));
+  const only = textOf(await retestSection(retestDelta({
+    not_checked_then: [portIssue('exposed_service', 'udp/1900', 'UPnP answers')],
+  })));
   assert.match(only, /NEWLY FOUND SINCE THE BASELINE \(0\) Nothing was observed that the baseline did not already hold, apart from what its sweep did not look for \(below\)\./);
 
   const known = textOf(await retestSection(retestDelta({ baseline_sweep_mode: 'QUICK' })));

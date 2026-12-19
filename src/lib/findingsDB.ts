@@ -276,8 +276,8 @@ export interface SweepCoverage {
  * before the list, which v2.0.17 added. Null when neither tells.
  *
  * Read from the sweep, not from this version's lists. From them, a DEEP sweep
- * recorded before v2.0.17 was taken to have probed 3000, so a Grafana finding
- * in its baseline read as NO LONGER SEEN.
+ * recorded before v2.0.17 was taken to have probed 3000, so a baseline finding
+ * on 3000 read as NO LONGER SEEN after it.
  */
 export function sweepCoverage(sweep: { scan_mode: string | null; probed_ports?: string | null }): SweepCoverage | null {
   const mode = String(sweep.scan_mode ?? '').trim().toUpperCase();
