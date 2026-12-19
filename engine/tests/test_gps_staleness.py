@@ -226,6 +226,31 @@ class _DeadPort:
         self.is_open = False
 
 
+class _NoPorts:
+    """No serial port is listed and none opens, for a test that runs the search.
+
+    After a failed start or a lost receiver the search looks at every port
+    listed (v2.0.19), so a test that let it list this machine's ports tried
+    to open them: two Bluetooth serial links held the GPS loop past its join.
+    """
+
+    def __enter__(self):
+        import serial
+        from gps import reader as reader_module
+
+        def refuse(*a, **k):
+            raise serial.SerialException("a test opens no real serial port")
+
+        self.module = reader_module
+        self.saved = (reader_module.serial.Serial, reader_module._list_ports)
+        reader_module.serial.Serial = refuse
+        reader_module._list_ports = lambda: []
+        return self
+
+    def __exit__(self, *exc):
+        self.module.serial.Serial, self.module._list_ports = self.saved
+
+
 def _dead_reader():
     r = GPSReader()
     r.port, r.running, r.serial = "COM250", True, _DeadPort()
@@ -342,12 +367,13 @@ def test_the_gps_loop_does_not_spin_on_an_unplugged_receiver():
     h.gps.last_fix = _fix(age_seconds=60)   # the last fix before the unplug
     port = h.gps.serial
     stop = threading.Event()
-    t = threading.Thread(target=h._gps_loop_inner, args=(None, stop), daemon=True)
-    t.start()
-    _time.sleep(1.0)
-    h.scanning = False
-    stop.set()
-    t.join(3)
+    with _NoPorts():
+        t = threading.Thread(target=h._gps_loop_inner, args=(None, stop), daemon=True)
+        t.start()
+        _time.sleep(1.0)
+        h.scanning = False
+        stop.set()
+        t.join(3)
     assert not t.is_alive()
     # One read every 0.1 s at most, until the port is dropped.
     assert port.reads <= 15, f"readline() called {port.reads} times in one second"
@@ -403,21 +429,18 @@ def test_a_port_that_never_opened_is_not_said_to_have_stopped_sending():
     from gps import reader as reader_module
     r = GPSReader()
     r.last_fix = _fix(age_seconds=900)       # the last survey's
-    saved = reader_module.serial.Serial
 
     def gone(*a, **k):
         raise serial.SerialException("could not open port 'COM250': FileNotFoundError")
 
-    reader_module.serial.Serial = gone
-    try:
+    with _NoPorts():
+        reader_module.serial.Serial = gone
         ok, _ = r.start("COM250", 9600)
-    finally:
-        reader_module.serial.Serial = saved
-    assert ok is False
-    assert r.last_fix is None and r.get_position() is None and not r.is_stale()
-    h = _loop_handler(r)
-    h._gps_stale_reported = True              # said in the last survey
-    _run_loop(h, 0.3)
+        assert ok is False
+        assert r.last_fix is None and r.get_position() is None and not r.is_stale()
+        h = _loop_handler(r)
+        h._gps_stale_reported = True          # said in the last survey
+        _run_loop(h, 0.3)
     said = [d.get("message", "") for e, d in h.events if e == "gps_error"]
     assert not any("stopped sending" in m or "recovered" in m for m in said), said
 
