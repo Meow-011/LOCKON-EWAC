@@ -1337,10 +1337,15 @@ const SERVICE_RULES: Record<string, {
     after its body proves what the path claims, with every secret value withheld.
     That is direct observation, so these are CONFIRMED; the grade is the file's.
   */
+  /*
+    The rationale said a memory dump was returned. The check never asks for
+    one: a Spring Boot actuator index that lists the heap dump endpoint is the
+    CRITICAL there, read from the index, and the endpoint is not called.
+  */
   web_exposure_critical: {
     score: 95, confidence: 'CONFIRMED',
     title: 'Secret-bearing file served by the web server',
-    rationale: 'The web server returned a file whose content was verified to be the secret-bearing file its path names (an environment file, a credentials file, a private key or a memory dump). Anyone who can reach the server can read it. The secret values were not copied into this report.',
+    rationale: 'The web server returned a file whose content was verified to be the secret-bearing file its path names (an environment file, a password or credentials file, a private key), which anyone who can reach the server can read; or a Spring Boot actuator index that lists the heap dump endpoint, which hands a dump of the application\'s memory, secrets included, to anyone who asks (the endpoint itself was not called). The secret values were not copied into this report.',
     remediation: 'Remove the file from the web root or block the path, then treat every secret it held as disclosed and rotate it.',
   },
   web_exposure_high: {

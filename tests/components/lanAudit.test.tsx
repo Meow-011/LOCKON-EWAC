@@ -97,7 +97,7 @@ beforeEach(() => {
     // As the engine lists them: the network in use and a VMware one.
     sweepTargets: [
       { cidr: '10.0.0.0/24', address: '10.0.0.7', adapter: 'Wireless LAN adapter Wi-Fi', virtual: false, primary: true, narrowed_from: null },
-      { cidr: '192.168.203.0/24', address: '192.168.203.1', adapter: 'Ethernet adapter VMware Network Adapter VMnet8', virtual: true, primary: false, narrowed_from: null },
+      { cidr: '192.168.150.0/24', address: '192.168.150.1', adapter: 'Ethernet adapter VMware Network Adapter VMnet8', virtual: true, primary: false, narrowed_from: null },
     ],
     sweepTargetsError: null,
     sweepScopes: {},
@@ -349,7 +349,7 @@ describe('the web exposure check', () => {
     });
     const panel = screen.getByTestId('web-exposure-80');
     expect(await within(panel).findByText(/1 FINDING\(S\)/)).toBeTruthy();
-    expect(within(panel).getByText(/9\/12 PATHS ANSWERED/)).toBeTruthy();
+    expect(within(panel).getByText(/9\/12 PATHS TESTED/)).toBeTruthy();
     expect(within(panel).getByText('/.git/HEAD')).toBeTruthy();
     expect(within(panel).getByText(/Incomplete: absence of a finding/)).toBeTruthy();
     expect(within(panel).getByRole('button', { name: /RE-CHECK WEB EXPOSURE/i })).toBeTruthy();
@@ -377,6 +377,50 @@ describe('the web exposure check', () => {
     await openActions();
     expect(screen.queryByRole('button', { name: /WEB EXPOSURE/i })).toBeNull();
     expect(screen.getByRole('button', { name: /SMB DEEP ENUMERATION/i })).toBeTruthy();
+  });
+
+  test('an incomplete run with no finding does not read NOTHING EXPOSED, and counts every path', async () => {
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    emit('web_exposure_started', { target: WEB, port: 80 });
+    emit('web_exposure_completed', {
+      target: WEB, port: 80, complete: false, findings: [],
+      paths_total: 58, paths_attempted: 58, paths_answered: 55, paths_refused: 3,
+      caveat: '3 of 58 request(s) got no usable answer (the server refused or failed: HTTP 503); those paths were not tested.',
+    });
+    const panel = screen.getByTestId('web-exposure-80');
+    expect(await within(panel).findByText('NO FINDING (INCOMPLETE)')).toBeTruthy();
+    expect(within(panel).queryByText('NOTHING EXPOSED')).toBeNull();
+    expect(within(panel).getByText(/55\/58 PATHS TESTED/)).toBeTruthy();
+    expect(within(panel).getByText(/refused or failed: HTTP 503/)).toBeTruthy();
+  });
+
+  test('STOP names its port, and a second start does not end the run', async () => {
+    useIntrusionStore.setState({ hosts: { [WEB]: host(WEB, [[80, 'http'], [8080, 'http']]) } });
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    emit('web_exposure_started', { target: WEB, port: 8080 });
+    const panel = screen.getByTestId('web-exposure-8080');
+    await userEvent.click(await within(panel).findByRole('button', { name: /CHECKING PORT 8080.*CLICK TO STOP/ }));
+    expect(sent).toContainEqual({ cmd: 'stop_web_exposure', args: { target_ip: WEB, port: 8080 } });
+    // The engine's answer to a second start is about that start, not the run.
+    emit('web_exposure_error', { target: WEB, port: 8080, already_running: true, message: 'A web exposure check is already running for this service.' });
+    expect(within(panel).getByRole('button', { name: /CHECKING PORT 8080/ })).toBeTruthy();
+    expect(within(panel).queryByText(/already running/)).toBeNull();
+  });
+
+  test('a port is told the host serves HTTPS only by another port', async () => {
+    // 8443 open in plain HTTP was told HTTPS was available because 8443 itself was open.
+    useIntrusionStore.setState({ hosts: { [WEB]: host(WEB, [[80, 'http'], [8443, 'http']]) } });
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    await userEvent.click(screen.getByRole('button', { name: /CHECK WEB EXPOSURE — PORT 8443/i }));
+    expect(sent).toContainEqual({ cmd: 'start_web_exposure', args: { target_ip: WEB, port: 8443, https_available: false } });
+    await userEvent.click(screen.getByRole('button', { name: /CHECK WEB EXPOSURE — PORT 80$/i }));
+    expect(sent).toContainEqual({ cmd: 'start_web_exposure', args: { target_ip: WEB, port: 80, https_available: true } });
   });
 });
 
@@ -502,6 +546,25 @@ describe('the vulnerability scan', () => {
     });
     expect(await screen.findByText(/VULNERABILITY SCAN FINDINGS/)).toBeTruthy();
     expect(screen.getByTestId('vuln-incomplete-ports').textContent).toMatch(/Port 80 was not fully checked/);
+  });
+
+  test('clicking while it runs stops it, and the result says it was stopped', async () => {
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    await userEvent.click(screen.getByRole('button', { name: /ANALYZE VULNERABILITIES/i }));
+    emit('vuln_scan_started', { target: WEB });
+    await userEvent.click(await screen.findByRole('button', { name: /SCANNING VULNERABILITIES.*CLICK TO STOP/ }));
+    expect(sent).toContainEqual({ cmd: 'stop_vuln_scan', args: { target_ip: WEB } });
+
+    emit('vuln_scan_completed', {
+      target: WEB, findings: [], ports_examined: [], halted: true,
+      ports_incomplete: [{ port: 80, caveat: 'The scan was stopped before this port was checked.' }],
+    });
+    const note = await screen.findByTestId('vuln-incomplete-ports');
+    expect(note.textContent).toMatch(/The scan was stopped before every port was checked/);
+    expect(screen.getByText(/No port was checked in full/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /SCAN COMPLETED/i })).toBeTruthy();
   });
 });
 

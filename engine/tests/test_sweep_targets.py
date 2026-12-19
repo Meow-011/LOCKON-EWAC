@@ -32,18 +32,25 @@ import scanner.lan_host as lan_host  # noqa: E402
 from scanner.lan import LANScanner  # noqa: E402
 from scanner.lan_host import parse_ipconfig_adapters  # noqa: E402
 
-#: The development machine's `ipconfig /all`, cut to the lines that matter.
+#: A synthetic `ipconfig /all`, cut to the lines that matter and modelled on a
+#: development machine's: a TUN VPN and Tailscale with no MAC, VMware's VMnet8
+#: and WSL's vEthernet beside the Wi-Fi, and a USB Ethernet adapter. Every name
+#: and address is made up. The physical adapters have RFC 7042 documentation
+#: MACs. The virtual ones keep their hypervisor's prefix, Hyper-V's 00-15-5D and
+#: VMware's 00-50-56, because the parser tells them by it. 00-50-56-C0-00-08 is
+#: the address VMware gives the VMnet8 adapter on every host, so it names no
+#: machine.
 IPCONFIG_ALL = """
 Windows IP Configuration
 
-   Host Name . . . . . . . . . . . . : RIG
+   Host Name . . . . . . . . . . . . : AUDIT-LAPTOP
 
 Unknown adapter Local Area Connection 4:
 
    Connection-specific DNS Suffix  . :
    Description . . . . . . . . . . . : ExpressVPN TUN Driver
    Physical Address. . . . . . . . . :
-   IPv4 Address. . . . . . . . . . . : 10.66.0.2(Preferred)
+   IPv4 Address. . . . . . . . . . . : 10.77.0.2(Preferred)
    Subnet Mask . . . . . . . . . . . : 255.255.255.0
 
 Unknown adapter Tailscale:
@@ -51,7 +58,7 @@ Unknown adapter Tailscale:
    Connection-specific DNS Suffix  . :
    Description . . . . . . . . . . . : Tailscale Tunnel
    Physical Address. . . . . . . . . :
-   IPv4 Address. . . . . . . . . . . : 100.109.216.40(Preferred)
+   IPv4 Address. . . . . . . . . . . : 100.88.10.20(Preferred)
    Subnet Mask . . . . . . . . . . . : 255.255.255.255
 
 Ethernet adapter VMware Network Adapter VMnet8:
@@ -59,7 +66,7 @@ Ethernet adapter VMware Network Adapter VMnet8:
    Connection-specific DNS Suffix  . :
    Description . . . . . . . . . . . : VMware Virtual Ethernet Adapter for VMnet8
    Physical Address. . . . . . . . . : 00-50-56-C0-00-08
-   IPv4 Address. . . . . . . . . . . : 192.168.203.1(Preferred)
+   IPv4 Address. . . . . . . . . . . : 192.168.150.1(Preferred)
    Subnet Mask . . . . . . . . . . . : 255.255.255.0
    Default Gateway . . . . . . . . . :
 
@@ -67,17 +74,17 @@ Wireless LAN adapter Wi-Fi:
 
    Connection-specific DNS Suffix  . : vpn.example.com
    Description . . . . . . . . . . . : Intel(R) Wi-Fi 7 BE200 320MHz
-   Physical Address. . . . . . . . . : 40-D1-33-30-E2-97
-   IPv4 Address. . . . . . . . . . . : 192.168.2.178(Preferred)
+   Physical Address. . . . . . . . . : 00-00-5E-00-53-01
+   IPv4 Address. . . . . . . . . . . : 192.168.20.178(Preferred)
    Subnet Mask . . . . . . . . . . . : 255.255.255.0
-   Default Gateway . . . . . . . . . : 192.168.2.3
+   Default Gateway . . . . . . . . . : 192.168.20.3
 
 Ethernet adapter vEthernet (WSL (Hyper-V firewall)):
 
    Connection-specific DNS Suffix  . :
    Description . . . . . . . . . . . : Hyper-V Virtual Ethernet Adapter #2
-   Physical Address. . . . . . . . . : 00-15-5D-EE-CE-0E
-   IPv4 Address. . . . . . . . . . . : 172.28.192.1(Preferred)
+   Physical Address. . . . . . . . . : 00-15-5D-00-00-01
+   IPv4 Address. . . . . . . . . . . : 172.26.176.1(Preferred)
    Subnet Mask . . . . . . . . . . . : 255.255.240.0
    Default Gateway . . . . . . . . . :
 
@@ -85,8 +92,8 @@ Ethernet adapter Ethernet 2:
 
    Connection-specific DNS Suffix  . : corp.example
    Description . . . . . . . . . . . : ASIX USB to Gigabit Ethernet Family Adapter
-   Physical Address. . . . . . . . . : 6C-1F-F7-C0-22-94
-   IPv4 Address. . . . . . . . . . . : 10.20.0.15(Preferred)
+   Physical Address. . . . . . . . . : 00-00-5E-00-53-02
+   IPv4 Address. . . . . . . . . . . : 10.40.0.15(Preferred)
    Subnet Mask . . . . . . . . . . . : 255.255.0.0
 """.replace("\n", "\r\n")
 
@@ -98,15 +105,15 @@ Ethernet-Adapter vEthernet (Default Switch):
 
    Verbindungsspezifisches DNS-Suffix:
    Beschreibung. . . . . . . . . . . : Hyper-V Virtual Ethernet Adapter
-   Physische Adresse . . . . . . . . : 00-15-5D-8C-FE-48
-   IPv4-Adresse  . . . . . . . . . . : 172.25.208.1(Bevorzugt)
+   Physische Adresse . . . . . . . . : 00-15-5D-00-00-02
+   IPv4-Adresse  . . . . . . . . . . : 172.21.64.1(Bevorzugt)
    Subnetzmaske  . . . . . . . . . . : 255.255.240.0
 
 Drahtlos-LAN-Adapter WLAN:
 
    Verbindungsspezifisches DNS-Suffix: fritz.box
    Beschreibung. . . . . . . . . . . : Intel(R) Wi-Fi 6 AX201 160MHz
-   Physische Adresse . . . . . . . . : 40-D1-33-30-E2-97
+   Physische Adresse . . . . . . . . : 00-00-5E-00-53-01
    IPv4-Adresse  . . . . . . . . . . : 192.168.178.20(Bevorzugt)
    Subnetzmaske  . . . . . . . . . . : 255.255.255.0
    Standardgateway . . . . . . . . . : 192.168.178.1
@@ -121,32 +128,32 @@ def _by_address(rows):
 
 def test_each_address_is_read_with_its_adapter():
     rows = _by_address(parse_ipconfig_adapters(IPCONFIG_ALL))
-    assert set(rows) == {"10.66.0.2", "100.109.216.40", "192.168.203.1", "192.168.2.178",
-                         "172.28.192.1", "10.20.0.15"}, rows
-    assert rows["192.168.2.178"]["adapter"] == "Wireless LAN adapter Wi-Fi", rows
-    assert rows["192.168.2.178"]["prefix"] == 24
-    assert rows["172.28.192.1"]["prefix"] == 20
-    assert rows["10.20.0.15"]["prefix"] == 16
+    assert set(rows) == {"10.77.0.2", "100.88.10.20", "192.168.150.1", "192.168.20.178",
+                         "172.26.176.1", "10.40.0.15"}, rows
+    assert rows["192.168.20.178"]["adapter"] == "Wireless LAN adapter Wi-Fi", rows
+    assert rows["192.168.20.178"]["prefix"] == 24
+    assert rows["172.26.176.1"]["prefix"] == 20
+    assert rows["10.40.0.15"]["prefix"] == 16
 
 
 def test_hypervisor_and_vpn_adapters_are_marked_virtual():
     rows = _by_address(parse_ipconfig_adapters(IPCONFIG_ALL))
-    assert rows["192.168.203.1"]["virtual"] is True     # VMware, by MAC and by name
-    assert rows["172.28.192.1"]["virtual"] is True      # Hyper-V (WSL)
-    assert rows["10.66.0.2"]["virtual"] is True         # a TUN driver with no MAC at all
-    assert rows["100.109.216.40"]["virtual"] is True    # Tailscale
+    assert rows["192.168.150.1"]["virtual"] is True     # VMware, by MAC and by name
+    assert rows["172.26.176.1"]["virtual"] is True      # Hyper-V (WSL)
+    assert rows["10.77.0.2"]["virtual"] is True         # a TUN driver with no MAC at all
+    assert rows["100.88.10.20"]["virtual"] is True      # Tailscale
 
 
 def test_a_real_adapter_is_not_virtual_because_of_its_dns_suffix():
     rows = _by_address(parse_ipconfig_adapters(IPCONFIG_ALL))
     # Its DNS suffix is vpn.example.com, which names a VPN; the adapter is Wi-Fi.
-    assert rows["192.168.2.178"]["virtual"] is False, rows["192.168.2.178"]
-    assert rows["10.20.0.15"]["virtual"] is False, rows["10.20.0.15"]
+    assert rows["192.168.20.178"]["virtual"] is False, rows["192.168.20.178"]
+    assert rows["10.40.0.15"]["virtual"] is False, rows["10.40.0.15"]
 
 
 def test_the_adapters_are_read_in_another_language():
     rows = _by_address(parse_ipconfig_adapters(IPCONFIG_ALL_DE))
-    assert rows["172.25.208.1"]["virtual"] is True, rows
+    assert rows["172.21.64.1"]["virtual"] is True, rows
     assert rows["192.168.178.20"]["virtual"] is False, rows
     assert rows["192.168.178.20"]["adapter"] == "Drahtlos-LAN-Adapter WLAN", rows
 
@@ -167,7 +174,7 @@ class _Done:
         self.returncode = 0
 
 
-def _targets(text=IPCONFIG_ALL, primary="192.168.2.0/24", gateways=("192.168.2.1",),
+def _targets(text=IPCONFIG_ALL, primary="192.168.20.0/24", gateways=("192.168.20.1",),
              routes=(), radios=(), route_via=None):
     """`sweep_targets` on canned output. `routes` is [(gateway, local)] for the
     default routes, `radios` is [(local address, SSID)] for connected wireless
@@ -193,11 +200,11 @@ def _targets(text=IPCONFIG_ALL, primary="192.168.2.0/24", gateways=("192.168.2.1
 
 def test_a_network_with_a_default_route_gateway_says_so():
     # Wi-Fi and Ethernet both up: both have a gateway, and the page ticks both.
-    targets = {t["cidr"]: t for t in _targets(gateways=("192.168.2.1", "10.20.3.254"))}
-    assert targets["192.168.2.0/24"]["has_gateway"] is True, targets
+    targets = {t["cidr"]: t for t in _targets(gateways=("192.168.20.1", "10.40.3.254"))}
+    assert targets["192.168.20.0/24"]["has_gateway"] is True, targets
     # Read against the adapter's real network, not the narrowed sweep range.
-    assert targets["10.20.0.0/22"]["has_gateway"] is True, targets
-    assert targets["192.168.203.0/24"]["has_gateway"] is False, targets
+    assert targets["10.40.0.0/22"]["has_gateway"] is True, targets
+    assert targets["192.168.150.0/24"]["has_gateway"] is False, targets
 
 
 def test_with_no_route_read_no_network_claims_a_gateway():
@@ -206,7 +213,7 @@ def test_with_no_route_read_no_network_claims_a_gateway():
 
 def test_the_default_route_subnet_comes_first_and_is_marked():
     targets = _targets()
-    assert targets[0]["cidr"] == "192.168.2.0/24", targets
+    assert targets[0]["cidr"] == "192.168.20.0/24", targets
     assert targets[0]["primary"] is True and targets[0]["virtual"] is False, targets[0]
     assert sum(t["primary"] for t in targets) == 1, targets
 
@@ -219,14 +226,14 @@ def test_overlay_and_single_address_networks_are_not_offered():
 
 def test_a_wide_network_is_offered_narrowed_and_says_from_what():
     targets = {t["address"]: t for t in _targets()}
-    eth = targets["10.20.0.15"]
-    assert eth["cidr"] == "10.20.0.0/22" and eth["narrowed_from"] == "10.20.0.0/16", eth
+    eth = targets["10.40.0.15"]
+    assert eth["cidr"] == "10.40.0.0/22" and eth["narrowed_from"] == "10.40.0.0/16", eth
 
 
 def test_virtual_subnets_are_offered_and_marked_so_the_page_can_leave_them_unticked():
     targets = {t["cidr"]: t for t in _targets()}
-    assert targets["192.168.203.0/24"]["virtual"] is True, targets
-    assert targets["192.168.203.0/24"]["adapter"] == "Ethernet adapter VMware Network Adapter VMnet8"
+    assert targets["192.168.150.0/24"]["virtual"] is True, targets
+    assert targets["192.168.150.0/24"]["adapter"] == "Ethernet adapter VMware Network Adapter VMnet8"
 
 
 def test_the_command_answers_with_the_list_and_says_when_it_could_not_read_it():
@@ -237,7 +244,7 @@ def test_the_command_answers_with_the_list_and_says_when_it_could_not_read_it():
 
     class _Lan:
         def sweep_targets(self):
-            return [{"cidr": "192.168.2.0/24"}]
+            return [{"cidr": "192.168.20.0/24"}]
     handler.lan = _Lan()
     handler._handle_list_sweep_targets({})
     for _ in range(200):
@@ -245,7 +252,7 @@ def test_the_command_answers_with_the_list_and_says_when_it_could_not_read_it():
             break
         import time
         time.sleep(0.01)
-    assert sent == [("sweep_targets", {"targets": [{"cidr": "192.168.2.0/24"}]})], sent
+    assert sent == [("sweep_targets", {"targets": [{"cidr": "192.168.20.0/24"}]})], sent
 
     class _Broken:
         def sweep_targets(self):
@@ -276,18 +283,18 @@ RANGE = [f"10.50.0.{i}" for i in range(1, 255)]
 
 
 def test_an_off_link_range_is_probed_whole_in_quick():
-    probed = _filter({"192.168.2.178"}, {}, RANGE, "QUICK")
+    probed = _filter({"192.168.20.178"}, {}, RANGE, "QUICK")
     assert probed == RANGE, len(probed)
 
 
 def test_an_off_link_range_is_probed_whole_in_stealth():
-    assert _filter({"192.168.2.178"}, {}, RANGE, "STEALTH") == RANGE
+    assert _filter({"192.168.20.178"}, {}, RANGE, "STEALTH") == RANGE
 
 
 def test_this_machines_own_subnet_still_uses_the_arp_pre_filter():
-    own = [f"192.168.2.{i}" for i in range(1, 255)]
-    probed = _filter({"192.168.2.178"}, {"192.168.2.3": "aa:bb:cc:dd:ee:ff"}, own, "QUICK")
-    assert probed == ["192.168.2.3", "192.168.2.178"], probed
+    own = [f"192.168.20.{i}" for i in range(1, 255)]
+    probed = _filter({"192.168.20.178"}, {"192.168.20.3": "aa:bb:cc:dd:ee:ff"}, own, "QUICK")
+    assert probed == ["192.168.20.3", "192.168.20.178"], probed
 
 
 def test_an_off_link_range_says_how_it_was_covered():
@@ -301,7 +308,7 @@ def test_an_off_link_range_says_how_it_was_covered():
     lan._udp_ping_sweep = lambda cidr: {"attempted": 254, "cap": 1024}
     lan._read_arp_cache = lambda: {}
     lan.arp_read_error = None
-    lan._get_all_local_ips = lambda: {"192.168.2.178"}
+    lan._get_all_local_ips = lambda: {"192.168.20.178"}
     lan.max_threads = 4
     lan.scan_host = lambda ip, scan_mode="QUICK", scan_id=None: None
     saved = (lanmod.ARP_SETTLE_SECONDS, lanmod.net_context.default_gateways)
@@ -339,12 +346,12 @@ def _block(heading, description, mac, ip, mask="255.255.255.0", gateway=""):
 
 
 WSL_31 = _block("Ethernet adapter vEthernet (WSL (Hyper-V firewall))",
-                "Hyper-V Virtual Ethernet Adapter #2", "00-15-5D-38-5C-AF",
+                "Hyper-V Virtual Ethernet Adapter #2", "00-15-5D-00-00-03",
                 "172.31.208.1", "255.255.240.0")
 OFFICE_31 = _block("Ethernet adapter Ethernet", "Intel(R) Ethernet Connection (17) I219-LM",
-                   "6C-1F-F7-C0-22-95", "172.31.40.12", "255.255.240.0", "172.31.32.1")
+                   "00-00-5E-00-53-03", "172.31.40.12", "255.255.240.0", "172.31.32.1")
 CGNAT_LAN = _block("Wireless LAN adapter Wi-Fi", "Intel(R) Wi-Fi 7 BE200 320MHz",
-                   "40-D1-33-30-E2-97", "100.70.3.9", "255.255.255.0", "100.70.3.1")
+                   "00-00-5E-00-53-01", "100.70.3.9", "255.255.255.0", "100.70.3.1")
 
 
 def test_a_real_adapter_on_172_31_is_offered_like_any_other_network():
@@ -372,16 +379,16 @@ Windows IP Configuration
 
 Unknown adapter Tailscale:
 
-   Connection-specific DNS Suffix  . : tail71ec39.ts.net
-   IPv6 Address. . . . . . . . . . . : fd7a:115c:a1e0::cd38:d828
-   IPv4 Address. . . . . . . . . . . : 100.109.216.40
+   Connection-specific DNS Suffix  . : tail000000.ts.net
+   IPv6 Address. . . . . . . . . . . : fd7a:115c:a1e0::6458:a14
+   IPv4 Address. . . . . . . . . . . : 100.88.10.20
    Subnet Mask . . . . . . . . . . . : 255.255.255.255
    Default Gateway . . . . . . . . . :
 
 Ethernet adapter vEthernet (WSL (Hyper-V firewall)):
 
    Connection-specific DNS Suffix  . :
-   Link-local IPv6 Address . . . . . : fe80::ba79:1d83:2090:8aca%95
+   Link-local IPv6 Address . . . . . : fe80::a:b:c:d%95
    IPv4 Address. . . . . . . . . . . : 172.31.208.1
    Subnet Mask . . . . . . . . . . . : 255.255.240.0
    Default Gateway . . . . . . . . . :
@@ -389,7 +396,7 @@ Ethernet adapter vEthernet (WSL (Hyper-V firewall)):
 Ethernet adapter VMware Network Adapter VMnet8:
 
    Connection-specific DNS Suffix  . :
-   IPv4 Address. . . . . . . . . . . : 192.168.203.1
+   IPv4 Address. . . . . . . . . . . : 192.168.150.1
    Subnet Mask . . . . . . . . . . . : 255.255.255.0
    Default Gateway . . . . . . . . . :
 
@@ -423,7 +430,7 @@ def test_a_sweep_with_no_list_keeps_a_real_172_31_network_and_drops_wsl_and_tail
     assert "172.31.40.0/22" in subnets, subnets
     assert not any(s.startswith("172.31.208.") or s.startswith("100.") for s in subnets), subnets
     # A virtual adapter outside those ranges is still listed, as before.
-    assert "192.168.203.0/24" in subnets, subnets
+    assert "192.168.150.0/24" in subnets, subnets
 
 
 def test_an_overlay_address_whose_adapter_cannot_be_named_is_still_left_out():
@@ -439,11 +446,11 @@ def test_an_overlay_address_whose_adapter_cannot_be_named_is_still_left_out():
 # that range out of one adapter, so the row now says which, and names the other.
 
 WIRED_HOME = _block("Ethernet adapter Ethernet", "Realtek PCIe GbE Family Controller",
-                    "6C-1F-F7-C0-22-95", "192.168.1.20", gateway="192.168.1.1")
+                    "00-00-5E-00-53-03", "192.168.1.20", gateway="192.168.1.1")
 WIFI_HOME = _block("Wireless LAN adapter Wi-Fi", "Intel(R) Wi-Fi 7 BE200 320MHz",
-                   "40-D1-33-30-E2-97", "192.168.1.34", gateway="192.168.1.1")
+                   "00-00-5E-00-53-01", "192.168.1.34", gateway="192.168.1.1")
 USB_WIFI = _block("Wireless LAN adapter Wi-Fi 4", "TP-Link Wireless MU-MIMO USB Adapter",
-                  "AC-15-A2-17-81-1B", "192.168.1.101", gateway="192.168.1.1")
+                  "00-00-5E-00-53-04", "192.168.1.101", gateway="192.168.1.1")
 VMNET_1 = _block("Ethernet adapter VMware Network Adapter VMnet1",
                  "VMware Virtual Ethernet Adapter for VMnet1", "00-50-56-C0-00-01", "192.168.1.1")
 

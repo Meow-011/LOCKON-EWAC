@@ -17,6 +17,7 @@ import {
 } from '../archive';
 import { defaultCredsOf } from '../../apRisk';
 import { describeWifiBands } from '../../bandSupport';
+import { WEB_PORTS } from '../../constants';
 import type { Report as IntelReport } from '../../../stores/reportStore';
 import type { Severity } from '../../riskEngine';
 import type { ReportData } from '../assemble';
@@ -76,7 +77,28 @@ export function assessmentScopeLines(reports: IntelReport[]): string[] {
     .filter(o => o?.source !== 'web_exposure' && Array.isArray(o?.ports_examined) && o.ports_examined.includes(21))
     .map(o => String(o.target)));
   const smbHosts = new Set(lan.flatMap(r => smbEnumsOf(r)).map(s => String(s?.target ?? '')));
-  const webRuns = observations.filter(o => o?.source === 'web_exposure').length;
+  /*
+    Each web service the exposure check was run on, or begun on: from the
+    drawer, and from the vulnerability scan, which runs it on every web port it
+    finds. Only the drawer's runs were counted, so a document whose web ports
+    were checked by the scan alone called application-layer testing out of
+    scope. (A port begun on and not finished is in the limits on the summary;
+    one a stopped scan never reached, `reached: false`, was not begun.)
+  */
+  const webServices = new Set<string>();
+  for (const o of observations) {
+    if (o?.source === 'web_exposure') {
+      webServices.add(`${o.target}:${o.port}`);
+      continue;
+    }
+    for (const p of Array.isArray(o?.ports_examined) ? o.ports_examined : []) {
+      if (WEB_PORTS.includes(Number(p))) webServices.add(`${o.target}:${p}`);
+    }
+    for (const p of Array.isArray(o?.ports_incomplete) ? o.ports_incomplete : []) {
+      if (p?.port != null && p?.reached !== false) webServices.add(`${o.target}:${p.port}`);
+    }
+  }
+  const webRuns = webServices.size;
   const dirHits = lan.some(r => dirbusterOf(r).hits.length > 0);
 
   const attempted: string[] = [];

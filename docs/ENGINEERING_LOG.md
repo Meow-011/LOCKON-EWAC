@@ -1295,8 +1295,8 @@ A LAN sweep covered every adapter's subnet without asking. The page sent
 `ipconfig` reported. On the development laptop that was the Wi-Fi network plus
 VMware's VMnet1 and VMnet8 and two Hyper-V vEthernet networks (WSL and the
 Default Switch). The seven real sweeps in the database show it: every one of
-them lists 192.168.203.1, 192.168.31.1, 172.25.208.1 and 172.28.192.1, which
-are this laptop's own addresses on those adapters, and 43 host rows read
+them lists this laptop's own address on each of those four adapters (two
+192.168.x.1 for VMware, two 172.x.x.1 for Hyper-V), and 43 host rows read
 "Virtual Machine". In an audit, that puts the auditor's machine and VMs in the
 client's report.
 
@@ -3919,6 +3919,125 @@ not. Changed:
 Left out: a retry with the host name for virtual hosts, reading an OpenAPI
 index, and a per-host guess at whether HTTPS is available. Each adds requests
 or guesses for little gain.
+
+### Real data out of the repository, and the README shots checked
+
+A review of what the public repository holds found real data in it. Three test
+fixtures held an ISP-default SSID and a university's, the BSSIDs of a home mesh
+and of an office router with its extender, and the development laptop's
+`ipconfig /all`: its adapter MACs, private and Tailscale addresses, tailnet name
+and host name. The simulator named its estate after a real university's acronym,
+including the planted rogue's "open clone of" it, and its neighbours after three
+ISPs. Two tests used a real road and district as names, and this log listed the
+laptop's virtual adapter addresses. All of it is made up now, keeping what each
+test exercises: netsh's layout, two TP-Link OUIs and the locally administered
+bit, the hypervisor prefixes that mark an adapter virtual, Tailscale's
+100.64.0.0/10. Other MACs are RFC 7042 documentation addresses. Earlier commits
+still hold the old values; rewriting history is a separate decision.
+
+The README screenshot tools (`scripts/readme-shots/`) could let this machine
+into an image four ways, and the preview engine used the real CVE data:
+
+- **netsh's code page.** The joined network's name came from netsh in the
+  console's code page, so a Thai or accented name read as `?` and matched
+  nothing. netsh now runs in PowerShell with the console in UTF-8 for that one
+  call, and the text comes back as Base64. If that fails, no shot is taken.
+- **Matching.** Names were matched in one case only. They are matched in any
+  case, inside Thai text, but not inside a longer English word. IPv6 addresses
+  and MACs with dots or no separator are found too.
+- **A shot after a render.** A redact step came before the shot, and a render
+  in between put the real text back. A shot now redacts, lets the page render,
+  looks again and looks after the capture, and writes no file if it finds
+  anything.
+- **The report.** `report_spread.py` now checks the text of the pages it
+  renders (`check-text.mjs`) and renders nothing if one of these is there.
+- **CVE data.** A preview engine read the real CVE snapshot, and UPDATE NOW in
+  it replaced that snapshot. Its data folder is in `.readme-shots/` now, as its
+  log already was.
+
+`tests/readmeShots.test.mjs` (14) and `test_readme_shots_build.py` (3) hold
+these; taking out any one fix turns its test red. Not covered: text drawn as
+pixels, such as the map, and the time zone the report prints. The tools' README
+says so. A run against the preview app is still to be done by hand.
+
+### v2.0.18: The web exposure check, reviewed again
+
+A second review of the check found that a throttled or failing server read as
+a clean run, that one malformed header ended the check and could leave the
+vulnerability scan on SCANNING for good, and that the catch-all comparison
+could take minutes a port. Changed:
+
+- **429 and 5xx are not answers.** A path answered 429 (a rate limit) or 5xx
+  was counted as tested, so a server refusing half the paths was complete
+  with nothing exposed. Such a path is now not tested: the run is incomplete,
+  `paths_refused` counts them, and the caveat names the statuses ("the server
+  refused or failed: HTTP 503"). Nothing is retried. 429 for every path is one
+  uniform answer, like a 5xx.
+- **A header the check cannot read is passed over.** A Location with an
+  unclosed IPv6 bracket made `urlsplit` raise ValueError, and a Last-Modified
+  with a twenty-digit year raised OverflowError. Either ended the run; in the
+  vulnerability scan the thread died, `vuln_scan_completed` was never sent, and
+  the drawer stayed on SCANNING and refused another scan. Both are guarded,
+  each port's checks are caught on their own (a web port that raises is listed
+  incomplete with the error), and the completion is sent from a `finally`.
+- **The comparison takes linear time.** difflib's ratio grows with the square
+  of the bodies' length: a catch-all whose rows came in a new order every time
+  took two seconds a comparison and minutes a port, and STOP waited for each.
+  Two bodies are now the same page when they share 90% of their
+  four-character pieces (a Dice coefficient over the two multisets); for a few
+  characters changed, the two measures agree to a hundredth or so. STOP is
+  read between comparisons. Tokens (20 or more characters of base64's
+  alphabet, letters and digits both) are flattened like hex ids, so an API
+  that stamps a base64 request id on every answer is a catch-all, not a
+  readable `/config.json`.
+- **Validators.** A quoted `.env` value may run over several lines (a PEM
+  key), and those lines no longer count against the rule that most lines are
+  assignments. htpasswd accepts `$1$`, yescrypt (`$y$`), `{SSHA}` and nginx's
+  `{PLAIN}`, still on every line; `{PLAIN}` is CRITICAL, the passwords
+  withheld. A secret is told by its value's shape as well as its name (a URL
+  with a password in it, so `DATABASE_URL` counts; a PEM key; Laravel's
+  `base64:` key), and a key made for the browser is not one: a Firebase web
+  config's `apiKey`, a Stripe `pk_` key, fetch's `credentials: "include"`.
+  Every `url`, `pushurl`, `[url]` rewrite and `http.extraheader` of a git
+  config is read, where only the first `url =` was, and a remote is shown
+  without its user information (cut at its last `@`) or its query.
+- **The vulnerability scan has a STOP.** Its button refused every click while
+  it ran, and a slow server could hold it for minutes. It now stops the scan,
+  like the trace's button: between ports, and in a web exposure check's
+  requests. The completion carries `halted`, which the drawer states, and a
+  web port never reached is listed incomplete with `reached: false`. STOP on
+  one port's web exposure button stopped every port of the host; it now names
+  its port.
+- **STOP edge cases.** Nothing is asked once STOP is pressed (the plain-HTTP
+  root page was). A STOP after the last path no longer says "stopped before
+  every path was requested" beside 58 of 58; a path being judged when STOP
+  comes is not counted as tested; a STOP during the HTTPS follow-up is
+  reported as a stop, not as "the server did not answer".
+- **The drawer and the report.** An incomplete run with no finding read
+  NOTHING EXPOSED, even at 0 of 58; it now reads NO FINDING (INCOMPLETE), and
+  the count is PATHS TESTED out of every path in the check. A second start's
+  "already running" was read as the running check's error, which turned
+  SCANNING into ERROR and took its STOP away; the run now stays. A port is told
+  the host serves HTTPS only when another port does (8443 in plain HTTP was
+  told so by itself). A meta refresh to HTTPS counts as a redirect. The
+  report's appendix counts the web ports the vulnerability scan checked (it
+  called application-layer testing out of scope when only the scan had run
+  the check), the limits line names refusals and a stop, and a later scan that
+  examined a port settles an incomplete drawer run there. The CRITICAL
+  rationale no longer says a memory dump was returned: the heap dump endpoint
+  is read from the actuator's index and never called. Only the wording
+  changed, so `METHODOLOGY_VERSION` stays 11.
+- **One service, one run.** A vulnerability scan of 80 and 443, with 80
+  redirecting to 443, sent 443's 62 requests twice; a complete HTTPS run is
+  now reused. A caveat about a redirect that names each path quotes what the
+  targets share, not a baseline's path that cannot exist.
+
+Left out: the rule that every path must get the same answer before the run is
+called uniform stays all or nothing. A port that answers dot-files 403 and
+redirects the rest to HTTPS still reads complete, and that run does not ask
+its HTTPS side; deciding by the majority of paths is a design change. A 401 with
+Basic authentication over plain HTTP raises nothing: that needs a new rule and
+a new rule set version.
 
 ### Review of v2.0.17: network names, a second adapter's few pairs, and COMPARE
 

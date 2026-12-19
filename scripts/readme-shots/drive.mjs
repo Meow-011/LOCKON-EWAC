@@ -9,18 +9,25 @@
 //   {"drag": [x1, y1, x2, y2]}                   drag the map with the mouse
 //   {"wheel": [x, y, dy]}                        scroll; prefer the Zoom buttons,
 //                                                -260 is about three zoom levels
-//   {"eval": js} | {"sleep": ms} | {"text": true}
+//   {"eval": js} | {"sleep": ms}
+//   {"text": true}    print the page's text, redacted as {"redact": true} would
 //   {"redact": true}  replace with [redacted], wherever shown: the joined Wi-Fi
-//                     network's name, this computer's name, the user's name, this
-//                     machine's own addresses and MACs, and every IPv4 address,
-//                     range and MAC address on the page
-//   {"find": true}    count how many of those are still on the page; both
-//                     counts must be 0 before a shot
-//   {"shot": path, "settle": ms}                 write a PNG of the window
+//                     networks' names, this computer's name, the user's name (in
+//                     any case), this machine's own addresses and MACs, and every
+//                     IPv4 and IPv6 address, range and MAC address on the page
+//   {"find": true}    count how many of those are still on the page
+//   {"shot": path, "settle": ms, "addresses": "keep"}
+//                     write a PNG of the window. Just before the capture it
+//                     redacts as {"redact": true} does, lets the page render and
+//                     looks again, and it looks once more after the capture. If
+//                     anything is found it writes no file and stops (exit 4).
+//                     "addresses": "keep" leaves addresses that are not this
+//                     machine's, for shots of Port Kestrel, whose made-up BSSIDs
+//                     are part of the picture.
 //
 // It refuses to run unless the app on the port is the preview copy.
 import { writeFileSync } from 'node:fs';
-import { assertPreviewApp, privateStrings, scrubScript } from './preview.mjs';
+import { assertPreviewApp, checkedCapture, privateStrings, scrubScript, scrubText } from './preview.mjs';
 
 const { waitForDebugger, connect, Session } = await import('../cdp.mjs');
 
@@ -37,6 +44,25 @@ await s.send('Runtime.enable');
 await s.send('Page.enable');
 await s.send('Emulation.setDeviceMetricsOverride', { width: W, height: H, deviceScaleFactor: 1, mobile: false });
 await sleep(800);
+
+const stop = message => {
+  console.error(message);
+  s.ws.close();
+  process.exit(4);
+};
+
+// Read once per run: the PowerShell call that reads the joined network takes a moment.
+let secrets;
+const mine = () => {
+  if (!secrets) {
+    try {
+      secrets = privateStrings();
+    } catch (e) {
+      stop(e.message);
+    }
+  }
+  return secrets;
+};
 
 for (const step of steps) {
   if (step.eval) {
@@ -71,19 +97,30 @@ for (const step of steps) {
   } else if (step.sleep) {
     await sleep(step.sleep);
   } else if (step.shot) {
+    if (step.addresses !== undefined && step.addresses !== 'keep') {
+      stop(`"addresses" can only be "keep", not ${JSON.stringify(step.addresses)}.`);
+    }
     await sleep(step.settle ?? 1200);
-    const { data } = await s.send('Page.captureScreenshot', { format: 'png' });
-    writeFileSync(step.shot, Buffer.from(data, 'base64'));
-    console.log('shot ->', step.shot, Math.round(Buffer.from(data, 'base64').length / 1024), 'KB');
+    let shot;
+    try {
+      shot = await checkedCapture(s, mine(), step.addresses !== 'keep');
+    } catch (e) {
+      stop(`${step.shot} not written: ${e.message}`);
+    }
+    const png = Buffer.from(shot.data, 'base64');
+    writeFileSync(step.shot, png);
+    console.log('shot ->', step.shot, Math.round(png.length / 1024), 'KB,',
+      `${shot.redacted.names} name(s) and ${shot.redacted.addresses} address(es) redacted first`);
   } else if (step.redact) {
-    const n = await s.evaluate(scrubScript(privateStrings(), 'redact'));
+    const n = await s.evaluate(scrubScript(mine(), 'redact'));
     console.log(`redacted ${n.names} name(s) and ${n.addresses} address(es)`);
   } else if (step.find) {
     // Is anything private still on the page? Prints only counts, never the values.
-    const n = await s.evaluate(scrubScript(privateStrings(), 'find'));
+    const n = await s.evaluate(scrubScript(mine(), 'find'));
     console.log(`still on the page: ${n.names} name(s), ${n.addresses} address(es)`);
   } else if (step.text) {
-    console.log((await s.evaluate('document.body.innerText')).slice(0, step.max || 3000));
+    const text = await s.evaluate('document.body.innerText');
+    console.log(scrubText(text, mine(), true).text.slice(0, step.max || 3000));
   }
 }
 s.ws.close();
