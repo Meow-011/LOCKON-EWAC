@@ -977,8 +977,9 @@ fn local_now() -> Result<Stamp, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        back_up, before_update_copy, copy_before_migrations, copy_into, file_name, finish, plain,
-        publish, rename_wait, startup_note, BeforeUpdate, Kind, Stamp, DB, PREFIX,
+        back_up, before_update_copy, copy_before_migrations, copy_into, file_name, finish,
+        journal_of, plain, publish, remove_stale_partials, rename_wait, startup_note,
+        BeforeUpdate, Kind, Stamp, DB, PREFIX,
     };
     use crate::sql_guard::guard_every_connection;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -1487,43 +1488,52 @@ mod tests {
     /// Once the copy is written it is never deleted for want of a name. Here
     /// every name for the second is taken while it is written, which needs no
     /// other program: the copy is kept whole, and the note says where.
+    ///
+    /// And it has no journal beside it, which is how the next copy before an
+    /// update tells it from one cut short ([`remove_stale_partials`]): SQLite
+    /// deletes the journal when the copy commits. Were that to change, the
+    /// cleanup would delete the copy this kept, so it is run over it here.
     #[test]
     fn a_finished_copy_with_no_name_left_is_kept() {
-        let dir = scratch("no-name");
-        let downloads = dir.join("Downloads");
-        let partial = downloads.join(format!("{FIRST}.partial"));
-        tauri::async_runtime::block_on(async {
-            let pool = source(&dir).await;
-            let copied = copy_into(&downloads, WHEN, Kind::Now, async {
-                // Asked for once the copy's own name is reserved.
-                for n in 1..=99 {
-                    std::fs::write(downloads.join(file_name(&WHEN, Kind::Now, n)), b"").unwrap();
-                }
-                Ok(pool.acquire().await.map_err(|e| e.to_string())?.detach())
-            })
-            .await;
-            let kept = copied.expect("a finished copy was thrown away");
-            assert_eq!(kept.path, partial);
-            assert_eq!(kept.size_bytes, std::fs::metadata(&partial).unwrap().len());
-            let note = kept.note.expect("a copy without its name came with no note");
-            assert!(
-                note.ends_with(&format!(
-                    "The copy is complete and was kept as {}: remove .partial from the end of its name to use it.",
-                    partial.display()
-                )),
-                "{note}"
-            );
-            let mut copy = open(&partial).await;
-            assert_eq!(integrity(&mut copy).await, "ok");
-            let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM scan_logs")
-                .fetch_one(&mut copy)
-                .await
-                .unwrap();
-            assert_eq!(rows, 500);
-            copy.close().await.unwrap();
-            pool.close().await;
-        });
-        let _ = std::fs::remove_dir_all(&dir);
+        for (scratch_name, kind) in [("no-name-now", Kind::Now), ("no-name-before", Kind::BeforeUpdate("2.0.18"))] {
+            let dir = scratch(scratch_name);
+            let downloads = dir.join("Downloads");
+            let partial = downloads.join(format!("{}.partial", file_name(&WHEN, kind, 1)));
+            tauri::async_runtime::block_on(async {
+                let pool = source(&dir).await;
+                let copied = copy_into(&downloads, WHEN, kind, async {
+                    // Asked for once the copy's own name is reserved.
+                    for n in 1..=99 {
+                        std::fs::write(downloads.join(file_name(&WHEN, kind, n)), b"").unwrap();
+                    }
+                    Ok(pool.acquire().await.map_err(|e| e.to_string())?.detach())
+                })
+                .await;
+                let kept = copied.expect("a finished copy was thrown away");
+                assert_eq!(kept.path, partial);
+                assert_eq!(kept.size_bytes, std::fs::metadata(&partial).unwrap().len());
+                let note = kept.note.expect("a copy without its name came with no note");
+                assert!(
+                    note.ends_with(&format!(
+                        "The copy is complete and was kept as {}: remove .partial from the end of its name to use it.",
+                        partial.display()
+                    )),
+                    "{note}"
+                );
+                assert!(!journal_of(&partial).exists(), "a finished copy left its journal beside it");
+                assert_eq!(remove_stale_partials(&downloads), Vec::<std::path::PathBuf>::new());
+                let mut copy = open(&partial).await;
+                assert_eq!(integrity(&mut copy).await, "ok");
+                let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM scan_logs")
+                    .fetch_one(&mut copy)
+                    .await
+                    .unwrap();
+                assert_eq!(rows, 500);
+                copy.close().await.unwrap();
+                pool.close().await;
+            });
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// A copy that is gone by the time it is named is an error, and nothing is
