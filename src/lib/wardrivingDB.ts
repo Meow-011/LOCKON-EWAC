@@ -770,11 +770,21 @@ export async function getMissionData(missionId: string, locationMethod: 'bayesia
   // position and the error radius the report prints. The column has been
   // written since migration 001; only the SELECT was missing it, and the `any`
   // cast is what stopped the compiler saying so.
+  //
+  // In the order they were recorded, which is the order of `idx_scan_mission_time`
+  // (the id breaks ties within a second without a sort). Unordered, the planner
+  // read the mission through `idx_scan_mission_bssid`, one network at a time,
+  // jumping about the table: 1.6-1.8 s against 0.35-0.65 s for a made-up
+  // mission of 338,460 readings, the size of the largest one measured. Each
+  // network's readings still come in the order they were written, so its
+  // history is the same, unless the computer's clock was set back during the
+  // survey: readings stamped with the repeated seconds then come in time order.
   const logs = await db.select<{bssid: string, rssi: number, latitude: number,
                                 longitude: number, frequency: number | null}[]>(`
     SELECT bssid, rssi, latitude, longitude, frequency
     FROM scan_logs
     WHERE mission_id = $1 AND latitude IS NOT NULL AND longitude IS NOT NULL
+    ORDER BY timestamp, id
   `, [missionId]);
 
   // rogue_indicators is stored as JSON text; parse it back so a replayed archive

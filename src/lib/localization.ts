@@ -554,8 +554,105 @@ export function mergeObservation(
  * 16 seconds (200 access points, 500 positions each). Thinning once at the end
  * also keeps the better set: every cell is a candidate, not only the ones that
  * survived earlier rounds.
+ *
+ * A reading joins the first cell, in the order the cells were made, whose
+ * position is within CELL_MERGE_M of it, as `mergeObservation` does. That was
+ * found by comparing it with every cell so far: on a made-up mission of
+ * 338,460 readings, about 2 s for the whole mission and half a second for its
+ * busiest network, a phone hotspot heard in every scan, all without yielding.
+ * Now only the cells filed in the nine grid squares around it are compared
+ * (`CELL_GRID_M`), with the same test, and the earliest that passes wins, so
+ * the cells are exactly the ones the full comparison made: 0.26 s and 18 ms.
  */
 export function historyFromReadings(readings: Observation[], cap = HISTORY_CAP): Observation[] {
+  return selectDiverse(mergeIntoCells(readings), cap);
+}
+
+/**
+ * Side of a grid square for the cell merge, in metres: twice the merge
+ * distance, so rounding can never put a cell within it more than one square
+ * away.
+ */
+const CELL_GRID_M = 2 * CELL_MERGE_M;
+
+/** Room for every grid column in a key: 360 degrees in 4 m columns is under 2^24. */
+const GRID_KEY_COLUMNS = 16_777_216;
+
+function mergeIntoCells(readings: Observation[]): Observation[] {
+  const cells: Observation[] = [];
+  /*
+    Each cell is filed under the square its position is in, and moves square
+    when a stronger reading moves it. Columns are equal slices of the whole
+    circle of longitude, at least CELL_GRID_M wide at every reading's latitude
+    (the narrowest one decides), so two readings within the merge distance are
+    at most one column apart, across the antimeridian too. A coordinate that is
+    not a position at all leaves the grid nothing to go by; such readings are
+    merged by comparing with every cell, as before.
+  */
+  let mLonMin = Infinity;
+  for (const r of readings) {
+    if (!(Number.isFinite(r.lat) && Number.isFinite(r.lon) && Math.abs(r.lat) <= 90 && Math.abs(r.lon) <= 180)) {
+      return mergeByScan(readings);
+    }
+    mLonMin = Math.min(mLonMin, mPerDegLon(r.lat));
+  }
+  const columns = Math.min(GRID_KEY_COLUMNS, Math.max(1, Math.floor((360 * mLonMin) / CELL_GRID_M)));
+  const columnDeg = 360 / columns;
+  const rowOf = (lat: number) => Math.floor((lat * M_PER_DEG_LAT) / CELL_GRID_M);
+  const columnOf = (lon: number) => Math.min(columns - 1, Math.floor((lon + 180) / columnDeg));
+  const keyOf = (row: number, column: number) => row * GRID_KEY_COLUMNS + column;
+  const around = columns < 3 ? [...Array(columns).keys()] : null;
+
+  const filed = new Map<number, number[]>();
+  const keys: number[] = [];
+  const file = (i: number, key: number) => {
+    const list = filed.get(key);
+    if (list) list.push(i); else filed.set(key, [i]);
+    keys[i] = key;
+  };
+
+  for (const next of readings) {
+    const mLon = mPerDegLon(next.lat);
+    const row = rowOf(next.lat);
+    const column = columnOf(next.lon);
+    const near = around ?? [(column + columns - 1) % columns, column, (column + 1) % columns];
+    let found = -1;
+    for (let r = row - 1; r <= row + 1; r++) {
+      for (const c of near) {
+        const list = filed.get(keyOf(r, c));
+        if (!list) continue;
+        for (const i of list) {
+          if (found !== -1 && i > found) continue;
+          // The test `mergeObservation` makes, to the bit.
+          const dx = lonDeltaDeg(cells[i].lon, next.lon) * mLon;
+          const dy = (cells[i].lat - next.lat) * M_PER_DEG_LAT;
+          if (Math.hypot(dx, dy) < CELL_MERGE_M) found = i;
+        }
+      }
+    }
+    if (found === -1) {
+      cells.push(next);
+      file(cells.length - 1, keyOf(row, column));
+      continue;
+    }
+    const count = countOf(cells[found]) + countOf(next);
+    if (next.rssi > cells[found].rssi) {
+      cells[found] = { ...cells[found], ...next, count };
+      const key = keyOf(row, column);
+      if (key !== keys[found]) {
+        const list = filed.get(keys[found])!;
+        list.splice(list.indexOf(found), 1);
+        file(found, key);
+      }
+    } else {
+      cells[found] = { ...cells[found], count };
+    }
+  }
+  return cells;
+}
+
+/** The comparison with every cell, for readings the grid cannot file. */
+function mergeByScan(readings: Observation[]): Observation[] {
   const cells: Observation[] = [];
   for (const next of readings) {
     const mLon = mPerDegLon(next.lat);
@@ -572,7 +669,7 @@ export function historyFromReadings(readings: Observation[], cap = HISTORY_CAP):
     }
     if (!merged) cells.push(next);
   }
-  return selectDiverse(cells, cap);
+  return cells;
 }
 
 /**

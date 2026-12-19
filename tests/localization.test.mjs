@@ -41,6 +41,7 @@ import {
   TX_POWER_SPREAD_DB,
   M_PER_DEG_LAT,
   mPerDegLon,
+  lonDeltaDeg,
   SHADOWING_SIGMA_DB,
   TEMPORAL_SIGMA_DB,
   peakBiasDb,
@@ -1025,6 +1026,113 @@ test('a history built in one pass keeps the counts and the cap', () => {
   assert.ok(h.length <= HISTORY_CAP, `kept ${h.length}`);
   // 300 distinct cells, ten readings each; the kept cells keep their ten.
   assert.ok(h.every(o => o.count === 10), 'every kept cell says how many readings it holds');
+});
+
+/*
+  The cell merge compared each reading with every cell so far, and opening a
+  long mission spent seconds in it. It now compares only the cells filed in the
+  grid squares around the reading. These hold it to the merge as it was, a copy
+  of which follows: the same cells, in the same order, with the same counts.
+*/
+function cellsAsInV2018(readings) {
+  const cells = [];
+  for (const next of readings) {
+    const mLon = mPerDegLon(next.lat);
+    let merged = false;
+    for (let i = 0; i < cells.length; i++) {
+      const dx = lonDeltaDeg(cells[i].lon, next.lon) * mLon;
+      const dy = (cells[i].lat - next.lat) * M_PER_DEG_LAT;
+      if (Math.hypot(dx, dy) < 2) {
+        const count = (cells[i].count ?? 1) + (next.count ?? 1);
+        cells[i] = next.rssi > cells[i].rssi ? { ...cells[i], ...next, count } : { ...cells[i], count };
+        merged = true;
+        break;
+      }
+    }
+    if (!merged) cells.push(next);
+  }
+  return cells;
+}
+
+function assertSameCells(readings, label) {
+  assert.deepEqual(historyFromReadings(readings, Infinity), cellsAsInV2018(readings), label);
+  assert.deepEqual(historyFromReadings(readings), selectDiverse(cellsAsInV2018(readings), HISTORY_CAP), label);
+}
+
+const KESTREL_LAT = 19.8421;
+const KESTREL_LON = -141.2367;
+
+test('the grid merge makes the cells the full comparison made: a drive with parked stretches', () => {
+  for (let seed = 1; seed <= 6; seed++) {
+    const rng = mulberry32(seed);
+    const mLon = mPerDegLon(KESTREL_LAT);
+    const readings = [];
+    let x = 0, y = 0, heading = rng() * 2 * Math.PI;
+    for (let k = 0; k < 4000; k++) {
+      const parked = Math.floor(k / 500) % 2 === 1;
+      if (!parked) {
+        heading += gauss(rng, 0.2);
+        x += 6 * Math.cos(heading);
+        y += 6 * Math.sin(heading);
+      }
+      // GPS scatter of a metre or two: most readings land within 2 m of an
+      // earlier cell, many near two of them, and some move a cell when stronger.
+      readings.push({
+        lat: KESTREL_LAT + (y + gauss(rng, 1.5)) / M_PER_DEG_LAT,
+        lon: KESTREL_LON + (x + gauss(rng, 1.5)) / mLon,
+        rssi: -50 - Math.round(rng() * 40),
+        frequency: rng() < 0.5 ? 2437 : 5180,
+        ...(rng() < 0.1 ? { count: 1 + Math.floor(rng() * 4) } : {}),
+      });
+    }
+    assertSameCells(readings, `seed ${seed}`);
+  }
+});
+
+test('the grid merge makes the same cells across the antimeridian, near a pole and on grid lines', () => {
+  const rng = mulberry32(11);
+  const around = (lat, lon, n, spreadM) => Array.from({ length: n }, () => ({
+    lat: lat + gauss(rng, spreadM) / M_PER_DEG_LAT,
+    lon: lon + gauss(rng, spreadM) / mPerDegLon(lat),
+    rssi: -40 - Math.round(rng() * 50),
+  }));
+  // Straddling 180 degrees: -179.99999 and 179.99999 are 2 m apart.
+  const antimeridian = around(-16.5, 179.99998, 600, 2).map(o => ({ ...o, lon: o.lon > 180 ? o.lon - 360 : o.lon }));
+  assert.ok(antimeridian.some(o => o.lon < 0) && antimeridian.some(o => o.lon > 0));
+  assertSameCells(antimeridian, 'antimeridian');
+  // Where a degree of longitude is a few metres: columns are as wide as the
+  // narrowest one there needs.
+  assertSameCells(around(89.99995, 30, 600, 2), 'near the pole');
+  assertSameCells([...around(-89.9999, -60, 300, 3), ...around(-89.9999, 120, 300, 3)], 'both sides of the pole');
+  // Readings exactly on and either side of grid lines, 1.99 and 2 m apart.
+  const onLines = [];
+  for (let k = 0; k < 200; k++) {
+    const yM = 4 * Math.floor(k / 8) + [0, 1.99, 2, 3.999999, 4, -0.000001, 2.000001, 1][k % 8];
+    onLines.push({ lat: yM / M_PER_DEG_LAT, lon: 0.00002 * (k % 5), rssi: -60 - (k % 7) });
+  }
+  assertSameCells(onLines, 'grid lines');
+});
+
+test('the grid merge moves a cell with its stronger reading and still finds it there', () => {
+  // A cell made at 0 m and moved by ever stronger readings, each within 2 m of
+  // the last, to 5.3 m: two grid squares on, so the reading at 7 m finds it
+  // only where it is now, not where it was made.
+  const at = (m, rssi) => ({ lat: KESTREL_LAT + m / M_PER_DEG_LAT, lon: KESTREL_LON, rssi });
+  const readings = [at(0, -80), at(1.9, -60), at(3.5, -55), at(5.3, -50), at(7, -90)];
+  const cells = historyFromReadings(readings, Infinity);
+  assert.deepEqual(cells, cellsAsInV2018(readings));
+  assert.equal(cells.length, 1, 'every reading was within 2 m of the cell as it stood');
+  assert.equal(cells[0].count, 5);
+});
+
+test('readings with no usable position are merged as before', () => {
+  const rng = mulberry32(5);
+  const readings = Array.from({ length: 300 }, (_, k) => ({
+    lat: KESTREL_LAT + gauss(rng, 3) / M_PER_DEG_LAT,
+    lon: k === 150 ? NaN : KESTREL_LON + gauss(rng, 3) / mPerDegLon(KESTREL_LAT),
+    rssi: -50 - (k % 30),
+  }));
+  assertSameCells(readings, 'a NaN longitude');
 });
 
 test('the grid offers no mirror candidate 0 m away', () => {

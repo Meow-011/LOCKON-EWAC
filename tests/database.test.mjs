@@ -90,6 +90,7 @@ import {
   archivedApCount,
   archivedPathLength,
   assembleReportData,
+  readFirstHeard,
 } from '../.test-build/db.mjs';
 
 /*
@@ -633,6 +634,62 @@ test('a replayed sighting carries its frequency to the localizer', async () => {
   assert.ok(fiveGig.location_error_m > 0 && twoPointFour.location_error_m > 0);
   assert.notEqual(fiveGig.location_error_m, twoPointFour.location_error_m,
     'the same RSSI is a different distance at 5 GHz than at 2.4 GHz');
+});
+
+/*
+  Opening a large mission read all its readings, and the coverage figures and
+  the replay read them again, through `idx_scan_mission_bssid`: one network at a
+  time from all over the table, about a second each on a made-up mission of
+  338,460 readings. They now go through `idx_scan_mission_time`. Held here to
+  the statements the code actually runs, and to the order each network's
+  readings came in before, which is what its history is built from.
+*/
+test('a whole mission is read in time order, and each network\'s readings come in the order they did', async () => {
+  const id = await createMission('Port Kestrel loop');
+  const nets = ['00:00:5E:00:53:01', '00:00:5E:00:53:02', '00:00:5E:00:53:03'];
+  for (let k = 0; k < 40; k++) {
+    for (const [n, bssid] of nets.entries()) {
+      if ((k + n) % 4 === 0) continue;   // not every network in every scan
+      await logAccessPoint(id,
+        ap({ bssid, rssi: -50 - ((k * 7 + n * 13) % 40), channel: [1, 6, 36][n], frequency: [2412, 2437, 5180][n] }),
+        19.8421 + (k * 1.5) / 111320, -141.2367 + n * 0.0001,
+        { hdop: 0.8 + (k % 5) / 10, satellites: 7 + (k % 4) });
+    }
+  }
+  await logGps(id, 19.8421, -141.2367, 0, 20);
+
+  const from = raw().statementLog.length;
+  await getMissionData(id);
+  await computeAndStoreCoverage(id);
+  await readFirstHeard(id);
+  const reads = raw().statementLog.slice(from).filter(sql => /FROM\s+scan_logs/i.test(sql));
+  assert.ok(reads.length >= 5, `expected the mission's reads, got ${reads.length}`);
+  for (const sql of reads) {
+    const plan = (await raw().select(`EXPLAIN QUERY PLAN ${sql}`, [id])).map(r => r.detail).join(' | ');
+    assert.doesNotMatch(plan, /USING INDEX idx_scan_mission_bssid/, `reads one network at a time:\n${sql}\n${plan}`);
+  }
+
+  // getMissionData's statement against the one it replaced.
+  const now = reads.find(sql => /SELECT bssid, rssi, latitude, longitude, frequency/.test(sql));
+  const before = `SELECT bssid, rssi, latitude, longitude, frequency FROM scan_logs
+    WHERE mission_id = $1 AND latitude IS NOT NULL AND longitude IS NOT NULL`;
+  const plan = (await raw().select(`EXPLAIN QUERY PLAN ${before}`, [id])).map(r => r.detail).join(' | ');
+  assert.match(plan, /idx_scan_mission_bssid/, 'the old statement no longer shows what it did');
+  const grouped = async sql => {
+    const by = {};
+    for (const r of await raw().select(sql, [id])) (by[r.bssid] ??= []).push(r);
+    return by;
+  };
+  assert.deepEqual(await grouped(now), await grouped(before));
+});
+
+test('a repeated record time changes no gap, so coverage reads each second once', () => {
+  const s = k => Date.UTC(2026, 10, 2, 8, 0, 0) + k * 1000;
+  const records = [0, 0, 1, 1, 1, 200, 200, 201, 500, 500].map(s);
+  const events = [{ at: '2026-11-02 08:03:00', kind: 'PAUSED' }];
+  const spans = unrecordedSpans(s(0), s(600), records, events);
+  assert.equal(spans.length, 3);
+  assert.deepEqual(unrecordedSpans(s(0), s(600), [...new Set(records)], events), spans);
 });
 
 test('a mission reads back its access points and its track in order', async () => {
