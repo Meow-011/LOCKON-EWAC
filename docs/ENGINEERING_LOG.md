@@ -4404,9 +4404,11 @@ a match another port qualifies and an OpenSSL moved off a plain port change
 fingerprint (`21` to `21:inferred`, `80` to `80:backport`, `80` to `443` or
 `80:inferred`), so each reads NO LONGER SEEN beside a NEWLY FOUND; and an SMB
 finding a DEEP retest raises against a DEEP baseline that did not ask reads
-NEWLY FOUND. The retest itself needed one fix: every `:inferred` fingerprint
-counted as re-checked only by a DEEP sweep, so a vsftpd 2.3.4 a QUICK retest
-found again was NOT RE-CHECKED. Only 445 and 3389 need DEEP now, where the
+NEWLY FOUND. The retest needed one change for this: it counted every
+`:inferred` fingerprint as re-checked only by a DEEP sweep, which would have
+made vsftpd 2.3.4, now `21:inferred`, NOT RE-CHECKED after a QUICK retest that
+found it again (Redis 5.0, the one earlier inference from a banner, is on 6379,
+which only DEEP probes). Only 445 and 3389 need DEEP now, where the
 Windows-version inferences are filed (`OS_INFERRED_PORTS`, held to
 `OS_INFERRED_CVES` by the drift test); a banner inference needs its port.
 
