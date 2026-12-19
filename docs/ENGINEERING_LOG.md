@@ -4007,6 +4007,49 @@ operator had made. Now the app makes one itself, with nothing to set up.
 
 Not tried in the built app: an update over a real database. The Rust tests
 run each case against SQLite files in a temporary folder.
+### The field accuracy check, reviewed
+
+A review of `scripts/field-accuracy.mjs` found that its summary could count
+one access point several times, and that it took some impossible truth files
+at their word. No field figures had been recorded with it, so none changes.
+
+- **Devices, not BSSIDs.** The app places all the networks of one device
+  together (`resolveDevices`), so a truth file that listed an access point's
+  2.4 GHz, 5 GHz and guest BSSIDs weighed it three times in the median, the
+  90th percentile and the coverage count. A probe with four BSSIDs of one
+  access point and one other printed "5 of 5 placed". Rows the replay put on
+  one device (its `device_id`) are now counted once (`foldDevices`), and the
+  output says which rows those are, and how far apart the truth file puts them
+  when that is over 10 m. Which rows are one device is the app's call, not a
+  second rule in the script. §4g says to list one BSSID per access point.
+- **The mission.** The default was the newest mission that heard any of the
+  truth's access points, so a short survey after the drive that caught one of
+  them once was the one scored. It is now the mission that heard the most of
+  them, the newer on a tie.
+- **Impossible rows.** A decimal comma (`47,5`) parsed as latitude 47 with the
+  rest in the note, `0x10` read as 16, and a swapped latitude and longitude was
+  scored as an error of some 12,900 km. Whole degrees and anything not written
+  as a plain decimal are refused, and so is a row more than 10 km from every
+  reading of its BSSID in the mission, each with how the columns go.
+- **Files as Windows writes them.** A UTF-16 file, which Windows PowerShell
+  5.1's `>` writes, failed every line; rows of commas under an Excel table
+  refused the file; a quoted BSSID was refused. All three read now, and a
+  UTF-16 file without a byte order mark is named as that.
+- **A crash fit to paste.** An unexpected error printed the whole error
+  object, about 66 KB: the bundled app code as a `data:` URL, and file paths
+  with the user's name in them. It now prints the message and the first frame
+  in `scripts/` or `src/`, with the user's folders said as `%USERPROFILE%` and
+  the like (`describeCrash`).
+- **Which code made the figures.** The header and the JSON name the app
+  version and the commit, and say when `src` or `scripts` differ from it.
+- **Smaller.** Each method is named as Settings names it as well as by its id.
+  `--help` wins over a bad flag. `--list --json` is refused rather than
+  ignored. The look for a `-wal` file is taken again after the immutable open,
+  in case the app started in between.
+
+§4g also says how to take the true positions: indoors a GPS receiver is often
+10 to 50 m off, as large as the errors being measured, so take them outdoors at
+the nearest wall or from a plan.
 
 ### Known gaps, stated plainly
 
