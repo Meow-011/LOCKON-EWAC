@@ -307,40 +307,93 @@ def _env_file(raw, text):
 
 #: Every remote URL: `url` and `pushurl` lines, and the base a `[url "..."]`
 #: section rewrites (`insteadOf`), where CI systems put a token.
-_GIT_URL = re.compile(r"^\s*(?:push)?url\s*=\s*(\S+)", re.M | re.I)
+_GIT_URL = re.compile(r"^\s*(?:push)?url\s*=(.*)$", re.M | re.I)
 _GIT_URL_SECTION = re.compile(r'^\s*\[url\s+"([^"]+)"\]', re.M | re.I)
 #: `http.extraheader`, which actions/checkout fills with an Authorization header.
 _GIT_AUTH_HEADER = re.compile(r"^\s*extraheader\s*=\s*\"?\s*authorization\s*:", re.M | re.I)
-_USERINFO = re.compile(r"^[a-z][a-z0-9+.-]*://([^/@\s]+)@", re.I)
+#: A URL's user information, wherever the URL stands in a value: from
+#: `scheme://` to the last `@` before the path. The scheme starts where a run
+#: of scheme characters does: tried from inside every run as well, 8 KiB of
+#: letters took a second.
+_USERINFO = re.compile(r"(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://)([^/]*)@", re.I)
+#: The escapes git reads in a value besides `\"` and `\\`. Any other is an
+#: error to git; here it is the character itself.
+_GIT_ESCAPES = {"t": "\t", "n": "\n", "b": "\b"}
+
+
+def _git_value(rest):
+    """A config value as git reads it (config.c, `parse_value`), from what
+    follows the `=`: what stands in double quotes is kept as it is, `\\"` and
+    `\\\\` are escapes, whitespace at either end outside quotes is dropped, and
+    a `;` or `#` outside quotes starts a comment.
+
+    git writes a value with a `;` or `#` in it in quotes, so a remote whose
+    password had one read `url = "https://user:pa;ss@host/..."`. It was taken
+    with its opening quote, no user information was found, and the remote was
+    shown whole, password and all, and graded HIGH.
+
+    One difference from git: a `;` or `#` inside a word outside quotes is kept,
+    where git starts a comment. git never writes such a line, and a password
+    typed into one by hand would be cut in half, its first half shown.
+    """
+    rest = rest.rstrip("\r")           # a body with CRLF line ends
+    out, keep, quoted, word, k = [], 0, False, False, 0
+    while k < len(rest):
+        c = rest[k]
+        k += 1
+        if c == "\\":
+            if k == len(rest):
+                break                  # a value continued on the next line: not read on
+            out.append(_GIT_ESCAPES.get(rest[k], rest[k]))
+            k += 1
+            word = not quoted
+        elif c == '"':
+            quoted, word = not quoted, False
+        elif quoted:
+            out.append(c)
+        elif c.isspace():
+            if out:
+                out.append(c)          # dropped below unless more of the value follows
+            word = False
+            continue
+        elif c in ";#" and not word:
+            break
+        else:
+            out.append(c)
+            word = True
+        keep = len(out)
+    return "".join(out[:keep])
 
 
 def _carries_credentials(url):
     """`ssh://git@host` names a user and no secret; `https://user:token@host`
-    or `https://<token>@host` carries one."""
-    userinfo = _USERINFO.match(url)
-    return bool(userinfo) and (":" in userinfo.group(1) or len(userinfo.group(1)) >= 20)
+    or `https://<token>@host` carries one. Every URL in the value is read."""
+    return any(":" in info or len(info) >= 20 for _, info in _USERINFO.findall(url))
 
 
 def _shown_remote(url):
-    """A remote as a finding may name it: without its user information, cut at
-    the last `@` before the path (a password with an `@` in it left the rest
-    of it in the evidence), and without a query or fragment, where a token can
-    be put too."""
-    url = re.sub(r"^([a-z][a-z0-9+.-]*://)[^/\s]*@", r"\1", url, flags=re.I)
-    return re.split(r"[?#]", url, maxsplit=1)[0]
+    """A remote as a finding may name it: without user information, wherever a
+    URL stands in it (the value can hold more than the remote), cut at the
+    last `@` before the path (a password with an `@` in it left the rest of it
+    in the evidence), and without a query or fragment, where a token can be
+    put too."""
+    url = _USERINFO.sub(r"\1", url)
+    return re.split(r"[?#]", url, maxsplit=1)[0].strip()
 
 
 def _git_config(raw, text):
     """A git config, read for every remote and header, not the first.
 
     Only the first `url =` was read, so a token in a second remote, or in the
-    Authorization header actions/checkout writes, left the grade at HIGH.
+    Authorization header actions/checkout writes, left the grade at HIGH. A
+    value is read as git reads it (`_git_value`), so a quoted one is read
+    without its quotes.
     """
     if "[core]" not in text:
         return None
     result = {"evidence": "git repository configuration ([core] section) is readable"}
-    urls = _GIT_URL.findall(text)
-    remotes = list(dict.fromkeys(_shown_remote(url) for url in urls))
+    urls = [url for url in map(_git_value, _GIT_URL.findall(text)) if url]
+    remotes = list(dict.fromkeys(shown for shown in map(_shown_remote, urls) if shown))
     if remotes:
         result["evidence"] += f"; remote{'s' if len(remotes) > 1 else ''} {_mask_keys(remotes, 3)}"
     embedded = any(_carries_credentials(u) for u in urls + _GIT_URL_SECTION.findall(text))

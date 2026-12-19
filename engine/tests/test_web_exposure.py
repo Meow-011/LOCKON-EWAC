@@ -1271,6 +1271,59 @@ def test_every_remote_and_header_of_a_git_config_is_read():
         assert secret.split("@")[-1] not in repr(git), (secret, git)
 
 
+def _git_finding(body):
+    return [f for f in _check({"/.git/config": body})["findings"] if f["path"] == "/.git/config"][0]
+
+
+def test_a_quoted_git_value_is_read_as_git_reads_it():
+    """
+    git writes a value with a `;` or `#` in it in double quotes, so a remote
+    whose password had one read `url = "https://deploy:...@host/..."`. It was
+    taken with its opening quote: no user information was found, the password
+    was copied into the evidence and the description, and the grade was HIGH.
+    """
+    core = '[core]\n\tbare = false\n[remote "origin"]\n'
+    for key, secret in (("url", "Tr0ub;dor"), ("url", "Tr0ub#dor"), ("pushurl", "Tr0ub;dor"),
+                        ("url", 'Tr0ub\\"dor;x'), ("url", "Tr0ub\\\\dor#x")):
+        body = core + f'\t{key} = "https://deploy:{secret}@git.example.test/app.git"\n'
+        git = _git_finding(body)
+        assert git["severity"] == "CRITICAL", (key, secret, git)
+        assert git["evidence"].endswith("; remote https://git.example.test/app.git "
+                                        "(a remote URL embeds credentials; withheld)"), git["evidence"]
+        assert "Tr0ub" not in repr(git) and "deploy:" not in repr(git), (key, secret, git)
+    # A comment after a value is not part of it, quoted or not.
+    for line in ("url = https://git.example.test/app.git ; mirror of the harbour office repo",
+                 'url = "https://git.example.test/app.git" # mirror',
+                 'url = "https://git.example.test/app.git";mirror'):
+        git = _git_finding(core + "\t" + line + "\n")
+        assert git["severity"] == "HIGH" and git["evidence"].endswith("; remote https://git.example.test/app.git"), \
+            (line, git["evidence"])
+    # Written by hand without quotes, a `;` inside the word is kept, not taken
+    # for a comment: cut there, the first half of the password was the remote.
+    git = _git_finding(core + "\turl = https://deploy:Tr0ub;dor@git.example.test/app.git\n")
+    assert git["severity"] == "CRITICAL" and "Tr0ub" not in repr(git), git
+    # User information is taken out wherever a URL stands in the value.
+    git = _git_finding(core + '\turl = "  https://ci:tok3n@git.example.test/app.git"\n')
+    assert git["severity"] == "CRITICAL" and "tok3n" not in repr(git) and "ci:" not in repr(git), git
+    assert web_exposure._shown_remote("mirror https://ci:tok3n@git.example.test/a https://u:p@h.example/b") \
+        == "mirror https://git.example.test/a https://h.example/b"
+    # Looked for anywhere, a scheme is still found in time: a remote of 8 KiB
+    # of letters took a second when one was tried from inside every run.
+    import time
+    for value in ("a" * 8150, "a." * 4075):
+        started = time.perf_counter()
+        web_exposure._git_config(b"", core + "\turl = " + value + "\n")
+        assert time.perf_counter() - started < 0.5, value[:4]
+    # The other places a credential sits read as they did, quoted too.
+    for secret, body in (("ghs_secret", core + '[url "https://x-access-token:ghs_secret@github.com/"]\n'
+                                             "\tinsteadOf = https://github.com/\n"),
+                         ("eC1hY2Nlc3M6c2VjcmV0", core + '[http "https://github.com/"]\n'
+                                                         '\textraheader = "AUTHORIZATION: basic eC1hY2Nlc3M6c2VjcmV0"\n')):
+        git = _git_finding(body)
+        assert git["severity"] == "CRITICAL" and secret not in repr(git), (secret, git)
+    assert _git_finding(core + '\turl = "ssh://git@git.example.test/app.git"\n')["severity"] == "HIGH"
+
+
 def test_a_meta_refresh_to_https_is_a_redirect():
     page = '<html><head><meta http-equiv="refresh" content="0; URL=https://10.0.0.5/"></head></html>'
     assert _codes(_check_with({"/": page}, https_available=True)) == []
