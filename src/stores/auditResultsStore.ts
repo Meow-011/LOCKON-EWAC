@@ -18,19 +18,27 @@ import { safeSessionStorage } from './sessionPersist';
 export interface WebExposureRun {
   target: string; port: number; state: 'SCANNING' | 'DONE' | 'ERROR';
   findings: any[]; complete?: boolean; caveat?: string | null; catch_all?: boolean;
-  paths_attempted?: number; paths_answered?: number; message?: string;
+  /**
+   * Paths in the check, sent, and tested: a path refused (429) or failed (5xx)
+   * was sent and not tested, and one STOP cut was neither.
+   */
+  paths_total?: number; paths_attempted?: number; paths_answered?: number; paths_refused?: number;
+  halted?: boolean; message?: string;
   /** Where the paths were asked in the end, and why there when it is not the port's usual scheme. */
   url?: string; scheme?: string; scheme_note?: string | null;
 }
 
 /** A web port the vulnerability scan's exposure check could not test fully, and why. */
-export interface IncompletePort { port: number; caveat?: string }
+/** `reached: false`: a stopped scan never got to the port, and nothing was asked there. */
+export interface IncompletePort { port: number; caveat?: string; reached?: boolean }
 
 export interface VulnByTarget {
   findings: any[];
   ports_examined?: number[];
   ports_without_a_check?: number[];
   ports_incomplete?: IncompletePort[];
+  /** Stopped with a port left unchecked: one in none of the lists above was not checked. */
+  halted?: boolean;
   caveat?: string;
   error?: string;
   at: number;
@@ -121,6 +129,7 @@ export const useAuditResultsStore = create<AuditResultsState>()(
               ports_examined: Array.isArray(d?.ports_examined) ? d.ports_examined : undefined,
               ports_without_a_check: Array.isArray(d?.ports_without_a_check) ? d.ports_without_a_check : undefined,
               ports_incomplete: Array.isArray(d?.ports_incomplete) ? d.ports_incomplete : undefined,
+              ...(d?.halted === true ? { halted: true } : {}),
               caveat: d?.caveat ? String(d.caveat) : undefined,
               error: d?.error ? String(d.error) : undefined,
               at: Date.now(),
@@ -186,7 +195,8 @@ export const useAuditResultsStore = create<AuditResultsState>()(
         target: String(d?.target), port: Number(d?.port), state: 'DONE',
         findings: Array.isArray(d?.findings) ? d.findings : [],
         complete: d?.complete === true, caveat: d?.caveat ?? null, catch_all: !!d?.catch_all,
-        paths_attempted: d?.paths_attempted, paths_answered: d?.paths_answered,
+        paths_total: d?.paths_total, paths_attempted: d?.paths_attempted, paths_answered: d?.paths_answered,
+        paths_refused: d?.paths_refused, halted: d?.halted === true,
         url: typeof d?.url === 'string' ? d.url : undefined,
         scheme: typeof d?.scheme === 'string' ? d.scheme : undefined,
         scheme_note: typeof d?.scheme_note === 'string' ? d.scheme_note : null,
@@ -194,6 +204,17 @@ export const useAuditResultsStore = create<AuditResultsState>()(
 
       webExposureError: (d) => {
         if (!d?.target || !d?.port) return false;
+        if (d?.already_running) {
+          /*
+            A second start's answer, not the run's: the run goes on. Read as the
+            run's error, a double-click turned SCANNING into ERROR, and the run's
+            STOP button went with it.
+          */
+          set(s => (s.webExposure[weKey(d)]?.state === 'SCANNING' ? {} : { webExposure: { ...s.webExposure, [weKey(d)]: {
+            target: String(d.target), port: Number(d.port), state: 'SCANNING', findings: [],
+          } } }));
+          return true;
+        }
         set(s => ({ webExposure: { ...s.webExposure, [weKey(d)]: {
           target: String(d.target), port: Number(d.port), state: 'ERROR', findings: [],
           message: String(d?.message ?? 'The check could not complete.'),

@@ -139,3 +139,11 @@ export const NAV_ITEMS = [
  * send the log itself: the Engine Log card loads it through the engine.
  */
 export const ENGINE_LOG_PATH = '%LOCALAPPDATA%\\LOCKON-EWAC\\logs\\ewac-engine.log';
+
+/**
+ * The web ports: the drawer offers a web exposure check on each, and the
+ * vulnerability scan runs the check on each it finds open. The engine's
+ * `WEB_PORTS` (engine/scanner/web_exposure.py) is the same list; a test holds
+ * them together. The report reads it to count the ports the scan checked.
+ */
+export const WEB_PORTS = [80, 443, 3000, 5000, 8000, 8008, 8080, 8443, 8888, 9090, 9443];

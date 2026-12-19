@@ -13,6 +13,7 @@
 import {
   apsOf, dedupeApsByBssid, isWirelessReport, serviceObservationsOf, surveyKindsOf, sweepScopesOf, wpsMeasured,
 } from '../archive';
+import { WEB_PORTS } from '../../constants';
 import { formatSpan } from '../../coverageDB';
 import type { ReportData } from '../assemble';
 import { positionCodes } from '../positionCodes';
@@ -22,7 +23,10 @@ import { surveyedAps } from './positions';
 /**
  * Each web service, as "host:port", whose exposure check did not test every
  * path: from the drawer's runs and from the vulnerability scan's web ports. A
- * drawer run that did test every path there settles it.
+ * run that did test every path there settles it: a drawer run that says so, or
+ * a web port the scan examined. (A scan that lists `ports_incomplete` examined
+ * a web port only when every path was tested; one from before it did may have
+ * examined a port nothing answered on, so it settles nothing.)
  */
 export function incompleteWebChecks(observations: any[]): string[] {
   const where = new Set<string>();
@@ -34,6 +38,9 @@ export function incompleteWebChecks(observations: any[]): string[] {
       else if (o.complete === true) settled.add(key);
     } else if (Array.isArray(o?.ports_incomplete)) {
       for (const p of o.ports_incomplete) if (p?.port != null) where.add(`${o.target}:${p.port}`);
+      for (const p of Array.isArray(o.ports_examined) ? o.ports_examined : []) {
+        if (WEB_PORTS.includes(Number(p))) settled.add(`${o.target}:${p}`);
+      }
     }
   }
   return [...where].filter(k => !settled.has(k));
@@ -85,7 +92,7 @@ export function limitLines(data: ReportData): string[] {
   for (const r of reportsArray.filter(r => !isWirelessReport(r))) {
     const where = incompleteWebChecks(serviceObservationsOf(r));
     if (where.length === 0) continue;
-    lines.push(`${r.targetName}: the web exposure check did not test every path on ${listed(where)}. Some requests got no answer, or every path got the same redirect or error. No finding there does not mean the files are absent.`);
+    lines.push(`${r.targetName}: the web exposure check did not test every path on ${listed(where)}. It was stopped, some requests got no answer or were refused or failed (HTTP 429 or 5xx), or every path got the same redirect or error. No finding there does not mean the files are absent.`);
   }
 
   const suspected = allFindings.filter(f => f.confidence === 'SUSPECTED').length;

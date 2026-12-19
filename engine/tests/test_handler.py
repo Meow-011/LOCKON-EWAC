@@ -255,6 +255,22 @@ def test_a_web_exposure_check_with_an_out_of_range_port_is_refused():
     assert not h.web_exposure.called("start")
 
 
+def test_stop_on_one_ports_check_names_that_port():
+    # STOP on one port's button stopped every check on the host.
+    h = make_handler()
+    h.handle({"cmd": "stop_web_exposure", "data": {"target_ip": "10.0.0.5", "port": "8080"}})
+    assert h.web_exposure.last("stop") == (("10.0.0.5", 8080), {})
+    h.handle({"cmd": "stop_web_exposure", "data": {"target_ip": "10.0.0.5"}})
+    assert h.web_exposure.last("stop") == (("10.0.0.5", None), {})
+
+
+def test_a_vulnerability_scan_can_be_stopped():
+    h = make_handler()
+    h.handle({"cmd": "stop_vuln_scan", "data": {"target_ip": "10.0.0.5"}})
+    assert not events(h, "error"), h.emitted
+    assert h.vuln_engine.last("stop") == (("10.0.0.5",), {})
+
+
 def test_an_old_frontends_default_credential_opt_in_is_ignored():
     # The factory-login check was removed in v2.0.7. A frontend from before
     # still sends `check_default_credentials: true`; the sweep starts as normal
