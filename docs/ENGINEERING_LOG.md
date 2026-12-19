@@ -3919,6 +3919,137 @@ not. Changed:
 Left out: a retry with the host name for virtual hosts, reading an OpenAPI
 index, and a per-host guess at whether HTTPS is available. Each adds requests
 or guesses for little gain.
+### BACK UP NOW, reviewed
+
+A review of the database backup found nothing wrong with the copy itself: it
+is a consistent snapshot, the write permit stays on one connection, and no
+file is overwritten. It found these around it:
+
+- **The wipes did not mention the copies.** The uninstall prompt told someone
+  passing the machine on to answer Yes, and PURGE said it deleted every row,
+  while full copies of the database sat in Downloads. The prompt, PURGE's
+  review and its result, and the Local Data card now say that
+  `LOCKON-EWAC-backup-*.db` in Downloads is not deleted, and to delete it by
+  hand. `check:installer` fails if the prompt stops naming that pattern, which
+  it reads from `src-tauri/src/backup.rs`.
+- **SHOW IN FOLDER on a path with a space opened Documents.** Rust quotes an
+  argument with a space in it as a whole, so Explorer was given
+  `"/select,C:\Users\John Smith\…"`, which is not its `/select` switch. Now the
+  argument goes to Explorer as written, with only the path in quotes
+  (`src-tauri/src/explorer.rs`). A test passes the argument through `cmd.exe`
+  and compares what arrives, for a path with a space, an apostrophe, a comma
+  and Thai letters. OPEN FOLDER gives Explorer a folder, not `/select`, and was
+  not affected.
+- **A damaged database read as a failed copy.** SQLITE_CORRUPT and
+  SQLITE_NOTADB from `ewac.db` itself said "SQLite could not write the copy",
+  which points at Downloads at the moment a backup matters most. They now say
+  that `ewac.db` is damaged, that no backup was made, and to copy `ewac.db`,
+  `ewac.db-wal` and `ewac.db-shm` out by hand. Tests damage a database's pages,
+  and give the backup a file that is not a database; nothing is left in
+  Downloads either way.
+- **A moment's lock threw the finished copy away.** Antivirus, the search
+  indexer or a sync client can hold a new file briefly. The final rename
+  failed, and the complete copy was deleted. A sharing or access-denied error
+  is now retried five times over about 1.5 s first. A test holds the file
+  with no sharing for 300 ms, and the copy still gets its name; with the
+  retries taken out, it fails.
+- **The restore steps are on the card.** It pointed at
+  `docs/TROUBLESHOOTING.md`, which the installer does not install, so an
+  offline laptop had nowhere to read them.
+- **Docs.** A copy cut short can also leave SQLite's `.partial-journal` beside
+  its `.partial`; delete both. The copy goes wherever Windows says Downloads
+  is, which can be redirected, synced to OneDrive, or cleaned by Storage Sense.
+- **A test for a folder named `O'Brien ณัฐ, x`.** The permit is an exact match
+  on the name SQLite hands the guard, and that works today; the test keeps it
+  so.
+
+Not changed: the sweep comparison the same review found (port 3000 shown as
+opened between a v2.0.16 and a v2.0.17 DEEP sweep) is another change's.
+SHOW IN FOLDER has still not been pressed in the built app; the test checks the
+argument Explorer is given, not Explorer.
+### A copy of the database before an update changes it
+
+An update that adds a migration rewrites the database in place, once, when it
+first starts. If that went wrong, the only copy from before it was one the
+operator had made. Now the app makes one itself, with nothing to set up.
+
+- **Only when a migration is pending.** The copy is made when the database on
+  disk lacks one of the migrations this version brings: a version missing from
+  `_sqlx_migrations`, or tables with no `_sqlx_migrations` at all. No database
+  (a first start), one that is up to date and one from a newer version are
+  left alone. The list is the one `lib.rs` gives the SQL plugin, so a new
+  migration needs nothing else.
+- **Before the SQL plugin migrates.** tauri-plugin-sql 2.7.0 migrates in its
+  setup, inside `Builder::build`, and tauri 2.13.0 sets plugins up in the order
+  they are registered. The copy is a plugin registered after single-instance,
+  so a second copy of the app, which exits there, copies nothing, and before
+  the SQL plugin. A test reads `lib.rs` and fails if the order changes.
+- **The same way as BACK UP NOW.** `VACUUM INTO` a new `.partial` file, then a
+  rename that never replaces a file, on a read-only connection of its own that
+  the SQL guard lets write that one file and no other. A database left with a
+  `-wal` by a crash is copied whole, and a test shows that neither file
+  changes by a byte.
+- **The name.** `LOCKON-EWAC-backup-2026-12-19-091500-before-v2.0.18.db`: the
+  BACK UP NOW pattern, so the uninstall prompt and the notes on PURGE cover it
+  too, and the version about to change it.
+- **The newest three are kept.** After a copy is made, older copies named
+  exactly that way are deleted. A BACK UP NOW copy, a renamed copy, a
+  `.partial` and anything else are never touched; a test puts each of them
+  beside the copies.
+- **A failure never stops the update.** No Downloads folder, a full disk or a
+  damaged database: the update goes ahead, the reason is printed to the host's
+  stderr like its other messages, and Settings → Local Data shows it where the
+  copy's name would be. If a copy was made and the update then fails, the
+  startup error names the copy.
+- **What it costs.** Start waits for the copy, about as long as BACK UP NOW
+  takes (a full `VACUUM` of a 255 MB test database took 7.7 s), and only once
+  per update that brings a migration.
+
+Not tried in the built app: an update over a real database. The Rust tests
+run each case against SQLite files in a temporary folder.
+### The field accuracy check, reviewed
+
+A review of `scripts/field-accuracy.mjs` found that its summary could count
+one access point several times, and that it took some impossible truth files
+at their word. No field figures had been recorded with it, so none changes.
+
+- **Devices, not BSSIDs.** The app places all the networks of one device
+  together (`resolveDevices`), so a truth file that listed an access point's
+  2.4 GHz, 5 GHz and guest BSSIDs weighed it three times in the median, the
+  90th percentile and the coverage count. A probe with four BSSIDs of one
+  access point and one other printed "5 of 5 placed". Rows the replay put on
+  one device (its `device_id`) are now counted once (`foldDevices`), and the
+  output says which rows those are, and how far apart the truth file puts them
+  when that is over 10 m. Which rows are one device is the app's call, not a
+  second rule in the script. §4g says to list one BSSID per access point.
+- **The mission.** The default was the newest mission that heard any of the
+  truth's access points, so a short survey after the drive that caught one of
+  them once was the one scored. It is now the mission that heard the most of
+  them, the newer on a tie.
+- **Impossible rows.** A decimal comma (`47,5`) parsed as latitude 47 with the
+  rest in the note, `0x10` read as 16, and a swapped latitude and longitude was
+  scored as an error of some 12,900 km. Whole degrees and anything not written
+  as a plain decimal are refused, and so is a row more than 10 km from every
+  reading of its BSSID in the mission, each with how the columns go.
+- **Files as Windows writes them.** A UTF-16 file, which Windows PowerShell
+  5.1's `>` writes, failed every line; rows of commas under an Excel table
+  refused the file; a quoted BSSID was refused. All three read now, and a
+  UTF-16 file without a byte order mark is named as that.
+- **A crash fit to paste.** An unexpected error printed the whole error
+  object, about 66 KB: the bundled app code as a `data:` URL, and file paths
+  with the user's name in them. It now prints the message and the first frame
+  in `scripts/` or `src/`, with the user's folders said as `%USERPROFILE%` and
+  the like (`describeCrash`).
+- **Which code made the figures.** The header and the JSON name the app
+  version and the commit, and say when `src` or `scripts` differ from it.
+- **Smaller.** Each method is named as Settings names it as well as by its id.
+  `--help` wins over a bad flag. `--list --json` is refused rather than
+  ignored. The look for a `-wal` file is taken again after the immutable open,
+  in case the app started in between.
+
+§4g also says how to take the true positions: indoors a GPS receiver is often
+10 to 50 m off, as large as the errors being measured, so take them outdoors at
+the nearest wall or from a plan.
 
 ### Real data out of the repository, and the README shots checked
 

@@ -428,6 +428,12 @@ pub fn run() {
             kind: MigrationKind::Up,
         },
     ];
+    // The migrations sqlx will apply, for the copy made before it does.
+    let migration_versions: Vec<i64> = migrations
+        .iter()
+        .filter(|m| matches!(m.kind, MigrationKind::Up))
+        .map(|m| m.version)
+        .collect();
 
     // Before anything is spawned, so the engine and whatever it starts are
     // inside the job from the moment they exist.
@@ -496,12 +502,34 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
+        /*
+          A copy of ewac.db in Downloads before this version's migrations
+          change it, when they are about to (src/backup.rs). Where it is
+          registered is what makes it come first.
+
+          Tauri runs each plugin's setup inside `build()` below, one at a time,
+          in the order the plugins were registered (tauri 2.13.0: `PluginStore`
+          is a Vec, `register` pushes, and `initialize_all` walks it in order
+          at the end of `Builder::build`). The SQL plugin, registered further
+          down, opens every preloaded database in its setup and applies its
+          migrations there, and returns when they are done (tauri-plugin-sql
+          2.7.0). Single-instance, above, ends a second copy of the app in its
+          setup, before that copy gets here.
+
+          So this setup runs once, in the one instance, and returns only when
+          the copy is written or has failed: before the first migration starts.
+          A test in src/backup.rs fails if it is moved below the SQL plugin or
+          above single-instance. Its setup never fails: a copy that cannot be
+          made is shown in Settings -> Local Data, and the update goes ahead.
+        */
+        .plugin(backup::before_migrations(migration_versions))
         .manage(SystemState(Mutex::new(sys)))
         .manage(engine::EngineHost::default())
         .manage(keep_awake::KeepAwake::default())
         .manage(backup::LastBackup::default())
         .invoke_handler(tauri::generate_handler![
             get_system_vitals,
+            backup::automatic_backup,
             backup::backup_database,
             backup::show_backup_in_folder,
             basemap::basemap_status,
@@ -563,7 +591,12 @@ pub fn run() {
             } else {
                 ""
             };
-            show_fatal_error(&format!("{detail}{hint}"));
+            // Where the copy made before this update is, if one was: the file
+            // to go back to.
+            let copy = backup::before_update_note()
+                .map(|note| format!("\n\n{note}"))
+                .unwrap_or_default();
+            show_fatal_error(&format!("{detail}{hint}{copy}"));
             std::process::exit(1);
         }
     };

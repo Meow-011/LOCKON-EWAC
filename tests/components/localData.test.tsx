@@ -193,4 +193,51 @@ describe('the database backup row', () => {
     expect(within(r).queryByTestId('backup-show-in-folder')).toBeNull();
     expect((within(r).getByTestId('backup-now') as HTMLButtonElement).disabled).toBe(false);
   });
+
+  test('the copy made before an update is named, and SHOW IN FOLDER finds it', async () => {
+    const BEFORE = 'C:\\Users\\x\\Downloads\\LOCKON-EWAC-backup-2026-12-18-143005-before-v2.0.18.db';
+    script([]);
+    whenInvoke('automatic_backup', () => ({ status: 'saved', path: BEFORE, size_bytes: 13_107_200 }));
+    whenInvoke('show_backup_in_folder', () => null);
+    render(<SettingsPage />);
+    const r = await row(/^Database backup$/i);
+    const note = await within(r).findByTitle(BEFORE);
+    expect(note.textContent).toBe(`Before this version updated the database, it saved a copy as ${BEFORE}`);
+    // Nothing pressed this session: the badge is still BACK UP NOW's alone.
+    expect(within(r).queryByTestId('data-row-badge')).toBeNull();
+
+    await act(async () => { fireEvent.click(within(r).getByTestId('backup-show-in-folder')); });
+    expect(calls('show_backup_in_folder')).toHaveLength(1);
+    expect(calls('show_backup_in_folder')[0].args ?? {}).toEqual({});
+    expect(calls('automatic_backup')[0].args ?? {}).toEqual({});
+  });
+
+  test('a copy that could not be made before an update says why, and offers no folder', async () => {
+    script([]);
+    whenInvoke('automatic_backup', () => ({
+      status: 'failed', error: 'Your Downloads folder could not be found.',
+    }));
+    render(<SettingsPage />);
+    const r = await row(/^Database backup$/i);
+    const callout = await within(r).findByText(/without a copy first/);
+    expect(callout.textContent).toBe(
+      'This version updated the database without a copy first: Your Downloads folder could not be found.');
+    expect(within(r).queryByTestId('backup-show-in-folder')).toBeNull();
+  });
+
+  /*
+    The copies outlive PURGE and an uninstall answered Yes, and the row said
+    only that the uninstaller does not delete Downloads. The restore steps were
+    "see docs/TROUBLESHOOTING.md", a file an installed copy does not have.
+  */
+  test('says what PURGE and the uninstaller leave, and how to restore, on the card itself', async () => {
+    script([]);
+    render(<SettingsPage />);
+    const r = await row(/^Database backup$/i);
+    const text = r.textContent ?? '';
+    expect(text).toMatch(/Neither PURGE nor the uninstaller deletes these copies \(LOCKON-EWAC-backup-\*\.db in Downloads\): delete them yourself/);
+    expect(text).toMatch(/move ewac\.db, ewac\.db-wal and ewac\.db-shm out of %APPDATA%\\com\.lockon\.ewac/);
+    expect(text).toMatch(/copy the backup into that folder and rename it ewac\.db; start LOCKON EWAC/);
+    expect(text).not.toMatch(/docs\//);
+  });
 });

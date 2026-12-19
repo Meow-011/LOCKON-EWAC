@@ -24,7 +24,10 @@ import { engineIPC } from '../../lib/ipc';
 import { basemapStatus, basemapCoverage, registerBasemapProtocol, openBasemapFolder, type BasemapStatus } from '../../lib/basemap';
 import { describeBounds, surveysCovered, basemapState } from '../../lib/basemapStyle';
 import { getRecentSurveyCentres } from '../../lib/wardrivingDB';
-import { backUpDatabase, backupState, subscribeBackup, showBackupInFolder } from '../../lib/databaseBackup';
+import {
+  automaticBackup, backUpDatabase, backupState, subscribeBackup, showBackupInFolder, BACKUP_FILES,
+  type AutomaticBackup,
+} from '../../lib/databaseBackup';
 import type { EngineMessage } from '../../types/engine';
 import { DataRow, RowNote, RowCallout } from './DataRow';
 import { errText, dayLabel, sizeLabel } from './format';
@@ -64,6 +67,16 @@ export function LocalDataCard() {
   // after leaving Settings; nothing is persisted.
   const backup = useSyncExternalStore(subscribeBackup, backupState);
   const [backupFolderError, setBackupFolderError] = useState<string | null>(null);
+  // The copy the host made by itself before this version's migrations, or why
+  // it could not. Settled before the page loaded.
+  const [automatic, setAutomatic] = useState<AutomaticBackup | null>(null);
+  useEffect(() => {
+    let live = true;
+    void automaticBackup().then(a => { if (live) setAutomatic(a); });
+    return () => { live = false; };
+  }, []);
+  // The host shows the last copy it wrote this session, made either way.
+  const copySaved = backup.status === 'saved' || automatic?.status === 'saved';
 
   useEffect(() => {
     // CVE refresh lifecycle. A failed update must say so and name the data that
@@ -310,7 +323,7 @@ export function LocalDataCard() {
               : 'a copy of ewac.db, saved to your Downloads folder'}
         action={
           <>
-            {backup.status === 'saved' && (
+            {copySaved && (
               <button
                 data-testid="backup-show-in-folder"
                 onClick={() => {
@@ -338,10 +351,28 @@ export function LocalDataCard() {
         {backup.status === 'saved' && (
           <RowNote title={backup.backup.path}>Saved as <span className="break-all">{backup.backup.path}</span></RowNote>
         )}
+        {automatic?.status === 'saved' && (
+          <RowNote title={automatic.path}>
+            Before this version updated the database, it saved a copy as <span className="break-all">{automatic.path}</span>
+          </RowNote>
+        )}
+        {automatic?.status === 'failed' && (
+          <RowCallout tone="warn">
+            This version updated the database without a copy first: {automatic.error}
+          </RowCallout>
+        )}
         {backupFolderError && <RowCallout tone="bad">{backupFolderError}</RowCallout>}
         <RowNote>
-          Safe to press while a survey records. Downloads is not a folder the uninstaller
-          deletes. To restore a backup, see docs/TROUBLESHOOTING.md.
+          Safe to press while a survey records. A copy is also made by itself before an update
+          changes the database, and the newest three of those are kept. Neither PURGE nor the
+          uninstaller deletes these copies ({BACKUP_FILES} in Downloads): delete them yourself
+          before passing this machine on.
+        </RowNote>
+        {/* Here, not in a document: an offline field laptop has no docs folder. */}
+        <RowNote>
+          To restore one: close LOCKON EWAC; move ewac.db, ewac.db-wal and ewac.db-shm out of
+          %APPDATA%\com.lockon.ewac, keeping them until the restore works; copy the backup into that
+          folder and rename it ewac.db; start LOCKON EWAC. Use the same version or a newer one.
         </RowNote>
       </DataRow>
 

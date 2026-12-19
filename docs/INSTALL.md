@@ -37,6 +37,12 @@ no account.
 - **Before you uninstall or reinstall, press BACK UP NOW** in Settings → Local
   Data. It saves a copy of the database in your Downloads folder, which the
   uninstaller never touches.
+- **An update copies the database first.** When a new version is about to
+  change the database, it saves a copy in Downloads before it starts, named
+  `LOCKON-EWAC-backup-` plus the date, the time and `-before-v` plus the new
+  version. The newest three such copies are kept. Starting takes a few seconds
+  longer that once, about as long as BACK UP NOW takes. If the copy cannot be
+  made, the update goes ahead and Settings → Local Data says why.
 
 ### Check what you downloaded
 
@@ -600,9 +606,11 @@ app data), and its tile cache shows where the surveys were done.
 A silent uninstall (`/SILENT` or `/VERYSILENT`) does not ask, and keeps all of
 it.
 
-A backup made with BACK UP NOW is not removed by **Yes** either: it is in your
-Downloads folder, outside every folder above. It is a full copy of the
-database, so delete it yourself before passing the machine on.
+A backup made with BACK UP NOW is not removed by **Yes** either, and nor is the
+copy the app makes before an update: they are in your Downloads folder, outside
+every folder above, named `LOCKON-EWAC-backup-*.db`. Each is a full copy of the
+database, so delete them yourself before passing the machine on. The prompt
+says so.
 
 Note those paths resolve for whoever runs the uninstaller. On a per-machine
 install removed by a different account, that account's data is what the prompt

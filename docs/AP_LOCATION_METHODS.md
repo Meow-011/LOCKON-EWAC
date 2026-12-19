@@ -627,26 +627,40 @@ readings behind it.
 
 1. Pick three to five access points of your own, or ones you are allowed to
    survey. More gives a better figure; one gives an anecdote.
-2. Note where each one really is. Stand under it with the GPS receiver and read
-   the position, or take it from a building plan.
+2. Note where each one really is. Indoors, a phone or GPS receiver is often 10
+   to 50 m off, which is as large as the errors being measured, and any error in
+   the truth goes straight into the result. Take the position outdoors, at the
+   wall nearest the access point, or from a map or building plan you trust to a
+   few metres.
 3. Drive past each one at normal speed, on at least two sides. A pass along one
    side cannot tell which side of the road it is on (§4c).
 4. End the mission.
-5. Write a truth file, one line per access point: `bssid,lat,lon,note`. Use
-   decimal degrees, with south and west negative. The note is optional; it names
-   the row in the output. A header line, and lines that start with `#`, are
-   skipped. One bad line stops the run, and the message names the line.
+5. Write a truth file, one line per access point: `bssid,lat,lon,note`. Give one
+   BSSID for each access point, even one that broadcasts several networks. Use
+   decimal degrees with a decimal point, latitude first, with south and west
+   negative. The note is optional; it names the row in the output. A header
+   line, lines of commas only, and lines that start with `#` are skipped, and a
+   field may be in quotes, as Excel saves it. UTF-8 and UTF-16 both work, so a
+   file written by Windows PowerShell's `>` is fine. One bad line stops the run,
+   and the message names the line.
 6. From a checkout of the repository (after `npm ci`), run:
 
    ```bash
    node scripts/field-accuracy.mjs --truth truth.csv
    ```
 
-It scores the newest mission that heard any of your access points. `--list`
-shows the missions, and `--mission <id>` picks another. The method is the app's
-default, the likelihood grid; `--method all` scores all three that Settings
-offers. `--db <file>` reads a copy of the database instead of the one under
-`%APPDATA%`. The app can stay open.
+It scores the mission that heard the most of your access points, the newest of
+those on a tie. `--list` shows the missions and how many of them each heard, and
+`--mission <id>` picks another. The method is the app's default, LIKELIHOOD GRID
+in Settings (`bayesian_grid`). `--method trilateration` is MULTILATERATION,
+`--method weighted_centroid` is TRACK POSITION, and `--method all` scores all
+three; the output gives both names. `--db <file>` reads a copy of the database
+instead of the one under `%APPDATA%`. The app can stay open.
+
+A position the file cannot mean stops the run too: a coordinate in whole
+degrees, which is what a decimal comma leaves, and a position more than 10 km
+from every place the mission heard that access point, which is what a swapped
+latitude and longitude gives.
 
 For each access point it prints the method, how many readings with a position
 it had, the error in metres, the stated radius, and whether the radius covered
@@ -656,10 +670,18 @@ the rig (§4e). The summary gives, for each method, the median and the 90th
 percentile of the error, and how many radii covered the truth. Both use placed
 access points only.
 
+The app places all the networks of one device together (§4f). Rows it took for
+one device are counted once, as one access point, and the output says which
+rows those are. If the truth file puts them more than 10 m apart, it says that
+as well: they may be separate access points the app took for one.
+
 The output names each access point by its note and the last two octets of its
 BSSID, and prints no coordinates. `--reveal` adds full BSSIDs and coordinates.
 `--json <file>` also saves the results to that file. The script writes nothing
-else, and never writes to the database.
+else, and never writes to the database. The header, and the JSON, name the app
+version and commit that made the figures: the estimator changes between
+releases, so quote them together. An unexpected error prints its message and
+where in the code it happened, and no path that names you.
 
 Do not commit the truth file, a copy of the database, or any output that holds
 coordinates. The repository is public, and a BSSID next to a position is an
