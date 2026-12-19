@@ -24,7 +24,7 @@ LOCKON utilizes a **"Decoupled Triple-Stack Architecture"**:
 │  Core (Tauri v2 / Rust)                                │
 │  Owns the engine process (engine.rs), SQLite plugin +  │
 │  transactions (db.rs), navigation guard, basemap.rs,   │
-│  database backup (backup.rs)                           │
+│  database backups, also before migrations (backup.rs)  │
 └─────────────────────────┬──────────────────────────────┘
                           │ Sidecar process: JSON lines on stdin/stdout
 ┌─────────────────────────┴──────────────────────────────┐
@@ -118,7 +118,7 @@ LOCKON-EWAC/
 │       ├── html.ts               # Escaping between an SSID and a map popup
 │       ├── basemap.ts            # Offline basemap: pmtiles:// over two narrow Rust commands
 │       ├── basemapStyle.ts       # The offline style; names no host, which a test enforces
-│       ├── databaseBackup.ts     # BACK UP NOW: asks the host for a copy of ewac.db; sends no path
+│       ├── databaseBackup.ts     # BACK UP NOW, and the copy made before an update: asks the host; sends no path
 │       ├── mapUncertainty.ts     # The radius and the second candidate, on the live map too
 │       ├── map/
 │       │   ├── surveyLayers.ts   # The layers both maps draw, defined once, and focus on one AP
@@ -213,7 +213,7 @@ LOCKON-EWAC/
 │   │   ├── engine.rs             # Starts, feeds and stops the engine; the renderer cannot spawn
 │   │   ├── db.rs                 # db_transaction: a batch of statements in one transaction
 │   │   ├── sql_guard.rs          # SQLite authorizer: the page's SQL cannot ATTACH or VACUUM INTO a file
-│   │   ├── backup.rs             # backup_database: VACUUM INTO a new file in Downloads, on a connection the page never gets
+│   │   ├── backup.rs             # VACUUM INTO a new file in Downloads, on a connection the page never gets: BACK UP NOW, and a copy before migrations run
 │   │   ├── explorer.rs           # Explorer on a file the host chose (OPEN FOLDER, SHOW IN FOLDER)
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (33), pinned to LF by .gitattributes
@@ -221,7 +221,7 @@ LOCKON-EWAC/
 ├── tests/                        # 32 frontend suites (1059 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 39 files, 616 tests: vitest + jsdom against real components
+│   └── components/               # 39 files, 620 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

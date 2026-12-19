@@ -199,6 +199,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
    - Data is explicitly flushed to the DB at strategic intervals (e.g., `completeMission()` when stopping a scan, or `createSession()` when archiving a sweep).
    - This ensures that if the app crashes, the UI reloads gracefully without losing archived intelligence.
    - **Backup**: Settings → Local Data → Database backup has one button, BACK UP NOW. The host writes a copy with `VACUUM INTO` to the Downloads folder as `LOCKON-EWAC-backup-YYYY-MM-DD-HHMMSS.db`, adding `-2`, `-3` when that name is taken, so no file is overwritten (`src-tauri/src/backup.rs`). While it is written the file ends in `.partial`, so an interrupted copy never looks finished. The page sends no path. The row shows the path and size and a SHOW IN FOLDER button. Restoring is manual: see docs/TROUBLESHOOTING.md.
+   - **Backup before an update**: when the database has a migration still to run, the host copies it the same way before the SQL plugin runs any, from a read-only connection of its own, as `LOCKON-EWAC-backup-YYYY-MM-DD-HHMMSS-before-v<version>.db`, and keeps the newest three such copies (`src-tauri/src/backup.rs`, a plugin registered ahead of the SQL plugin in `lib.rs`). A copy that cannot be made is printed to the host's stderr and shown on the Local Data card with the reason, and never stops the app from starting. A copy cut short leaves a `.partial`, and may leave a `.partial-journal` beside it.
 
 ---
 

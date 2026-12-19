@@ -3919,6 +3919,94 @@ not. Changed:
 Left out: a retry with the host name for virtual hosts, reading an OpenAPI
 index, and a per-host guess at whether HTTPS is available. Each adds requests
 or guesses for little gain.
+### BACK UP NOW, reviewed
+
+A review of the database backup found nothing wrong with the copy itself: it
+is a consistent snapshot, the write permit stays on one connection, and no
+file is overwritten. It found these around it:
+
+- **The wipes did not mention the copies.** The uninstall prompt told someone
+  passing the machine on to answer Yes, and PURGE said it deleted every row,
+  while full copies of the database sat in Downloads. The prompt, PURGE's
+  review and its result, and the Local Data card now say that
+  `LOCKON-EWAC-backup-*.db` in Downloads is not deleted, and to delete it by
+  hand. `check:installer` fails if the prompt stops naming that pattern, which
+  it reads from `src-tauri/src/backup.rs`.
+- **SHOW IN FOLDER on a path with a space opened Documents.** Rust quotes an
+  argument with a space in it as a whole, so Explorer was given
+  `"/select,C:\Users\John Smith\…"`, which is not its `/select` switch. Now the
+  argument goes to Explorer as written, with only the path in quotes
+  (`src-tauri/src/explorer.rs`). A test passes the argument through `cmd.exe`
+  and compares what arrives, for a path with a space, an apostrophe, a comma
+  and Thai letters. OPEN FOLDER gives Explorer a folder, not `/select`, and was
+  not affected.
+- **A damaged database read as a failed copy.** SQLITE_CORRUPT and
+  SQLITE_NOTADB from `ewac.db` itself said "SQLite could not write the copy",
+  which points at Downloads at the moment a backup matters most. They now say
+  that `ewac.db` is damaged, that no backup was made, and to copy `ewac.db`,
+  `ewac.db-wal` and `ewac.db-shm` out by hand. Tests damage a database's pages,
+  and give the backup a file that is not a database; nothing is left in
+  Downloads either way.
+- **A moment's lock threw the finished copy away.** Antivirus, the search
+  indexer or a sync client can hold a new file briefly. The final rename
+  failed, and the complete copy was deleted. A sharing or access-denied error
+  is now retried five times over about 1.5 s first. A test holds the file
+  with no sharing for 300 ms, and the copy still gets its name; with the
+  retries taken out, it fails.
+- **The restore steps are on the card.** It pointed at
+  `docs/TROUBLESHOOTING.md`, which the installer does not install, so an
+  offline laptop had nowhere to read them.
+- **Docs.** A copy cut short can also leave SQLite's `.partial-journal` beside
+  its `.partial`; delete both. The copy goes wherever Windows says Downloads
+  is, which can be redirected, synced to OneDrive, or cleaned by Storage Sense.
+- **A test for a folder named `O'Brien ณัฐ, x`.** The permit is an exact match
+  on the name SQLite hands the guard, and that works today; the test keeps it
+  so.
+
+Not changed: the sweep comparison the same review found (port 3000 shown as
+opened between a v2.0.16 and a v2.0.17 DEEP sweep) is another change's.
+SHOW IN FOLDER has still not been pressed in the built app; the test checks the
+argument Explorer is given, not Explorer.
+### A copy of the database before an update changes it
+
+An update that adds a migration rewrites the database in place, once, when it
+first starts. If that went wrong, the only copy from before it was one the
+operator had made. Now the app makes one itself, with nothing to set up.
+
+- **Only when a migration is pending.** The copy is made when the database on
+  disk lacks one of the migrations this version brings: a version missing from
+  `_sqlx_migrations`, or tables with no `_sqlx_migrations` at all. No database
+  (a first start), one that is up to date and one from a newer version are
+  left alone. The list is the one `lib.rs` gives the SQL plugin, so a new
+  migration needs nothing else.
+- **Before the SQL plugin migrates.** tauri-plugin-sql 2.7.0 migrates in its
+  setup, inside `Builder::build`, and tauri 2.13.0 sets plugins up in the order
+  they are registered. The copy is a plugin registered after single-instance,
+  so a second copy of the app, which exits there, copies nothing, and before
+  the SQL plugin. A test reads `lib.rs` and fails if the order changes.
+- **The same way as BACK UP NOW.** `VACUUM INTO` a new `.partial` file, then a
+  rename that never replaces a file, on a read-only connection of its own that
+  the SQL guard lets write that one file and no other. A database left with a
+  `-wal` by a crash is copied whole, and a test shows that neither file
+  changes by a byte.
+- **The name.** `LOCKON-EWAC-backup-2026-12-19-091500-before-v2.0.18.db`: the
+  BACK UP NOW pattern, so the uninstall prompt and the notes on PURGE cover it
+  too, and the version about to change it.
+- **The newest three are kept.** After a copy is made, older copies named
+  exactly that way are deleted. A BACK UP NOW copy, a renamed copy, a
+  `.partial` and anything else are never touched; a test puts each of them
+  beside the copies.
+- **A failure never stops the update.** No Downloads folder, a full disk or a
+  damaged database: the update goes ahead, the reason is printed to the host's
+  stderr like its other messages, and Settings → Local Data shows it where the
+  copy's name would be. If a copy was made and the update then fails, the
+  startup error names the copy.
+- **What it costs.** Start waits for the copy, about as long as BACK UP NOW
+  takes (a full `VACUUM` of a 255 MB test database took 7.7 s), and only once
+  per update that brings a migration.
+
+Not tried in the built app: an update over a real database. The Rust tests
+run each case against SQLite files in a temporary folder.
 
 ### Known gaps, stated plainly
 

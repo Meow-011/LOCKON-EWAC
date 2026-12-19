@@ -693,6 +693,8 @@ begin
     + 'Choose No to keep it. If you are passing this machine on, choose Yes -' #13#10
     + 'the database holds the networks and hosts you surveyed, and the map' #13#10
     + 'cache shows where.' #13#10 #13#10
+    + 'Yes does not delete the copies of the database in your Downloads' #13#10
+    + 'folder, named LOCKON-EWAC-backup-*.db. Delete those yourself.' #13#10 #13#10
     + 'To keep a copy, copy ewac.db out of ' + AppDataDir + ' now,' #13#10
     + 'before you answer. Yes deletes it, and anything else in that folder.',
     mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then

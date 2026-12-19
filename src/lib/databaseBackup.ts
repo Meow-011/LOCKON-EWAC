@@ -9,13 +9,47 @@
  *
  * The last result is kept here for this session only, so the row still shows
  * it after leaving Settings and coming back. Nothing is persisted.
+ *
+ * The host also makes a copy by itself, before an update's migrations change
+ * the database. The page only reads what happened (`automaticBackup`).
  */
 import { invoke } from '@tauri-apps/api/core';
+
+/**
+ * Every copy's name in Downloads, BACK UP NOW's and the automatic ones alike
+ * (`PREFIX` in backup.rs). Neither PURGE nor the uninstaller deletes them, and
+ * both say so with this.
+ */
+export const BACKUP_FILES = 'LOCKON-EWAC-backup-*.db';
 
 /** What the host wrote. */
 export interface DatabaseBackup {
   path: string;
   size_bytes: number;
+}
+
+/** What the host did before this version's migrations ran (`BeforeUpdate` in backup.rs). */
+export type AutomaticBackup =
+  | { status: 'not_needed' }
+  | { status: 'saved'; path: string; size_bytes: number }
+  | { status: 'failed'; error: string };
+
+let automatic: Promise<AutomaticBackup | null> | null = null;
+
+/**
+ * The copy the host made before this version's migrations, or why there is
+ * none. Asked once a session: it is settled before the page loads. null when
+ * the host could not be asked, which claims nothing either way.
+ */
+export function automaticBackup(): Promise<AutomaticBackup | null> {
+  automatic ??= (async () => {
+    try {
+      return await invoke<AutomaticBackup>('automatic_backup');
+    } catch {
+      return null;
+    }
+  })();
+  return automatic;
 }
 
 export type BackupState =
@@ -59,7 +93,8 @@ export async function showBackupInFolder(): Promise<void> {
   await invoke('show_backup_in_folder');
 }
 
-/** Forget this session's result. For tests. */
+/** Forget this session's results. For tests. */
 export function resetBackupState() {
+  automatic = null;
   publish(IDLE);
 }

@@ -281,6 +281,26 @@ describe('the purge', () => {
     }
   });
 
+  /*
+    BACK UP NOW, and the copy made before an update, leave full copies of the
+    database in Downloads. PURGE said it deleted "every row of collected
+    intelligence" and never mentioned them.
+  */
+  test('says before and after that the copies in Downloads are not deleted', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /REVIEW & PURGE/i }));
+    const kept = /Copies of the database in your Downloads folder \(LOCKON-EWAC-backup-\*\.db\) are not deleted by this: delete those yourself\./;
+    expect(await screen.findByText(kept)).toBeTruthy();
+
+    const go = await screen.findByRole('button', { name: 'EXECUTE PURGE' }) as HTMLButtonElement;
+    await userEvent.type(await screen.findByPlaceholderText('PURGE'), 'PURGE');
+    await waitFor(() => expect(go.disabled).toBe(false));
+    await userEvent.click(go);
+    expect(await screen.findByText(/PURGE COMPLETE/)).toBeTruthy();
+    expect(screen.getByText(/\(LOCKON-EWAC-backup-\*\.db\) were not\s+deleted: delete those yourself before passing this machine on\./))
+      .toBeTruthy();
+  });
+
   test('cancel returns without deleting anything', async () => {
     renderPage();
     await userEvent.click(await screen.findByRole('button', { name: /REVIEW & PURGE/i }));

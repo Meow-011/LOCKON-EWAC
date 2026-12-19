@@ -448,14 +448,18 @@ const uninstallBody = (() => {
   const end = iss.indexOf('\nprocedure ', at + 10);
   return iss.slice(at, end === -1 ? undefined : end);
 })();
+/** The uninstall prompt's text, from `MsgBox(` to the `IDYES` it is compared with. */
+const uninstallPrompt = (() => {
+  const at = uninstallBody ? uninstallBody.indexOf('MsgBox(') : -1;
+  return at === -1 ? '' : uninstallBody.slice(at, uninstallBody.indexOf('IDYES', at));
+})();
 let deletedDirs = 0;
 if (!uninstallBody) {
   problems.push('the script has no CurUninstallStepChanged; the uninstall prompt cannot be checked');
 } else {
   const targets = [...new Set([...uninstallBody.matchAll(/DelTree\(\s*(\w+)\s*,/g)].map(m => m[1]))];
   deletedDirs = targets.length;
-  const msgAt = uninstallBody.indexOf('MsgBox(');
-  const msg = msgAt === -1 ? '' : uninstallBody.slice(msgAt, uninstallBody.indexOf('IDYES', msgAt));
+  const msg = uninstallPrompt;
   for (const v of targets) {
     if (!new RegExp(`\\+\\s*${v}\\s*\\+`).test(msg)) {
       problems.push(`the uninstaller deletes ${v} on Yes, and its prompt never prints that path`);
@@ -471,6 +475,27 @@ if (!uninstallBody) {
   } else if (!targets.includes(webviewVar)) {
     problems.push(`the uninstaller names the WebView2 profile (${webviewVar}) and does not delete it on Yes`);
   }
+}
+
+/*
+  ── 4c. The copies of the database that Yes leaves behind are named ───────
+
+  BACK UP NOW, and the copy made before an update changes the database, put
+  full, unencrypted copies of ewac.db in Downloads, which nothing here deletes.
+  The prompt advised Yes to anyone passing the machine on and did not mention
+  them, so every survey stayed readable in Downloads after "Delete all of it".
+  The pattern is built from the prefix the host names them with, read from
+  src-tauri/src/backup.rs rather than written here.
+*/
+const BACKUP_RS = 'src-tauri/src/backup.rs';
+const backupPrefix = read(BACKUP_RS, /pub const PREFIX: &str = "([^"]+)";/);
+if (!backupPrefix) {
+  problems.push(`${BACKUP_RS} no longer states the backup file name's prefix in a form this check can read`);
+} else if (uninstallBody && !uninstallPrompt.includes(`${backupPrefix}*.db`)) {
+  problems.push(
+    `the uninstall prompt does not say that Yes leaves the copies in Downloads (${backupPrefix}*.db), `
+    + 'full copies of the database that the operator has to delete by hand'
+  );
 }
 
 // ── 5. No brace comment in [Code] contains a brace ──────────────────────
@@ -542,6 +567,7 @@ console.log(
   + `${required.length} bundled path(s) installed; `
   + `${engineDirs.size} data director(ies) named in the uninstall prompt; `
   + `${deletedDirs} director(ies) deleted on Yes, each named, the WebView2 profile among them; `
+  + `the copies Yes leaves in Downloads (${backupPrefix}*.db) named; `
   + sourcesNote + '; '
   + shaNote
 );

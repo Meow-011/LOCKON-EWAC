@@ -10,6 +10,7 @@ import { engineIPC } from '../../lib/ipc';
 import { getDataFootprint, purgeCollectedData, type PurgeResult } from '../../lib/database';
 import { errText } from './format';
 import { workAtRisk } from '../../lib/workGuard';
+import { BACKUP_FILES } from '../../lib/databaseBackup';
 
 /** Typed verbatim before collected data is deleted. */
 const PURGE_PHRASE = 'PURGE';
@@ -205,6 +206,7 @@ export function DangerZoneCard() {
                 <div className="text-[10px] font-tactical tracking-widest text-risk-critical mb-2">STEP 2 — CONFIRM</div>
                 <p className="text-[11px] font-mono text-gray-300 mb-2">
                   Type <span className="text-risk-critical font-bold">{PURGE_PHRASE}</span> to delete the {footprintTotal.toLocaleString()} row(s) above. This cannot be undone.
+                  {' '}Copies of the database in your Downloads folder ({BACKUP_FILES}) are not deleted by this: delete those yourself.
                 </p>
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
@@ -271,7 +273,8 @@ export function DangerZoneCard() {
               ))}
               <div className="text-[10px] font-mono text-gray-500 mt-3">
                 Counts are what the database reported deleting, not an assumption. The engine's in-memory state and the live mission
-                view were reset as well.
+                view were reset as well. Copies of the database in your Downloads folder ({BACKUP_FILES}) were not
+                deleted: delete those yourself before passing this machine on.
               </div>
             </motion.div>
           )}
