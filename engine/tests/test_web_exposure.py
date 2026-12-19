@@ -1597,6 +1597,100 @@ def test_a_stop_after_the_last_port_does_not_call_the_scan_stopped():
     assert "503" in done["ports_incomplete"][0]["caveat"] and "stopped" not in done["caveat"], done
 
 
+def _only_the_header_check_skipped(entry, port):
+    assert entry["port"] == port and entry["reached"] is True and entry["exposure_complete"] is True, entry
+    assert entry["caveat"] == ("Every path was tested for exposed files; the scan was stopped "
+                               "before the header check."), entry
+
+
+def test_a_stop_between_a_complete_exposure_check_and_the_header_check_names_the_port():
+    """
+    STOP after a port's exposure check had answered every path, before its
+    header check, left the port in no list: not examined, not incomplete, its
+    findings reported all the same, and the report's appendix called web
+    testing out of scope beside them. It is listed incomplete now, reached,
+    with only its header check skipped. (The review's r07.)
+    """
+    import threading
+    from scanner import lan_http
+    stop = threading.Event()
+    events, headers_asked = [], []
+
+    class StoppedAsTheLastPathIsJudged(vuln_engine.VulnEngine):
+        def check_web_exposure(self, ip, port, known=None, stop_event=None):
+            result = super().check_web_exposure(ip, port, known=known, stop_event=stop_event)
+            stop.set()
+            return result
+
+    def headers(request, timeout, context=None):
+        headers_asked.append(request.full_url)
+        raise OSError("no network in tests")
+    saved, original = lan_http.urlopen, web_exposure._open
+    lan_http.urlopen = headers
+    web_exposure._open = _serve({"/.env": ENV})
+    try:
+        StoppedAsTheLastPathIsJudged(lambda e, d=None: events.append((e, d))).run_checks("10.0.0.5", [80], stop)
+    finally:
+        lan_http.urlopen, web_exposure._open = saved, original
+    done = [d for e, d in events if e == "vuln_scan_completed"][0]
+    assert [(f["port"], f.get("path")) for f in done["findings"]] == [(80, "/.env")], done["findings"]
+    assert done["halted"] is True and done["ports_examined"] == [] and headers_asked == [], done
+    assert len(done["ports_incomplete"]) == 1, done
+    _only_the_header_check_skipped(done["ports_incomplete"][0], 80)
+
+
+def test_a_stop_after_a_redirect_checked_443_in_full_does_not_call_443_unreached():
+    """
+    Port 80 redirects to 443, so port 80's exposure check asks every path of
+    443 and keeps that run. STOP during port 80's header check listed 443
+    "stopped before this port was checked" beside the /.env found on it, the
+    report's limits named 443 as not every path tested, and the appendix did
+    not count it. 443 is that run now, with only its header check skipped,
+    and nothing is asked again. (The review's r08.)
+    """
+    import threading
+    from scanner import lan_http
+    stop = threading.Event()
+    events, headers_asked, asked = [], [], []
+
+    def answer(url):
+        asked.append(url)
+        if url.startswith("http://10.0.0.5:80/"):
+            return _redirect("https://10.0.0.5" + _path_of(url), 301)
+        return ENV if url == "https://10.0.0.5:443/.env" else 404
+
+    def headers(request, timeout, context=None):
+        headers_asked.append(request.full_url)
+        stop.set()     # pressed while port 80's headers are read
+        raise OSError("no network in tests")
+    saved, original = lan_http.urlopen, web_exposure._open
+    lan_http.urlopen = headers
+    web_exposure._open = _serve_urls(answer)
+    try:
+        vuln_engine.VulnEngine(lambda e, d=None: events.append((e, d))).run_checks("10.0.0.5", [80, 443], stop)
+    finally:
+        lan_http.urlopen, web_exposure._open = saved, original
+    done = [d for e, d in events if e == "vuln_scan_completed"][0]
+    assert [(f["port"], f.get("path")) for f in done["findings"]] == [(443, "/.env")], done["findings"]
+    assert done["halted"] is True and done["ports_examined"] == [80], done
+    assert len(done["ports_incomplete"]) == 1, done
+    _only_the_header_check_skipped(done["ports_incomplete"][0], 443)
+    assert len([u for u in asked if u.startswith("https://10.0.0.5:443/")]) == 4 + len(web_exposure.CHECKS), asked
+    assert headers_asked == ["http://10.0.0.5:80/"], headers_asked
+    # A port no run has reached is still not reached.
+    stop.clear()
+    events.clear()
+    lan_http.urlopen = headers
+    web_exposure._open = _serve_urls(answer)
+    try:
+        vuln_engine.VulnEngine(lambda e, d=None: events.append((e, d))).run_checks("10.0.0.5", [80, 8080], stop)
+    finally:
+        lan_http.urlopen, web_exposure._open = saved, original
+    done = [d for e, d in events if e == "vuln_scan_completed"][0]
+    assert done["ports_incomplete"] == [{"port": 8080, "reached": False,
+                                         "caveat": "The scan was stopped before this port was checked."}], done
+
+
 def test_stop_ends_the_vulnerability_scan_of_that_host_only():
     import threading
     engine = vuln_engine.VulnEngine(lambda *a, **k: None)

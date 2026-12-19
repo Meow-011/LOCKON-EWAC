@@ -78,7 +78,17 @@ class VulnEngine:
                     "caveat": exposure.get("caveat") or "Not every path was tested.",
                 })
             if stop_event.is_set():
-                return False   # the exposure check was cut, or the header check not reached
+                # The exposure check was cut, or the header check not reached.
+                # A port whose every path was tested was in no list at all:
+                # its findings stood beside a scan that never said it was
+                # checked, and the report called web testing out of scope.
+                if exposure.get("complete"):
+                    incomplete.append({
+                        "port": port, "reached": True, "exposure_complete": True,
+                        "caveat": "Every path was tested for exposed files; the scan was "
+                                  "stopped before the header check.",
+                    })
+                return False
             header_res = self.check_server_headers(target_ip, port,
                                                    scheme=_scheme_found(exposure, port))
             if header_res: findings.extend(header_res)
@@ -96,7 +106,9 @@ class VulnEngine:
         """
         stop_event = stop_event or threading.Event()
         findings = []
-        # Web ports whose exposure check did not test every path, with why.
+        # Web ports whose exposure check did not test every path, with why,
+        # and those whose paths were all tested when STOP left their header
+        # check undone (`exposure_complete`).
         incomplete = []
         # Ports whose checks ran to the end, and ports with a check that STOP
         # left unchecked or cut short.
@@ -109,7 +121,11 @@ class VulnEngine:
 
         try:
             for port in open_ports:
-                if stop_event.is_set():
+                # A web port whose paths another port's redirect has already
+                # tested in full (`known`) needs no request for them. After
+                # STOP it is still that run, with only its header check left
+                # out: it was called "not reached" beside its own findings.
+                if stop_event.is_set() and not (port in WEB_PORTS and port in known):
                     if port in _CHECKED_PORTS:
                         cut.append(port)
                     if port in WEB_PORTS:
