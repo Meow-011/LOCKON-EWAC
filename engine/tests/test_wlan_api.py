@@ -222,6 +222,22 @@ def test_a_row_carries_its_owe_pair_and_the_open_half_is_paired_from_the_owe_hal
     assert wlan_api.pair_owe_transition(psk)["00:11:22:33:44:57"]["owe_transition_bssid"] is None
 
 
+def test_an_ssid_that_is_not_utf8_keeps_every_octet():
+    """Decoded with errors="replace", two Thai names in TIS-620 (made up) were
+    one string of U+FFFD. Such a name is now one character per octet, marked
+    for the rogue-AP scorer; the OWE transition element's SSID is read alike."""
+    rice, repair = "ร้านข้าว".encode("tis-620"), "ร้านซ่อม".encode("tis-620")
+    rows = [wlan_api.row_from_bss(b"\x00" * 6, o, 7, 2_437_000, 0x01, _ssid(o)) for o in (rice, repair)]
+    assert [r["ssid"] for r in rows] == [rice.decode("latin-1"), repair.decode("latin-1")], rows
+    assert all(r["_ssid_not_utf8"] is True for r in rows)
+    utf8 = wlan_api.row_from_bss(b"\x00" * 6, "ร้านข้าว".encode(), 7, 2_437_000, 0x01, b"")
+    assert (utf8["ssid"], utf8["_ssid_not_utf8"]) == ("ร้านข้าว", False)
+    # NUL padding is cut before the octets are decoded; spaces are trimmed.
+    assert wlan_api.row_from_bss(b"\x00" * 6, b" Guest \x00\xff", 7, 2_437_000, 0x01, b"")["ssid"] == "Guest"
+    assert wlan_api.owe_transition_from_ies(_owe_transition(ssid=rice)) == ("00:11:22:33:44:56", rice.decode("latin-1"))
+    assert wlan_api.owe_transition_from_ies(_owe_transition(ssid=b"Caf\xc3\xa9\x00\x00")) == ("00:11:22:33:44:56", "Café")
+
+
 def test_the_tsf_is_an_uptime_only_when_it_could_be_one():
     assert wlan_api.tsf_uptime_s(240_000_000) == 240.0
     assert wlan_api.tsf_uptime_s(12 * 86400 * 1_000_000) == 12 * 86400
@@ -256,7 +272,7 @@ def test_a_row_has_the_shape_netsh_rows_have():
                         "heard_at", "rssi", "frequency",
                         "wps_measured", "wps_enabled", "wps_locked", "wps_version",
                         "owe_transition_bssid", "owe_transition_ssid",
-                        "_tsf_uptime_s", "_ie_fingerprint"}
+                        "_tsf_uptime_s", "_ie_fingerprint", "_ssid_not_utf8"}
     assert row["encryption"] == "WPA2" and row["is_vulnerable"] is False
     assert row["auth_type"] == "WPA2-Enterprise"
     assert (row["band"], row["channel"], row["radio_type"]) == ("5 GHz", 36, "802.11ac")

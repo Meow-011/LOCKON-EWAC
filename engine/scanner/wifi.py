@@ -16,8 +16,9 @@ from . import netsh_wlan
 from . import wlan_api
 
 
-def repair_ssid(ssid: str) -> str:
-    """Undo pywifi's byte-by-byte Latin-1 decoding of the SSID.
+def pywifi_ssid(ssid: str):
+    """`(name, utf8)` for the SSID PyWiFi returned: its octets, named as the
+    WLAN API path names them (`wlan_api.ssid_name`).
 
     An 802.11 SSID is 32 raw octets with no declared encoding; in practice
     everything non-ASCII uses UTF-8. pywifi builds the string one byte at a
@@ -31,32 +32,27 @@ def repair_ssid(ssid: str) -> str:
     `à¸Ÿà¸¸à¸Ÿ`. Every non-ASCII SSID is affected: Thai, Chinese, Japanese,
     Cyrillic, and any Latin name with an accent.
 
-    This is not cosmetic. The SSID is what the report names the network by, it
-    is what the CSV and the audit trail record, and it is one of the two things
-    an engagement scope can authorise an access point by — so a mangled SSID
-    means an allowlist entry typed in Thai never matches the access point it
-    was written for.
+    This is not cosmetic. The SSID is what the report names the network by,
+    and what the CSV and the audit trail record.
 
-    The repair is exact where it applies: re-encoding to Latin-1 recovers the
-    original octets, and decoding them as UTF-8 recovers the name. Where it
-    does not apply it changes nothing:
-
-      * pure ASCII round-trips to itself;
-      * an SSID whose octets are not valid UTF-8 (a different encoding, or
-        binary) fails to decode and the original is kept — a guess at some
-        other codepage would be inventing a name;
-      * a string containing anything above U+00FF cannot have come from that
-        byte-by-byte path, so it is left alone rather than mangled by an
-        encode that would fail.
+    Re-encoding to Latin-1 recovers the octets exactly, and `ssid_name` names
+    them: as UTF-8 where they are UTF-8. Where they are not (another code
+    page, or binary) the name stays one character per octet, the string pywifi
+    gave, and `utf8` is False -- a guess at some other code page would be
+    inventing a name. The first adapter can be read through either path, so
+    both must give the same octets the same name. A string containing anything
+    above U+00FF cannot have come from the byte-by-byte path, and is taken as
+    the name it already is.
     """
-    if not ssid or ssid.isascii():
-        return ssid
-    try:
-        return ssid.encode("latin-1").decode("utf-8")
-    except (UnicodeEncodeError, UnicodeDecodeError):
-        # Either not from pywifi's path, or not UTF-8 underneath. Either way
-        # the bytes we have are the best available answer.
-        return ssid
+    ssid = ssid or ""
+    if not ssid.isascii():
+        try:
+            return wlan_api.ssid_name(ssid.encode("latin-1"))
+        except UnicodeEncodeError:
+            pass
+    # ASCII (most names, read once per access point per cycle) needs no
+    # round trip, and is cut and trimmed exactly as `ssid_name` would.
+    return ssid.split("\x00", 1)[0].strip(), True
 
 def pywifi_security(profile):
     """(encryption, is_vulnerable) from PyWiFi's profile alone: the fallback.
@@ -384,11 +380,9 @@ class WiFiScanner:
 
             # Clean SSID. The old test looked for the literal four characters
             # \x00 rather than a NUL byte, so NUL-padded and hidden SSIDs were
-            # passed through verbatim and rendered as mojibake.
-            ssid = repair_ssid(profile.ssid or "")
-            if "\x00" in ssid:
-                ssid = ssid.split("\x00", 1)[0]
-            ssid = ssid.strip()
+            # passed through verbatim and rendered as mojibake. `pywifi_ssid`
+            # cuts at the first NUL, before the octets are decoded.
+            ssid, ssid_utf8 = pywifi_ssid(profile.ssid)
 
             # Some drivers omit `signal` entirely. This read sits outside the
             # per-profile try below, so an AttributeError here used to kill the
@@ -426,13 +420,15 @@ class WiFiScanner:
             if self._read_again(netsh_wlan.normalize_bssid(bssid), heard_at):
                 continue
 
-            extra = None
+            # For the rogue-AP scorer only, as on the WLAN API path: a name
+            # that is not UTF-8 is compared only with the same octets.
+            extra = {"_ssid_not_utf8": True if not ssid_utf8 else None}
             if netsh_row:
                 if netsh_row.get("encryption"):
                     encryption = netsh_row["encryption"]
                     if netsh_row.get("is_vulnerable") is not None:
                         is_vulnerable = netsh_row["is_vulnerable"]
-                extra = {
+                extra.update({
                     "cipher": netsh_row.get("cipher"),
                     "auth_type": netsh_row.get("auth_type"),
                     "radio_type": netsh_row.get("radio_type"),
@@ -441,7 +437,7 @@ class WiFiScanner:
                     "heard_at": heard_at,
                     **_wps_fields(netsh_row),
                     **_beacon_fields(netsh_row),
-                }
+                })
 
             ap_data = self.tracker.build(
                 bssid=bssid,
@@ -505,8 +501,11 @@ class WiFiScanner:
                 rssi = adjust(key, freq_to_band(normalize_freq(row["frequency"])), rssi, row.get("heard_at"))
                 if rssi is None:
                     continue
-            # A hidden network's name is sent as NULs, or as nothing.
-            ssid = (row.get("ssid") or "").split("\x00", 1)[0].strip()
+            # Named by `wlan_api.ssid_name`, which cut it at the first NUL (a
+            # hidden network's name is sent as NULs, or as nothing) and trimmed
+            # it. Not trimmed again: for a name that is not UTF-8, `strip()`
+            # would take octets 0x85 and 0xA0 off its ends.
+            ssid = (row.get("ssid") or "").split("\x00", 1)[0]
             encryption = row.get("encryption")
             is_vulnerable = bool(row.get("is_vulnerable")) if encryption else False
             readings.append(self.tracker.build(
@@ -524,6 +523,7 @@ class WiFiScanner:
                     "connected_stations": row.get("connected_stations"),
                     "channel_utilization_pct": row.get("channel_utilization_pct"),
                     "heard_at": row.get("heard_at"),
+                    "_ssid_not_utf8": True if row.get("_ssid_not_utf8") else None,
                     **_wps_fields(row),
                     **_beacon_fields(row),
                 },

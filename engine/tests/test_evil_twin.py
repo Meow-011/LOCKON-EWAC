@@ -274,7 +274,7 @@ def test_enhanced_open_beside_its_open_twin_is_not_a_clone():
 
 def test_methodology_states_the_cap():
     m = describe_methodology()
-    assert m["version"] == 8
+    assert m["version"] == 9
     assert set(m["capped_at_suspected_without"]) == {
         "open_clone_of_secured", "key_management_mismatch", "encryption_downgrade",
         "unexpected_encryption_split"}
@@ -709,6 +709,126 @@ def test_the_look_alike_table_is_cyrillic_and_greek_onto_one_ascii_letter():
              "\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7" \
              "\u03bf\u03bd\u03b9":
         assert c in shown, hex(ord(c))
+
+
+# ── version 9: names in another code page, and every invisible character ────
+#
+# An SSID whose octets were not UTF-8 reached the scorer with each unreadable
+# octet run replaced by U+FFFD, so two different Thai names in TIS-620 were one
+# name; and a variation selector or a Hangul filler, which are not category Cf,
+# made a copy of "CORP-GUEST" that was compared with nothing. Made-up names,
+# run through the WLAN API's row as a scan reads them.
+
+def _heard(bssid, octets, encryption="WPA2", channel=6):
+    """An AP as the survey caches it, its name read from `octets` by the WLAN API path."""
+    from scanner import wlan_api
+    row = wlan_api.row_from_bss(bytes.fromhex(bssid.replace(":", "")), octets, 7, 2_437_000, 0x11, b"")
+    return dict(ap(bssid, row["ssid"], encryption, "Cisco", channel), _ssid_not_utf8=row["_ssid_not_utf8"])
+
+
+def test_two_thai_names_in_tis_620_are_two_networks():
+    """Open beside secured under one U+FFFD name, the open one was flagged as
+    an evil twin of a network it has nothing to do with."""
+    for a, b, codec in (("ร้านข้าว", "ร้านซ่อม", "tis-620"), ("花店", "网吧", "gbk")):
+        r = analyze([_heard("00:00:5E:00:53:01", a.encode(codec), "WPA2", 1),
+                     _heard("00:00:5E:00:53:02", b.encode(codec), "OPEN", 6)])
+        assert all(not v["peers"] and v["verdict"] == "CLEAR" for v in r.values()), (codec, r)
+
+
+def test_the_same_octets_in_another_code_page_are_still_compared():
+    name = "ร้านข้าว".encode("tis-620")
+    r = analyze([_heard("00:00:5E:00:53:01", name, "WPA2", 1),
+                 _heard("00:00:5E:00:53:02", name, "WPA2", 11),
+                 _heard("00:00:5E:00:53:03", name, "OPEN", 6)])
+    clone = r["00:00:5E:00:53:03"]
+    assert clone["peers"] == ["00:00:5E:00:53:01", "00:00:5E:00:53:02"], clone
+    assert "open_clone_of_secured" in _codes(clone) and clone["is_evil_twin"], clone
+    assert not r["00:00:5E:00:53:01"]["indicators"], r
+
+
+def test_a_name_in_another_code_page_is_not_folded_or_read_for_look_alikes():
+    """One character per octet, so folding it is folding octets: TIS-620 0xAD
+    (a Thai letter) is the soft hyphen U+00AD, which was dropped, and 0xB9 and
+    0xB3 (two more) are superscript one and three, which NFKC makes digits."""
+    pairs = [("หญิง", "หิง"), ("บ้านณ", "บ้าน3")]
+    for a, b in pairs:
+        r = analyze([_heard("00:00:5E:00:53:01", a.encode("tis-620"), "WPA2", 1),
+                     _heard("00:00:5E:00:53:02", b.encode("tis-620"), "WPA2", 6)])
+        assert all(not v["peers"] and not v["indicators"] for v in r.values()), (a, b, r)
+    # Nor is it compared with a UTF-8 name that is the same string: Latin-1
+    # "Café" (octet E9) beside UTF-8 "Café" (C3 A9).
+    r = analyze([_heard("00:00:5E:00:53:01", "Café".encode("latin-1"), "WPA2", 1),
+                 _heard("00:00:5E:00:53:02", "Café".encode("utf-8"), "OPEN", 6)])
+    assert all(not v["peers"] and v["verdict"] == "CLEAR" for v in r.values()), r
+    assert any("TIS-620" in s for s in describe_methodology()["limitations"])
+
+
+def test_a_copy_with_a_variation_selector_or_a_hangul_filler_is_compared_and_marked():
+    for copy, code in (("CORP-GUEST\ufe0f", "U+FE0F"), ("CORP-GUEST\U000e0100", "U+E0100"),
+                       ("CORP\u034f-GUEST", "U+034F"), ("CORP-GUEST\u3164", "U+3164"),
+                       ("\u115fCORP-GUEST", "U+115F"), ("CORP-\u1160GUEST", "U+1160"),
+                       ("CORP-GUEST\uffa0", "U+FFA0"), ("CORP-\u17b4GUEST", "U+17B4"),
+                       ("CORP-GUEST\u180b", "U+180B"), ("CORP-GUEST\u180f", "U+180F")):
+        r = analyze([ap("00:BB:CC:00:00:01", "CORP-GUEST", "WPA2", "Cisco", 1),
+                     ap("00:BB:CC:00:00:02", "CORP-GUEST", "WPA2", "Cisco", 11),
+                     ap("00:BB:CC:00:00:03", copy, "WPA2", "Cisco", 6)])
+        twin = r["00:BB:CC:00:00:03"]
+        assert twin["peers"] == ["00:BB:CC:00:00:01", "00:BB:CC:00:00:02"], (ascii(copy), twin)
+        assert _codes(twin) == ["lookalike_ssid"], (ascii(copy), twin)
+        assert f"invisible characters ({code})" in twin["indicators"][0]["detail"], (ascii(copy), twin)
+        assert twin["verdict"] == "SUSPECTED" and not twin["is_evil_twin"], twin
+        assert not r["00:BB:CC:00:00:01"]["indicators"] and not r["00:BB:CC:00:00:02"]["indicators"], r
+
+
+def test_the_braille_blank_reads_as_a_space():
+    r = analyze([ap("00:BB:CC:00:00:01", "CORP GUEST", "WPA2", "Cisco", 1),
+                 ap("00:BB:CC:00:00:02", "CORP GUEST", "WPA2", "Cisco", 11),
+                 ap("00:BB:CC:00:00:03", "CORP\u2800GUEST", "OPEN", "Cisco", 6)])
+    twin = r["00:BB:CC:00:00:03"]
+    assert {"lookalike_ssid", "open_clone_of_secured"} <= set(_codes(twin)), twin
+    assert "U+2800" in [i for i in twin["indicators"] if i["code"] == "lookalike_ssid"][0]["detail"], twin
+    # A name of blanks and fillers alone is no name, as one of invisible characters is not.
+    for blank in ("\u2800", "\u3164", "\u2800\ufe0f", "\uffa0\u115f"):
+        r = analyze([ap("00:BB:CC:00:00:01", blank, "WPA2", "Cisco", 1),
+                     ap("00:BB:CC:00:00:02", blank + blank, "OPEN", "Cisco", 6)])
+        assert all(not v["peers"] and v["verdict"] == "CLEAR" for v in r.values()), (ascii(blank), r)
+
+
+def test_thai_vowel_and_tone_marks_are_kept_and_names_group_as_before():
+    """They are category Mn, as the variation selectors are: the invisible
+    characters are listed, not taken by category."""
+    import unicodedata
+    from scanner.evil_twin import _ssid_key
+    for name in ("บ้านน้ำใส", "ร้านกาแฟ", "ที่นี่", "สวัสดีครับ"):
+        assert _ssid_key(name) == unicodedata.normalize("NFKC", name), name
+        marks = [c for c in name if unicodedata.category(c) == "Mn"]
+        assert marks and all(c in _ssid_key(name) for c in marks), name
+    # With and without a tone mark are two names; each groups with itself, and
+    # a copy with a variation selector added is still compared and marked.
+    aps = [ap("00:BB:CC:00:00:01", "บ้าน", "WPA2", "Cisco", 1),
+           ap("00:BB:CC:00:00:02", "บ้าน", "WPA2", "Cisco", 6),
+           ap("00:BB:CC:00:01:01", "บาน", "WPA2", "Cisco", 1),
+           ap("00:BB:CC:00:01:02", "บาน", "WPA2", "Cisco", 6),
+           ap("00:BB:CC:00:02:01", "ร้านกาแฟ", "WPA2", "Cisco", 1),
+           ap("00:BB:CC:00:02:02", "ร้านกาแฟ", "WPA2", "Cisco", 11),
+           ap("00:BB:CC:00:02:03", "ร้านกาแฟ\ufe0f", "WPA2", "Cisco", 6)]
+    r = analyze(aps)
+    assert r["00:BB:CC:00:00:01"]["peers"] == ["00:BB:CC:00:00:02"], r
+    assert r["00:BB:CC:00:01:01"]["peers"] == ["00:BB:CC:00:01:02"], r
+    assert all(not r[b]["indicators"] for b in ("00:BB:CC:00:00:01", "00:BB:CC:00:00:02",
+                                                "00:BB:CC:00:01:01", "00:BB:CC:00:01:02",
+                                                "00:BB:CC:00:02:01", "00:BB:CC:00:02:02")), r
+    assert _codes(r["00:BB:CC:00:02:03"]) == ["lookalike_ssid"], r
+
+
+def test_the_invisible_characters_are_unicode_s_default_ignorable_list():
+    """DerivedCoreProperties.txt, Unicode 16.0: 4174 code points, none of them a
+    letter or mark of a script a name is written in."""
+    from scanner.evil_twin import _IGNORABLE
+    every = "".join(map(chr, range(0x110000)))
+    assert len(_IGNORABLE.findall(every)) == 4174
+    for c in ("\u0e31", "\u0e34", "\u0e47", "\u0e48", "\u0e49", "\u0e4c", "\u0301", "\u093f", "\u2800", " "):
+        assert not _IGNORABLE.match(c), hex(ord(c))
 
 
 def _main():

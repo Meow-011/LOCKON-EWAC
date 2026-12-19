@@ -351,7 +351,16 @@ across two scans, while a whole-session view grouped a chain's SSID heard
 kilometres apart and scored the branches as clones of each other. This is why a
 verdict can be upgraded on a later cycle than the first sighting.
 
-**Eleven weighted indicators** (methodology version 8), kept explicit so the report can quote the
+An SSID whose octets are not UTF-8 (a router set up in TIS-620, GBK or another
+older code page) is kept one character per octet by the scanner, on the WLAN
+API and PyWiFi paths alike (`ssid_name`), and compared only with access points
+broadcasting the same octets: it is not folded or read for look-alike letters,
+because how it displays depends on the device. Decoded with replacement
+characters, as the WLAN API path did, two different Thai or Chinese names could
+become one, and an open network beside an unrelated secured one was flagged as
+its evil twin.
+
+**Eleven weighted indicators** (methodology version 9), kept explicit so the report can quote the
 methodology instead of presenting a black-box verdict:
 
 | Indicator | Weight | What it means |
@@ -359,7 +368,7 @@ methodology instead of presenting a black-box verdict:
 | `open_clone_of_secured` | 50 | An open network sharing an SSID with a secured one. The strongest single signal. Encryption indicator. |
 | `key_management_mismatch` | 45 | A shared password (PSK or SAE) for an SSID another AP serves with 802.1X (Enterprise) logins. Reaches LIKELY alone. SAE beside PSK (WPA3 transition, or SAE-only on 6 GHz) is not a mismatch. Encryption indicator. |
 | `vendor_mismatch` | 25 | Another company's hardware than the rest of the SSID (compared by company; an unknown maker is never a mismatch). |
-| `lookalike_ssid` | 25 | A name that displays as another AP's but is a different string (invisible characters such as a zero-width space or a right-to-left override, or other Unicode forms of the same letters), or that is written with Cyrillic or Greek letters that look like the Latin letters of another AP's name ("HOME" with a Cyrillic O). Only the name with the look-alike letters is marked, and only beside a name in a script it does not use. That name is also the only one compared with the other names it reads as for the indicators above and below; the network it imitates is compared only with the APs that share its own name, so it is never marked for being the odd one out beside its copy. The letters are 72 from the Unicode confusables table (UTS #39); Latin look-alikes such as "rn" for "m" are not folded. |
+| `lookalike_ssid` | 25 | A name that displays as another AP's but is a different string (invisible characters such as a zero-width space, a right-to-left override, a variation selector or a Hangul filler, all of Unicode's default-ignorable code points, or the Braille blank U+2800 read as a space, or other Unicode forms of the same letters), or that is written with Cyrillic or Greek letters that look like the Latin letters of another AP's name ("HOME" with a Cyrillic O). Only the name with the look-alike letters is marked, and only beside a name in a script it does not use. That name is also the only one compared with the other names it reads as for the indicators above and below; the network it imitates is compared only with the APs that share its own name, so it is never marked for being the odd one out beside its copy. The letters are 72 from the Unicode confusables table (UTS #39); Latin look-alikes such as "rn" for "m" are not folded. |
 | `encryption_downgrade` | 20 | WEP or WPA1 while its peers offer WPA2/WPA3. Encryption indicator. |
 | `unexpected_encryption_split` | 15 | An encryption pair that is not a known-legitimate combination, on the weaker side. Encryption indicator. |
 | `fresh_boot` | 15 | Its radio up for under an hour (beacon TSF) while every other AP for the SSID with a known uptime has been up a day or more. A TSF of zero or past five years is not an uptime. |
