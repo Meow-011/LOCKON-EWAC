@@ -1196,8 +1196,55 @@ def test_an_env_file_with_a_value_over_several_lines_is_still_one():
     assert env and env[0]["severity"] == "CRITICAL", env
     assert "4 variable(s): APP_ENV, JWT_PRIVATE_KEY, GOOGLE_CREDENTIALS, DB_HOST" in env[0]["evidence"], env
     assert "dGhpcyBp" not in repr(env[0]) and "bm90aGlu" not in repr(env[0]), "nothing of the key is copied"
-    # A quote that never closes, in a body read whole, is not an environment file.
+    # Prose with a quote that never closes is not an environment file.
     assert web_exposure._env_file(b"x" * 60, 'NOTE="this never ends\nsome prose\nmore prose\n') is None
+
+
+def test_an_env_value_whose_quote_never_closes_is_one_line_not_a_rejected_file():
+    """
+    v2.0.18 read on past a quote that no later line closed, then rejected the
+    whole file, so an exposed `.env` holding DB_PASSWORD raised nothing. Two
+    real shapes: a password that starts with a quote, and a Windows path whose
+    last backslash escapes the closing quote. v2.0.17 reported both. That line
+    is now a value on its own, and the lines after it are read as before.
+    """
+    files = {
+        "DB_PASSWORD, AWS_SECRET_ACCESS_KEY": (
+            "APP_NAME=PortKestrelPortal\nAPP_ENV=production\nDB_HOST=192.0.2.20\nDB_USER=portal\n"
+            "DB_PASSWORD='Qv7mR2x!9\nAWS_SECRET_ACCESS_KEY=madeupmadeupmadeupmadeup\n"
+            "MAIL_HOST=smtp.example.test\n"),
+        "DB_PASSWORD, API_TOKEN": (
+            'APP_ENV=production\nLOG_DIR="C:\\logs\\"\nDB_PASSWORD=madeup\nAPI_TOKEN=madeupmadeup\n'),
+    }
+    for names, body in files.items():
+        env = [f for f in _check({"/.env": body})["findings"] if f["path"] == "/.env"]
+        assert env and env[0]["severity"] == "CRITICAL", (names, env)
+        assert f"secret-looking names: {names}" in env[0]["evidence"], env[0]["evidence"]
+        assert "Qv7mR2x" not in repr(env[0]) and "madeup" not in repr(env[0]), env[0]
+    env = [f for f in _check({"/.env": files["DB_PASSWORD, AWS_SECRET_ACCESS_KEY"]})["findings"]
+           if f["path"] == "/.env"][0]
+    assert env["evidence"].startswith("7 variable(s): APP_NAME, APP_ENV, DB_HOST, DB_USER, DB_PASSWORD, "
+                                      "AWS_SECRET_ACCESS_KEY, MAIL_HOST"), env["evidence"]
+
+    # A value over several lines after it is still one value.
+    body = ("DB_PASSWORD='Qv7mR2x!9\n"
+            'JWT_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n'
+            "bWFkZSB1cCBmb3IgYSB0ZXN0LCBub3QgYSBrZXkgYXQgYWxs\n"
+            '-----END PRIVATE KEY-----"\n'
+            "APP_ENV=production\n")
+    found = web_exposure._env_file(b"", body)
+    assert found and found["evidence"].startswith("3 variable(s): DB_PASSWORD, JWT_PRIVATE_KEY, APP_ENV"), found
+
+    # Prose with a stray quote is still not one: most of its lines are not assignments.
+    for prose in ('Maintenance notice\nSTATUS="degraded\nThe harbour office portal is down.\n'
+                  "Please try again later.\n",
+                  "x='\nWelcome to Port Kestrel\nNothing to see here\n"):
+        assert web_exposure._env_file(b"", prose) is None, prose
+    # In a body cut at the read limit, the quote may close past the cut: the
+    # lines after it are the value's, as before.
+    assert web_exposure._env_assignments(b"x" * web_exposure.READ_LIMIT,
+                                         'A=1\nKEY="-----BEGIN\nnot an assignment\n') == (
+        [("A", "1"), ("KEY", '"-----BEGIN')], 2)
 
 
 def test_htpasswd_in_every_format_apache_and_nginx_read():

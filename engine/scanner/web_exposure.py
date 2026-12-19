@@ -240,6 +240,7 @@ def _secrets(pairs, names=None):
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
 #: The quote that closes a double-quoted value: one not escaped by a backslash.
 _CLOSING_DOUBLE_QUOTE = re.compile(r'(?<!\\)(?:\\\\)*"')
+_ENV_QUOTES = ('"', "'", "`")
 
 
 def _closes(text, quote):
@@ -251,7 +252,7 @@ def _closes(text, quote):
 
 def _env_assignments(raw, text):
     """The (name, first line of value) assignments of an environment file, and
-    how many of its lines say something, or None when a quoted value never ends.
+    how many of its lines say something.
 
     A quoted value can run over several lines, as dotenv and python-dotenv read
     it: a PEM key in JWT_PRIVATE_KEY="-----BEGIN ...", a JSON credential in
@@ -259,13 +260,33 @@ def _env_assignments(raw, text):
     the rule that most lines are assignments, so an `.env` holding a key was
     missed; and a line of the key ending in base64 padding read as an
     assignment, with part of the key as its name.
+
+    A quote that no later line closes, in a body read whole, opened no such
+    value: a password that starts with a quote (DB_PASSWORD='Xk9...), or a
+    Windows path whose last backslash escapes the closing quote
+    (LOG_DIR="C:\\logs\\"). Its line is read on its own, as v2.0.17 read every
+    line, and reading goes on from the next one; v2.0.18 rejected the whole
+    file, so an exposed `.env` was not reported. Prose with a stray `x="` is
+    still no environment file, by the rule that most lines are assignments.
+    In a body cut at the read limit, the quote may close past the cut, and
+    the lines after it are the value's.
     """
-    pairs, meaningful, quote = [], 0, None
-    for line in text.splitlines():
-        if quote:
-            if _closes(line, quote):
-                quote = None
-            continue
+    lines = text.splitlines()
+    # For each quote, the first line from each index on that closes a value
+    # opened with it: worked out once, so no line is read again for each
+    # quote that never closes.
+    closing = {}
+    for quote in _ENV_QUOTES:
+        ahead, at = [None] * (len(lines) + 1), None
+        for k in range(len(lines) - 1, -1, -1):
+            if _closes(lines[k], quote):
+                at = k
+            ahead[k] = at
+        closing[quote] = ahead
+    pairs, meaningful, k = [], 0, 0
+    while k < len(lines):
+        line = lines[k]
+        k += 1
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -275,22 +296,22 @@ def _env_assignments(raw, text):
             continue
         name, value = match.group(1), match.group(2).strip()
         pairs.append((name, value))
-        if value[:1] in ('"', "'", "`") and not _closes(value[1:], value[0]):
-            quote = value[0]
-    # A quote still open is the body cut off at the read limit, or not an
-    # environment file: prose with a stray `x="` must not pass the rule above.
-    if quote and len(raw) < READ_LIMIT:
-        return None
+        quote = value[:1]
+        if quote in _ENV_QUOTES and not _closes(value[1:], quote):
+            end = closing[quote][k]
+            if end is not None:
+                k = end + 1          # the value's other lines
+            elif len(raw) >= READ_LIMIT:
+                break                # the value runs on past what was read
     return pairs, meaningful
 
 
 def _env_file(raw, text):
     if _is_html(text):
         return None
-    read = _env_assignments(raw, text)
-    if not read or not read[0]:
+    pairs, meaningful = _env_assignments(raw, text)
+    if not pairs:
         return None
-    pairs, meaningful = read
     # Most of the file has to be assignments. A page with one "status=up" line
     # among prose is not an environment file.
     if len(pairs) < 0.8 * meaningful:
