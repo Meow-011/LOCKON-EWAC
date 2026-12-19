@@ -6,6 +6,7 @@ import { installWorkGuard } from '../../lib/workGuard';
 import { useUIStore } from '../../stores/uiStore';
 import { Sidebar } from './Sidebar';
 import { TopBar } from './TopBar';
+import { BackupWarning } from './BackupWarning';
 import { useKeyboardShortcuts } from '../../hooks/useKeyboardShortcuts';
 
 
@@ -159,19 +160,27 @@ export function AppShell() {
         </main>
       </div>
 
-      {/* Global Engine Toast */}
-      {engineToast.show && (
-        <div className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-[200] max-w-[min(90vw,720px)] px-5 py-3 rounded-lg border backdrop-blur-md shadow-2xl text-xs font-tactical tracking-wider flex items-start gap-2 animate-in fade-in slide-in-from-bottom-4 duration-300 ${
-          engineToast.type === 'error' ? 'bg-risk-critical/20 border-risk-critical/40 text-risk-critical' :
-          engineToast.type === 'warning' ? 'bg-risk-high/20 border-risk-high/40 text-risk-high' :
-          'bg-neon-500/20 border-neon-500/40 text-neon-400'
-        }`}>
-          <span className="shrink-0">
-            {engineToast.type === 'error' ? '✗' : engineToast.type === 'warning' ? '⚠' : '✓'}
-          </span>
-          <span className="break-words">{engineToast.message}</span>
-        </div>
-      )}
+      {/*
+        The bottom of the window: the warning a failed copy before an update
+        opens with, which stays until it is put away, above the toast, which
+        shows one message at a time.
+      */}
+      <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[200] flex flex-col items-center gap-2">
+        <BackupWarning />
+        {/* Global Engine Toast */}
+        {engineToast.show && (
+          <div className={`max-w-[min(90vw,720px)] px-5 py-3 rounded-lg border backdrop-blur-md shadow-2xl text-xs font-tactical tracking-wider flex items-start gap-2 animate-in fade-in slide-in-from-bottom-4 duration-300 ${
+            engineToast.type === 'error' ? 'bg-risk-critical/20 border-risk-critical/40 text-risk-critical' :
+            engineToast.type === 'warning' ? 'bg-risk-high/20 border-risk-high/40 text-risk-high' :
+            'bg-neon-500/20 border-neon-500/40 text-neon-400'
+          }`}>
+            <span className="shrink-0">
+              {engineToast.type === 'error' ? '✗' : engineToast.type === 'warning' ? '⚠' : '✓'}
+            </span>
+            <span className="break-words">{engineToast.message}</span>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

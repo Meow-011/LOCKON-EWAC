@@ -11,7 +11,8 @@
  * it after leaving Settings and coming back. Nothing is persisted.
  *
  * The host also makes a copy by itself, before an update's migrations change
- * the database. The page only reads what happened (`automaticBackup`).
+ * the database. The page only reads what happened (`automaticBackup`), and
+ * warns when the window opens if no copy could be made (`automaticBackupWarning`).
  */
 import { invoke } from '@tauri-apps/api/core';
 
@@ -26,13 +27,23 @@ export const BACKUP_FILES = 'LOCKON-EWAC-backup-*.db';
 export interface DatabaseBackup {
   path: string;
   size_bytes: number;
+  /**
+   * Set when the copy is complete but another program kept it from its name,
+   * so `path` still ends in `.partial`: why, and what to do.
+   */
+  note?: string | null;
 }
 
-/** What the host did before this version's migrations ran (`BeforeUpdate` in backup.rs). */
+/**
+ * What the host did before this version's migrations ran (`BeforeUpdate` in
+ * backup.rs). `first` is the first copy made for this version when this start's
+ * is not it: after a migration failed, a later start copies a database the
+ * update may already have partly changed, so `first` is the one from before it.
+ */
 export type AutomaticBackup =
   | { status: 'not_needed' }
-  | { status: 'saved'; path: string; size_bytes: number }
-  | { status: 'failed'; error: string };
+  | { status: 'saved'; path: string; size_bytes: number; first?: string | null; note?: string | null }
+  | { status: 'failed'; error: string; first?: string | null };
 
 let automatic: Promise<AutomaticBackup | null> | null = null;
 
@@ -50,6 +61,41 @@ export function automaticBackup(): Promise<AutomaticBackup | null> {
     }
   })();
   return automatic;
+}
+
+/**
+ * What the window opens with when the copy before this update could not be
+ * made, or null.
+ *
+ * Settings → Local Data said so, but only to someone who opened it, and only
+ * until the app closed: the host keeps the outcome in memory, and the next start
+ * has nothing to copy, so it reports nothing.
+ */
+export function automaticBackupWarning(a: AutomaticBackup | null): string | null {
+  if (a?.status !== 'failed') return null;
+  const why = a.first
+    ? `No copy of the database was made at this start: ${a.error} The copy from before this update is ${a.first}.`
+    : `This version updated the database without a copy first: ${a.error}`;
+  return `${why} To make one now, press BACK UP NOW in Settings → Local Data.`;
+}
+
+const WARNING_DISMISSED = 'lockon.backupWarningDismissed';
+
+/** Whether the warning was put away in this window. A reload does not bring it back. */
+export function backupWarningDismissed(): boolean {
+  try {
+    return sessionStorage.getItem(WARNING_DISMISSED) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function dismissBackupWarning(): void {
+  try {
+    sessionStorage.setItem(WARNING_DISMISSED, '1');
+  } catch {
+    // Without storage it is put away until the page reloads.
+  }
 }
 
 export type BackupState =
@@ -96,5 +142,10 @@ export async function showBackupInFolder(): Promise<void> {
 /** Forget this session's results. For tests. */
 export function resetBackupState() {
   automatic = null;
+  try {
+    sessionStorage.removeItem(WARNING_DISMISSED);
+  } catch {
+    // Nothing stored.
+  }
   publish(IDLE);
 }

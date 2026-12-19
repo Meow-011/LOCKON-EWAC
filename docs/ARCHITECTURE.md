@@ -62,7 +62,7 @@ LOCKON-EWAC/
 │   └── AP_LOCATION_METHODS.md    # Geolocation Algorithm Encyclopedia
 ├── src/                          # React Frontend
 │   ├── components/
-│   │   ├── layout/               # AppShell, Sidebar, TopBar
+│   │   ├── layout/               # AppShell, Sidebar, TopBar, BackupWarning
 │   │   ├── dashboard/            # MapView, ScanFeed, KpiGrid, Drawers
 │   │   ├── intrusion/            # LAN audit page: HostList, drawer/, PassiveSigintView, TlsCertificatePanel
 │   │   ├── reports/              # Archive list and table, ReportMap, ReplayPanel (replay + SAVE VIDEO), ExportMenu, PdfPreviewModal
@@ -221,7 +221,7 @@ LOCKON-EWAC/
 ├── tests/                        # 33 frontend suites (1095 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
-│   └── components/               # 39 files, 628 tests: vitest + jsdom against real components
+│   └── components/               # 40 files, 638 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses
