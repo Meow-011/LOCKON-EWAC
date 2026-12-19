@@ -49,6 +49,7 @@ import {
   installThaiText,
   plainThai,
   THAI_FONT,
+  WEB_PORTS,
 } from '../.test-build/reportPdf.mjs';
 
 beforeEach(() => migrationFiles.reset?.());
@@ -897,6 +898,42 @@ test('a QUICK sweep tried no login, and the inspections say what they tried', ()
   assert.doesNotMatch(inspected, /application-layer testing, /);
 });
 
+test('the web ports the vulnerability scan checked count as the web exposure check run there', () => {
+  /*
+    Only the drawer's runs were counted, so a document whose web ports were
+    checked by the vulnerability scan alone said application-layer testing was
+    out of scope.
+  */
+  const scanned = assessmentScopeLines([sweep('QUICK', {
+    serviceObservations: [
+      { target: '10.0.0.5', ports_examined: [22, 80, 443], ports_incomplete: [{ port: 8080, caveat: 'No answer.' }], findings: [] },
+      // The drawer's run on a port the scan also checked is the same service.
+      { target: '10.0.0.5', source: 'web_exposure', port: 80, findings: [], complete: true },
+    ],
+  })]).join(' ');
+  assert.match(scanned, /went no further than the web exposure check \([^)]*on 3 ports\)/);
+  assert.doesNotMatch(scanned, /application-layer testing, /);
+  // A scan that reached no web port leaves it out of scope, a stopped one included.
+  const none = assessmentScopeLines([sweep('QUICK', {
+    serviceObservations: [{ target: '10.0.0.5', ports_examined: [21, 22], findings: [] }],
+  })]).join(' ');
+  assert.match(none, /Application-layer testing, cloud services/);
+  const stopped = assessmentScopeLines([sweep('QUICK', {
+    serviceObservations: [{
+      target: '10.0.0.5', ports_examined: [22], halted: true, findings: [],
+      ports_incomplete: [{ port: 80, reached: false, caveat: 'The scan was stopped before this port was checked.' }],
+    }],
+  })]).join(' ');
+  assert.match(stopped, /Application-layer testing, cloud services/);
+});
+
+test("the report's web ports are the engine's", () => {
+  const engine = readFileSync('engine/scanner/web_exposure.py', 'utf8').match(/^WEB_PORTS = \{([^}]*)\}/m);
+  assert.ok(engine, 'WEB_PORTS is not in engine/scanner/web_exposure.py');
+  const sorted = ports => [...ports].map(Number).sort((a, b) => a - b);
+  assert.deepEqual(sorted(engine[1].split(',')), sorted(WEB_PORTS));
+});
+
 test('a sweep whose mode is not recorded is said to be unknown, not assumed', () => {
   const text = assessmentScopeLines([sweep(null)]).join(' ');
   assert.match(text, /sweep mode of 1 LAN archive is not recorded/);
@@ -1028,6 +1065,8 @@ test('a web exposure check that did not test every path is a limit the summary s
   });
   const text = textOf((await summaryOf([report])).lines);
   assert.match(text, /OFFICE LAN: the web exposure check did not test every path on 10\.0\.0\.5:80, 10\.0\.0\.6:443\./);
+  // Every reason a path goes untested, a refusal and a stop among them.
+  assert.match(text, /It was stopped, some requests got no answer or were refused or failed \(HTTP 429 or 5xx\), or every path got the same redirect or error\./);
   assert.doesNotMatch(text, /10\.0\.0\.5:8080/);
   // A drawer run that tested every path settles what the scan left open.
   const settled = lan({ hosts: [{ ip: '10.0.0.6', open_ports: [] }], serviceObservations: [
@@ -1035,6 +1074,19 @@ test('a web exposure check that did not test every path is a limit the summary s
     { target: '10.0.0.6', source: 'web_exposure', port: 443, findings: [], complete: true },
   ] });
   assert.doesNotMatch(textOf((await summaryOf([settled])).lines), /did not test every path/);
+  // So does a web port the vulnerability scan examined...
+  const examined = lan({ hosts: [{ ip: '10.0.0.6', open_ports: [] }], serviceObservations: [
+    { target: '10.0.0.6', source: 'web_exposure', port: 443, findings: [], complete: false },
+    { target: '10.0.0.6', findings: [], ports_examined: [443], ports_incomplete: [] },
+  ] });
+  assert.doesNotMatch(textOf((await summaryOf([examined])).lines), /did not test every path/);
+  // ...but not from a scan recorded before it listed the ports it could not
+  // finish, which counted a web port nothing answered on as examined.
+  const older = lan({ hosts: [{ ip: '10.0.0.6', open_ports: [] }], serviceObservations: [
+    { target: '10.0.0.6', source: 'web_exposure', port: 443, findings: [], complete: false },
+    { target: '10.0.0.6', findings: [], ports_examined: [443] },
+  ] });
+  assert.match(textOf((await summaryOf([older])).lines), /did not test every path on 10\.0\.0\.6:443\./);
 });
 
 // ── The summary describes an audit, in audit language ───────────────────────
