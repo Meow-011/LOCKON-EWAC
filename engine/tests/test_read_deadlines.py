@@ -84,6 +84,44 @@ def test_a_trickled_banner_read_stops_at_its_deadline():
     assert 0 < len(data) < 50, data   # what had arrived, not nothing
 
 
+def test_a_trickled_http_head_stops_at_its_deadline():
+    # The HTTP head is read until its blank line now, so a server that never
+    # sends one must still be cut off at the deadline it had before.
+    port, stop = _trickle_server(prefix=b"HTTP/1.1 200 OK\r\n")
+    s = _connected(port)
+    try:
+        started = time.monotonic()
+        data = lan_probe._recv_http_head(s, deadline_s=1.0)
+        took = time.monotonic() - started
+    finally:
+        s.close()
+        stop()
+    assert took < 2.5, f"read for {took:.1f}s against a 1s deadline"
+    assert data.startswith(b"HTTP/1.1 200 OK\r\n") and len(data) < 50, data
+
+
+def test_an_http_head_read_stops_at_its_blank_line_and_at_its_limit():
+    port, stop = _trickle_server(prefix=b"HTTP/1.1 200 OK\r\nServer: x\r\n\r\n", interval=5)
+    s = _connected(port)
+    try:
+        started = time.monotonic()
+        data = lan_probe._recv_http_head(s, deadline_s=4.0)
+        took = time.monotonic() - started
+    finally:
+        s.close()
+        stop()
+    assert data == b"HTTP/1.1 200 OK\r\nServer: x\r\n\r\n", data
+    assert took < 2.0, f"waited {took:.1f}s past a complete head"
+    port, stop = _trickle_server(prefix=b"HTTP/1.1 200 OK\r\n" + b"X: " + b"y" * 3000, interval=5)
+    s = _connected(port)
+    try:
+        data = lan_probe._recv_http_head(s, deadline_s=4.0)
+    finally:
+        s.close()
+        stop()
+    assert len(data) == 2048, len(data)
+
+
 def test_a_trickled_redis_reply_stops_at_its_deadline():
     port, stop = _trickle_server()
     s = _connected(port)

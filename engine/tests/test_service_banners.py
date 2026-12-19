@@ -227,6 +227,47 @@ def test_every_product_in_the_server_header_is_looked_up():
     assert hits["CVE-2014-0160"]["matched_product"] == "OpenSSL 1.0.1f"
 
 
+def test_a_status_line_sent_before_the_headers_still_yields_the_server():
+    """The read was one `recv(2048)`, which returns what the first segment held.
+    A server that wrote its status line and then its headers came back as
+    "HTTP/1.1 200 OK" alone: no Server header, no product, none of its CVEs."""
+    def handler(c, r):
+        _read_request(c, r, until=b"\r\n\r\n")
+        c.sendall(b"HTTP/1.1 200 OK\r\n")
+        threading.Event().wait(0.2)
+        c.sendall(b"Server: Apache/2.4.49 (Unix)\r\nContent-Length: 0\r\n\r\n")
+    entry, _ = _probe(80, handler)
+    assert (entry.get("service_name"), entry.get("service_version")) == ("Apache", "2.4.49"), entry
+    assert "CVE-2021-41773" in [c["cve"] for c in entry.get("cves", [])], entry
+
+
+# -- Host names ------------------------------------------------------------------------
+
+def test_reverse_dns_asks_the_resolver_once():
+    """A `socket.getfqdn` fallback repeated the `gethostbyaddr` lookup, so an
+    address with no PTR record -- most of a LAN -- waited for the resolver to
+    fail twice, on every live host."""
+    calls = []
+
+    def no_name(ip):
+        calls.append(ip)
+        raise socket.herror(1, "Unknown host")
+
+    shim = types.SimpleNamespace(**{k: getattr(socket, k) for k in dir(socket) if not k.startswith("__")})
+    shim.gethostbyaddr = no_name
+    shim.getfqdn = lambda name="": calls.append(name) or name
+    original = lan_probe.socket
+    lan_probe.socket = shim
+    try:
+        assert LANScanner(None)._reverse_dns("192.0.2.10") is None
+        assert calls == ["192.0.2.10"], calls
+        shim.gethostbyaddr = lambda ip: calls.append(ip) or ("nas.example.test", [], [ip])
+        assert LANScanner(None)._reverse_dns("192.0.2.11") == "nas.example.test"
+    finally:
+        lan_probe.socket = original
+    assert calls == ["192.0.2.10", "192.0.2.11"], calls
+
+
 # -- Distribution builds, through the collection path ------------------------------
 
 def test_a_distribution_ssh_build_is_qualified_in_the_port_entry():
