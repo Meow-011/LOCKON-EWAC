@@ -76,7 +76,7 @@ export async function renderCoverPage(
         const settle = (value: string | null) => { clearTimeout(deadline); resolve(value); };
         const deadline = setTimeout(() => settle(null), 5000);
         const img = new Image();
-        img.crossOrigin = 'Anonymous';
+        img.crossOrigin = 'anonymous';
         img.onload = () => {
           const canvas = document.createElement('canvas');
           canvas.width = img.naturalWidth || 1414;
