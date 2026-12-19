@@ -92,7 +92,7 @@ export function limitLines(data: ReportData): string[] {
   for (const r of reportsArray.filter(r => !isWirelessReport(r))) {
     const where = incompleteWebChecks(serviceObservationsOf(r));
     if (where.length === 0) continue;
-    lines.push(`${r.targetName}: the web exposure check did not test every path on ${listed(where)}. It was stopped, some requests got no answer or were refused or failed (HTTP 429 or 5xx), or every path got the same redirect or error. No finding there does not mean the files are absent.`);
+    lines.push(`${r.targetName}: the web exposure check did not test every path on ${listed(where)}. It was stopped, some requests got no answer or were refused or failed (HTTP 429 or 5xx), or the server answered most paths with a redirect or an error that says nothing about the path asked. No finding there does not mean the files are absent.`);
   }
 
   const suspected = allFindings.filter(f => f.confidence === 'SUSPECTED').length;

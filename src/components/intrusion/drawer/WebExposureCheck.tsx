@@ -7,6 +7,9 @@ import type { Inspections } from '../useInspections';
 /** TCP ports a web service on the same host is treated as HTTPS on. */
 const HTTPS_PORTS = [443, 8443, 9443];
 
+/** The port a run's URL names (`https://10.0.0.80:443`), or NaN. */
+const portOf = (url?: string | null) => Number(/:(\d+)$/.exec(url ?? '')?.[1]);
+
 export function WebExposureCheck({ selectedHost, insp }: { selectedHost: DiscoveredHost; insp: Inspections }) {
   // Whether the sweep saw HTTPS on another port of this host: a plain-HTTP
   // service that does not redirect is a finding only when there is somewhere
@@ -64,7 +67,13 @@ export function WebExposureCheck({ selectedHost, insp }: { selectedHost: Discove
                   {run.findings.map((f: any, i: number) => (
                     <div key={i} className="text-[10px] font-mono leading-relaxed">
                       <div className="flex justify-between gap-2">
-                        <span className="text-gray-200 break-all">{f.title ? `${f.title}: ${f.path}` : f.path}</span>
+                        <span className="text-gray-200 break-all">
+                          {f.title ? `${f.title}: ${f.path}` : f.path}
+                          {/* A run that followed a redirect to HTTPS keeps what this port served itself: such a file is not at the URL above. */}
+                          {typeof f.port === 'number' && Number.isFinite(portOf(run.url)) && f.port !== portOf(run.url) && (
+                            <span className="text-gray-500"> (PORT {f.port})</span>
+                          )}
+                        </span>
                         <span className={severityClasses(f.severity).text}>{f.severity}</span>
                       </div>
                       <div className="text-gray-500">{f.evidence}</div>

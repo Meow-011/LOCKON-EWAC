@@ -1051,7 +1051,7 @@ test('the summary states what the report cannot tell you, from this document\'s 
 
 test('a web exposure check that did not test every path is a limit the summary states', async () => {
   /*
-    A run where some paths got no answer, or every path the same redirect, says
+    A run where some paths got no answer, or most paths a redirect, says
     nothing about the files it did not see. The drawer said "Incomplete"; the
     report said nothing, so an empty table read as clean.
   */
@@ -1066,7 +1066,7 @@ test('a web exposure check that did not test every path is a limit the summary s
   const text = textOf((await summaryOf([report])).lines);
   assert.match(text, /OFFICE LAN: the web exposure check did not test every path on 10\.0\.0\.5:80, 10\.0\.0\.6:443\./);
   // Every reason a path goes untested, a refusal and a stop among them.
-  assert.match(text, /It was stopped, some requests got no answer or were refused or failed \(HTTP 429 or 5xx\), or every path got the same redirect or error\./);
+  assert.match(text, /It was stopped, some requests got no answer or were refused or failed \(HTTP 429 or 5xx\), or the server answered most paths with a redirect or an error that says nothing about the path asked\./);
   assert.doesNotMatch(text, /10\.0\.0\.5:8080/);
   // A drawer run that tested every path settles what the scan left open.
   const settled = lan({ hosts: [{ ip: '10.0.0.6', open_ports: [] }], serviceObservations: [

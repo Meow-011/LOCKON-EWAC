@@ -5,9 +5,9 @@ import type { VulnByTarget } from '../../../stores/auditResultsStore';
 
 /*
   Web ports whose exposure check did not test every path: nothing answered,
-  some paths went unanswered or were refused (429) or failed (5xx), every path
-  got the same redirect or error, or the scan was stopped. They are not among
-  the ports examined, whatever else was found.
+  some paths went unanswered or were refused (429) or failed (5xx), most paths
+  got a redirect or an error that says nothing about them, or the scan was
+  stopped. They are not among the ports examined, whatever else was found.
 */
 function IncompleteWebPorts({ scan }: { scan: VulnByTarget | undefined }) {
   const ports = scan?.ports_incomplete ?? [];

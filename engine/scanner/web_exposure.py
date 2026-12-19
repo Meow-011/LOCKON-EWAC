@@ -25,12 +25,14 @@ The rules that make a finding trustworthy:
   the finding, without becoming a second copy of what leaked.
 * **Absence is only meaningful if the server answered.** A run is `complete`
   only when every path got an answer, and an answer that says something: a
-  path refused (429) or failed (5xx) was not tested, and a server that gives
-  every path, including those that cannot exist, the same redirect or error
-  has said nothing about any of them.
+  path refused (429) or failed (5xx) was not tested. A server that answers
+  most requests for paths that are not dot-files, baselines counted, with a
+  redirect or an error is answering in bulk: such an answer tested nothing
+  about its path, to a dot-file either.
 * **The scheme is read from the server, not assumed from the port.** A plain
-  HTTP request that a TLS port refuses, or a server that redirects every path
-  to HTTPS on the same host, is checked again over HTTPS.
+  HTTP request that a TLS port refuses, or a server that redirects most paths
+  to HTTPS on the same host, is checked again over HTTPS. What the port
+  served itself is kept.
 * **Every request has one deadline**, from connecting to the last byte read,
   and STOP cuts requests in flight.
 """
@@ -1394,16 +1396,15 @@ def _shown_location(locations):
 
 
 def _uniform(answers):
-    """(status, a Location, the Location to name) when every answer had one
-    status and it says nothing."""
+    """(status, the Location to name) when every answer had one status and it
+    says nothing."""
     statuses = {status for status, _ in answers}
     if len(statuses) != 1:
         return None
     status = statuses.pop()
     if not _says_nothing(status):
         return None
-    locations = [loc.strip() for _, loc in answers if loc and loc.strip()]
-    return status, (locations[0] if locations else None), _shown_location(locations)
+    return status, _shown_location([loc.strip() for _, loc in answers if loc and loc.strip()])
 
 
 def _https_port_on(location, ip):
@@ -1423,6 +1424,86 @@ def _uniform_caveat(status, location):
     return (f"Every request, including those for paths that cannot exist, was answered {status}"
             f"{f' to {location}' if location else ''}, so this check could not tell whether any of the "
             "files is there.")
+
+
+def _dot_path(path):
+    """Whether a segment of the path starts with a dot: /.env, /.git/config.
+
+    Servers route these apart from the rest -- many deny every dot-file with
+    one 403 -- so they do not say how a server answers paths in general.
+    """
+    return any(part.startswith(".") for part in path.split("?", 1)[0].split("/"))
+
+
+def _tally(answers, total):
+    """How many requests got which answer, most first: "31 of 58 request(s)
+    got 302 to X and 3 got 301 to Y". `answers` are (status, Location) pairs."""
+    groups = collections.defaultdict(list)
+    for status, location in answers:
+        groups[status].append(location.strip() if location and location.strip() else None)
+    parts = []
+    for status, locations in sorted(groups.items(), key=lambda g: (-len(g[1]), g[0])):
+        shown = _shown_location([loc for loc in locations if loc])
+        said = f"{status} to {shown}" if shown else str(status)
+        count = f"{len(locations)}" if parts else f"{len(locations)} of {total} request(s)"
+        parts.append(f"{count} got {said}")
+    return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
+
+
+#: A run the server answered in bulk. `caveat` says what the paths were
+#: answered and that they were not tested; `https_port` is the port on the same
+#: address that most of them were redirected to over HTTPS, or None; `sent`
+#: says so, for the note of a run that follows it there.
+_Bulk = collections.namedtuple("_Bulk", "caveat https_port sent")
+
+
+def _in_bulk(ip, probes, answers, attempted):
+    """A `_Bulk` when the server answers in bulk, else None.
+
+    Judged by the answers to the paths that are not dot-files, the two such
+    baselines among them: when more than half say nothing about the path asked
+    (`_says_nothing`), so does every answer like them, to a dot-file too. A
+    few redirects, such as a directory's trailing-slash 301, are answers.
+    `probes` and `answers` are the baselines' and the paths' (path, status,
+    Location); a request that got no answer has no vote.
+    """
+    votes = [(status, loc) for path, status, loc in probes + answers if not _dot_path(path)]
+    if 2 * sum(1 for status, _ in votes if _says_nothing(status)) <= len(votes):
+        return None
+    to_https = collections.Counter()
+    for status, loc in votes:
+        target = _https_port_on(loc, ip) if 300 <= status < 400 else None
+        if target is not None:
+            to_https[target] += 1
+    https_port = (min(to_https, key=lambda p: (-to_https[p], p))
+                  if 2 * sum(to_https.values()) > len(votes) else None)
+
+    uniform = _uniform([(status, loc) for _, status, loc in probes + answers])
+    if uniform:
+        status, shown = uniform
+        return _Bulk(_uniform_caveat(status, shown), https_port,
+                     f"answered every request {status}{f' to {shown}' if shown else ''}")
+    untested = [(status, loc) for _, status, loc in answers if _says_nothing(status)]
+    caveat = (f"Most requests for paths that are not dot-files got a redirect or an error, which says nothing "
+              f"about the path asked: {_tally(untested, attempted)}; those paths were not tested."
+              if untested else None)
+    redirected = [(status, loc) for _, status, loc in answers
+                  if 300 <= status < 400 and _https_port_on(loc, ip) is not None]
+    sent = "redirected requests to HTTPS on the same address" + (
+        f" ({_tally(redirected, attempted)})" if redirected else "")
+    return _Bulk(caveat, https_port, sent)
+
+
+def _merged(*lists):
+    """Findings from several runs, each once, most severe first."""
+    seen, merged = set(), []
+    for finding in (f for findings in lists for f in findings):
+        key = (finding.get("port"), finding.get("code"), finding.get("detail"))
+        if key not in seen:
+            seen.add(key)
+            merged.append(finding)
+    merged.sort(key=lambda f: _GRADES.index(f["severity"]))
+    return merged
 
 
 # ── The run ───────────────────────────────────────────────────────────────────
@@ -1457,7 +1538,7 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
     result = {
         "target": ip, "port": int(port), "url": base, "scheme": scheme, "findings": [],
         "paths_total": len(CHECKS), "paths_attempted": 0, "paths_answered": 0, "paths_no_response": 0,
-        "paths_refused": 0, "last_error": None, "catch_all": False, "halted": False, "_uniform": None,
+        "paths_refused": 0, "last_error": None, "catch_all": False, "halted": False, "_bulk": None,
     }
     if failure is not None:
         result["last_error"] = f"{type(failure).__name__}: {failure}"
@@ -1471,7 +1552,10 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
 
     baselines = [_Body(_normalise(a.body, path)) for path, a in baseline if a.status in (200, 206) and a.body]
     result["catch_all"] = bool(baselines)
-    statuses = [(a.status, a.headers.get("Location")) for _, a in baseline]
+    # (path, status, Location) of each baseline and each path answered, to
+    # judge whether the server answered in bulk.
+    probes = [(path, a.status, a.headers.get("Location")) for path, a in baseline]
+    answers = []
     refusals = set()
     lock = threading.Lock()
 
@@ -1537,7 +1621,7 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
             return
         with lock:
             result["paths_attempted"] += 1
-            statuses.append((answer.status, answer.headers.get("Location")))
+            answers.append((path, answer.status, answer.headers.get("Location")))
             if _refused(answer.status):
                 result["paths_refused"] += 1
                 refusals.add(answer.status)
@@ -1555,11 +1639,17 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
     # path was requested" beside 58 of 58 answered.
     halted = _stopped(stop_event) and answered + missing + refused < len(CHECKS)
     result["halted"] = halted
+    bulk = None if halted else _in_bulk(ip, probes, answers, result["paths_attempted"])
+    if bulk is not None:
+        # Answered in bulk: a redirect, 400 or 421 tested nothing about its
+        # path, though `judged` counted it. 58 of 58 tested stood beside "could
+        # not tell whether any of the files is there".
+        answered -= sum(1 for _, status, _ in answers if _says_nothing(status) and not _refused(status))
+        result["paths_answered"] = answered
     # Any path without an answer that says something was not tested, so a run
     # with one is not complete: a partly answered run used to be, and absence
     # then read as clean.
     result["complete"] = answered == len(CHECKS)
-    uniform = None if halted else _uniform(statuses)
     caveats = []
     if halted:
         caveats.append("The check was stopped before every path was tested.")
@@ -1567,7 +1657,8 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
         caveats.append(f"{missing} of {result['paths_attempted']} request(s) got no response"
                        + (f" ({result['last_error']})" if result["last_error"] else "")
                        + "; those paths were not tested.")
-    if refused and uniform is None:
+    # In bulk, the refusals are among the answers its caveat counts.
+    if refused and bulk is None:
         caveats.append(f"{refused} of {result['paths_attempted']} request(s) got no usable answer (the server "
                        f"refused or failed: {', '.join(f'HTTP {s}' for s in sorted(refusals))}); "
                        "those paths were not tested.")
@@ -1575,7 +1666,7 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
         caveats.append("The server answers 200 for paths that do not exist; findings were "
                        "kept only where the body proved the file.")
     result["caveat"] = " ".join(caveats) or None
-    result["_uniform"] = uniform
+    result["_bulk"] = bulk
     result["findings"].sort(key=lambda f: _GRADES.index(f["severity"]))
     return result
 
@@ -1585,9 +1676,11 @@ def check(ip, port, is_https=None, stop_event=None, on_finding=None, https_avail
 
     `is_https` None lets the server decide the scheme: the port's usual one is
     tried first, and the other when the first answer says the port speaks it,
-    or when every path is redirected to HTTPS on the same address. The result's
-    `scheme` and `url` say what was finally checked and `scheme_note` why, and
-    `port` stays the port asked for.
+    or when most of the paths that are not dot-files are redirected to HTTPS
+    on the same address (`_in_bulk`). The result's `scheme` and `url` say what
+    was finally checked and `scheme_note` why, and `port` stays the port asked
+    for. A run that follows the redirect keeps the findings of the port asked
+    for beside those made there; each finding carries its own port.
 
     `https_available` is whether the same host serves HTTPS, as the sweep saw
     its ports. None (unknown) leaves the missing-redirect check out.
@@ -1617,12 +1710,13 @@ def check(ip, port, is_https=None, stop_event=None, on_finding=None, https_avail
                 note = f"Port {port} speaks {other.upper()}: {why}."
     result = _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, https_available)
     result["scheme_note"] = note
-    uniform = result.pop("_uniform")
-    if uniform is None:
+    bulk = result.pop("_bulk")
+    if bulk is None:
         return result
 
-    status, location, shown = uniform
-    target = _https_port_on(location, ip) if is_https is None and note is None else None
+    target = bulk.https_port if is_https is None and note is None else None
+    if target == int(port) and scheme == "https":
+        target = None   # this same service: following asked every path of it twice
     unanswered = None
     if target is not None:
         there = (known or {}).get(target)
@@ -1631,15 +1725,16 @@ def check(ip, port, is_https=None, stop_event=None, on_finding=None, https_avail
                           https_available=https_available)
             if known is not None and there["complete"]:
                 known[target] = there
-        # A run there that answered, refused or was stopped says what happened
+        # A run there that got any answer, or was stopped, says what happened
         # there; only one the server never answered is this port's to explain.
-        if there["paths_answered"] or there["paths_refused"] or there["halted"]:
-            return {**there, "port": int(port),
-                    "scheme_note": (f"Port {port} answered every request {status} to {shown}, "
-                                    f"so the paths were checked at {there['url']}.")}
+        if there["halted"] or there["paths_no_response"] < there["paths_attempted"]:
+            # What this port served itself stands beside what was found there:
+            # it was streamed as found, and the archive keeps this list.
+            return {**there, "port": int(port), "findings": _merged(result["findings"], there["findings"]),
+                    "scheme_note": f"Port {port} {bulk.sent}, so the paths were checked at {there['url']}."}
         unanswered = f"Asked at {there['url']}, the server did not answer."
     result["complete"] = False
-    result["caveat"] = " ".join(filter(None, [_uniform_caveat(status, shown), unanswered, result["caveat"]]))
+    result["caveat"] = " ".join(filter(None, [bulk.caveat, unanswered, result["caveat"]]))
     return result
 
 
