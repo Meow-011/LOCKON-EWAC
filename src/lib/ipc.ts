@@ -8,6 +8,51 @@ export type MessageHandler = (msg: EngineMessage) => void;
 interface LinePayload { session: string; line: string }
 interface TerminatedPayload { session: string; code: number | null }
 
+/*
+  Engine text is made well-formed here, where it arrives, once.
+
+  Python's `json.dumps` writes a lone surrogate as an escape (`"\udc80"`), and
+  `JSON.parse` keeps it. A device on the audited network can put one there: an
+  Elasticsearch on 9200 answering `{"version":{"number":"1.4.2\udc80"}}` gave
+  the banner "Elasticsearch 1.4.2" plus a lone surrogate. Every write of that
+  host then failed, because Tauri sends an invoke as JSON and serde_json refuses
+  a lone surrogate escape: the host and all its ports were never stored, so
+  Scan History and Sweep Comparison did not have it, and only the console said
+  so. A lone surrogate becomes U+FFFD, as `String.prototype.toWellFormed` does
+  (not in this project's ES2020 lib); keys are made well-formed too.
+
+  Only a line that can hold one is walked: the host hands over valid UTF-8, so a
+  surrogate reaches `JSON.parse` only as a `\uD800`-`\uDFFF` escape (or as a
+  raw pair, which is harmless and costs only the walk).
+*/
+const MAY_HOLD_SURROGATE = /\\u[dD][89a-fA-F]|[\uD800-\uDFFF]/;
+/** Half a surrogate pair with no other half. `u`: a whole pair is one code point. */
+const LONE_SURROGATE = /\p{Cs}/u;
+const LONE_SURROGATES = /\p{Cs}/gu;
+
+/** `s` with every lone surrogate replaced by U+FFFD. */
+function wellFormed(s: string): string {
+  return LONE_SURROGATE.test(s) ? s.replace(LONE_SURROGATES, '\uFFFD') : s;
+}
+
+/** A `JSON.parse` reviver that leaves every string well-formed, keys included. */
+function wellFormedReviver(_key: string, value: unknown): unknown {
+  if (typeof value === 'string') return wellFormed(value);
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)
+    && Object.keys(value).some(k => LONE_SURROGATE.test(k))) {
+    // `fromEntries` defines each key as data, so a `__proto__` key stays a key.
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [wellFormed(k), v]));
+  }
+  return value;
+}
+
+/** One line from the engine, every string in it well-formed. Throws on a line that is not JSON. */
+export function parseEngineLine(line: string): EngineMessage {
+  return (MAY_HOLD_SURROGATE.test(line)
+    ? JSON.parse(line, wellFormedReviver)
+    : JSON.parse(line)) as EngineMessage;
+}
+
 class EngineIPC {
   /**
    * The run this page started. Every line from the host carries the session it
@@ -78,7 +123,7 @@ class EngineIPC {
         if (e.payload.session !== this.session) return;
         let message: EngineMessage;
         try {
-          message = JSON.parse(e.payload.line) as EngineMessage;
+          message = parseEngineLine(e.payload.line);
         } catch { return; /* ignore non-JSON lines */ }
         // `ready` is what proves the engine healthy, so it -- not a successful
         // spawn -- is what resets the backoff. See `_spawn`.

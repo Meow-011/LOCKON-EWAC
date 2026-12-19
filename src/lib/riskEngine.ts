@@ -1107,7 +1107,10 @@ function cveFindingsForPort(ip: string, label: string, port: HostPort, simulated
   ];
   const scoreOf = (c: HostCve) => CVE_SEVERITY_SCORE[(c.severity || 'UNKNOWN').toUpperCase()] ?? 40;
   const svc = port.service ? ` (${port.service})` : '';
-  const banner = String(port.banner ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  // Cut by code point, not UTF-16 unit: an emoji across the 120th unit left half
+  // a surrogate pair in the rationale, and the database write of the finding was
+  // refused by the Tauri IPC (serde_json rejects a lone surrogate).
+  const banner = Array.from(String(port.banner ?? '').replace(/\s+/g, ' ').trim()).slice(0, 120).join('');
   const out: Finding[] = [];
 
   for (const { kind, cves } of groups) {

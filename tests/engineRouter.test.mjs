@@ -28,6 +28,7 @@ import {
   createMission,
   getDb,
   getFindings,
+  getSessionHosts,
   engineIPC,
   liveChildren,
   registerEngineHandlers,
@@ -722,6 +723,39 @@ test('a halted sweep finishing after the next one started still gets its full ho
   assert.equal(s.currentSessionId, next);
   assert.equal(s.isActive, true, 'the halted run ended the current sweep');
   assert.equal(s.sweepAborted, false, 'the halted run marked the current sweep stopped');
+});
+
+test('a host whose banner ends in half a surrogate pair is stored with its ports and findings', async () => {
+  /*
+    A device on the audited LAN answered GET / on 9200 with
+    `{"version":{"number":"1.4.2\udc80"}}`, and the banner kept the lone
+    surrogate. The Tauri IPC refuses any invoke carrying one (serde_json), so
+    the host, its ports and its findings were never written: the live list
+    showed the host and Scan History and Sweep Comparison did not. The stubs
+    refuse such a write as the IPC does, so this fails where the app did.
+  */
+  const db = await getDb();
+  await db.execute("INSERT INTO scan_sessions (id, subnet, scan_mode) VALUES ('S-ES', '192.0.2.0/24', 'DEEP')");
+  useIntrusionStore.getState().reset();
+  useIntrusionStore.setState({ isActive: true, currentSessionId: 'S-ES' });
+  emit('intrusion_host_found', {
+    ip: '192.0.2.10', hostname: 'Unknown Host (10)', os: 'Linux/Unix', mac: '00:00:5E:00:53:10',
+    vendor: null, is_gateway: false, session_id: 'S-ES',
+    open_ports: [{
+      port: 9200, service: 'Elasticsearch', banner: 'Elasticsearch 1.4.2\udc80',
+      service_name: 'Elasticsearch', service_version: '1.4.2',
+      cves: [{ cve: 'CVE-2015-1427', severity: 'CRITICAL', description: 'Groovy sandbox escape' }],
+    }],
+  });
+  await flush();
+
+  const [host] = await getSessionHosts('S-ES');
+  assert.ok(host, 'the host never reached the database');
+  assert.equal(host.ports.length, 1);
+  assert.equal(host.ports[0].banner, 'Elasticsearch 1.4.2\uFFFD');
+  const cve = (await getFindings({ session_id: 'S-ES' })).find(f => /CVE-2015-1427/.test(f.rationale ?? ''));
+  assert.ok(cve, 'the CVE finding never reached the database');
+  assert.ok(!/\p{Cs}/u.test(cve.rationale), 'a lone surrogate reached the findings table');
 });
 
 /*
