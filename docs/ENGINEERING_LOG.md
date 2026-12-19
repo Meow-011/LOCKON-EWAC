@@ -1295,8 +1295,8 @@ A LAN sweep covered every adapter's subnet without asking. The page sent
 `ipconfig` reported. On the development laptop that was the Wi-Fi network plus
 VMware's VMnet1 and VMnet8 and two Hyper-V vEthernet networks (WSL and the
 Default Switch). The seven real sweeps in the database show it: every one of
-them lists 192.168.203.1, 192.168.31.1, 172.25.208.1 and 172.28.192.1, which
-are this laptop's own addresses on those adapters, and 43 host rows read
+them lists this laptop's own address on each of those four adapters (two
+192.168.x.1 for VMware, two 172.x.x.1 for Hyper-V), and 43 host rows read
 "Virtual Machine". In an audit, that puts the auditor's machine and VMs in the
 client's report.
 

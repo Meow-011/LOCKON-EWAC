@@ -34,17 +34,19 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scanner import netsh_wlan
 
-# A real `netsh wlan show networks mode=bssid` excerpt: a WPA2 network with two
-# BSSIDs and BSS Load, an open network with none, and a hidden SSID.
+# A synthetic `netsh wlan show networks mode=bssid` excerpt, laid out and spaced
+# as netsh prints it: a WPA2 network with two BSSIDs and BSS Load, an open
+# network with none, and a hidden SSID. The names are made up and every BSSID
+# is an RFC 7042 documentation MAC.
 FIXTURE = """
 Interface name : Wi-Fi
 There are 3 networks currently visible.
 
-SSID 1 : 3BB_315 5GHz
+SSID 1 : KestrelNet_315 5GHz
     Network type            : Infrastructure
     Authentication          : WPA2-Personal
     Encryption              : CCMP
-    BSSID 1                 : 28:41:c6:62:45:f4
+    BSSID 1                 : 00:00:5e:00:53:a4
          Signal             : 5%
          Radio type         : 802.11ac
          Band               : 5 GHz
@@ -53,18 +55,18 @@ SSID 1 : 3BB_315 5GHz
              Connected Stations:         3
              Channel Utilization:        68 (26 %)
          Basic rates (Mbps) : 6 12 24
-    BSSID 2                 : 28:41:c6:62:45:f5
+    BSSID 2                 : 00:00:5e:00:53:a5
          Signal             : 40%
          Radio type         : 802.11ax
          Band               : 2.4 GHz
          Channel            : 6
          Basic rates (Mbps) : 1 2 5.5 11
 
-SSID 2 : @NBU-WIFI
+SSID 2 : @KESTREL-WIFI
     Network type            : Infrastructure
     Authentication          : Open
     Encryption              : None
-    BSSID 1                 : 14:46:58:44:a9:10
+    BSSID 1                 : 00:00:5e:00:53:10
          Signal             : 5%
          Radio type         : 802.11ac
          Band               : 5 GHz
@@ -89,7 +91,7 @@ There is 1 interface on the system:
 
     Name                   : Wi-Fi
     Description            : MediaTek Wi-Fi 6 MT7921
-    Physical address       : e0:0a:f6:b8:4e:ad
+    Physical address       : 00:00:5e:00:53:01
     State                  : connected
     SSID                   : CORP-WIFI
     AP BSSID               : 00:00:5e:00:53:ba
@@ -148,8 +150,8 @@ def _parse_interface(text):
 def test_every_bssid_is_found():
     nets = _parse(FIXTURE)
     assert set(nets) == {
-        "28:41:C6:62:45:F4", "28:41:C6:62:45:F5",
-        "14:46:58:44:A9:10", "00:00:5E:00:53:BA",
+        "00:00:5E:00:53:A4", "00:00:5E:00:53:A5",
+        "00:00:5E:00:53:10", "00:00:5E:00:53:BA",
     }, sorted(nets)
 
 
@@ -171,7 +173,7 @@ def test_bssids_are_normalized_so_they_match_the_scanner():
 
 def test_per_ssid_security_applies_to_all_of_its_bssids():
     nets = _parse(FIXTURE)
-    for bssid in ("28:41:C6:62:45:F4", "28:41:C6:62:45:F5"):
+    for bssid in ("00:00:5E:00:53:A4", "00:00:5E:00:53:A5"):
         assert nets[bssid]["encryption"] == "WPA2"
         assert nets[bssid]["cipher"] == "CCMP"
         assert nets[bssid]["auth_type"] == "WPA2-Personal"
@@ -180,7 +182,7 @@ def test_per_ssid_security_applies_to_all_of_its_bssids():
 def test_security_does_not_leak_into_the_next_network():
     """The open network must not inherit the WPA2 printed above it."""
     nets = _parse(FIXTURE)
-    open_ap = nets["14:46:58:44:A9:10"]
+    open_ap = nets["00:00:5E:00:53:10"]
     assert open_ap["encryption"] == "OPEN"
     assert open_ap["cipher"] == "None"
     assert open_ap["is_vulnerable"] is True
@@ -200,30 +202,30 @@ def test_a_hidden_ssid_still_yields_its_bssid():
 
 def test_radio_band_and_channel_are_per_bssid():
     nets = _parse(FIXTURE)
-    a = nets["28:41:C6:62:45:F4"]
-    b = nets["28:41:C6:62:45:F5"]
+    a = nets["00:00:5E:00:53:A4"]
+    b = nets["00:00:5E:00:53:A5"]
     assert (a["channel"], a["band"], a["radio_type"]) == (149, "5 GHz", "802.11ac")
     assert (b["channel"], b["band"], b["radio_type"]) == (6, "2.4 GHz", "802.11ax")
 
 
 def test_station_counts_are_read_including_a_real_zero():
     nets = _parse(FIXTURE)
-    assert nets["28:41:C6:62:45:F4"]["connected_stations"] == 3
+    assert nets["00:00:5E:00:53:A4"]["connected_stations"] == 3
     # A reported zero is a measurement and must survive as 0, not become None.
-    assert nets["14:46:58:44:A9:10"]["connected_stations"] == 0
+    assert nets["00:00:5E:00:53:10"]["connected_stations"] == 0
 
 
 def test_a_missing_bss_load_is_none_not_zero():
     """"No clients" and "this AP does not publish a count" are different."""
     nets = _parse(FIXTURE)
-    assert nets["28:41:C6:62:45:F5"]["connected_stations"] is None
+    assert nets["00:00:5E:00:53:A5"]["connected_stations"] is None
     assert nets["00:00:5E:00:53:BA"]["connected_stations"] is None
 
 
 def test_channel_utilization_is_read_as_a_percentage():
     nets = _parse(FIXTURE)
-    assert nets["28:41:C6:62:45:F4"]["channel_utilization_pct"] == 26
-    assert nets["28:41:C6:62:45:F5"]["channel_utilization_pct"] is None
+    assert nets["00:00:5E:00:53:A4"]["channel_utilization_pct"] == 26
+    assert nets["00:00:5E:00:53:A5"]["channel_utilization_pct"] is None
 
 
 # Failure modes.
