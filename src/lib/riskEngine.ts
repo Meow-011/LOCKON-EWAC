@@ -248,8 +248,21 @@ export const METHODOLOGY_ID = 'lockon-risk';
  *     in sends the user name and password with every request, base64-encoded.
  *     One finding per port, fingerprinted `<port>:web_cleartext_basic_auth`.
  *     No score of an earlier observation changes: the code was not sent before.
+ * 13. SMB results a DEEP sweep read, and the wording of an advisory inferred
+ *     from a banner. No score of an earlier observation changes: the record was
+ *     not sent before, and the wording moves no score, confidence or fingerprint.
+ *
+ *       - The DEEP sweep's SMB read (`host.smb`: whether signing is required,
+ *         whether SMBv1 is accepted) is scored like the on-demand SMB check,
+ *         and the two dedupe by fingerprint. Before, only that check read
+ *         either, so a sweep never reported them.
+ *       - An advisory inferred from a banner (vsftpd 2.3.4, Redis 5.0, an
+ *         OpenSSL named over plain HTTP; no `inferred_from`) is worded as the
+ *         version the port reported, with the engine's basis, rather than as an
+ *         inference from the operating system; one reported on another port
+ *         than the one it was read on says where it was read.
  */
-export const METHODOLOGY_VERSION = 12;
+export const METHODOLOGY_VERSION = 13;
 
 /** Score -> level. Printed in the report so a severity label can be checked. */
 export const SEVERITY_BANDS: { min: number; level: Severity }[] = [

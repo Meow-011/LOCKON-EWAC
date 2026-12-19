@@ -393,9 +393,16 @@ test('rule set 11: the methodology version moved with the debugger console rules
 });
 
 test('rule set 12: the methodology version moved with the Basic authentication rule', () => {
-  assert.equal(METHODOLOGY_VERSION, 12);
+  assert.ok(METHODOLOGY_VERSION >= 12);
   const [f] = assessServiceObservations('10.0.0.9', [{ code: 'web_cleartext_basic_auth', port: 80 }]);
-  assert.equal(f.methodology, `${METHODOLOGY_ID}@12/service_config/web_cleartext_basic_auth`);
+  assert.equal(f.methodology, `${METHODOLOGY_ID}@${METHODOLOGY_VERSION}/service_config/web_cleartext_basic_auth`);
+});
+
+test('rule set 13: the methodology version moved with the DEEP sweep\'s SMB record', () => {
+  assert.equal(METHODOLOGY_VERSION, 13);
+  const smb = { port: 445, signing_required: false, smbv1_enabled: false };
+  const [f] = only(assessHost(host({ open_ports: [{ port: 445, service: 'smb' }], smb })), 'service_config');
+  assert.equal(f.methodology, `${METHODOLOGY_ID}@13/service_config/smb_signing`);
 });
 
 // ── Rogue AP: severity and confidence are separate axes ─────────────────────
