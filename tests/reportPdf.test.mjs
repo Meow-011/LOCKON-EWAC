@@ -956,6 +956,21 @@ test('the appendix scope lines stay inside the margin', async () => {
   assert.deepEqual(overrun(lines), []);
 });
 
+test('the appendix says the CRITERIA panel lists the access-point rules, not every rule', async () => {
+  /*
+    It said the rule set was "listed in full" in the CRITERIA panel. The panel
+    lists the rules that rate an access point; a rule for a host or service,
+    such as rule set 12's Basic authentication over plain HTTP, is stated with
+    the issues it raised, under FINDINGS.
+  */
+  const { lines } = await renderDocument([sweep('QUICK'), wifi([])]);
+  const text = textOf(lines);
+  assert.match(text, /The rules that rate access points are listed in full in the application's CRITERIA panel;/);
+  assert.match(text, /a rule for a host or service is stated with the issues it raised, under FINDINGS\./);
+  assert.doesNotMatch(text, /version \d+, listed in full/);
+  assert.deepEqual(overrun(lines), []);
+});
+
 test('FINDINGS has no STATUS column, and its tables fill the content width', async () => {
   // Owner decision: new and resolved are stated by the retest delta, against a
   // chosen baseline, not by whatever the local finding history held.

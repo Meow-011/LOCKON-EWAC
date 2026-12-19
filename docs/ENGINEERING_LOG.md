@@ -4312,11 +4312,16 @@ that fails without it; both review cases run against loopback servers.
   No earlier score changes; the archive list recounts its HIGH RISK counts once
   under the new version, and they come out the same.
 
-Left out: the CRITERIA panel lists the rules that rate an access point, and the
-report's method appendix no rules at all; neither has a LAN service rule, so
-the new one is in neither, like `web_cleartext_login`. Listing the LAN rules
-there is a decision of its own. A Basic challenge on any other path is not
-looked for, and a 429 is not retried.
+The CRITERIA panel lists the rules that rate an access point, and the report's
+method appendix lists no rules at all. Neither has a LAN service rule, so the
+new one is in neither, like `web_cleartext_login`, and both stay as they are.
+The appendix did say the rule set was "listed in full" in the CRITERIA panel,
+which was true of the access-point rules only. It now says the panel lists
+those, and that a rule for a host or service is stated with the issues it
+raised, under FINDINGS: each one's group gives its score, why and fix.
+
+Left out: a Basic challenge on any other path is not looked for, and a 429 is
+not retried.
 
 ### Known gaps, stated plainly
 
