@@ -204,6 +204,7 @@ class IPCHandler(NetworkMixin, LanAuditMixin, HardwareMixin, SurveyMixin, GpsTra
             "start_web_exposure": self._handle_start_web_exposure,
             "stop_web_exposure": self._handle_stop_web_exposure,
             "start_vuln_scan": self._handle_start_vuln_scan,
+            "stop_vuln_scan": self._handle_stop_vuln_scan,
             "test_hardware": self._handle_test_hardware,
             "run_benchmark": self._handle_run_benchmark,
             "start_passive": self._handle_start_passive,
@@ -361,6 +362,7 @@ class IPCHandler(NetworkMixin, LanAuditMixin, HardwareMixin, SurveyMixin, GpsTra
             self.passive.stop,
             self.traceroute.stop,
             self.web_exposure.stop_all,
+            self.vuln_engine.stop,
         ):
             try:
                 stop()

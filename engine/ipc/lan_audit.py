@@ -113,6 +113,12 @@ class LanAuditMixin:
         # rather than letting every check silently fail to match.
         self.vuln_engine.start_scan(target_ip, self._normalize_ports(open_ports))
 
+    def _handle_stop_vuln_scan(self, data):
+        """Stop the vulnerability scan of `target_ip`. It still sends
+        `vuln_scan_completed`, with the ports it did not reach left out of
+        those examined."""
+        self.vuln_engine.stop(data.get("target_ip"))
+
     @staticmethod
     def _normalize_ports(open_ports):
         normalized = []
@@ -153,7 +159,8 @@ class LanAuditMixin:
                                 None if https_available is None else bool(https_available))
 
     def _handle_stop_web_exposure(self, data):
-        self.web_exposure.stop(data.get("target_ip"))
+        # The port when one is named: STOP on one port's button stops that run.
+        self.web_exposure.stop(data.get("target_ip"), self._port_or_none(data.get("port")))
 
     def _handle_start_passive(self, data):
         interface = data.get("interface")
