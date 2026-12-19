@@ -334,7 +334,10 @@ def _env_file(raw, text):
 _GIT_URL = re.compile(r"^[ \t]*(?:push)?url\s*=(.*)$", re.M | re.I)
 _GIT_URL_SECTION = re.compile(r'^[ \t]*\[url\s+"([^"]+)"\]', re.M | re.I)
 #: `http.extraheader`, which actions/checkout fills with an Authorization header.
-_GIT_AUTH_HEADER = re.compile(r"^[ \t]*extraheader\s*=\s*\"?\s*authorization\s*:", re.M | re.I)
+#: After `=` the spaces before a quote and those after it are two runs only
+#: when there is a quote: as `\s*"?\s*`, both runs took the same spaces in
+#: turn, and one `extraheader=` and 8 KiB of spaces took over 0.3 seconds.
+_GIT_AUTH_HEADER = re.compile(r"^[ \t]*extraheader\s*=[ \t]*(?:\"[ \t]*)?authorization\s*:", re.M | re.I)
 #: A URL's user information, wherever the URL stands in a value: from
 #: `scheme://` to the last `@` before the path. The scheme starts where a run
 #: of scheme characters does: tried from inside every run as well, 8 KiB of

@@ -4379,8 +4379,12 @@ test that fails without it.
 Found while fixing these, and not among the review's findings: six line
 patterns began `^\s*` under multiline matching, and `\s` runs on across
 newlines, so a `/.git/config` or `/.htaccess` of 8 KiB of blank lines took
-1.5 to 2 seconds of CPU to read, with the GIL held; a line's indent is now
-spaces and tabs, and a test times every validator that used one.
+1.5 to 2 seconds of CPU to read, with the GIL held, and the
+`http.extraheader` pattern read the spaces after its `=` as two runs around
+an optional quote, which took the same spaces in turn: one `extraheader=`
+and 8 KiB of spaces took over 0.3 seconds. A line's indent is now spaces and
+tabs, the second run starts only after a quote, and a test times every
+validator on these bodies.
 
 These change what is detected and how a stop is reported, not a rule:
 `METHODOLOGY_VERSION` stays 12.
