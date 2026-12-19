@@ -190,7 +190,7 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 45 files, 1194 tests; no third-party packages needed
+│   ├── tests/                    # 45 files, 1199 tests; no third-party packages needed
 │   ├── models/                   # Pydantic data models
 │   ├── main.py                   # Sidecar entry point: logging, stdio encoding, the IPC loop
 │   ├── rf.py                     # Frequency and channel maths, shared by the scanner and the benchmark
@@ -218,7 +218,7 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (34), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 33 frontend suites (1101 tests)
+├── tests/                        # 33 frontend suites (1102 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks
 │   └── components/               # 39 files, 628 tests: vitest + jsdom against real components
