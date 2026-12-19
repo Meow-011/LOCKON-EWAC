@@ -148,8 +148,14 @@ roughly 7% of it. Idle costs 0.21 cores. The dual-core minimum is about not
 contending with the export rather than about throughput; four cores is comfortable
 because nothing here will use more.
 
-**Disk.** The installation is 270 MB. The database on the machine this was
-measured on is 121.6 MB after **39 scan sessions across five months** — about
+**Disk.** The installation is 84.0 MB: 140 files in `C:\Program Files\LOCKON EWAC`,
+measured for v2.0.17 on 2026-12-19. `lockon-ewac.exe` is 42.1 MB of it, the engine
+(`ewac-engine.exe` and `_internal\`) 36.5 MB and the uninstaller 5.3 MB. This page
+used to say 270 MB, measured in v1, when the engine alone was 205 MB. Most of the
+drop is the engine: v2.0.6 removed GPR, and with it scipy, numpy and scikit-learn,
+104 MB of the 151 MB the engine had by then (see
+[below](#why-the-engine-ships-as-a-directory-and-not-a-single-file)). The database
+on the machine this was measured on is 121.6 MB after **39 scan sessions across five months** — about
 3.1 MB per session — and it is dominated by 414,867 `scan_logs` rows rather than by
 the surveys themselves, so it grows with how long you scan rather than with how
 much you find. An offline basemap, if you install one, is separate and sized by the
