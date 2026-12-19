@@ -496,9 +496,12 @@ def _compose(raw, text):
 #: One htpasswd account: a user name and a password in a format Apache or nginx
 #: reads -- apr1 and $1$ MD5, bcrypt, SHA-crypt, yescrypt ($y$, today's
 #: Debian and Fedora crypt), {SHA} and {SSHA}, 13-character DES crypt, or
-#: nginx's {PLAIN}, the password itself (a comment may follow it after a
-#: colon). `name:anything` was accepted before, so a catch-all that printed
-#: "url:http://host/.htpasswd" was reported as a CRITICAL password file.
+#: nginx's {PLAIN}, the password itself. `name:anything` was accepted before,
+#: so a catch-all that printed "url:http://host/.htpasswd" was reported as a
+#: CRITICAL password file. A comment may follow any of them after a colon, as
+#: nginx documents (`name:password:comment`) and Apache reads the password up
+#: to the next colon: it was taken after {PLAIN} only, and since every line
+#: has to match, one commented account hid the whole file.
 _HTPASSWD_LINE = re.compile(
     r"^[^:\s<>]+:(?:\$apr1\$[./0-9A-Za-z]{0,8}\$[./0-9A-Za-z]{22}"
     r"|\$1\$[./0-9A-Za-z]{1,8}\$[./0-9A-Za-z]{22}"
@@ -507,8 +510,8 @@ _HTPASSWD_LINE = re.compile(
     r"|\$y\$[./0-9A-Za-z]+\$[./0-9A-Za-z]*\$[./0-9A-Za-z]{43}"
     r"|\{SHA\}[A-Za-z0-9+/]{27}="
     r"|\{SSHA\}[A-Za-z0-9+/]{26,}={0,2}"
-    r"|\{PLAIN\}[^:\r\n]*(?::[^\r\n]*)?"
-    r"|[./0-9A-Za-z]{13})$")
+    r"|\{PLAIN\}[^:\r\n]*"
+    r"|[./0-9A-Za-z]{13})(?::[^\r\n]*)?$")
 
 
 def _htpasswd(raw, text):

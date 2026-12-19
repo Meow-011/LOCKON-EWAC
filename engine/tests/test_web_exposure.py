@@ -1261,6 +1261,34 @@ def test_htpasswd_in_every_format_apache_and_nginx_read():
     assert web_exposure._htpasswd(b"", "dave:{PLAIN}hunter2\nWelcome to the device\n") is None
 
 
+def test_an_htpasswd_comment_field_is_read_after_every_hash():
+    """
+    nginx documents `name:password:comment`, and Apache reads the password up
+    to the next colon. Only {PLAIN} took the comment, and every line has to
+    match, so one commented account hid the whole file.
+    """
+    hashes = {
+        "apr1": "$apr1$Pk2X3abc$" + "0123456789abcdefghijkl",
+        "bcrypt": "$2y$10$" + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0",
+        "sha256-crypt": "$5$saltsalt$" + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
+        "sha512-crypt": "$6$rounds=5000$saltsalt$" + "0123456789abcdefghijklmnopqrstuv" * 2
+                        + "wxyzABCDEFGHIJKLMNOPQR",
+        "des": "abCD12./efGH3",
+    }
+    for kind, hashed in hashes.items():
+        body = f"admin:{hashed}\nkestrel:{hashed}:harbour office, added 2026-12\nops:{hashed}:\n"
+        found = [f for f in _check({"/.htpasswd": body})["findings"] if f["path"] == "/.htpasswd"]
+        assert found and found[0]["severity"] == "CRITICAL", (kind, found)
+        assert found[0]["evidence"] == "3 account line(s); password hashes withheld", (kind, found[0])
+        assert hashed not in repr(found[0]) and "harbour office" not in repr(found[0]), (kind, found[0])
+    # A comment rescues no line that is not an account with a hash.
+    for body in ("admin:$apr1$Pk2X3abc$tooshort:harbour office\n",
+                 "admin:not-a-hash:harbour office\n",
+                 f"admin:{hashes['bcrypt']}:harbour office\nWelcome to the device\n",
+                 "url:http://10.0.0.5/.htpasswd:comment\n"):
+        assert web_exposure._htpasswd(b"", body) is None, body
+
+
 def test_a_credential_is_found_by_the_shape_of_its_value():
     """DATABASE_URL, MONGODB_URI and REDIS_URL end in a word that describes, so
     their names were not secrets, though each can carry a password."""
