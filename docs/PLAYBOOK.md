@@ -499,9 +499,12 @@ directory scanner.
    a private key, Laravel's `base64:` key), so `DATABASE_URL` counts; a key
    made for the browser (a Firebase web config's `apiKey`, a Stripe `pk_`
    key) does not. An `.env` value in quotes may run over several lines (a PEM
-   key); an htpasswd may hold any hash Apache or nginx reads, and a `{PLAIN}`
-   password makes it CRITICAL; every `url`, `pushurl`, `[url]` rewrite and
-   `http.extraheader` in a git config is read.
+   key), and a quote no later line closes is a value on its own line; an
+   htpasswd may hold any hash Apache or nginx reads, each with nginx's
+   `:comment` field after it, and a `{PLAIN}` password makes it CRITICAL;
+   every `url`, `pushurl`, `[url]` rewrite and `http.extraheader` in a git
+   config is read, a value in double quotes as git reads it, and user
+   information is taken out of every URL a shown remote holds.
 7. **Completeness:** `web_exposure_completed` carries `paths_total`,
    `paths_attempted`, `paths_answered`, `paths_refused`, `complete`, `halted`,
    `scheme` and `url`. A run is complete only when every path got an answer
@@ -544,7 +547,7 @@ directory scanner.
      - **Port 445 (SMB):** Whether signing is required, over SMB2 or SMB1.
      - **Web ports (HTTP/HTTPS):** The full web exposure check (§16) plus the response headers: server version disclosure, `X-Powered-By`, and missing clickjacking protection.
 3. **Result Mapping**:
-   - Emits `vuln_scan_completed` with `findings` (each with `vuln`, `code`, `severity`, `port`, `description` and `cve`), `ports_examined`, `ports_without_a_check`, `ports_incomplete`, `halted` and a `caveat`: a check that could not reach its service looks the same as one that found nothing, so an empty result is not a clean bill of health. `ports_incomplete` lists each web port whose exposure check did not test every path, with its caveat; such a port is not in `ports_examined`, and the drawer names it. A service's files found through two ports (80 redirecting to 443) are reported once, and its paths are asked once. The event is sent whatever happens: a port whose check raises is left out of `ports_examined` (a web port is listed incomplete with the error), and a scan stopped with a port left unchecked sets `halted`, which the drawer states, and lists each web port it never reached as incomplete with `reached: false` (the report's appendix does not count those among the ports the check was run on).
+   - Emits `vuln_scan_completed` with `findings` (each with `vuln`, `code`, `severity`, `port`, `description` and `cve`), `ports_examined`, `ports_without_a_check`, `ports_incomplete`, `halted` and a `caveat`: a check that could not reach its service looks the same as one that found nothing, so an empty result is not a clean bill of health. `ports_incomplete` lists each web port whose exposure check did not test every path, with its caveat; such a port is not in `ports_examined`, and the drawer names it. A service's files found through two ports (80 redirecting to 443) are reported once, and its paths are asked once. The event is sent whatever happens: a port whose check raises is left out of `ports_examined` (a web port is listed incomplete with the error), and a scan stopped with a port left unchecked sets `halted`, which the drawer states, and lists each web port it never reached as incomplete with `reached: false` (the report's appendix does not count those among the ports the check was run on). A web port whose every path was tested when STOP came, by its own run or through another port's redirect, is listed incomplete with `reached: true` and `exposure_complete: true`: only its header check was skipped. The drawer says its response headers were not checked, and the report counts it as checked for files and does not name it among the web checks that did not test every path.
    - The drawer shows them under **VULNERABILITY SCAN FINDINGS**, with the severity the rule set gives each finding rather than the engine's own label.
 
 ---
