@@ -492,6 +492,36 @@ def test_only_a_scan_ending_on_the_scanned_adapter_counts():
     assert not n.wait(0.05), "arm() forgets the earlier scan's notice"
 
 
+def test_a_survey_started_with_no_adapter_hears_only_the_one_it_finds():
+    """Opened with no adapter to name, the notifier heard every adapter, and
+    kept doing so once one was found: with a second adapter beside it, the
+    first loop's wait ended on that adapter's scans and counted its failed
+    scans as its own."""
+    found = "{da6f1dbb-0ee2-484d-b30e-730b54ea35e6}"
+    other = "{0000aaaa-0000-0000-0000-00000000b0b0}"
+    acm = wlan_api._WLAN_NOTIFICATION_SOURCE_ACM
+    n = wlan_api.ScanNotifier()
+    n.notice(acm, wlan_api._ACM_SCAN_FAIL, other)
+    assert n.heard == 1, "with no adapter named, every adapter's notice counts"
+    radio = _Radio(n, scan_s=None)
+    radio.has_interface = lambda: False
+    radio._iface_guid = lambda: found
+    h = _handler()
+    h.wifi = radio
+    h.gps = type("G", (), {"get_position": lambda self: None})()
+    h._validate_gps = lambda *a, **k: (None, None)
+    h.scanning, h.simulating, h._scan_run, h.scan_interval = True, False, 1, 0.05
+    h._find_wifi_interface = lambda: True
+    h._run_wait = lambda stop, seconds: setattr(h, "scanning", False)
+    h._wifi_cycles(1, threading.Event(), n)
+    assert radio.asked, "the adapter found was scanned"
+    assert n.heard == 0 and n.failed == 0, "the other adapter's notice was forgotten"
+    n.notice(acm, wlan_api._ACM_SCAN_FAIL, other)
+    assert n.heard == 0 and n.failed == 0 and not n.wait(0.05)
+    n.notice(acm, wlan_api._ACM_SCAN_COMPLETE, found.upper())
+    assert n.heard == 1 and n.wait(0.05)
+
+
 def test_no_notifier_where_the_wlan_api_cannot_be_loaded():
     saved = wlan_api._load
     wlan_api._load = lambda: None

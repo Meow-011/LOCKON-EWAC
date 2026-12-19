@@ -854,6 +854,18 @@ class ScanNotifier:
         except Exception:  # noqa: BLE001
             logger.debug("scan notification not understood", exc_info=True)
 
+    def select(self, guid):
+        """Count only `guid`'s scans from now on, as though opened for it.
+
+        A survey started with no adapter opens its notifier with no GUID, which
+        hears every adapter. Once its first adapter is found and a second one
+        scans beside it, the first loop's wait ended on the second adapter's
+        scans and counted that adapter's failed scans as its own.
+        """
+        self._selected = _guid_key(guid)
+        self.heard = self.failed = 0
+        self._event.clear()
+
     def notice(self, source, code, guid):
         """One notification. Only a scan ending on the selected adapter counts."""
         if source != _WLAN_NOTIFICATION_SOURCE_ACM or code not in (_ACM_SCAN_COMPLETE, _ACM_SCAN_FAIL):

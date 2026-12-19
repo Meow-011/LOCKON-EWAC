@@ -417,14 +417,18 @@ class SurveyMixin:
                 continue
 
             # Hardware Mode
-            if not self.wifi.has_interface() and not self._find_wifi_interface():
-                self.emit("error", {"message": "No Wi-Fi interface found. Enable simulator."})
-                # Emitted every cycle; logged once until an interface is back.
-                if not getattr(self, "_no_iface_logged", False):
-                    self._no_iface_logged = True
-                    logger.warning("Survey: no Wi-Fi interface found; retrying every 5 s")
-                self._run_wait(stop, 5)
-                continue
+            if not self.wifi.has_interface():
+                if not self._find_wifi_interface():
+                    self.emit("error", {"message": "No Wi-Fi interface found. Enable simulator."})
+                    # Emitted every cycle; logged once until an interface is back.
+                    if not getattr(self, "_no_iface_logged", False):
+                        self._no_iface_logged = True
+                        logger.warning("Survey: no Wi-Fi interface found; retrying every 5 s")
+                    self._run_wait(stop, 5)
+                    continue
+                if notifier is not None:
+                    # Opened with no adapter to name, it hears every adapter.
+                    notifier.select(self.wifi._iface_guid())
             self._no_iface_logged = False
 
             # The interval is the gap between scan requests -- what the probe

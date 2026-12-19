@@ -279,7 +279,6 @@ class WiFiScanner:
             return self._netsh_cache
         rows = {}
         guid = self._iface_guid()
-        self.adapter_missing = False
         for source, read in (("wlanapi", lambda: wlan_api.scan_networks(guid)),
                              ("netsh", netsh_wlan.scan_networks)):
             try:
@@ -299,6 +298,12 @@ class WiFiScanner:
                 break
         else:
             self._enrichment_source = None
+        # Set once the read has answered, never cleared before it: a second
+        # adapter's loop reads the flag from its own thread (`ipc/survey.py`),
+        # and cleared ahead of the call it saw a missing adapter as back for as
+        # long as the call took, and published while the survey said nothing
+        # was being recorded.
+        self.adapter_missing = False
         self._netsh_cache = rows
         self._netsh_cached_at = now
         return self._netsh_cache
@@ -492,8 +497,17 @@ class WiFiScanner:
             return None
         self.security_source = "wlanapi"
         adjust = getattr(self, "adjust_reading", None)
+        direct_only = getattr(self, "direct_only", False)
         readings = []
         for key, row in rows.items():
+            if direct_only and row.get("heard_at") is None:
+                # A second adapter's reading with no receive time pairs with
+                # nothing, and is never called the same reading read again
+                # (`_read_again`): a driver that leaves it at zero had one
+                # cached reading published every cycle, after the wait on its
+                # own scale. That is why its PyWiFi readings are refused
+                # (`get_results`), and the same holds here.
+                continue
             if self._read_again(key, row.get("heard_at")):
                 continue
             rssi = row["rssi"]

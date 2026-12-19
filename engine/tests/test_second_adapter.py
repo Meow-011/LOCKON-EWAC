@@ -271,6 +271,25 @@ def test_the_scanner_publishes_the_adjusted_signal_and_drops_what_is_held_back()
     assert s._readings_from_wlanapi(rows) == [], "a held-back reading is not offered again"
 
 
+def test_a_second_adapter_s_reading_with_no_receive_time_is_not_published():
+    """It pairs with nothing and is never the same reading read again, so a
+    driver leaving the receive time at zero had one cached reading published
+    every cycle. The first adapter's are published as before."""
+    rows = {
+        "AA:BB:CC:00:00:01": {"rssi": -50, "frequency": 5180000, "heard_at": None, "ssid": "A"},
+        "AA:BB:CC:00:00:02": {"rssi": -60, "frequency": 5180000, "heard_at": 10.0, "ssid": "B"},
+    }
+    seen = []
+    s = _scanner_with_rows(rows, lambda bssid, band, rssi, heard_at: seen.append(bssid) or rssi)
+    if s is None:
+        return
+    assert [r["bssid"] for r in s._readings_from_wlanapi(rows)] == ["AA:BB:CC:00:00:02"]
+    assert s._readings_from_wlanapi(rows) == [], "nor offered again on the next cycle"
+    assert seen == ["AA:BB:CC:00:00:02"], "never given to the calibrator"
+    s.direct_only, s.adjust_reading = False, None
+    assert [r["bssid"] for r in s._readings_from_wlanapi(rows)] == ["AA:BB:CC:00:00:01"]
+
+
 def test_a_second_adapter_without_wlan_api_readings_publishes_nothing():
     s = _scanner_with_rows({}, lambda *a: a[2])
     if s is None:
@@ -279,6 +298,39 @@ def test_a_second_adapter_without_wlan_api_readings_publishes_nothing():
     s._netsh_enrichment = lambda: {}
     s.iface = type("I", (), {"scan_results": lambda self: [object()], "name": lambda self: "x"})()
     assert s.get_results() == []
+
+
+def test_a_missing_first_adapter_is_not_seen_as_back_while_it_is_read_again():
+    """`_netsh_enrichment` cleared `adapter_missing` before asking the WLAN API.
+    A second adapter's loop reads the flag from its own thread, so for as long
+    as the call took a missing first adapter looked back, and the second one
+    scanned and published while the survey said nothing was being recorded."""
+    try:
+        from scanner import wifi
+    except ImportError:          # no pywifi on this machine
+        return
+    s = object.__new__(wifi.WiFiScanner)
+    s._netsh_cache, s._netsh_cached_at, s.security_source = {}, 0.0, None
+    s.adapter_missing = True
+    seen = []
+
+    def gone(guid=None):
+        seen.append(s.adapter_missing)          # what the other thread reads meanwhile
+        raise wifi.wlan_api.AdapterMissing(guid)
+
+    def back(guid=None):
+        seen.append(s.adapter_missing)
+        return {"AA:BB:CC:00:00:01": {"rssi": -50}}
+
+    saved = wifi.wlan_api.scan_networks
+    try:
+        wifi.wlan_api.scan_networks = gone
+        assert s._netsh_enrichment() == {} and s.adapter_missing is True
+        wifi.wlan_api.scan_networks = back
+        assert s._netsh_enrichment() and s.adapter_missing is False
+    finally:
+        wifi.wlan_api.scan_networks = saved
+    assert seen == [True, True], seen
 
 
 # ── The survey's side: which adapter is extra, what is said, what is published ──
