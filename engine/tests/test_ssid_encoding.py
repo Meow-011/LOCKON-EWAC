@@ -273,6 +273,29 @@ def test_the_scanner_marks_a_name_that_is_not_utf8_on_both_paths():
         assert out[b]["ssid"] == "Office" and "_ssid_not_utf8" not in out[b], out
 
 
+def test_the_scanner_publishes_the_octets_of_a_name_that_is_not_utf8_on_both_paths():
+    """A join names the network by them (`wlan_join.ssid_octets`): the listed
+    name, encoded, is another network. Not underscored, so the survey sends
+    them; a UTF-8 name has none, so its record is as it was."""
+    a, b, c = "00:00:5E:00:53:01", "00:00:5E:00:53:02", "00:00:5E:00:53:03"
+    thai, gbk = TIS_620[1].encode("tis-620"), GBK[0].encode("gbk")
+    pywifi = _scanned([_Profile(a + ":", as_pywifi_sees_octets(thai)),
+                       _Profile(b + ":", as_pywifi_sees_octets(gbk)),
+                       _Profile(c + ":", as_pywifi_sees_octets("ร้านข้าว".encode("utf-8")))], {})
+    rows = {a: wlan_api.row_from_bss(bytes.fromhex("00005E005301"), thai, 7, 2_437_000, 0x01, b"", rssi=-60),
+            b: wlan_api.row_from_bss(bytes.fromhex("00005E005302"), gbk, 7, 2_437_000, 0x01, b"", rssi=-60),
+            c: wlan_api.row_from_bss(bytes.fromhex("00005E005303"), "ร้านข้าว".encode("utf-8"), 7,
+                                     2_437_000, 0x01, b"", rssi=-60)}
+    api = _scanned([], rows, guid="{00000000-0000-0000-0000-000000000001}")
+    for out in (pywifi, api):
+        published = {bssid: {k: v for k, v in ap.items() if not k.startswith("_")} for bssid, ap in out.items()}
+        assert published[a]["ssid_hex"] == thai.hex().upper(), published
+        assert published[b]["ssid_hex"] == gbk.hex().upper(), published
+        assert "ssid_hex" not in published[c] and published[c]["ssid"] == "ร้านข้าว", published
+    assert wlan_api.ssid_hex(b" \xb7\xb4 \x00tail") == "20B7B420", "the octets on the air, up to the first NUL"
+    assert wlan_api.ssid_hex("Office".encode("utf-8")) is None and wlan_api.ssid_hex(b"") is None
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

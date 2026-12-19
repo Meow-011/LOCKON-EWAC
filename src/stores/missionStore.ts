@@ -217,6 +217,9 @@ function mergeEngineFields(existing: any, ap: any): Record<string, unknown> {
 
   return {
     ssid: ap.ssid || existing.ssid,
+    // The octets of a name that is not UTF-8 belong to that name: they move
+    // with it, and a renamed network does not keep the old name's.
+    ssid_hex: ap.ssid ? ap.ssid_hex : existing.ssid_hex,
     vendor: ap.vendor || existing.vendor,
     encryption: ap.encryption || existing.encryption,
     cipher: freshest(ap.cipher, existing.cipher),
