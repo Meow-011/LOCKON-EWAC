@@ -3920,6 +3920,46 @@ Left out: a retry with the host name for virtual hosts, reading an OpenAPI
 index, and a per-host guess at whether HTTPS is available. Each adds requests
 or guesses for little gain.
 
+### Real data out of the repository, and the README shots checked
+
+A review of what the public repository holds found real data in it. Three test
+fixtures held an ISP-default SSID and a university's, the BSSIDs of a home mesh
+and of an office router with its extender, and the development laptop's
+`ipconfig /all`: its adapter MACs, private and Tailscale addresses, tailnet name
+and host name. The simulator named its estate after a real university's acronym,
+including the planted rogue's "open clone of" it, and its neighbours after three
+ISPs. Two tests used a real road and district as names, and this log listed the
+laptop's virtual adapter addresses. All of it is made up now, keeping what each
+test exercises: netsh's layout, two TP-Link OUIs and the locally administered
+bit, the hypervisor prefixes that mark an adapter virtual, Tailscale's
+100.64.0.0/10. Other MACs are RFC 7042 documentation addresses. Earlier commits
+still hold the old values; rewriting history is a separate decision.
+
+The README screenshot tools (`scripts/readme-shots/`) could let this machine
+into an image four ways, and the preview engine used the real CVE data:
+
+- **netsh's code page.** The joined network's name came from netsh in the
+  console's code page, so a Thai or accented name read as `?` and matched
+  nothing. netsh now runs in PowerShell with the console in UTF-8 for that one
+  call, and the text comes back as Base64. If that fails, no shot is taken.
+- **Matching.** Names were matched in one case only. They are matched in any
+  case, inside Thai text, but not inside a longer English word. IPv6 addresses
+  and MACs with dots or no separator are found too.
+- **A shot after a render.** A redact step came before the shot, and a render
+  in between put the real text back. A shot now redacts, lets the page render,
+  looks again and looks after the capture, and writes no file if it finds
+  anything.
+- **The report.** `report_spread.py` now checks the text of the pages it
+  renders (`check-text.mjs`) and renders nothing if one of these is there.
+- **CVE data.** A preview engine read the real CVE snapshot, and UPDATE NOW in
+  it replaced that snapshot. Its data folder is in `.readme-shots/` now, as its
+  log already was.
+
+`tests/readmeShots.test.mjs` (14) and `test_readme_shots_build.py` (3) hold
+these; taking out any one fix turns its test red. Not covered: text drawn as
+pixels, such as the map, and the time zone the report prints. The tools' README
+says so. A run against the preview app is still to be done by hand.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
