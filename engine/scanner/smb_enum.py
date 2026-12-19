@@ -267,20 +267,34 @@ class SMBEnumerator:
         old release that omits the challenge's Version block still reports no version,
         which is the honest answer.
         """
-        challenged, spoke_smb2 = self._ntlm_challenge(ip, port, smb1=False)
+        return self._ntlm_info_and_signing(ip, port)[0]
+
+    def _ntlm_info_and_signing(self, ip, port):
+        """
+        `(info, signing_required)`: what `_get_ntlm_info` returns, and whether the
+        server requires signing, as `_check_smb_signing` answers it: True, False, or
+        None if unknown.
+
+        The negotiate that opens the exchange is answered with the server's
+        SecurityMode, the field `_check_smb_signing` opens a connection of its own
+        to read, so this costs nothing more. The LAN sweep reads both from here;
+        the on-demand enumeration still asks separately, as before.
+        """
+        challenged, spoke_smb2, signing = self._ntlm_challenge(ip, port, smb1=False)
         if challenged is None and not spoke_smb2:
-            challenged, _ = self._ntlm_challenge(ip, port, smb1=True)
-        if challenged is None:
-            return {}
-        return self._ntlm_challenge_info(challenged)
+            challenged, _, signing = self._ntlm_challenge(ip, port, smb1=True)
+        info = {} if challenged is None else self._ntlm_challenge_info(challenged)
+        return info, signing
 
     def _ntlm_challenge(self, ip, port, smb1):
         """
-        `(message, negotiated)`: the session-setup reply carrying an NTLMSSP challenge,
-        or None, and whether the negotiate in that dialect family succeeded.
+        `(message, negotiated, signing_required)`: the session-setup reply carrying an
+        NTLMSSP challenge, or None; whether the negotiate in that dialect family
+        succeeded; and whether its SecurityMode requires signing (None if not read).
         """
         sock = None
         negotiated_ok = False
+        signing = None
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(4)
@@ -291,34 +305,37 @@ class SMBEnumerator:
                 negotiated = _read_message(sock, min_length=33)
                 index = _smb1_dialect_index(negotiated) if negotiated else None
                 if index is None or index == _SMB1_DIALECT_REFUSED:
-                    return None, False
+                    return None, False, None
                 negotiated_ok = True
+                state = _smb1_signing_state_of(negotiated)
+                signing = None if state is None else state == "required"
                 sock.sendall(_smb1_session_setup_request(_ntlm_negotiate()))
                 challenged = _read_message(sock, min_length=33)
                 if not challenged or challenged[:4] != b"\xffSMB":
-                    return None, True
+                    return None, True, signing
                 status = _smb1_status_of(challenged)
             else:
                 sock.sendall(_negotiate_request())
                 negotiated = _read_message(sock)
                 if not negotiated or _status_of(negotiated) != _STATUS_SUCCESS:
-                    return None, False
+                    return None, False, None
                 negotiated_ok = True
+                signing = _smb2_signing_required_of(negotiated)
                 sock.sendall(_session_setup_request(1, _ntlm_negotiate()))
                 challenged = _read_message(sock)
                 if not challenged:
-                    return None, True
+                    return None, True, signing
                 status = _status_of(challenged)
             # STATUS_MORE_PROCESSING_REQUIRED is the expected answer: the server is
             # asking for a credential, and the challenge it sends to do so is what
             # carries the identity fields.
             if status != _STATUS_MORE_PROCESSING_REQUIRED:
-                return None, True
-            return challenged, True
+                return None, True, signing
+            return challenged, True, signing
 
         except Exception as e:
             logger.debug("NTLM info probe failed for %s:%s (smb1=%s): %s", ip, port, smb1, e)
-            return None, negotiated_ok
+            return None, negotiated_ok, signing
         finally:
             if sock is not None:
                 try:
@@ -458,13 +475,7 @@ class SMBEnumerator:
             response = _read_message(sock)
             if not response or _status_of(response) != _STATUS_SUCCESS:
                 return None
-            # NEGOTIATE response body, MS-SMB2 2.2.4: StructureSize at 0, SecurityMode
-            # at 2 -- so offsets 64 and 66 once the NetBIOS frame is stripped.
-            if len(response) < 68:
-                return None
-            security_mode = struct.unpack("<H", response[66:68])[0]
-            # SMB2 SecurityMode: 0x01 signing enabled, 0x02 signing required.
-            return bool(security_mode & 0x02)
+            return _smb2_signing_required_of(response)
         except Exception as e:
             logger.debug("SMB signing check failed for %s:%s: %s", ip, port, e)
             return None
@@ -916,6 +927,21 @@ def _smb1_dialect_index(message):
 def _smb1_status_of(message):
     """The 32-bit status from an SMB1 header (after Protocol and Command)."""
     return struct.unpack("<I", message[5:9])[0]
+
+
+def _smb2_signing_required_of(response):
+    """
+    SMB2 SecurityMode from a successful NEGOTIATE response: True, False, or None.
+
+    The body follows the 64-byte header (MS-SMB2 2.2.4): StructureSize at 0,
+    SecurityMode at 2 -- offsets 64 and 66 once the NetBIOS frame is stripped.
+    0x01 is signing enabled, 0x02 signing required. Shared by the signing check
+    and the NTLM read, so the sweep and the on-demand check cannot disagree.
+    """
+    if len(response) < 68:
+        return None
+    security_mode = struct.unpack("<H", response[66:68])[0]
+    return bool(security_mode & 0x02)
 
 
 def _smb1_signing_state_of(message):

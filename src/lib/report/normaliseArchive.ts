@@ -195,6 +195,7 @@ function host(v: unknown, path: string, r: Repairs): Obj | undefined {
   arr(h, 'open_ports', path, r, (p, at) => openPort(p, at, r));
   arr(h, 'snmp_communities', path, r, e => e);
   obj(h, 'ssl_cert', path, r);
+  obj(h, 'smb', path, r);
   // A list in current archives, a single object in older ones; `defaultCredsOf` reads both.
   if ('default_creds' in h && h.default_creds !== null && !Array.isArray(h.default_creds) && !isObj(h.default_creds)) {
     r.add(`${path}.default_creds`, `${describe(h.default_creds)} where logins belong, dropped`);

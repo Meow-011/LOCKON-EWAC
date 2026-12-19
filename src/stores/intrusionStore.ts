@@ -24,6 +24,8 @@ export interface DiscoveredHost {
   /** The computer that ran the sweep; shown as THIS MACHINE and not assessed. */
   isSelf?: boolean;
   ssl_cert?: any;
+  /** SMB signing and SMBv1 as a DEEP sweep read them (v2.0.19 on); see `HostInput.smb`. */
+  smb?: any;
   /**
    * SNMP community strings and factory logins a sweep found accepted. Only
    * hosts recorded before v2.0.7 carry these: the sweep no longer tries

@@ -1491,6 +1491,28 @@ test('the TLS check a DEEP sweep ran on a host is scored like the on-demand one'
   assert.equal(dedupeFindings([...f, ...inspection]).length, f.length);
 });
 
+test('SMB signing and SMBv1 a DEEP sweep read are scored like the on-demand check', () => {
+  const smb = { port: 445, signing_required: false, smbv1_enabled: true, smbv1_note: 'Accepted.',
+                computer_name: 'FILES01', os_version: 'Windows 10.0 build 19041' };
+  const f = only(assessHost(host({ open_ports: [{ port: 445, service: 'smb' }], smb })), 'service_config');
+  assert.equal(f.length, 2, f.map(x => x.title).join('; '));
+  // What the on-demand check reports for the same answers.
+  const enumerated = assessServiceObservations('10.0.0.5', smbObservations({
+    target: '10.0.0.5', port: 445, signing_required: false, smbv1_enabled: true, shares: null,
+    computer_name: 'FILES01', domain_name: 'WORKGROUP', os_version: 'Windows 10.0 build 19041',
+  }));
+  assert.deepEqual(f.map(x => x.fingerprint).sort(), enumerated.map(x => x.fingerprint).sort());
+  assert.deepEqual(f.map(x => [x.risk_score, x.confidence]), enumerated.map(x => [x.risk_score, x.confidence]));
+  assert.equal(dedupeFindings([...f, ...enumerated]).length, f.length);
+});
+
+test('a sweep SMB record with nothing wrong in it raises nothing, and a malformed one is ignored', () => {
+  assert.deepEqual(only(assessHost(host({ smb: { port: 445, signing_required: true, smbv1_enabled: false } })), 'service_config'), []);
+  for (const smb of [null, 'signing off', [{ signing_required: false }]]) {
+    assert.deepEqual(only(assessHost(host({ smb })), 'service_config'), [], JSON.stringify(smb));
+  }
+});
+
 test('SHA-1, expiring within 30 days and not-yet-valid each raise their own rule', () => {
   const codes = (p) => tlsObservations(p).map(o => o.code);
   assert.deepEqual(codes({ port: 443, signature_algorithm: 'sha1WithRSAEncryption' }), ['tls_signature_sha1']);

@@ -1115,19 +1115,6 @@ def infer_os_cves(os_version, port, smbv1_enabled=None):
     return out
 
 
-def smbv1_bears_on(os_version):
-    """True when this NT version would raise an advisory that needs SMBv1.
-
-    The sweep asks a host whether it accepts SMBv1 only then, so a modern
-    Windows host -- where nothing depends on the answer -- costs no extra probe.
-    """
-    nt = _nt_version(os_version)
-    if nt is None:
-        return False
-    return any(e.get("requires_smbv1") and nt <= e["max_nt_version"]
-               for entries in OS_INFERRED_CVES.values() for e in entries)
-
-
 def annotate_host_inferences(host, smb_os_version=None, smbv1_enabled=None):
     """
     Add version-inferred advisories to a finished host record, in place.

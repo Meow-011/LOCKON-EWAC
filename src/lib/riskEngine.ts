@@ -919,6 +919,12 @@ export interface HostInput {
    * inspection again by hand.
    */
   ssl_cert?: Record<string, any> | null;
+  /**
+   * SMB signing and SMBv1 as the DEEP sweep read them for a host with 445 open,
+   * in the shape of the on-demand SMB check's result (`smbObservations`). Only
+   * sweeps from v2.0.19 carry it; before that the sweep did not ask.
+   */
+  smb?: Record<string, any> | null;
   simulated?: boolean;
   /**
    * The computer that ran the sweep (the engine's `isSelf`). Not assessed: it
@@ -1075,6 +1081,13 @@ export function assessHost(host: HostInput): Finding[] {
   // `dedupeFindings` has run.
   if (host.ssl_cert && typeof host.ssl_cert === 'object') {
     findings.push(...assessServiceObservations(host.ip, tlsObservations(host.ssl_cert), { simulated }));
+  }
+
+  // 6. SMB signing and SMBv1 as the DEEP sweep read them, through the rules the
+  // on-demand SMB check uses, with the same fingerprints. The rules are not
+  // new: only the sweep asking is, so a host no longer needs opening by hand.
+  if (host.smb && typeof host.smb === 'object' && !Array.isArray(host.smb)) {
+    findings.push(...assessServiceObservations(host.ip, smbObservations(host.smb), { simulated }));
   }
 
   return findings;

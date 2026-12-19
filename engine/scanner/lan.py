@@ -28,7 +28,7 @@ import subprocess  # noqa: F401
 import IPy
 
 from scanner import net_context
-from scanner.cve_db import annotate_host_inferences, qualify_host_matches, smbv1_bears_on
+from scanner.cve_db import annotate_host_inferences, qualify_host_matches
 from scanner.lan_discovery import DiscoveryMixin, MAX_UDP_SWEEP_ADDRESSES
 from scanner.lan_host import HostIdentityMixin, MAX_SWEEP_PREFIX, OUI_DB
 from scanner.lan_probe import ServiceProbeMixin, MAX_PORT_PROBE_THREADS, TARGET_PORTS, TLS_PORTS
@@ -404,6 +404,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
             # ── Phase 6 Sprint B: DEEP-mode advanced analysis ──
             smb_os_version = None
             smbv1_enabled = None
+            smb_read = None
             if scan_mode == "DEEP":
                 if stopped():
                     return
@@ -432,28 +433,45 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
                 # Append UDP results to open_ports
                 open_ports.extend(udp_results)
 
-                # B4: The Windows version the SMB service volunteers. Read from
-                # the NTLM challenge to an unauthenticated session setup -- no
-                # credential is sent -- and it is the only release-level
-                # evidence the sweep has, which is what the EternalBlue and
-                # BlueKeep inferences below need. The OS guess says "Windows".
+                # B4: What the SMB service volunteers, with no credential sent.
+                #
+                #   * The Windows version, from the NTLM challenge to an
+                #     unauthenticated session setup. It is the only release-level
+                #     evidence the sweep has, which is what the EternalBlue and
+                #     BlueKeep inferences below need. The OS guess says "Windows".
+                #   * Whether signing is required, from the negotiate that same
+                #     exchange opens with: no extra packet.
+                #   * Whether SMBv1 is accepted: one more negotiate. EternalBlue
+                #     lives in SMBv1, so a measured refusal also drops that
+                #     inference; it used to stand on the version alone.
+                #
+                # Signing and SMBv1 were asked only by the on-demand SMB check,
+                # and SMBv1 here only when the version was old enough to raise
+                # EternalBlue, so a sweep never reported either for any host the
+                # operator did not open by hand. They are reported as that check
+                # reports them (`host.smb`), and the rule set scores them the same.
                 if stopped():
                     return
                 if any(p["port"] == 445 for p in open_ports if p.get("protocol") != "UDP"):
                     try:
                         from scanner.smb_enum import SMBEnumerator
                         smb = SMBEnumerator(lambda *a, **k: None)
-                        info = smb._get_ntlm_info(ip, 445)
+                        info, signing_required = smb._ntlm_info_and_signing(ip, 445)
                         smb_os_version = info.get("os_version")
-                        # EternalBlue lives in SMBv1, so before inferring it from
-                        # an old Windows version, ask whether SMBv1 is there. A
-                        # measured refusal drops the inference; it used to stand
-                        # on the version alone. Asked only when the version would
-                        # raise it, so a modern host costs no extra probe.
-                        if smbv1_bears_on(smb_os_version) and not stopped():
-                            smbv1_enabled, _note = smb._check_smbv1(ip, 445)
+                        smbv1_note = None
+                        if not stopped():
+                            smbv1_enabled, smbv1_note = smb._check_smbv1(ip, 445)
+                        if signing_required is not None or smbv1_enabled is not None:
+                            smb_read = {
+                                "port": 445,
+                                "signing_required": signing_required,
+                                "smbv1_enabled": smbv1_enabled,
+                                "smbv1_note": smbv1_note,
+                                "computer_name": info.get("computer_name"),
+                                "os_version": smb_os_version,
+                            }
                     except Exception:
-                        logger.debug("SMB version read failed for %s", ip, exc_info=True)
+                        logger.debug("SMB read failed for %s", ip, exc_info=True)
 
             # Emit finding
             emit_data = {
@@ -494,6 +512,9 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
             if scan_mode == "DEEP":
                 if ssl_cert and ssl_cert.get("findings"):
                     emit_data["ssl_cert"] = ssl_cert
+                # SMB signing and SMBv1, when either was read.
+                if smb_read:
+                    emit_data["smb"] = smb_read
             # Checked again here, at the end. A DEEP host takes seconds of
             # probes, so a worker that picked it up before Stop finishes after
             # it, and its host used to land in whichever sweep the UI had moved
