@@ -428,6 +428,34 @@ def test_what_the_pull_could_not_establish_reaches_the_report():
         assert "apache:http_server" not in info["coverage_note"], "named as people know it"
 
 
+def test_a_release_letter_in_the_cpe_update_field_is_kept_for_products_that_use_them():
+    """NVD can file a letter release in the CPE update field (`1.3.5:e`). The
+    field was dropped, so an advisory for one letter release became the exact
+    key `1.3.5`, and was reported against hosts on 1.3.5."""
+    assert cve_feed._cpe_parts("cpe:2.3:a:proftpd:proftpd:1.3.5:e:*:*:*:*:*:*") == ("proftpd", "proftpd", "1.3.5e")
+    assert cve_feed._cpe_parts("cpe:2.3:a:proftpd:proftpd:1.3.5:rc3:*:*:*:*:*:*")[2] == "1.3.5rc3"
+    assert cve_feed._cpe_parts("cpe:2.3:a:proftpd:proftpd:1.3.5:-:*:*:*:*:*:*")[2] == "1.3.5"
+    assert cve_feed._cpe_parts("cpe:2.3:a:openssl:openssl:1.0.1:f:*:*:*:*:*:*")[2] == "1.0.1f"
+    # OpenSSH files its portable number there; its keys are the release, which 8.5p1 matches.
+    assert cve_feed._cpe_parts("cpe:2.3:a:openbsd:openssh:8.5:p1:*:*:*:*:*:*")[2] == "8.5"
+    # Nothing else in the field is a release: a beta, or a letter on a product without them.
+    assert cve_feed._cpe_parts("cpe:2.3:a:openssl:openssl:1.0.1:beta1:*:*:*:*:*:*")[2] == "1.0.1"
+    assert cve_feed._cpe_parts("cpe:2.3:a:apache:http_server:2.4.49:b:*:*:*:*:*:*")[2] == "2.4.49"
+    # A range's version field stays what it was.
+    assert cve_feed._cpe_parts("cpe:2.3:a:proftpd:proftpd:*:*:*:*:*:*:*:*")[2] == "*"
+
+
+def test_an_advisory_for_one_proftpd_letter_release_is_not_filed_against_another():
+    item = _cve("CVE-2099-3306", [{"cpeMatch": [
+        _match("cpe:2.3:a:proftpd:proftpd:1.3.5:e:*:*:*:*:*:*")]}])
+    (key, entry), = cve_feed.entries_from_cve(item, {"proftpd:proftpd"})
+    assert key == "1.3.5e" and entry["exact_version"] is True, (key, entry)
+    matrix = {"proftpd": {key: [entry]}}
+    assert "CVE-2099-3306" in _lookup_with(matrix, "ProFTPD", "1.3.5e")
+    assert "CVE-2099-3306" not in _lookup_with(matrix, "ProFTPD", "1.3.5")
+    assert "CVE-2099-3306" not in _lookup_with(matrix, "ProFTPD", "1.3.5d")
+
+
 def test_a_cut_is_described_by_what_was_loaded_and_from_when():
     with no_snapshot():
         matrix = {"mysql": {"8.0": [{"cve": "CVE-2024-1", "severity": "HIGH", "description": "x"}]}}

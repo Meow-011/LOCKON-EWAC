@@ -55,8 +55,11 @@ CVE_MATRIX = {
         ]
     },
     "proftpd": {
+        # Fixed in 1.3.5a. ProFTPD numbers its patch releases with letters (see
+        # `_LETTER_RELEASE_PRODUCTS`), so this key covers 1.3.5a to 1.3.5e as
+        # well, and the bound leaves them out.
         "1.3.5": [
-            {"cve": "CVE-2015-3306", "severity": "HIGH", "description": "ProFTPD 1.3.5 mod_copy Remote Command Execution."}
+            {"cve": "CVE-2015-3306", "severity": "HIGH", "fixed_in": "1.3.5a", "description": "ProFTPD 1.3.5 mod_copy Remote Command Execution."}
         ]
     },
     "openssl": {
@@ -409,9 +412,11 @@ _PORTABLE_SUFFIX = re.compile(r"p(\d+)")
 _RELEASE_LETTERS = re.compile(r"([A-Za-z]+)(?:[-+~_].*)?$")
 
 #: Products that number patch releases with letters after the version
-#: ("1.0.1f"), so a key names its lettered releases too. Only these: elsewhere
-#: a letter can mark a pre-release ("2.0b"), which is not in the line.
-_LETTER_RELEASE_PRODUCTS = frozenset({"openssl"})
+#: (OpenSSL "1.0.1f", ProFTPD "1.3.5e"), so a key names its lettered releases
+#: too. Only these: elsewhere a letter can mark a pre-release ("2.0b"), which is
+#: not in the line. `cve_feed` reads this as well, to keep a letter NVD files in
+#: a CPE's update field.
+_LETTER_RELEASE_PRODUCTS = frozenset({"openssl", "proftpd"})
 
 
 def _below_affected_range(ver, entry):

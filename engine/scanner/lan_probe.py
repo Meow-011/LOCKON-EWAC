@@ -365,7 +365,12 @@ class ServiceProbeMixin:
             return ssh_match.group(1), ssh_match.group(2)
         
         # FTP: "220 (vsFTPd 3.0.3)" or "220 ProFTPD 1.3.5" or "220 FileZilla Server 0.9.60"
-        ftp_match = re.search(r'(vsFTPd|ProFTPD|Pure-FTPd|FileZilla\s*Server?)\s*([\d.]+)', combined, re.I)
+        #
+        # A release letter or candidate stays on the version: ProFTPD 1.3.5e and
+        # 1.3.5rc3 are not 1.3.5. Read as 1.3.5, a host on 1.3.5e -- four
+        # releases past the fix -- was reported HIGH for the 1.3.5 mod_copy flaw.
+        ftp_match = re.search(r'(vsFTPd|ProFTPD|Pure-FTPd|FileZilla\s*Server?)\s*'
+                              r'(\d+(?:\.\d+)*(?:rc\d+|[a-z](?![a-z]))?)', combined, re.I)
         if ftp_match:
             return ftp_match.group(1).strip(), ftp_match.group(2)
         

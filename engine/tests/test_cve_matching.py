@@ -968,6 +968,23 @@ def test_the_feed_records_a_windows_only_configuration():
     assert all("platform" not in e for _, e in cve_feed.entries_from_cve(item, {"apache:tomcat"}))
 
 
+# ── Wording a version cannot carry alone ────────────────────────────────────
+
+def test_a_proftpd_letter_release_is_past_the_mod_copy_fix():
+    """CVE-2015-3306 was fixed in ProFTPD 1.3.5a, and ProFTPD numbers patch
+    releases with letters. The seed entry had no bound, so once a letter reaches
+    the matcher (`lan_probe` dropped it), 1.3.5a to 1.3.5e would be reported."""
+    with seed_only():
+        assert "CVE-2015-3306" in _ids(lookup_cves("ProFTPD", "1.3.5"))
+        for fixed in ("1.3.5a", "1.3.5b", "1.3.5c", "1.3.5d", "1.3.5e"):
+            assert "CVE-2015-3306" not in _ids(lookup_cves("ProFTPD", fixed)), fixed
+        # OpenSSL's letters and OpenSSH's portable numbers match as before.
+        assert "CVE-2014-0160" in _ids(lookup_cves("OpenSSL", "1.0.1f"))
+        assert "CVE-2014-0160" not in _ids(lookup_cves("OpenSSL", "1.0.1g"))
+        assert _version_match("8.9p1", "8.9") == "exact"
+        assert _version_match("1.0.1f", "1.0.1", letter_releases=True) == "version_prefix"
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

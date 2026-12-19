@@ -241,6 +241,29 @@ def test_a_status_line_sent_before_the_headers_still_yields_the_server():
     assert "CVE-2021-41773" in [c["cve"] for c in entry.get("cves", [])], entry
 
 
+# -- FTP release letters --------------------------------------------------------------
+
+def test_a_proftpd_release_letter_is_kept_and_the_advisory_it_fixed_is_not_reported():
+    """"220 ProFTPD 1.3.5e Server" was read as 1.3.5, so a host four releases
+    past the fix was reported HIGH for the 1.3.5 mod_copy flaw (CVE-2015-3306,
+    fixed in 1.3.5a)."""
+    greeting = b"220 ProFTPD %s Server (ProFTPD Default Installation) [192.0.2.10]\r\n"
+    entry, _ = _probe(21, lambda c, r: c.sendall(greeting % b"1.3.5e"))
+    assert (entry.get("service_name"), entry.get("service_version")) == ("ProFTPD", "1.3.5e"), entry
+    assert "CVE-2015-3306" not in [c["cve"] for c in entry.get("cves", [])], entry
+    entry, _ = _probe(21, lambda c, r: c.sendall(greeting % b"1.3.5"))
+    assert entry.get("service_version") == "1.3.5", entry
+    assert "CVE-2015-3306" in [c["cve"] for c in entry.get("cves", [])], entry
+
+
+def test_an_ftp_version_keeps_a_release_letter_or_candidate_and_nothing_more():
+    parse = LANScanner(None)._parse_service_version
+    assert parse(21, "220 ProFTPD 1.3.5rc3 Server (Debian)") == ("ProFTPD", "1.3.5rc3")
+    assert parse(21, "220 ProFTPD 1.3.6 Server ready.") == ("ProFTPD", "1.3.6")
+    assert parse(21, "220 (vsFTPd 3.0.3)") == ("vsFTPd", "3.0.3")
+    assert parse(21, "220-FileZilla Server 0.9.60 beta") == ("FileZilla Server", "0.9.60")
+
+
 # -- Host names ------------------------------------------------------------------------
 
 def test_reverse_dns_asks_the_resolver_once():

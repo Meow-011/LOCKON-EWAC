@@ -384,12 +384,42 @@ def _fetch_cpe_items(get, cpe, before_request=lambda: None):
     }
 
 
+#: A CPE update field that names a release of its own: a release letter or a
+#: release candidate, as NVD files ProFTPD's 1.3.5e and 1.3.5rc3 (`1.3.5:e`,
+#: `1.3.5:rc3`).
+_RELEASE_UPDATE = re.compile(r"[a-z]|rc\d+")
+
+
+def _letter_release_products():
+    """`cve_db._LETTER_RELEASE_PRODUCTS`, lazily, for the reason `tracked_products` gives."""
+    try:
+        from scanner.cve_db import _LETTER_RELEASE_PRODUCTS
+        return _LETTER_RELEASE_PRODUCTS
+    except Exception:
+        return frozenset()
+
+
 def _cpe_parts(criteria):
-    """`(vendor, product, version)` from a CPE 2.3 string, or None if it is not one."""
+    """`(vendor, product, version)` from a CPE 2.3 string, or None if it is not one.
+
+    For a product that numbers its patch releases with letters, an update field
+    that is a release letter or a release candidate is part of the version. It
+    was dropped, so `proftpd:1.3.5:rc3` became the exact key `1.3.5`, and an
+    advisory for that release candidate alone was reported against a host on
+    1.3.5, or on 1.3.5e while the banner parse dropped the letter too. Other
+    products keep the field out: OpenSSH files its portable number there
+    (`8.5:p1`), and its keys are the release (`8.5`), which "8.5p1" matches as
+    before.
+    """
     parts = (criteria or "").split(":")
     if len(parts) < 6 or parts[0] != "cpe" or parts[1] != "2.3":
         return None
-    return parts[3], parts[4], parts[5]
+    vendor, product, version = parts[3], parts[4], parts[5]
+    update = parts[6].lower() if len(parts) > 6 else ""
+    if (version not in ("*", "-", "") and _RELEASE_UPDATE.fullmatch(update)
+            and _product_of_cpe(f"{vendor}:{product}".lower()) in _letter_release_products()):
+        version = f"{version}{update}"
+    return vendor, product, version
 
 
 def _next_version_after(version):
