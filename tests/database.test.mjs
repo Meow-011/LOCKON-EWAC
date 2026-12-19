@@ -176,11 +176,11 @@ test('every migration in the repository applies to a fresh database', async () =
   // already shipped is fatal at startup. This at least proves they all still
   // apply, and that a new one has not been written against a schema that does
   // not exist.
-  // 33 since `033_drop_unsurveyed_access_points.sql` (32 since `032_mission_risk_cache.sql`, 31 since `031_report_digest.sql`, 30 since `030_findings_per_scope.sql`, 29 since `029_per_mission_wps.sql`, 28 since `028_session_subnets.sql`, 27 since `027_mission_sleep_events.sql`, 26 since `026_route_fix_quality.sql`, 25 since `025_owe_transition_pair.sql`, 24 since `024_recording_record.sql`). This number is deliberately
+  // 34 since `034_session_probed_ports.sql` (33 since `033_drop_unsurveyed_access_points.sql`, 32 since `032_mission_risk_cache.sql`, 31 since `031_report_digest.sql`, 30 since `030_findings_per_scope.sql`, 29 since `029_per_mission_wps.sql`, 28 since `028_session_subnets.sql`, 27 since `027_mission_sleep_events.sql`, 26 since `026_route_fix_quality.sql`, 25 since `025_owe_transition_pair.sql`, 24 since `024_recording_record.sql`). This number is deliberately
   // hard-coded: sqlx checksums each migration over its whole file text, so a *new*
   // file is safe and an edit to a shipped one is fatal at startup — bumping this is
   // the moment to confirm which of the two happened.
-  assert.equal(migrationFiles().length, 33);
+  assert.equal(migrationFiles().length, 34);
   const tables = await raw().select(
     "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
   );
@@ -1847,6 +1847,23 @@ test('a sweep records whether it came from the simulator', async () => {
   // This was the one provenance flag in migration 008 with no writer, so every
   // sweep recorded as field data.
   assert.deepEqual(rows.map(r => [r.id, r.is_simulated]), [['s-real', 0], ['s-sim', 1]]);
+});
+
+test('a sweep records the ports its mode probed', async () => {
+  // COMPARE read them from the running version's lists, so a DEEP sweep from
+  // before port 3000 was added and one from after were compared on 3000.
+  await createSession('s-deep', '10.0.0.0/24', 'DEEP');
+  await createSession('s-quick', '10.0.0.0/24', 'QUICK');
+  await createSession('s-other', '10.0.0.0/24', 'NORMAL');
+  await raw().execute("INSERT INTO scan_sessions (id, subnet, scan_mode) VALUES ('s-old', '10.0.0.0/24', 'DEEP')");
+  const rows = Object.fromEntries((await getSessions()).map(s => [s.id, s.probed_ports]));
+  const deep = JSON.parse(rows['s-deep']);
+  assert.ok(deep.tcp.includes(3000) && deep.tcp.includes(27017), deep.tcp);
+  assert.equal(deep.tcp.length, 37);
+  assert.deepEqual(deep.udp, [53, 123, 137, 161, 500, 1900, 5353]);
+  assert.deepEqual(JSON.parse(rows['s-quick']), { tcp: [21, 22, 23, 80, 139, 443, 445, 3389, 8080], udp: [] });
+  assert.equal(rows['s-other'], null, 'a mode this version does not run records nothing');
+  assert.equal(rows['s-old'], null, 'a row from before the column records nothing');
 });
 
 test('a host and its ports are stored together', async () => {

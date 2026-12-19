@@ -28,20 +28,36 @@ The monitor-mode WPS scan (`wps_detect.py`, since removed) read the same
 field straight off the beacon with `decode('utf-8')` and got it right,
 which is what settles the question of which encoding to assume.
 
+A name that is not UTF-8 (TIS-620, GBK) is kept one character per octet, on
+the PyWiFi path and the WLAN API path alike: the WLAN API path decoded it with
+`errors="replace"`, and two different Thai names came out as one string of
+U+FFFD.
+
 No radio is used: the octets are constructed here and pushed through the same
 transformation pywifi performs.
 """
 import os
 import sys
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from scanner.wifi import repair_ssid  # noqa: E402
+from scanner import wlan_api  # noqa: E402
+from scanner.wifi import pywifi_ssid  # noqa: E402
 
 
 def as_pywifi_sees_it(name: str) -> str:
     """Exactly what `"%c" % byte` does to a UTF-8 SSID, byte by byte."""
-    return "".join("%c" % b for b in name.encode("utf-8"))
+    return as_pywifi_sees_octets(name.encode("utf-8"))
+
+
+def as_pywifi_sees_octets(octets: bytes) -> str:
+    return "".join("%c" % b for b in octets)
+
+
+def repair_ssid(ssid: str) -> str:
+    """The name the PyWiFi path gives `ssid`, without `pywifi_ssid`'s flag."""
+    return pywifi_ssid(ssid)[0]
 
 
 # ── The premise ─────────────────────────────────────────────────────────────
@@ -59,7 +75,7 @@ def test_the_premise_pywifi_mangles_a_thai_name():
 # ── The repair ──────────────────────────────────────────────────────────────
 
 def test_a_thai_name_is_recovered_exactly():
-    assert repair_ssid(as_pywifi_sees_it("ฟุฟุฟ")) == "ฟุฟุฟ"
+    assert pywifi_ssid(as_pywifi_sees_it("ฟุฟุฟ")) == ("ฟุฟุฟ", True)
 
 
 def test_names_in_several_scripts_are_recovered():
@@ -78,8 +94,12 @@ def test_names_in_several_scripts_are_recovered():
 
 
 def test_an_ascii_name_is_returned_unchanged():
-    for name in ("CORP-WIFI", "Guest", "eduroam", "TP-Link_5G", "", "  spaced  "):
-        assert repair_ssid(name) == name, repr(name)
+    for name in ("CORP-WIFI", "Guest", "eduroam", "TP-Link_5G", "", "A  B"):
+        assert pywifi_ssid(name) == (name, True), repr(name)
+    # Spaces at the ends are trimmed, as the scanner always did, and a hidden
+    # network's NULs are no name.
+    assert pywifi_ssid("  spaced  ") == ("spaced", True)
+    assert pywifi_ssid("\x00\x00\x00") == ("", True)
 
 
 def test_an_ascii_name_is_not_even_re_encoded():
@@ -100,7 +120,7 @@ def test_octets_that_are_not_utf8_are_left_alone():
     the wrong codepage is worse than a visibly odd one.
     """
     thai_cp874 = "".join("%c" % b for b in "ฟุฟ".encode("cp874"))
-    assert repair_ssid(thai_cp874) == thai_cp874
+    assert pywifi_ssid(thai_cp874) == (thai_cp874, False)
 
 
 def test_a_lone_high_byte_is_left_alone():
@@ -148,6 +168,109 @@ def test_it_never_raises_on_anything_a_radio_could_produce():
         candidate = "".join("%c" % b for b in raw)
         result = repair_ssid(candidate)
         assert isinstance(result, str)
+
+
+# ── The same octets, the same name, on every path ───────────────────────────
+#
+# The first adapter is read through PyWiFi or the WLAN API, a second one
+# through the WLAN API only. The WLAN API path decoded with errors="replace",
+# so two Thai names in TIS-620 came out as one string of U+FFFD and the
+# rogue-AP scorer compared them as each other's twins. Made-up names.
+
+TIS_620 = ("ร้านข้าว", "ร้านซ่อม")
+GBK = ("花店", "网吧")
+
+
+def _both_paths(octets):
+    """(PyWiFi path, WLAN API path): the name and whether it was UTF-8."""
+    row = wlan_api.row_from_bss(bytes(6), octets, 7, 2_437_000, 0x01, b"")
+    return pywifi_ssid(as_pywifi_sees_octets(octets)), (row["ssid"], not row["_ssid_not_utf8"])
+
+
+def test_names_in_another_code_page_stay_apart_on_both_paths():
+    for names, codec in ((TIS_620, "tis-620"), (GBK, "gbk")):
+        octets = [n.encode(codec) for n in names]
+        # What the WLAN API path made of them: one name.
+        assert octets[0].decode("utf-8", "replace") == octets[1].decode("utf-8", "replace"), codec
+        got = [_both_paths(o) for o in octets]
+        for o, (pywifi, api) in zip(octets, got):
+            assert pywifi == api == (o.decode("latin-1"), False), (codec, pywifi, api)
+        assert got[0][1] != got[1][1], codec
+
+
+def test_the_same_octets_get_the_same_name_on_both_paths_and_can_be_read_back():
+    import random
+    random.seed(20261219)
+    samples = [n.encode(c) for ns, c in ((TIS_620, "tis-620"), (GBK, "gbk")) for n in ns]
+    samples += ["ฟุฟุฟ".encode(), "Café".encode(), "Café".encode("latin-1"), b"", b"\x00\x00",
+                b" Office ", b"Caf\xc3\xa9\x00\xff\xfe", b"\xa0Cafe\xb0\xa0", b"\x85x"]
+    samples += [bytes(random.randrange(256) for _ in range(random.randrange(0, 33))) for _ in range(500)]
+    for octets in samples:
+        pywifi, api = _both_paths(octets)
+        assert pywifi == api == wlan_api.ssid_name(octets), (octets, pywifi, api)
+        # Lossless: the octets before the first NUL, trimmed, are the name's.
+        name, utf8 = api
+        kept = octets.split(b"\x00", 1)[0]
+        expected = kept.decode("utf-8").strip().encode("utf-8") if utf8 else kept.strip()
+        assert name.encode("utf-8" if utf8 else "latin-1") == expected, (octets, name)
+
+
+def test_only_ascii_whitespace_is_trimmed_from_a_name_that_is_not_utf8():
+    """Octets 0x85 and 0xA0 are spaces to `str.strip()`, and letters or halves
+    of letters in the code pages such names are written in: GBK B0 A0 is one
+    character. Trimmed as text, "Cafe" and that character lost its last octet."""
+    assert wlan_api.ssid_name(b"Cafe\xb0\xa0") == ("Cafe\xb0\xa0", False)
+    assert wlan_api.ssid_name(b"Cafe\xb0\xa0") != wlan_api.ssid_name(b"Cafe\xb0")
+    assert wlan_api.ssid_name(b"\x85x ") == ("\x85x", False)
+    assert pywifi_ssid(as_pywifi_sees_octets(b" Cafe\xb0\xa0\t")) == ("Cafe\xb0\xa0", False)
+    # A UTF-8 name is trimmed of Unicode spaces, as it always was.
+    assert wlan_api.ssid_name("\u3000Office\u00a0".encode("utf-8")) == ("Office", True)
+
+
+def test_a_name_ends_at_its_first_nul_before_it_is_decoded():
+    """What follows the NUL is padding. Decoded first, an octet there that is
+    not UTF-8 made the whole name one character per octet: "CafÃ©"."""
+    octets = b"Caf\xc3\xa9\x00\xff\xfe"
+    assert wlan_api.ssid_name(octets) == ("Café", True)
+    assert pywifi_ssid(as_pywifi_sees_octets(octets)) == ("Café", True)
+
+
+class _Profile:
+    def __init__(self, bssid, ssid):
+        self.bssid, self.ssid, self.signal, self.freq = bssid, ssid, -60, 2437000
+        self.akm, self.auth = [4], 0
+
+
+def _scanned(profiles, rows, guid=None):
+    """`get_results()` of a scanner whose PyWiFi and WLAN API are scripted."""
+    from scanner import wifi
+    s = object.__new__(wifi.WiFiScanner)
+    s.tracker, s.last_error, s.running = wifi.ApTracker(), None, True
+    s._netsh_cache, s._netsh_cached_at, s.security_source = {}, 0.0, None
+    s._heard_at, s.stale_skipped = {}, 0
+    s.iface = types.SimpleNamespace(scan_results=lambda: profiles, name=lambda: "Wi-Fi",
+                                    _raw_obj={"guid": guid} if guid else None)
+    saved = wifi.wlan_api.scan_networks, wifi.netsh_wlan.scan_networks
+    wifi.wlan_api.scan_networks = lambda guid=None: rows
+    wifi.netsh_wlan.scan_networks = lambda: {}
+    try:
+        return {r["bssid"]: r for r in s.get_results()}
+    finally:
+        wifi.wlan_api.scan_networks, wifi.netsh_wlan.scan_networks = saved
+
+
+def test_the_scanner_marks_a_name_that_is_not_utf8_on_both_paths():
+    """The mark is what keeps the name apart in the rogue-AP scorer. It is
+    underscored, so the survey does not publish it."""
+    thai = TIS_620[0].encode("tis-620")
+    a, b = "00:00:5E:00:53:01", "00:00:5E:00:53:02"
+    pywifi = _scanned([_Profile(a + ":", as_pywifi_sees_octets(thai)), _Profile(b + ":", "Office")], {})
+    rows = {a: wlan_api.row_from_bss(bytes.fromhex("00005E005301"), thai, 7, 2_437_000, 0x01, b"", rssi=-60),
+            b: wlan_api.row_from_bss(bytes.fromhex("00005E005302"), b"Office", 7, 2_437_000, 0x01, b"", rssi=-60)}
+    api = _scanned([], rows, guid="{00000000-0000-0000-0000-000000000001}")
+    for out in (pywifi, api):
+        assert out[a]["ssid"] == thai.decode("latin-1") and out[a]["_ssid_not_utf8"] is True, out
+        assert out[b]["ssid"] == "Office" and "_ssid_not_utf8" not in out[b], out
 
 
 def _main():

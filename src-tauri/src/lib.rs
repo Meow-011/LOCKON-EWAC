@@ -421,6 +421,12 @@ pub fn run() {
             sql: include_str!("../migrations/033_drop_unsurveyed_access_points.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 34,
+            description: "session_probed_ports",
+            sql: include_str!("../migrations/034_session_probed_ports.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     // Before anything is spawned, so the engine and whatever it starts are

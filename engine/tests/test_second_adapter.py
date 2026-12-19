@@ -113,6 +113,57 @@ def test_a_band_never_paired_is_published_raw_after_the_wait_and_says_so():
     assert cal.uncalibrated == set()
 
 
+def test_a_band_short_of_min_pairs_goes_in_on_the_pairs_it_has_after_the_wait():
+    """Seven pairs showing the second adapter 17 dB hotter were thrown away at
+    the end of the wait: its readings went in 17 dB hot beside the first
+    adapter's, and moved onto that scale at once when the eighth pair came."""
+    clock = Clock()
+    cal = RssiCalibrator(clock=clock)
+    _calibrate(cal, adapter_cal.MIN_PAIRS - 1, 17)
+    assert cal.adjust("00:00:5E:00:53:01", "5G", -60, 1.0) is None, "held back while the wait runs"
+    clock.t = adapter_cal.CALIBRATION_WAIT_S + 1
+    assert cal.adjust("00:00:5E:00:53:02", "5G", -60, 2.0) == -77
+    assert cal.uncalibrated_bands() == {"5G"} and cal.pairs("5G") == adapter_cal.MIN_PAIRS - 1
+    assert cal.describe() == {"5G": (-17, adapter_cal.MIN_PAIRS - 1)}
+    _calibrate(cal, 1, 17, start=2000.0)          # the eighth: no change of scale
+    assert cal.adjust("00:00:5E:00:53:03", "5G", -60, 3.0) == -77
+    assert cal.uncalibrated_bands() == set()
+    # One pair is enough to go in on, and each later one refines it.
+    cal = RssiCalibrator(clock=clock)
+    clock.t = 0.0
+    _calibrate(cal, 1, 10, band="2.4G")
+    clock.t = adapter_cal.CALIBRATION_WAIT_S + 1
+    assert cal.adjust("00:00:5E:00:53:11", "2.4G", -60, 4.0) == -70
+    _calibrate(cal, 2, 4, band="2.4G", start=3000.0)
+    assert cal.adjust("00:00:5E:00:53:12", "2.4G", -60, 5.0) == -64, "the median of 10, 4 and 4"
+    assert cal.pairs("2.4G") == 3 and cal.uncalibrated_bands() == {"2.4G"}
+
+
+def test_a_band_with_no_pairs_goes_in_as_read_until_one_comes():
+    clock = Clock()
+    cal = RssiCalibrator(clock=clock)
+    assert cal.adjust("00:00:5E:00:53:21", "5G", -60, 1.0) is None
+    clock.t = adapter_cal.CALIBRATION_WAIT_S + 1
+    assert cal.adjust("00:00:5E:00:53:22", "5G", -60, 2.0) == -60
+    assert cal.pairs("5G") == 0 and cal.describe() == {}
+    _calibrate(cal, 1, 6, start=4000.0)
+    assert cal.adjust("00:00:5E:00:53:23", "5G", -60, 3.0) == -66
+    assert cal.newly_uncalibrated() == ["5G"], "said once, as it went in"
+
+
+def test_a_band_that_went_in_short_waits_again_and_then_goes_in_on_what_it_has():
+    clock = Clock()
+    cal = RssiCalibrator(clock=clock)
+    _calibrate(cal, 2, 6)
+    clock.t = adapter_cal.CALIBRATION_WAIT_S + 1
+    assert cal.adjust("00:00:5E:00:53:31", "5G", -60, 1.0) == -66
+    cal.restart_wait()
+    assert cal.adjust("00:00:5E:00:53:32", "5G", -60, 2.0) is None, "waits again"
+    assert cal.uncalibrated_bands() == set() and cal.describe() == {}
+    clock.t += adapter_cal.CALIBRATION_WAIT_S + 1
+    assert cal.adjust("00:00:5E:00:53:33", "5G", -60, 3.0) == -66
+
+
 def test_an_adapter_plugged_in_mid_survey_is_held_back_for_the_whole_wait():
     """The calibrator is made at START. The wait was counted from then, so an
     adapter plugged in ten minutes later published on its own scale at once."""
@@ -220,6 +271,25 @@ def test_the_scanner_publishes_the_adjusted_signal_and_drops_what_is_held_back()
     assert s._readings_from_wlanapi(rows) == [], "a held-back reading is not offered again"
 
 
+def test_a_second_adapter_s_reading_with_no_receive_time_is_not_published():
+    """It pairs with nothing and is never the same reading read again, so a
+    driver leaving the receive time at zero had one cached reading published
+    every cycle. The first adapter's are published as before."""
+    rows = {
+        "00:00:5E:00:53:01": {"rssi": -50, "frequency": 5180000, "heard_at": None, "ssid": "A"},
+        "00:00:5E:00:53:02": {"rssi": -60, "frequency": 5180000, "heard_at": 10.0, "ssid": "B"},
+    }
+    seen = []
+    s = _scanner_with_rows(rows, lambda bssid, band, rssi, heard_at: seen.append(bssid) or rssi)
+    if s is None:
+        return
+    assert [r["bssid"] for r in s._readings_from_wlanapi(rows)] == ["00:00:5E:00:53:02"]
+    assert s._readings_from_wlanapi(rows) == [], "nor offered again on the next cycle"
+    assert seen == ["00:00:5E:00:53:02"], "never given to the calibrator"
+    s.direct_only, s.adjust_reading = False, None
+    assert [r["bssid"] for r in s._readings_from_wlanapi(rows)] == ["00:00:5E:00:53:01"]
+
+
 def test_a_second_adapter_without_wlan_api_readings_publishes_nothing():
     s = _scanner_with_rows({}, lambda *a: a[2])
     if s is None:
@@ -228,6 +298,39 @@ def test_a_second_adapter_without_wlan_api_readings_publishes_nothing():
     s._netsh_enrichment = lambda: {}
     s.iface = type("I", (), {"scan_results": lambda self: [object()], "name": lambda self: "x"})()
     assert s.get_results() == []
+
+
+def test_a_missing_first_adapter_is_not_seen_as_back_while_it_is_read_again():
+    """`_netsh_enrichment` cleared `adapter_missing` before asking the WLAN API.
+    A second adapter's loop reads the flag from its own thread, so for as long
+    as the call took a missing first adapter looked back, and the second one
+    scanned and published while the survey said nothing was being recorded."""
+    try:
+        from scanner import wifi
+    except ImportError:          # no pywifi on this machine
+        return
+    s = object.__new__(wifi.WiFiScanner)
+    s._netsh_cache, s._netsh_cached_at, s.security_source = {}, 0.0, None
+    s.adapter_missing = True
+    seen = []
+
+    def gone(guid=None):
+        seen.append(s.adapter_missing)          # what the other thread reads meanwhile
+        raise wifi.wlan_api.AdapterMissing(guid)
+
+    def back(guid=None):
+        seen.append(s.adapter_missing)
+        return {"00:00:5E:00:53:01": {"rssi": -50}}
+
+    saved = wifi.wlan_api.scan_networks
+    try:
+        wifi.wlan_api.scan_networks = gone
+        assert s._netsh_enrichment() == {} and s.adapter_missing is True
+        wifi.wlan_api.scan_networks = back
+        assert s._netsh_enrichment() and s.adapter_missing is False
+    finally:
+        wifi.wlan_api.scan_networks = saved
+    assert seen == [True, True], seen
 
 
 # ── The survey's side: which adapter is extra, what is said, what is published ──
@@ -403,6 +506,40 @@ def test_a_band_published_uncalibrated_is_said_once_a_survey():
     said = [d for e, d in h.emitted if e == "extra_adapter" and d.get("state") == "uncalibrated"]
     assert len(said) == 1 and said[0]["band"] == "6G", said
     assert "6 GHz" in said[0]["message"] and "Built-in" in said[0]["message"], said
+
+
+def test_a_band_that_went_in_on_a_few_pairs_says_how_many_and_is_adjusted():
+    """With a few pairs the notice said the adapters had "not heard the same
+    networks at the same moments", and the readings went in unadjusted."""
+    h = _survey([BUILT_IN])
+    if h is None:
+        return
+    h.wifi.iface = types.SimpleNamespace(name=lambda: "Built-in")
+    clock = Clock()
+    cal = RssiCalibrator(clock=clock)
+    _calibrate(cal, 3, 5, band="6G", start=100.0)          # three moments, 5 dB hotter
+    published = []
+    h._publish_aps_locked = lambda results, *a: published.extend(r["rssi"] for r in results)
+    _session(h, cal, _hearing(clock), clock, waits=16)
+    said = [d for e, d in h.emitted if e == "extra_adapter" and d.get("state") == "uncalibrated"]
+    assert len(said) == 1 and said[0]["pairs"] == 3, said
+    assert "only 3 times" in said[0]["message"] and "from those 3" in said[0]["message"], said
+    assert "have not heard" not in said[0]["message"], said
+    assert published and set(published) == {-65}, published
+
+
+def test_the_notice_is_worded_by_the_number_of_pairs():
+    h = _survey([BUILT_IN])
+    if h is None:
+        return
+    for pairs in (0, 1, 7):
+        h._say_uncalibrated("USB adapter", "Built-in", "5G", pairs)
+    none, one, seven = [d for _, d in h.emitted]
+    assert none["pairs"] == 0 and "have not heard the same 5 GHz networks" in none["message"], none
+    assert "own signal scale until they do" in none["message"], none
+    assert "only 1 time," in one["message"] and "from that one" in one["message"], one
+    assert "only 7 times" in seven["message"] and "Built-in's signal scale" in seven["message"], seven
+    assert all(d["state"] == "uncalibrated" and d["band"] == "5G" for d in (none, one, seven))
 
 
 def test_an_adapter_plugged_in_again_waits_again():

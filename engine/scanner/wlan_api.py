@@ -68,6 +68,41 @@ def filetime_to_unix(ft: int):
     if not ft or ft <= _FILETIME_UNIX_EPOCH:
         return None
     return (ft - _FILETIME_UNIX_EPOCH) / 1e7
+
+
+def ssid_name(octets):
+    """`(name, utf8)`: the name a network's SSID octets are listed under.
+
+    An SSID is up to 32 octets with no declared encoding. Nearly every name is
+    UTF-8. One that is not -- a router set up in TIS-620, GBK or another older
+    code page -- was decoded with `errors="replace"`, which turns every octet
+    run UTF-8 cannot read into U+FFFD. Two Thai names of eight TIS-620 octets
+    each came out as the same string, mostly replacement characters: two
+    networks under one name, which the rogue-AP scorer then compared as each
+    other's twins.
+
+    Octets that are valid UTF-8 are decoded as UTF-8. Any others are decoded one
+    character per octet (Latin-1), as PyWiFi already hands them over, so
+    different octets are always different names, and every path that reads a
+    network (`row_from_bss`, `wifi.pywifi_ssid`, `current_connections`) names
+    it alike. `utf8` is False for those: their characters stand for octets,
+    not for what a device displays, and the rogue-AP scorer compares such a
+    name only with the same octets. (A Latin-1 "Café", octet E9, is the same
+    string as a UTF-8 one, octets C3 A9; the flag tells them apart.)
+
+    A hidden network's name is sent as NULs, so the name ends at the first NUL.
+    Whitespace at either end is trimmed, as it always was; for a name that is
+    not UTF-8, ASCII whitespace only, because octets 0x85 and 0xA0, which
+    Unicode counts as spaces, are letters or halves of letters in those code
+    pages.
+    """
+    raw = bytes(octets or b"").split(b"\x00", 1)[0]
+    try:
+        return raw.decode("utf-8").strip(), True
+    except UnicodeDecodeError:
+        return raw.strip().decode("latin-1"), False
+
+
 _WPA_OUI = b"\x00\x50\xf2"
 _RSN_OUI = b"\x00\x0f\xac"
 
@@ -340,8 +375,7 @@ def owe_transition_from_ies(blob: bytes):
             return None
         if mac == b"\x00" * 6 or mac[0] & 0x01:
             return None
-        ssid = rest[7:7 + length].split(b"\x00", 1)[0].decode("utf-8", errors="replace")
-        return normalize_bssid(mac.hex()), ssid
+        return normalize_bssid(mac.hex()), ssid_name(rest[7:7 + length])[0]
     return None
 
 
@@ -446,21 +480,24 @@ def row_from_bss(bssid_bytes: bytes, ssid_bytes: bytes, phy: int, freq_khz: int,
     reading heard several seconds ago was stamped with where the car is now.
 
     `tsf` is the beacon's Timestamp field. It and the element fingerprint are
-    for the rogue-AP scorer only (`_tsf_uptime_s`, `_ie_fingerprint`): the
-    survey keeps underscored fields out of what it publishes and stores.
+    for the rogue-AP scorer only (`_tsf_uptime_s`, `_ie_fingerprint`), as is
+    `_ssid_not_utf8` (see `ssid_name`): the survey keeps underscored fields out
+    of what it publishes and stores.
     """
     auth, cipher = security_from_ies(ies, capability)
     family = security_family(auth, cipher) if auth else None
     stations, util = bss_load(ies)
     wps = wps_from_ies(ies) or {}
     owe_pair = owe_transition_from_ies(ies)
+    ssid, utf8 = ssid_name(ssid_bytes)
     return {
         **wps,
         "owe_transition_bssid": owe_pair[0] if owe_pair else None,
         "owe_transition_ssid": (owe_pair[1] or None) if owe_pair else None,
         "_tsf_uptime_s": tsf_uptime_s(tsf),
         "_ie_fingerprint": ie_fingerprint(ies),
-        "ssid": ssid_bytes.decode("utf-8", errors="replace"),
+        "_ssid_not_utf8": not utf8,
+        "ssid": ssid,
         "auth_type": auth,
         "cipher": cipher,
         "encryption": family,
@@ -692,7 +729,7 @@ def current_connections():
                             attrs = WLAN_CONNECTION_ATTRIBUTES.from_address(data.value)
                             assoc = attrs.wlanAssociationAttributes
                             n = min(assoc.dot11Ssid.uSSIDLength, 32)
-                            row["ssid"] = bytes(assoc.dot11Ssid.ucSSID[:n]).decode("utf-8", errors="replace")
+                            row["ssid"] = ssid_name(bytes(assoc.dot11Ssid.ucSSID[:n]))[0]
                             row["bssid"] = normalize_bssid(bytes(assoc.dot11Bssid).hex()) or None
                         finally:
                             dll.WlanFreeMemory(data)
@@ -816,6 +853,18 @@ class ScanNotifier:
             self.notice(d.NotificationSource, d.NotificationCode, guid_text(d.InterfaceGuid))
         except Exception:  # noqa: BLE001
             logger.debug("scan notification not understood", exc_info=True)
+
+    def select(self, guid):
+        """Count only `guid`'s scans from now on, as though opened for it.
+
+        A survey started with no adapter opens its notifier with no GUID, which
+        hears every adapter. Once its first adapter is found and a second one
+        scans beside it, the first loop's wait ended on the second adapter's
+        scans and counted that adapter's failed scans as its own.
+        """
+        self._selected = _guid_key(guid)
+        self.heard = self.failed = 0
+        self._event.clear()
 
     def notice(self, source, code, guid):
         """One notification. Only a scan ending on the selected adapter counts."""

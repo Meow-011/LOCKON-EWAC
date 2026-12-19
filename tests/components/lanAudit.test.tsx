@@ -1278,6 +1278,96 @@ describe('triage', () => {
     expect(d.caveats.join(' ')).toMatch(/only the 9 ports both probe/);
     expect(d.caveats.join(' ')).toMatch(/did not complete/);
   });
+
+  test('a DEEP sweep from before port 3000 was added does not show 3000 as opened against a later one', async () => {
+    // v2.0.17 added 3000 to DEEP. Compared on today's lists, the earlier sweep
+    // was taken to have probed it, and Grafana read as newly opened.
+    const { probedPortsRecord } = await import('../../src/lib/sweepCompare');
+    const S = [
+      { id: 'NEW', subnet: '10.0.0.0/24 [Office]', scan_mode: 'DEEP', probed_ports: probedPortsRecord('DEEP'),
+        started_at: '2026-12-18 10:00:00', completed_at: '2026-12-18 10:05:00', host_count: 1 },
+      { id: 'OLD', subnet: '10.0.0.0/24 [Office]', scan_mode: 'DEEP', probed_ports: null,
+        started_at: '2026-12-10 10:00:00', completed_at: '2026-12-10 10:05:00', host_count: 1 },
+    ];
+    const PORTS: Record<string, any[]> = {
+      OLD: [{ host_id: 1, port: 22, service: 'SSH', banner: null }],
+      NEW: [{ host_id: 2, port: 22, service: 'SSH', banner: null }, { host_id: 2, port: 3000, service: 'Grafana/Node', banner: null },
+            { host_id: 2, port: 5432, service: 'PostgreSQL', banner: null }],
+    };
+    whenSql({ match: 'FROM intrusion_hosts WHERE session_id', rows: args =>
+      [{ id: args[0] === 'OLD' ? 1 : 2, ip: '10.0.0.5' }] });
+    whenSql({ match: 'FROM intrusion_ports p', rows: args => PORTS[String(args[0])] ?? [] });
+    renderPage(S);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    await screen.findByText('2 sessions recorded');
+    await userEvent.click(screen.getAllByRole('button', { name: 'Compare session 10.0.0.0/24 [Office]', pressed: false })[0]);
+    await userEvent.click(screen.getByRole('button', { name: 'Compare session 10.0.0.0/24 [Office]', pressed: false }));
+    const panel = await screen.findByTestId('sweep-comparison');
+    await within(panel).findByText(/PORTS OPENED \(1\)/);
+    expect(within(panel).getByText('10.0.0.5 :5432 PostgreSQL')).toBeTruthy();
+    expect(within(panel).queryByText(/:3000/)).toBeNull();
+    expect(panel.textContent).toMatch(
+      /The earlier sweep was recorded before each sweep listed the ports it probed, and not every version probes port 3000 in a DEEP sweep, so it is not compared\./);
+  });
+
+  test('which ports two sweeps of one mode are compared on', async () => {
+    const { compareSweeps, probedPortsRecord } = await import('../../src/lib/sweepCompare');
+    const { tcpPorts, udpPorts } = await import('../../src/components/intrusion/sweepModes');
+    const grafana = [{ ip: '10.0.0.5', ports: [{ port: 3000, service: 'Grafana/Node' }] }];
+    const quiet = [{ ip: '10.0.0.5', ports: [] }];
+    const sweep = (mode: string, probed: string | null | undefined, hosts: any[]) =>
+      ({ subnet: '10.0.0.0/24', scan_mode: mode, probed_ports: probed, completed_at: 'x', hosts });
+    const said = (d: { caveats: string[] }) => d.caveats.join(' ');
+
+    // Both recorded with the same list: every port, and nothing to say.
+    let d = compareSweeps(sweep('DEEP', probedPortsRecord('DEEP'), quiet), sweep('DEEP', probedPortsRecord('DEEP'), grafana));
+    expect(d.opened.map(p => p.port)).toEqual([3000]);
+    expect(d.comparedPorts).toBeNull();
+    expect(d.caveats).toEqual([]);
+
+    // Neither recorded: 3000 is left out, both ways, and said.
+    d = compareSweeps(sweep('DEEP', null, quiet), sweep('DEEP', undefined, grafana));
+    expect(d.opened).toEqual([]);
+    expect(said(d)).toMatch(/^The sweeps were recorded before each sweep listed the ports it probed.*port 3000 in a DEEP sweep, so it is not compared\.$/);
+    expect(d.comparedPorts).toHaveLength(42);
+    d = compareSweeps(sweep('DEEP', probedPortsRecord('DEEP'), grafana), sweep('DEEP', null, quiet));
+    expect(d.closed).toEqual([]);
+    expect(said(d)).toMatch(/^The later sweep was recorded before/);
+
+    // Recorded, but with different lists: only the ports both probed.
+    const without3000 = JSON.stringify({ tcp: tcpPorts('DEEP').map(([p]) => p).filter(p => p !== 3000), udp: udpPorts('DEEP').map(([p]) => p) });
+    d = compareSweeps(sweep('DEEP', without3000, quiet), sweep('DEEP', probedPortsRecord('DEEP'), grafana));
+    expect(d.opened).toEqual([]);
+    expect(said(d)).toBe('The sweeps probed different ports: port 3000, probed by only one of them, is not compared.');
+
+    // QUICK has probed the same nine ports in every version: nothing is left out.
+    d = compareSweeps(sweep('QUICK', null, quiet), sweep('QUICK', probedPortsRecord('QUICK'), [{ ip: '10.0.0.5', ports: [{ port: 22, service: 'SSH' }] }]));
+    expect(d.opened.map(p => p.port)).toEqual([22]);
+    expect(d.caveats).toEqual([]);
+    expect(d.comparedPorts).toBeNull();
+
+    // An unreadable record is taken as no record.
+    d = compareSweeps(sweep('DEEP', '{"tcp": 5}', quiet), sweep('DEEP', probedPortsRecord('DEEP'), grafana));
+    expect(d.opened).toEqual([]);
+  });
+
+  test('what a sweep with no record is taken to have probed is what today\'s modes probe, but for port 3000', async () => {
+    // A row with no record comes from v2.0.17 or earlier; if this fails because
+    // a mode's ports changed, the change belongs in the expected difference
+    // here, never in the frozen list in sweepCompare.ts.
+    const { compareSweeps, probedPortsRecord } = await import('../../src/lib/sweepCompare');
+    const all = (mode: string) => { const r = JSON.parse(probedPortsRecord(mode)!); return [...new Set([...r.tcp, ...r.udp])]; };
+    for (const [mode, beyond] of [['QUICK', []], ['STEALTH', []], ['DEEP', [3000]]] as const) {
+      const d = compareSweeps(
+        { subnet: '10.0.0.0/24', scan_mode: mode, probed_ports: null, completed_at: 'x', hosts: [] },
+        { subnet: '10.0.0.0/24', scan_mode: mode, probed_ports: probedPortsRecord(mode), completed_at: 'x', hosts: [] },
+      );
+      const compared = d.comparedPorts ?? all(mode);
+      expect(all(mode).filter(p => !compared.includes(p))).toEqual(beyond);
+      expect(compared.filter(p => !all(mode).includes(p))).toEqual([]);
+    }
+    expect(probedPortsRecord('NORMAL')).toBeNull();
+  });
 });
 
 describe('layout', () => {

@@ -4039,6 +4039,67 @@ its HTTPS side; deciding by the majority of paths is a design change. A 401 with
 Basic authentication over plain HTTP raises nothing: that needs a new rule and
 a new rule set version.
 
+### Review of v2.0.17: network names, a second adapter's few pairs, and COMPARE
+
+A review of the survey path, evil-twin grouping and the LAN sweep comparison in
+v2.0.17 found these. Each fix has a test that fails without it.
+
+- **A name not written in UTF-8 lost its octets.** The WLAN API path decoded
+  SSIDs with `errors="replace"`, so every octet run UTF-8 cannot read became
+  U+FFFD. Two made-up Thai names in TIS-620, "ร้านข้าว" and "ร้านซ่อม", came
+  out as one name, and so did two Chinese ones in GBK; an open network beside
+  an unrelated secured one was flagged as its evil twin. PyWiFi's path kept
+  such a name one character per octet, so one network had two names, by path.
+  `wlan_api.ssid_name` now names octets for every path: as UTF-8 where they
+  are UTF-8, one character per octet where they are not, marked
+  `_ssid_not_utf8`. Such a name is trimmed of ASCII whitespace only (0x85 and
+  0xA0 are letters or trail bytes in those code pages), and the rogue-AP
+  scorer compares it only with the same octets: folding it would fold octets
+  (TIS-620 ญ is the soft hyphen in Latin-1, and ณ a superscript three).
+- **Only format characters were invisible.** The scorer dropped category Cf
+  alone, so "CORP-GUEST" with a variation selector, the combining grapheme
+  joiner or a Hangul filler added was a name of its own and compared with
+  nothing, where with a zero-width space it was marked. Unicode's 4,174
+  default-ignorable code points are dropped now, listed rather than taken by
+  category (Thai vowel and tone marks are Mn, as the variation selectors are),
+  and the Braille blank reads as a space. Evil twin methodology version 9.
+- **A band with a few pairs went in on its own scale.** After the 30 s wait, a
+  band short of 8 pairs was published unadjusted: seven pairs showing the
+  second adapter 17 dB hotter were thrown away, and the band went in 17 dB hot
+  until the eighth came. It now goes in on the median of the pairs it has,
+  refined by each later one, and unadjusted only with none. The toast gives the
+  number ("only 3 times") where it said the adapters had heard nothing in
+  common.
+- **COMPARE called port 3000 opened across the upgrade.** The ports were
+  narrowed only when two sweeps used different modes, and taken from the
+  running version's lists, so a DEEP sweep from v2.0.16 against one from
+  v2.0.17 listed Grafana on 3000 under PORTS OPENED with nothing said. A sweep
+  now records the ports it probed (migration 034, `scan_sessions.probed_ports`)
+  and only the ports both probed are compared, in one mode too. A sweep
+  recorded before that is taken to have probed what every version did in its
+  mode (DEEP has not changed since v1.0.0 but for 3000), and the result names
+  the ports left out.
+- **A missing first adapter looked back while it was read again.**
+  `_netsh_enrichment` cleared `adapter_missing` before asking the WLAN API, and
+  a second adapter's loop reads the flag from its own thread, so for as long as
+  the call took it scanned and published while the survey said nothing was
+  being recorded. The flag is now set once the call has answered.
+- **A second adapter's reading with no receive time was published every
+  cycle.** It pairs with nothing and is never the same reading read again, so
+  after the wait one cached reading went in each cycle on the adapter's own
+  scale. Its PyWiFi readings were already refused for that reason; its WLAN API
+  ones now are too.
+- **A survey started with no adapter heard every adapter's scans.** Its scan
+  notifier was opened with no GUID and kept so once an adapter was found, so
+  with a second adapter beside it the first loop's wait ended on the other's
+  scans and counted the other's failed scans as its own. It now listens to the
+  adapter found.
+
+Left as they are: an adapter plugged back in under a new GUID still counts as
+another adapter, the review's minor items, and the leaks in pywifi itself.
+netsh hands over names Windows has already decoded, and they never name an AP
+in grouping, so the netsh fallback is unchanged.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

@@ -72,6 +72,16 @@ on Espressif went from CLEAR to SUSPECTED by its vendor. Now only a name
 written in look-alike letters is compared across the names it reads as; any
 other name is compared only with the APs that display as it does, as in
 version 6.
+
+Version 9, from a review of the names grouped. An SSID whose octets were not
+UTF-8 reached the scorer with every unreadable octet replaced by U+FFFD, so two
+Thai networks named in TIS-620 had the same name and were compared as each
+other's twins. The scanner now keeps such a name one character per octet and
+marks it (`_ssid_not_utf8`), and it is compared only with the same octets.
+And only category Cf was ignored as invisible: a variation selector, the
+combining grapheme joiner or a Hangul filler added to "CORP-GUEST" made a name
+compared with nothing. Every default-ignorable code point is now ignored
+(`_IGNORABLE`), and the Braille blank is read as a space.
 """
 import re
 import unicodedata
@@ -146,18 +156,48 @@ def _norm_enc(value):
     return (value or "").upper().replace("-", "").replace("_", "").strip()
 
 
+#: Unicode's Default_Ignorable_Code_Point property (DerivedCoreProperties.txt,
+#: Unicode 16.0, 4174 code points): characters a display shows nothing for
+#: unless it cannot render them. Category Cf alone missed those in other
+#: categories -- the variation selectors (U+FE00-U+FE0F, U+E0100-U+E01EF) and
+#: the combining grapheme joiner (U+034F), which are Mn, and the Hangul fillers
+#: (U+115F, U+1160, U+3164, U+FFA0), which are Lo -- so "CORP-GUEST" with one of
+#: them added was a name of its own, compared with nothing. Listed rather than
+#: taken by category: Thai vowel and tone marks are Mn as well, and a name
+#: keeps them.
+_IGNORABLE = re.compile(
+    "[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e"
+    "\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8"
+    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]")
+
+#: Characters drawn as an empty space that NFKC does not fold into one: the
+#: Braille blank (U+2800), a printable character that shows as nothing. Read
+#: as a space, so "CORP\u2800GUEST" displays as "CORP GUEST", and a name of
+#: nothing else is blank.
+_BLANK = {"\u2800": " "}
+
+
+def _invisible(c):
+    """Whether a character shows as nothing: category Cf, or `_IGNORABLE`."""
+    return unicodedata.category(c) == "Cf" or _IGNORABLE.match(c) is not None
+
+
 def _ssid_key(ssid):
     """The name an SSID displays as, for grouping access points.
 
-    Invisible format characters (Unicode category Cf: zero-width spaces and
-    joiners, the byte-order mark, and the bidirectional controls that reorder
-    what follows them) are removed, and NFKC folds compatibility forms such as
-    full-width letters into the ordinary ones. Case is kept: "corp" and "CORP"
-    look different and are different networks. Two names share a key only when
-    they differ by nothing but those characters and forms, so ordinary names,
-    Thai and emoji included, group exactly as they did. (The zero-width joiner
-    inside an emoji sequence is removed too, so two names that differ only by
-    one are compared as lookalikes.)
+    Invisible characters are removed: format characters (Unicode category Cf:
+    zero-width spaces and joiners, the byte-order mark, and the bidirectional
+    controls that reorder what follows them) and the rest of Unicode's
+    default-ignorable code points (`_IGNORABLE`: variation selectors, the
+    combining grapheme joiner, Hangul fillers). The Braille blank is read as a
+    space (`_BLANK`), and NFKC folds compatibility forms such as full-width
+    letters into the ordinary ones. Case is kept: "corp" and "CORP" look
+    different and are different networks. Two names share a key only when they
+    differ by nothing but those characters and forms, so ordinary names, Thai
+    (whose vowel and tone marks are kept) and emoji included, group exactly as
+    they did. (The zero-width joiner inside an emoji sequence is removed too,
+    and so is the variation selector that asks for an emoji's colour form, so
+    two names that differ only by one are compared as lookalikes.)
 
     Removing a right-to-left override (U+202E) is not enough: it makes the
     letters after it display in reverse, so "\\u202eTSEUG-PROC" shows as
@@ -175,7 +215,7 @@ def _ssid_key(ssid):
             run.append(c)
     shown.extend(reversed(run) if reversing else run)
     folded = unicodedata.normalize("NFKC", "".join(shown))
-    return "".join(c for c in folded if unicodedata.category(c) != "Cf").strip()
+    return "".join(_BLANK.get(c, c) for c in folded if not _invisible(c)).strip()
 
 
 #: Cyrillic and Greek letters that look like a Latin letter, and the Latin
@@ -324,9 +364,31 @@ def _lookalike_letters(shown):
 
 
 def _hidden_characters(ssid):
-    """'U+200B, U+202E': the invisible characters in a name, for the report."""
-    found = sorted({c for c in ssid if unicodedata.category(c) == "Cf"})
+    """'U+200B, U+202E': the invisible characters in a name, and the blanks
+    read as spaces (`_BLANK`), for the report."""
+    found = sorted({c for c in ssid if _invisible(c) or c in _BLANK})
     return ", ".join(f"U+{ord(c):04X}" for c in found)
+
+
+def _raw_name(ap):
+    """The SSID an AP broadcasts, as compared: trimmed, unless its octets were
+    not UTF-8 (`_ssid_not_utf8`), which the scanner trimmed already by ASCII
+    rules (`wlan_api.ssid_name`)."""
+    ssid = ap.get("ssid") or ""
+    return ssid if ap.get("_ssid_not_utf8") else ssid.strip()
+
+
+def _shown_name(ap):
+    """The name an AP's SSID displays as (`_ssid_key`).
+
+    A name whose octets were not UTF-8 is taken as it is. Its characters stand
+    for octets in a code page the scan does not know (TIS-620, GBK, ...), not
+    for what a device displays, so nothing in it is folded or dropped: NFKC
+    would turn the TIS-620 letters at 0xB2 and 0xB3 into "2" and "3", and
+    0xAD, a Thai letter, is the soft hyphen U+00AD.
+    """
+    raw = _raw_name(ap)
+    return raw if ap.get("_ssid_not_utf8") else _ssid_key(raw)
 
 
 def _baseline_names(group):
@@ -340,7 +402,7 @@ def _baseline_names(group):
     """
     counts = {}
     for ap in group:
-        raw = (ap.get("ssid") or "").strip()
+        raw = _raw_name(ap)
         counts[raw] = counts.get(raw, 0) + 1
     top = max(counts.values())
     leaders = [s for s, c in counts.items() if c == top]
@@ -523,7 +585,9 @@ def analyze(access_points, now=None):
 
     `access_points` is a list of dicts as the scanner emits them (bssid, ssid,
     encryption, vendor, channel, rssi), and where the WLAN API read them,
-    auth_type, `_tsf_uptime_s` and `_ie_fingerprint`. Returns a dict keyed by BSSID:
+    auth_type, `_tsf_uptime_s` and `_ie_fingerprint`; `_ssid_not_utf8` is true
+    on an AP whose SSID octets were not UTF-8 (`wlan_api.ssid_name`). Returns a
+    dict keyed by BSSID:
 
         {
           "verdict": "CLEAR" | "SUSPECTED" | "LIKELY" | "CONFIRMED",
@@ -546,16 +610,19 @@ def analyze(access_points, now=None):
     # invisible character, or spells "HOME" with a Cyrillic O, is still
     # compared with the network it copies. Hidden/blank SSIDs are excluded, and
     # so is a name of nothing but invisible characters: two hidden networks
-    # sharing "no name" tells us nothing.
+    # sharing "no name" tells us nothing. A name whose octets were not UTF-8
+    # is grouped by those octets alone (`_shown_name`), apart from every UTF-8
+    # name: how it displays is not known.
     by_ssid = {}
     for ap in access_points:
-        ssid = (ap.get("ssid") or "").strip()
+        ssid = _raw_name(ap)
         if not ssid or "<Hidden>" in ssid:
             continue
-        shown = _ssid_key(ssid)
+        shown = _shown_name(ap)
         if not shown:
             continue
-        by_ssid.setdefault(_skeleton(shown), []).append(ap)
+        key = ("octets", shown) if ap.get("_ssid_not_utf8") else _skeleton(shown)
+        by_ssid.setdefault(key, []).append(ap)
 
     for ap in access_points:
         bssid = ap.get("bssid", "")
@@ -580,10 +647,10 @@ def analyze(access_points, now=None):
         # (`_imitated_names`).
         by_shown = {}
         for ap in group:
-            by_shown.setdefault(_ssid_key((ap.get("ssid") or "").strip()), []).append(ap)
+            by_shown.setdefault(_shown_name(ap), []).append(ap)
         baseline_names = {}
         for shown, members in by_shown.items():
-            raw = {(p.get("ssid") or "").strip() for p in members}
+            raw = {_raw_name(p) for p in members}
             baseline_names[shown] = _baseline_names(members) if len(raw) > 1 else raw
 
         # Who an AP is compared with. A name written in look-alike letters is
@@ -603,8 +670,8 @@ def analyze(access_points, now=None):
                 continue
             entry = results[bssid]
             # Each AP's details quote the name it broadcasts itself.
-            ssid = (ap.get("ssid") or "").strip()
-            shown = _ssid_key(ssid)
+            ssid = _raw_name(ap)
+            shown = _shown_name(ap)
             imitated = _imitated_names(shown, by_shown)
             view = whole if imitated else own[shown]
             if len(view.members) < 2:
@@ -678,8 +745,8 @@ def analyze(access_points, now=None):
                     f"({_lookalike_letters(shown)}).")
             if ssid not in baseline_names[shown]:
                 same = by_shown[shown]
-                differing = sum(1 for p in same if (p.get("ssid") or "").strip() != ssid)
-                hidden = _hidden_characters("".join({(p.get("ssid") or "").strip() for p in same}))
+                differing = sum(1 for p in same if _raw_name(p) != ssid)
+                hidden = _hidden_characters("".join({_raw_name(p) for p in same}))
                 how = (f"invisible characters ({hidden})" if hidden
                        else "other Unicode forms of the same characters")
                 details.append(
@@ -809,7 +876,7 @@ def describe_methodology() -> dict:
     """
     return {
         "name": "Rogue AP / Evil Twin indicator scoring",
-        "version": 8,
+        "version": 9,
         "weights": WEIGHTS,
         "capped_at_suspected_without": sorted(ENCRYPTION_INDICATORS),
         "peer_window_s": PEER_WINDOW_S,
@@ -842,8 +909,14 @@ def describe_methodology() -> dict:
             "Vendors are compared by company; a locally administered BSSID names no vendor and is "
             "not counted as a different one.",
             "Hidden and blank SSIDs are excluded from twin grouping.",
-            "SSIDs are grouped by what they display as: invisible format characters (zero-width, "
-            "direction controls) are ignored and compatibility forms folded (NFKC); case is kept.",
+            "SSIDs are grouped by what they display as: invisible characters (zero-width, "
+            "direction controls, variation selectors, Hangul fillers and Unicode's other "
+            "default-ignorable code points) are ignored, the Braille blank (U+2800) is read as a "
+            "space, and compatibility forms are folded (NFKC); case is kept.",
+            "An SSID whose octets are not UTF-8 (an older code page such as TIS-620 or GBK) is "
+            "compared only with APs broadcasting the same octets: how it displays depends on the "
+            "device, so it is neither folded nor read for look-alike letters, and a UTF-8 name "
+            "that may display the same is not compared with it.",
             f"Cyrillic and Greek letters that look like Latin ones ({len(_LOOKALIKE_LATIN)} of them, "
             "from the Unicode confusables table, UTS #39) are read as those Latin letters, and a name "
             "written with them beside another of the same reading in a script it does not use is "
