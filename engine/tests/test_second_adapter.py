@@ -120,34 +120,34 @@ def test_a_band_short_of_min_pairs_goes_in_on_the_pairs_it_has_after_the_wait():
     clock = Clock()
     cal = RssiCalibrator(clock=clock)
     _calibrate(cal, adapter_cal.MIN_PAIRS - 1, 17)
-    assert cal.adjust("AF:00:00:00:00:01", "5G", -60, 1.0) is None, "held back while the wait runs"
+    assert cal.adjust("00:00:5E:00:53:01", "5G", -60, 1.0) is None, "held back while the wait runs"
     clock.t = adapter_cal.CALIBRATION_WAIT_S + 1
-    assert cal.adjust("AF:00:00:00:00:02", "5G", -60, 2.0) == -77
+    assert cal.adjust("00:00:5E:00:53:02", "5G", -60, 2.0) == -77
     assert cal.uncalibrated_bands() == {"5G"} and cal.pairs("5G") == adapter_cal.MIN_PAIRS - 1
     assert cal.describe() == {"5G": (-17, adapter_cal.MIN_PAIRS - 1)}
     _calibrate(cal, 1, 17, start=2000.0)          # the eighth: no change of scale
-    assert cal.adjust("AF:00:00:00:00:03", "5G", -60, 3.0) == -77
+    assert cal.adjust("00:00:5E:00:53:03", "5G", -60, 3.0) == -77
     assert cal.uncalibrated_bands() == set()
     # One pair is enough to go in on, and each later one refines it.
     cal = RssiCalibrator(clock=clock)
     clock.t = 0.0
     _calibrate(cal, 1, 10, band="2.4G")
     clock.t = adapter_cal.CALIBRATION_WAIT_S + 1
-    assert cal.adjust("AF:00:00:00:01:01", "2.4G", -60, 4.0) == -70
+    assert cal.adjust("00:00:5E:00:53:11", "2.4G", -60, 4.0) == -70
     _calibrate(cal, 2, 4, band="2.4G", start=3000.0)
-    assert cal.adjust("AF:00:00:00:01:02", "2.4G", -60, 5.0) == -64, "the median of 10, 4 and 4"
+    assert cal.adjust("00:00:5E:00:53:12", "2.4G", -60, 5.0) == -64, "the median of 10, 4 and 4"
     assert cal.pairs("2.4G") == 3 and cal.uncalibrated_bands() == {"2.4G"}
 
 
 def test_a_band_with_no_pairs_goes_in_as_read_until_one_comes():
     clock = Clock()
     cal = RssiCalibrator(clock=clock)
-    assert cal.adjust("AF:00:00:00:02:01", "5G", -60, 1.0) is None
+    assert cal.adjust("00:00:5E:00:53:21", "5G", -60, 1.0) is None
     clock.t = adapter_cal.CALIBRATION_WAIT_S + 1
-    assert cal.adjust("AF:00:00:00:02:02", "5G", -60, 2.0) == -60
+    assert cal.adjust("00:00:5E:00:53:22", "5G", -60, 2.0) == -60
     assert cal.pairs("5G") == 0 and cal.describe() == {}
     _calibrate(cal, 1, 6, start=4000.0)
-    assert cal.adjust("AF:00:00:00:02:03", "5G", -60, 3.0) == -66
+    assert cal.adjust("00:00:5E:00:53:23", "5G", -60, 3.0) == -66
     assert cal.newly_uncalibrated() == ["5G"], "said once, as it went in"
 
 
@@ -156,12 +156,12 @@ def test_a_band_that_went_in_short_waits_again_and_then_goes_in_on_what_it_has()
     cal = RssiCalibrator(clock=clock)
     _calibrate(cal, 2, 6)
     clock.t = adapter_cal.CALIBRATION_WAIT_S + 1
-    assert cal.adjust("AF:00:00:00:03:01", "5G", -60, 1.0) == -66
+    assert cal.adjust("00:00:5E:00:53:31", "5G", -60, 1.0) == -66
     cal.restart_wait()
-    assert cal.adjust("AF:00:00:00:03:02", "5G", -60, 2.0) is None, "waits again"
+    assert cal.adjust("00:00:5E:00:53:32", "5G", -60, 2.0) is None, "waits again"
     assert cal.uncalibrated_bands() == set() and cal.describe() == {}
     clock.t += adapter_cal.CALIBRATION_WAIT_S + 1
-    assert cal.adjust("AF:00:00:00:03:03", "5G", -60, 3.0) == -66
+    assert cal.adjust("00:00:5E:00:53:33", "5G", -60, 3.0) == -66
 
 
 def test_an_adapter_plugged_in_mid_survey_is_held_back_for_the_whole_wait():
@@ -276,18 +276,18 @@ def test_a_second_adapter_s_reading_with_no_receive_time_is_not_published():
     driver leaving the receive time at zero had one cached reading published
     every cycle. The first adapter's are published as before."""
     rows = {
-        "AA:BB:CC:00:00:01": {"rssi": -50, "frequency": 5180000, "heard_at": None, "ssid": "A"},
-        "AA:BB:CC:00:00:02": {"rssi": -60, "frequency": 5180000, "heard_at": 10.0, "ssid": "B"},
+        "00:00:5E:00:53:01": {"rssi": -50, "frequency": 5180000, "heard_at": None, "ssid": "A"},
+        "00:00:5E:00:53:02": {"rssi": -60, "frequency": 5180000, "heard_at": 10.0, "ssid": "B"},
     }
     seen = []
     s = _scanner_with_rows(rows, lambda bssid, band, rssi, heard_at: seen.append(bssid) or rssi)
     if s is None:
         return
-    assert [r["bssid"] for r in s._readings_from_wlanapi(rows)] == ["AA:BB:CC:00:00:02"]
+    assert [r["bssid"] for r in s._readings_from_wlanapi(rows)] == ["00:00:5E:00:53:02"]
     assert s._readings_from_wlanapi(rows) == [], "nor offered again on the next cycle"
-    assert seen == ["AA:BB:CC:00:00:02"], "never given to the calibrator"
+    assert seen == ["00:00:5E:00:53:02"], "never given to the calibrator"
     s.direct_only, s.adjust_reading = False, None
-    assert [r["bssid"] for r in s._readings_from_wlanapi(rows)] == ["AA:BB:CC:00:00:01"]
+    assert [r["bssid"] for r in s._readings_from_wlanapi(rows)] == ["00:00:5E:00:53:01"]
 
 
 def test_a_second_adapter_without_wlan_api_readings_publishes_nothing():
@@ -320,7 +320,7 @@ def test_a_missing_first_adapter_is_not_seen_as_back_while_it_is_read_again():
 
     def back(guid=None):
         seen.append(s.adapter_missing)
-        return {"AA:BB:CC:00:00:01": {"rssi": -50}}
+        return {"00:00:5E:00:53:01": {"rssi": -50}}
 
     saved = wifi.wlan_api.scan_networks
     try:

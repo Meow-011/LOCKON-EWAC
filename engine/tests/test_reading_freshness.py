@@ -497,7 +497,7 @@ def test_a_survey_started_with_no_adapter_hears_only_the_one_it_finds():
     kept doing so once one was found: with a second adapter beside it, the
     first loop's wait ended on that adapter's scans and counted its failed
     scans as its own."""
-    found = "{da6f1dbb-0ee2-484d-b30e-730b54ea35e6}"
+    found = "{0000aaaa-0000-0000-0000-00000000a1a1}"
     other = "{0000aaaa-0000-0000-0000-00000000b0b0}"
     acm = wlan_api._WLAN_NOTIFICATION_SOURCE_ACM
     n = wlan_api.ScanNotifier()

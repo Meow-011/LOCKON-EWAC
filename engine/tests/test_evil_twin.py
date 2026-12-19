@@ -769,28 +769,28 @@ def test_a_copy_with_a_variation_selector_or_a_hangul_filler_is_compared_and_mar
                        ("\u115fCORP-GUEST", "U+115F"), ("CORP-\u1160GUEST", "U+1160"),
                        ("CORP-GUEST\uffa0", "U+FFA0"), ("CORP-\u17b4GUEST", "U+17B4"),
                        ("CORP-GUEST\u180b", "U+180B"), ("CORP-GUEST\u180f", "U+180F")):
-        r = analyze([ap("00:BB:CC:00:00:01", "CORP-GUEST", "WPA2", "Cisco", 1),
-                     ap("00:BB:CC:00:00:02", "CORP-GUEST", "WPA2", "Cisco", 11),
-                     ap("00:BB:CC:00:00:03", copy, "WPA2", "Cisco", 6)])
-        twin = r["00:BB:CC:00:00:03"]
-        assert twin["peers"] == ["00:BB:CC:00:00:01", "00:BB:CC:00:00:02"], (ascii(copy), twin)
+        r = analyze([ap("00:00:5E:00:53:01", "CORP-GUEST", "WPA2", "Cisco", 1),
+                     ap("00:00:5E:00:53:02", "CORP-GUEST", "WPA2", "Cisco", 11),
+                     ap("00:00:5E:00:53:03", copy, "WPA2", "Cisco", 6)])
+        twin = r["00:00:5E:00:53:03"]
+        assert twin["peers"] == ["00:00:5E:00:53:01", "00:00:5E:00:53:02"], (ascii(copy), twin)
         assert _codes(twin) == ["lookalike_ssid"], (ascii(copy), twin)
         assert f"invisible characters ({code})" in twin["indicators"][0]["detail"], (ascii(copy), twin)
         assert twin["verdict"] == "SUSPECTED" and not twin["is_evil_twin"], twin
-        assert not r["00:BB:CC:00:00:01"]["indicators"] and not r["00:BB:CC:00:00:02"]["indicators"], r
+        assert not r["00:00:5E:00:53:01"]["indicators"] and not r["00:00:5E:00:53:02"]["indicators"], r
 
 
 def test_the_braille_blank_reads_as_a_space():
-    r = analyze([ap("00:BB:CC:00:00:01", "CORP GUEST", "WPA2", "Cisco", 1),
-                 ap("00:BB:CC:00:00:02", "CORP GUEST", "WPA2", "Cisco", 11),
-                 ap("00:BB:CC:00:00:03", "CORP\u2800GUEST", "OPEN", "Cisco", 6)])
-    twin = r["00:BB:CC:00:00:03"]
+    r = analyze([ap("00:00:5E:00:53:01", "CORP GUEST", "WPA2", "Cisco", 1),
+                 ap("00:00:5E:00:53:02", "CORP GUEST", "WPA2", "Cisco", 11),
+                 ap("00:00:5E:00:53:03", "CORP\u2800GUEST", "OPEN", "Cisco", 6)])
+    twin = r["00:00:5E:00:53:03"]
     assert {"lookalike_ssid", "open_clone_of_secured"} <= set(_codes(twin)), twin
     assert "U+2800" in [i for i in twin["indicators"] if i["code"] == "lookalike_ssid"][0]["detail"], twin
     # A name of blanks and fillers alone is no name, as one of invisible characters is not.
     for blank in ("\u2800", "\u3164", "\u2800\ufe0f", "\uffa0\u115f"):
-        r = analyze([ap("00:BB:CC:00:00:01", blank, "WPA2", "Cisco", 1),
-                     ap("00:BB:CC:00:00:02", blank + blank, "OPEN", "Cisco", 6)])
+        r = analyze([ap("00:00:5E:00:53:01", blank, "WPA2", "Cisco", 1),
+                     ap("00:00:5E:00:53:02", blank + blank, "OPEN", "Cisco", 6)])
         assert all(not v["peers"] and v["verdict"] == "CLEAR" for v in r.values()), (ascii(blank), r)
 
 
@@ -805,20 +805,20 @@ def test_thai_vowel_and_tone_marks_are_kept_and_names_group_as_before():
         assert marks and all(c in _ssid_key(name) for c in marks), name
     # With and without a tone mark are two names; each groups with itself, and
     # a copy with a variation selector added is still compared and marked.
-    aps = [ap("00:BB:CC:00:00:01", "บ้าน", "WPA2", "Cisco", 1),
-           ap("00:BB:CC:00:00:02", "บ้าน", "WPA2", "Cisco", 6),
-           ap("00:BB:CC:00:01:01", "บาน", "WPA2", "Cisco", 1),
-           ap("00:BB:CC:00:01:02", "บาน", "WPA2", "Cisco", 6),
-           ap("00:BB:CC:00:02:01", "ร้านกาแฟ", "WPA2", "Cisco", 1),
-           ap("00:BB:CC:00:02:02", "ร้านกาแฟ", "WPA2", "Cisco", 11),
-           ap("00:BB:CC:00:02:03", "ร้านกาแฟ\ufe0f", "WPA2", "Cisco", 6)]
+    aps = [ap("00:00:5E:00:53:01", "บ้าน", "WPA2", "Cisco", 1),
+           ap("00:00:5E:00:53:02", "บ้าน", "WPA2", "Cisco", 6),
+           ap("00:00:5E:00:53:11", "บาน", "WPA2", "Cisco", 1),
+           ap("00:00:5E:00:53:12", "บาน", "WPA2", "Cisco", 6),
+           ap("00:00:5E:00:53:21", "ร้านกาแฟ", "WPA2", "Cisco", 1),
+           ap("00:00:5E:00:53:22", "ร้านกาแฟ", "WPA2", "Cisco", 11),
+           ap("00:00:5E:00:53:23", "ร้านกาแฟ\ufe0f", "WPA2", "Cisco", 6)]
     r = analyze(aps)
-    assert r["00:BB:CC:00:00:01"]["peers"] == ["00:BB:CC:00:00:02"], r
-    assert r["00:BB:CC:00:01:01"]["peers"] == ["00:BB:CC:00:01:02"], r
-    assert all(not r[b]["indicators"] for b in ("00:BB:CC:00:00:01", "00:BB:CC:00:00:02",
-                                                "00:BB:CC:00:01:01", "00:BB:CC:00:01:02",
-                                                "00:BB:CC:00:02:01", "00:BB:CC:00:02:02")), r
-    assert _codes(r["00:BB:CC:00:02:03"]) == ["lookalike_ssid"], r
+    assert r["00:00:5E:00:53:01"]["peers"] == ["00:00:5E:00:53:02"], r
+    assert r["00:00:5E:00:53:11"]["peers"] == ["00:00:5E:00:53:12"], r
+    assert all(not r[b]["indicators"] for b in ("00:00:5E:00:53:01", "00:00:5E:00:53:02",
+                                                "00:00:5E:00:53:11", "00:00:5E:00:53:12",
+                                                "00:00:5E:00:53:21", "00:00:5E:00:53:22")), r
+    assert _codes(r["00:00:5E:00:53:23"]) == ["lookalike_ssid"], r
 
 
 def test_the_invisible_characters_are_unicode_s_default_ignorable_list():

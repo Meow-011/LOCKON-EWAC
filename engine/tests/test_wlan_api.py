@@ -234,8 +234,9 @@ def test_an_ssid_that_is_not_utf8_keeps_every_octet():
     assert (utf8["ssid"], utf8["_ssid_not_utf8"]) == ("ร้านข้าว", False)
     # NUL padding is cut before the octets are decoded; spaces are trimmed.
     assert wlan_api.row_from_bss(b"\x00" * 6, b" Guest \x00\xff", 7, 2_437_000, 0x01, b"")["ssid"] == "Guest"
-    assert wlan_api.owe_transition_from_ies(_owe_transition(ssid=rice)) == ("00:11:22:33:44:56", rice.decode("latin-1"))
-    assert wlan_api.owe_transition_from_ies(_owe_transition(ssid=b"Caf\xc3\xa9\x00\x00")) == ("00:11:22:33:44:56", "Café")
+    doc = bytes.fromhex("00005E005301")         # RFC 7042 documentation address
+    assert wlan_api.owe_transition_from_ies(_owe_transition(doc, rice)) == ("00:00:5E:00:53:01", rice.decode("latin-1"))
+    assert wlan_api.owe_transition_from_ies(_owe_transition(doc, b"Caf\xc3\xa9\x00\x00")) == ("00:00:5E:00:53:01", "Café")
 
 
 def test_the_tsf_is_an_uptime_only_when_it_could_be_one():
