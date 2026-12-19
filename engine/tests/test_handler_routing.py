@@ -41,6 +41,7 @@ ROUTES = {
     "start_web_exposure": "_handle_start_web_exposure",
     "stop_web_exposure": "_handle_stop_web_exposure",
     "start_vuln_scan": "_handle_start_vuln_scan",
+    "stop_vuln_scan": "_handle_stop_vuln_scan",
     "test_hardware": "_handle_test_hardware",
     "run_benchmark": "_handle_run_benchmark",
     "start_passive": "_handle_start_passive",

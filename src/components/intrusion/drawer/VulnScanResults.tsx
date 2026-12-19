@@ -5,14 +5,19 @@ import type { VulnByTarget } from '../../../stores/auditResultsStore';
 
 /*
   Web ports whose exposure check did not test every path: nothing answered,
-  some paths went unanswered, or every path got the same redirect or error.
-  They are not among the ports examined, whatever else was found.
+  some paths went unanswered or were refused (429) or failed (5xx), every path
+  got the same redirect or error, or the scan was stopped. They are not among
+  the ports examined, whatever else was found.
 */
 function IncompleteWebPorts({ scan }: { scan: VulnByTarget | undefined }) {
   const ports = scan?.ports_incomplete ?? [];
-  if (ports.length === 0) return null;
+  if (ports.length === 0 && !scan?.halted) return null;
   return (
     <div className="mt-3 p-3 rounded-lg border border-amber-400/30 bg-amber-400/5 text-[10px] font-mono text-gray-400 leading-relaxed" data-testid="vuln-incomplete-ports">
+      {/* A port the stopped scan did not reach is in no list: say so whatever was found. */}
+      {scan?.halted && (
+        <div className="text-amber-300">The scan was stopped before every port was checked.</div>
+      )}
       {ports.map(p => (
         <div key={p.port}>
           <span className="text-amber-300">Port {p.port} was not fully checked for exposed files.</span> {p.caveat}
@@ -87,7 +92,7 @@ export function VulnScanResults({ target, findings, scan }: { target: string; fi
           <div className="text-[10px] font-mono text-gray-400 mt-1 leading-relaxed">
             {examined.length > 0
               ? <>Checked port{examined.length === 1 ? '' : 's'} <span className="text-gray-200">{examined.join(', ')}</span>. </>
-              : partly.length > 0
+              : partly.length > 0 || scan?.halted
                 ? <>No port was checked in full. </>
                 : <>No port on this host has a check behind it. </>}
             {unchecked.length > 0 && (

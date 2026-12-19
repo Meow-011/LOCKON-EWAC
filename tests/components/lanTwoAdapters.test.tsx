@@ -38,7 +38,7 @@ describe('what is ticked', () => {
   const WIFI = target('10.0.0.0/24', '10.0.0.7', { primary: true, has_gateway: true });
   const WIRED = target('10.1.0.0/24', '10.1.0.7', { has_gateway: true });
   const ISOLATED = target('10.2.0.0/24', '10.2.0.20', { has_gateway: false });
-  const VMNET = target('192.168.203.0/24', '192.168.203.1', { virtual: true, has_gateway: true });
+  const VMNET = target('192.168.150.0/24', '192.168.150.1', { virtual: true, has_gateway: true });
 
   test('every real network with a gateway, the default route\'s first', () => {
     expect(defaultSelection([WIRED, VMNET, WIFI, ISOLATED])).toEqual(['10.0.0.0/24', '10.1.0.0/24']);

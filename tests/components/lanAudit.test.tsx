@@ -97,7 +97,7 @@ beforeEach(() => {
     // As the engine lists them: the network in use and a VMware one.
     sweepTargets: [
       { cidr: '10.0.0.0/24', address: '10.0.0.7', adapter: 'Wireless LAN adapter Wi-Fi', virtual: false, primary: true, narrowed_from: null },
-      { cidr: '192.168.203.0/24', address: '192.168.203.1', adapter: 'Ethernet adapter VMware Network Adapter VMnet8', virtual: true, primary: false, narrowed_from: null },
+      { cidr: '192.168.150.0/24', address: '192.168.150.1', adapter: 'Ethernet adapter VMware Network Adapter VMnet8', virtual: true, primary: false, narrowed_from: null },
     ],
     sweepTargetsError: null,
     sweepScopes: {},
@@ -349,7 +349,7 @@ describe('the web exposure check', () => {
     });
     const panel = screen.getByTestId('web-exposure-80');
     expect(await within(panel).findByText(/1 FINDING\(S\)/)).toBeTruthy();
-    expect(within(panel).getByText(/9\/12 PATHS ANSWERED/)).toBeTruthy();
+    expect(within(panel).getByText(/9\/12 PATHS TESTED/)).toBeTruthy();
     expect(within(panel).getByText('/.git/HEAD')).toBeTruthy();
     expect(within(panel).getByText(/Incomplete: absence of a finding/)).toBeTruthy();
     expect(within(panel).getByRole('button', { name: /RE-CHECK WEB EXPOSURE/i })).toBeTruthy();
@@ -377,6 +377,50 @@ describe('the web exposure check', () => {
     await openActions();
     expect(screen.queryByRole('button', { name: /WEB EXPOSURE/i })).toBeNull();
     expect(screen.getByRole('button', { name: /SMB DEEP ENUMERATION/i })).toBeTruthy();
+  });
+
+  test('an incomplete run with no finding does not read NOTHING EXPOSED, and counts every path', async () => {
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    emit('web_exposure_started', { target: WEB, port: 80 });
+    emit('web_exposure_completed', {
+      target: WEB, port: 80, complete: false, findings: [],
+      paths_total: 58, paths_attempted: 58, paths_answered: 55, paths_refused: 3,
+      caveat: '3 of 58 request(s) got no usable answer (the server refused or failed: HTTP 503); those paths were not tested.',
+    });
+    const panel = screen.getByTestId('web-exposure-80');
+    expect(await within(panel).findByText('NO FINDING (INCOMPLETE)')).toBeTruthy();
+    expect(within(panel).queryByText('NOTHING EXPOSED')).toBeNull();
+    expect(within(panel).getByText(/55\/58 PATHS TESTED/)).toBeTruthy();
+    expect(within(panel).getByText(/refused or failed: HTTP 503/)).toBeTruthy();
+  });
+
+  test('STOP names its port, and a second start does not end the run', async () => {
+    useIntrusionStore.setState({ hosts: { [WEB]: host(WEB, [[80, 'http'], [8080, 'http']]) } });
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    emit('web_exposure_started', { target: WEB, port: 8080 });
+    const panel = screen.getByTestId('web-exposure-8080');
+    await userEvent.click(await within(panel).findByRole('button', { name: /CHECKING PORT 8080.*CLICK TO STOP/ }));
+    expect(sent).toContainEqual({ cmd: 'stop_web_exposure', args: { target_ip: WEB, port: 8080 } });
+    // The engine's answer to a second start is about that start, not the run.
+    emit('web_exposure_error', { target: WEB, port: 8080, already_running: true, message: 'A web exposure check is already running for this service.' });
+    expect(within(panel).getByRole('button', { name: /CHECKING PORT 8080/ })).toBeTruthy();
+    expect(within(panel).queryByText(/already running/)).toBeNull();
+  });
+
+  test('a port is told the host serves HTTPS only by another port', async () => {
+    // 8443 open in plain HTTP was told HTTPS was available because 8443 itself was open.
+    useIntrusionStore.setState({ hosts: { [WEB]: host(WEB, [[80, 'http'], [8443, 'http']]) } });
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    await userEvent.click(screen.getByRole('button', { name: /CHECK WEB EXPOSURE — PORT 8443/i }));
+    expect(sent).toContainEqual({ cmd: 'start_web_exposure', args: { target_ip: WEB, port: 8443, https_available: false } });
+    await userEvent.click(screen.getByRole('button', { name: /CHECK WEB EXPOSURE — PORT 80$/i }));
+    expect(sent).toContainEqual({ cmd: 'start_web_exposure', args: { target_ip: WEB, port: 80, https_available: true } });
   });
 });
 
@@ -502,6 +546,25 @@ describe('the vulnerability scan', () => {
     });
     expect(await screen.findByText(/VULNERABILITY SCAN FINDINGS/)).toBeTruthy();
     expect(screen.getByTestId('vuln-incomplete-ports').textContent).toMatch(/Port 80 was not fully checked/);
+  });
+
+  test('clicking while it runs stops it, and the result says it was stopped', async () => {
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    await userEvent.click(screen.getByRole('button', { name: /ANALYZE VULNERABILITIES/i }));
+    emit('vuln_scan_started', { target: WEB });
+    await userEvent.click(await screen.findByRole('button', { name: /SCANNING VULNERABILITIES.*CLICK TO STOP/ }));
+    expect(sent).toContainEqual({ cmd: 'stop_vuln_scan', args: { target_ip: WEB } });
+
+    emit('vuln_scan_completed', {
+      target: WEB, findings: [], ports_examined: [], halted: true,
+      ports_incomplete: [{ port: 80, caveat: 'The scan was stopped before this port was checked.' }],
+    });
+    const note = await screen.findByTestId('vuln-incomplete-ports');
+    expect(note.textContent).toMatch(/The scan was stopped before every port was checked/);
+    expect(screen.getByText(/No port was checked in full/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /SCAN COMPLETED/i })).toBeTruthy();
   });
 });
 
@@ -1214,6 +1277,96 @@ describe('triage', () => {
     expect(d.comparedPorts).toHaveLength(9);
     expect(d.caveats.join(' ')).toMatch(/only the 9 ports both probe/);
     expect(d.caveats.join(' ')).toMatch(/did not complete/);
+  });
+
+  test('a DEEP sweep from before port 3000 was added does not show 3000 as opened against a later one', async () => {
+    // v2.0.17 added 3000 to DEEP. Compared on today's lists, the earlier sweep
+    // was taken to have probed it, and Grafana read as newly opened.
+    const { probedPortsRecord } = await import('../../src/lib/sweepCompare');
+    const S = [
+      { id: 'NEW', subnet: '10.0.0.0/24 [Office]', scan_mode: 'DEEP', probed_ports: probedPortsRecord('DEEP'),
+        started_at: '2026-12-18 10:00:00', completed_at: '2026-12-18 10:05:00', host_count: 1 },
+      { id: 'OLD', subnet: '10.0.0.0/24 [Office]', scan_mode: 'DEEP', probed_ports: null,
+        started_at: '2026-12-10 10:00:00', completed_at: '2026-12-10 10:05:00', host_count: 1 },
+    ];
+    const PORTS: Record<string, any[]> = {
+      OLD: [{ host_id: 1, port: 22, service: 'SSH', banner: null }],
+      NEW: [{ host_id: 2, port: 22, service: 'SSH', banner: null }, { host_id: 2, port: 3000, service: 'Grafana/Node', banner: null },
+            { host_id: 2, port: 5432, service: 'PostgreSQL', banner: null }],
+    };
+    whenSql({ match: 'FROM intrusion_hosts WHERE session_id', rows: args =>
+      [{ id: args[0] === 'OLD' ? 1 : 2, ip: '10.0.0.5' }] });
+    whenSql({ match: 'FROM intrusion_ports p', rows: args => PORTS[String(args[0])] ?? [] });
+    renderPage(S);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    await screen.findByText('2 sessions recorded');
+    await userEvent.click(screen.getAllByRole('button', { name: 'Compare session 10.0.0.0/24 [Office]', pressed: false })[0]);
+    await userEvent.click(screen.getByRole('button', { name: 'Compare session 10.0.0.0/24 [Office]', pressed: false }));
+    const panel = await screen.findByTestId('sweep-comparison');
+    await within(panel).findByText(/PORTS OPENED \(1\)/);
+    expect(within(panel).getByText('10.0.0.5 :5432 PostgreSQL')).toBeTruthy();
+    expect(within(panel).queryByText(/:3000/)).toBeNull();
+    expect(panel.textContent).toMatch(
+      /The earlier sweep was recorded before each sweep listed the ports it probed, and not every version probes port 3000 in a DEEP sweep, so it is not compared\./);
+  });
+
+  test('which ports two sweeps of one mode are compared on', async () => {
+    const { compareSweeps, probedPortsRecord } = await import('../../src/lib/sweepCompare');
+    const { tcpPorts, udpPorts } = await import('../../src/components/intrusion/sweepModes');
+    const grafana = [{ ip: '10.0.0.5', ports: [{ port: 3000, service: 'Grafana/Node' }] }];
+    const quiet = [{ ip: '10.0.0.5', ports: [] }];
+    const sweep = (mode: string, probed: string | null | undefined, hosts: any[]) =>
+      ({ subnet: '10.0.0.0/24', scan_mode: mode, probed_ports: probed, completed_at: 'x', hosts });
+    const said = (d: { caveats: string[] }) => d.caveats.join(' ');
+
+    // Both recorded with the same list: every port, and nothing to say.
+    let d = compareSweeps(sweep('DEEP', probedPortsRecord('DEEP'), quiet), sweep('DEEP', probedPortsRecord('DEEP'), grafana));
+    expect(d.opened.map(p => p.port)).toEqual([3000]);
+    expect(d.comparedPorts).toBeNull();
+    expect(d.caveats).toEqual([]);
+
+    // Neither recorded: 3000 is left out, both ways, and said.
+    d = compareSweeps(sweep('DEEP', null, quiet), sweep('DEEP', undefined, grafana));
+    expect(d.opened).toEqual([]);
+    expect(said(d)).toMatch(/^The sweeps were recorded before each sweep listed the ports it probed.*port 3000 in a DEEP sweep, so it is not compared\.$/);
+    expect(d.comparedPorts).toHaveLength(42);
+    d = compareSweeps(sweep('DEEP', probedPortsRecord('DEEP'), grafana), sweep('DEEP', null, quiet));
+    expect(d.closed).toEqual([]);
+    expect(said(d)).toMatch(/^The later sweep was recorded before/);
+
+    // Recorded, but with different lists: only the ports both probed.
+    const without3000 = JSON.stringify({ tcp: tcpPorts('DEEP').map(([p]) => p).filter(p => p !== 3000), udp: udpPorts('DEEP').map(([p]) => p) });
+    d = compareSweeps(sweep('DEEP', without3000, quiet), sweep('DEEP', probedPortsRecord('DEEP'), grafana));
+    expect(d.opened).toEqual([]);
+    expect(said(d)).toBe('The sweeps probed different ports: port 3000, probed by only one of them, is not compared.');
+
+    // QUICK has probed the same nine ports in every version: nothing is left out.
+    d = compareSweeps(sweep('QUICK', null, quiet), sweep('QUICK', probedPortsRecord('QUICK'), [{ ip: '10.0.0.5', ports: [{ port: 22, service: 'SSH' }] }]));
+    expect(d.opened.map(p => p.port)).toEqual([22]);
+    expect(d.caveats).toEqual([]);
+    expect(d.comparedPorts).toBeNull();
+
+    // An unreadable record is taken as no record.
+    d = compareSweeps(sweep('DEEP', '{"tcp": 5}', quiet), sweep('DEEP', probedPortsRecord('DEEP'), grafana));
+    expect(d.opened).toEqual([]);
+  });
+
+  test('what a sweep with no record is taken to have probed is what today\'s modes probe, but for port 3000', async () => {
+    // A row with no record comes from v2.0.17 or earlier; if this fails because
+    // a mode's ports changed, the change belongs in the expected difference
+    // here, never in the frozen list in sweepCompare.ts.
+    const { compareSweeps, probedPortsRecord } = await import('../../src/lib/sweepCompare');
+    const all = (mode: string) => { const r = JSON.parse(probedPortsRecord(mode)!); return [...new Set([...r.tcp, ...r.udp])]; };
+    for (const [mode, beyond] of [['QUICK', []], ['STEALTH', []], ['DEEP', [3000]]] as const) {
+      const d = compareSweeps(
+        { subnet: '10.0.0.0/24', scan_mode: mode, probed_ports: null, completed_at: 'x', hosts: [] },
+        { subnet: '10.0.0.0/24', scan_mode: mode, probed_ports: probedPortsRecord(mode), completed_at: 'x', hosts: [] },
+      );
+      const compared = d.comparedPorts ?? all(mode);
+      expect(all(mode).filter(p => !compared.includes(p))).toEqual(beyond);
+      expect(compared.filter(p => !all(mode).includes(p))).toEqual([]);
+    }
+    expect(probedPortsRecord('NORMAL')).toBeNull();
   });
 });
 

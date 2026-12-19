@@ -13,7 +13,7 @@ The rules that make a finding trustworthy:
 * **A catch-all is measured, not assumed.** Four paths that cannot exist are
   requested first: a plain one, a dot-file, a nested one and a `.json`. Any
   candidate whose body resembles one of their answers -- once the echoed path,
-  request ids and numbers are flattened -- is discarded.
+  request ids, tokens and numbers are flattened -- is discarded.
 * **Redirects are not followed.** A redirect to a login page is not exposure.
 * **Nothing that changes the server is asked for.** One GET per path, no
   credentials, no payloads. Spring Boot's heap dump endpoint is never called,
@@ -25,8 +25,9 @@ The rules that make a finding trustworthy:
   the finding, without becoming a second copy of what leaked.
 * **Absence is only meaningful if the server answered.** A run is `complete`
   only when every path got an answer, and an answer that says something: a
-  server that gives every path, including those that cannot exist, the same
-  redirect or error has said nothing about any of them.
+  path refused (429) or failed (5xx) was not tested, and a server that gives
+  every path, including those that cannot exist, the same redirect or error
+  has said nothing about any of them.
 * **The scheme is read from the server, not assumed from the port.** A plain
   HTTP request that a TLS port refuses, or a server that redirects every path
   to HTTPS on the same host, is checked again over HTTPS.
@@ -37,7 +38,6 @@ from __future__ import annotations
 
 import codecs
 import collections
-import difflib
 import email.utils
 import functools
 import http.client
@@ -159,52 +159,196 @@ def _is_secret_key(name):
     return any(pair in _SECRET_PAIRS for pair in zip(parts, parts[1:]))
 
 
+# ── Secret values, by their shape ─────────────────────────────────────────────
+#
+# A name does not always say it. DATABASE_URL, MONGODB_URI and REDIS_URL end in
+# a word that describes, so they were not secrets, though each can carry a
+# password; a Firebase web config's apiKey, which every visitor's browser is
+# sent, was a secret. These read the value's shape. The value is only matched:
+# nothing of it is copied anywhere.
+
+#: A URL with a password in it: scheme://user:password@host. The user may be
+#: empty, as in redis://:password@host.
+_URL_WITH_PASSWORD = re.compile(r"^[a-z][a-z0-9+.-]*://[^/?#@\s:]*:[^/?#@\s]+@", re.I)
+#: A key written into the value: a PEM private key, or a `base64:` application
+#: key (Laravel's APP_KEY).
+_KEY_IN_VALUE = re.compile(r"^(?:-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|base64:[A-Za-z0-9+/]{32,}={0,2}$)")
+#: Keys made to be handed to every client, as their issuers document: a Stripe
+#: publishable key and a Mapbox public token. Their secret halves start sk.
+_PUBLIC_KEY_VALUE = re.compile(r"^(?:pk_(?:live|test)_[0-9A-Za-z]+|pk\.eyJ[0-9A-Za-z._-]+)$")
+#: A Google API key. Public in a Firebase web config, which ships it to the
+#: browser; a key of the same shape elsewhere can be a server's secret.
+_GOOGLE_API_KEY = re.compile(r"^AIza[0-9A-Za-z_-]{35}$")
+#: Names only a Firebase web config carries beside its apiKey, run together.
+_FIREBASE_NAMES = ("authdomain", "messagingsenderid")
+#: A browser's fetch() option, `credentials: "include"`: a setting, not a secret.
+_FETCH_CREDENTIALS = frozenset({"include", "same-origin", "omit"})
+
+
+def _bare(value):
+    """A value without the quotes and spaces around it, and with JSON's escaped
+    slash (PHP's json_encode writes postgres:\\/\\/...) read as a slash."""
+    return value.strip().strip("'\"`").strip().replace("\\/", "/")
+
+
+def _credential_value(value):
+    """Whether a value carries a credential by its shape, whatever its key is called."""
+    value = _bare(value)
+    return bool(_URL_WITH_PASSWORD.match(value) or _KEY_IN_VALUE.match(value))
+
+
+def _public_value(name, value, names):
+    """Whether a value under a secret-looking name is not a secret.
+
+    `names` are every key in the same file: a Google API key is public only in
+    a Firebase web config, which is told by its other keys.
+    """
+    value = _bare(value)
+    if _PUBLIC_KEY_VALUE.match(value):
+        return True
+    if _key_parts(name)[-1:] == ["credentials"] and value.lower() in _FETCH_CREDENTIALS:
+        return True
+    if _GOOGLE_API_KEY.match(value):
+        return any("".join(_key_parts(n)).endswith(_FIREBASE_NAMES) for n in names)
+    return False
+
+
+def _secrets(pairs, names=None):
+    """(names that say they hold a secret, names whose value carries a credential, public client keys).
+
+    `pairs` are (name, value) from one file, and `names` every key in it when
+    that is more than the pairs; each list returned holds names only.
+    """
+    names = [n for n, _ in pairs] if names is None else names
+    named, shaped, public = [], [], []
+    for name, value in pairs:
+        if _is_secret_key(name):
+            (public if _public_value(name, value, names) else named).append(name)
+        elif _credential_value(value):
+            shaped.append(name)
+    return named, shaped, public
+
+
 # ── Validators ────────────────────────────────────────────────────────────────
 # Each takes (raw_bytes, text) and returns None when the body is not the file
 # the path names, or a dict with `evidence` (safe to print) and optionally a
 # `severity` that overrides the check's default and a `code` that overrides
 # `web_exposure_<severity>`.
 
-_ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=", re.M)
+_ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
+#: The quote that closes a double-quoted value: one not escaped by a backslash.
+_CLOSING_DOUBLE_QUOTE = re.compile(r'(?<!\\)(?:\\\\)*"')
+
+
+def _closes(text, quote):
+    """Whether `text` holds the quote that ends a value opened with `quote`."""
+    if quote == '"':
+        return _CLOSING_DOUBLE_QUOTE.search(text) is not None
+    return quote in text
+
+
+def _env_assignments(raw, text):
+    """The (name, first line of value) assignments of an environment file, and
+    how many of its lines say something, or None when a quoted value never ends.
+
+    A quoted value can run over several lines, as dotenv and python-dotenv read
+    it: a PEM key in JWT_PRIVATE_KEY="-----BEGIN ...", a JSON credential in
+    single quotes. Those lines belong to the value. They used to count against
+    the rule that most lines are assignments, so an `.env` holding a key was
+    missed; and a line of the key ending in base64 padding read as an
+    assignment, with part of the key as its name.
+    """
+    pairs, meaningful, quote = [], 0, None
+    for line in text.splitlines():
+        if quote:
+            if _closes(line, quote):
+                quote = None
+            continue
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        meaningful += 1
+        match = _ENV_LINE.match(line)
+        if not match:
+            continue
+        name, value = match.group(1), match.group(2).strip()
+        pairs.append((name, value))
+        if value[:1] in ('"', "'", "`") and not _closes(value[1:], value[0]):
+            quote = value[0]
+    # A quote still open is the body cut off at the read limit, or not an
+    # environment file: prose with a stray `x="` must not pass the rule above.
+    if quote and len(raw) < READ_LIMIT:
+        return None
+    return pairs, meaningful
 
 
 def _env_file(raw, text):
     if _is_html(text):
         return None
-    keys = _ENV_LINE.findall(text)
-    if not keys:
+    read = _env_assignments(raw, text)
+    if not read or not read[0]:
         return None
+    pairs, meaningful = read
     # Most of the file has to be assignments. A page with one "status=up" line
     # among prose is not an environment file.
-    meaningful = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
-    if len(keys) < 0.8 * len(meaningful):
+    if len(pairs) < 0.8 * meaningful:
         return None
-    secret_keys = [k for k in keys if _is_secret_key(k)]
+    keys = [name for name, _ in pairs]
+    named, shaped, _public = _secrets(pairs)
     evidence = f"{len(set(keys))} variable(s): {_mask_keys(keys)} (values withheld)"
-    if secret_keys:
-        evidence += f"; secret-looking names: {_mask_keys(secret_keys, 6)}"
+    if named:
+        evidence += f"; secret-looking names: {_mask_keys(named, 6)}"
+    if shaped:
+        evidence += f"; a credential in the value of: {_mask_keys(shaped, 6)}"
     return {"evidence": evidence}
 
 
-_GIT_URL = re.compile(r"^\s*url\s*=\s*(\S+)", re.M)
+#: Every remote URL: `url` and `pushurl` lines, and the base a `[url "..."]`
+#: section rewrites (`insteadOf`), where CI systems put a token.
+_GIT_URL = re.compile(r"^\s*(?:push)?url\s*=\s*(\S+)", re.M | re.I)
+_GIT_URL_SECTION = re.compile(r'^\s*\[url\s+"([^"]+)"\]', re.M | re.I)
+#: `http.extraheader`, which actions/checkout fills with an Authorization header.
+_GIT_AUTH_HEADER = re.compile(r"^\s*extraheader\s*=\s*\"?\s*authorization\s*:", re.M | re.I)
+_USERINFO = re.compile(r"^[a-z][a-z0-9+.-]*://([^/@\s]+)@", re.I)
+
+
+def _carries_credentials(url):
+    """`ssh://git@host` names a user and no secret; `https://user:token@host`
+    or `https://<token>@host` carries one."""
+    userinfo = _USERINFO.match(url)
+    return bool(userinfo) and (":" in userinfo.group(1) or len(userinfo.group(1)) >= 20)
+
+
+def _shown_remote(url):
+    """A remote as a finding may name it: without its user information, cut at
+    the last `@` before the path (a password with an `@` in it left the rest
+    of it in the evidence), and without a query or fragment, where a token can
+    be put too."""
+    url = re.sub(r"^([a-z][a-z0-9+.-]*://)[^/\s]*@", r"\1", url, flags=re.I)
+    return re.split(r"[?#]", url, maxsplit=1)[0]
 
 
 def _git_config(raw, text):
+    """A git config, read for every remote and header, not the first.
+
+    Only the first `url =` was read, so a token in a second remote, or in the
+    Authorization header actions/checkout writes, left the grade at HIGH.
+    """
     if "[core]" not in text:
         return None
     result = {"evidence": "git repository configuration ([core] section) is readable"}
-    url = _GIT_URL.search(text)
-    if url:
-        remote = url.group(1)
-        userinfo = re.match(r"^[a-z][a-z0-9+.-]*://([^/@\s]+)@", remote, re.I)
-        # `ssh://git@host` names a user and no secret; `https://user:token@host`
-        # or `https://<token>@host` carries one.
-        has_creds = bool(userinfo) and (":" in userinfo.group(1) or len(userinfo.group(1)) >= 20)
-        safe = re.sub(r"^([a-z][a-z0-9+.-]*://)[^/@\s]+@", r"\1", remote, flags=re.I)
-        result["evidence"] += f"; remote {safe}"
-        if has_creds:
-            result["evidence"] += " (the remote URL embeds credentials; withheld)"
-            result["severity"] = "CRITICAL"
+    urls = _GIT_URL.findall(text)
+    remotes = list(dict.fromkeys(_shown_remote(url) for url in urls))
+    if remotes:
+        result["evidence"] += f"; remote{'s' if len(remotes) > 1 else ''} {_mask_keys(remotes, 3)}"
+    embedded = any(_carries_credentials(u) for u in urls + _GIT_URL_SECTION.findall(text))
+    header = _GIT_AUTH_HEADER.search(text) is not None
+    if embedded or header:
+        withheld = [what for what, there in (("a remote URL embeds credentials", embedded),
+                                             ("an http.extraheader line carries an Authorization header", header))
+                    if there]
+        result["evidence"] += f" ({' and '.join(withheld)}; withheld)"
+        result["severity"] = "CRITICAL"
     return result
 
 
@@ -273,15 +417,21 @@ def _compose(raw, text):
     return {"evidence": "Docker Compose file (service layout, images, possibly environment values)"}
 
 
-#: One htpasswd account: a user name and a password hash in a format Apache
-#: writes -- apr1/MD5, bcrypt, SHA-crypt, {SHA}, or 13-character DES crypt.
-#: `name:anything` was accepted before, so a catch-all that printed
+#: One htpasswd account: a user name and a password in a format Apache or nginx
+#: reads -- apr1 and $1$ MD5, bcrypt, SHA-crypt, yescrypt ($y$, today's
+#: Debian and Fedora crypt), {SHA} and {SSHA}, 13-character DES crypt, or
+#: nginx's {PLAIN}, the password itself (a comment may follow it after a
+#: colon). `name:anything` was accepted before, so a catch-all that printed
 #: "url:http://host/.htpasswd" was reported as a CRITICAL password file.
 _HTPASSWD_LINE = re.compile(
     r"^[^:\s<>]+:(?:\$apr1\$[./0-9A-Za-z]{0,8}\$[./0-9A-Za-z]{22}"
+    r"|\$1\$[./0-9A-Za-z]{1,8}\$[./0-9A-Za-z]{22}"
     r"|\$2[abxy]?\$\d{2}\$[./0-9A-Za-z]{53}"
     r"|\$[56]\$(?:rounds=\d+\$)?[^$\s]{1,16}\$[./0-9A-Za-z]{43,86}"
+    r"|\$y\$[./0-9A-Za-z]+\$[./0-9A-Za-z]*\$[./0-9A-Za-z]{43}"
     r"|\{SHA\}[A-Za-z0-9+/]{27}="
+    r"|\{SSHA\}[A-Za-z0-9+/]{26,}={0,2}"
+    r"|\{PLAIN\}[^:\r\n]*(?::[^\r\n]*)?"
     r"|[./0-9A-Za-z]{13})$")
 
 
@@ -293,6 +443,12 @@ def _htpasswd(raw, text):
     # a page that merely contains one colon-joined token is not that file.
     if not lines or not all(_HTPASSWD_LINE.match(ln) for ln in lines):
         return None
+    plain = sum(1 for ln in lines if ln.split(":", 1)[1].startswith("{PLAIN}"))
+    if plain:
+        # The password itself, not a hash of it: as bad as the file gets.
+        return {"evidence": f"{len(lines)} account line(s), {plain} with its password in plain text "
+                            "({PLAIN}); passwords and hashes withheld",
+                "severity": "CRITICAL"}
     return {"evidence": f"{len(lines)} account line(s); password hashes withheld"}
 
 
@@ -305,9 +461,10 @@ def _htaccess(raw, text):
 
 
 _JSON_KEY = re.compile(r'"([A-Za-z0-9_.-]{1,64})"\s*:')
-#: A key whose value is a string with something in it. A secret is a string;
+#: A key whose value is a string with something in it, and the first 200
+#: characters of the value, for its shape. A secret is a string;
 #: `"showPassword": true` is a setting about one.
-_JSON_STRING_KEY = re.compile(r'"([A-Za-z0-9_.-]{1,64})"\s*:\s*"(?!")')
+_JSON_STRING_PAIR = re.compile(r'"([A-Za-z0-9_.-]{1,64})"\s*:\s*"((?:[^"\\]|\\.){1,200})')
 
 
 #: Keys an API's error envelope carries. A JSON body made only of these is the
@@ -326,11 +483,17 @@ def _json_config(raw, text):
     keys = _JSON_KEY.findall(text)
     if not keys or {k.lower() for k in keys} <= _JSON_ERROR_KEYS:
         return None
-    secret_keys = [k for k in _JSON_STRING_KEY.findall(text) if _is_secret_key(k)]
-    if secret_keys:
-        return {"evidence": f"JSON configuration with secret-looking keys: {_mask_keys(secret_keys, 6)} (values withheld)",
+    named, shaped, public = _secrets(_JSON_STRING_PAIR.findall(text), keys)
+    if named or shaped:
+        held = [f"secret-looking keys: {_mask_keys(named, 6)}" if named else "",
+                f"a credential in the value of: {_mask_keys(shaped, 6)}" if shaped else ""]
+        return {"evidence": f"JSON configuration with {'; '.join(filter(None, held))} (values withheld)",
                 "severity": "HIGH"}
-    return {"evidence": f"JSON configuration is readable ({len(set(keys))} key(s), none naming a secret)"}
+    evidence = f"JSON configuration is readable ({len(set(keys))} key(s), none naming a secret"
+    if public:
+        # Named like a secret, but holding what every browser is sent.
+        evidence += f"; {_mask_keys(public, 3)} named like one, but the value is a public client key or setting"
+    return {"evidence": evidence + ")"}
 
 
 def _php_source(raw, text):
@@ -940,9 +1103,11 @@ def _download_facts(answer):
         facts.append(f"{size:,} bytes")
     modified = answer.headers.get("Last-Modified")
     if modified:
+        # The header is the device's to write: a year of twenty digits raised
+        # OverflowError, which ended the whole run.
         try:
             facts.append(f"last modified {email.utils.parsedate_to_datetime(modified).date().isoformat()}")
-        except (TypeError, ValueError, IndexError):
+        except (TypeError, ValueError, IndexError, OverflowError):
             pass
     return facts
 
@@ -971,6 +1136,30 @@ def _finding(base, port, path, title, grade, code, evidence, remediation, cwe,
 #: A password field. The form is what a browser fills in and submits, so a page
 #: that carries one over plain HTTP sends whatever is typed into it in cleartext.
 _PASSWORD_FIELD = re.compile(r"<input\b[^>]*\btype\s*=\s*[\"']?password\b", re.I)
+_META_TAG = re.compile(r"<meta\b[^>]*>", re.I)
+
+
+def _refreshes_to_https(text):
+    """Whether a page sends the browser to HTTPS with a meta refresh, as many
+    appliances do from a 200 at their root instead of a 3xx."""
+    for tag in _META_TAG.findall(text):
+        if (re.search(r"http-equiv\s*=\s*[\"']?\s*refresh", tag, re.I)
+                and re.search(r"url\s*=\s*[\"']?\s*https://", tag, re.I)):
+            return True
+    return False
+
+
+def _split_url(url):
+    """`urllib.parse.urlsplit`, or None for a URL it cannot read.
+
+    A Location header is the device's to write, and `http://[fe80::1/login`
+    raised ValueError outside any handler: the whole run ended as an error, and
+    in the vulnerability scan its thread died without reporting.
+    """
+    try:
+        return urllib.parse.urlsplit(url)
+    except ValueError:
+        return None
 
 
 def _cleartext_checks(base, ip, port, context, https_available, stop_event=None):
@@ -986,6 +1175,8 @@ def _cleartext_checks(base, ip, port, context, https_available, stop_event=None)
     not add to.
     """
     findings = []
+    if _stopped(stop_event):
+        return findings  # STOP came during the baselines: nothing more is asked
     try:
         root = _fetch(f"{base}/", context, stop_event)
     except Exception:
@@ -993,20 +1184,25 @@ def _cleartext_checks(base, ip, port, context, https_available, stop_event=None)
 
     status, location = root.status, root.headers.get("Location")
     page_path, page_body = "/", root.body if status in (200, 206) else b""
-    redirects_to_https = False
+    # A meta refresh to HTTPS is a redirect too, from a page that answered 200.
+    redirects_to_https = bool(page_body) and _refreshes_to_https(_decode(page_body))
     if 300 <= status < 400 and location:
         loc = location.strip()
-        parts = urllib.parse.urlsplit(loc)
-        scheme = parts.scheme.lower()
+        parts = _split_url(loc)
+        scheme = parts.scheme.lower() if parts else ""
         # Same host means the same address *and* port. A prefix test on
         # "http://192.168.1.1" also matched 192.168.1.10, and ignored the port,
         # so the login page of another device or service was named as this one's.
         try:
-            same_host = not parts.netloc or (
-                parts.hostname == str(ip).lower() and (parts.port or 80) == int(port))
+            same_host = parts is not None and (not parts.netloc or (
+                parts.hostname == str(ip).lower() and (parts.port or 80) == int(port)))
         except ValueError:
             same_host = False         # a port that is not a number
-        if scheme == "https":
+        if parts is None:
+            # Not followed: no browser could follow it either. One that reads
+            # https still says where the server means to send people.
+            redirects_to_https = loc.lower().startswith("https:")
+        elif scheme == "https":
             redirects_to_https = True
         elif scheme in ("", "http") and (parts.netloc or loc.startswith("/")) and same_host:
             # One hop, on the same plain-HTTP host: a root that redirects to
@@ -1055,6 +1251,18 @@ def _cleartext_checks(base, ip, port, context, https_available, stop_event=None)
     return findings
 
 
+#: A run that reads as a token (a CSRF token, a nonce, a base64 or base62
+#: request id): 20 characters or more of base64's alphabet.
+_TOKEN_RUN = re.compile(r"[A-Za-z0-9+/_-]{20,}={0,2}")
+
+
+def _flatten_token(match):
+    # Letters and digits both: a token. An identifier or a path of letters
+    # alone is left as it is.
+    run = match.group(0)
+    return "#" if re.search(r"\d", run) and re.search(r"[A-Za-z]", run) else run
+
+
 def _normalise(body, path):
     """A response body with what varies per request taken out, for comparison.
 
@@ -1062,28 +1270,56 @@ def _normalise(body, path):
     asked for, or stamps a request id or a time. Matching on a hash of the raw
     body let all of those through, and their bodies then met a lenient
     validator -- "url:http://host/.htpasswd" was a CRITICAL password file. So
-    the requested path, long hex runs and every number are flattened first.
+    the requested path, tokens, long hex runs and every number are flattened
+    first. Tokens since an API that answered every path with
+    {"ok":false,"requestId":"<base64>"} had its answer for /config.json
+    reported as a readable configuration file.
     """
     text = _decode(body[:READ_LIMIT])
     for needle in (path, path.lstrip("/")):
         if needle:
             text = text.replace(needle, "\x00")
+    text = _TOKEN_RUN.sub(_flatten_token, text)
     text = re.sub(r"[0-9a-f]{12,}", "#", text, flags=re.I)
     return re.sub(r"\d+", "0", text)
 
 
 #: How alike a candidate's body must be to a baseline to count as the same page.
 RESEMBLANCE = 0.9
+#: The length of the pieces two bodies are compared by.
+_PIECE = 4
+
+
+class _Body:
+    """A normalised body, and the pieces it is compared by, cut once."""
+
+    __slots__ = ("text", "pieces", "count")
+
+    def __init__(self, text):
+        self.text = text
+        self.count = max(len(text) - _PIECE + 1, 0)
+        self.pieces = collections.Counter(text[i:i + _PIECE] for i in range(self.count))
 
 
 def _resembles(a, b):
-    """True when two normalised bodies are the same page, give or take a little."""
-    if a == b:
+    """True when two normalised bodies (`_Body`) are the same page, give or take a little.
+
+    Measured by the share of their four-character pieces they have in common
+    (a Dice coefficient over the two multisets), which takes time in
+    proportion to their length. difflib's ratio, used before, took quadratic
+    time and worse: a catch-all whose rows came in a different order in every
+    answer took two seconds a comparison, eight minutes a port, and STOP waited
+    for each comparison to end. For a few characters that differ, the two
+    measures agree to a hundredth or so; rows in another order, which difflib
+    scored far apart, are the same page here, as they are.
+    """
+    if a.text == b.text:
         return True
-    if not a or not b or min(len(a), len(b)) < RESEMBLANCE * max(len(a), len(b)):
+    shorter, longer = sorted((len(a.text), len(b.text)))
+    if not shorter or shorter < RESEMBLANCE * longer or not a.count or not b.count:
         return False
-    matcher = difflib.SequenceMatcher(None, a, b, autojunk=False)
-    return matcher.quick_ratio() >= RESEMBLANCE and matcher.ratio() >= RESEMBLANCE
+    shared = sum((a.pieces & b.pieces).values())
+    return 2 * shared >= RESEMBLANCE * (a.count + b.count)
 
 
 def scheme_for(port, is_https=None):
@@ -1125,27 +1361,56 @@ def _wrong_scheme(scheme, first):
     return None
 
 
+def _refused(status):
+    """A refusal (429, a rate limit) or a failure (5xx): the server said nothing
+    about the path asked. Counted as tested, these read a throttled or broken
+    server as "complete, nothing exposed"."""
+    return status == 429 or 500 <= status < 600
+
+
 def _says_nothing(status):
     """An answer that, given to every path, says nothing about any of them."""
-    return 300 <= status < 400 or status in (400, 421) or 500 <= status < 600
+    return 300 <= status < 400 or status in (400, 421) or _refused(status)
+
+
+def _shown_location(locations):
+    """The redirect target to name in a caveat.
+
+    When every answer named its own Location (the same path on HTTPS), the
+    first was a baseline's, and the caveat quoted a path that cannot exist:
+    "301 to https://10.0.0.5/lockon-exposure-3fdf...". What they share is
+    named instead, up to its last slash.
+    """
+    if not locations:
+        return None
+    if len(set(locations)) == 1:
+        return locations[0]
+    shared = locations[0]
+    for loc in locations[1:]:
+        while not loc.startswith(shared):
+            shared = shared[:-1]
+    shared = shared[:shared.rfind("/") + 1]
+    return f"{shared}..." if shared else None
 
 
 def _uniform(answers):
-    """(status, Location) when every answer had one status and it says nothing."""
+    """(status, a Location, the Location to name) when every answer had one
+    status and it says nothing."""
     statuses = {status for status, _ in answers}
     if len(statuses) != 1:
         return None
     status = statuses.pop()
     if not _says_nothing(status):
         return None
-    return status, next((loc for _, loc in answers if loc), None)
+    locations = [loc.strip() for _, loc in answers if loc and loc.strip()]
+    return status, (locations[0] if locations else None), _shown_location(locations)
 
 
 def _https_port_on(location, ip):
     """The port of an https:// Location on the same address, or None."""
-    if not location:
+    parts = _split_url(location.strip()) if location else None
+    if parts is None:
         return None
-    parts = urllib.parse.urlsplit(location.strip())
     try:
         if parts.scheme.lower() != "https" or (parts.hostname or "") != str(ip).lower():
             return None
@@ -1191,8 +1456,8 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
     base = f"{scheme}://{ip}:{port}"
     result = {
         "target": ip, "port": int(port), "url": base, "scheme": scheme, "findings": [],
-        "paths_attempted": 0, "paths_answered": 0, "paths_no_response": 0,
-        "last_error": None, "catch_all": False, "halted": False, "_uniform": None,
+        "paths_total": len(CHECKS), "paths_attempted": 0, "paths_answered": 0, "paths_no_response": 0,
+        "paths_refused": 0, "last_error": None, "catch_all": False, "halted": False, "_uniform": None,
     }
     if failure is not None:
         result["last_error"] = f"{type(failure).__name__}: {failure}"
@@ -1204,9 +1469,10 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
                             "so none of the paths were tested.")
         return result
 
-    baselines = [_normalise(a.body, path) for path, a in baseline if a.status in (200, 206) and a.body]
+    baselines = [_Body(_normalise(a.body, path)) for path, a in baseline if a.status in (200, 206) and a.body]
     result["catch_all"] = bool(baselines)
     statuses = [(a.status, a.headers.get("Location")) for _, a in baseline]
+    refusals = set()
     lock = threading.Lock()
 
     def report(finding):
@@ -1228,8 +1494,35 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
         for finding in _cleartext_checks(base, ip, port, context, https_available, stop_event):
             report(finding)
 
-    def run_one(entry):
+    def judged(entry, answer):
+        """Judge one answer; False when STOP cut the judging short."""
         path, severity, title, cwe, validator, remediation = entry
+        if answer.status not in (200, 206) or not answer.body:
+            return True
+        if baselines:
+            body = _Body(_normalise(answer.body, path))
+            for b in baselines:
+                if _stopped(stop_event):
+                    return False
+                if _resembles(body, b):
+                    return True
+        try:
+            verdict = validator(answer.body, _whole_lines(_decode(answer.body), answer.truncated))
+        except Exception:
+            logger.debug("validator failed for %s", base + path, exc_info=True)
+            return True
+        if not verdict:
+            return True
+        evidence = verdict["evidence"]
+        facts = _download_facts(answer) if validator in _DOWNLOADS else []
+        if facts:
+            evidence += f" ({', '.join(facts)})"
+        report(_finding(base, port, path, title, verdict.get("severity", severity), verdict.get("code"),
+                        evidence, remediation, cwe))
+        return True
+
+    def run_one(entry):
+        path = entry[0]
         if _stopped(stop_event):
             return
         try:
@@ -1244,53 +1537,50 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
             return
         with lock:
             result["paths_attempted"] += 1
-            result["paths_answered"] += 1
             statuses.append((answer.status, answer.headers.get("Location")))
-        if answer.status not in (200, 206) or not answer.body:
-            return
-        if baselines and any(_resembles(_normalise(answer.body, path), b) for b in baselines):
-            return
-        try:
-            verdict = validator(answer.body, _whole_lines(_decode(answer.body), answer.truncated))
-        except Exception:
-            logger.debug("validator failed for %s", base + path, exc_info=True)
-            return
-        if not verdict:
-            return
-        evidence = verdict["evidence"]
-        facts = _download_facts(answer) if validator in _DOWNLOADS else []
-        if facts:
-            evidence += f" ({', '.join(facts)})"
-        report(_finding(base, port, path, title, verdict.get("severity", severity), verdict.get("code"),
-                        evidence, remediation, cwe))
+            if _refused(answer.status):
+                result["paths_refused"] += 1
+                refusals.add(answer.status)
+                return
+        if judged(entry, answer):
+            with lock:
+                result["paths_answered"] += 1
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         list(pool.map(run_one, CHECKS))
 
-    halted = _stopped(stop_event)
+    answered, missing, refused = result["paths_answered"], result["paths_no_response"], result["paths_refused"]
+    # Halted when STOP left a path untested. One pressed after the last path
+    # was judged changed nothing, and the run said it was stopped "before every
+    # path was requested" beside 58 of 58 answered.
+    halted = _stopped(stop_event) and answered + missing + refused < len(CHECKS)
     result["halted"] = halted
-    answered, missing = result["paths_answered"], result["paths_no_response"]
-    # Any path without an answer was not tested, so a run with one is not
-    # complete: a partly answered run used to be, and absence then read as clean.
-    result["complete"] = (bool(answered) and not halted and not missing
-                          and result["paths_attempted"] == len(CHECKS))
+    # Any path without an answer that says something was not tested, so a run
+    # with one is not complete: a partly answered run used to be, and absence
+    # then read as clean.
+    result["complete"] = answered == len(CHECKS)
+    uniform = None if halted else _uniform(statuses)
     caveats = []
     if halted:
-        caveats.append("The check was stopped before every path was requested.")
+        caveats.append("The check was stopped before every path was tested.")
     if missing:
         caveats.append(f"{missing} of {result['paths_attempted']} request(s) got no response"
                        + (f" ({result['last_error']})" if result["last_error"] else "")
                        + "; those paths were not tested.")
+    if refused and uniform is None:
+        caveats.append(f"{refused} of {result['paths_attempted']} request(s) got no usable answer (the server "
+                       f"refused or failed: {', '.join(f'HTTP {s}' for s in sorted(refusals))}); "
+                       "those paths were not tested.")
     if result["catch_all"]:
         caveats.append("The server answers 200 for paths that do not exist; findings were "
                        "kept only where the body proved the file.")
     result["caveat"] = " ".join(caveats) or None
-    result["_uniform"] = None if halted else _uniform(statuses)
+    result["_uniform"] = uniform
     result["findings"].sort(key=lambda f: _GRADES.index(f["severity"]))
     return result
 
 
-def check(ip, port, is_https=None, stop_event=None, on_finding=None, https_available=None):
+def check(ip, port, is_https=None, stop_event=None, on_finding=None, https_available=None, known=None):
     """Run every check against one web service. Synchronous.
 
     `is_https` None lets the server decide the scheme: the port's usual one is
@@ -1301,6 +1591,12 @@ def check(ip, port, is_https=None, stop_event=None, on_finding=None, https_avail
 
     `https_available` is whether the same host serves HTTPS, as the sweep saw
     its ports. None (unknown) leaves the missing-redirect check out.
+
+    `known` maps an HTTPS port of this host to a complete result already in
+    hand for it, so a redirect there takes that result rather than asking
+    every path again; a complete run it makes there is added. The
+    vulnerability scan passes one for the ports of a host: 80 redirecting to
+    443 sent 443's requests twice.
 
     Returns the findings plus the accounting a reader needs to judge an empty
     result: how many paths were asked, how many the server answered, whether it
@@ -1325,20 +1621,25 @@ def check(ip, port, is_https=None, stop_event=None, on_finding=None, https_avail
     if uniform is None:
         return result
 
-    status, location = uniform
+    status, location, shown = uniform
     target = _https_port_on(location, ip) if is_https is None and note is None else None
     unanswered = None
     if target is not None:
-        there = check(ip, target, is_https=True, stop_event=stop_event, on_finding=on_finding,
-                      https_available=https_available)
-        if there["paths_answered"]:
-            there["port"] = int(port)
-            there["scheme_note"] = (f"Port {port} answered every request {status} to {location}, "
-                                    f"so the paths were checked at {there['url']}.")
-            return there
+        there = (known or {}).get(target)
+        if there is None:
+            there = check(ip, target, is_https=True, stop_event=stop_event, on_finding=on_finding,
+                          https_available=https_available)
+            if known is not None and there["complete"]:
+                known[target] = there
+        # A run there that answered, refused or was stopped says what happened
+        # there; only one the server never answered is this port's to explain.
+        if there["paths_answered"] or there["paths_refused"] or there["halted"]:
+            return {**there, "port": int(port),
+                    "scheme_note": (f"Port {port} answered every request {status} to {shown}, "
+                                    f"so the paths were checked at {there['url']}.")}
         unanswered = f"Asked at {there['url']}, the server did not answer."
     result["complete"] = False
-    result["caveat"] = " ".join(filter(None, [_uniform_caveat(status, location), unanswered, result["caveat"]]))
+    result["caveat"] = " ".join(filter(None, [_uniform_caveat(status, shown), unanswered, result["caveat"]]))
     return result
 
 
@@ -1354,8 +1655,11 @@ class WebExposureScanner:
         key = (str(target_ip), int(port))
         with self._lock:
             if key in self._runs:
+                # `already_running`: the run goes on. Read as the run's own
+                # error, a double-click turned a running check's SCANNING to
+                # ERROR and took its STOP button away.
                 self.emit("web_exposure_error", {
-                    "target": target_ip, "port": int(port),
+                    "target": target_ip, "port": int(port), "already_running": True,
                     "message": "A web exposure check is already running for this service.",
                 })
                 return
@@ -1391,10 +1695,12 @@ class WebExposureScanner:
 
         threading.Thread(target=run, daemon=True).start()
 
-    def stop(self, target_ip=None):
+    def stop(self, target_ip=None, port=None):
+        """Stop the runs on `target_ip`, or only the one on `port` of it when
+        given: STOP on one port's button stopped every port of the host."""
         with self._lock:
-            for (ip, _port), event in self._runs.items():
-                if target_ip is None or ip == str(target_ip):
+            for (ip, run_port), event in self._runs.items():
+                if (target_ip is None or ip == str(target_ip)) and (port is None or run_port == port):
                     event.set()
 
     def stop_all(self):

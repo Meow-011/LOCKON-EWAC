@@ -29,6 +29,7 @@ export type EngineCommand =
   | 'list_sweep_targets'
   | 'start_smb_enum'
   | 'start_vuln_scan'
+  | 'stop_vuln_scan'
   | 'start_web_exposure'
   | 'stop_web_exposure'
   | 'start_traceroute'

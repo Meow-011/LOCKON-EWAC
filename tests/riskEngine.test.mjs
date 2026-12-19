@@ -1537,6 +1537,14 @@ test('rule set 11: a web finding keeps the remedy the engine wrote for that file
   assert.match(ftp.remediation, /Disable the anonymous account/);
 });
 
+test('an exposed heap dump endpoint is not described as a memory dump returned', () => {
+  // The check reads the actuator index and never calls /actuator/heapdump.
+  const [f] = assessServiceObservations('10.0.0.9', [{ code: 'web_exposure_critical', port: 8080, detail: '/actuator' }]);
+  assert.doesNotMatch(f.rationale, /returned a file[^.;]*memory dump/);
+  assert.match(f.rationale, /actuator index that lists the heap dump endpoint/);
+  assert.match(f.rationale, /the endpoint itself was not called/);
+});
+
 test('a login over plain HTTP and a missing HTTPS redirect are scored, not unassessed', () => {
   const f = assessServiceObservations('10.0.0.9', [
     { code: 'web_cleartext_login', port: 80, detail: '/login' },

@@ -32,81 +32,135 @@ class VulnEngine:
     def __init__(self, emit_cb):
         self.emit = emit_cb
         self.logger = logging.getLogger("VulnEngine")
+        self._lock = threading.Lock()
+        self._running = set()  # (target, threading.Event) per scan in progress
 
-    def run_checks(self, target_ip, open_ports):
-        """Run modular vulnerability checks against open ports on a target."""
+    def _check_port(self, target_ip, port, findings, incomplete, web_seen, known, stop_event):
+        """Every check this engine has for one port, its results added to the
+        lists given. False when STOP cut it short."""
+        if port == 21:
+            res = self.check_ftp_anon(target_ip)
+            if res: findings.append(res)
+        elif port == 22:
+            res = self.check_ssh_config(target_ip)
+            if res: findings.append(res)
+        elif port == 6379:
+            res = self.check_redis_auth(target_ip)
+            if res: findings.append(res)
+        elif port == 3306:
+            res = self.check_mysql_auth(target_ip)
+            if res: findings.append(res)
+        elif port == 23:
+            res = self.check_telnet(target_ip)
+            if res: findings.append(res)
+
+        # SMB Signing check
+        if port == 445:
+            res = self.check_smb_signing(target_ip)
+            if res: findings.append(res)
+
+        # Web Secrets Scanner + Header Leak
+        if port in WEB_PORTS:
+            # A port another port's redirect already led to is not asked again,
+            # and a complete HTTPS run here is what a redirect here would get.
+            exposure = known.get(port) or self.check_web_exposure(target_ip, port, known=known,
+                                                                  stop_event=stop_event)
+            if exposure.get("complete") and exposure.get("url") == f"https://{target_ip}:{port}":
+                known.setdefault(port, exposure)
+            for f in exposure["findings"]:
+                key = (f.get("port"), f.get("code"), f.get("detail"))
+                if key not in web_seen:
+                    web_seen.add(key)
+                    findings.append(f)
+            if not exposure.get("complete"):
+                incomplete.append({
+                    "port": port,
+                    "caveat": exposure.get("caveat") or "Not every path was tested.",
+                })
+            if stop_event.is_set():
+                return False   # the exposure check was cut, or the header check not reached
+            header_res = self.check_server_headers(target_ip, port,
+                                                   scheme=_scheme_found(exposure, port))
+            if header_res: findings.extend(header_res)
+        return True
+
+    def run_checks(self, target_ip, open_ports, stop_event=None):
+        """Run modular vulnerability checks against open ports on a target.
+
+        `vuln_scan_completed` is sent whatever happens. A check that raised --
+        the web exposure check did, on a Location header it could not parse --
+        killed this thread, the event was never sent, and the drawer stayed on
+        SCANNING and refused another scan. A port whose check raises is not
+        examined, and a web port says why. STOP (`stop_event`) ends the scan
+        between ports and cuts a web exposure check in flight.
+        """
+        stop_event = stop_event or threading.Event()
         findings = []
         # Web ports whose exposure check did not test every path, with why.
         incomplete = []
+        # Ports whose checks ran to the end, and ports with a check that STOP
+        # left unchecked or cut short.
+        finished, cut = [], []
         # Two ports can lead to one service (80 redirecting to 443): its files
-        # are reported once.
-        web_seen = set()
+        # are reported once, and its paths asked once (`known`).
+        web_seen, known = set(), {}
 
         self.emit("vuln_scan_started", {"target": target_ip, "message": "Initializing vulnerability checks..."})
 
-        for port in open_ports:
-            if port == 21:
-                res = self.check_ftp_anon(target_ip)
-                if res: findings.append(res)
-            elif port == 22:
-                res = self.check_ssh_config(target_ip)
-                if res: findings.append(res)
-            elif port == 6379:
-                res = self.check_redis_auth(target_ip)
-                if res: findings.append(res)
-            elif port == 3306:
-                res = self.check_mysql_auth(target_ip)
-                if res: findings.append(res)
-            elif port == 23:
-                res = self.check_telnet(target_ip)
-                if res: findings.append(res)
-            
-            # SMB Signing check
-            if port == 445:
-                res = self.check_smb_signing(target_ip)
-                if res: findings.append(res)
-            
-            # Web Secrets Scanner + Header Leak
-            if port in WEB_PORTS:
-                exposure = self.check_web_exposure(target_ip, port)
-                for f in exposure["findings"]:
-                    key = (f.get("port"), f.get("code"), f.get("detail"))
-                    if key not in web_seen:
-                        web_seen.add(key)
-                        findings.append(f)
-                if not exposure.get("complete"):
-                    incomplete.append({
-                        "port": port,
-                        "caveat": exposure.get("caveat") or "Not every path was tested.",
-                    })
-                header_res = self.check_server_headers(target_ip, port,
-                                                       scheme=_scheme_found(exposure, port))
-                if header_res: findings.extend(header_res)
-                
-        # What was examined, not only what was found.
-        #
-        # Every check returns None both when the service is clean and when it
-        # could not be reached, so an empty `findings` list covered two very
-        # different statements: "we checked and it is fine" and "nothing
-        # answered". Naming the ports at least bounds the claim — a reader can
-        # see that a host with one open port was not given a clean bill of
-        # health for the other forty. A web port whose exposure check could not
-        # test every path is listed apart, with the reason: it was not examined.
-        unfinished = {i["port"] for i in incomplete}
-        examined = sorted({p for p in open_ports if p in _CHECKED_PORTS} - unfinished)
-        skipped = sorted({p for p in open_ports if p not in _CHECKED_PORTS})
-        self.emit("vuln_scan_completed", {
-            "target": target_ip,
-            "findings": findings,
-            "ports_examined": examined,
-            "ports_without_a_check": skipped,
-            "ports_incomplete": incomplete,
-            "caveat": (
-                "Only the ports listed in ports_examined have a check behind them, and a "
-                "check that could not reach its service is indistinguishable here from one "
-                "that found nothing. An empty result is not a clean bill of health."
-            ),
-        })
+        try:
+            for port in open_ports:
+                if stop_event.is_set():
+                    if port in _CHECKED_PORTS:
+                        cut.append(port)
+                    if port in WEB_PORTS:
+                        # `reached`: nothing was asked here, so the report does
+                        # not count it among the ports the check was run on.
+                        incomplete.append({"port": port, "reached": False,
+                                           "caveat": "The scan was stopped before this port was checked."})
+                    continue
+                try:
+                    whole = self._check_port(target_ip, port, findings, incomplete, web_seen, known, stop_event)
+                except Exception as e:
+                    self.logger.exception("vulnerability checks failed for %s:%s", target_ip, port)
+                    if port in WEB_PORTS and port not in {i["port"] for i in incomplete}:
+                        incomplete.append({
+                            "port": port,
+                            "caveat": f"The check stopped with an error ({type(e).__name__}: {e}), "
+                                      "so no path on this port is known to have been tested.",
+                        })
+                    continue
+                (finished if whole else cut).append(port)
+        finally:
+            # What was examined, not only what was found.
+            #
+            # Every check returns None both when the service is clean and when it
+            # could not be reached, so an empty `findings` list covered two very
+            # different statements: "we checked and it is fine" and "nothing
+            # answered". Naming the ports at least bounds the claim — a reader can
+            # see that a host with one open port was not given a clean bill of
+            # health for the other forty. A web port whose exposure check could not
+            # test every path is listed apart, with the reason: it was not examined.
+            unfinished = {i["port"] for i in incomplete}
+            examined = sorted({p for p in finished if p in _CHECKED_PORTS} - unfinished)
+            skipped = sorted({p for p in open_ports if p not in _CHECKED_PORTS})
+            # Stopped with a port left unchecked. A STOP after the last check
+            # changed nothing, and a web port incomplete for its own reasons
+            # (a rate limit) was not stopped.
+            halted = bool(cut)
+            self.emit("vuln_scan_completed", {
+                "target": target_ip,
+                "findings": findings,
+                "ports_examined": examined,
+                "ports_without_a_check": skipped,
+                "ports_incomplete": incomplete,
+                "halted": halted,
+                "caveat": (
+                    ("The scan was stopped before every port was checked. " if halted else "")
+                    + "Only the ports listed in ports_examined have a check behind them, and a "
+                    "check that could not reach its service is indistinguishable here from one "
+                    "that found nothing. An empty result is not a clean bill of health."
+                ),
+            })
 
     def check_ftp_anon(self, ip):
         """
@@ -474,11 +528,11 @@ class VulnEngine:
         
         return findings
 
-    def check_web_exposure(self, ip, port):
+    def check_web_exposure(self, ip, port, known=None, stop_event=None):
         """The whole web exposure result for one service, its completeness
         included. See scanner/web_exposure.py."""
         from scanner import web_exposure
-        return web_exposure.check(ip, port)
+        return web_exposure.check(ip, port, stop_event=stop_event, known=known)
 
     def check_web_secrets(self, ip, port):
         """Exposed files on one web service, the findings only."""
@@ -486,5 +540,23 @@ class VulnEngine:
 
     def start_scan(self, target_ip, open_ports):
         """Starts the scan in a background thread."""
-        thread = threading.Thread(target=self.run_checks, args=(target_ip, open_ports), daemon=True)
-        thread.start()
+        running = (str(target_ip), threading.Event())
+        with self._lock:
+            self._running.add(running)
+
+        def run():
+            try:
+                self.run_checks(target_ip, open_ports, running[1])
+            finally:
+                with self._lock:
+                    self._running.discard(running)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def stop(self, target_ip=None):
+        """Stop the scans of `target_ip`, or every scan: between ports, and in a
+        web exposure check's requests."""
+        with self._lock:
+            for ip, event in self._running:
+                if target_ip is None or ip == str(target_ip):
+                    event.set()

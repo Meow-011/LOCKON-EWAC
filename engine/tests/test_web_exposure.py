@@ -1057,6 +1057,428 @@ def test_stop_cuts_a_request_in_flight():
     assert result["paths_no_response"] == 0 and "stopped" in result["caveat"], result
 
 
+# -- Reviewed 2026-12-19: refusals, malformed headers, slow comparisons --------------
+
+def test_a_path_refused_or_failed_was_not_tested():
+    """
+    A 429 or a 5xx counted as an answer, so a server that rate-limited or
+    failed on the paths that matter came back complete, nothing found.
+    """
+    result = _check({"/.env": 503, "/.git/config": 429, "/backup.sql": 500})
+    total = len(web_exposure.CHECKS)
+    assert result["complete"] is False and result["paths_refused"] == 3, result
+    assert result["paths_answered"] == total - 3 and result["paths_total"] == total, result
+    assert f"3 of {total} request(s) got no usable answer" in result["caveat"], result["caveat"]
+    assert "the server refused or failed: HTTP 429, HTTP 500, HTTP 503" in result["caveat"], result["caveat"]
+
+
+def test_every_path_refused_is_one_uniform_answer():
+    for code in (429, 503):
+        result = _check(default=code)
+        assert result["complete"] is False and f"answered {code}" in result["caveat"], (code, result["caveat"])
+        assert "no usable answer" not in result["caveat"], "said once, not twice"
+
+
+def test_a_location_that_cannot_be_parsed_does_not_end_the_run():
+    """
+    `urlsplit` raises ValueError on an unclosed IPv6 bracket. A Location at the
+    root like that ended the whole run as an error, and in the vulnerability
+    scan killed its thread before it reported.
+    """
+    result = _check_with({"/": _redirect("http://[fe80::1/login")})
+    assert result["complete"] is True and _codes(result) == [], result
+    # One that reads https still says where the server sends people.
+    assert _codes(_check_with({"/": _redirect("https://[fe80::1/")}, https_available=True)) == []
+    # Given to every path, it is a uniform answer like any other.
+    result = _check_urls(lambda url: _redirect("https://[10.0.0.5/", 301), port=80)
+    assert result["complete"] is False and "answered 301" in result["caveat"], result
+
+
+def test_a_date_out_of_range_does_not_end_the_run():
+    dump = _Resp("-- MySQL dump 10.13\nCREATE TABLE users (id int);\n",
+                 headers={"Last-Modified": "Mon, 30 Nov 99999999999999999999 22:15:00 GMT"})
+    result = _check({"/backup.sql": dump})
+    found = [f for f in result["findings"] if f["path"] == "/backup.sql"]
+    assert found and "last modified" not in found[0]["evidence"], found
+    assert result["complete"] is True
+
+
+def test_a_check_that_raises_still_ends_the_vulnerability_scan():
+    """
+    An exception in one port's check ended the scan's thread before it sent
+    `vuln_scan_completed`, and the drawer stayed on SCANNING for good.
+    """
+    import logging
+    real = web_exposure.check
+
+    def check(ip, port, **kw):
+        if port == 80:
+            raise ValueError("Invalid IPv6 URL")
+        return real(ip, port, **kw)
+    web_exposure.check = check
+    logging.getLogger("VulnEngine").disabled = True   # the traceback it logs is expected
+    try:
+        done = _vuln_scan([80, 8080], _serve({}))
+    finally:
+        web_exposure.check = real
+        logging.getLogger("VulnEngine").disabled = False
+    assert done["ports_examined"] == [8080], done
+    assert [p["port"] for p in done["ports_incomplete"]] == [80], done
+    assert "ValueError: Invalid IPv6 URL" in done["ports_incomplete"][0]["caveat"], done
+
+
+def test_a_catch_all_that_changes_every_answer_is_compared_in_bounded_time():
+    """
+    Bodies were compared with difflib, in time that grows with the square of
+    their length: a catch-all whose rows came in another order in every answer
+    took seconds a comparison and minutes a port, and STOP waited for each
+    comparison to end. Every answer here also carries a fresh token.
+    """
+    import base64
+    import random
+    import threading
+    import time
+    rows = [f"<tr><td>Device {i}</td><td>online</td></tr>" for i in range(200)]
+
+    def page(path):
+        token = "t0" + base64.b64encode(os.urandom(24)).decode()   # letters and digits both
+        return (f'<html><head><title>Status</title></head><body><input type="hidden" name="csrf" '
+                f'value="{token}"><table>{"".join(random.sample(rows, len(rows)))}</table></body></html>')
+
+    stop = threading.Event()
+    original = web_exposure._open
+    web_exposure._open = _serve({}, default=page)
+    out = {}
+    worker = threading.Thread(target=lambda: out.update(result=web_exposure.check("10.0.0.5", 80, stop_event=stop)),
+                              daemon=True)
+    started = time.monotonic()
+    try:
+        worker.start()
+        worker.join(10)
+        took = time.monotonic() - started
+    finally:
+        stop.set()
+        worker.join(60)
+        web_exposure._open = original
+    assert took < 10, f"the check took {took:.0f}s"
+    assert out["result"]["catch_all"] is True and out["result"]["findings"] == [], out["result"]["findings"]
+    assert out["result"]["complete"] is True, out["result"]["caveat"]
+
+
+def test_a_catch_all_that_stamps_a_token_raises_nothing():
+    """An API that answered every path with its JSON and a fresh session token
+    had the answer for /config.json reported as a readable configuration."""
+    import base64
+    result = _check(default=lambda p: '{"app":"portal","session":"s1%s","features":["a","b"]}'
+                    % base64.b64encode(os.urandom(18)).decode())
+    assert result["findings"] == [], result["findings"]
+
+
+def test_an_env_file_with_a_value_over_several_lines_is_still_one():
+    """
+    A quoted value can run over several lines -- a PEM key, a JSON service
+    account -- and its lines counted against the rule that most of the file is
+    assignments, so the file was missed. A line of the key that ended in base64
+    padding also read as an assignment, naming part of the key.
+    """
+    body = ('APP_ENV=production\n'
+            'JWT_PRIVATE_KEY="-----BEGIN RSA PRIVATE KEY-----\n'
+            'dGhpcyBpcyBub3QgYSByZWFsIGtleSBidXQgaXQgbG9va3MgbGlrZSBvbmU=\n'
+            'bm90aGluZyBoZXJlIGlzIGEgc2VjcmV0IGF0IGFsbCwgb2s=\n'
+            '-----END RSA PRIVATE KEY-----"\n'
+            "GOOGLE_CREDENTIALS='{\n"
+            '  "type": "service_account",\n'
+            '  "project_id": "demo-app"\n'
+            "}'\n"
+            'DB_HOST=db\n')
+    env = [f for f in _check({"/.env": body})["findings"] if f["path"] == "/.env"]
+    assert env and env[0]["severity"] == "CRITICAL", env
+    assert "4 variable(s): APP_ENV, JWT_PRIVATE_KEY, GOOGLE_CREDENTIALS, DB_HOST" in env[0]["evidence"], env
+    assert "dGhpcyBp" not in repr(env[0]) and "bm90aGlu" not in repr(env[0]), "nothing of the key is copied"
+    # A quote that never closes, in a body read whole, is not an environment file.
+    assert web_exposure._env_file(b"x" * 60, 'NOTE="this never ends\nsome prose\nmore prose\n') is None
+
+
+def test_htpasswd_in_every_format_apache_and_nginx_read():
+    body = ("alice:$1$saltsalt$0123456789abcdefghijkl\n"
+            "bob:$y$j9T$abcdefghijklmnopqrstuv$0123456789abcdefghijklmnopqrstuvwxyzABCDEFG\n"
+            "carol:{SSHA}MTIzNDU2Nzg5MDEyMzQ1Njc4OTBzYWx0c2FsdA==\n")
+    assert web_exposure._htpasswd(b"", body) is not None
+    found = [f for f in _check({"/.htpasswd": body + "dave:{PLAIN}hunter2\n"})["findings"]
+             if f["path"] == "/.htpasswd"]
+    assert found and found[0]["severity"] == "CRITICAL", found
+    assert "1 with its password in plain text" in found[0]["evidence"], found[0]["evidence"]
+    assert "hunter2" not in repr(found[0]) and "$y$" not in repr(found[0]), found
+    # Still every line: one account among prose is not the file.
+    assert web_exposure._htpasswd(b"", "dave:{PLAIN}hunter2\nWelcome to the device\n") is None
+
+
+def test_a_credential_is_found_by_the_shape_of_its_value():
+    """DATABASE_URL, MONGODB_URI and REDIS_URL end in a word that describes, so
+    their names were not secrets, though each can carry a password."""
+    body = '{"database": {"url": "postgres://app:hunter2@db.internal/app"}, "name": "portal"}'
+    cfg = [f for f in _check({"/config.json": body})["findings"] if f["path"] == "/config.json"][0]
+    assert cfg["severity"] == "HIGH" and "a credential in the value of: url" in cfg["evidence"], cfg
+    assert "hunter2" not in repr(cfg) and "app:" not in repr(cfg), cfg
+    env = [f for f in _check({"/.env": "APP_ENV=prod\nREDIS_URL=redis://:hunter2@cache:6379/0\n"})["findings"]
+           if f["path"] == "/.env"][0]
+    assert "a credential in the value of: REDIS_URL" in env["evidence"] and "hunter2" not in repr(env), env
+
+
+FIREBASE_KEY = "AIza" + "A1b2C3d4E5" * 3 + "f6G7h"
+FIREBASE_CONFIG = ('{"apiKey": "%s", "authDomain": "demo-app.firebaseapp.com", "projectId": "demo-app", '
+                   '"messagingSenderId": "123456789012", "appId": "1:123456789012:web:0a1b2c3d"}' % FIREBASE_KEY)
+
+
+def test_a_firebase_web_config_is_not_a_leaked_secret():
+    """Its apiKey is sent to every visitor's browser by design, and graded the
+    file HIGH as a secret."""
+    cfg = [f for f in _check({"/config.json": FIREBASE_CONFIG})["findings"] if f["path"] == "/config.json"][0]
+    assert cfg["severity"] == "LOW" and "none naming a secret" in cfg["evidence"], cfg
+    assert "public client key" in cfg["evidence"] and FIREBASE_KEY not in repr(cfg), cfg
+    # The same shape of key anywhere else can be a server's.
+    assert web_exposure._json_config(b"", '{"apiKey": "%s", "region": "eu"}' % FIREBASE_KEY)["severity"] == "HIGH"
+    # fetch()'s `credentials: "include"` is a setting: the file keeps its own grade, LOW.
+    assert "severity" not in web_exposure._json_config(b"", '{"credentials": "include", "mode": "cors"}')
+
+
+def test_every_remote_and_header_of_a_git_config_is_read():
+    """Only the first `url =` was read, so a token in a second remote, in the
+    Authorization header actions/checkout writes, or in a URL rewrite left the
+    grade at HIGH."""
+    origin = '[core]\n\tbare = false\n[remote "origin"]\n\turl = https://github.com/acme/site.git\n'
+    bodies = {
+        "glpat-secret": origin + '[remote "deploy"]\n\turl = https://ci:glpat-secret@gitlab.example/acme/site.git\n',
+        "eC1hY2Nlc3M6c2VjcmV0": origin + '[http "https://github.com/"]\n'
+                                         '\textraheader = AUTHORIZATION: basic eC1hY2Nlc3M6c2VjcmV0\n',
+        "ghs_secret": origin + '[url "https://x-access-token:ghs_secret@github.com/"]\n'
+                               '\tinsteadOf = https://github.com/\n',
+    }
+    for secret, body in bodies.items():
+        git = [f for f in _check({"/.git/config": body})["findings"] if f["path"] == "/.git/config"][0]
+        assert git["severity"] == "CRITICAL" and secret not in repr(git), (secret, git)
+    git = [f for f in _check({"/.git/config": bodies["glpat-secret"]})["findings"] if f["path"] == "/.git/config"][0]
+    assert "github.com/acme/site.git" in git["evidence"] and "gitlab.example/acme/site.git" in git["evidence"], git
+    assert "ci:" not in repr(git), git
+    # A password with an @ in it, and a token in the query, are not copied either:
+    # the user information was cut at its first @, and a query was kept.
+    for secret, url in (("p@ss-tail", "https://ci:p@ss-tail@gitlab.example/acme/site.git"),
+                        ("tok-in-query", "https://gitlab.example/acme/site.git?private_token=tok-in-query")):
+        body = '[core]\n\tbare = false\n[remote "origin"]\n\turl = ' + url + '\n'
+        git = [f for f in _check({"/.git/config": body})["findings"] if f["path"] == "/.git/config"][0]
+        assert "gitlab.example/acme/site.git" in git["evidence"], git
+        assert secret.split("@")[-1] not in repr(git), (secret, git)
+
+
+def test_a_meta_refresh_to_https_is_a_redirect():
+    page = '<html><head><meta http-equiv="refresh" content="0; URL=https://10.0.0.5/"></head></html>'
+    assert _codes(_check_with({"/": page}, https_available=True)) == []
+    # One to another plain-HTTP page is not.
+    page = '<html><head><meta http-equiv="refresh" content="0; url=/home"></head></html>'
+    assert _codes(_check_with({"/": page}, https_available=True)) == ["web_http_no_https_redirect"]
+
+
+def test_nothing_is_asked_once_stop_is_pressed():
+    """The plain-HTTP check asked for the root page after STOP."""
+    import threading
+    stop = threading.Event()
+    stop.set()
+    fake, asked = _recording({"/": LOGIN_PAGE})
+    original = web_exposure._open
+    web_exposure._open = fake
+    try:
+        result = web_exposure.check("10.0.0.5", 80, stop_event=stop, https_available=True)
+    finally:
+        web_exposure._open = original
+    assert asked == [], asked
+    assert result["halted"] is True and result["findings"] == [], result
+
+
+def test_a_stop_after_the_last_path_changes_nothing():
+    """It made a run that had tested every path "stopped before every path was
+    requested", and incomplete."""
+    import threading
+    stop = threading.Event()
+    asked = []
+    every_request = 4 + 1 + len(web_exposure.CHECKS)   # the baselines, the root, every path
+
+    def fake(url, timeout, context, **kw):
+        asked.append(url)
+        if len(asked) == every_request:
+            stop.set()
+        raise urllib.error.HTTPError(url, 404, "status", {}, None)
+    original = web_exposure._open
+    web_exposure._open = fake
+    try:
+        result = web_exposure.check("10.0.0.5", 80, stop_event=stop)
+    finally:
+        web_exposure._open = original
+    assert stop.is_set() and len(asked) == every_request, len(asked)
+    assert result["halted"] is False and result["complete"] is True, result
+
+
+def test_a_stop_while_an_answer_is_judged_leaves_that_path_untested():
+    import threading
+    stop = threading.Event()
+
+    def page(path):
+        if path == "/.env":
+            stop.set()
+        return SPA_INDEX
+    original = web_exposure._open
+    web_exposure._open = _serve({}, default=page)
+    try:
+        result = web_exposure.check("10.0.0.5", 80, stop_event=stop)
+    finally:
+        web_exposure._open = original
+    assert result["halted"] is True and result["complete"] is False, result
+    assert result["paths_answered"] < result["paths_attempted"], result
+    assert "stopped before every path was tested" in result["caveat"], result["caveat"]
+
+
+def test_a_stop_during_the_https_follow_up_is_reported_as_a_stop():
+    """It was reported as "the server did not answer" there."""
+    import threading
+    stop = threading.Event()
+
+    def answer(url):
+        if url.startswith("http://"):
+            return _redirect("https://10.0.0.5" + _path_of(url), 301)
+        stop.set()
+        return 404
+    result = _check_urls(answer, port=80, stop_event=stop)
+    assert result["halted"] is True and result["complete"] is False, result
+    assert "stopped" in result["caveat"] and "did not answer" not in result["caveat"], result["caveat"]
+
+
+def test_a_redirect_that_names_each_path_is_named_by_what_they_share():
+    """The caveat quoted the first Location, a baseline's: a path that cannot exist."""
+    result = _check_urls(lambda url: _redirect("http://10.0.0.5/portal" + _path_of(url), 302), port=80)
+    assert "answered 302 to http://10.0.0.5/portal/..." in result["caveat"], result["caveat"]
+    assert "lockon-exposure" not in result["caveat"], result["caveat"]
+
+
+def test_a_redirect_to_443_does_not_ask_443_twice():
+    """Port 80 redirecting to 443 ran 443's paths under port 80, then again as 443."""
+    def answer(url):
+        if url.startswith("http://10.0.0.5:80/"):
+            return _redirect("https://10.0.0.5" + _path_of(url), 301)
+        return ENV if url == "https://10.0.0.5:443/.env" else 404
+    for ports in ([80, 443], [443, 80]):
+        asked = []
+
+        def fake(url, timeout, context, **kw):
+            asked.append(url)
+            return _serve_urls(answer)(url, timeout, context)
+        done = _vuln_scan(ports, fake)
+        at_443 = [u for u in asked if u.startswith("https://10.0.0.5:443/")]
+        assert len(at_443) == 4 + len(web_exposure.CHECKS), (ports, len(at_443))
+        assert done["ports_examined"] == [80, 443] and done["ports_incomplete"] == [], (ports, done)
+        assert len([f for f in done["findings"] if f.get("path") == "/.env"]) == 1, (ports, done["findings"])
+
+
+def test_a_second_start_says_the_check_is_already_running():
+    """The second click's error replaced the running check's SCANNING with ERROR."""
+    import threading
+    import time
+    release = threading.Event()
+    events = []
+
+    def slow(url, timeout, context, **kw):
+        release.wait(5)
+        raise urllib.error.HTTPError(url, 404, "status", {}, None)
+    original = web_exposure._open
+    web_exposure._open = slow
+    scanner = web_exposure.WebExposureScanner(lambda e, d=None: events.append((e, d)))
+    try:
+        scanner.start("10.0.0.5", 80)
+        scanner.start("10.0.0.5", 80)
+        errors = [d for e, d in events if e == "web_exposure_error"]
+        release.set()
+        deadline = time.time() + 5
+        while time.time() < deadline and not any(e == "web_exposure_completed" for e, _ in events):
+            time.sleep(0.02)
+    finally:
+        scanner.stop_all()
+        release.set()
+        deadline = time.time() + 5
+        while time.time() < deadline and scanner._runs:
+            time.sleep(0.02)
+        web_exposure._open = original
+    assert errors and errors[0]["already_running"] is True, events
+    assert any(e == "web_exposure_completed" for e, _ in events), "the first run went on"
+
+
+def test_stop_on_one_port_stops_that_run_only():
+    import threading
+    scanner = web_exposure.WebExposureScanner(lambda *a, **k: None)
+    on_80, on_8080, elsewhere = threading.Event(), threading.Event(), threading.Event()
+    scanner._runs.update({("10.0.0.5", 80): on_80, ("10.0.0.5", 8080): on_8080, ("10.0.0.6", 80): elsewhere})
+    scanner.stop("10.0.0.5", 8080)
+    assert on_8080.is_set() and not on_80.is_set() and not elsewhere.is_set()
+    scanner.stop("10.0.0.5")
+    assert on_80.is_set() and not elsewhere.is_set()
+
+
+def test_a_stopped_vulnerability_scan_still_reports_what_it_did_not_check():
+    import threading
+    stop = threading.Event()
+    stop.set()
+    fake, asked = _recording({})
+    events = []
+    restore = _quiet_headers()
+    original = web_exposure._open
+    web_exposure._open = fake
+    try:
+        vuln_engine.VulnEngine(lambda e, d=None: events.append((e, d))).run_checks("10.0.0.5", [80, 8080], stop)
+    finally:
+        web_exposure._open = original
+        restore()
+    done = [d for e, d in events if e == "vuln_scan_completed"][0]
+    assert asked == [] and done["halted"] is True and done["ports_examined"] == [], done
+    assert [p["port"] for p in done["ports_incomplete"]] == [80, 8080], done
+    assert all(p["reached"] is False for p in done["ports_incomplete"]), done
+    assert "stopped" in done["ports_incomplete"][0]["caveat"] and "stopped" in done["caveat"], done
+
+
+def test_a_stop_after_the_last_port_does_not_call_the_scan_stopped():
+    """
+    A STOP pressed once every port was checked left nothing unchecked; a port
+    incomplete for its own reasons (503 for every path) was not stopped.
+    """
+    import threading
+    from scanner import lan_http
+    stop = threading.Event()
+    events = []
+
+    def headers(request, timeout, context=None):
+        if ":8080/" in request.full_url:
+            stop.set()     # pressed while the last port's headers are read
+        raise OSError("no network in tests")
+    saved, original = lan_http.urlopen, web_exposure._open
+    lan_http.urlopen = headers
+    web_exposure._open = _serve_urls(lambda url: 503 if ":80/" in url else 404)
+    try:
+        vuln_engine.VulnEngine(lambda e, d=None: events.append((e, d))).run_checks("10.0.0.5", [80, 8080], stop)
+    finally:
+        lan_http.urlopen, web_exposure._open = saved, original
+    done = [d for e, d in events if e == "vuln_scan_completed"][0]
+    assert stop.is_set() and done["halted"] is False, done
+    assert done["ports_examined"] == [8080] and [p["port"] for p in done["ports_incomplete"]] == [80], done
+    assert "503" in done["ports_incomplete"][0]["caveat"] and "stopped" not in done["caveat"], done
+
+
+def test_stop_ends_the_vulnerability_scan_of_that_host_only():
+    import threading
+    engine = vuln_engine.VulnEngine(lambda *a, **k: None)
+    here, there = threading.Event(), threading.Event()
+    engine._running |= {("10.0.0.5", here), ("10.0.0.6", there)}
+    engine.stop("10.0.0.5")
+    assert here.is_set() and not there.is_set()
+    engine.stop()
+    assert there.is_set()
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

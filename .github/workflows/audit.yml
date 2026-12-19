@@ -50,22 +50,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Install cargo-audit
         run: cargo install cargo-audit --version 0.23.0 --locked
-      # RUSTSEC-2026-0235 (rkyv 0.7.46) is in Cargo.lock but compiled for no
-      # target: only an optional rust_decimal feature that nothing enables would
-      # bring it in. The ignore below holds only while that stays true, so this
-      # step fails the day rkyv becomes part of the build.
-      - name: rkyv is still built for no target
-        working-directory: src-tauri
-        run: |
-          tree=$(cargo tree --locked --target all -i rkyv 2>&1 || true)
-          if printf '%s\n' "$tree" | grep -q '^rkyv '; then
-            echo "rkyv is now part of the build, so RUSTSEC-2026-0235 can no longer be ignored:"
-            printf '%s\n' "$tree"
-            exit 1
-          fi
+      # Nothing is ignored. RUSTSEC-2026-0235 (rkyv) was, while rkyv sat in
+      # Cargo.lock without being built for any target; it left the lock on
+      # 2026-12-19, so the ignore and the step that guarded it were removed.
       - name: cargo audit
         working-directory: src-tauri
-        run: cargo audit --ignore RUSTSEC-2026-0235
+        run: cargo audit
 
   pip:
     name: pip (engine lock files)

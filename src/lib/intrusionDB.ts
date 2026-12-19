@@ -1,5 +1,6 @@
 /** LOCKON EWAC — Intrusion Database Access Layer */
 import { getDb, reclaimSoon, executeTransaction } from './database';
+import { probedPortsRecord } from './sweepCompare';
 
 /*
   One connection layer for the whole app.
@@ -35,9 +36,16 @@ export async function createSession(
   subnets: SessionSubnet[] | null = null,
 ) {
   const conn = await getDB();
+  /*
+    The ports the mode probes, as this version runs it (migration 034). COMPARE
+    read them from the lists of whatever version was running when it compared,
+    so a DEEP sweep from before port 3000 was added and one from after it were
+    compared on 3000 as if both had probed it.
+  */
   await conn.execute(
-    'INSERT INTO scan_sessions (id, subnet, scan_mode, is_simulated, subnets) VALUES ($1, $2, $3, $4, $5)',
-    [id, subnet, scanMode, simulated ? 1 : 0, subnets && subnets.length ? JSON.stringify(subnets) : null]
+    'INSERT INTO scan_sessions (id, subnet, scan_mode, is_simulated, subnets, probed_ports) VALUES ($1, $2, $3, $4, $5, $6)',
+    [id, subnet, scanMode, simulated ? 1 : 0, subnets && subnets.length ? JSON.stringify(subnets) : null,
+     probedPortsRecord(scanMode)]
   );
 }
 
@@ -154,6 +162,8 @@ export interface ScanSession {
   /** JSON of `SessionSubnet[]`, every subnet swept; null before migration 028. */
   subnets?: string | null;
   scan_mode: string;
+  /** JSON `{tcp, udp}` of the port numbers the sweep probed; null before migration 034. */
+  probed_ports?: string | null;
   host_count: number;
   started_at: string;
   completed_at: string | null;

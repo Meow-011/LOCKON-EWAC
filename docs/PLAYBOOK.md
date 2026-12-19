@@ -18,7 +18,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
    - `createMission` (`src/lib/wardrivingDB.ts`) writes the SQLite mission record; `startMission` in `missionStore.ts` then puts it in state.
    - IPC payload `{"cmd": "start_scan", "data": {"mission_id", "simulate", "com_port", "baud_rate", "interface_name", "scan_interval"}}` is sent via `engineIPC`.
 2. **Backend Execution (`engine/ipc/survey.py`)**:
-   - Python spawns two background daemon threads: `_wifi_loop` (in `survey.py`) and `_gps_loop` (in `engine/ipc/gps_track.py`). The Wi-Fi loop starts a third, `_extra_adapters_loop`, which looks for other Wi-Fi adapters every 10 s (`EXTRA_ADAPTER_POLL_S`) and scans with each on its own thread. A second adapter's readings are put on the selected adapter's scale per band by `RssiCalibrator` (`engine/scanner/adapter_cal.py`): the median difference of at least 8 readings of one access point both heard within 2 s. Until then they are held back; a band with no such pairs 30 s after that adapter's first reading on it is published as read, and said once per band in a toast. The 30 s start again for such bands when the adapter is plugged back in or carries on after the selected adapter was missing (`restart_wait`), and a reading on no known band is never published. One calibrator serves a run, from Start or Resume to Pause, so a different adapter swapped in mid-run starts from the first one's offset.
+   - Python spawns two background daemon threads: `_wifi_loop` (in `survey.py`) and `_gps_loop` (in `engine/ipc/gps_track.py`). The Wi-Fi loop starts a third, `_extra_adapters_loop`, which looks for other Wi-Fi adapters every 10 s (`EXTRA_ADAPTER_POLL_S`) and scans with each on its own thread. A second adapter's readings are put on the selected adapter's scale per band by `RssiCalibrator` (`engine/scanner/adapter_cal.py`): the median difference of at least 8 readings of one access point both heard within 2 s. Until then they are held back. A band still short of 8 such pairs 30 s after that adapter's first reading on it is published adjusted by the median of the pairs it has, refined by each later one, or as read when it has none, and said once per band in a toast that gives the number of pairs. The 30 s start again for such bands when the adapter is plugged back in or carries on after the selected adapter was missing (`restart_wait`), and a reading on no known band is never published. One calibrator serves a run, from Start or Resume to Pause, so a different adapter swapped in mid-run starts from the first one's offset.
    - `engine/scanner/wifi.py` triggers a scan on the Wi-Fi adapter via `pywifi`, and the loop reads the results as soon as the WLAN service says the scan is complete (`ScanNotifier` in `engine/scanner/wlan_api.py`), or after the scan interval when no such notice comes. The readings are built from the Windows WLAN API's rows when it answers for the scanned adapter, which takes about 0.03 s against `pywifi`'s 0.5–0.7 s; otherwise from `pywifi`, filled in from the WLAN API and then `netsh`. A reading the OS has not heard again since the last cycle is skipped rather than re-reported.
    - **Scan interval**: 3 s by default, the gap between scan requests. The engine accepts 0.5–300 s; the Settings slider (RF Tuning → SCAN INTERVAL) offers 1–10 s and recommends 2–3 s. A change while a scan is running is sent as `set_scan_interval` and takes effect without restarting.
    - `engine/gps/reader.py` continuously parses NMEA 0183 sentences from the Serial COM port (e.g., U-blox receiver), extracting lat, lon, altitude, HDOP, satellites, speed, and heading.
@@ -352,7 +352,16 @@ across two scans, while a whole-session view grouped a chain's SSID heard
 kilometres apart and scored the branches as clones of each other. This is why a
 verdict can be upgraded on a later cycle than the first sighting.
 
-**Eleven weighted indicators** (methodology version 8), kept explicit so the report can quote the
+An SSID whose octets are not UTF-8 (a router set up in TIS-620, GBK or another
+older code page) is kept one character per octet by the scanner, on the WLAN
+API and PyWiFi paths alike (`ssid_name`), and compared only with access points
+broadcasting the same octets: it is not folded or read for look-alike letters,
+because how it displays depends on the device. Decoded with replacement
+characters, as the WLAN API path did, two different Thai or Chinese names could
+become one, and an open network beside an unrelated secured one was flagged as
+its evil twin.
+
+**Eleven weighted indicators** (methodology version 9), kept explicit so the report can quote the
 methodology instead of presenting a black-box verdict:
 
 | Indicator | Weight | What it means |
@@ -360,7 +369,7 @@ methodology instead of presenting a black-box verdict:
 | `open_clone_of_secured` | 50 | An open network sharing an SSID with a secured one. The strongest single signal. Encryption indicator. |
 | `key_management_mismatch` | 45 | A shared password (PSK or SAE) for an SSID another AP serves with 802.1X (Enterprise) logins. Reaches LIKELY alone. SAE beside PSK (WPA3 transition, or SAE-only on 6 GHz) is not a mismatch. Encryption indicator. |
 | `vendor_mismatch` | 25 | Another company's hardware than the rest of the SSID (compared by company; an unknown maker is never a mismatch). |
-| `lookalike_ssid` | 25 | A name that displays as another AP's but is a different string (invisible characters such as a zero-width space or a right-to-left override, or other Unicode forms of the same letters), or that is written with Cyrillic or Greek letters that look like the Latin letters of another AP's name ("HOME" with a Cyrillic O). Only the name with the look-alike letters is marked, and only beside a name in a script it does not use. That name is also the only one compared with the other names it reads as for the indicators above and below; the network it imitates is compared only with the APs that share its own name, so it is never marked for being the odd one out beside its copy. The letters are 72 from the Unicode confusables table (UTS #39); Latin look-alikes such as "rn" for "m" are not folded. |
+| `lookalike_ssid` | 25 | A name that displays as another AP's but is a different string (invisible characters such as a zero-width space, a right-to-left override, a variation selector or a Hangul filler, all of Unicode's default-ignorable code points, or the Braille blank U+2800 read as a space, or other Unicode forms of the same letters), or that is written with Cyrillic or Greek letters that look like the Latin letters of another AP's name ("HOME" with a Cyrillic O). Only the name with the look-alike letters is marked, and only beside a name in a script it does not use. That name is also the only one compared with the other names it reads as for the indicators above and below; the network it imitates is compared only with the APs that share its own name, so it is never marked for being the odd one out beside its copy. The letters are 72 from the Unicode confusables table (UTS #39); Latin look-alikes such as "rn" for "m" are not folded. |
 | `encryption_downgrade` | 20 | WEP or WPA1 while its peers offer WPA2/WPA3. Encryption indicator. |
 | `unexpected_encryption_split` | 15 | An encryption pair that is not a known-legitimate combination, on the weaker side. Encryption indicator. |
 | `fresh_boot` | 15 | Its radio up for under an hour (beacon TSF) while every other AP for the SSID with a known uptime has been up a day or more. A TSF of zero or past five years is not an uptime. |
@@ -444,8 +453,12 @@ directory scanner.
    that cannot exist: a plain one, a dot-file, a nested one and a `.json`.
    Servers route these shapes differently. A 200 for one of them means a
    catch-all, and any later body that resembles that answer is discarded.
-   Resembles, not equals: the echoed path, long hex ids and numbers are taken
-   out first, and a 90% match is the same page.
+   Resembles, not equals: the echoed path, tokens (20 or more letters and
+   digits of base64's alphabet), long hex ids and numbers are taken out first,
+   and two bodies that share 90% of their four-character pieces are the same
+   page. That measure takes time in proportion to the body, so rows in a new
+   order in every answer cost no more than the same rows, and STOP is read
+   between comparisons.
 3. **Scheme:** unless the caller says, the port's usual scheme is tried first.
    If the first answer shows the port speaks the other one (a 400 saying plain
    HTTP was sent to an HTTPS port, a connection reset, or a TLS handshake
@@ -462,21 +475,38 @@ directory scanner.
    makes the process write a dump of its memory, so the actuator's index is
    read instead and an exposed heap dump is reported from it. Each request has
    one deadline (10 s) from connecting to its last byte, and STOP cuts the
-   requests in flight.
+   requests in flight; STOP on one port's button stops that port's run. A
+   header the check cannot read (a Location with an unclosed IPv6 bracket, a
+   date out of range) is passed over, not fatal. On plain HTTP the root page
+   is read too: a password field there is `web_cleartext_login`, and a root
+   that does not send the browser to HTTPS (by a redirect or a meta refresh)
+   is `web_http_no_https_redirect` when another port of the host serves HTTPS.
 5. **Debug pages:** the answers to the baselines are read too. Django with
    `DEBUG = True`, Rails' detailed exceptions, ASP.NET with custom errors off
    and IIS's detailed errors each answer a missing path with a page of their
    own.
 6. **Secrets withheld:** a finding records what the file *is* — an `.env`'s key
    names, a git remote with credentials stripped, a listing's entry count —
-   never the values or the file names.
-7. **Completeness:** `web_exposure_completed` carries `paths_attempted`,
-   `paths_answered`, `complete`, `scheme` and `url`. A run is complete only
-   when every path got an answer that says something. A path with no answer
-   makes it incomplete, and so does the same redirect, 400, 421 or 5xx for
-   every path, including those that cannot exist; the caveat names the status
-   and the redirect target. The panel then says Incomplete, and the report
-   lists the run under WHAT THIS REPORT CANNOT TELL YOU.
+   never the values or the file names. A secret is told by its name
+   (`DB_PASSWORD`) or by the shape of its value (a URL with a password in it,
+   a private key, Laravel's `base64:` key), so `DATABASE_URL` counts; a key
+   made for the browser (a Firebase web config's `apiKey`, a Stripe `pk_`
+   key) does not. An `.env` value in quotes may run over several lines (a PEM
+   key); an htpasswd may hold any hash Apache or nginx reads, and a `{PLAIN}`
+   password makes it CRITICAL; every `url`, `pushurl`, `[url]` rewrite and
+   `http.extraheader` in a git config is read.
+7. **Completeness:** `web_exposure_completed` carries `paths_total`,
+   `paths_attempted`, `paths_answered`, `paths_refused`, `complete`, `halted`,
+   `scheme` and `url`. A run is complete only when every path got an answer
+   that says something. A path with no answer makes it incomplete, and so does
+   a 429 (refused) or a 5xx (failed): that path was not tested, and the caveat
+   names the statuses. The same redirect, 400, 421, 429 or 5xx for every path,
+   including those that cannot exist, makes it incomplete too; the caveat
+   names the status and the redirect target (what every target shared, when
+   each path got its own). A STOP after the last path changes nothing. The
+   panel then says Incomplete and NO FINDING (INCOMPLETE), never NOTHING
+   EXPOSED, and the report lists the run under WHAT THIS REPORT CANNOT TELL
+   YOU.
 8. **Findings:** graded per file (`web_exposure_critical|high|medium|low`),
    CONFIRMED, each with the engine's remedy for that file. A Werkzeug debugger
    console is `web_debug_console` (HIGH), or `web_debug_console_open`
@@ -490,6 +520,7 @@ directory scanner.
 1. **Trigger (`src/components/intrusion/drawer/InspectionActions.tsx`)**:
    - User clicks **"ANALYZE VULNERABILITIES"** on a scanned host.
    - IPC payload `{"cmd": "start_vuln_scan", "data": {"target_ip": "...", "open_ports": [21, 80, 3306...]}}` is sent.
+   - While it runs, the same button stops it (`stop_vuln_scan`): between ports, and in a web exposure check's requests.
 2. **Backend Execution (`engine/scanner/vuln_engine.py`)**:
    - The engine iterates through the `open_ports` list and fires specific modular tests:
      - **Port 21 (FTP):** Uses Python's `ftplib` to test `anonymous` login.
@@ -500,7 +531,7 @@ directory scanner.
      - **Port 445 (SMB):** Whether signing is required, over SMB2 or SMB1.
      - **Web ports (HTTP/HTTPS):** The full web exposure check (§16) plus the response headers: server version disclosure, `X-Powered-By`, and missing clickjacking protection.
 3. **Result Mapping**:
-   - Emits `vuln_scan_completed` with `findings` (each with `vuln`, `code`, `severity`, `port`, `description` and `cve`), `ports_examined`, `ports_without_a_check`, `ports_incomplete` and a `caveat`: a check that could not reach its service looks the same as one that found nothing, so an empty result is not a clean bill of health. `ports_incomplete` lists each web port whose exposure check did not test every path, with its caveat; such a port is not in `ports_examined`, and the drawer names it. A service's files found through two ports (80 redirecting to 443) are reported once.
+   - Emits `vuln_scan_completed` with `findings` (each with `vuln`, `code`, `severity`, `port`, `description` and `cve`), `ports_examined`, `ports_without_a_check`, `ports_incomplete`, `halted` and a `caveat`: a check that could not reach its service looks the same as one that found nothing, so an empty result is not a clean bill of health. `ports_incomplete` lists each web port whose exposure check did not test every path, with its caveat; such a port is not in `ports_examined`, and the drawer names it. A service's files found through two ports (80 redirecting to 443) are reported once, and its paths are asked once. The event is sent whatever happens: a port whose check raises is left out of `ports_examined` (a web port is listed incomplete with the error), and a scan stopped with a port left unchecked sets `halted`, which the drawer states, and lists each web port it never reached as incomplete with `reached: false` (the report's appendix does not count those among the ports the check was run on).
    - The drawer shows them under **VULNERABILITY SCAN FINDINGS**, with the severity the rule set gives each finding rather than the engine's own label.
 
 ---
