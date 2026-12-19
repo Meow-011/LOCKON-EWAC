@@ -387,9 +387,15 @@ test('rule set 10: the methodology version moved with the OWE transition rule', 
 });
 
 test('rule set 11: the methodology version moved with the debugger console rules', () => {
-  assert.equal(METHODOLOGY_VERSION, 11);
+  assert.ok(METHODOLOGY_VERSION >= 11);
   const [f] = assessServiceObservations('10.0.0.9', [{ code: 'web_debug_console', port: 5000, detail: '/console' }]);
-  assert.equal(f.methodology, `${METHODOLOGY_ID}@11/service_config/web_debug_console`);
+  assert.equal(f.methodology, `${METHODOLOGY_ID}@${METHODOLOGY_VERSION}/service_config/web_debug_console`);
+});
+
+test('rule set 12: the methodology version moved with the Basic authentication rule', () => {
+  assert.equal(METHODOLOGY_VERSION, 12);
+  const [f] = assessServiceObservations('10.0.0.9', [{ code: 'web_cleartext_basic_auth', port: 80 }]);
+  assert.equal(f.methodology, `${METHODOLOGY_ID}@12/service_config/web_cleartext_basic_auth`);
 });
 
 // ── Rogue AP: severity and confidence are separate axes ─────────────────────
@@ -1552,6 +1558,22 @@ test('a login over plain HTTP and a missing HTTPS redirect are scored, not unass
   ]);
   assert.deepEqual(f.map(x => x.severity), ['HIGH', 'LOW']);
   assert.ok(f.every(x => !x.title.startsWith('Unassessed')));
+});
+
+test('rule set 12: Basic authentication over plain HTTP is MEDIUM, confirmed, once per port', () => {
+  // An unassessed observation at the floor score before the rule existed.
+  const obs = { code: 'web_cleartext_basic_auth', port: 80, detail: null, severity: 'MEDIUM', path: '/',
+    remediation: 'Serve the pages behind the login over HTTPS only, and redirect plain HTTP to them.' };
+  const [f] = assessServiceObservations('10.0.0.9', [obs]);
+  assert.deepEqual([f.severity, f.confidence, f.risk_score], ['MEDIUM', 'CONFIRMED', 50]);
+  assert.equal(f.severity, obs.severity, 'the engine and the rule set agree');
+  assert.match(f.title, /^HTTP Basic authentication over plain HTTP on port 80/);
+  assert.match(f.rationale, /with every request, base64-encoded rather than encrypted/);
+  assert.equal(f.remediation, obs.remediation);
+  // No detail: one per port, and the version is not in the fingerprint.
+  assert.equal(f.fingerprint, 'HOST|10.0.0.9|service_config|80:web_cleartext_basic_auth');
+  const published = describeMethodology().rules.service_config.web_cleartext_basic_auth;
+  assert.deepEqual([published.score, published.level, published.confidence], [50, 'MEDIUM', 'CONFIRMED']);
 });
 
 // ── Rule set 8: the cipher and key management, not the family alone ─────────

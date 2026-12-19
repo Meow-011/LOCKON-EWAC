@@ -371,6 +371,27 @@ describe('the web exposure check', () => {
     expect(within(panel).queryByText(/Incomplete:/)).toBeNull();
   });
 
+  test('a file the port served itself, beside the HTTPS run it followed, names its port', async () => {
+    // Port 80 redirected most paths to 443 but served its own .env: both are in
+    // the result, and the one on port 80 is not at the URL the panel names.
+    renderPage();
+    await openHost(WEB);
+    await openActions();
+    emit('web_exposure_started', { target: WEB, port: 80 });
+    const env = { title: 'Environment file', path: '/.env', severity: 'CRITICAL', evidence: '2 variable(s)', remediation: 'Move it.' };
+    emit('web_exposure_completed', {
+      target: WEB, port: 80, complete: true, paths_total: 58, paths_attempted: 58, paths_answered: 58,
+      url: `https://${WEB}:443`, scheme: 'https',
+      scheme_note: `Port 80 redirected requests to HTTPS on the same address (34 of 58 request(s) got 301 to https://${WEB}/), so the paths were checked at https://${WEB}:443.`,
+      findings: [{ ...env, port: 80 }, { ...env, port: 443 }],
+    });
+    const panel = screen.getByTestId('web-exposure-80');
+    expect(await within(panel).findByText('2 FINDING(S)')).toBeTruthy();
+    expect(within(panel).getAllByText('Environment file: /.env')).toHaveLength(2);
+    expect(within(panel).getByText('(PORT 80)')).toBeTruthy();
+    expect(within(panel).queryByText(/PORT 443\)/)).toBeNull();
+  });
+
   test('is not offered on a host with no web port', async () => {
     renderPage();
     await openHost(SMB);

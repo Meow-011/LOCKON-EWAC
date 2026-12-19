@@ -16,7 +16,8 @@ acted on, and each has a test here:
     its key names; the values never reach the event, the archive or the PDF.
   * **Absence means something only if the server answered.** A run where any
     path went unanswered is not `complete` and says how much went untested, and
-    so is one where every path got the same redirect or error.
+    so is one where most paths got a redirect or an error that says nothing
+    about them.
 
 Also here: the scheme is read from the server's answers, the heap dump
 endpoint is never requested, and a request in flight is cut by STOP.
@@ -1477,6 +1478,329 @@ def test_stop_ends_the_vulnerability_scan_of_that_host_only():
     assert here.is_set() and not there.is_set()
     engine.stop()
     assert there.is_set()
+
+
+# -- Reviewed again 2026-12-19: answers in bulk, Basic authentication ----------------
+#
+# "Every path got the same answer" was all or nothing. A port 80 that answered
+# dot-files 403 and redirected everything else to HTTPS, or one that sent every
+# path to its login page but 301'd the paths ending in a slash, gave two answers,
+# so its run read complete, every path tested, nothing found -- and nothing had
+# been looked at, on that port or on the HTTPS one. These are judged by the
+# answers to the paths that are not dot-files, as a real server routes them.
+
+def _dot(path):
+    """Whether a segment of the path starts with a dot: /.env, /.git/config."""
+    return any(part.startswith(".") for part in path.split("?", 1)[0].split("/"))
+
+
+def _self_signed(tmpdir):
+    """A throwaway key and self-signed certificate in `tmpdir`: (certfile, keyfile)."""
+    from datetime import datetime, timedelta, timezone
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "device.test")])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+            .sign(key, hashes.SHA256()))
+    certfile, keyfile = os.path.join(tmpdir, "cert.pem"), os.path.join(tmpdir, "key.pem")
+    with open(certfile, "wb") as f:
+        f.write(cert.public_bytes(serialization.Encoding.PEM))
+    with open(keyfile, "wb") as f:
+        f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                  serialization.NoEncryption()))
+    return certfile, keyfile
+
+
+def _https_server(handler_fn):
+    """`_http_server` over TLS, on the loopback, with a certificate made for the test."""
+    import http.server
+    import ssl
+    import tempfile
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            handler_fn(self)
+
+        def log_message(self, *a):
+            pass
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        context.load_cert_chain(*_self_signed(tmpdir))
+
+    class TLSServer(http.server.ThreadingHTTPServer):
+        def get_request(self):
+            sock, addr = self.socket.accept()
+            return context.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), addr
+
+        def finish_request(self, request, client_address):
+            # The handshake in the request's own thread, so one slow client
+            # does not hold up the others.
+            try:
+                request.settimeout(5)
+                request.do_handshake()
+            except OSError:
+                return
+            super().finish_request(request, client_address)
+
+    srv = TLSServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def _env_only(h):
+    if h.path == "/.env":
+        _send(h, 200, {"Content-Type": "text/plain"}, ENV.encode())
+    else:
+        _send(h, 404, {}, b"not found")
+
+
+def test_a_port_that_redirects_most_paths_to_https_is_checked_there():
+    """
+    Review case: port 80 answers dot-files 403 and redirects everything else
+    301 to HTTPS on the same address. Two answers, so not "the same answer":
+    the run read complete with nothing found, and the HTTPS side, where the
+    files are, was never asked.
+    """
+    tls = _https_server(_env_only)
+    tls_port = tls.server_address[1]
+
+    def plain(h):
+        if _dot(h.path):
+            _send(h, 403, {}, b"Forbidden")
+        else:
+            _send(h, 301, {"Location": f"https://127.0.0.1:{tls_port}/"})
+
+    srv = _http_server(plain)
+    port = srv.server_address[1]
+    try:
+        result = web_exposure.check("127.0.0.1", port)
+    finally:
+        srv.shutdown()
+        tls.shutdown()
+    assert result["port"] == port and result["url"] == f"https://127.0.0.1:{tls_port}", result
+    assert [(f["path"], f["port"]) for f in result["findings"]] == [("/.env", tls_port)], result["findings"]
+    assert result["complete"] is True and result["paths_answered"] == len(web_exposure.CHECKS), result
+    assert f"so the paths were checked at https://127.0.0.1:{tls_port}" in result["scheme_note"], result["scheme_note"]
+
+
+def test_a_port_that_sends_most_paths_to_its_login_page_tests_none_of_them():
+    """
+    Review case: every path 302s to the login page on the same plain-HTTP host,
+    while the paths ending in a slash 301. It read complete, 58 of 58 tested.
+    """
+    def device(h):
+        here = f"http://127.0.0.1:{h.server.server_address[1]}"
+        if h.path == "/login.html":
+            _send(h, 200, {"Content-Type": "text/html"}, LOGIN_PAGE.encode())
+        elif h.path.endswith("/") and h.path != "/":
+            _send(h, 301, {"Location": here + h.path.rstrip("/")})
+        else:
+            _send(h, 302, {"Location": here + "/login.html"})
+
+    srv = _http_server(device)
+    port = srv.server_address[1]
+    try:
+        result = web_exposure.check("127.0.0.1", port)
+    finally:
+        srv.shutdown()
+    here, total = f"http://127.0.0.1:{port}", len(web_exposure.CHECKS)
+    slashed = len([p for p, *_ in web_exposure.CHECKS if p.endswith("/") and p != "/"])
+    assert result["complete"] is False and result["paths_answered"] == 0, result
+    assert result["paths_attempted"] == total and result["url"] == here, result
+    caveat = result["caveat"]
+    assert f"{total - slashed} of {total} request(s) got 302 to {here}/login.html" in caveat, caveat
+    assert f"{slashed} got 301 to {here}/..." in caveat and "those paths were not tested" in caveat, caveat
+    # What the port answered itself stands: the login page it sends everyone to.
+    assert _codes(result) == ["web_cleartext_login"], result["findings"]
+
+
+def test_what_the_redirecting_port_serves_itself_is_kept_with_what_https_serves():
+    """
+    The HTTPS run used to be returned alone, so a real .env on port 80 -- or
+    its login form over plain HTTP -- was dropped from the result, though it
+    had already been streamed to the drawer. The archive keeps the result.
+    """
+    def answer(url):
+        path = _path_of(url)
+        if url.startswith("http://10.0.0.5:80/"):
+            if path == "/":
+                return LOGIN_PAGE
+            if path == "/.env":
+                return ENV
+            return 403 if _dot(path) else _redirect("https://10.0.0.5/", 301)
+        return ENV if url == "https://10.0.0.5:443/.env" else 404
+
+    streamed = []
+    result = _check_urls(answer, port=80, on_finding=streamed.append)
+    assert result["url"] == "https://10.0.0.5:443" and result["complete"] is True, result
+    found = sorted((f["code"], f["path"], f["port"]) for f in result["findings"])
+    assert found == [("web_cleartext_login", "/", 80), ("web_exposure_critical", "/.env", 80),
+                     ("web_exposure_critical", "/.env", 443)], found
+    assert sorted((f["code"], f["path"], f["port"]) for f in streamed) == found, streamed
+    assert "redirected" in result["scheme_note"] and "https://10.0.0.5:443" in result["scheme_note"], result["scheme_note"]
+
+
+def test_redirects_from_half_the_plain_paths_or_fewer_still_count_as_answers():
+    """Below the majority nothing changes: a directory's trailing-slash 301 is an answer."""
+    total = len(web_exposure.CHECKS)
+    slashed = {p for p, *_ in web_exposure.CHECKS if p.endswith("/")}
+    result = _check_urls(lambda url: _redirect(_path_of(url) + "index.html", 301)
+                         if _path_of(url) in slashed else 404)
+    assert result["complete"] is True and result["paths_answered"] == total and result["caveat"] is None, result
+
+    # Judged by the paths that are not dot-files, and the two such baselines.
+    plain = [p for p, *_ in web_exposure.CHECKS if not _dot(p)]
+    half = (len(plain) + 2) // 2
+
+    def run(k):
+        redirected = set(plain[:k])
+        return _check_urls(lambda url: _redirect("http://10.0.0.5/login.cgi") if _path_of(url) in redirected else 404)
+    at_half = run(half)
+    assert at_half["complete"] is True and at_half["paths_answered"] == total, at_half
+    over = run(half + 1)
+    assert over["complete"] is False and over["paths_answered"] == total - (half + 1), over
+    assert f"{half + 1} of {total} request(s) got 302 to http://10.0.0.5/login.cgi" in over["caveat"], over["caveat"]
+
+
+def test_one_answer_to_every_path_tests_none_of_them():
+    """It read "58/58 PATHS TESTED" beside "could not tell whether any of the files is there"."""
+    total = len(web_exposure.CHECKS)
+    result = _check_urls(lambda url: _redirect("http://10.0.0.5/login.cgi", 302), port=80)
+    assert result["paths_answered"] == 0 and result["paths_attempted"] == total, result
+    # The wording stays.
+    assert result["caveat"] == ("Every request, including those for paths that cannot exist, was answered 302 "
+                                "to http://10.0.0.5/login.cgi, so this check could not tell whether any of the "
+                                "files is there."), result["caveat"]
+    for code in (400, 429, 503):
+        r = _check(default=code)
+        assert r["complete"] is False and r["paths_answered"] == 0 and r["paths_attempted"] == total, (code, r)
+
+
+def test_most_plain_paths_sent_elsewhere_leave_those_paths_untested():
+    """No HTTPS to follow: incomplete, saying which answers went where."""
+    plain = [p for p, *_ in web_exposure.CHECKS if not _dot(p)]
+    total = len(web_exposure.CHECKS)
+    result = _check_urls(lambda url: 404 if _dot(_path_of(url)) else _redirect("http://10.0.0.5/login.cgi"))
+    # The dot-files' 404s said something about each of them.
+    assert result["complete"] is False and result["paths_answered"] == total - len(plain), result
+    assert result["paths_attempted"] == total, result
+    assert f"{len(plain)} of {total} request(s) got 302 to http://10.0.0.5/login.cgi" in result["caveat"], result["caveat"]
+    assert "those paths were not tested" in result["caveat"], result["caveat"]
+
+    # Redirected to HTTPS, but the caller chose plain HTTP: not followed.
+    result = _check_urls(lambda url: 403 if _dot(_path_of(url)) else _redirect("https://10.0.0.5/", 301),
+                         is_https=False)
+    assert result["url"] == "http://10.0.0.5:80" and result["complete"] is False, result
+    assert f"{len(plain)} of {total} request(s) got 301 to https://10.0.0.5/" in result["caveat"], result["caveat"]
+
+
+def test_an_https_port_that_redirects_every_path_to_itself_is_not_asked_twice():
+    """
+    443 redirecting every path to https://<same address>/login was "followed"
+    to itself: every path asked twice, and a note saying the paths were
+    checked at the URL they had just been asked at.
+    """
+    asked = []
+
+    def answer(url):
+        asked.append(url)
+        return _redirect("https://10.0.0.5/login", 302)
+    result = _check_urls(answer, port=443)
+    assert len(asked) == 4 + len(web_exposure.CHECKS), len(asked)
+    assert result["complete"] is False and result["scheme_note"] is None, result
+    assert "answered 302 to https://10.0.0.5/login" in result["caveat"], result["caveat"]
+    assert "did not answer" not in result["caveat"], result["caveat"]
+
+
+def test_a_port_that_redirects_most_paths_to_443_does_not_ask_443_twice():
+    def answer(url):
+        path = _path_of(url)
+        if url.startswith("http://10.0.0.5:80/"):
+            if path == "/.env":
+                return ENV
+            return 403 if _dot(path) else _redirect("https://10.0.0.5/", 301)
+        return ENV if url == "https://10.0.0.5:443/.env" else 404
+    for ports in ([80, 443], [443, 80]):
+        asked = []
+
+        def fake(url, timeout, context, **kw):
+            asked.append(url)
+            return _serve_urls(answer)(url, timeout, context)
+        done = _vuln_scan(ports, fake)
+        at_443 = [u for u in asked if u.startswith("https://10.0.0.5:443/")]
+        assert len(at_443) == 4 + len(web_exposure.CHECKS), (ports, len(at_443))
+        assert done["ports_examined"] == [80, 443] and done["ports_incomplete"] == [], (ports, done)
+        # 443's file once, and port 80's own.
+        assert sorted(f["port"] for f in done["findings"] if f.get("path") == "/.env") == [80, 443], (ports, done)
+
+
+def _with_auth(code, *challenges):
+    """A handler answering the root `code` with one WWW-Authenticate header per challenge."""
+    def device(h):
+        if h.path != "/":
+            _send(h, 404, {})
+            return
+        h.send_response(code)
+        for challenge in challenges:
+            h.send_header("WWW-Authenticate", challenge)
+        h.send_header("Content-Length", "0")
+        h.end_headers()
+    return device
+
+
+def _basic_auth_findings(handler, tls=False):
+    srv = (_https_server if tls else _http_server)(handler)
+    try:
+        result = web_exposure.check("127.0.0.1", srv.server_address[1], is_https=tls)
+    finally:
+        srv.shutdown()
+    return [f for f in result["findings"] if f["code"] == "web_cleartext_basic_auth"]
+
+
+def test_basic_authentication_over_plain_http_is_a_finding():
+    """
+    A 401 that asks for Basic authentication over plain HTTP raised nothing: a
+    browser that logs in sends the user name and password with every request,
+    base64-encoded, not encrypted.
+    """
+    realm = "ACME-RT100 admin"
+    for challenges in ([f'Basic realm="{realm}"'],
+                       [f'basic realm="{realm}"', ],
+                       [f'Digest realm="{realm}", qop="auth", nonce="5e2a", Basic realm="{realm}"'],
+                       [f'Digest realm="{realm}", nonce="5e2a"', f'BASIC realm="{realm}", charset="UTF-8"']):
+        found = _basic_auth_findings(_with_auth(401, *challenges))
+        assert len(found) == 1, (challenges, found)
+        f = found[0]
+        assert (f["severity"], f["cve"], f["detail"], f["path"]) == ("MEDIUM", "CWE-319", None, "/"), f
+        assert "401" in f["evidence"] and "Basic" in f["evidence"], f["evidence"]
+        # The realm is the device's own text.
+        assert not any(realm in str(v) for v in f.values()), f
+
+
+def test_basic_authentication_on_the_page_the_root_redirects_to_is_found():
+    challenge = urllib.error.HTTPError("x", 401, "auth", {"WWW-Authenticate": 'Basic realm="x"'}, None)
+    r = _check_with({"/": _redirect("/cgi-bin/admin"), "/cgi-bin/admin": challenge})
+    found = [f for f in r["findings"] if f["code"] == "web_cleartext_basic_auth"]
+    assert len(found) == 1 and found[0]["path"] == "/cgi-bin/admin", r["findings"]
+
+
+def test_digest_alone_or_basic_over_https_raises_nothing():
+    # A realm or a parameter that mentions Basic is not a Basic challenge.
+    assert _basic_auth_findings(_with_auth(401, 'Digest realm="Basic, admin", qop="auth", nonce="5e2a"')) == []
+    assert _basic_auth_findings(_with_auth(401, 'Bearer realm="basic"', 'Digest scope="Basic realm"')) == []
+    # Only a 401 asks for credentials.
+    assert _basic_auth_findings(_with_auth(200, 'Basic realm="x"')) == []
+    # Over HTTPS the credentials are encrypted in transit.
+    assert _basic_auth_findings(_with_auth(401, 'Basic realm="x"'), tls=True) == []
 
 
 def _main():

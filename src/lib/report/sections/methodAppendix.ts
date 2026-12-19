@@ -160,9 +160,11 @@ export function assessmentScopeLines(reports: IntelReport[]): string[] {
  * set's name and version, the bands, the confidence scale), what a reader
  * needs to weigh a coordinate (the estimators that were used, the 95% radius,
  * the mirror and device rules, the limitations), what the equipment could not
- * test, what was out of scope, and the integrity statement. The full rule list
- * travels with the application, under the rule set's name and version, in the
- * CRITERIA panel.
+ * test, what was out of scope, and the integrity statement. The rules that rate
+ * access points travel with the application, under the rule set's name and
+ * version, in the CRITERIA panel; a rule for a host or service is stated with
+ * the issues it raised, under FINDINGS. The appendix said the panel held the
+ * rule set "in full", which was true of the access-point rules only.
  */
 export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void {
   const { doc, tocEntries, fit, sectionHeading, paragraph, callout } = layout;
@@ -251,7 +253,7 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
   });
   appY = (doc as any).lastAutoTable.finalY + 3;
   appY = paragraph(
-    ascii(`A score from 0 to 100 sets the severity through the bands above; every issue under FINDINGS states its score. The score each rule assigns is part of rule set ${methodology.id} version ${methodology.version}, listed in full in the application's CRITERIA panel.`),
+    ascii(`A score from 0 to 100 sets the severity through the bands above; every issue under FINDINGS states its score. The score each rule assigns is part of rule set ${methodology.id} version ${methodology.version}. The rules that rate access points are listed in full in the application's CRITERIA panel; a rule for a host or service is stated with the issues it raised, under FINDINGS.`),
     appY, small,
   );
   appY += 4;

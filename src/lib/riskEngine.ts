@@ -241,8 +241,15 @@ export const METHODOLOGY_ID = 'lockon-risk';
  *       - A web finding keeps the remedy the engine wrote for that file (rotate
  *         the keys in an .env, revoke an SSH key) instead of the rule's general
  *         one. The rule's remedy stands when the engine sent none.
+ * 12. HTTP Basic authentication over plain HTTP, `web_cleartext_basic_auth`
+ *     (50, MEDIUM, CONFIRMED). The web exposure check reads the root of a
+ *     plain-HTTP service, and the one page on the same host it redirects to;
+ *     a 401 there whose WWW-Authenticate offers Basic means a browser that logs
+ *     in sends the user name and password with every request, base64-encoded.
+ *     One finding per port, fingerprinted `<port>:web_cleartext_basic_auth`.
+ *     No score of an earlier observation changes: the code was not sent before.
  */
-export const METHODOLOGY_VERSION = 11;
+export const METHODOLOGY_VERSION = 12;
 
 /** Score -> level. Printed in the report so a severity label can be checked. */
 export const SEVERITY_BANDS: { min: number; level: Severity }[] = [
@@ -1475,6 +1482,12 @@ const SERVICE_RULES: Record<string, {
     title: 'Login form served over plain HTTP',
     rationale: 'The page carries a password field and was served over unencrypted HTTP, so whatever is typed into it crosses the network in cleartext and can be read by anyone able to observe the path. The page was read; nothing was submitted.',
     remediation: 'Serve the login over HTTPS only, and redirect plain HTTP to it.',
+  },
+  web_cleartext_basic_auth: {
+    score: 50, confidence: 'CONFIRMED',
+    title: 'HTTP Basic authentication over plain HTTP',
+    rationale: 'The service answered 401 and asked for HTTP Basic authentication over unencrypted HTTP. A browser that logs in sends the user name and password with every request, base64-encoded rather than encrypted, so anyone able to observe the path can read them. The challenge was read; nothing was sent.',
+    remediation: 'Serve the pages behind the login over HTTPS only, and redirect plain HTTP to them.',
   },
   web_http_no_https_redirect: {
     score: 20, confidence: 'CONFIRMED',
