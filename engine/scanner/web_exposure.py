@@ -327,11 +327,14 @@ def _env_file(raw, text):
 
 
 #: Every remote URL: `url` and `pushurl` lines, and the base a `[url "..."]`
-#: section rewrites (`insteadOf`), where CI systems put a token.
-_GIT_URL = re.compile(r"^\s*(?:push)?url\s*=(.*)$", re.M | re.I)
-_GIT_URL_SECTION = re.compile(r'^\s*\[url\s+"([^"]+)"\]', re.M | re.I)
+#: section rewrites (`insteadOf`), where CI systems put a token. A line's
+#: indent is spaces and tabs (`[ \t]*`): `^\s*` ran on across the newlines from
+#: every line start, so a config of `[core]` and 8 KiB of blank lines took 1.5
+#: to 2 seconds to read. The other line patterns here read an indent the same way.
+_GIT_URL = re.compile(r"^[ \t]*(?:push)?url\s*=(.*)$", re.M | re.I)
+_GIT_URL_SECTION = re.compile(r'^[ \t]*\[url\s+"([^"]+)"\]', re.M | re.I)
 #: `http.extraheader`, which actions/checkout fills with an Authorization header.
-_GIT_AUTH_HEADER = re.compile(r"^\s*extraheader\s*=\s*\"?\s*authorization\s*:", re.M | re.I)
+_GIT_AUTH_HEADER = re.compile(r"^[ \t]*extraheader\s*=\s*\"?\s*authorization\s*:", re.M | re.I)
 #: A URL's user information, wherever the URL stands in a value: from
 #: `scheme://` to the last `@` before the path. The scheme starts where a run
 #: of scheme characters does: tried from inside every run as well, 8 KiB of
@@ -534,7 +537,7 @@ def _htpasswd(raw, text):
 def _htaccess(raw, text):
     if _is_html(text):
         return None
-    if re.search(r"^\s*(RewriteEngine|RewriteRule|Require\s|Deny from|Allow from|AuthType|<IfModule)", text, re.M | re.I):
+    if re.search(r"^[ \t]*(RewriteEngine|RewriteRule|Require\s|Deny from|Allow from|AuthType|<IfModule)", text, re.M | re.I):
         return {"evidence": "Apache .htaccess rules are readable"}
     return None
 
@@ -611,13 +614,13 @@ def _apache_info(raw, text):
 
 
 def _aws_credentials(raw, text):
-    if re.search(r"^\s*aws_access_key_id\s*=", text, re.M | re.I):
+    if re.search(r"^[ \t]*aws_access_key_id\s*=", text, re.M | re.I):
         return {"evidence": "AWS credentials file (keys withheld)"}
     return None
 
 
 def _npmrc(raw, text):
-    if "_authToken" in text or re.search(r"^\s*_auth\s*=", text, re.M):
+    if "_authToken" in text or re.search(r"^[ \t]*_auth\s*=", text, re.M):
         return {"evidence": "npm registry token present (withheld)"}
     return None
 

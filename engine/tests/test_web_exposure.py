@@ -1399,6 +1399,38 @@ def test_a_quoted_git_value_is_read_as_git_reads_it():
     assert _git_finding(core + '\turl = "ssh://git@git.example.test/app.git"\n')["severity"] == "HIGH"
 
 
+def test_blank_and_space_only_lines_are_read_quickly():
+    """
+    Six line patterns began `^\\s*` under re.M, and `\\s` runs on across
+    newlines, so every line start was tried against the rest of the body: a
+    git config of `[core]` and 8 KiB of blank lines took 1.5 to 2 seconds to
+    read, an `.htaccess` as long about the same, with the GIL held. A line's
+    indent is now spaces and tabs. Each body is read 32 times within the
+    bound, so each old pattern fails it on its own, the cheapest by about 7
+    times, while a read now takes under half a millisecond.
+    """
+    import time
+    size = 8192   # READ_LIMIT: the most of a body a validator is given
+    bodies = {"blank lines": "\n" * size, "space-only lines": " \n" * (size // 2)}
+    slow = []
+    for validator in (web_exposure._git_config, web_exposure._htaccess,
+                      web_exposure._aws_credentials, web_exposure._npmrc):
+        for name, body in bodies.items():
+            if validator is web_exposure._git_config:
+                body = ("[core]\n" + body)[:size]   # its patterns run only past [core]
+            started = time.perf_counter()
+            for _ in range(32):
+                result = validator(body.encode(), body)
+                if time.perf_counter() - started >= 0.25:
+                    break
+            elapsed = time.perf_counter() - started
+            if elapsed >= 0.25:
+                slow.append(f"{validator.__name__} on {name}: {elapsed:.2f} s")
+            # Past its gate, git config is still reported; whitespace is nothing else.
+            assert (result is not None) == (validator is web_exposure._git_config), (validator.__name__, result)
+    assert not slow, slow
+
+
 def test_a_meta_refresh_to_https_is_a_redirect():
     page = '<html><head><meta http-equiv="refresh" content="0; URL=https://10.0.0.5/"></head></html>'
     assert _codes(_check_with({"/": page}, https_available=True)) == []

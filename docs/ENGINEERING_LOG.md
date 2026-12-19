@@ -4376,6 +4376,12 @@ test that fails without it.
   limits line leaves the port out, and the port settles an incomplete
   drawer run there, as an examined port does; the appendix counts it.
 
+Found while fixing these, and not among the review's findings: six line
+patterns began `^\s*` under multiline matching, and `\s` runs on across
+newlines, so a `/.git/config` or `/.htaccess` of 8 KiB of blank lines took
+1.5 to 2 seconds of CPU to read, with the GIL held; a line's indent is now
+spaces and tabs, and a test times every validator that used one.
+
 These change what is detected and how a stop is reported, not a rule:
 `METHODOLOGY_VERSION` stays 12.
 
