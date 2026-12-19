@@ -428,6 +428,21 @@ def test_what_the_pull_could_not_establish_reaches_the_report():
         assert "apache:http_server" not in info["coverage_note"], "named as people know it"
 
 
+def test_the_coverage_note_says_how_downloaded_ranges_are_matched():
+    """Ranges are compared across version lines now. Which ones still cannot be
+    matched decides what a report can miss, so the note says."""
+    with no_snapshot():
+        seed = cve_feed.describe(seed_entry_count=10, seed_generated_at=None)["coverage_note"]
+        assert "comparing versions" not in seed, "the seed has no downloaded ranges"
+        matrix = {"apache": {"2.4": [{"cve": "CVE-2099-1", "severity": "HIGH", "description": "x",
+                                       "affected_from": "2.4.0", "fixed_in": "2.4.54"}]}}
+        note = cve_feed.save_snapshot(matrix, source="unit-test")["coverage_note"]
+        assert "matched by comparing versions" in note, note
+        assert "no lower bound is not matched" in note, note
+        assert "no upper bound only within the version line it starts in" in note, note
+        assert "not evidence" in note.lower()
+
+
 def test_a_release_letter_in_the_cpe_update_field_is_kept_for_products_that_use_them():
     """NVD can file a letter release in the CPE update field (`1.3.5:e`). The
     field was dropped, so an advisory for one letter release became the exact

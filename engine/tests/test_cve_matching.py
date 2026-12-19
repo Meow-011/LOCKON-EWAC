@@ -985,6 +985,131 @@ def test_a_proftpd_letter_release_is_past_the_mod_copy_fix():
         assert _version_match("1.0.1f", "1.0.1", letter_releases=True) == "version_prefix"
 
 
+# ── Ranges that span version lines ──────────────────────────────────────────
+
+def _nvd_snapshot(product, cpe, cve_id, *ranges):
+    """The snapshot `cve_feed` builds for one CVE given as NVD ranges on `cpe`."""
+    import cve_feed
+    item = {"cve": {
+        "id": cve_id,
+        "descriptions": [{"lang": "en", "value": "A described flaw."}],
+        "metrics": {"cvssMetricV31": [{"cvssData": {"baseSeverity": "HIGH"}}]},
+        "configurations": [{"nodes": [{"cpeMatch": [
+            dict(criteria=f"cpe:2.3:a:{cpe}:*:*:*:*:*:*:*:*", vulnerable=True, **r)
+            for r in ranges]}]}],
+    }}
+    table = {}
+    for key, entry in cve_feed.entries_from_cve(item, {cpe}):
+        table.setdefault(key, []).append(entry)
+    return {product: table}
+
+
+def test_a_range_is_matched_in_every_line_it_spans():
+    """regreSSHion's shape: OpenSSH 8.5p1 up to 9.8p1. A range is keyed to the
+    line of its lower bound and a key is matched as a line, so only 8.5p1 got
+    it, and every host from 8.7 to 9.7p1 -- most of those affected -- did not."""
+    snap = _nvd_snapshot("openssh", "openbsd:openssh", "CVE-2099-6387",
+                         {"versionStartIncluding": "8.5p1", "versionEndExcluding": "9.8p1"})
+    assert len(snap["openssh"]) == 1, snap      # still one key, as before
+    with _with_snapshot(snap):
+        for affected in ("8.5p1", "8.7", "8.9p1", "9.2p1", "9.6p1", "9.7p1", "9.6p1-debian"):
+            assert "CVE-2099-6387" in _ids(lookup_cves("OpenSSH", affected)), affected
+        for clear in ("8.4p1", "9.8p1", "9.9p1", "7.4p1"):
+            assert "CVE-2099-6387" not in _ids(lookup_cves("OpenSSH", clear)), clear
+        hit = next(c for c in lookup_cves("OpenSSH", "9.2p1") if c["cve"] == "CVE-2099-6387")
+        assert hit["version_match"] == "version_range", hit
+        # A distribution build is still qualified, not asserted.
+        tagged = lookup_cves("OpenSSH", "9.2p1", banner="SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3")
+        hit = next(c for c in tagged if c["cve"] == "CVE-2099-6387")
+        assert hit["possibly_backported"] is True, hit
+
+
+def test_an_exclusive_lower_bound_and_an_inclusive_upper_bound_hold_across_lines():
+    snap = _nvd_snapshot("nginx", "f5:nginx", "CVE-2099-1717",
+                         {"versionStartExcluding": "1.18.0", "versionEndIncluding": "1.21.6"})
+    with _with_snapshot(snap):
+        for affected in ("1.18.1", "1.19.0", "1.20.2", "1.21.6"):
+            assert "CVE-2099-1717" in _ids(lookup_cves("nginx", affected)), affected
+        for clear in ("1.18.0", "1.21.7", "1.22.0", "1.16.1"):
+            assert "CVE-2099-1717" not in _ids(lookup_cves("nginx", clear)), clear
+
+
+def test_a_range_in_one_line_matches_as_before():
+    """Apache 2.4.17 to 2.4.38 and nginx 1.20.0 to 1.20.1: the line decides, as it did."""
+    apache = _nvd_snapshot("apache", "apache:http_server", "CVE-2099-0211",
+                           {"versionStartIncluding": "2.4.17", "versionEndIncluding": "2.4.38"})
+    with _with_snapshot(apache):
+        assert _ids(lookup_cves("Apache", "2.4.17")) == ["CVE-2099-0211"]
+        hit, = lookup_cves("Apache", "2.4.38")
+        assert hit["version_match"] == "version_prefix", hit
+        for clear in ("2.4.16", "2.4.39", "2.2.34", "2.5.0", "2.4"):
+            assert "CVE-2099-0211" not in _ids(lookup_cves("Apache", clear)), clear
+    nginx = _nvd_snapshot("nginx", "f5:nginx", "CVE-2099-0101",
+                          {"versionStartIncluding": "1.20.0", "versionEndExcluding": "1.20.1"})
+    with _with_snapshot(nginx):
+        assert "CVE-2099-0101" in _ids(lookup_cves("nginx", "1.20.0"))
+        assert "CVE-2099-0101" not in _ids(lookup_cves("nginx", "1.20.1"))
+        assert "CVE-2099-0101" not in _ids(lookup_cves("nginx", "1.21.0"))
+
+
+def test_an_openssl_range_reaches_a_later_line_with_its_letters():
+    snap = _openssl_snapshot("CVE-2099-0286",
+                             {"versionStartIncluding": "1.0.2", "versionEndExcluding": "1.1.1k"})
+    with _with_snapshot(snap):
+        for affected in ("1.0.2", "1.0.2u", "1.1.0", "1.1.0l", "1.1.1", "1.1.1j", "1.1.1j-fips"):
+            assert "CVE-2099-0286" in _ids(lookup_cves("OpenSSL", affected)), affected
+        for clear in ("1.1.1k", "1.1.1w", "3.0.0", "1.0.1u", "1.0.1"):
+            assert "CVE-2099-0286" not in _ids(lookup_cves("OpenSSL", clear)), clear
+    # The seed's own advisories are untouched by a snapshot range on another line.
+    with _with_snapshot(snap):
+        assert "CVE-2014-0160" in _ids(lookup_cves("OpenSSL", "1.0.1f"))
+        assert "CVE-2014-0160" not in _ids(lookup_cves("OpenSSL", "1.1.0l"))
+
+
+def test_what_a_range_cannot_place_is_not_matched_across_lines():
+    snap = _nvd_snapshot("openssh", "openbsd:openssh", "CVE-2099-6387",
+                         {"versionStartIncluding": "8.5p1", "versionEndExcluding": "9.8p1"})
+    with _with_snapshot(snap):
+        # A version too coarse to place against a bound.
+        assert "CVE-2099-6387" not in _ids(lookup_cves("OpenSSH", "9"))
+    # A pre-release letter on a product without letter releases, and a release candidate.
+    apache = _nvd_snapshot("apache", "apache:http_server", "CVE-2099-0049",
+                           {"versionStartIncluding": "2.2.0", "versionEndExcluding": "2.4.50"})
+    with _with_snapshot(apache):
+        assert "CVE-2099-0049" in _ids(lookup_cves("Apache", "2.4.49"))
+        assert "CVE-2099-0049" not in _ids(lookup_cves("Apache", "2.4.49b"))
+    proftpd = _nvd_snapshot("proftpd", "proftpd:proftpd", "CVE-2099-0035",
+                            {"versionStartIncluding": "1.2.0", "versionEndExcluding": "1.3.6"})
+    with _with_snapshot(proftpd):
+        assert "CVE-2099-0035" in _ids(lookup_cves("ProFTPD", "1.3.5e"))
+        assert "CVE-2099-0035" not in _ids(lookup_cves("ProFTPD", "1.3.5rc3"))
+    # A range with no upper bound stays in its own line: read literally it claims every later release.
+    open_ended = _nvd_snapshot("nginx", "f5:nginx", "CVE-2099-0002", {"versionStartIncluding": "1.20.0"})
+    with _with_snapshot(open_ended):
+        assert "CVE-2099-0002" in _ids(lookup_cves("nginx", "1.20.2"))
+        assert "CVE-2099-0002" not in _ids(lookup_cves("nginx", "1.22.1"))
+    # An entry for one concrete release stays exact.
+    exact = {"apache": {"2.4.49": [{"cve": "CVE-2099-4949", "severity": "HIGH",
+                                     "description": "x", "exact_version": True}]}}
+    with _with_snapshot(exact):
+        assert "CVE-2099-4949" in _ids(lookup_cves("Apache", "2.4.49"))
+        assert "CVE-2099-4949" not in _ids(lookup_cves("Apache", "2.4.50"))
+
+
+def test_the_range_index_is_built_once_per_matrix():
+    """`lookup_cves` runs for every service of every host in a sweep."""
+    from scanner import cve_db
+    snap = _nvd_snapshot("openssh", "openbsd:openssh", "CVE-2099-6387",
+                         {"versionStartIncluding": "8.5p1", "versionEndExcluding": "9.8p1"})
+    with _with_snapshot(snap):
+        lookup_cves("OpenSSH", "9.2p1")
+        built = cve_db._RANGE_CACHE["built"]
+        lookup_cves("OpenSSH", "9.3p1")
+        lookup_cves("nginx", "1.18.0")
+        assert cve_db._RANGE_CACHE["built"] is built
+        assert built[0] is active_matrix()
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

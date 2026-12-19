@@ -166,6 +166,12 @@ def describe(seed_entry_count: int = 0, seed_generated_at: str = None) -> dict:
 
     note = (f"Limited to the {len(tracked_products())} products this scanner fingerprints. "
             "Absence of a CVE here is not evidence that a host is unaffected.")
+    if snap:
+        # How the downloaded ranges are read, since that decides what can be missed.
+        note += (" A version range NVD gives with both bounds is matched by comparing "
+                 "versions; one with no lower bound is not matched, and one with no upper "
+                 "bound only within the version line it starts in. A version too coarse to "
+                 "place against a bound, such as 2.4, is not matched against it.")
     if empty or unmapped:
         names = sorted({display_name(p) for p in set(empty) | set(unmapped)})
         note += (" This snapshot carries no entries for " + ", ".join(names)
@@ -494,11 +500,13 @@ def _keys_for_match(version, match):
       * a range becomes the line of its lower bound plus a `fixed_in` from its
         upper bound, which is exactly what this matrix already expresses.
 
-    A range spanning more than one line (`1.3.0` to `2.4.52`) is narrowed to the
-    line of its lower bound, so later lines are missed -- deliberate: this
-    matcher errs toward missing, and `coverage_note` already says absence is not
-    evidence. The lower bound itself is not returned here; `entries_from_cve`
-    stores it on the entry (see `_affected_from`).
+    A range spanning more than one line (`1.3.0` to `2.4.52`) is keyed to the
+    line of its lower bound. `cve_db.lookup_cves` also compares a version against
+    both bounds, so a version in a later line is matched as well (see
+    `cve_db._range_index`). That needs both bounds: a range with no upper bound
+    is matched only within the line it is keyed to, which errs toward missing.
+    The lower bound itself is not returned here; `entries_from_cve` stores it on
+    the entry (see `_affected_from`).
     """
     if version not in ("*", "-", ""):
         # Marked exact, because the matrix keys *lines*.

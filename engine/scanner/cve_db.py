@@ -508,6 +508,70 @@ def _version_match(ver, known_ver, letter_releases=False):
     return None
 
 
+# ── Ranges that span lines ───────────────────────────────────────────────────
+#
+# A snapshot keys a range to the line of its lower bound (`cve_feed`), and a key
+# is matched as a line, so a range was only ever matched inside that line. Each
+# OpenSSH release is a line of its own, so regreSSHion -- 8.5p1 up to 9.8p1 --
+# was keyed at 8.5 and 8.6, and every host from 8.7 to 9.7p1, nearly every host
+# it affects, got nothing. A range that states both bounds is now also matched
+# by comparing versions: a version inside it is reported whichever line it is
+# in, provided it can be compared at all.
+#
+# Only a range with both bounds. One with no upper bound ("from 2.0 on") is
+# still matched only in its own line, as before: read literally it would claim
+# every later release, and the matcher errs toward missing.
+
+#: A version that can be placed against a range's bounds: dotted numbers, an
+#: OpenSSH portable number, a release letter for the products that use them,
+#: and any packaging tail. A release candidate ("1.3.5rc3") or a pre-release
+#: letter ("2.4.49b") is not: `_version_tuple` cannot say where it falls
+#: against the release it comes before.
+_COMPARABLE_VERSION = re.compile(
+    r"\d+(?:\.\d+)*(?:p\d+|(?P<letters>[a-z]{1,2}))?(?:[-+~_].*)?", re.I)
+
+
+def _comparable(ver, product):
+    m = _COMPARABLE_VERSION.fullmatch(ver or "")
+    return bool(m) and (not m.group("letters") or product in _LETTER_RELEASE_PRODUCTS)
+
+
+def _padded(parts, width):
+    return parts + (0,) * (width - len(parts))
+
+
+#: `(matrix, index, width)` for the matrix in force; see `_range_index`. One
+#: tuple, assigned whole, so no thread can pair one matrix with another's index.
+_RANGE_CACHE = {"built": None}
+
+
+def _range_index(matrix):
+    """`(index, width)`: per product, `(key, entry, low, high)` for each range with both bounds.
+
+    Built once per matrix, not per lookup: `lookup_cves` runs for every service
+    on every host of a sweep, against a snapshot of tens of thousands of
+    entries. `low` and `high` are the bounds' `_version_tuple`s, zero-padded to
+    `width`, so a lookup only compares tuples -- the comparison `_is_fixed` and
+    `_below_affected_range` make, which pad the same way.
+    """
+    built = _RANGE_CACHE["built"]
+    if built is not None and built[0] is matrix:
+        return built[1], built[2]
+    found = {}
+    for product, versions in matrix.items():
+        for key, entries in versions.items():
+            for entry in entries:
+                if entry.get("exact_version") or not entry.get("affected_from") or not entry.get("fixed_in"):
+                    continue
+                found.setdefault(product, []).append(
+                    (key, entry, _version_tuple(entry["affected_from"]), _version_tuple(entry["fixed_in"])))
+    width = max((max(len(low), len(high)) for rows in found.values() for _, _, low, high in rows), default=0)
+    index = {product: [(key, entry, _padded(low, width), _padded(high, width)) for key, entry, low, high in rows]
+             for product, rows in found.items()}
+    _RANGE_CACHE["built"] = (matrix, index, width)
+    return index, width
+
+
 # ── Distribution builds ──────────────────────────────────────────────────────
 #
 # "OpenSSH_8.9p1 Ubuntu-3ubuntu0.6" and "Apache/2.4.41 (Ubuntu)" are upstream
@@ -639,9 +703,10 @@ def lookup_cves(service_name, service_version, banner=None):
     absence of a CVE is not evidence a host is unaffected). An asserted CVE that
     is false is a different kind of failure, so the matching errs toward missing.
 
-    Every returned entry carries `version_match` — "exact" or "version_prefix" —
-    so a caller can state how the match was made instead of implying precision
-    it does not have.
+    Every returned entry carries `version_match` — "exact", "version_prefix",
+    or "version_range" for a range matched outside the line it is keyed to (see
+    `_range_index`) — so a caller can state how the match was made instead of
+    implying precision it does not have.
 
     Returns deep copies. The previous version handed back references into the
     module-level matrix and then annotated them, so up to 100 scan threads
@@ -651,6 +716,7 @@ def lookup_cves(service_name, service_version, banner=None):
         return []
 
     matrix = active_matrix()
+    ranges, width = _range_index(matrix)
     svc = service_name.lower()
     ver = service_version.lower()
 
@@ -717,6 +783,28 @@ def lookup_cves(service_name, service_version, banner=None):
                 if _not_server_evidence(known_svc, entry, banner):
                     continue
                 matched.append((entry, kind))
+
+        # Ranges keyed to another line, by comparing versions (see `_range_index`).
+        # A range in a line this version matched was decided above, as before.
+        rows = ranges.get(known_svc)
+        if rows and _comparable(ver, known_svc):
+            own_lines = {key for _, _, key, _ in candidates}
+            v = _version_tuple(ver)
+            wide = len(v) > width      # longer than every bound: pad the bounds instead
+            v = _padded(v, max(width, len(v)))
+            for key, entry, low, high in rows:
+                if key in own_lines:
+                    continue
+                if wide:
+                    low, high = _padded(low, len(v)), _padded(high, len(v))
+                # `fixed_in` is the first release that is not affected.
+                if v >= high or (v <= low if entry.get("affected_from_excluded") else v < low):
+                    continue
+                if (_too_coarse_for(ver, entry.get("fixed_in"), known_svc)
+                        or _too_coarse_for(ver, entry.get("affected_from"), known_svc)
+                        or _not_server_evidence(known_svc, entry, banner)):
+                    continue
+                matched.append((entry, "version_range"))
 
     # Copy before annotating so the shared matrix is never touched.
     cves = []
