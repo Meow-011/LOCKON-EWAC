@@ -231,8 +231,8 @@ function coverage(c: Obj, path: string, r: Repairs): Obj {
 }
 
 function cveData(c: Obj, path: string, r: Repairs): Obj {
-  for (const k of ['generated_at', 'source', 'origin', 'coverage_note']) str(c, k, path, r);
-  for (const k of ['entry_count', 'age_days']) num(c, k, path, r);
+  for (const k of ['generated_at', 'source', 'origin', 'coverage_note', 'age_at']) str(c, k, path, r);
+  for (const k of ['entry_count', 'age_days', 'stale_after_days']) num(c, k, path, r);
   return c;
 }
 

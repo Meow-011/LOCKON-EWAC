@@ -31,6 +31,7 @@ import {
   renderSurveyCoverage,
   drawPdfMark,
   renderSweepCoverage,
+  sameSweepArchive,
   sweepReport,
   renderFindings,
   renderReportBody,
@@ -1295,14 +1296,73 @@ test('a sweep archive records its CVE data, and calls a host critical only on a 
   ];
   const r = sweepReport({
     hosts, targetSubnet: '10.0.0.0/24', sessionId: 'S', sweepScopes: [], inspections,
-    cveData: { generated_at: '2026-11-01T00:00:00Z', entry_count: 4000, source: 'nvd', product_count: 9 },
+    cveData: { generated_at: '2026-11-01T00:00:00Z', entry_count: 4000, source: 'nvd', product_count: 9, age_days: 3, stale: false, stale_after_days: 30 },
   });
   assert.equal(r.summary.criticalNodes, 1);
+  // Not the engine's age: that is from when the page asked it (see the next test).
   assert.deepEqual(r.rawData.cveData, {
     generated_at: '2026-11-01T00:00:00Z', source: 'nvd', origin: undefined, entry_count: 4000,
-    age_days: null, stale: false, coverage_note: undefined,
+    coverage_note: undefined, stale_after_days: 30, age_at: 'saved',
   });
   assert.equal('cveData' in sweepReport({ hosts: [], targetSubnet: null, sessionId: null, sweepScopes: [], inspections }).rawData, false);
+});
+
+test("the CVE data's age is the age it had when the sweep was saved", async () => {
+  /*
+    The review of v2.0.18 (lan-core finding 8). The engine works out the age when
+    the page asks for it, once per connection, and that figure was archived: with
+    the app left open, data 9 days old at connect and 34 days old at the save
+    was recorded as 9 days old and fresh, and printed as 9 days old "when this
+    report was generated".
+  */
+  const inspections = {
+    vulnByTarget: {}, webExposure: {}, smbFindings: null, tlsReport: null, vlanReport: null, vlanError: null,
+    trace: { hops: [], analysis: [], target: null },
+  };
+  const engineSaid = { generated_at: '2026-11-01T00:00:00Z', entry_count: 4000, source: 'nvd', age_days: 9, stale: false, stale_after_days: 30 };
+  const savedAt = Date.UTC(2026, 11, 5, 12, 0, 0);
+  const sweep = sweepReport({
+    hosts: [{ ip: '10.0.0.5', open_ports: [] }], targetSubnet: '10.0.0.0/24', sessionId: 'S', sweepScopes: [],
+    inspections, cveData: engineSaid, now: savedAt,
+  });
+  const { data, lines } = await renderDocument([sweep]);
+  assert.equal(data.cveData.age_days, 34);
+  assert.equal(data.cveData.stale, true);
+  const text = textOf(lines);
+  assert.match(text, /CVE DATA IS STALE/);
+  assert.match(text, /which was 34 day\(s\) old when the sweep was saved/);
+  assert.doesNotMatch(text, /old when this report was generated/);
+  const summary = textOf((await summaryOf([sweep])).lines);
+  assert.match(summary, /The CVE data was past its freshness threshold when the sweep was saved \(34 days old\)/);
+
+  // Within the threshold at the save: fresh, whatever the date of the export.
+  const fresh = await assembleReportData([sweepReport({
+    hosts: [], targetSubnet: '10.0.0.0/24', sessionId: 'S', sweepScopes: [], inspections,
+    cveData: engineSaid, now: Date.UTC(2026, 10, 20),
+  })], NO_BASELINE);
+  assert.equal(fresh.cveData.age_days, 19);
+  assert.equal(fresh.cveData.stale, false);
+
+  // SAVE pressed again the next day still finds the archive: nothing in it depends on the day.
+  const again = sweepReport({
+    hosts: [{ ip: '10.0.0.5', open_ports: [] }], targetSubnet: '10.0.0.0/24', sessionId: 'S', sweepScopes: [],
+    inspections, cveData: { ...engineSaid, age_days: 10 }, now: savedAt + 86_400_000,
+  });
+  assert.equal(sameSweepArchive(sweep, again), true);
+});
+
+test('an archive saved before the age was taken at the save reads as before', async () => {
+  const old = lan({ hosts: [{ ip: '10.0.0.5', open_ports: [] }], cveData: {
+    generated_at: '2026-11-01T00:00:00Z', source: 'nvd', entry_count: 4000, age_days: 9, stale: false,
+  } }, { timestamp: Date.UTC(2026, 11, 5) });
+  const { data, lines } = await renderDocument([old]);
+  assert.equal(data.cveData.age_days, 9);
+  assert.equal(data.cveData.stale, false);
+  assert.match(textOf(lines), /which was 9 day\(s\) old when this report was generated/);
+  const staleOld = lan({ hosts: [], cveData: {
+    generated_at: '2026-10-01T00:00:00Z', source: 'nvd', entry_count: 4000, age_days: 40, stale: true,
+  } });
+  assert.match(textOf((await summaryOf([staleOld])).lines), /The CVE data is past its freshness threshold \(40 days old\)/);
 });
 
 test('a TLS check that could not test every weak cipher family is a limit the summary states', async () => {

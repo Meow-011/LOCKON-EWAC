@@ -310,12 +310,19 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
     if (cveData) {
       const ageDays = cveData.age_days ?? null;
       const stale = !!cveData.stale;
+      /*
+        An archive saved since v2.0.19 records the age the data had when the
+        sweep was saved (`cveDataAsSaved`), and says so. Any other figure is the
+        engine's, from when the page last asked it, and keeps the wording it
+        always had, so an older archive reads as before.
+      */
+      const asOf = cveData.age_at === 'saved' ? 'when the sweep was saved' : 'when this report was generated';
       appY = callout(
         appY,
         stale ? 'CVE DATA IS STALE - FINDINGS REFLECT AN OLD VINTAGE' : 'CVE DATA VINTAGE',
         ascii(
           `The CVE matches in this document were produced against a data set generated ${cveData.generated_at ?? 'at an unrecorded time'}`
-          + (ageDays !== null ? `, which was ${ageDays} day(s) old when this report was generated` : '')
+          + (ageDays !== null ? `, which was ${ageDays} day(s) old ${asOf}` : '')
           + `. It holds ${cveData.entry_count ?? 'an unrecorded number of'} entr(ies)`
           + (cveData.source ? ` and came from ${cveData.source}` : '') + '. '
           + (cveData.coverage_note ? `${cveData.coverage_note} ` : '')
