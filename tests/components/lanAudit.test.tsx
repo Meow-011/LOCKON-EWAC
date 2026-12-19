@@ -97,7 +97,7 @@ beforeEach(() => {
     // As the engine lists them: the network in use and a VMware one.
     sweepTargets: [
       { cidr: '10.0.0.0/24', address: '10.0.0.7', adapter: 'Wireless LAN adapter Wi-Fi', virtual: false, primary: true, narrowed_from: null },
-      { cidr: '192.168.203.0/24', address: '192.168.203.1', adapter: 'Ethernet adapter VMware Network Adapter VMnet8', virtual: true, primary: false, narrowed_from: null },
+      { cidr: '192.168.150.0/24', address: '192.168.150.1', adapter: 'Ethernet adapter VMware Network Adapter VMnet8', virtual: true, primary: false, narrowed_from: null },
     ],
     sweepTargetsError: null,
     sweepScopes: {},

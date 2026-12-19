@@ -212,19 +212,22 @@ def test_signal_is_compared_only_within_one_cycle():
     assert "signal_outlier" in codes, "the same-cycle comparison still fires"
 
 
-# ── version 4: what a real survey turned up ─────────────────────────────────
+# ── version 4: a home mesh and an extender ──────────────────────────────────
 #
-# A TP-Link mesh at one house came out as two LIKELY evil twins and four
+# A TP-Link mesh came out of a survey as two LIKELY evil twins and four
 # SUSPECTED: one company under two vendor names, a mesh node's locally
 # administered BSSID counted twice, and mesh nodes sharing a channel by design.
+# The fixtures below are synthetic, modelled on that layout. Each vendor's OUI
+# is real, so the vendor names fit the addresses, and the rest of every address
+# is made up. The locally administered ones keep that bit set.
 
 def test_a_mesh_from_one_company_under_two_vendor_names_is_clear():
     aps = [
-        ap("1C:3B:F3:D9:8C:36", "HOME-MESH", "WPA2", "Tp-Link Technologies Co.,Ltd.", 3, -70),
-        ap("1C:3B:F3:D9:8C:37", "HOME-MESH", "WPA2", "Tp-Link Technologies Co.,Ltd.", 44, -72),
-        ap("60:83:E7:D7:47:96", "HOME-MESH", "WPA2", "TP-Link Corporation Limited", 3, -60),
-        ap("60:83:E7:D7:47:97", "HOME-MESH", "WPA2", "TP-Link Corporation Limited", 44, -62),
-        ap("3E:64:A1:A4:EA:2F", "HOME-MESH", "WPA2", "Randomized (Local)", 44, -61),
+        ap("1C:3B:F3:00:00:36", "HOME-MESH", "WPA2", "Tp-Link Technologies Co.,Ltd.", 3, -70),
+        ap("1C:3B:F3:00:00:37", "HOME-MESH", "WPA2", "Tp-Link Technologies Co.,Ltd.", 44, -72),
+        ap("60:83:E7:00:00:96", "HOME-MESH", "WPA2", "TP-Link Corporation Limited", 3, -60),
+        ap("60:83:E7:00:00:97", "HOME-MESH", "WPA2", "TP-Link Corporation Limited", 44, -62),
+        ap("3E:00:00:00:00:2F", "HOME-MESH", "WPA2", "Randomized (Local)", 44, -61),
     ]
     r = analyze(aps)
     assert all(v["verdict"] == "CLEAR" for v in r.values()), \
@@ -235,9 +238,9 @@ def test_a_locally_administered_bssid_is_not_also_a_vendor_mismatch():
     aps = [
         ap("1C:3B:F3:00:00:01", "HOME", "WPA2", "Tp-Link Technologies Co.,Ltd.", 44, -70),
         ap("60:83:E7:00:00:02", "HOME", "WPA2", "Netgear", 1, -70),
-        ap("3E:64:A1:A4:EA:2F", "HOME", "WPA2", "Randomized (Local)", 44, -40),
+        ap("3E:00:00:00:00:2F", "HOME", "WPA2", "Randomized (Local)", 44, -40),
     ]
-    codes = [i["code"] for i in analyze(aps)["3E:64:A1:A4:EA:2F"]["indicators"]]
+    codes = [i["code"] for i in analyze(aps)["3E:00:00:00:00:2F"]["indicators"]]
     assert "vendor_mismatch" not in codes and "channel_conflict" not in codes, codes
 
 
@@ -245,21 +248,21 @@ def test_a_router_with_another_makers_extender_is_at_most_suspected():
     """Same SSID, same channel, another vendor, much closer: in its beacons an
     extender is exactly what a clone looks like, so it is not called one."""
     aps = [
-        ap("9C:8C:D8:00:92:E0", "OFFICE", "WPA2", "Hewlett Packard Enterprise", 11, -85),
-        ap("F4:28:53:A8:69:6C", "OFFICE", "WPA2", "Zioncom Electronics (Shenzhen) Ltd.", 11, -45),
+        ap("9C:8C:D8:00:00:E0", "OFFICE", "WPA2", "Hewlett Packard Enterprise", 11, -85),
+        ap("F4:28:53:00:00:6C", "OFFICE", "WPA2", "Zioncom Electronics (Shenzhen) Ltd.", 11, -45),
     ]
     r = analyze(aps)
-    ext = r["F4:28:53:A8:69:6C"]
+    ext = r["F4:28:53:00:00:6C"]
     assert ext["verdict"] == "SUSPECTED" and not ext["is_evil_twin"], ext
     assert ext["score"] >= 45, "the indicators are still reported, with their weights"
 
 
 def test_an_open_copy_of_a_secured_network_is_still_an_evil_twin():
     aps = [
-        ap("9C:8C:D8:00:92:E0", "OFFICE", "WPA2", "Hewlett Packard Enterprise", 11, -85),
-        ap("F6:28:53:A8:69:6C", "OFFICE", "OPEN", "Randomized (Local)", 11, -45),
+        ap("9C:8C:D8:00:00:E0", "OFFICE", "WPA2", "Hewlett Packard Enterprise", 11, -85),
+        ap("F6:28:53:00:00:6C", "OFFICE", "OPEN", "Randomized (Local)", 11, -45),
     ]
-    v = analyze(aps)["F6:28:53:A8:69:6C"]
+    v = analyze(aps)["F6:28:53:00:00:6C"]
     assert v["is_evil_twin"] and v["verdict"] in ("LIKELY", "CONFIRMED"), v
 
 

@@ -443,8 +443,8 @@ test('an SSID is not handed to a spreadsheet as a program', () => {
 
 test('the filename is derived from the archive, not invented', () => {
   assert.equal(
-    exportBaseName({ targetName: 'Sukhumvit / Soi 11', id: 'WIFI-9' }),
-    'Sukhumvit_Soi_11_WIFI-9'
+    exportBaseName({ targetName: 'Harbour Road / Lane 11', id: 'WIFI-9' }),
+    'Harbour_Road_Lane_11_WIFI-9'
   );
 });
 
