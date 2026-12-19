@@ -55,6 +55,20 @@ def compares_ranges(snap):
         return False
 
 
+def _keeps_lower_bounds(snap):
+    """True when any entry in `snap` carries a range's lower bound (`affected_from`).
+
+    Snapshots have kept it since v2.0.3. Before, an entry named only the line its
+    range starts in, and matched all of that line.
+    """
+    for versions in ((snap or {}).get("matrix") or {}).values():
+        for entries in (versions or {}).values() if isinstance(versions, dict) else ():
+            for entry in entries or ():
+                if isinstance(entry, dict) and entry.get("affected_from"):
+                    return True
+    return False
+
+
 # Products an update pulls *in addition* to everything the seed already covers.
 #
 # This list used to be the whole set, under a comment claiming it was "keyed to
@@ -190,11 +204,30 @@ def describe(seed_entry_count: int = 0, seed_generated_at: str = None) -> dict:
     note = (f"Limited to the {len(tracked_products())} products this scanner fingerprints. "
             "Absence of a CVE here is not evidence that a host is unaffected.")
     if snap:
-        # How the downloaded ranges are read, since that decides what can be missed.
-        note += (" A version range NVD gives with both bounds is matched by comparing "
-                 "versions; one with no lower bound is not matched, and one with no upper "
-                 "bound only within the version line it starts in. A version too coarse to "
-                 "place against a bound, such as 2.4, is not matched against it.")
+        # How the downloaded ranges are read, since that decides what can be missed,
+        # and, in data from before v2.0.3, what can be reported that should not be.
+        # Said of the data actually loaded: it was said of every snapshot, while one
+        # downloaded before this version has none of its ranges compared.
+        if compares_ranges(snap):
+            note += (" A version range NVD gives with both bounds is matched by comparing "
+                     "versions; one with no lower bound is not matched, and one with no "
+                     "upper bound only within the version line it starts in. A release that "
+                     "adds a letter or a portable number to an upper bound NVD includes, "
+                     "such as 9.8p1 against a range up to and including 9.8, is not matched "
+                     "against it.")
+        else:
+            if _keeps_lower_bounds(snap):
+                note += (" This data was downloaded before ranges kept an inclusive upper "
+                         "bound as NVD states it, so a range is matched only in the version "
+                         "line it starts in.")
+            else:
+                note += (" This data was downloaded before ranges kept their lower bound, so "
+                         "a range is matched only in the version line it starts in, and in all "
+                         "of that line, releases before the range starts included.")
+            note += (" UPDATE NOW (Settings, Local Data, CVE intelligence) downloads data whose "
+                     "ranges are compared across version lines.")
+        note += (" A version too coarse to place against a bound, such as 2.4, is not matched "
+                 "against it.")
     if empty or unmapped:
         names = sorted({display_name(p) for p in set(empty) | set(unmapped)})
         note += (" This snapshot carries no entries for " + ", ".join(names)

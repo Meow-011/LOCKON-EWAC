@@ -466,6 +466,45 @@ def test_an_inclusive_upper_bound_is_kept_beside_the_fixed_in_made_from_it():
     assert cve_feed._claim(inclusive) != cve_feed._claim(exclusive)
 
 
+def test_the_coverage_note_is_true_of_the_data_actually_loaded():
+    """The note said every snapshot's ranges were compared across version lines.
+    Data downloaded before this version has none compared: before v2.0.3 with no
+    lower bound kept at all, and since then with no inclusive upper bound kept.
+    Each says what it is, and names the button that replaces it as it reads."""
+    line_only = {"cve": "CVE-2099-1", "severity": "HIGH", "description": "x", "fixed_in": "2.4.54"}
+    with_lower = dict(line_only, affected_from="2.4.17")
+    cases = [
+        ({"schema": 2, "matrix": {"apache": {"2.4": [line_only]}}},
+         "before ranges kept their lower bound", "releases before the range starts included"),
+        ({"matrix": {"apache": {"2.4": [line_only]}}},
+         "before ranges kept their lower bound", "releases before the range starts included"),
+        ({"schema": 2, "matrix": {"apache": {"2.4": [with_lower]}}},
+         "before ranges kept an inclusive upper bound", "matched only in the version line"),
+    ]
+    original = cve_feed.load_snapshot
+    try:
+        for snap, when, how in cases:
+            cve_feed.load_snapshot = lambda force=False, snap=snap: snap
+            note = cve_feed.describe(seed_entry_count=10)["coverage_note"]
+            assert when in note and how in note, note
+            assert "matched only in the version line it starts in" in note, note
+            assert "UPDATE NOW (Settings, Local Data, CVE intelligence)" in note, note
+            assert "comparing versions" not in note, note
+        current = {"schema": cve_feed.SNAPSHOT_SCHEMA, "matrix": {"apache": {"2.4": [with_lower]}}}
+        cve_feed.load_snapshot = lambda force=False: current
+        note = cve_feed.describe(seed_entry_count=10)["coverage_note"]
+        assert "matched by comparing versions" in note and "UPDATE NOW" not in note, note
+        assert "such as 9.8p1 against a range up to and including 9.8" in note, note
+    finally:
+        cve_feed.load_snapshot = original
+    # The button as the note names it: `uppercase` renders "Update now" as UPDATE NOW.
+    card_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
+                             "src", "components", "settings", "LocalDataCard.tsx")
+    with open(card_path, encoding="utf-8") as f:
+        card = f.read()
+    assert "'Update now'" in card and 'name="CVE intelligence"' in card and "Local Data" in card
+
+
 def test_a_release_letter_in_the_cpe_update_field_is_kept_for_products_that_use_them():
     """NVD can file a letter release in the CPE update field (`1.3.5:e`). The
     field was dropped, so an advisory for one letter release became the exact
