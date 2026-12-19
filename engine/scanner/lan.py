@@ -54,6 +54,12 @@ ARP_SETTLE_SECONDS = 1.5
 #: mutating the shared attribute raced across the mode's ten worker threads.
 STEALTH_TIMEOUT = 1.5
 
+#: The ports a DEEP sweep's TLS check reads, in the order it chooses among them:
+#: one per host, the first of these that is open. The sweep dialog lists the same
+#: ports in the same order (`sweepModes.ts`), and `sweepConfig.test.tsx` holds the
+#: two together.
+SWEEP_TLS_PORTS = (443, 8443, 9443, 5986, 6443)
+
 #: How long a run waits, after Stop, for its secondary subnets to finish the host
 #: each is on. They check for Stop between hosts, and a stopped host is cut short
 #: after its port probes, so this is only reached by a host that hangs.
@@ -263,6 +269,27 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
             return bool(self.scanning)
         return getattr(self, "current_scan_id", None) == scan_id
 
+    def _probe_port_for_run(self, ip, port, open_ports, lock, scan_id):
+        """
+        `scan_port`, unless the run that queued it was stopped or replaced first.
+
+        A DEEP sweep queues its hosts' ports on the shared pool, about 3,700
+        probes for 100 hosts of 37 ports, and the pool starts 128 at a time. STOP
+        left that queue alone: in the review's repro the stopped run went on
+        starting probes for 11 s after STOP, 2,932 of them on all 100 hosts it
+        had in hand, and a sweep started 0.2 s after STOP sent its first probe
+        only when they were done. A probe whose run is no longer current now
+        returns before it opens a socket, so the queue drains at once. A probe
+        already connecting finishes, which is the known gap: a running thread
+        cannot be stopped.
+
+        With no scan id (a host probed outside a run) it always probes, as
+        `scan_host`'s own `stopped()` reads it.
+        """
+        if scan_id is not None and not self._run_is_current(scan_id):
+            return
+        self.scan_port(ip, port, open_ports, lock)
+
     def scan_host(self, ip, scan_mode="QUICK", scan_id=None):
         # First ICMP ping or initial 80/445 check to see if host is alive
         # A full ICMP ping library requires admin on Windows, so we use a quick port grab
@@ -322,9 +349,10 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
         else:
             # Submitted to the shared pool rather than a thread each: with
             # 100 host workers in DEEP this was asking the OS for thousands
-            # of threads at once.
+            # of threads at once. Through `_probe_port_for_run`, so a probe
+            # still queued when its run is stopped never starts.
             pool = self._port_probe_pool()
-            futures = [pool.submit(self.scan_port, ip, port, open_ports, lock)
+            futures = [pool.submit(self._probe_port_for_run, ip, port, open_ports, lock, scan_id)
                        for port in port_list]
             for future in futures:
                 try:
@@ -407,9 +435,15 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
             if scan_mode == "DEEP":
                 if stopped():
                     return
-                # B1: SSL/TLS Deep Analysis on HTTPS ports (Phase 7 upgrade)
+                # B1: SSL/TLS Deep Analysis on HTTPS ports (Phase 7 upgrade).
+                # One port per host: the first open one in SWEEP_TLS_PORTS'
+                # order. `open_ports` is in the order the probes finished, so
+                # taking its first inspected whichever port answered faster,
+                # and a host with a different certificate on 443 and 8443 could
+                # change findings from one run to the next.
                 ssl_cert = None
-                https_ports = [p["port"] for p in open_ports if p["port"] in (443, 8443, 9443, 5986, 6443)]
+                open_tcp = {p["port"] for p in open_ports}
+                https_ports = [port for port in SWEEP_TLS_PORTS if port in open_tcp]
                 if https_ports:
                     try:
                         from scanner.ssl_check import deep_ssl_scan

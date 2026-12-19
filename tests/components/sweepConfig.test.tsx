@@ -63,7 +63,8 @@ describe('the explanation matches the engine', () => {
   });
 
   test('the TLS ports, and no password or community string anywhere in the sweep', () => {
-    expect(TLS_PORTS).toEqual(one(lan, /p\["port"\] in \(([^)]*)\)\]/).split(',').map(Number));
+    // In order: the sweep inspects the first open one of these, in this order.
+    expect(TLS_PORTS).toEqual(one(lan, /SWEEP_TLS_PORTS = \(([^)]*)\)/).split(',').map(Number));
     // Removed in v2.0.7. The explanation says no login is tried; this holds
     // the engine to it.
     expect(existsSync('engine/scanner/lan_credentials.py')).toBe(false);
