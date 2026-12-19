@@ -89,6 +89,7 @@ import {
   archivedMissionId,
   archivedApCount,
   archivedPathLength,
+  assembleReportData,
 } from '../.test-build/db.mjs';
 
 /*
@@ -1738,7 +1739,7 @@ const deepBaseline = () => [
 test('a QUICK retest re-checks only the ports a QUICK sweep probes', async () => {
   const baseline = await createBaseline('deep', { findings: deepBaseline() });
   const delta = await compareToBaseline(baseline, {
-    findings: [], observedSubjects: ['10.0.0.5'], sweepModes: new Map([['10.0.0.5', ['QUICK']]]),
+    findings: [], observedSubjects: ['10.0.0.5'], sweeps: new Map([['10.0.0.5', [{ mode: 'QUICK' }]]]),
   });
   assert.deepEqual(delta.no_longer_seen.map(f => f.title).sort(), ['22:CVE-2023-38408', '445']);
   assert.deepEqual(delta.not_rechecked.map(f => f.title).sort(),
@@ -1748,7 +1749,7 @@ test('a QUICK retest re-checks only the ports a QUICK sweep probes', async () =>
 test('a DEEP retest re-checks the DEEP ports, UDP and the OS-inferred advisories', async () => {
   const baseline = await createBaseline('deep', { findings: deepBaseline() });
   const delta = await compareToBaseline(baseline, {
-    findings: [], observedSubjects: ['10.0.0.5'], sweepModes: new Map([['10.0.0.5', ['QUICK', 'DEEP']]]),
+    findings: [], observedSubjects: ['10.0.0.5'], sweeps: new Map([['10.0.0.5', [{ mode: 'QUICK' }, { mode: 'DEEP' }]]]),
   });
   assert.equal(delta.no_longer_seen.length, 5);
   assert.deepEqual(delta.not_rechecked, []);
@@ -1762,22 +1763,157 @@ test('a host seen by a sweep whose mode is not recorded re-checks nothing', asyn
 });
 
 test("the retest's port lists match what the engine probes", async () => {
-  // The coverage rule mirrors the engine; this fails when the engine changes.
+  // A sweep records the ports its mode probes and the retest reads that record
+  // back, so the record has to mirror the engine; this fails when the engine
+  // changes. (A copy of the lists in findingsDB.ts was read by mode until the
+  // retest read each sweep's own record.)
   const { readFileSync } = await import('node:fs');
-  const { SWEEP_TCP_PORTS, DEEP_TCP_PORTS, DEEP_UDP_PORTS, OS_INFERRED_CVE_IDS } = await import('../.test-build/db.mjs');
+  const { probedPortsRecord, OS_INFERRED_CVE_IDS } = await import('../.test-build/db.mjs');
   const read = p => readFileSync(new URL(`../engine/scanner/${p}`, import.meta.url), 'utf8');
   const keys = block => [...block.matchAll(/(\d+)\s*:/g)].map(m => Number(m[1])).sort((a, b) => a - b);
   const sorted = xs => [...xs].sort((a, b) => a - b);
+  const recorded = mode => JSON.parse(probedPortsRecord(mode));
 
-  const probe = read('lan_probe.py');
-  assert.deepEqual(sorted(SWEEP_TCP_PORTS), keys(/TARGET_PORTS = \{([^}]*)\}/.exec(probe)[1]));
+  const base = keys(/TARGET_PORTS = \{([^}]*)\}/.exec(read('lan_probe.py'))[1]);
   const lan = read('lan.py');
-  assert.deepEqual(sorted(DEEP_TCP_PORTS), keys(/target_ports\.update\(\{([^}]*)\}\)/.exec(lan)[1]));
-  assert.deepEqual(sorted(DEEP_UDP_PORTS),
-    sorted(/for uport in \[([^\]]*)\]/.exec(lan)[1].split(',').map(Number)));
+  const deepTcp = keys(/target_ports\.update\(\{([^}]*)\}\)/.exec(lan)[1]);
+  const deepUdp = sorted(/for uport in \[([^\]]*)\]/.exec(lan)[1].split(',').map(Number));
+  for (const mode of ['QUICK', 'STEALTH']) assert.deepEqual(recorded(mode), { tcp: base, udp: [] }, mode);
+  assert.deepEqual(recorded('DEEP'), { tcp: sorted([...base, ...deepTcp]), udp: deepUdp });
   const cves = [...read('cve_db.py').split('OS_INFERRED_CVES = {')[1].split('\n}\n')[0]
     .matchAll(/"cve":\s*"([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual([...OS_INFERRED_CVE_IDS].sort(), cves.sort());
+});
+
+// ── What each sweep looked for ──────────────────────────────────────────────
+//
+// A finding the baseline lacks was NEWLY FOUND even on a port the baseline's
+// sweep never probed: a DEEP retest from v2.0.17 that found a service on port
+// 3000, against a DEEP baseline from v2.0.16, which never asked about 3000.
+// The other way round, a DEEP retest from before v2.0.17 was taken to have
+// re-checked 3000. Both sides are read from the sweep's row now: the ports it
+// records (migration 034), or for a row from before that, what every version
+// probed in its mode, in which DEEP's 3000 is only "maybe".
+
+const LAN_HOST = '192.0.2.10';
+const portFinding = (category, key) => finding({
+  subject_id: LAN_HOST, category, fingerprint: `HOST|${LAN_HOST}|${category}|${key}`, title: key,
+});
+/** A sweep's row as a version before migration 034 left it: a mode, and no list of ports. */
+const sweepBefore034 = (id, mode) => raw().execute(
+  'INSERT INTO scan_sessions (id, subnet, scan_mode) VALUES ($1, $2, $3)', [id, '192.0.2.0/24', mode]);
+/** This export's findings, by fingerprint key, against a baseline recorded from that sweep's archive. */
+async function newSince(sessionId, ...keys) {
+  const baseline = await createBaseline('baseline', {
+    session_id: sessionId, findings: [portFinding('exposed_service', '22')],
+  });
+  return compareToBaseline(baseline, {
+    findings: keys.map(([category, key]) => portFinding(category, key)), observedSubjects: [LAN_HOST],
+  });
+}
+const titles = group => group.map(f => f.title).sort();
+
+test('a finding on a port a DEEP baseline from before 034 may not have probed is not called new', async () => {
+  // Every version probed 3306 in DEEP; only v2.0.17 on probed 3000.
+  await sweepBefore034('SCAN-OLD', 'DEEP');
+  const delta = await newSince('SCAN-OLD', ['service_cve', '3000'], ['exposed_service', '3306']);
+  assert.deepEqual(titles(delta.not_checked_then), ['3000']);
+  assert.deepEqual(titles(delta.newly_found), ['3306']);
+  assert.equal(delta.baseline_sweep_mode, 'DEEP');
+});
+
+test("a finding on a port the baseline's sweep records probing is NEWLY FOUND", async () => {
+  await createSession('SCAN-NEW', '192.0.2.0/24', 'DEEP');
+  const delta = await newSince('SCAN-NEW', ['service_cve', '3000']);
+  assert.deepEqual(titles(delta.newly_found), ['3000']);
+  assert.deepEqual(delta.not_checked_then, []);
+  // The record is read, not the mode: a list without 3000 did not probe it.
+  await raw().execute(`INSERT INTO scan_sessions (id, subnet, scan_mode, probed_ports)
+                       VALUES ('SCAN-LIST', '192.0.2.0/24', 'DEEP', '{"tcp": [22, 3306], "udp": []}')`);
+  const listed = await newSince('SCAN-LIST', ['service_cve', '3000'], ['exposed_service', '3306']);
+  assert.deepEqual(titles(listed.not_checked_then), ['3000']);
+  assert.deepEqual(titles(listed.newly_found), ['3306']);
+});
+
+test('a DEEP-only port against a QUICK baseline is not called new, and a port QUICK probes is', async () => {
+  await createSession('SCAN-QUICK', '192.0.2.0/24', 'QUICK');
+  const delta = await newSince('SCAN-QUICK', ['exposed_service', '3306'], ['exposed_service', '445']);
+  assert.deepEqual(titles(delta.not_checked_then), ['3306']);
+  assert.deepEqual(titles(delta.newly_found), ['445']);
+  assert.equal(delta.baseline_sweep_mode, 'QUICK');
+});
+
+test('a UDP finding against a QUICK baseline is not called new, and a port is read with its protocol', async () => {
+  await createSession('SCAN-QUICK', '192.0.2.0/24', 'QUICK');
+  const quick = await newSince('SCAN-QUICK', ['exposed_service', 'udp/161'], ['exposed_service', 'udp/1900']);
+  assert.deepEqual(titles(quick.not_checked_then), ['udp/161', 'udp/1900']);
+  assert.deepEqual(quick.newly_found, []);
+  // A DEEP sweep from before 034 probed UDP 161, and TCP 80 but never UDP 80.
+  await sweepBefore034('SCAN-OLD', 'DEEP');
+  const deep = await newSince('SCAN-OLD', ['exposed_service', 'udp/161'], ['exposed_service', 'udp/80']);
+  assert.deepEqual(titles(deep.newly_found), ['udp/161']);
+  assert.deepEqual(titles(deep.not_checked_then), ['udp/80']);
+});
+
+test('an OS-inferred advisory against a baseline sweep that was not DEEP is not called new', async () => {
+  // Only DEEP reads the Windows version these rest on; every mode probes 445.
+  await sweepBefore034('SCAN-STEALTH', 'STEALTH');
+  const stealth = await newSince('SCAN-STEALTH',
+    ['service_cve', '445:inferred'], ['service_cve', '445:CVE-2017-0144'], ['service_cve', '445']);
+  assert.deepEqual(titles(stealth.not_checked_then), ['445:CVE-2017-0144', '445:inferred']);
+  assert.deepEqual(titles(stealth.newly_found), ['445'], 'a banner match needs only the port');
+  await createSession('SCAN-DEEP', '192.0.2.0/24', 'DEEP');
+  const deep = await newSince('SCAN-DEEP', ['service_cve', '445:inferred']);
+  assert.deepEqual(titles(deep.newly_found), ['445:inferred']);
+});
+
+test("when the baseline's sweep cannot be told, every finding it lacks is NEWLY FOUND, as before", async () => {
+  // No session (a wireless survey, a single host), a row deleted or never on
+  // this computer, and a mode this version does not know with no list.
+  await raw().execute("INSERT INTO scan_sessions (id, subnet, scan_mode) VALUES ('SCAN-ODD', '192.0.2.0/24', 'NORMAL')");
+  const keys = [['service_cve', '3000'], ['exposed_service', '3306'], ['exposed_service', 'udp/161'], ['service_cve', '445:inferred']];
+  for (const session of [null, 'SCAN-GONE', 'SCAN-ODD']) {
+    const delta = await newSince(session, ...keys);
+    assert.deepEqual(titles(delta.newly_found), ['3000', '3306', '445:inferred', 'udp/161'], String(session));
+    assert.deepEqual(delta.not_checked_then, [], String(session));
+    assert.equal(delta.baseline_sweep_mode, null, String(session));
+  }
+});
+
+test('a DEEP retest from before 034 does not call a baseline finding on 3000 NO LONGER SEEN', async () => {
+  // It was taken to have probed what DEEP probes today, 3000 included.
+  await createSession('SCAN-BASE', '192.0.2.0/24', 'DEEP');
+  const baselineId = await createBaseline('baseline', {
+    session_id: 'SCAN-BASE', findings: [portFinding('service_cve', '3000'), portFinding('exposed_service', '3306')],
+  });
+  const archive = (sessionId, over = {}) => ({
+    id: `INT-${sessionId}`, type: 'INTRUSION', targetName: '192.0.2.0/24', timestamp: Date.now(),
+    rawData: {
+      sessionId, hosts: [{ ip: LAN_HOST, open_ports: [{ port: 22 }] }],
+      sweepScopes: [{ subnet: '192.0.2.0/24', scanMode: 'DEEP' }],
+    },
+    ...over,
+  });
+  const retest = async report => (await assembleReportData([report], { baselineId, baselineDelta: null })).retest;
+
+  await sweepBefore034('SCAN-RETEST', 'DEEP');
+  const old = await retest(archive('SCAN-RETEST'));
+  assert.deepEqual(titles(old.not_rechecked), ['3000']);
+  assert.deepEqual(titles(old.no_longer_seen), ['3306']);
+
+  // A sweep that records probing 3000 did re-check it.
+  await createSession('SCAN-NOW', '192.0.2.0/24', 'DEEP');
+  const now = await retest(archive('SCAN-NOW'));
+  assert.deepEqual(titles(now.no_longer_seen), ['3000', '3306']);
+  assert.deepEqual(now.not_rechecked, []);
+
+  // Its row gone, or the archive imported (its id names a sweep on the computer
+  // that recorded it): what every version probed in the mode the archive records.
+  for (const report of [archive('SCAN-GONE'), archive('SCAN-NOW', { origin: 'IMPORTED' })]) {
+    const delta = await retest(report);
+    assert.deepEqual(titles(delta.not_rechecked), ['3000'], report.rawData.sessionId);
+    assert.deepEqual(titles(delta.no_longer_seen), ['3306'], report.rawData.sessionId);
+  }
 });
 
 test('a baseline recorded before its findings were kept says so rather than comparing', async () => {

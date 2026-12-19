@@ -16,6 +16,7 @@
  */
 import { getDb, executeTransaction } from './database';
 import type { Finding, Severity, Confidence } from './riskEngine';
+import { portsProbedBy } from './sweepCompare';
 
 // ── Findings ────────────────────────────────────────────────────────────────
 
@@ -192,24 +193,42 @@ export interface DeltaFinding {
 export interface RetestDelta {
   /** In the baseline and in this export. */
   still_open: DeltaFinding[];
-  /** In this export, not in the baseline. */
+  /** In this export, not in the baseline, and not in `not_checked_then`. */
   newly_found: DeltaFinding[];
   /**
+   * In this export, not in the baseline, and the baseline's sweep did not look
+   * for it: a host finding on a port that sweep is not known to have probed, or
+   * an advisory inferred from the Windows version, which only a DEEP sweep
+   * reads, against one that was not DEEP. Absent from the baseline because
+   * nobody looked, so it is not called new. Always empty when the baseline's
+   * sweep cannot be told (`baseline_sweep_mode` null): those findings stay in
+   * `newly_found`, as they always were.
+   */
+  not_checked_then: DeltaFinding[];
+  /**
    * In the baseline; its subject was surveyed again by a check that would have
-   * raised it (encryption and rogue scoring on an access point; a port the
-   * retest sweep's mode probes, on a host), and the issue was not observed.
-   * The closest this tool comes to "fixed" without someone marking it so.
+   * raised it (encryption and rogue scoring on an access point; on a host, a
+   * port a retest sweep is known to have probed), and the issue was not
+   * observed. The closest this tool comes to "fixed" without someone marking it so.
    */
   no_longer_seen: DeltaFinding[];
   /**
    * In the baseline, not in this export, and nothing here re-checked it: the
    * subject was not surveyed, the check that raised it (a WPS reading from the
    * beacon, an inspection, the default-login test) was not run this time, or
-   * the retest sweep's mode does not probe that port or is not recorded.
+   * no retest sweep is known to have probed that port.
    */
   not_rechecked: DeltaFinding[];
   baseline_label: string | null;
   baseline_at: string | null;
+  /**
+   * The mode of the LAN sweep the baseline was recorded from, when what it
+   * probed can be told from its row; null when it cannot: the baseline names no
+   * sweep (a wireless survey, a single host), the sweep's row is gone or was
+   * never on this computer, or the row names a mode this version does not know
+   * and lists no ports.
+   */
+  baseline_sweep_mode: string | null;
   /**
    * The baseline predates migration 022 and kept only a count, so there is
    * nothing to compare against.
@@ -231,45 +250,57 @@ export interface RetestDelta {
 const ALWAYS_EVALUATED = new Set(['encryption', 'rogue_ap']);
 
 /*
-  What a LAN sweep probes, by mode. Mirrors the engine, which owns it:
-  `TARGET_PORTS` in engine/scanner/lan_probe.py for every mode, the DEEP
-  additions and the UDP list in `scan_host` (engine/scanner/lan.py), and
-  `OS_INFERRED_CVES` in engine/scanner/cve_db.py. tests/database.test.mjs reads
-  those files and fails if this copy drifts.
-
-  A QUICK or STEALTH sweep never probes Redis or UDP and never reads the SMB
-  version the OS-inferred advisories need, so a baseline DEEP finding there is
-  absent from a QUICK retest because nobody looked, not because it is gone.
+  The advisories inferred from the Windows version rather than from a banner:
+  `OS_INFERRED_CVES` in engine/scanner/cve_db.py, which owns them, and which
+  tests/database.test.mjs reads to fail if this copy drifts. Only a DEEP sweep
+  reads the SMB version they rest on.
 */
-export const SWEEP_TCP_PORTS: readonly number[] = [21, 22, 23, 80, 139, 443, 445, 3389, 8080];
-export const DEEP_TCP_PORTS: readonly number[] = [
-  25, 53, 88, 110, 135, 143, 389, 636, 1433, 1521, 2049, 3000, 3306, 5000, 5432, 5900,
-  5985, 5986, 6379, 6443, 8000, 8443, 8888, 9090, 9200, 9443, 11211, 27017,
-];
-export const DEEP_UDP_PORTS: readonly number[] = [53, 123, 137, 161, 500, 1900, 5353];
 export const OS_INFERRED_CVE_IDS: readonly string[] = ['CVE-2017-0144', 'CVE-2019-0708'];
 
+/** The host categories a sweep raises per port, which is all its probes decide. */
+const PER_PORT = new Set(['exposed_service', 'service_cve']);
+
+/** What one LAN sweep is known to have probed, as the retest reads it. */
+export interface SweepCoverage {
+  tcp: ReadonlySet<number>;
+  udp: ReadonlySet<number>;
+  /** A DEEP sweep: the only mode that reads the Windows version the OS-inferred advisories rest on. */
+  deep: boolean;
+}
+
 /**
- * Whether a sweep in `mode` would have raised this host finding again.
+ * What a sweep is known to have probed: the ports its row lists (migration
+ * 034), or for a row from before the list, what every version probed in its
+ * mode (`portsProbedBy`, whose frozen list this reads rather than copies). A
+ * port it only may have probed does not count -- 3000 in a DEEP sweep from
+ * before the list, which v2.0.17 added. Null when neither tells.
+ *
+ * Read from the sweep, not from this version's lists. From them, a DEEP sweep
+ * recorded before v2.0.17 was taken to have probed 3000, so a baseline finding
+ * on 3000 read as NO LONGER SEEN after it.
+ */
+export function sweepCoverage(sweep: { scan_mode: string | null; probed_ports?: string | null }): SweepCoverage | null {
+  const mode = String(sweep.scan_mode ?? '').trim().toUpperCase();
+  const ports = portsProbedBy({ scan_mode: mode, probed_ports: sweep.probed_ports ?? null });
+  return ports && { tcp: ports.tcp.sure, udp: ports.udp.sure, deep: mode === 'DEEP' };
+}
+
+/**
+ * Whether a sweep that probed what `sweep` says would have raised this host
+ * finding: one at the baseline, or again at the retest.
  *
  * Read from the fingerprint, which names the port (`…|exposed_service|6379`,
  * `…|exposed_service|udp/1900`, `…|service_cve|80`, `…|service_cve|445:inferred`,
  * and before rule set 7 one per CVE, `…|service_cve|445:CVE-2017-0144`). Anything
- * it cannot place, and any mode it does not know, is "no": the caller then
- * reports NOT RE-CHECKED, which claims nothing.
+ * it cannot place is "no", which claims nothing either way: NOT RE-CHECKED for a
+ * baseline finding, NOT CHECKED IN THE BASELINE for a new one.
  */
-export function sweepRechecks(mode: string, category: string | null, fingerprint: string): boolean {
-  const m = String(mode ?? '').toUpperCase();
-  if (m !== 'QUICK' && m !== 'STEALTH' && m !== 'DEEP') return false;
-  const deep = m === 'DEEP';
+export function sweepCovers(sweep: SweepCoverage, category: string | null, fingerprint: string): boolean {
   const key = String(fingerprint ?? '').split('|')[3] ?? '';
-  const tcpProbed = (port: number) =>
-    SWEEP_TCP_PORTS.includes(port) || (deep && DEEP_TCP_PORTS.includes(port));
-
   if (category === 'exposed_service') {
     const udp = /^udp\/(\d+)$/i.exec(key);
-    if (udp) return deep && DEEP_UDP_PORTS.includes(Number(udp[1]));
-    return /^\d+$/.test(key) && tcpProbed(Number(key));
+    if (udp) return sweep.udp.has(Number(udp[1]));
+    return /^\d+$/.test(key) && sweep.tcp.has(Number(key));
   }
   if (category === 'service_cve') {
     const cve = /^(\d+)(?::(.+))?$/.exec(key);
@@ -277,10 +308,31 @@ export function sweepRechecks(mode: string, category: string | null, fingerprint
     // Inferred from the Windows version the SMB service reports, which only a
     // DEEP sweep reads; a banner match needs only the port to have been probed.
     const kind = (cve[2] ?? '').toUpperCase();
-    if ((kind === 'INFERRED' || OS_INFERRED_CVE_IDS.includes(kind)) && !deep) return false;
-    return tcpProbed(Number(cve[1]));
+    if ((kind === 'INFERRED' || OS_INFERRED_CVE_IDS.includes(kind)) && !sweep.deep) return false;
+    return sweep.tcp.has(Number(cve[1]));
   }
   return false;
+}
+
+/**
+ * One sweep in an export that saw a host: its session id on this computer, and
+ * the mode its archive records. Either may be missing.
+ */
+export interface SweepRef {
+  sessionId?: string | null;
+  mode?: string | null;
+}
+
+/** The rows of these sweeps this computer holds, by session id. */
+async function sweepRows(ids: Iterable<string>): Promise<Map<string, { scan_mode: string; probed_ports: string | null }>> {
+  const db = await getDb();
+  const rows = new Map<string, { scan_mode: string; probed_ports: string | null }>();
+  for (const id of new Set(ids)) {
+    const [row] = await db.select<{ scan_mode: string; probed_ports: string | null }[]>(
+      `SELECT scan_mode, probed_ports FROM scan_sessions WHERE id = $1`, [id]);
+    if (row) rows.set(id, row);
+  }
+  return rows;
 }
 
 function toDelta(f: Finding | DeltaFinding): DeltaFinding {
@@ -352,15 +404,21 @@ export async function listBaselines(): Promise<{ id: number; label: string; crea
  * inspection not repeated or a port a QUICK retest never probed would
  * otherwise read as remediation.
  *
- * `sweepModes` gives, per host IP, the mode of each sweep in this export that
- * saw it. A host with no recorded mode re-checks no host finding.
+ * Nor is a host finding on a port the baseline's sweep did not probe called
+ * new: it is NOT CHECKED IN THE BASELINE (`not_checked_then`). Both sides read
+ * what a sweep probed from its row (`sweepCoverage`), the baseline's through the
+ * session id it was recorded with.
+ *
+ * `sweeps` gives, per host IP, each sweep in this export that saw it. A sweep
+ * whose row this computer does not hold is read from the mode its archive
+ * records; a host with neither re-checks no host finding.
  */
 export async function compareToBaseline(
   baselineId: number,
   current: {
     findings: Finding[];
     observedSubjects: Iterable<string>;
-    sweepModes?: Map<string, Iterable<string>>;
+    sweeps?: Map<string, Iterable<SweepRef>>;
     /**
      * Access points whose WPS was measured in this export (`wpsMeasured`). From
      * v2.0.7 the survey reads WPS from every beacon, so a WPS finding that is gone
@@ -370,8 +428,8 @@ export async function compareToBaseline(
   },
 ): Promise<RetestDelta> {
   const db = await getDb();
-  const base = await db.select<{ label: string; created_at: string; finding_count: number }[]>(
-    `SELECT label, created_at, finding_count FROM assessment_baselines WHERE id = $1`, [baselineId]);
+  const base = await db.select<{ label: string; created_at: string; finding_count: number; session_id: string | null }[]>(
+    `SELECT label, created_at, finding_count, session_id FROM assessment_baselines WHERE id = $1`, [baselineId]);
   if (base.length === 0) throw new Error(`Baseline ${baselineId} not found`);
 
   const recorded = await db.select<DeltaFinding[]>(
@@ -380,8 +438,8 @@ export async function compareToBaseline(
 
   const byRisk = (a: DeltaFinding, b: DeltaFinding) => b.risk_score - a.risk_score;
   const delta: RetestDelta = {
-    still_open: [], newly_found: [], no_longer_seen: [], not_rechecked: [],
-    baseline_label: base[0].label, baseline_at: base[0].created_at,
+    still_open: [], newly_found: [], not_checked_then: [], no_longer_seen: [], not_rechecked: [],
+    baseline_label: base[0].label, baseline_at: base[0].created_at, baseline_sweep_mode: null,
     // A count with no rows behind it: recorded before the rows were kept.
     baseline_unrecorded: recorded.length === 0 && (base[0].finding_count ?? 0) > 0,
   };
@@ -392,13 +450,44 @@ export async function compareToBaseline(
   const then = new Map(recorded.map(r => [r.fingerprint, r]));
   const observed = new Set([...current.observedSubjects].map(s => String(s).toUpperCase()));
   const wpsMeasured = new Set([...(current.wpsMeasuredSubjects ?? [])].map(s => String(s).toUpperCase()));
-  const modes = new Map<string, string[]>();
-  for (const [subject, ms] of current.sweepModes ?? []) {
-    modes.set(String(subject).toUpperCase(), [...ms]);
+  const sweepsOf = new Map<string, SweepRef[]>();
+  for (const [subject, refs] of current.sweeps ?? []) {
+    const key = String(subject).toUpperCase();
+    sweepsOf.set(key, [...(sweepsOf.get(key) ?? []), ...refs]);
   }
 
+  // Every sweep involved, read once: the baseline's and this export's.
+  const baselineSession = base[0].session_id || null;
+  const rows = await sweepRows([baselineSession, ...[...sweepsOf.values()].flat().map(r => r.sessionId)]
+    .filter((id): id is string => typeof id === 'string' && id !== ''));
+  /*
+    The baseline's sweep, from the row its session id names. With no session (a
+    wireless survey, a single host), its row gone, or nothing readable in it,
+    what it probed cannot be told, and a finding it lacks is NEWLY FOUND as it
+    always was.
+  */
+  const baselineRow = baselineSession ? rows.get(baselineSession) : undefined;
+  const baselineSweep = baselineRow ? sweepCoverage(baselineRow) : null;
+  delta.baseline_sweep_mode = baselineSweep && baselineRow ? baselineRow.scan_mode : null;
+  /*
+    This export's sweeps, from their rows too. One whose row this computer does
+    not hold (deleted, or an archive imported from another computer) is read
+    from the mode its archive records, through the same frozen list, so a DEEP
+    sweep is not taken to have probed 3000 unless its row says so.
+  */
+  const coverageOf = (ref: SweepRef): SweepCoverage | null => {
+    const row = ref.sessionId ? rows.get(ref.sessionId) : undefined;
+    return (row ? sweepCoverage(row) : null) ?? (ref.mode ? sweepCoverage({ scan_mode: ref.mode }) : null);
+  };
+  const coverage = new Map([...sweepsOf].map(([subject, refs]) =>
+    [subject, refs.map(coverageOf).filter((c): c is SweepCoverage => c !== null)]));
+
   for (const [fp, f] of now) {
-    (then.has(fp) ? delta.still_open : delta.newly_found).push(f);
+    if (then.has(fp)) delta.still_open.push(f);
+    // Absent from the baseline because its sweep did not look there.
+    else if (baselineSweep && PER_PORT.has(String(f.category ?? ''))
+             && !sweepCovers(baselineSweep, f.category, f.fingerprint)) delta.not_checked_then.push(f);
+    else delta.newly_found.push(f);
   }
   for (const [fp, f] of then) {
     if (now.has(fp)) continue;
@@ -406,11 +495,12 @@ export async function compareToBaseline(
     const rechecked = observed.has(subject) && (
       ALWAYS_EVALUATED.has(String(f.category ?? ''))
       || (f.category === 'wps' && wpsMeasured.has(subject))
-      || (modes.get(subject) ?? []).some(m => sweepRechecks(m, f.category, f.fingerprint)));
+      || (coverage.get(subject) ?? []).some(c => sweepCovers(c, f.category, f.fingerprint)));
     (rechecked ? delta.no_longer_seen : delta.not_rechecked).push(f);
   }
   delta.still_open.sort(byRisk);
   delta.newly_found.sort(byRisk);
+  delta.not_checked_then.sort(byRisk);
   delta.no_longer_seen.sort(byRisk);
   delta.not_rechecked.sort(byRisk);
   return delta;

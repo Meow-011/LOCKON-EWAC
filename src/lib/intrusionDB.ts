@@ -40,7 +40,8 @@ export async function createSession(
     The ports the mode probes, as this version runs it (migration 034). COMPARE
     read them from the lists of whatever version was running when it compared,
     so a DEEP sweep from before port 3000 was added and one from after it were
-    compared on 3000 as if both had probed it.
+    compared on 3000 as if both had probed it. The retest delta read them the
+    same way, and reads this record now too (`sweepCoverage` in findingsDB.ts).
   */
   await conn.execute(
     'INSERT INTO scan_sessions (id, subnet, scan_mode, is_simulated, subnets, probed_ports) VALUES ($1, $2, $3, $4, $5, $6)',

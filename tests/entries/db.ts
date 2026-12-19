@@ -17,12 +17,11 @@ export {
   setFindingStatus,
   getFindingsSummary,
   listBaselines,
-  SWEEP_TCP_PORTS,
-  DEEP_TCP_PORTS,
-  DEEP_UDP_PORTS,
   OS_INFERRED_CVE_IDS,
 } from '../../src/lib/findingsDB';
 export * from '../../src/lib/intrusionDB';
+// What a new sweep records as probed, which the retest reads back.
+export { probedPortsRecord } from '../../src/lib/sweepCompare';
 export * from '../../src/lib/reportDB';
 export { engineIPC } from '../../src/lib/ipc';
 

@@ -40,6 +40,7 @@ import {
 import {
   compareToBaseline,
   type RetestDelta,
+  type SweepRef,
 } from '../findingsDB';
 import { computeAndStoreCoverage, getCoverage, type CoverageRow } from '../coverageDB';
 import { deviceCount } from '../devices';
@@ -50,6 +51,7 @@ import {
   fetchEngineMethodology,
   hostsOf,
   isWirelessReport,
+  localSessionIdOf,
   missionIdOf,
   rogueVerdictOf,
   sweepModeOf,
@@ -444,19 +446,21 @@ export async function assembleReportData(
         ...hostsOf(r).map((h: any) => String(h?.ip ?? '')),
       ]).filter(Boolean);
       // A missing port finding was re-checked only if a sweep that saw the host
-      // probes that port; the mode decides which ports those are.
-      const sweepModes = new Map<string, string[]>();
+      // is known to have probed that port: as the sweep's row records it, or,
+      // for a sweep whose row this computer does not hold, as its mode tells.
+      const sweeps = new Map<string, SweepRef[]>();
       for (const r of reportsArray) {
-        const mode = sweepModeOf(r);
-        if (!mode) continue;
+        if (r.type !== 'INTRUSION') continue;   // only a LAN sweep's archive names a sweep
+        const sweep: SweepRef = { sessionId: localSessionIdOf(r), mode: sweepModeOf(r) };
+        if (!sweep.sessionId && !sweep.mode) continue;
         for (const h of hostsOf(r)) {
           const ip = String(h?.ip ?? '').toUpperCase();
-          if (ip) sweepModes.set(ip, [...(sweepModes.get(ip) ?? []), mode]);
+          if (ip) sweeps.set(ip, [...(sweeps.get(ip) ?? []), sweep]);
         }
       }
       const wpsMeasuredSubjects = reportsArray.flatMap(r => apsOf(r))
         .filter(wpsMeasured).map((ap: any) => String(ap?.bssid ?? '')).filter(Boolean);
-      retest = await compareToBaseline(baselineId, { findings: allFindings, observedSubjects, sweepModes, wpsMeasuredSubjects });
+      retest = await compareToBaseline(baselineId, { findings: allFindings, observedSubjects, sweeps, wpsMeasuredSubjects });
     } catch (err) {
       retestError = errText(err);
     }

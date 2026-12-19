@@ -1414,7 +1414,8 @@ first. It counted every CRITICAL and HIGH row, so:
   banner was its own row. They are one finding per port and kind of evidence
   (banner match, distribution build, OS-era inference), at the worst CVE's
   severity, naming every CVE worst first with the banner it was matched from.
-  The fingerprint is `service_cve|<port>`; `sweepRechecks` reads both forms.
+  The fingerprint is `service_cve|<port>`; the retest's port check reads both
+  forms (`sweepCovers` since v2.0.18).
 - **One guest SSID on twelve radios was twelve issues.** The headline counts an
   encryption or WPS issue once per network name (`Finding.network`, not
   stored), and OPEN NETWORKS on the dashboard counts networks too. A hidden
@@ -4230,6 +4231,42 @@ Left as they are: an adapter plugged back in under a new GUID still counts as
 another adapter, the review's minor items, and the leaks in pywifi itself.
 netsh hands over names Windows has already decoded, and they never name an AP
 in grouping, so the netsh fallback is unchanged.
+
+### v2.0.18: The retest delta reads what each sweep probed
+
+COMPARE was made to read the ports a sweep records (migration 034, above). The
+retest delta asks the same question of a baseline and a retest, and still read
+the answer from the lists of the version making the PDF. Each fix has a test
+that fails without it; no migration.
+
+- **A finding on a port the baseline's sweep never probed was NEWLY FOUND.**
+  A DEEP retest from v2.0.17 that found a service on port 3000, against a DEEP
+  baseline from v2.0.16 that never asked about 3000, printed it as new since
+  the baseline; so did a DEEP-only port, a UDP port or an OS-inferred advisory
+  against a QUICK or STEALTH baseline. The baseline's session id names its
+  sweep's row, and such a finding now goes to a group of its own, NOT CHECKED
+  IN THE BASELINE: a fifth count beside NEWLY FOUND and a list after it, with
+  one line on why it is apart (nobody looked for it then). The row's list is
+  read, else what every version probed in its mode, in which DEEP's 3000 is
+  only "maybe" and does not count. With no session, its row gone, or a mode
+  with no list, the finding is NEWLY FOUND as it was.
+- **A DEEP retest from before v2.0.17 was taken to have re-checked 3000.**
+  The retest's sweeps were read by mode through this version's lists, so a
+  baseline finding on 3000 was NO LONGER SEEN after a sweep that never probed
+  it. Each LAN archive's session id now leads to its sweep's row, read the same
+  way, and the finding is NOT RE-CHECKED. An archive whose row is gone, or that
+  was imported (its id names a sweep on the computer that recorded it), is read
+  from the mode it records, through the same frozen list.
+
+The frozen list stays in `sweepCompare.ts`, kept by protocol now, since
+`udp/161` and TCP 161 are different services; the retest reads it through
+`portsProbedBy`, and COMPARE's results are unchanged. findingsDB's own copy of
+the port lists is gone, and the drift check holds what a sweep records against
+the engine instead.
+
+Left as they are: a host the baseline's sweep did not reach (another subnet, a
+stopped sweep) is still NEWLY FOUND, and web exposure, WPS and inspection
+findings are untouched.
 
 ### Known gaps, stated plainly
 
