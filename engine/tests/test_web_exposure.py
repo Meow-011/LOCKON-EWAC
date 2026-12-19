@@ -1480,7 +1480,7 @@ def test_stop_ends_the_vulnerability_scan_of_that_host_only():
     assert there.is_set()
 
 
-# -- Reviewed again 2026-12-19: answers in bulk -----------------------------------------
+# -- Reviewed again 2026-12-19: answers in bulk, Basic authentication ----------------
 #
 # "Every path got the same answer" was all or nothing. A port 80 that answered
 # dot-files 403 and redirected everything else to HTTPS, or one that sent every
@@ -1741,6 +1741,66 @@ def test_a_port_that_redirects_most_paths_to_443_does_not_ask_443_twice():
         assert done["ports_examined"] == [80, 443] and done["ports_incomplete"] == [], (ports, done)
         # 443's file once, and port 80's own.
         assert sorted(f["port"] for f in done["findings"] if f.get("path") == "/.env") == [80, 443], (ports, done)
+
+
+def _with_auth(code, *challenges):
+    """A handler answering the root `code` with one WWW-Authenticate header per challenge."""
+    def device(h):
+        if h.path != "/":
+            _send(h, 404, {})
+            return
+        h.send_response(code)
+        for challenge in challenges:
+            h.send_header("WWW-Authenticate", challenge)
+        h.send_header("Content-Length", "0")
+        h.end_headers()
+    return device
+
+
+def _basic_auth_findings(handler, tls=False):
+    srv = (_https_server if tls else _http_server)(handler)
+    try:
+        result = web_exposure.check("127.0.0.1", srv.server_address[1], is_https=tls)
+    finally:
+        srv.shutdown()
+    return [f for f in result["findings"] if f["code"] == "web_cleartext_basic_auth"]
+
+
+def test_basic_authentication_over_plain_http_is_a_finding():
+    """
+    A 401 that asks for Basic authentication over plain HTTP raised nothing: a
+    browser that logs in sends the user name and password with every request,
+    base64-encoded, not encrypted.
+    """
+    realm = "ACME-RT100 admin"
+    for challenges in ([f'Basic realm="{realm}"'],
+                       [f'basic realm="{realm}"', ],
+                       [f'Digest realm="{realm}", qop="auth", nonce="5e2a", Basic realm="{realm}"'],
+                       [f'Digest realm="{realm}", nonce="5e2a"', f'BASIC realm="{realm}", charset="UTF-8"']):
+        found = _basic_auth_findings(_with_auth(401, *challenges))
+        assert len(found) == 1, (challenges, found)
+        f = found[0]
+        assert (f["severity"], f["cve"], f["detail"], f["path"]) == ("MEDIUM", "CWE-319", None, "/"), f
+        assert "401" in f["evidence"] and "Basic" in f["evidence"], f["evidence"]
+        # The realm is the device's own text.
+        assert not any(realm in str(v) for v in f.values()), f
+
+
+def test_basic_authentication_on_the_page_the_root_redirects_to_is_found():
+    challenge = urllib.error.HTTPError("x", 401, "auth", {"WWW-Authenticate": 'Basic realm="x"'}, None)
+    r = _check_with({"/": _redirect("/cgi-bin/admin"), "/cgi-bin/admin": challenge})
+    found = [f for f in r["findings"] if f["code"] == "web_cleartext_basic_auth"]
+    assert len(found) == 1 and found[0]["path"] == "/cgi-bin/admin", r["findings"]
+
+
+def test_digest_alone_or_basic_over_https_raises_nothing():
+    # A realm or a parameter that mentions Basic is not a Basic challenge.
+    assert _basic_auth_findings(_with_auth(401, 'Digest realm="Basic, admin", qop="auth", nonce="5e2a"')) == []
+    assert _basic_auth_findings(_with_auth(401, 'Bearer realm="basic"', 'Digest scope="Basic realm"')) == []
+    # Only a 401 asks for credentials.
+    assert _basic_auth_findings(_with_auth(200, 'Basic realm="x"')) == []
+    # Over HTTPS the credentials are encrypted in transit.
+    assert _basic_auth_findings(_with_auth(401, 'Basic realm="x"'), tls=True) == []
 
 
 def _main():

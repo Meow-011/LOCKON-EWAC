@@ -1164,12 +1164,58 @@ def _split_url(url):
         return None
 
 
+#: Where a challenge starts in a WWW-Authenticate value: its scheme, a token
+#: followed by a space and its parameters, or by nothing. A token followed by
+#: "=" is a parameter of the challenge before it (RFC 9110, section 11.6.1).
+_AUTH_SCHEME = re.compile(r"\s*([!#$%&'*+.^_`|~0-9A-Za-z-]+)(?:\s+(?![\s=])|\s*$)")
+
+
+def _header_values(headers, name):
+    """Every value of a header, however many times it came."""
+    get_all = getattr(headers, "get_all", None)
+    if callable(get_all):
+        return [str(v) for v in get_all(name) or []]
+    return [str(v) for k, v in (headers or {}).items() if str(k).lower() == name.lower()]
+
+
+def _comma_parts(value):
+    """A header value split at the commas outside its quoted strings."""
+    parts, part, quoted, escaped = [], [], False, False
+    for ch in value:
+        if escaped:
+            escaped = False
+        elif quoted and ch == "\\":
+            escaped = True
+        elif ch == '"':
+            quoted = not quoted
+        elif ch == "," and not quoted:
+            parts.append("".join(part))
+            part = []
+            continue
+        part.append(ch)
+    parts.append("".join(part))
+    return parts
+
+
+def _offers_basic(headers):
+    """Whether an answer's WWW-Authenticate headers offer the Basic scheme.
+
+    The header can carry several challenges (`Digest ..., Basic realm="..."`)
+    or come several times; a realm that only mentions Basic is not one.
+    """
+    return any(match.group(1).lower() == "basic"
+               for value in _header_values(headers, "WWW-Authenticate")
+               for match in map(_AUTH_SCHEME.match, _comma_parts(value)) if match)
+
+
 def _cleartext_checks(base, ip, port, context, https_available, stop_event=None):
     """What the root of a plain-HTTP service says about credentials in transit.
 
     Reads one page, and at most the one page it redirects to on the same plain
     HTTP host. Nothing is submitted: a password field in the page is the
-    finding, because a browser posts whatever is typed into it in cleartext.
+    finding, because a browser posts whatever is typed into it in cleartext. So
+    is a 401 that asks for Basic authentication: a browser that logs in sends
+    the user name and password with every request, encoded, not encrypted.
 
     The missing-redirect finding is raised only when the caller says the host
     also serves HTTPS. On a device with no HTTPS at all -- most printers -- the
@@ -1186,6 +1232,7 @@ def _cleartext_checks(base, ip, port, context, https_available, stop_event=None)
 
     status, location = root.status, root.headers.get("Location")
     page_path, page_body = "/", root.body if status in (200, 206) else b""
+    basic_path = "/" if status == 401 and _offers_basic(root.headers) else None
     # A meta refresh to HTTPS is a redirect too, from a page that answered 200.
     redirects_to_https = bool(page_body) and _refreshes_to_https(_decode(page_body))
     if 300 <= status < 400 and location:
@@ -1214,6 +1261,8 @@ def _cleartext_checks(base, ip, port, context, https_available, stop_event=None)
                 page = _fetch(base + target, context, stop_event)
                 if page.status in (200, 206):
                     page_path, page_body = target, page.body
+                elif page.status == 401 and _offers_basic(page.headers):
+                    basic_path = target
             except Exception:
                 pass
 
@@ -1231,6 +1280,26 @@ def _cleartext_checks(base, ip, port, context, https_available, stop_event=None)
                            "Nothing was submitted; the page was read.",
             "evidence": "A password input element in the page",
             "remediation": "Serve the login over HTTPS only, and redirect plain HTTP to it.",
+            "cve": "CWE-319",
+        })
+
+    if basic_path is not None:
+        # One per port, so no detail: the fingerprint stays port:code. The
+        # realm is the device's own text and is left out.
+        findings.append({
+            "vuln": f"HTTP Basic authentication over plain HTTP: {basic_path}",
+            "code": "web_cleartext_basic_auth",
+            "severity": "MEDIUM",
+            "port": int(port),
+            "path": basic_path,
+            "detail": None,
+            "url": base + basic_path,
+            "title": "Basic authentication over plain HTTP",
+            "description": f"{base}{basic_path} asks for HTTP Basic authentication over unencrypted HTTP, so a "
+                           "browser that logs in sends the user name and password with every request, "
+                           "base64-encoded, not encrypted. Nothing was sent; the challenge was read.",
+            "evidence": "HTTP 401 with a WWW-Authenticate challenge for Basic",
+            "remediation": "Serve the pages behind the login over HTTPS only, and redirect plain HTTP to them.",
             "cve": "CWE-319",
         })
 

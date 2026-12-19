@@ -152,6 +152,8 @@ const HIGH_RISK_DIGESTS = {
   '10.1': '4c2d8b40713a0ff3',
   // Rule set 11 added web rules only: the access-point answers are the same.
   '11.1': '4c2d8b40713a0ff3',
+  // So did rule set 12.
+  '12.1': '4c2d8b40713a0ff3',
 };
 
 function highRiskAnswers() {
