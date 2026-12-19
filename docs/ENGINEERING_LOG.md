@@ -4323,6 +4323,66 @@ raised, under FINDINGS: each one's group gives its score, why and fix.
 Left out: a Basic challenge on any other path is not looked for, and a 429 is
 not retried.
 
+### v2.0.19: STOP, the weak cipher families, the CVE data's age and the sweep docs
+
+From the review of v2.0.18 (LAN core: findings 3, 4, 6 and 8, and idea 3).
+Each fix has a test that fails without it; no migration. The rule set stays at
+12: no rule or score changes.
+
+- **STOP left the stopped run's queued port probes running.** QUICK and DEEP
+  hand every port of every host to the shared pool of 128 at once, and STOP
+  stopped only new hosts. In the review's simulation 2,932 probes of a stopped
+  run started in the 11 s after STOP, and the next sweep's first probe waited
+  behind them. A queued probe now checks its run first (`_probe_port_for_run`)
+  and returns at once when the run is no longer current, so the old queue
+  drains in milliseconds. A probe already connecting runs out its timeout.
+- **The TLS card graded A+ on families it never tested.** The engine's OpenSSL
+  3 cannot offer RC4, 3DES, DES or EXPORT, so the cipher audit listed those
+  four in `families_not_tested` on every host, and the card still drew A+ over
+  an all-green bar: a printer that accepts 3DES looked spotless. While any
+  family is untested the card now grades no better than A, greys that share of
+  the bar and names the families (NOT TESTED, each reason in the tooltip). The
+  report's WHAT THIS REPORT CANNOT TELL YOU names each service and its untested
+  families, the sweep's checks as well as the drawer's; the drawer's had a
+  callout under SUBNET SWEEP COVERAGE, the sweep's had nothing.
+- **Those four families are now tested.** For each, the engine builds a
+  ClientHello offering only that family's suites (`HELLO_FAMILIES`), sends it
+  on a connection of its own, and reads the suite the ServerHello chose, or
+  the alert. Nothing is sent after the hello, so no key exchange is made; the
+  PLAYBOOK (§20) lists the bytes. NULL and anonymous are still offered through
+  OpenSSL (`_offer_only`). Only a `handshake_failure`, `protocol_version` or
+  `insufficient_security` alert, or a close, is a refusal; any other answer
+  leaves the family untested with the reason, and the card and the report say
+  so. An accepted family raises `tls_weak_cipher` (MEDIUM), as a weak suite
+  always did.
+- **The report misstated how old the CVE data was.** The engine works the age
+  out when the page asks, once per connection, and that figure was archived:
+  data 9 days old when the app connected and 34 days old when the sweep was
+  saved went into the archive as 9 days old and fresh, and the appendix said
+  9 days "when this report was generated". An archive saved now records
+  `age_at: 'saved'`; its age and stale flag are worked out from `generated_at`
+  and the archive's own timestamp, as the engine works them out, and printed
+  as "when the sweep was saved". They are worked out on reading rather than
+  stored, so SAVE pressed again the next day still finds the archive. An older
+  archive reads as it did, wording included.
+- **The DEEP sweep's TLS check read whichever HTTPS port answered first.** With
+  443 and 8443 open, the port whose probe finished first was inspected, so the
+  findings could change from one run to the next. It now reads the first open
+  one of `SWEEP_TLS_PORTS` (443, 8443, 9443, 5986, 6443), the order the
+  PLAYBOOK and the sweep dialog give.
+- **The docs promised more than the sweep does.** STEALTH was "a slow,
+  spread-out sweep" and "far less bursty than a normal sweep": its port probes
+  are, but discovery is the same burst of one UDP datagram per address in every
+  mode. The 128-socket cap was said of every probe; it holds for the TCP port
+  probes only, and a simulated DEEP /24 where every address had an open port
+  peaked at 930 threads and 700 UDP sockets. FEATURES and the PLAYBOOK now say
+  so. STEALTH's pacing is unchanged.
+
+Left as they are: a probe already connecting when STOP is pressed runs out its
+timeout; DEEP's UDP, TLS and SMB checks still run outside the pool; and a
+document over archives on different CVE data sets still states the oldest set,
+so a newer set that was stale when its sweep was saved is not flagged.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
@@ -4362,7 +4422,9 @@ not retried.
 - **A host given up on keeps its socket until its probe returns.** A thread
   cannot be killed in Python, so an additional subnet that the sweep stopped
   waiting for finishes the host it is on before it stops. Nothing it finds is
-  sent, but the probe's own traffic still goes out.
+  sent, but the probe's own traffic still goes out. After STOP, likewise, a
+  port probe already connecting runs out its timeout; one still queued never
+  starts.
 - **The null-session share enumeration's success path** has been exercised
   against a scripted server, not a real one that accepts anonymous sessions.
 - **Nothing checks where things appear on screen.** jsdom has no layout engine.
