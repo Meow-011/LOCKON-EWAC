@@ -4323,6 +4323,97 @@ raised, under FINDINGS: each one's group gives its score, why and fix.
 Left out: a Basic challenge on any other path is not looked for, and a 429 is
 not retried.
 
+### v2.0.19: LAN CVE matches, read with the rest of the host
+
+From the v2.0.18 review of the LAN sweep: five findings and two ideas. Each fix
+has a test that fails without it; no migration, and the rule set stays 12.
+
+- **ProFTPD 1.3.5e was reported for the flaw 1.3.5a fixed.** The FTP version
+  parse kept digits and dots, so "ProFTPD 1.3.5e" was read as 1.3.5 and
+  reported HIGH for CVE-2015-3306 (mod_copy), four releases after the fix. A
+  release letter, or `rcN`, stays on the version now; `proftpd` joins
+  `_LETTER_RELEASE_PRODUCTS`, so the seed key 1.3.5 names its letter releases,
+  and the seed entry has `fixed_in: 1.3.5a`. For those products a snapshot
+  keeps a letter or candidate NVD files in the CPE update field
+  (`proftpd:1.3.5:e` was keyed `1.3.5`). OpenSSH's portable numbers and
+  OpenSSL's letters match as before.
+- **An untagged banner stayed LIKELY beside one that names Debian.** Debian
+  11's nginx sends `nginx/1.18.0` alone while its sshd says
+  `Debian-5+deb11u3`, so CVE-2021-23017, which Debian had backported before
+  Debian 11 shipped, was LIKELY. Once a host's ports are read,
+  `qualify_host_matches` looks for a distribution in every banner and Server
+  header the host gave, and marks the matches no banner of their own qualified
+  as possibly backported, naming the port it read the distribution from:
+  SUSPECTED. Nothing is sent, and a host with no such evidence is unchanged.
+- **A Server header sent after the status line was lost.** The HTTP and HTTPS
+  reads were one `recv(2048)`, which returns what the first segment held, so a
+  server that wrote "HTTP/1.1 200 OK" before its headers gave no product, no
+  version and no CVE. `_recv_http_head` reads to the blank line, 2048 bytes or
+  the deadline the read already had.
+- **Reverse DNS asked twice.** A `getfqdn` fallback repeated `gethostbyaddr`,
+  so an address with no PTR record waited for the resolver to fail twice, on
+  every live host. It asks once.
+- **vsftpd 2.3.4 was LIKELY.** Only a copy of the 2.3.4 archive tampered with
+  on the download site, for a few days in 2011, has the backdoor. The seed
+  entry is an inference with that as its basis: SUSPECTED.
+- **An OpenSSL named over plain HTTP was reported where there is no TLS.**
+  "Apache/2.2.15 (Unix) OpenSSL/1.0.1e-fips" on port 80 put Heartbleed on 80,
+  and with 443 open the library was counted twice. Its advisories move to the
+  host's first TLS port that names no other OpenSSL, once per host; with none,
+  they stay on the plain port as an inference whose basis says no TLS was seen
+  there. A moved advisory's rationale names the port whose header it came from.
+- **The inferred group blamed an operating system.** Its rationale began "on a
+  host whose operating system is affected by", which was already wrong for
+  Redis 5.0. An inference from a banner (no `inferred_from`) now reads as the
+  version the port reported, with its basis, and its remedy asks for a check
+  on the host. Wording only: scores, confidence and fingerprints are as they
+  were, so the rule set stays 12, as it stayed 11 for the web exposure
+  wording in v2.0.18.
+- **A range spanning version lines was matched in its first line only.** A
+  downloaded range is keyed to the line of its lower bound and a key is
+  matched as a line, so regreSSHion (8.5p1 to 9.8p1) was keyed at 8.5 and
+  missed every host from 8.7 to 9.7p1. A range with both bounds is now also
+  matched by comparing versions, through an index built once per matrix
+  (`_range_index`), and such a match is labelled `version_range`. Exact entries
+  stay exact, `fixed_in` is still the first release not affected, the
+  distribution qualification still applies, and a version that cannot be
+  placed (`2.4`, `1.3.5rc3`, `2.4.49b`) is not matched across lines.
+  `coverage_note` says which ranges are not matched. Against a made-up
+  snapshot of 40,000 ranges the scan adds about 0.35 ms to a lookup; the rest
+  grows with the matches it finds.
+- **A sweep reported neither SMB signing nor SMBv1.** Only the on-demand SMB
+  check read either, and the sweep asked about SMBv1 only when the Windows
+  version was old enough to raise EternalBlue, so a file server that accepts
+  SMBv1 or does not require signing came back clean unless opened by hand. A
+  DEEP sweep reads SecurityMode from the negotiate its NTLM read already sends
+  (`_ntlm_info_and_signing`, through the parser the on-demand check uses,
+  `_smb2_signing_required_of`) and asks every host with 445 open about SMBv1
+  with one more negotiate. The answers go out as the host's `smb`, which
+  `assessHost` scores through `smbObservations`: the codes, scores and
+  fingerprints of the on-demand check, so the two dedupe. No rule changes, and
+  an archive without `smb` scores as before. A test runs a real DEEP
+  `scan_host` and the on-demand check against the same loopback servers and
+  holds them to the same answers. The helper that decided whether to ask about
+  SMBv1 is gone.
+
+The Sweep Configurator's DEEP explanation and the report's method appendix say
+the sweep reads signing and asks about SMBv1, the appendix "from v2.0.19".
+
+A retest against a baseline from before this version moves once. vsftpd 2.3.4,
+a match another port qualifies and an OpenSSL moved off a plain port change
+fingerprint (`21` to `21:inferred`, `80` to `80:backport`, `80` to `443` or
+`80:inferred`), so each reads NO LONGER SEEN beside a NEWLY FOUND; and an SMB
+finding a DEEP retest raises against a DEEP baseline that did not ask reads
+NEWLY FOUND. The retest itself needed one fix: every `:inferred` fingerprint
+counted as re-checked only by a DEEP sweep, so a vsftpd 2.3.4 a QUICK retest
+found again was NOT RE-CHECKED. Only 445 and 3389 need DEEP now, where the
+Windows-version inferences are filed (`OS_INFERRED_PORTS`, held to
+`OS_INFERRED_CVES` by the drift test); a banner inference needs its port.
+
+Left out: the HTTPS read is covered through the helper it shares with HTTP,
+not by a TLS server on loopback, and a range with no upper bound is still
+matched only in its first line.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
