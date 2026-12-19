@@ -19,6 +19,7 @@ export { renderSweepCoverage } from '../../src/lib/report/sections/sweepCoverage
 export { renderPositions, INVENTORY_LIMIT } from '../../src/lib/report/sections/positions';
 export { renderFindings } from '../../src/lib/report/sections/findings';
 export { renderPerReportDetail } from '../../src/lib/report/sections/perReportDetail';
+export { renderRetestDelta } from '../../src/lib/report/sections/retestDelta';
 export { renderReportBody } from '../../src/lib/report/document';
 export { groupFindings } from '../../src/lib/report/findingGroups';
 export { positionCodes, POSITION_CODES } from '../../src/lib/report/positionCodes';

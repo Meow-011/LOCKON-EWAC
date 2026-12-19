@@ -34,6 +34,7 @@ import {
   sweepReport,
   renderFindings,
   renderReportBody,
+  renderRetestDelta,
   groupFindings,
   positionCodes,
   POSITION_CODES,
@@ -1314,6 +1315,75 @@ test('a segmentation finding carries the rule set severity, or none', async () =
   assert.ok(!text.includes('[HIGH]'), "the engine's HIGH is printed");
   assert.ok(!text.includes('[INFO]'), "the engine's label is printed for a type the rule set does not score");
   assert.ok(text.includes('This host reached the assumed gateway'), 'an unscored finding is still printed');
+});
+
+// ── The retest delta: what the baseline's sweep did not look for ────────────
+
+/** A delta as `compareToBaseline` returns it; the database tests hold how each group is decided. */
+const retestDelta = (over = {}) => ({
+  still_open: [], newly_found: [], not_checked_then: [], no_longer_seen: [], not_rechecked: [],
+  baseline_label: 'BEFORE THE FIX', baseline_at: '2026-12-01 10:00:00', baseline_unrecorded: false,
+  baseline_sweep_mode: 'DEEP', ...over,
+});
+const portIssue = (port, title) => ({
+  fingerprint: `HOST|192.0.2.10|exposed_service|${port}`, subject_type: 'HOST', subject_id: '192.0.2.10',
+  category: 'exposed_service', title, severity: 'HIGH', risk_score: 70,
+});
+
+/** The RETEST / REMEDIATION DELTA section alone, against a baseline chosen for the export. */
+async function retestSection(retest) {
+  const data = await assembleReportData([lan({ hosts: [] })], { baselineId: 1, baselineDelta: retest });
+  const doc = new jsPDF();
+  const lines = record(doc);
+  installThaiText(doc);
+  renderRetestDelta(createLayout(doc), data, { baselineId: 1 });
+  return lines;
+}
+
+test('a finding on a port the baseline sweep did not probe is counted and listed apart from NEWLY FOUND', async () => {
+  /*
+    A DEEP retest from v2.0.17 found a service on port 3000 that a DEEP
+    baseline from v2.0.16 never asked about, and the section printed it as
+    NEWLY FOUND SINCE THE BASELINE.
+  */
+  const lines = await retestSection(retestDelta({
+    newly_found: [portIssue(3306, 'MySQL reachable')],
+    not_checked_then: [portIssue(3000, 'Grafana reachable')],
+  }));
+  const texts = lines.map(l => l.text);
+  // Its own column in the counts, the header on one line, after the four there were.
+  const header = ['NO LONGER SEEN', 'STILL OPEN', 'NEWLY FOUND', 'NOT RE-CHECKED', 'NOT CHECKED IN THE BASELINE'];
+  assert.deepEqual(texts.filter(t => header.includes(t)), header);
+  const counts = lines.filter(l => l.font === 'courier' && l.size === 18).map(l => l.text);
+  assert.deepEqual(counts, ['0', '0', '1', '0', '1']);
+
+  // Its own group, next to NEWLY FOUND, each finding in one of them.
+  const at = t => texts.indexOf(t);
+  const newly = at('NEWLY FOUND SINCE THE BASELINE (1)');
+  const apart = at('NOT CHECKED IN THE BASELINE (1)');
+  const gone = at('NO LONGER SEEN (0)');
+  assert.ok(newly >= 0 && apart > newly && gone > apart, `groups out of order: ${newly}, ${apart}, ${gone}`);
+  assert.ok(at('MySQL reachable') > newly && at('MySQL reachable') < apart, 'the new finding is not under NEWLY FOUND');
+  assert.ok(at('Grafana reachable') > apart && at('Grafana reachable') < gone, 'the unprobed one is not in its own group');
+
+  // And the reader is told why it is apart.
+  assert.match(textOf(lines), /listed apart from NEWLY FOUND because nobody looked for it then/);
+  assert.deepEqual(overrun(lines), []);
+  assert.deepEqual(lines.rects.filter(r => r.right > r.pageWidth - MARGIN + SLACK), []);
+});
+
+test('an empty NOT CHECKED IN THE BASELINE says whether the baseline sweep could be told', async () => {
+  // Nothing new apart from what the baseline sweep did not look for.
+  const only = textOf(await retestSection(retestDelta({ not_checked_then: [portIssue(3000, 'Grafana reachable')] })));
+  assert.match(only, /NEWLY FOUND SINCE THE BASELINE \(0\) Nothing was observed that the baseline did not already hold, apart from what its sweep did not look for \(below\)\./);
+
+  const known = textOf(await retestSection(retestDelta({ baseline_sweep_mode: 'QUICK' })));
+  assert.match(known, /NOT CHECKED IN THE BASELINE \(0\) Nothing was observed on a port the baseline's sweep is not known to have probed\./);
+  assert.match(known, /NEWLY FOUND SINCE THE BASELINE \(0\) Nothing was observed that the baseline did not already hold\. /);
+
+  // A baseline from a wireless survey, or a sweep whose row is gone: everything it lacks is new, as before.
+  const unknown = textOf(await retestSection(retestDelta({ baseline_sweep_mode: null })));
+  assert.match(unknown, /NOT CHECKED IN THE BASELINE \(0\) The baseline does not name a LAN sweep this computer holds a record of, so what it probed cannot be told: every finding it does not hold is under NEWLY FOUND\./);
 });
 
 // ── A document says nothing about a kind of survey it does not contain ───────
