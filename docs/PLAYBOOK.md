@@ -462,10 +462,13 @@ directory scanner.
 3. **Scheme:** unless the caller says, the port's usual scheme is tried first.
    If the first answer shows the port speaks the other one (a 400 saying plain
    HTTP was sent to an HTTPS port, a connection reset, or a TLS handshake
-   answered in plain text), the check runs over that one. If every path gets
-   one redirect to HTTPS on the same address, the paths are checked there, and
-   the findings name that port. The panel shows the URL that was checked, and
-   why.
+   answered in plain text), the check runs over that one. If most of the
+   paths that are not dot-files are redirected to HTTPS on the same address,
+   the paths are checked there, on the port most of the redirects name, and
+   the findings name that port. What the first port served itself (a file it
+   answered 200, its login page) is kept beside them; in the panel such a
+   finding carries its port. An HTTPS port that redirects to itself is not
+   asked twice. The panel shows the URL that was checked, and why.
 4. **Checks:** each path is asked once, with a GET for its first 8 KiB (a
    Range header; a 206 counts like a 200). Redirects are not followed, and an
    answer counts only when the path's validator recognises the body (KEY=value
@@ -478,9 +481,13 @@ directory scanner.
    requests in flight; STOP on one port's button stops that port's run. A
    header the check cannot read (a Location with an unclosed IPv6 bracket, a
    date out of range) is passed over, not fatal. On plain HTTP the root page
-   is read too: a password field there is `web_cleartext_login`, and a root
-   that does not send the browser to HTTPS (by a redirect or a meta refresh)
-   is `web_http_no_https_redirect` when another port of the host serves HTTPS.
+   is read too, and the one page on the same host it redirects to: a password
+   field there is `web_cleartext_login`; a 401 whose `WWW-Authenticate` offers
+   Basic (in any case, among other challenges or in another header) is
+   `web_cleartext_basic_auth`, MEDIUM, once per port, without the realm; and a
+   root that does not send the browser to HTTPS (by a redirect or a meta
+   refresh) is `web_http_no_https_redirect` when another port of the host
+   serves HTTPS. No request is added for these.
 5. **Debug pages:** the answers to the baselines are read too. Django with
    `DEBUG = True`, Rails' detailed exceptions, ASP.NET with custom errors off
    and IIS's detailed errors each answer a missing path with a page of their
@@ -500,13 +507,19 @@ directory scanner.
    `scheme` and `url`. A run is complete only when every path got an answer
    that says something. A path with no answer makes it incomplete, and so does
    a 429 (refused) or a 5xx (failed): that path was not tested, and the caveat
-   names the statuses. The same redirect, 400, 421, 429 or 5xx for every path,
-   including those that cannot exist, makes it incomplete too; the caveat
-   names the status and the redirect target (what every target shared, when
-   each path got its own). A STOP after the last path changes nothing. The
-   panel then says Incomplete and NO FINDING (INCOMPLETE), never NOTHING
-   EXPOSED, and the report lists the run under WHAT THIS REPORT CANNOT TELL
-   YOU.
+   names the statuses. A server can answer in bulk: when more than half of the
+   answers to paths that are not dot-files (no part of the path starts with a
+   dot; the two such baselines count) are a redirect, 400, 421, 429 or 5xx,
+   every such answer tested nothing about its path, a dot-file's too, and is
+   not counted as tested. Unless the run moved to HTTPS (step 3), it is
+   incomplete, and the caveat says how many requests got which answer and
+   where they were sent (what the targets shared, when each path got its
+   own); when every request got the same one, it says that instead. At half
+   or fewer nothing changes: a directory's trailing-slash redirect is an
+   answer. A stopped run is not judged this way, and a STOP after the last
+   path changes nothing. The panel then says Incomplete and NO FINDING
+   (INCOMPLETE), never NOTHING EXPOSED, and the report lists the run under
+   WHAT THIS REPORT CANNOT TELL YOU.
 8. **Findings:** graded per file (`web_exposure_critical|high|medium|low`),
    CONFIRMED, each with the engine's remedy for that file. A Werkzeug debugger
    console is `web_debug_console` (HIGH), or `web_debug_console_open`

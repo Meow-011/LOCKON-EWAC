@@ -4231,6 +4231,56 @@ another adapter, the review's minor items, and the leaks in pywifi itself.
 netsh hands over names Windows has already decoded, and they never name an AP
 in grouping, so the netsh fallback is unchanged.
 
+### v2.0.18: Web exposure answers in bulk, and Basic authentication over plain HTTP
+
+The two items the second review of the check left out. Each change has a test
+that fails without it; both review cases run against loopback servers.
+
+- **A server can answer in bulk.** "Every path got the same answer" was all or
+  nothing. A port 80 that answered dot-files 403 and redirected everything
+  else 301 to HTTPS on the same address gave two answers, so the run read
+  complete, 58 of 58 tested, nothing found, and the HTTPS side was never asked.
+  So did a device that sent every path 302 to its login page but answered the
+  paths ending in a slash 301. Bulk is now judged by the answers to paths that
+  are not dot-files (no part starts with a dot), the two such baselines among
+  them; a request with no answer has no vote. When more than half of them are
+  a redirect, 400, 421, 429 or 5xx, every such answer tested nothing about its
+  path, a dot-file's too, and is counted as asked, not tested. Half or fewer
+  changes nothing: a directory's trailing-slash 301 is an answer. A stopped run
+  is not judged.
+- **Most paths sent to HTTPS are followed there**, to the port most of the
+  redirects name, as when every path was. The result keeps what the first port
+  served itself (a real `.env` it answered 200, its login page in plain HTTP)
+  beside what HTTPS served. The HTTPS run was returned alone, which would now
+  drop them: the panel, the `findings` table and the archive all take the
+  completed list, though each had been shown as found. In the panel such a
+  finding carries its port, "(PORT 80)", since it is not at the URL the panel
+  names. An HTTPS port that redirected every path to itself was followed to
+  itself, every path asked twice; it is not followed now. The vulnerability
+  scan still asks 443 once.
+- **The caveat counts what it says.** A bulk run that does not move to HTTPS is
+  incomplete and says how many requests got which answer and where they were
+  sent: "55 of 58 request(s) got 302 to http://10.0.0.5/login.html and 3 got
+  301 to http://10.0.0.5/...; those paths were not tested." When every request
+  got one answer the wording stays, and PATHS TESTED reads 0/58 beside it,
+  where it read 58/58. The report's limits line gives the new reason.
+- **HTTP Basic authentication over plain HTTP** is `web_cleartext_basic_auth`,
+  MEDIUM (50), CONFIRMED, rule set 12: a 401 whose `WWW-Authenticate` offers
+  Basic, at the root or on the one same-host page the root redirects to. The
+  header is split at the commas outside quoted strings, so Basic is found in
+  any case, after a Digest challenge or in a second header, and a Digest realm
+  that mentions Basic is not it. One finding per port, so the fingerprint is
+  `<port>:web_cleartext_basic_auth`; the evidence names the status and the
+  scheme, not the realm, which is the device's own text. No request is added.
+  No earlier score changes; the archive list recounts its HIGH RISK counts once
+  under the new version, and they come out the same.
+
+Left out: the CRITERIA panel lists the rules that rate an access point, and the
+report's method appendix no rules at all; neither has a LAN service rule, so
+the new one is in neither, like `web_cleartext_login`. Listing the LAN rules
+there is a decision of its own. A Basic challenge on any other path is not
+looked for, and a 429 is not retried.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
