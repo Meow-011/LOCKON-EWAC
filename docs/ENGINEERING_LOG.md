@@ -4323,6 +4323,65 @@ raised, under FINDINGS: each one's group gives its score, why and fix.
 Left out: a Basic challenge on any other path is not looked for, and a 429 is
 not retried.
 
+### v2.0.19: Text from devices: a KMZ, half a surrogate pair, an accent, and names not in UTF-8
+
+A review of v2.0.18 that fed the app hostile names and banners found the first
+four of these; a review of the engine changes found the accent. Each fix has a
+test that fails without it.
+
+- **One SSID could make a KMZ unreadable.** XML 1.0 refuses U+FFFE, U+FFFF and
+  half a surrogate pair, and the KML's two escapes removed only the C0
+  controls, so one beacon whose name ended in the octets EF BF BF left a
+  document a strict parser refuses whole. `visibleText` now marks every code
+  point that is not a character as it marks the invisible ones
+  (`Depot⟨U+FFFF⟩`), wherever it marked those (lists, map popups, the CSV, the
+  KML), so two names differing only there stay two. `xmlEscape` and
+  `escapeHtml` then take out anything XML 1.0 still refuses (`NOT_XML_CHAR`).
+  The C0 controls are removed as before, not marked. A test reads the KML with
+  a strict XML parser.
+- **A device's banner could keep a host out of the database.** The engine
+  writes an undecodable byte in a banner as `\udc80`, `JSON.parse` makes that
+  half a surrogate pair, and the Tauri IPC refuses any command that carries one
+  (serde_json). An Elasticsearch answering with such a version was listed live,
+  and its host, ports and findings were never written: Scan History and Sweep
+  Comparison did not have it. Every string in an engine message is now made
+  well-formed where the message arrives (`parseEngineLine`), half a pair
+  becoming U+FFFD. The banner quoted in a CVE finding was cut at 120 UTF-16
+  units and an event's detail at 500, which can split an emoji the same way;
+  both are cut by code point. The rule set is not bumped: no score, severity or
+  wording changes. The test stubs for SQLite and `invoke` now refuse what the IPC
+  refuses, so a test can fail where the app did.
+- **A name not in UTF-8 was joined as another network.** Such a name is listed
+  one character per octet, and CONNECT & AUDIT wrote the profile for that
+  string's UTF-8: TIS-620 octets B7 B4 CA CD BA became ten octets nothing
+  broadcasts, the join timed out, and the operator was told a wrong passphrase
+  looks like this. A name of more than 16 such octets was refused as longer
+  than 32. The scanner now publishes the octets with the access point
+  (`ssid_hex`, absent for a UTF-8 name), the join sends them, and `wlan_join`
+  writes the profile, checks the length and names the profile by them,
+  refusing octets that are not the listed name's. The join is confirmed by the
+  octets the WLAN API reads; connected under a name only netsh could read, it is
+  kept and called unverified, not a wrong passphrase. A UTF-8 name is joined as
+  before. In an archive the field is the only change.
+- **An invisible character between a letter and its accent hid a copy.** NFKC
+  ran before the invisible characters were removed, so "Café-STAFF" written
+  "e", the combining grapheme joiner (or VS16, or a zero-width joiner), then
+  U+0301 kept "e" + U+0301 after the joiner went, where the real name has "é":
+  an open copy beside the secured network was CLEAR, score 0, where without the
+  joiner it is CONFIRMED, 90. The name is now folded again once they are out; a
+  name without one is folded as before, Thai names included. Evil twin
+  methodology version 10.
+- **A command piped with a byte-order mark was refused.** The app never writes
+  one, but four lines in an engine log began with U+FEFF, from commands piped
+  by hand, and each was answered "Invalid JSON". A leading U+FEFF is now
+  skipped (`parse_command`).
+
+Left as they are: a saved Windows profile for a name not in UTF-8 is still
+looked up by its listed name, which is not how Windows names it, so such a
+network is joined with its passphrase; and an access point replayed from a past
+mission has no octets, because the database does not store them (that would
+need a migration), so it is joined by its listed name as before.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

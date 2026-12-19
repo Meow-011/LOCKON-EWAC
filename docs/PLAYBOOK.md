@@ -75,7 +75,7 @@ This playbook documents the internal architecture, data flow, and logic sequence
 
 ### Flow Sequence
 0. **Joining the network to be audited (optional, `TargetDrawer.tsx`)**:
-   - A sweep covers the network this machine is joined to. When the drawer's access point is not that network, **CONNECT & AUDIT** joins it: `{"cmd": "join_network", "data": {"ssid", "bssid", "encryption", "auth_type", "passphrase", "interface_name"}}`.
+   - A sweep covers the network this machine is joined to. When the drawer's access point is not that network, **CONNECT & AUDIT** joins it: `{"cmd": "join_network", "data": {"ssid", "bssid", "encryption", "auth_type", "passphrase", "interface_name"}}`, plus `ssid_hex` for a name whose octets are not UTF-8 (below).
    - `engine/scanner/wlan_join.py` writes a temporary `LOCKON-AUDIT-...` profile (connect manually), hands it to `netsh wlan add profile` through a file deleted at once, connects, and polls `netsh wlan show interfaces` until this SSID is associated and DHCP has answered. Emits `join_network_progress` (`profile` / `connecting` / `address`), then `join_network_completed` with `bssid_joined` and `bssid_matches` — Windows joins by SSID, so it may join another radio of the same network — or `join_network_error`.
    - Refused during a sweep or a passive capture, and for Enterprise, WEP, WPA1 and hidden networks, each with the reason. With no passphrase it reuses the profile Windows already saved for the SSID, creating nothing.
    - On a join that landed on this radio with an address, the drawer goes straight to LAN AUDIT. The page lists the `LOCKON-AUDIT-` profiles Windows still holds (`list_audit_profiles` → `audit_profiles`) with **FORGET** (`forget_network`, which deletes only that prefix).
@@ -361,7 +361,18 @@ characters, as the WLAN API path did, two different Thai or Chinese names could
 become one, and an open network beside an unrelated secured one was flagged as
 its evil twin.
 
-**Eleven weighted indicators** (methodology version 9), kept explicit so the report can quote the
+Such an access point carries its octets as `ssid_hex` (upper-case hex, up to
+the first NUL; absent for a UTF-8 name), and CONNECT & AUDIT sends them with
+the join. `wlan_join` writes the profile for those octets, checks the 32-octet
+limit and names the profile by them, and refuses a request whose octets are not
+the listed name's. Encoded as UTF-8, the listed name was another network: the
+profile named an SSID nothing broadcasts, the join timed out as if the
+passphrase were wrong, and a name of more than 16 such octets was refused as
+too long. The join is confirmed by the octets the WLAN API reads. Where only
+netsh can be read, it shows the name its own way, so a join it reports connected
+is kept and called unverified rather than undone.
+
+**Eleven weighted indicators** (methodology version 10), kept explicit so the report can quote the
 methodology instead of presenting a black-box verdict:
 
 | Indicator | Weight | What it means |
@@ -369,7 +380,7 @@ methodology instead of presenting a black-box verdict:
 | `open_clone_of_secured` | 50 | An open network sharing an SSID with a secured one. The strongest single signal. Encryption indicator. |
 | `key_management_mismatch` | 45 | A shared password (PSK or SAE) for an SSID another AP serves with 802.1X (Enterprise) logins. Reaches LIKELY alone. SAE beside PSK (WPA3 transition, or SAE-only on 6 GHz) is not a mismatch. Encryption indicator. |
 | `vendor_mismatch` | 25 | Another company's hardware than the rest of the SSID (compared by company; an unknown maker is never a mismatch). |
-| `lookalike_ssid` | 25 | A name that displays as another AP's but is a different string (invisible characters such as a zero-width space, a right-to-left override, a variation selector or a Hangul filler, all of Unicode's default-ignorable code points, or the Braille blank U+2800 read as a space, or other Unicode forms of the same letters), or that is written with Cyrillic or Greek letters that look like the Latin letters of another AP's name ("HOME" with a Cyrillic O). Only the name with the look-alike letters is marked, and only beside a name in a script it does not use. That name is also the only one compared with the other names it reads as for the indicators above and below; the network it imitates is compared only with the APs that share its own name, so it is never marked for being the odd one out beside its copy. The letters are 72 from the Unicode confusables table (UTS #39); Latin look-alikes such as "rn" for "m" are not folded. |
+| `lookalike_ssid` | 25 | A name that displays as another AP's but is a different string (invisible characters such as a zero-width space, a right-to-left override, a variation selector or a Hangul filler, all of Unicode's default-ignorable code points, or the Braille blank U+2800 read as a space, or other Unicode forms of the same letters, an accent written as a separate mark included, even with an invisible character between it and its letter), or that is written with Cyrillic or Greek letters that look like the Latin letters of another AP's name ("HOME" with a Cyrillic O). Only the name with the look-alike letters is marked, and only beside a name in a script it does not use. That name is also the only one compared with the other names it reads as for the indicators above and below; the network it imitates is compared only with the APs that share its own name, so it is never marked for being the odd one out beside its copy. The letters are 72 from the Unicode confusables table (UTS #39); Latin look-alikes such as "rn" for "m" are not folded. |
 | `encryption_downgrade` | 20 | WEP or WPA1 while its peers offer WPA2/WPA3. Encryption indicator. |
 | `unexpected_encryption_split` | 15 | An encryption pair that is not a known-legitimate combination, on the weaker side. Encryption indicator. |
 | `fresh_boot` | 15 | Its radio up for under an hour (beacon TSF) while every other AP for the SSID with a known uptime has been up a day or more. A TSF of zero or past five years is not an uptime. |
