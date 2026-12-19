@@ -779,9 +779,14 @@ export async function getMissionData(missionId: string, locationMethod: 'bayesia
   // network's readings still come in the order they were written, so its
   // history is the same, unless the computer's clock was set back during the
   // survey: readings stamped with the repeated seconds then come in time order.
+  //
+  // The HDOP only where the reading names the fix that placed it (`fix_at`), as
+  // the live path does (`fixHdopOf`); a row without one holds whichever HDOP the
+  // engine reported last.
   const logs = await db.select<{bssid: string, rssi: number, latitude: number,
-                                longitude: number, frequency: number | null}[]>(`
-    SELECT bssid, rssi, latitude, longitude, frequency
+                                longitude: number, frequency: number | null, hdop: number | null}[]>(`
+    SELECT bssid, rssi, latitude, longitude, frequency,
+           CASE WHEN fix_at IS NOT NULL THEN hdop END AS hdop
     FROM scan_logs
     WHERE mission_id = $1 AND latitude IS NOT NULL AND longitude IS NOT NULL
     ORDER BY timestamp, id
@@ -816,6 +821,7 @@ export async function getMissionData(missionId: string, locationMethod: 'bayesia
     const obs: Observation = {
       lat: log.latitude, lon: log.longitude, rssi: log.rssi,
       frequency: log.frequency ?? null,
+      hdop: log.hdop ?? null,
     };
     if (list) list.push(obs); else readingsByBssid.set(log.bssid, [obs]);
   }

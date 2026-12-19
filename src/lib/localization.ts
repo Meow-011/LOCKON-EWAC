@@ -54,6 +54,12 @@ export interface Observation {
    * Omitted means one.
    */
   count?: number;
+  /**
+   * HDOP of the fix the reading was placed from, where the reading names that
+   * fix (`fix_at`). Sizes the receiver's own error in a parked radius and the
+   * strongest reading's (`receiverError95M`); omitted, it is taken as 1.
+   */
+  hdop?: number | null;
 }
 
 /** Readings behind a history: the sum of its points' counts. */
@@ -128,8 +134,14 @@ export interface LocationEstimate {
    * True when the transmitter travelled with the receiver -- a phone hotspot or
    * an in-car device -- and so has no position to estimate. Always comes with
    * `resolved: false`. See `detectMovingWithRig`.
+   *
+   * Also true, with `apart`, for one heard at places too far apart for one
+   * fixed transmitter (`detectHeardApart`): it has no position either, and is
+   * handled the same way everywhere but in what is said about it.
    */
   moving?: boolean;
+  /** Heard at places too far apart for one fixed transmitter. Comes with `moving`. */
+  apart?: boolean;
   /**
    * Set when this estimate pooled the readings of every network one device
    * broadcasts, not this network's alone: how many networks were pooled. See
@@ -243,6 +255,45 @@ export const GPS_STEP_M = 5;
  * measured on this hardware, which is the honest status of it.
  */
 export const GPS_UERE_M = 5;
+
+/**
+ * The receiver's own 95% horizontal error, in metres, at `hdop`: RADIUS_95_SIGMA
+ * x GPS_UERE_M x HDOP, 12.2 m at HDOP 1. An HDOP that is not stated (or is not
+ * a positive number) is taken as 1.
+ *
+ * Every position here is where the receiver said it was. Averaging many fixes
+ * taken at one place removes their scatter, not their shared bias, so a parked
+ * radius built from the readings alone claimed 1-5 m beside a close access
+ * point and missed it two times in three.
+ */
+export function receiverError95M(hdop?: number | null): number {
+  const h = typeof hdop === 'number' && Number.isFinite(hdop) && hdop > 0 ? hdop : 1;
+  return RADIUS_95_SIGMA * GPS_UERE_M * h;
+}
+
+/**
+ * The HDOP a sighting states for the fix that placed it (`fix_hdop`), only when
+ * it names that fix (`fix_at`); null otherwise. The replay reads the same from
+ * `scan_logs` (`hdop` where `fix_at` is set), so a live estimate and a replayed
+ * one use the same figure.
+ */
+export function fixHdopOf(sighting: { fix_at?: unknown; fix_hdop?: unknown }): number | null {
+  const at = sighting.fix_at;
+  const hdop = sighting.fix_hdop;
+  return typeof at === 'number' && Number.isFinite(at) && typeof hdop === 'number' && Number.isFinite(hdop)
+    ? hdop : null;
+}
+
+/** The middle HDOP the points of a history state, or null when none states one. */
+function medianHdop(history: Observation[]): number | null {
+  const stated = history
+    .map(o => o.hdop)
+    .filter((h): h is number => typeof h === 'number' && Number.isFinite(h) && h > 0)
+    .sort((a, b) => a - b);
+  if (stated.length === 0) return null;
+  const mid = stated.length >> 1;
+  return stated.length % 2 ? stated[mid] : (stated[mid - 1] + stated[mid]) / 2;
+}
 
 /**
  * How far a fix has to be from the last accepted one before it is movement.
@@ -784,10 +835,16 @@ export function assessGeometry(history: Observation[]): GeometryAssessment {
     };
   }
   if (n < 3) {
+    // Too few to constrain anything, however far apart, but the span is real:
+    // it was reported as 0 m, which made two sightings 30 m apart a parked
+    // receiver with no spread to widen its radius, and "0.0 m of travel".
+    const spanM = n === 2 ? metresBetween(history[0].lon, history[0].lat, history[1].lon, history[1].lat) : 0;
     return {
-      count: n, alongTrackM: 0, crossTrackM: 0, linearity: 0,
+      count: n, alongTrackM: spanM, crossTrackM: 0, linearity: 0,
       mirrorAmbiguous: true, insufficientBaseline: true, axisBearing: 0,
-      note: `Only ${n} positioned sighting(s); far too few to constrain a position.`,
+      note: n === 2
+        ? `Only 2 positioned sightings, ${spanM.toFixed(0)} m apart; far too few to constrain a position.`
+        : 'Only 1 positioned sighting; far too few to constrain a position.',
     };
   }
 
@@ -918,7 +975,14 @@ export function estimatePeak(history: Observation[]): LocationEstimate {
   // sightings the radius covered the true error in only 5 runs in 10. If this
   // is ever promoted to a selectable method, that correction has to come with
   // it.
-  const radius = rssiToDistanceM(p.rssi, p.frequency) * SINGLE_READING_DISTANCE_FACTOR_95;
+  //
+  // The receiver's own error at that reading is added in quadrature: the
+  // distance is from where the receiver said it was. Without it a -30 dBm
+  // reading claimed 1.2 m.
+  const radius = Math.hypot(
+    rssiToDistanceM(p.rssi, p.frequency) * SINGLE_READING_DISTANCE_FACTOR_95,
+    receiverError95M(p.hdop),
+  );
   return {
     lat: p.lat, lon: p.lon, method: 'peak_rssi',
     errorRadiusM: radius,
@@ -1555,6 +1619,8 @@ export function describeLocalizationMethodology() {
     repeat_correction: `Readings repeated within about ${CELL_MERGE_M} m are kept as the strongest of them, which overstates that spot by about ${TEMPORAL_SIGMA_DB} * sqrt(2 ln k) dB for k readings; the likelihood grid takes that back out, and so does the radius of a parked receiver, whose readings are all taken at one spot. ${TEMPORAL_SIGMA_DB} dB is the reading-to-reading spread at one spot (measured at about 2.2 dB with the receiver parked), not the ${SHADOWING_SIGMA_DB} dB shadowing between places, because repeats at one spot share its shadowing. That shadowing is not reduced by repeating the reading, so a parked radius keeps a single reading's ${SHADOWING_SIGMA_DB} dB spread.`,
     device_rule: `Networks (BSSIDs) whose MAC addresses share the first ${DEVICE_PREFIX_OCTETS} octets are taken as one device when their strongest readings are no farther apart than the two networks' spreads together, and never less than ${DEVICE_GATE_FLOOR_M} m. A network's spread is the larger of the farthest place it read within ${SHADOWING_SIGMA_DB} dB of its strongest and the range that strongest reading implies. A locally administered (randomised) address joins a device only as a sibling's address with the local bit set (octets two to five equal, the last within ${DEVICE_LA_LAST_OCTET_WINDOW - 1}). The readings of a device's networks are pooled into one position, each reading modelled at its own band; a network that could not be placed alone takes that position, flagged as placed with its device, and one that could keeps its own unless the device's is tighter and agrees with it. A network that moves with the rig is never pooled into a fixed device. Findings stay per network.`,
     moving_rule: `An access point heard at ${MOVING_STRONG_DBM} dBm or stronger from places more than ${MOVING_SEPARATION_M} m apart is reported as moving with the receiver and is given no position. A fixed transmitter cannot be heard that strongly at both: one of the two places is at least ${MOVING_SEPARATION_M / 2} m from it, where even free-space propagation from a transmitter ${TX_POWER_SPREAD_DB} dB above the reference power predicts ${Math.round(freeSpaceRssiDbm(MOVING_SEPARATION_M / 2) + TX_POWER_SPREAD_DB)} dBm.`,
+    apart_rule: `An access point heard from two groups of places that no fixed transmitter could reach from both is reported as heard at places too far apart and is given no position. Each reading's plausible range is the distance it implies at 95% (x${SINGLE_READING_DISTANCE_FACTOR_95.toFixed(2)}) for a transmitter ${TX_POWER_SPREAD_DB} dB above the reference power, less the repeat correction for a reading that stands for several, with the receiver's own 95% error in quadrature. Two places are compatible when they are no farther apart than their two ranges together; places joined by compatible pairs are one group, so an access point heard all along a road is one group however long the road. It takes two groups of at least ${APART_MIN_READINGS} readings and two places each with no compatible pair between them.`,
+    receiver_error: `A parked receiver's radius and the strongest single reading's include the receiver's own 95% error in quadrature: ${RADIUS_95_SIGMA.toFixed(3)} x ${GPS_UERE_M} m (an assumed range error for a consumer receiver) x the HDOP of the fixes (for a parked receiver, the middle HDOP its fixes state), with HDOP 1 when none is stated. Averaging fixes taken at one place removes their scatter, not their shared bias. A parked radius is measured from the strongest reading, so the distance from that reading to the mark is added to it.`,
     band_correction: 'Reference power is adjusted by 20*log10(f/2437 MHz), so 5 GHz reads about 6.5 dB and 6 GHz about 7.8 dB weaker at the same range.',
     linearity_ambiguous_below: LINEARITY_AMBIGUOUS_BELOW,
     radius_95_sigma_multiplier: RADIUS_95_SIGMA,
@@ -1588,7 +1654,8 @@ export function describeLocalizationMethodology() {
       'The signal-weighted track position cannot lie off the surveyed path and is not a transmitter location.',
       'Walls, vehicles and terrain are not modelled; a single path loss exponent is assumed throughout.',
       'Positions are estimates from radio measurements and should not be treated as a survey-grade fix.',
-      `An access point that moved but was never heard at ${MOVING_STRONG_DBM} dBm or stronger from two places ${MOVING_SEPARATION_M} m apart is not recognised as moving and is placed like a fixed one.`,
+      `An access point that moved but was never heard at ${MOVING_STRONG_DBM} dBm or stronger from two places ${MOVING_SEPARATION_M} m apart, nor from places too far apart for one fixed transmitter, is not recognised as moving and is placed like a fixed one: one that kept pace with the receiver at moderate strength is heard all along the route, which is what a fixed one heard from far off looks like.`,
+      `The receiver's own error is an assumed ${GPS_UERE_M} m range error times the HDOP the receiver reports, not a measured one; a receiver whose fixes are worse than their HDOP says makes a parked radius too small.`,
       'A device is inferred from MAC addresses and where the networks were heard, not read from the air. Office access points with consecutive addresses that were heard from the same stretch of road can be taken as one device, and a device whose networks were heard only from places far apart is left as several. Its 2.4 and 5 GHz readings are pooled as if their shadowing were independent, which it is only in part, so a pooled radius may be slightly tight.',
     ],
   };
@@ -1698,6 +1765,115 @@ export function estimateMoving(
   };
 }
 
+// ── Transmitters heard at places too far apart ──────────────────────────────
+
+/**
+ * The farthest, in metres, a fixed transmitter can plausibly be from where this
+ * reading was taken.
+ *
+ * The distance the reading implies at 95% (`SINGLE_READING_DISTANCE_FACTOR_95`)
+ * for a transmitter `TX_POWER_SPREAD_DB` stronger than the reference power, from
+ * the reading less its repeat bias (`repeatBiasDb`) when it stands for several,
+ * with the receiver's own 95% error (`receiverError95M`) in quadrature. Every
+ * allowance makes it longer.
+ */
+export function plausibleRangeM(o: Observation): number {
+  const radio = rssiToDistanceM(o.rssi - repeatBiasDb(countOf(o)) - TX_POWER_SPREAD_DB, o.frequency)
+    * SINGLE_READING_DISTANCE_FACTOR_95;
+  return Math.hypot(radio, receiverError95M(o.hdop));
+}
+
+/** Fewest readings a group of places needs before its distance from another counts. */
+export const APART_MIN_READINGS = 3;
+
+/**
+ * Whether this access point was heard at places too far apart for one fixed
+ * transmitter, and how the record shows it. Null when it was not.
+ *
+ * `detectMovingWithRig` needs strong readings at both places. A network heard
+ * at ordinary strength at two places 2 km apart -- a travel router, a phone
+ * carried by someone else, two radios given one address -- was placed by every
+ * estimator about 1 km from both, on ground where it was never heard, as
+ * resolved, with a 300-620 m radius that covered neither place.
+ *
+ * Two places are compatible when one fixed transmitter could be within
+ * plausible range of both: their distance is no more than the two readings'
+ * `plausibleRangeM` together. Places joined by a chain of compatible pairs are
+ * one group, so a strong access point heard all along a road is one group
+ * however long the road. Two groups with no compatible pair between them, each
+ * of at least `APART_MIN_READINGS` readings and two places (a GPS jump puts one
+ * or two readings somewhere else, not a group), cannot be one fixed transmitter.
+ */
+export function detectHeardApart(history: Observation[]): { gapM: number; reachM: number; groups: number } | null {
+  const n = history.length;
+  if (n < 4) return null;
+  const range = history.map(plausibleRangeM);
+  const group = history.map((_, i) => i);
+  const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i])));
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const a = root(i), b = root(j);
+      if (a === b) continue;
+      const d = metresBetween(history[i].lon, history[i].lat, history[j].lon, history[j].lat);
+      if (d <= range[i] + range[j]) group[Math.max(a, b)] = Math.min(a, b);
+    }
+  }
+  const members = new Map<number, number[]>();
+  for (let i = 0; i < n; i++) {
+    const r = root(i);
+    const list = members.get(r);
+    if (list) list.push(i); else members.set(r, [i]);
+  }
+  const groups = [...members.values()].filter(m => m.length >= 2
+    && m.reduce((sum, i) => sum + countOf(history[i]), 0) >= APART_MIN_READINGS);
+  if (groups.length < 2) return null;
+  // What the note states: the nearest two places of different groups, and the
+  // farthest any of their readings could reach.
+  let gapM = Infinity;
+  let reachM = 0;
+  for (let g = 0; g < groups.length; g++) {
+    for (const i of groups[g]) {
+      reachM = Math.max(reachM, range[i]);
+      for (let h = g + 1; h < groups.length; h++) {
+        for (const j of groups[h]) {
+          gapM = Math.min(gapM, metresBetween(history[i].lon, history[i].lat, history[j].lon, history[j].lat));
+        }
+      }
+    }
+  }
+  return { gapM, reachM, groups: groups.length };
+}
+
+/**
+ * The estimate for an access point heard at places too far apart: no position,
+ * handled as one that moves with the rig (`moving`), said differently (`apart`).
+ */
+export function estimateHeardApart(
+  history: Observation[],
+  method: LocationMethod,
+  geometry: GeometryAssessment,
+  found: { gapM: number; reachM: number; groups: number },
+): LocationEstimate {
+  const p = peak(history);
+  return {
+    lat: p.lat, lon: p.lon, method,
+    errorRadiusM: null,
+    confidence: null,
+    geometry,
+    resolved: false,
+    moving: true,
+    apart: true,
+    mirrorCandidate: null,
+    notes: [
+      `Heard at places too far apart for one fixed transmitter: ${found.groups === 2 ? 'two' : found.groups} `
+      + `groups of places ${Math.round(found.gapM)} m apart at the nearest, and no reading at any of them `
+      + `could come from more than ${Math.round(found.reachM)} m away. One fixed transmitter would have to `
+      + `be within reach of each, so this is a radio carried from one to another, or more than one radio `
+      + `with this address, and it has no position. Its security findings stand.`,
+    ],
+  };
+}
+
 // ── Networks and the devices that broadcast them ────────────────────────────
 //
 // The rule itself is in `devices.ts`; its constants are here so the published
@@ -1711,9 +1887,12 @@ export function estimateMoving(
  * 1 is every build before this one, which placed each network (BSSID) from its
  * own readings alone. 2 pools the readings of the networks one device
  * broadcasts (`resolveDevices`) and sizes the parked radius with the temporal
- * spread (`estimateUnresolved`).
+ * spread (`estimateUnresolved`). 3 (v2.0.19) adds the receiver's own 95% error
+ * to a parked radius and the strongest reading's (`receiverError95M`), measures
+ * the span of fewer than three sightings, and gives no position to a network
+ * heard at places too far apart for one fixed transmitter (`detectHeardApart`).
  */
-export const LOCALIZATION_VERSION = 2;
+export const LOCALIZATION_VERSION = 3;
 
 /**
  * Octets of the MAC address two networks must share to be considered for one
@@ -1815,13 +1994,25 @@ export function estimateUnresolved(
     reduce, so the spread is a single reading's (`SINGLE_READING_DISTANCE_FACTOR_95`).
   */
   const readings = readingCount(history);
+  /*
+    From the strongest reading, which is not where the mark is: the transmitter
+    is within the implied distance of that reading, and the reading is this far
+    from the mean. A parked receiver's scatter makes that a metre or two; two
+    sightings 30 m apart make it 15 m, which the radius left out.
+  */
   const implied = rssiToDistanceM(p.rssi - repeatBiasDb(readings), p.frequency)
-    * SINGLE_READING_DISTANCE_FACTOR_95;
+    * SINGLE_READING_DISTANCE_FACTOR_95
+    + metresBetween(lon, lat, p.lon, p.lat);
   // The receiver's own scatter is a floor on the radius: the transmitter cannot
   // be pinned tighter than the spread of the places it was measured from.
   const spread = Math.max(geometry.alongTrackM, geometry.crossTrackM) / 2;
-  const radius = Math.max(implied, spread);
+  // And its own error in quadrature (`receiverError95M`): the mean of fixes
+  // taken at one place keeps their shared bias.
+  const radius = Math.hypot(Math.max(implied, spread), receiverError95M(medianHdop(history)));
 
+  // Two places far enough apart are not "too little travel": they are too few
+  // places. Said so, with how far apart they were; "0.0 m of travel" was false.
+  const twoPlacesApart = history.length === 2 && geometry.alongTrackM >= MIN_ALONG_TRACK_M;
   return {
     lat, lon, method,
     errorRadiusM: radius,
@@ -1830,13 +2021,19 @@ export function estimateUnresolved(
     resolved: false,
     mirrorCandidate: null,
     notes: [
-      `The receiver did not move far enough to locate this transmitter: `
-      + `${geometry.alongTrackM.toFixed(1)} m of travel against the `
-      + `${MIN_ALONG_TRACK_M} m needed. Trilateration fixes a position where `
-      + `ranges taken from different places intersect, and from one place they `
-      + `cannot. This marks where the receiver stood, and the radius is the `
-      + `distance the strongest reading implies - not an estimate of where the `
-      + `transmitter is. Drive or walk past it to resolve this.`,
+      (twoPlacesApart
+        ? `Heard from only two places, ${geometry.alongTrackM.toFixed(1)} m apart: too few to locate `
+          + 'this transmitter. Trilateration fixes a position where ranges taken from at least three '
+          + 'places intersect. This marks the middle of where it was heard, and the radius is the '
+          + 'distance the strongest reading implies, with the receiver\'s own error - not an estimate '
+          + 'of where the transmitter is. Pass it again to resolve this.'
+        : `The receiver did not move far enough to locate this transmitter: `
+          + `${geometry.alongTrackM.toFixed(1)} m of travel against the `
+          + `${MIN_ALONG_TRACK_M} m needed. Trilateration fixes a position where `
+          + `ranges taken from different places intersect, and from one place they `
+          + `cannot. This marks where the receiver stood, and the radius is the `
+          + `distance the strongest reading implies, with the receiver's own error - not an `
+          + `estimate of where the transmitter is. Drive or walk past it to resolve this.`),
     ],
   };
 }
@@ -1860,6 +2057,12 @@ export function estimateLocation(
   const moving = detectMovingWithRig(history);
   if (moving) {
     return estimateMoving(history, method, geometry, moving);
+  }
+  // Likewise: two places far apart are a long baseline, and the estimators
+  // placed such a network between them, where it was never heard.
+  const apart = detectHeardApart(history);
+  if (apart) {
+    return estimateHeardApart(history, method, geometry, apart);
   }
   if (geometry.insufficientBaseline) {
     return estimateUnresolved(history, method, geometry);

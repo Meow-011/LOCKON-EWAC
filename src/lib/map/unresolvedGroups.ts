@@ -18,7 +18,7 @@
 import { coordinatePair } from '../numbers';
 import { isHighRiskSeverity, type ApMark } from '../apMarks';
 import { SEVERITY_ORDER, type Severity } from '../riskEngine';
-import { isMovingWithRig } from '../position';
+import { isHeardApart, isMovingWithRig } from '../position';
 import { spreadOffsets, spreadRadius } from './spread';
 
 export interface UnresolvedGroup {
@@ -28,11 +28,17 @@ export interface UnresolvedGroup {
   /** How many of them the rule set flags high risk. */
   risk: number;
   /**
-   * How many of them move with the rig (`isMovingWithRig`): unplaced for a
-   * different reason, which driving past them does not fix, so every count
-   * built from these groups states them apart.
+   * How many of them move with the rig or were heard too far apart
+   * (`isMovingWithRig` covers both): unplaced for a different reason, which
+   * driving past them does not fix, so every count built from these groups
+   * states them apart.
    */
   moving: number;
+  /**
+   * Of those, how many were heard at places too far apart for one fixed
+   * transmitter (`isHeardApart`): no position either, said differently.
+   */
+  apart: number;
   /** The worst severity among them, INFO when none raised a finding: the circle's colour. */
   worst: Severity;
   aps: { bssid: string; ssid?: string | null; isHighRisk: boolean; severity: Severity }[];
@@ -85,12 +91,14 @@ export function groupUnresolved(
     const key = `${Math.round(pair.lat / CELL_DEG)}:${Math.round(pair.lon / CELL_DEG)}`;
     const entry = { bssid: ap.bssid, ssid: ap.ssid, isHighRisk: high, severity };
     const moving = isMovingWithRig(ap) ? 1 : 0;
+    const apart = isHeardApart(ap) ? 1 : 0;
     const g = groups.get(key);
     if (g) {
-      g.lat += pair.lat; g.lon += pair.lon; g.n += 1; g.risk += high ? 1 : 0; g.moving += moving; g.aps.push(entry);
+      g.lat += pair.lat; g.lon += pair.lon; g.n += 1; g.risk += high ? 1 : 0; g.moving += moving; g.apart += apart;
+      g.aps.push(entry);
       if (SEVERITY_ORDER[severity] > SEVERITY_ORDER[g.worst]) g.worst = severity;
     } else {
-      groups.set(key, { lat: pair.lat, lon: pair.lon, n: 1, risk: high ? 1 : 0, moving, worst: severity, aps: [entry] });
+      groups.set(key, { lat: pair.lat, lon: pair.lon, n: 1, risk: high ? 1 : 0, moving, apart, worst: severity, aps: [entry] });
     }
   }
   // Sums until here; the marker goes at the mean of where they were heard.
@@ -120,23 +128,36 @@ export function groupFocusState(bssids: readonly string[], focus: string | null)
  * receiver like the rest, but "drive past them to resolve" is false for it, so
  * it is counted and explained apart.
  */
-export function unresolvedGroupTitle(g: Pick<UnresolvedGroup, 'n' | 'risk' | 'worst' | 'moving'>): string {
+export function unresolvedGroupTitle(
+  g: Pick<UnresolvedGroup, 'n' | 'risk' | 'worst' | 'moving'> & { apart?: number },
+): string {
+  const apart = g.apart ?? 0;
+  const rig = g.moving - apart;
   const still = g.n - g.moving;
   const counts = g.moving === 0
     ? `${g.n} access point(s) heard from here, none of them located.`
-    : `${g.n} access point(s) heard from here, none of them placed: ${still} not located, `
-      + `${g.moving} moving with the rig.`;
-  return `${counts}\n`
-    + `${g.risk} flagged high risk; worst finding: ${g.worst === 'INFO' ? 'none' : g.worst}.\n\n`
-    + (still > 0
+    : `${g.n} access point(s) heard from here, none of them placed: ${still} not located`
+      + (rig > 0 ? `, ${rig} moving with the rig` : '')
+      + (apart > 0 ? `, ${apart} heard too far apart` : '')
+      + '.';
+  const parts = [
+    still > 0
       ? 'The receiver did not move far enough for any estimator to run, so '
         + 'there is no position to draw for them - only the fact that they '
         + 'were audible from this spot. Drive or walk past them to resolve.'
-      : '')
-    + (g.moving > 0
-      ? `${still > 0 ? '\n\n' : ''}Moving with the rig: heard strongly from places too far apart for a `
+      : '',
+    rig > 0
+      ? 'Moving with the rig: heard strongly from places too far apart for a '
         + 'fixed transmitter, so a hotspot or a device in the vehicle. No route places it.'
-      : '');
+      : '',
+    apart > 0
+      ? 'Heard too far apart: heard from places too far apart for one fixed transmitter, '
+        + 'so a radio carried from one to another, or more than one radio with one address. No route places it.'
+      : '',
+  ].filter(Boolean);
+  return `${counts}\n`
+    + `${g.risk} flagged high risk; worst finding: ${g.worst === 'INFO' ? 'none' : g.worst}.\n\n`
+    + parts.join('\n\n');
 }
 
 /** The counted, dashed circle both maps draw for a group. */
@@ -186,7 +207,7 @@ export function mergeNearbyGroups(
       continue;
     }
     const m = near.g;
-    m.n += g.n; m.risk += g.risk; m.moving += g.moving; m.aps.push(...g.aps);
+    m.n += g.n; m.risk += g.risk; m.moving += g.moving; m.apart += g.apart; m.aps.push(...g.aps);
     if (SEVERITY_ORDER[g.worst] > SEVERITY_ORDER[m.worst]) m.worst = g.worst;
     near.latSum += g.lat * g.n; near.lonSum += g.lon * g.n;
   }

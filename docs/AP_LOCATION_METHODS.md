@@ -42,7 +42,7 @@ if current_rssi > highest_recorded_rssi:
 
 ### The Flaw:
 - **The "Drive-By" Error:** APs are almost never in the middle of the street. If you drive past a house, the strongest signal is on the road directly in front of the house. This method will ALWAYS place the AP in the middle of the road, never inside the building where it actually belongs.
-- **It used to understate its own error threefold.** It reported the modelled distance to the AP *as* its error radius: 14 m of claimed uncertainty against 42 m of measured error, printed in the report as if it were a confidence bound. A distance derived from one reading carries the shadowing spread of that reading, so the radius is now multiplied by `SINGLE_READING_DISTANCE_FACTOR_95 = 10^(2*sigma / (10*n))` — about 3.0x at 6 dB and an exponent of 2.5. Derived from the model rather than written down, so it follows if either changes. Agreement after the fix, measured in simulation: 42/44, 64/69 and 39/36 m.
+- **It used to understate its own error threefold.** It reported the modelled distance to the AP *as* its error radius: 14 m of claimed uncertainty against 42 m of measured error, printed in the report as if it were a confidence bound. A distance derived from one reading carries the shadowing spread of that reading, so the radius is now multiplied by `SINGLE_READING_DISTANCE_FACTOR_95 = 10^(2*sigma / (10*n))` — about 3.0x at 6 dB and an exponent of 2.5. Derived from the model rather than written down, so it follows if either changes. Agreement after the fix, measured in simulation: 42/44, 64/69 and 39/36 m. Since v2.0.19 the receiver's own 95% error is added in quadrature as well, 12.2 m at HDOP 1 (§4d).
 
 ---
 
@@ -430,8 +430,8 @@ Below `MIN_ALONG_TRACK_M`, `estimateUnresolved` reports:
 |---|---|---|
 | position | the **mean** of where the receiver stood | A mean, not the strongest sighting: it does not hop between scatter points as the signal flickers, and a position that twitches is read as information when it is noise |
 | `resolved` | `false` | Carried into the archive and the report, so a figure cannot redraw it as an ordinary coordinate |
-| `errorRadiusM` | the distance the strongest reading implies, corrected and widened | See below |
-| notes | how far the receiver travelled against what was needed, and that moving resolves it | A refusal has to say what would fix it |
+| `errorRadiusM` | the distance the strongest reading implies, corrected and widened, plus that reading's distance from the mark, with the receiver's own error | See below |
+| notes | how far the receiver travelled against what was needed, or that two places are too few however far apart, and that moving resolves it | A refusal has to say what would fix it |
 
 The claim being made is then exactly one the data supports: *the transmitter is
 somewhere within this circle of where you were standing.*
@@ -483,6 +483,32 @@ On the 510-network field survey, 386 networks are unresolved; their median
 radius goes from 116 m to 103 m (p90 266 m to 210 m), and half are unchanged
 because they were read once.
 
+**Then it left out the receiver (v2.0.19).** Every figure above is the
+distance from the strongest reading to the transmitter. The mark is the mean of
+the fixes, and a consumer receiver's fixes share a bias that averaging them
+does not remove. Near an access point the radius claimed 1 to 5 m, at a
+confidence of 99, while the receiver itself was several metres off. In 3,000
+simulated parked cases, with an ordinary bias of 3 m per axis and the access
+point 1 to 15 m away, a stated radius under 5 m covered the truth 33% of the
+time and one of 5 to 10 m 64%. The radius now adds the receiver's own 95% error
+in quadrature (`receiverError95M`): `RADIUS_95_SIGMA` x `GPS_UERE_M` (5 m) x
+HDOP, 12.2 m at HDOP 1. The HDOP is the middle one of the fixes that placed the
+readings: a reading's `fix_hdop` where it names its fix with `fix_at`, live and
+in a replay alike, and 1 when none is stated. The radius is also measured from
+the mark: the strongest reading's distance from the mean is added to the
+distance it implies. The strongest single reading's radius (`estimatePeak`)
+takes the same receiver term. Over the same 3,000 cases every stated radius is
+now 10 m or more and covers the truth 99% of the time, at a median of 28 m
+against a median error of 9 m.
+
+**Two places are not a route.** Fewer than three sightings counted as 0 m of
+travel. Two sightings 30 m apart were averaged to the midpoint with a 1.6 to
+10 m radius, though the strongest of them was 15 m from it, and the note said
+"0.0 m of travel". The span is now measured. Two places 25 m or more apart are
+too few ("Heard from only two places, 30.0 m apart: too few to locate this
+transmitter"), coded S like too little travel. Two places closer than that,
+and one place, are too little travel, and the travel stated is the real one.
+
 ### What this looks like on the map
 
 Every unresolved estimate lands on the receiver, so they collapse together —
@@ -529,6 +555,33 @@ heard strongly across 1.4 to 3.5 km. Lowering the threshold to -65 dBm adds
 three more and -70 dBm four, with 13 to 49 readings at medians of -60 to
 -73 dBm. Those are ambiguous, so the threshold was not lowered.
 
+### Heard at places too far apart (v2.0.19)
+
+The rule above takes only readings of -60 dBm or stronger. An address heard at
+ordinary strength on two drive-bys 2 km apart (a travel router, a phone
+carried by someone else, or two radios with one address) was placed by every
+estimator about 1 km from both places, as resolved, with a 300 to 620 m radius
+that covered neither: 12 simulated runs in 12 in the v2.0.18 review.
+
+`detectHeardApart` runs after `detectMovingWithRig` and before the baseline
+gate. Each sighting gets a plausible range: the distance its reading implies at
+95% (`SINGLE_READING_DISTANCE_FACTOR_95`) for a transmitter
+`TX_POWER_SPREAD_DB` (6 dB) above the reference power, less `repeatBiasDb(k)`
+for a cell read k times, with the receiver's own 95% error in quadrature. Two
+sightings are compatible when they are no farther apart than their two ranges
+together, and sightings joined by compatible pairs are one group, so an access
+point heard all along a road is one group however long the road. It takes two
+groups of at least two places and three readings each (`APART_MIN_READINGS`),
+so a GPS jump that puts a reading or two far off is not a second group.
+
+Such an access point gets `moving: true` and `apart: true`, `resolved: false`,
+no radius and no confidence, and its mark is where it was heard strongest. It
+is kept out of every position figure and export the way a hotspot in the car
+is, but named differently: **heard too far apart** in the popup, the archive
+table, END MISSION, the maps' counts and the report, where its code is F. Its
+note gives the gap between the nearest two places of the two groups and the
+farthest any reading there could come from. Its security findings are kept.
+
 ## 4f. Networks and the devices that broadcast them
 
 A BSSID is one network, not one device. A home router broadcasting 2.4 and
@@ -540,7 +593,9 @@ survey, 365 BSSIDs shared their first five octets with another, in 88 groups,
 and 73 of those groups spanned both bands.
 
 `resolveDevices` in `src/lib/devices.ts` groups them and places each device
-once. Position method version 2 (`LOCALIZATION_VERSION`).
+once. Position method version 2 (`LOCALIZATION_VERSION`). Version 3 (v2.0.19)
+adds the receiver's own error to the parked and single-reading radii (§4d) and
+the heard-too-far-apart rule (§4e).
 
 **Structure.** Networks whose addresses share the first five octets
 (`DEVICE_PREFIX_OCTETS`) are candidates. A locally administered address (bit

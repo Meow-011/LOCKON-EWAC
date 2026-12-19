@@ -46,6 +46,7 @@ import {
   apPopupHtml,
   routeAdvice,
   groupUnresolved,
+  mergeNearbyGroups,
   unresolvedGroupTitle,
 } from '../.test-build/devices.mjs';
 
@@ -270,6 +271,13 @@ test("a network's own estimate is applied with location_pooled false", () => {
   const own = estimateLocation(road(at(0, 0)), 'bayesian_grid');
   assert.equal(estimateFields(own).location_pooled, false);
   assert.equal(estimateFields(null).location_pooled, false);
+  // v2.0.19: the flag that tells one heard too far apart from a hotspot.
+  assert.equal(estimateFields(own).location_apart, false);
+  assert.equal(estimateFields(null).location_apart, false);
+  const apart = estimateFields({ ...own, resolved: false, moving: true, apart: true, errorRadiusM: null, confidence: null });
+  assert.equal(apart.location_apart, true);
+  assert.equal(apart.location_moving, true);
+  assert.equal(apart.location_resolved, false);
 });
 
 test('a network placed alone keeps its own position unless the device does better', async () => {
@@ -423,7 +431,9 @@ test('the map popup names the device and a pooled position', () => {
 });
 
 test('the published method states the device rule and its version', () => {
-  assert.equal(LOCALIZATION_VERSION, 2);
+  // 3 since v2.0.19: the receiver's own error, the span of two sightings, and
+  // networks heard at places too far apart.
+  assert.equal(LOCALIZATION_VERSION, 3);
   const m = describeLocalizationMethodology();
   assert.equal(m.version, LOCALIZATION_VERSION);
   assert.match(m.device_rule, /first 5 octets/);
@@ -470,4 +480,37 @@ test('the counted circles say how many of their members move with the rig', () =
   assert.match(title, /No route places it/);
   const plain = unresolvedGroupTitle({ ...groups[0], n: 2, moving: 0 });
   assert.doesNotMatch(plain, /moving with the rig/);
+});
+
+test('one heard too far apart is counted on its own, not as moving with the rig', () => {
+  // v2.0.19: it has no position for another reason than a hotspot in the car.
+  const at = (extra) => ({ latitude: 19.8421, longitude: -141.2367, geometry_ambiguous: 0, ...extra });
+  const road = Array.from({ length: 30 }, (_, i) => [-141.2367 + (i * 10) / mPerDegLon(19.8421), 19.8421]);
+  const apart = { location_resolved: false, location_moving: true, location_apart: true };
+  const tether = { location_resolved: false, location_moving: true };
+  const r = routeAdvice([at(apart), at(tether), at({ location_resolved: false }), at()], road);
+  assert.equal(r.moving, 1, 'the hotspot');
+  assert.equal(r.apart, 1);
+  assert.equal(r.ambiguous, 1, 'neither is on either side of the road');
+
+  const mark = () => ({ severity: 'INFO', shape: 'circle' });
+  const groups = groupUnresolved([
+    { bssid: '00:00:5E:00:53:31', ...at({ location_resolved: false }) },
+    { bssid: '00:00:5E:00:53:32', ...at(tether) },
+    { bssid: '00:00:5E:00:53:33', ...at(apart) },
+  ], mark);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].moving, 2, 'neither has a position a route could find');
+  assert.equal(groups[0].apart, 1);
+  const title = unresolvedGroupTitle(groups[0]);
+  assert.match(title, /1 not located, 1 moving with the rig, 1 heard too far apart\./);
+  assert.match(title, /Heard too far apart: heard from places too far apart for one fixed transmitter/);
+  const alone = unresolvedGroupTitle({ ...groups[0], n: 1, moving: 1, apart: 1 });
+  assert.match(alone, /0 not located, 1 heard too far apart\./);
+  assert.doesNotMatch(alone, /moving with the rig|hotspot|Drive or walk past/);
+  // Merged on the screen, the counts add up.
+  const merged = mergeNearbyGroups([groups[0], { ...groups[0], lat: groups[0].lat + 1e-5 }], () => ({ x: 0, y: 0 }));
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].apart, 2);
+  assert.equal(merged[0].moving, 4);
 });

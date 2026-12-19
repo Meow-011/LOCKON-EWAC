@@ -117,6 +117,8 @@ export interface AccessPoint {
   location_resolved?: boolean;
   /** Travelled with the receiver, so it has no position. See `detectMovingWithRig`. */
   location_moving?: boolean;
+  /** With `location_moving`: heard at places too far apart for one fixed transmitter. See `detectHeardApart`. */
+  location_apart?: boolean;
   /** Placed from the readings of every network its device broadcasts. See `resolveDevices`. */
   location_pooled?: boolean;
   /**

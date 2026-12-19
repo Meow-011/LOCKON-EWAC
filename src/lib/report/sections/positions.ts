@@ -111,7 +111,7 @@ export function renderPositions(layout: PdfLayout, data: ReportData): void {
     margin: TABLE_MARGIN,
     didParseCell: cell => {
       if (cell.section !== 'body') return;
-      if (cell.column.index === 2 && ['M', 'S', 'R', 'E', 'A'].includes(String(cell.cell.raw))) {
+      if (cell.column.index === 2 && ['M', 'S', 'R', 'F', 'E', 'A'].includes(String(cell.cell.raw))) {
         cell.cell.styles.textColor = [161, 98, 7];
       }
     },

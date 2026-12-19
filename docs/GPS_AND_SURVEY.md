@@ -309,7 +309,11 @@ If it says the receiver never moved far enough, that is a statement about the
 drive and not about the tool. The fix is to go back and drive past them. An
 access point listed as **moves with the rig** is different: it was heard
 strongly over hundreds of metres of road, so it is travelling with you (a phone
-hotspot, the car's Wi-Fi). Driving more will not place it.
+hotspot, the car's Wi-Fi). Driving more will not place it. One listed as
+**heard too far apart** was heard at two groups of places farther apart than
+one fixed transmitter could be heard from at the strengths read there: a radio
+carried from one to the other, or two radios with one address. It has no
+position either, and its findings stand.
 
 The coverage section states how much of the mission recorded something. Time
 before the first fix and after the last counts as a dropout by the same rule as

@@ -164,14 +164,13 @@ def _assert_by_time(con, label, sql):
 
 def test_opening_a_mission_reads_its_readings_in_time_order_without_a_sort():
     con = _db()
-    _assert_by_time(con, "getMissionData readings", (
-        "SELECT bssid, rssi, latitude, longitude, frequency FROM scan_logs "
+    readings = (
+        "SELECT bssid, rssi, latitude, longitude, frequency, "
+        "CASE WHEN fix_at IS NOT NULL THEN hdop END AS hdop FROM scan_logs "
         "WHERE mission_id = 'M' AND latitude IS NOT NULL AND longitude IS NOT NULL "
-        "ORDER BY timestamp, id"))
-    _assert_no_temp_btree(con, "getMissionData readings", (
-        "SELECT bssid, rssi, latitude, longitude, frequency FROM scan_logs "
-        "WHERE mission_id = 'M' AND latitude IS NOT NULL AND longitude IS NOT NULL "
-        "ORDER BY timestamp, id"))
+        "ORDER BY timestamp, id")
+    _assert_by_time(con, "getMissionData readings", readings)
+    _assert_no_temp_btree(con, "getMissionData readings", readings)
     con.close()
 
 

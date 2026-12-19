@@ -33,6 +33,7 @@ export {
 
 import {
   estimateLocation,
+  fixHdopOf,
   mergeObservation,
   readingCount,
   HISTORY_CAP,
@@ -295,8 +296,10 @@ const NO_OBSERVATIONS: readonly Observation[] = Object.freeze([]);
 function mergeSighting(existing: LiveAccessPoint | undefined, ap: AccessPoint, method: LocationMethod): AccessPoint {
   const reading = readingOf(ap);
   const incomingHasLocation = ap.latitude != null && ap.longitude != null;
+  // With the HDOP of the fix that placed it, which sizes the receiver's own
+  // error in a parked radius; the replay reads the same from `scan_logs`.
   const sighting: Observation | null = incomingHasLocation && reading !== null
-    ? { lat: ap.latitude!, lon: ap.longitude!, rssi: reading, frequency: ap.frequency ?? null }
+    ? { lat: ap.latitude!, lon: ap.longitude!, rssi: reading, frequency: ap.frequency ?? null, hdop: fixHdopOf(ap as any) }
     : null;
 
   if (!existing) {

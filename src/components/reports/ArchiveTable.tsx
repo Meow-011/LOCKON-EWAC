@@ -11,7 +11,7 @@ import { wpsVersion2OrLater } from '../../lib/riskEngine';
 import {
   AMBIGUOUS_FLAG, apMirror, formatCoord, formatErrorRadius, formatLocationConfidence, formatMetres,
   isMirrorAmbiguous, isMovingWithRig, isWirelessReport, locationMethodLabel, locationMethodNote, locationNotesOf,
-  MOVING_LABEL, positionCaveats, rogueVerdictOf, wpsObserved, type worstBySubject,
+  movingLabelOf, positionCaveats, rogueVerdictOf, wpsObserved, type worstBySubject,
 } from '../../lib/report/archive';
 import type { ViewMode, SortConfig } from './ArchiveDataViews';
 import { KEY_MANAGEMENT_EXPLANATION, KEY_MANAGEMENT_SHORT, keyManagementOf } from '../../lib/keyManagement';
@@ -195,12 +195,13 @@ export function ArchiveTable({ selectedReport, tableData, sortConfig, handleSort
                     )}
                   </td>
                   <td className="p-3 text-[10px]">
-                    {/* A hotspot in the car: the coordinate it carries is the
-                        receiver's, so none is shown. */}
+                    {/* A hotspot in the car, or one heard at places too far
+                        apart: the coordinate it carries is the receiver's, so
+                        none is shown. */}
                     {isMovingWithRig(ap) ? (
                       <span className="block" title={positionCaveats(ap).join('\n\n')}>
                         <span className="inline-block px-1.5 py-0.5 rounded text-[9px] font-tactical border bg-amber-400/10 text-amber-300 border-amber-400/40">
-                          {MOVING_LABEL.toUpperCase()}
+                          {movingLabelOf(ap).toUpperCase()}
                         </span>
                         <span className="mt-0.5 block text-[9px] text-amber-200/80 leading-snug">not placed</span>
                       </span>

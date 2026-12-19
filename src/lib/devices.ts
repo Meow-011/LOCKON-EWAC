@@ -29,8 +29,9 @@
  *     addresses. Candidates are one device only where their strongest readings
  *     are close enough to be one transmitter (`coLocated`). A candidate group
  *     that fails stays split.
- *  3. Motion. A network that moves with the rig is never pooled into a fixed
- *     device; moving siblings form a device of their own, with no position.
+ *  3. Motion. A network that moves with the rig, or was heard at places too
+ *     far apart for one fixed transmitter, is never pooled into a fixed
+ *     device; such siblings form a device of their own, with no position.
  *
  * No last-octet window applies to globally administered siblings. On the
  * 510-network drive, pairs 32 or more apart were never heard from the same
@@ -163,7 +164,10 @@ export function coLocated(a: Footprint, b: Footprint): boolean {
 export interface DeviceMember {
   bssid: string;
   history: readonly Observation[];
-  /** Moves with the rig (`detectMovingWithRig`). */
+  /**
+   * Moves with the rig (`detectMovingWithRig`), or was heard too far apart
+   * (`detectHeardApart`, which sets `moving` too): no fixed position to pool.
+   */
   moving: boolean;
 }
 

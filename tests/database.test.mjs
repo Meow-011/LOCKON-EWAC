@@ -669,7 +669,8 @@ test('a whole mission is read in time order, and each network\'s readings come i
     assert.doesNotMatch(plan, /USING INDEX idx_scan_mission_bssid/, `reads one network at a time:\n${sql}\n${plan}`);
   }
 
-  // getMissionData's statement against the one it replaced.
+  // getMissionData's statement against the one it replaced, on the columns
+  // they share.
   const now = reads.find(sql => /SELECT bssid, rssi, latitude, longitude, frequency/.test(sql));
   const before = `SELECT bssid, rssi, latitude, longitude, frequency FROM scan_logs
     WHERE mission_id = $1 AND latitude IS NOT NULL AND longitude IS NOT NULL`;
@@ -677,10 +678,35 @@ test('a whole mission is read in time order, and each network\'s readings come i
   assert.match(plan, /idx_scan_mission_bssid/, 'the old statement no longer shows what it did');
   const grouped = async sql => {
     const by = {};
-    for (const r of await raw().select(sql, [id])) (by[r.bssid] ??= []).push(r);
+    for (const { bssid, rssi, latitude, longitude, frequency } of await raw().select(sql, [id])) {
+      (by[bssid] ??= []).push({ rssi, latitude, longitude, frequency });
+    }
     return by;
   };
   assert.deepEqual(await grouped(now), await grouped(before));
+});
+
+test('a replayed parked radius takes the HDOP of the fixes that placed its readings', async () => {
+  // As the live store does: the HDOP a reading stored counts only where the
+  // reading names the fix behind it; without one the row holds whichever HDOP
+  // the engine reported last.
+  const radiusWith = async fix => {
+    const id = await createMission('Parked at Port Kestrel');
+    for (let k = 0; k < 6; k++) {
+      await logAccessPoint(id, ap({ bssid: '00:00:5E:00:53:10', rssi: -45 - (k % 3) }),
+        19.8421 + (k * 0.5) / 111320, -141.2367, fix);
+    }
+    const data = await getMissionData(id);
+    return data.aps.find(a => a.bssid === '00:00:5E:00:53:10').location_error_m;
+  };
+  const fixAt = 1_790_000_000;
+  const good = await radiusWith({ hdop: 1, fixAt });
+  const poor = await radiusWith({ hdop: 3, fixAt });
+  // The same readings, so only the receiver's 95% error differs, in quadrature.
+  const g95 = Math.sqrt(-2 * Math.log(0.05)) * 5;
+  assert.ok(Math.abs((poor ** 2 - good ** 2) - (9 - 1) * g95 ** 2) < 1e-6,
+    `HDOP 3 gave ${poor} m against ${good} m at HDOP 1`);
+  assert.equal(await radiusWith({ hdop: 3 }), good, 'an HDOP with no fix named is not the fix\'s');
 });
 
 test('a repeated record time changes no gap, so coverage reads each second once', () => {

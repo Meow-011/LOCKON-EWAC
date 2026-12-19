@@ -11,7 +11,7 @@ import { useMissionStore } from '../../stores/missionStore';
 import { coordinatePair } from '../../lib/numbers';
 import { visibleText } from '../../lib/html';
 import { isHighRiskAp } from '../../lib/apRisk';
-import { apMirror, formatMetres, isMirrorAmbiguous, isMovingWithRig } from '../../lib/position';
+import { apMirror, formatMetres, isHeardApart, isMirrorAmbiguous, isMovingWithRig } from '../../lib/position';
 import { joinPlan, startJoin, checkSavedProfile, STAGE_TEXT } from '../../lib/joinNetwork';
 import type { AccessPoint } from '../../types/models';
 import { CriteriaPanel } from '../common/CriteriaPanel';
@@ -372,7 +372,12 @@ export function TargetDrawer() {
                             </svg>
                           </div>
                         </div>
-                        {isMovingWithRig(ap) ? (
+                        {isHeardApart(ap) ? (
+                          <div className="text-[10px] font-mono text-amber-400/90 leading-snug">
+                            NOT A BEARING — this address was heard at places too far apart for one fixed
+                            transmitter, so it has no position to point at.
+                          </div>
+                        ) : isMovingWithRig(ap) ? (
                           <div className="text-[10px] font-mono text-amber-400/90 leading-snug">
                             NOT A BEARING — this radio moves with the rig (a hotspot or a device in the
                             vehicle), so it has no position to point at.

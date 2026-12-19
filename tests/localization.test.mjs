@@ -47,6 +47,9 @@ import {
   peakBiasDb,
   repeatBiasDb,
   detectMovingWithRig,
+  detectHeardApart,
+  receiverError95M,
+  GPS_UERE_M,
   MOVING_STRONG_DBM,
   MOVING_SEPARATION_M,
   expectedRssi,
@@ -1346,4 +1349,212 @@ test('a survey across the antimeridian is measured across it, not round the worl
   const kept = selectDiverse(across, 20);
   assert.ok(kept.some(o => o.lon > 0) && kept.some(o => o.lon < 0));
   near(assessGeometry(kept).alongTrackM, assessGeometry(selectDiverse(history, 20)).alongTrackM, 5, 'selected span');
+});
+
+// ── The receiver's own error ────────────────────────────────────────────────
+//
+// Every position is where the receiver said it was. A parked radius and the
+// strongest reading's were built from the readings alone, and beside a close
+// access point claimed 1-5 m at confidence 99 while the receiver's own bias
+// was several metres: the stated radius covered the transmitter about one time
+// in three.
+
+/** A point `east`, `north` metres from `o`. */
+const offsetFrom = (o, east, north) => ({
+  lat: o.lat + north / M_PER_DEG_LAT,
+  lon: o.lon + east / mPerDegLon(o.lat),
+});
+const KESTREL = { lat: KESTREL_LAT, lon: KESTREL_LON };
+
+/** A reading of a transmitter at `ap` taken at `at`, from the model, or null below the noise floor. */
+function heardAt(rng, ap, at, { txOffsetDb = 0, sigmaDb = 6, frequency = 2437 } = {}) {
+  const d = Math.max(1, metresBetween(ap.lon, ap.lat, at.lon, at.lat));
+  const rssi = Math.round(Math.min(-30, referencePowerDbm(frequency) + txOffsetDb - 25 * Math.log10(d) + gauss(rng, sigmaDb)));
+  return rssi < -95 ? null : { ...at, rssi, frequency };
+}
+
+test('a parked radius beside a close access point covers it despite the receiver\'s own bias', () => {
+  /*
+    Parked 1-15 m from the access point. Every fix of a run shares one GPS bias
+    (3 m per axis) on top of a metre of scatter, and every reading shares one
+    place's shadowing on top of the reading-to-reading spread. Without the
+    receiver's error the stated radius covered 33% of these when it was under
+    5 m.
+  */
+  let covered = 0;
+  let small = 0;
+  const runs = 300;
+  for (let s = 1; s <= runs; s++) {
+    const rng = mulberry32(s * 7919);
+    const ap = offsetFrom(KESTREL, gauss(rng, 50), gauss(rng, 50));
+    const away = 1 + rng() * 14;
+    const angle = rng() * 2 * Math.PI;
+    const truth = offsetFrom(ap, away * Math.cos(angle), away * Math.sin(angle));
+    const bias = [gauss(rng, 3), gauss(rng, 3)];
+    const shadow = gauss(rng, 6);
+    const readings = [];
+    for (let k = 0; k < 40; k++) {
+      const at = offsetFrom(truth, bias[0] + gauss(rng, 1), bias[1] + gauss(rng, 1));
+      const d = Math.max(1, metresBetween(ap.lon, ap.lat, truth.lon, truth.lat));
+      const rssi = Math.round(Math.min(-30, referencePowerDbm(2437) - 25 * Math.log10(d) + shadow + gauss(rng, 2.2)));
+      readings.push({ ...at, rssi, frequency: 2437 });
+    }
+    const est = estimateLocation(historyFromReadings(readings), 'bayesian_grid');
+    assert.equal(est.resolved, false);
+    if (metresBetween(est.lon, est.lat, ap.lon, ap.lat) <= est.errorRadiusM) covered++;
+    if (est.errorRadiusM < 12) small++;
+  }
+  assert.ok(covered / runs >= 0.93, `covered ${covered}/${runs}`);
+  assert.equal(small, 0, 'a radius smaller than the receiver\'s own 95% error at HDOP 1');
+});
+
+test('the receiver\'s error grows with the HDOP of the fixes, and is HDOP 1 when none is stated', () => {
+  const one = { ...KESTREL, rssi: -30, frequency: 2437 };
+  const reading95 = rssiToDistanceM(-30, 2437) * SINGLE_READING_DISTANCE_FACTOR_95;
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} against ${b}`);
+  assert.ok(Math.abs(receiverError95M(1) - 12.24) < 0.01);
+  for (const [hdop, asIf] of [[undefined, 1], [null, 1], [0, 1], [-2, 1], [NaN, 1], [0.7, 0.7], [1, 1], [2.5, 2.5]]) {
+    const expected = Math.hypot(reading95, RADIUS_95_SIGMA * GPS_UERE_M * asIf);
+    // One reading: unresolved, and the strongest reading's own radius.
+    near(estimateLocation([{ ...one, hdop }], 'bayesian_grid').errorRadiusM, expected);
+    near(estimatePeak([{ ...one, hdop }]).errorRadiusM, expected);
+  }
+  // A parked history takes the middle HDOP its fixes state.
+  const parked = [0, 1, 2, 3, 4].map(k => ({ ...offsetFrom(KESTREL, k * 0.5, 0), rssi: -60 - k, hdop: [0.9, 3, null, 1.1, 1.0][k] }));
+  const wide = estimateLocation(parked, 'bayesian_grid');
+  const same = estimateLocation(parked.map(o => ({ ...o, hdop: 1.05 })), 'bayesian_grid');
+  near(wide.errorRadiusM, same.errorRadiusM);
+});
+
+test('two sightings are measured as far apart as they are, and said to be', () => {
+  /*
+    Fewer than three sightings counted as 0 m of travel: two sightings 30 m
+    apart were averaged to the midpoint with a 1.6-10 m radius, though the
+    strongest of them, which the radius is measured from, was 15 m from it,
+    and the note said "0.0 m of travel".
+  */
+  for (const strongest of [-30, -40, -50]) {
+    const a = { ...KESTREL, rssi: strongest, frequency: 2437 };
+    const b = { ...offsetFrom(KESTREL, 30, 0), rssi: -80, frequency: 2437 };
+    const est = estimateLocation([a, b], 'bayesian_grid');
+    assert.equal(est.resolved, false);
+    assert.ok(Math.abs(est.geometry.alongTrackM - 30) < 0.01, `span ${est.geometry.alongTrackM}`);
+    assert.match(est.notes[0], /^Heard from only two places, 30\.0 m apart: too few to locate/);
+    assert.doesNotMatch(est.notes.join(' '), /0\.0 m of travel|did not move far enough/);
+    // Anywhere within the strongest reading's implied distance of it is inside
+    // the radius, which is drawn round the midpoint.
+    const reach = rssiToDistanceM(strongest, 2437) * SINGLE_READING_DISTANCE_FACTOR_95;
+    assert.ok(est.errorRadiusM >= 15 + reach - 1e-9, `${strongest} dBm: ${est.errorRadiusM} m`);
+    assert.ok(metresBetween(est.lon, est.lat, a.lon, a.lat) - 15 < 0.01, 'the mark is the midpoint');
+  }
+  // Two places within the 25 m, and one place, are too little travel, and the
+  // travel printed is the real one.
+  const close = estimateLocation([{ ...KESTREL, rssi: -45 }, { ...offsetFrom(KESTREL, 3, 4), rssi: -50 }], 'trilateration');
+  assert.match(close.notes[0], /did not move far enough to locate this transmitter: 5\.0 m of travel against the 25 m needed/);
+  const single = estimateLocation([{ ...KESTREL, rssi: -45 }], 'trilateration');
+  assert.match(single.notes[0], /did not move far enough to locate this transmitter: 0\.0 m of travel/);
+  assert.equal(single.geometry.alongTrackM, 0);
+});
+
+// ── Heard at places too far apart ───────────────────────────────────────────
+
+/** A drive past `ap` along `road` (a point beside it), 300 m and a turn, as a receiver records it. */
+function driveBy(rng, ap, road, { txOffsetDb = 0 } = {}) {
+  const out = [];
+  for (let i = 0; i < 60; i++) {
+    const r = heardAt(rng, ap, offsetFrom(road, -150 + 5 * i, gauss(rng, 1.5)), { txOffsetDb });
+    if (r) out.push(r);
+  }
+  for (let i = 1; i < 15; i++) {
+    const r = heardAt(rng, ap, offsetFrom(road, 150 + gauss(rng, 1.5), 5 * i), { txOffsetDb });
+    if (r) out.push(r);
+  }
+  return out;
+}
+
+test('a network heard at two places 2 km apart is not placed between them', () => {
+  /*
+    The same address heard on two drive-bys 2 km apart -- a travel router, or a
+    phone carried by someone else -- at ordinary strength, never at -60 dBm or
+    stronger at both, so not "moves with the rig". Every estimator placed it
+    about 1 km from both places, as resolved, with a radius covering neither.
+  */
+  for (let seed = 1; seed <= 6; seed++) {
+    for (const [offRoadM, txOffsetDb] of [[40, -5], [10, 0]]) {
+      const rng = mulberry32(seed * 7 + offRoadM);
+      const here = offsetFrom(KESTREL, 0, offRoadM);
+      const there = offsetFrom(KESTREL, 2000, offRoadM);
+      const readings = [
+        ...driveBy(rng, here, KESTREL, { txOffsetDb }),
+        ...driveBy(rng, there, offsetFrom(KESTREL, 2000, 0), { txOffsetDb }),
+      ];
+      const found = detectHeardApart(historyFromReadings(readings));
+      assert.ok(found, `seed ${seed}, ${offRoadM} m off the road: not found`);
+      assert.ok(found.gapM > 1000 && found.groups === 2, JSON.stringify(found));
+      for (const method of ['bayesian_grid', 'trilateration', 'weighted_centroid']) {
+        const est = estimateLocation(historyFromReadings(readings), method);
+        assert.equal(est.apart, true, `${method}, seed ${seed}, ${offRoadM} m`);
+        assert.equal(est.moving, true);
+        assert.equal(est.resolved, false);
+        assert.equal(est.errorRadiusM, null);
+        assert.equal(est.confidence, null);
+        assert.match(est.notes[0], /^Heard at places too far apart for one fixed transmitter: two groups of places \d+ m apart/);
+      }
+    }
+  }
+  // The report's method appendix states both rules.
+  const m = describeLocalizationMethodology();
+  assert.match(m.apart_rule, /given no position/);
+  assert.match(m.apart_rule, new RegExp(`x${SINGLE_READING_DISTANCE_FACTOR_95.toFixed(2)}`));
+  assert.match(m.receiver_error, /2\.448 x 5 m/);
+});
+
+test('one fixed access point is never taken for one heard too far apart', () => {
+  const runs = [];
+  for (let seed = 1; seed <= 8; seed++) {
+    const rng = mulberry32(seed * 31);
+    // A strong access point heard all along a 2 km road.
+    const tower = offsetFrom(KESTREL, 1000, 25);
+    const road = [];
+    for (let i = 0; i <= 400; i++) {
+      const r = heardAt(rng, tower, offsetFrom(KESTREL, 5 * i, gauss(rng, 1.5)), { txOffsetDb: 12 });
+      if (r) road.push(r);
+    }
+    runs.push(['a strong access point all along a road', road]);
+    // Parked beside one: one group of places.
+    const parked = [];
+    for (let k = 0; k < 60; k++) {
+      const r = heardAt(rng, KESTREL, offsetFrom(KESTREL, 20 + gauss(rng, 2), gauss(rng, 2)), { sigmaDb: 2 });
+      if (r) parked.push(r);
+    }
+    runs.push(['parked', parked]);
+    // An ordinary drive-by with a turn.
+    runs.push(['a drive-by', driveBy(rng, offsetFrom(KESTREL, 0, 40), KESTREL)]);
+    // Two parallel streets either side of it, 300 m apart, nothing heard between.
+    const between = offsetFrom(KESTREL, 0, 150);
+    runs.push(['two streets either side', [
+      ...driveBy(rng, between, KESTREL, { txOffsetDb: 6 }),
+      ...driveBy(rng, between, offsetFrom(KESTREL, 0, 300), { txOffsetDb: 6 }),
+    ]]);
+  }
+  for (const [what, readings] of runs) {
+    assert.ok(readings.length >= 4, `${what}: only ${readings.length} readings`);
+    const history = historyFromReadings(readings);
+    assert.equal(detectHeardApart(history), null, what);
+    assert.notEqual(estimateLocation(history, 'bayesian_grid').apart, true, what);
+  }
+  // A hotspot in the car is still said to move with the rig.
+  const tether = tetherHistory(3);
+  const est = estimateLocation(tether, 'bayesian_grid');
+  assert.equal(est.moving, true);
+  assert.notEqual(est.apart, true);
+  assert.match(est.notes[0], /^Moves with the rig/);
+});
+
+test('a GPS jump that puts a reading or two far off is not a second place', () => {
+  const rng = mulberry32(17);
+  const readings = driveBy(rng, offsetFrom(KESTREL, 0, 20), KESTREL);
+  const far = offsetFrom(KESTREL, 3000, 0);
+  readings.push({ ...far, rssi: -70, frequency: 2437 }, { ...offsetFrom(far, 3, 0), rssi: -72, frequency: 2437 });
+  assert.equal(detectHeardApart(historyFromReadings(readings)), null);
 });

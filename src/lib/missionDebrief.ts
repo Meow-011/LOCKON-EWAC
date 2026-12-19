@@ -2,7 +2,7 @@
  * What the end-of-mission panel and the next-steps panel say, worked out here
  * so it can be tested without rendering them.
  */
-import { isMovingWithRig, isUnresolved } from './position';
+import { isHeardApart, isMovingWithRig, isUnresolved } from './position';
 import { metresBetween } from './localization';
 import { drawTrack } from './track';
 import type { Report } from '../stores/reportStore';
@@ -52,6 +52,11 @@ export interface MissionDebrief {
    * Optional so a debrief built elsewhere without it reads as none.
    */
   moving?: number;
+  /**
+   * Heard at places too far apart for one fixed transmitter (`isHeardApart`):
+   * no position either, for another reason. Not counted in `moving`.
+   */
+  apart?: number;
   simulated: boolean;
 }
 
@@ -78,7 +83,8 @@ export function debriefOf(state: {
     accessPoints: aps.length,
     highRisk: state.highRiskCount,
     unresolved: aps.filter(ap => isUnresolved(ap) && !isMovingWithRig(ap)).length,
-    moving: aps.filter(isMovingWithRig).length,
+    moving: aps.filter(ap => isMovingWithRig(ap) && !isHeardApart(ap)).length,
+    apart: aps.filter(isHeardApart).length,
     simulated: Number(state.activeMission?.is_simulated) === 1,
   };
 }
