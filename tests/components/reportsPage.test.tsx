@@ -50,7 +50,7 @@ const LAN = {
 const WIFI = {
   id: 'WIFI-1',
   type: 'WARDRIVING' as const,
-  targetName: 'North Bangkok drive',
+  targetName: 'Port Kestrel drive',
   timestamp: '2026-09-21T09:00:00.000Z',
   summary: { totalNodes: 0, criticalNodes: 0, totalAps: 2, vulnerableAps: 1 },
   origin: 'IMPORTED',
