@@ -1305,6 +1305,31 @@ test('a sweep archive records its CVE data, and calls a host critical only on a 
   assert.equal('cveData' in sweepReport({ hosts: [], targetSubnet: null, sessionId: null, sweepScopes: [], inspections }).rawData, false);
 });
 
+test('a TLS check that could not test every weak cipher family is a limit the summary states', async () => {
+  /*
+    The review of v2.0.18 (lan-core finding 4). The DEEP sweep's TLS check never
+    offered RC4, 3DES, DES or EXPORT, since the engine's OpenSSL cannot, and
+    nothing in the report said so for the sweep: the drawer's inspections had a
+    callout, the sweep's results none. A host's empty weak-cipher row read as a
+    refusal.
+  */
+  const untested = families => families.map(family => ({ family, reason: "this client's OpenSSL build cannot offer them" }));
+  const report = lan({
+    hosts: [
+      { ip: '10.0.0.5', open_ports: [], ssl_cert: { ip: '10.0.0.5', port: 443, findings: [], cipher_audit: { weak: [], strong: [], families_not_tested: untested(['RC4', '3DES', 'DES', 'EXPORT']) } } },
+      { ip: '10.0.0.6', open_ports: [], ssl_cert: { ip: '10.0.0.6', port: 8443, findings: [], cipher_audit: { weak: [], strong: [], families_not_tested: [] } } },
+    ],
+    tlsInspections: [{ target: '10.0.0.7', port: 9443, cipher_audit: { families_not_tested: untested(['NULL']) } }],
+  });
+  const text = textOf((await summaryOf([report])).lines);
+  assert.match(text, /OFFICE LAN: the TLS check could not test every weak cipher family on 10\.0\.0\.5:443 \(RC4, 3DES, DES, EXPORT\), 10\.0\.0\.7:9443 \(NULL\)\./);
+  assert.match(text, /no weak-cipher finding there does not mean the server refuses them/);
+  assert.doesNotMatch(text, /10\.0\.0\.6:8443/);
+  // Every family tested, or no cipher audit recorded: no line.
+  const tested = lan({ hosts: [{ ip: '10.0.0.6', open_ports: [], ssl_cert: { port: 8443, findings: [], cipher_audit: { families_not_tested: [] } } }] });
+  assert.doesNotMatch(textOf((await summaryOf([tested])).lines), /weak cipher family/);
+});
+
 // ── Segmentation: the rule set's severity, not the engine's ─────────────────
 
 test('a segmentation finding carries the rule set severity, or none', async () => {

@@ -22,10 +22,13 @@
  * the move. It pins the grade bands, since nothing else states them and a summary
  * a reader trusts without opening the findings underneath it must not drift
  * silently; that an absent expiry figure renders no badge rather than a zero,
- * because 0 there would read as "expires today"; and that an empty cipher audit
- * renders nothing rather than an empty bar that reads as clean.
+ * because 0 there would read as "expires today"; that an empty cipher audit
+ * renders nothing rather than an empty bar that reads as clean; and that a weak
+ * suite family the audit could not test keeps the grade from A+, greys its share
+ * of the bar and is named.
  */
 
+import { untestedCipherFamilies } from '../../lib/riskEngine';
 import { severityClasses } from '../../lib/severityStyle';
 import { tlsFindingCounts, tlsRows } from './tlsRows';
 
@@ -57,6 +60,19 @@ export function TlsCertificatePanel({ cert }: { cert: any }) {
       || inconclusive.some(v => (v && typeof v === 'object' ? v.check : v) === 'certificate')
       || (Array.isArray(cert?.findings) && cert.findings.some((f: any) => /^SSL Error/i.test(String(f?.finding ?? ''))));
 
+    /*
+      Weak suite families the cipher audit could not test.
+
+      Up to v2.0.18 that was RC4, 3DES, DES and EXPORT on every host, since the
+      engine's OpenSSL cannot offer them, and the card still graded A+ under an
+      all-green bar: a printer that accepts 3DES looked spotless. The engine now
+      offers those four in a ClientHello it builds itself, so a family is left
+      here when that offer got no usable answer, or on a sweep recorded before.
+      Either way nothing was learnt about it, so the card does not grade A+, the
+      bar is not all green, and the families are named.
+    */
+    const untested = untestedCipherFamilies(cert);
+
     // Compute SSL Grade
     let grade = 'A+', gradeColor = 'text-signal-strong', gradeBg = 'bg-signal-strong/10 border-signal-strong/30';
     if (notAssessed) { grade = 'NOT ASSESSED'; gradeColor = 'text-gray-400'; gradeBg = 'bg-space-900 border-space-500/30'; }
@@ -64,11 +80,12 @@ export function TlsCertificatePanel({ cert }: { cert: any }) {
     else if (highCount >= 1) { grade = 'C'; gradeColor = 'text-risk-high'; gradeBg = 'bg-risk-high/10 border-risk-high/30'; }
     else if (medCount >= 3) { grade = 'C'; gradeColor = 'text-amber-400'; gradeBg = 'bg-amber-400/10 border-amber-400/30'; }
     else if (medCount >= 1) { grade = 'B'; gradeColor = 'text-amber-300'; gradeBg = 'bg-amber-300/10 border-amber-300/30'; }
-    else if (!isClean) { grade = 'A'; }
+    else if (!isClean || untested.length > 0) { grade = 'A'; }
 
     const hstsEnabled = cert.hsts?.enabled;
     const weakCiphers: any[] = cert.cipher_audit?.weak || [];
     const strongCiphers: any[] = cert.cipher_audit?.strong || [];
+    const cipherTotal = strongCiphers.length + weakCiphers.length + untested.length;
     const daysLeft = cert.days_until_expiry;
 
     return (
@@ -136,17 +153,25 @@ export function TlsCertificatePanel({ cert }: { cert: any }) {
         )}
 
         {/* Cipher Audit Bar */}
-        {(weakCiphers.length > 0 || strongCiphers.length > 0) && (
+        {cipherTotal > 0 && (
           <div className="px-4 pb-3">
             <div className="text-[9px] font-mono text-gray-600 mb-1.5 uppercase tracking-wider">Cipher Suite Audit</div>
             <div className="flex h-1.5 rounded-full overflow-hidden bg-space-800 border border-space-500/10">
-              {strongCiphers.length > 0 && <div className="bg-signal-strong transition-all" style={{ width: `${(strongCiphers.length / (strongCiphers.length + weakCiphers.length)) * 100}%` }} />}
-              {weakCiphers.length > 0 && <div className="bg-risk-critical transition-all" style={{ width: `${(weakCiphers.length / (strongCiphers.length + weakCiphers.length)) * 100}%` }} />}
+              {strongCiphers.length > 0 && <div className="bg-signal-strong transition-all" style={{ width: `${(strongCiphers.length / cipherTotal) * 100}%` }} />}
+              {weakCiphers.length > 0 && <div className="bg-risk-critical transition-all" style={{ width: `${(weakCiphers.length / cipherTotal) * 100}%` }} />}
+              {untested.length > 0 && <div data-tls-untested-bar className="bg-gray-600 transition-all" style={{ width: `${(untested.length / cipherTotal) * 100}%` }} />}
             </div>
             <div className="flex justify-between mt-1 text-[8px] font-mono">
               <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-sm bg-signal-strong" />STRONG: {strongCiphers.length}</span>
               {weakCiphers.length > 0 && <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-sm bg-risk-critical" />WEAK: {weakCiphers.length}</span>}
             </div>
+            {untested.length > 0 && (
+              <div data-tls-untested className="flex items-start gap-1 mt-1 text-[8px] font-mono text-gray-400"
+                title={untested.map(f => (f.reason ? `${f.family}: ${f.reason}` : f.family)).join('\n')}>
+                <span className="w-1.5 h-1.5 rounded-sm bg-gray-600 mt-0.5 shrink-0" />
+                <span>NOT TESTED: {untested.map(f => f.family).join(', ')}</span>
+              </div>
+            )}
           </div>
         )}
 
