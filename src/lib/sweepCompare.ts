@@ -72,13 +72,14 @@ export function probedPortsRecord(mode: string): string | null {
   return JSON.stringify({ tcp: numbers(tcpPorts(mode as ScanMode)), udp: numbers(udpPorts(mode as ScanMode)) });
 }
 
-/** The port numbers a row records as probed, TCP and UDP together; null when it records none. */
-function recordedPorts(sweep: ComparedSweep): Set<number> | null {
+/** The port numbers a row records as probed, by protocol; null when it records none. */
+function recordedPorts(sweep: Pick<ComparedSweep, 'probed_ports'>): { tcp: Set<number>; udp: Set<number> } | null {
   if (!sweep.probed_ports) return null;
   try {
     const { tcp, udp } = JSON.parse(sweep.probed_ports);
     if (!Array.isArray(tcp) || !Array.isArray(udp)) return null;
-    return new Set([...tcp, ...udp].filter((p): p is number => Number.isInteger(p)));
+    const numbers = (ports: unknown[]) => new Set(ports.filter((p): p is number => Number.isInteger(p)));
+    return { tcp: numbers(tcp), udp: numbers(udp) };
   } catch {
     return null;   // unreadable: taken as unrecorded
   }
@@ -92,33 +93,67 @@ function recordedPorts(sweep: ComparedSweep): Set<number> | null {
 
   Frozen, and never to be changed with the lists in sweepModes.ts: a sweep from
   this version on records its own ports, so these describe only rows that
-  already exist.
+  already exist. Kept by protocol, because a port number names a different
+  service over UDP: the retest reads `udp/161` and TCP 161 apart.
 */
 const BASE_UNLISTED = [21, 22, 23, 80, 139, 443, 445, 3389, 8080];
-const UNLISTED: Record<string, { sure: readonly number[]; also: readonly number[] }> = {
-  QUICK: { sure: BASE_UNLISTED, also: [] },
-  STEALTH: { sure: BASE_UNLISTED, also: [] },
+const NONE: readonly number[] = [];
+const UNLISTED: Record<string, Record<'tcp' | 'udp', { sure: readonly number[]; also: readonly number[] }>> = {
+  QUICK: { tcp: { sure: BASE_UNLISTED, also: NONE }, udp: { sure: NONE, also: NONE } },
+  STEALTH: { tcp: { sure: BASE_UNLISTED, also: NONE }, udp: { sure: NONE, also: NONE } },
   DEEP: {
-    sure: [
-      ...BASE_UNLISTED,
-      25, 53, 88, 110, 135, 143, 389, 636, 1433, 1521, 2049, 3306, 5000, 5432,   // TCP
-      5900, 5985, 5986, 6379, 6443, 8000, 8443, 8888, 9090, 9200, 9443, 11211, 27017,
-      53, 123, 137, 161, 500, 1900, 5353,                                        // UDP
-    ],
-    also: [3000],
+    tcp: {
+      sure: [
+        ...BASE_UNLISTED,
+        25, 53, 88, 110, 135, 143, 389, 636, 1433, 1521, 2049, 3306, 5000, 5432,
+        5900, 5985, 5986, 6379, 6443, 8000, 8443, 8888, 9090, 9200, 9443, 11211, 27017,
+      ],
+      also: [3000],
+    },
+    udp: { sure: [53, 123, 137, 161, 500, 1900, 5353], also: NONE },
   },
 };
 
+/** The ports a sweep surely probed over one protocol, and those it may have. */
+export interface Probed {
+  sure: Set<number>;
+  maybe: Set<number>;
+}
+
 /**
- * The ports a sweep surely probed, and those it may have: both its record when
- * it has one; null when neither its record nor its mode tells.
+ * The ports a sweep surely probed, and those it may have, by protocol: both its
+ * record when it has one, otherwise what every version before the record probed
+ * in its mode; null when neither its record nor its mode tells.
+ *
+ * The retest delta reads it too (`sweepCoverage` in findingsDB.ts), so the
+ * frozen list above stays in this one place.
  */
-function probedBy(sweep: ComparedSweep): { sure: Set<number>; maybe: Set<number>; recorded: boolean } | null {
+export function portsProbedBy(
+  sweep: Pick<ComparedSweep, 'scan_mode' | 'probed_ports'>,
+): { tcp: Probed; udp: Probed; recorded: boolean } | null {
   const listed = recordedPorts(sweep);
-  if (listed) return { sure: listed, maybe: listed, recorded: true };
+  if (listed) {
+    return { tcp: { sure: listed.tcp, maybe: listed.tcp }, udp: { sure: listed.udp, maybe: listed.udp }, recorded: true };
+  }
   if (!MODES.has(sweep.scan_mode)) return null;
   const unlisted = UNLISTED[sweep.scan_mode];
-  return { sure: new Set(unlisted.sure), maybe: new Set([...unlisted.sure, ...unlisted.also]), recorded: false };
+  const probed = ({ sure, also }: { sure: readonly number[]; also: readonly number[] }) =>
+    ({ sure: new Set(sure), maybe: new Set([...sure, ...also]) });
+  return { tcp: probed(unlisted.tcp), udp: probed(unlisted.udp), recorded: false };
+}
+
+/**
+ * The same, with TCP and UDP as one list, as COMPARE reads them: a sweep's
+ * ports table holds each port's number and not its protocol.
+ */
+function probedBy(sweep: ComparedSweep): { sure: Set<number>; maybe: Set<number>; recorded: boolean } | null {
+  const ports = portsProbedBy(sweep);
+  if (!ports) return null;
+  return {
+    sure: new Set([...ports.tcp.sure, ...ports.udp.sure]),
+    maybe: new Set([...ports.tcp.maybe, ...ports.udp.maybe]),
+    recorded: ports.recorded,
+  };
 }
 
 const portList = (ports: number[]) =>
