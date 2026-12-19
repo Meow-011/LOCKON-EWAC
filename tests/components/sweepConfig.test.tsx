@@ -86,7 +86,7 @@ const IN_USE: SweepTarget = {
   virtual: false, primary: true, narrowed_from: null,
 };
 const VMNET: SweepTarget = {
-  cidr: '192.168.203.0/24', address: '192.168.203.1', adapter: 'Ethernet adapter VMware Network Adapter VMnet8',
+  cidr: '192.168.150.0/24', address: '192.168.150.1', adapter: 'Ethernet adapter VMware Network Adapter VMnet8',
   virtual: true, primary: false, narrowed_from: null,
 };
 const WIDE: SweepTarget = {
@@ -186,8 +186,8 @@ describe('the networks to sweep', () => {
     let started: string[] = [];
     render(<Harness targets={[IN_USE, VMNET]} onStart={s => { started = s; }} />);
     expect(box('10.0.0.0/24').checked).toBe(true);
-    expect(box('192.168.203.0/24').checked).toBe(false);
-    const vm = box('192.168.203.0/24').closest('div')!.parentElement!;
+    expect(box('192.168.150.0/24').checked).toBe(false);
+    const vm = box('192.168.150.0/24').closest('div')!.parentElement!;
     expect(vm.textContent).toMatch(/VIRTUAL/);
     expect(vm.textContent).toMatch(/VMnet8/);
     expect(vm.textContent).toMatch(/not the one being audited/);

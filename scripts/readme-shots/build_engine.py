@@ -18,6 +18,9 @@ half way there is no sidecar there: run --restore.
 
 The town engine writes its log to .readme-shots/engine-logs/, so a preview run
 neither adds to the real engine log nor shows it under Settings > Engine Log.
+It keeps CVE data downloaded by UPDATE NOW in .readme-shots/engine-data/, so it
+neither reads nor replaces the real engine's. engine/tests/test_readme_shots_build.py
+fails if either module stops reading the name its override replaces.
 """
 import shutil
 import subprocess
@@ -50,6 +53,15 @@ LOG_OVERRIDE = f"""
 # --- README screenshots only (scripts/readme-shots): keep this engine's log out of the real one.
 def log_dir() -> str:
     return {str(WORK / "engine-logs")!r}
+"""
+
+# Appended to the copy's cve_feed.py. snapshot_path() and save_snapshot() look
+# _data_dir up when they run, so this definition replaces the real one.
+CVE_OVERRIDE = f"""
+
+# --- README screenshots only (scripts/readme-shots): keep this engine's CVE data out of the real one.
+def _data_dir() -> str:
+    return {str(WORK / "engine-data")!r}
 """
 
 
@@ -115,6 +127,8 @@ def main() -> None:
         f.write(SIMULATOR_OVERRIDE)
     with open(copy / "engine" / "logging_setup.py", "a", encoding="utf-8") as f:
         f.write(LOG_OVERRIDE)
+    with open(copy / "engine" / "cve_feed.py", "a", encoding="utf-8") as f:
+        f.write(CVE_OVERRIDE)
     build(copy / "engine", copy / "work")
     print("The Port Kestrel engine is in src-tauri/binaries. Run with --restore when done.")
 

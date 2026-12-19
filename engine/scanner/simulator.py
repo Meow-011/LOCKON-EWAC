@@ -116,14 +116,16 @@ DEFAULT_HDOP = 1.1              # "excellent"; _validate_gps rejects above 5.0
 
 #: The estate. Chosen so a rehearsal report has something in every section:
 #: a critical legacy finding, open networks, a genuine rogue AP, a WPA3
-#: transition pair that must NOT be accused, and neighbour noise.
+#: transition pair that must NOT be accused, and neighbour noise. Every name is
+#: made up, after the project's fictional town of Port Kestrel; none is a real
+#: organisation's or an ISP's.
 DEFAULT_APS = [
     # The legitimate corporate estate: two Cisco APs, one SSID, WPA2 + WPA3.
     # This is WPA3 transition mode and a correct configuration. The rogue-AP
     # scorer must leave both CLEAR; the rule this replaced called them twins.
-    SimAp("00:1B:D4:2A:10:01", "NBU-CORP", "WPA2", 2437, "Cisco Systems, Inc",
+    SimAp("00:1B:D4:2A:10:01", "KESTREL-STAFF", "WPA2", 2437, "Cisco Systems, Inc",
           90.0, 55.0, "legitimate corporate AP (2.4 GHz)"),
-    SimAp("00:1B:D4:2A:10:02", "NBU-CORP", "WPA3", 5180, "Cisco Systems, Inc",
+    SimAp("00:1B:D4:2A:10:02", "KESTREL-STAFF", "WPA3", 5180, "Cisco Systems, Inc",
           95.0, 58.0, "legitimate corporate AP (5 GHz, WPA3 transition partner)"),
 
     # The planted rogue: an OPEN clone of a secured SSID, a different vendor
@@ -131,11 +133,11 @@ DEFAULT_APS = [
     # same channel. Scored by evil_twin.analyze() like any other AP — nothing
     # here pre-labels it, because a scenario that asserts its own answer cannot
     # show whether the detector works.
-    SimAp("DE:AD:BE:11:22:33", "NBU-CORP", "OPEN", 2437, "Randomized (Local)",
-          150.0, -35.0, "PLANTED ROGUE: open clone of NBU-CORP, across the road"),
+    SimAp("DE:AD:BE:11:22:33", "KESTREL-STAFF", "OPEN", 2437, "Randomized (Local)",
+          150.0, -35.0, "PLANTED ROGUE: open clone of KESTREL-STAFF, across the road"),
 
     # Real findings an audit would report.
-    SimAp("00:1B:D4:2A:10:03", "NBU-GUEST", "OPEN", 2412, "Cisco Systems, Inc",
+    SimAp("00:1B:D4:2A:10:03", "KESTREL-GUEST", "OPEN", 2412, "Cisco Systems, Inc",
           88.0, 60.0, "open guest network — legitimate but a finding"),
     SimAp("00:1B:78:55:10:07", "HR-PRINTER", "WEP", 2462, "Hewlett Packard",
           240.0, 40.0, "WEP printer — critical legacy encryption"),
@@ -149,11 +151,11 @@ DEFAULT_APS = [
 
     # Neighbour noise. A survey that only sees the target estate is not what a
     # drive looks like, and the report's out-of-scope handling needs exercising.
-    SimAp("00:E0:FC:44:81:10", "3BB_HOME_5G", "WPA2", 5220,
+    SimAp("00:E0:FC:44:81:10", "KestrelNet-5G", "WPA2", 5220,
           "Huawei Technologies Co.,Ltd", 270.0, 330.0, "neighbour"),
-    SimAp("50:C7:BF:09:33:A1", "TRUE-H-GUEST", "OPEN", 2437,
+    SimAp("50:C7:BF:09:33:A1", "HARBOUR-GUEST", "OPEN", 2437,
           "Tp-Link Technologies Co.,Ltd.", 200.0, 330.0, "neighbour, open"),
-    SimAp("00:14:6C:31:90:5F", "AIS-FIBRE-2G", "WPA2", 2437, "Netgear",
+    SimAp("00:14:6C:31:90:5F", "KestrelFibre-2G", "WPA2", 2437, "Netgear",
           380.0, 90.0, "neighbour"),
 ]
 
