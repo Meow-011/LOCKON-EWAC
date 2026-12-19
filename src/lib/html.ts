@@ -40,9 +40,9 @@ const FORMAT_CHARS = /(?<!\p{Extended_Pictographic}[\u{FE0F}\u{1F3FB}-\u{1F3FF}]
   pair with no other half. Neither is drawn as anything, so "Depot" and "Depot"
   plus U+FFFF read alike. And U+FFFE, U+FFFF and a lone surrogate are not XML
   1.0 characters: one beacon named with one made every KML of its survey
-  unreadable, refused whole by the expat-based readers (Google Earth's libkml,
-  GDAL and QGIS). `u`: a well-formed pair is one code point, so only a half
-  standing alone is matched.
+  unreadable, refused whole by expat-based readers (libkml, GDAL and QGIS;
+  Google Earth itself was not tried). `u`: a well-formed pair is one code
+  point, so only a half standing alone is matched.
 */
 const NOT_CHARACTERS = /[\p{Noncharacter_Code_Point}\p{Cs}]/gu;
 

@@ -156,7 +156,8 @@ test('one beacon named with a character XML refuses leaves the KML a document', 
     U+FFFF and U+FFFE are valid UTF-8 (EF BF BF, EF BF BE), so anyone in range
     can broadcast one, and neither is an XML 1.0 character. Every KML of a
     survey that heard such a beacon was refused whole by expat-based readers
-    (Google Earth's libkml, GDAL, QGIS) -- "not well-formed (invalid token)".
+    (libkml, GDAL, QGIS; Google Earth itself was not tried) -- "not well-formed
+    (invalid token)".
     A lone surrogate is refused too; an archive stored before the engine's text
     was made well-formed can still hold one. Each is marked by code point, so
     the names stay apart, and the document is checked with a strict parser.
