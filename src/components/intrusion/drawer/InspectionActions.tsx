@@ -31,7 +31,7 @@ export function InspectionActions({ selectedHost, insp }: {
   selectedHost: DiscoveredHost;
   insp: Inspections;
 }) {
-  const { startVulnScan, toggleTraceroute, ownsResult } = insp;
+  const { startVulnScan, stopVulnScan, toggleTraceroute, ownsResult } = insp;
   /*
     A finished scan reads as finished only on the host it ran on. The labels
     followed the state alone, so after scanning one host every other host's
@@ -44,10 +44,10 @@ export function InspectionActions({ selectedHost, insp }: {
     <div data-testid="host-checks">
       <h3 className="text-[10px] font-mono text-gray-500 mb-3 uppercase tracking-wider">Checks</h3>
             <div className="space-y-2">
-              {/* VULN SCAN BUTTON */}
+              {/* VULN SCAN BUTTON — doubles as STOP while a scan is running,
+                  like the trace's. */}
               <button
-                onClick={() => startVulnScan(selectedHost)}
-                disabled={vulnScanState === 'SCANNING'}
+                onClick={() => (vulnScanState === 'SCANNING' ? stopVulnScan() : startVulnScan(selectedHost))}
                 className={`w-full py-3 text-xs font-tactical tracking-widest rounded transition-all border flex items-center justify-center gap-2 ${vulnScanState === 'SCANNING'
                   ? 'bg-neon-500/20 text-neon-400 border-neon-500/50 animate-pulse'
                   : vulnScanState === 'SUCCESS' ? 'bg-risk-info/20 text-risk-info border-risk-info/50' : 'bg-space-800 hover:bg-space-700 text-gray-300 border-space-500/30'
@@ -56,7 +56,7 @@ export function InspectionActions({ selectedHost, insp }: {
                 {vulnScanState === 'SCANNING' ? (
                   <>
                     <svg className="w-4 h-4 animate-spin" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24"><circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle><path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
-                    SCANNING VULNERABILITIES...
+                    SCANNING VULNERABILITIES... (CLICK TO STOP)
                   </>
                 ) : vulnScanState === 'SUCCESS' ? (
                   <>

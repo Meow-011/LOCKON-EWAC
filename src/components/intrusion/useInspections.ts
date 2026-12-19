@@ -16,9 +16,6 @@ import { useAuditResultsStore, type VulnByTarget, type TracePath } from '../../s
 export type ResultKind = 'smb' | 'vuln' | 'traceroute' | 'ssl';
 export type Notify = (message: string, type?: 'success' | 'error' | 'info') => void;
 
-/** Ports a web exposure check is offered on, one button each. */
-export const WEB_PORTS = [80, 443, 3000, 5000, 8000, 8008, 8080, 8443, 8888, 9090, 9443];
-
 /*
   The common implicit-TLS set rather than 443 alone, because a mail or LDAP
   service with an expired certificate is the same finding and the port scan
@@ -434,6 +431,16 @@ export function useInspections(notify: Notify) {
   };
 
   /*
+    STOP for the scan running, like the trace's. A slow web server could hold
+    it for minutes, and the button refused every click while it did. The
+    engine still sends its completion, naming the ports it did not reach, and
+    that is what ends SCANNING.
+  */
+  const stopVulnScan = () => {
+    engineIPC.send('stop_vuln_scan', { target_ip: resultOwner.vuln ?? null }).catch(console.error);
+  };
+
+  /*
     Doubles as STOP while a trace is running. A trace is one blocking subprocess
     whose timeout is derived from its own parameters, so without this the only
     way out was to wait it out.
@@ -473,8 +480,9 @@ export function useInspections(notify: Notify) {
       .catch(err => notifyRef.current(`Could not start the web exposure check: ${err}`, 'error'));
   };
 
-  const stopWebExposure = (ip: string) => {
-    engineIPC.send('stop_web_exposure', { target_ip: ip }).catch(console.error);
+  // One port's run: STOP on its button stopped every port of the host.
+  const stopWebExposure = (ip: string, port: number) => {
+    engineIPC.send('stop_web_exposure', { target_ip: ip, port }).catch(console.error);
   };
 
   const startTlsScan = async (host: DiscoveredHost) => {
@@ -532,6 +540,7 @@ export function useInspections(notify: Notify) {
     /** Every SMB, TLS and trace result this sweep, for the archive. */
     archive: { smbByTarget, tlsByTarget, traceByTarget },
     startVulnScan,
+    stopVulnScan,
 
     trace: { state: tracerouteState, hops: tracerouteHops, analysis: tracerouteAnalysis, target: tracerouteTarget },
     toggleTraceroute,
