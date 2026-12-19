@@ -1229,6 +1229,8 @@ test('an OS-inferred CVE is SUSPECTED, never LIKELY', () => {
       cves: [{
         cve: 'CVE-2017-0144', severity: 'CRITICAL', description: 'EternalBlue.',
         inferred: true, basis: 'SMB does not publish a patch level, so this is inferred from the OS fingerprint.',
+        // As the engine has sent it with every OS-inferred advisory since v1.0.0.
+        inferred_from: 'Windows 6.1 build 7601 (Windows 7 / Server 2008 R2), reported by the SMB service',
       }],
     }],
   })), 'service_cve');
@@ -1245,12 +1247,66 @@ test('an inferred finding carries its basis and admits what it cannot tell apart
       cves: [{
         cve: 'CVE-2019-0708', severity: 'CRITICAL', description: 'BlueKeep.',
         inferred: true, basis: 'RDP does not publish a patch level.',
+        inferred_from: 'Windows 6.1 build 7601 (Windows 7 / Server 2008 R2), reported by the SMB service',
       }],
     }],
   })), 'service_cve');
   assert.match(f.rationale, /RDP does not publish a patch level/);
+  assert.match(f.rationale, /on a host whose operating system/);
   assert.match(f.rationale, /patched host cannot be told apart/);
   assert.match(f.remediation, /Verify by hand/);
+});
+
+test('an advisory inferred from a banner is worded as one, not as an operating-system inference', () => {
+  /*
+    vsftpd 2.3.4 matched by version, where only a build from an archive that
+    was tampered with in 2011 has the backdoor. The inferred group read
+    "a host whose operating system is affected by", which blamed an operating
+    system for a banner match: Redis 5.0 read the same way.
+  */
+  const f = one(assessHost(host({
+    open_ports: [{
+      port: 21, service: 'ftp', banner: '220 (vsFTPd 2.3.4)',
+      cves: [{
+        cve: 'CVE-2011-2523', severity: 'CRITICAL', description: 'vsftpd 2.3.4 backdoor command execution.',
+        inferred: true, basis: "The backdoor was never in vsftpd's own code.",
+      }],
+    }],
+  })), 'service_cve');
+  assert.equal(f.severity, 'CRITICAL');
+  assert.equal(f.confidence, 'SUSPECTED');
+  assert.doesNotMatch(f.rationale, /operating system/);
+  assert.match(f.rationale, /^The version reported on port 21 \(ftp\) is affected by CVE-2011-2523/);
+  assert.match(f.rationale, /Banner: "220 \(vsFTPd 2\.3\.4\)"\./);
+  assert.match(f.rationale, /never in vsftpd's own code/);
+  assert.match(f.remediation, /Verify by hand/);
+  assert.ok(f.fingerprint.endsWith('|21:inferred'), f.fingerprint);
+});
+
+test('an advisory read on one port and reported on another says where it was read', () => {
+  // An OpenSSL a plain-HTTP Server header named, reported on the host's TLS port.
+  const f = one(assessHost(host({
+    open_ports: [{ port: 443, service: 'https', cves: [{ cve: 'CVE-2014-0160', severity: 'HIGH', matched_on_port: 80 }] }],
+  })), 'service_cve');
+  assert.equal(f.confidence, 'LIKELY');
+  assert.match(f.rationale, /read from the Server header on port 80/);
+  assert.ok(f.fingerprint.endsWith('|443'), f.fingerprint);
+});
+
+test('a match qualified by the distribution another port names is SUSPECTED', () => {
+  // Debian 11's nginx says only "nginx/1.18.0"; its sshd says Debian.
+  const f = one(assessHost(host({
+    open_ports: [{
+      port: 80, service: 'http',
+      cves: [{
+        cve: 'CVE-2021-23017', severity: 'HIGH', inferred: true, possibly_backported: true,
+        basis: 'The banner reports nginx 1.18.0 without naming a distribution, but the OpenSSH 8.4p1 on port 22 on the same host reports a Debian build.',
+      }],
+    }],
+  })), 'service_cve');
+  assert.equal(f.confidence, 'SUSPECTED');
+  assert.match(f.rationale, /port 22 on the same host reports a Debian build/);
+  assert.ok(f.fingerprint.endsWith('|80:backport'), f.fingerprint);
 });
 
 test('only an explicit inferred:true downgrades the confidence', () => {

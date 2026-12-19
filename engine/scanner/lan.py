@@ -28,10 +28,10 @@ import subprocess  # noqa: F401
 import IPy
 
 from scanner import net_context
-from scanner.cve_db import annotate_host_inferences, smbv1_bears_on
+from scanner.cve_db import annotate_host_inferences, qualify_host_matches, smbv1_bears_on
 from scanner.lan_discovery import DiscoveryMixin, MAX_UDP_SWEEP_ADDRESSES
 from scanner.lan_host import HostIdentityMixin, MAX_SWEEP_PREFIX, OUI_DB
-from scanner.lan_probe import ServiceProbeMixin, MAX_PORT_PROBE_THREADS, TARGET_PORTS
+from scanner.lan_probe import ServiceProbeMixin, MAX_PORT_PROBE_THREADS, TARGET_PORTS, TLS_PORTS
 
 __all__ = [
     "LANScanner", "ARP_SETTLE_SECONDS", "MAX_PORT_PROBE_THREADS",
@@ -409,7 +409,7 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
                     return
                 # B1: SSL/TLS Deep Analysis on HTTPS ports (Phase 7 upgrade)
                 ssl_cert = None
-                https_ports = [p["port"] for p in open_ports if p["port"] in (443, 8443, 9443, 5986, 6443)]
+                https_ports = [p["port"] for p in open_ports if p["port"] in TLS_PORTS]
                 if https_ports:
                     try:
                         from scanner.ssl_check import deep_ssl_scan
@@ -473,6 +473,12 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
                 # out of the assessment: it is the auditor's, not the client's.
                 "isSelf": self._is_this_machine(ip),
             }
+
+            # What the host's other ports say about each banner match: a
+            # distribution another service names, and where an OpenSSL named in
+            # a plain-HTTP Server header can be reached. Read from what the
+            # probes collected; nothing more is sent.
+            qualify_host_matches(open_ports, TLS_PORTS)
 
             # Advisories that follow from the Windows version rather than from a
             # version a service reported about itself — EternalBlue on 445,

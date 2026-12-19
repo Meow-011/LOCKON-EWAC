@@ -50,8 +50,12 @@ CVE_MATRIX = {
         # about it, so it was a HIGH finding against the wrong machine.
     },
     "vsftpd": {
+        # Inferred, not asserted: the version cannot show whether this build
+        # came from the tampered archive, and every other 2.3.4 is clean.
         "2.3.4": [
-            {"cve": "CVE-2011-2523", "severity": "CRITICAL", "description": "vsftpd 2.3.4 backdoor command execution."}
+            {"cve": "CVE-2011-2523", "severity": "CRITICAL", "inferred": True,
+             "description": "vsftpd 2.3.4 backdoor command execution.",
+             "basis": "The backdoor was never in vsftpd's own code. It was in a copy of the 2.3.4 source archive that had been tampered with on the download site, for a few days in 2011, and vsftpd 2.3.4 built from the real source does not have it. The version matched; whether this build came from the tampered archive cannot be read from the banner."}
         ]
     },
     "proftpd": {
@@ -600,15 +604,29 @@ def distro_packager(text):
     return None
 
 
-def _qualify_distro_build(cve_entry, packager, service_name, service_version):
+def _qualify_distro_build(cve_entry, packager, service_name, service_version, evidence=None):
+    """Mark a match as possibly carrying a fix `packager` backported.
+
+    `evidence` says where the distribution was read when it was not this
+    service's own banner: another service on the same host.
+    """
     cve_entry["inferred"] = True
     cve_entry["possibly_backported"] = True
-    backport = (
-        f"The banner reports {service_name} {service_version} as packaged by {packager}. "
-        f"{packager} backports security fixes without changing the upstream version, so "
-        "this build may already carry the fix: the version matched, the patch level "
-        "could not be read."
-    )
+    service = f"{service_name} {service_version}".strip()
+    if evidence:
+        backport = (
+            f"The banner reports {service} without naming a distribution, but {evidence} on "
+            f"the same host reports a {packager} build. If this is {packager}'s package too, it "
+            f"may already carry the fix: {packager} backports security fixes without changing "
+            "the upstream version. The version matched; the patch level could not be read."
+        )
+    else:
+        backport = (
+            f"The banner reports {service} as packaged by {packager}. "
+            f"{packager} backports security fixes without changing the upstream version, so "
+            "this build may already carry the fix: the version matched, the patch level "
+            "could not be read."
+        )
     # A seed entry that is already an inference keeps its own reason too.
     prior = cve_entry.get("basis")
     cve_entry["basis"] = f"{prior} {backport}" if prior else backport
@@ -828,6 +846,153 @@ def lookup_cves(service_name, service_version, banner=None):
             _qualify_distro_build(cve_entry, packager, service_name, service_version)
 
     return cves
+
+
+# ── What a host's other ports say ────────────────────────────────────────────
+#
+# `lookup_cves` reads one banner at a time, and two things a match depends on
+# can be on another port of the same host:
+#
+#   * the distribution. Debian's nginx announces a bare "nginx/1.18.0" while the
+#     sshd beside it says "OpenSSH_8.4p1 Debian-5+deb11u3", so CVE-2021-23017 was
+#     reported at LIKELY on a Debian 11 host, though Debian had backported that
+#     fix before Debian 11 shipped. Only a banner that named its distribution
+#     itself was qualified;
+#   * where an OpenSSL can be reached. "Apache/2.2.15 (Unix) OpenSSL/1.0.1e-fips"
+#     in the Server header on port 80 put Heartbleed on port 80, which speaks no
+#     TLS, and with 443 open as well the same library was counted on both.
+#
+# Both are read from what the probes already collected: nothing is sent.
+
+#: An OpenSSL a Server header names: "OpenSSL/1.0.1e-fips" -> "1.0.1e".
+_OPENSSL_IN_HEADER = re.compile(r"(?<![\w-])OpenSSL/(\d+\.\d+(?:\.\d+)*[a-z]{0,2})", re.I)
+
+
+def qualify_host_matches(open_ports, tls_ports):
+    """Qualify a host's banner matches by what its other ports show, in place.
+
+    `tls_ports` are the ports the sweep reads over TLS. Called once the host's
+    TCP ports have been read, before the advisories inferred from the Windows
+    version are added, which this leaves alone. Returns `open_ports`.
+    """
+    tcp = sorted((p for p in open_ports or [] if p.get("protocol") != "UDP"),
+                 key=lambda p: p.get("port") or 0)
+    _place_header_openssl(tcp, frozenset(tls_ports))
+    _qualify_by_host_distribution(tcp)
+    return open_ports
+
+
+def _set_cves(port_entry, cves):
+    """A port entry carries `cves` only when there are some, as `scan_port` writes it."""
+    if cves:
+        port_entry["cves"] = cves
+    else:
+        port_entry.pop("cves", None)
+
+
+def _header_openssl(port_entry, hit):
+    """`(version, name)` when `hit` matched an OpenSSL the port's Server header names, else None."""
+    product = hit.get("matched_product")
+    if product:
+        name, _, version = str(product).partition(" ")
+        return (version.lower(), str(product)) if name.lower() == "openssl" and version else None
+    # The header named OpenSSL alone, so it was read as the port's own service.
+    if (str(port_entry.get("service_name") or "").lower() == "openssl" and port_entry.get("service_version")
+            and _OPENSSL_IN_HEADER.search(str(port_entry.get("server_header") or ""))):
+        version = str(port_entry["service_version"])
+        return version.lower(), f"OpenSSL {version}"
+    return None
+
+
+def _openssl_named(port_entry):
+    """The OpenSSL versions a port's Server header names, lowercased."""
+    return {m.group(1).lower() for m in _OPENSSL_IN_HEADER.finditer(str(port_entry.get("server_header") or ""))}
+
+
+def _place_header_openssl(ports, tls_ports):
+    """OpenSSL advisories on a port that can reach the library over TLS, and once per host.
+
+    A Server header read over plain HTTP still names the library the web server
+    would use for TLS, so its advisories move to the host's first TLS port that
+    names no other OpenSSL, or stay on the plain port at SUSPECTED when there is
+    none, with a basis that says no TLS was seen. The same library named on two
+    ports is reported on one: the first TLS port that names it.
+    """
+    tls = [p for p in ports if p.get("port") in tls_ports]
+    home = {}      # library version -> the TLS port its advisories are reported on
+
+    for port_entry in tls:
+        kept = []
+        for hit in port_entry.get("cves") or []:
+            library = _header_openssl(port_entry, hit)
+            if library and home.setdefault(library[0], port_entry) is not port_entry:
+                continue        # counted on an earlier TLS port
+            kept.append(hit)
+        _set_cves(port_entry, kept)
+
+    for port_entry in ports:
+        if port_entry.get("port") in tls_ports or not port_entry.get("cves"):
+            continue
+        kept = []
+        for hit in port_entry["cves"]:
+            library = _header_openssl(port_entry, hit)
+            if not library:
+                kept.append(hit)
+                continue
+            version, name = library
+            target = home.get(version)
+            if target is None:
+                target = next((p for p in tls if _openssl_named(p) <= {version}), None)
+                if target is not None:
+                    home[version] = target
+            if target is None:
+                hit["inferred"] = True
+                basis = (
+                    f"Port {port_entry['port']} speaks plain HTTP. Its Server header names {name}, "
+                    "the library the web server would use for TLS, but no TLS was seen on this "
+                    "port, and no TLS port on this host was seen using it. The version matched; "
+                    "whether these flaws can be reached from the network was not established."
+                )
+                prior = hit.get("basis")
+                hit["basis"] = f"{prior} {basis}" if prior else basis
+                kept.append(hit)
+                continue
+            if hit.get("cve") in {c.get("cve") for c in target.get("cves") or []}:
+                continue        # the TLS port already reports it
+            hit["matched_on_port"] = port_entry["port"]
+            target.setdefault("cves", []).append(hit)
+        _set_cves(port_entry, kept)
+
+
+def _qualify_by_host_distribution(ports):
+    """Qualify the matches no banner of their own qualified, when another port names a distribution.
+
+    The first port, in port order, whose banner or Server header names one is
+    the evidence. Every banner match on the host not already marked possibly
+    backported is then marked so, with a basis naming that port.
+    """
+    source = None
+    for port_entry in ports:
+        packager = distro_packager(f"{port_entry.get('server_header') or ''} {port_entry.get('banner') or ''}")
+        if packager:
+            source = (port_entry, packager)
+            break
+    if source is None:
+        return
+    witness, packager = source
+    service = " ".join(str(v) for v in (witness.get("service_name"), witness.get("service_version")) if v)
+    where = f"the {service} on port {witness['port']}" if service else f"port {witness['port']}"
+    for port_entry in ports:
+        own = " ".join(str(v) for v in (port_entry.get("service_name"), port_entry.get("service_version")) if v)
+        for hit in port_entry.get("cves") or []:
+            # A match qualified by its own banner already, or not a banner match.
+            if hit.get("possibly_backported") or "version_match" not in hit:
+                continue
+            product = str(hit.get("matched_product") or own)
+            # A header product is looked up against the header alone, so the tag
+            # can be on its own port, in the page title.
+            _qualify_distro_build(hit, packager, product, "",
+                                  evidence=None if port_entry is witness else where)
 
 
 # ── Advisories inferred from the operating system rather than a banner ────────

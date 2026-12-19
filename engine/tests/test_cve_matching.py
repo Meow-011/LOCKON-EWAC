@@ -985,6 +985,129 @@ def test_a_proftpd_letter_release_is_past_the_mod_copy_fix():
         assert _version_match("1.0.1f", "1.0.1", letter_releases=True) == "version_prefix"
 
 
+def test_vsftpd_234_is_inferred_and_says_why():
+    """Only a copy of 2.3.4 tampered with on the download site, for a few days
+    in 2011, has the backdoor. The version alone was reported at LIKELY."""
+    with seed_only():
+        hit, = lookup_cves("vsftpd", "2.3.4")
+        assert hit["cve"] == "CVE-2011-2523"
+        assert hit["inferred"] is True, hit
+        assert not hit.get("possibly_backported"), hit
+        assert "tampered" in hit["basis"] and "2011" in hit["basis"], hit["basis"]
+
+
+# ── What a host's other ports say ──────────────────────────────────────────
+
+class _NoIPC:
+    def emit(self, *a, **k):
+        pass
+
+
+def _port(port, service_name, service_version, banner="", server_header=""):
+    """A port entry as `scan_port` writes it, matched against the matrix in force."""
+    from scanner.lan import LANScanner
+    entry = {"port": port, "banner": banner}
+    if server_header:
+        entry["server_header"] = server_header
+    entry["service_name"], entry["service_version"] = service_name, service_version
+    hits = lookup_cves(service_name, service_version, banner=f"{server_header} {banner}".strip())
+    hits += LANScanner(_NoIPC())._header_product_cves(server_header, service_name, service_version, hits)
+    if hits:
+        entry["cves"] = hits
+    return entry
+
+
+#: A Server header naming the web server and the OpenSSL it would use for TLS.
+_APACHE_OPENSSL = "Apache/2.2.15 (Unix) OpenSSL/1.0.1e-fips"
+
+
+def _web(port, header=_APACHE_OPENSSL):
+    return _port(port, "Apache", "2.2.15", banner="HTTP/1.1 200 OK", server_header=header)
+
+
+def _qualify(ports):
+    from scanner.cve_db import qualify_host_matches
+    from scanner.lan_probe import TLS_PORTS
+    return qualify_host_matches(ports, TLS_PORTS)
+
+
+def test_a_distribution_another_port_names_qualifies_an_untagged_banner():
+    """Debian 11's nginx announces "nginx/1.18.0" and nothing more, while the sshd
+    beside it says Debian. CVE-2021-23017 was reported at LIKELY, though Debian
+    had backported its fix before Debian 11 shipped."""
+    with seed_only():
+        ports = [_port(22, "OpenSSH", "8.4p1", banner="SSH-2.0-OpenSSH_8.4p1 Debian-5+deb11u3"),
+                 _port(80, "nginx", "1.18.0", banner="HTTP/1.1 200 OK", server_header="nginx/1.18.0")]
+        hit, = ports[1]["cves"]
+        assert hit["cve"] == "CVE-2021-23017" and not hit.get("inferred"), hit
+        _qualify(ports)
+        hit, = ports[1]["cves"]
+        assert hit["possibly_backported"] is True and hit["inferred"] is True, hit
+        assert "nginx 1.18.0 without naming a distribution" in hit["basis"], hit["basis"]
+        assert "OpenSSH 8.4p1 on port 22" in hit["basis"] and "Debian" in hit["basis"], hit["basis"]
+
+
+def test_a_host_with_no_distribution_evidence_is_unchanged():
+    with seed_only():
+        ports = [_port(22, "OpenSSH", "8.4p1", banner="SSH-2.0-OpenSSH_8.4p1"),
+                 _port(80, "nginx", "1.18.0", banner="HTTP/1.1 200 OK", server_header="nginx/1.18.0"),
+                 _port(21, "vsftpd", "2.3.4", banner="220 (vsFTPd 2.3.4)")]
+        before = copy.deepcopy(ports)
+        _qualify(ports)
+        assert ports == before
+
+
+def test_an_openssl_named_over_plain_http_is_reported_once_on_the_tls_port():
+    """"Apache/2.2.15 (Unix) OpenSSL/1.0.1e-fips" on 80 and on 443 put Heartbleed
+    on port 80, which speaks no TLS, and counted the library on both ports."""
+    with seed_only():
+        ports = [_web(80), _web(443)]
+        assert _ids(ports[0]["cves"]) == ["CVE-2014-0160"] == _ids(ports[1]["cves"])
+        _qualify(ports)
+        assert "cves" not in ports[0], ports[0]
+        hit, = ports[1]["cves"]
+        assert hit["cve"] == "CVE-2014-0160" and not hit.get("inferred"), hit
+
+
+def test_an_openssl_named_over_plain_http_moves_to_a_tls_port_that_names_none():
+    with seed_only():
+        ports = [_web(80), {"port": 443, "banner": "HTTP/1.1 200 OK", "server_header": "Apache"}]
+        _qualify(ports)
+        assert "cves" not in ports[0], ports[0]
+        hit, = ports[1]["cves"]
+        assert hit["cve"] == "CVE-2014-0160" and hit["matched_on_port"] == 80, hit
+        assert not hit.get("inferred"), hit
+
+
+def test_an_openssl_with_no_tls_port_stays_on_the_plain_port_as_an_inference():
+    with seed_only():
+        ports = [_web(80)]
+        _qualify(ports)
+        hit, = ports[0]["cves"]
+        assert hit["inferred"] is True and not hit.get("possibly_backported"), hit
+        assert "Port 80 speaks plain HTTP" in hit["basis"], hit["basis"]
+        assert "no TLS was seen on this port" in hit["basis"], hit["basis"]
+        # A TLS port that names a different OpenSSL is not where this one runs.
+        ports = [_web(80), _web(443, header="Apache/2.2.15 (Unix) OpenSSL/1.0.2k")]
+        _qualify(ports)
+        hit, = ports[0]["cves"]
+        assert hit["inferred"] is True, hit
+        assert "cves" not in ports[1], ports[1]
+
+
+def test_the_same_openssl_on_two_tls_ports_is_counted_once():
+    with seed_only():
+        ports = [_web(80), _web(443), _web(8443)]
+        _qualify(ports)
+        assert [_ids(p.get("cves", [])) for p in ports] == [[], ["CVE-2014-0160"], []], ports
+        # Apache's own advisories are not the library's, and stay where they were.
+        ports = [_port(80, "Apache", "2.4.49", server_header="Apache/2.4.49 (Unix) OpenSSL/1.0.1e"),
+                 _port(443, "Apache", "2.4.49", server_header="Apache/2.4.49 (Unix) OpenSSL/1.0.1e")]
+        _qualify(ports)
+        assert "CVE-2021-41773" in _ids(ports[0]["cves"]) and "CVE-2021-41773" in _ids(ports[1]["cves"])
+        assert "CVE-2014-0160" not in _ids(ports[0]["cves"]), ports[0]
+
+
 # ── Ranges that span version lines ──────────────────────────────────────────
 
 def _nvd_snapshot(product, cpe, cve_id, *ranges):

@@ -18,6 +18,7 @@ export {
   getFindingsSummary,
   listBaselines,
   OS_INFERRED_CVE_IDS,
+  OS_INFERRED_PORTS,
 } from '../../src/lib/findingsDB';
 export * from '../../src/lib/intrusionDB';
 // What a new sweep records as probed, which the retest reads back.

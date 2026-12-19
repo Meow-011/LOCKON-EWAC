@@ -888,6 +888,18 @@ export interface HostPort {
     possibly_backported?: boolean;
     /** What the inference rests on, printed as the rationale when set. */
     basis?: string;
+    /**
+     * The Windows version an OS-inferred advisory rests on. Only those carry
+     * it; an inference from a banner (vsftpd 2.3.4, Redis 5.0, an OpenSSL
+     * named over plain HTTP) says why in `basis` instead.
+     */
+    inferred_from?: string;
+    /**
+     * The port whose Server header named this library, when the engine
+     * reported it on this one: an OpenSSL named over plain HTTP, reported on
+     * the host's TLS port.
+     */
+    matched_on_port?: number;
   }[];
 }
 
@@ -1132,21 +1144,35 @@ function cveFindingsForPort(ip: string, label: string, port: HostPort, simulated
       : `${n} known CVEs on port ${port.port}${svc}, worst ${worst.cve} — ${label}`;
     const matched = n === 1 ? 'is affected by' : `falls inside the affected range of ${n} published CVEs:`;
     const evidence = banner ? ` Banner: "${banner}".` : '';
+    // Read on another port and reported on this one: an OpenSSL a plain-HTTP
+    // Server header names, on the host's TLS port.
+    const movedFrom = unique.find(c => typeof c.matched_on_port === 'number')?.matched_on_port;
+    const moved = movedFrom === undefined ? ''
+      : ` The version was read from the Server header on port ${movedFrom}, and is reported on this port because this one speaks TLS.`;
+    // An inference rests on the Windows version (`inferred_from`), or on a
+    // banner whose version cannot settle the question alone, which `basis`
+    // explains. This read "a host whose operating system" for both, so the
+    // vsftpd 2.3.4 and Redis 5.0 advisories blamed an operating system.
+    const fromBanner = kind === 'inferred' && !worst.inferred_from && !!worst.basis;
 
     let rationale: string;
     let remediation: string;
-    if (kind === 'inferred') {
+    if (fromBanner) {
+      rationale = `The version reported on port ${port.port}${svc} ${matched} ${listed}.${worstText}${evidence}${moved} `
+        + `${worst.basis} Not exploited during this assessment.`;
+      remediation = 'Check on the host what the version alone cannot show, as the rationale describes, and update the service if these advisories apply. Verify by hand before treating this as a live vulnerability.';
+    } else if (kind === 'inferred') {
       rationale = `Port ${port.port}${svc} on a host whose operating system ${matched} ${listed}.${worstText} `
         + `${worst.basis || 'Inferred from the Windows version the host reported, not from a version the service reported.'} `
         + 'Not exploited during this assessment, and a patched host cannot be told apart from an unpatched one by this check.';
       remediation = 'Confirm the host has the vendor patch for these advisories, and restrict the port to the networks that need it. Verify by hand before treating this as a live vulnerability.';
     } else if (kind === 'backport') {
-      rationale = `The version reported on port ${port.port}${svc} ${matched} ${listed}.${worstText}${evidence} `
+      rationale = `The version reported on port ${port.port}${svc} ${matched} ${listed}.${worstText}${evidence}${moved} `
         + `${worst.basis || 'The banner names a Linux distribution, which backports security fixes without changing the version number.'} `
         + 'So the version alone does not show these are unpatched; check the installed package against the distribution\'s security tracker. Not exploited during this assessment.';
       remediation = 'Check the installed package version against the distribution\'s security advisories for these CVEs, and update the package if it predates the fix.';
     } else {
-      rationale = `The version reported on port ${port.port}${svc} ${matched} ${listed}.${worstText}${evidence} `
+      rationale = `The version reported on port ${port.port}${svc} ${matched} ${listed}.${worstText}${evidence}${moved} `
         + 'Matched from the service banner; not exploited during this assessment.';
       remediation = 'Update the service to a version outside the affected range, and confirm the banner no longer matches.';
     }

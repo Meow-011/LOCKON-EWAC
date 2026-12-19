@@ -1768,7 +1768,7 @@ test("the retest's port lists match what the engine probes", async () => {
   // changes. (A copy of the lists in findingsDB.ts was read by mode until the
   // retest read each sweep's own record.)
   const { readFileSync } = await import('node:fs');
-  const { probedPortsRecord, OS_INFERRED_CVE_IDS } = await import('../.test-build/db.mjs');
+  const { probedPortsRecord, OS_INFERRED_CVE_IDS, OS_INFERRED_PORTS } = await import('../.test-build/db.mjs');
   const read = p => readFileSync(new URL(`../engine/scanner/${p}`, import.meta.url), 'utf8');
   const keys = block => [...block.matchAll(/(\d+)\s*:/g)].map(m => Number(m[1])).sort((a, b) => a - b);
   const sorted = xs => [...xs].sort((a, b) => a - b);
@@ -1780,9 +1780,12 @@ test("the retest's port lists match what the engine probes", async () => {
   const deepUdp = sorted(/for uport in \[([^\]]*)\]/.exec(lan)[1].split(',').map(Number));
   for (const mode of ['QUICK', 'STEALTH']) assert.deepEqual(recorded(mode), { tcp: base, udp: [] }, mode);
   assert.deepEqual(recorded('DEEP'), { tcp: sorted([...base, ...deepTcp]), udp: deepUdp });
-  const cves = [...read('cve_db.py').split('OS_INFERRED_CVES = {')[1].split('\n}\n')[0]
-    .matchAll(/"cve":\s*"([^"]+)"/g)].map(m => m[1]);
+  const inferred = read('cve_db.py').replace(/\r\n/g, '\n').split('OS_INFERRED_CVES = {')[1].split('\n}\n')[0];
+  const cves = [...inferred.matchAll(/"cve":\s*"([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual([...OS_INFERRED_CVE_IDS].sort(), cves.sort());
+  const ports = [...inferred.matchAll(/^ {4}(\d+):/gm)].map(m => Number(m[1]));
+  assert.ok(ports.length > 0, 'no ports read from OS_INFERRED_CVES');
+  assert.deepEqual(sorted(OS_INFERRED_PORTS), sorted(ports));
 });
 
 // ── What each sweep looked for ──────────────────────────────────────────────
@@ -1865,6 +1868,16 @@ test('an OS-inferred advisory against a baseline sweep that was not DEEP is not 
   await createSession('SCAN-DEEP', '192.0.2.0/24', 'DEEP');
   const deep = await newSince('SCAN-DEEP', ['service_cve', '445:inferred']);
   assert.deepEqual(titles(deep.newly_found), ['445:inferred']);
+});
+
+test('an advisory inferred from a banner needs only its port probed, in any mode', async () => {
+  // vsftpd 2.3.4 on 21 and an OpenSSL named over plain HTTP on 80 are `:inferred`
+  // and rest on a banner, which every mode reads. Every `:inferred` needed DEEP.
+  await createSession('SCAN-QUICK', '192.0.2.0/24', 'QUICK');
+  const quick = await newSince('SCAN-QUICK',
+    ['service_cve', '21:inferred'], ['service_cve', '80:inferred'], ['service_cve', '3389:inferred']);
+  assert.deepEqual(titles(quick.newly_found), ['21:inferred', '80:inferred']);
+  assert.deepEqual(titles(quick.not_checked_then), ['3389:inferred'], 'BlueKeep still needs DEEP');
 });
 
 test("when the baseline's sweep cannot be told, every finding it lacks is NEWLY FOUND, as before", async () => {
