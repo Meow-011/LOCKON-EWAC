@@ -4379,8 +4379,10 @@ has a test that fails without it; no migration, and the rule set stays 12.
   distribution qualification still applies, and a version that cannot be
   placed (`2.4`, `1.3.5rc3`, `2.4.49b`) is not matched across lines.
   `coverage_note` says which ranges are not matched. Against a made-up
-  snapshot of 40,000 ranges the scan adds about 0.35 ms to a lookup; the rest
-  grows with the matches it finds.
+  snapshot of 40,000 ranges, 5,000 per product, walking a product's ranges
+  added 0.7 to 1.5 ms to a lookup that matched none (three runs on a busy
+  machine); the rest of the cost grows with the matches found. A real
+  snapshot was not measured.
 - **A sweep reported neither SMB signing nor SMBv1.** Only the on-demand SMB
   check read either, and the sweep asked about SMBv1 only when the Windows
   version was old enough to raise EternalBlue, so a file server that accepts
