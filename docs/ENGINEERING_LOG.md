@@ -3920,7 +3920,7 @@ not. Changed:
 Left out: a retry with the host name for virtual hosts, reading an OpenAPI
 index, and a per-host guess at whether HTTPS is available. Each adds requests
 or guesses for little gain.
-### BACK UP NOW, reviewed
+### v2.0.18: BACK UP NOW, reviewed
 
 A review of the database backup found nothing wrong with the copy itself: it
 is a consistent snapshot, the write permit stays on one connection, and no
@@ -3968,7 +3968,7 @@ Not changed: the sweep comparison the same review found (port 3000 shown as
 opened between a v2.0.16 and a v2.0.17 DEEP sweep) is another change's.
 SHOW IN FOLDER has still not been pressed in the built app; the test checks the
 argument Explorer is given, not Explorer.
-### A copy of the database before an update changes it
+### v2.0.18: A copy of the database before an update changes it
 
 An update that adds a migration rewrites the database in place, once, when it
 first starts. If that went wrong, the only copy from before it was one the
@@ -4008,7 +4008,7 @@ operator had made. Now the app makes one itself, with nothing to set up.
 
 Not tried in the built app: an update over a real database. The Rust tests
 run each case against SQLite files in a temporary folder.
-### The field accuracy check, reviewed
+### v2.0.18: The field accuracy check, reviewed
 
 A review of `scripts/field-accuracy.mjs` found that its summary could count
 one access point several times, and that it took some impossible truth files
@@ -4052,7 +4052,7 @@ at their word. No field figures had been recorded with it, so none changes.
 10 to 50 m off, as large as the errors being measured, so take them outdoors at
 the nearest wall or from a plan.
 
-### Real data out of the repository, and the README shots checked
+### v2.0.18: Real data out of the repository, and the README shots checked
 
 A review of what the public repository holds found real data in it. Three test
 fixtures held an ISP-default SSID and a university's, the BSSIDs of a home mesh
@@ -4171,7 +4171,7 @@ its HTTPS side; deciding by the majority of paths is a design change. A 401 with
 Basic authentication over plain HTTP raises nothing: that needs a new rule and
 a new rule set version.
 
-### Review of v2.0.17: network names, a second adapter's few pairs, and COMPARE
+### v2.0.18: Network names, a second adapter's few pairs, and COMPARE, reviewed
 
 A review of the survey path, evil-twin grouping and the LAN sweep comparison in
 v2.0.17 found these. Each fix has a test that fails without it.
