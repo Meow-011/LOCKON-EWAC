@@ -265,6 +265,14 @@ def _apply_known_fixes(matrix, exempt=frozenset()):
                     entry["fixed_in"] = min(usable, key=_version_tuple)
 
 
+class _Merged(dict):
+    """The seed with a snapshot merged over it, and whether the snapshot's ranges
+    are compared across version lines (`cve_feed.compares_ranges`). Carried on
+    the matrix itself, so `_range_index` can never pair one snapshot's matrix
+    with another's answer."""
+    __slots__ = ("compares_ranges",)
+
+
 def active_matrix():
     """The CVE data in force: the seed, with any downloaded snapshot merged over it.
 
@@ -279,7 +287,7 @@ def active_matrix():
     refresh may only ever add. `test_cve_matching` locks it.
     """
     try:
-        from cve_feed import load_snapshot
+        from cve_feed import compares_ranges, load_snapshot
         snap = load_snapshot()
         if snap and snap.get("matrix"):
             # Merging deepcopies the seed and walks the whole snapshot, measured
@@ -293,7 +301,9 @@ def active_matrix():
             # than being slow. `load_snapshot` returns its own cached dict, so
             # this recomputes exactly when the snapshot is actually reloaded.
             if _ACTIVE_CACHE["snapshot"] is not snap:
-                _ACTIVE_CACHE["matrix"] = _merge_matrix(CVE_MATRIX, snap["matrix"])
+                merged = _Merged(_merge_matrix(CVE_MATRIX, snap["matrix"]))
+                merged.compares_ranges = compares_ranges(snap)
+                _ACTIVE_CACHE["matrix"] = merged
                 _ACTIVE_CACHE["snapshot"] = snap
             return _ACTIVE_CACHE["matrix"]
     except Exception:
@@ -441,6 +451,37 @@ def _below_affected_range(ver, entry):
     return a <= b if entry.get("affected_from_excluded") else a < b
 
 
+#: A version's release and the suffix on its last component, read from its
+#: start: "9.8p1" -> ("9.8", "p1"), "1.0.2k-fips" -> ("1.0.2", "k"). Whatever
+#: follows, such as a packaging tail, is neither, and cannot hide the suffix.
+_RELEASE_AND_SUFFIX = re.compile(r"(\d+(?:\.\d+)*)([a-z][a-z0-9]*)?", re.I)
+
+
+def _suffixed_on_inclusive_bound(ver, entry):
+    """True when `ver` adds a suffix to an inclusive upper bound that has none.
+
+    NVD states some upper bounds inclusively, and `fixed_in` is exclusive:
+    regreSSHion's "8.6 up to and including 9.8" arrives as `fixed_in: 9.9`
+    with `affected_to: 9.8` (`cve_feed._affected_to`), and 9.8p1 -- the release
+    that fixed it -- sits below 9.9. Whether "9.8" takes in 9.8p1, or an OpenSSL
+    "1.0.2" its lettered releases, the bound does not say, so such a version is
+    not placed against it, and the matcher errs toward missing. A version below
+    the bound's release (9.7p1) is placed as before, and so is the bound's own
+    release without a suffix (9.8). An entry without `affected_to` -- an
+    exclusive bound, or data written before it was kept -- is unaffected.
+    """
+    bound = entry.get("affected_to")
+    if not bound:
+        return False
+    v = _RELEASE_AND_SUFFIX.match(ver or "")
+    b = _RELEASE_AND_SUFFIX.match(str(bound))
+    if not v or not b or not v.group(2) or b.group(2):
+        return False
+    release, bound_release = _version_tuple(v.group(1)), _version_tuple(b.group(1))
+    width = max(len(release), len(bound_release))
+    return _padded(release, width) == _padded(bound_release, width)
+
+
 #: Products that name full releases with two components: OpenSSH 3.6 is a
 #: release of its own (3.6.1 followed it), Dropbear is year.number, IIS is
 #: major.minor. For them a two-part version is exact, not a line.
@@ -516,15 +557,24 @@ def _version_match(ver, known_ver, letter_releases=False):
 #
 # A snapshot keys a range to the line of its lower bound (`cve_feed`), and a key
 # is matched as a line, so a range was only ever matched inside that line. Each
-# OpenSSH release is a line of its own, so regreSSHion -- 8.5p1 up to 9.8p1 --
-# was keyed at 8.5 and 8.6, and every host from 8.7 to 9.7p1, nearly every host
-# it affects, got nothing. A range that states both bounds is now also matched
-# by comparing versions: a version inside it is reported whichever line it is
-# in, provided it can be compared at all.
+# OpenSSH release is a line of its own, so regreSSHion -- which NVD gives as
+# 8.5p1, and as 8.6 up to and including 9.8 -- was keyed at 8.5 and 8.6, and
+# every host from 8.7 to 9.7p1, nearly every host it affects, got nothing. A
+# range that states both bounds is now also matched by comparing versions: a
+# version inside it is reported whichever line it is in, provided it can be
+# compared at all.
 #
 # Only a range with both bounds. One with no upper bound ("from 2.0 on") is
 # still matched only in its own line, as before: read literally it would claim
 # every later release, and the matcher errs toward missing.
+#
+# And only in data that keeps an upper bound NVD states inclusively as such
+# (`affected_to`, snapshot format 3, `cve_feed.compares_ranges`). NVD gives
+# regreSSHion as "8.6 up to and including 9.8"; `fixed_in` is exclusive, so
+# that arrives as 9.9, and 9.8p1 -- the release that fixed it -- would be
+# reported. A release that adds a suffix to such a bound is not placed against
+# it (`_suffixed_on_inclusive_bound`). Data downloaded before keeps each range
+# in its own line until UPDATE NOW replaces it, and the coverage note says so.
 
 #: A version that can be placed against a range's bounds: dotted numbers, an
 #: OpenSSH portable number, a release letter for the products that use them,
@@ -562,7 +612,11 @@ def _range_index(matrix):
     if built is not None and built[0] is matrix:
         return built[1], built[2]
     found = {}
-    for product, versions in matrix.items():
+    # Only data that keeps an inclusive upper bound as NVD states it. In older
+    # data `<= 9.8` and `< 9.9` read the same, so comparing would report the
+    # release that fixed the flaw; each range stays in its own line, as then.
+    compared = matrix.items() if getattr(matrix, "compares_ranges", False) else ()
+    for product, versions in compared:
         for key, entries in versions.items():
             for entry in entries:
                 if entry.get("exact_version") or not entry.get("affected_from") or not entry.get("fixed_in"):
@@ -794,6 +848,10 @@ def lookup_cves(service_name, service_version, banner=None):
                 # though it falls inside the keyed line.
                 if _is_fixed(ver, entry.get("fixed_in")):
                     continue
+                # Nor one that adds a suffix to an inclusive upper bound (9.8p1
+                # against "up to and including 9.8"), which the bound cannot place.
+                if _suffixed_on_inclusive_bound(ver, entry):
+                    continue
                 # Nor is one older than the range's first affected release.
                 if _below_affected_range(ver, entry):
                     continue
@@ -820,6 +878,7 @@ def lookup_cves(service_name, service_version, banner=None):
                     continue
                 if (_too_coarse_for(ver, entry.get("fixed_in"), known_svc)
                         or _too_coarse_for(ver, entry.get("affected_from"), known_svc)
+                        or _suffixed_on_inclusive_bound(ver, entry)
                         or _not_server_evidence(known_svc, entry, banner)):
                     continue
                 matched.append((entry, "version_range"))

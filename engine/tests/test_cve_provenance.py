@@ -307,7 +307,8 @@ def test_a_range_with_only_a_lower_bound_keeps_no_upper_bound():
 def _lookup_with(matrix, product, version):
     from scanner import cve_db
     original = cve_feed.load_snapshot
-    cve_feed.load_snapshot = lambda force=False: {"matrix": matrix}
+    snap = {"schema": cve_feed.SNAPSHOT_SCHEMA, "matrix": matrix}     # as written today
+    cve_feed.load_snapshot = lambda force=False: snap
     cve_db._ACTIVE_CACHE["snapshot"] = None
     try:
         return [c["cve"] for c in cve_db.lookup_cves(product, version)]
@@ -441,6 +442,28 @@ def test_the_coverage_note_says_how_downloaded_ranges_are_matched():
         assert "no lower bound is not matched" in note, note
         assert "no upper bound only within the version line it starts in" in note, note
         assert "not evidence" in note.lower()
+
+
+def test_an_inclusive_upper_bound_is_kept_beside_the_fixed_in_made_from_it():
+    """NVD states regreSSHion as 8.6 up to and including 9.8. `fixed_in` is
+    exclusive, so it becomes 9.9, and 9.8p1 -- the release that fixed it -- sits
+    below that. The bound NVD stated is kept as `affected_to`; an exclusive
+    bound, and a concrete version, have nothing to keep."""
+    item = _cve("CVE-2024-6387", [{"cpeMatch": [
+        _match("cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+               versionStartIncluding="8.6", versionEndIncluding="9.8"),
+        _match("cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+               versionStartIncluding="8.6", versionEndExcluding="9.9"),
+        _match("cpe:2.3:a:openbsd:openssh:8.5:p1:*:*:*:*:*:*"),
+    ]}])
+    got = {(key, e.get("fixed_in"), e.get("affected_to"), bool(e.get("exact_version")))
+           for key, e in cve_feed.entries_from_cve(item, {"openbsd:openssh"})}
+    assert got == {("8.5", None, None, True), ("8.6", "9.9", None, False),
+                   ("8.6", "9.9", "9.8", False)}, got
+    # Two claims, not one: `<= 9.8` and `< 9.9` share a `fixed_in`.
+    inclusive, exclusive = (e for _, e in cve_feed.entries_from_cve(item, {"openbsd:openssh"})
+                            if not e.get("exact_version"))
+    assert cve_feed._claim(inclusive) != cve_feed._claim(exclusive)
 
 
 def test_a_release_letter_in_the_cpe_update_field_is_kept_for_products_that_use_them():

@@ -32,6 +32,29 @@ from datetime import datetime, timezone
 # Snapshot older than this is called out as stale in the UI and the report.
 STALE_AFTER_DAYS = 30
 
+# The snapshot format `save_snapshot` writes. 3 keeps a range's upper bound as
+# NVD states it when NVD states it inclusively (`affected_to`, see
+# `entries_from_cve`), which `cve_db` needs before it compares a range with
+# versions outside the line the range is keyed to: "up to and including 9.8"
+# arrives as `fixed_in: 9.9`, and 9.8p1, the release that fixed regreSSHion,
+# sits below 9.9. Data written before (2, or no schema) is matched as it was
+# then, each range only in the line it is keyed to; `load_snapshot` reads both.
+SNAPSHOT_SCHEMA = 3
+
+
+def compares_ranges(snap):
+    """True when `cve_db` compares the ranges in `snap` across version lines.
+
+    Only data written in the current format: in older data an inclusive upper
+    bound cannot be told from an exclusive one, and comparing it would report
+    the release that fixed the flaw.
+    """
+    try:
+        return int((snap or {}).get("schema") or 0) >= SNAPSHOT_SCHEMA
+    except (TypeError, ValueError):
+        return False
+
+
 # Products an update pulls *in addition* to everything the seed already covers.
 #
 # This list used to be the whole set, under a comment claiming it was "keyed to
@@ -225,7 +248,7 @@ def save_snapshot(matrix: dict, source: str, empty_products=None,
     os.makedirs(_data_dir(), exist_ok=True)
     entry_count = sum(len(v) for versions in matrix.values() for v in versions.values())
     payload = {
-        "schema": 2,
+        "schema": SNAPSHOT_SCHEMA,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "source": source,
         "entry_count": entry_count,
@@ -505,8 +528,9 @@ def _keys_for_match(version, match):
     both bounds, so a version in a later line is matched as well (see
     `cve_db._range_index`). That needs both bounds: a range with no upper bound
     is matched only within the line it is keyed to, which errs toward missing.
-    The lower bound itself is not returned here; `entries_from_cve` stores it on
-    the entry (see `_affected_from`).
+    The bounds themselves are not returned here; `entries_from_cve` stores the
+    lower one, and an upper one NVD states inclusively, on the entry (see
+    `_affected_from` and `_affected_to`).
     """
     if version not in ("*", "-", ""):
         # Marked exact, because the matrix keys *lines*.
@@ -561,6 +585,22 @@ def _affected_from(match):
     return None
 
 
+def _affected_to(match):
+    """The last affected release, when NVD states a range's upper bound inclusively.
+
+    `fixed_in` is exclusive, so `_keys_for_match` turns `versionEndIncluding 9.8`
+    into `fixed_in: 9.9` -- and 9.8p1, the portable release that fixed
+    regreSSHion, sits below 9.9. Whether NVD's "9.8" takes in 9.8p1, or an
+    OpenSSL "1.0.2" its lettered releases, the bound does not say;
+    `cve_db.lookup_cves` reads this to leave such a release unmatched. An entry
+    without it -- an exclusive bound, or data written before it was kept -- is
+    read through `fixed_in` alone, as before.
+    """
+    if match.get("versionEndExcluding"):
+        return None
+    return match.get("versionEndIncluding") or None
+
+
 def _severity_of(cve):
     """The CVSS base severity NVD reports, preferring the newest metric present."""
     metrics = cve.get("metrics") or {}
@@ -610,12 +650,15 @@ def entries_from_cve(item, cpe_products):
                     continue
                 for key, fixed_in, exact in _keys_for_match(version, match):
                     lower = None if exact else _affected_from(match)
+                    # Only beside the `fixed_in` it was turned into.
+                    upper = _affected_to(match) if fixed_in and not exact else None
                     # `exact` is part of the identity: the same key can arrive once
                     # as a concrete version and once as the lower bound of a range,
-                    # and those are different claims about the same line.
-                    if (key, fixed_in, exact, lower) in seen:
+                    # and those are different claims about the same line. So is an
+                    # inclusive bound: `<= 9.8` and `< 9.9` share a `fixed_in`.
+                    if (key, fixed_in, exact, lower, upper) in seen:
                         continue
-                    seen.add((key, fixed_in, exact, lower))
+                    seen.add((key, fixed_in, exact, lower, upper))
                     entry = {
                         "cve": cve_id,
                         "severity": severity,
@@ -630,6 +673,9 @@ def entries_from_cve(item, cpe_products):
                             # Absent means inclusive, so a snapshot written
                             # with only `affected_from` reads the common case.
                             entry["affected_from_excluded"] = True
+                    if upper:
+                        # Read by `cve_db.lookup_cves`; see `_affected_to`.
+                        entry["affected_to"] = upper
                     if exact:
                         # Read by `cve_db.lookup_cves`, which otherwise treats every
                         # key as a line and would extend this one over all of it.
@@ -669,7 +715,8 @@ def _claim(entry):
     it names that one release or the whole line. Two entries differing in any of
     these are different claims, even for the same CVE."""
     return (entry.get("cve"), entry.get("fixed_in"), bool(entry.get("exact_version")),
-            entry.get("affected_from"), bool(entry.get("affected_from_excluded")))
+            entry.get("affected_from"), bool(entry.get("affected_from_excluded")),
+            entry.get("affected_to"))
 
 
 def fetch_from_nvd(emit=None, api_key: str = None, products=None) -> dict:

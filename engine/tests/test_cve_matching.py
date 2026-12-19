@@ -182,14 +182,15 @@ def test_an_exact_match_is_labelled_exact():
 
 
 def _with_snapshot(matrix):
-    """A context manager putting a synthetic snapshot in force."""
+    """A context manager putting a synthetic snapshot in force, written in the
+    current format (`schema`), as an update today writes it."""
     import cve_feed
     from scanner import cve_db
 
     @contextlib.contextmanager
     def ctx():
         original = cve_feed.load_snapshot
-        snap = {"matrix": matrix}
+        snap = {"schema": cve_feed.SNAPSHOT_SCHEMA, "matrix": matrix}
         cve_feed.load_snapshot = lambda force=False: snap
         cve_db._ACTIVE_CACHE["snapshot"] = None
         try:
@@ -1128,9 +1129,10 @@ def _nvd_snapshot(product, cpe, cve_id, *ranges):
 
 
 def test_a_range_is_matched_in_every_line_it_spans():
-    """regreSSHion's shape: OpenSSH 8.5p1 up to 9.8p1. A range is keyed to the
-    line of its lower bound and a key is matched as a line, so only 8.5p1 got
-    it, and every host from 8.7 to 9.7p1 -- most of those affected -- did not."""
+    """A range across OpenSSH releases, as regreSSHion's is: here 8.5p1 up to,
+    not including, 9.8p1. A range is keyed to the line of its lower bound and a
+    key is matched as a line, so only 8.5p1 got it, and every host from 8.7 to
+    9.7p1 -- most of those affected -- did not."""
     snap = _nvd_snapshot("openssh", "openbsd:openssh", "CVE-2099-6387",
                          {"versionStartIncluding": "8.5p1", "versionEndExcluding": "9.8p1"})
     assert len(snap["openssh"]) == 1, snap      # still one key, as before
@@ -1231,6 +1233,104 @@ def test_the_range_index_is_built_once_per_matrix():
         lookup_cves("nginx", "1.18.0")
         assert cve_db._RANGE_CACHE["built"] is built
         assert built[0] is active_matrix()
+
+
+# ── An upper bound NVD states inclusively ───────────────────────────────────
+
+#: The vulnerable cpeMatch entries NVD lists for OpenSSH under CVE-2024-6387
+#: (regreSSHion), in the shape its API returns them. Public data, recorded so
+#: the test needs no network.
+_REGRESSHION_CPE_MATCHES = [
+    {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+     "versionEndExcluding": "4.4"},
+    {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+     "versionStartIncluding": "8.6", "versionEndIncluding": "9.8"},
+    {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:4.4:-:*:*:*:*:*:*"},
+    {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:8.5:p1:*:*:*:*:*:*"},
+    {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:8.6:-:*:*:*:*:*:*"},
+]
+
+
+def _matrix_of(product, cpe, item):
+    """The snapshot matrix `cve_feed` builds from one recorded NVD record."""
+    import cve_feed
+    table = {}
+    for key, entry in cve_feed.entries_from_cve(item, {cpe}):
+        table.setdefault(key, []).append(entry)
+    return {product: table}
+
+
+def test_regresshion_as_nvd_states_it_is_not_reported_on_the_release_that_fixed_it():
+    """NVD states regreSSHion for OpenSSH as 8.6 up to and including 9.8, beside
+    concrete 8.5p1 and 8.6 entries and a range below 4.4 with no lower bound.
+    `fixed_in` is exclusive, so the inclusive bound arrived as 9.9, and once
+    ranges were compared across lines 9.8p1 -- the release that fixed it -- was
+    reported."""
+    item = {"cve": {
+        "id": "CVE-2024-6387",
+        "descriptions": [{"lang": "en", "value": "A signal handler race condition in sshd."}],
+        "metrics": {"cvssMetricV31": [{"cvssData": {"baseSeverity": "HIGH"}}]},
+        "configurations": [{"nodes": [{"operator": "OR", "negate": False,
+                                       "cpeMatch": _REGRESSHION_CPE_MATCHES}]}],
+    }}
+    with _with_snapshot(_matrix_of("openssh", "openbsd:openssh", item)):
+        def kind(version):
+            return {c["cve"]: c["version_match"]
+                    for c in lookup_cves("OpenSSH", version)}.get("CVE-2024-6387")
+
+        assert kind("8.5p1") == "exact"
+        for version in ("8.6p1", "8.7p1", "8.9p1", "9.2p1", "9.6p1", "9.7p1"):
+            assert kind(version), version
+        for version in ("8.4p1", "9.8p1", "9.8p1-debian", "9.9p1"):
+            assert kind(version) is None, version
+        # Below 4.4 the range states no lower bound, so it is not matched.
+        for version in ("4.3p2", "3.9p1"):
+            assert kind(version) is None, version
+
+
+def test_an_inclusive_bound_with_no_suffix_in_question_matches_as_before():
+    """nginx up to and including 1.20.1: 1.20.1 is affected and 1.20.2 is not,
+    in every line the range spans. Only a release that adds a suffix to the
+    bound is left out: OpenSSL up to and including 1.0.2 does not place 1.0.2k,
+    while 1.0.1u, below the bound's release, and 1.0.2 itself still match."""
+    nginx = _nvd_snapshot("nginx", "f5:nginx", "CVE-2099-0017",
+                          {"versionStartIncluding": "1.18.0", "versionEndIncluding": "1.20.1"})
+    with _with_snapshot(nginx):
+        for version in ("1.18.0", "1.19.6", "1.20.0", "1.20.1"):
+            assert "CVE-2099-0017" in _ids(lookup_cves("nginx", version)), version
+        for version in ("1.17.10", "1.20.2", "1.21.0"):
+            assert "CVE-2099-0017" not in _ids(lookup_cves("nginx", version)), version
+    openssl = _nvd_snapshot("openssl", "openssl:openssl", "CVE-2099-0002",
+                            {"versionStartIncluding": "1.0.1", "versionEndIncluding": "1.0.2"})
+    with _with_snapshot(openssl):
+        for version in ("1.0.1u", "1.0.2"):
+            assert "CVE-2099-0002" in _ids(lookup_cves("OpenSSL", version)), version
+        assert "CVE-2099-0002" not in _ids(lookup_cves("OpenSSL", "1.0.2k"))
+
+
+def test_data_written_before_inclusive_bounds_were_kept_matches_each_range_in_its_line():
+    """A snapshot downloaded with v2.0.3 to v2.0.18 keeps lower bounds but reads
+    `<= 9.8` and `< 9.9` alike, so comparing its ranges across lines would report
+    9.8p1. Its ranges stay in their own lines, as they were matched then, until
+    UPDATE NOW replaces it."""
+    import cve_feed
+    from scanner import cve_db
+    matrix = _nvd_snapshot("openssh", "openbsd:openssh", "CVE-2099-6387",
+                           {"versionStartIncluding": "8.6", "versionEndIncluding": "9.8"})
+    for entries in matrix["openssh"].values():
+        for entry in entries:
+            entry.pop("affected_to", None)          # not written then
+    original = cve_feed.load_snapshot
+    try:
+        for snap in ({"schema": 2, "matrix": matrix}, {"matrix": matrix}):
+            cve_feed.load_snapshot = lambda force=False, snap=snap: snap
+            cve_db._ACTIVE_CACHE["snapshot"] = None
+            assert "CVE-2099-6387" in _ids(lookup_cves("OpenSSH", "8.6p1")), "its own line"
+            for version in ("8.9p1", "9.8p1"):
+                assert "CVE-2099-6387" not in _ids(lookup_cves("OpenSSH", version)), (snap.get("schema"), version)
+    finally:
+        cve_feed.load_snapshot = original
+        cve_db._ACTIVE_CACHE["snapshot"] = None
 
 
 def _main():
