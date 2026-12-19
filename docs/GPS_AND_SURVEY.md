@@ -98,17 +98,28 @@ position the engine gave them.
   every 5 seconds after that. It is found by its USB identity (VID/PID and
   serial number) whatever COM number Windows gives it in another USB socket,
   then on the port it was on, and, for a receiver with no serial number, on a
-  newly connected port that sends valid NMEA within 3 seconds. A device that was
-  plugged in before the survey started is never opened by this, and one that
-  sends no NMEA is not taken. The track resumes with no need to restart the
-  survey, the app says which port the receiver is on now, and the jump check
-  starts from the first fix after it. If the port opens and fails again within
-  10 seconds, the engine waits before the next try:
-  2 seconds, then doubling up to 30 seconds.
+  port that sends valid NMEA within 3 seconds: one connected since, as it
+  appears, and each port that was already listed when the receiver was lost,
+  once. Only a port of the same USB model is tried, one that sends no NMEA is
+  not taken, and two that both send NMEA are left alone. A port that was already
+  plugged in is opened with DTR and RTS held low (raising DTR resets many
+  boards, an Arduino among them), and nothing is ever written to any port. The
+  track resumes with no need to restart the survey, the app says which port the
+  receiver is on now, and the jump check starts from the first fix after it. If
+  the port opens and fails again within 10 seconds, the engine waits before the
+  next try: 2 seconds, then doubling up to 30 seconds.
 * **A port that could not be opened at the start is retried the same way.** The
-  survey carries on without positions, says why and that it is waiting, and
-  starts recording positions as soon as the receiver is plugged in. The COM port
-  in Settings is not changed.
+  survey carries on without positions, says why and where it is looking, and
+  starts recording positions as soon as the receiver answers. When the COM port
+  in Settings is not listed at all, the ports that are listed are tried too, each
+  once, the same way: a receiver Windows had moved from COM4 to COM7 before Start
+  was never opened before v2.0.19. When the port is listed but would not open
+  (another program holds it), only that port and ports connected later are
+  tried.
+* **The port the receiver is found on becomes the GPS port in Settings,** so the
+  next survey opens it straight away, and the feed says so. Settings shows a
+  saved port that is not connected as "COM4 — NOT CONNECTED" rather than as
+  the first port listed.
 * **A fix the receiver sent a while ago is not used as where you are now.** The
   serial driver keeps what the receiver sent while nothing was reading it, most
   of all while the laptop slept. Every GGA and RMC sentence carries the UTC time

@@ -1370,6 +1370,32 @@ test('a GPS recovery notice is news, not a lost fix', () => {
   assert.equal(toasts.at(-1).type, 'info');
 });
 
+/*
+  The engine found the receiver on another port (it had moved from COM4 to COM7)
+  and said so, and the UI ignored the port: Settings kept COM4, so the next
+  survey failed on it the same way.
+*/
+test('the port a receiver is found on becomes the GPS port in Settings', () => {
+  const engine = useEngineStore.getState();
+  engine.setConfig({ comPort: 'COM4' });
+  emit('gps_error', { message: 'GPS receiver found on COM7 (it was on COM4); positions start with its first fix.',
+    recovered: true, reconnected: true, port: 'COM7', previous_port: 'COM4' });
+  assert.equal(useEngineStore.getState().config.comPort, 'COM7');
+  assert.equal(toasts.at(-1).type, 'info');
+  assert.match(toasts.at(-1).message, /Settings now uses COM7\.$/);
+
+  // Back on the port Settings already names: nothing to change or to say.
+  emit('gps_error', { message: 'GPS receiver reconnected on COM7.', recovered: true, reconnected: true,
+    port: 'COM7', previous_port: 'COM7' });
+  assert.equal(useEngineStore.getState().config.comPort, 'COM7');
+  assert.doesNotMatch(toasts.at(-1).message, /Settings now uses/);
+
+  // A loss names the port it lost, and a fix coming back names none: neither is a new port.
+  emit('gps_error', { message: 'The GPS receiver on COM7 stopped answering.', waiting: true, port: 'COM9' });
+  emit('gps_error', { message: 'GPS fix recovered.', stale: false, recovered: true });
+  assert.equal(useEngineStore.getState().config.comPort, 'COM7');
+});
+
 test('a stale receiver and a GPS that failed still read as no fix', () => {
   useEngineStore.getState().setGpsLocked(true);
   emit('gps_error', { message: 'No GPS fix for 6.1s', stale: true, fix_age_seconds: 6.1 });

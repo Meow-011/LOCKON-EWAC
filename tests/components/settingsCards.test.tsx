@@ -204,6 +204,51 @@ describe('the adapter selector', () => {
   });
 });
 
+describe('the GPS port selector', () => {
+  const port = (device: string) => ({ device, description: 'USB Serial Port' });
+  const show = (comPort: string, comPorts: { device: string; description: string }[]) => {
+    scriptBaseline();
+    whenInvoke('basemap_status', () => ({ installed: false }));
+    useEngineStore.setState(s => ({ comPorts, config: { ...s.config, comPort } }) as any);
+    render(<SettingsPage />);
+  };
+
+  test('a saved port that is not listed is shown as that, not as the first port listed', async () => {
+    /*
+      The receiver moved from COM4 to COM7. The select showed COM7 as chosen
+      while Start still sent COM4, and with COM7 the only port listed it could
+      not be picked: choosing the option already shown changes nothing.
+    */
+    show('COM4', [port('COM7')]);
+    const select = await screen.findByTestId('com-port-select') as HTMLSelectElement;
+    expect(select.value).toBe('COM4');
+    expect(select.selectedOptions[0].textContent).toBe('COM4 — NOT CONNECTED');
+    expect(screen.getByTestId('com-port-missing').textContent).toMatch(/COM4 is not connected/);
+
+    fireEvent.change(select, { target: { value: 'COM7' } });
+    expect(useEngineStore.getState().config.comPort).toBe('COM7');
+    expect(select.value).toBe('COM7');
+    expect(screen.queryByTestId('com-port-missing')).toBeNull();
+  });
+
+  test('a real COM3 is shown as COM3, not as the placeholder', async () => {
+    // The placeholder's value was "COM3", the default port.
+    show('COM3', [port('COM3'), port('COM5')]);
+    const select = await screen.findByTestId('com-port-select') as HTMLSelectElement;
+    expect(select.value).toBe('COM3');
+    expect(select.selectedOptions[0].textContent).toBe('COM3 - USB Serial Port');
+    expect(screen.queryByTestId('com-port-missing')).toBeNull();
+  });
+
+  test('nothing is called missing before any port is listed', async () => {
+    show('COM4', []);
+    const select = await screen.findByTestId('com-port-select') as HTMLSelectElement;
+    expect(select.value).toBe('COM4');
+    expect(select.selectedOptions[0].textContent).toBe('COM4 (Manual Entry)');
+    expect(screen.queryByTestId('com-port-missing')).toBeNull();
+  });
+});
+
 describe('the hardware test terminal', () => {
   test('incoming lines scroll the terminal, never the page', async () => {
     /*

@@ -150,9 +150,9 @@ class GpsTrackMixin:
             if kind == "lost":
                 self.emit("gps_error", {
                     "message": (
-                        f"The GPS receiver on {port} stopped answering. Looking for it on every "
-                        "port; positions resume as soon as it is back, and access points found "
-                        "until then are recorded with no position."
+                        f"The GPS receiver on {port} stopped answering. Looking for it on {port} "
+                        "and on every other serial port; positions resume as soon as it is back, "
+                        "and access points found until then are recorded with no position."
                     ),
                     "waiting": True,
                     "port": port,

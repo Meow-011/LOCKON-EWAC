@@ -194,6 +194,30 @@ def _is_other_device(identity, info) -> bool:
     return bool(ours and theirs and ours != theirs)
 
 
+def _open_quietly(device, baudrate, timeout):
+    """`device` opened without raising DTR or RTS.
+
+    pyserial raises both lines as it opens a port, and many boards take DTR
+    going up as a reset: an Arduino restarts its sketch. A port that was already
+    plugged in when the survey started belongs to whatever the operator has on
+    it, so when it is opened only to see whether the receiver is there, it is
+    constructed unopened, both lines are set low, and only then is it opened.
+    Nothing is ever written to it.
+    """
+    handle = serial.Serial(baudrate=baudrate, timeout=timeout)   # no port: not opened yet
+    handle.port = device
+    handle.dtr = False
+    handle.rts = False
+    handle.open()
+    return handle
+
+
+def is_missing_port_error(error) -> bool:
+    """True when opening a port failed because Windows does not list it."""
+    lowered = str(error).lower()
+    return "could not be found" in lowered or "filenotfounderror" in lowered or "no such file" in lowered
+
+
 def _is_nmea(line: str) -> bool:
     """A whole NMEA 0183 sentence whose checksum is right."""
     if len(line) < 10 or line[0] != "$" or line[-3] != "*":
@@ -228,10 +252,13 @@ def describe_serial_error(port: str, error: Exception) -> str:
             f"running a hardware test. Otherwise close any GPS or serial terminal application "
             f"(u-center, PuTTY, Arduino IDE) and retry."
         )
-    if "could not be found" in lowered or "filenotfounderror" in lowered or "no such file" in lowered:
+    if is_missing_port_error(error):
+        # What to do about it depends on the caller: a survey looks for the
+        # receiver by itself (`GPSReader.start`), the hardware test says to
+        # scan the ports again.
         return (
             f"{port} does not exist. The receiver may have been unplugged, or Windows may have "
-            f"reassigned it to a different COM number - click SCAN PORTS to re-detect."
+            f"given it a different COM number."
         )
     if "semaphore" in lowered or "timeout" in lowered:
         return f"{port} did not respond in time. Check the cable and that the receiver has power."
@@ -318,11 +345,14 @@ class GPSReader:
         self.configured_port = None
         # Changes the GPS loop announces: the receiver lost, found or back.
         self._notices = []
-        # Names listed when the survey started or the receiver was lost. Only a
-        # port that appears after that is ever probed for NMEA, so a serial
-        # device that was already plugged in is never opened by the search.
+        # Names listed when the survey started or the receiver was lost. A port
+        # that appears after that is probed for NMEA as it appears. One that was
+        # already listed is probed only when the configured port was not listed
+        # at Start, or the receiver was lost (`_look_at_listed`): once each,
+        # quietly (`_open_quietly`). Ports probed and not taken are in `_probed`.
         self._known_ports = None
         self._probed = set()
+        self._look_at_listed = False
 
     @staticmethod
     def get_available_ports() -> list[dict]:
@@ -356,6 +386,7 @@ class GPSReader:
         self._read_since_open = False
         self._notices = []
         self._probed = set()
+        self._look_at_listed = False
         self._retry_wait = 0.0
         self._known_ports = {p.device.upper() for p in _list_ports()}
         self._read_failures = 0
@@ -386,9 +417,24 @@ class GPSReader:
             # Not given up on: `reconnect()` goes on looking for the receiver,
             # by its identity if a survey in this process has opened it before,
             # under this name, and on any port that appears and talks NMEA.
+            # When this name is not listed at all, the receiver may already be
+            # plugged in under another one (Windows numbers a USB receiver by
+            # socket), so the ports listed now are looked at too, once each.
+            # The setting used to be retried alone, and a receiver moved from
+            # COM4 to COM7 gave a whole survey no positions.
             self.serial = None
+            self._look_at_listed = str(port).upper() not in self._known_ports
             self.last_error = describe_serial_error(port, e)
-            return False, self.last_error
+            return False, f"{self.last_error} {self._search_sentence()}"
+
+    def _search_sentence(self) -> str:
+        """What the search does next, for the message that the port did not open."""
+        if getattr(self, "_look_at_listed", False):
+            where = "on every serial port"
+        else:
+            where = f"on {self.port} and on any port connected from now on"
+        return (f"Looking for the receiver {where}: positions start as soon as it answers, "
+                "and the port it answers on becomes the GPS port in Settings.")
 
     def _remember(self, device):
         """Take the identity of the receiver just opened on `device`."""
@@ -470,8 +516,12 @@ class GPSReader:
         self.serial = None
         self._lost = True
         # What is plugged in as the receiver goes: a port that appears after
-        # this is a candidate for it, one listed now is not.
+        # this is a candidate for it, and so, once, is one listed now. A
+        # receiver pulled out and pushed into the next socket can be listed
+        # under its new name before its old port has failed three reads, and
+        # was then never opened.
         self._known_ports = {p.device.upper() for p in _list_ports()}
+        self._look_at_listed = True
 
     def reconnect(self) -> bool:
         """Find the receiver again while the survey runs and it is not open.
@@ -488,7 +538,10 @@ class GPSReader:
              opened): a port that appeared since the survey started or the
              receiver was lost, of the same VID/PID if that is known, that
              sends checksummed NMEA within NMEA_PROBE_SECONDS -- and only if
-             exactly one does.
+             exactly one does. When the configured port was not listed at
+             Start, or the receiver was lost, the ports listed then are
+             candidates too, each probed once, quietly (`_open_quietly`): DTR
+             and RTS low, read and never written.
 
         Nothing is tried before the wait has run out: after a port that failed
         again straight after opening (`_read_failed`), or after a search that
@@ -554,14 +607,16 @@ class GPSReader:
             logger.info("GPS receiver found on %s (was %s, matched by %s)", device, previous, how)
         return True
 
-    def _open(self, device, timeout=1, probing=False):
+    def _open(self, device, timeout=1, probing=False, quietly=False):
         """A handle on `device`, or None when it will not open.
 
         A port opened only to see whether it is the receiver does not set
         `last_error`: why some other device would not open is not why the GPS
-        is missing.
+        is missing. `quietly` opens it with DTR and RTS low (`_open_quietly`).
         """
         try:
+            if quietly:
+                return _open_quietly(device, self.baudrate, timeout)
             return serial.Serial(device, self.baudrate, timeout=timeout)
         except Exception as e:
             if not probing:
@@ -591,7 +646,7 @@ class GPSReader:
             if handle is not None:
                 return handle, name, "same_port"
 
-        # 3. A new port that talks NMEA -- never when a serial number names the
+        # 3. A port that talks NMEA -- never when a serial number names the
         # receiver, which step 1 would have found.
         if identity and identity.get("serial_number"):
             return None
@@ -603,13 +658,21 @@ class GPSReader:
         # before, which may be a different device now.
         self._known_ports = known & current
         self._probed = getattr(self, "_probed", set()) & current
-        fresh = sorted(current - self._known_ports - self._probed - tried)
+        fresh = current - self._known_ports - self._probed - tried
+        # Listed already when the survey started without its port, or when the
+        # receiver was lost: looked at once each, since `_probed` keeps them.
+        listed = (self._known_ports - self._probed - tried
+                  if getattr(self, "_look_at_listed", False) else set())
+        candidates = sorted(fresh | listed)
         if identity and identity.get("vid") is not None:
-            fresh = [n for n in fresh
-                     if (by_name[n].vid, by_name[n].pid) == (identity["vid"], identity["pid"])]
+            candidates = [n for n in candidates
+                          if (by_name[n].vid, by_name[n].pid) == (identity["vid"], identity["pid"])]
+        if any(n in listed for n in candidates):
+            logger.info("Looking for the GPS receiver on %s, already listed: NMEA read, nothing written",
+                        ", ".join(n for n in candidates if n in listed))
         hits = []
-        for n in fresh:
-            handle = self._probe(by_name[n].device)
+        for n in candidates:
+            handle = self._probe(by_name[n].device, quietly=n in listed)
             if handle is None:
                 self._probed.add(n)
             else:
@@ -628,9 +691,13 @@ class GPSReader:
                     pass
         return None
 
-    def _probe(self, device):
-        """An open handle on `device` if it sends NMEA, else None (and closed)."""
-        handle = self._open(device, timeout=0.5, probing=True)
+    def _probe(self, device, quietly=False):
+        """An open handle on `device` if it sends NMEA, else None (and closed).
+
+        Only ever read. `quietly` is for a port that was already plugged in:
+        opened with DTR and RTS low (`_open_quietly`).
+        """
+        handle = self._open(device, timeout=0.5, probing=True, quietly=quietly)
         if handle is None:
             return None
         deadline = _now() + NMEA_PROBE_SECONDS

@@ -336,13 +336,25 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     a warning about the positions, not a lost receiver, and leaves it alone too.
     A stale receiver and every plain error -- a port that would not open, a
     loop that died -- are a lost fix.
+
+    A receiver found or reconnected (`reconnected`) names the port it answered
+    on, and that port becomes the one in Settings, so the next survey opens it
+    straight away. It was ignored: Settings kept the COM number the receiver
+    had left, and every later Start failed on it the same way.
   */
   const unsubGpsError = engineIPC.on('gps_error', (msg: EngineMessage) => {
     const data = (msg.data ?? {}) as {
       message?: string; stale?: boolean; recovered?: boolean; rebaselined?: boolean; implied_speed_kmh?: number;
+      reconnected?: boolean; port?: unknown;
     };
-    const text = `GPS: ${data.message ?? 'receiver error'}`;
+    let text = `GPS: ${data.message ?? 'receiver error'}`;
     if (data.recovered === true || data.rebaselined === true) {
+      const port = typeof data.port === 'string' ? data.port.trim() : '';
+      const engine = useEngineStore.getState();
+      if (data.reconnected === true && port && engine.config.comPort !== port) {
+        engine.setConfig({ comPort: port });
+        text += ` Settings now uses ${port}.`;
+      }
       showEngineToast(text, 'info');
       return;
     }
