@@ -1,8 +1,11 @@
 """LOCKON EWAC — SSL/TLS Certificate Analyzer
 Inspects certificates on HTTPS services to detect security misconfigurations.
 """
+import os
 import ssl
 import socket
+import struct
+import time
 import logging
 import urllib.request
 import urllib.error
@@ -342,8 +345,12 @@ def check_weak_ciphers(ip, port=443, timeout=3):
     1.2 (OpenSSL always offers its TLS 1.3 suites, which `set_ciphers` does not
     touch): a server that completes that handshake accepts the family. A family
     this OpenSSL build cannot offer at all -- RC4, single DES, 3DES and EXPORT on a
-    current OpenSSL 3 -- is listed in `families_not_tested` rather than implied
-    absent, because a client that cannot ask cannot hear a refusal.
+    current OpenSSL 3 -- is offered instead in a ClientHello built here
+    (`_offer_hello`), and the suite the server's ServerHello chooses, or its
+    refusal, is the answer. A family no offer could settle (the host was not
+    reached, the answer could not be read) is listed in `families_not_tested`
+    rather than implied absent, because a client that cannot ask cannot hear a
+    refusal.
     """
     weak = []
     strong = []
@@ -370,13 +377,20 @@ def check_weak_ciphers(ip, port=443, timeout=3):
         error = f"{type(e).__name__}: {str(e)[:120]}"
         logger.debug("Cipher scan failed for %s:%d: %s", ip, port, e)
 
-    accepted, refused, not_tested = [], [], []
+    accepted, refused, not_tested, by_hello = [], [], [], []
     for family, spec in WEAK_CIPHER_FAMILIES:
         if not connected:
             # The host was not reached; six more timeouts would say nothing new.
             not_tested.append({"family": family, "reason": f"the host was not reached ({error})"})
             continue
-        outcome = _offer_only(ip, port, timeout, spec)
+        if family in HELLO_FAMILIES and not _openssl_can_offer(spec):
+            # Also when the negotiated-suite handshake above failed: a device
+            # that speaks only RC4 or 3DES fails that one, and it is the device
+            # this offer exists to find.
+            by_hello.append(family)
+            outcome = _offer_hello(ip, port, timeout, family)
+        else:
+            outcome = _offer_only(ip, port, timeout, spec)
         if outcome[0] == "accepted":
             accepted.append(family)
             name, bits = outcome[1]
@@ -390,10 +404,15 @@ def check_weak_ciphers(ip, port=443, timeout=3):
     unoffered = [n["family"] for n in not_tested]
     caveat = ("Weak suite families were offered one at a time: "
               + ", ".join(f for f, _ in WEAK_CIPHER_FAMILIES) + ". ")
+    if by_hello:
+        caveat += (", ".join(by_hello) + " were offered in a ClientHello built by this tool, "
+                   "since this client's OpenSSL cannot offer them: the suite the server chose "
+                   "in its ServerHello, or its refusal, is the answer, and no key exchange "
+                   "was made. ")
     if unoffered:
-        caveat += ("Not tested: " + ", ".join(unoffered) + " -- this client could not offer "
-                   "them or the host was not reached, so their absence here is not evidence "
-                   "that the server refuses them. ")
+        caveat += ("Not tested: " + ", ".join(unoffered) + " -- the offer could not be made "
+                   "or its answer could not be read (the reason is given for each), so their "
+                   "absence here is not evidence that the server refuses them. ")
     caveat += ("Other suites the server accepts were not enumerated; only the one it "
                "negotiated was observed.")
     return {
@@ -420,18 +439,37 @@ WEAK_CIPHER_FAMILIES = (
 )
 
 
+def _only_context(spec):
+    """
+    A client context offering only the suites `spec` names, at TLS 1.2 or below.
+
+    Raises ValueError or ssl.SSLError when this OpenSSL build has none of them.
+    """
+    ctx = lan_http.audit_tls_context()
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+    ctx.set_ciphers(spec + ":@SECLEVEL=0")
+    if not [c for c in ctx.get_ciphers() if c.get("protocol") != "TLSv1.3"]:
+        raise ssl.SSLError("No cipher can be selected.")
+    return ctx
+
+
+def _openssl_can_offer(spec):
+    """Whether this OpenSSL build can offer any suite `spec` names, at TLS 1.2 or below."""
+    try:
+        _only_context(spec)
+        return True
+    except (ValueError, ssl.SSLError):
+        return False
+
+
 def _offer_only(ip, port, timeout, spec):
     """
     Offer only the suites `spec` names, at TLS 1.2 or below.
 
     `("accepted", (name, bits))`, `("refused", detail)`, or `("not_tested", reason)`.
     """
-    ctx = lan_http.audit_tls_context()
     try:
-        ctx.maximum_version = ssl.TLSVersion.TLSv1_2
-        ctx.set_ciphers(spec + ":@SECLEVEL=0")
-        if not [c for c in ctx.get_ciphers() if c.get("protocol") != "TLSv1.3"]:
-            raise ssl.SSLError("No cipher can be selected.")
+        ctx = _only_context(spec)
     except (ValueError, ssl.SSLError) as e:
         return "not_tested", f"this client's OpenSSL build cannot offer them ({str(e)[:60]})"
     try:
@@ -455,6 +493,272 @@ def _offer_only(ip, port, timeout, spec):
                 sock.close()
             except Exception:
                 pass
+
+
+# ── Weak families OpenSSL cannot offer: a ClientHello built here ─────────────
+#
+# The OpenSSL 3 the engine runs on has no RC4, single DES, 3DES or EXPORT suite
+# to offer, even at security level 0, so `_offer_only` could only call those four
+# families "not tested", on every host -- and the DEEP sweep's card graded A+
+# beside a printer that still accepts 3DES. A server's answer does not need a
+# client that can finish the handshake: its ServerHello names the one suite it
+# chose from those offered, or it refuses with an alert. So for those families
+# the ClientHello is built here, byte by byte, the way `smb_enum` builds its
+# negotiate requests, and only the server's first answer is read.
+#
+# What is sent, on one connection per family:
+#
+#   - one TLS record (type 22, record version TLS 1.0) holding one ClientHello;
+#   - client_version TLS 1.2 for RC4 and 3DES, TLS 1.1 for single DES (TLS 1.2
+#     dropped it) and TLS 1.0 for EXPORT (TLS 1.1 forbade it), so a server that
+#     follows the RFCs can still pick the family at the highest version that
+#     allows it;
+#   - 32 random bytes and an empty session id;
+#   - only that family's suites (`HELLO_FAMILIES`), plus the renegotiation SCSV
+#     (0x00FF);
+#   - one compression method, null;
+#   - on the TLS 1.2 hellos only, three extensions: supported_groups (x25519,
+#     P-256, P-384, P-521) and ec_point_formats (uncompressed), since those
+#     hellos offer ECDHE and ECDH suites, and signature_algorithms. No server
+#     name: the target is an address.
+#
+# What is read is the server's answer to the hello, at most four records (a
+# ServerHello can be split across records, and a warning alert can come first),
+# within the scan's timeout, and the connection is then closed: nothing else is
+# sent, so there is no key exchange, no Finished and nothing encrypted.
+#
+#   - A ServerHello naming one of the offered suites: the family is accepted.
+#   - A handshake_failure, insufficient_security or protocol_version alert, or
+#     the connection closed with no answer: refused. A server that refuses the
+#     protocol version refuses the family with it. (`_offer_only` reads a close
+#     the same way.)
+#   - Anything else -- another alert, a suite that was not offered, a reset, no
+#     answer in time, bytes that are not TLS: not tested, with the reason.
+
+_TLS10, _TLS11, _TLS12 = 0x0301, 0x0302, 0x0303
+
+#: Signals secure renegotiation support, as clients without the extension do.
+#: Not a suite a server can choose.
+_RENEGOTIATION_SCSV = 0x00FF
+
+#: Offered on the TLS 1.2 hellos: x25519, secp256r1, secp384r1, secp521r1.
+_HELLO_GROUPS = (0x001D, 0x0017, 0x0018, 0x0019)
+
+#: Offered on the TLS 1.2 hellos: RSA PKCS#1 and ECDSA with SHA-256/384/512, RSA-PSS
+#: with SHA-256, and the SHA-1 forms an old server may need.
+_HELLO_SIGNATURE_ALGORITHMS = (0x0401, 0x0501, 0x0601, 0x0403, 0x0503, 0x0603,
+                               0x0804, 0x0201, 0x0203, 0x0202)
+
+#: family -> (client_version, ((suite, IANA name, secret bits), ...)). Every
+#: key exchange the registry has for the family, except PSK, SRP and Kerberos,
+#: which need a credential the server would ask for. 0x0060-0x0065 are the
+#: 56-bit export suites of an expired draft that old OpenSSL builds served; the
+#: same draft's 0x0066 is a 128-bit RC4 suite, offered with RC4.
+HELLO_FAMILIES = {
+    "RC4": (_TLS12, (
+        (0x0004, "TLS_RSA_WITH_RC4_128_MD5", 128),
+        (0x0005, "TLS_RSA_WITH_RC4_128_SHA", 128),
+        (0x0018, "TLS_DH_anon_WITH_RC4_128_MD5", 128),
+        (0x0066, "TLS_DHE_DSS_WITH_RC4_128_SHA", 128),
+        (0xC002, "TLS_ECDH_ECDSA_WITH_RC4_128_SHA", 128),
+        (0xC007, "TLS_ECDHE_ECDSA_WITH_RC4_128_SHA", 128),
+        (0xC00C, "TLS_ECDH_RSA_WITH_RC4_128_SHA", 128),
+        (0xC011, "TLS_ECDHE_RSA_WITH_RC4_128_SHA", 128),
+        (0xC016, "TLS_ECDH_anon_WITH_RC4_128_SHA", 128),
+    )),
+    "3DES": (_TLS12, (
+        (0x000A, "TLS_RSA_WITH_3DES_EDE_CBC_SHA", 112),
+        (0x000D, "TLS_DH_DSS_WITH_3DES_EDE_CBC_SHA", 112),
+        (0x0010, "TLS_DH_RSA_WITH_3DES_EDE_CBC_SHA", 112),
+        (0x0013, "TLS_DHE_DSS_WITH_3DES_EDE_CBC_SHA", 112),
+        (0x0016, "TLS_DHE_RSA_WITH_3DES_EDE_CBC_SHA", 112),
+        (0x001B, "TLS_DH_anon_WITH_3DES_EDE_CBC_SHA", 112),
+        (0xC003, "TLS_ECDH_ECDSA_WITH_3DES_EDE_CBC_SHA", 112),
+        (0xC008, "TLS_ECDHE_ECDSA_WITH_3DES_EDE_CBC_SHA", 112),
+        (0xC00D, "TLS_ECDH_RSA_WITH_3DES_EDE_CBC_SHA", 112),
+        (0xC012, "TLS_ECDHE_RSA_WITH_3DES_EDE_CBC_SHA", 112),
+        (0xC017, "TLS_ECDH_anon_WITH_3DES_EDE_CBC_SHA", 112),
+    )),
+    "DES": (_TLS11, (
+        (0x0009, "TLS_RSA_WITH_DES_CBC_SHA", 56),
+        (0x000C, "TLS_DH_DSS_WITH_DES_CBC_SHA", 56),
+        (0x000F, "TLS_DH_RSA_WITH_DES_CBC_SHA", 56),
+        (0x0012, "TLS_DHE_DSS_WITH_DES_CBC_SHA", 56),
+        (0x0015, "TLS_DHE_RSA_WITH_DES_CBC_SHA", 56),
+        (0x001A, "TLS_DH_anon_WITH_DES_CBC_SHA", 56),
+    )),
+    "EXPORT": (_TLS10, (
+        (0x0003, "TLS_RSA_EXPORT_WITH_RC4_40_MD5", 40),
+        (0x0006, "TLS_RSA_EXPORT_WITH_RC2_CBC_40_MD5", 40),
+        (0x0008, "TLS_RSA_EXPORT_WITH_DES40_CBC_SHA", 40),
+        (0x000B, "TLS_DH_DSS_EXPORT_WITH_DES40_CBC_SHA", 40),
+        (0x000E, "TLS_DH_RSA_EXPORT_WITH_DES40_CBC_SHA", 40),
+        (0x0011, "TLS_DHE_DSS_EXPORT_WITH_DES40_CBC_SHA", 40),
+        (0x0014, "TLS_DHE_RSA_EXPORT_WITH_DES40_CBC_SHA", 40),
+        (0x0017, "TLS_DH_anon_EXPORT_WITH_RC4_40_MD5", 40),
+        (0x0019, "TLS_DH_anon_EXPORT_WITH_DES40_CBC_SHA", 40),
+        (0x0060, "TLS_RSA_EXPORT1024_WITH_RC4_56_MD5", 56),
+        (0x0061, "TLS_RSA_EXPORT1024_WITH_RC2_CBC_56_MD5", 56),
+        (0x0062, "TLS_RSA_EXPORT1024_WITH_DES_CBC_SHA", 56),
+        (0x0063, "TLS_DHE_DSS_EXPORT1024_WITH_DES_CBC_SHA", 56),
+        (0x0064, "TLS_RSA_EXPORT1024_WITH_RC4_56_SHA", 56),
+        (0x0065, "TLS_DHE_DSS_EXPORT1024_WITH_RC4_56_SHA", 56),
+    )),
+}
+
+#: The alerts that refuse what was offered: no suite in common, or not this version.
+_REFUSING_ALERTS = {40: "handshake_failure", 70: "protocol_version", 71: "insufficient_security"}
+
+#: Names for the alerts a ClientHello can draw, for the reason a family is not tested.
+_ALERT_NAMES = {0: "close_notify", 10: "unexpected_message", 20: "bad_record_mac",
+                22: "record_overflow", 47: "illegal_parameter", 50: "decode_error",
+                80: "internal_error", 86: "inappropriate_fallback", 90: "user_canceled",
+                109: "missing_extension", 110: "unsupported_extension", **_REFUSING_ALERTS}
+
+#: Records read while looking for the ServerHello, and the largest accepted: a
+#: TLS record is at most 2^14 bytes, plus 2,048 of expansion.
+_HELLO_RECORDS_READ = 4
+_MAX_RECORD = 2 ** 14 + 2048
+
+
+def _u16s(values):
+    return b"".join(struct.pack(">H", v) for v in values)
+
+
+def _extension(kind, data):
+    return struct.pack(">HH", kind, len(data)) + data
+
+
+def _client_hello(version, suites):
+    """One TLS record holding a ClientHello that offers `suites` at `version`."""
+    offered = list(suites) + [_RENEGOTIATION_SCSV]
+    body = struct.pack(">H", version) + os.urandom(32) + b"\x00"   # version, random, no session id
+    body += struct.pack(">H", 2 * len(offered)) + _u16s(offered)
+    body += b"\x01\x00"                                             # one compression method: null
+    if version >= _TLS12:
+        extensions = (
+            _extension(0x000A, struct.pack(">H", 2 * len(_HELLO_GROUPS)) + _u16s(_HELLO_GROUPS))
+            + _extension(0x000B, b"\x01\x00")
+            + _extension(0x000D, struct.pack(">H", 2 * len(_HELLO_SIGNATURE_ALGORITHMS))
+                         + _u16s(_HELLO_SIGNATURE_ALGORITHMS)))
+        body += struct.pack(">H", len(extensions)) + extensions
+    handshake = b"\x01" + len(body).to_bytes(3, "big") + body       # client_hello
+    return struct.pack(">BHH", 22, _TLS10, len(handshake)) + handshake
+
+
+def _recv_exactly(sock, n, deadline):
+    """`n` bytes, or fewer if the peer closed first. socket.timeout once `deadline` passes."""
+    data = b""
+    while len(data) < n:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise socket.timeout("no answer in time")
+        sock.settimeout(remaining)
+        chunk = sock.recv(n - len(data))
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def _server_hello_choice(handshake):
+    """
+    `("chose", suite, version)` from the start of the server's handshake bytes,
+    `("unreadable", reason)`, or None while more bytes are needed.
+    """
+    if len(handshake) < 4:
+        return None
+    if handshake[0] != 2:
+        return "unreadable", f"handshake message type {handshake[0]} came first, not a ServerHello"
+    length = int.from_bytes(handshake[1:4], "big")
+    body = handshake[4:4 + length]
+    complete = len(handshake) >= 4 + length
+    # server_version (2), random (32), session id (1 + n), cipher_suite (2)
+    if len(body) < 35:
+        return ("unreadable", "the ServerHello is too short") if complete else None
+    sid = body[34]
+    if sid > 32:
+        return "unreadable", "the ServerHello's session id is longer than 32 bytes"
+    if len(body) < 37 + sid:
+        return ("unreadable", "the ServerHello is too short") if complete else None
+    version = struct.unpack(">H", body[0:2])[0]
+    suite = struct.unpack(">H", body[35 + sid:37 + sid])[0]
+    return "chose", suite, version
+
+
+def _read_hello_answer(sock, deadline):
+    """
+    The server's answer to a ClientHello: `("chose", suite, version)`,
+    `("alert", description)`, `("closed",)` when it closed before answering, or
+    `("unreadable", reason)`. Raises socket.timeout or OSError.
+    """
+    handshake = b""
+    for _ in range(_HELLO_RECORDS_READ):
+        header = _recv_exactly(sock, 5, deadline)
+        if not header and not handshake:
+            return ("closed",)
+        if len(header) < 5:
+            return "unreadable", "the connection closed inside a record"
+        kind, _, length = struct.unpack(">BHH", header)
+        if kind not in (21, 22):
+            return "unreadable", "the answer is not a TLS handshake or alert"
+        if length == 0 or length > _MAX_RECORD:
+            return "unreadable", f"a TLS record of {length} bytes"
+        payload = _recv_exactly(sock, length, deadline)
+        if len(payload) < length:
+            return "unreadable", "the connection closed inside a record"
+        if kind == 21:
+            if length < 2:
+                return "unreadable", "an alert shorter than two bytes"
+            level, description = payload[0], payload[1]
+            if level == 1 and description != 0:
+                continue        # a warning, not an answer: read on
+            return ("closed",) if description == 0 else ("alert", description)
+        handshake += payload
+        choice = _server_hello_choice(handshake)
+        if choice is not None:
+            return choice
+    return "unreadable", f"no ServerHello in the first {_HELLO_RECORDS_READ} records"
+
+
+def _offer_hello(ip, port, timeout, family):
+    """
+    Offer only `family`'s suites in a ClientHello built here (`HELLO_FAMILIES`),
+    and read the server's answer. Nothing past it is sent.
+
+    `("accepted", (name, bits))`, `("refused", detail)`, or `("not_tested", reason)`.
+    """
+    version, suites = HELLO_FAMILIES[family]
+    named = {code: (name, bits) for code, name, bits in suites}
+    try:
+        sock = socket.create_connection((ip, port), timeout=timeout)
+    except OSError as e:
+        return "not_tested", f"could not connect ({type(e).__name__}: {str(e)[:60]})"
+    try:
+        sock.sendall(_client_hello(version, list(named)))
+        answer = _read_hello_answer(sock, time.monotonic() + timeout)
+    except socket.timeout:
+        return "not_tested", f"no answer to the ClientHello within {timeout} s"
+    except OSError as e:
+        return "not_tested", f"connection dropped during handshake ({type(e).__name__})"
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+    if answer[0] == "chose":
+        suite = answer[1]
+        if suite in named:
+            return "accepted", named[suite]
+        return "not_tested", f"the server chose suite 0x{suite:04X}, which was not offered"
+    if answer[0] == "alert":
+        name = _ALERT_NAMES.get(answer[1], f"alert {answer[1]}")
+        if answer[1] in _REFUSING_ALERTS:
+            return "refused", f"{name} alert"
+        return "not_tested", f"the server answered with a {name} alert"
+    if answer[0] == "closed":
+        return "refused", "the server closed the connection without choosing a suite"
+    return "not_tested", answer[1]
 
 
 # ── Phase 7: Deprecated TLS Version Probing ──
