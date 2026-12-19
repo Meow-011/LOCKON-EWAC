@@ -12,7 +12,7 @@ import time
 
 import power
 from scanner import evil_twin
-from scanner.adapter_cal import CALIBRATION_WAIT_S
+from scanner.adapter_cal import CALIBRATION_WAIT_S, MIN_PAIRS
 from scanner.scan_health import CycleOutcome, ScanHealth, describe_scan_error
 
 logger = logging.getLogger('ewac.ipc')
@@ -637,7 +637,7 @@ class SurveyMixin:
                 # Once per band per run: the run's calibrator remembers what
                 # was said, so a replug does not say it again.
                 for band in calibrator.newly_uncalibrated():
-                    self._say_uncalibrated(name, reference, band)
+                    self._say_uncalibrated(name, reference, band, calibrator.pairs(band))
                 self._run_wait(stop, max(0.0, interval - (time.monotonic() - asked_at)))
         except Exception:
             logger.exception("Survey: scanning with %s stopped", name)
@@ -649,20 +649,34 @@ class SurveyMixin:
                 except Exception:
                     logger.debug("scan notifier did not close", exc_info=True)
 
-    def _say_uncalibrated(self, name, reference, band):
-        """Once per band per run: the second adapter's readings there join on its own scale.
+    def _say_uncalibrated(self, name, reference, band, pairs):
+        """Once per band per run: the second adapter's readings there joined
+        short of a full calibration, on `pairs` samples (none: on its own scale).
 
         The calibrator recorded it and nothing read it, so readings that could
-        be several dB off the first adapter's went into the survey unsaid.
+        be several dB off the first adapter's went into the survey unsaid. And
+        with a few samples it said the adapters had heard nothing in common,
+        which is not what a few means.
         """
         band_name = {"2.4G": "2.4 GHz", "5G": "5 GHz", "6G": "6 GHz"}.get(band, band)
-        logger.warning("Survey: %s on %s published uncalibrated: no readings paired with %s "
-                       "within %.0f s", name, band, reference, CALIBRATION_WAIT_S)
+        if pairs:
+            logger.warning("Survey: %s on %s published on %d paired reading(s) with %s, fewer than "
+                           "%d within %.0f s", name, band, pairs, reference, MIN_PAIRS, CALIBRATION_WAIT_S)
+            those = "that one" if pairs == 1 else f"those {pairs}"
+            message = (f"{name} and {reference} have heard the same {band_name} networks at the same "
+                       f"moments only {pairs} {'time' if pairs == 1 else 'times'}, so {name}'s "
+                       f"{band_name} readings join the survey adjusted to {reference}'s signal scale "
+                       f"by an estimate from {those}, refined as more come in. Positions worked out "
+                       "from them may be less accurate meanwhile.")
+        else:
+            logger.warning("Survey: %s on %s published uncalibrated: no readings paired with %s "
+                           "within %.0f s", name, band, reference, CALIBRATION_WAIT_S)
+            message = (f"{name} and {reference} have not heard the same {band_name} networks at the "
+                       f"same moments, so {name}'s {band_name} readings join the survey on its own "
+                       "signal scale until they do. Positions worked out from them may be less accurate.")
         self.emit("extra_adapter", {
             "name": name, "state": "uncalibrated", "band": band, "reference": reference,
-            "message": (f"{name} and {reference} have not heard the same {band_name} networks at the "
-                        f"same moments, so {name}'s {band_name} readings join the survey on its own "
-                        "signal scale. Positions worked out from them may be less accurate."),
+            "pairs": pairs, "message": message,
         })
 
     def _handle_set_scan_interval(self, data):
