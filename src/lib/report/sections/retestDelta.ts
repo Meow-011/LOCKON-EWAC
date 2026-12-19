@@ -64,12 +64,18 @@ export function renderRetestDelta(
           );
           reY += 4;
 
+          /*
+            NOT CHECKED IN THE BASELINE is counted beside NEWLY FOUND rather
+            than in it: a finding on a port the baseline's sweep never probed
+            was counted as new, though nobody had looked there then.
+          */
           autoTable(doc, {
             startY: reY,
-            head: [['NO LONGER SEEN', 'STILL OPEN', 'NEWLY FOUND', 'NOT RE-CHECKED']],
+            head: [['NO LONGER SEEN', 'STILL OPEN', 'NEWLY FOUND', 'NOT RE-CHECKED', 'NOT CHECKED IN THE BASELINE']],
             body: [[
               String(retest.no_longer_seen.length), String(retest.still_open.length),
               String(retest.newly_found.length), String(retest.not_rechecked.length),
+              String(retest.not_checked_then.length),
             ]],
             theme: 'grid',
             margin: TABLE_MARGIN,
@@ -81,7 +87,7 @@ export function renderRetestDelta(
               if (data.column.index === 0 && n > 0) data.cell.styles.textColor = [13, 148, 136];
               if (data.column.index === 1 && n > 0) data.cell.styles.textColor = [217, 119, 6];
               if (data.column.index === 2 && n > 0) data.cell.styles.textColor = [220, 38, 38];
-              if (data.column.index === 3 && n > 0) data.cell.styles.textColor = [110, 110, 110];
+              if (data.column.index >= 3 && n > 0) data.cell.styles.textColor = [110, 110, 110];
             }
           });
           reY = (doc as any).lastAutoTable.finalY + 8;
@@ -141,14 +147,21 @@ export function renderRetestDelta(
           reY = deltaGroup(reY, 'STILL OPEN SINCE THE BASELINE', retest.still_open, [217, 119, 6],
             'Nothing recorded at the baseline was observed again.');
           reY = deltaGroup(reY, 'NEWLY FOUND SINCE THE BASELINE', retest.newly_found, [37, 99, 235],
-            'Nothing was observed that the baseline did not already hold.');
+            retest.not_checked_then.length > 0
+              ? 'Nothing was observed that the baseline did not already hold, apart from what its sweep did not look for (below).'
+              : 'Nothing was observed that the baseline did not already hold.');
+          // Next to NEWLY FOUND, because it is the rest of what the baseline does not hold.
+          reY = deltaGroup(reY, 'NOT CHECKED IN THE BASELINE', retest.not_checked_then, [100, 116, 139],
+            retest.baseline_sweep_mode !== null
+              ? 'Nothing was observed on a port the baseline\'s sweep is not known to have probed.'
+              : 'The baseline does not name a LAN sweep this computer holds a record of, so what it probed cannot be told: every finding it does not hold is under NEWLY FOUND.');
           reY = deltaGroup(reY, 'NO LONGER SEEN', retest.no_longer_seen, [13, 148, 136],
             'No baseline finding was absent from a subject that was re-checked.');
           reY = deltaGroup(reY, 'NOT RE-CHECKED', retest.not_rechecked, [100, 116, 139],
             'Every baseline finding was either observed again or re-checked.');
 
           paragraph(
-            'NO LONGER SEEN means the subject was surveyed again by a check that would have raised the issue, and it was not observed: encryption and rogue access point scoring on an access point; on a host, an exposed service or service CVE only where the retest sweep probes that port (QUICK and STEALTH probe nine TCP ports; only DEEP probes the database, remote-access and UDP services and reads the Windows version the OS-inferred advisories rest on). That is evidence of remediation, not a record of it: confirm before closing. NOT RE-CHECKED means nothing in this document looked again -- the subject was not surveyed, the finding came from a check that does not reach every subject and did not reach this one again (WPS, read only where a scan returned the beacon elements of the access point; an inspection or the default-login test, run only on request), or the retest sweep did not probe that port or its mode is not recorded. Neither group is called fixed, because an access point that was switched off or out of range would otherwise look remediated.',
+            'NO LONGER SEEN means the subject was surveyed again by a check that would have raised the issue, and it was not observed: encryption and rogue access point scoring on an access point; on a host, an exposed service or service CVE only where a retest sweep is known to have probed that port: the ports its sweep record lists, or for a sweep recorded before sweeps listed them, what every version probes in its mode (QUICK and STEALTH probe nine TCP ports; only DEEP probes the database, remote-access and UDP services and reads the Windows version the OS-inferred advisories rest on). That is evidence of remediation, not a record of it: confirm before closing. NOT RE-CHECKED means nothing in this document looked again -- the subject was not surveyed, the finding came from a check that does not reach every subject and did not reach this one again (WPS, read only where a scan returned the beacon elements of the access point; an inspection or the default-login test, run only on request), or no retest sweep is known to have probed that port. Neither group is called fixed, because an access point that was switched off or out of range would otherwise look remediated. NOT CHECKED IN THE BASELINE lists what this document found that the baseline lacks on a port the baseline\'s sweep is not known to have probed, or an OS-inferred advisory where that sweep was not DEEP: it is listed apart from NEWLY FOUND because nobody looked for it then, so it may have been there all along.',
             fit(reY, 12), { size: 8, color: [110, 110, 110] }
           );
         }

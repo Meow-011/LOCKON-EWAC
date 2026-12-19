@@ -522,7 +522,8 @@ export function sweepScopesOf(report: IntelReport): any[] {
  * Read from the per-subnet scopes the engine reported, since that is the only
  * place an archive records it. One sweep has one mode, so anything other than
  * exactly one recorded value -- none (an older archive, a single-host export)
- * or several -- is treated as unknown, which a retest reads as "not re-checked".
+ * or several -- is treated as unknown, which a retest reads as "not re-checked"
+ * unless the sweep's own row on this computer says what it probed.
  */
 export function sweepModeOf(report: IntelReport): string | null {
   if (report.type !== 'INTRUSION') return null;
@@ -564,6 +565,16 @@ export function sessionIdOf(report: IntelReport): string | null {
   const raw = report.rawData ?? {};
   const candidate = raw.sessionId ?? raw.session_id ?? null;
   return typeof candidate === 'string' && candidate.trim() ? candidate : null;
+}
+
+/**
+ * The sweep session id to look up in this computer's database: `sessionIdOf`,
+ * except for an imported archive, which gets null, for the reason
+ * `localMissionIdOf` gives. Its id names a sweep on the computer that recorded
+ * it, and looked up here it finds nothing, or another sweep that shares the id.
+ */
+export function localSessionIdOf(report: IntelReport): string | null {
+  return report.origin === 'IMPORTED' ? null : sessionIdOf(report);
 }
 
 /**
