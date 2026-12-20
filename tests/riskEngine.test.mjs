@@ -636,6 +636,21 @@ test('a port matching many CVEs is one finding at the worst one, naming them all
   assert.match(f.rationale, /Banner: "Apache\/2\.4\.29"/, 'the evidence a reader can check');
 });
 
+test('a banner is cut at 120 characters, never through a surrogate pair', () => {
+  /*
+    It was cut at 120 UTF-16 units, so an emoji across the 120th left its first
+    half in the rationale, and the database write of that finding was refused
+    by the Tauri IPC (serde_json rejects a lone surrogate).
+  */
+  const head = '220 (vsFTPd 2.3.4) ' + 'Welcome to the Port Kestrel depot file server, '.repeat(3);
+  const greeting = head.slice(0, 119) + '\u{1F69A} ok';            // the emoji is units 119 and 120
+  assert.equal(greeting.codePointAt(119), 0x1F69A);
+  const f = one(assessHost(host({ open_ports: [{ port: 21, service: 'FTP', banner: greeting,
+    cves: [{ cve: 'CVE-2011-2523', severity: 'CRITICAL', description: 'vsftpd 2.3.4 backdoor' }] }] })), 'service_cve');
+  assert.ok(!/\p{Cs}/u.test(f.rationale), 'half a surrogate pair reached the rationale');
+  assert.ok(f.rationale.includes(`Banner: "${head.slice(0, 119)}\u{1F69A}"`), 'the 120th character is kept whole');
+});
+
 test('the same CVE matched twice on one port is listed once', () => {
   const f = one(assessHost(host({ open_ports: [{ port: 80, cves: [
     { cve: 'CVE-1', severity: 'HIGH' }, { cve: 'cve-1', severity: 'HIGH' },

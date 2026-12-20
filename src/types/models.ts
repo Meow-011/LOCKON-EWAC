@@ -21,6 +21,13 @@ export interface Mission {
 export interface AccessPoint {
   bssid: string;
   ssid?: string;
+  /**
+   * The SSID's octets, as upper-case hex, when they are not UTF-8 (TIS-620,
+   * GBK, another older code page). `ssid` then lists them one character per
+   * octet, and is not the network's name: a join names the network by these
+   * (`startJoin`). Absent for a UTF-8 name.
+   */
+  ssid_hex?: string;
   vendor?: string;
   encryption: string;
   /**

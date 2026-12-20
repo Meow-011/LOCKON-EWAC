@@ -407,6 +407,120 @@ def test_a_join_with_no_adapter_named_reads_the_address_of_the_one_that_joined()
     assert asked == ["WLAN 2"], asked
 
 
+# ── A name that is not UTF-8 ─────────────────────────────────────────────────
+#
+# The scan lists such a name one character per octet (`wlan_api.ssid_name`) and
+# publishes its octets as `ssid_hex`. The profile was written for the listed
+# name's UTF-8: another network, which nothing broadcasts, so the join timed out
+# and the operator was told the passphrase looked wrong. Made-up names.
+
+def _air(octets, connected_to=None):
+    """A WLAN API reading on one adapter, as Windows joins: only a profile
+    naming the octets on the air connects."""
+    from scanner import wlan_api
+
+    def reading():
+        joined = connected_to is not None and connected_to.profile_xml is not None and \
+            f"<hex>{octets.hex().upper()}</hex>" in connected_to.profile_xml
+        rows = [{"guid": GUID_A, "connected": joined,
+                 "ssid": wlan_api.ssid_name(octets)[0] if joined else None,
+                 "ssid_hex": wlan_api.ssid_hex(octets) if joined else None,
+                 "bssid": "AA:BB:CC:DD:EE:01" if joined else None}]
+        return wlan_join.connection_state(None, None, api=lambda: rows, guids=lambda: {"WLAN": GUID_A})
+    return reading
+
+
+def _as_scanned(octets):
+    """The join request the app sends for an AP the scan listed."""
+    from scanner import wlan_api
+    req = dict(REQ, ssid=wlan_api.ssid_name(octets)[0])
+    hexed = wlan_api.ssid_hex(octets)
+    if hexed:
+        req["ssid_hex"] = hexed
+    return req
+
+
+def test_a_name_that_is_not_utf8_is_joined_by_its_own_octets():
+    for name, codec in (("ร้านข้าว", "tis-620"), ("ร้านซ่อม", "tis-620"), ("花店", "gbk"), ("网吧", "gbk")):
+        octets = name.encode(codec)
+        netsh = FakeNetsh()
+        result, _ = do_join(_as_scanned(octets), netsh, _air(octets, netsh), timeout=5)
+        root = ET.fromstring(netsh.profile_xml)
+        assert root.find(".//w:SSID/w:hex", NS).text == octets.hex().upper(), (name, netsh.profile_xml)
+        assert result["ok"] is True and result["reason"] is None, (name, result)
+        assert "delete" not in netsh.verbs()
+        assert result["profile_name"] == wlan_join.profile_name(_as_scanned(octets)["ssid"], octets)
+        assert result["profile_name"].endswith(__import__("hashlib").sha256(octets).hexdigest()[:8])
+
+
+def test_a_utf8_name_is_joined_as_before():
+    octets = "ร้านข้าว".encode("utf-8")
+    req = _as_scanned(octets)
+    assert "ssid_hex" not in req and req["ssid"] == "ร้านข้าว"
+    netsh = FakeNetsh()
+    result, _ = do_join(req, netsh, _air(octets, netsh), timeout=5)
+    assert result["ok"] is True, result
+    assert ET.fromstring(netsh.profile_xml).find(".//w:SSID/w:hex", NS).text == octets.hex().upper()
+    assert result["profile_name"] == wlan_join.profile_name("ร้านข้าว")
+
+
+def test_a_20_octet_name_that_is_not_utf8_is_not_refused_as_too_long():
+    octets = "ร้านข้าวแกงริมคลอง๒๒".encode("tis-620")
+    assert len(octets) == 20 and len(_as_scanned(octets)["ssid"].encode("utf-8")) > 32
+    assert wlan_join.validate(_as_scanned(octets))[0] == _as_scanned(octets)["ssid"]
+    try:
+        wlan_join.validate(_as_scanned(octets + b"\xa1" * 13))
+    except wlan_join.JoinError as e:
+        assert "32 bytes" in str(e)
+    else:
+        raise AssertionError("33 octets accepted")
+
+
+def test_octets_that_are_not_the_name_s_are_refused_before_any_profile():
+    octets = "花店".encode("gbk")
+    for hexed in ("ZZ", "BBA8", "4F6666696365", "00" + octets.hex(), 12):
+        netsh = FakeNetsh()
+        try:
+            do_join(dict(_as_scanned(octets), ssid_hex=hexed), netsh, _air(octets, netsh))
+        except wlan_join.JoinError as e:
+            assert "do not agree" in str(e), hexed
+        else:
+            raise AssertionError(f"accepted {hexed!r}")
+        assert netsh.calls == [], "no profile for a network nobody asked for"
+
+
+def test_a_name_windows_reads_its_own_way_is_not_called_a_wrong_passphrase():
+    """netsh has only Windows' own reading of a name, which for TIS-620 octets is
+    not the listed name: connected, and not provably to this network."""
+    octets = "ร้านข้าว".encode("tis-620")
+
+    def netsh_reading():
+        return wlan_join.connection_state(None, None, api=lambda: None, netsh=lambda _i: {
+            "state": "connected", "connected": True, "ssid": "ร้านข้าว", "bssid": "AA:BB:CC:DD:EE:01"})
+    netsh = FakeNetsh()
+    result, _ = do_join(_as_scanned(octets), netsh, netsh_reading, timeout=5)
+    assert result["ok"] is False and result.get("verified") is False, result
+    assert "passphrase" not in result["reason"].lower()
+    assert "delete" not in netsh.verbs() and result["profile_created"] is True
+
+
+def test_a_name_in_another_encoding_is_another_network():
+    """"Café" in Latin-1 lists as "Café" in UTF-8 does. Read from its octets,
+    the adapter on one is not on the other, either way round."""
+    latin1, utf8 = "Café".encode("latin-1"), "Café".encode("utf-8")
+    for asked, on_air in ((latin1, utf8), (utf8, latin1)):
+        netsh = FakeNetsh()
+
+        def other_network(_on_air=on_air):
+            from scanner import wlan_api
+            rows = [{"guid": GUID_A, "connected": True, "ssid": wlan_api.ssid_name(_on_air)[0],
+                     "ssid_hex": wlan_api.ssid_hex(_on_air), "bssid": "AA:BB:CC:DD:EE:01"}]
+            return wlan_join.connection_state(None, None, api=lambda: rows, guids=lambda: {"WLAN": GUID_A})
+        result, _ = do_join(_as_scanned(asked), netsh, other_network, timeout=5)
+        assert result["ok"] is False and "did not complete" in result["reason"], (asked, result)
+        assert netsh.verbs()[-1] == "delete"
+
+
 def test_every_netsh_call_is_an_argument_list_to_the_system32_binary():
     netsh = FakeNetsh()
     do_join(dict(REQ), netsh, connected("Office-5G"))

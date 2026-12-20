@@ -426,8 +426,11 @@ class WiFiScanner:
                 continue
 
             # For the rogue-AP scorer only, as on the WLAN API path: a name
-            # that is not UTF-8 is compared only with the same octets.
-            extra = {"_ssid_not_utf8": True if not ssid_utf8 else None}
+            # that is not UTF-8 is compared only with the same octets. Those
+            # octets are published too (`ssid_hex`): a join names the network
+            # by them. pywifi's string is one character per octet.
+            extra = {"_ssid_not_utf8": True if not ssid_utf8 else None,
+                     "ssid_hex": None if ssid_utf8 else wlan_api.ssid_hex(profile.ssid.encode("latin-1"))}
             if netsh_row:
                 if netsh_row.get("encryption"):
                     encryption = netsh_row["encryption"]
@@ -538,6 +541,7 @@ class WiFiScanner:
                     "channel_utilization_pct": row.get("channel_utilization_pct"),
                     "heard_at": row.get("heard_at"),
                     "_ssid_not_utf8": True if row.get("_ssid_not_utf8") else None,
+                    "ssid_hex": row.get("ssid_hex"),
                     **_wps_fields(row),
                     **_beacon_fields(row),
                 },

@@ -191,6 +191,18 @@ test('an empty string does not overwrite a real value', () => {
   assert.equal(ap.cipher, 'CCMP');
 });
 
+test('the octets of a name that is not UTF-8 move with the name', () => {
+  // A join names such a network by them. A radio renamed to a UTF-8 name must
+  // not keep the old name's, or the join would be refused as a mismatch.
+  const listed = '\u00c3\u00e9\u00d2\u00b9';                     // TIS-620 C3 E9 D2 B9
+  add(seen({ ssid: listed, ssid_hex: 'C3E9D2B9' }));
+  add(seen({ ssid: '' }));
+  assert.equal(get(BSSID).ssid_hex, 'C3E9D2B9', 'a sighting with no name keeps the octets');
+  add(seen({ ssid: 'Port Kestrel Depot' }));
+  assert.equal(get(BSSID).ssid, 'Port Kestrel Depot');
+  assert.equal(get(BSSID).ssid_hex, undefined, 'the renamed radio kept the old name\'s octets');
+});
+
 // ── Timestamps ─────────────────────────────────────────────────────────────
 
 test('first_seen is the first sighting and last_seen is the latest', () => {
