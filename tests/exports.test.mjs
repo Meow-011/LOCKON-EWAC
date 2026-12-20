@@ -642,7 +642,7 @@ test('an AP that moved with the rig is not placed in any export, and keeps its r
 });
 
 test('one heard too far apart is placed in no export either, and its row says why', () => {
-  // v2.0.19: no position, like the hotspot, but not in the vehicle.
+  // v2.1.0: no position, like the hotspot, but not in the vehicle.
   const report = wirelessReport([AP({ location_resolved: false, location_moving: true, location_apart: true, location_error_m: null,
     location_notes: JSON.stringify(['Heard at places too far apart for one fixed transmitter: two groups of places 1712 m apart at the nearest.']) })]);
   assert.equal(apExportRows(report)[0].fix, null);

@@ -63,7 +63,7 @@ export interface PassiveCapture {
  *
  * Archives saved up to v2.0.18 also hold `age_days` and `stale`: the engine's
  * figures from when the page connected to it, which can be days before the
- * sweep. Since v2.0.19 an archive holds `age_at: 'saved'` instead, and the age
+ * sweep. Since v2.1.0 an archive holds `age_at: 'saved'` instead, and the age
  * and staleness are worked out from `generated_at` and the archive's own
  * timestamp (`cveDataAsSaved`).
  */

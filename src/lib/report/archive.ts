@@ -615,7 +615,7 @@ export function cveAgeDays(generatedAt: unknown, at: number): number | null {
  * asks for it, once per engine connection. With the app left open, data 9 days
  * old at connect and 34 days old at the sweep was archived as 9 days old and
  * fresh, though past the 30-day threshold, and the report said it was 9 days
- * old "when this report was generated". An archive saved since v2.0.19 records
+ * old "when this report was generated". An archive saved since v2.1.0 records
  * `age_at: 'saved'` instead of a figure, and its age and staleness are worked
  * out here from `generated_at` and the archive's own timestamp, which is when
  * it was saved. Worked out on reading rather than stored, so pressing SAVE again

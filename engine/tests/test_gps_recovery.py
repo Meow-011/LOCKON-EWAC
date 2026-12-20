@@ -17,7 +17,7 @@ hwid, description) when its port opens, and looks for it by that identity on
 any COM name, then by its old name, then -- only when no serial number names it
 -- on a newly connected port that sends checksummed NMEA.
 
-v2.0.19: and on the ports already listed, once each, when the configured port
+v2.1.0: and on the ports already listed, once each, when the configured port
 was not listed at Start or the receiver was lost. A receiver that Windows had
 moved from COM4 to COM7 before the survey started was never opened, because
 COM7 was "already plugged in", and the whole survey had no positions. Those

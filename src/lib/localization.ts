@@ -1887,7 +1887,7 @@ export function estimateHeardApart(
  * 1 is every build before this one, which placed each network (BSSID) from its
  * own readings alone. 2 pools the readings of the networks one device
  * broadcasts (`resolveDevices`) and sizes the parked radius with the temporal
- * spread (`estimateUnresolved`). 3 (v2.0.19) adds the receiver's own 95% error
+ * spread (`estimateUnresolved`). 3 (v2.1.0) adds the receiver's own 95% error
  * to a parked radius and the strongest reading's (`receiverError95M`), measures
  * the span of fewer than three sightings, and gives no position to a network
  * heard at places too far apart for one fixed transmitter (`detectHeardApart`).

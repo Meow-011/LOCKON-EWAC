@@ -174,7 +174,7 @@ export function limitLines(data: ReportData): string[] {
 
   if (kinds.lan) {
     if (!cveData) lines.push('The age of the CVE data is unknown, so the absence of a CVE finding says nothing (appendix).');
-    // An archive saved since v2.0.19 states the age at the save; any other figure reads as before.
+    // An archive saved since v2.1.0 states the age at the save; any other figure reads as before.
     else if (cveData.stale && cveData.age_at === 'saved') lines.push(`The CVE data was past its freshness threshold when the sweep was saved${cveData.age_days != null ? ` (${cveData.age_days} days old)` : ''}: a vulnerability published since cannot appear here (appendix).`);
     else if (cveData.stale) lines.push(`The CVE data is past its freshness threshold${cveData.age_days != null ? ` (${cveData.age_days} days old)` : ''}: a vulnerability published since cannot appear here (appendix).`);
   }

@@ -104,7 +104,7 @@ export function assessmentScopeLines(reports: IntelReport[]): string[] {
 
   const attempted: string[] = [];
   if (deepFree.length) {
-    attempted.push(`${the(deepFree.length, 'DEEP sweep')} began an SMB session setup without credentials on port 445, to read the Windows version from the server's reply (no login completes), and from v2.0.19 also read from that reply whether signing is required and asked, with one more negotiate, whether SMBv1 is accepted; ${deepFree.length === 1 ? 'it' : 'they'} tried no password and no SNMP community string, and asked UDP 161 with one SNMPv3 discovery request that carries neither`);
+    attempted.push(`${the(deepFree.length, 'DEEP sweep')} began an SMB session setup without credentials on port 445, to read the Windows version from the server's reply (no login completes), and from v2.1.0 also read from that reply whether signing is required and asked, with one more negotiate, whether SMBv1 is accepted; ${deepFree.length === 1 ? 'it' : 'they'} tried no password and no SNMP community string, and asked UDP 161 with one SNMPv3 discovery request that carries neither`);
   }
   if (deep.length) {
     attempted.push(`${deepFree.length ? `${the(deep.length, 'DEEP sweep')} recorded before v2.0.7` : the(deep.length, 'DEEP sweep')} sent an SNMP request with each of the community strings ${SNMP_COMMUNITIES.join(', ')} to UDP 161 on every host it probed, so an agent that answers only to a community other than "public" is found, and on port 445 began an SMB session setup without credentials, only to read the Windows version from the server's reply (no login completes)`);
@@ -313,7 +313,7 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
       const ageDays = cveData.age_days ?? null;
       const stale = !!cveData.stale;
       /*
-        An archive saved since v2.0.19 records the age the data had when the
+        An archive saved since v2.1.0 records the age the data had when the
         sweep was saved (`cveDataAsSaved`), and says so. Any other figure is the
         engine's, from when the page last asked it, and keeps the wording it
         always had, so an older archive reads as before.

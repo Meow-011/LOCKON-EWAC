@@ -316,7 +316,7 @@ export function sweepCovers(sweep: SweepCoverage, category: string | null, finge
     // Inferred from the Windows version the SMB service reports, which only a
     // DEEP sweep reads; a banner match, or an inference from a banner, needs
     // only the port to have been probed. Every `:inferred` used to need DEEP,
-    // which would have read vsftpd 2.3.4, inferred on port 21 since v2.0.19,
+    // which would have read vsftpd 2.3.4, inferred on port 21 since v2.1.0,
     // as NOT RE-CHECKED after a QUICK retest that found it again.
     const kind = (cve[2] ?? '').toUpperCase();
     const port = Number(cve[1]);

@@ -41,7 +41,7 @@ Everything the application does, and why each part works the way it does. The [R
 - **MAC Address & Hardware Vendor Resolution:** Retrieves MAC via `ipconfig /all` (local NICs) and ARP cache (remote hosts), with Locally-Administered bit stripping for accurate OUI vendor lookup.
 - **Scan History Diff Detection:** Compares current vs. previous scan results to detect newly appeared and disappeared devices in real-time.
 - **Context-Aware Vulnerability Matrix:** Port-to-CVE mapping that factors in OS version and service banner. EternalBlue (445) and BlueKeep (3389) are flagged only as suspected, and only when a DEEP sweep reads a Windows version of 7 / Server 2008 R2 or earlier from the host's SMB service — a patched host, or for BlueKeep one enforcing NLA, is not affected, and that cannot be told from outside.
-- **Offline CVE Intelligence Engine:** A localized, high-speed vulnerability lookup engine that maps raw service banners (e.g., Apache 2.4.49, vsftpd 2.3.4) against a curated matrix of high-impact Common Vulnerabilities and Exposures (CVEs) without requiring internet access. A downloaded NVD range is matched in every version line it spans (data downloaded before v2.0.19 keeps each range in its own line until UPDATE NOW replaces it, and the report's coverage note says which), and a banner match is qualified by what the host's other ports show: a distribution another service names, or where an OpenSSL named over plain HTTP can be reached.
+- **Offline CVE Intelligence Engine:** A localized, high-speed vulnerability lookup engine that maps raw service banners (e.g., Apache 2.4.49, vsftpd 2.3.4) against a curated matrix of high-impact Common Vulnerabilities and Exposures (CVEs) without requiring internet access. A downloaded NVD range is matched in every version line it spans (data downloaded before v2.1.0 keeps each range in its own line until UPDATE NOW replaces it, and the report's coverage note says which), and a banner match is qualified by what the host's other ports show: a distribution another service names, or where an OpenSSL named over plain HTTP can be reached.
 - **Intelligent Risk Scoring:** Dynamically styles UI elements (IP colors, port badges) based on the calculated threat level from the CVE database rather than generic open ports.
 - **VPN/Overlay Filtering:** VMware, Hyper-V/WSL, Tailscale and other VPN adapters are offered marked VIRTUAL and left unticked, judged by the adapter (its name, description and MAC), not its address range, so a real network on 172.31.x or 100.64/10 can be swept. Two adapters on one range are one row that says which adapter the sweep goes through, and when the other is a different network, that it is not swept.
 - **No password guessing:** no sweep tries a login or an SNMP community string (removed in v2.0.7: on a client's network such attempts can lock accounts and go past an audit). An archive recorded by an older build still shows the factory logins and community strings it found accepted.
@@ -259,7 +259,7 @@ Using the max-of-*n* spread gives **99.5% coverage at 2.3×**. Both bounds are
 asserted, because they pull against each other and any radius covers if it is
 made large enough.
 
-Since v2.0.19 the radius also carries the receiver's own error. The mark is the
+Since v2.1.0 the radius also carries the receiver's own error. The mark is the
 mean of the fixes, and averaging removes their scatter, not the bias they
 share, so near an access point the radius claimed 1 to 5 m at a confidence of
 99 and missed two times in three. The receiver's 95% error, 2.448 × 5 m × the
@@ -285,7 +285,7 @@ carries that reading's shadowing spread, so the radius is multiplied by
 `SINGLE_READING_DISTANCE_FACTOR_95 = 10^(2 sigma / (10 n))` — about 3.0x — which
 is derived from the model rather than written down, so it follows if sigma or
 the exponent changes. Measured agreement after: 42/44, 64/69, 39/36 m. Since
-v2.0.19 the receiver's own 95% error is added in quadrature, as for a parked
+v2.1.0 the receiver's own 95% error is added in quadrature, as for a parked
 receiver.
 
 ### Heard at places too far apart
@@ -293,7 +293,7 @@ receiver.
 An address heard at ordinary strength on two drive-bys 2 km apart (a travel
 router, a phone carried by someone else, or two radios with one address) was
 placed by every method about 1 km from both, on ground where it was never
-heard, as resolved. Since v2.0.19 each sighting is given the farthest a fixed
+heard, as resolved. Since v2.1.0 each sighting is given the farthest a fixed
 transmitter could be at the strength read there, and when the sightings form
 two groups that no one place is within reach of, the access point is marked
 **heard too far apart** (code F in the report) and given no position, as a
