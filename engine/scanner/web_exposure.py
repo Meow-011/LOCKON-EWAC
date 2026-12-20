@@ -240,6 +240,7 @@ def _secrets(pairs, names=None):
 _ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
 #: The quote that closes a double-quoted value: one not escaped by a backslash.
 _CLOSING_DOUBLE_QUOTE = re.compile(r'(?<!\\)(?:\\\\)*"')
+_ENV_QUOTES = ('"', "'", "`")
 
 
 def _closes(text, quote):
@@ -251,7 +252,7 @@ def _closes(text, quote):
 
 def _env_assignments(raw, text):
     """The (name, first line of value) assignments of an environment file, and
-    how many of its lines say something, or None when a quoted value never ends.
+    how many of its lines say something.
 
     A quoted value can run over several lines, as dotenv and python-dotenv read
     it: a PEM key in JWT_PRIVATE_KEY="-----BEGIN ...", a JSON credential in
@@ -259,13 +260,33 @@ def _env_assignments(raw, text):
     the rule that most lines are assignments, so an `.env` holding a key was
     missed; and a line of the key ending in base64 padding read as an
     assignment, with part of the key as its name.
+
+    A quote that no later line closes, in a body read whole, opened no such
+    value: a password that starts with a quote (DB_PASSWORD='Xk9...), or a
+    Windows path whose last backslash escapes the closing quote
+    (LOG_DIR="C:\\logs\\"). Its line is read on its own, as v2.0.17 read every
+    line, and reading goes on from the next one; v2.0.18 rejected the whole
+    file, so an exposed `.env` was not reported. Prose with a stray `x="` is
+    still no environment file, by the rule that most lines are assignments.
+    In a body cut at the read limit, the quote may close past the cut, and
+    the lines after it are the value's.
     """
-    pairs, meaningful, quote = [], 0, None
-    for line in text.splitlines():
-        if quote:
-            if _closes(line, quote):
-                quote = None
-            continue
+    lines = text.splitlines()
+    # For each quote, the first line from each index on that closes a value
+    # opened with it: worked out once, so no line is read again for each
+    # quote that never closes.
+    closing = {}
+    for quote in _ENV_QUOTES:
+        ahead, at = [None] * (len(lines) + 1), None
+        for k in range(len(lines) - 1, -1, -1):
+            if _closes(lines[k], quote):
+                at = k
+            ahead[k] = at
+        closing[quote] = ahead
+    pairs, meaningful, k = [], 0, 0
+    while k < len(lines):
+        line = lines[k]
+        k += 1
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -275,22 +296,22 @@ def _env_assignments(raw, text):
             continue
         name, value = match.group(1), match.group(2).strip()
         pairs.append((name, value))
-        if value[:1] in ('"', "'", "`") and not _closes(value[1:], value[0]):
-            quote = value[0]
-    # A quote still open is the body cut off at the read limit, or not an
-    # environment file: prose with a stray `x="` must not pass the rule above.
-    if quote and len(raw) < READ_LIMIT:
-        return None
+        quote = value[:1]
+        if quote in _ENV_QUOTES and not _closes(value[1:], quote):
+            end = closing[quote][k]
+            if end is not None:
+                k = end + 1          # the value's other lines
+            elif len(raw) >= READ_LIMIT:
+                break                # the value runs on past what was read
     return pairs, meaningful
 
 
 def _env_file(raw, text):
     if _is_html(text):
         return None
-    read = _env_assignments(raw, text)
-    if not read or not read[0]:
+    pairs, meaningful = _env_assignments(raw, text)
+    if not pairs:
         return None
-    pairs, meaningful = read
     # Most of the file has to be assignments. A page with one "status=up" line
     # among prose is not an environment file.
     if len(pairs) < 0.8 * meaningful:
@@ -306,41 +327,100 @@ def _env_file(raw, text):
 
 
 #: Every remote URL: `url` and `pushurl` lines, and the base a `[url "..."]`
-#: section rewrites (`insteadOf`), where CI systems put a token.
-_GIT_URL = re.compile(r"^\s*(?:push)?url\s*=\s*(\S+)", re.M | re.I)
-_GIT_URL_SECTION = re.compile(r'^\s*\[url\s+"([^"]+)"\]', re.M | re.I)
+#: section rewrites (`insteadOf`), where CI systems put a token. A line's
+#: indent is spaces and tabs (`[ \t]*`): `^\s*` ran on across the newlines from
+#: every line start, so a config of `[core]` and 8 KiB of blank lines took 1.5
+#: to 2 seconds to read. The other line patterns here read an indent the same way.
+_GIT_URL = re.compile(r"^[ \t]*(?:push)?url\s*=(.*)$", re.M | re.I)
+_GIT_URL_SECTION = re.compile(r'^[ \t]*\[url\s+"([^"]+)"\]', re.M | re.I)
 #: `http.extraheader`, which actions/checkout fills with an Authorization header.
-_GIT_AUTH_HEADER = re.compile(r"^\s*extraheader\s*=\s*\"?\s*authorization\s*:", re.M | re.I)
-_USERINFO = re.compile(r"^[a-z][a-z0-9+.-]*://([^/@\s]+)@", re.I)
+#: After `=` the spaces before a quote and those after it are two runs only
+#: when there is a quote: as `\s*"?\s*`, both runs took the same spaces in
+#: turn, and one `extraheader=` and 8 KiB of spaces took over 0.3 seconds.
+_GIT_AUTH_HEADER = re.compile(r"^[ \t]*extraheader\s*=[ \t]*(?:\"[ \t]*)?authorization\s*:", re.M | re.I)
+#: A URL's user information, wherever the URL stands in a value: from
+#: `scheme://` to the last `@` before the path. The scheme starts where a run
+#: of scheme characters does: tried from inside every run as well, 8 KiB of
+#: letters took a second.
+_USERINFO = re.compile(r"(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://)([^/]*)@", re.I)
+#: The escapes git reads in a value besides `\"` and `\\`. Any other is an
+#: error to git; here it is the character itself.
+_GIT_ESCAPES = {"t": "\t", "n": "\n", "b": "\b"}
+
+
+def _git_value(rest):
+    """A config value as git reads it (config.c, `parse_value`), from what
+    follows the `=`: what stands in double quotes is kept as it is, `\\"` and
+    `\\\\` are escapes, whitespace at either end outside quotes is dropped, and
+    a `;` or `#` outside quotes starts a comment.
+
+    git writes a value with a `;` or `#` in it in quotes, so a remote whose
+    password had one read `url = "https://user:pa;ss@host/..."`. It was taken
+    with its opening quote, no user information was found, and the remote was
+    shown whole, password and all, and graded HIGH.
+
+    One difference from git: a `;` or `#` inside a word outside quotes is kept,
+    where git starts a comment. git never writes such a line, and a password
+    typed into one by hand would be cut in half, its first half shown.
+    """
+    rest = rest.rstrip("\r")           # a body with CRLF line ends
+    out, keep, quoted, word, k = [], 0, False, False, 0
+    while k < len(rest):
+        c = rest[k]
+        k += 1
+        if c == "\\":
+            if k == len(rest):
+                break                  # a value continued on the next line: not read on
+            out.append(_GIT_ESCAPES.get(rest[k], rest[k]))
+            k += 1
+            word = not quoted
+        elif c == '"':
+            quoted, word = not quoted, False
+        elif quoted:
+            out.append(c)
+        elif c.isspace():
+            if out:
+                out.append(c)          # dropped below unless more of the value follows
+            word = False
+            continue
+        elif c in ";#" and not word:
+            break
+        else:
+            out.append(c)
+            word = True
+        keep = len(out)
+    return "".join(out[:keep])
 
 
 def _carries_credentials(url):
     """`ssh://git@host` names a user and no secret; `https://user:token@host`
-    or `https://<token>@host` carries one."""
-    userinfo = _USERINFO.match(url)
-    return bool(userinfo) and (":" in userinfo.group(1) or len(userinfo.group(1)) >= 20)
+    or `https://<token>@host` carries one. Every URL in the value is read."""
+    return any(":" in info or len(info) >= 20 for _, info in _USERINFO.findall(url))
 
 
 def _shown_remote(url):
-    """A remote as a finding may name it: without its user information, cut at
-    the last `@` before the path (a password with an `@` in it left the rest
-    of it in the evidence), and without a query or fragment, where a token can
-    be put too."""
-    url = re.sub(r"^([a-z][a-z0-9+.-]*://)[^/\s]*@", r"\1", url, flags=re.I)
-    return re.split(r"[?#]", url, maxsplit=1)[0]
+    """A remote as a finding may name it: without user information, wherever a
+    URL stands in it (the value can hold more than the remote), cut at the
+    last `@` before the path (a password with an `@` in it left the rest of it
+    in the evidence), and without a query or fragment, where a token can be
+    put too."""
+    url = _USERINFO.sub(r"\1", url)
+    return re.split(r"[?#]", url, maxsplit=1)[0].strip()
 
 
 def _git_config(raw, text):
     """A git config, read for every remote and header, not the first.
 
     Only the first `url =` was read, so a token in a second remote, or in the
-    Authorization header actions/checkout writes, left the grade at HIGH.
+    Authorization header actions/checkout writes, left the grade at HIGH. A
+    value is read as git reads it (`_git_value`), so a quoted one is read
+    without its quotes.
     """
     if "[core]" not in text:
         return None
     result = {"evidence": "git repository configuration ([core] section) is readable"}
-    urls = _GIT_URL.findall(text)
-    remotes = list(dict.fromkeys(_shown_remote(url) for url in urls))
+    urls = [url for url in map(_git_value, _GIT_URL.findall(text)) if url]
+    remotes = list(dict.fromkeys(shown for shown in map(_shown_remote, urls) if shown))
     if remotes:
         result["evidence"] += f"; remote{'s' if len(remotes) > 1 else ''} {_mask_keys(remotes, 3)}"
     embedded = any(_carries_credentials(u) for u in urls + _GIT_URL_SECTION.findall(text))
@@ -422,9 +502,12 @@ def _compose(raw, text):
 #: One htpasswd account: a user name and a password in a format Apache or nginx
 #: reads -- apr1 and $1$ MD5, bcrypt, SHA-crypt, yescrypt ($y$, today's
 #: Debian and Fedora crypt), {SHA} and {SSHA}, 13-character DES crypt, or
-#: nginx's {PLAIN}, the password itself (a comment may follow it after a
-#: colon). `name:anything` was accepted before, so a catch-all that printed
-#: "url:http://host/.htpasswd" was reported as a CRITICAL password file.
+#: nginx's {PLAIN}, the password itself. `name:anything` was accepted before,
+#: so a catch-all that printed "url:http://host/.htpasswd" was reported as a
+#: CRITICAL password file. A comment may follow any of them after a colon, as
+#: nginx documents (`name:password:comment`) and Apache reads the password up
+#: to the next colon: it was taken after {PLAIN} only, and since every line
+#: has to match, one commented account hid the whole file.
 _HTPASSWD_LINE = re.compile(
     r"^[^:\s<>]+:(?:\$apr1\$[./0-9A-Za-z]{0,8}\$[./0-9A-Za-z]{22}"
     r"|\$1\$[./0-9A-Za-z]{1,8}\$[./0-9A-Za-z]{22}"
@@ -433,8 +516,8 @@ _HTPASSWD_LINE = re.compile(
     r"|\$y\$[./0-9A-Za-z]+\$[./0-9A-Za-z]*\$[./0-9A-Za-z]{43}"
     r"|\{SHA\}[A-Za-z0-9+/]{27}="
     r"|\{SSHA\}[A-Za-z0-9+/]{26,}={0,2}"
-    r"|\{PLAIN\}[^:\r\n]*(?::[^\r\n]*)?"
-    r"|[./0-9A-Za-z]{13})$")
+    r"|\{PLAIN\}[^:\r\n]*"
+    r"|[./0-9A-Za-z]{13})(?::[^\r\n]*)?$")
 
 
 def _htpasswd(raw, text):
@@ -457,7 +540,7 @@ def _htpasswd(raw, text):
 def _htaccess(raw, text):
     if _is_html(text):
         return None
-    if re.search(r"^\s*(RewriteEngine|RewriteRule|Require\s|Deny from|Allow from|AuthType|<IfModule)", text, re.M | re.I):
+    if re.search(r"^[ \t]*(RewriteEngine|RewriteRule|Require\s|Deny from|Allow from|AuthType|<IfModule)", text, re.M | re.I):
         return {"evidence": "Apache .htaccess rules are readable"}
     return None
 
@@ -534,13 +617,13 @@ def _apache_info(raw, text):
 
 
 def _aws_credentials(raw, text):
-    if re.search(r"^\s*aws_access_key_id\s*=", text, re.M | re.I):
+    if re.search(r"^[ \t]*aws_access_key_id\s*=", text, re.M | re.I):
         return {"evidence": "AWS credentials file (keys withheld)"}
     return None
 
 
 def _npmrc(raw, text):
-    if "_authToken" in text or re.search(r"^\s*_auth\s*=", text, re.M):
+    if "_authToken" in text or re.search(r"^[ \t]*_auth\s*=", text, re.M):
         return {"evidence": "npm registry token present (withheld)"}
     return None
 

@@ -928,6 +928,26 @@ test('the web ports the vulnerability scan checked count as the web exposure che
   assert.match(stopped, /Application-layer testing, cloud services/);
 });
 
+test('a web port whose every path the scan tested before STOP counts as checked in the appendix', () => {
+  /*
+    Port 80 redirected to 443 and tested every path there; STOP came during
+    port 80's header check, and 443 was listed `reached: false`, so the
+    appendix said the check ran on 1 port. With STOP before port 80's own
+    header check, port 80 was in no list, and with no other web run the
+    appendix called application-layer testing out of scope.
+  */
+  const skipped = { reached: true, exposure_complete: true, caveat: 'Every path was tested for exposed files; the scan was stopped before the header check.' };
+  const followed = assessmentScopeLines([sweep('QUICK', {
+    serviceObservations: [{ target: '10.0.0.5', ports_examined: [80], halted: true, findings: [], ports_incomplete: [{ port: 443, ...skipped }] }],
+  })]).join(' ');
+  assert.match(followed, /went no further than the web exposure check \([^)]*on 2 ports\)/);
+  const alone = assessmentScopeLines([sweep('QUICK', {
+    serviceObservations: [{ target: '10.0.0.5', ports_examined: [], halted: true, findings: [], ports_incomplete: [{ port: 80, ...skipped }] }],
+  })]).join(' ');
+  assert.match(alone, /went no further than the web exposure check \([^)]*on 1 port\)/);
+  assert.doesNotMatch(alone, /Application-layer testing, cloud services/);
+});
+
 test("the report's web ports are the engine's", () => {
   const engine = readFileSync('engine/scanner/web_exposure.py', 'utf8').match(/^WEB_PORTS = \{([^}]*)\}/m);
   assert.ok(engine, 'WEB_PORTS is not in engine/scanner/web_exposure.py');
@@ -1103,6 +1123,30 @@ test('a web exposure check that did not test every path is a limit the summary s
     { target: '10.0.0.6', findings: [], ports_examined: [443] },
   ] });
   assert.match(textOf((await summaryOf([older])).lines), /did not test every path on 10\.0\.0\.6:443\./);
+});
+
+test('a web port whose every path was tested before STOP cut its header check is not a limit', async () => {
+  /*
+    STOP after the exposure check tested every path, before the header check:
+    such a port was named here as one where not every path was tested.
+  */
+  const skipped = { reached: true, exposure_complete: true, caveat: 'Every path was tested for exposed files; the scan was stopped before the header check.' };
+  const report = lan({ hosts: [{ ip: '10.0.0.6', open_ports: [] }], serviceObservations: [
+    { target: '10.0.0.6', findings: [], ports_examined: [80], halted: true, ports_incomplete: [{ port: 443, ...skipped }] },
+  ] });
+  assert.doesNotMatch(textOf((await summaryOf([report])).lines), /did not test every path/);
+  // It settles a drawer run there that did not test every path, as an examined port does.
+  const settled = lan({ hosts: [{ ip: '10.0.0.6', open_ports: [] }], serviceObservations: [
+    { target: '10.0.0.6', source: 'web_exposure', port: 443, findings: [], complete: false },
+    { target: '10.0.0.6', findings: [], ports_examined: [], halted: true, ports_incomplete: [{ port: 443, ...skipped }] },
+  ] });
+  assert.doesNotMatch(textOf((await summaryOf([settled])).lines), /did not test every path/);
+  // A port the same scan left part-tested is still named.
+  const partly = lan({ hosts: [{ ip: '10.0.0.6', open_ports: [] }], serviceObservations: [
+    { target: '10.0.0.6', findings: [], ports_examined: [], halted: true,
+      ports_incomplete: [{ port: 80, caveat: 'The scan was stopped before every path was requested.' }, { port: 443, ...skipped }] },
+  ] });
+  assert.match(textOf((await summaryOf([partly])).lines), /did not test every path on 10\.0\.0\.6:80\./);
 });
 
 // ── The summary describes an audit, in audit language ───────────────────────

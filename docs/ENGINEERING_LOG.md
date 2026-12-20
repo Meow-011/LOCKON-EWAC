@@ -4380,6 +4380,76 @@ scanner, or a copy cut short by ending the app. The Rust tests hold the file
 open themselves and run against SQLite files in a temporary folder; the warning
 is tested in the real AppShell under jsdom.
 
+### v2.0.19: A quoted git remote, an unclosed `.env` quote, htpasswd comments, and STOP
+
+A review of the engine code v2.0.18 changed found these in the web exposure
+check and in what the vulnerability scan reports after STOP. Each fix has a
+test that fails without it.
+
+- **A quoted git remote gave its password away.** git writes a value with a
+  `;` or `#` in it in double quotes, so a remote whose password had one read
+  `url = "https://deploy:...@host/app.git"`. The value was taken with its
+  opening quote and no user information was found: the remote went into the
+  evidence and the description whole, password and all, and so to the
+  drawer, the archive and the PDF, graded HIGH where an embedded credential
+  is CRITICAL. A value is now read as git reads it: what stands in double
+  quotes as it is, `\"` and `\\` as escapes, and a `;` or `#` comment after
+  it outside quotes. One difference: a `;` or `#` inside an unquoted word is
+  kept, where git starts a comment, since git never writes such a line and
+  a password typed into one would be cut in half, its first half shown. User
+  information is also taken out of every URL a shown remote holds, not only
+  at its start. `[url]` rewrites and `http.extraheader` are read as before.
+- **An `.env` with a quote that never closes was not reported.** A quoted
+  value may run over several lines since v2.0.18, and a quote no later line
+  closed made the whole file rejected: a password that starts with a quote
+  (`DB_PASSWORD='...`) or a Windows path whose last backslash escapes the
+  closing quote (`LOG_DIR="C:\logs\"`) hid an `.env` holding `DB_PASSWORD`
+  and `AWS_SECRET_ACCESS_KEY`. v2.0.17 reported both. That line is now a
+  value on its own, as v2.0.17 read every line, and reading goes on from the
+  next, so a PEM value after it is still one value. Prose with a stray quote
+  is still rejected, by the rule that most lines are assignments. Where each
+  quote closes is worked out in one pass, so a file of unclosed quotes is
+  not read again for each of them.
+- **One commented htpasswd line hid the file.** nginx documents
+  `name:password:comment`, and Apache reads the password up to the next
+  colon. The comment was taken after `{PLAIN}` only, and every line has to
+  be an account, so one commented apr1 or bcrypt line meant no finding at
+  all, in v2.0.17 too. It is taken after every hash format now; every line
+  must still be an account with a hash.
+- **STOP misreported which web ports were checked.** A web port can be
+  checked before its turn, through another port's redirect (80 to 443), and
+  that run is kept. STOP during port 80's header check listed 443 "stopped
+  before this port was checked" (`reached: false`) beside the `/.env` found
+  on it; the PDF's limits line named 443 among the web checks that did not
+  test every path, and the appendix did not count it. STOP after a port's
+  own exposure check had answered every path, before its header check, left
+  the port in no list at all: its findings were reported, and with no other
+  web run the appendix called application-layer testing out of scope beside
+  them. Both are now listed incomplete with `reached: true` and
+  `exposure_complete: true`, "Every path was tested for exposed files; the
+  scan was stopped before the header check.", and the kept run stands, with
+  nothing asked again. The drawer says the port's response headers were not
+  checked, where it said it was not fully checked for exposed files; the
+  limits line leaves the port out, and the port settles an incomplete
+  drawer run there, as an examined port does; the appendix counts it.
+
+Found while fixing these, and not among the review's findings: six line
+patterns began `^\s*` under multiline matching, and `\s` runs on across
+newlines, so a `/.git/config` or `/.htaccess` of 8 KiB of blank lines took
+1.5 to 2 seconds of CPU to read, with the GIL held, and the
+`http.extraheader` pattern read the spaces after its `=` as two runs around
+an optional quote, which took the same spaces in turn: one `extraheader=`
+and 8 KiB of spaces took over 0.3 seconds. A line's indent is now spaces and
+tabs, the second run starts only after a quote, and a test times every
+validator on these bodies.
+
+These change what is detected and how a stop is reported, not a rule:
+`METHODOLOGY_VERSION` stays 12.
+
+Left out: a port whose paths were only partly asked through another port's
+redirect when STOP came is still "not reached" on its own turn; the partial
+run is reported as the first port's, incomplete.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
