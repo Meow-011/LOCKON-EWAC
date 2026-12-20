@@ -580,6 +580,44 @@ export function localSessionIdOf(report: IntelReport): string | null {
   return report.origin === 'IMPORTED' ? null : sessionIdOf(report);
 }
 
+/** The engine's freshness threshold for CVE data (`cve_feed.STALE_AFTER_DAYS`), in days. */
+export const CVE_STALE_AFTER_DAYS = 30;
+
+/**
+ * Whole days from `generatedAt` to `at` (epoch ms), counted as the engine counts
+ * them (`cve_feed._age_days`: a time with no zone is UTC, and never below 0), or
+ * null when either cannot be read.
+ */
+export function cveAgeDays(generatedAt: unknown, at: number): number | null {
+  if (typeof generatedAt !== 'string' || !generatedAt.trim() || !Number.isFinite(at)) return null;
+  const text = generatedAt.trim();
+  const zoned = /\d[T ]\d/.test(text) && !/(Z|[+-]\d\d(:?\d\d)?)$/i.test(text) ? `${text}Z` : text;
+  const ms = Date.parse(zoned);
+  return Number.isFinite(ms) ? Math.max(0, Math.floor((at - ms) / 86_400_000)) : null;
+}
+
+/**
+ * A sweep archive's recorded CVE data, with the age the data had when the sweep
+ * was saved.
+ *
+ * The age used to be the engine's own figure, which it works out when the page
+ * asks for it, once per engine connection. With the app left open, data 9 days
+ * old at connect and 34 days old at the sweep was archived as 9 days old and
+ * fresh, though past the 30-day threshold, and the report said it was 9 days
+ * old "when this report was generated". An archive saved since v2.0.19 records
+ * `age_at: 'saved'` instead of a figure, and its age and staleness are worked
+ * out here from `generated_at` and the archive's own timestamp, which is when
+ * it was saved. Worked out on reading rather than stored, so pressing SAVE again
+ * a day later still finds the same archive (`sameSweepArchive`). An older
+ * archive is returned as it is and reads as it always did.
+ */
+export function cveDataAsSaved(cveData: any, savedAt: unknown): any {
+  if (!cveData || typeof cveData !== 'object' || cveData.age_at !== 'saved') return cveData;
+  const age = cveAgeDays(cveData.generated_at, Number(savedAt));
+  const after = typeof cveData.stale_after_days === 'number' ? cveData.stale_after_days : CVE_STALE_AFTER_DAYS;
+  return { ...cveData, age_days: age, stale: age === null || age > after };
+}
+
 /**
  * Service-inspection results carried by an intrusion archive.
  *

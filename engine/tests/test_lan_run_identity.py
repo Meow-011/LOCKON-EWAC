@@ -199,6 +199,56 @@ def test_a_deep_host_skips_its_remaining_phases_once_stopped():
     assert ipc.named("intrusion_host_found") == [], ipc.emitted
 
 
+def test_stop_starts_none_of_the_probes_still_queued_and_the_next_sweep_waits_for_none():
+    """
+    A DEEP host queues all its ports on the shared probe pool, which starts a
+    fixed number at a time. STOP left the queue alone: in the review's repro
+    (v2.0.18, lan-core finding 3) the stopped run started 2,932 more probes over
+    11 s, on all 100 hosts in hand, and a sweep started 0.2 s after STOP sent its
+    first probe only when they were done. Here 8 DEEP hosts queue 296 probes on
+    4 workers, each probe a stubbed 50 ms; nothing is sent.
+    """
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    s, _ = _scanner()
+    started, started_lock = [], threading.Lock()
+
+    def scan_port(ip, port, out, lock, timeout=None):
+        with started_lock:
+            started.append((time.monotonic(), ip))
+        time.sleep(0.05)                    # a filtered port, scaled down
+
+    s.scan_port = scan_port
+    workers = 4
+    s._port_pool = ThreadPoolExecutor(max_workers=workers)
+    try:
+        s.start("192.0.2.0/24", scan_mode="DEEP", session_id="A")
+        run_a = s.current_scan_id
+        hosts = [threading.Thread(target=s.scan_host, args=(f"192.0.2.{n}", "DEEP", run_a))
+                 for n in range(1, 9)]
+        for t in hosts:
+            t.start()
+        time.sleep(0.3)
+        s.stop()
+        stopped_at = time.monotonic()
+        s.start("198.51.100.0/24", session_id="B")
+        restarted_at = time.monotonic()
+        s.scan_host("198.51.100.7", "QUICK", s.current_scan_id)
+        for t in hosts:
+            t.join(5)
+    finally:
+        s._port_pool.shutdown(wait=True)
+    a_before = [t for t, ip in started if ip.startswith("192.0.2.") and t < stopped_at]
+    a_after = [t for t, ip in started if ip.startswith("192.0.2.") and t >= stopped_at]
+    b_first = min(t for t, ip in started if ip.startswith("198.51.100."))
+    assert a_before, "the stopped run had started nothing: the test proves nothing"
+    # At most one per worker: a probe that passed its check just before STOP.
+    assert len(a_after) <= workers, f"{len(a_after)} of run A's probes started after STOP"
+    assert not any(t.is_alive() for t in hosts), "run A's hosts still waiting on their queue"
+    assert b_first - restarted_at < 1.0, f"the next sweep's first probe waited {b_first - restarted_at:.2f} s"
+
+
 def test_a_run_started_without_a_session_carries_no_session_field():
     s, ipc = _scanner()
     s.start("10.0.0.0/24")

@@ -60,6 +60,12 @@ export interface PassiveCapture {
  * when the sweep was saved. The report printed the data in force at *export*,
  * so updating the CVE data between a sweep and its report put the wrong date
  * and size under every CVE in it.
+ *
+ * Archives saved up to v2.0.18 also hold `age_days` and `stale`: the engine's
+ * figures from when the page connected to it, which can be days before the
+ * sweep. Since v2.0.19 an archive holds `age_at: 'saved'` instead, and the age
+ * and staleness are worked out from `generated_at` and the archive's own
+ * timestamp (`cveDataAsSaved`).
  */
 export interface RecordedCveData {
   generated_at?: string | null;
@@ -69,12 +75,18 @@ export interface RecordedCveData {
   age_days?: number | null;
   stale?: boolean;
   coverage_note?: string;
+  age_at?: 'saved';
+  stale_after_days?: number;
 }
 
 function recordedCveData(info: any): RecordedCveData | null {
   if (!info || typeof info !== 'object') return null;
-  const { generated_at, source, origin, entry_count, age_days, stale, coverage_note } = info;
-  return { generated_at: generated_at ?? null, source, origin, entry_count, age_days: age_days ?? null, stale: !!stale, coverage_note };
+  const { generated_at, source, origin, entry_count, coverage_note, stale_after_days } = info;
+  return {
+    generated_at: generated_at ?? null, source, origin, entry_count, coverage_note,
+    ...(typeof stale_after_days === 'number' ? { stale_after_days } : {}),
+    age_at: 'saved',
+  };
 }
 
 /** A swept subnet and the SSID it was reached through (null when wired or unknown). */

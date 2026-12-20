@@ -47,6 +47,7 @@ import { deviceCount } from '../devices';
 import {
   apsOf,
   assessReport,
+  cveDataAsSaved,
   errText,
   fetchEngineMethodology,
   hostsOf,
@@ -175,12 +176,20 @@ export function recordedCveDataOf(reports: IntelReport[]): EngineMethodology['cv
   */
   const isImported = (r: IntelReport) => r.origin === 'IMPORTED';
   const allImported = reports.length > 0 && reports.every(isImported);
+  // With the age the data had when each sweep was saved, where the archive says so.
   const recordedOf = (rs: IntelReport[]) => rs
-    .map(r => (r.rawData as any)?.cveData)
+    .map(r => cveDataAsSaved((r.rawData as any)?.cveData, r.timestamp))
     .filter((c: any) => c && typeof c === 'object' && c.generated_at);
   const recorded = recordedOf(allImported ? reports : reports.filter(r => !isImported(r)));
   if (!recorded.length) return null;
-  const sorted = [...recorded].sort((a: any, b: any) => String(a.generated_at).localeCompare(String(b.generated_at)));
+  /*
+    On the same data set, the archive saved last, when the data was oldest: two
+    sweeps a month apart on one data set were matched against it fresh and stale.
+    Only among archives that recorded their age at the save; older ones keep
+    their order, and read as before.
+  */
+  const savedAge = (c: any) => (c.age_at === 'saved' && typeof c.age_days === 'number' ? c.age_days : -1);
+  const sorted = [...recorded].sort((a: any, b: any) => String(a.generated_at).localeCompare(String(b.generated_at)) || savedAge(b) - savedAge(a));
   const distinct = new Set(sorted.map((c: any) => String(c.generated_at))).size;
   const oldest = sorted[0];
   const note = distinct > 1

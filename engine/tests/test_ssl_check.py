@@ -809,24 +809,328 @@ def test_a_weak_family_the_server_accepts_is_found():
     assert any(w["name"] == "NULL-SHA256" for w in audit["weak"]), audit
 
 
-def test_a_weak_family_this_client_cannot_offer_is_not_tested_rather_than_refused():
-    import ssl
-    unofferable = []
-    for family, spec in ssl_check.WEAK_CIPHER_FAMILIES:
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        try:
-            ctx.set_ciphers(spec + ":@SECLEVEL=0")
-        except ssl.SSLError:
-            unofferable.append(family)
+def test_a_family_no_offer_can_settle_is_not_tested_rather_than_refused():
+    # A build that can offer no weak suite at all: NULL and anonymous have no
+    # hand-built hello, so they are not tested, and said to be; the four that
+    # do are offered that way.
+    saved = (ssl_check._only_context, ssl_check._offer_hello)
+    hello = []
+
+    def no_suites(spec):
+        raise ssl_check.ssl.SSLError("No cipher can be selected.")
+
+    ssl_check._only_context = no_suites
+    ssl_check._offer_hello = lambda ip, port, timeout, family: hello.append(family) or ("refused", "stub")
+    try:
+        with _LegacyTlsServer() as server:
+            audit = ssl_check.check_weak_ciphers("127.0.0.1", server.port, timeout=5)
+    finally:
+        ssl_check._only_context, ssl_check._offer_hello = saved
+    assert hello == ["RC4", "3DES", "DES", "EXPORT"], hello
+    assert audit["families_refused"] == ["RC4", "3DES", "DES", "EXPORT"], audit
+    not_tested = {n["family"]: n["reason"] for n in audit["families_not_tested"]}
+    assert set(not_tested) == {"NULL", "anonymous"}, audit
+    assert all("cannot offer" in r for r in not_tested.values()), not_tested
+    assert "Not tested: NULL, anonymous" in audit["caveat"], audit["caveat"]
+
+
+def test_a_real_server_refuses_the_families_this_openssl_cannot_offer():
+    """
+    RC4, 3DES, DES and EXPORT used to be "not tested" on every host: OpenSSL 3
+    cannot offer them. They are offered in a hand-built ClientHello now, and a
+    real TLS server (OpenSSL, TLS 1.2 only, AES only) answers each one with a
+    refusal -- which also shows the hello is one a real server parses: a
+    malformed one draws decode_error, which would leave them not tested.
+    """
     with _LegacyTlsServer() as server:
         audit = ssl_check.check_weak_ciphers("127.0.0.1", server.port, timeout=5)
-    not_tested = {n["family"] for n in audit["families_not_tested"]}
-    for family in unofferable:
-        assert family in not_tested, (family, audit)
-        assert family not in audit["families_refused"], (family, audit)
-        assert family in audit["caveat"], audit["caveat"]
-    # And the ones it can offer, the legacy server refuses.
-    assert "NULL" in audit["families_refused"], audit
+        export = ssl_check._offer_hello("127.0.0.1", server.port, 5, "EXPORT")
+        rc4 = ssl_check._offer_hello("127.0.0.1", server.port, 5, "RC4")
+    assert set(audit["families_refused"]) == {"RC4", "3DES", "DES", "EXPORT", "NULL", "anonymous"}, audit
+    assert audit["families_not_tested"] == [], audit
+    assert audit["weak"] == [], audit
+    # TLS 1.0 is offered for EXPORT, which a TLS 1.2-only server refuses as a version.
+    assert export == ("refused", "protocol_version alert"), export
+    assert rc4 == ("refused", "handshake_failure alert"), rc4
+
+
+def test_the_hand_built_hello_is_answered_by_a_real_tls_server():
+    # The same builder, offering a suite the server does serve: a real ServerHello
+    # comes back, choosing it at TLS 1.2.
+    import socket
+    import time
+    with _LegacyTlsServer(ciphers="AES128-SHA") as server:
+        with socket.create_connection(("127.0.0.1", server.port), timeout=5) as sock:
+            sock.sendall(ssl_check._client_hello(ssl_check._TLS12, [0x002F]))
+            answer = ssl_check._read_hello_answer(sock, time.monotonic() + 5)
+    assert answer == ("chose", 0x002F, 0x0303), answer
+
+
+# -- The hand-built hello against a scripted server ------------------------------
+#
+# This OpenSSL cannot serve RC4, 3DES, DES or EXPORT either, so a server that
+# accepts them is scripted: it reads the ClientHello record, answers with a canned
+# ServerHello or alert, and records what it was sent. No handshake happens.
+
+def _record(kind, payload, version=0x0303):
+    import struct
+    return struct.pack(">BHH", kind, version, len(payload)) + payload
+
+
+def _alert(description, level=2):
+    return _record(21, bytes([level, description]))
+
+
+def _server_hello(suite, version=0x0303, split=False):
+    """A ServerHello record choosing `suite`; in two records when `split`."""
+    import struct
+    body = struct.pack(">H", version) + bytes(32) + b"\x00" + struct.pack(">H", suite) + b"\x00"
+    message = b"\x02" + len(body).to_bytes(3, "big") + body
+    if split:
+        return _record(22, message[:20]) + _record(22, message[20:])
+    return _record(22, message)
+
+
+def _parse_client_hello(record):
+    """A ClientHello's fields, read here rather than by the code under test."""
+    import struct
+    kind, record_version, length = struct.unpack(">BHH", record[:5])
+    message = record[5:5 + length]
+    assert message[0] == 1, "not a ClientHello"
+    body = message[4:4 + int.from_bytes(message[1:4], "big")]
+    at = 34
+    session_id = body[at]
+    at += 1 + session_id
+    n = struct.unpack(">H", body[at:at + 2])[0]
+    suites = [struct.unpack(">H", body[at + 2 + k:at + 4 + k])[0] for k in range(0, n, 2)]
+    at += 2 + n
+    compression = list(body[at + 1:at + 1 + body[at]])
+    at += 1 + body[at]
+    extensions = []
+    if at < len(body):
+        end = at + 2 + struct.unpack(">H", body[at:at + 2])[0]
+        at += 2
+        while at < end:
+            kind_, size = struct.unpack(">HH", body[at:at + 4])
+            extensions.append(kind_)
+            at += 4 + size
+        assert at == end == len(body), "extensions do not fill the hello"
+    return {"record_type": kind, "record_version": record_version,
+            "version": struct.unpack(">H", body[:2])[0], "session_id": session_id,
+            "suites": suites, "compression": compression, "extensions": extensions}
+
+
+def _recv_n(conn, n):
+    data = b""
+    while len(data) < n:
+        chunk = conn.recv(n - len(data))
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
+def _read_client_record(conn):
+    import struct
+    head = _recv_n(conn, 5)
+    return head + _recv_n(conn, struct.unpack(">H", head[3:5])[0])
+
+
+class _HelloServer:
+    """
+    Answers each connection's first record with `answer(hello)` (bytes, or None
+    for no answer), then reads until the client closes. `hellos[i]` is the i-th
+    connection's parsed ClientHello and `after[i]` what the client sent after the
+    answer, both read once the server is closed.
+    """
+
+    def __init__(self, answer):
+        import socket
+        import threading
+        self.connections = []           # {"hello": ..., "after": ...}, in accept order
+        self._answer, self._threads = answer, []
+        self._listener = socket.socket()
+        self._listener.bind(("127.0.0.1", 0))
+        self._listener.listen(16)
+        self.port = self._listener.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        import threading
+        while True:
+            try:
+                conn, _ = self._listener.accept()
+            except OSError:
+                return
+            entry = {"hello": None, "after": b""}
+            self.connections.append(entry)
+            t = threading.Thread(target=self._handle, args=(conn, entry), daemon=True)
+            self._threads.append(t)
+            t.start()
+
+    def _handle(self, conn, entry):
+        with conn:
+            conn.settimeout(10)
+            try:
+                entry["hello"] = _parse_client_hello(_read_client_record(conn))
+            except Exception:
+                pass
+            reply = self._answer(entry["hello"])
+            try:
+                if reply:
+                    conn.sendall(reply)
+                while True:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    entry["after"] += chunk
+            except OSError:
+                pass
+
+    @property
+    def hellos(self):
+        return [c["hello"] for c in self.connections]
+
+    @property
+    def after(self):
+        return [c["after"] for c in self.connections]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self._listener.close()
+        for t in list(self._threads):
+            t.join(5)
+        return False
+
+
+def _suites_of(family):
+    return [code for code, _, _ in ssl_check.HELLO_FAMILIES[family][1]]
+
+
+def _accepts(suite):
+    """A server that chooses `suite` when it is offered, and refuses everything else."""
+    return lambda hello: _server_hello(suite) if hello and suite in hello["suites"] else _alert(40)
+
+
+def _with_hello_for_the_four(fn):
+    # Whatever this build can offer, the four go through the hand-built hello, so
+    # the scripted server is what answers them.
+    saved = ssl_check._openssl_can_offer
+    ssl_check._openssl_can_offer = lambda spec: spec not in ("RC4", "3DES", "DES", "EXP")
+    try:
+        return fn()
+    finally:
+        ssl_check._openssl_can_offer = saved
+
+
+def test_the_review_case_a_server_accepting_3des_is_found():
+    """
+    The review's printer: it still accepts 3DES. The card graded it A+ with a
+    clean cipher bar, because 3DES could not be offered and so was never asked.
+    """
+    with _HelloServer(_accepts(0x000A)) as server:
+        audit = _with_hello_for_the_four(
+            lambda: ssl_check.check_weak_ciphers("127.0.0.1", server.port, timeout=3))
+    assert audit["families_accepted"] == ["3DES"], audit
+    assert audit["families_refused"] == ["RC4", "DES", "EXPORT", "NULL", "anonymous"], audit
+    assert audit["families_not_tested"] == [], audit
+    assert {"name": "TLS_RSA_WITH_3DES_EDE_CBC_SHA", "bits": 112, "family": "3DES"} in audit["weak"], audit
+    assert "RC4, 3DES, DES, EXPORT were offered in a ClientHello built by this tool" in audit["caveat"], \
+        audit["caveat"]
+    # One connection for the negotiated suite and one per family, six; the four
+    # hand-built ones offer their family's suites only, and nothing is sent after
+    # the server's answer: no key exchange.
+    assert len(server.hellos) == 7, server.hellos
+    built = [(i, h) for i, h in enumerate(server.hellos) if h and h["suites"][-1] == 0x00FF
+             and any(h["suites"][:-1] == _suites_of(f) for f in ssl_check.HELLO_FAMILIES)]
+    assert [h["suites"][:-1] for _, h in built] == [_suites_of(f) for f in ("RC4", "3DES", "DES", "EXPORT")], built
+    assert all(server.after[i] == b"" for i, _ in built), server.after
+
+
+def test_what_each_hand_built_hello_sends():
+    for family, version, extensions in (("RC4", 0x0303, [10, 11, 13]), ("3DES", 0x0303, [10, 11, 13]),
+                                        ("DES", 0x0302, []), ("EXPORT", 0x0301, [])):
+        with _HelloServer(lambda hello: _alert(40)) as server:
+            assert ssl_check._offer_hello("127.0.0.1", server.port, 3, family)[0] == "refused"
+        [hello] = server.hellos
+        assert hello == {
+            "record_type": 22, "record_version": 0x0301, "version": version, "session_id": 0,
+            "suites": _suites_of(family) + [0x00FF], "compression": [0], "extensions": extensions,
+        }, (family, hello)
+
+
+def test_a_server_hello_choosing_an_offered_suite_is_an_acceptance():
+    for family, suite, name, bits in (("RC4", 0xC011, "TLS_ECDHE_RSA_WITH_RC4_128_SHA", 128),
+                                      ("DES", 0x0009, "TLS_RSA_WITH_DES_CBC_SHA", 56),
+                                      ("EXPORT", 0x0003, "TLS_RSA_EXPORT_WITH_RC4_40_MD5", 40)):
+        with _HelloServer(lambda hello, s=suite: _server_hello(s, version=hello["version"])) as server:
+            assert ssl_check._offer_hello("127.0.0.1", server.port, 3, family) == ("accepted", (name, bits))
+        assert server.after == [b""], server.after
+
+
+def test_a_server_hello_split_across_records_is_read_whole():
+    with _HelloServer(lambda hello: _server_hello(0x000A, split=True)) as server:
+        outcome = ssl_check._offer_hello("127.0.0.1", server.port, 3, "3DES")
+    assert outcome == ("accepted", ("TLS_RSA_WITH_3DES_EDE_CBC_SHA", 112)), outcome
+
+
+def test_a_warning_alert_before_the_answer_is_read_past():
+    with _HelloServer(lambda hello: _alert(112, level=1) + _alert(40)) as server:
+        assert ssl_check._offer_hello("127.0.0.1", server.port, 3, "RC4") == ("refused", "handshake_failure alert")
+
+
+def test_only_a_refusal_is_a_refusal():
+    # A refusing alert is "refused". Anything else is not an answer to the offer
+    # and leaves the family not tested, with why: a decode_error, say, means the
+    # server could not read the hello, not that it refuses 3DES.
+    cases = (
+        (_alert(40), ("refused", "handshake_failure alert")),
+        (_alert(71), ("refused", "insufficient_security alert")),
+        (_alert(70), ("refused", "protocol_version alert")),
+        (_alert(50), ("not_tested", "the server answered with a decode_error alert")),
+        (_server_hello(0x002F), ("not_tested", "the server chose suite 0x002F, which was not offered")),
+        (b"HTTP/1.1 400 Bad Request\r\n\r\n", ("not_tested", "the answer is not a TLS handshake or alert")),
+        (_record(22, b"\x0b\x00\x00\x00"), ("not_tested", "handshake message type 11 came first, not a ServerHello")),
+        (_record(22, b"\x02\x00\x00\x03abc"), ("not_tested", "the ServerHello is too short")),
+    )
+    for reply, expected in cases:
+        with _HelloServer(lambda hello, reply=reply: reply) as server:
+            outcome = ssl_check._offer_hello("127.0.0.1", server.port, 3, "3DES")
+        assert outcome == expected, (reply, outcome)
+
+
+def test_a_server_that_closes_without_answering_refuses():
+    # As `_offer_only` reads an EOF in the handshake.
+    import socket
+    import threading
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            conn.settimeout(5)
+            _read_client_record(conn)
+        listener.close()
+
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    outcome = ssl_check._offer_hello("127.0.0.1", listener.getsockname()[1], 3, "EXPORT")
+    t.join(5)
+    assert outcome == ("refused", "the server closed the connection without choosing a suite"), outcome
+
+
+def test_a_server_that_never_answers_is_not_tested_within_the_timeout():
+    import time
+    with _HelloServer(lambda hello: None) as server:
+        started = time.monotonic()
+        outcome = ssl_check._offer_hello("127.0.0.1", server.port, 0.5, "RC4")
+        took = time.monotonic() - started
+    assert outcome == ("not_tested", "no answer to the ClientHello within 0.5 s"), outcome
+    assert took < 2.0, took
 
 
 def _main():

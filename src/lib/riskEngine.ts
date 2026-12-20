@@ -1698,6 +1698,24 @@ export function tlsObservations(payload: Record<string, any>): ServiceObservatio
   return out;
 }
 
+/**
+ * The weak suite families a TLS check's cipher audit could not test
+ * (`cipher_audit.families_not_tested`), by name, with why where the engine said.
+ *
+ * Not a finding and not scored: a family that was not offered was not refused
+ * either, so the absence of a weak-cipher finding says nothing about it. The
+ * DEEP sweep's card and the report's limits read it from here. Empty for a
+ * payload from before the field existed.
+ */
+export function untestedCipherFamilies(payload: Record<string, any> | null | undefined): { family: string; reason: string | null }[] {
+  const raw = payload?.cipher_audit?.families_not_tested;
+  return (Array.isArray(raw) ? raw : [])
+    .map((f: any) => (f && typeof f === 'object'
+      ? { family: String(f.family ?? '').trim(), reason: typeof f.reason === 'string' ? f.reason : null }
+      : { family: String(f ?? '').trim(), reason: null }))
+    .filter(f => f.family);
+}
+
 export function smbObservations(payload: Record<string, any>): ServiceObservation[] {
   const out: ServiceObservation[] = [];
   const detail = [payload?.computer_name, payload?.os_version]

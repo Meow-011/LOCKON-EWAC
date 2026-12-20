@@ -196,6 +196,54 @@ def test_the_snmp_probe_is_one_credential_free_v3_discovery():
         assert community not in probe, community
 
 
+def test_the_deep_tls_check_reads_the_first_open_port_in_order_not_the_fastest():
+    """
+    A DEEP host gets one TLS inspection. The sweep took the first TLS port in
+    `open_ports`, which is the order the probes finished, so a host whose 8443
+    answered before its 443 had 8443 inspected, and one with a different
+    certificate on each could change its findings from run to run (review of
+    v2.0.18, lan-core finding 6). Probes stubbed: nothing is sent.
+    """
+    import threading
+    import scanner.ssl_check as ssl_check
+
+    class _IPC:
+        def emit(self, *a, **k):
+            pass
+
+    s = LANScanner(_IPC())
+    answered = []
+    first_done = threading.Event()
+
+    def scan_port(ip, port, open_ports, lock, timeout=None):
+        if port not in (443, 8443):
+            return
+        if port == 443:
+            first_done.wait(5)              # 443 answers after 8443
+        with lock:
+            open_ports.append({"port": port, "banner": ""})
+            answered.append(port)
+        first_done.set()
+
+    picked = []
+    s.scan_port = scan_port
+    s.get_mac_and_vendor = lambda ip: (None, None)
+    s.probe_ttl = lambda ip: None
+    s._reverse_dns = lambda ip: None
+    s._scan_udp_port = lambda *a, **k: None
+    saved = ssl_check.deep_ssl_scan
+    ssl_check.deep_ssl_scan = lambda ip, port=443, timeout=3: picked.append(port) or {"findings": []}
+    try:
+        s.scan_host("192.0.2.50", "DEEP")
+    finally:
+        ssl_check.deep_ssl_scan = saved
+        if s._port_pool is not None:
+            s._port_pool.shutdown(wait=False)
+    assert answered == [8443, 443], answered
+    assert picked == [443], picked
+    assert lan.SWEEP_TLS_PORTS == (443, 8443, 9443, 5986, 6443)
+
+
 def test_every_name_the_scanner_is_reached_by_is_still_on_it():
     expected = {
         "UDP_SERVICE_MAP", "_HEADER_PRODUCT_RE",
@@ -203,7 +251,8 @@ def test_every_name_the_scanner_is_reached_by_is_still_on_it():
         "_RUN_SESSIONS_KEPT", "_default_route_subnet", "_devices_in",
         "_emit_run", "_emit_scan_diff", "_end_failed_run", "_finished_scope",
         "_swept_networks", "_failure_fields", "_give_up_secondaries", "_note_failed",
-        "_probe_host", "_range_is_off_link", "_is_this_machine", "_secondary_goes_on", "_secondary_last_word",
+        "_probe_host", "_probe_port_for_run", "_range_is_off_link", "_is_this_machine",
+        "_secondary_goes_on", "_secondary_last_word",
         "_emit_terminal", "_filter_alive_ips", "_get_all_local_ips", "_intel_runs",
         "_get_local_mac_for_ip", "_interface_network", "_ipconfig_adapters", "_ipconfig_networks",
         "_lookup_vendor", "_note_adapter_narrowing",
