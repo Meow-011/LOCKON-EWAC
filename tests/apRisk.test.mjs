@@ -154,6 +154,8 @@ const HIGH_RISK_DIGESTS = {
   '11.1': '4c2d8b40713a0ff3',
   // So did rule set 12.
   '12.1': '4c2d8b40713a0ff3',
+  // Rule set 13 changed LAN scoring and wording only.
+  '13.1': '4c2d8b40713a0ff3',
 };
 
 function highRiskAnswers() {

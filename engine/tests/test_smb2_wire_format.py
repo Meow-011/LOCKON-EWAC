@@ -887,12 +887,11 @@ def test_a_samba_version_block_is_not_read_as_windows_7():
         server.close()
     assert "Windows" not in str(result["os_version"]), result["os_version"]
     assert result["computer_name"] == "XPBOX"           # the rest of the read still stands
-    from scanner.cve_db import infer_os_cves, smbv1_bears_on
+    from scanner.cve_db import infer_os_cves
     for port in (445, 3389):
         assert infer_os_cves(result["os_version"], port) == []
         # Even if the string reaches the inference some other way, it is not a match.
         assert infer_os_cves("Windows 6.1 build 0", port) == []
-    assert not smbv1_bears_on("Windows 6.1 build 0")
     # Real Windows 7 still is.
     assert [c["cve"] for c in infer_os_cves("Windows 6.1 build 7601", 445)] == ["CVE-2017-0144"]
 
@@ -908,6 +907,135 @@ def test_the_smb1_session_setup_is_framed_and_counted_correctly():
     byte_count = struct.unpack("<H", message[57:59])[0]
     assert byte_count == len(message) - 59
     assert message[59:59 + 8] == b"NTLMSSP\x00"
+
+
+# ── The DEEP sweep and the on-demand check agree ─────────────────────────────
+#
+# A DEEP sweep reads signing from the negotiate the NTLM read already sends, and
+# asks every host with 445 open about SMBv1. The on-demand check asks both
+# separately. The rule set scores either the same, so the answers must agree.
+
+class _Smb2Server(_Smb1OnlyServer):
+    """
+    A loopback host that speaks SMB2: answers the negotiate with `smb2_security_mode`
+    and a session setup with an NTLM challenge. With `smb1` it also accepts an SMB1
+    negotiate; without, it drops the connection, as a Windows refusing SMBv1 does.
+    """
+
+    def __init__(self, smb2_security_mode, smb1, version=(10, 0, 19041)):
+        self.smb2_security_mode = smb2_security_mode
+        self.smb1 = smb1
+        super().__init__(security_mode=0x07, version=version)
+
+    def _handle(self, conn):
+        try:
+            while True:
+                head = conn.recv(4)
+                if len(head) < 4:
+                    return
+                n = int.from_bytes(head[1:4], "big")
+                body = b""
+                while len(body) < n:
+                    chunk = conn.recv(n - len(body))
+                    if not chunk:
+                        return
+                    body += chunk
+                if body[:4] == b"\xfeSMB":
+                    command = struct.unpack("<H", body[12:14])[0]
+                    if command == 0:            # NEGOTIATE: StructureSize 65, SecurityMode
+                        reply = _response(0, body=struct.pack("<HH", 65, self.smb2_security_mode) + b"\x00" * 61)
+                    elif command == 1:          # SESSION_SETUP: the challenge
+                        reply = _response(0xC0000016, body=b"\x00" * 8 + _ntlm_challenge_blob(*self.version, computer="FILES01"))
+                    else:
+                        return
+                    conn.sendall(b"\x00" + len(reply).to_bytes(3, "big") + reply)
+                elif body[:4] == b"\xffSMB" and body[4] == 0x72 and self.smb1:
+                    self._reply(conn, 0x72, 0, struct.pack("<BHB", 17, 0, self.security_mode) + b"\x00" * 31)
+                else:
+                    return
+        except Exception:
+            pass
+        finally:
+            conn.close()
+
+
+def _deep_sweep_smb_record(server):
+    """The `smb` record a real DEEP `scan_host` emits for a host whose 445 is `server`."""
+    import socket as _socket
+    from scanner.lan import LANScanner
+    emitted = []
+
+    class _IPC:
+        def emit(self, event, data):
+            if event == "intrusion_host_found":
+                emitted.append(data)
+
+    s = LANScanner(_IPC())
+    s.scan_port = lambda ip, port, out, lock, timeout=None: (
+        out.append({"port": 445, "banner": ""}) if port == 445 else None)
+    s.get_mac_and_vendor = lambda ip: (None, None)
+    s.probe_ttl = lambda ip: 128
+    s._reverse_dns = lambda ip: None
+    s._scan_udp_port = lambda *a, **k: None
+    real = _socket.socket
+
+    class _Redirect(real):
+        def connect(self, addr):
+            host, port = addr
+            return super().connect((host, server.port if port == 445 else port))
+
+    _socket.socket = _Redirect
+    try:
+        s.scan_host("127.0.0.1", "DEEP")
+    finally:
+        _socket.socket = real
+        if s._port_pool is not None:
+            s._port_pool.shutdown(wait=False)
+    assert len(emitted) == 1, emitted
+    return emitted[0].get("smb")
+
+
+def _both_paths(make_server):
+    server = make_server()
+    try:
+        return _deep_sweep_smb_record(server), _enumerate(server)
+    finally:
+        server.close()
+
+
+def test_the_sweep_and_the_on_demand_check_agree_on_signing_and_smbv1():
+    cases = [
+        # (server, signing_required, smbv1_enabled)
+        (lambda: _Smb2Server(0x01, smb1=True), False, True),     # enabled, not required
+        (lambda: _Smb2Server(0x03, smb1=False), True, False),    # required; SMBv1 refused
+        (lambda: _Smb1OnlyServer(security_mode=0x07), False, True),
+        (lambda: _Smb1OnlyServer(security_mode=0x0F), True, True),
+    ]
+    for make_server, signing, smbv1 in cases:
+        swept, enumerated = _both_paths(make_server)
+        assert swept is not None, "the sweep carried no SMB record"
+        assert (swept["signing_required"], swept["smbv1_enabled"]) == (signing, smbv1), swept
+        assert (enumerated["signing_required"], enumerated["smbv1_enabled"]) == (signing, smbv1), enumerated
+
+
+def test_the_sweep_reads_signing_from_the_negotiate_it_already_sends():
+    """No connection of its own: two to the server, the NTLM read and the SMBv1 negotiate."""
+    class _Counting(_Smb2Server):
+        def __init__(self, *a, **k):
+            self.connections = []
+            super().__init__(*a, **k)
+
+        def _handle(self, conn):
+            self.connections.append(1)      # before any reply the client waits for
+            super()._handle(conn)
+
+    server = _Counting(0x01, smb1=True)
+    try:
+        record = _deep_sweep_smb_record(server)
+    finally:
+        server.close()
+    assert record["signing_required"] is False, record
+    assert len(server.connections) == 2, server.connections
 
 
 def test_every_verdict_carries_its_reason():

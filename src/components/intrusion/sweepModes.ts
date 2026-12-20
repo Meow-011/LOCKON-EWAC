@@ -106,7 +106,7 @@ export const MODE_DETAIL: Record<ScanMode, ModeDetail> = {
       `Reads the certificate on the first open HTTPS port (${TLS_PORTS.join(', ')}). It does not validate the chain.`,
       'Probes the 7 UDP ports with a service-specific query each.',
       'Asks UDP 161 with one SNMPv3 discovery request, which carries no community string or password. An agent that speaks only SNMP v1/v2c does not answer it, so it is not found.',
-      'If SMB (445) is open, reads the Windows version the service volunteers. No credential is sent.',
+      'If SMB (445) is open, reads the Windows version and whether signing is required from what the service volunteers, and asks whether it accepts SMBv1. No credential is sent.',
     ],
     seen: [
       `TCP connection attempts on ${BASE_TCP.length + DEEP_EXTRA_TCP.length} ports and UDP queries on ${DEEP_UDP.length}, per live host.`,

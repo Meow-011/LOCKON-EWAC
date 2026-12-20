@@ -241,7 +241,7 @@ def test_the_deep_tls_check_reads_the_first_open_port_in_order_not_the_fastest()
             s._port_pool.shutdown(wait=False)
     assert answered == [8443, 443], answered
     assert picked == [443], picked
-    assert lan.SWEEP_TLS_PORTS == (443, 8443, 9443, 5986, 6443)
+    assert lan.TLS_PORTS == (443, 8443, 9443, 5986, 6443)
 
 
 def test_every_name_the_scanner_is_reached_by_is_still_on_it():

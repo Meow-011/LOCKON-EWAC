@@ -4554,7 +4554,7 @@ Each fix has a test that fails without it; no migration. The rule set stays at
 - **The DEEP sweep's TLS check read whichever HTTPS port answered first.** With
   443 and 8443 open, the port whose probe finished first was inspected, so the
   findings could change from one run to the next. It now reads the first open
-  one of `SWEEP_TLS_PORTS` (443, 8443, 9443, 5986, 6443), the order the
+  one of `TLS_PORTS` (443, 8443, 9443, 5986, 6443), the order the
   PLAYBOOK and the sweep dialog give.
 - **The docs promised more than the sweep does.** STEALTH was "a slow,
   spread-out sweep" and "far less bursty than a normal sweep": its port probes
@@ -4568,6 +4568,141 @@ Left as they are: a probe already connecting when STOP is pressed runs out its
 timeout; DEEP's UDP, TLS and SMB checks still run outside the pool; and a
 document over archives on different CVE data sets still states the oldest set,
 so a newer set that was stale when its sweep was saved is not flagged.
+
+### v2.0.19: LAN CVE matches, read with the rest of the host
+
+From the v2.0.18 review of the LAN sweep: five findings and two ideas. Each fix
+has a test that fails without it; no migration. The rule set is 13 (below).
+
+- **ProFTPD 1.3.5e was reported for the flaw 1.3.5a fixed.** The FTP version
+  parse kept digits and dots, so "ProFTPD 1.3.5e" was read as 1.3.5 and
+  reported HIGH for CVE-2015-3306 (mod_copy), four releases after the fix. A
+  release letter, or `rcN`, stays on the version now; `proftpd` joins
+  `_LETTER_RELEASE_PRODUCTS`, so the seed key 1.3.5 names its letter releases,
+  and the seed entry has `fixed_in: 1.3.5a`. For those products a snapshot
+  keeps a letter or candidate NVD files in the CPE update field
+  (`proftpd:1.3.5:e` was keyed `1.3.5`). OpenSSH's portable numbers and
+  OpenSSL's letters match as before.
+- **An untagged banner stayed LIKELY beside one that names Debian.** Debian
+  11's nginx sends `nginx/1.18.0` alone while its sshd says
+  `Debian-5+deb11u3`, so CVE-2021-23017, which Debian had backported before
+  Debian 11 shipped, was LIKELY. Once a host's ports are read,
+  `qualify_host_matches` looks for a distribution in every banner and Server
+  header the host gave, and marks the matches no banner of their own qualified
+  as possibly backported, naming the port it read the distribution from:
+  SUSPECTED. Nothing is sent, and a host with no such evidence is unchanged.
+- **A Server header sent after the status line was lost.** The HTTP and HTTPS
+  reads were one `recv(2048)`, which returns what the first segment held, so a
+  server that wrote "HTTP/1.1 200 OK" before its headers gave no product, no
+  version and no CVE. `_recv_http_head` reads to the blank line, 2048 bytes or
+  the deadline the read already had.
+- **Reverse DNS asked twice.** A `getfqdn` fallback repeated `gethostbyaddr`,
+  so an address with no PTR record waited for the resolver to fail twice, on
+  every live host. It asks once.
+- **vsftpd 2.3.4 was LIKELY.** Only a copy of the 2.3.4 archive tampered with
+  on the download site, for a few days in 2011, has the backdoor. The seed
+  entry is an inference with that as its basis: SUSPECTED.
+- **An OpenSSL named over plain HTTP was reported where there is no TLS.**
+  "Apache/2.2.15 (Unix) OpenSSL/1.0.1e-fips" on port 80 put Heartbleed on 80,
+  and with 443 open the library was counted twice. Its advisories move to the
+  host's first TLS port that names no other OpenSSL, once per host; with none,
+  they stay on the plain port as an inference whose basis says no TLS was seen
+  there. A moved advisory's rationale names the port whose header it came from.
+- **The inferred group blamed an operating system.** Its rationale began "on a
+  host whose operating system is affected by", which was already wrong for
+  Redis 5.0. An inference from a banner (no `inferred_from`) now reads as the
+  version the port reported, with its basis, and its remedy asks for a check
+  on the host. The wording moves no score, confidence or fingerprint; it is
+  part of rule set 13.
+- **A range spanning version lines was matched in its first line only.** A
+  downloaded range is keyed to the line of its lower bound and a key is
+  matched as a line, so regreSSHion, which NVD gives for OpenSSH as 8.5p1 and
+  as 8.6 up to and including 9.8, was keyed at 8.5 and 8.6 and missed every
+  host from 8.7 to 9.7p1. A range with both bounds is now also matched by
+  comparing versions, through an index built once per matrix (`_range_index`),
+  and such a match is labelled `version_range`. Exact entries stay exact,
+  `fixed_in` is still the first release not affected, the distribution
+  qualification still applies, and a version that cannot be placed (`2.4`,
+  `1.3.5rc3`, `2.4.49b`) is not matched across lines.
+  Against a made-up snapshot of 40,000 ranges, 5,000 per product, walking a
+  product's ranges added 0.7 to 1.5 ms to a lookup that matched none (three
+  runs on a busy machine); the rest of the cost grows with the matches found.
+- **An upper bound NVD states inclusively flagged the release that fixed the
+  flaw.** NVD gives regreSSHion for OpenSSH as 8.6 up to and including 9.8.
+  `fixed_in` is exclusive, so that became 9.9, and comparing across lines put
+  9.8p1, the release that fixed it, inside the range. The bound NVD states is
+  now kept as `affected_to` beside `fixed_in`, and a release that adds a
+  letter or a portable number to it (9.8p1 against 9.8, OpenSSL 1.0.2k against
+  1.0.2) is not placed against it. A version below the bound's release, and
+  the bound's own release (9.8), still match, and a bound with no suffix in
+  question (nginx up to and including 1.20.1) is read as it was. A test runs
+  NVD's cpeMatch entries for the CVE, recorded: 8.5p1, and 8.6p1 to 9.7p1,
+  match; 8.4p1, 9.8p1 and 9.9p1 do not; and the range below 4.4, which has no
+  lower bound, stays unmatched.
+- **Only data that keeps that bound is compared across lines.** A snapshot
+  downloaded with v2.0.3 to v2.0.18 keeps lower bounds but reads `<= 9.8` and
+  `< 9.9` alike, so it would still report 9.8p1. Snapshots are written in
+  format 3 now (`schema`, `cve_feed.compares_ranges`); in older data each range
+  stays in its own line, as it was matched when the data was written, until
+  UPDATE NOW replaces it. `coverage_note` said every snapshot's ranges were
+  compared. It now says what the loaded data is: compared ranges in format 3;
+  ranges matched only in their own line in older data, and in all of that line
+  when the data predates v2.0.3 and keeps no lower bound; and for older data
+  that UPDATE NOW (Settings, Local Data, CVE intelligence) replaces it.
+- **Checked against real data.** A copy of an installed snapshot (generated
+  2026-12-10, format 2, 34,690 entries) holds no lower bound at all, and 4,550
+  of its entries have `fixed_in`, so range matching changes nothing for it:
+  regreSSHion matched 8.5p1 and none of 8.4p1, 8.7p1, 8.9p1, 9.2p1, 9.6p1,
+  9.7p1 and 9.8p1, on main and on this branch, and reaching 8.7 to 9.7p1 needs
+  one UPDATE NOW. Lookups against it, main then this branch as first written,
+  before the format check: OpenSSH 8.9p1 0.25 then 0.50 ms, Apache 2.4.52
+  (58 CVEs) 1.81 then 2.35 ms, OpenSSL 1.1.1k (52 CVEs) 1.48 then 3.05 ms,
+  nginx 1.18.0 0.78 then 1.04 ms. ProFTPD 1.3.5 drew 2 CVEs and 1.3.5b none,
+  on both. Data in the older format is no longer walked at all: the made-up
+  snapshot above, written as format 2, took 0.8 to 1.1 ms a lookup, about what
+  it took before ranges were compared.
+- **A sweep reported neither SMB signing nor SMBv1.** Only the on-demand SMB
+  check read either, and the sweep asked about SMBv1 only when the Windows
+  version was old enough to raise EternalBlue, so a file server that accepts
+  SMBv1 or does not require signing came back clean unless opened by hand. A
+  DEEP sweep reads SecurityMode from the negotiate its NTLM read already sends
+  (`_ntlm_info_and_signing`, through the parser the on-demand check uses,
+  `_smb2_signing_required_of`) and asks every host with 445 open about SMBv1
+  with one more negotiate. The answers go out as the host's `smb`, which
+  `assessHost` scores through `smbObservations`: the codes, scores and
+  fingerprints of the on-demand check, so the two dedupe. An archive without
+  `smb` scores as before. A test runs a real DEEP `scan_host` and the
+  on-demand check against the same loopback servers and holds them to the same
+  answers. The helper that decided whether to ask about SMBv1 is gone.
+
+The Sweep Configurator's DEEP explanation and the report's method appendix say
+the sweep reads signing and asks about SMBv1, the appendix "from v2.0.19".
+
+The rule set moves to 13 (`METHODOLOGY_VERSION` 12 to 13) for the sweep's SMB
+record and the banner wording, as it moved to 6 when the DEEP sweep's TLS check
+(`host.ssl_cert`) began to be scored like the on-demand inspection. No score of
+an earlier observation changes: the record was not sent before, and the
+wording moves no score. The archive list recounts its HIGH RISK counts once
+under the new version, and they come out the same.
+
+A retest against a baseline from before this version moves once. vsftpd 2.3.4,
+a match another port qualifies and an OpenSSL moved off a plain port change
+fingerprint (`21` to `21:inferred`, `80` to `80:backport`, `80` to `443` or
+`80:inferred`), so each reads NO LONGER SEEN beside a NEWLY FOUND; and an SMB
+finding a DEEP retest raises against a DEEP baseline that did not ask reads
+NEWLY FOUND. The retest needed one change for this: it counted every
+`:inferred` fingerprint as re-checked only by a DEEP sweep, which would have
+made vsftpd 2.3.4, now `21:inferred`, NOT RE-CHECKED after a QUICK retest that
+found it again (Redis 5.0, the one earlier inference from a banner, is on 6379,
+which only DEEP probes). Only 445 and 3389 need DEEP now, where the
+Windows-version inferences are filed (`OS_INFERRED_PORTS`, held to
+`OS_INFERRED_CVES` by the drift test); a banner inference needs its port.
+
+Left out: the HTTPS read is covered through the helper it shares with HTTP,
+not by a TLS server on loopback, and a range with no upper bound is still
+matched only in its first line. NVD also files regreSSHion against OpenSSH
+`4.4:-`, and an OpenSSH CPE's update field is dropped, so 4.4p1, which the flaw
+does not affect, matches it exactly, as it did before this version.
 
 ### Known gaps, stated plainly
 

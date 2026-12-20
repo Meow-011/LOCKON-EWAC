@@ -393,9 +393,16 @@ test('rule set 11: the methodology version moved with the debugger console rules
 });
 
 test('rule set 12: the methodology version moved with the Basic authentication rule', () => {
-  assert.equal(METHODOLOGY_VERSION, 12);
+  assert.ok(METHODOLOGY_VERSION >= 12);
   const [f] = assessServiceObservations('10.0.0.9', [{ code: 'web_cleartext_basic_auth', port: 80 }]);
-  assert.equal(f.methodology, `${METHODOLOGY_ID}@12/service_config/web_cleartext_basic_auth`);
+  assert.equal(f.methodology, `${METHODOLOGY_ID}@${METHODOLOGY_VERSION}/service_config/web_cleartext_basic_auth`);
+});
+
+test('rule set 13: the methodology version moved with the DEEP sweep\'s SMB record', () => {
+  assert.equal(METHODOLOGY_VERSION, 13);
+  const smb = { port: 445, signing_required: false, smbv1_enabled: false };
+  const [f] = only(assessHost(host({ open_ports: [{ port: 445, service: 'smb' }], smb })), 'service_config');
+  assert.equal(f.methodology, `${METHODOLOGY_ID}@13/service_config/smb_signing`);
 });
 
 // ── Rogue AP: severity and confidence are separate axes ─────────────────────
@@ -1244,6 +1251,8 @@ test('an OS-inferred CVE is SUSPECTED, never LIKELY', () => {
       cves: [{
         cve: 'CVE-2017-0144', severity: 'CRITICAL', description: 'EternalBlue.',
         inferred: true, basis: 'SMB does not publish a patch level, so this is inferred from the OS fingerprint.',
+        // As the engine has sent it with every OS-inferred advisory since v1.0.0.
+        inferred_from: 'Windows 6.1 build 7601 (Windows 7 / Server 2008 R2), reported by the SMB service',
       }],
     }],
   })), 'service_cve');
@@ -1260,12 +1269,66 @@ test('an inferred finding carries its basis and admits what it cannot tell apart
       cves: [{
         cve: 'CVE-2019-0708', severity: 'CRITICAL', description: 'BlueKeep.',
         inferred: true, basis: 'RDP does not publish a patch level.',
+        inferred_from: 'Windows 6.1 build 7601 (Windows 7 / Server 2008 R2), reported by the SMB service',
       }],
     }],
   })), 'service_cve');
   assert.match(f.rationale, /RDP does not publish a patch level/);
+  assert.match(f.rationale, /on a host whose operating system/);
   assert.match(f.rationale, /patched host cannot be told apart/);
   assert.match(f.remediation, /Verify by hand/);
+});
+
+test('an advisory inferred from a banner is worded as one, not as an operating-system inference', () => {
+  /*
+    vsftpd 2.3.4 matched by version, where only a build from an archive that
+    was tampered with in 2011 has the backdoor. The inferred group read
+    "a host whose operating system is affected by", which blamed an operating
+    system for a banner match: Redis 5.0 read the same way.
+  */
+  const f = one(assessHost(host({
+    open_ports: [{
+      port: 21, service: 'ftp', banner: '220 (vsFTPd 2.3.4)',
+      cves: [{
+        cve: 'CVE-2011-2523', severity: 'CRITICAL', description: 'vsftpd 2.3.4 backdoor command execution.',
+        inferred: true, basis: "The backdoor was never in vsftpd's own code.",
+      }],
+    }],
+  })), 'service_cve');
+  assert.equal(f.severity, 'CRITICAL');
+  assert.equal(f.confidence, 'SUSPECTED');
+  assert.doesNotMatch(f.rationale, /operating system/);
+  assert.match(f.rationale, /^The version reported on port 21 \(ftp\) is affected by CVE-2011-2523/);
+  assert.match(f.rationale, /Banner: "220 \(vsFTPd 2\.3\.4\)"\./);
+  assert.match(f.rationale, /never in vsftpd's own code/);
+  assert.match(f.remediation, /Verify by hand/);
+  assert.ok(f.fingerprint.endsWith('|21:inferred'), f.fingerprint);
+});
+
+test('an advisory read on one port and reported on another says where it was read', () => {
+  // An OpenSSL a plain-HTTP Server header named, reported on the host's TLS port.
+  const f = one(assessHost(host({
+    open_ports: [{ port: 443, service: 'https', cves: [{ cve: 'CVE-2014-0160', severity: 'HIGH', matched_on_port: 80 }] }],
+  })), 'service_cve');
+  assert.equal(f.confidence, 'LIKELY');
+  assert.match(f.rationale, /read from the Server header on port 80/);
+  assert.ok(f.fingerprint.endsWith('|443'), f.fingerprint);
+});
+
+test('a match qualified by the distribution another port names is SUSPECTED', () => {
+  // Debian 11's nginx says only "nginx/1.18.0"; its sshd says Debian.
+  const f = one(assessHost(host({
+    open_ports: [{
+      port: 80, service: 'http',
+      cves: [{
+        cve: 'CVE-2021-23017', severity: 'HIGH', inferred: true, possibly_backported: true,
+        basis: 'The banner reports nginx 1.18.0 without naming a distribution, but the OpenSSH 8.4p1 on port 22 on the same host reports a Debian build.',
+      }],
+    }],
+  })), 'service_cve');
+  assert.equal(f.confidence, 'SUSPECTED');
+  assert.match(f.rationale, /port 22 on the same host reports a Debian build/);
+  assert.ok(f.fingerprint.endsWith('|80:backport'), f.fingerprint);
 });
 
 test('only an explicit inferred:true downgrades the confidence', () => {
@@ -1448,6 +1511,28 @@ test('the TLS check a DEEP sweep ran on a host is scored like the on-demand one'
   const inspection = assessServiceObservations('10.0.0.5', tlsObservations(ssl_cert));
   assert.equal(inspection[0].fingerprint, tls[0].fingerprint);
   assert.equal(dedupeFindings([...f, ...inspection]).length, f.length);
+});
+
+test('SMB signing and SMBv1 a DEEP sweep read are scored like the on-demand check', () => {
+  const smb = { port: 445, signing_required: false, smbv1_enabled: true, smbv1_note: 'Accepted.',
+                computer_name: 'FILES01', os_version: 'Windows 10.0 build 19041' };
+  const f = only(assessHost(host({ open_ports: [{ port: 445, service: 'smb' }], smb })), 'service_config');
+  assert.equal(f.length, 2, f.map(x => x.title).join('; '));
+  // What the on-demand check reports for the same answers.
+  const enumerated = assessServiceObservations('10.0.0.5', smbObservations({
+    target: '10.0.0.5', port: 445, signing_required: false, smbv1_enabled: true, shares: null,
+    computer_name: 'FILES01', domain_name: 'WORKGROUP', os_version: 'Windows 10.0 build 19041',
+  }));
+  assert.deepEqual(f.map(x => x.fingerprint).sort(), enumerated.map(x => x.fingerprint).sort());
+  assert.deepEqual(f.map(x => [x.risk_score, x.confidence]), enumerated.map(x => [x.risk_score, x.confidence]));
+  assert.equal(dedupeFindings([...f, ...enumerated]).length, f.length);
+});
+
+test('a sweep SMB record with nothing wrong in it raises nothing, and a malformed one is ignored', () => {
+  assert.deepEqual(only(assessHost(host({ smb: { port: 445, signing_required: true, smbv1_enabled: false } })), 'service_config'), []);
+  for (const smb of [null, 'signing off', [{ signing_required: false }]]) {
+    assert.deepEqual(only(assessHost(host({ smb })), 'service_config'), [], JSON.stringify(smb));
+  }
 });
 
 test('SHA-1, expiring within 30 days and not-yet-valid each raise their own rule', () => {

@@ -159,7 +159,7 @@ def test_annotate_survives_a_host_with_nothing_in_it():
 
 # -- The sweep reads the evidence and uses it ----------------------------------
 
-def _deep_sweep_of_one_host(open_tcp, ntlm_info, smbv1=None, smbv1_asked=None):
+def _deep_sweep_of_one_host(open_tcp, ntlm_info, smbv1=None, smbv1_asked=None, signing=None):
     """Run scan_host in DEEP mode with every network touch stubbed. Returns the emitted host."""
     from scanner.lan import LANScanner
     from scanner import smb_enum
@@ -179,24 +179,24 @@ def _deep_sweep_of_one_host(open_tcp, ntlm_info, smbv1=None, smbv1_asked=None):
     s._reverse_dns = lambda ip: None
     s._scan_udp_port = lambda *a, **k: None
     asked = []
-    original = smb_enum.SMBEnumerator._get_ntlm_info
+    original = smb_enum.SMBEnumerator._ntlm_info_and_signing
     original_v1 = smb_enum.SMBEnumerator._check_smbv1
 
     def fake_ntlm(self, ip, port):
         asked.append((ip, port))
-        return dict(ntlm_info)
+        return dict(ntlm_info), signing
 
     def fake_v1(self, ip, port):
         if smbv1_asked is not None:
             smbv1_asked.append((ip, port))
         return smbv1, "stubbed"
 
-    smb_enum.SMBEnumerator._get_ntlm_info = fake_ntlm
+    smb_enum.SMBEnumerator._ntlm_info_and_signing = fake_ntlm
     smb_enum.SMBEnumerator._check_smbv1 = fake_v1
     try:
         s.scan_host("10.0.0.7", "DEEP")
     finally:
-        smb_enum.SMBEnumerator._get_ntlm_info = original
+        smb_enum.SMBEnumerator._ntlm_info_and_signing = original
         smb_enum.SMBEnumerator._check_smbv1 = original_v1
         if s._port_pool is not None:
             s._port_pool.shutdown(wait=False)
@@ -248,13 +248,6 @@ def test_an_accepted_smbv1_is_named_in_the_basis():
     assert "requires_smbv1" not in hit, "matching machinery must not leak into the entry"
 
 
-def test_smbv1_is_only_worth_asking_when_the_version_would_raise_eternalblue():
-    from scanner.cve_db import smbv1_bears_on
-    assert smbv1_bears_on(WIN7) and smbv1_bears_on(XP)
-    assert not smbv1_bears_on(WIN10) and not smbv1_bears_on(SERVER_2012)
-    assert not smbv1_bears_on(None) and not smbv1_bears_on("Windows")
-
-
 def test_a_deep_sweep_drops_eternalblue_when_the_host_refuses_smbv1():
     asked = []
     host, _ = _deep_sweep_of_one_host({445, 3389}, {"os_version": WIN7},
@@ -266,10 +259,42 @@ def test_a_deep_sweep_drops_eternalblue_when_the_host_refuses_smbv1():
     assert by_port[3389] == ["CVE-2019-0708"], by_port
 
 
-def test_a_deep_sweep_of_a_current_windows_does_not_ask_about_smbv1():
+# -- Every DEEP host with 445 open is asked about signing and SMBv1 -------------
+#
+# SMBv1 was asked only when the Windows version was old enough to raise
+# EternalBlue, and signing not at all, so a sweep reported neither: a Windows 10
+# file server accepting SMBv1 with signing not required came back clean unless
+# the operator opened it in the on-demand SMB check. Both are read for every
+# host with 445 open now, and reported in the shape that check reports them.
+
+def test_a_deep_sweep_asks_a_current_windows_about_smbv1_and_reports_it():
     asked = []
-    _deep_sweep_of_one_host({445}, {"os_version": WIN10}, smbv1=True, smbv1_asked=asked)
-    assert asked == [], "nothing depends on the answer, so no extra probe"
+    host, _ = _deep_sweep_of_one_host({445}, {"os_version": WIN10, "computer_name": "FILES01"},
+                                      smbv1=True, smbv1_asked=asked, signing=True)
+    assert asked == [("10.0.0.7", 445)], asked
+    assert host["smb"] == {"port": 445, "signing_required": True, "smbv1_enabled": True,
+                           "smbv1_note": "stubbed", "computer_name": "FILES01",
+                           "os_version": WIN10}, host["smb"]
+    # A current Windows still infers nothing: SMBv1 alone is not EternalBlue.
+    assert not any(p.get("cves") for p in host["open_ports"]), host["open_ports"]
+
+
+def test_a_deep_sweep_reports_signing_not_required():
+    host, _ = _deep_sweep_of_one_host({445}, {"os_version": SERVER_2012}, smbv1=False, signing=False)
+    assert host["smb"]["signing_required"] is False, host["smb"]
+    assert host["smb"]["smbv1_enabled"] is False, host["smb"]
+
+
+def test_a_deep_sweep_that_read_neither_answer_carries_no_smb_record():
+    # Nothing to score, and an empty record would read as a clean answer.
+    host, asked = _deep_sweep_of_one_host({445}, {}, smbv1=None, signing=None)
+    assert asked == [("10.0.0.7", 445)], asked
+    assert "smb" not in host, host
+
+
+def test_a_host_without_smb_carries_no_smb_record():
+    host, _ = _deep_sweep_of_one_host({3389}, {"os_version": WIN7}, smbv1=True, signing=False)
+    assert "smb" not in host, host
 
 
 def _main():

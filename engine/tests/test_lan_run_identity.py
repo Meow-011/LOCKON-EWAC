@@ -187,14 +187,15 @@ def test_a_deep_host_skips_its_remaining_phases_once_stopped():
 
     s.scan_port = scan_port
     s._scan_udp_port = lambda *a, **k: called.append("udp")
-    saved = (ssl_check.deep_ssl_scan, smb_enum.SMBEnumerator._get_ntlm_info)
+    saved = (ssl_check.deep_ssl_scan, smb_enum.SMBEnumerator._ntlm_info_and_signing)
     ssl_check.deep_ssl_scan = tls
-    smb_enum.SMBEnumerator._get_ntlm_info = lambda self, ip, port: called.append("smb") or {}
+    smb_enum.SMBEnumerator._ntlm_info_and_signing = \
+        lambda self, ip, port: called.append("smb") or ({}, None)
     try:
         s.start("10.0.0.0/24", scan_mode="DEEP", session_id="A")
         _scan(s, s.current_scan_id, "DEEP")
     finally:
-        ssl_check.deep_ssl_scan, smb_enum.SMBEnumerator._get_ntlm_info = saved
+        ssl_check.deep_ssl_scan, smb_enum.SMBEnumerator._ntlm_info_and_signing = saved
     assert called == ["tls"], called
     assert ipc.named("intrusion_host_found") == [], ipc.emitted
 
