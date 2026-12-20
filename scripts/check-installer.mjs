@@ -488,7 +488,7 @@ if (!uninstallBody) {
   src-tauri/src/backup.rs rather than written here.
 
   So is what a copy cut short leaves: the same name with `.partial` after it,
-  up to the database's size, and named nowhere until v2.0.19.
+  up to the database's size, and named nowhere until v2.1.0.
 */
 const BACKUP_RS = 'src-tauri/src/backup.rs';
 const backupPrefix = read(BACKUP_RS, /pub const PREFIX: &str = "([^"]+)";/);

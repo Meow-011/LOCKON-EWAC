@@ -42,7 +42,7 @@ if current_rssi > highest_recorded_rssi:
 
 ### The Flaw:
 - **The "Drive-By" Error:** APs are almost never in the middle of the street. If you drive past a house, the strongest signal is on the road directly in front of the house. This method will ALWAYS place the AP in the middle of the road, never inside the building where it actually belongs.
-- **It used to understate its own error threefold.** It reported the modelled distance to the AP *as* its error radius: 14 m of claimed uncertainty against 42 m of measured error, printed in the report as if it were a confidence bound. A distance derived from one reading carries the shadowing spread of that reading, so the radius is now multiplied by `SINGLE_READING_DISTANCE_FACTOR_95 = 10^(2*sigma / (10*n))` — about 3.0x at 6 dB and an exponent of 2.5. Derived from the model rather than written down, so it follows if either changes. Agreement after the fix, measured in simulation: 42/44, 64/69 and 39/36 m. Since v2.0.19 the receiver's own 95% error is added in quadrature as well, 12.2 m at HDOP 1 (§4d).
+- **It used to understate its own error threefold.** It reported the modelled distance to the AP *as* its error radius: 14 m of claimed uncertainty against 42 m of measured error, printed in the report as if it were a confidence bound. A distance derived from one reading carries the shadowing spread of that reading, so the radius is now multiplied by `SINGLE_READING_DISTANCE_FACTOR_95 = 10^(2*sigma / (10*n))` — about 3.0x at 6 dB and an exponent of 2.5. Derived from the model rather than written down, so it follows if either changes. Agreement after the fix, measured in simulation: 42/44, 64/69 and 39/36 m. Since v2.1.0 the receiver's own 95% error is added in quadrature as well, 12.2 m at HDOP 1 (§4d).
 
 ---
 
@@ -483,7 +483,7 @@ On the 510-network field survey, 386 networks are unresolved; their median
 radius goes from 116 m to 103 m (p90 266 m to 210 m), and half are unchanged
 because they were read once.
 
-**Then it left out the receiver (v2.0.19).** Every figure above is the
+**Then it left out the receiver (v2.1.0).** Every figure above is the
 distance from the strongest reading to the transmitter. The mark is the mean of
 the fixes, and a consumer receiver's fixes share a bias that averaging them
 does not remove. Near an access point the radius claimed 1 to 5 m, at a
@@ -555,7 +555,7 @@ heard strongly across 1.4 to 3.5 km. Lowering the threshold to -65 dBm adds
 three more and -70 dBm four, with 13 to 49 readings at medians of -60 to
 -73 dBm. Those are ambiguous, so the threshold was not lowered.
 
-### Heard at places too far apart (v2.0.19)
+### Heard at places too far apart (v2.1.0)
 
 The rule above takes only readings of -60 dBm or stronger. An address heard at
 ordinary strength on two drive-bys 2 km apart (a travel router, a phone
@@ -593,7 +593,7 @@ survey, 365 BSSIDs shared their first five octets with another, in 88 groups,
 and 73 of those groups spanned both bands.
 
 `resolveDevices` in `src/lib/devices.ts` groups them and places each device
-once. Position method version 2 (`LOCALIZATION_VERSION`). Version 3 (v2.0.19)
+once. Position method version 2 (`LOCALIZATION_VERSION`). Version 3 (v2.1.0)
 adds the receiver's own error to the parked and single-reading radii (§4d) and
 the heard-too-far-apart rule (§4e).
 

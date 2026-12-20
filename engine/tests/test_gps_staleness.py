@@ -230,7 +230,7 @@ class _NoPorts:
     """No serial port is listed and none opens, for a test that runs the search.
 
     After a failed start or a lost receiver the search looks at every port
-    listed (v2.0.19), so a test that let it list this machine's ports tried
+    listed (v2.1.0), so a test that let it list this machine's ports tried
     to open them: two Bluetooth serial links held the GPS loop past its join.
     """
 

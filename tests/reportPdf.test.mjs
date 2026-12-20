@@ -506,7 +506,7 @@ test('every position code has a label and a meaning, and an unknown note is code
 });
 
 test('heard too far apart is F, not R; heard from only two places is S', () => {
-  // v2.0.19: both have no position, for different reasons, and two places
+  // v2.1.0: both have no position, for different reasons, and two places
   // however far apart are too few to locate from.
   const at = { latitude: 19.8421, longitude: -141.2367 };
   const apart = { ...at, location_resolved: false, location_moving: true, location_apart: true, location_error_m: null,

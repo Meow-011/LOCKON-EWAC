@@ -4323,7 +4323,7 @@ raised, under FINDINGS: each one's group gives its score, why and fix.
 Left out: a Basic challenge on any other path is not looked for, and a 429 is
 not retried.
 
-### v2.0.19: The copy before an update, reviewed
+### v2.1.0: The copy before an update, reviewed
 
 A review of v2.0.18 found five ways the copy made before an update could be
 lost, or fail with nobody told. Each is fixed here, with a test that fails
@@ -4380,7 +4380,7 @@ scanner, or a copy cut short by ending the app. The Rust tests hold the file
 open themselves and run against SQLite files in a temporary folder; the warning
 is tested in the real AppShell under jsdom.
 
-### v2.0.19: A quoted git remote, an unclosed `.env` quote, htpasswd comments, and STOP
+### v2.1.0: A quoted git remote, an unclosed `.env` quote, htpasswd comments, and STOP
 
 A review of the engine code v2.0.18 changed found these in the web exposure
 check and in what the vulnerability scan reports after STOP. Each fix has a
@@ -4450,7 +4450,7 @@ Left out: a port whose paths were only partly asked through another port's
 redirect when STOP came is still "not reached" on its own turn; the partial
 run is reported as the first port's, incomplete.
 
-### v2.0.19: Text from devices: a KMZ, half a surrogate pair, an accent, and names not in UTF-8
+### v2.1.0: Text from devices: a KMZ, half a surrogate pair, an accent, and names not in UTF-8
 
 A review of v2.0.18 that fed the app hostile names and banners found the first
 four of these; a review of the engine changes found the accent. Each fix has a
@@ -4509,7 +4509,7 @@ network is joined with its passphrase; and an access point replayed from a past
 mission has no octets, because the database does not store them (that would
 need a migration), so it is joined by its listed name as before.
 
-### v2.0.19: STOP, the weak cipher families, the CVE data's age and the sweep docs
+### v2.1.0: STOP, the weak cipher families, the CVE data's age and the sweep docs
 
 From the review of v2.0.18 (LAN core: findings 3, 4, 6 and 8, and idea 3).
 Each fix has a test that fails without it; no migration. The rule set stays at
@@ -4569,7 +4569,7 @@ timeout; DEEP's UDP, TLS and SMB checks still run outside the pool; and a
 document over archives on different CVE data sets still states the oldest set,
 so a newer set that was stale when its sweep was saved is not flagged.
 
-### v2.0.19: LAN CVE matches, read with the rest of the host
+### v2.1.0: LAN CVE matches, read with the rest of the host
 
 From the v2.0.18 review of the LAN sweep: five findings and two ideas. Each fix
 has a test that fails without it; no migration. The rule set is 13 (below).
@@ -4676,7 +4676,7 @@ has a test that fails without it; no migration. The rule set is 13 (below).
   answers. The helper that decided whether to ask about SMBv1 is gone.
 
 The Sweep Configurator's DEEP explanation and the report's method appendix say
-the sweep reads signing and asks about SMBv1, the appendix "from v2.0.19".
+the sweep reads signing and asks about SMBv1, the appendix "from v2.1.0".
 
 The rule set moves to 13 (`METHODOLOGY_VERSION` 12 to 13) for the sweep's SMB
 record and the banner wording, as it moved to 6 when the DEEP sweep's TLS check
@@ -4704,7 +4704,7 @@ matched only in its first line. NVD also files regreSSHion against OpenSSH
 `4.4:-`, and an OpenSSH CPE's update field is dropped, so 4.4p1, which the flaw
 does not affect, matches it exactly, as it did before this version.
 
-### v2.0.19: A receiver on a new COM number, parked radii, large missions, and one address heard too far apart
+### v2.1.0: A receiver on a new COM number, parked radii, large missions, and one address heard too far apart
 
 The three MEDIUM findings and the one idea of the v2.0.18 review of survey,
 map and scale. Each change has a test that fails without it.

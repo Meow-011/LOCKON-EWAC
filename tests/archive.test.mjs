@@ -623,7 +623,7 @@ test('an access point that moved with the rig is in none of the position figures
 });
 
 test('an access point heard too far apart is named as such, not as a hotspot in the car', () => {
-  // v2.0.19: no position, like one that moved with the rig, but not "in the
+  // v2.1.0: no position, like one that moved with the rig, but not "in the
   // vehicle": a radio carried between two places, or two with one address.
   const apart = ap({ latitude: 19.8421, longitude: -141.2367, location_resolved: false, location_moving: true,
                      location_apart: true, location_error_m: null,

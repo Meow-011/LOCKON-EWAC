@@ -935,7 +935,7 @@ export interface HostInput {
   /**
    * SMB signing and SMBv1 as the DEEP sweep read them for a host with 445 open,
    * in the shape of the on-demand SMB check's result (`smbObservations`). Only
-   * sweeps from v2.0.19 carry it; before that the sweep did not ask.
+   * sweeps from v2.1.0 carry it; before that the sweep did not ask.
    */
   smb?: Record<string, any> | null;
   simulated?: boolean;

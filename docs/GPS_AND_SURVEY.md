@@ -113,7 +113,7 @@ position the engine gave them.
   starts recording positions as soon as the receiver answers. When the COM port
   in Settings is not listed at all, the ports that are listed are tried too, each
   once, the same way: a receiver Windows had moved from COM4 to COM7 before Start
-  was never opened before v2.0.19. When the port is listed but would not open
+  was never opened before v2.1.0. When the port is listed but would not open
   (another program holds it), only that port and ports connected later are
   tried.
 * **The port the receiver is found on becomes the GPS port in Settings,** so the

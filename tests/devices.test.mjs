@@ -271,7 +271,7 @@ test("a network's own estimate is applied with location_pooled false", () => {
   const own = estimateLocation(road(at(0, 0)), 'bayesian_grid');
   assert.equal(estimateFields(own).location_pooled, false);
   assert.equal(estimateFields(null).location_pooled, false);
-  // v2.0.19: the flag that tells one heard too far apart from a hotspot.
+  // v2.1.0: the flag that tells one heard too far apart from a hotspot.
   assert.equal(estimateFields(own).location_apart, false);
   assert.equal(estimateFields(null).location_apart, false);
   const apart = estimateFields({ ...own, resolved: false, moving: true, apart: true, errorRadiusM: null, confidence: null });
@@ -431,7 +431,7 @@ test('the map popup names the device and a pooled position', () => {
 });
 
 test('the published method states the device rule and its version', () => {
-  // 3 since v2.0.19: the receiver's own error, the span of two sightings, and
+  // 3 since v2.1.0: the receiver's own error, the span of two sightings, and
   // networks heard at places too far apart.
   assert.equal(LOCALIZATION_VERSION, 3);
   const m = describeLocalizationMethodology();
@@ -483,7 +483,7 @@ test('the counted circles say how many of their members move with the rig', () =
 });
 
 test('one heard too far apart is counted on its own, not as moving with the rig', () => {
-  // v2.0.19: it has no position for another reason than a hotspot in the car.
+  // v2.1.0: it has no position for another reason than a hotspot in the car.
   const at = (extra) => ({ latitude: 19.8421, longitude: -141.2367, geometry_ambiguous: 0, ...extra });
   const road = Array.from({ length: 30 }, (_, i) => [-141.2367 + (i * 10) / mPerDegLon(19.8421), 19.8421]);
   const apart = { location_resolved: false, location_moving: true, location_apart: true };

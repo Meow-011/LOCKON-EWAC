@@ -272,7 +272,7 @@ test('refuses to score what the app does not place, and says why', async () => {
 });
 
 test('says which were heard too far apart, and which from only two places', async () => {
-  // v2.0.19: two places, however far apart, were "0.0 m of travel"; now their
+  // v2.1.0: two places, however far apart, were "0.0 m of travel"; now their
   // span is measured, and printing it against the 25 m would contradict the
   // note. And a network heard at places too far apart has no position.
   const app = await loadAppModules();

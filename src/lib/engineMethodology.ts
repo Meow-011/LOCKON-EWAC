@@ -23,7 +23,7 @@ export interface EngineMethodology {
   cve_data?: {
     origin?: string; source?: string; generated_at?: string | null; age_days?: number | null;
     stale?: boolean; entry_count?: number; coverage_note?: string;
-    /** On data a sweep archive recorded since v2.0.19: the age is as of the save (`cveDataAsSaved`). */
+    /** On data a sweep archive recorded since v2.1.0: the age is as of the save (`cveDataAsSaved`). */
     age_at?: 'saved';
     stale_after_days?: number;
   };
