@@ -83,7 +83,8 @@ export function assessmentScopeLines(reports: IntelReport[]): string[] {
     finds. Only the drawer's runs were counted, so a document whose web ports
     were checked by the scan alone called application-layer testing out of
     scope. (A port begun on and not finished is in the limits on the summary;
-    one a stopped scan never reached, `reached: false`, was not begun.)
+    one a stopped scan never reached, `reached: false`, was not begun; one
+    whose paths were all tested before STOP, `exposure_complete`, was run.)
   */
   const webServices = new Set<string>();
   for (const o of observations) {

@@ -24,7 +24,7 @@ logger = logging.getLogger("ewac.main")
 import winsys  # noqa: E402
 winsys.harden_child_process_search()
 
-from ipc.handler import IPCHandler
+from ipc.handler import IPCHandler, parse_command
 
 # Again, after the imports. pywifi resets its own logger to NOTSET when its
 # package __init__ runs, which makes it inherit the root level and flood the log
@@ -77,7 +77,7 @@ def main():
     # Main loop — read JSON commands from stdin
     for line in sys.stdin:
         try:
-            message = json.loads(line.strip())
+            message = parse_command(line)
             # The host asks for a clean stop before restarting or closing the
             # engine, so long-running work is stopped rather than killed.
             if isinstance(message, dict) and message.get("cmd") == "shutdown":

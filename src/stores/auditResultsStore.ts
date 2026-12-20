@@ -30,7 +30,8 @@ export interface WebExposureRun {
 
 /** A web port the vulnerability scan's exposure check could not test fully, and why. */
 /** `reached: false`: a stopped scan never got to the port, and nothing was asked there. */
-export interface IncompletePort { port: number; caveat?: string; reached?: boolean }
+/** `exposure_complete: true`: every path was tested, and STOP came before the port's header check. */
+export interface IncompletePort { port: number; caveat?: string; reached?: boolean; exposure_complete?: boolean }
 
 export interface VulnByTarget {
   findings: any[];

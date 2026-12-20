@@ -82,6 +82,15 @@ And only category Cf was ignored as invisible: a variation selector, the
 combining grapheme joiner or a Hangul filler added to "CORP-GUEST" made a name
 compared with nothing. Every default-ignorable code point is now ignored
 (`_IGNORABLE`), and the Braille blank is read as a space.
+
+Version 10, from a review of version 9. The invisible characters were removed
+after NFKC, so one placed between a letter and its accent -- the combining
+grapheme joiner, a variation selector or a zero-width joiner between "e" and
+U+0301 -- had already stopped NFKC from composing them, and was then removed:
+"Café-STAFF" written that way displayed as the real one and had a key of its
+own. An open copy beside the secured network was CLEAR where, without the
+joiner, it is CONFIRMED. The name is now folded again once they are removed
+(`_ssid_key`); a name without one is folded exactly as before.
 """
 import re
 import unicodedata
@@ -205,6 +214,13 @@ def _ssid_key(ssid):
     override (U+202D), an isolate's end (U+2069) or the end of the name, is
     reversed first, as it is shown. The other controls do not reorder letters
     of one direction, and removing them is enough.
+
+    NFKC is applied again after they are removed. An invisible character
+    between a letter and its accent ("e", the combining grapheme joiner, then
+    U+0301) stops NFKC composing the two, so removing it after the first pass
+    left "e" + U+0301 where the real name has U+00E9: the same "Café" on
+    screen, a different key, and a copy compared with nothing. A name with
+    no invisible character comes out as before: NFKC twice is NFKC once.
     """
     shown, run, reversing = [], [], False
     for c in ssid:
@@ -215,7 +231,10 @@ def _ssid_key(ssid):
             run.append(c)
     shown.extend(reversed(run) if reversing else run)
     folded = unicodedata.normalize("NFKC", "".join(shown))
-    return "".join(_BLANK.get(c, c) for c in folded if not _invisible(c)).strip()
+    kept = "".join(_BLANK.get(c, c) for c in folded if not _invisible(c))
+    # Folded again once they are out: one between a letter and its accent
+    # blocked the composition the first time.
+    return unicodedata.normalize("NFKC", kept).strip()
 
 
 #: Cyrillic and Greek letters that look like a Latin letter, and the Latin
@@ -876,7 +895,7 @@ def describe_methodology() -> dict:
     """
     return {
         "name": "Rogue AP / Evil Twin indicator scoring",
-        "version": 9,
+        "version": 10,
         "weights": WEIGHTS,
         "capped_at_suspected_without": sorted(ENCRYPTION_INDICATORS),
         "peer_window_s": PEER_WINDOW_S,

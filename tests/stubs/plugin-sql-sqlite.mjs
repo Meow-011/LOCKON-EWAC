@@ -18,6 +18,8 @@
  *   - `select()` returning plain row objects.
  *   - Foreign keys ON, which sqlx enables and which is what makes
  *     `ON DELETE CASCADE` in the migrations mean anything.
+ *   - Values the IPC cannot carry are refused, as `plugin:sql|execute` and
+ *     `plugin:sql|select` are (`ipc-wire.mjs`): half a surrogate pair in one.
  *
  * Where it differs, and it matters:
  *   - One connection, not a pool. Anything that depends on *which* connection
@@ -30,6 +32,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { refuseWhatTheIpcRefuses } from './ipc-wire.mjs';
 
 /*
   Found by walking up, not by a relative path from this file.
@@ -109,6 +112,7 @@ class FakeDatabase {
   }
 
   async execute(sql, values) {
+    refuseWhatTheIpcRefuses('plugin:sql|execute', { query: sql, values });
     this.statementLog.push(sql);
     const bindings = bindingsFor(sql, values);
     const statement = this.raw.prepare(sql);
@@ -120,6 +124,7 @@ class FakeDatabase {
   }
 
   async select(sql, values) {
+    refuseWhatTheIpcRefuses('plugin:sql|select', { query: sql, values });
     this.statementLog.push(sql);
     const bindings = bindingsFor(sql, values);
     const statement = this.raw.prepare(sql);

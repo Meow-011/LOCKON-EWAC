@@ -26,9 +26,11 @@ import { surveyedAps } from './positions';
 /**
  * Each web service, as "host:port", whose exposure check did not test every
  * path: from the drawer's runs and from the vulnerability scan's web ports. A
- * run that did test every path there settles it: a drawer run that says so, or
- * a web port the scan examined. (A scan that lists `ports_incomplete` examined
- * a web port only when every path was tested; one from before it did may have
+ * run that did test every path there settles it: a drawer run that says so, a
+ * web port the scan examined, or one whose every path it tested before STOP
+ * left its header check undone (`exposure_complete`), which was named here as
+ * not every path tested. (A scan that lists `ports_incomplete` examined a web
+ * port only when every path was tested; one from before it did may have
  * examined a port nothing answered on, so it settles nothing.)
  */
 export function incompleteWebChecks(observations: any[]): string[] {
@@ -40,7 +42,9 @@ export function incompleteWebChecks(observations: any[]): string[] {
       if (o.complete === false) where.add(key);
       else if (o.complete === true) settled.add(key);
     } else if (Array.isArray(o?.ports_incomplete)) {
-      for (const p of o.ports_incomplete) if (p?.port != null) where.add(`${o.target}:${p.port}`);
+      for (const p of o.ports_incomplete) {
+        if (p?.port != null) (p.exposure_complete === true ? settled : where).add(`${o.target}:${p.port}`);
+      }
       for (const p of Array.isArray(o.ports_examined) ? o.ports_examined : []) {
         if (WEB_PORTS.includes(Number(p))) settled.add(`${o.target}:${p}`);
       }

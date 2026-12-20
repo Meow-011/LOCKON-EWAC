@@ -103,6 +103,26 @@ def ssid_name(octets):
         return raw.strip().decode("latin-1"), False
 
 
+def ssid_hex(octets):
+    """The octets of a name `ssid_name` lists one character per octet, as
+    upper-case hex; None for a UTF-8 name.
+
+    Published with the access point (`ssid_hex`, not underscored, so the survey
+    sends it), because the listed name is not the network's name: joining
+    "TIS-620 octets B7 B4 CA CD BA" by its listed string wrote a profile for
+    the UTF-8 of five Latin-1 letters, a network nothing broadcasts, and the
+    join then timed out as if the passphrase were wrong (`wlan_join`). Up to
+    the first NUL, as the name is, and not trimmed: these are the octets on the
+    air.
+    """
+    raw = bytes(octets or b"").split(b"\x00", 1)[0]
+    try:
+        raw.decode("utf-8")
+        return None
+    except UnicodeDecodeError:
+        return raw.hex().upper()
+
+
 _WPA_OUI = b"\x00\x50\xf2"
 _RSN_OUI = b"\x00\x0f\xac"
 
@@ -482,7 +502,8 @@ def row_from_bss(bssid_bytes: bytes, ssid_bytes: bytes, phy: int, freq_khz: int,
     `tsf` is the beacon's Timestamp field. It and the element fingerprint are
     for the rogue-AP scorer only (`_tsf_uptime_s`, `_ie_fingerprint`), as is
     `_ssid_not_utf8` (see `ssid_name`): the survey keeps underscored fields out
-    of what it publishes and stores.
+    of what it publishes and stores. `ssid_hex` is published: a join needs the
+    octets of a name that is not UTF-8 (`ssid_hex`).
     """
     auth, cipher = security_from_ies(ies, capability)
     family = security_family(auth, cipher) if auth else None
@@ -498,6 +519,7 @@ def row_from_bss(bssid_bytes: bytes, ssid_bytes: bytes, phy: int, freq_khz: int,
         "_ie_fingerprint": ie_fingerprint(ies),
         "_ssid_not_utf8": not utf8,
         "ssid": ssid,
+        "ssid_hex": None if utf8 else ssid_hex(ssid_bytes),
         "auth_type": auth,
         "cipher": cipher,
         "encryption": family,
@@ -691,9 +713,10 @@ def guid_text(guid) -> str:
 def current_connections():
     """Each wireless adapter's association, read without any localized text.
 
-    A list of {"guid", "description", "connected", "ssid", "bssid"}, or None
-    when the API cannot be asked at all -- which the caller must treat as
-    "unknown", never as "not connected".
+    A list of {"guid", "description", "connected", "ssid", "ssid_hex", "bssid"},
+    or None when the API cannot be asked at all -- which the caller must treat
+    as "unknown", never as "not connected". `ssid_hex` is the octets of a name
+    that is not UTF-8 (`ssid_hex`), so a join can tell such a network by them.
     """
     dll = _load()
     if dll is None:
@@ -716,7 +739,7 @@ def current_connections():
                 row = {"guid": guid_text(info.InterfaceGuid),
                        "description": info.strInterfaceDescription,
                        "connected": info.isState == _WLAN_INTERFACE_STATE_CONNECTED,
-                       "ssid": None, "bssid": None}
+                       "ssid": None, "ssid_hex": None, "bssid": None}
                 if row["connected"]:
                     size = wintypes.DWORD()
                     data = ctypes.c_void_p()
@@ -729,7 +752,9 @@ def current_connections():
                             attrs = WLAN_CONNECTION_ATTRIBUTES.from_address(data.value)
                             assoc = attrs.wlanAssociationAttributes
                             n = min(assoc.dot11Ssid.uSSIDLength, 32)
-                            row["ssid"] = ssid_name(bytes(assoc.dot11Ssid.ucSSID[:n]))[0]
+                            octets = bytes(assoc.dot11Ssid.ucSSID[:n])
+                            row["ssid"] = ssid_name(octets)[0]
+                            row["ssid_hex"] = ssid_hex(octets)
                             row["bssid"] = normalize_bssid(bytes(assoc.dot11Bssid).hex()) or None
                         finally:
                             dll.WlanFreeMemory(data)

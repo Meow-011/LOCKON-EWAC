@@ -4323,6 +4323,192 @@ raised, under FINDINGS: each one's group gives its score, why and fix.
 Left out: a Basic challenge on any other path is not looked for, and a 429 is
 not retried.
 
+### v2.0.19: The copy before an update, reviewed
+
+A review of v2.0.18 found five ways the copy made before an update could be
+lost, or fail with nobody told. Each is fixed here, with a test that fails
+without the fix.
+
+- **A retry keeps the copy from before the update.** sqlx runs each migration
+  in a transaction of its own and stops at the first that fails, so the next
+  start finds one still pending and copies a database the earlier migrations
+  have changed. With the newest three kept, the fourth start deleted the only
+  copy from before the update. The first copy made for the running version,
+  the oldest by the time in its name, is now kept whatever its age; the newest
+  three are kept as before. From the second start on, the startup error and
+  Settings → Local Data name that first copy as the one from before the
+  update, and the new one as a copy made at this start, which may already hold
+  some of the update. A test runs five starts against one database, the second
+  migration failing, and finds the first copy still there without its table.
+- **A copy renamed to keep is never pruned.** Pruning read any name that began
+  with a time and `-before-v`, so `…-before-v2.0.18-KEEP.db`, `…_keep.db` and
+  `….pre-incident.db` counted as the app's own. Only a name the host writes is
+  read now: a version of three numbers, then nothing or `-2` to `-99`, then
+  `.db`.
+- **A finished copy is kept when another program holds it.** The rename at the
+  end was retried for about 1.5 s, and then the complete copy was deleted: a
+  virus scanner or a sync client that held it longer lost it, and before an
+  update the update went ahead without one. The rename now waits as long as
+  the copy took, at least 1.5 s and at most 30 s, with pauses that grow to a
+  second. If it still fails, the copy stays under its `.partial` name and the
+  message says where, and to remove `.partial` to use it: BACK UP NOW shows
+  SAVED with that note, and the copy before an update is named with it. Only a
+  copy that could not be written is deleted.
+- **What a copy cut short left is deleted, and named.** The copy runs before
+  any window exists, so a slow one looks like a start that hangs, and ending it
+  left a `.partial` and a `.partial-journal`, up to the database's size, that
+  nothing deleted or named. Before the next copy before an update the host
+  deletes those it named itself: a `.partial` only when it is empty or its
+  journal is still beside it, since SQLite deletes the journal when the copy
+  commits, and a journal once its `.partial` is gone. A test puts BACK UP NOW's
+  leftovers, renamed copies, a folder and a finished copy beside them, and all
+  of those stay. INSTALL.md says no window appears until the copy is finished,
+  which on a slow disk can take minutes. The uninstall prompt and the Local
+  Data note name `LOCKON-EWAC-backup-*.db.partial`, and `check:installer` now
+  fails if the prompt stops naming it.
+- **A failed copy is a warning when the window opens.** It was in Settings →
+  Local Data only, until the app closed, and the next start has nothing to copy
+  and says nothing. The window now opens with a warning that says why, and that
+  BACK UP NOW makes a copy. It sits above the toast and stays until it is
+  dismissed, once per window, because the engine's own warnings at start take
+  the toast within seconds. The host writes no log of its own, so no log line
+  was added. The startup error after a failed migration also says when no copy
+  was made.
+
+Not tried in the built app: a real update, a copy held by a real virus
+scanner, or a copy cut short by ending the app. The Rust tests hold the file
+open themselves and run against SQLite files in a temporary folder; the warning
+is tested in the real AppShell under jsdom.
+
+### v2.0.19: A quoted git remote, an unclosed `.env` quote, htpasswd comments, and STOP
+
+A review of the engine code v2.0.18 changed found these in the web exposure
+check and in what the vulnerability scan reports after STOP. Each fix has a
+test that fails without it.
+
+- **A quoted git remote gave its password away.** git writes a value with a
+  `;` or `#` in it in double quotes, so a remote whose password had one read
+  `url = "https://deploy:...@host/app.git"`. The value was taken with its
+  opening quote and no user information was found: the remote went into the
+  evidence and the description whole, password and all, and so to the
+  drawer, the archive and the PDF, graded HIGH where an embedded credential
+  is CRITICAL. A value is now read as git reads it: what stands in double
+  quotes as it is, `\"` and `\\` as escapes, and a `;` or `#` comment after
+  it outside quotes. One difference: a `;` or `#` inside an unquoted word is
+  kept, where git starts a comment, since git never writes such a line and
+  a password typed into one would be cut in half, its first half shown. User
+  information is also taken out of every URL a shown remote holds, not only
+  at its start. `[url]` rewrites and `http.extraheader` are read as before.
+- **An `.env` with a quote that never closes was not reported.** A quoted
+  value may run over several lines since v2.0.18, and a quote no later line
+  closed made the whole file rejected: a password that starts with a quote
+  (`DB_PASSWORD='...`) or a Windows path whose last backslash escapes the
+  closing quote (`LOG_DIR="C:\logs\"`) hid an `.env` holding `DB_PASSWORD`
+  and `AWS_SECRET_ACCESS_KEY`. v2.0.17 reported both. That line is now a
+  value on its own, as v2.0.17 read every line, and reading goes on from the
+  next, so a PEM value after it is still one value. Prose with a stray quote
+  is still rejected, by the rule that most lines are assignments. Where each
+  quote closes is worked out in one pass, so a file of unclosed quotes is
+  not read again for each of them.
+- **One commented htpasswd line hid the file.** nginx documents
+  `name:password:comment`, and Apache reads the password up to the next
+  colon. The comment was taken after `{PLAIN}` only, and every line has to
+  be an account, so one commented apr1 or bcrypt line meant no finding at
+  all, in v2.0.17 too. It is taken after every hash format now; every line
+  must still be an account with a hash.
+- **STOP misreported which web ports were checked.** A web port can be
+  checked before its turn, through another port's redirect (80 to 443), and
+  that run is kept. STOP during port 80's header check listed 443 "stopped
+  before this port was checked" (`reached: false`) beside the `/.env` found
+  on it; the PDF's limits line named 443 among the web checks that did not
+  test every path, and the appendix did not count it. STOP after a port's
+  own exposure check had answered every path, before its header check, left
+  the port in no list at all: its findings were reported, and with no other
+  web run the appendix called application-layer testing out of scope beside
+  them. Both are now listed incomplete with `reached: true` and
+  `exposure_complete: true`, "Every path was tested for exposed files; the
+  scan was stopped before the header check.", and the kept run stands, with
+  nothing asked again. The drawer says the port's response headers were not
+  checked, where it said it was not fully checked for exposed files; the
+  limits line leaves the port out, and the port settles an incomplete
+  drawer run there, as an examined port does; the appendix counts it.
+
+Found while fixing these, and not among the review's findings: six line
+patterns began `^\s*` under multiline matching, and `\s` runs on across
+newlines, so a `/.git/config` or `/.htaccess` of 8 KiB of blank lines took
+1.5 to 2 seconds of CPU to read, with the GIL held, and the
+`http.extraheader` pattern read the spaces after its `=` as two runs around
+an optional quote, which took the same spaces in turn: one `extraheader=`
+and 8 KiB of spaces took over 0.3 seconds. A line's indent is now spaces and
+tabs, the second run starts only after a quote, and a test times every
+validator on these bodies.
+
+These change what is detected and how a stop is reported, not a rule:
+`METHODOLOGY_VERSION` stays 12.
+
+Left out: a port whose paths were only partly asked through another port's
+redirect when STOP came is still "not reached" on its own turn; the partial
+run is reported as the first port's, incomplete.
+
+### v2.0.19: Text from devices: a KMZ, half a surrogate pair, an accent, and names not in UTF-8
+
+A review of v2.0.18 that fed the app hostile names and banners found the first
+four of these; a review of the engine changes found the accent. Each fix has a
+test that fails without it.
+
+- **One SSID could make a KMZ unreadable.** XML 1.0 refuses U+FFFE, U+FFFF and
+  half a surrogate pair, and the KML's two escapes removed only the C0
+  controls, so one beacon whose name ended in the octets EF BF BF left a
+  document a strict parser refuses whole. `visibleText` now marks every code
+  point that is not a character as it marks the invisible ones
+  (`Depot⟨U+FFFF⟩`), wherever it marked those (lists, map popups, the CSV, the
+  KML), so two names differing only there stay two. `xmlEscape` and
+  `escapeHtml` then take out anything XML 1.0 still refuses (`NOT_XML_CHAR`).
+  The C0 controls are removed as before, not marked. A test reads the KML with
+  a strict XML parser.
+- **A device's banner could keep a host out of the database.** The engine
+  writes an undecodable byte in a banner as `\udc80`, `JSON.parse` makes that
+  half a surrogate pair, and the Tauri IPC refuses any command that carries one
+  (serde_json). An Elasticsearch answering with such a version was listed live,
+  and its host, ports and findings were never written: Scan History and Sweep
+  Comparison did not have it. Every string in an engine message is now made
+  well-formed where the message arrives (`parseEngineLine`), half a pair
+  becoming U+FFFD. The banner quoted in a CVE finding was cut at 120 UTF-16
+  units and an event's detail at 500, which can split an emoji the same way;
+  both are cut by code point. The rule set is not bumped: no score, severity or
+  wording changes. The test stubs for SQLite and `invoke` now refuse what the IPC
+  refuses, so a test can fail where the app did.
+- **A name not in UTF-8 was joined as another network.** Such a name is listed
+  one character per octet, and CONNECT & AUDIT wrote the profile for that
+  string's UTF-8: TIS-620 octets B7 B4 CA CD BA became ten octets nothing
+  broadcasts, the join timed out, and the operator was told a wrong passphrase
+  looks like this. A name of more than 16 such octets was refused as longer
+  than 32. The scanner now publishes the octets with the access point
+  (`ssid_hex`, absent for a UTF-8 name), the join sends them, and `wlan_join`
+  writes the profile, checks the length and names the profile by them,
+  refusing octets that are not the listed name's. The join is confirmed by the
+  octets the WLAN API reads; connected under a name only netsh could read, it is
+  kept and called unverified, not a wrong passphrase. A UTF-8 name is joined as
+  before. In an archive the field is the only change.
+- **An invisible character between a letter and its accent hid a copy.** NFKC
+  ran before the invisible characters were removed, so "Café-STAFF" written
+  "e", the combining grapheme joiner (or VS16, or a zero-width joiner), then
+  U+0301 kept "e" + U+0301 after the joiner went, where the real name has "é":
+  an open copy beside the secured network was CLEAR, score 0, where without the
+  joiner it is CONFIRMED, 90. The name is now folded again once they are out; a
+  name without one is folded as before, Thai names included. Evil twin
+  methodology version 10.
+- **A command piped with a byte-order mark was refused.** The app never writes
+  one, but four lines in an engine log began with U+FEFF, from commands piped
+  by hand, and each was answered "Invalid JSON". A leading U+FEFF is now
+  skipped (`parse_command`).
+
+Left as they are: a saved Windows profile for a name not in UTF-8 is still
+looked up by its listed name, which is not how Windows names it, so such a
+network is joined with its passphrase; and an access point replayed from a past
+mission has no octets, because the database does not store them (that would
+need a migration), so it is joined by its listed name as before.
+
 ### v2.0.19: STOP, the weak cipher families, the CVE data's age and the sweep docs
 
 From the review of v2.0.18 (LAN core: findings 3, 4, 6 and 8, and idea 3).

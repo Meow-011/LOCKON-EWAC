@@ -39,6 +39,17 @@ from ipc.survey import SurveyMixin
 from ipc.gps_track import GpsTrackMixin
 
 
+def parse_command(line):
+    """One line from stdin, as the command it holds. Raises json.JSONDecodeError.
+
+    A leading byte-order mark (U+FEFF) is not part of the command. The app never
+    writes one, but text piped to the engine by hand can begin with one (Windows
+    PowerShell with a UTF-8 `$OutputEncoding` writes it), and such a command was
+    refused as "Invalid JSON". An engine log held four of them.
+    """
+    return json.loads(line.strip().lstrip("\ufeff"))
+
+
 class IPCHandler(NetworkMixin, LanAuditMixin, HardwareMixin, SurveyMixin, GpsTrackMixin):
     def __init__(self):
         self.scanning = False

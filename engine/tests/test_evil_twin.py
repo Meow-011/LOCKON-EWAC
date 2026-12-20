@@ -277,7 +277,7 @@ def test_enhanced_open_beside_its_open_twin_is_not_a_clone():
 
 def test_methodology_states_the_cap():
     m = describe_methodology()
-    assert m["version"] == 9
+    assert m["version"] == 10
     assert set(m["capped_at_suspected_without"]) == {
         "open_clone_of_secured", "key_management_mismatch", "encryption_downgrade",
         "unexpected_encryption_split"}
@@ -822,6 +822,54 @@ def test_thai_vowel_and_tone_marks_are_kept_and_names_group_as_before():
                                                 "00:00:5E:00:53:11", "00:00:5E:00:53:12",
                                                 "00:00:5E:00:53:21", "00:00:5E:00:53:22")), r
     assert _codes(r["00:00:5E:00:53:23"]) == ["lookalike_ssid"], r
+
+
+# ── version 10: an invisible character between a letter and its accent ─────
+#
+# They were removed after NFKC, so a combining grapheme joiner, a variation
+# selector or a zero-width joiner between "e" and U+0301 had already stopped
+# NFKC composing the two: the copy kept "e" + U+0301 where the real name has
+# U+00E9, the same "Café-STAFF" on screen and a key of its own. Made-up names.
+
+def test_an_invisible_character_between_a_letter_and_its_accent_does_not_hide_a_copy():
+    from scanner.evil_twin import _ssid_key
+    real = "Caf\u00e9-STAFF"
+    control = None
+    for joiner in ("", "\u034f", "\ufe0f", "\u200d", "\u200b", "\U000e0100"):
+        copy = "Cafe" + joiner + "\u0301-STAFF"
+        assert _ssid_key(copy) == _ssid_key(real) == real, ascii(copy)
+        r = analyze([ap("00:00:5E:00:53:01", real, "WPA2", "Cisco", 1),
+                     ap("00:00:5E:00:53:02", real, "WPA2", "Cisco", 11),
+                     ap("00:00:5E:00:53:03", copy, "OPEN", "Tp-Link Technologies Co.,Ltd.", 6)])
+        twin = r["00:00:5E:00:53:03"]
+        assert twin["peers"] == ["00:00:5E:00:53:01", "00:00:5E:00:53:02"], (ascii(copy), twin)
+        assert twin["verdict"] == "CONFIRMED" and twin["is_evil_twin"], (ascii(copy), twin)
+        # As the copy without the joiner reads: the same score, the same indicators.
+        control = control or twin
+        assert twin["score"] == control["score"] and _codes(twin) == _codes(control), (ascii(copy), twin)
+        assert "open_clone_of_secured" in _codes(twin) and "lookalike_ssid" in _codes(twin), twin
+        assert not r["00:00:5E:00:53:01"]["indicators"] and not r["00:00:5E:00:53:02"]["indicators"], r
+
+
+def test_thai_names_key_as_in_version_9_unless_an_invisible_character_split_their_marks():
+    """Folding again changes nothing for a name without an invisible character
+    (NFKC twice is NFKC once), so Thai names, whose marks are kept, group as
+    before. With an invisible character between two marks, the marks are put in
+    the order they would have had without it, as they display."""
+    import unicodedata
+    from scanner.evil_twin import _ssid_key, _invisible, _BLANK
+
+    def v9(ssid):
+        # Version 9's key, for names with no right-to-left override.
+        folded = unicodedata.normalize("NFKC", ssid)
+        return "".join(_BLANK.get(c, c) for c in folded if not _invisible(c)).strip()
+
+    for name in ("บ้านน้ำใส", "ร้านกาแฟ", "ที่นี่", "สวัสดีครับ", "น้ำ", "กุ้ง", "ฤๅษี", "ร้านข้าว 5G",
+                 "ร้านกาแฟ\ufe0f", "\u200bบ้าน", "บ้าน\u2800สวน"):
+        assert _ssid_key(name) == v9(name), name
+    # A zero-width joiner between a tone mark and a vowel below: without it NFKC
+    # puts the vowel (class 103) before the tone mark (class 107).
+    assert _ssid_key("ก\u0e48\u200d\u0e38") == _ssid_key("ก\u0e38\u0e48") == unicodedata.normalize("NFKC", "ก\u0e48\u0e38")
 
 
 def test_the_invisible_characters_are_unicode_s_default_ignorable_list():
