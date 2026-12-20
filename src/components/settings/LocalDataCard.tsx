@@ -351,22 +351,51 @@ export function LocalDataCard() {
         {backup.status === 'saved' && (
           <RowNote title={backup.backup.path}>Saved as <span className="break-all">{backup.backup.path}</span></RowNote>
         )}
+        {/* Complete, but another program kept it from its name: it still ends in .partial. */}
+        {backup.status === 'saved' && backup.backup.note && (
+          <RowCallout tone="warn"><span className="break-words">{backup.backup.note}</span></RowCallout>
+        )}
+        {/*
+          From the second start after a failed migration, the copy that start
+          made may already hold part of the update: the first one is named as
+          the copy from before it.
+        */}
         {automatic?.status === 'saved' && (
           <RowNote title={automatic.path}>
-            Before this version updated the database, it saved a copy as <span className="break-all">{automatic.path}</span>
+            {automatic.first ? (
+              <>
+                Before this version updated the database, it saved a copy as{' '}
+                <span className="break-all">{automatic.first}</span>. At this start it saved another,
+                which may already hold some of this update's changes, as{' '}
+                <span className="break-all">{automatic.path}</span>
+              </>
+            ) : (
+              <>Before this version updated the database, it saved a copy as <span className="break-all">{automatic.path}</span></>
+            )}
           </RowNote>
+        )}
+        {automatic?.status === 'saved' && automatic.note && (
+          <RowCallout tone="warn"><span className="break-words">{automatic.note}</span></RowCallout>
         )}
         {automatic?.status === 'failed' && (
           <RowCallout tone="warn">
-            This version updated the database without a copy first: {automatic.error}
+            {automatic.first ? (
+              <>
+                No copy was made at this start: {automatic.error} The copy from before this update
+                is <span className="break-all">{automatic.first}</span>.
+              </>
+            ) : (
+              <>This version updated the database without a copy first: {automatic.error}</>
+            )}
           </RowCallout>
         )}
         {backupFolderError && <RowCallout tone="bad">{backupFolderError}</RowCallout>}
         <RowNote>
           Safe to press while a survey records. A copy is also made by itself before an update
-          changes the database, and the newest three of those are kept. Neither PURGE nor the
-          uninstaller deletes these copies ({BACKUP_FILES} in Downloads): delete them yourself
-          before passing this machine on.
+          changes the database: the newest three of those are kept, and so is the first one made
+          for this version. Neither PURGE nor the uninstaller deletes these copies ({BACKUP_FILES} in
+          Downloads), or what a copy cut short leaves there ({BACKUP_FILES}.partial and
+          .partial-journal): delete them yourself before passing this machine on.
         </RowNote>
         {/* Here, not in a document: an offline field laptop has no docs folder. */}
         <RowNote>

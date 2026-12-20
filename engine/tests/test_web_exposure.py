@@ -1196,8 +1196,55 @@ def test_an_env_file_with_a_value_over_several_lines_is_still_one():
     assert env and env[0]["severity"] == "CRITICAL", env
     assert "4 variable(s): APP_ENV, JWT_PRIVATE_KEY, GOOGLE_CREDENTIALS, DB_HOST" in env[0]["evidence"], env
     assert "dGhpcyBp" not in repr(env[0]) and "bm90aGlu" not in repr(env[0]), "nothing of the key is copied"
-    # A quote that never closes, in a body read whole, is not an environment file.
+    # Prose with a quote that never closes is not an environment file.
     assert web_exposure._env_file(b"x" * 60, 'NOTE="this never ends\nsome prose\nmore prose\n') is None
+
+
+def test_an_env_value_whose_quote_never_closes_is_one_line_not_a_rejected_file():
+    """
+    v2.0.18 read on past a quote that no later line closed, then rejected the
+    whole file, so an exposed `.env` holding DB_PASSWORD raised nothing. Two
+    real shapes: a password that starts with a quote, and a Windows path whose
+    last backslash escapes the closing quote. v2.0.17 reported both. That line
+    is now a value on its own, and the lines after it are read as before.
+    """
+    files = {
+        "DB_PASSWORD, AWS_SECRET_ACCESS_KEY": (
+            "APP_NAME=PortKestrelPortal\nAPP_ENV=production\nDB_HOST=192.0.2.20\nDB_USER=portal\n"
+            "DB_PASSWORD='Qv7mR2x!9\nAWS_SECRET_ACCESS_KEY=madeupmadeupmadeupmadeup\n"
+            "MAIL_HOST=smtp.example.test\n"),
+        "DB_PASSWORD, API_TOKEN": (
+            'APP_ENV=production\nLOG_DIR="C:\\logs\\"\nDB_PASSWORD=madeup\nAPI_TOKEN=madeupmadeup\n'),
+    }
+    for names, body in files.items():
+        env = [f for f in _check({"/.env": body})["findings"] if f["path"] == "/.env"]
+        assert env and env[0]["severity"] == "CRITICAL", (names, env)
+        assert f"secret-looking names: {names}" in env[0]["evidence"], env[0]["evidence"]
+        assert "Qv7mR2x" not in repr(env[0]) and "madeup" not in repr(env[0]), env[0]
+    env = [f for f in _check({"/.env": files["DB_PASSWORD, AWS_SECRET_ACCESS_KEY"]})["findings"]
+           if f["path"] == "/.env"][0]
+    assert env["evidence"].startswith("7 variable(s): APP_NAME, APP_ENV, DB_HOST, DB_USER, DB_PASSWORD, "
+                                      "AWS_SECRET_ACCESS_KEY, MAIL_HOST"), env["evidence"]
+
+    # A value over several lines after it is still one value.
+    body = ("DB_PASSWORD='Qv7mR2x!9\n"
+            'JWT_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n'
+            "bWFkZSB1cCBmb3IgYSB0ZXN0LCBub3QgYSBrZXkgYXQgYWxs\n"
+            '-----END PRIVATE KEY-----"\n'
+            "APP_ENV=production\n")
+    found = web_exposure._env_file(b"", body)
+    assert found and found["evidence"].startswith("3 variable(s): DB_PASSWORD, JWT_PRIVATE_KEY, APP_ENV"), found
+
+    # Prose with a stray quote is still not one: most of its lines are not assignments.
+    for prose in ('Maintenance notice\nSTATUS="degraded\nThe harbour office portal is down.\n'
+                  "Please try again later.\n",
+                  "x='\nWelcome to Port Kestrel\nNothing to see here\n"):
+        assert web_exposure._env_file(b"", prose) is None, prose
+    # In a body cut at the read limit, the quote may close past the cut: the
+    # lines after it are the value's, as before.
+    assert web_exposure._env_assignments(b"x" * web_exposure.READ_LIMIT,
+                                         'A=1\nKEY="-----BEGIN\nnot an assignment\n') == (
+        [("A", "1"), ("KEY", '"-----BEGIN')], 2)
 
 
 def test_htpasswd_in_every_format_apache_and_nginx_read():
@@ -1212,6 +1259,34 @@ def test_htpasswd_in_every_format_apache_and_nginx_read():
     assert "hunter2" not in repr(found[0]) and "$y$" not in repr(found[0]), found
     # Still every line: one account among prose is not the file.
     assert web_exposure._htpasswd(b"", "dave:{PLAIN}hunter2\nWelcome to the device\n") is None
+
+
+def test_an_htpasswd_comment_field_is_read_after_every_hash():
+    """
+    nginx documents `name:password:comment`, and Apache reads the password up
+    to the next colon. Only {PLAIN} took the comment, and every line has to
+    match, so one commented account hid the whole file.
+    """
+    hashes = {
+        "apr1": "$apr1$Pk2X3abc$" + "0123456789abcdefghijkl",
+        "bcrypt": "$2y$10$" + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0",
+        "sha256-crypt": "$5$saltsalt$" + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
+        "sha512-crypt": "$6$rounds=5000$saltsalt$" + "0123456789abcdefghijklmnopqrstuv" * 2
+                        + "wxyzABCDEFGHIJKLMNOPQR",
+        "des": "abCD12./efGH3",
+    }
+    for kind, hashed in hashes.items():
+        body = f"admin:{hashed}\nkestrel:{hashed}:harbour office, added 2026-12\nops:{hashed}:\n"
+        found = [f for f in _check({"/.htpasswd": body})["findings"] if f["path"] == "/.htpasswd"]
+        assert found and found[0]["severity"] == "CRITICAL", (kind, found)
+        assert found[0]["evidence"] == "3 account line(s); password hashes withheld", (kind, found[0])
+        assert hashed not in repr(found[0]) and "harbour office" not in repr(found[0]), (kind, found[0])
+    # A comment rescues no line that is not an account with a hash.
+    for body in ("admin:$apr1$Pk2X3abc$tooshort:harbour office\n",
+                 "admin:not-a-hash:harbour office\n",
+                 f"admin:{hashes['bcrypt']}:harbour office\nWelcome to the device\n",
+                 "url:http://10.0.0.5/.htpasswd:comment\n"):
+        assert web_exposure._htpasswd(b"", body) is None, body
 
 
 def test_a_credential_is_found_by_the_shape_of_its_value():
@@ -1269,6 +1344,97 @@ def test_every_remote_and_header_of_a_git_config_is_read():
         git = [f for f in _check({"/.git/config": body})["findings"] if f["path"] == "/.git/config"][0]
         assert "gitlab.example/acme/site.git" in git["evidence"], git
         assert secret.split("@")[-1] not in repr(git), (secret, git)
+
+
+def _git_finding(body):
+    return [f for f in _check({"/.git/config": body})["findings"] if f["path"] == "/.git/config"][0]
+
+
+def test_a_quoted_git_value_is_read_as_git_reads_it():
+    """
+    git writes a value with a `;` or `#` in it in double quotes, so a remote
+    whose password had one read `url = "https://deploy:...@host/..."`. It was
+    taken with its opening quote: no user information was found, the password
+    was copied into the evidence and the description, and the grade was HIGH.
+    """
+    core = '[core]\n\tbare = false\n[remote "origin"]\n'
+    for key, secret in (("url", "Tr0ub;dor"), ("url", "Tr0ub#dor"), ("pushurl", "Tr0ub;dor"),
+                        ("url", 'Tr0ub\\"dor;x'), ("url", "Tr0ub\\\\dor#x")):
+        body = core + f'\t{key} = "https://deploy:{secret}@git.example.test/app.git"\n'
+        git = _git_finding(body)
+        assert git["severity"] == "CRITICAL", (key, secret, git)
+        assert git["evidence"].endswith("; remote https://git.example.test/app.git "
+                                        "(a remote URL embeds credentials; withheld)"), git["evidence"]
+        assert "Tr0ub" not in repr(git) and "deploy:" not in repr(git), (key, secret, git)
+    # A comment after a value is not part of it, quoted or not.
+    for line in ("url = https://git.example.test/app.git ; mirror of the harbour office repo",
+                 'url = "https://git.example.test/app.git" # mirror',
+                 'url = "https://git.example.test/app.git";mirror'):
+        git = _git_finding(core + "\t" + line + "\n")
+        assert git["severity"] == "HIGH" and git["evidence"].endswith("; remote https://git.example.test/app.git"), \
+            (line, git["evidence"])
+    # Written by hand without quotes, a `;` inside the word is kept, not taken
+    # for a comment: cut there, the first half of the password was the remote.
+    git = _git_finding(core + "\turl = https://deploy:Tr0ub;dor@git.example.test/app.git\n")
+    assert git["severity"] == "CRITICAL" and "Tr0ub" not in repr(git), git
+    # User information is taken out wherever a URL stands in the value.
+    git = _git_finding(core + '\turl = "  https://ci:tok3n@git.example.test/app.git"\n')
+    assert git["severity"] == "CRITICAL" and "tok3n" not in repr(git) and "ci:" not in repr(git), git
+    assert web_exposure._shown_remote("mirror https://ci:tok3n@git.example.test/a https://u:p@h.example/b") \
+        == "mirror https://git.example.test/a https://h.example/b"
+    # Looked for anywhere, a scheme is still found in time: a remote of 8 KiB
+    # of letters took a second when one was tried from inside every run.
+    import time
+    for value in ("a" * 8150, "a." * 4075):
+        started = time.perf_counter()
+        web_exposure._git_config(b"", core + "\turl = " + value + "\n")
+        assert time.perf_counter() - started < 0.5, value[:4]
+    # The other places a credential sits read as they did, quoted too.
+    for secret, body in (("ghs_secret", core + '[url "https://x-access-token:ghs_secret@github.com/"]\n'
+                                             "\tinsteadOf = https://github.com/\n"),
+                         ("eC1hY2Nlc3M6c2VjcmV0", core + '[http "https://github.com/"]\n'
+                                                         '\textraheader = "AUTHORIZATION: basic eC1hY2Nlc3M6c2VjcmV0"\n')):
+        git = _git_finding(body)
+        assert git["severity"] == "CRITICAL" and secret not in repr(git), (secret, git)
+    assert _git_finding(core + '\turl = "ssh://git@git.example.test/app.git"\n')["severity"] == "HIGH"
+
+
+def test_blank_and_space_only_lines_are_read_quickly():
+    """
+    Six line patterns began `^\\s*` under re.M, and `\\s` runs on across
+    newlines, so every line start was tried against the rest of the body: a
+    git config of `[core]` and 8 KiB of blank lines took 1.5 to 2 seconds to
+    read, an `.htaccess` as long about the same, with the GIL held. A line's
+    indent is now spaces and tabs. The `http.extraheader` pattern also read
+    the spaces after its `=` as two runs around an optional quote, and both
+    took the same spaces in turn: one `extraheader=` and 8 KiB of spaces took
+    over 0.3 seconds. The second run now starts only after a quote. Each body
+    is read 32 times within the bound, so each old pattern fails it on its
+    own, the cheapest by about 7 times, while a read now takes under half a
+    millisecond.
+    """
+    import time
+    size = 8192   # READ_LIMIT: the most of a body a validator is given
+    blank, spaces = "\n" * size, " \n" * (size // 2)
+    git = web_exposure._git_config
+    cases = [(git, "blank lines", ("[core]\n" + blank)[:size]),   # its patterns run only past [core]
+             (git, "space-only lines", ("[core]\n" + spaces)[:size]),
+             (git, "spaces after extraheader=", ("[core]\nextraheader=" + " " * size)[:size])]
+    for validator in (web_exposure._htaccess, web_exposure._aws_credentials, web_exposure._npmrc):
+        cases += [(validator, "blank lines", blank), (validator, "space-only lines", spaces)]
+    slow = []
+    for validator, name, body in cases:
+        started = time.perf_counter()
+        for _ in range(32):
+            result = validator(body.encode(), body)
+            if time.perf_counter() - started >= 0.25:
+                break
+        elapsed = time.perf_counter() - started
+        if elapsed >= 0.25:
+            slow.append(f"{validator.__name__} on {name}: {elapsed:.2f} s")
+        # Past its gate, git config is still reported; whitespace is nothing else.
+        assert (result is not None) == (validator is git), (validator.__name__, name, result)
+    assert not slow, slow
 
 
 def test_a_meta_refresh_to_https_is_a_redirect():
@@ -1467,6 +1633,100 @@ def test_a_stop_after_the_last_port_does_not_call_the_scan_stopped():
     assert stop.is_set() and done["halted"] is False, done
     assert done["ports_examined"] == [8080] and [p["port"] for p in done["ports_incomplete"]] == [80], done
     assert "503" in done["ports_incomplete"][0]["caveat"] and "stopped" not in done["caveat"], done
+
+
+def _only_the_header_check_skipped(entry, port):
+    assert entry["port"] == port and entry["reached"] is True and entry["exposure_complete"] is True, entry
+    assert entry["caveat"] == ("Every path was tested for exposed files; the scan was stopped "
+                               "before the header check."), entry
+
+
+def test_a_stop_between_a_complete_exposure_check_and_the_header_check_names_the_port():
+    """
+    STOP after a port's exposure check had answered every path, before its
+    header check, left the port in no list: not examined, not incomplete, its
+    findings reported all the same, and the report's appendix called web
+    testing out of scope beside them. It is listed incomplete now, reached,
+    with only its header check skipped. (The review's r07.)
+    """
+    import threading
+    from scanner import lan_http
+    stop = threading.Event()
+    events, headers_asked = [], []
+
+    class StoppedAsTheLastPathIsJudged(vuln_engine.VulnEngine):
+        def check_web_exposure(self, ip, port, known=None, stop_event=None):
+            result = super().check_web_exposure(ip, port, known=known, stop_event=stop_event)
+            stop.set()
+            return result
+
+    def headers(request, timeout, context=None):
+        headers_asked.append(request.full_url)
+        raise OSError("no network in tests")
+    saved, original = lan_http.urlopen, web_exposure._open
+    lan_http.urlopen = headers
+    web_exposure._open = _serve({"/.env": ENV})
+    try:
+        StoppedAsTheLastPathIsJudged(lambda e, d=None: events.append((e, d))).run_checks("10.0.0.5", [80], stop)
+    finally:
+        lan_http.urlopen, web_exposure._open = saved, original
+    done = [d for e, d in events if e == "vuln_scan_completed"][0]
+    assert [(f["port"], f.get("path")) for f in done["findings"]] == [(80, "/.env")], done["findings"]
+    assert done["halted"] is True and done["ports_examined"] == [] and headers_asked == [], done
+    assert len(done["ports_incomplete"]) == 1, done
+    _only_the_header_check_skipped(done["ports_incomplete"][0], 80)
+
+
+def test_a_stop_after_a_redirect_checked_443_in_full_does_not_call_443_unreached():
+    """
+    Port 80 redirects to 443, so port 80's exposure check asks every path of
+    443 and keeps that run. STOP during port 80's header check listed 443
+    "stopped before this port was checked" beside the /.env found on it, the
+    report's limits named 443 as not every path tested, and the appendix did
+    not count it. 443 is that run now, with only its header check skipped,
+    and nothing is asked again. (The review's r08.)
+    """
+    import threading
+    from scanner import lan_http
+    stop = threading.Event()
+    events, headers_asked, asked = [], [], []
+
+    def answer(url):
+        asked.append(url)
+        if url.startswith("http://10.0.0.5:80/"):
+            return _redirect("https://10.0.0.5" + _path_of(url), 301)
+        return ENV if url == "https://10.0.0.5:443/.env" else 404
+
+    def headers(request, timeout, context=None):
+        headers_asked.append(request.full_url)
+        stop.set()     # pressed while port 80's headers are read
+        raise OSError("no network in tests")
+    saved, original = lan_http.urlopen, web_exposure._open
+    lan_http.urlopen = headers
+    web_exposure._open = _serve_urls(answer)
+    try:
+        vuln_engine.VulnEngine(lambda e, d=None: events.append((e, d))).run_checks("10.0.0.5", [80, 443], stop)
+    finally:
+        lan_http.urlopen, web_exposure._open = saved, original
+    done = [d for e, d in events if e == "vuln_scan_completed"][0]
+    assert [(f["port"], f.get("path")) for f in done["findings"]] == [(443, "/.env")], done["findings"]
+    assert done["halted"] is True and done["ports_examined"] == [80], done
+    assert len(done["ports_incomplete"]) == 1, done
+    _only_the_header_check_skipped(done["ports_incomplete"][0], 443)
+    assert len([u for u in asked if u.startswith("https://10.0.0.5:443/")]) == 4 + len(web_exposure.CHECKS), asked
+    assert headers_asked == ["http://10.0.0.5:80/"], headers_asked
+    # A port no run has reached is still not reached.
+    stop.clear()
+    events.clear()
+    lan_http.urlopen = headers
+    web_exposure._open = _serve_urls(answer)
+    try:
+        vuln_engine.VulnEngine(lambda e, d=None: events.append((e, d))).run_checks("10.0.0.5", [80, 8080], stop)
+    finally:
+        lan_http.urlopen, web_exposure._open = saved, original
+    done = [d for e, d in events if e == "vuln_scan_completed"][0]
+    assert done["ports_incomplete"] == [{"port": 8080, "reached": False,
+                                         "caveat": "The scan was stopped before this port was checked."}], done
 
 
 def test_stop_ends_the_vulnerability_scan_of_that_host_only():

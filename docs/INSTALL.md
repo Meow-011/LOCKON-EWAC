@@ -40,9 +40,16 @@ no account.
 - **An update copies the database first.** When a new version is about to
   change the database, it saves a copy in Downloads before it starts, named
   `LOCKON-EWAC-backup-` plus the date, the time and `-before-v` plus the new
-  version. The newest three such copies are kept. Starting takes a few seconds
-  longer that once, about as long as BACK UP NOW takes. If the copy cannot be
-  made, the update goes ahead and Settings → Local Data says why.
+  version. No window appears until the copy is finished. That takes about as
+  long as BACK UP NOW: a few seconds on a solid-state disk, but for a large
+  database on a slow disk it can take minutes, so give it time. A copy cut short
+  leaves a file ending in `.partial`, often with one ending in
+  `.partial-journal`, and the next start deletes them before it copies again.
+  The newest three such copies are kept, and so is the first one made for a
+  version: if the update fails and you start the app again, that first copy is
+  still the one from before the update. If the copy cannot be made, the update
+  goes ahead, a warning says why when the window opens, and Settings → Local
+  Data says so too.
 
 ### Check what you downloaded
 
