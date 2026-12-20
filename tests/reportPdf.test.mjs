@@ -31,6 +31,7 @@ import {
   renderSurveyCoverage,
   drawPdfMark,
   renderSweepCoverage,
+  sameSweepArchive,
   sweepReport,
   renderFindings,
   renderReportBody,
@@ -945,6 +946,26 @@ test('the web ports the vulnerability scan checked count as the web exposure che
   assert.match(stopped, /Application-layer testing, cloud services/);
 });
 
+test('a web port whose every path the scan tested before STOP counts as checked in the appendix', () => {
+  /*
+    Port 80 redirected to 443 and tested every path there; STOP came during
+    port 80's header check, and 443 was listed `reached: false`, so the
+    appendix said the check ran on 1 port. With STOP before port 80's own
+    header check, port 80 was in no list, and with no other web run the
+    appendix called application-layer testing out of scope.
+  */
+  const skipped = { reached: true, exposure_complete: true, caveat: 'Every path was tested for exposed files; the scan was stopped before the header check.' };
+  const followed = assessmentScopeLines([sweep('QUICK', {
+    serviceObservations: [{ target: '10.0.0.5', ports_examined: [80], halted: true, findings: [], ports_incomplete: [{ port: 443, ...skipped }] }],
+  })]).join(' ');
+  assert.match(followed, /went no further than the web exposure check \([^)]*on 2 ports\)/);
+  const alone = assessmentScopeLines([sweep('QUICK', {
+    serviceObservations: [{ target: '10.0.0.5', ports_examined: [], halted: true, findings: [], ports_incomplete: [{ port: 80, ...skipped }] }],
+  })]).join(' ');
+  assert.match(alone, /went no further than the web exposure check \([^)]*on 1 port\)/);
+  assert.doesNotMatch(alone, /Application-layer testing, cloud services/);
+});
+
 test("the report's web ports are the engine's", () => {
   const engine = readFileSync('engine/scanner/web_exposure.py', 'utf8').match(/^WEB_PORTS = \{([^}]*)\}/m);
   assert.ok(engine, 'WEB_PORTS is not in engine/scanner/web_exposure.py');
@@ -1120,6 +1141,30 @@ test('a web exposure check that did not test every path is a limit the summary s
     { target: '10.0.0.6', findings: [], ports_examined: [443] },
   ] });
   assert.match(textOf((await summaryOf([older])).lines), /did not test every path on 10\.0\.0\.6:443\./);
+});
+
+test('a web port whose every path was tested before STOP cut its header check is not a limit', async () => {
+  /*
+    STOP after the exposure check tested every path, before the header check:
+    such a port was named here as one where not every path was tested.
+  */
+  const skipped = { reached: true, exposure_complete: true, caveat: 'Every path was tested for exposed files; the scan was stopped before the header check.' };
+  const report = lan({ hosts: [{ ip: '10.0.0.6', open_ports: [] }], serviceObservations: [
+    { target: '10.0.0.6', findings: [], ports_examined: [80], halted: true, ports_incomplete: [{ port: 443, ...skipped }] },
+  ] });
+  assert.doesNotMatch(textOf((await summaryOf([report])).lines), /did not test every path/);
+  // It settles a drawer run there that did not test every path, as an examined port does.
+  const settled = lan({ hosts: [{ ip: '10.0.0.6', open_ports: [] }], serviceObservations: [
+    { target: '10.0.0.6', source: 'web_exposure', port: 443, findings: [], complete: false },
+    { target: '10.0.0.6', findings: [], ports_examined: [], halted: true, ports_incomplete: [{ port: 443, ...skipped }] },
+  ] });
+  assert.doesNotMatch(textOf((await summaryOf([settled])).lines), /did not test every path/);
+  // A port the same scan left part-tested is still named.
+  const partly = lan({ hosts: [{ ip: '10.0.0.6', open_ports: [] }], serviceObservations: [
+    { target: '10.0.0.6', findings: [], ports_examined: [], halted: true,
+      ports_incomplete: [{ port: 80, caveat: 'The scan was stopped before every path was requested.' }, { port: 443, ...skipped }] },
+  ] });
+  assert.match(textOf((await summaryOf([partly])).lines), /did not test every path on 10\.0\.0\.6:80\./);
 });
 
 // ── The summary describes an audit, in audit language ───────────────────────
@@ -1312,14 +1357,98 @@ test('a sweep archive records its CVE data, and calls a host critical only on a 
   ];
   const r = sweepReport({
     hosts, targetSubnet: '10.0.0.0/24', sessionId: 'S', sweepScopes: [], inspections,
-    cveData: { generated_at: '2026-11-01T00:00:00Z', entry_count: 4000, source: 'nvd', product_count: 9 },
+    cveData: { generated_at: '2026-11-01T00:00:00Z', entry_count: 4000, source: 'nvd', product_count: 9, age_days: 3, stale: false, stale_after_days: 30 },
   });
   assert.equal(r.summary.criticalNodes, 1);
+  // Not the engine's age: that is from when the page asked it (see the next test).
   assert.deepEqual(r.rawData.cveData, {
     generated_at: '2026-11-01T00:00:00Z', source: 'nvd', origin: undefined, entry_count: 4000,
-    age_days: null, stale: false, coverage_note: undefined,
+    coverage_note: undefined, stale_after_days: 30, age_at: 'saved',
   });
   assert.equal('cveData' in sweepReport({ hosts: [], targetSubnet: null, sessionId: null, sweepScopes: [], inspections }).rawData, false);
+});
+
+test("the CVE data's age is the age it had when the sweep was saved", async () => {
+  /*
+    The review of v2.0.18 (lan-core finding 8). The engine works out the age when
+    the page asks for it, once per connection, and that figure was archived: with
+    the app left open, data 9 days old at connect and 34 days old at the save
+    was recorded as 9 days old and fresh, and printed as 9 days old "when this
+    report was generated".
+  */
+  const inspections = {
+    vulnByTarget: {}, webExposure: {}, smbFindings: null, tlsReport: null, vlanReport: null, vlanError: null,
+    trace: { hops: [], analysis: [], target: null },
+  };
+  const engineSaid = { generated_at: '2026-11-01T00:00:00Z', entry_count: 4000, source: 'nvd', age_days: 9, stale: false, stale_after_days: 30 };
+  const savedAt = Date.UTC(2026, 11, 5, 12, 0, 0);
+  const sweep = sweepReport({
+    hosts: [{ ip: '10.0.0.5', open_ports: [] }], targetSubnet: '10.0.0.0/24', sessionId: 'S', sweepScopes: [],
+    inspections, cveData: engineSaid, now: savedAt,
+  });
+  const { data, lines } = await renderDocument([sweep]);
+  assert.equal(data.cveData.age_days, 34);
+  assert.equal(data.cveData.stale, true);
+  const text = textOf(lines);
+  assert.match(text, /CVE DATA IS STALE/);
+  assert.match(text, /which was 34 day\(s\) old when the sweep was saved/);
+  assert.doesNotMatch(text, /old when this report was generated/);
+  const summary = textOf((await summaryOf([sweep])).lines);
+  assert.match(summary, /The CVE data was past its freshness threshold when the sweep was saved \(34 days old\)/);
+
+  // Within the threshold at the save: fresh, whatever the date of the export.
+  const fresh = await assembleReportData([sweepReport({
+    hosts: [], targetSubnet: '10.0.0.0/24', sessionId: 'S', sweepScopes: [], inspections,
+    cveData: engineSaid, now: Date.UTC(2026, 10, 20),
+  })], NO_BASELINE);
+  assert.equal(fresh.cveData.age_days, 19);
+  assert.equal(fresh.cveData.stale, false);
+
+  // SAVE pressed again the next day still finds the archive: nothing in it depends on the day.
+  const again = sweepReport({
+    hosts: [{ ip: '10.0.0.5', open_ports: [] }], targetSubnet: '10.0.0.0/24', sessionId: 'S', sweepScopes: [],
+    inspections, cveData: { ...engineSaid, age_days: 10 }, now: savedAt + 86_400_000,
+  });
+  assert.equal(sameSweepArchive(sweep, again), true);
+});
+
+test('an archive saved before the age was taken at the save reads as before', async () => {
+  const old = lan({ hosts: [{ ip: '10.0.0.5', open_ports: [] }], cveData: {
+    generated_at: '2026-11-01T00:00:00Z', source: 'nvd', entry_count: 4000, age_days: 9, stale: false,
+  } }, { timestamp: Date.UTC(2026, 11, 5) });
+  const { data, lines } = await renderDocument([old]);
+  assert.equal(data.cveData.age_days, 9);
+  assert.equal(data.cveData.stale, false);
+  assert.match(textOf(lines), /which was 9 day\(s\) old when this report was generated/);
+  const staleOld = lan({ hosts: [], cveData: {
+    generated_at: '2026-10-01T00:00:00Z', source: 'nvd', entry_count: 4000, age_days: 40, stale: true,
+  } });
+  assert.match(textOf((await summaryOf([staleOld])).lines), /The CVE data is past its freshness threshold \(40 days old\)/);
+});
+
+test('a TLS check that could not test every weak cipher family is a limit the summary states', async () => {
+  /*
+    The review of v2.0.18 (lan-core finding 4). The DEEP sweep's TLS check never
+    offered RC4, 3DES, DES or EXPORT, since the engine's OpenSSL cannot, and
+    nothing in the report said so for the sweep: the drawer's inspections had a
+    callout, the sweep's results none. A host's empty weak-cipher row read as a
+    refusal.
+  */
+  const untested = families => families.map(family => ({ family, reason: "this client's OpenSSL build cannot offer them" }));
+  const report = lan({
+    hosts: [
+      { ip: '10.0.0.5', open_ports: [], ssl_cert: { ip: '10.0.0.5', port: 443, findings: [], cipher_audit: { weak: [], strong: [], families_not_tested: untested(['RC4', '3DES', 'DES', 'EXPORT']) } } },
+      { ip: '10.0.0.6', open_ports: [], ssl_cert: { ip: '10.0.0.6', port: 8443, findings: [], cipher_audit: { weak: [], strong: [], families_not_tested: [] } } },
+    ],
+    tlsInspections: [{ target: '10.0.0.7', port: 9443, cipher_audit: { families_not_tested: untested(['NULL']) } }],
+  });
+  const text = textOf((await summaryOf([report])).lines);
+  assert.match(text, /OFFICE LAN: the TLS check could not test every weak cipher family on 10\.0\.0\.5:443 \(RC4, 3DES, DES, EXPORT\), 10\.0\.0\.7:9443 \(NULL\)\./);
+  assert.match(text, /no weak-cipher finding there does not mean the server refuses them/);
+  assert.doesNotMatch(text, /10\.0\.0\.6:8443/);
+  // Every family tested, or no cipher audit recorded: no line.
+  const tested = lan({ hosts: [{ ip: '10.0.0.6', open_ports: [], ssl_cert: { port: 8443, findings: [], cipher_audit: { families_not_tested: [] } } }] });
+  assert.doesNotMatch(textOf((await summaryOf([tested])).lines), /weak cipher family/);
 });
 
 // ── Segmentation: the rule set's severity, not the engine's ─────────────────

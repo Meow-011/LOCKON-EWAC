@@ -257,6 +257,14 @@ const ALWAYS_EVALUATED = new Set(['encryption', 'rogue_ap']);
 */
 export const OS_INFERRED_CVE_IDS: readonly string[] = ['CVE-2017-0144', 'CVE-2019-0708'];
 
+/*
+  The ports those advisories are filed on: the keys of `OS_INFERRED_CVES`, read
+  by the same test. An advisory inferred on any other port rests on a banner
+  (vsftpd 2.3.4, Redis 5.0, an OpenSSL named over plain HTTP), which every mode
+  reads, so a port only needs to have been probed.
+*/
+export const OS_INFERRED_PORTS: readonly number[] = [445, 3389];
+
 /** The host categories a sweep raises per port, which is all its probes decide. */
 const PER_PORT = new Set(['exposed_service', 'service_cve']);
 
@@ -306,10 +314,16 @@ export function sweepCovers(sweep: SweepCoverage, category: string | null, finge
     const cve = /^(\d+)(?::(.+))?$/.exec(key);
     if (!cve) return false;
     // Inferred from the Windows version the SMB service reports, which only a
-    // DEEP sweep reads; a banner match needs only the port to have been probed.
+    // DEEP sweep reads; a banner match, or an inference from a banner, needs
+    // only the port to have been probed. Every `:inferred` used to need DEEP,
+    // which would have read vsftpd 2.3.4, inferred on port 21 since v2.0.19,
+    // as NOT RE-CHECKED after a QUICK retest that found it again.
     const kind = (cve[2] ?? '').toUpperCase();
-    if ((kind === 'INFERRED' || OS_INFERRED_CVE_IDS.includes(kind)) && !sweep.deep) return false;
-    return sweep.tcp.has(Number(cve[1]));
+    const port = Number(cve[1]);
+    const fromWindowsVersion = OS_INFERRED_CVE_IDS.includes(kind)
+      || (kind === 'INFERRED' && OS_INFERRED_PORTS.includes(port));
+    if (fromWindowsVersion && !sweep.deep) return false;
+    return sweep.tcp.has(port);
   }
   return false;
 }

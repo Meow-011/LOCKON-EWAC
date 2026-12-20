@@ -587,6 +587,26 @@ describe('the vulnerability scan', () => {
     expect(screen.getByText(/No port was checked in full/)).toBeTruthy();
     expect(screen.getByRole('button', { name: /SCAN COMPLETED/i })).toBeTruthy();
   });
+
+  test('a port whose every path was tested before STOP is named for its headers, not its files', async () => {
+    /*
+      Port 80 redirected to 443 and tested every path there; STOP came during
+      port 80's header check. 443 read "was not fully checked for exposed
+      files" under the .env found on it.
+    */
+    renderPage();
+    await openHost(WEB);
+    emit('vuln_scan_completed', {
+      target: WEB, ports_examined: [80], halted: true,
+      ports_incomplete: [{ port: 443, reached: true, exposure_complete: true,
+        caveat: 'Every path was tested for exposed files; the scan was stopped before the header check.' }],
+      findings: [{ vuln: 'Exposed Environment file: /.env', code: 'web_exposure_critical', port: 443, description: 'x', cve: 'CWE-538' }],
+    });
+    const note = await screen.findByTestId('vuln-incomplete-ports');
+    expect(note.textContent).toMatch(/Port 443's response headers were not checked\. Every path was tested for exposed files/);
+    expect(note.textContent).not.toMatch(/not fully checked for exposed files/);
+    expect(note.textContent).toMatch(/The scan was stopped before every port was checked/);
+  });
 });
 
 /*

@@ -307,7 +307,8 @@ def test_a_range_with_only_a_lower_bound_keeps_no_upper_bound():
 def _lookup_with(matrix, product, version):
     from scanner import cve_db
     original = cve_feed.load_snapshot
-    cve_feed.load_snapshot = lambda force=False: {"matrix": matrix}
+    snap = {"schema": cve_feed.SNAPSHOT_SCHEMA, "matrix": matrix}     # as written today
+    cve_feed.load_snapshot = lambda force=False: snap
     cve_db._ACTIVE_CACHE["snapshot"] = None
     try:
         return [c["cve"] for c in cve_db.lookup_cves(product, version)]
@@ -426,6 +427,110 @@ def test_what_the_pull_could_not_establish_reaches_the_report():
         assert "Apache httpd" in info["coverage_note"]
         assert "missing the newest" in info["coverage_note"]
         assert "apache:http_server" not in info["coverage_note"], "named as people know it"
+
+
+def test_the_coverage_note_says_how_downloaded_ranges_are_matched():
+    """Ranges are compared across version lines now. Which ones still cannot be
+    matched decides what a report can miss, so the note says."""
+    with no_snapshot():
+        seed = cve_feed.describe(seed_entry_count=10, seed_generated_at=None)["coverage_note"]
+        assert "comparing versions" not in seed, "the seed has no downloaded ranges"
+        matrix = {"apache": {"2.4": [{"cve": "CVE-2099-1", "severity": "HIGH", "description": "x",
+                                       "affected_from": "2.4.0", "fixed_in": "2.4.54"}]}}
+        note = cve_feed.save_snapshot(matrix, source="unit-test")["coverage_note"]
+        assert "matched by comparing versions" in note, note
+        assert "no lower bound is not matched" in note, note
+        assert "no upper bound only within the version line it starts in" in note, note
+        assert "not evidence" in note.lower()
+
+
+def test_an_inclusive_upper_bound_is_kept_beside_the_fixed_in_made_from_it():
+    """NVD states regreSSHion as 8.6 up to and including 9.8. `fixed_in` is
+    exclusive, so it becomes 9.9, and 9.8p1 -- the release that fixed it -- sits
+    below that. The bound NVD stated is kept as `affected_to`; an exclusive
+    bound, and a concrete version, have nothing to keep."""
+    item = _cve("CVE-2024-6387", [{"cpeMatch": [
+        _match("cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+               versionStartIncluding="8.6", versionEndIncluding="9.8"),
+        _match("cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+               versionStartIncluding="8.6", versionEndExcluding="9.9"),
+        _match("cpe:2.3:a:openbsd:openssh:8.5:p1:*:*:*:*:*:*"),
+    ]}])
+    got = {(key, e.get("fixed_in"), e.get("affected_to"), bool(e.get("exact_version")))
+           for key, e in cve_feed.entries_from_cve(item, {"openbsd:openssh"})}
+    assert got == {("8.5", None, None, True), ("8.6", "9.9", None, False),
+                   ("8.6", "9.9", "9.8", False)}, got
+    # Two claims, not one: `<= 9.8` and `< 9.9` share a `fixed_in`.
+    inclusive, exclusive = (e for _, e in cve_feed.entries_from_cve(item, {"openbsd:openssh"})
+                            if not e.get("exact_version"))
+    assert cve_feed._claim(inclusive) != cve_feed._claim(exclusive)
+
+
+def test_the_coverage_note_is_true_of_the_data_actually_loaded():
+    """The note said every snapshot's ranges were compared across version lines.
+    Data downloaded before this version has none compared: before v2.0.3 with no
+    lower bound kept at all, and since then with no inclusive upper bound kept.
+    Each says what it is, and names the button that replaces it as it reads."""
+    line_only = {"cve": "CVE-2099-1", "severity": "HIGH", "description": "x", "fixed_in": "2.4.54"}
+    with_lower = dict(line_only, affected_from="2.4.17")
+    cases = [
+        ({"schema": 2, "matrix": {"apache": {"2.4": [line_only]}}},
+         "before ranges kept their lower bound", "releases before the range starts included"),
+        ({"matrix": {"apache": {"2.4": [line_only]}}},
+         "before ranges kept their lower bound", "releases before the range starts included"),
+        ({"schema": 2, "matrix": {"apache": {"2.4": [with_lower]}}},
+         "before ranges kept an inclusive upper bound", "matched only in the version line"),
+    ]
+    original = cve_feed.load_snapshot
+    try:
+        for snap, when, how in cases:
+            cve_feed.load_snapshot = lambda force=False, snap=snap: snap
+            note = cve_feed.describe(seed_entry_count=10)["coverage_note"]
+            assert when in note and how in note, note
+            assert "matched only in the version line it starts in" in note, note
+            assert "UPDATE NOW (Settings, Local Data, CVE intelligence)" in note, note
+            assert "comparing versions" not in note, note
+        current = {"schema": cve_feed.SNAPSHOT_SCHEMA, "matrix": {"apache": {"2.4": [with_lower]}}}
+        cve_feed.load_snapshot = lambda force=False: current
+        note = cve_feed.describe(seed_entry_count=10)["coverage_note"]
+        assert "matched by comparing versions" in note and "UPDATE NOW" not in note, note
+        assert "such as 9.8p1 against a range up to and including 9.8" in note, note
+    finally:
+        cve_feed.load_snapshot = original
+    # The button as the note names it: `uppercase` renders "Update now" as UPDATE NOW.
+    card_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
+                             "src", "components", "settings", "LocalDataCard.tsx")
+    with open(card_path, encoding="utf-8") as f:
+        card = f.read()
+    assert "'Update now'" in card and 'name="CVE intelligence"' in card and "Local Data" in card
+
+
+def test_a_release_letter_in_the_cpe_update_field_is_kept_for_products_that_use_them():
+    """NVD can file a letter release in the CPE update field (`1.3.5:e`). The
+    field was dropped, so an advisory for one letter release became the exact
+    key `1.3.5`, and was reported against hosts on 1.3.5."""
+    assert cve_feed._cpe_parts("cpe:2.3:a:proftpd:proftpd:1.3.5:e:*:*:*:*:*:*") == ("proftpd", "proftpd", "1.3.5e")
+    assert cve_feed._cpe_parts("cpe:2.3:a:proftpd:proftpd:1.3.5:rc3:*:*:*:*:*:*")[2] == "1.3.5rc3"
+    assert cve_feed._cpe_parts("cpe:2.3:a:proftpd:proftpd:1.3.5:-:*:*:*:*:*:*")[2] == "1.3.5"
+    assert cve_feed._cpe_parts("cpe:2.3:a:openssl:openssl:1.0.1:f:*:*:*:*:*:*")[2] == "1.0.1f"
+    # OpenSSH files its portable number there; its keys are the release, which 8.5p1 matches.
+    assert cve_feed._cpe_parts("cpe:2.3:a:openbsd:openssh:8.5:p1:*:*:*:*:*:*")[2] == "8.5"
+    # Nothing else in the field is a release: a beta, or a letter on a product without them.
+    assert cve_feed._cpe_parts("cpe:2.3:a:openssl:openssl:1.0.1:beta1:*:*:*:*:*:*")[2] == "1.0.1"
+    assert cve_feed._cpe_parts("cpe:2.3:a:apache:http_server:2.4.49:b:*:*:*:*:*:*")[2] == "2.4.49"
+    # A range's version field stays what it was.
+    assert cve_feed._cpe_parts("cpe:2.3:a:proftpd:proftpd:*:*:*:*:*:*:*:*")[2] == "*"
+
+
+def test_an_advisory_for_one_proftpd_letter_release_is_not_filed_against_another():
+    item = _cve("CVE-2099-3306", [{"cpeMatch": [
+        _match("cpe:2.3:a:proftpd:proftpd:1.3.5:e:*:*:*:*:*:*")]}])
+    (key, entry), = cve_feed.entries_from_cve(item, {"proftpd:proftpd"})
+    assert key == "1.3.5e" and entry["exact_version"] is True, (key, entry)
+    matrix = {"proftpd": {key: [entry]}}
+    assert "CVE-2099-3306" in _lookup_with(matrix, "ProFTPD", "1.3.5e")
+    assert "CVE-2099-3306" not in _lookup_with(matrix, "ProFTPD", "1.3.5")
+    assert "CVE-2099-3306" not in _lookup_with(matrix, "ProFTPD", "1.3.5d")
 
 
 def test_a_cut_is_described_by_what_was_loaded_and_from_when():

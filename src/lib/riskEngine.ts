@@ -248,8 +248,21 @@ export const METHODOLOGY_ID = 'lockon-risk';
  *     in sends the user name and password with every request, base64-encoded.
  *     One finding per port, fingerprinted `<port>:web_cleartext_basic_auth`.
  *     No score of an earlier observation changes: the code was not sent before.
+ * 13. SMB results a DEEP sweep read, and the wording of an advisory inferred
+ *     from a banner. No score of an earlier observation changes: the record was
+ *     not sent before, and the wording moves no score, confidence or fingerprint.
+ *
+ *       - The DEEP sweep's SMB read (`host.smb`: whether signing is required,
+ *         whether SMBv1 is accepted) is scored like the on-demand SMB check,
+ *         and the two dedupe by fingerprint. Before, only that check read
+ *         either, so a sweep never reported them.
+ *       - An advisory inferred from a banner (vsftpd 2.3.4, Redis 5.0, an
+ *         OpenSSL named over plain HTTP; no `inferred_from`) is worded as the
+ *         version the port reported, with the engine's basis, rather than as an
+ *         inference from the operating system; one reported on another port
+ *         than the one it was read on says where it was read.
  */
-export const METHODOLOGY_VERSION = 12;
+export const METHODOLOGY_VERSION = 13;
 
 /** Score -> level. Printed in the report so a severity label can be checked. */
 export const SEVERITY_BANDS: { min: number; level: Severity }[] = [
@@ -888,6 +901,18 @@ export interface HostPort {
     possibly_backported?: boolean;
     /** What the inference rests on, printed as the rationale when set. */
     basis?: string;
+    /**
+     * The Windows version an OS-inferred advisory rests on. Only those carry
+     * it; an inference from a banner (vsftpd 2.3.4, Redis 5.0, an OpenSSL
+     * named over plain HTTP) says why in `basis` instead.
+     */
+    inferred_from?: string;
+    /**
+     * The port whose Server header named this library, when the engine
+     * reported it on this one: an OpenSSL named over plain HTTP, reported on
+     * the host's TLS port.
+     */
+    matched_on_port?: number;
   }[];
 }
 
@@ -907,6 +932,12 @@ export interface HostInput {
    * inspection again by hand.
    */
   ssl_cert?: Record<string, any> | null;
+  /**
+   * SMB signing and SMBv1 as the DEEP sweep read them for a host with 445 open,
+   * in the shape of the on-demand SMB check's result (`smbObservations`). Only
+   * sweeps from v2.0.19 carry it; before that the sweep did not ask.
+   */
+  smb?: Record<string, any> | null;
   simulated?: boolean;
   /**
    * The computer that ran the sweep (the engine's `isSelf`). Not assessed: it
@@ -1065,6 +1096,13 @@ export function assessHost(host: HostInput): Finding[] {
     findings.push(...assessServiceObservations(host.ip, tlsObservations(host.ssl_cert), { simulated }));
   }
 
+  // 6. SMB signing and SMBv1 as the DEEP sweep read them, through the rules the
+  // on-demand SMB check uses, with the same fingerprints. The rules are not
+  // new: only the sweep asking is, so a host no longer needs opening by hand.
+  if (host.smb && typeof host.smb === 'object' && !Array.isArray(host.smb)) {
+    findings.push(...assessServiceObservations(host.ip, smbObservations(host.smb), { simulated }));
+  }
+
   return findings;
 }
 
@@ -1107,7 +1145,10 @@ function cveFindingsForPort(ip: string, label: string, port: HostPort, simulated
   ];
   const scoreOf = (c: HostCve) => CVE_SEVERITY_SCORE[(c.severity || 'UNKNOWN').toUpperCase()] ?? 40;
   const svc = port.service ? ` (${port.service})` : '';
-  const banner = String(port.banner ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  // Cut by code point, not UTF-16 unit: an emoji across the 120th unit left half
+  // a surrogate pair in the rationale, and the database write of the finding was
+  // refused by the Tauri IPC (serde_json rejects a lone surrogate).
+  const banner = Array.from(String(port.banner ?? '').replace(/\s+/g, ' ').trim()).slice(0, 120).join('');
   const out: Finding[] = [];
 
   for (const { kind, cves } of groups) {
@@ -1132,21 +1173,35 @@ function cveFindingsForPort(ip: string, label: string, port: HostPort, simulated
       : `${n} known CVEs on port ${port.port}${svc}, worst ${worst.cve} — ${label}`;
     const matched = n === 1 ? 'is affected by' : `falls inside the affected range of ${n} published CVEs:`;
     const evidence = banner ? ` Banner: "${banner}".` : '';
+    // Read on another port and reported on this one: an OpenSSL a plain-HTTP
+    // Server header names, on the host's TLS port.
+    const movedFrom = unique.find(c => typeof c.matched_on_port === 'number')?.matched_on_port;
+    const moved = movedFrom === undefined ? ''
+      : ` The version was read from the Server header on port ${movedFrom}, and is reported on this port because this one speaks TLS.`;
+    // An inference rests on the Windows version (`inferred_from`), or on a
+    // banner whose version cannot settle the question alone, which `basis`
+    // explains. This read "a host whose operating system" for both, so the
+    // vsftpd 2.3.4 and Redis 5.0 advisories blamed an operating system.
+    const fromBanner = kind === 'inferred' && !worst.inferred_from && !!worst.basis;
 
     let rationale: string;
     let remediation: string;
-    if (kind === 'inferred') {
+    if (fromBanner) {
+      rationale = `The version reported on port ${port.port}${svc} ${matched} ${listed}.${worstText}${evidence}${moved} `
+        + `${worst.basis} Not exploited during this assessment.`;
+      remediation = 'Check on the host what the version alone cannot show, as the rationale describes, and update the service if these advisories apply. Verify by hand before treating this as a live vulnerability.';
+    } else if (kind === 'inferred') {
       rationale = `Port ${port.port}${svc} on a host whose operating system ${matched} ${listed}.${worstText} `
         + `${worst.basis || 'Inferred from the Windows version the host reported, not from a version the service reported.'} `
         + 'Not exploited during this assessment, and a patched host cannot be told apart from an unpatched one by this check.';
       remediation = 'Confirm the host has the vendor patch for these advisories, and restrict the port to the networks that need it. Verify by hand before treating this as a live vulnerability.';
     } else if (kind === 'backport') {
-      rationale = `The version reported on port ${port.port}${svc} ${matched} ${listed}.${worstText}${evidence} `
+      rationale = `The version reported on port ${port.port}${svc} ${matched} ${listed}.${worstText}${evidence}${moved} `
         + `${worst.basis || 'The banner names a Linux distribution, which backports security fixes without changing the version number.'} `
         + 'So the version alone does not show these are unpatched; check the installed package against the distribution\'s security tracker. Not exploited during this assessment.';
       remediation = 'Check the installed package version against the distribution\'s security advisories for these CVEs, and update the package if it predates the fix.';
     } else {
-      rationale = `The version reported on port ${port.port}${svc} ${matched} ${listed}.${worstText}${evidence} `
+      rationale = `The version reported on port ${port.port}${svc} ${matched} ${listed}.${worstText}${evidence}${moved} `
         + 'Matched from the service banner; not exploited during this assessment.';
       remediation = 'Update the service to a version outside the affected range, and confirm the banner no longer matches.';
     }
@@ -1693,6 +1748,24 @@ export function tlsObservations(payload: Record<string, any>): ServiceObservatio
   }
 
   return out;
+}
+
+/**
+ * The weak suite families a TLS check's cipher audit could not test
+ * (`cipher_audit.families_not_tested`), by name, with why where the engine said.
+ *
+ * Not a finding and not scored: a family that was not offered was not refused
+ * either, so the absence of a weak-cipher finding says nothing about it. The
+ * DEEP sweep's card and the report's limits read it from here. Empty for a
+ * payload from before the field existed.
+ */
+export function untestedCipherFamilies(payload: Record<string, any> | null | undefined): { family: string; reason: string | null }[] {
+  const raw = payload?.cipher_audit?.families_not_tested;
+  return (Array.isArray(raw) ? raw : [])
+    .map((f: any) => (f && typeof f === 'object'
+      ? { family: String(f.family ?? '').trim(), reason: typeof f.reason === 'string' ? f.reason : null }
+      : { family: String(f ?? '').trim(), reason: null }))
+    .filter(f => f.family);
 }
 
 export function smbObservations(payload: Record<string, any>): ServiceObservation[] {

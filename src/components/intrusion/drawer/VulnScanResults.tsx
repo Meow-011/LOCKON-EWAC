@@ -8,6 +8,9 @@ import type { VulnByTarget } from '../../../stores/auditResultsStore';
   some paths went unanswered or were refused (429) or failed (5xx), most paths
   got a redirect or an error that says nothing about them, or the scan was
   stopped. They are not among the ports examined, whatever else was found.
+  A port whose every path was tested when STOP came (`exposure_complete`) is
+  listed too, for its response headers: it read "not fully checked for
+  exposed files" beside the files found on it.
 */
 function IncompleteWebPorts({ scan }: { scan: VulnByTarget | undefined }) {
   const ports = scan?.ports_incomplete ?? [];
@@ -20,7 +23,9 @@ function IncompleteWebPorts({ scan }: { scan: VulnByTarget | undefined }) {
       )}
       {ports.map(p => (
         <div key={p.port}>
-          <span className="text-amber-300">Port {p.port} was not fully checked for exposed files.</span> {p.caveat}
+          <span className="text-amber-300">{p.exposure_complete
+            ? `Port ${p.port}'s response headers were not checked.`
+            : `Port ${p.port} was not fully checked for exposed files.`}</span> {p.caveat}
         </div>
       ))}
     </div>

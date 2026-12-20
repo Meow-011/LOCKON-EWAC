@@ -63,7 +63,11 @@ describe('the explanation matches the engine', () => {
   });
 
   test('the TLS ports, and no password or community string anywhere in the sweep', () => {
-    expect(TLS_PORTS).toEqual(one(lan, /p\["port"\] in \(([^)]*)\)\]/).split(',').map(Number));
+    // One ordered list in the engine (`lan_probe.TLS_PORTS`): the DEEP TLS check
+    // inspects the first open one, in this order, and the host-level CVE pass
+    // reads the same list.
+    expect(TLS_PORTS).toEqual(one(probe, /^TLS_PORTS = \(([^)]*)\)/m).split(',').map(Number));
+    expect(lan).toMatch(/for port in TLS_PORTS if port in open_tcp\]/);
     // Removed in v2.0.7. The explanation says no login is tried; this holds
     // the engine to it.
     expect(existsSync('engine/scanner/lan_credentials.py')).toBe(false);

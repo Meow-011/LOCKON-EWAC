@@ -182,14 +182,15 @@ def test_an_exact_match_is_labelled_exact():
 
 
 def _with_snapshot(matrix):
-    """A context manager putting a synthetic snapshot in force."""
+    """A context manager putting a synthetic snapshot in force, written in the
+    current format (`schema`), as an update today writes it."""
     import cve_feed
     from scanner import cve_db
 
     @contextlib.contextmanager
     def ctx():
         original = cve_feed.load_snapshot
-        snap = {"matrix": matrix}
+        snap = {"schema": cve_feed.SNAPSHOT_SCHEMA, "matrix": matrix}
         cve_feed.load_snapshot = lambda force=False: snap
         cve_db._ACTIVE_CACHE["snapshot"] = None
         try:
@@ -966,6 +967,370 @@ def test_the_feed_records_a_windows_only_configuration():
     item["cve"]["configurations"][0]["nodes"].pop()
     item["cve"]["configurations"][0]["operator"] = "OR"
     assert all("platform" not in e for _, e in cve_feed.entries_from_cve(item, {"apache:tomcat"}))
+
+
+# ── Wording a version cannot carry alone ────────────────────────────────────
+
+def test_a_proftpd_letter_release_is_past_the_mod_copy_fix():
+    """CVE-2015-3306 was fixed in ProFTPD 1.3.5a, and ProFTPD numbers patch
+    releases with letters. The seed entry had no bound, so once a letter reaches
+    the matcher (`lan_probe` dropped it), 1.3.5a to 1.3.5e would be reported."""
+    with seed_only():
+        assert "CVE-2015-3306" in _ids(lookup_cves("ProFTPD", "1.3.5"))
+        for fixed in ("1.3.5a", "1.3.5b", "1.3.5c", "1.3.5d", "1.3.5e"):
+            assert "CVE-2015-3306" not in _ids(lookup_cves("ProFTPD", fixed)), fixed
+        # OpenSSL's letters and OpenSSH's portable numbers match as before.
+        assert "CVE-2014-0160" in _ids(lookup_cves("OpenSSL", "1.0.1f"))
+        assert "CVE-2014-0160" not in _ids(lookup_cves("OpenSSL", "1.0.1g"))
+        assert _version_match("8.9p1", "8.9") == "exact"
+        assert _version_match("1.0.1f", "1.0.1", letter_releases=True) == "version_prefix"
+
+
+def test_vsftpd_234_is_inferred_and_says_why():
+    """Only a copy of 2.3.4 tampered with on the download site, for a few days
+    in 2011, has the backdoor. The version alone was reported at LIKELY."""
+    with seed_only():
+        hit, = lookup_cves("vsftpd", "2.3.4")
+        assert hit["cve"] == "CVE-2011-2523"
+        assert hit["inferred"] is True, hit
+        assert not hit.get("possibly_backported"), hit
+        assert "tampered" in hit["basis"] and "2011" in hit["basis"], hit["basis"]
+
+
+# ── What a host's other ports say ──────────────────────────────────────────
+
+class _NoIPC:
+    def emit(self, *a, **k):
+        pass
+
+
+def _port(port, service_name, service_version, banner="", server_header=""):
+    """A port entry as `scan_port` writes it, matched against the matrix in force."""
+    from scanner.lan import LANScanner
+    entry = {"port": port, "banner": banner}
+    if server_header:
+        entry["server_header"] = server_header
+    entry["service_name"], entry["service_version"] = service_name, service_version
+    hits = lookup_cves(service_name, service_version, banner=f"{server_header} {banner}".strip())
+    hits += LANScanner(_NoIPC())._header_product_cves(server_header, service_name, service_version, hits)
+    if hits:
+        entry["cves"] = hits
+    return entry
+
+
+#: A Server header naming the web server and the OpenSSL it would use for TLS.
+_APACHE_OPENSSL = "Apache/2.2.15 (Unix) OpenSSL/1.0.1e-fips"
+
+
+def _web(port, header=_APACHE_OPENSSL):
+    return _port(port, "Apache", "2.2.15", banner="HTTP/1.1 200 OK", server_header=header)
+
+
+def _qualify(ports):
+    from scanner.cve_db import qualify_host_matches
+    from scanner.lan_probe import TLS_PORTS
+    return qualify_host_matches(ports, TLS_PORTS)
+
+
+def test_a_distribution_another_port_names_qualifies_an_untagged_banner():
+    """Debian 11's nginx announces "nginx/1.18.0" and nothing more, while the sshd
+    beside it says Debian. CVE-2021-23017 was reported at LIKELY, though Debian
+    had backported its fix before Debian 11 shipped."""
+    with seed_only():
+        ports = [_port(22, "OpenSSH", "8.4p1", banner="SSH-2.0-OpenSSH_8.4p1 Debian-5+deb11u3"),
+                 _port(80, "nginx", "1.18.0", banner="HTTP/1.1 200 OK", server_header="nginx/1.18.0")]
+        hit, = ports[1]["cves"]
+        assert hit["cve"] == "CVE-2021-23017" and not hit.get("inferred"), hit
+        _qualify(ports)
+        hit, = ports[1]["cves"]
+        assert hit["possibly_backported"] is True and hit["inferred"] is True, hit
+        assert "nginx 1.18.0 without naming a distribution" in hit["basis"], hit["basis"]
+        assert "OpenSSH 8.4p1 on port 22" in hit["basis"] and "Debian" in hit["basis"], hit["basis"]
+
+
+def test_a_host_with_no_distribution_evidence_is_unchanged():
+    with seed_only():
+        ports = [_port(22, "OpenSSH", "8.4p1", banner="SSH-2.0-OpenSSH_8.4p1"),
+                 _port(80, "nginx", "1.18.0", banner="HTTP/1.1 200 OK", server_header="nginx/1.18.0"),
+                 _port(21, "vsftpd", "2.3.4", banner="220 (vsFTPd 2.3.4)")]
+        before = copy.deepcopy(ports)
+        _qualify(ports)
+        assert ports == before
+
+
+def test_an_openssl_named_over_plain_http_is_reported_once_on_the_tls_port():
+    """"Apache/2.2.15 (Unix) OpenSSL/1.0.1e-fips" on 80 and on 443 put Heartbleed
+    on port 80, which speaks no TLS, and counted the library on both ports."""
+    with seed_only():
+        ports = [_web(80), _web(443)]
+        assert _ids(ports[0]["cves"]) == ["CVE-2014-0160"] == _ids(ports[1]["cves"])
+        _qualify(ports)
+        assert "cves" not in ports[0], ports[0]
+        hit, = ports[1]["cves"]
+        assert hit["cve"] == "CVE-2014-0160" and not hit.get("inferred"), hit
+
+
+def test_an_openssl_named_over_plain_http_moves_to_a_tls_port_that_names_none():
+    with seed_only():
+        ports = [_web(80), {"port": 443, "banner": "HTTP/1.1 200 OK", "server_header": "Apache"}]
+        _qualify(ports)
+        assert "cves" not in ports[0], ports[0]
+        hit, = ports[1]["cves"]
+        assert hit["cve"] == "CVE-2014-0160" and hit["matched_on_port"] == 80, hit
+        assert not hit.get("inferred"), hit
+
+
+def test_an_openssl_with_no_tls_port_stays_on_the_plain_port_as_an_inference():
+    with seed_only():
+        ports = [_web(80)]
+        _qualify(ports)
+        hit, = ports[0]["cves"]
+        assert hit["inferred"] is True and not hit.get("possibly_backported"), hit
+        assert "Port 80 speaks plain HTTP" in hit["basis"], hit["basis"]
+        assert "no TLS was seen on this port" in hit["basis"], hit["basis"]
+        # A TLS port that names a different OpenSSL is not where this one runs.
+        ports = [_web(80), _web(443, header="Apache/2.2.15 (Unix) OpenSSL/1.0.2k")]
+        _qualify(ports)
+        hit, = ports[0]["cves"]
+        assert hit["inferred"] is True, hit
+        assert "cves" not in ports[1], ports[1]
+
+
+def test_the_same_openssl_on_two_tls_ports_is_counted_once():
+    with seed_only():
+        ports = [_web(80), _web(443), _web(8443)]
+        _qualify(ports)
+        assert [_ids(p.get("cves", [])) for p in ports] == [[], ["CVE-2014-0160"], []], ports
+        # Apache's own advisories are not the library's, and stay where they were.
+        ports = [_port(80, "Apache", "2.4.49", server_header="Apache/2.4.49 (Unix) OpenSSL/1.0.1e"),
+                 _port(443, "Apache", "2.4.49", server_header="Apache/2.4.49 (Unix) OpenSSL/1.0.1e")]
+        _qualify(ports)
+        assert "CVE-2021-41773" in _ids(ports[0]["cves"]) and "CVE-2021-41773" in _ids(ports[1]["cves"])
+        assert "CVE-2014-0160" not in _ids(ports[0]["cves"]), ports[0]
+
+
+# ── Ranges that span version lines ──────────────────────────────────────────
+
+def _nvd_snapshot(product, cpe, cve_id, *ranges):
+    """The snapshot `cve_feed` builds for one CVE given as NVD ranges on `cpe`."""
+    import cve_feed
+    item = {"cve": {
+        "id": cve_id,
+        "descriptions": [{"lang": "en", "value": "A described flaw."}],
+        "metrics": {"cvssMetricV31": [{"cvssData": {"baseSeverity": "HIGH"}}]},
+        "configurations": [{"nodes": [{"cpeMatch": [
+            dict(criteria=f"cpe:2.3:a:{cpe}:*:*:*:*:*:*:*:*", vulnerable=True, **r)
+            for r in ranges]}]}],
+    }}
+    table = {}
+    for key, entry in cve_feed.entries_from_cve(item, {cpe}):
+        table.setdefault(key, []).append(entry)
+    return {product: table}
+
+
+def test_a_range_is_matched_in_every_line_it_spans():
+    """A range across OpenSSH releases, as regreSSHion's is: here 8.5p1 up to,
+    not including, 9.8p1. A range is keyed to the line of its lower bound and a
+    key is matched as a line, so only 8.5p1 got it, and every host from 8.7 to
+    9.7p1 -- most of those affected -- did not."""
+    snap = _nvd_snapshot("openssh", "openbsd:openssh", "CVE-2099-6387",
+                         {"versionStartIncluding": "8.5p1", "versionEndExcluding": "9.8p1"})
+    assert len(snap["openssh"]) == 1, snap      # still one key, as before
+    with _with_snapshot(snap):
+        for affected in ("8.5p1", "8.7", "8.9p1", "9.2p1", "9.6p1", "9.7p1", "9.6p1-debian"):
+            assert "CVE-2099-6387" in _ids(lookup_cves("OpenSSH", affected)), affected
+        for clear in ("8.4p1", "9.8p1", "9.9p1", "7.4p1"):
+            assert "CVE-2099-6387" not in _ids(lookup_cves("OpenSSH", clear)), clear
+        hit = next(c for c in lookup_cves("OpenSSH", "9.2p1") if c["cve"] == "CVE-2099-6387")
+        assert hit["version_match"] == "version_range", hit
+        # A distribution build is still qualified, not asserted.
+        tagged = lookup_cves("OpenSSH", "9.2p1", banner="SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3")
+        hit = next(c for c in tagged if c["cve"] == "CVE-2099-6387")
+        assert hit["possibly_backported"] is True, hit
+
+
+def test_an_exclusive_lower_bound_and_an_inclusive_upper_bound_hold_across_lines():
+    snap = _nvd_snapshot("nginx", "f5:nginx", "CVE-2099-1717",
+                         {"versionStartExcluding": "1.18.0", "versionEndIncluding": "1.21.6"})
+    with _with_snapshot(snap):
+        for affected in ("1.18.1", "1.19.0", "1.20.2", "1.21.6"):
+            assert "CVE-2099-1717" in _ids(lookup_cves("nginx", affected)), affected
+        for clear in ("1.18.0", "1.21.7", "1.22.0", "1.16.1"):
+            assert "CVE-2099-1717" not in _ids(lookup_cves("nginx", clear)), clear
+
+
+def test_a_range_in_one_line_matches_as_before():
+    """Apache 2.4.17 to 2.4.38 and nginx 1.20.0 to 1.20.1: the line decides, as it did."""
+    apache = _nvd_snapshot("apache", "apache:http_server", "CVE-2099-0211",
+                           {"versionStartIncluding": "2.4.17", "versionEndIncluding": "2.4.38"})
+    with _with_snapshot(apache):
+        assert _ids(lookup_cves("Apache", "2.4.17")) == ["CVE-2099-0211"]
+        hit, = lookup_cves("Apache", "2.4.38")
+        assert hit["version_match"] == "version_prefix", hit
+        for clear in ("2.4.16", "2.4.39", "2.2.34", "2.5.0", "2.4"):
+            assert "CVE-2099-0211" not in _ids(lookup_cves("Apache", clear)), clear
+    nginx = _nvd_snapshot("nginx", "f5:nginx", "CVE-2099-0101",
+                          {"versionStartIncluding": "1.20.0", "versionEndExcluding": "1.20.1"})
+    with _with_snapshot(nginx):
+        assert "CVE-2099-0101" in _ids(lookup_cves("nginx", "1.20.0"))
+        assert "CVE-2099-0101" not in _ids(lookup_cves("nginx", "1.20.1"))
+        assert "CVE-2099-0101" not in _ids(lookup_cves("nginx", "1.21.0"))
+
+
+def test_an_openssl_range_reaches_a_later_line_with_its_letters():
+    snap = _openssl_snapshot("CVE-2099-0286",
+                             {"versionStartIncluding": "1.0.2", "versionEndExcluding": "1.1.1k"})
+    with _with_snapshot(snap):
+        for affected in ("1.0.2", "1.0.2u", "1.1.0", "1.1.0l", "1.1.1", "1.1.1j", "1.1.1j-fips"):
+            assert "CVE-2099-0286" in _ids(lookup_cves("OpenSSL", affected)), affected
+        for clear in ("1.1.1k", "1.1.1w", "3.0.0", "1.0.1u", "1.0.1"):
+            assert "CVE-2099-0286" not in _ids(lookup_cves("OpenSSL", clear)), clear
+    # The seed's own advisories are untouched by a snapshot range on another line.
+    with _with_snapshot(snap):
+        assert "CVE-2014-0160" in _ids(lookup_cves("OpenSSL", "1.0.1f"))
+        assert "CVE-2014-0160" not in _ids(lookup_cves("OpenSSL", "1.1.0l"))
+
+
+def test_what_a_range_cannot_place_is_not_matched_across_lines():
+    snap = _nvd_snapshot("openssh", "openbsd:openssh", "CVE-2099-6387",
+                         {"versionStartIncluding": "8.5p1", "versionEndExcluding": "9.8p1"})
+    with _with_snapshot(snap):
+        # A version too coarse to place against a bound.
+        assert "CVE-2099-6387" not in _ids(lookup_cves("OpenSSH", "9"))
+    # A pre-release letter on a product without letter releases, and a release candidate.
+    apache = _nvd_snapshot("apache", "apache:http_server", "CVE-2099-0049",
+                           {"versionStartIncluding": "2.2.0", "versionEndExcluding": "2.4.50"})
+    with _with_snapshot(apache):
+        assert "CVE-2099-0049" in _ids(lookup_cves("Apache", "2.4.49"))
+        assert "CVE-2099-0049" not in _ids(lookup_cves("Apache", "2.4.49b"))
+    proftpd = _nvd_snapshot("proftpd", "proftpd:proftpd", "CVE-2099-0035",
+                            {"versionStartIncluding": "1.2.0", "versionEndExcluding": "1.3.6"})
+    with _with_snapshot(proftpd):
+        assert "CVE-2099-0035" in _ids(lookup_cves("ProFTPD", "1.3.5e"))
+        assert "CVE-2099-0035" not in _ids(lookup_cves("ProFTPD", "1.3.5rc3"))
+    # A range with no upper bound stays in its own line: read literally it claims every later release.
+    open_ended = _nvd_snapshot("nginx", "f5:nginx", "CVE-2099-0002", {"versionStartIncluding": "1.20.0"})
+    with _with_snapshot(open_ended):
+        assert "CVE-2099-0002" in _ids(lookup_cves("nginx", "1.20.2"))
+        assert "CVE-2099-0002" not in _ids(lookup_cves("nginx", "1.22.1"))
+    # An entry for one concrete release stays exact.
+    exact = {"apache": {"2.4.49": [{"cve": "CVE-2099-4949", "severity": "HIGH",
+                                     "description": "x", "exact_version": True}]}}
+    with _with_snapshot(exact):
+        assert "CVE-2099-4949" in _ids(lookup_cves("Apache", "2.4.49"))
+        assert "CVE-2099-4949" not in _ids(lookup_cves("Apache", "2.4.50"))
+
+
+def test_the_range_index_is_built_once_per_matrix():
+    """`lookup_cves` runs for every service of every host in a sweep."""
+    from scanner import cve_db
+    snap = _nvd_snapshot("openssh", "openbsd:openssh", "CVE-2099-6387",
+                         {"versionStartIncluding": "8.5p1", "versionEndExcluding": "9.8p1"})
+    with _with_snapshot(snap):
+        lookup_cves("OpenSSH", "9.2p1")
+        built = cve_db._RANGE_CACHE["built"]
+        lookup_cves("OpenSSH", "9.3p1")
+        lookup_cves("nginx", "1.18.0")
+        assert cve_db._RANGE_CACHE["built"] is built
+        assert built[0] is active_matrix()
+
+
+# ── An upper bound NVD states inclusively ───────────────────────────────────
+
+#: The vulnerable cpeMatch entries NVD lists for OpenSSH under CVE-2024-6387
+#: (regreSSHion), in the shape its API returns them. Public data, recorded so
+#: the test needs no network.
+_REGRESSHION_CPE_MATCHES = [
+    {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+     "versionEndExcluding": "4.4"},
+    {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+     "versionStartIncluding": "8.6", "versionEndIncluding": "9.8"},
+    {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:4.4:-:*:*:*:*:*:*"},
+    {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:8.5:p1:*:*:*:*:*:*"},
+    {"vulnerable": True, "criteria": "cpe:2.3:a:openbsd:openssh:8.6:-:*:*:*:*:*:*"},
+]
+
+
+def _matrix_of(product, cpe, item):
+    """The snapshot matrix `cve_feed` builds from one recorded NVD record."""
+    import cve_feed
+    table = {}
+    for key, entry in cve_feed.entries_from_cve(item, {cpe}):
+        table.setdefault(key, []).append(entry)
+    return {product: table}
+
+
+def test_regresshion_as_nvd_states_it_is_not_reported_on_the_release_that_fixed_it():
+    """NVD states regreSSHion for OpenSSH as 8.6 up to and including 9.8, beside
+    concrete 8.5p1 and 8.6 entries and a range below 4.4 with no lower bound.
+    `fixed_in` is exclusive, so the inclusive bound arrived as 9.9, and once
+    ranges were compared across lines 9.8p1 -- the release that fixed it -- was
+    reported."""
+    item = {"cve": {
+        "id": "CVE-2024-6387",
+        "descriptions": [{"lang": "en", "value": "A signal handler race condition in sshd."}],
+        "metrics": {"cvssMetricV31": [{"cvssData": {"baseSeverity": "HIGH"}}]},
+        "configurations": [{"nodes": [{"operator": "OR", "negate": False,
+                                       "cpeMatch": _REGRESSHION_CPE_MATCHES}]}],
+    }}
+    with _with_snapshot(_matrix_of("openssh", "openbsd:openssh", item)):
+        def kind(version):
+            return {c["cve"]: c["version_match"]
+                    for c in lookup_cves("OpenSSH", version)}.get("CVE-2024-6387")
+
+        assert kind("8.5p1") == "exact"
+        for version in ("8.6p1", "8.7p1", "8.9p1", "9.2p1", "9.6p1", "9.7p1"):
+            assert kind(version), version
+        for version in ("8.4p1", "9.8p1", "9.8p1-debian", "9.9p1"):
+            assert kind(version) is None, version
+        # Below 4.4 the range states no lower bound, so it is not matched.
+        for version in ("4.3p2", "3.9p1"):
+            assert kind(version) is None, version
+
+
+def test_an_inclusive_bound_with_no_suffix_in_question_matches_as_before():
+    """nginx up to and including 1.20.1: 1.20.1 is affected and 1.20.2 is not,
+    in every line the range spans. Only a release that adds a suffix to the
+    bound is left out: OpenSSL up to and including 1.0.2 does not place 1.0.2k,
+    while 1.0.1u, below the bound's release, and 1.0.2 itself still match."""
+    nginx = _nvd_snapshot("nginx", "f5:nginx", "CVE-2099-0017",
+                          {"versionStartIncluding": "1.18.0", "versionEndIncluding": "1.20.1"})
+    with _with_snapshot(nginx):
+        for version in ("1.18.0", "1.19.6", "1.20.0", "1.20.1"):
+            assert "CVE-2099-0017" in _ids(lookup_cves("nginx", version)), version
+        for version in ("1.17.10", "1.20.2", "1.21.0"):
+            assert "CVE-2099-0017" not in _ids(lookup_cves("nginx", version)), version
+    openssl = _nvd_snapshot("openssl", "openssl:openssl", "CVE-2099-0002",
+                            {"versionStartIncluding": "1.0.1", "versionEndIncluding": "1.0.2"})
+    with _with_snapshot(openssl):
+        for version in ("1.0.1u", "1.0.2"):
+            assert "CVE-2099-0002" in _ids(lookup_cves("OpenSSL", version)), version
+        assert "CVE-2099-0002" not in _ids(lookup_cves("OpenSSL", "1.0.2k"))
+
+
+def test_data_written_before_inclusive_bounds_were_kept_matches_each_range_in_its_line():
+    """A snapshot downloaded with v2.0.3 to v2.0.18 keeps lower bounds but reads
+    `<= 9.8` and `< 9.9` alike, so comparing its ranges across lines would report
+    9.8p1. Its ranges stay in their own lines, as they were matched then, until
+    UPDATE NOW replaces it."""
+    import cve_feed
+    from scanner import cve_db
+    matrix = _nvd_snapshot("openssh", "openbsd:openssh", "CVE-2099-6387",
+                           {"versionStartIncluding": "8.6", "versionEndIncluding": "9.8"})
+    for entries in matrix["openssh"].values():
+        for entry in entries:
+            entry.pop("affected_to", None)          # not written then
+    original = cve_feed.load_snapshot
+    try:
+        for snap in ({"schema": 2, "matrix": matrix}, {"matrix": matrix}):
+            cve_feed.load_snapshot = lambda force=False, snap=snap: snap
+            cve_db._ACTIVE_CACHE["snapshot"] = None
+            assert "CVE-2099-6387" in _ids(lookup_cves("OpenSSH", "8.6p1")), "its own line"
+            for version in ("8.9p1", "9.8p1"):
+                assert "CVE-2099-6387" not in _ids(lookup_cves("OpenSSH", version)), (snap.get("schema"), version)
+    finally:
+        cve_feed.load_snapshot = original
+        cve_db._ACTIVE_CACHE["snapshot"] = None
 
 
 def _main():

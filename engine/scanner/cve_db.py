@@ -50,13 +50,20 @@ CVE_MATRIX = {
         # about it, so it was a HIGH finding against the wrong machine.
     },
     "vsftpd": {
+        # Inferred, not asserted: the version cannot show whether this build
+        # came from the tampered archive, and every other 2.3.4 is clean.
         "2.3.4": [
-            {"cve": "CVE-2011-2523", "severity": "CRITICAL", "description": "vsftpd 2.3.4 backdoor command execution."}
+            {"cve": "CVE-2011-2523", "severity": "CRITICAL", "inferred": True,
+             "description": "vsftpd 2.3.4 backdoor command execution.",
+             "basis": "The backdoor was never in vsftpd's own code. It was in a copy of the 2.3.4 source archive that had been tampered with on the download site, for a few days in 2011, and vsftpd 2.3.4 built from the real source does not have it. The version matched; whether this build came from the tampered archive cannot be read from the banner."}
         ]
     },
     "proftpd": {
+        # Fixed in 1.3.5a. ProFTPD numbers its patch releases with letters (see
+        # `_LETTER_RELEASE_PRODUCTS`), so this key covers 1.3.5a to 1.3.5e as
+        # well, and the bound leaves them out.
         "1.3.5": [
-            {"cve": "CVE-2015-3306", "severity": "HIGH", "description": "ProFTPD 1.3.5 mod_copy Remote Command Execution."}
+            {"cve": "CVE-2015-3306", "severity": "HIGH", "fixed_in": "1.3.5a", "description": "ProFTPD 1.3.5 mod_copy Remote Command Execution."}
         ]
     },
     "openssl": {
@@ -258,6 +265,14 @@ def _apply_known_fixes(matrix, exempt=frozenset()):
                     entry["fixed_in"] = min(usable, key=_version_tuple)
 
 
+class _Merged(dict):
+    """The seed with a snapshot merged over it, and whether the snapshot's ranges
+    are compared across version lines (`cve_feed.compares_ranges`). Carried on
+    the matrix itself, so `_range_index` can never pair one snapshot's matrix
+    with another's answer."""
+    __slots__ = ("compares_ranges",)
+
+
 def active_matrix():
     """The CVE data in force: the seed, with any downloaded snapshot merged over it.
 
@@ -272,7 +287,7 @@ def active_matrix():
     refresh may only ever add. `test_cve_matching` locks it.
     """
     try:
-        from cve_feed import load_snapshot
+        from cve_feed import compares_ranges, load_snapshot
         snap = load_snapshot()
         if snap and snap.get("matrix"):
             # Merging deepcopies the seed and walks the whole snapshot, measured
@@ -286,7 +301,9 @@ def active_matrix():
             # than being slow. `load_snapshot` returns its own cached dict, so
             # this recomputes exactly when the snapshot is actually reloaded.
             if _ACTIVE_CACHE["snapshot"] is not snap:
-                _ACTIVE_CACHE["matrix"] = _merge_matrix(CVE_MATRIX, snap["matrix"])
+                merged = _Merged(_merge_matrix(CVE_MATRIX, snap["matrix"]))
+                merged.compares_ranges = compares_ranges(snap)
+                _ACTIVE_CACHE["matrix"] = merged
                 _ACTIVE_CACHE["snapshot"] = snap
             return _ACTIVE_CACHE["matrix"]
     except Exception:
@@ -409,9 +426,11 @@ _PORTABLE_SUFFIX = re.compile(r"p(\d+)")
 _RELEASE_LETTERS = re.compile(r"([A-Za-z]+)(?:[-+~_].*)?$")
 
 #: Products that number patch releases with letters after the version
-#: ("1.0.1f"), so a key names its lettered releases too. Only these: elsewhere
-#: a letter can mark a pre-release ("2.0b"), which is not in the line.
-_LETTER_RELEASE_PRODUCTS = frozenset({"openssl"})
+#: (OpenSSL "1.0.1f", ProFTPD "1.3.5e"), so a key names its lettered releases
+#: too. Only these: elsewhere a letter can mark a pre-release ("2.0b"), which is
+#: not in the line. `cve_feed` reads this as well, to keep a letter NVD files in
+#: a CPE's update field.
+_LETTER_RELEASE_PRODUCTS = frozenset({"openssl", "proftpd"})
 
 
 def _below_affected_range(ver, entry):
@@ -430,6 +449,37 @@ def _below_affected_range(ver, entry):
     a = a + (0,) * (width - len(a))
     b = b + (0,) * (width - len(b))
     return a <= b if entry.get("affected_from_excluded") else a < b
+
+
+#: A version's release and the suffix on its last component, read from its
+#: start: "9.8p1" -> ("9.8", "p1"), "1.0.2k-fips" -> ("1.0.2", "k"). Whatever
+#: follows, such as a packaging tail, is neither, and cannot hide the suffix.
+_RELEASE_AND_SUFFIX = re.compile(r"(\d+(?:\.\d+)*)([a-z][a-z0-9]*)?", re.I)
+
+
+def _suffixed_on_inclusive_bound(ver, entry):
+    """True when `ver` adds a suffix to an inclusive upper bound that has none.
+
+    NVD states some upper bounds inclusively, and `fixed_in` is exclusive:
+    regreSSHion's "8.6 up to and including 9.8" arrives as `fixed_in: 9.9`
+    with `affected_to: 9.8` (`cve_feed._affected_to`), and 9.8p1 -- the release
+    that fixed it -- sits below 9.9. Whether "9.8" takes in 9.8p1, or an OpenSSL
+    "1.0.2" its lettered releases, the bound does not say, so such a version is
+    not placed against it, and the matcher errs toward missing. A version below
+    the bound's release (9.7p1) is placed as before, and so is the bound's own
+    release without a suffix (9.8). An entry without `affected_to` -- an
+    exclusive bound, or data written before it was kept -- is unaffected.
+    """
+    bound = entry.get("affected_to")
+    if not bound:
+        return False
+    v = _RELEASE_AND_SUFFIX.match(ver or "")
+    b = _RELEASE_AND_SUFFIX.match(str(bound))
+    if not v or not b or not v.group(2) or b.group(2):
+        return False
+    release, bound_release = _version_tuple(v.group(1)), _version_tuple(b.group(1))
+    width = max(len(release), len(bound_release))
+    return _padded(release, width) == _padded(bound_release, width)
 
 
 #: Products that name full releases with two components: OpenSSH 3.6 is a
@@ -503,6 +553,83 @@ def _version_match(ver, known_ver, letter_releases=False):
     return None
 
 
+# ── Ranges that span lines ───────────────────────────────────────────────────
+#
+# A snapshot keys a range to the line of its lower bound (`cve_feed`), and a key
+# is matched as a line, so a range was only ever matched inside that line. Each
+# OpenSSH release is a line of its own, so regreSSHion -- which NVD gives as
+# 8.5p1, and as 8.6 up to and including 9.8 -- was keyed at 8.5 and 8.6, and
+# every host from 8.7 to 9.7p1, nearly every host it affects, got nothing. A
+# range that states both bounds is now also matched by comparing versions: a
+# version inside it is reported whichever line it is in, provided it can be
+# compared at all.
+#
+# Only a range with both bounds. One with no upper bound ("from 2.0 on") is
+# still matched only in its own line, as before: read literally it would claim
+# every later release, and the matcher errs toward missing.
+#
+# And only in data that keeps an upper bound NVD states inclusively as such
+# (`affected_to`, snapshot format 3, `cve_feed.compares_ranges`). NVD gives
+# regreSSHion as "8.6 up to and including 9.8"; `fixed_in` is exclusive, so
+# that arrives as 9.9, and 9.8p1 -- the release that fixed it -- would be
+# reported. A release that adds a suffix to such a bound is not placed against
+# it (`_suffixed_on_inclusive_bound`). Data downloaded before keeps each range
+# in its own line until UPDATE NOW replaces it, and the coverage note says so.
+
+#: A version that can be placed against a range's bounds: dotted numbers, an
+#: OpenSSH portable number, a release letter for the products that use them,
+#: and any packaging tail. A release candidate ("1.3.5rc3") or a pre-release
+#: letter ("2.4.49b") is not: `_version_tuple` cannot say where it falls
+#: against the release it comes before.
+_COMPARABLE_VERSION = re.compile(
+    r"\d+(?:\.\d+)*(?:p\d+|(?P<letters>[a-z]{1,2}))?(?:[-+~_].*)?", re.I)
+
+
+def _comparable(ver, product):
+    m = _COMPARABLE_VERSION.fullmatch(ver or "")
+    return bool(m) and (not m.group("letters") or product in _LETTER_RELEASE_PRODUCTS)
+
+
+def _padded(parts, width):
+    return parts + (0,) * (width - len(parts))
+
+
+#: `(matrix, index, width)` for the matrix in force; see `_range_index`. One
+#: tuple, assigned whole, so no thread can pair one matrix with another's index.
+_RANGE_CACHE = {"built": None}
+
+
+def _range_index(matrix):
+    """`(index, width)`: per product, `(key, entry, low, high)` for each range with both bounds.
+
+    Built once per matrix, not per lookup: `lookup_cves` runs for every service
+    on every host of a sweep, against a snapshot of tens of thousands of
+    entries. `low` and `high` are the bounds' `_version_tuple`s, zero-padded to
+    `width`, so a lookup only compares tuples -- the comparison `_is_fixed` and
+    `_below_affected_range` make, which pad the same way.
+    """
+    built = _RANGE_CACHE["built"]
+    if built is not None and built[0] is matrix:
+        return built[1], built[2]
+    found = {}
+    # Only data that keeps an inclusive upper bound as NVD states it. In older
+    # data `<= 9.8` and `< 9.9` read the same, so comparing would report the
+    # release that fixed the flaw; each range stays in its own line, as then.
+    compared = matrix.items() if getattr(matrix, "compares_ranges", False) else ()
+    for product, versions in compared:
+        for key, entries in versions.items():
+            for entry in entries:
+                if entry.get("exact_version") or not entry.get("affected_from") or not entry.get("fixed_in"):
+                    continue
+                found.setdefault(product, []).append(
+                    (key, entry, _version_tuple(entry["affected_from"]), _version_tuple(entry["fixed_in"])))
+    width = max((max(len(low), len(high)) for rows in found.values() for _, _, low, high in rows), default=0)
+    index = {product: [(key, entry, _padded(low, width), _padded(high, width)) for key, entry, low, high in rows]
+             for product, rows in found.items()}
+    _RANGE_CACHE["built"] = (matrix, index, width)
+    return index, width
+
+
 # ── Distribution builds ──────────────────────────────────────────────────────
 #
 # "OpenSSH_8.9p1 Ubuntu-3ubuntu0.6" and "Apache/2.4.41 (Ubuntu)" are upstream
@@ -531,15 +658,29 @@ def distro_packager(text):
     return None
 
 
-def _qualify_distro_build(cve_entry, packager, service_name, service_version):
+def _qualify_distro_build(cve_entry, packager, service_name, service_version, evidence=None):
+    """Mark a match as possibly carrying a fix `packager` backported.
+
+    `evidence` says where the distribution was read when it was not this
+    service's own banner: another service on the same host.
+    """
     cve_entry["inferred"] = True
     cve_entry["possibly_backported"] = True
-    backport = (
-        f"The banner reports {service_name} {service_version} as packaged by {packager}. "
-        f"{packager} backports security fixes without changing the upstream version, so "
-        "this build may already carry the fix: the version matched, the patch level "
-        "could not be read."
-    )
+    service = f"{service_name} {service_version}".strip()
+    if evidence:
+        backport = (
+            f"The banner reports {service} without naming a distribution, but {evidence} on "
+            f"the same host reports a {packager} build. If this is {packager}'s package too, it "
+            f"may already carry the fix: {packager} backports security fixes without changing "
+            "the upstream version. The version matched; the patch level could not be read."
+        )
+    else:
+        backport = (
+            f"The banner reports {service} as packaged by {packager}. "
+            f"{packager} backports security fixes without changing the upstream version, so "
+            "this build may already carry the fix: the version matched, the patch level "
+            "could not be read."
+        )
     # A seed entry that is already an inference keeps its own reason too.
     prior = cve_entry.get("basis")
     cve_entry["basis"] = f"{prior} {backport}" if prior else backport
@@ -634,9 +775,10 @@ def lookup_cves(service_name, service_version, banner=None):
     absence of a CVE is not evidence a host is unaffected). An asserted CVE that
     is false is a different kind of failure, so the matching errs toward missing.
 
-    Every returned entry carries `version_match` — "exact" or "version_prefix" —
-    so a caller can state how the match was made instead of implying precision
-    it does not have.
+    Every returned entry carries `version_match` — "exact", "version_prefix",
+    or "version_range" for a range matched outside the line it is keyed to (see
+    `_range_index`) — so a caller can state how the match was made instead of
+    implying precision it does not have.
 
     Returns deep copies. The previous version handed back references into the
     module-level matrix and then annotated them, so up to 100 scan threads
@@ -646,6 +788,7 @@ def lookup_cves(service_name, service_version, banner=None):
         return []
 
     matrix = active_matrix()
+    ranges, width = _range_index(matrix)
     svc = service_name.lower()
     ver = service_version.lower()
 
@@ -705,6 +848,10 @@ def lookup_cves(service_name, service_version, banner=None):
                 # though it falls inside the keyed line.
                 if _is_fixed(ver, entry.get("fixed_in")):
                     continue
+                # Nor one that adds a suffix to an inclusive upper bound (9.8p1
+                # against "up to and including 9.8"), which the bound cannot place.
+                if _suffixed_on_inclusive_bound(ver, entry):
+                    continue
                 # Nor is one older than the range's first affected release.
                 if _below_affected_range(ver, entry):
                     continue
@@ -712,6 +859,29 @@ def lookup_cves(service_name, service_version, banner=None):
                 if _not_server_evidence(known_svc, entry, banner):
                     continue
                 matched.append((entry, kind))
+
+        # Ranges keyed to another line, by comparing versions (see `_range_index`).
+        # A range in a line this version matched was decided above, as before.
+        rows = ranges.get(known_svc)
+        if rows and _comparable(ver, known_svc):
+            own_lines = {key for _, _, key, _ in candidates}
+            v = _version_tuple(ver)
+            wide = len(v) > width      # longer than every bound: pad the bounds instead
+            v = _padded(v, max(width, len(v)))
+            for key, entry, low, high in rows:
+                if key in own_lines:
+                    continue
+                if wide:
+                    low, high = _padded(low, len(v)), _padded(high, len(v))
+                # `fixed_in` is the first release that is not affected.
+                if v >= high or (v <= low if entry.get("affected_from_excluded") else v < low):
+                    continue
+                if (_too_coarse_for(ver, entry.get("fixed_in"), known_svc)
+                        or _too_coarse_for(ver, entry.get("affected_from"), known_svc)
+                        or _suffixed_on_inclusive_bound(ver, entry)
+                        or _not_server_evidence(known_svc, entry, banner)):
+                    continue
+                matched.append((entry, "version_range"))
 
     # Copy before annotating so the shared matrix is never touched.
     cves = []
@@ -735,6 +905,153 @@ def lookup_cves(service_name, service_version, banner=None):
             _qualify_distro_build(cve_entry, packager, service_name, service_version)
 
     return cves
+
+
+# ── What a host's other ports say ────────────────────────────────────────────
+#
+# `lookup_cves` reads one banner at a time, and two things a match depends on
+# can be on another port of the same host:
+#
+#   * the distribution. Debian's nginx announces a bare "nginx/1.18.0" while the
+#     sshd beside it says "OpenSSH_8.4p1 Debian-5+deb11u3", so CVE-2021-23017 was
+#     reported at LIKELY on a Debian 11 host, though Debian had backported that
+#     fix before Debian 11 shipped. Only a banner that named its distribution
+#     itself was qualified;
+#   * where an OpenSSL can be reached. "Apache/2.2.15 (Unix) OpenSSL/1.0.1e-fips"
+#     in the Server header on port 80 put Heartbleed on port 80, which speaks no
+#     TLS, and with 443 open as well the same library was counted on both.
+#
+# Both are read from what the probes already collected: nothing is sent.
+
+#: An OpenSSL a Server header names: "OpenSSL/1.0.1e-fips" -> "1.0.1e".
+_OPENSSL_IN_HEADER = re.compile(r"(?<![\w-])OpenSSL/(\d+\.\d+(?:\.\d+)*[a-z]{0,2})", re.I)
+
+
+def qualify_host_matches(open_ports, tls_ports):
+    """Qualify a host's banner matches by what its other ports show, in place.
+
+    `tls_ports` are the ports the sweep reads over TLS. Called once the host's
+    TCP ports have been read, before the advisories inferred from the Windows
+    version are added, which this leaves alone. Returns `open_ports`.
+    """
+    tcp = sorted((p for p in open_ports or [] if p.get("protocol") != "UDP"),
+                 key=lambda p: p.get("port") or 0)
+    _place_header_openssl(tcp, frozenset(tls_ports))
+    _qualify_by_host_distribution(tcp)
+    return open_ports
+
+
+def _set_cves(port_entry, cves):
+    """A port entry carries `cves` only when there are some, as `scan_port` writes it."""
+    if cves:
+        port_entry["cves"] = cves
+    else:
+        port_entry.pop("cves", None)
+
+
+def _header_openssl(port_entry, hit):
+    """`(version, name)` when `hit` matched an OpenSSL the port's Server header names, else None."""
+    product = hit.get("matched_product")
+    if product:
+        name, _, version = str(product).partition(" ")
+        return (version.lower(), str(product)) if name.lower() == "openssl" and version else None
+    # The header named OpenSSL alone, so it was read as the port's own service.
+    if (str(port_entry.get("service_name") or "").lower() == "openssl" and port_entry.get("service_version")
+            and _OPENSSL_IN_HEADER.search(str(port_entry.get("server_header") or ""))):
+        version = str(port_entry["service_version"])
+        return version.lower(), f"OpenSSL {version}"
+    return None
+
+
+def _openssl_named(port_entry):
+    """The OpenSSL versions a port's Server header names, lowercased."""
+    return {m.group(1).lower() for m in _OPENSSL_IN_HEADER.finditer(str(port_entry.get("server_header") or ""))}
+
+
+def _place_header_openssl(ports, tls_ports):
+    """OpenSSL advisories on a port that can reach the library over TLS, and once per host.
+
+    A Server header read over plain HTTP still names the library the web server
+    would use for TLS, so its advisories move to the host's first TLS port that
+    names no other OpenSSL, or stay on the plain port at SUSPECTED when there is
+    none, with a basis that says no TLS was seen. The same library named on two
+    ports is reported on one: the first TLS port that names it.
+    """
+    tls = [p for p in ports if p.get("port") in tls_ports]
+    home = {}      # library version -> the TLS port its advisories are reported on
+
+    for port_entry in tls:
+        kept = []
+        for hit in port_entry.get("cves") or []:
+            library = _header_openssl(port_entry, hit)
+            if library and home.setdefault(library[0], port_entry) is not port_entry:
+                continue        # counted on an earlier TLS port
+            kept.append(hit)
+        _set_cves(port_entry, kept)
+
+    for port_entry in ports:
+        if port_entry.get("port") in tls_ports or not port_entry.get("cves"):
+            continue
+        kept = []
+        for hit in port_entry["cves"]:
+            library = _header_openssl(port_entry, hit)
+            if not library:
+                kept.append(hit)
+                continue
+            version, name = library
+            target = home.get(version)
+            if target is None:
+                target = next((p for p in tls if _openssl_named(p) <= {version}), None)
+                if target is not None:
+                    home[version] = target
+            if target is None:
+                hit["inferred"] = True
+                basis = (
+                    f"Port {port_entry['port']} speaks plain HTTP. Its Server header names {name}, "
+                    "the library the web server would use for TLS, but no TLS was seen on this "
+                    "port, and no TLS port on this host was seen using it. The version matched; "
+                    "whether these flaws can be reached from the network was not established."
+                )
+                prior = hit.get("basis")
+                hit["basis"] = f"{prior} {basis}" if prior else basis
+                kept.append(hit)
+                continue
+            if hit.get("cve") in {c.get("cve") for c in target.get("cves") or []}:
+                continue        # the TLS port already reports it
+            hit["matched_on_port"] = port_entry["port"]
+            target.setdefault("cves", []).append(hit)
+        _set_cves(port_entry, kept)
+
+
+def _qualify_by_host_distribution(ports):
+    """Qualify the matches no banner of their own qualified, when another port names a distribution.
+
+    The first port, in port order, whose banner or Server header names one is
+    the evidence. Every banner match on the host not already marked possibly
+    backported is then marked so, with a basis naming that port.
+    """
+    source = None
+    for port_entry in ports:
+        packager = distro_packager(f"{port_entry.get('server_header') or ''} {port_entry.get('banner') or ''}")
+        if packager:
+            source = (port_entry, packager)
+            break
+    if source is None:
+        return
+    witness, packager = source
+    service = " ".join(str(v) for v in (witness.get("service_name"), witness.get("service_version")) if v)
+    where = f"the {service} on port {witness['port']}" if service else f"port {witness['port']}"
+    for port_entry in ports:
+        own = " ".join(str(v) for v in (port_entry.get("service_name"), port_entry.get("service_version")) if v)
+        for hit in port_entry.get("cves") or []:
+            # A match qualified by its own banner already, or not a banner match.
+            if hit.get("possibly_backported") or "version_match" not in hit:
+                continue
+            product = str(hit.get("matched_product") or own)
+            # A header product is looked up against the header alone, so the tag
+            # can be on its own port, in the page title.
+            _qualify_distro_build(hit, packager, product, "",
+                                  evidence=None if port_entry is witness else where)
 
 
 # ── Advisories inferred from the operating system rather than a banner ────────
@@ -855,19 +1172,6 @@ def infer_os_cves(os_version, port, smbv1_enabled=None):
                                 if release else f"{os_version.strip()}, reported by the SMB service")
         out.append(hit)
     return out
-
-
-def smbv1_bears_on(os_version):
-    """True when this NT version would raise an advisory that needs SMBv1.
-
-    The sweep asks a host whether it accepts SMBv1 only then, so a modern
-    Windows host -- where nothing depends on the answer -- costs no extra probe.
-    """
-    nt = _nt_version(os_version)
-    if nt is None:
-        return False
-    return any(e.get("requires_smbv1") and nt <= e["max_nt_version"]
-               for entries in OS_INFERRED_CVES.values() for e in entries)
 
 
 def annotate_host_inferences(host, smb_os_version=None, smbv1_enabled=None):

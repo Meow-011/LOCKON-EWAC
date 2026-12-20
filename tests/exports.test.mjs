@@ -25,6 +25,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import jsdom from 'jsdom';
 
 import {
   apExportRows,
@@ -36,6 +37,9 @@ import {
   PROVENANCE_LABEL,
   provenanceOf,
 } from '../.test-build/exports.mjs';
+
+/** A strict XML 1.0 parser (saxes), which refuses a document over one bad character. */
+const { JSDOM } = jsdom;
 
 const AP = (over = {}) => ({
   bssid: 'AA:BB:CC:DD:EE:01',
@@ -145,6 +149,42 @@ test('an SSID cannot pass for another network by reversing its own text', () => 
   const csv = buildCsv(report);
   assert.ok(!csv.includes('‮'), 'the override reached the CSV');
   assert.match(csv, /⟨U\+202E⟩TSEUG-PROC/);
+});
+
+test('one beacon named with a character XML refuses leaves the KML a document', () => {
+  /*
+    U+FFFF and U+FFFE are valid UTF-8 (EF BF BF, EF BF BE), so anyone in range
+    can broadcast one, and neither is an XML 1.0 character. Every KML of a
+    survey that heard such a beacon was refused whole by expat-based readers
+    (libkml, GDAL, QGIS; Google Earth itself was not tried) -- "not well-formed
+    (invalid token)".
+    A lone surrogate is refused too; an archive stored before the engine's text
+    was made well-formed can still hold one. Each is marked by code point, so
+    the names stay apart, and the document is checked with a strict parser.
+  */
+  const at = n => ({ latitude: 19.8421 + n / 1e4, longitude: -141.2367 });
+  const names = ['Depot', 'Depot\uFFFF', 'Depot\uFFFE', 'Depot\uD83D', '\uDC80Depot'];
+  const report = wirelessReport(
+    // The vendor carries a C0 control as well, which XML refuses too and which
+    // was already taken out.
+    names.map((ssid, n) => AP({ bssid: `00:00:5E:00:53:0${n + 1}`, ssid, vendor: 'Acme\u0001\uFFFF', ...at(n) })),
+    { targetName: 'Port Kestrel\uFFFE' },
+  );
+  const kml = buildKml(report);
+  const illegal = /[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
+  const bad = illegal.exec(kml);
+  assert.equal(bad, null, bad && `U+${bad[0].codePointAt(0).toString(16).toUpperCase()} reached the KML`);
+  const { DOMParser } = new JSDOM('').window;
+  const parsed = new DOMParser().parseFromString(kml, 'application/xml');
+  const errors = parsed.getElementsByTagName('parsererror');
+  assert.equal(errors.length, 0, errors[0]?.textContent);
+  for (const shown of ['Depot⟨U+FFFF⟩', 'Depot⟨U+FFFE⟩', 'Depot⟨U+D83D⟩', '⟨U+DC80⟩Depot', 'Acme⟨U+FFFF⟩', 'Port Kestrel⟨U+FFFE⟩']) {
+    assert.ok(kml.includes(shown), `${shown} is not in the KML`);
+  }
+  const placemarkNames = [...parsed.getElementsByTagName('Placemark')]
+    .map(p => p.getElementsByTagName('name')[0]?.textContent);
+  assert.equal(placemarkNames.length, names.length);
+  assert.equal(new Set(placemarkNames).size, names.length, 'two networks read as one name');
 });
 
 test('coordinates are written longitude first, as KML requires', () => {

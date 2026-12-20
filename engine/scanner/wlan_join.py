@@ -100,14 +100,43 @@ def family_of(encryption, auth_type=None):
     return enc
 
 
-def profile_name(ssid: str) -> str:
+def profile_name(ssid: str, octets=None) -> str:
     """A profile name that cannot collide with the operator's own.
 
-    Readable where the SSID allows, and always unique to the SSID's exact bytes.
+    Readable where the SSID allows, and always unique to the SSID's exact bytes:
+    `octets` (`ssid_octets`) where the name is not UTF-8.
     """
-    raw = ssid.encode("utf-8")
+    raw = octets if octets is not None else ssid.encode("utf-8")
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", ssid)[:32].strip("_") or "network"
     return f"{PROFILE_PREFIX}{safe}-{hashlib.sha256(raw).hexdigest()[:8]}"
+
+
+def ssid_octets(data: dict) -> bytes:
+    """The octets a join names its network by.
+
+    A name that is not UTF-8 (TIS-620, GBK, another older code page) is listed
+    one character per octet (`wlan_api.ssid_name`), and its octets come with it
+    as `ssid_hex`. Encoded as UTF-8, that listed name is another network:
+    TIS-620 B7 B4 CA CD BA became C2 B7 C2 B4 C3 8A C3 8D C2 BA, which nothing
+    broadcasts, and a name of more than 16 such octets was refused as longer
+    than 32. Any other name is its UTF-8, as it always was.
+
+    The octets must be the listed name's, read the way the scan reads them, or
+    the request is refused: a profile is never written for octets that are not
+    the network asked for.
+    """
+    ssid = data.get("ssid")
+    hexed = data.get("ssid_hex")
+    if hexed is None or hexed == "":
+        return ssid.encode("utf-8")
+    from scanner import wlan_api
+    try:
+        octets = bytes.fromhex(hexed) if isinstance(hexed, str) else None
+    except ValueError:
+        octets = None
+    if octets is None or wlan_api.ssid_name(octets)[0] != ssid:
+        raise JoinError("The network's name and its octets do not agree; scan again, then join.")
+    return octets
 
 
 def validate(data: dict):
@@ -119,7 +148,7 @@ def validate(data: dict):
     ssid = data.get("ssid")
     if not isinstance(ssid, str) or not ssid:
         raise JoinError("A network name is required; a hidden network cannot be joined from here.")
-    if len(ssid.encode("utf-8")) > 32:
+    if len(ssid_octets(data)) > 32:
         raise JoinError("That network name is longer than 802.11 allows (32 bytes).")
 
     bssid = data.get("bssid")
@@ -155,15 +184,16 @@ def validate(data: dict):
     return ssid, bssid, family, passphrase
 
 
-def build_profile_xml(name: str, ssid: str, family: str, passphrase=None) -> str:
+def build_profile_xml(name: str, ssid: str, family: str, passphrase=None, octets=None) -> str:
     """A WLAN profile for one network.
 
-    The SSID goes in as hex, which is exact for any bytes; the name element is
-    there for display only. `connectionMode` is manual, so Windows never joins
-    this network on its own later.
+    The SSID goes in as hex, which is exact for any bytes: `octets`
+    (`ssid_octets`) where the name is not UTF-8, the name's UTF-8 otherwise.
+    The name element is there for display only. `connectionMode` is manual, so
+    Windows never joins this network on its own later.
     """
     auth, enc = SUPPORTED[family]
-    ssid_hex = ssid.encode("utf-8").hex().upper()
+    ssid_hex = (octets if octets is not None else ssid.encode("utf-8")).hex().upper()
     if family == "OPEN":
         shared = ""
     else:
@@ -273,6 +303,10 @@ def connection_state(interface=None, ssid=None, api=None, guids=None, netsh=None
     The WLAN API is asked first: it reports by GUID, in numbers, in any
     language. With an adapter name the GUID comes from `interface_guids`; with
     no name there is only one adapter to ask, or the one on `ssid`.
+
+    `octets_read` says the SSID was read from its octets (the WLAN API), and
+    `ssid_hex` then holds them for a name that is not UTF-8. netsh has only
+    Windows' own reading of a name, so with it neither is known.
     """
     from scanner import wlan_api
     api = api or wlan_api.current_connections
@@ -312,6 +346,7 @@ def connection_state(interface=None, ssid=None, api=None, guids=None, netsh=None
                     name = None
             return {"read": True, "connected": bool(chosen.get("connected")),
                     "ssid": chosen.get("ssid"), "bssid": chosen.get("bssid"),
+                    "ssid_hex": chosen.get("ssid_hex"), "octets_read": True,
                     "interface": name}
 
     try:
@@ -321,7 +356,26 @@ def connection_state(interface=None, ssid=None, api=None, guids=None, netsh=None
     if info.get("state") is None:
         return unknown
     return {"read": True, "connected": bool(info.get("connected")), "ssid": info.get("ssid"),
-            "bssid": info.get("bssid"), "interface": info.get("interface") or interface}
+            "bssid": info.get("bssid"), "octets_read": False,
+            "interface": info.get("interface") or interface}
+
+
+def _on_network(info: dict, ssid: str, octets_hex) -> bool:
+    """Whether a reading (`connection_state`) shows the adapter on the network asked for.
+
+    By its listed name, and where the octets were read, by those too. A name
+    that is not UTF-8 (`octets_hex`) is listed one character per octet, which
+    is not how anything else shows it, and "Café" in Latin-1 lists as "Café" in
+    UTF-8 does: the same name in another encoding is another network.
+    """
+    if not info.get("connected"):
+        return False
+    if info.get("octets_read"):
+        seen = (info.get("ssid_hex") or "").upper() or None
+        if octets_hex:
+            return seen == octets_hex
+        return seen is None and info.get("ssid") == ssid
+    return info.get("ssid") == ssid
 
 
 def join(data: dict, interface=None, progress=None, timeout=30.0,
@@ -333,6 +387,11 @@ def join(data: dict, interface=None, progress=None, timeout=30.0,
     `connection()` reports the adapter's association; see `connection_state`.
     """
     ssid, bssid, family, passphrase = validate(data)
+    # The network's own octets, which a name that is not UTF-8 is known by
+    # (`ssid_octets`); for any other name, its UTF-8, as before.
+    octets = ssid_octets(data)
+    from scanner import wlan_api
+    octets_hex = wlan_api.ssid_hex(octets)
     say = progress or (lambda _stage: None)
     if connection is None:
         def connection():
@@ -354,8 +413,8 @@ def join(data: dict, interface=None, progress=None, timeout=30.0,
             result["reason"] = "This network needs its passphrase (Windows has no saved profile for it)."
             return result
     else:
-        name = profile_name(ssid)
-        if not _add_profile(build_profile_xml(name, ssid, family, passphrase), interface, run):
+        name = profile_name(ssid, octets)
+        if not _add_profile(build_profile_xml(name, ssid, family, passphrase, octets), interface, run):
             result["reason"] = "Windows refused the network profile (netsh wlan add profile failed)."
             return result
         result["profile_created"] = True
@@ -385,7 +444,7 @@ def join(data: dict, interface=None, progress=None, timeout=30.0,
         info = connection() or {}
         if info and info.get("read") is not False:
             state_was_read = True
-        if info.get("connected") and info.get("ssid") == ssid:
+        if _on_network(info, ssid, octets_hex):
             break
         sleep(1.0)
     else:
@@ -396,6 +455,16 @@ def join(data: dict, interface=None, progress=None, timeout=30.0,
             result["reason"] = ("Windows accepted the connection request, but this machine's "
                                 "Wi-Fi state could not be read, so the join could not be verified. "
                                 "Check the Wi-Fi status in Windows; the temporary profile was kept.")
+            result["verified"] = False
+            return result
+        if octets_hex and info.get("connected") and not info.get("octets_read"):
+            # Connected, under a name read by netsh, which reads a name that is
+            # not UTF-8 its own way: perhaps this network, and not provably. Not
+            # a wrong passphrase, and not undone, for the same reason as above.
+            result["reason"] = ("Windows reports this adapter connected, but under a name that could "
+                                "not be matched to this network's: the name is not UTF-8, and Windows "
+                                "reads such a name its own way. Check the Wi-Fi status in Windows; "
+                                "the temporary profile was kept.")
             result["verified"] = False
             return result
         return give_up("The connection did not complete in time. A wrong passphrase looks like this.")

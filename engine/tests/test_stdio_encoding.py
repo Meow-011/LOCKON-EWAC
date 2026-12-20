@@ -121,6 +121,28 @@ def test_main_calls_the_helper_before_reading_stdin():
     assert source.index("force_utf8_stdio()") < source.index("for line in sys.stdin")
 
 
+def test_a_command_that_begins_with_a_byte_order_mark_is_read():
+    """Text piped to the engine by hand can begin with U+FEFF, which json.loads
+    refuses; the engine answered "Invalid JSON". The app never writes one."""
+    from ipc.handler import parse_command
+    line = '\ufeff{"cmd": "check_saved_profile", "data": {"ssid": "%s"}}\r\n' % THAI_SSID
+    try:
+        json.loads(line.strip())
+    except json.JSONDecodeError:
+        pass
+    else:
+        raise AssertionError("json.loads now reads a BOM; this test no longer shows anything")
+    assert parse_command(line) == {"cmd": "check_saved_profile", "data": {"ssid": THAI_SSID}}
+    assert parse_command('  {"cmd": "status"}\n') == {"cmd": "status"}
+    # Only a mark before the command: one inside a value is the value's.
+    assert parse_command('{"cmd": "x", "data": "\ufeffa"}') == {"cmd": "x", "data": "\ufeffa"}
+
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main.py")
+    with io.open(path, encoding="utf-8") as f:
+        source = f.read()
+    assert "message = parse_command(line)" in source, "main.py reads commands some other way"
+
+
 def test_outgoing_json_is_ascii_safe_regardless():
     """emit() escapes non-ASCII, so the UI is unaffected by stdout's codepage."""
     encoded = json.dumps({"event": "scope_status", "data": {"name": THAI_OPERATOR}})

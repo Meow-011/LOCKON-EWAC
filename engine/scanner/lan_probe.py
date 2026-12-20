@@ -38,6 +38,17 @@ TARGET_PORTS = {
 #: (1433 does not -- TDS waits for the client -- and simply yields nothing.)
 GREETING_PORTS = (21, 22, 23, 25, 110, 143, 1433)
 
+#: Web ports read in plain HTTP, and those read over TLS. A Server header read
+#: on one of the plain ones can still name the OpenSSL the server uses for TLS;
+#: `cve_db.qualify_host_matches` moves its advisories to a TLS port.
+#:
+#: TLS_PORTS is in order: a DEEP sweep's TLS check reads one port per host, the
+#: first of these that is open (`lan.py`). The sweep dialog lists the same ports
+#: in the same order (`sweepModes.ts`), and `sweepConfig.test.tsx` holds the two
+#: together.
+HTTP_PORTS = (80, 8080, 8000, 8888, 9090)
+TLS_PORTS = (443, 8443, 9443, 5986, 6443)
+
 # What is read from the services the CVE table has advisories for, and why
 # these and not more.
 #
@@ -140,6 +151,25 @@ def _recv_all(sock, limit=8192, deadline_s=RECV_DEADLINE_S):
     return data
 
 
+def _recv_http_head(sock, deadline_s, limit=2048):
+    """An HTTP response up to the blank line that ends its headers.
+
+    Read until that line, `limit` bytes, the peer closing, or `deadline_s`. This
+    was one `recv(2048)`, which returns whatever the first segment held: a
+    server that writes its status line and then its headers in a second write
+    -- even a moment later -- came back as "HTTP/1.1 200 OK" alone, with no
+    Server header, so no product, no version and none of its CVEs.
+    """
+    deadline = time.monotonic() + deadline_s
+    data = b""
+    while len(data) < limit and b"\r\n\r\n" not in data:
+        chunk = _recv_before(sock, limit - len(data), deadline)
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
 def _redis_version_line(sock, deadline_s=RECV_DEADLINE_S):
     """`redis_version:x.y.z` from one `INFO server`, or "" if Redis would not say."""
     sock.sendall(b"INFO server\r\n")
@@ -215,9 +245,9 @@ class ServiceProbeMixin:
             s.settimeout(read_s)
             # Grab banner for accurate OS detection
             try:
-                if port in [80, 8080, 8000, 8888, 9090]:
+                if port in HTTP_PORTS:
                     s.sendall(f"GET / HTTP/1.0\r\nHost: {ip}\r\n\r\n".encode())
-                    resp = s.recv(2048).decode('utf-8', errors='ignore')
+                    resp = _recv_http_head(s, read_s).decode('utf-8', errors='ignore')
                     # Extract Server header
                     srv_match = re.search(r'(?i)Server:\s*(.+?)\r?\n', resp)
                     if srv_match:
@@ -228,7 +258,7 @@ class ServiceProbeMixin:
                         banner = title_match.group(1).strip()
                     else:
                         banner = resp.split('\r\n')[0] # Fallback to HTTP status/server line
-                elif port in [443, 8443, 9443, 5986, 6443]:
+                elif port in TLS_PORTS:
                     # Permissive, so a legacy appliance's Server header -- and the
                     # CVEs it names -- is read rather than lost to a handshake
                     # Python's default cipher list would refuse.
@@ -241,7 +271,7 @@ class ServiceProbeMixin:
                         s_ssl = context.wrap_socket(raw_ssl, server_hostname=ip)
                         s_ssl.connect((ip, port))
                         s_ssl.sendall(f"GET / HTTP/1.0\r\nHost: {ip}\r\n\r\n".encode())
-                        resp = s_ssl.recv(2048).decode('utf-8', errors='ignore')
+                        resp = _recv_http_head(s_ssl, read_s).decode('utf-8', errors='ignore')
                         srv_match = re.search(r'(?i)Server:\s*(.+?)\r?\n', resp)
                         if srv_match:
                             server_header = srv_match.group(1).strip()
@@ -340,7 +370,12 @@ class ServiceProbeMixin:
             return ssh_match.group(1), ssh_match.group(2)
         
         # FTP: "220 (vsFTPd 3.0.3)" or "220 ProFTPD 1.3.5" or "220 FileZilla Server 0.9.60"
-        ftp_match = re.search(r'(vsFTPd|ProFTPD|Pure-FTPd|FileZilla\s*Server?)\s*([\d.]+)', combined, re.I)
+        #
+        # A release letter or candidate stays on the version: ProFTPD 1.3.5e and
+        # 1.3.5rc3 are not 1.3.5. Read as 1.3.5, a host on 1.3.5e -- four
+        # releases past the fix -- was reported HIGH for the 1.3.5 mod_copy flaw.
+        ftp_match = re.search(r'(vsFTPd|ProFTPD|Pure-FTPd|FileZilla\s*Server?)\s*'
+                              r'(\d+(?:\.\d+)*(?:rc\d+|[a-z](?![a-z]))?)', combined, re.I)
         if ftp_match:
             return ftp_match.group(1).strip(), ftp_match.group(2)
         
@@ -405,18 +440,18 @@ class ServiceProbeMixin:
         return None, None
 
     def _reverse_dns(self, ip):
-        """Attempt reverse DNS lookup for hostname."""
+        """Attempt reverse DNS lookup for hostname.
+
+        One lookup. A `socket.getfqdn` fallback followed it, and that calls
+        `gethostbyaddr` again, so an address with no PTR record -- most of a LAN
+        -- waited for the resolver to fail twice, on every live host in every
+        mode, for the same answer.
+        """
         try:
             hostname, _, _ = socket.gethostbyaddr(ip)
             if hostname and hostname != ip:
                 return hostname
         except (socket.herror, socket.gaierror, OSError):
-            pass
-        try:
-            fqdn = socket.getfqdn(ip)
-            if fqdn and fqdn != ip:
-                return fqdn
-        except Exception:
             pass
         return None
 

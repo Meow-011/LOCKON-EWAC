@@ -146,9 +146,11 @@ export async function recordMissionEvent(
   missionId: string, kind: MissionEventKind, detail: string | null = null, at: string | null = null,
 ): Promise<void> {
   const db = await getDb();
+  // Cut by code point: the detail can be the engine's own message, and a cut
+  // through a surrogate pair would make the write fail at the Tauri IPC.
   await db.execute(
     "INSERT INTO mission_events (mission_id, at, kind, detail) VALUES ($1, COALESCE($4, datetime('now')), $2, $3)",
-    [missionId, kind, detail ? String(detail).slice(0, 500) : null, at]
+    [missionId, kind, detail ? Array.from(String(detail)).slice(0, 500).join('') : null, at]
   );
 }
 

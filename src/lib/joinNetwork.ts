@@ -87,7 +87,7 @@ export function joinInterface(net: NetContext | null | undefined): string | null
  * not kept anywhere: not in a store, not in the join state, not in a log.
  */
 export async function startJoin(
-  ap: { ssid?: string | null; bssid: string; encryption?: string | null; auth_type?: string | null },
+  ap: { ssid?: string | null; ssid_hex?: string | null; bssid: string; encryption?: string | null; auth_type?: string | null },
   passphrase: string | null,
 ): Promise<void> {
   const plan = joinPlan(ap);
@@ -98,6 +98,9 @@ export async function startJoin(
   try {
     await engineIPC.send('join_network', {
       ssid: ap.ssid,
+      // A name that is not UTF-8 is listed one character per octet; the
+      // network is named by its octets (`AccessPoint.ssid_hex`).
+      ...(ap.ssid_hex ? { ssid_hex: ap.ssid_hex } : {}),
       bssid: ap.bssid,
       encryption: ap.encryption ?? null,
       auth_type: ap.auth_type ?? null,

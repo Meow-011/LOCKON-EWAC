@@ -486,15 +486,26 @@ if (!uninstallBody) {
   them, so every survey stayed readable in Downloads after "Delete all of it".
   The pattern is built from the prefix the host names them with, read from
   src-tauri/src/backup.rs rather than written here.
+
+  So is what a copy cut short leaves: the same name with `.partial` after it,
+  up to the database's size, and named nowhere until v2.0.19.
 */
 const BACKUP_RS = 'src-tauri/src/backup.rs';
 const backupPrefix = read(BACKUP_RS, /pub const PREFIX: &str = "([^"]+)";/);
+const backupPartial = read(BACKUP_RS, /const PARTIAL: &str = "([^"]+)";/);
 if (!backupPrefix) {
   problems.push(`${BACKUP_RS} no longer states the backup file name's prefix in a form this check can read`);
 } else if (uninstallBody && !uninstallPrompt.includes(`${backupPrefix}*.db`)) {
   problems.push(
     `the uninstall prompt does not say that Yes leaves the copies in Downloads (${backupPrefix}*.db), `
     + 'full copies of the database that the operator has to delete by hand'
+  );
+}
+if (!backupPartial) {
+  problems.push(`${BACKUP_RS} no longer states what a copy is named while it is written in a form this check can read`);
+} else if (backupPrefix && uninstallBody && !uninstallPrompt.includes(`${backupPrefix}*.db${backupPartial}`)) {
+  problems.push(
+    `the uninstall prompt does not name what a copy cut short leaves in Downloads (${backupPrefix}*.db${backupPartial})`
   );
 }
 
@@ -567,7 +578,7 @@ console.log(
   + `${required.length} bundled path(s) installed; `
   + `${engineDirs.size} data director(ies) named in the uninstall prompt; `
   + `${deletedDirs} director(ies) deleted on Yes, each named, the WebView2 profile among them; `
-  + `the copies Yes leaves in Downloads (${backupPrefix}*.db) named; `
+  + `the copies Yes leaves in Downloads (${backupPrefix}*.db, and ${backupPrefix}*.db${backupPartial} cut short) named; `
   + sourcesNote + '; '
   + shaNote
 );

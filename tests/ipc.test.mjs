@@ -160,6 +160,50 @@ test('malformed engine output does not throw', async () => {
   assert.doesNotThrow(() => command.stdout.emit('data', ''));
 });
 
+test('half a surrogate pair from the engine arrives as U+FFFD, in values and keys alike', async () => {
+  /*
+    A device on the audited LAN answered GET / on 9200 with
+    `{"version":{"number":"1.4.2\udc80"}}`. The engine's json.dumps writes that
+    half pair as an escape and JSON.parse kept it, so every write of the host was
+    refused by the Tauri IPC (serde_json rejects a lone surrogate escape) and the
+    host never reached Scan History. JSON.stringify writes the line the same way
+    Python does.
+  */
+  const ipc = await freshIPC();
+  await ipc.connect();
+  const seen = [];
+  const off = ipc.on('intrusion_host_found', m => seen.push(m));
+  const line = JSON.stringify({
+    event: 'intrusion_host_found',
+    data: {
+      ip: '192.0.2.10',
+      open_ports: [{ port: 9200, banner: 'Elasticsearch 1.4.2\udc80', cves: [{ cve: 'CVE-2015-1427' }] }],
+      hostname: '\ud83dkestrel-depot',
+      by_name: { '\ud800k': 1 },
+      vehicle: 'van \u{1F69A}',
+      literal: '\\udc80',
+    },
+    ts: 't',
+  });
+  assert.ok(line.includes('"Elasticsearch 1.4.2\\udc80"'), 'the line carries the escape, as the engine writes it');
+  spawned[0].command.stdout.emit('data', line);
+  off();
+
+  assert.equal(seen.length, 1);
+  const d = seen[0].data;
+  assert.equal(d.open_ports[0].banner, 'Elasticsearch 1.4.2\uFFFD');
+  assert.equal(d.hostname, '\uFFFDkestrel-depot');
+  assert.deepEqual(Object.keys(d.by_name), ['\uFFFDk']);
+  assert.equal(d.vehicle, 'van \u{1F69A}', 'a whole pair is one character, and is kept');
+  assert.equal(d.literal, '\\udc80', 'an escaped backslash is text, not a surrogate');
+  const strings = [];
+  (function walk(v) {
+    if (typeof v === 'string') strings.push(v);
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { strings.push(k); walk(x); }
+  })(seen[0]);
+  assert.ok(strings.every(s => !/\p{Cs}/u.test(s)), 'a lone surrogate reached a subscriber');
+});
+
 test('an engine that dies on its own is reported as disconnected', async () => {
   const ipc = await freshIPC();
   await ipc.connect();

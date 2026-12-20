@@ -11,10 +11,13 @@
  * to this document: a line is printed only when its condition holds.
  */
 import {
-  apsOf, dedupeApsByBssid, isWirelessReport, serviceObservationsOf, surveyKindsOf, sweepScopesOf, wpsMeasured,
+  apsOf, dedupeApsByBssid, hostsOf, isWirelessReport, serviceObservationsOf, surveyKindsOf, sweepScopesOf,
+  tlsInspectionsOf, wpsMeasured,
 } from '../archive';
 import { WEB_PORTS } from '../../constants';
 import { formatSpan } from '../../coverageDB';
+import { untestedCipherFamilies } from '../../riskEngine';
+import type { Report } from '../../../stores/reportStore';
 import type { ReportData } from '../assemble';
 import { positionCodes } from '../positionCodes';
 import { scopeFigures } from './sweepCoverage';
@@ -23,9 +26,11 @@ import { surveyedAps } from './positions';
 /**
  * Each web service, as "host:port", whose exposure check did not test every
  * path: from the drawer's runs and from the vulnerability scan's web ports. A
- * run that did test every path there settles it: a drawer run that says so, or
- * a web port the scan examined. (A scan that lists `ports_incomplete` examined
- * a web port only when every path was tested; one from before it did may have
+ * run that did test every path there settles it: a drawer run that says so, a
+ * web port the scan examined, or one whose every path it tested before STOP
+ * left its header check undone (`exposure_complete`), which was named here as
+ * not every path tested. (A scan that lists `ports_incomplete` examined a web
+ * port only when every path was tested; one from before it did may have
  * examined a port nothing answered on, so it settles nothing.)
  */
 export function incompleteWebChecks(observations: any[]): string[] {
@@ -37,13 +42,42 @@ export function incompleteWebChecks(observations: any[]): string[] {
       if (o.complete === false) where.add(key);
       else if (o.complete === true) settled.add(key);
     } else if (Array.isArray(o?.ports_incomplete)) {
-      for (const p of o.ports_incomplete) if (p?.port != null) where.add(`${o.target}:${p.port}`);
+      for (const p of o.ports_incomplete) {
+        if (p?.port != null) (p.exposure_complete === true ? settled : where).add(`${o.target}:${p.port}`);
+      }
       for (const p of Array.isArray(o.ports_examined) ? o.ports_examined : []) {
         if (WEB_PORTS.includes(Number(p))) settled.add(`${o.target}:${p}`);
       }
     }
   }
   return [...where].filter(k => !settled.has(k));
+}
+
+/**
+ * Each TLS service, as "host:port (families)", whose cipher audit could not test
+ * every weak suite family: the DEEP sweep's check of each host, and the
+ * drawer's inspections.
+ *
+ * Up to v2.0.18 that was RC4, 3DES, DES and EXPORT on every service, since the
+ * engine's OpenSSL cannot offer them, and nothing in the report said so for
+ * the sweep's checks: the drawer's had a callout under SUBNET SWEEP COVERAGE,
+ * the sweep's none, so a host's empty weak-cipher row read as a refusal.
+ */
+export function untestedTlsFamilies(report: Report): string[] {
+  const byService = new Map<string, Set<string>>();
+  const add = (payload: any, host: unknown) => {
+    const families = untestedCipherFamilies(payload);
+    if (families.length === 0) return;
+    const key = `${String(host ?? 'an unrecorded host')}${payload?.port != null ? `:${payload.port}` : ''}`;
+    const named = byService.get(key) ?? new Set<string>();
+    for (const f of families) named.add(f.family);
+    byService.set(key, named);
+  };
+  for (const h of hostsOf(report)) {
+    if (h.ssl_cert && typeof h.ssl_cert === 'object') add(h.ssl_cert, h.ip ?? h.ssl_cert.ip);
+  }
+  for (const t of tlsInspectionsOf(report)) add(t, t.target ?? t.ip);
+  return [...byService].map(([service, named]) => `${service} (${[...named].join(', ')})`);
 }
 
 const listed = (items: string[], max = 6) => (items.length <= max
@@ -95,6 +129,13 @@ export function limitLines(data: ReportData): string[] {
     lines.push(`${r.targetName}: the web exposure check did not test every path on ${listed(where)}. It was stopped, some requests got no answer or were refused or failed (HTTP 429 or 5xx), or the server answered most paths with a redirect or an error that says nothing about the path asked. No finding there does not mean the files are absent.`);
   }
 
+  // TLS services where a missing weak-cipher finding says nothing about some families.
+  for (const r of reportsArray.filter(r => !isWirelessReport(r))) {
+    const where = untestedTlsFamilies(r);
+    if (where.length === 0) continue;
+    lines.push(`${r.targetName}: the TLS check could not test every weak cipher family on ${listed(where)}. Those families were not offered, or their offer got no answer that could be read, so no weak-cipher finding there does not mean the server refuses them.`);
+  }
+
   const suspected = allFindings.filter(f => f.confidence === 'SUSPECTED').length;
   if (suspected > 0) {
     lines.push(`${suspected} finding(s) are SUSPECTED: indicators only, which need checking by hand before anything is done about them.`);
@@ -133,6 +174,8 @@ export function limitLines(data: ReportData): string[] {
 
   if (kinds.lan) {
     if (!cveData) lines.push('The age of the CVE data is unknown, so the absence of a CVE finding says nothing (appendix).');
+    // An archive saved since v2.0.19 states the age at the save; any other figure reads as before.
+    else if (cveData.stale && cveData.age_at === 'saved') lines.push(`The CVE data was past its freshness threshold when the sweep was saved${cveData.age_days != null ? ` (${cveData.age_days} days old)` : ''}: a vulnerability published since cannot appear here (appendix).`);
     else if (cveData.stale) lines.push(`The CVE data is past its freshness threshold${cveData.age_days != null ? ` (${cveData.age_days} days old)` : ''}: a vulnerability published since cannot appear here (appendix).`);
   }
   return lines;
