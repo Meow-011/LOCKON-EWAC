@@ -4323,6 +4323,63 @@ raised, under FINDINGS: each one's group gives its score, why and fix.
 Left out: a Basic challenge on any other path is not looked for, and a 429 is
 not retried.
 
+### v2.0.19: The copy before an update, reviewed
+
+A review of v2.0.18 found five ways the copy made before an update could be
+lost, or fail with nobody told. Each is fixed here, with a test that fails
+without the fix.
+
+- **A retry keeps the copy from before the update.** sqlx runs each migration
+  in a transaction of its own and stops at the first that fails, so the next
+  start finds one still pending and copies a database the earlier migrations
+  have changed. With the newest three kept, the fourth start deleted the only
+  copy from before the update. The first copy made for the running version,
+  the oldest by the time in its name, is now kept whatever its age; the newest
+  three are kept as before. From the second start on, the startup error and
+  Settings → Local Data name that first copy as the one from before the
+  update, and the new one as a copy made at this start, which may already hold
+  some of the update. A test runs five starts against one database, the second
+  migration failing, and finds the first copy still there without its table.
+- **A copy renamed to keep is never pruned.** Pruning read any name that began
+  with a time and `-before-v`, so `…-before-v2.0.18-KEEP.db`, `…_keep.db` and
+  `….pre-incident.db` counted as the app's own. Only a name the host writes is
+  read now: a version of three numbers, then nothing or `-2` to `-99`, then
+  `.db`.
+- **A finished copy is kept when another program holds it.** The rename at the
+  end was retried for about 1.5 s, and then the complete copy was deleted: a
+  virus scanner or a sync client that held it longer lost it, and before an
+  update the update went ahead without one. The rename now waits as long as
+  the copy took, at least 1.5 s and at most 30 s, with pauses that grow to a
+  second. If it still fails, the copy stays under its `.partial` name and the
+  message says where, and to remove `.partial` to use it: BACK UP NOW shows
+  SAVED with that note, and the copy before an update is named with it. Only a
+  copy that could not be written is deleted.
+- **What a copy cut short left is deleted, and named.** The copy runs before
+  any window exists, so a slow one looks like a start that hangs, and ending it
+  left a `.partial` and a `.partial-journal`, up to the database's size, that
+  nothing deleted or named. Before the next copy before an update the host
+  deletes those it named itself: a `.partial` only when it is empty or its
+  journal is still beside it, since SQLite deletes the journal when the copy
+  commits, and a journal once its `.partial` is gone. A test puts BACK UP NOW's
+  leftovers, renamed copies, a folder and a finished copy beside them, and all
+  of those stay. INSTALL.md says no window appears until the copy is finished,
+  which on a slow disk can take minutes. The uninstall prompt and the Local
+  Data note name `LOCKON-EWAC-backup-*.db.partial`, and `check:installer` now
+  fails if the prompt stops naming it.
+- **A failed copy is a warning when the window opens.** It was in Settings →
+  Local Data only, until the app closed, and the next start has nothing to copy
+  and says nothing. The window now opens with a warning that says why, and that
+  BACK UP NOW makes a copy. It sits above the toast and stays until it is
+  dismissed, once per window, because the engine's own warnings at start take
+  the toast within seconds. The host writes no log of its own, so no log line
+  was added. The startup error after a failed migration also says when no copy
+  was made.
+
+Not tried in the built app: a real update, a copy held by a real virus
+scanner, or a copy cut short by ending the app. The Rust tests hold the file
+open themselves and run against SQLite files in a temporary folder; the warning
+is tested in the real AppShell under jsdom.
+
 ### v2.0.19: A quoted git remote, an unclosed `.env` quote, htpasswd comments, and STOP
 
 A review of the engine code v2.0.18 changed found these in the web exposure

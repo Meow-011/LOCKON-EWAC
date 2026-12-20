@@ -215,7 +215,7 @@ describe('the database backup row', () => {
   test('a copy that could not be made before an update says why, and offers no folder', async () => {
     script([]);
     whenInvoke('automatic_backup', () => ({
-      status: 'failed', error: 'Your Downloads folder could not be found.',
+      status: 'failed', error: 'Your Downloads folder could not be found.', first: null,
     }));
     render(<SettingsPage />);
     const r = await row(/^Database backup$/i);
@@ -223,6 +223,85 @@ describe('the database backup row', () => {
     expect(callout.textContent).toBe(
       'This version updated the database without a copy first: Your Downloads folder could not be found.');
     expect(within(r).queryByTestId('backup-show-in-folder')).toBeNull();
+  });
+
+  /*
+    A start after a migration failed copies a database the update may already
+    have partly changed. The row called that copy the one from before the
+    update; the first copy is.
+  */
+  const FIRST = 'C:\\Users\\x\\Downloads\\LOCKON-EWAC-backup-2026-12-18-143005-before-v2.0.18.db';
+  const LATER = 'C:\\Users\\x\\Downloads\\LOCKON-EWAC-backup-2026-12-18-143105-before-v2.0.18.db';
+
+  test('at a later start, the first copy is the one from before the update, and this start\'s is said to be newer', async () => {
+    script([]);
+    whenInvoke('automatic_backup', () => ({
+      status: 'saved', path: LATER, size_bytes: 13_107_200, first: FIRST, note: null,
+    }));
+    render(<SettingsPage />);
+    const r = await row(/^Database backup$/i);
+    const note = await within(r).findByTitle(LATER);
+    expect(note.textContent).toBe(
+      `Before this version updated the database, it saved a copy as ${FIRST}. At this start it saved another, `
+      + `which may already hold some of this update's changes, as ${LATER}`);
+  });
+
+  test('at a later start a copy that could not be made still names the one from before the update', async () => {
+    script([]);
+    whenInvoke('automatic_backup', () => ({
+      status: 'failed', error: 'There is not enough free space in C:\\Users\\x\\Downloads for the backup.', first: FIRST,
+    }));
+    render(<SettingsPage />);
+    const r = await row(/^Database backup$/i);
+    const callout = await within(r).findByText(/No copy was made at this start/);
+    expect(callout.textContent).toBe(
+      'No copy was made at this start: There is not enough free space in C:\\Users\\x\\Downloads for the backup. '
+      + `The copy from before this update is ${FIRST}.`);
+    expect(r.textContent).not.toMatch(/without a copy first/);
+  });
+
+  /*
+    Another program held the finished copy past the rename's wait. It was
+    deleted; now it is kept under its `.partial` name, and the host says so.
+  */
+  const KEPT_NOTE = 'Another program kept the copy open, so it could not be given its name: (os error 32). '
+    + 'The copy is complete and was kept as C:\\Users\\x\\Downloads\\LOCKON-EWAC-backup-2026-12-18-143005.db.partial: '
+    + 'remove .partial from the end of its name to use it.';
+
+  test('a BACK UP NOW copy kept under its .partial name is SAVED, with the host\'s note', async () => {
+    script([]);
+    const partial = `${SAVED.path}.partial`;
+    whenInvoke('backup_database', () => ({ path: partial, size_bytes: SAVED.size_bytes, note: KEPT_NOTE }));
+    render(<SettingsPage />);
+    const r = await row(/^Database backup$/i);
+    await act(async () => { fireEvent.click(within(r).getByTestId('backup-now')); });
+    expect(await within(r).findByText('SAVED')).toBeTruthy();
+    expect(within(r).getByTitle(partial).textContent).toBe(`Saved as ${partial}`);
+    expect(within(r).getByText(KEPT_NOTE).closest('div')!.className).toMatch(/risk-high/);
+    expect(within(r).getByTestId('backup-show-in-folder')).toBeTruthy();
+  });
+
+  test('a copy before an update kept under its .partial name is named, with the host\'s note', async () => {
+    script([]);
+    const partial = `${FIRST}.partial`;
+    whenInvoke('automatic_backup', () => ({
+      status: 'saved', path: partial, size_bytes: 13_107_200, first: null, note: KEPT_NOTE,
+    }));
+    render(<SettingsPage />);
+    const r = await row(/^Database backup$/i);
+    expect((await within(r).findByTitle(partial)).textContent)
+      .toBe(`Before this version updated the database, it saved a copy as ${partial}`);
+    expect(within(r).getByText(KEPT_NOTE)).toBeTruthy();
+  });
+
+  test('without a note nothing is said about a name', async () => {
+    script([]);
+    whenInvoke('backup_database', () => SAVED);
+    render(<SettingsPage />);
+    const r = await row(/^Database backup$/i);
+    await act(async () => { fireEvent.click(within(r).getByTestId('backup-now')); });
+    expect(await within(r).findByText('SAVED')).toBeTruthy();
+    expect(r.textContent).not.toMatch(/kept as|could not be given its name/);
   });
 
   /*
@@ -235,7 +314,10 @@ describe('the database backup row', () => {
     render(<SettingsPage />);
     const r = await row(/^Database backup$/i);
     const text = r.textContent ?? '';
-    expect(text).toMatch(/Neither PURGE nor the uninstaller deletes these copies \(LOCKON-EWAC-backup-\*\.db in Downloads\): delete them yourself/);
+    expect(text).toMatch(/the newest three of those are kept, and so is the first one made for this version\./);
+    // And what a copy cut short leaves, up to the database's size, which was named nowhere.
+    expect(text).toMatch(
+      /Neither PURGE nor the uninstaller deletes these copies \(LOCKON-EWAC-backup-\*\.db in Downloads\), or what a copy cut short leaves there \(LOCKON-EWAC-backup-\*\.db\.partial and \.partial-journal\): delete them yourself/);
     expect(text).toMatch(/move ewac\.db, ewac\.db-wal and ewac\.db-shm out of %APPDATA%\\com\.lockon\.ewac/);
     expect(text).toMatch(/copy the backup into that folder and rename it ewac\.db; start LOCKON EWAC/);
     expect(text).not.toMatch(/docs\//);

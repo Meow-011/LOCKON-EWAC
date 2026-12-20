@@ -520,7 +520,9 @@ pub fn run() {
           the copy is written or has failed: before the first migration starts.
           A test in src/backup.rs fails if it is moved below the SQL plugin or
           above single-instance. Its setup never fails: a copy that cannot be
-          made is shown in Settings -> Local Data, and the update goes ahead.
+          made is a warning when the window opens and is shown in Settings ->
+          Local Data, and the update goes ahead. No window exists while it
+          runs: Tauri creates windows after `build()` returns.
         */
         .plugin(backup::before_migrations(migration_versions))
         .manage(SystemState(Mutex::new(sys)))
@@ -591,8 +593,10 @@ pub fn run() {
             } else {
                 ""
             };
-            // Where the copy made before this update is, if one was: the file
-            // to go back to.
+            // Which copy to go back to, or why there is none. From the second
+            // start after a failed migration, the copy that start made may
+            // already hold part of the update, so the note names the first
+            // copy as the one from before it.
             let copy = backup::before_update_note()
                 .map(|note| format!("\n\n{note}"))
                 .unwrap_or_default();
