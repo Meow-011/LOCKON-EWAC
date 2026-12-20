@@ -273,7 +273,8 @@ def test_a_row_has_the_shape_netsh_rows_have():
                         "heard_at", "rssi", "frequency",
                         "wps_measured", "wps_enabled", "wps_locked", "wps_version",
                         "owe_transition_bssid", "owe_transition_ssid",
-                        "_tsf_uptime_s", "_ie_fingerprint", "_ssid_not_utf8"}
+                        "_tsf_uptime_s", "_ie_fingerprint", "_ssid_not_utf8", "ssid_hex"}
+    assert row["ssid_hex"] is None, "a UTF-8 name is joined by its UTF-8, so no octets are sent"
     assert row["encryption"] == "WPA2" and row["is_vulnerable"] is False
     assert row["auth_type"] == "WPA2-Enterprise"
     assert (row["band"], row["channel"], row["radio_type"]) == ("5 GHz", 36, "802.11ac")

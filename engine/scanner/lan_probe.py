@@ -41,6 +41,11 @@ GREETING_PORTS = (21, 22, 23, 25, 110, 143, 1433)
 #: Web ports read in plain HTTP, and those read over TLS. A Server header read
 #: on one of the plain ones can still name the OpenSSL the server uses for TLS;
 #: `cve_db.qualify_host_matches` moves its advisories to a TLS port.
+#:
+#: TLS_PORTS is in order: a DEEP sweep's TLS check reads one port per host, the
+#: first of these that is open (`lan.py`). The sweep dialog lists the same ports
+#: in the same order (`sweepModes.ts`), and `sweepConfig.test.tsx` holds the two
+#: together.
 HTTP_PORTS = (80, 8080, 8000, 8888, 9090)
 TLS_PORTS = (443, 8443, 9443, 5986, 6443)
 

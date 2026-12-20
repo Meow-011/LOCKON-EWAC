@@ -1145,7 +1145,10 @@ function cveFindingsForPort(ip: string, label: string, port: HostPort, simulated
   ];
   const scoreOf = (c: HostCve) => CVE_SEVERITY_SCORE[(c.severity || 'UNKNOWN').toUpperCase()] ?? 40;
   const svc = port.service ? ` (${port.service})` : '';
-  const banner = String(port.banner ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  // Cut by code point, not UTF-16 unit: an emoji across the 120th unit left half
+  // a surrogate pair in the rationale, and the database write of the finding was
+  // refused by the Tauri IPC (serde_json rejects a lone surrogate).
+  const banner = Array.from(String(port.banner ?? '').replace(/\s+/g, ' ').trim()).slice(0, 120).join('');
   const out: Finding[] = [];
 
   for (const { kind, cves } of groups) {
@@ -1745,6 +1748,24 @@ export function tlsObservations(payload: Record<string, any>): ServiceObservatio
   }
 
   return out;
+}
+
+/**
+ * The weak suite families a TLS check's cipher audit could not test
+ * (`cipher_audit.families_not_tested`), by name, with why where the engine said.
+ *
+ * Not a finding and not scored: a family that was not offered was not refused
+ * either, so the absence of a weak-cipher finding says nothing about it. The
+ * DEEP sweep's card and the report's limits read it from here. Empty for a
+ * payload from before the field existed.
+ */
+export function untestedCipherFamilies(payload: Record<string, any> | null | undefined): { family: string; reason: string | null }[] {
+  const raw = payload?.cipher_audit?.families_not_tested;
+  return (Array.isArray(raw) ? raw : [])
+    .map((f: any) => (f && typeof f === 'object'
+      ? { family: String(f.family ?? '').trim(), reason: typeof f.reason === 'string' ? f.reason : null }
+      : { family: String(f ?? '').trim(), reason: null }))
+    .filter(f => f.family);
 }
 
 export function smbObservations(payload: Record<string, any>): ServiceObservation[] {

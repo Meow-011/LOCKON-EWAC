@@ -29,5 +29,5 @@ export { renderPageFooter } from '../../src/lib/report/sections/pageFooter';
 export { renderTableOfContents } from '../../src/lib/report/sections/tableOfContents';
 export { useEngineStore } from '../../src/stores/engineStore';
 export { installThaiText, plainThai, THAI_FONT } from '../../src/lib/report/thaiFont';
-export { sweepReport } from '../../src/lib/report/sweepArchive';
+export { sameSweepArchive, sweepReport } from '../../src/lib/report/sweepArchive';
 export { WEB_PORTS } from '../../src/lib/constants';

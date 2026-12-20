@@ -188,6 +188,59 @@ describe('HSTS and ciphers', () => {
   });
 });
 
+describe('weak cipher families the audit could not test', () => {
+  const UNTESTED = ['RC4', '3DES', 'DES', 'EXPORT']
+    .map(family => ({ family, reason: "this client's OpenSSL build cannot offer them" }));
+  const OK = [{ severity: 'OK', finding: 'Certificate appears valid' }];
+  const STRONG = [{ name: 'ECDHE-RSA-AES256-GCM-SHA384', bits: 256 }];
+  const grade = () => document.querySelector('[data-tls-grade]')!.textContent;
+
+  test('they keep a clean certificate from A+, grey the bar and are named', () => {
+    /*
+      The review's case (v2.0.18, lan-core finding 4): RC4, 3DES, DES and EXPORT
+      were never offered, and the card graded A+ under an all-green bar, so a
+      printer that still accepts 3DES looked spotless.
+    */
+    render(<TlsCertificatePanel cert={CERT({
+      findings: OK, cipher_audit: { weak: [], strong: STRONG, families_not_tested: UNTESTED },
+    })} />);
+    expect(grade()).toBe('A');
+    expect(screen.queryByText('A+')).toBeNull();
+    expect(document.querySelector('[data-tls-untested-bar]')).toBeTruthy();
+    const named = document.querySelector('[data-tls-untested]')!;
+    expect(named.textContent).toBe('NOT TESTED: RC4, 3DES, DES, EXPORT');
+    expect(named.getAttribute('title')).toMatch(/^RC4: this client's OpenSSL build cannot offer them\n3DES: /);
+  });
+
+  test('with every family tested, a clean certificate is still A+ under an all-green bar', () => {
+    render(<TlsCertificatePanel cert={CERT({
+      findings: OK, cipher_audit: { weak: [], strong: STRONG, families_not_tested: [] },
+    })} />);
+    expect(grade()).toBe('A+');
+    expect(document.querySelector('[data-tls-untested-bar]')).toBeNull();
+    expect(document.querySelector('[data-tls-untested]')).toBeNull();
+  });
+
+  test('an audit that saw no suite at all still shows what it did not test', () => {
+    // The certificate was read, but the cipher audit's own connection failed.
+    render(<TlsCertificatePanel cert={CERT({
+      findings: OK,
+      cipher_audit: { weak: [], strong: [], error: 'TimeoutError: timed out',
+        families_not_tested: [{ family: 'NULL', reason: 'the host was not reached' }] },
+    })} />);
+    expect(screen.getByText(/STRONG: 0/)).toBeTruthy();
+    expect(screen.getByText('NOT TESTED: NULL')).toBeTruthy();
+    expect(grade()).toBe('A');
+  });
+
+  test('a finding grades as before when families were also left untested', () => {
+    render(<TlsCertificatePanel cert={CERT({
+      expired: true, cipher_audit: { weak: [], strong: STRONG, families_not_tested: UNTESTED },
+    })} />);
+    expect(grade()).toBe('B');
+  });
+});
+
 test('a certificate with almost nothing in it still renders', () => {
   // The panel is handed whatever the engine recorded, and a sweep that reached a
   // service without completing the inspection records very little.

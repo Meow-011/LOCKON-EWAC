@@ -139,3 +139,36 @@ test('ordinary text, Thai included, is untouched', () => {
   assert.equal(visibleText(null), '');
   assert.equal(visibleText(-72), '-72');
 });
+
+// ── Code points that are not characters ─────────────────────────────────────
+
+test('a noncharacter or half a surrogate pair is marked, so two names stay two', () => {
+  /*
+    The octets EF BF BF are valid UTF-8 for U+FFFF, so a beacon named "Depot"
+    plus those three octets reached every screen and export as a name that
+    drew as "Depot". U+FFFF, U+FFFE and a lone surrogate are not XML 1.0
+    characters either, and one of them made a survey's whole KML unreadable.
+  */
+  assert.equal(visibleText('Depot\uFFFF'), 'Depot⟨U+FFFF⟩');
+  assert.equal(visibleText('Depot\uFFFE'), 'Depot⟨U+FFFE⟩');
+  assert.equal(visibleText('Depot\uFDD0'), 'Depot⟨U+FDD0⟩');
+  assert.equal(visibleText('Depot\u{10FFFF}'), 'Depot⟨U+10FFFF⟩');
+  assert.equal(visibleText('Depot\uD83D'), 'Depot⟨U+D83D⟩', 'a high half with nothing after it');
+  assert.equal(visibleText('\uDC80Depot'), '⟨U+DC80⟩Depot', 'a low half with nothing before it');
+  assert.notEqual(visibleText('Depot\uFFFF'), visibleText('Depot\uFFFE'));
+  assert.equal(escapeHtml('<Depot\uFFFF>'), '&lt;Depot⟨U+FFFF⟩&gt;');
+  // A whole pair is one character, and an emoji is left alone.
+  assert.equal(visibleText('Depot \u{1F69A}'), 'Depot \u{1F69A}');
+});
+
+test('nothing escapeHtml returns is a character XML refuses, whatever it is given', () => {
+  // Every UTF-16 code unit, alone and between letters: the KML cards are this
+  // markup inside CDATA, which a strict reader refuses whole over one.
+  const illegal = /[^\t\n\r\x20-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u;
+  for (let unit = 0; unit <= 0xFFFF; unit++) {
+    const ch = String.fromCharCode(unit);
+    for (const s of [ch, `a${ch}b`]) {
+      assert.ok(!illegal.test(escapeHtml(s)), `U+${unit.toString(16).toUpperCase().padStart(4, '0')}`);
+    }
+  }
+});

@@ -22,7 +22,7 @@
  * for all of them.
  */
 import { describe, expect, test, beforeEach } from 'vitest';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, cleanup } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { engineIPC } from '../../src/lib/ipc';
 
@@ -232,6 +232,29 @@ describe('CONNECT & AUDIT', () => {
     expect((screen.getByTestId('join-passphrase') as HTMLInputElement).value).toBe('');
     expect(JSON.stringify(useEngineStore.getState().join)).not.toContain(SECRET);
     expect(JSON.stringify(useEngineStore.getState().config)).not.toContain(SECRET);
+  });
+
+  test('a name that is not UTF-8 is joined by its octets, and any other name as before', async () => {
+    // TIS-620 octets, listed one character per octet. Encoded, the listed name
+    // is another network: the engine needs the octets to write the profile.
+    const listed = '\u00c3\u00e9\u00d2\u00b9\u00a2\u00e9\u00d2\u00c7';
+    mountRouted(AP({ ssid: listed, ssid_hex: 'C3E9D2B9A2E9D2C7', encryption: 'WPA2', auth_type: 'WPA2-Personal' }));
+    fireEvent.click(screen.getByTestId('connect-audit'));
+    fireEvent.change(screen.getByTestId('join-passphrase'), { target: { value: SECRET } });
+    await act(async () => { fireEvent.click(screen.getByTestId('join-submit')); });
+    expect(sent.filter(c => c.cmd === 'join_network')[0].data)
+      .toMatchObject({ ssid: listed, ssid_hex: 'C3E9D2B9A2E9D2C7', bssid: BSSID });
+    cleanup();
+
+    sent = [];
+    useEngineStore.setState({ join: { status: 'idle', ssid: null, stage: null, result: null, error: null } } as any);
+    mountRouted(AP({ encryption: 'WPA2', auth_type: 'WPA2-Personal' }));
+    fireEvent.click(screen.getByTestId('connect-audit'));
+    fireEvent.change(screen.getByTestId('join-passphrase'), { target: { value: SECRET } });
+    await act(async () => { fireEvent.click(screen.getByTestId('join-submit')); });
+    const [join] = sent.filter(c => c.cmd === 'join_network');
+    expect(join.data.ssid).toBe('TEST-NET');
+    expect('ssid_hex' in join.data).toBe(false);
   });
 
   test('a join that landed on this radio goes straight on to the audit', async () => {

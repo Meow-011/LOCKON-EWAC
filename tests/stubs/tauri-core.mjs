@@ -7,8 +7,12 @@
  * ROLLBACK on the first failure — the all-or-nothing behaviour `src-tauri/src/db.rs`
  * provides. Anything else must be scripted with `onInvoke`, and an unscripted
  * command throws rather than resolving undefined.
+ *
+ * Arguments the real IPC cannot carry are refused first, as the host refuses them
+ * (`ipc-wire.mjs`): half a surrogate pair anywhere in them.
  */
 import { hostInvoke } from './engine-host.mjs';
+import { refuseWhatTheIpcRefuses } from './ipc-wire.mjs';
 
 const handlers = (globalThis.__ewacInvokeHandlers ??= new Map());
 
@@ -35,6 +39,7 @@ function runTransaction(args) {
 }
 
 export async function invoke(cmd, args) {
+  refuseWhatTheIpcRefuses(cmd, args);
   const handler = handlers.get(cmd);
   if (handler) return handler(args);
   if (cmd === 'db_transaction') return runTransaction(args);

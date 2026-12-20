@@ -1542,6 +1542,18 @@ test('a pause that was resumed explains a stretch in the middle, and says nothin
   assert.doesNotMatch(line, /not resumed/);
 });
 
+test('an event\'s detail is cut at 500 characters, never through a surrogate pair', async () => {
+  // The detail can be the engine's own message. Cut at 500 UTF-16 units, an
+  // emoji across the 500th left half a pair, and the Tauri IPC refused the
+  // write (serde_json rejects a lone surrogate): the event that explains a
+  // stretch with no data was lost.
+  const { id } = await missionWithTrack(0, 600);
+  await recordMissionEvent(id, 'SCAN_ERROR', `${'x'.repeat(499)}\u{1F69A} and more`);
+  const [event] = await getMissionEvents(id);
+  assert.ok(event, 'the event was not written');
+  assert.equal(event.detail, `${'x'.repeat(499)}\u{1F69A}`);
+});
+
 test('an event recorded too long before a stretch does not explain it', () => {
   // Recording carried on for 50 s after the fault was logged: it does not
   // explain the stretch that began after that.
