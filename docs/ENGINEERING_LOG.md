@@ -4704,6 +4704,89 @@ matched only in its first line. NVD also files regreSSHion against OpenSSH
 `4.4:-`, and an OpenSSH CPE's update field is dropped, so 4.4p1, which the flaw
 does not affect, matches it exactly, as it did before this version.
 
+### v2.0.19: A receiver on a new COM number, parked radii, large missions, and one address heard too far apart
+
+The three MEDIUM findings and the one idea of the v2.0.18 review of survey,
+map and scale. Each change has a test that fails without it.
+
+- **A receiver on a new COM number was never found.** Windows can give a
+  receiver another COM number when it is plugged into another socket. The
+  engine looked on the saved port and on ports that appeared after Start, so a
+  receiver already on COM7 when Start was pressed with COM4 saved was never
+  found, and Settings showed COM7 as if it were chosen while Start still sent
+  COM4. When the saved port is not listed at Start, or the receiver is lost,
+  and no USB serial number identifies it, the ports already listed are now
+  looked at once each: opened with DTR and RTS low, never written to, and
+  taken only when exactly one sends at least two checksummed NMEA sentences.
+  Two that do are left for the operator. The serial-number step and the
+  same-port step still come first. The port it is found on becomes the GPS
+  port in Settings, and the notice says so. Settings shows a saved port the
+  scan did not list as "COM4 — NOT CONNECTED" with a note, and the
+  placeholder's value is empty, so a real COM3 is no longer taken for it. The
+  start and lost messages say what the engine does. Two older tests in
+  `test_gps_staleness.py` ran the search with the machine's own port list,
+  and on a machine with Bluetooth serial links they tried to open them, which
+  held the GPS loop past its join; they now list no port and open none. A
+  Bluetooth serial link is a port like any other to the search, and Windows
+  can take several seconds to give up on one whose device is away.
+- **A parked radius left out the receiver.** The radius was the distance the
+  strongest reading implies. The mark is the mean of the fixes, and averaging
+  removes their scatter, not the bias they share, so near an access point it
+  claimed 1 to 5 m at a confidence of 99. In 3,000 simulated parked cases, a
+  stated radius under 5 m covered the truth 33% of the time and one of 5 to
+  10 m 64%. `estimateUnresolved` and `estimatePeak` now add the receiver's own
+  95% error in quadrature (`receiverError95M`: 2.448 x 5 m x HDOP, 12.2 m at
+  HDOP 1). The HDOP is the middle one of the fixes that placed the readings,
+  taken only where a reading names its fix (`fix_at`), live and in a replay
+  alike, and 1 otherwise. The parked radius also adds the strongest reading's
+  distance from the mark, since the radius is drawn round the mark: one more
+  term than the review asked for. The same 3,000 cases are now covered 99% of
+  the time, every radius 10 m or more, at a median of 28 m against a median
+  error of 9 m. Two sightings 30 m apart counted as "0.0 m of travel" with a
+  1.6 to 10 m radius round their midpoint, 15 m from the stronger one; their
+  span is now measured, and two places 25 m or more apart are "heard from only
+  two places", too few to locate from. Position method version 3
+  (`LOCALIZATION_VERSION`).
+- **Large missions opened slowly.** With no `sqlite_stat1` the planner reads a
+  whole mission through `idx_scan_mission_bssid`, one network at a time, in
+  random order across the file. Opening a mission, the coverage figures and the
+  replay's first-heard times now read through `idx_scan_mission_time`, the
+  readings `ORDER BY timestamp, id` with no sort, and the coverage's record
+  times as DISTINCT seconds. The 2 m cell merge in `historyFromReadings`
+  compared each reading with every cell so far; it now looks in the 3 x 3
+  cells of a 4 m grid around it and gives the same cells, in the same order,
+  as the old scan. On made-up data the shape of the review's largest mission
+  (338,460 readings of 75 networks, 19,758 scan seconds), the median time to
+  read the readings went from 1,713 ms to 656 ms, the HDOP figures from
+  1,376 ms to 138 ms, the channels from 752 ms to 169 ms, the first-heard times
+  from 1,305 ms to 435 ms, and the histories of every network from 2,713 ms to
+  736 ms (the busiest network from 528 ms to 18 ms). Every result was the
+  same.
+- **One address heard at places too far apart was placed between them.** An
+  address heard at ordinary strength on two drive-bys 2 km apart was placed by
+  every method about 1 km from both, as resolved, with a radius that covered
+  neither. `detectHeardApart` gives each sighting the farthest a fixed
+  transmitter 6 dB above the reference power could be at 95%, with the
+  receiver's error, and groups sightings whose ranges overlap. Two groups of at
+  least two places and three readings each that no fixed transmitter could
+  reach from both mark the access point **heard too far apart**: no position,
+  like a hotspot in the car (`moving: true`, `apart: true`), but named
+  differently in the popup, the archive table, END MISSION, the maps' counts,
+  the field accuracy check and the report (code F). A strong access point
+  along a 2 km road, a parked receiver, a drive-by, two streets past one
+  access point and a GPS jump of a reading or two are not marked.
+
+The CSV, KML and GeoJSON take the radius from the estimate and give no
+position to anything `isMovingWithRig` covers, so both changes reach them with
+no change of their own; the CSV row of one heard too far apart carries code F
+and says HEARD TOO FAR APART.
+
+Left out: the readings are read in time order and then by row, which is the
+old per-network order unless the computer's clock was set back during a
+survey; the cell merge then follows the readings as they come, as it always
+did. An address heard at moderate strength along one long drive is still one
+group however it moved, since nothing in its readings says it did.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

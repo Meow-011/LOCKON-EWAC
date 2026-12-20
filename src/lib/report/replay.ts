@@ -51,11 +51,18 @@ export interface ReplayFrame {
   heard: Set<string> | null;
 }
 
-/** When each access point of a mission was first heard, from `scan_logs`. */
+/**
+ * When each access point of a mission was first heard, from `scan_logs`.
+ *
+ * Through `idx_scan_mission_time`, which reads the mission in the order it was
+ * written; the planner's own choice, `idx_scan_mission_bssid`, fetched each
+ * network's rows from all over the table: 1.0-1.3 s against 0.25-0.45 s on a
+ * made-up 338,460-reading mission.
+ */
 export async function readFirstHeard(missionId: string): Promise<Map<string, number>> {
   const db = await getDb();
   const rows = await db.select<{ bssid: string; first: string }[]>(
-    `SELECT bssid, MIN(timestamp) AS first FROM scan_logs
+    `SELECT bssid, MIN(timestamp) AS first FROM scan_logs INDEXED BY idx_scan_mission_time
      WHERE mission_id = $1 GROUP BY bssid`,
     [missionId],
   );

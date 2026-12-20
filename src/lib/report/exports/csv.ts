@@ -42,7 +42,7 @@ export function buildCsv(report: IntelReport): string {
         'RSSI_DBM', 'CONNECTED_STATIONS', 'CHANNEL_UTILIZATION_PCT',
         'LATITUDE', 'LONGITUDE', 'LOCATION_ERROR_M', 'LOCATION_MODE_ERROR_M', 'LOCATION_METHOD', 'LOCATION_RESOLVED', 'LOCATION_CONFIDENCE',
         'GEOMETRY_AMBIGUOUS', 'MIRROR_LATITUDE', 'MIRROR_LONGITUDE', 'MIRROR_SEPARATION_M',
-        // POSITION_CODES is the PDF's Pos. column (M, S, R, D, E, A, N, U; legend
+        // POSITION_CODES is the PDF's Pos. column (M, S, R, F, D, E, A, N, U; legend
         // under POSITIONS), so a row in the report can be found here and sorted.
         'GEOMETRY_CROSS_TRACK_M', 'GEOMETRY_ALONG_TRACK_M', 'POSITION_CODES', 'POSITION_NOTES',
         'WPS', 'ROGUE_VERDICT', 'SEVERITY', 'CONFIDENCE', 'RISK_SCORE',

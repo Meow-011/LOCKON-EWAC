@@ -495,7 +495,7 @@ test('a position\'s caveats are codes beside it, explained once, with no per-net
 });
 
 test('every position code has a label and a meaning, and an unknown note is coded N, not dropped', () => {
-  assert.deepEqual(POSITION_CODES.map(c => c.code), ['M', 'S', 'R', 'D', 'E', 'A', 'N', 'U']);
+  assert.deepEqual(POSITION_CODES.map(c => c.code), ['M', 'S', 'R', 'F', 'D', 'E', 'A', 'N', 'U']);
   for (const c of POSITION_CODES) assert.ok(c.label && c.meaning.length > 30, c.code);
   const fix = { latitude: 13.75, longitude: 100.5, location_error_m: 30 };
   assert.deepEqual(positionCodes({ ...fix, location_notes: ['Something this build never wrote.'] }), ['N']);
@@ -503,6 +503,23 @@ test('every position code has a label and a meaning, and an unknown note is code
   assert.deepEqual(positionCodes({ ...fix, location_notes: ['Maximum-likelihood fit over a log-distance path loss model.'] }), []);
   assert.deepEqual(positionCodes({ latitude: 0, longitude: 0 }), ['U']);
   assert.deepEqual(positionCodes({ ...fix, geometry_ambiguous: 1, location_mirror_lat: 13.7507, location_mirror_lon: 100.5004 }), ['M']);
+});
+
+test('heard too far apart is F, not R; heard from only two places is S', () => {
+  // v2.0.19: both have no position, for different reasons, and two places
+  // however far apart are too few to locate from.
+  const at = { latitude: 19.8421, longitude: -141.2367 };
+  const apart = { ...at, location_resolved: false, location_moving: true, location_apart: true, location_error_m: null,
+    location_notes: ['Heard at places too far apart for one fixed transmitter: two groups of places 1712 m apart at the nearest.'] };
+  const tether = { ...at, location_resolved: false, location_moving: true, location_error_m: null,
+    location_notes: ['Moves with the rig: heard at -60 dBm or stronger from places 1389 m apart (40 strong points).'] };
+  const two = { ...at, location_resolved: false, location_error_m: 31.4,
+    location_notes: ['Heard from only two places, 30.0 m apart: too few to locate this transmitter.'] };
+  assert.deepEqual(positionCodes(apart), ['F']);
+  assert.deepEqual(positionCodes(tether), ['R']);
+  assert.deepEqual(positionCodes(two), ['S']);
+  const f = POSITION_CODES.find(c => c.code === 'F');
+  assert.match(f.meaning, /farther apart than one fixed transmitter could be heard from/);
 });
 
 test('a clean fix carries no caveat code, from either solver that states a radius', () => {
@@ -1595,7 +1612,7 @@ test('the headline and the coverage count networks from about so many devices', 
   assert.match(text, /hidden network on the same device as Office/);
   assert.match(text, /Placed with its device 2 D/, 'POSITIONS does not count the pooled networks');
   // The appendix names the method's version and the device rule.
-  assert.match(text, /Position method version 2/);
+  assert.match(text, /Position method version 3/);
   assert.match(text, /Networks and devices: Networks \(BSSIDs\) whose MAC addresses share the first 5 octets/);
 });
 

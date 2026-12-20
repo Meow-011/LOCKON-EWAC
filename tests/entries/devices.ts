@@ -22,4 +22,4 @@ export {
 export { estimateFields } from '../../src/lib/estimateFields';
 export { apPopupFacts, apPopupHtml } from '../../src/lib/map/popups';
 export { routeAdvice } from '../../src/lib/routeAdvice';
-export { groupUnresolved, unresolvedGroupTitle } from '../../src/lib/map/unresolvedGroups';
+export { groupUnresolved, mergeNearbyGroups, unresolvedGroupTitle } from '../../src/lib/map/unresolvedGroups';

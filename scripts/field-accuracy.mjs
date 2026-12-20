@@ -356,7 +356,7 @@ const ENTRY = `
 export { getMissionData } from './src/lib/wardrivingDB';
 export { metresBetween, MIN_ALONG_TRACK_M } from './src/lib/localization';
 export { positionCodes, POSITION_CODES } from './src/lib/report/positionCodes';
-export { apMirror, isMovingWithRig, isUnresolved, locationNotesOf } from './src/lib/position';
+export { apMirror, isHeardApart, isMovingWithRig, isUnresolved, locationNotesOf } from './src/lib/position';
 export { coordinatePair } from './src/lib/numbers';
 export { DB_NAME } from './src/lib/constants';
 export { useReadOnlyDatabase } from 'field-accuracy:read-only-database';
@@ -607,7 +607,8 @@ export function scoreAccessPoint(app, truth, ap, counts, method) {
   const distance = at ? app.metresBetween(truth.lon, truth.lat, at.lon, at.lat) : null;
   const radius = finite(ap.location_error_m);
   const mirror = app.apMirror(ap);
-  const status = app.isMovingWithRig(ap) ? 'moving'
+  const status = app.isHeardApart(ap) ? 'apart'
+    : app.isMovingWithRig(ap) ? 'moving'
     : app.isUnresolved(ap) ? 'too_little_travel'
     : at ? 'placed' : 'no_position';
   return {
@@ -677,6 +678,7 @@ const STATUS_TEXT = {
   no_position: 'not placed: no reading with a GPS position',
   too_little_travel: 'not placed: too little travel',
   moving: 'not placed: moves with the rig',
+  apart: 'not placed: heard too far apart',
 };
 
 function apName(t, reveal) {
@@ -701,7 +703,11 @@ function detailLines(app, r) {
   if (r.status !== 'placed') {
     let why = STATUS_TEXT[r.status];
     if (r.status === 'too_little_travel') {
-      if (r.alongTrackM !== null) why += ` (${r.alongTrackM.toFixed(1)} m of travel, ${app.MIN_ALONG_TRACK_M} m needed)`;
+      // Two places are too few however far apart they are, and the note says
+      // so; their span is not "travel" against the 25 m.
+      const few = r.notes.map(n => /^Heard from only (two places, [\d.]+ m apart)/.exec(n)).find(Boolean);
+      if (few) why += ` (heard from only ${few[1]})`;
+      else if (r.alongTrackM !== null) why += ` (${r.alongTrackM.toFixed(1)} m of travel, ${app.MIN_ALONG_TRACK_M} m needed)`;
       if (r.errorM !== null) why += `; the mark is where the receiver stood, ${metres(r.errorM)} from the truth`;
     }
     if (r.status === 'no_position') why += ` (heard ${r.withoutPosition} time${r.withoutPosition === 1 ? '' : 's'} without one)`;

@@ -92,7 +92,7 @@ const MAP_KEY_ROWS: { swatch: ReactNode; label: string; note: string }[] = [
       </span>
     ),
     label: 'Heard here, not located',
-    note: 'never moved far enough, or moves with the rig (counted apart on hover); coloured by the worst among them',
+    note: 'never moved far enough, moves with the rig, or heard too far apart (counted apart on hover); coloured by the worst among them',
   },
   {
     swatch: <span className="block w-4 h-0.5 rounded" style={{ background: '#38bdf8' }} />,
@@ -236,8 +236,13 @@ export function MapView() {
   // spot they were heard from, instead of one counted marker per spot.
   const [spreadUnresolved, setSpreadUnresolved] = useState(false);
   const [unresolvedCount, setUnresolvedCount] = useState(0);
-  /** Of those, how many move with the rig: unplaced, but not for want of a drive past. */
+  /**
+   * Of those, how many move with the rig or were heard too far apart:
+   * unplaced, but not for want of a drive past.
+   */
   const [movingCount, setMovingCount] = useState(0);
+  /** Of those, heard at places too far apart for one fixed transmitter. */
+  const [apartCount, setApartCount] = useState(0);
 
   /**
    * Bumped every time the GPS / AP sources + layers are (re)registered on the
@@ -1036,6 +1041,7 @@ export function MapView() {
       );
       setUnresolvedCount(groups.reduce((sum, g) => sum + g.n, 0));
       setMovingCount(groups.reduce((sum, g) => sum + g.moving, 0));
+      setApartCount(groups.reduce((sum, g) => sum + g.apart, 0));
 
       for (const g of groups) {
         const el = spreadUnresolved
@@ -1384,7 +1390,7 @@ export function MapView() {
                   aria-pressed={spreadUnresolved}
                   title={spreadUnresolved
                     ? 'Group the unlocated access points back into one counted marker per spot.'
-                    : `Spread the ${unresolvedCount} unlocated access point(s)${movingCount > 0 ? ` (${unresolvedCount - movingCount} not located, ${movingCount} moving with the rig)` : ''} into individual dots around the spot they were heard from, so each can be clicked. Their positions are still unknown: the ring is only an arrangement.`}
+                    : `Spread the ${unresolvedCount} unlocated access point(s)${movingCount > 0 ? ` (${unresolvedCount - movingCount} not located${movingCount - apartCount > 0 ? `, ${movingCount - apartCount} moving with the rig` : ''}${apartCount > 0 ? `, ${apartCount} heard too far apart` : ''})` : ''} into individual dots around the spot they were heard from, so each can be clicked. Their positions are still unknown: the ring is only an arrangement.`}
                   className={`px-3 py-1.5 text-[10px] font-tactical rounded transition-colors ${spreadUnresolved ? 'bg-space-700 text-white shadow-sm' : 'text-gray-400 hover:text-gray-200'}`}
                 >
                   {spreadUnresolved ? 'REGROUP' : 'SPREAD'}

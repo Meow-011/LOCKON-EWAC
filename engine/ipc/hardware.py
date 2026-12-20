@@ -74,7 +74,7 @@ class HardwareMixin:
             # the hardware for it. If the scan already owns the port, read from
             # the handle it has instead of fighting for a new one.
             import serial
-            from gps.reader import describe_serial_error
+            from gps.reader import describe_serial_error, is_missing_port_error
 
             if self.gps.is_connected() and self.gps.port == com_port:
                 report_shared_gps(self.gps, com_port, self.emit)
@@ -95,6 +95,9 @@ class HardwareMixin:
                     # Report the cause, not the errno. "Access is denied" tells
                     # the operator nothing they can act on.
                     self.emit("diagnostic_log", {"message": f"[GPS ERROR] {describe_serial_error(com_port, e)}"})
+                    if is_missing_port_error(e):
+                        self.emit("diagnostic_log", {"message": "[GPS HINT] Click SCAN PORTS and choose the port "
+                                                                "the receiver is on now."})
                     if self.scanning:
                         self.emit("diagnostic_log", {"message": "[GPS HINT] A scan is currently running. Stop it and test again."})
                 

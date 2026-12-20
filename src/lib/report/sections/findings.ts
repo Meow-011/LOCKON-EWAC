@@ -19,7 +19,7 @@ import autoTable from 'jspdf-autotable';
 import { apsOf, ascii, dedupeApsByBssid, hostsOf, isWirelessReport, surveyKindsOf, wpsMeasured } from '../archive';
 import { rogueVerdictOf } from '../../apRisk';
 import { coordinatePair, finiteNumber } from '../../numbers';
-import { formatCoord, isMovingWithRig } from '../../position';
+import { formatCoord, isMovingWithRig, movingLabelOf } from '../../position';
 import type { Finding, Severity } from '../../riskEngine';
 import { SEVERITY_RGB } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
@@ -37,7 +37,7 @@ export const ROGUE_GROUP_NOTE = 'Found by comparing the beacons of access points
 /** A position on one line: "13.75012, 100.50034 +/-85 m". */
 export function positionLine(ap: any): string {
   if (!ap) return 'n/r';
-  if (isMovingWithRig(ap)) return 'moves with the rig';
+  if (isMovingWithRig(ap)) return movingLabelOf(ap);
   const pair = coordinatePair(ap?.latitude, ap?.longitude);
   if (!pair) return 'no position';
   const r = finiteNumber(ap?.location_error_m);

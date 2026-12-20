@@ -69,6 +69,12 @@ import {
   isMovingWithRig,
   MOVING_FLAG,
   MOVING_CAVEAT,
+  MOVING_LABEL,
+  isHeardApart,
+  movingLabelOf,
+  APART_FLAG,
+  APART_CAVEAT,
+  APART_LABEL,
   sweepScopesOf,
   toApInput,
   toHostInput,
@@ -614,6 +620,30 @@ test('an access point that moved with the rig is in none of the position figures
   assert.equal(caveats[0], MOVING_CAVEAT);
   assert.ok(!caveats.some(c => /did not move far enough/.test(c)));
   assert.equal(caveats.length, 1, 'the estimator note says the same thing and is not repeated');
+});
+
+test('an access point heard too far apart is named as such, not as a hotspot in the car', () => {
+  // v2.0.19: no position, like one that moved with the rig, but not "in the
+  // vehicle": a radio carried between two places, or two with one address.
+  const apart = ap({ latitude: 19.8421, longitude: -141.2367, location_resolved: false, location_moving: true,
+                     location_apart: true, location_error_m: null,
+                     location_notes: JSON.stringify(['Heard at places too far apart for one fixed transmitter: two groups of places 1712 m apart at the nearest.']) });
+  const tether = { ...apart, location_apart: false,
+                   location_notes: JSON.stringify(['Moves with the rig: heard at -60 dBm or stronger from places 1389 m apart (40 strong points).']) };
+  const q = summarisePositions([ap({ latitude: 19.843, longitude: -141.236, location_error_m: 10 }), apart]);
+  assert.equal(q.positioned, 1, 'not positioned');
+  assert.equal(q.unresolved, 0, 'not a survey that did not move far enough either');
+  assert.equal(q.moving, 1);
+
+  assert.equal(isHeardApart(apart), true);
+  assert.equal(isHeardApart(tether), false);
+  assert.equal(isHeardApart({ ...apart, location_resolved: true }), false, 'the flag alone, on a resolved row, is not trusted');
+  assert.equal(movingLabelOf(apart), APART_LABEL);
+  assert.equal(movingLabelOf(tether), MOVING_LABEL);
+  assert.equal(positionCell(apart), `${APART_FLAG}\nnot one fixed transmitter; not placed`, 'no coordinate is printed for it');
+  assert.equal(positionCell(tether), `${MOVING_FLAG}\nmoved with the survey vehicle; not placed`);
+  assert.deepEqual(positionCaveats(apart), [APART_CAVEAT], 'the estimator note says the same thing and is not repeated');
+  assert.doesNotMatch(APART_CAVEAT, /vehicle|rig|hotspot/i);
 });
 
 test('an empty survey reports nulls, not zeroes', () => {

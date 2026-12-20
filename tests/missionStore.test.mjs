@@ -313,6 +313,25 @@ test('a receiver that never moved reports its position as unresolved', () => {
     `a stationary survey was recorded as resolved (method ${ap.location_method})`);
 });
 
+test('a parked radius takes the HDOP of the fixes that placed the readings, as the replay does', () => {
+  // The receiver's own error is part of a parked radius; a reading names the
+  // fix behind it (`fix_at`, `fix_hdop`), and without that its HDOP is unknown.
+  const radiusWith = fix => {
+    useMissionStore.getState().reset();
+    for (const ap of stationary(14, 19.8421, -141.2367)) addBatch([{ ...ap, ...fix }]);
+    return get(BSSID).location_error_m;
+  };
+  const good = radiusWith({ fix_at: 1_790_000_000, fix_hdop: 1 });
+  const poor = radiusWith({ fix_at: 1_790_000_000, fix_hdop: 3 });
+  // The same readings, so only the receiver's 95% error differs, in quadrature:
+  // 2.448 x 5 m x HDOP.
+  const g95 = Math.sqrt(-2 * Math.log(0.05)) * 5;
+  assert.ok(Math.abs((poor ** 2 - good ** 2) - (9 - 1) * g95 ** 2) < 1e-6,
+    `HDOP 3 gave ${poor} m against ${good} m at HDOP 1`);
+  assert.equal(radiusWith({ fix_hdop: 3 }), good, 'an HDOP with no fix named is not the fix\'s');
+  assert.equal(radiusWith({}), good, 'no HDOP is taken as 1');
+});
+
 test('a real drive-past is resolved', () => {
   // The other side of it: the fix must not start labelling good surveys as
   // unresolved, or the caveat becomes noise and gets ignored.

@@ -33,8 +33,8 @@ import {
   completeMission, createMission, getDb, getMissionData, logAccessPoint, logGps, saveApLocation, useEngineStore,
 } from '../.test-build/db.mjs';
 import {
-  DEFAULT_METHOD, METHODS, SETTINGS_LABEL, UsageError, canonicalBssid, describeCrash, loadAppModules, maskBssid,
-  parseArgs, parseTruth, percentile, run,
+  DEFAULT_METHOD, METHODS, SETTINGS_LABEL, UsageError, canonicalBssid, describeCrash, formatReport, loadAppModules,
+  maskBssid, parseArgs, parseTruth, percentile, run, scoreAccessPoint, summarise,
 } from '../scripts/field-accuracy.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/field-accuracy.mjs', import.meta.url));
@@ -269,6 +269,40 @@ test('refuses to score what the app does not place, and says why', async () => {
   assert.equal(f.radiusM, null);
   assert.equal(f.covered, null);
   assert.match(text, /not placed: moves with the rig/);
+});
+
+test('says which were heard too far apart, and which from only two places', async () => {
+  // v2.0.19: two places, however far apart, were "0.0 m of travel"; now their
+  // span is measured, and printing it against the 25 m would contradict the
+  // note. And a network heard at places too far apart has no position.
+  const app = await loadAppModules();
+  const p = TRUTH.A;
+  const truth = (row, bssid) => ({ row, line: row + 1, bssid, lat: p.lat, lon: p.lon, note: '' });
+  const counts = { heard: 40, positioned: 40 };
+  const apart = scoreAccessPoint(app, truth(1, '00:00:5E:00:53:21'), {
+    bssid: '00:00:5E:00:53:21', latitude: p.lat, longitude: p.lon, location_method: 'bayesian_grid',
+    location_moving: true, location_apart: true, location_resolved: false, location_error_m: null,
+    location_notes: JSON.stringify(['Heard at places too far apart for one fixed transmitter: two groups of places 1712 m apart at the nearest.']),
+  }, counts, 'bayesian_grid');
+  const two = scoreAccessPoint(app, truth(2, '00:00:5E:00:53:22'), {
+    bssid: '00:00:5E:00:53:22', latitude: p.lat, longitude: p.lon, location_method: 'bayesian_grid',
+    location_resolved: false, location_error_m: 31.4, geometry_along_track_m: 30,
+    location_notes: JSON.stringify(['Heard from only two places, 30.0 m apart: too few to locate this transmitter.']),
+  }, { heard: 2, positioned: 2 }, 'bayesian_grid');
+  assert.equal(apart.status, 'apart');
+  assert.equal(apart.radiusM, null);
+  assert.deepEqual(apart.codes, ['F']);
+  assert.equal(two.status, 'too_little_travel');
+  assert.deepEqual(two.codes, ['S']);
+
+  const results = { bayesian_grid: [apart, two] };
+  const text = formatReport({
+    app, header: [], truthRows: [truth(1, apart.bssid), truth(2, two.bssid)], methods: ['bayesian_grid'],
+    results, summaries: { bayesian_grid: summarise(results.bayesian_grid) }, reveal: false,
+  });
+  assert.match(text, /not placed: heard too far apart/);
+  assert.match(text, /not placed: too little travel \(heard from only two places, 30\.0 m apart\)/);
+  assert.doesNotMatch(text, /30\.0 m of travel/);
 });
 
 test('the summary: median, 90th percentile and coverage over the placed access points', async () => {

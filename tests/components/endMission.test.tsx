@@ -112,6 +112,18 @@ describe('END MISSION asks first', () => {
     expect(screen.getByTestId('moving-note').textContent).toMatch(/1 access point\(s\) moved with the rig/);
   });
 
+  test('one heard too far apart is named apart from a hotspot in the vehicle', () => {
+    mountMission([
+      ap(1, { bssid: '00:00:5E:00:53:51', location_resolved: false, location_moving: true, location_apart: true }),
+      ap(2, { bssid: '00:00:5E:00:53:52', location_resolved: false, location_moving: true }),
+      ap(3, { bssid: '00:00:5E:00:53:53' }),
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: /^End Mission$/i }));
+    expect(screen.getByTestId('moving-note').textContent).toMatch(/^1 access point\(s\) moved with the rig/);
+    expect(screen.getByTestId('apart-note').textContent).toMatch(/^1 access point\(s\) were heard at places too far apart for one fixed transmitter/);
+    expect(screen.queryByTestId('unresolved-warning')).toBeNull();
+  });
+
   test('with nothing heard END MISSION ends it, saves nothing, and says why', async () => {
     mountMission([]);
     fireEvent.click(screen.getByRole('button', { name: /^End Mission$/i }));

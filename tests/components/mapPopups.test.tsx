@@ -170,6 +170,14 @@ describe('a popup for a radio with no position', () => {
     expect(html).toContain('POSITION UNRESOLVED');
     expect(html).not.toContain('MOBILE DEVICE');
   });
+
+  test('one heard too far apart says so, not "moved with the survey vehicle"', () => {
+    const html = positionQualifier(apPopupFacts(AP({ location_resolved: false, location_moving: true, location_apart: true }), false));
+    expect(html).toContain('HEARD TOO FAR APART (not one fixed transmitter)');
+    expect(html).not.toContain('MOBILE DEVICE');
+    expect(html).not.toContain('POSITION UNRESOLVED');
+    expect(html).not.toMatch(/Drive or walk past/);
+  });
 });
 
 describe('what reaches the map at all', () => {

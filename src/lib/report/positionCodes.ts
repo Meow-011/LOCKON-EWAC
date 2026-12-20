@@ -21,10 +21,10 @@
  * Pure, so the codes the PDF prints and the codes the CSV writes are one rule.
  */
 import { coordinatePair } from '../numbers';
-import { isMirrorAmbiguous, isMovingWithRig, isUnresolved, locationNotesOf } from '../position';
+import { isHeardApart, isMirrorAmbiguous, isMovingWithRig, isUnresolved, locationNotesOf } from '../position';
 import { isPlacedWithDevice } from '../devices';
 
-export type PositionCode = 'M' | 'S' | 'R' | 'D' | 'E' | 'A' | 'N' | 'U';
+export type PositionCode = 'M' | 'S' | 'R' | 'F' | 'D' | 'E' | 'A' | 'N' | 'U';
 
 /** Every code, in the order the legend prints them, with what it means. */
 export const POSITION_CODES: { code: PositionCode; label: string; meaning: string }[] = [
@@ -34,11 +34,15 @@ export const POSITION_CODES: { code: PositionCode; label: string; meaning: strin
   },
   {
     code: 'S', label: 'Too little travel',
-    meaning: 'The receiver did not move far enough past it to derive a position. The coordinate is where the readings were taken, not where the radio is; only the radius is a claim.',
+    meaning: 'The receiver did not move far enough past it, or heard it from only two places, to derive a position. The coordinate is where the readings were taken, not where the radio is; only the radius is a claim.',
   },
   {
     code: 'R', label: 'Moves with the rig',
     meaning: 'Heard strongly from places too far apart for a fixed transmitter: a phone hotspot or an in-vehicle device. It has no position; its findings stand.',
+  },
+  {
+    code: 'F', label: 'Heard too far apart',
+    meaning: 'Heard from places farther apart than one fixed transmitter could be heard from at the strengths read there: a radio carried from one to the other, or more than one radio with this address. It has no position; its findings stand.',
   },
   {
     code: 'D', label: 'Placed with its device',
@@ -83,9 +87,10 @@ const BENIGN = [
 function noteCode(note: string): PositionCode | null {
   if (BENIGN.some(re => re.test(note))) return null;
   if (/^Moves with the rig/i.test(note)) return 'R';
+  if (/^Heard at places too far apart/i.test(note)) return 'F';
   if (/^Placed with its device/i.test(note)) return 'D';
   if (/effectively a straight line|may be mirrored|mirror/i.test(note)) return 'M';
-  if (/did not move far enough|scatter of a stationary receiver|no baseline/i.test(note)) return 'S';
+  if (/did not move far enough|scatter of a stationary receiver|no baseline|too few to locate/i.test(note)) return 'S';
   if (/edge of the search area|lower bound on its distance/i.test(note)) return 'E';
   if (/without meeting the convergence|approximate|too degenerate/i.test(note)) return 'A';
   return 'N';
@@ -101,15 +106,15 @@ export function positionCodes(ap: any): PositionCode[] {
   const codes = new Set<PositionCode>();
   const moving = isMovingWithRig(ap);
   const positioned = !moving && coordinatePair(ap?.latitude, ap?.longitude) !== null;
-  if (moving) codes.add('R');
+  if (moving) codes.add(isHeardApart(ap) ? 'F' : 'R');
   else if (!positioned) codes.add('U');
   if (positioned && isMirrorAmbiguous(ap)) codes.add('M');
   if (positioned && isUnresolved(ap)) codes.add('S');
   if (isPlacedWithDevice(ap)) codes.add('D');
   for (const note of locationNotesOf(ap)) {
     const code = noteCode(note);
-    // A note describes the estimate; with no estimate (R, U) only N still says something.
-    if (code && (positioned || code === 'N' || code === 'R')) codes.add(code);
+    // A note describes the estimate; with no estimate (R, F, U) only N still says something.
+    if (code && (positioned || code === 'N' || code === 'R' || code === 'F')) codes.add(code);
   }
   return POSITION_CODES.map(c => c.code).filter(c => codes.has(c));
 }

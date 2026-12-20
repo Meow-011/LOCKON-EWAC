@@ -197,7 +197,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
    */
   const [ambiguousOnMap, setAmbiguousOnMap] = useState(0);
   /** Unlocated access points drawn as counted groups, and of how many plotted. */
-  const [unresolvedOnMap, setUnresolvedOnMap] = useState({ unresolved: 0, moving: 0, of: 0 });
+  const [unresolvedOnMap, setUnresolvedOnMap] = useState({ unresolved: 0, moving: 0, apart: 0, of: 0 });
   /** The CRITERIA panel: where it is open, or null. */
   const [criteria, setCriteria] = useState<CriteriaTarget | null>(null);
   /** The route's length as drawn, for the unlocated note. */
@@ -800,7 +800,8 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
     drawGroups();
     const unresolved = groups.reduce((s, g) => s + g.n, 0);
     const moving = groups.reduce((s, g) => s + g.moving, 0);
-    setUnresolvedOnMap({ unresolved, moving, of: plotted.length + unresolved });
+    const apart = groups.reduce((s, g) => s + g.apart, 0);
+    setUnresolvedOnMap({ unresolved, moving, apart, of: plotted.length + unresolved });
 
     const ends = trackEnds(route);
     if (ends) {
@@ -1187,12 +1188,13 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
             no route places it. So it is counted on its own, and `unplaced`
             is the number a better route would reduce.
           */
-          const { unresolved: unplacedAll, moving, of } = unresolvedOnMap;
+          const { unresolved: unplacedAll, moving, apart, of } = unresolvedOnMap;
           const unresolved = unplacedAll - moving;
           const parts = [
             unresolved > 0 ? `${unresolved} unplaced` : '',
             ambiguousOnMap > 0 ? `${ambiguousOnMap} ambiguous` : '',
-            moving > 0 ? `${moving} moves with the rig` : '',
+            moving - apart > 0 ? `${moving - apart} moves with the rig` : '',
+            apart > 0 ? `${apart} heard too far apart` : '',
           ].filter(Boolean);
           return (
             <MapChip
@@ -1203,7 +1205,8 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
               title={'Estimates from signal measurements, not surveyed locations.'
                 + (unresolved > 0 ? ` ${unresolved} of the ${of} access points have no position.` : '')
                 + (ambiguousOnMap > 0 ? ` ${ambiguousOnMap} have two equally good positions.` : '')
-                + (moving > 0 ? ` ${moving} ${moving === 1 ? 'moves' : 'move'} with the rig and ${moving === 1 ? 'has' : 'have'} no position to find.` : '')
+                + (moving - apart > 0 ? ` ${moving - apart} ${moving - apart === 1 ? 'moves' : 'move'} with the rig and ${moving - apart === 1 ? 'has' : 'have'} no position to find.` : '')
+                + (apart > 0 ? ` ${apart} ${apart === 1 ? 'was' : 'were'} heard at places too far apart for one fixed transmitter and ${apart === 1 ? 'has' : 'have'} no position to find.` : '')
                 + ' Click for what each mark means.'}
               after={
                 /* Beside the key this chip holds: why a mark is the shape and colour it is. */
@@ -1235,9 +1238,14 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
                   <span className="text-amber-300">{ambiguousOnMap} access point{ambiguousOnMap === 1 ? ' has' : 's have'} TWO equally good positions</span>: select one to see its alternative.
                 </p>
               )}
-              {moving > 0 && (
+              {moving - apart > 0 && (
                 <p data-testid="moving-note" className="text-amber-200/90">
-                  <span className="text-amber-300">{moving} access point{moving === 1 ? ' moves' : 's move'} with the rig</span>: heard strongly from places too far apart for a fixed transmitter, so a hotspot or a device in the vehicle. No route places {moving === 1 ? 'it' : 'them'}; {moving === 1 ? 'it is' : 'they are'} counted in the dashed circles with the unlocated.
+                  <span className="text-amber-300">{moving - apart} access point{moving - apart === 1 ? ' moves' : 's move'} with the rig</span>: heard strongly from places too far apart for a fixed transmitter, so a hotspot or a device in the vehicle. No route places {moving - apart === 1 ? 'it' : 'them'}; {moving - apart === 1 ? 'it is' : 'they are'} counted in the dashed circles with the unlocated.
+                </p>
+              )}
+              {apart > 0 && (
+                <p data-testid="apart-note" className="text-amber-200/90">
+                  <span className="text-amber-300">{apart} access point{apart === 1 ? ' was' : 's were'} heard too far apart</span>: heard from places too far apart for one fixed transmitter, so a radio carried from one to another, or more than one radio with one address. No route places {apart === 1 ? 'it' : 'them'}; {apart === 1 ? 'it is' : 'they are'} counted in the dashed circles with the unlocated.
                 </p>
               )}
               <div className="pt-1.5 border-t border-space-500/30 text-gray-400 space-y-1">

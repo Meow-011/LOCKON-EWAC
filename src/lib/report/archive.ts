@@ -164,8 +164,12 @@ export {
   isMirrorAmbiguous,
   isUnresolved,
   isMovingWithRig,
+  isHeardApart,
   MOVING_LABEL,
   MOVING_CAVEAT,
+  APART_LABEL,
+  APART_CAVEAT,
+  movingLabelOf,
   locationNotesOf,
   positionCaveats,
   AMBIGUOUS_FLAG,
@@ -174,7 +178,7 @@ export {
 // Bound here as well as re-exported above: a bare `export ... from` re-exports
 // without binding the names in this module's own scope, and these are called
 // by functions that stayed.
-import { isMirrorAmbiguous, isUnresolved, isMovingWithRig, formatCoord, formatErrorRadius, AMBIGUOUS_FLAG } from '../position';
+import { isMirrorAmbiguous, isUnresolved, isMovingWithRig, isHeardApart, formatCoord, formatErrorRadius, AMBIGUOUS_FLAG } from '../position';
 
 /**
  * The flag a table prints beside a position no estimator could derive.
@@ -198,8 +202,12 @@ export const UNRESOLVED_FLAG = 'UNRESOLVED';
 // "MOVES WITH THE RIG" was field slang a client reading the report would not know.
 export const MOVING_FLAG = 'MOBILE DEVICE';
 
+/** `positionCell`'s flag for a network heard at places too far apart (`isHeardApart`). */
+export const APART_FLAG = 'HEARD TOO FAR APART';
+
 export function positionCell(ap: any, opts: { flag?: boolean } = {}): string {
   // No position at all: the coordinate it carries is the receiver's own.
+  if (isHeardApart(ap)) return `${APART_FLAG}\nnot one fixed transmitter; not placed`;
   if (isMovingWithRig(ap)) return `${MOVING_FLAG}\nmoved with the survey vehicle; not placed`;
   const pair = coordinatePair(ap?.latitude, ap?.longitude);
   if (!pair) return 'no fix';
@@ -216,7 +224,8 @@ export function positionCell(ap: any, opts: { flag?: boolean } = {}): string {
  */
 export function markPositionCell(data: { cell: { text: string[]; styles: any } }): void {
   const text = data.cell.text.join('\n');
-  if (text.includes(AMBIGUOUS_FLAG) || text.includes(UNRESOLVED_FLAG) || text.includes(MOVING_FLAG)) {
+  if (text.includes(AMBIGUOUS_FLAG) || text.includes(UNRESOLVED_FLAG) || text.includes(MOVING_FLAG)
+    || text.includes(APART_FLAG)) {
     data.cell.styles.textColor = [161, 98, 7];
     data.cell.styles.fontStyle = 'bold';
   } else if (text.includes('no stated radius')) {
@@ -244,8 +253,10 @@ export interface PositionQuality {
    */
   unresolved: number;
   /**
-   * Access points that travelled with the receiver (`isMovingWithRig`). Not
-   * positioned, not unresolved: they have no position to state.
+   * Access points that travelled with the receiver, or were heard at places
+   * too far apart for one fixed transmitter (`isMovingWithRig` covers both;
+   * `isHeardApart` tells them apart). Not positioned, not unresolved: they
+   * have no position to state.
    */
   moving: number;
   wellConstrained: number;

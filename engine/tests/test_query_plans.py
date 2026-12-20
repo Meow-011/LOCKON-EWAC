@@ -145,6 +145,70 @@ def test_distinct_bssids_per_mission_is_index_only():
     con.close()
 
 
+# ── Reading a whole mission ───────────────────────────────────────────────
+#
+# Opening a mission reads all its readings, and the coverage figures and the
+# replay read them again. Without `sqlite_stat1` the planner chose
+# `idx_scan_mission_bssid` for `mission_id = ?`, which fetches the rows one
+# network at a time from all over the table: on a made-up mission of 338,460
+# readings each of these took about a second, against a fifth of that through
+# `idx_scan_mission_time`, which holds them in the order they were written.
+# The queries below are the app's, in `wardrivingDB.ts`, `coverageDB.ts` and
+# `report/replay.ts`.
+
+def _assert_by_time(con, label, sql):
+    plan = _assert_indexed(con, label, sql)
+    assert "idx_scan_mission_time" in plan, f"{label} does not read in time order:\n    {plan}"
+    return plan
+
+
+def test_opening_a_mission_reads_its_readings_in_time_order_without_a_sort():
+    con = _db()
+    readings = (
+        "SELECT bssid, rssi, latitude, longitude, frequency, "
+        "CASE WHEN fix_at IS NOT NULL THEN hdop END AS hdop FROM scan_logs "
+        "WHERE mission_id = 'M' AND latitude IS NOT NULL AND longitude IS NOT NULL "
+        "ORDER BY timestamp, id")
+    _assert_by_time(con, "getMissionData readings", readings)
+    _assert_no_temp_btree(con, "getMissionData readings", readings)
+    con.close()
+
+
+def test_the_coverage_figures_read_a_mission_in_time_order():
+    con = _db()
+    _assert_by_time(con, "coverage fix quality", (
+        "SELECT AVG(hdop) as avg_hdop, MAX(hdop) as worst_hdop, AVG(satellites) as avg_sats "
+        "FROM scan_logs INDEXED BY idx_scan_mission_time WHERE mission_id = 'M' AND hdop IS NOT NULL"))
+    _assert_by_time(con, "coverage channels", (
+        "SELECT DISTINCT channel FROM scan_logs INDEXED BY idx_scan_mission_time "
+        "WHERE mission_id = 'M' AND channel IS NOT NULL ORDER BY channel"))
+    # The record times: each second once, from the index alone.
+    times = ("SELECT timestamp AS t FROM gps_logs WHERE mission_id = 'M' UNION ALL "
+             "SELECT DISTINCT timestamp AS t FROM scan_logs WHERE mission_id = 'M'")
+    plan = _plan(con, times)
+    assert "COVERING INDEX idx_scan_mission_time" in plan, f"expected an index-only read, got: {plan}"
+    assert "TEMP B-TREE" not in plan, f"still sorting: {plan}"
+    con.close()
+
+
+def test_the_replay_reads_first_heard_times_in_time_order():
+    con = _db()
+    _assert_by_time(con, "readFirstHeard", (
+        "SELECT bssid, MIN(timestamp) AS first FROM scan_logs INDEXED BY idx_scan_mission_time "
+        "WHERE mission_id = 'M' GROUP BY bssid"))
+    con.close()
+
+
+def test_left_alone_the_planner_reads_a_mission_one_network_at_a_time():
+    # Why the reads above say ORDER BY or INDEXED BY: without them the planner
+    # still picks the network index. If this starts failing the planner has
+    # changed its mind, and the hints may no longer be needed.
+    con = _db()
+    plan = _plan(con, "SELECT bssid, rssi FROM scan_logs WHERE mission_id = 'M' AND hdop IS NOT NULL")
+    assert "idx_scan_mission_bssid" in plan, plan
+    con.close()
+
+
 def test_the_risk_cache_triggers_find_missions_by_bssid_through_an_index():
     # Migration 032's triggers on `access_points` clear the stored HIGH RISK
     # count of every mission that saw the access point, and the one on update
@@ -202,6 +266,9 @@ def test_the_indexes_the_app_relies_on_are_present():
                    "idx_findings_subject_upper",
                    "idx_findings_subject_score", "idx_audit_scope",
                    "idx_scan_mission_bssid",
+                   # Named by INDEXED BY in coverageDB.ts and report/replay.ts:
+                   # without it those queries fail rather than run slowly.
+                   "idx_scan_mission_time",
                    # No query reads it, but deleting an `access_points` row makes
                    # SQLite look for `scan_logs` rows still naming it (the foreign
                    # key), and deleteMission now deletes the networks only that

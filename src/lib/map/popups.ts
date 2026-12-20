@@ -22,6 +22,7 @@ import {
   formatCoord,
   formatErrorRadius,
   formatMetres,
+  isHeardApart,
   isMirrorAmbiguous,
   isMovingWithRig,
   locationMethodLabel,
@@ -52,6 +53,8 @@ export interface ApPopupFacts {
   resolved?: unknown;
   /** Travelled with the receiver (`isMovingWithRig`): no position at all. */
   moving?: unknown;
+  /** With `moving`: heard at places too far apart for one fixed transmitter (`isHeardApart`). */
+  apart?: unknown;
   /** "1 of 3 networks on this device" (`deviceShareLabel`), or null. */
   deviceShare?: unknown;
   /** "hidden network on the same device as <SSID>" (`hiddenSiblingLabel`), or null. */
@@ -85,6 +88,7 @@ export function apPopupFacts(ap: any, simulated: boolean, severity?: string): Ap
     mirrorDistanceM: apMirror(ap)?.distanceM ?? null,
     resolved: ap?.location_resolved !== false,
     moving: isMovingWithRig(ap),
+    apart: isHeardApart(ap),
     ...apDeviceFacts(ap),
   };
 }
@@ -120,6 +124,19 @@ export function positionQualifier(props: ApPopupFacts): string {
     mark is where it was heard best, which is wherever the car was; "drive past
     it to resolve" would be advice that can never work.
   */
+  if (truthy(props.apart)) {
+    return `
+      <div class="mt-1.5 pt-1.5 border-t border-space-500/30 text-[9px] font-mono leading-snug">
+        <div class="text-amber-400/90">HEARD TOO FAR APART (not one fixed transmitter)</div>
+        <div class="text-gray-400 mt-0.5">
+          Heard from places farther apart than one fixed transmitter could be heard
+          from: a radio carried from one to the other, or more than one radio with
+          this address. Not placed; this mark is where it was heard best. Its
+          findings stand.
+        </div>
+      </div>
+    `;
+  }
   if (truthy(props.moving)) {
     return `
       <div class="mt-1.5 pt-1.5 border-t border-space-500/30 text-[9px] font-mono leading-snug">

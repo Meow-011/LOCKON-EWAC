@@ -31,6 +31,11 @@ export interface RouteAdvice {
    * street would be advice that cannot work.
    */
   moving: number;
+  /**
+   * Heard at places too far apart for one fixed transmitter: no route places
+   * these either, and they are not in the car. Not counted in `moving`.
+   */
+  apart: number;
   /** What the recent stretch of route was. */
   recent: RouteState;
   /** One line the operator can act on, or null when there is nothing to do. */
@@ -43,6 +48,7 @@ interface ApPosition {
   geometry_ambiguous?: number | null;
   location_resolved?: boolean;
   location_moving?: boolean;
+  location_apart?: boolean;
 }
 
 /**
@@ -77,12 +83,15 @@ export function routeAdvice(
   let positioned = 0;
   let ambiguous = 0;
   let moving = 0;
+  let apart = 0;
   for (const ap of aps) {
     if (typeof ap.latitude !== 'number' || typeof ap.longitude !== 'number') continue;
     positioned += 1;
-    // `isMovingWithRig`, inline: this module is bundled on its own for its tests.
-    if (ap.location_moving === true && ap.location_resolved === false) moving += 1;
-    else if (ap.geometry_ambiguous === 1 || ap.location_resolved === false) ambiguous += 1;
+    // `isMovingWithRig` and `isHeardApart`, inline: this module is bundled on
+    // its own for its tests.
+    if (ap.location_moving === true && ap.location_resolved === false) {
+      if (ap.location_apart === true) apart += 1; else moving += 1;
+    } else if (ap.geometry_ambiguous === 1 || ap.location_resolved === false) ambiguous += 1;
   }
   const idleMs = typeof motion.lastMovedAt === 'number'
     ? (motion.now ?? Date.now()) - motion.lastMovedAt
@@ -97,5 +106,5 @@ export function routeAdvice(
       ? 'Straight road: a turn or a parallel street resolves which side they are on.'
       : 'A pass along a different street near them resolves which side they are on.';
   }
-  return { positioned, ambiguous, moving, recent, advice };
+  return { positioned, ambiguous, moving, apart, recent, advice };
 }

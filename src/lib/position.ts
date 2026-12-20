@@ -196,13 +196,34 @@ export function isUnresolved(ap: any): boolean {
  * told "drive past it to resolve" about the hotspot in their own car is being
  * told something false: the tables, the popup and the exports say "moves with
  * the rig", and the report lists these apart from the unresolved ones.
+ *
+ * True as well for a network heard at places too far apart for one fixed
+ * transmitter (`isHeardApart`), which has no position for the same kind of
+ * reason and is handled the same way; only what is said about it differs.
  */
 export function isMovingWithRig(ap: any): boolean {
   return ap?.location_moving === true && isUnresolved(ap);
 }
 
+/**
+ * Heard at places too far apart for one fixed transmitter
+ * (`detectHeardApart`): a radio carried from one place to another, or more than
+ * one radio with this address. No position, like one that moves with the rig.
+ */
+export function isHeardApart(ap: any): boolean {
+  return isMovingWithRig(ap) && ap?.location_apart === true;
+}
+
 /** The words for it, wherever a position would otherwise be printed. */
 export const MOVING_LABEL = 'moves with the rig';
+
+/** The words for one heard at places too far apart. */
+export const APART_LABEL = 'heard too far apart';
+
+/** `MOVING_LABEL` or `APART_LABEL`, whichever this access point is. */
+export function movingLabelOf(ap: any): string {
+  return isHeardApart(ap) ? APART_LABEL : MOVING_LABEL;
+}
 
 /**
  * The caveats the estimator attached to this position.
@@ -237,8 +258,13 @@ export const MOVING_CAVEAT =
   'MOBILE DEVICE (moved with the survey vehicle): heard strongly from places too far apart for a fixed transmitter, so it travelled with the receiver '
   + '(a phone hotspot or an in-vehicle device). It has no position; its security findings stand.';
 
+export const APART_CAVEAT =
+  'HEARD TOO FAR APART: heard from places farther apart than one fixed transmitter could be heard from at the strengths read there, '
+  + 'so it is a radio carried from one place to another, or more than one radio with this address. It has no position; its security findings stand.';
+
 export function positionCaveats(ap: any): string[] {
   const notes = locationNotesOf(ap);
+  if (isHeardApart(ap)) return [APART_CAVEAT, ...notes.filter(n => !/^Heard at places too far apart/i.test(n))];
   if (isMovingWithRig(ap)) return [MOVING_CAVEAT, ...notes.filter(n => !/^Moves with the rig/i.test(n))];
   if (isUnresolved(ap)) return [UNRESOLVED_CAVEAT, ...notes];
   if (!isMirrorAmbiguous(ap)) return notes;

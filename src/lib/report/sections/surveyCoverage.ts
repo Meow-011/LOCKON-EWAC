@@ -368,9 +368,14 @@ export function renderSurveyCoverage(
               : '')
             // Not plotted at all, and said in the words the position tables use
             // (MOVING_FLAG): driving on would never have placed them.
-            + ((surveyMap.moving ?? 0) > 0
-              ? `${surveyMap.moving} mobile device(s) moved with the survey vehicle and are not plotted: `
+            + ((surveyMap.moving ?? 0) - (surveyMap.apart ?? 0) > 0
+              ? `${(surveyMap.moving ?? 0) - (surveyMap.apart ?? 0)} mobile device(s) moved with the survey vehicle and are not plotted: `
                 + `they have no position, and their findings are in the tables. `
+              : '')
+            // APART_FLAG: not one fixed transmitter, so nowhere to plot either.
+            + ((surveyMap.apart ?? 0) > 0
+              ? `${surveyMap.apart} access point(s) were heard at places too far apart for one fixed transmitter `
+                + `and are not plotted: they have no position, and their findings are in the tables. `
               : '')
             + `${routeSentence} `
             + `No mark is a surveyed position; every one is inferred from signal strength `

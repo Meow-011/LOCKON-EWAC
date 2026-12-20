@@ -18,8 +18,14 @@ import type { LocationEstimate } from './localization';
 export interface EstimateFields {
   location_method: LocationEstimate['method'] | undefined;
   location_resolved: boolean;
-  /** True when the transmitter travelled with the receiver (`detectMovingWithRig`). */
+  /**
+   * True when the transmitter travelled with the receiver (`detectMovingWithRig`),
+   * or was heard at places too far apart for one fixed transmitter
+   * (`detectHeardApart`, with `location_apart`).
+   */
   location_moving: boolean;
+  /** True when it was heard at places too far apart for one fixed transmitter. */
+  location_apart: boolean;
   /** True when the position pooled every network of this one's device (`resolveDevices`). */
   location_pooled: boolean;
   location_confidence: number | null;
@@ -50,6 +56,8 @@ export function estimateFields(estimate: LocationEstimate | null): EstimateField
     // A hotspot in the car: no position at all, and said so by name rather than
     // left to read as a survey that did not move far enough.
     location_moving: estimate?.moving === true,
+    // Said differently from the hotspot in the car: it was not in the car.
+    location_apart: estimate?.apart === true,
     // Placed from the readings of every network its device broadcasts, not its
     // own alone. False whenever its own estimate is applied, so a live update
     // after an archive-time pooling cannot keep a stale flag.

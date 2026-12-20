@@ -15,9 +15,16 @@ both cases the survey ran on with no positions until Stop and Start.
 The reader now remembers the receiver's identity (USB VID/PID, serial number,
 hwid, description) when its port opens, and looks for it by that identity on
 any COM name, then by its old name, then -- only when no serial number names it
--- on a newly connected port that sends checksummed NMEA. Every test here runs
-against a fake port listing and fake ports on a fake clock: no serial port is
-opened.
+-- on a newly connected port that sends checksummed NMEA.
+
+v2.0.19: and on the ports already listed, once each, when the configured port
+was not listed at Start or the receiver was lost. A receiver that Windows had
+moved from COM4 to COM7 before the survey started was never opened, because
+COM7 was "already plugged in", and the whole survey had no positions. Those
+ports are opened with DTR and RTS low and are only read.
+
+Every test here runs against a fake port listing and fake ports on a fake
+clock: no serial port is opened.
 """
 import os
 import sys
@@ -67,7 +74,10 @@ class _World:
     def __init__(self):
         self.clock = [1000.0]
         self.devices = {}      # name -> (_Info, lines it sends)
+        self.held = set()      # listed, but open in another program
         self.opens = []        # every successful open, by name
+        self.lines = {}        # name -> (DTR, RTS) as it was last opened
+        self.writes = []       # anything written to any port: there must be none
         self.handles = []      # every port handed out
 
     def plug(self, device, lines, **info):
@@ -79,24 +89,42 @@ class _World:
     def listed(self):
         return [info for info, _ in self.devices.values()]
 
-    def Serial(self, port, baudrate, timeout=None):
-        if port.upper() not in self.devices:
-            raise serial.SerialException(f"could not open port '{port}': FileNotFoundError")
-        self.opens.append(port.upper())
-        handle = _Port(self, port.upper())
-        self.handles.append(handle)
+    def Serial(self, port=None, baudrate=9600, timeout=None):
+        # pyserial: given a port, opened at once with DTR and RTS raised; given
+        # none, nothing is opened until `open()`.
+        handle = _Port(self, timeout)
+        if port is not None:
+            handle.port = port
+            handle.open()
         return handle
 
 
 class _Port:
-    """An open fake port. Reads fail once its device is unplugged, as pyserial's do."""
+    """A fake port. Reads fail once its device is unplugged, as pyserial's do."""
 
-    def __init__(self, world, name):
-        self.world, self.name = world, name
-        self.device = world.devices[name]
-        self.is_open = True
-        self.timeout = None
+    def __init__(self, world, timeout=None):
+        self.world = world
+        self.port = self.name = self.device = None
+        self.is_open = False
+        self.timeout = timeout
+        self.dtr = self.rts = True
         self.i = 0
+
+    def open(self):
+        name = str(self.port).upper()
+        if name not in self.world.devices:
+            raise serial.SerialException(f"could not open port '{self.port}': FileNotFoundError")
+        if name in self.world.held:
+            raise serial.SerialException(
+                f"could not open port '{self.port}': PermissionError(13, 'Access is denied.', None, 5)")
+        self.world.opens.append(name)
+        self.world.lines[name] = (self.dtr, self.rts)
+        self.world.handles.append(self)
+        self.name, self.device, self.is_open = name, self.world.devices[name], True
+
+    def write(self, data):
+        self.world.writes.append((self.name, data))
+        return len(data)
 
     def readline(self):
         self.world.clock[0] += 0.2
@@ -300,14 +328,133 @@ def test_an_unrelated_serial_device_is_not_taken_for_the_gps():
     assert r.take_notices() == []
 
 
-def test_a_device_plugged_in_before_start_is_never_opened_by_the_search():
+def test_a_device_plugged_in_before_start_is_left_alone_while_the_configured_port_is_listed():
+    """COM4 is there but held by another program: the receiver is most likely on
+    it, so the ports listed beside it are not opened."""
     world = _World()
+    world.plug("COM4", GPS_STREAM, **UBLOX)
+    world.held.add("COM4")
     world.plug("COM3", GPS_STREAM, **ARDUINO)       # even one that talks NMEA
+    with _Patched(world):
+        r = GPSReader()
+        ok, message = r.start("COM4")
+        assert ok is False and "already open by another program" in message
+        assert "on COM4 and on any port connected from now on" in message, message
+        assert _search(r, world, 20) is False
+    assert "COM3" not in world.opens
+
+
+# ── Already plugged in under another name ──────────────────────────────────
+
+def test_a_receiver_already_on_another_port_at_start_is_found_there():
+    """The review's case: Settings says COM4, Windows lists the receiver as COM7
+    from before Start, and it has no USB serial number to be known by."""
+    world = _World()
+    world.plug("COM5", [], **ARDUINO)               # something else, silent
+    world.plug("COM7", GPS_STREAM, **UBLOX)         # the receiver
+    with _Patched(world):
+        r = GPSReader()
+        ok, message = r.start("COM4")
+        assert ok is False and message.startswith("COM4 does not exist."), message
+        assert "Looking for the receiver on every serial port" in message, message
+        assert "SCAN PORTS" not in message, "the survey looks by itself; there is nothing to click"
+        assert _search(r, world, 10) is True
+        assert r.update() is True
+    assert r.port == "COM7" and r.configured_port == "COM4"
+    assert _kinds(r) == [("found", "COM7", "nmea")]
+    # Each looked at once, with DTR and RTS low, and only read.
+    assert world.opens.count("COM5") == 1 and world.opens.count("COM7") == 1, world.opens
+    assert world.lines["COM5"] == (False, False) and world.lines["COM7"] == (False, False), world.lines
+    assert world.writes == []
+    assert not [h for h in world.handles if h.name == "COM5" and h.is_open], "the probed port was left open"
+
+
+def test_the_ports_listed_at_start_are_looked_at_once_each_not_at_every_search():
+    world = _World()
+    world.plug("COM5", [], **ARDUINO)                           # silent
+    world.plug("COM6", ["READY", "temp=21.5", "$not,nmea*00"], **ARDUINO)
+    with _Patched(world):
+        r = GPSReader()
+        r.start("COM4")
+        assert _search(r, world, 60) is False
+    assert world.opens.count("COM5") == 1 and world.opens.count("COM6") == 1, world.opens
+    assert all(world.lines[n] == (False, False) for n in ("COM5", "COM6")), world.lines
+    assert world.writes == []
+    assert world.handles and not any(h.is_open for h in world.handles), "a probed port was left open"
+    assert r.take_notices() == []
+
+
+def test_two_listed_ports_sending_nmea_are_left_for_the_operator():
+    world = _World()
+    world.plug("COM7", GPS_STREAM, **UBLOX)
+    world.plug("COM8", GPS_STREAM, **UBLOX)
     with _Patched(world):
         r = GPSReader()
         r.start("COM4")
         assert _search(r, world, 20) is False
-    assert "COM3" not in world.opens
+    assert world.opens.count("COM7") == 1 and world.opens.count("COM8") == 1, world.opens
+    assert not any(h.is_open for h in world.handles)
+
+
+def test_a_receiver_back_in_the_next_socket_before_its_loss_is_noticed_is_found():
+    """Pulled out and pushed into the next socket within the three failed reads
+    that drop a port: COM7 was listed by then, and was never opened."""
+    world = _World()
+    world.plug("COM4", GPS_STREAM, **UBLOX)
+    with _Patched(world):
+        r = GPSReader()
+        r.start("COM4")
+        assert r.update() is True               # it was working
+        world.unplug("COM4")
+        world.plug("COM7", GPS_STREAM, **UBLOX)
+        _lose(r)
+        assert _search(r, world, 10) is True
+        assert r.update() is True
+    assert r.port == "COM7"
+    assert _kinds(r)[-1] == ("reconnected", "COM7", "nmea")
+    assert world.lines["COM7"] == (False, False) and world.writes == []
+
+
+def test_a_second_survey_with_the_old_port_in_settings_finds_the_receiver():
+    """No serial number, so the identity cannot name it: the same engine process
+    started again on the old setting found nothing."""
+    world = _World()
+    world.plug("COM4", GPS_STREAM, **UBLOX)
+    with _Patched(world):
+        r = GPSReader()
+        r.start("COM4")
+        assert r.update() is True
+        r.stop()
+        world.unplug("COM4")
+        world.plug("COM7", GPS_STREAM, **UBLOX)
+        assert r.start("COM4")[0] is False
+        assert _search(r, world, 10) is True
+    assert r.port == "COM7" and _kinds(r) == [("found", "COM7", "nmea")]
+
+
+def test_listed_ports_are_not_probed_for_a_receiver_known_by_its_serial_number():
+    """The identity names it, so a second receiver of the same model already
+    plugged in is not opened to see whether it is the one."""
+    world = _World()
+    world.plug("COM4", GPS_STREAM, serial_number="AB12CD", **PL2303)
+    with _Patched(world):
+        r = GPSReader()
+        r.start("COM4")
+        r.stop()
+        world.unplug("COM4")
+        world.plug("COM8", GPS_STREAM, serial_number="ZZ99", **PL2303)
+        assert r.start("COM4")[0] is False
+        assert _search(r, world, 20) is False
+    assert "COM8" not in world.opens
+
+
+def test_a_missing_port_is_described_without_sending_the_operator_to_scan():
+    error = serial.SerialException("could not open port 'COM4': FileNotFoundError(2, 'The system cannot find "
+                                   "the file specified.', None, 2)")
+    assert reader_module.is_missing_port_error(error)
+    assert not reader_module.is_missing_port_error(PermissionError(13, "Access is denied."))
+    text = reader_module.describe_serial_error("COM4", error)
+    assert text.startswith("COM4 does not exist.") and "SCAN PORTS" not in text, text
 
 
 def test_two_new_ports_sending_nmea_at_once_are_left_for_the_operator():
@@ -471,6 +618,9 @@ def test_a_lost_receiver_is_a_warning_and_a_found_one_is_news():
     lost, back = [d for e, d in h.events if e == "gps_error"]
     # The UI unlocks the GPS indicator for a plain warning ...
     assert lost["waiting"] is True and lost["port"] == "COM4" and "COM4" in lost["message"]
+    # What the search does: its own port, then every other one (each listed
+    # port once, any new one as it appears).
+    assert "Looking for it on COM4 and on every other serial port" in lost["message"], lost["message"]
     assert "recovered" not in lost and "stale" not in lost
     # ... and shows `recovered` as news without touching it.
     assert back["recovered"] is True and back["reconnected"] is True

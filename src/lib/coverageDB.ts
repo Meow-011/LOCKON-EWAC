@@ -333,10 +333,13 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
   let unrecorded: number | null = null;
   let recorded: number | null = null;
   if (duration !== null) {
+    // Each second once from `scan_logs`: every network heard in one scan shares
+    // its time, and a repeated time adds nothing to a gap. A 338,460-reading
+    // mission sent 338,460 rows here, and has 19,758 distinct times.
     const times = await db.select<{ t: string }[]>(
       `SELECT timestamp AS t FROM gps_logs WHERE mission_id = $1
        UNION ALL
-       SELECT timestamp AS t FROM scan_logs WHERE mission_id = $1`,
+       SELECT DISTINCT timestamp AS t FROM scan_logs WHERE mission_id = $1`,
       [missionId]
     );
     const records = times.map(r => dbMs(r.t)).filter(Number.isFinite).sort((a, b) => a - b);
@@ -346,9 +349,15 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
   }
 
   // Fix quality, now that scan_logs actually stores it.
+  //
+  // INDEXED BY, here and for the channels below: a whole mission is read in the
+  // order it was written through `idx_scan_mission_time`. Left to itself the
+  // planner took `idx_scan_mission_bssid` and visited the table one network at
+  // a time: 0.8-1.4 s for this on a made-up 338,460-reading mission, 0.1-0.2 s
+  // this way.
   const quality = await db.select<{ avg_hdop: number | null; worst_hdop: number | null; avg_sats: number | null }[]>(
     `SELECT AVG(hdop) as avg_hdop, MAX(hdop) as worst_hdop, AVG(satellites) as avg_sats
-     FROM scan_logs WHERE mission_id = $1 AND hdop IS NOT NULL`,
+     FROM scan_logs INDEXED BY idx_scan_mission_time WHERE mission_id = $1 AND hdop IS NOT NULL`,
     [missionId]
   );
 
@@ -376,7 +385,7 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
   const unknownBand = totalAps - bandCount('2.4G') - bandCount('5G') - bandCount('6G');
 
   const channels = await db.select<{ channel: number }[]>(
-    `SELECT DISTINCT channel FROM scan_logs
+    `SELECT DISTINCT channel FROM scan_logs INDEXED BY idx_scan_mission_time
      WHERE mission_id = $1 AND channel IS NOT NULL ORDER BY channel`,
     [missionId]
   );

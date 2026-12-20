@@ -337,6 +337,26 @@ describe('a survey that did not move', () => {
     expect(screen.getByTestId('moving-note').textContent).toMatch(/1 access point moves with the rig/);
   });
 
+  test('one heard too far apart is counted on its own, not as a hotspot in the vehicle', () => {
+    // Port Kestrel, a made-up town.
+    const at = (n: number) => ({ bssid: `00:00:5E:00:53:4${n}`, longitude: -141.2367 });
+    mount([
+      unlocated(1, 19.8421, at(1)),
+      unlocated(2, 19.84211, { ...at(2), location_moving: true }),
+      unlocated(3, 19.84212, { ...at(3), location_moving: true, location_apart: true }),
+      AP({ ...at(4), latitude: 19.8431 }),
+    ]);
+    const toggle = screen.getByRole('button', { name: /POSITIONS/ });
+    expect(toggle.textContent).toBe('POSITIONS1 unplaced · 1 moves with the rig · 1 heard too far apart');
+    expect(toggle.getAttribute('title')).toMatch(/1 moves with the rig and has no position to find/);
+    expect(toggle.getAttribute('title')).toMatch(/1 was heard at places too far apart for one fixed transmitter and has no position to find/);
+    const group = markers.find(m => m.added && m.element?.dataset.testid === 'unresolved-group');
+    expect(group?.element?.title).toMatch(/1 not located, 1 moving with the rig, 1 heard too far apart\./);
+    openPositions();
+    expect(screen.getByTestId('moving-note').textContent).toMatch(/^1 access point moves with the rig/);
+    expect(screen.getByTestId('apart-note').textContent).toMatch(/^1 access point was heard too far apart/);
+  });
+
   test('with nothing unplaced or ambiguous the chip is a bare POSITIONS, still saying they are estimates', () => {
     mount([AP()]);
     const toggle = screen.getByRole('button', { name: /POSITIONS/ });

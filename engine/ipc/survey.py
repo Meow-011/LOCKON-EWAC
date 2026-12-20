@@ -110,9 +110,8 @@ class SurveyMixin:
                 # Scanning continues, because Wi-Fi data without coordinates is
                 # still worth collecting, but say plainly what was lost. The
                 # reader keeps looking for the receiver (plugged in late, or on
-                # another COM number), and says so when it finds it.
-                gps_message = (f"{gps_message} Waiting for the receiver: positions start as soon "
-                               "as it answers on this or any newly connected port.")
+                # another COM number), its message says where, and it says so
+                # when it finds it.
                 self.emit("gps_error", {"message": gps_message, "port": com_port, "waiting": True})
                 self.emit("diagnostic_log", {"message": f"[GPS ERROR] {gps_message}"})
                 logger.warning("GPS unavailable: %s", gps_message)

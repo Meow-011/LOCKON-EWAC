@@ -44,6 +44,16 @@ export function HardwareInterfacesCard({ updateConfig, runs }: {
   const savedAdapter = config.interfaceName || '';
   const savedAdapterMissing = !!savedAdapter && !wifiInterfaces.includes(savedAdapter);
 
+  /*
+    The GPS port, the same way. A receiver moved to another USB socket comes
+    back under another COM number: the select showed the first port listed as
+    chosen while Start still sent the old one, and with one port listed it could
+    not even be picked. Only once ports are listed: before the engine has
+    answered, nothing is known to be missing.
+  */
+  const savedPort = config.comPort || '';
+  const savedPortMissing = !!savedPort && comPorts.length > 0 && !comPorts.some(p => p.device === savedPort);
+
   const selectAdapter = (name: string) => {
     updateConfig({ interfaceName: name });
     // The readiness card answers about the selected adapter, so a new selection
@@ -112,15 +122,21 @@ export function HardwareInterfacesCard({ updateConfig, runs }: {
           <div className="flex flex-col sm:flex-row sm:items-center gap-3">
             <div className="relative w-full sm:w-2/3">
               <select
-                value={config.comPort}
+                data-testid="com-port-select"
+                value={savedPort}
                 onChange={(e) => updateConfig({ comPort: e.target.value })}
                 className="appearance-none bg-space-900 border border-space-500/30 text-white rounded px-3 py-2 pr-10 text-sm font-mono w-full focus:outline-none focus:border-space-500/50 transition-colors"
               >
-                <option value="COM3" disabled>Select Serial Port...</option>
+                {/* "", not a port name: it was "COM3", so a real COM3 selected
+                    here showed as this placeholder. */}
+                <option value="" disabled>Select Serial Port...</option>
+                {savedPortMissing && (
+                  <option value={savedPort}>{savedPort} — NOT CONNECTED</option>
+                )}
                 {comPorts.map(port => (
                   <option key={port.device} value={port.device}>{port.device} - {port.description}</option>
                 ))}
-                {comPorts.length === 0 && <option value={config.comPort}>{config.comPort} (Manual Entry)</option>}
+                {comPorts.length === 0 && savedPort && <option value={savedPort}>{savedPort} (Manual Entry)</option>}
               </select>
               <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-2 text-space-400">
                 <svg className="fill-current h-4 w-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" /></svg>
@@ -145,6 +161,12 @@ export function HardwareInterfacesCard({ updateConfig, runs }: {
               </div>
             </div>
           </div>
+          {savedPortMissing && (
+            <p data-testid="com-port-missing" className="text-[10px] text-risk-high font-mono mt-1.5 leading-relaxed">
+              The saved port <span className="text-gray-200">{savedPort}</span> is not connected. A survey looks for the
+              receiver on the listed ports and saves the one it answers on; or choose it here.
+            </p>
+          )}
           <p className="text-[10px] text-gray-500 font-mono mt-1.5 mb-3">Specify active serial port for GPS tracking data (Click SCAN PORTS above to detect).</p>
 
           {/* Test Hardware Button & Terminal */}

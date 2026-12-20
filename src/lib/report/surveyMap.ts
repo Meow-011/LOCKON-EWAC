@@ -49,7 +49,7 @@ import { severityRgb } from '../severityStyle';
 import { SEVERITY_LEVELS } from '../severityStyle';
 import { AP_SHAPES, type ApShape } from '../apMarks';
 import { addMarkImages, markIconExpression, MARK_ICON_RADIUS } from '../map/markIcons';
-import { circlePolygon, isMirrorAmbiguous, isUnresolved, isMovingWithRig, apMirror } from './archive';
+import { circlePolygon, isMirrorAmbiguous, isUnresolved, isMovingWithRig, isHeardApart, apMirror } from './archive';
 import { coordinatePair, finiteNumber } from '../numbers';
 import { GAP_THRESHOLD_SECONDS } from '../coverageDB';
 import type { SurveyTrack } from './surveyTracks';
@@ -81,6 +81,8 @@ export interface SurveyMapResult {
    * result built elsewhere without it reads as none.
    */
   moving?: number;
+  /** Of those, heard at places too far apart for one fixed transmitter (`isHeardApart`), said apart. */
+  apart?: number;
   /** Radii too large to draw at this scale; stated so the omission is visible. */
   ringsOmitted: number;
   /**
@@ -391,6 +393,7 @@ export function featuresFor(
   const shapes = noShapes();
 
   let moving = 0;
+  let apart = 0;
 
   for (const ap of aps) {
     /*
@@ -407,6 +410,7 @@ export function featuresFor(
     */
     if (isMovingWithRig(ap)) {
       moving += 1;
+      if (isHeardApart(ap)) apart += 1;
       continue;
     }
     const pair = coordinatePair(ap.latitude, ap.longitude);
@@ -499,7 +503,7 @@ export function featuresFor(
   const routeLines = (tracks || []).flatMap(t => t.segments).filter(s => s.length > 1);
   const routeFixes = (tracks || []).flatMap(t => t.segments.flat());
 
-  return { points, rings, routeLines, routeFixes, ambiguous, ringsOmitted, counts, shapes, unresolvedCount, mirrorsDrawn, moving };
+  return { points, rings, routeLines, routeFixes, ambiguous, ringsOmitted, counts, shapes, unresolvedCount, mirrorsDrawn, moving, apart };
 }
 
 /** The radius of a mark on the figure, in canvas pixels. */
@@ -557,11 +561,11 @@ export async function captureSurveyMap(
   const TIMEOUT = opts?.timeoutMs ?? 20000;
 
   const severityFor = opts?.severityFor ?? (() => 'INFO');
-  const { points, rings, routeLines, routeFixes, ambiguous, ringsOmitted, counts, shapes, unresolvedCount, mirrorsDrawn, moving } =
+  const { points, rings, routeLines, routeFixes, ambiguous, ringsOmitted, counts, shapes, unresolvedCount, mirrorsDrawn, moving, apart } =
     featuresFor(aps, tracks, severityFor, opts?.shapeFor);
   const route = routeSummary(tracks);
   if (points.length === 0 && routeFixes.length === 0) {
-    return { ...EMPTY, moving, reason: 'no positioned access points and no recorded route' };
+    return { ...EMPTY, moving, apart, reason: 'no positioned access points and no recorded route' };
   }
 
   const host = document.createElement('div');
@@ -749,6 +753,7 @@ export async function captureSurveyMap(
       unresolved: unresolvedCount,
       mirrorsDrawn,
       moving,
+      apart,
       hasRoute: route.moving > 0,
       routeSpanM: route.maxSpanM,
       routeFixes: route.fixes,

@@ -32,15 +32,22 @@ export function RouteAdvice() {
     A hotspot in the car is not on either side of anything: it is counted on
     its own, so the EITHER SIDE figure is the one a turn can change.
   */
-  const moving = read.moving > 0
-    ? `${read.moving} move${read.moving === 1 ? 's' : ''} with the rig and cannot be placed from any route.`
-    : '';
+  const moving = [
+    read.moving > 0 ? `${read.moving} move${read.moving === 1 ? 's' : ''} with the rig and cannot be placed from any route.` : '',
+    read.apart > 0
+      ? `${read.apart} ${read.apart === 1 ? 'was' : 'were'} heard at places too far apart for one fixed transmitter and cannot be placed from any route.`
+      : '',
+  ].filter(Boolean).join(' ');
+  const summary = [
+    read.moving > 0 ? `${read.moving} moves with the rig` : '',
+    read.apart > 0 ? `${read.apart} heard too far apart` : '',
+  ].filter(Boolean).join(', ');
   return (
     <MapChip
       testId="route-advice"
       tone="warn"
       label={read.recent === 'stationary' ? 'STATIONARY' : `${read.ambiguous}/${read.positioned} EITHER SIDE`}
-      summary={read.moving > 0 ? `${read.moving} moves with the rig` : null}
+      summary={summary || null}
       title={`${read.advice} ${moving ? `${moving} ` : ''}${WHY}`}
     >
       <p className="text-gray-200">{read.advice}</p>

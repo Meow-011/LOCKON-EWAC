@@ -259,6 +259,16 @@ Using the max-of-*n* spread gives **99.5% coverage at 2.3×**. Both bounds are
 asserted, because they pull against each other and any radius covers if it is
 made large enough.
 
+Since v2.0.19 the radius also carries the receiver's own error. The mark is the
+mean of the fixes, and averaging removes their scatter, not the bias they
+share, so near an access point the radius claimed 1 to 5 m at a confidence of
+99 and missed two times in three. The receiver's 95% error, 2.448 × 5 m × the
+HDOP of the fixes (12.2 m at HDOP 1), is now added in quadrature, and the
+strongest reading's distance from the mark is added to the distance it
+implies. Two sightings are measured as far apart as they are: two places 25 m
+or more apart are "heard from only two places", too few to locate from, not
+"0.0 m of travel".
+
 On the map these group into **one numbered marker per place the operator
 stood** — every unresolved estimate lands on the receiver, measured at 1.6 m
 apart across twelve transmitters 30 to 300 m away, so individual dots would
@@ -274,7 +284,22 @@ printed in the report as a confidence bound. A distance derived from one reading
 carries that reading's shadowing spread, so the radius is multiplied by
 `SINGLE_READING_DISTANCE_FACTOR_95 = 10^(2 sigma / (10 n))` — about 3.0x — which
 is derived from the model rather than written down, so it follows if sigma or
-the exponent changes. Measured agreement after: 42/44, 64/69, 39/36 m.
+the exponent changes. Measured agreement after: 42/44, 64/69, 39/36 m. Since
+v2.0.19 the receiver's own 95% error is added in quadrature, as for a parked
+receiver.
+
+### Heard at places too far apart
+
+An address heard at ordinary strength on two drive-bys 2 km apart (a travel
+router, a phone carried by someone else, or two radios with one address) was
+placed by every method about 1 km from both, on ground where it was never
+heard, as resolved. Since v2.0.19 each sighting is given the farthest a fixed
+transmitter could be at the strength read there, and when the sightings form
+two groups that no one place is within reach of, the access point is marked
+**heard too far apart** (code F in the report) and given no position, as a
+hotspot in the car is. A strong access point heard all along a road is one
+group however long the road, and a GPS jump of a reading or two is not a
+second group. Its findings stand.
 
 ### The radio model
 

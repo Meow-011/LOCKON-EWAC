@@ -641,6 +641,21 @@ test('an AP that moved with the rig is not placed in any export, and keeps its r
   assert.match(row, /MOBILE DEVICE/);
 });
 
+test('one heard too far apart is placed in no export either, and its row says why', () => {
+  // v2.0.19: no position, like the hotspot, but not in the vehicle.
+  const report = wirelessReport([AP({ location_resolved: false, location_moving: true, location_apart: true, location_error_m: null,
+    location_notes: JSON.stringify(['Heard at places too far apart for one fixed transmitter: two groups of places 1712 m apart at the nearest.']) })]);
+  assert.equal(apExportRows(report)[0].fix, null);
+  assert.equal(buildKml(report), null);
+  assert.equal(buildGeoJson(report), null);
+  const [header, row] = buildCsv(report).trim().split(/\r?\n/).filter(l => !l.startsWith('#'));
+  const cols = csvCells(header), cells = csvCells(row);
+  assert.equal(cells[cols.indexOf('LATITUDE')], '');
+  assert.equal(cells[cols.indexOf('POSITION_CODES')], 'F');
+  assert.match(row, /HEARD TOO FAR APART/);
+  assert.doesNotMatch(row, /MOBILE DEVICE/);
+});
+
 // Every CSV cell is quoted; none of these fixtures puts a quote inside one.
 const csvCells = line => line.slice(1, -1).split('","');
 

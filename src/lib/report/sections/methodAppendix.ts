@@ -294,7 +294,8 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
     }
     const lines = [
       `Range is inferred from received power with a log-distance path loss model (${loc.reference_power_2g4_dbm} dBm at 1 m on 2.4 GHz, exponent ${loc.path_loss_exponent}, ${loc.shadowing_sigma_db} dB shadowing). ${loc.band_correction}`,
-      `The 95% radius: ${loc.error_radius_meaning} It is the number to read; the CSV's confidence figure is derived from it and is not a probability. A route whose cross-track / along-track ratio is below ${loc.linearity_ambiguous_below} is treated as a line, and the position as mirror-ambiguous (code M).`,
+      `The 95% radius: ${loc.error_radius_meaning} It is the number to read; the CSV's confidence figure is derived from it and is not a probability. A route whose cross-track / along-track ratio is below ${loc.linearity_ambiguous_below} is treated as a line, and the position as mirror-ambiguous (code M). ${loc.receiver_error}`,
+      `Not one fixed transmitter (codes R and F): ${loc.moving_rule} ${loc.apart_rule}`,
       `Networks and devices: ${loc.device_rule}`,
       ...[...used].map(m => `${locationMethodLabel(m)}: ${LOCATION_METHOD_NOTE[m] ?? 'not described in this build.'}`),
     ];
