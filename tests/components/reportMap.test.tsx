@@ -21,8 +21,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 
 import { ReportMap } from '../../src/components/reports/ReportMap';
 import { ArchiveDataViews } from '../../src/components/reports/ArchiveDataViews';
+import { MAP_STYLES } from '../../src/lib/constants';
+import { CONNECTION_TIMING as T } from '../../src/lib/map/basemapFallback';
 import { instances, markers, popups, resetMapStub } from './stubs/maplibre-gl';
 import { whenSql } from './stubs/plugin-sql';
+import { net } from './setup';
 
 const AP = (over: Record<string, unknown> = {}) => ({
   bssid: 'AA:BB:CC:DD:EE:01',
@@ -426,6 +429,51 @@ describe('when the basemap does not arrive', () => {
     act(() => { map.emit('error', { error: new Error('style 404') }); });
     expect(screen.getByText(/BASEMAP OFFLINE/)).toBeTruthy();
     expect(screen.getByText(/offline grid in use/)).toBeTruthy();
+  });
+
+  test('a connection lost and found: the archive, then the online map again, the marks on both', async () => {
+    /*
+      Review of v2.1.0, item 2: this map, like the dashboard's, stayed on the
+      online style with holes in it when the connection went, and needed the
+      page reopened when it came back. A survey at Port Kestrel, fictional.
+    */
+    vi.useFakeTimers();
+    archive.style = { version: 8, name: 'installed archive', sources: {}, layers: [] };
+    const kestrel = {
+      ...report([AP({ bssid: '00:00:5E:00:53:01', ssid: 'KESTREL-NET', latitude: 19.8421, longitude: -141.2367 })]),
+      id: 'WIFI-PK',
+      targetName: 'Port Kestrel survey',
+    };
+    kestrel.rawData = { ...kestrel.rawData, pathCoords: [[-141.2367, 19.8421], [-141.2361, 19.8426]] };
+    render(<ReportMap report={kestrel} focusBssid={null} />);
+    const map = instances[0];
+    act(() => { map.emit('load'); });
+    const settle = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+
+    act(() => {
+      Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
+      window.dispatchEvent(new Event('offline'));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(T.offlineGraceMs); });
+    await settle();
+    expect(currentStyle(map)).toBe(archive.style);
+    expect(screen.getByText(/BASEMAP OFFLINE/)).toBeTruthy();
+    expect(screen.getByText(/Connection lost — using the installed offline basemap/)).toBeTruthy();
+    act(() => { map.emit('styledata'); });
+    expect(map.record.sources.has('aps-data')).toBe(true);
+
+    net.reachable = true;
+    act(() => {
+      Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
+      window.dispatchEvent(new Event('online'));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(T.settleMs); });
+    await settle();
+    expect(currentStyle(map)).toBe(MAP_STYLES.DARK);
+    act(() => { map.emit('styledata'); });
+    expect(map.record.sources.has('aps-data')).toBe(true);
+    expect(screen.queryByText(/BASEMAP OFFLINE/)).toBeNull();
+    expect(net.requests.map(r => r.url)).toEqual([MAP_STYLES.DARK]);
   });
 });
 

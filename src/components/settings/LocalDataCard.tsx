@@ -289,7 +289,8 @@ export function LocalDataCard() {
         )}
         {basemap?.installed && basemapCoverageInfo && (
           <RowNote>
-            Used automatically whenever the remote basemap is unreachable. The area outside those
+            Used by itself whenever the online basemap cannot be reached, at startup or later, and
+            left by itself for the online one when the connection answers again. The area outside those
             bounds is drawn as plain background, which is the edge of the data rather than a map that
             failed to load.
           </RowNote>

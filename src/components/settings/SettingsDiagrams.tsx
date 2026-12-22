@@ -359,8 +359,9 @@ export function MapSourceChain({ mapStyle, archive, zoom }: {
         : 'not read yet';
 
   const label = `Which map is drawn. First the online map, ${styleName.toLowerCase()} from ${host}, while the network answers. `
-    + `If it is unreachable, the offline archive basemap.pmtiles, which is ${archiveLine}; outside its bounds the background is plain. `
+    + `If it is unreachable, at startup or later, the offline archive basemap.pmtiles, which is ${archiveLine}; outside its bounds the background is plain. `
     + 'With no usable archive, the flat grid: the route and marks on a plain background, with no roads or place names. '
+    + 'When the network answers again, the online map comes back by itself. '
     + (archiveOn ? 'Offline, this machine would draw the archive.' : gridOn ? 'Offline, this machine would draw the flat grid.' : '');
 
   const title = (x: number, text: string, on: boolean) => (
