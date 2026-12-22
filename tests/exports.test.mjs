@@ -714,6 +714,132 @@ test('the CSV carries the PDF\'s position codes beside the notes they stand for'
   assert.match(csvCells(rows[2])[codes + 1], /treat the position as approximate/);
 });
 
+// ── The CSV, filed as the KMZ files it ──────────────────────────────────────
+//
+// The KMZ files each access point under its level, then its issue, and the
+// owner found it easy to read. The CSV of the same archive listed the access
+// points in the order the archive held them, with the severity in column 29 and
+// no issue, and read as a dump beside it. Both take the level, the issue and the
+// order from `apFolders.ts` now.
+
+const FILED = () => wirelessReport([
+  AP({ bssid: 'AA:BB:CC:DD:EE:01', ssid: 'Zulu', encryption: 'WPA2' }),
+  AP({ bssid: 'AA:BB:CC:DD:EE:02', ssid: 'Mike', encryption: 'WPA' }),
+  AP({ bssid: 'AA:BB:CC:DD:EE:03', ssid: 'Echo', encryption: 'WEP' }),
+  AP({ bssid: 'AA:BB:CC:DD:EE:04', ssid: 'Bravo', encryption: 'OPEN' }),
+  AP({ bssid: 'AA:BB:CC:DD:EE:05', ssid: 'Alpha', encryption: 'OPEN' }),
+  AP({ bssid: 'AA:BB:CC:DD:EE:06', ssid: 'Kilo', encryption: 'WPA2', wps_enabled: 1 }),
+  AP({ bssid: 'AA:BB:CC:DD:EE:07', ssid: 'Delta', encryption: 'WPA' }),
+  AP({ bssid: 'AA:BB:CC:DD:EE:08', ssid: 'Golf', encryption: 'WPA' }),
+]);
+
+/** The CSV as rows of cells, and a reader of one cell by its column's name. */
+function csvTable(report) {
+  const [header, ...lines] = buildCsv(report).trim().split(/\r?\n/).filter(l => !l.startsWith('#'));
+  const cols = csvCells(header);
+  const rows = lines.map(csvCells);
+  return { cols, rows, cell: (row, name) => { assert.ok(cols.includes(name), `no ${name} column`); return row[cols.indexOf(name)]; } };
+}
+
+test('the CSV lists access points where the KMZ files them: worst level, then the issue with the most, then by name', () => {
+  const report = FILED();
+  const { rows, cell } = csvTable(report);
+  assert.deepEqual(rows.map(r => [cell(r, 'SEVERITY'), cell(r, 'SSID')]), [
+    // CRITICAL: two unencrypted, then one WEP.
+    ['CRITICAL', 'Alpha'], ['CRITICAL', 'Bravo'], ['CRITICAL', 'Echo'],
+    // HIGH: three on WPA1 come before the one advertising WPS, though Kilo sorts
+    // before Mike: the issue with the most access points is first.
+    ['HIGH', 'Delta'], ['HIGH', 'Golf'], ['HIGH', 'Mike'], ['HIGH', 'Kilo'],
+    ['INFO', 'Zulu'],
+  ]);
+  // The issues are the KMZ's folders, in the KMZ's order.
+  const kml = buildKml(report);
+  const levelNames = new Set(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'No finding']);
+  const issueFolders = folderNames(kml).map(n => n.replace(/ · \d+$/, '')).filter(n => !levelNames.has(n));
+  assert.deepEqual([...new Set(rows.map(r => cell(r, 'ISSUE')))], [...issueFolders, 'No finding']);
+  // And every row is where its mark is in Google Earth's list.
+  const marks = [...kml.matchAll(/<Placemark>\n<name>([^<]*)<\/name>/g)].map(m => m[1]);
+  assert.deepEqual(rows.map(r => cell(r, 'SSID')), marks);
+});
+
+test('the CSV starts with where a row is filed and which network it is, and keeps the long text last', () => {
+  const { cols } = csvTable(FILED());
+  assert.deepEqual(cols.slice(0, 6), ['SEVERITY', 'ISSUE', 'SSID', 'BSSID', 'ENCRYPTION', 'POSITION']);
+  assert.deepEqual(cols.slice(-4), ['WHAT_TO_DO', 'FINDINGS', 'POSITION_CODES', 'POSITION_NOTES']);
+  assert.equal(new Set(cols).size, cols.length, 'a column is named twice');
+  // Moved, not dropped: every column of the CSV before v2.1.2 is still there.
+  for (const name of [
+    'BSSID', 'SSID', 'VENDOR', 'ENCRYPTION', 'CHANNEL', 'FREQUENCY_MHZ', 'BAND', 'RADIO_TYPE',
+    'RSSI_DBM', 'CONNECTED_STATIONS', 'CHANNEL_UTILIZATION_PCT',
+    'LATITUDE', 'LONGITUDE', 'LOCATION_ERROR_M', 'LOCATION_MODE_ERROR_M', 'LOCATION_METHOD', 'LOCATION_RESOLVED', 'LOCATION_CONFIDENCE',
+    'GEOMETRY_AMBIGUOUS', 'MIRROR_LATITUDE', 'MIRROR_LONGITUDE', 'MIRROR_SEPARATION_M',
+    'GEOMETRY_CROSS_TRACK_M', 'GEOMETRY_ALONG_TRACK_M', 'POSITION_CODES', 'POSITION_NOTES',
+    'WPS', 'ROGUE_VERDICT', 'SEVERITY', 'CONFIDENCE', 'RISK_SCORE',
+    'FINDINGS', 'FIRST_SEEN', 'LAST_SEEN', 'DATA_SOURCE',
+  ]) assert.ok(cols.includes(name), `${name} was dropped`);
+});
+
+test('POSITION says in words where an access point is, as the KMZ does', () => {
+  const { rows, cell } = csvTable(wirelessReport([
+    AP({ bssid: 'AA:BB:CC:DD:EE:01', ssid: 'A-PLACED' }),
+    AP({
+      bssid: 'AA:BB:CC:DD:EE:02', ssid: 'B-TWO-SIDES', geometry_ambiguous: 1,
+      location_mirror_lat: 13.7571, location_mirror_lon: 100.5018, location_mirror_distance_m: 89,
+    }),
+    AP({ bssid: 'AA:BB:CC:DD:EE:03', ssid: 'C-PARKED', location_resolved: false }),
+    AP({ bssid: 'AA:BB:CC:DD:EE:04', ssid: 'D-HOTSPOT', location_resolved: false, location_moving: true }),
+    AP({ bssid: 'AA:BB:CC:DD:EE:05', ssid: 'E-APART', location_resolved: false, location_moving: true, location_apart: true }),
+    AP({ bssid: 'AA:BB:CC:DD:EE:06', ssid: 'F-NO-GPS', latitude: null, longitude: null }),
+  ]));
+  assert.deepEqual(rows.map(r => [cell(r, 'SSID'), cell(r, 'POSITION')]), [
+    ['A-PLACED', 'Placed'],
+    ['B-TWO-SIDES', '1 of 2 possible positions'],
+    ['C-PARKED', 'Heard, not placed'],
+    ['D-HOTSPOT', 'Moves with the rig'],
+    ['E-APART', 'Heard too far apart'],
+    ['F-NO-GPS', 'No position'],
+  ]);
+});
+
+test('the CSV rounds metres as the PDF and the KMZ print them', () => {
+  // 37.48291 m claimed a precision a signal-strength estimate does not have.
+  const { rows: [row], cell } = csvTable(wirelessReport([AP({
+    location_error_m: 37.48291, location_mode_error_m: 4.567, geometry_ambiguous: 1,
+    location_mirror_lat: 13.7571, location_mirror_lon: 100.5018, location_mirror_distance_m: 88.6,
+    geometry_cross_track_m: 2.26, geometry_along_track_m: 410.987,
+  })]));
+  assert.equal(cell(row, 'LOCATION_ERROR_M'), '37');
+  assert.equal(cell(row, 'LOCATION_MODE_ERROR_M'), '4.6');
+  assert.equal(cell(row, 'MIRROR_SEPARATION_M'), '89');
+  assert.equal(cell(row, 'GEOMETRY_CROSS_TRACK_M'), '2.3');
+  assert.equal(cell(row, 'GEOMETRY_ALONG_TRACK_M'), '411');
+  // Coordinates keep their six places: they are where the mark is drawn.
+  assert.equal(cell(row, 'LATITUDE'), '13.756300');
+});
+
+test('FINDINGS lists each finding worst first by level and issue, and WHAT_TO_DO is the fix for the one ISSUE names', () => {
+  const report = wirelessReport([AP({ ssid: 'CAFE', encryption: 'OPEN', wps_enabled: 1 })]);
+  const { rows: [row], cell } = csvTable(report);
+  const [{ findings }] = apExportRows(report);
+  const enc = findings.find(f => f.category === 'encryption');
+  assert.ok(enc && findings.length === 2, 'the fixture no longer raises two findings');
+  assert.equal(cell(row, 'ISSUE'), 'Unencrypted network');
+  assert.equal(cell(row, 'CONFIDENCE'), enc.confidence);
+  assert.equal(cell(row, 'WHAT_TO_DO'), enc.remediation.replace(/"/g, '""'));
+  assert.match(cell(row, 'FINDINGS'), /^CRITICAL Unencrypted network \| HIGH WPS /);
+  // The rest of a title is the network's name and BSSID, in their own columns.
+  assert.doesNotMatch(cell(row, 'FINDINGS'), /CAFE|AA:BB:CC:DD:EE:01/);
+});
+
+test('an access point with no finding is filed under No finding, with no fix to do', () => {
+  const { rows: [row], cell } = csvTable(wirelessReport([AP()]));
+  assert.equal(cell(row, 'SEVERITY'), 'INFO');
+  assert.equal(cell(row, 'ISSUE'), 'No finding');
+  assert.equal(cell(row, 'CONFIDENCE'), '');
+  assert.equal(cell(row, 'WHAT_TO_DO'), '');
+  assert.equal(cell(row, 'FINDINGS'), '');
+});
+
 // ── Provenance ──────────────────────────────────────────────────────────────
 //
 // The exports read `simulated` alone, so an imported archive left as FIELD and

@@ -38,11 +38,12 @@ import { escapeHtml } from '../../html';
 import { apMirror, formatCoord, formatErrorRadius, formatMetres, isHeardFromTwoPlaces, isMirrorAmbiguous, isUnresolved, locationMethodLabel, locationNotesOf, formatLocationConfidence } from '../../position';
 import { wpsLabel } from '../../apRisk';
 import { SEVERITY_ORDER, type Finding, type Severity } from '../../riskEngine';
-import { AP_SHAPES, findingShape, markHex, markOfFindings, type ApShape } from '../../apMarks';
+import { AP_SHAPES, markHex, type ApShape } from '../../apMarks';
 import { finiteNumber } from '../../numbers';
 import { issueOf } from '../findingGroups';
 import { groupUnresolved, type UnresolvedGroup } from '../../map/unresolvedGroups';
 import { exportTime, positionedRows, type ApExportRow } from './apRows';
+import { byName, filingOf, issueGroups, LEVEL_LABEL, LEVELS } from './apFolders';
 import { toIsoUtc } from '../../time';
 import type { SurveyTrack } from '../surveyTracks';
 import type { Report as IntelReport } from '../../../stores/reportStore';
@@ -66,14 +67,6 @@ export const KML_ICONS: Record<ApShape, { filled: string; hollow: string }> = {
 
 /** Access points heard from one spot and placed nowhere: a dashed ring, as on the app's maps. */
 export const KML_GROUP_ICON = 'icons/mark-group.png';
-
-/** The levels a mark can be, worst first. INFO is the mark for no finding. */
-const LEVELS: Severity[] = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO'];
-
-/** How a level is named in a folder and a card. */
-const LEVEL_LABEL: Record<Severity, string> = {
-  CRITICAL: 'CRITICAL', HIGH: 'HIGH', MEDIUM: 'MEDIUM', LOW: 'LOW', INFO: 'No finding',
-};
 
 /**
  * Mark size by level: the worst are the largest, so a dense block reads as its
@@ -101,30 +94,6 @@ function coord(lon: number, lat: number): string {
   return `${lon.toFixed(6)},${lat.toFixed(6)},0`;
 }
 
-/**
- * The finding a mark stands for: the worst, ties broken by the shape order,
- * exactly as `markOfFindings` picks the shape. Its issue names the folder the
- * access point is filed under, so the folder and the mark always agree.
- */
-function headlineOf(findings: readonly Finding[]): Finding | null {
-  const order = new Map(AP_SHAPES.map((row, i) => [row.shape, i]));
-  let best: Finding | null = null;
-  for (const f of findings) {
-    if (!best) { best = f; continue; }
-    const d = SEVERITY_ORDER[f.severity] - SEVERITY_ORDER[best.severity];
-    if (d > 0 || (d === 0 && order.get(findingShape(f))! < order.get(findingShape(best))!)) best = f;
-  }
-  return best;
-}
-
-/** What a placemark is called: the network name, or a short stand-in for a hidden one. */
-function displayName(ap: any): string {
-  const ssid = typeof ap.ssid === 'string' ? ap.ssid.trim() : '';
-  if (ssid) return ssid;
-  const bssid = String(ap.bssid ?? '').toUpperCase();
-  return bssid ? `(hidden) …${bssid.slice(-8)}` : '(hidden)';
-}
-
 /** One access point, resolved once for every folder it appears in. */
 interface Item {
   row: ApExportRow;
@@ -143,19 +112,19 @@ interface Item {
   radius: number | null;
 }
 
+/** Filed by `filingOf`, the rule the CSV's order and its SEVERITY and ISSUE columns follow. */
 function itemOf(row: ApExportRow): Item {
-  const { ap, findings, fix } = row;
-  const mark = markOfFindings(findings);
-  const headline = headlineOf(findings);
+  const { ap, fix } = row;
+  const { name, level, shape, issue, headline } = filingOf(row);
   const unresolved = isUnresolved(ap);
   return {
     row,
-    name: displayName(ap),
-    level: mark.severity,
-    shape: mark.shape,
-    issue: headline ? issueOf(headline.title) : 'No finding',
+    name,
+    level,
+    shape,
+    issue,
     headline,
-    colour: markHex(mark.severity),
+    colour: markHex(level),
     lat: fix!.lat,
     lon: fix!.lon,
     mirror: unresolved ? null : apMirror(ap),
@@ -668,7 +637,7 @@ export function buildKml(report: IntelReport, tracks: SurveyTrack[] = []): strin
   if (rows.length === 0) return null;
 
   const source = PROVENANCE_LABEL[provenanceOf(report)].text;
-  const items = rows.map(itemOf).sort((a, b) => a.name.localeCompare(b.name) || String(a.row.ap.bssid).localeCompare(String(b.row.ap.bssid)));
+  const items = rows.map(itemOf).sort((a, b) => byName({ name: a.name, bssid: a.row.ap.bssid }, { name: b.name, bssid: b.row.ap.bssid }));
   const placed = items.filter(it => !it.unresolved);
   const unplaced = items.filter(it => it.unresolved);
   const counts = Object.fromEntries(LEVELS.map(l => [l, placed.filter(it => it.level === l).length])) as Record<Severity, number>;
@@ -698,19 +667,17 @@ export function buildKml(report: IntelReport, tracks: SurveyTrack[] = []): strin
   styles.push(...LEVELS.filter(l => withRing.some(it => it.level === l)).map(ringStyle));
   styles.push(`  <Style id="route"><LineStyle><color>${kmlColour(ROUTE_HEX)}</color><width>3</width></LineStyle></Style>`);
 
-  // One folder per level, then one per issue, worst issue first.
+  // One folder per level, then one per issue, the issue with the most access
+  // points first (`issueGroups`, which orders the CSV's rows too).
   const levelFolders = LEVELS.filter(l => counts[l] > 0).map(level => {
     const here = placed.filter(it => it.level === level);
-    const names = level === 'INFO' ? [] : [...new Set(here.map(it => it.issue))];
-    const body = level === 'INFO' || names.length === 1
+    const groups = level === 'INFO' ? [] : issueGroups(here, it => it.issue);
+    const body = groups.length <= 1
       ? here.map(it => placemarkOf(it, source))
-      : names
-        .map(issue => ({ issue, list: here.filter(it => it.issue === issue) }))
-        .sort((a, b) => b.list.length - a.list.length || a.issue.localeCompare(b.issue))
-        .map(({ issue, list }) => folder(`${issue} · ${list.length}`, list.map(it => placemarkOf(it, source))));
+      : groups.map(({ issue, list }) => folder(`${issue} · ${list.length}`, list.map(it => placemarkOf(it, source))));
     const snippet = level === 'INFO'
       ? 'No finding raised; not a clearance. Off when the file opens.'
-      : names.length === 1 ? names[0] : names.join(', ');
+      : [...new Set(here.map(it => it.issue))].join(', ');
     return folder(`${LEVEL_LABEL[level]} · ${here.length}`, body, { visible: level !== 'INFO', snippet });
   });
 

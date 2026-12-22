@@ -10,15 +10,71 @@
  * SSID containing `"` used to shift every following column, and formula
  * injection, because an SSID is chosen by whoever owns the access point and a
  * cell beginning `=` is a program to a spreadsheet.
+ *
+ * A survey's rows are in the KMZ's order (`apFolders.ts`): worst level first,
+ * then by issue, the issue with the most access points first, then by name. The
+ * first columns say where a row is filed and which network it is, so the file
+ * opened in a spreadsheet reads the way the KMZ's folders do: SEVERITY, ISSUE,
+ * SSID, BSSID, ENCRYPTION and POSITION. The long text is last, so it does not
+ * push the short columns off the screen. It used to be the access points in the
+ * order the archive held them, the severity in column 29 and no issue at all,
+ * which the owner found hard to read beside the KMZ.
  */
 import { csvRow } from '../../csv';
 import { assessReport, hostsOf, isWirelessReport, PROVENANCE_LABEL, provenanceOf } from '../archive';
-import { apMirror, formatLocationConfidence, isMirrorAmbiguous, isUnresolved, positionCaveats } from '../../position';
+import {
+  APART_LABEL, apMirror, formatLocationConfidence, isHeardApart, isMirrorAmbiguous, isMovingWithRig, isUnresolved,
+  MOVING_LABEL, positionCaveats,
+} from '../../position';
 import { toHostInput, worstOf, wpsLabel } from '../../apRisk';
 import { finiteNumber } from '../../numbers';
+import { SEVERITY_ORDER, type Finding } from '../../riskEngine';
 import { apExportRows, exportTime } from './apRows';
+import { inFolderOrder } from './apFolders';
+import { issueOf } from '../findingGroups';
 import { positionCodeCell } from '../positionCodes';
 import type { Report as IntelReport } from '../../../stores/reportStore';
+
+/** The first letter capitalised: "moves with the rig" as a cell. */
+const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * The POSITION column: where the access point is, in the KMZ's words. Placed,
+ * "1 of 2 possible positions" (a placed one on a straight stretch of route),
+ * "Heard, not placed" (the KMZ's folder for those it rings where they were
+ * heard), or why it has no position at all, which the KMZ leaves out.
+ */
+export function positionStatus(ap: any, fix: { lat: number; lon: number } | null): string {
+  if (isHeardApart(ap)) return sentence(APART_LABEL);
+  if (isMovingWithRig(ap)) return sentence(MOVING_LABEL);
+  if (!fix) return 'No position';
+  if (isUnresolved(ap)) return 'Heard, not placed';
+  if (isMirrorAmbiguous(ap)) return '1 of 2 possible positions';
+  return 'Placed';
+}
+
+/**
+ * Metres as the PDF and the KMZ print them: whole metres from 10 up, one
+ * decimal below. A radius of 37.48291 m claimed a precision the estimate does
+ * not have, and made the column unreadable. Blank when absent.
+ */
+function metres(value: unknown): number | '' {
+  const m = finiteNumber(value);
+  if (m === null) return '';
+  return Math.abs(m) >= 10 ? Math.round(m) : Math.round(m * 10) / 10;
+}
+
+/**
+ * Every finding, worst first, as the KMZ card lists them: its level and its
+ * issue. The rest of a title is the network's name and BSSID, which are in
+ * their own columns on the same row.
+ */
+function findingsCell(findings: readonly Finding[]): string {
+  return [...findings]
+    .sort((a, b) => SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity] || b.risk_score - a.risk_score)
+    .map(f => `${f.severity} ${issueOf(f.title)}`)
+    .join(' | ');
+}
 
 /** The archive as CSV text, without the byte-order mark the caller prepends. */
 export function buildCsv(report: IntelReport): string {
@@ -38,15 +94,21 @@ export function buildCsv(report: IntelReport): string {
       // one has anybody's traffic on it. An empty cell means the adapter
       // published no value — never zero, which would read as a measurement.
       csvContent += csvRow([
-        'BSSID', 'SSID', 'VENDOR', 'ENCRYPTION', 'CHANNEL', 'FREQUENCY_MHZ', 'BAND', 'RADIO_TYPE',
+        // Where the row is filed, as the KMZ files it, and which network it is.
+        'SEVERITY', 'ISSUE', 'SSID', 'BSSID', 'ENCRYPTION', 'POSITION',
+        // The finding: CONFIDENCE is the headline finding's, the one ISSUE names.
+        'CONFIDENCE', 'RISK_SCORE', 'WPS', 'ROGUE_VERDICT',
+        'VENDOR', 'CHANNEL', 'FREQUENCY_MHZ', 'BAND', 'RADIO_TYPE',
         'RSSI_DBM', 'CONNECTED_STATIONS', 'CHANNEL_UTILIZATION_PCT',
         'LATITUDE', 'LONGITUDE', 'LOCATION_ERROR_M', 'LOCATION_MODE_ERROR_M', 'LOCATION_METHOD', 'LOCATION_RESOLVED', 'LOCATION_CONFIDENCE',
         'GEOMETRY_AMBIGUOUS', 'MIRROR_LATITUDE', 'MIRROR_LONGITUDE', 'MIRROR_SEPARATION_M',
-        // POSITION_CODES is the PDF's Pos. column (M, S, R, F, D, E, A, N, U; legend
-        // under POSITIONS), so a row in the report can be found here and sorted.
-        'GEOMETRY_CROSS_TRACK_M', 'GEOMETRY_ALONG_TRACK_M', 'POSITION_CODES', 'POSITION_NOTES',
-        'WPS', 'ROGUE_VERDICT', 'SEVERITY', 'CONFIDENCE', 'RISK_SCORE',
-        'FINDINGS', 'FIRST_SEEN', 'LAST_SEEN', 'DATA_SOURCE',
+        'GEOMETRY_CROSS_TRACK_M', 'GEOMETRY_ALONG_TRACK_M',
+        'FIRST_SEEN', 'LAST_SEEN', 'DATA_SOURCE',
+        // The long text last. WHAT_TO_DO is the KMZ card's boxed fix, for the
+        // finding ISSUE names. POSITION_CODES is the PDF's Pos. column (M, S, R,
+        // F, D, E, A, N, U; legend under POSITIONS), so a row in the report can
+        // be found here and sorted, beside the notes it codes.
+        'WHAT_TO_DO', 'FINDINGS', 'POSITION_CODES', 'POSITION_NOTES',
       ]);
       /*
         Every access point, positioned or not -- a CSV is an inventory and a
@@ -55,14 +117,21 @@ export function buildCsv(report: IntelReport): string {
         exports refuse to draw leaves them blank here rather than printing
         `0.000000, 0.000000` as though it were a measurement.
       */
-      for (const { ap, findings, worst, verdict, fix } of apExportRows(report)) {
+      for (const { row: { ap, findings, verdict, fix }, filing } of inFolderOrder(apExportRows(report))) {
         const mirror = apMirror(ap);
         const ambiguous = isMirrorAmbiguous(ap);
         csvContent += csvRow([
-          ap.bssid ?? '',
+          filing.level,
+          filing.issue,
           ap.ssid ?? '',
-          ap.vendor ?? 'Unknown',
+          ap.bssid ?? '',
           ap.encryption ?? 'Unknown',
+          positionStatus(ap, fix),
+          filing.headline?.confidence ?? '',
+          findings.length ? Math.max(...findings.map(f => f.risk_score)) : 0,
+          wpsLabel(ap),
+          verdict,
+          ap.vendor ?? 'Unknown',
           ap.channel ?? '',
           ap.frequency ?? '',
           ap.band ?? '',
@@ -72,8 +141,8 @@ export function buildCsv(report: IntelReport): string {
           typeof ap.channel_utilization_pct === 'number' ? ap.channel_utilization_pct : '',
           fix ? fix.lat.toFixed(6) : '',
           fix ? fix.lon.toFixed(6) : '',
-          finiteNumber(ap.location_error_m) ?? '',
-          finiteNumber(ap.location_mode_error_m) ?? '',
+          metres(ap.location_error_m),
+          metres(ap.location_mode_error_m),
           ap.location_method ?? '',
           // 0 when no position could be derived; see isUnresolved.
           isUnresolved(ap) ? 0 : 1,
@@ -81,20 +150,16 @@ export function buildCsv(report: IntelReport): string {
           ambiguous ? 1 : 0,
           mirror ? mirror.lat.toFixed(6) : '',
           mirror ? mirror.lon.toFixed(6) : '',
-          mirror && mirror.distanceM !== null ? mirror.distanceM : '',
-          finiteNumber(ap.geometry_cross_track_m) ?? '',
-          finiteNumber(ap.geometry_along_track_m) ?? '',
-          positionCodeCell(ap),
-          positionCaveats(ap).join(' | '),
-          wpsLabel(ap),
-          verdict,
-          worst.severity,
-          worst.confidence ?? '',
-          findings.length ? Math.max(...findings.map(f => f.risk_score)) : 0,
-          findings.map(f => f.title).join(' | '),
+          metres(mirror?.distanceM),
+          metres(ap.geometry_cross_track_m),
+          metres(ap.geometry_along_track_m),
           exportTime(ap.first_seen) ?? '',
           exportTime(ap.last_seen) ?? '',
           PROVENANCE_LABEL[provenanceOf(report)].code,
+          filing.headline?.remediation ?? '',
+          findingsCell(findings),
+          positionCodeCell(ap),
+          positionCaveats(ap).join(' | '),
         ]);
       }
     } else {
