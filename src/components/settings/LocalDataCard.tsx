@@ -43,6 +43,13 @@ export function LocalDataCard() {
   const [cveMessage, setCveMessage] = useState<string | null>(null);
   const cveUpdatingRef = useRef(cveUpdating);
   cveUpdatingRef.current = cveUpdating;
+  /*
+    Data an earlier version downloaded matches each range only in the version
+    line it starts in. That was said only in the grey note below, under a green
+    badge, so after an upgrade nothing on the screen looked wrong while findings
+    were missing. `null` is the seed, whose age already turns the row amber.
+  */
+  const cveNeedsUpdate = cveInfo?.compares_ranges === false;
 
   /*
     Offline basemap state.
@@ -165,8 +172,9 @@ export function LocalDataCard() {
       {/* ── CVE snapshot ── */}
       <DataRow
         name="CVE intelligence"
-        badge={cveInfo ? (cveInfo.age_days != null ? `${cveInfo.age_days} DAYS OLD` : 'AGE UNKNOWN') : null}
-        tone={cveInfo?.stale ? 'warn' : cveInfo ? 'ok' : 'idle'}
+        badge={cveInfo ? (cveNeedsUpdate ? 'UPDATE NEEDED'
+          : cveInfo.age_days != null ? `${cveInfo.age_days} DAYS OLD` : 'AGE UNKNOWN') : null}
+        tone={cveInfo?.stale || cveNeedsUpdate ? 'warn' : cveInfo ? 'ok' : 'idle'}
         facts={!cveInfo ? (connected ? 'Reading provenance…' : 'Engine offline.') : (
           <>
             {cveInfo.entry_count.toLocaleString('en-US')} CVEs{cveInfo.product_count ? ` across ${cveInfo.product_count} products` : ''} · {
@@ -199,6 +207,14 @@ export function LocalDataCard() {
           </button>
         }
       >
+        {cveNeedsUpdate && (
+          <RowCallout tone="warn">
+            This data was downloaded by an earlier version, which matches each CVE range only in the
+            version line the range starts in, so a host on a later line inside the range gets no
+            finding: regreSSHion (CVE-2024-6387) is not raised for OpenSSH 8.7 to 9.7p1. Press Update
+            now once, with a connection, to download data whose ranges are compared.
+          </RowCallout>
+        )}
         {cveInfo?.stale && (
           <RowCallout tone="warn">
             This data is older than {cveInfo.stale_after_days ?? 30} days. Findings still reflect

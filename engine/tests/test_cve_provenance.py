@@ -505,6 +505,36 @@ def test_the_coverage_note_is_true_of_the_data_actually_loaded():
     assert "'Update now'" in card and 'name="CVE intelligence"' in card and "Local Data" in card
 
 
+def test_the_description_says_whether_the_loaded_ranges_are_compared():
+    """Settings turns the CVE row amber with UPDATE NEEDED on `compares_ranges`
+    False. It was only in the note, which the screen shows in grey, so after an
+    upgrade the row stayed green over data that misses releases outside a
+    range's own version line. The flag is the one `cve_db` matches by."""
+    from scanner import cve_db
+    line_only = {"cve": "CVE-2099-1", "severity": "HIGH", "description": "x", "fixed_in": "2.4.54"}
+    with_lower = dict(line_only, affected_from="2.4.17")
+    cases = [
+        ({"schema": 2, "matrix": {"apache": {"2.4": [with_lower]}}}, False),
+        ({"matrix": {"apache": {"2.4": [line_only]}}}, False),
+        ({"schema": cve_feed.SNAPSHOT_SCHEMA, "matrix": {"apache": {"2.4": [with_lower]}}}, True),
+    ]
+    original = cve_feed.load_snapshot
+    try:
+        for snap, compared in cases:
+            cve_feed.load_snapshot = lambda force=False, snap=snap: snap
+            cve_db._ACTIVE_CACHE["snapshot"] = None
+            assert cve_feed.describe(seed_entry_count=10)["compares_ranges"] is compared, snap
+            info = cve_db.describe_source()     # what `cve_info` sends the UI
+            assert info["compares_ranges"] is compared, snap
+            assert cve_db.active_matrix().compares_ranges is compared, snap
+    finally:
+        cve_feed.load_snapshot = original
+        cve_db._ACTIVE_CACHE["snapshot"] = None
+    with no_snapshot():
+        # The seed has no downloaded ranges; its age is what Settings warns about.
+        assert cve_feed.describe(seed_entry_count=10)["compares_ranges"] is None
+
+
 def test_a_release_letter_in_the_cpe_update_field_is_kept_for_products_that_use_them():
     """NVD can file a letter release in the CPE update field (`1.3.5:e`). The
     field was dropped, so an advisory for one letter release became the exact
