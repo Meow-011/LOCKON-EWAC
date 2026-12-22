@@ -4787,6 +4787,99 @@ survey; the cell merge then follows the readings as they come, as it always
 did. An address heard at moderate strength along one long drive is still one
 group however it moved, since nothing in its readings says it did.
 
+### v2.1.1: The map offline and back by itself, and what leaves the machine
+
+From the review of v2.1.0 (application security, and the docs read as an
+operator): two MEDIUM findings, four LOW and two ideas. Each fix has a test
+that fails without it; no migration.
+
+- **The map stayed on the online basemap when the connection went.** The
+  installed offline basemap was used only when the app started with no network
+  or the style never loaded. Once the map had loaded, lost tiles raised
+  "imagery may be incomplete" and the archive stood idle; once on the archive,
+  only RETRY went back. As the owner asked, `attachBasemapFallback` now
+  switches both ways by itself, with no setting. Windows reporting the
+  connection lost for 2 s, or basemap tiles failing at least six times over at
+  least 4 s with none loading in between, puts the map on the archive (the grid
+  when none is installed) with the data layers on top. One bad tile, one burst,
+  a drop shorter than 2 s while roaming, and a failing data source do not.
+  Windows reporting a connection again is not trusted alone, because a hotspot
+  with no internet is "connected" to Windows: the map sends one HEAD request,
+  with no cookies, cache or referrer, for the online style or its world tile,
+  and goes back only once that answers. The 8 s watchdog still catches a
+  captive portal that answers that and nothing else. It first asks 3 s after
+  Windows reports the connection; unanswered, it asks again after twice as
+  long each time, up to every two minutes, and a return lost again within a
+  minute doubles the wait before the next one. RETRY still tries at once. The
+  Reports map does the same. The report figure starts on the archive at once
+  with no connection, stops waiting for the online style when the connection
+  drops, and its note then says there was no connection rather than that the
+  online map could not be fetched.
+- **What leaves the machine was written down wrong.** README and FEATURES said
+  that with an offline basemap installed the map needs no tile provider; it was
+  used only when the online map failed. SECURITY.md now lists every request
+  the app makes and what each tells the other side: map tiles from CARTO, Esri
+  and Amazon S3 while online (the area viewed, when, from which public IP), the
+  connection check while on the offline basemap (no area), the NVD on UPDATE
+  NOW, reverse DNS to the configured DNS server, and the WebView2 runtime's own
+  requests. It says disconnecting keeps the map offline by itself. README,
+  FEATURES, INSTALL, TROUBLESHOOTING, About and the Settings texts say the same.
+- **CVE data from before v2.1.0 looked current.** After an upgrade, data
+  downloaded before ranges were compared across version lines got one grey
+  sentence under CVE intelligence and a green badge: an OpenSSH 9.2p1 raised
+  no CVE-2024-6387, and nothing louder said why until the data passed 30 days
+  and the stale message came. The engine's description of the data now says
+  whether it compares ranges (`compares_ranges`). When it does not, the row is
+  UPDATE NEEDED in the warn tone, with a note saying what is missed and to
+  press Update now once, and the app says the same in a message when it
+  starts. INSTALL and TROUBLESHOOTING say to press UPDATE NOW once after an
+  update.
+- **PURGE left the map tiles.** WebView2's HTTP cache holds a tile of every
+  area viewed online: the streets around each site surveyed. PURGE now ends by
+  asking the host to empty that cache and nothing else. `clear_web_cache`
+  (`src-tauri/src/web_cache.rs`) calls WebView2's `ClearBrowsingData` with the
+  disk-cache kind alone, so the local storage the settings live in stays; a
+  Rust test holds that kind apart from every storage kind. If WebView2 cannot
+  do it (an old runtime lacks the call), PURGE says so and names the folder to
+  delete. The uninstaller is unchanged.
+- **A join cut off could leave the passphrase in a file.** CONNECT & AUDIT
+  writes the Wi-Fi profile, passphrase included, to
+  `%TEMP%\lockon-join-*\profile.xml` and deletes it once netsh has read it; an
+  engine killed in between left it there. The engine now deletes such folders
+  when it starts, before it reads a command: only one named exactly as
+  `mkdtemp` names them, not a link, and holding that one file or nothing. The
+  test kills a real child process between the two steps, in a temp folder of
+  its own.
+- **UPDATE NOW's requests had no overall bound.** Each read waited up to 60 s
+  and the answer was read whole into memory, so a server sending a byte at a
+  time could hold the update for hours. Each request now has 180 s from start
+  to its last byte, still 60 s for any one read, and a 64 MiB limit on the
+  answer, checked against its stated length and as it arrives. The request is
+  still `urlopen` with its default certificate checks; the tests use plain HTTP
+  on 127.0.0.1.
+- **WebView2's own background requests.** wry starts WebView2 with
+  `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`, and
+  `additionalBrowserArgs` in `tauri.conf.json` replaces wry's arguments, so
+  those are repeated there and `--disable-background-networking
+  --disable-component-update` added. A Rust test reads the config and the wry
+  version in Cargo.lock (0.58.2), so a wry update fails it until its defaults
+  are read again.
+- **Supported versions and a count.** SECURITY.md lists 2.1.x as supported and
+  tells 2.0.x to upgrade, which keeps the data. FEATURES said seven rogue-AP
+  indicators; `WEIGHTS` has eleven.
+
+Left as they are: with no archive installed, a connection lost mid-session
+puts the grid where the online tiles already loaded were, as the design asks,
+until the connection answers again. The connection check is itself a request
+to CARTO or Esri, made only while on the offline basemap with Windows
+reporting a network; it names no area, and SECURITY.md lists it.
+
+Not tried in the built app, which was not launched, because it would open the
+owner's database: a real loss of connection with a map open, a captive portal,
+PURGE emptying the real cache, and what WebView2 sends with the new arguments.
+MapLibre's events are faked in the component tests; the Rust tests hold what
+the host asks WebView2 for, not that WebView2 does it.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
@@ -4832,4 +4925,8 @@ group however it moved, since nothing in its readings says it did.
 - **The null-session share enumeration's success path** has been exercised
   against a scripted server, not a real one that accepts anonymous sessions.
 - **Nothing checks where things appear on screen.** jsdom has no layout engine.
+- **What the WebView2 runtime sends has not been watched.** The app asks it to
+  make no background requests (`--disable-background-networking`,
+  `--disable-component-update`); whether it makes none has not been measured on
+  the wire, and Microsoft Edge Update keeps the runtime current outside the app.
 - **The installer is unsigned**, so SmartScreen warns on first run.

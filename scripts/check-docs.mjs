@@ -611,6 +611,7 @@ const NOT_OUR_CODE = new Set([
   'TRACKED_PRODUCTS',                                   // deleted; the log entry records that it was
   'SignTool',                                           // an Inno Setup directive we do not use (unsigned)
   'rust_decimal',                                       // a crate; the log entry on the retired rkyv ignore names it
+  'additionalBrowserArgs',                              // a key in src-tauri/tauri.conf.json, which this corpus does not read; a Rust test holds its value
 ]);
 const codeText = [
   srcText,

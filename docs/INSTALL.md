@@ -50,6 +50,12 @@ no account.
   still the one from before the update. If the copy cannot be made, the update
   goes ahead, a warning says why when the window opens, and Settings → Local
   Data says so too.
+- **After an update, press UPDATE NOW once** in Settings → Local Data → CVE
+  intelligence, with a connection, if that row says **UPDATE NEEDED**. CVE data
+  downloaded by a version before v2.1.0 matches each range only in the version
+  line it starts in, so findings miss affected releases on later lines: no
+  CVE-2024-6387 for OpenSSH 8.7 to 9.7p1, for example. The app also says so in
+  a message when it starts.
 
 ### Check what you downloaded
 
@@ -437,6 +443,12 @@ AREA** when none of them lies inside it.
 
 ### What to expect
 
+- **When it is drawn.** Whenever the online map cannot be reached: at startup,
+  or later when Windows reports the connection lost or the online tiles keep
+  failing. The dashboard map, the Reports map and the report figure switch to it
+  by themselves, and the two maps go back to the online one by themselves once
+  the connection answers. While online, the online map is used, and its
+  providers see the area viewed ([SECURITY.md](../SECURITY.md#what-leaves-the-machine)).
 - **Zoom.** `--maxzoom=14` is streets and building outlines, which is what a
   survey needs; 15 and 16 add detail and multiply the size.
 - **Edges.** Outside the extract's bounding box the map is plain background. That
@@ -595,7 +607,7 @@ of it:
 | `%APPDATA%\com.lockon.ewac\ewac.db`    | Access points, LAN hosts, findings and archived reports |
 | `%LOCALAPPDATA%\LOCKON-EWAC\data`      | The downloaded CVE snapshot                             |
 | `%LOCALAPPDATA%\LOCKON-EWAC\logs`      | The engine log                                          |
-| `%LOCALAPPDATA%\com.lockon.ewac`       | The interface's WebView2 profile (`EBWebView`): the HTTP cache of every map tile fetched, so the streets around each site you surveyed, plus the page's local and session storage |
+| `%LOCALAPPDATA%\com.lockon.ewac`       | The interface's WebView2 profile (`EBWebView`): the HTTP cache of every map tile fetched, so the streets around each site you surveyed, plus the page's local and session storage. PURGE in Settings empties the tile cache and keeps the storage, where the settings are |
 
 A machine that ran v1 may also have `evidence` and `wordlists` folders there.
 v2.0 no longer uses them; the uninstaller removes them with the rest if asked.
