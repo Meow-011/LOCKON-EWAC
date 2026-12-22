@@ -14,6 +14,7 @@ import type { DiscoveredHost, SweepScope } from '../../stores/intrusionStore';
 import type { WebExposureRun, VulnByTarget, TracePath } from '../../stores/auditResultsStore';
 import type { Report } from '../../stores/reportStore';
 import { storedTextIs } from './archiveDigest';
+import { savedByStamp } from './savedBy';
 
 /**
  * A host with a CRITICAL finding the headline counts: what `critical_nodes`
@@ -219,6 +220,10 @@ export function sweepReport({ hosts, targetSubnet, subnets = [], sessionId, swee
       // (v2.0.7 on). An older archive's DEEP sweep tried six community strings,
       // and logins when ticked, and the method appendix has to tell them apart.
       credentialFree: true,
+      // The build that saved it (v2.1.1 on), for the method appendix: an
+      // archive's checks are those of the version that ran it, not of the one
+      // making the PDF.
+      savedBy: savedByStamp('sweep'),
       /*
         PASSIVE SIGINT's capture, which reached no archive at all: whatever it
         heard was gone when the app closed. Frozen here with when and where it
@@ -293,6 +298,7 @@ export function nodeReport(host: DiscoveredHost, subnets: string | null | readon
     rawData: {
       subnet,
       hosts: [host],
+      savedBy: savedByStamp('sweep'),
     },
   };
 }

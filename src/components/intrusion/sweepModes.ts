@@ -38,6 +38,21 @@ export const DEEP_UDP: readonly Port[] = [
 /** The ports whose certificate DEEP reads: the first of these open on a host. */
 export const TLS_PORTS: readonly number[] = [443, 8443, 9443, 5986, 6443];
 
+/** The weak cipher families the TLS check offers, one connection each: `WEAK_CIPHER_FAMILIES` in ssl_check.py. */
+export const TLS_WEAK_FAMILIES: readonly string[] = ['RC4', '3DES', 'DES', 'EXPORT', 'NULL', 'anonymous'];
+
+/** The deprecated versions it tries, one connection each: `check_deprecated_tls`. */
+export const TLS_DEPRECATED_VERSIONS: readonly string[] = ['TLSv1.0', 'TLSv1.1'];
+
+/**
+ * The TLS connections the check makes to the port it reads (`deep_ssl_scan`):
+ * the certificate, each deprecated version, the negotiated suite, each weak
+ * family, and the HSTS request. 11. The card said it "reads the certificate",
+ * which is one of them; some of the others offer only weak suites, and an IDS
+ * may log the run as a TLS scan.
+ */
+export const TLS_CONNECTIONS = 1 + TLS_DEPRECATED_VERSIONS.length + 1 + TLS_WEAK_FAMILIES.length + 1;
+
 /** Hosts probed at once: `max_threads`, and the DEEP and STEALTH overrides. */
 export const HOST_WORKERS: Record<ScanMode, number> = { QUICK: 50, DEEP: 100, STEALTH: 10 };
 
@@ -103,13 +118,14 @@ export const MODE_DETAIL: Record<ScanMode, ModeDetail> = {
     how: [
       'Probes the addresses that answered ARP. If none did, the whole range.',
       `${HOST_WORKERS.DEEP} hosts at a time, all TCP ports of a host at once.`,
-      `Reads the certificate on the first open HTTPS port (${TLS_PORTS.join(', ')}). It does not validate the chain.`,
+      `On the first open HTTPS port (${TLS_PORTS.join(', ')}), reads the certificate and tests TLS 1.0 and 1.1, ${TLS_WEAK_FAMILIES.length} weak cipher families and HSTS. It does not validate the chain.`,
       'Probes the 7 UDP ports with a service-specific query each.',
       'Asks UDP 161 with one SNMPv3 discovery request, which carries no community string or password. An agent that speaks only SNMP v1/v2c does not answer it, so it is not found.',
       'If SMB (445) is open, reads the Windows version and whether signing is required from what the service volunteers, and asks whether it accepts SMBv1. No credential is sent.',
     ],
     seen: [
       `TCP connection attempts on ${BASE_TCP.length + DEEP_EXTRA_TCP.length} ports and UDP queries on ${DEEP_UDP.length}, per live host.`,
+      `About ${TLS_CONNECTIONS} TLS connections to the first open HTTPS port, some offering only weak ciphers, which an IDS may log as a TLS scan.`,
       'No logins of any kind, and no password or SNMP community string is tried.',
     ],
     use: 'A vulnerability assessment: databases, remote access, directory services, APIs and certificates.',

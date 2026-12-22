@@ -9,6 +9,7 @@
 import { useMissionStore, archivedAccessPoint, labelOf, settleEstimates, type MissionLabel } from '../stores/missionStore';
 import type { Report } from '../stores/reportStore';
 import { archivedApCount, archivedMissionId, archivedPathLength } from './report/archiveDigest';
+import { savedByStamp } from './report/savedBy';
 import { parseDbTime, formatLocal } from './time';
 
 /**
@@ -133,6 +134,10 @@ export async function archiveCurrentSurvey(): Promise<ArchiveOutcome> {
           return null;
         }
       })(),
+      // The build that saved it and the position method that placed the
+      // access points above (v2.1.1 on): the method appendix printed this
+      // build's version for every survey, however old its positions.
+      savedBy: savedByStamp('survey'),
     },
   };
 

@@ -126,6 +126,32 @@ test('a Wi-Fi survey archive, with route times, pauses and frozen coverage, impo
   assert.deepEqual(repairs, []);
 });
 
+test("an archive keeps the build that saved it, and a malformed stamp is repaired, never this build's", () => {
+  /*
+    From the review of v2.1.0 (docs-operator finding 4). An archive records the
+    build and the position method that saved it (v2.1.1 on), and the appendix
+    prints what it recorded. Imported on another computer, or on a later
+    build, it is still that build's work.
+  */
+  const survey = asFile({
+    id: 'WIFI-1765000000000-13', type: 'WIFI_WARDRIVE', targetName: 'PORT KESTREL', timestamp: 1765000000000,
+    summary: { totalAPs: 1, vulnerableAPs: 0 },
+    rawData: { missionId: 'M-2', accessPoints: [AP], savedBy: { app: '2.1.1', positionMethod: 2 } },
+  });
+  const { report, repairs } = imported(survey);
+  assert.deepEqual(report.rawData.savedBy, { app: '2.1.1', positionMethod: 2 });
+  assert.deepEqual(repairs, []);
+
+  // A stamp that is not an object is dropped (the archive reads as unrecorded);
+  // a field of the wrong kind is put right or dropped, as anywhere else.
+  const notObject = imported(asFile({ ...survey, rawData: { ...survey.rawData, savedBy: '2.1.1' } }));
+  assert.equal('savedBy' in notObject.report.rawData, false);
+  const wrongKinds = imported(asFile({ ...survey, rawData: { ...survey.rawData, savedBy: { app: 211, positionMethod: '2' } } }));
+  assert.deepEqual(wrongKinds.report.rawData.savedBy, { app: '211', positionMethod: 2 });
+  const junk = imported(asFile({ ...survey, rawData: { ...survey.rawData, savedBy: { app: ['2.1.1'], positionMethod: 'three' } } }));
+  assert.deepEqual(junk.report.rawData.savedBy, {});
+});
+
 test('archives written by older versions import unchanged too', () => {
   // `aps` rather than `accessPoints`, route points as objects, notes as a list,
   // a single SMB/TLS/trace result, logins as one object, no summary figures.

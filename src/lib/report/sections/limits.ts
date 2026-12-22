@@ -11,12 +11,13 @@
  * to this document: a line is printed only when its condition holds.
  */
 import {
-  apsOf, dedupeApsByBssid, hostsOf, isWirelessReport, serviceObservationsOf, surveyKindsOf, sweepScopesOf,
-  tlsInspectionsOf, wpsMeasured,
+  apsOf, dedupeApsByBssid, hostsOf, isWirelessReport, serviceObservationsOf, surveyKindsOf, sweepModeOf,
+  sweepScopesOf, tlsInspectionsOf, wpsMeasured,
 } from '../archive';
 import { WEB_PORTS } from '../../constants';
 import { formatSpan } from '../../coverageDB';
 import { untestedCipherFamilies } from '../../riskEngine';
+import { archiveChecks, tcpPortOpen } from '../../sweepChecks';
 import type { Report } from '../../../stores/reportStore';
 import type { ReportData } from '../assemble';
 import { positionCodes } from '../positionCodes';
@@ -80,6 +81,70 @@ export function untestedTlsFamilies(report: Report): string[] {
   return [...byService].map(([service, named]) => `${service} (${[...named].join(', ')})`);
 }
 
+/**
+ * Each TLS service, as "host:port (checks)", where the TLS 1.0 or 1.1 probe or
+ * the HSTS request did not complete and no other record of that service
+ * settled it: the DEEP sweep's check of each host, and the drawer's
+ * inspections.
+ *
+ * Read from `deprecated_tls.untested` and `hsts.enabled === null`, as the card
+ * reads them. (`inconclusive` names them too, but it also carries the cipher
+ * audit's standing caveat on every run, so it is not a list of failures.) Up
+ * to v2.1.0 the sweep's card graded such a service A+ and nothing in the
+ * report named it, so a missing finding read as TLS 1.0 refused, or HSTS sent.
+ */
+export function openTlsChecks(report: Report): string[] {
+  const open = new Map<string, Set<string>>();
+  const settled = new Set<string>();
+  const read = (payload: any, host: unknown) => {
+    if (!payload || typeof payload !== 'object') return;
+    const service = `${String(host ?? 'an unrecorded host')}${payload.port != null ? `:${payload.port}` : ''}`;
+    const dep = payload.deprecated_tls;
+    const versions = (list: unknown) => (Array.isArray(list) ? list : [])
+      .map((v: any) => (v && typeof v === 'object' ? v.version : v)).filter((v: unknown) => typeof v === 'string' && v);
+    for (const v of [...versions(dep?.accepted), ...versions(dep?.refused)]) settled.add(`${service}|${v}`);
+    const checks = [...versions(dep?.untested)];
+    if (typeof payload.hsts?.enabled === 'boolean') settled.add(`${service}|HSTS`);
+    else if (payload.hsts && typeof payload.hsts === 'object' && payload.hsts.enabled === null) checks.push('HSTS');
+    if (checks.length === 0) return;
+    const named = open.get(service) ?? new Set<string>();
+    for (const c of checks) named.add(c);
+    open.set(service, named);
+  };
+  for (const h of hostsOf(report)) {
+    if (h.ssl_cert && typeof h.ssl_cert === 'object') read(h.ssl_cert, h.ip ?? h.ssl_cert.ip);
+  }
+  for (const t of tlsInspectionsOf(report)) read(t, t.target ?? t.ip);
+  return [...open]
+    .map(([service, named]) => [service, [...named].filter(c => !settled.has(`${service}|${c}`))] as const)
+    .filter(([, named]) => named.length > 0)
+    .map(([service, named]) => `${service} (${named.join(', ')})`);
+}
+
+/**
+ * Each host a sweep lists with TCP 445 open where no record says whether SMB
+ * signing is required or SMBv1 is accepted: neither the DEEP sweep's own
+ * reading (`host.smb`, v2.1.0 on) nor the drawer's SMB check. Named alone when
+ * both are missing, with the one missing otherwise. This machine is left out,
+ * as it is from the findings.
+ */
+export function unreadSmbHosts(report: Report): string[] {
+  const checks = archiveChecks(report.rawData);
+  const out: string[] = [];
+  for (const h of hostsOf(report)) {
+    if (h.isSelf === true || !tcpPortOpen(h, 445)) continue;
+    const key = String(h.ip ?? '').trim().toUpperCase();
+    if (!key) continue;
+    const missing = [
+      ...(checks.settled.has(`${key}|445:smb_signing`) ? [] : ['signing']),
+      ...(checks.settled.has(`${key}|445:smb_v1_enabled`) ? [] : ['SMBv1']),
+    ];
+    if (missing.length === 2) out.push(String(h.ip));
+    else if (missing.length === 1) out.push(`${h.ip} (${missing[0]} only)`);
+  }
+  return out;
+}
+
 const listed = (items: string[], max = 6) => (items.length <= max
   ? items.join(', ')
   : `${items.slice(0, max).join(', ')} and ${items.length - max} more`);
@@ -134,6 +199,20 @@ export function limitLines(data: ReportData): string[] {
     const where = untestedTlsFamilies(r);
     if (where.length === 0) continue;
     lines.push(`${r.targetName}: the TLS check could not test every weak cipher family on ${listed(where)}. Those families were not offered, or their offer got no answer that could be read, so no weak-cipher finding there does not mean the server refuses them.`);
+  }
+
+  // TLS services where TLS 1.0/1.1 or HSTS was not established.
+  for (const r of reportsArray.filter(r => !isWirelessReport(r))) {
+    const where = openTlsChecks(r);
+    if (where.length === 0) continue;
+    lines.push(`${r.targetName}: the TLS check could not complete every probe on ${listed(where)}. Those probes could not be made, or got no answer that could be read, so no finding there does not mean the server refuses TLS 1.0 and 1.1, or sends HSTS.`);
+  }
+
+  // DEEP sweeps that recorded no SMB signing or SMBv1 reading on a host with 445 open.
+  for (const r of reportsArray.filter(r => !isWirelessReport(r) && sweepModeOf(r) === 'DEEP')) {
+    const where = unreadSmbHosts(r);
+    if (where.length === 0) continue;
+    lines.push(`${r.targetName}: the DEEP sweep did not record whether SMB signing is required or SMBv1 is accepted on ${listed(where)}, which had port 445 open. No SMB finding there does not mean signing is required or SMBv1 is off.`);
   }
 
   const suspected = allFindings.filter(f => f.confidence === 'SUSPECTED').length;

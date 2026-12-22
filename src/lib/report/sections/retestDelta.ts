@@ -67,7 +67,9 @@ export function renderRetestDelta(
           /*
             NOT CHECKED IN THE BASELINE is counted beside NEWLY FOUND rather
             than in it: a finding on a port the baseline's sweep never probed
-            was counted as new, though nobody had looked there then.
+            was counted as new, though nobody had looked there then. So was an
+            SMB or weak-cipher finding a baseline from before v2.1.0 could not
+            have raised, until v2.1.1 read the baseline's archive.
           */
           autoTable(doc, {
             startY: reY,
@@ -153,7 +155,7 @@ export function renderRetestDelta(
           // Next to NEWLY FOUND, because it is the rest of what the baseline does not hold.
           reY = deltaGroup(reY, 'NOT CHECKED IN THE BASELINE', retest.not_checked_then, [100, 116, 139],
             retest.baseline_sweep_mode !== null
-              ? 'Nothing was observed on a port the baseline\'s sweep is not known to have probed.'
+              ? 'Nothing was observed on a port the baseline\'s sweep is not known to have probed, or by an SMB or TLS check its archive shows it did not run.'
               : 'The baseline does not name a LAN sweep this computer holds a record of, so what it probed cannot be told: every finding it does not hold is under NEWLY FOUND.');
           reY = deltaGroup(reY, 'NO LONGER SEEN', retest.no_longer_seen, [13, 148, 136],
             'No baseline finding was absent from a subject that was re-checked.');
@@ -161,7 +163,7 @@ export function renderRetestDelta(
             'Every baseline finding was either observed again or re-checked.');
 
           paragraph(
-            'NO LONGER SEEN means the subject was surveyed again by a check that would have raised the issue, and it was not observed: encryption and rogue access point scoring on an access point; on a host, an exposed service or service CVE only where a retest sweep is known to have probed that port: the ports its sweep record lists, or for a sweep recorded before sweeps listed them, what every version probes in its mode (QUICK and STEALTH probe nine TCP ports; only DEEP probes the database, remote-access and UDP services and reads the Windows version the OS-inferred advisories rest on). That is evidence of remediation, not a record of it: confirm before closing. NOT RE-CHECKED means nothing in this document looked again -- the subject was not surveyed, the finding came from a check that does not reach every subject and did not reach this one again (WPS, read only where a scan returned the beacon elements of the access point; an inspection or the default-login test, run only on request), or no retest sweep is known to have probed that port. Neither group is called fixed, because an access point that was switched off or out of range would otherwise look remediated. NOT CHECKED IN THE BASELINE lists what this document found that the baseline lacks on a port the baseline\'s sweep is not known to have probed, or an OS-inferred advisory where that sweep was not DEEP: it is listed apart from NEWLY FOUND because nobody looked for it then, so it may have been there all along.',
+            'NO LONGER SEEN means the subject was surveyed again by a check that would have raised the issue, and it was not observed: encryption and rogue access point scoring on an access point; on a host, an exposed service or service CVE only where a retest sweep is known to have probed that port: the ports its sweep record lists, or for a sweep recorded before sweeps listed them, what every version probes in its mode (QUICK and STEALTH probe nine TCP ports; only DEEP probes the database, remote-access and UDP services and reads the Windows version the OS-inferred advisories rest on); and an SMB signing, SMBv1 or TLS finding only where the DEEP sweep\'s own check ran on that host and port at the baseline and completed at the retest. That is evidence of remediation, not a record of it: confirm before closing. NOT RE-CHECKED means nothing in this document looked again -- the subject was not surveyed, the finding came from a check that does not reach every subject and did not reach this one again (WPS, read only where a scan returned the beacon elements of the access point; an inspection or the default-login test, run only on request), the check ran again but did not complete (a weak cipher family left untested, an HSTS request unanswered, an SMB reading not returned), or no retest sweep is known to have probed that port. Neither group is called fixed, because an access point that was switched off or out of range would otherwise look remediated. NOT CHECKED IN THE BASELINE lists what this document found that the baseline lacks on a port the baseline\'s sweep is not known to have probed, an OS-inferred advisory where that sweep was not DEEP, an SMB signing or SMBv1 finding on a host the baseline\'s archive lists with port 445 open but holds no such reading for, or a weak cipher accepted only in families the baseline\'s TLS check marked not tested: it is listed apart from NEWLY FOUND because nobody looked for it then, so it may have been there all along.',
             fit(reY, 12), { size: 8, color: [110, 110, 110] }
           );
         }

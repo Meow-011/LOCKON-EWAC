@@ -13,16 +13,18 @@ import autoTable from 'jspdf-autotable';
 import { describeLocalizationMethodology, LOCALIZATION_VERSION } from '../../localization';
 import {
   LOCATION_METHOD_NOTE, SEVERITY_RGB, apsOf, ascii, dirbusterOf, hostsOf, isWirelessReport,
-  locationMethodLabel, serviceObservationsOf, smbEnumsOf, surveyKindsOf, sweepModeOf,
+  locationMethodLabel, serviceObservationsOf, sessionIdOf, smbEnumsOf, surveyKindsOf, sweepModeOf,
 } from '../archive';
 import { defaultCredsOf } from '../../apRisk';
 import { describeWifiBands } from '../../bandSupport';
 import { WEB_PORTS } from '../../constants';
 import type { Report as IntelReport } from '../../../stores/reportStore';
 import type { Severity } from '../../riskEngine';
+import { archiveChecks, type ArchiveChecks } from '../../sweepChecks';
 import type { ReportData } from '../assemble';
 import { TABLE_MARGIN } from '../geometry';
 import type { PdfLayout } from '../layout';
+import { SAVED_BY_SINCE, savedByOf } from '../savedBy';
 import { formatLocalWithZone } from '../../time';
 
 /**
@@ -35,6 +37,96 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 /** "the DEEP sweep" or "the 3 DEEP sweeps". */
 const the = (n: number, one: string) => n === 1 ? `the ${one}` : `the ${n} ${one}s`;
 const andList = (xs: string[]) => xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`;
+
+/**
+ * How many hosts these DEEP sweeps found with TCP 445 open, and on how many
+ * the sweep's own SMB read recorded whether signing is required and whether
+ * SMBv1 is accepted. One count per sweep and host, so a sweep saved twice is
+ * counted once.
+ */
+export function smbReadCounts(reports: IntelReport[]): { open: number; signing: number; smbv1: number } {
+  const bySweep = new Map<string, ArchiveChecks>();
+  for (const r of reports) {
+    const sweep = sessionIdOf(r) ?? `report ${r.id}`;
+    bySweep.set(sweep, archiveChecks(r.rawData, bySweep.get(sweep)));
+  }
+  const counts = { open: 0, signing: 0, smbv1: 0 };
+  for (const checks of bySweep.values()) {
+    for (const host of checks.smbOpen) {
+      counts.open++;
+      if (checks.sweepSettled.has(`${host}|445:smb_signing`)) counts.signing++;
+      if (checks.sweepSettled.has(`${host}|445:smb_v1_enabled`)) counts.smbv1++;
+    }
+  }
+  return counts;
+}
+
+/**
+ * What the DEEP sweeps did on port 445, as their archives recorded it.
+ *
+ * It was one sentence for every DEEP sweep from v2.0.7 on: "...and from v2.1.0
+ * also read from that reply whether signing is required and asked, with one
+ * more negotiate, whether SMBv1 is accepted". A sweep from v2.0.18 read
+ * neither, and the version the appendix printed was the one making the PDF,
+ * so a host with 445 open and no SMB finding read as signing required and
+ * SMBv1 off. The hosts are counted now, and the readings recorded on them.
+ */
+function smbSentence({ open, signing, smbv1 }: { open: number; signing: number; smbv1: number }): string {
+  if (open === 0) return 'found no host with port 445 open, so began no SMB session setup';
+  const setup = `began an SMB session setup without credentials on port 445 of ${open === 1 ? 'the one host' : `the ${open} hosts`} found with it open, to read the Windows version from the server's reply (no login completes)`;
+  if (signing === open && smbv1 === open) {
+    return `${setup}, and from that reply read whether signing is required, and asked with one more negotiate whether SMBv1 is accepted, on ${open === 1 ? 'that host' : `all ${open}`}`;
+  }
+  if (signing === 0 && smbv1 === 0) return `${setup}, but did not record SMB signing or SMBv1 on ${open === 1 ? 'it' : 'any of them'}`;
+  if (open === 1) {
+    return signing
+      ? `${setup}, and recorded whether signing is required on it but not whether SMBv1 is accepted`
+      : `${setup}, and recorded with one more negotiate whether SMBv1 is accepted on it but not whether signing is required`;
+  }
+  const of = (n: number) => (n === open ? `all ${open}` : n === 0 ? 'none' : `${n} of the ${open}`);
+  if (signing === smbv1) {
+    return `${setup}, and recorded whether signing is required and, with one more negotiate, whether SMBv1 is accepted on ${of(signing)}`;
+  }
+  return `${setup}, and recorded whether signing is required on ${of(signing)} and, with one more negotiate, whether SMBv1 is accepted on ${of(smbv1)}`;
+}
+
+/** "a" alone, or "a: 2 archives; b: 1 archive" when they differ. */
+function grouped(labels: string[], noun: string): string {
+  const groups = new Map<string, number>();
+  for (const label of labels) groups.set(label, (groups.get(label) ?? 0) + 1);
+  return groups.size === 1 ? labels[0] : [...groups].map(([label, n]) => `${label}: ${plural(n, noun)}`).join('; ');
+}
+
+const NOT_RECORDED = `not recorded (saved before ${SAVED_BY_SINCE})`;
+
+/**
+ * The builds that saved the archives, as each recorded it (`savedBy`, v2.1.1
+ * on). The application version above it is the build making the PDF, which
+ * says nothing about the build that ran a sweep or placed a survey.
+ */
+export function savedByLine(reports: IntelReport[]): string {
+  return grouped(reports.map(r => {
+    const stamp = savedByOf(r);
+    return stamp ? (stamp.app ?? 'a build with no version stamped') : NOT_RECORDED;
+  }), 'archive');
+}
+
+/**
+ * The position method that placed each survey's access points, as recorded
+ * when it was saved. The appendix printed this build's version for every
+ * survey: "version 3" under positions frozen by version 2. When what was
+ * recorded is not this build's method, it says the one described below is.
+ */
+export function positionMethodLine(reports: IntelReport[], current: number): string {
+  const labels = reports.filter(isWirelessReport).map(r => {
+    const method = savedByOf(r)?.positionMethod;
+    return method ? `version ${method}` : NOT_RECORDED;
+  });
+  const text = grouped(labels, 'survey');
+  return labels.every(l => l === `version ${current}`)
+    ? text
+    : `${text}. The method described below is this build's, version ${current}`;
+}
 
 /**
  * What authentication was attempted, and what was out of scope, for the
@@ -104,7 +196,7 @@ export function assessmentScopeLines(reports: IntelReport[]): string[] {
 
   const attempted: string[] = [];
   if (deepFree.length) {
-    attempted.push(`${the(deepFree.length, 'DEEP sweep')} began an SMB session setup without credentials on port 445, to read the Windows version from the server's reply (no login completes), and from v2.1.0 also read from that reply whether signing is required and asked, with one more negotiate, whether SMBv1 is accepted; ${deepFree.length === 1 ? 'it' : 'they'} tried no password and no SNMP community string, and asked UDP 161 with one SNMPv3 discovery request that carries neither`);
+    attempted.push(`${the(deepFree.length, 'DEEP sweep')} ${smbSentence(smbReadCounts(deepFree))}; ${deepFree.length === 1 ? 'it' : 'they'} tried no password and no SNMP community string, and asked UDP 161 with one SNMPv3 discovery request that carries neither`);
   }
   if (deep.length) {
     attempted.push(`${deepFree.length ? `${the(deep.length, 'DEEP sweep')} recorded before v2.0.7` : the(deep.length, 'DEEP sweep')} sent an SNMP request with each of the community strings ${SNMP_COMMUNITIES.join(', ')} to UDP 161 on every host it probed, so an agent that answers only to a community other than "public" is found, and on port 445 began an SMB session setup without credentials, only to read the Windows version from the server's reply (no login completes)`);
@@ -200,12 +292,17 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
     startY: appY,
     head: [['TOOLING AND RULE SET', '']],
     body: [
-      ['Application version', ascii(appVersion || 'not stamped into this build')],
+      ['Application version', ascii(appVersion ? `${appVersion}, which made this PDF` : 'not stamped into this build')],
+      // Each archive's own, as recorded when it was saved (v2.1.1 on).
+      ['Archives saved by', ascii(savedByLine(reportsArray))],
       ['Engine version', ascii(`${engineVersion || 'engine not reachable at export time'}${engineMethodology?.platform ? ` (${engineMethodology.platform})` : ''}`)],
+      // Every finding here is assessed at export by this rule set, whatever
+      // build saved the archive, so it is this build's.
       ['Risk rule set', `${methodology.id} version ${methodology.version}`],
       // Positions have their own version: they changed without any severity
       // changing (v2: networks pooled by device, the parked radius re-sized).
-      ...(kinds.wireless ? [['Position method', `version ${LOCALIZATION_VERSION}`]] : []),
+      // They are frozen when a survey is saved, so it is the survey's own.
+      ...(kinds.wireless ? [['Position method', ascii(positionMethodLine(reportsArray, LOCALIZATION_VERSION))]] : []),
       ...(kinds.wireless ? [['Rogue-AP rule set', evilTwinMethod?.name
         ? ascii(`${evilTwinMethod.name} version ${evilTwinMethod.version ?? '?'}`)
         : 'engine not reachable at export time; the verdicts were read from the archived observations']] : []),

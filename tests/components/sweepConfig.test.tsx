@@ -23,8 +23,8 @@ import { defaultSelection, orderedSelection, readTypedRange } from '../../src/co
 import type { SweepTarget } from '../../src/types/engine';
 import {
   BASE_TCP, DEEP_EXTRA_TCP, DEEP_UDP, HOST_WORKERS,
-  STEALTH_HOST_GAP, STEALTH_PORT_GAP, STEALTH_TIMEOUT, TLS_PORTS,
-  estimatedTime, portCount,
+  STEALTH_HOST_GAP, STEALTH_PORT_GAP, STEALTH_TIMEOUT, TLS_CONNECTIONS, TLS_DEPRECATED_VERSIONS, TLS_PORTS,
+  TLS_WEAK_FAMILIES, estimatedTime, portCount,
 } from '../../src/components/intrusion/sweepModes';
 
 const lan = readFileSync('engine/scanner/lan.py', 'utf8');
@@ -73,6 +73,25 @@ describe('the explanation matches the engine', () => {
     expect(existsSync('engine/scanner/lan_credentials.py')).toBe(false);
     expect(probe).not.toMatch(/SNMP_COMMUNITIES/);
     expect(lan).not.toMatch(/default_creds|snmp_communities/);
+  });
+
+  test('the TLS check: what it tries, and how many connections that is, read from ssl_check.py', () => {
+    /*
+      The card said DEEP "reads the certificate". The check makes about 11 TLS
+      connections to the port (review of v2.1.0, docs-operator finding 5),
+      four of them hand-built hellos offering only RC4, 3DES, DES or EXPORT.
+    */
+    const ssl = readFileSync('engine/scanner/ssl_check.py', 'utf8');
+    const names = (body: string) => [...body.matchAll(/\("([^"]+)",/g)].map(m => m[1]);
+    expect(TLS_WEAK_FAMILIES).toEqual(names(one(ssl, /^WEAK_CIPHER_FAMILIES = \(([\s\S]*?)^\)/m)));
+    expect(TLS_DEPRECATED_VERSIONS).toEqual(names(one(ssl, /for proto_name, proto_ver in \[([^\]]*)\]/)));
+    // One connection per family and per version, on top of the negotiated suite's.
+    expect(ssl).toMatch(/for family, spec in WEAK_CIPHER_FAMILIES:/);
+    // deep_ssl_scan runs each check once: the certificate, the versions, the suites, HSTS.
+    const calls = one(ssl, /def deep_ssl_scan\([^)]*\):[\s\S]*?\n((?: {4}report(?:\["\w+"\])? = check_\w+\(ip, port, timeout\)\r?\n)+)/)
+      .trim().split('\n').map(l => /check_\w+/.exec(l)![0]);
+    expect(calls).toEqual(['check_certificate', 'check_deprecated_tls', 'check_weak_ciphers', 'check_hsts']);
+    expect(TLS_CONNECTIONS).toBe(1 + 2 + (1 + 6) + 1);
   });
 
   test('hosts at a time, and STEALTH spacing', () => {
@@ -149,6 +168,17 @@ describe('the configurator', () => {
     for (const [name, count] of [[/QUICK SWEEP/, 9], [/DEEP SCAN/, 44], [/STEALTH MODE/, 9]] as const) {
       expect(within(screen.getByRole('button', { name })).getByText(`${count} PORTS`)).toBeTruthy();
     }
+  });
+
+  test('DEEP says what its TLS check sends, not only that it reads the certificate', () => {
+    render(<Harness initial="DEEP" />);
+    expect(explanation().getByText(
+      'On the first open HTTPS port (443, 8443, 9443, 5986, 6443), reads the certificate and tests TLS 1.0 and 1.1, 6 weak cipher families and HSTS. It does not validate the chain.',
+    )).toBeTruthy();
+    expect(explanation().getByText(
+      'About 11 TLS connections to the first open HTTPS port, some offering only weak ciphers, which an IDS may log as a TLS scan.',
+    )).toBeTruthy();
+    expect(explanation().queryByText(/^Reads the certificate/)).toBeNull();
   });
 
   test('no mode offers a login or community-string check', async () => {

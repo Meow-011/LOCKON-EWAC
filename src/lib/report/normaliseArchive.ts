@@ -309,6 +309,13 @@ function rawData(input: Obj, r: Repairs): Obj {
 
   obj(raw, 'coverage', at, r, (v, p) => coverage(v, p, r));
   obj(raw, 'cveData', at, r, (v, p) => cveData(v, p, r));
+  // The build that saved the archive (v2.1.1 on), kept as recorded: the
+  // appendix prints it as that build's, never as this one's.
+  obj(raw, 'savedBy', at, r, (v, p) => {
+    str(v, 'app', p, r);
+    num(v, 'positionMethod', p, r);
+    return v;
+  });
 
   for (const k of ['subnets', 'sweepScopes', 'serviceObservations', 'smbEnums', 'tlsInspections']) arr(raw, k, at, r);
   arr(raw, 'traceroutePaths', at, r, (v, p) => (isObj(v) ? tracePath({ ...v }, p, r) : undefined));

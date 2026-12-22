@@ -358,6 +358,13 @@ Both constants are published in the report's method appendix through
 `describeLocalizationMethodology()`, so a reader can see what was assumed about
 a transmitter nobody measured.
 
+The method described there is this build's. Positions are frozen when a survey
+is archived, so from v2.1.1 the archive records the position method version
+that placed them (`savedBy` in `src/lib/report/savedBy.ts`), and the
+appendix's Position method row prints what each survey recorded, or "not
+recorded (saved before v2.1.1)", and says when that is not the version
+described. Up to v2.1.0 it printed this build's version for every survey.
+
 ## 4c. Survey geometry: shape, and also scale
 
 Two different things stop a position being trustworthy, and they need opposite
