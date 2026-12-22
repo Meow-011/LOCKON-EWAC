@@ -1227,3 +1227,23 @@ test('the figure names the installed archive as its backdrop, and what lies outs
   assert.match(grid.body, /no offline basemap archive could be read/);
   for (const n of [inside, part, grid]) assert.match(n.body, /positions are unaffected/);
 });
+
+test('with no connection, the figure\'s note says so rather than that the online map failed', () => {
+  /*
+    Review of v2.1.0, item 2. With no network the figure now starts on the
+    installed archive and never asks for the online basemap, so "could not be
+    fetched" would describe a request that was not made.
+  */
+  const archive = basemapNote('offline-archive', { covered: 12, total: 12 }, true);
+  assert.match(archive.body, /^There was no network connection when this document was generated, so the backdrop is drawn from the offline basemap archive installed on this machine\./);
+  assert.equal(archive.title, 'BASEMAP FROM THE OFFLINE ARCHIVE ON THIS MACHINE');
+
+  const grid = basemapNote('offline-grid', undefined, true);
+  assert.match(grid.body, /^There was no network connection when this document was generated and no offline basemap archive could be read on this machine, so the backdrop is the offline grid\./);
+  assert.equal(grid.warn, true);
+
+  // With a connection that failed, the old words still apply.
+  assert.match(basemapNote('offline-archive', { covered: 12, total: 12 }).body, /^The online basemap could not be fetched/);
+  assert.match(basemapNote('offline-grid').body, /^The online basemap could not be fetched/);
+  for (const n of [archive, grid]) assert.match(n.body, /positions are unaffected/);
+});

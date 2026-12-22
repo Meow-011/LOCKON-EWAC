@@ -678,6 +678,33 @@ test('a banner naming a distribution is SUSPECTED and says why', () => {
   assert.equal(findings.find(f => f.confidence === 'LIKELY').fingerprint, 'HOST|10.0.0.5|service_cve|22');
 });
 
+test('a vendor build is SUSPECTED and sent to its vendor, not to a version outside the range', () => {
+  // v2.1.1: the engine qualifies OpenSSH for Windows, and an OpenSSH release
+  // with no portable number, as it does a distribution's package. A patched
+  // build of either never leaves the range, so "update to a version outside
+  // the affected range" was advice it could not follow.
+  const f = one(assessHost(host({ open_ports: [{ port: 22, banner: 'SSH-2.0-OpenSSH_for_Windows_9.5', cves: [
+    { cve: 'CVE-2024-6387', severity: 'HIGH', inferred: true, possibly_backported: true,
+      basis: "The banner reports OpenSSH for Windows 9.5, Microsoft's port of OpenSSH." },
+  ] }] })), 'service_cve');
+  assert.equal(f.confidence, 'SUSPECTED');
+  assert.equal(f.fingerprint, 'HOST|10.0.0.5|service_cve|22:backport');
+  assert.match(f.rationale, /Microsoft's port of OpenSSH/);
+  assert.match(f.rationale, /check the installed build against its vendor's security advisories/);
+  assert.doesNotMatch(f.rationale, /installed package/);
+  assert.match(f.remediation, /its vendor's security advisories/);
+  assert.doesNotMatch(f.remediation, /outside the affected range/);
+  // A plain banner match is still told to leave the range.
+  const plain = one(assessHost(host({ open_ports: [{ port: 22, banner: 'SSH-2.0-OpenSSH_9.6p1', cves: [
+    { cve: 'CVE-2024-6387', severity: 'HIGH' }] }] })), 'service_cve');
+  assert.equal(plain.confidence, 'LIKELY');
+  assert.match(plain.remediation, /outside the affected range/);
+  // The method appendix says so, for the reader of the report.
+  const text = describeMethodology().limitations.join(' ');
+  assert.match(text, /OpenSSH banner with no portable number/);
+  assert.match(text, /OpenSSH for Windows/);
+});
+
 test('an exposed service is CONFIRMED, because reachability was observed', () => {
   const f = one(assessHost(host({ open_ports: [{ port: 23, service: 'telnet' }] })), 'exposed_service');
   assert.equal(f.risk_score, 85);

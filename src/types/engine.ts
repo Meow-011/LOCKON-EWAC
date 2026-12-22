@@ -365,6 +365,13 @@ export interface CveInfo {
   /** Per cut CPE: NVD's total, how many (the newest) were loaded, and how far back they reach. */
   truncation?: { cpe: string; total: number; loaded: number; oldest_loaded: string | null }[];
   unmapped_products?: string[];
+  /**
+   * Whether the downloaded ranges are compared across version lines. `false` is
+   * data an earlier version downloaded: until UPDATE NOW replaces it, a range is
+   * matched only in the version line it starts in, and Settings says so.
+   * `null` (or absent, from an older engine) with no download.
+   */
+  compares_ranges?: boolean | null;
   coverage_note: string;
 }
 

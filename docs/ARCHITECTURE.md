@@ -119,10 +119,11 @@ LOCKON-EWAC/
 │       ├── basemap.ts            # Offline basemap: pmtiles:// over two narrow Rust commands
 │       ├── basemapStyle.ts       # The offline style; names no host, which a test enforces
 │       ├── databaseBackup.ts     # BACK UP NOW, and the copy made before an update: asks the host; sends no path
+│       ├── webCache.ts           # PURGE's last step: the host empties WebView2's cache of map tiles
 │       ├── mapUncertainty.ts     # The radius and the second candidate, on the live map too
 │       ├── map/
 │       │   ├── surveyLayers.ts   # The layers both maps draw, defined once, and focus on one AP
-│       │   ├── basemapFallback.ts # What both maps do when the basemap does not arrive
+│       │   ├── basemapFallback.ts # What both maps do when the basemap does not arrive, or the connection goes and comes back
 │       │   ├── popups.ts         # The access point popups both maps open
 │       │   ├── mapFilter.ts      # MAP FILTER: which access points each button keeps, and how many
 │       │   ├── spread.ts         # SPREAD: an unlocated group fanned out in screen pixels
@@ -190,7 +191,7 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 45 files, 1238 tests; no third-party packages needed
+│   ├── tests/                    # 45 files, 1283 tests; no third-party packages needed
 │   ├── models/                   # Pydantic data models
 │   ├── main.py                   # Sidecar entry point: logging, stdio encoding, the IPC loop
 │   ├── rf.py                     # Frequency and channel maths, shared by the scanner and the benchmark
@@ -215,13 +216,14 @@ LOCKON-EWAC/
 │   │   ├── sql_guard.rs          # SQLite authorizer: the page's SQL cannot ATTACH or VACUUM INTO a file
 │   │   ├── backup.rs             # VACUUM INTO a new file in Downloads, on a connection the page never gets: BACK UP NOW, and a copy before migrations run
 │   │   ├── explorer.rs           # Explorer on a file the host chose (OPEN FOLDER, SHOW IN FOLDER)
+│   │   ├── web_cache.rs          # Empties WebView2's HTTP cache (the map tiles) for PURGE, and nothing else of its profile
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (34), pinned to LF by .gitattributes
-│   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
+│   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate; WebView2's browser arguments
 ├── tests/                        # 33 frontend suites (1140 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks; both refuse what the Tauri IPC refuses
-│   └── components/               # 40 files, 651 tests: vitest + jsdom against real components
+│   └── components/               # 40 files, 669 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

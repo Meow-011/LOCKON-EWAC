@@ -4,7 +4,8 @@
  * Three things a browser gives a page and jsdom does not, each of which this application
  * touches at module scope or on first render — so without them an import throws before
  * a single assertion runs, and the failure looks like a broken test rather than a
- * missing environment.
+ * missing environment. And a fourth that Node gives and a test must not use: a request
+ * to another machine.
  */
 import '@testing-library/dom';
 import { afterEach, beforeEach } from 'vitest';
@@ -70,9 +71,37 @@ URL.revokeObjectURL = ((url: string) => {
   realRevoke?.(url);
 }) as typeof URL.revokeObjectURL;
 
+/*
+  4. No request leaves the machine.
+
+  The maps ask the online basemap's server whether it answers before they go
+  back to it (`src/lib/map/basemapFallback.ts`), with `fetch`, which Node
+  provides for real. A test must never reach the internet, so a request to
+  anything but this machine is recorded here and answered by `net.reachable`:
+  an empty response when true, the network error a browser gives when false.
+  `data:` and `blob:` URLs, and the loopback, go to the real `fetch`.
+*/
+export const net = {
+  reachable: false,
+  requests: [] as { url: string; init?: RequestInit }[],
+};
+const realFetch = globalThis.fetch?.bind(globalThis);
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  if (/^https?:\/\//i.test(url) && !/^https?:\/\/(127\.0\.0\.1|localhost)([:/]|$)/i.test(url)) {
+    net.requests.push({ url, init });
+    if (net.reachable) return new Response(null, { status: 200 });
+    throw new TypeError('Failed to fetch (component tests make no request to another machine)');
+  }
+  if (!realFetch) throw new TypeError('fetch is not available');
+  return realFetch(input as any, init);
+}) as typeof fetch;
+
 beforeEach(() => {
   objectUrls.created.length = 0;
   objectUrls.revoked.length = 0;
+  net.reachable = false;
+  net.requests.length = 0;
   resetSqlStub();
   resetInvokeStub();
   /*
