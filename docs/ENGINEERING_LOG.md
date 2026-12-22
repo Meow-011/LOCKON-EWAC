@@ -4976,6 +4976,70 @@ no longer reaches the fixes, since what was sent during it is thrown away.
 Nothing here has met a real AMT port, Bluetooth link or second receiver; the
 search was checked against fakes only.
 
+### v2.1.1: The copy from before a failed update, found by what it holds
+
+From the review of v2.1.0 (host and new UI: finding 2, MEDIUM, latent: no
+update has failed this way). Each fix has a test that fails without it; no
+migration, and nothing new for the operator to set or answer.
+
+- **A version that fixed a failed update named its own copy.** sqlx keeps the
+  migrations before the one that fails, so after an update whose second
+  migration failed, the copy made at its first start was the only one without
+  the first migration. The copy named as the one from before the update was
+  the first made for the running version, found by its name, so the version
+  that fixed the update named its own first copy, which holds that migration,
+  "a copy of the database as it was before this update". Keeping the newest
+  three, its first start had also deleted the copy it should have named.
+- **Which copy that is, read from the copies.** `_sqlx_migrations` records
+  which migrations ran, not whether a start succeeded, and a copy records the
+  same of the database it copied. The host reads it in each earlier copy,
+  newest first, and walks back while a copy cannot have come from a start that
+  succeeded: one the same version made, which found a migration still to run
+  again, or one that records exactly what the next does, since a start that
+  succeeds applies at least one. It stops at a copy that records a migration
+  the next lacks (the database was put back past it) and at one another
+  version made that records less (that start may have succeeded). The oldest
+  copy walked holds the database from before the update. If this start's
+  database records the same, none of the update was applied and this start's
+  copy is named; otherwise the newest copy that records what the oldest does.
+  After a restore and work under the previous version, that is the copy with
+  the work in it, not the first. A copy is opened read-only for its record of
+  migrations; one only in the cloud (OneDrive Files On-Demand) is not opened,
+  since that would download it with no window open to say why the start is
+  slow.
+- **Found under the name it was given.** Renaming the copy with `-KEEP` keeps
+  it from pruning, and the next start then named the copy after it. For naming,
+  a copy is now read by the time, `-before-v` and a version of three numbers,
+  with anything after them, ending in `.db` or a finished `.db.partial` (one
+  another program kept from its name). Pruning still reads only the names the
+  host writes.
+- **What is kept.** The first copy made by each of the last three versions to
+  make one, the newest, the copy from before the update this start continues,
+  and the copies on the way back to it where the version changes, which is how
+  the next start finds it again. A version that started at once made one copy,
+  so after updates that start three are kept, as before. Retries of one version
+  keep its first copy and its newest, and the copies a failed update kept go as
+  later updates start, so Downloads does not collect one per release. A test
+  runs four versions that fail the same way: every start names the first copy,
+  and once one starts, the next update leaves three.
+- **The Local Data card** said "Before this version updated the database, it
+  saved a copy as …" of the copy from before the update; it now says "Before
+  this update changed the database, a copy was saved as …", since an earlier
+  version may have made it. Its note states the new rule.
+
+Left out: a version that applied part of its migrations at its only start and
+failed, followed by another version, looks the same in the database and in
+Downloads as one that applied them all, started and was used, so the newer
+version names its own copy: naming the earlier one could send the operator back
+past work recorded since. That copy, which the failed start's own error named,
+is kept until three newer versions have each made one. Telling the two apart
+would take a record of each start, which the database does not keep.
+
+Not tried in the built app: a real failed update, a version that fixes it, or a
+copy only in the cloud. The Rust tests run sqlx's own migrator against SQLite
+files in a temporary folder, and set the offline attribute on a copy
+themselves; the card is tested under jsdom.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
