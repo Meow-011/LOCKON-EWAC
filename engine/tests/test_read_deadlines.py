@@ -14,7 +14,14 @@ Each read now has an overall deadline. These run a trickling server on
 127.0.0.1 and check the read gives up on time with what it had. A web
 exposure request also has one deadline from connecting to its last byte, so
 headers sent a byte at a time are cut too.
+
+UPDATE NOW's requests to the NVD had the same per-receive timeout and no total,
+and read an answer of any size into memory. Each now has a deadline over the
+whole request and a size cap; the tests below hold both against servers on
+127.0.0.1, over plain HTTP, so nothing in the product's certificate checks is
+loosened for them.
 """
+import json
 import os
 import socket
 import sys
@@ -23,6 +30,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import cve_feed  # noqa: E402
 from scanner import lan_probe, web_exposure  # noqa: E402
 
 
@@ -197,6 +205,145 @@ def test_the_default_deadlines_are_seconds_not_hours():
     assert 0 < lan_probe.RECV_DEADLINE_S <= 10
     assert 0 < web_exposure.READ_DEADLINE_S <= 10
     assert web_exposure.READ_DEADLINE_S < web_exposure.REQUEST_DEADLINE_S <= 15
+
+
+# ── UPDATE NOW: one request to the NVD ─────────────────────────────────────
+
+def _nvd_get(port, **bounds):
+    """`cve_feed._get_json` against the server on `port`: (result or error, seconds taken)."""
+    started = time.monotonic()
+    try:
+        got = cve_feed._get_json(f"http://127.0.0.1:{port}/rest/json/cves/2.0", {"User-Agent": "test"},
+                                 **bounds)
+    except Exception as e:  # noqa: BLE001 -- the error is what is checked
+        got = e
+    return got, time.monotonic() - started
+
+
+PAGE = json.dumps({"totalResults": 0, "vulnerabilities": []}).encode()
+
+
+def test_an_nvd_answer_is_read_whole_with_or_without_a_length():
+    sized = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(PAGE), PAGE)
+    chunked = (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+               b"%x\r\n%s\r\n0\r\n\r\n" % (len(PAGE), PAGE))
+    for answer in (sized, chunked):
+        port, stop = _trickle_server(prefix=answer, total=0)
+        try:
+            got, _ = _nvd_get(port)
+        finally:
+            stop()
+        assert got == {"totalResults": 0, "vulnerabilities": []}, got
+
+
+def test_an_nvd_answer_that_trickles_stops_at_the_deadline():
+    head = b"HTTP/1.1 200 OK\r\nContent-Length: 4000\r\n\r\n"
+    port, stop = _trickle_server(prefix=head)
+    try:
+        got, took = _nvd_get(port, deadline_s=1.0, wait_s=5)
+    finally:
+        stop()
+    assert isinstance(got, TimeoutError), got
+    assert took < 2.5, f"read for {took:.1f}s against a 1s deadline"
+
+
+def test_an_nvd_answer_whose_headers_trickle_stops_at_the_deadline():
+    # Every receive arrives inside the 5 s wait, so only a total deadline ends it.
+    port, stop = _trickle_server(prefix=b"HTTP/1.1 200 OK\r\nX-Slow: ")
+    try:
+        got, took = _nvd_get(port, deadline_s=1.0, wait_s=5)
+    finally:
+        stop()
+    assert isinstance(got, TimeoutError), got
+    assert took < 2.5, f"waited {took:.1f}s against a 1s deadline"
+
+
+def test_a_silent_nvd_server_is_left_at_the_deadline_not_the_socket_timeout():
+    port, stop = _trickle_server(interval=30, total=1)
+    try:
+        got, took = _nvd_get(port, deadline_s=1.0, wait_s=20)
+    finally:
+        stop()
+    assert isinstance(got, TimeoutError) and "1.0 seconds" in str(got), got
+    assert took < 2.5, f"waited {took:.1f}s against a 1s deadline"
+
+
+def test_an_nvd_answer_over_the_size_cap_is_refused():
+    body = b"[" + b"0," * 4000 + b"0]"
+    declared = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+    undeclared = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + body
+    for answer, said in ((declared, f"would be {len(body):,} bytes"),
+                         (undeclared, "passed the 1,024-byte limit")):
+        port, stop = _trickle_server(prefix=answer, total=0)
+        try:
+            got, _ = _nvd_get(port, max_bytes=1024)
+        finally:
+            stop()
+        assert isinstance(got, RuntimeError) and said in str(got), got
+    # The same answer under the cap is read.
+    port, stop = _trickle_server(prefix=undeclared, total=0)
+    try:
+        got, _ = _nvd_get(port, max_bytes=len(body))
+    finally:
+        stop()
+    assert isinstance(got, list) and len(got) == 4001, type(got)
+
+
+def test_the_nvd_request_is_urlopens_own_so_certificates_are_checked_as_before():
+    """No context, no verification switch: the request's TLS is urlopen's default."""
+    import urllib.request
+    seen = {}
+
+    class Answer:
+        headers = {"Content-Length": str(len(PAGE))}
+
+        def __init__(self):
+            self._left = PAGE
+
+        def read1(self, n):
+            out, self._left = self._left[:n], self._left[n:]
+            return out
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_urlopen(req, *args, **kwargs):
+        seen.update(url=req.full_url, headers=dict(req.header_items()), args=args, kwargs=kwargs)
+        return Answer()
+
+    real = urllib.request.urlopen
+    urllib.request.urlopen = fake_urlopen
+    try:
+        assert cve_feed._get_json("https://nvd.example/x", {"User-Agent": "t"}, wait_s=7) == json.loads(PAGE)
+    finally:
+        urllib.request.urlopen = real
+    assert seen["args"] == () and seen["kwargs"] == {"timeout": 7}, seen
+
+
+def test_update_now_sends_every_request_through_the_bounded_one():
+    calls = []
+    real = cve_feed._get_json
+    cve_feed._get_json = lambda url, headers, **kw: calls.append((url, headers)) or {
+        "totalResults": 0, "vulnerabilities": []}
+    try:
+        try:
+            cve_feed.fetch_from_nvd(products=["openssh"])
+        except RuntimeError as e:
+            assert "no version-pinned entries" in str(e), e   # nothing came back, by design here
+    finally:
+        cve_feed._get_json = real
+    assert len(calls) == 1, calls
+    url, headers = calls[0]
+    assert url.startswith(cve_feed._NVD_BASE + "?") and "openssh" in url, url
+    assert headers.get("User-Agent", "").startswith("LOCKON-EWAC/"), headers
+
+
+def test_the_nvd_bounds_are_minutes_and_megabytes():
+    assert cve_feed._REQUEST_WAIT_S < cve_feed._REQUEST_DEADLINE_S <= 600
+    assert 16 * 1024 * 1024 <= cve_feed._MAX_RESPONSE_BYTES <= 256 * 1024 * 1024
 
 
 def _main():

@@ -272,6 +272,11 @@ def describe(seed_entry_count: int = 0, seed_generated_at: str = None) -> dict:
         "truncated_cpes": truncated,
         "truncation": truncation,
         "unmapped_products": unmapped,
+        # Whether the downloaded ranges are compared across version lines, as
+        # `cve_db` decides it: False is data an earlier version downloaded, which
+        # misses releases outside the line a range starts in until UPDATE NOW
+        # replaces it, and Settings says so. None with no download (the seed).
+        "compares_ranges": compares_ranges(snap) if snap else None,
         "coverage_note": note,
     }
 
@@ -377,6 +382,68 @@ _MAX_PAGES_PER_CPE = 5
 _RESULTS_PER_PAGE = 200
 
 _NVD_BASE = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+
+#: Bounds on one NVD request. `urlopen`'s timeout limits each wait on the socket,
+#: not the request: a server that sends a byte every 59 seconds never trips it,
+#: and `read()` takes whatever size it is sent. A page of 200 CVEs is a few
+#: megabytes, so neither bound comes near a real answer.
+_REQUEST_DEADLINE_S = 180
+_REQUEST_WAIT_S = 60
+_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+_READ_CHUNK = 64 * 1024
+
+
+def _read_capped(resp, deadline, max_bytes, clock):
+    """The body of `resp`, refused past `max_bytes` or once `deadline` has passed."""
+    declared = str(resp.headers.get("Content-Length") or "").strip()
+    if declared.isdigit() and int(declared) > max_bytes:
+        raise RuntimeError(f"the answer would be {int(declared):,} bytes, over the "
+                           f"{max_bytes:,}-byte limit")
+    body = bytearray()
+    while True:
+        if clock() > deadline:
+            raise TimeoutError("the answer was still arriving at the deadline")
+        chunk = resp.read1(_READ_CHUNK)
+        if not chunk:
+            return bytes(body)
+        body += chunk
+        if len(body) > max_bytes:
+            raise RuntimeError(f"the answer passed the {max_bytes:,}-byte limit")
+
+
+def _get_json(url, headers, deadline_s=_REQUEST_DEADLINE_S, wait_s=_REQUEST_WAIT_S,
+              max_bytes=_MAX_RESPONSE_BYTES):
+    """GET `url` and parse its JSON, within a total deadline and a size cap.
+
+    The request runs on a worker thread, so the deadline holds in whichever
+    stage it stalls: connecting, the TLS handshake, the headers or the body. A
+    worker still waiting when the deadline passes is left to end by itself: its
+    next read returns within `wait_s`, and it reads nothing more once it sees
+    the time. Certificates are checked as `urlopen` always checks them.
+    """
+    import threading
+    import time
+    import urllib.request
+
+    deadline = time.monotonic() + deadline_s
+    outcome = {}
+
+    def work():
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=wait_s) as resp:
+                outcome["body"] = _read_capped(resp, deadline, max_bytes, time.monotonic)
+        except BaseException as e:  # noqa: BLE001 -- raised again below, in the caller
+            outcome["error"] = e
+
+    worker = threading.Thread(target=work, name="nvd-request", daemon=True)
+    worker.start()
+    worker.join(max(0.0, deadline - time.monotonic()))
+    if worker.is_alive():
+        raise TimeoutError(f"no complete answer within {deadline_s} seconds")
+    if "error" in outcome:
+        raise outcome["error"]
+    return json.loads(outcome["body"].decode("utf-8"))
 
 #: How the report and Settings name a product, where its key is not already the
 #: name people use. Anything absent is shown as its key.
@@ -774,9 +841,9 @@ def fetch_from_nvd(emit=None, api_key: str = None, products=None) -> dict:
 
     NVD rate-limits anonymous callers to roughly five requests per thirty
     seconds, so this is deliberately slow and sequential rather than parallel.
+    Each request is bounded in time and size (`_get_json`).
     """
     import time
-    import urllib.request
 
     products = products or tracked_products()
     headers = {"User-Agent": "LOCKON-EWAC/0.1"}
@@ -800,9 +867,7 @@ def fetch_from_nvd(emit=None, api_key: str = None, products=None) -> dict:
         requests_made += 1
 
     def _get(url):
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        return _get_json(url, headers)
 
     for idx, product in enumerate(products, 1):
         if emit:

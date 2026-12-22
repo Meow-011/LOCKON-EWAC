@@ -11,6 +11,7 @@ import { getDataFootprint, purgeCollectedData, type PurgeResult } from '../../li
 import { errText } from './format';
 import { workAtRisk } from '../../lib/workGuard';
 import { BACKUP_FILES } from '../../lib/databaseBackup';
+import { clearWebCache, WEB_CACHE_FOLDER } from '../../lib/webCache';
 
 /** Typed verbatim before collected data is deleted. */
 const PURGE_PHRASE = 'PURGE';
@@ -21,6 +22,8 @@ export function DangerZoneCard() {
   const [purgeConfirmText, setPurgeConfirmText] = useState('');
   const [purgeResult, setPurgeResult] = useState<PurgeResult[] | null>(null);
   const [purgeError, setPurgeError] = useState<string | null>(null);
+  /** The map tile cache: null untried, '' emptied, otherwise why it was not. */
+  const [cacheError, setCacheError] = useState<string | null>(null);
   /*
     Not while anything is collecting. A purge mid-survey deleted the mission
     the engine was still recording into: the store dropped it, every later
@@ -38,6 +41,7 @@ export function DangerZoneCard() {
   const openPurgeReview = async () => {
     setPurgeError(null);
     setPurgeResult(null);
+    setCacheError(null);
     setPurgeConfirmText('');
     setFootprint(null);
     setPurgeStage('REVIEW');
@@ -93,6 +97,18 @@ export function DangerZoneCard() {
       */
       useIntrusionStore.persist.clearStorage();
       useAuditResultsStore.persist.clearStorage();
+      /*
+        And the map tiles WebView2 cached, which show the streets around every
+        area viewed online: the survey sites, with the database gone. Only the
+        HTTP cache; the settings in local storage stay. A failure does not undo
+        the rest, and the result says where the cache is.
+      */
+      try {
+        await clearWebCache();
+        setCacheError('');
+      } catch (err) {
+        setCacheError(errText(err));
+      }
       setPurgeStage('DONE');
     } catch (err) {
       setPurgeError(`Purge failed: ${errText(err)}. Nothing is guaranteed to have been deleted — re-check the footprint.`);
@@ -132,7 +148,8 @@ export function DangerZoneCard() {
             <div>
               <div className="text-sm font-medium text-white">Purge Collected Data</div>
               <div className="text-[10px] text-gray-500 font-mono mt-0.5">
-                Deletes every row of collected intelligence from the local database and clears the engine's in-memory state.
+                Deletes every row of collected intelligence from the local database, clears the engine's in-memory state,
+                and empties the cache of map tiles fetched for the areas viewed.
               </div>
             </div>
 
@@ -271,6 +288,16 @@ export function DangerZoneCard() {
               ) : rewriteNotes.map(r => (
                 <div key={r.table} className="text-[10px] font-mono text-gray-500 mt-3">{r.table}</div>
               ))}
+              {cacheError === '' ? (
+                <div data-testid="purge-cache" className="text-[10px] font-mono text-gray-500 mt-3">
+                  The map tile cache was emptied: it held the streets of every area viewed online. Settings are kept.
+                </div>
+              ) : cacheError !== null && (
+                <div data-testid="purge-cache" className="mt-3 rounded border border-risk-high/50 bg-risk-high/10 p-3 text-[11px] font-mono text-risk-high">
+                  The map tile cache could not be emptied ({cacheError}). It holds the streets of every area viewed online, in{' '}
+                  <span className="break-all">{WEB_CACHE_FOLDER}</span>: close the app and delete that folder yourself.
+                </div>
+              )}
               <div className="text-[10px] font-mono text-gray-500 mt-3">
                 Counts are what the database reported deleting, not an assumption. The engine's in-memory state and the live mission
                 view were reset as well. Copies of the database in your Downloads folder ({BACKUP_FILES}) were not

@@ -122,6 +122,57 @@ describe('the CVE row', () => {
     expect(r.textContent).toMatch(/generated 29 Nov 2026/);
     expect(r.textContent).not.toMatch(/11\/29\/2026/);
   });
+
+  const DOWNLOADED = {
+    origin: 'snapshot+seed', source: 'NVD', generated_at: '2026-12-12T08:00:00+00:00',
+    age_days: 10, stale: false, entry_count: 34770, product_count: 21,
+    coverage_note: 'Limited to the 21 products this scanner fingerprints.',
+  };
+
+  /*
+    After an upgrade, data an earlier version downloaded matches each range only
+    in the version line it starts in. The row said so in grey, under a green
+    "10 DAYS OLD", so nothing on the screen looked wrong while findings were missing.
+  */
+  test('data that does not compare ranges is UPDATE NEEDED, amber, and says what it misses', async () => {
+    script([]);
+    useEngineStore.setState({ cveInfo: { ...DOWNLOADED, compares_ranges: false } } as any);
+    render(<SettingsPage />);
+    const r = await row(/^CVE intelligence$/i);
+    const badge = within(r).getByTestId('data-row-badge');
+    expect(badge.textContent).toBe('UPDATE NEEDED');
+    expect(badge.className).toMatch(/risk-high/);
+    const callout = within(r).getByText(/downloaded by an earlier version/);
+    expect(callout.className).toMatch(/risk-high/);
+    expect(callout.textContent).toMatch(/matches each CVE range only in the version line the range starts in/);
+    expect(callout.textContent).toMatch(/regreSSHion \(CVE-2024-6387\) is not raised for OpenSSH 8\.7 to 9\.7p1/);
+    expect(callout.textContent).toMatch(/Press Update now once, with a connection/);
+    // The age is still on the row, as a fact.
+    expect(r.textContent).toMatch(/generated 12 Dec 2026/);
+  });
+
+  test('data that compares ranges, and the seed, keep the badge and tone they had', async () => {
+    script([]);
+    useEngineStore.setState({ cveInfo: { ...DOWNLOADED, compares_ranges: true } } as any);
+    const { unmount } = render(<SettingsPage />);
+    let r = await row(/^CVE intelligence$/i);
+    expect(within(r).getByTestId('data-row-badge').textContent).toBe('10 DAYS OLD');
+    expect(within(r).getByTestId('data-row-badge').className).toMatch(/signal-strong/);
+    expect(within(r).queryByText(/downloaded by an earlier version/)).toBeNull();
+    unmount();
+
+    // The seed has no downloaded ranges: its age is the warning, as before.
+    useEngineStore.setState({ cveInfo: {
+      ...DOWNLOADED, origin: 'builtin', generated_at: '2023-12-31T00:00:00+00:00', age_days: 1087,
+      stale: true, compares_ranges: null,
+    } } as any);
+    render(<SettingsPage />);
+    r = await row(/^CVE intelligence$/i);
+    expect(within(r).getByTestId('data-row-badge').textContent).toBe('1087 DAYS OLD');
+    expect(within(r).getByTestId('data-row-badge').className).toMatch(/risk-high/);
+    expect(within(r).getByText(/This data is older than 30 days/)).toBeTruthy();
+    expect(within(r).queryByText(/downloaded by an earlier version/)).toBeNull();
+  });
 });
 
 describe('the database backup row', () => {

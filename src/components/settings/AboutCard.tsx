@@ -78,7 +78,7 @@ export function AboutCard() {
             It surveys, inspects and reports. It does not attack: no deauthentication, no traffic interception, no brute force, no handshake capture or cracking. Every estimated position carries its error radius, and every coverage figure says what it did not reach.
           </p>
           <p>
-            Everything it records stays on this machine. It reaches the internet only for online map tiles (an installed offline map stands in when there is no network) and for a CVE update, when you ask for one.
+            Everything it records stays on this machine. It reaches the internet for the online map, whose providers see the area you view (with no connection an installed offline map stands in, and the online map comes back by itself), and for a CVE update, when you ask for one. SECURITY.md lists everything that leaves the machine.
           </p>
           <p className="text-risk-high text-[10px] mt-2 border-l-2 border-risk-high pl-2">
             Audit only networks you are authorised to assess.

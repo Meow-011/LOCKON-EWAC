@@ -13,10 +13,11 @@ deliberately narrow about it:
     that prefix.
   * **The passphrase is handled once.** `netsh wlan add profile` only reads a
     file, so the profile XML is written to a private temporary directory, handed
-    to netsh, and deleted in a `finally`. Windows then holds the key itself
-    (DPAPI-protected). It never appears in an event, a log line or an exception
-    message -- the handler echoes exceptions to the UI, so this module never
-    builds one from its input.
+    to netsh, and deleted in a `finally`; one a killed engine left behind is
+    deleted when the engine next starts (`remove_leftover_workdirs`). Windows
+    then holds the key itself (DPAPI-protected). It never appears in an event,
+    a log line or an exception message -- the handler echoes exceptions to the
+    UI, so this module never builds one from its input.
   * **Joined by SSID, verified by BSSID.** Windows connects to a network, not to
     a radio: with several access points sharing an SSID it picks one. The result
     states which BSSID was actually joined and whether it is the one asked for,
@@ -29,6 +30,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -264,10 +266,19 @@ def has_saved_profile(ssid: str, interface=None, run=_run) -> bool:
     return code == 0
 
 
+_WORKDIR_PREFIX = "lockon-join-"
+_PROFILE_FILE = "profile.xml"
+# What `tempfile.mkdtemp(prefix=_WORKDIR_PREFIX)` names a folder: the prefix and
+# eight characters of tempfile's own alphabet. `remove_leftover_workdirs` touches
+# nothing else.
+_WORKDIR_NAME = re.compile(re.escape(_WORKDIR_PREFIX) + r"[a-z0-9_]{8}")
+_REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT: a junction or a link
+
+
 def _add_profile(xml: str, interface, run):
     """Hand the profile to netsh through a file that is deleted immediately."""
-    workdir = tempfile.mkdtemp(prefix="lockon-join-")
-    path = os.path.join(workdir, "profile.xml")
+    workdir = tempfile.mkdtemp(prefix=_WORKDIR_PREFIX)
+    path = os.path.join(workdir, _PROFILE_FILE)
     try:
         # Owner-only where the platform honours it; the directory is private
         # to this user under %TEMP% either way.
@@ -279,6 +290,53 @@ def _add_profile(xml: str, interface, run):
         return code == 0
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _plain(path, is_kind):
+    """Whether `path` is itself of that kind: not a link, a junction or another reparse point."""
+    st = os.lstat(path)
+    return is_kind(st.st_mode) and not getattr(st, "st_file_attributes", 0) & _REPARSE_POINT
+
+
+def remove_leftover_workdirs(tmpdir=None) -> int:
+    """Delete the profile folders an interrupted join left behind; return how many.
+
+    `_add_profile` deletes its folder in a `finally`, and a `finally` does not
+    run when the process is killed: the app closed, the engine restarted, or the
+    power failed while netsh had the file. The profile in it holds the
+    passphrase in plain text, so the engine clears these when it starts.
+
+    Only a folder this module could have made is removed: a real directory
+    (not a link or a junction) named exactly as `mkdtemp` names one here,
+    holding nothing but `profile.xml` or nothing at all. Anything else is left
+    as it is. The host stops the old engine before it starts a new one, so no
+    join is in progress when this runs.
+    """
+    base = tmpdir if tmpdir is not None else tempfile.gettempdir()
+    try:
+        entries = list(os.scandir(base))
+    except OSError:
+        return 0
+    removed = 0
+    for entry in entries:
+        if not _WORKDIR_NAME.fullmatch(entry.name):
+            continue
+        try:
+            if not _plain(entry.path, stat.S_ISDIR):
+                continue
+            names = os.listdir(entry.path)
+            if any(name != _PROFILE_FILE for name in names):
+                continue
+            if names:
+                profile = os.path.join(entry.path, _PROFILE_FILE)
+                if not _plain(profile, stat.S_ISREG):
+                    continue
+                os.remove(profile)
+            os.rmdir(entry.path)
+            removed += 1
+        except OSError:
+            continue
+    return removed
 
 
 def delete_profile(name: str, interface=None, run=_run) -> bool:

@@ -605,8 +605,8 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
 
     const fallback: BasemapFallback = attachBasemapFallback(map, {
       styleName: mapStyle,
+      remoteStyle: isRemoteMapStyle(mapStyle) ? MAP_STYLES[mapStyle] : null,
       startOffline,
-      online,
       sentinelSource: 'aps-data',
       onFault: message => {
         // A patchy basemap under intact layers is reported in the console, not
@@ -1163,7 +1163,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
           <div className="bg-amber-400/15 border border-amber-400/50 rounded px-3 py-2 backdrop-blur-sm">
             <div className="text-[10px] font-tactical tracking-widest text-amber-300 mb-0.5">BASEMAP OFFLINE</div>
             <div className="text-[10px] font-mono text-amber-200/90 leading-snug">
-              {basemapFault} The online map tiles could not be fetched. The access point markers and the GPS track below are complete and unaffected. Do not read missing streets as missing coverage, and do not use this view as a coverage screenshot.
+              {basemapFault} The online map comes back by itself once the connection answers. The access point markers and the GPS track below are complete and unaffected. Do not read missing streets as missing coverage, and do not use this view as a coverage screenshot.
             </div>
           </div>
         )}

@@ -110,6 +110,13 @@ export interface SurveyMapResult {
    */
   basemap: SurveyBasemap;
   /**
+   * There was no network connection when the figure was made: Windows reported
+   * none at the start, so the online basemap was not asked for, or the
+   * connection went while it loaded. The note under the figure says so, rather
+   * than that the online map failed.
+   */
+  basemapNoNetwork?: boolean;
+  /**
    * With `offline-archive`: how many plotted marks and route fixes fall inside
    * the archive's bounds. An archive of one city is blank everywhere else, and
    * the caption has to say so rather than let a blank read as empty ground.
@@ -168,13 +175,19 @@ export type SurveyBasemap = 'cartography' | 'offline-archive' | 'offline-grid';
 export function basemapNote(
   basemap: SurveyBasemap,
   cover?: { covered: number; total: number },
+  noNetwork = false,
 ): { title: string; body: string; warn: boolean } | null {
   const unaffected = 'The route and the access point positions are unaffected: they come from the survey, not from the basemap.';
+  // Why the online map is not the backdrop. With no connection it was not
+  // asked for, which is not the same as having failed.
+  const why = noNetwork
+    ? 'There was no network connection when this document was generated'
+    : 'The online basemap could not be fetched when this document was generated';
   if (basemap === 'cartography') return null;
   if (basemap === 'offline-grid') {
     return {
       title: 'BASEMAP UNAVAILABLE - THIS IS A GRID, NOT CARTOGRAPHY',
-      body: 'The online basemap could not be fetched when this document was generated and no '
+      body: `${why} and no `
         + 'offline basemap archive could be read on this machine, so the backdrop is the offline '
         + 'grid. Street layout, buildings and landmarks are absent for that reason and not '
         + `because the area has none. ${unaffected}`,
@@ -186,7 +199,7 @@ export function basemapNote(
     title: outside > 0
       ? 'OFFLINE BASEMAP - PART OF THE SURVEY IS OUTSIDE IT'
       : 'BASEMAP FROM THE OFFLINE ARCHIVE ON THIS MACHINE',
-    body: 'The online basemap could not be fetched when this document was generated, so the '
+    body: `${why}, so the `
       + 'backdrop is drawn from the offline basemap archive installed on this machine. It may '
       + 'be older or less detailed than the online map. '
       + (outside > 0
@@ -541,7 +554,9 @@ function bySeverity(fallback: string): any {
  * not apply — see the note on that constant for why a report figure is light
  * when the application is dark. If it does not load, the installed offline
  * archive is used under a light theme, and the grid only when there is none;
- * the result says which one the reader got.
+ * the result says which one the reader got. With no connection the online
+ * basemap is not asked for at all: the figure starts on the archive, as both
+ * maps do, and a connection lost while it loads ends the wait for it.
  *
  * `severityFor` resolves a radio to the verdict already printed for it, and
  * `shapeFor` to the kind of its worst finding; pass the report's own resolvers
@@ -582,10 +597,27 @@ export async function captureSurveyMap(
     try { host.remove(); } catch { /* already gone */ }
   };
 
+  const readArchive = () => offlineArchiveForReport(
+    (name, handler) => maplibregl.addProtocol(name, handler as any),
+  ).catch(() => null);
+  const coverOf = (bounds: [number, number, number, number]) => surveysCovered(bounds, [
+    ...points.map(f => f.geometry.coordinates as [number, number]),
+    ...routeFixes,
+  ].map(([lon, lat]) => ({ lat, lon })));
+  /*
+    With no connection, the online basemap is not asked for: a request that
+    cannot be answered only delays the figure, and the maps on screen start
+    on the installed archive the same way. Online, `noNetwork` turns true if
+    the connection goes while the online style loads.
+  */
+  const startedOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  let noNetwork = startedOffline;
+  const early = startedOffline ? await readArchive() : null;
+
   try {
     map = new maplibregl.Map({
       container: host,
-      style: REPORT_MAP_STYLE as any,
+      style: (startedOffline ? (early?.style ?? REPORT_MAP_OFFLINE_STYLE) : REPORT_MAP_STYLE) as any,
       center: [0, 0],
       zoom: 2,
       attributionControl: false,
@@ -605,10 +637,17 @@ export async function captureSurveyMap(
     // A style that will not load is a fallback, not a failure — but the caller
     // has to be told which one the reader is looking at.
     const styleReady = await new Promise<boolean>((resolve) => {
-      const done = (ok: boolean) => { clearTimeout(timer); resolve(ok); };
+      const follow = !startedOffline && typeof window !== 'undefined';
+      const done = (ok: boolean) => {
+        clearTimeout(timer);
+        if (follow) window.removeEventListener('offline', lost);
+        resolve(ok);
+      };
+      const lost = () => { noNetwork = true; done(false); };
       const timer = setTimeout(() => done(false), Math.min(TIMEOUT, 12000));
       map!.once('load', () => done(true));
       map!.once('error', () => done(false));
+      if (follow) window.addEventListener('offline', lost);
     });
 
     /** Swap the style and wait for it: true on `load`, false on error or timeout. */
@@ -620,7 +659,16 @@ export async function captureSurveyMap(
       map!.setStyle(style as any);
     });
 
-    if (!styleReady) {
+    if (startedOffline) {
+      // Built on the archive, or on the grid when none could be read.
+      if (early && styleReady) {
+        basemap = 'offline-archive';
+        basemapCover = coverOf(early.bounds);
+      } else {
+        basemap = 'offline-grid';
+        if (early) await swapTo(REPORT_MAP_OFFLINE_STYLE, 4000);
+      }
+    } else if (!styleReady) {
       /*
         The installed archive before the grid.
 
@@ -629,16 +677,10 @@ export async function captureSurveyMap(
         installed -- the case the archive exists for. It is tried first, under
         a light theme, and the grid only if it cannot be read or will not load.
       */
-      const archive = await offlineArchiveForReport(
-        (name, handler) => maplibregl.addProtocol(name, handler as any),
-      ).catch(() => null);
+      const archive = await readArchive();
       if (archive && await swapTo(archive.style, 8000)) {
         basemap = 'offline-archive';
-        const marks = [
-          ...points.map(f => f.geometry.coordinates as [number, number]),
-          ...routeFixes,
-        ].map(([lon, lat]) => ({ lat, lon }));
-        basemapCover = surveysCovered(archive.bounds, marks);
+        basemapCover = coverOf(archive.bounds);
       } else {
         basemap = 'offline-grid';
         await swapTo(REPORT_MAP_OFFLINE_STYLE, 4000);
@@ -760,6 +802,7 @@ export async function captureSurveyMap(
       route,
       basemap,
       basemapCover,
+      ...(noNetwork && basemap !== 'cartography' ? { basemapNoNetwork: true } : {}),
       counts,
       shapes,
     };

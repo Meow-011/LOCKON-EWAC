@@ -18,7 +18,8 @@
         "minWidth": 1100,
         "minHeight": 600,
         "decorations": true,
-        "resizable": true
+        "resizable": true,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-networking --disable-component-update"
       }
     ],
     "security": {

@@ -1370,6 +1370,39 @@ test('a saved-profile answer is kept per SSID, and an unclear one stays unknown'
 
 // ── Failures the operator has to be told about ──────────────────────────────
 
+/*
+  CVE data downloaded before v2.1.0 matches each range only in the version line
+  it starts in. After an upgrade the only sign was a grey sentence in Settings,
+  under a green badge, and the start toast fired only once the data was 30 days
+  old. Now it fires at start, in place of the age toast, since UPDATE NOW fixes both.
+*/
+test('CVE data that does not compare ranges asks for UPDATE NOW at start, in one toast', () => {
+  const base = { origin: 'snapshot+seed', source: 'NVD', generated_at: '2026-12-12T00:00:00Z',
+    entry_count: 100, coverage_note: 'x' };
+  emit('cve_info', { ...base, age_days: 10, stale: false, compares_ranges: false });
+  assert.equal(useEngineStore.getState().cveInfo.compares_ranges, false);
+  assert.equal(toasts.length, 1);
+  assert.equal(toasts[0].type, 'warning');
+  assert.match(toasts[0].message, /downloaded by an earlier version/);
+  assert.match(toasts[0].message, /Press UPDATE NOW once \(Settings, Local Data, CVE intelligence\)/);
+
+  toasts = [];
+  emit('cve_info', { ...base, age_days: 40, stale: true, compares_ranges: false });
+  assert.equal(toasts.length, 1, 'stale and not comparing is one toast, not two');
+  assert.match(toasts[0].message, /UPDATE NOW/);
+
+  toasts = [];
+  emit('cve_info', { ...base, age_days: 2, stale: false, compares_ranges: true });
+  assert.equal(toasts.length, 0, 'current data that compares ranges is nothing to say');
+
+  // The seed, and an engine from before the field: the age toast as before.
+  emit('cve_info', { ...base, origin: 'builtin', age_days: 1087, stale: true, compares_ranges: null });
+  emit('cve_info', { ...base, age_days: 45, stale: true });
+  assert.equal(toasts.length, 2);
+  assert.match(toasts[0].message, /^CVE data is 1087 days old\./);
+  assert.match(toasts[1].message, /^CVE data is 45 days old\./);
+});
+
 test('an engine error is surfaced rather than swallowed', () => {
   // A capture that cannot run and a target that is secure produce the same
   // silence. Every failure path here has to reach the operator.
