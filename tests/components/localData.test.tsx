@@ -228,22 +228,33 @@ describe('the database backup row', () => {
   /*
     A start after a migration failed copies a database the update may already
     have partly changed. The row called that copy the one from before the
-    update; the first copy is.
+    update; an earlier one is. It said this version had saved that one, and
+    after a version that fixes a failed update, the version before it had.
   */
   const FIRST = 'C:\\Users\\x\\Downloads\\LOCKON-EWAC-backup-2026-12-18-143005-before-v2.0.18.db';
   const LATER = 'C:\\Users\\x\\Downloads\\LOCKON-EWAC-backup-2026-12-18-143105-before-v2.0.18.db';
+  const FIXED = 'C:\\Users\\x\\Downloads\\LOCKON-EWAC-backup-2026-12-19-090005-before-v2.0.19.db';
 
-  test('at a later start, the first copy is the one from before the update, and this start\'s is said to be newer', async () => {
+  const namesTheCopyFromBefore = async (path: string) => {
     script([]);
     whenInvoke('automatic_backup', () => ({
-      status: 'saved', path: LATER, size_bytes: 13_107_200, first: FIRST, note: null,
+      status: 'saved', path, size_bytes: 13_107_200, first: FIRST, note: null,
     }));
     render(<SettingsPage />);
     const r = await row(/^Database backup$/i);
-    const note = await within(r).findByTitle(LATER);
+    const note = await within(r).findByTitle(path);
     expect(note.textContent).toBe(
-      `Before this version updated the database, it saved a copy as ${FIRST}. At this start it saved another, `
-      + `which may already hold some of this update's changes, as ${LATER}`);
+      `Before this update changed the database, a copy was saved as ${FIRST}. Another was saved at this start, `
+      + `which may already hold some of this update's changes, as ${path}`);
+    expect(note.textContent).not.toMatch(/this version/);
+  };
+
+  test('at a later start, the copy from before the update is named, and this start\'s is said to be newer', async () => {
+    await namesTheCopyFromBefore(LATER);
+  });
+
+  test('at the start of a version that fixes a failed update, the copy an earlier version made is named', async () => {
+    await namesTheCopyFromBefore(FIXED);
   });
 
   test('at a later start a copy that could not be made still names the one from before the update', async () => {
@@ -314,7 +325,8 @@ describe('the database backup row', () => {
     render(<SettingsPage />);
     const r = await row(/^Database backup$/i);
     const text = r.textContent ?? '';
-    expect(text).toMatch(/the newest three of those are kept, and so is the first one made for this version\./);
+    expect(text).toMatch(
+      /the first one made by each of the last three versions is kept, and the newest; after an update fails, so is the copy from before it, with a few made since\./);
     // And what a copy cut short leaves, up to the database's size, which was named nowhere.
     expect(text).toMatch(
       /Neither PURGE nor the uninstaller deletes these copies \(LOCKON-EWAC-backup-\*\.db in Downloads\), or what a copy cut short leaves there \(LOCKON-EWAC-backup-\*\.db\.partial and \.partial-journal\): delete them yourself/);
