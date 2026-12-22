@@ -151,12 +151,18 @@ export function limitLines(data: ReportData): string[] {
       lines.push(`WPS was read from the beacons of ${measured} of ${aps.length} networks; the other ${aps.length - measured} were not measured, which is not the same as WPS being off.`);
     }
 
-    const counts = { U: 0, R: 0, M: 0, S: 0 };
+    // A network with any code that means no position: no fix (U), moves with
+    // the rig (R), heard too far apart (F). F was left out, so those networks
+    // were counted nowhere here. Counted once each, whatever codes it has.
+    const counts = { M: 0, S: 0 };
+    let none = 0;
     for (const { ap } of surveyedAps(reportsArray)) {
-      for (const c of positionCodes(ap)) if (c in counts) counts[c as keyof typeof counts]++;
+      const codes = positionCodes(ap);
+      if (codes.some(c => c === 'U' || c === 'R' || c === 'F')) none++;
+      for (const c of codes) if (c in counts) counts[c as keyof typeof counts]++;
     }
     const parts = [
-      counts.U + counts.R > 0 ? `${counts.U + counts.R} have no position` : '',
+      none > 0 ? `${none} have no position` : '',
       counts.M > 0 ? `${counts.M} have two equally likely positions (M)` : '',
       counts.S > 0 ? `${counts.S} were not passed closely enough to place (S)` : '',
     ].filter(Boolean);

@@ -5133,6 +5133,80 @@ PURGE emptying the real cache, and what WebView2 sends with the new arguments.
 MapLibre's events are faked in the component tests; the Rust tests hold what
 the host asks WebView2 for, not that WebView2 does it.
 
+### v2.1.1: Heard too far apart, decided by physics, and the middle of two places
+
+Items 6, 8 and 11 of the v2.1.0 review. Each change has a test that fails
+without it.
+
+- **A loud fixed access point was called a carried radio.** `detectHeardApart`
+  decided "too far apart" with the position model's own range (-40 dBm at 1 m,
+  exponent 2.5, 6 dB to spare), which is an ordinary access point's among
+  walls. A fixed one heard across open ground with a clear line of sight, as
+  on an airfield, is heard much farther, so the places either side of it fell
+  into two groups, and it was called "a radio carried from one to another, or
+  more than one radio with this address" and given no position. Simulated, a
+  fixed 5 GHz access point heard in free space from roads 100 m and 480 m
+  either side of it was flagged in 199 to 200 runs of 200 at 14 to 30 dBm
+  EIRP, a 20 dBm router beside a road in 2,718 of 5,626 runs over 32
+  settings, and one 10 m up over open ground (two-ray) in 169 of 192 runs at
+  2.4 GHz and 147 of 200 at 5 GHz. The model still forms the groups, chain and
+  all, but two groups now count only when two places of each are out of reach
+  of both places of the other. A reading's reach (`maximumReachM`) is free
+  space from 30 dBm (1 W) with 6 dB to spare for the receiving antenna and a
+  ground reflection, from the reading less `repeatBiasDb(k)`, plus the
+  receiver's 95% error in full: at 2.4 GHz and HDOP 1, 74 m for -40 dBm,
+  630 m for -60 dBm and 2.0 km for -70 dBm, against 13, 35 and 84 m by the
+  model. The same runs are now flagged in none at 14 to 26 dBm and 2 of 200
+  at 30 dBm, and none of the routers or of the one 10 m up. Position method
+  version 4 (`LOCALIZATION_VERSION`).
+- **One heard too far apart still gets no position, from evidence.** #119
+  gave it none because the estimators put a carried radio on ground where it
+  was never heard. On #119's own case, one address on two drive-bys 2 km
+  apart, the new rule fires in 46 of the 90 runs whose strongest reading is
+  about -56, -53 or -50 dBm (moving with the rig takes 32 more), and the grid
+  would have put it a median 570 to 900 m from the nearer place in every one,
+  with a radius that covered neither. On the development database (15
+  missions, 8,805 network histories) v2.1.0 flagged 7 networks; the new rule
+  keeps 4 and adds none. All 4 have randomised (locally administered)
+  addresses read at -23 to -44 dBm at places 94 to 214 m apart, where a 1 W
+  access point could have been no more than 27 to 52 m from each, and the
+  grid's 16 to 29 m radius covered at most one of the two places that decided
+  each. Of the 3 dropped, one is the 5 GHz network with a vendor address that
+  the review took for a fixed long-range access point; the other two have
+  randomised addresses and were heard more weakly. The rule took about 20 ms
+  over all 8,805 histories and under 2 ms for any one. The note now gives the
+  two readings that decided it, how far apart they were and how far each
+  could reach, and says the readings do not fit one fixed transmitter: a
+  radio carried between the places, two radios with this address, or a
+  long-range or elevated access point radiating more than that would explain
+  them. Code F, the caveat, the popup, the archive table, END MISSION, the
+  maps' counts and the method appendix say the same.
+- **The PDF left F out of the networks with no position.** WHAT THIS REPORT
+  CANNOT TELL YOU added U and R, so a network heard too far apart was counted
+  nowhere in that line. It now counts every network with any of the three,
+  once, so a record carrying both R and F is not counted twice.
+- **The caveat on a position from two places contradicted its note.** Every
+  unresolved position carried the caveat that the receiver did not move far
+  enough and the coordinate is where the sightings were taken, above a note
+  saying the network was heard from two places so many metres apart and is
+  marked at the middle of them. On the development database 972 of 5,950
+  unresolved networks are such pairs, a median 45 m apart and up to 1.2 km.
+  `positionCaveats` now picks the caveat by the note (`isHeardFromTwoPlaces`,
+  `TWO_PLACES_CAVEAT`), and so do the GeoJSON's `position_caveat` and the
+  popup. The texts that speak of all the unresolved at once (the KML cards and
+  folder, the map's group title and legend, the Reports map, END MISSION, the
+  survey coverage section and code S) name both reasons.
+
+Left out: what the bound costs. A fixed access point radiating about 30 dBm or
+more towards the receiver can still be flagged: at 5 GHz in 2 and 17 runs of
+200 at 30 dBm on two layouts of road, and in 132 and 14 at 33 dBm, where the
+grid would have covered it in all but 6. An address carried between two
+places but heard only weakly there is placed between them again, as v2.0
+placed it, because one 1 W access point could reach both: at 2.4 GHz two
+places 2 km apart rule that out only at about -64 dBm or stronger at both. The
+rule that marks a network as moving with the rig rests on the same model and
+was not changed (see Known gaps).
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
@@ -5168,6 +5242,15 @@ the host asks WebView2 for, not that WebView2 does it.
   model is the estimator's own inverse. A field check now exists
   (`scripts/field-accuracy.mjs`), but no field figures have been recorded with
   it yet.
+- **A loud fixed access point in the open can read as moving with the rig.**
+  `detectMovingWithRig` takes -60 dBm or stronger at places 300 m apart as
+  proof of travel, which holds for a transmitter about 6 dB above the model's
+  reference power, not for one radiating 26 dBm or more with a clear line of
+  sight. Simulated in free space from roads 100 m and 480 m either side of it,
+  a 2.4 GHz access point read as moving in 22 and 174 runs of 200 at 26 dBm
+  (roads 300 to 500 m long and 1.8 km long) and 181 and 200 at 30 dBm, and was
+  given no position. v2.1.1 moved "heard too far apart" to a physical bound
+  and left this rule as it was.
 - **The LAN sweep probes what answers ARP**, capped at 1,024 addresses per
   subnet. When the ARP table cannot be read, DEEP probes the whole range and
   QUICK a fallback sample. A typed range off this machine's segment is probed

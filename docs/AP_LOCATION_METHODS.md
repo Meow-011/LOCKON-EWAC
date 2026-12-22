@@ -97,8 +97,9 @@ points, the position consistent with all of them is the answer.
    scaling it by `RADIUS_95_SIGMA`.
 
 > **This section previously described two things the code does not do:** an FSPL
-> formula (`10^((27.55 − 20·log10(f) + |RSSI|)/20)`), which appears nowhere in
-> the codebase, and taking "the 3 strongest observations" and intersecting
+> formula (`10^((27.55 − 20·log10(f) + |RSSI|)/20)`), which no estimator uses
+> (since v2.1.1 free space appears only as a bound: the farthest a 1 W access
+> point could be heard from, in §4e), and taking "the 3 strongest observations" and intersecting
 > circles. Using only the strongest readings is specifically the mistake §2
 > documents — the distant weak readings are what tell the model how far away the
 > transmitter is. The §4 description and `README.md` have always described the
@@ -508,6 +509,12 @@ travel. Two sightings 30 m apart were averaged to the midpoint with a 1.6 to
 too few ("Heard from only two places, 30.0 m apart: too few to locate this
 transmitter"), coded S like too little travel. Two places closer than that,
 and one place, are too little travel, and the travel stated is the real one.
+Until v2.1.1 the caveat put in front of such a position still said the
+receiver had not moved far enough and the coordinate was where the sightings
+were taken; it now says it was heard from only two places and the coordinate
+is the middle of them (`TWO_PLACES_CAVEAT`), in the CSV, the GeoJSON and the
+popup. On the development database 972 of 5,950 unresolved networks were such
+pairs, a median 45 m apart and up to 1.2 km.
 
 ### What this looks like on the map
 
@@ -555,7 +562,7 @@ heard strongly across 1.4 to 3.5 km. Lowering the threshold to -65 dBm adds
 three more and -70 dBm four, with 13 to 49 readings at medians of -60 to
 -73 dBm. Those are ambiguous, so the threshold was not lowered.
 
-### Heard at places too far apart (v2.1.0)
+### Heard at places too far apart (v2.1.0, a physical bound since v2.1.1)
 
 The rule above takes only readings of -60 dBm or stronger. An address heard at
 ordinary strength on two drive-bys 2 km apart (a travel router, a phone
@@ -564,23 +571,89 @@ estimator about 1 km from both places, as resolved, with a 300 to 620 m radius
 that covered neither: 12 simulated runs in 12 in the v2.0.18 review.
 
 `detectHeardApart` runs after `detectMovingWithRig` and before the baseline
-gate. Each sighting gets a plausible range: the distance its reading implies at
-95% (`SINGLE_READING_DISTANCE_FACTOR_95`) for a transmitter
-`TX_POWER_SPREAD_DB` (6 dB) above the reference power, less `repeatBiasDb(k)`
-for a cell read k times, with the receiver's own 95% error in quadrature. Two
-sightings are compatible when they are no farther apart than their two ranges
-together, and sightings joined by compatible pairs are one group, so an access
-point heard all along a road is one group however long the road. It takes two
-groups of at least two places and three readings each (`APART_MIN_READINGS`),
-so a GPS jump that puts a reading or two far off is not a second group.
+gate, in two steps.
+
+**Groups, by the model.** Each sighting gets a plausible range
+(`plausibleRangeM`): the distance its reading implies at 95%
+(`SINGLE_READING_DISTANCE_FACTOR_95`) for a transmitter `TX_POWER_SPREAD_DB`
+(6 dB) above the reference power, less `repeatBiasDb(k)` for a cell read k
+times, with the receiver's own 95% error in quadrature. Two sightings are
+compatible when they are no farther apart than their two ranges together, and
+sightings joined by compatible pairs are one group, so an access point heard
+all along a road is one group however long the road. A group needs at least
+two places and three readings (`APART_MIN_READINGS`), so a GPS jump that puts
+a reading or two far off is not a second group.
+
+**Out of reach, by physics.** v2.1.0 stopped at the groups. The model's range
+is an ordinary access point's among walls (-40 dBm at 1 m, exponent 2.5), not
+the most a fixed one can do, so a loud access point heard across open ground
+with a clear line of sight left two groups and was called a carried radio. The
+v2.1.0 review simulated a fixed 5 GHz access point heard in free space from
+roads 100 m north and 480 m south of it: flagged in 199 to 200 runs of 200 at
+14 to 30 dBm EIRP, where v2.0.18 had placed it with a radius that covered it.
+A 20 dBm router beside a road was flagged in 2,718 of 5,626 runs over 32
+settings of setback, scan spacing, passes and HDOP.
+
+Since v2.1.1 (position method version 4) two groups count only when two places
+of each are out of reach of both places of the other. A sighting's reach
+(`maximumReachM`) is the farthest any fixed access point could be and still be
+heard that strongly: free space, the least loss any path has
+(`20·log10(d) + 20·log10(f_MHz) - 27.55` dB), from a transmitter radiating
+`APART_EIRP_CEILING_DBM` (30 dBm, 1 W) with `APART_ALLOWANCE_DB` (6 dB) to
+spare for the receiving antenna and a ground reflection adding in phase, from
+the reading less `repeatBiasDb(k)`, with the receiver's own 95% error added
+in full. At 2.4 GHz and HDOP 1 a -40 dBm reading reaches 74 m, -60 dBm 630 m
+and -70 dBm 2.0 km, against 13, 35 and 84 m by the model; 5 GHz reaches about
+half as far. Two places are out of reach of each other when they are farther
+apart than their two reaches together.
+
+| Simulated case | v2.1.0 | v2.1.1 |
+|---|---|---|
+| Fixed 5 GHz access point, roads 100 m and 480 m from it, 14 / 20 / 26 / 30 dBm | 199 / 200 / 200 / 200 of 200 | 0 / 0 / 0 / 2 of 200 |
+| Fixed 20 dBm router beside a road, 32 settings | 2,718 of 5,626 | 0 of 5,626 |
+| Fixed access point 10 m up over open ground, two-ray, 20 dBm, 2.4 / 5 GHz | 169 of 192 / 147 of 200 | 0 / 0 |
+| One address on two drive-bys 2 km apart, strongest reading about -74 / -66 dBm | 30 / 30 of 30 | 0 / 0 |
+| The same, about -56 / -53 / -50 dBm | 29 / 20 / 9 of 30 | 18 / 19 / 9 of 30 |
+
+In the last two rows the rest are moves with the rig (the readings were -60 dBm
+or stronger at both places) or placed. An address heard only weakly at two
+places 2 km apart now fits one access point between them and is placed, as
+v2.0 placed it: at 2.4 GHz places 2 km apart are out of each other's reach
+only at about -64 dBm or stronger. On the 15 missions in the development
+database (8,805 network histories) v2.1.0 flagged 7 networks. v2.1.1 keeps 4
+and adds none. All 4 have locally administered (randomised) addresses and were
+read at -23 to -44 dBm at places 94 to 214 m apart, where a 1 W access point
+could have been no more than 27 to 52 m from each. One of the 3 it drops is
+the 5 GHz network with a vendor address that the review took for a fixed
+long-range access point; the other two have randomised addresses and were
+heard more weakly.
 
 Such an access point gets `moving: true` and `apart: true`, `resolved: false`,
 no radius and no confidence, and its mark is where it was heard strongest. It
 is kept out of every position figure and export the way a hotspot in the car
 is, but named differently: **heard too far apart** in the popup, the archive
 table, END MISSION, the maps' counts and the report, where its code is F. Its
-note gives the gap between the nearest two places of the two groups and the
-farthest any reading there could come from. Its security findings are kept.
+note gives the two readings that decided it, how far apart their places were
+and how far each could reach, and says the readings do not fit one fixed
+transmitter: a radio carried between the places, two radios with this
+address, or a long-range or elevated access point radiating more than 1 W
+would explain them. Its security findings are kept.
+
+It gets no position because the position the estimators would give it is
+wrong in the cases the rule now fires on. One address on two drive-bys 2 km
+apart: in all 46 runs flagged above, the grid would have put it a median 570
+to 900 m from the nearer place, with a radius that covered neither. The 4 real
+networks: the grid's radius, 16 to 29 m, covered at most one of the two places
+that decided it. The price is paid by a fixed access point radiating about
+30 dBm (1 W) or more towards the receiver, such as a sector antenna on a mast.
+Through the whole estimate at 5 GHz, on the roads of the table's first row and
+on two roads 1.8 km long at the same distances, the rule fired in 2 and 17
+runs of 200 at 30 dBm and in 132 and 14 at 33 dBm, where the grid's radius
+would have covered it in all but 6 of those 165. No ordinary access point
+radiates that much. Louder still, most runs read as moving with the rig
+instead, and at 2.4 GHz they start sooner (22 and 174 runs of 200 at 26 dBm,
+181 and 200 at 30 dBm): that rule rests on the same model and is unchanged
+(see ENGINEERING_LOG, Known gaps).
 
 ## 4f. Networks and the devices that broadcast them
 
@@ -595,7 +668,8 @@ and 73 of those groups spanned both bands.
 `resolveDevices` in `src/lib/devices.ts` groups them and places each device
 once. Position method version 2 (`LOCALIZATION_VERSION`). Version 3 (v2.1.0)
 adds the receiver's own error to the parked and single-reading radii (§4d) and
-the heard-too-far-apart rule (§4e).
+the heard-too-far-apart rule (§4e). Version 4 (v2.1.1) decides that rule by a
+physical bound instead of the model's range (§4e).
 
 **Structure.** Networks whose addresses share the first five octets
 (`DEVICE_PREFIX_OCTETS`) are candidates. A locally administered address (bit

@@ -165,6 +165,9 @@ export {
   isUnresolved,
   isMovingWithRig,
   isHeardApart,
+  isHeardFromTwoPlaces,
+  UNRESOLVED_CAVEAT,
+  TWO_PLACES_CAVEAT,
   MOVING_LABEL,
   MOVING_CAVEAT,
   APART_LABEL,
@@ -207,7 +210,7 @@ export const APART_FLAG = 'HEARD TOO FAR APART';
 
 export function positionCell(ap: any, opts: { flag?: boolean } = {}): string {
   // No position at all: the coordinate it carries is the receiver's own.
-  if (isHeardApart(ap)) return `${APART_FLAG}\nnot one fixed transmitter; not placed`;
+  if (isHeardApart(ap)) return `${APART_FLAG}\ndoes not fit one fixed transmitter; not placed`;
   if (isMovingWithRig(ap)) return `${MOVING_FLAG}\nmoved with the survey vehicle; not placed`;
   const pair = coordinatePair(ap?.latitude, ap?.longitude);
   if (!pair) return 'no fix';

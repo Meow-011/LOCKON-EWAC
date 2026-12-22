@@ -71,6 +71,9 @@ import {
   MOVING_CAVEAT,
   MOVING_LABEL,
   isHeardApart,
+  isHeardFromTwoPlaces,
+  UNRESOLVED_CAVEAT,
+  TWO_PLACES_CAVEAT,
   movingLabelOf,
   APART_FLAG,
   APART_CAVEAT,
@@ -640,10 +643,38 @@ test('an access point heard too far apart is named as such, not as a hotspot in 
   assert.equal(isHeardApart({ ...apart, location_resolved: true }), false, 'the flag alone, on a resolved row, is not trusted');
   assert.equal(movingLabelOf(apart), APART_LABEL);
   assert.equal(movingLabelOf(tether), MOVING_LABEL);
-  assert.equal(positionCell(apart), `${APART_FLAG}\nnot one fixed transmitter; not placed`, 'no coordinate is printed for it');
+  assert.equal(positionCell(apart), `${APART_FLAG}\ndoes not fit one fixed transmitter; not placed`, 'no coordinate is printed for it');
   assert.equal(positionCell(tether), `${MOVING_FLAG}\nmoved with the survey vehicle; not placed`);
   assert.deepEqual(positionCaveats(apart), [APART_CAVEAT], 'the estimator note says the same thing and is not repeated');
   assert.doesNotMatch(APART_CAVEAT, /vehicle|rig|hotspot/i);
+  // v2.1.1: what would explain the readings, a loud fixed access point among
+  // them, and not a verdict on which.
+  assert.match(APART_CAVEAT, /the readings do not fit one fixed transmitter: a radio carried between the places, two radios with this address, or a long-range or elevated access point/);
+  assert.doesNotMatch(APART_CAVEAT, /more than one radio|so it is a radio/);
+});
+
+test('one heard from only two places is not said to be where a receiver that did not move stood', () => {
+  /*
+    The caveat put first on every unresolved position said the receiver did not
+    move far enough and the coordinate was where the sightings were taken; the
+    note under it said the network was heard from two places 30 m apart and
+    marked at the middle of them.
+  */
+  const at = { latitude: 19.8421, longitude: -141.2367, location_resolved: false, location_error_m: 31.4 };
+  const two = ap({ ...at, location_notes: JSON.stringify(['Heard from only two places, 30.0 m apart: too few to locate this transmitter.']) });
+  const parked = ap({ ...at, location_notes: JSON.stringify(['The receiver did not move far enough to locate this transmitter: 4.0 m of travel against the 25 m needed.']) });
+  assert.equal(isHeardFromTwoPlaces(two), true);
+  assert.equal(isHeardFromTwoPlaces(parked), false);
+  assert.equal(isHeardFromTwoPlaces({ ...two, location_resolved: true }), false, 'only an unresolved position is the middle of two places');
+  const caveats = positionCaveats(two);
+  assert.equal(caveats[0], TWO_PLACES_CAVEAT);
+  assert.match(caveats[0], /heard from only two places.*the middle of the two/);
+  assert.doesNotMatch(caveats.join(' '), /did not move far enough|where the sightings were taken/);
+  assert.equal(caveats.length, 2, 'the note itself is kept, with its distance');
+  // A receiver that did not move keeps the caveat it had.
+  assert.equal(positionCaveats(parked)[0], UNRESOLVED_CAVEAT);
+  // An archive with no notes, or from before notes, reads as before.
+  assert.deepEqual(positionCaveats({ ...at, latitude: 19.8421 }), [UNRESOLVED_CAVEAT]);
 });
 
 test('an empty survey reports nulls, not zeroes', () => {

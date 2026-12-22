@@ -625,6 +625,31 @@ test('the GeoJSON says an unresolved position was not derived', () => {
   assert.doesNotMatch(props.position_caveat, /mirror_latitude/);
 });
 
+test('one heard from only two places is said to be marked at their middle, in the GeoJSON and the CSV', () => {
+  /*
+    Every unresolved position was said to be one the receiver did not move far
+    enough past, marked where the sightings were taken, above a note saying it
+    was heard from two places so many metres apart and marked at the middle.
+  */
+  const two = AP({ location_resolved: false, geometry_ambiguous: 1, location_error_m: 31.4,
+    location_notes: JSON.stringify(['Heard from only two places, 30.0 m apart: too few to locate this transmitter.']) });
+  const props = buildGeoJson(wirelessReport([two])).features[0].properties;
+  assert.match(props.position_caveat, /^NO POSITION DERIVED\. Heard from only two places, too few for any estimator to place it; the point is the middle of the two/);
+  assert.doesNotMatch(props.position_caveat, /did not move far enough|where the sightings were taken/);
+  assert.match(props.position_notes[0], /^UNRESOLVED: heard from only two places/);
+  const [header, row] = buildCsv(wirelessReport([two])).trim().split(/\r?\n/).filter(l => !l.startsWith('#'));
+  const notes = csvCells(row)[csvCells(header).indexOf('POSITION_NOTES')];
+  assert.match(notes, /^UNRESOLVED: heard from only two places, too few for any position to be derived\. The coordinate is the middle of the two/);
+  assert.doesNotMatch(notes, /did not move far enough/);
+  assert.equal(csvCells(row)[csvCells(header).indexOf('POSITION_CODES')], 'S');
+  // A parked one keeps its own words.
+  assert.match(buildGeoJson(wirelessReport([parked()])).features[0].properties.position_caveat, /did not move far enough past this access point/);
+  // The KML groups both, and its card names both reasons.
+  const kml = buildKml(wirelessReport([two, parked()]));
+  assert.match(kml, /None of these could be placed: the receiver did not move far enough past them, or heard them from only two places\./);
+  assert.match(kml, /<Snippet maxLines="1">1 spot\. The receiver did not move far enough past them, or heard them from only two places, to place them\.<\/Snippet>/);
+});
+
 // A hotspot that travelled with the rig carries the receiver's coordinate. No
 // export may place it; the CSV keeps the row, with its findings, and no position.
 const tether = () => AP({ location_resolved: false, location_moving: true, location_error_m: null });

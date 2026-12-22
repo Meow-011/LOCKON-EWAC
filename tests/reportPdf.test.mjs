@@ -518,8 +518,20 @@ test('heard too far apart is F, not R; heard from only two places is S', () => {
   assert.deepEqual(positionCodes(apart), ['F']);
   assert.deepEqual(positionCodes(tether), ['R']);
   assert.deepEqual(positionCodes(two), ['S']);
+  // v2.1.1: F says the readings do not fit one fixed transmitter and lists what
+  // would explain them, a loud fixed one among them; it no longer says which.
   const f = POSITION_CODES.find(c => c.code === 'F');
-  assert.match(f.meaning, /farther apart than one fixed transmitter could be heard from/);
+  assert.match(f.meaning, /the readings do not fit one fixed transmitter: a radio carried between the places, two radios with this address, or a long-range or elevated access point/);
+  assert.doesNotMatch(f.meaning, /more than one radio/);
+  // And S says where the coordinate of one heard from only two places is.
+  assert.match(POSITION_CODES.find(c => c.code === 'S').meaning, /or the middle of the two places/);
+  // The note the estimator writes now is coded F, as v2.1.0's (above) still is, and nothing else.
+  const lonAt = m => at.longitude + m / (M_PER_DEG_LAT * Math.cos(at.latitude * Math.PI / 180));
+  const history = [[0, -62], [8, -61], [16, -63], [3000, -62], [3008, -63], [3016, -61]]
+    .map(([m, rssi]) => ({ lat: at.latitude, lon: lonAt(m), rssi, frequency: 2437 }));
+  const est = estimateLocation(history, 'bayesian_grid');
+  assert.equal(est.apart, true);
+  assert.deepEqual(positionCodes({ ...apart, location_notes: est.notes }), ['F']);
 });
 
 test('a clean fix carries no caveat code, from either solver that states a radius', () => {
@@ -1103,6 +1115,30 @@ test('the summary states what the report cannot tell you, from this document\'s 
   assert.doesNotMatch(lanOnly, /radio range|position|WPS/);
 });
 
+test('the limits count every network with no position, one heard too far apart included', async () => {
+  /*
+    "Have no position" added no fix (U) and moves with the rig (R) and left out
+    heard too far apart (F), which has no position either: on this survey it
+    said 2 for 3.
+  */
+  const at = { latitude: 19.8421, longitude: -141.2367 };
+  const aps = [
+    { bssid: '00:00:5E:00:53:61', ssid: 'no-fix', encryption: 'WPA2' },
+    { bssid: '00:00:5E:00:53:62', ssid: 'in-the-car', encryption: 'WPA2', ...at, location_resolved: false, location_moving: true, location_error_m: null },
+    { bssid: '00:00:5E:00:53:63', ssid: 'far-apart', encryption: 'WPA2', ...at, location_resolved: false, location_moving: true, location_apart: true, location_error_m: null },
+    { bssid: '00:00:5E:00:53:64', ssid: 'placed', encryption: 'WPA2', ...at, location_error_m: 30 },
+  ];
+  const text = textOf((await summaryOf([wifi(aps)])).lines);
+  assert.match(text, /of the networks, 3 have no position\./);
+  // One network with two of those codes is one network: here R from the flags
+  // of a record without the apart flag, and F from its note.
+  const both = { bssid: '00:00:5E:00:53:65', ssid: 'both', encryption: 'WPA2', ...at, location_resolved: false, location_moving: true, location_error_m: null,
+    location_notes: JSON.stringify(['Heard at places too far apart for one fixed transmitter: at -40 dBm and -42 dBm from places 160 m apart.']) };
+  assert.deepEqual(positionCodes(both), ['R', 'F'], 'the premise: two codes');
+  const twice = textOf((await summaryOf([wifi([...aps, both])])).lines);
+  assert.match(twice, /of the networks, 4 have no position\./);
+});
+
 test('a web exposure check that did not test every path is a limit the summary states', async () => {
   /*
     A run where some paths got no answer, or most paths a redirect, says
@@ -1612,7 +1648,7 @@ test('the headline and the coverage count networks from about so many devices', 
   assert.match(text, /hidden network on the same device as Office/);
   assert.match(text, /Placed with its device 2 D/, 'POSITIONS does not count the pooled networks');
   // The appendix names the method's version and the device rule.
-  assert.match(text, /Position method version 3/);
+  assert.match(text, /Position method version 4/);
   assert.match(text, /Networks and devices: Networks \(BSSIDs\) whose MAC addresses share the first 5 octets/);
 });
 

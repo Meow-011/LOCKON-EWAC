@@ -34,7 +34,7 @@ export const POSITION_CODES: { code: PositionCode; label: string; meaning: strin
   },
   {
     code: 'S', label: 'Too little travel',
-    meaning: 'The receiver did not move far enough past it, or heard it from only two places, to derive a position. The coordinate is where the readings were taken, not where the radio is; only the radius is a claim.',
+    meaning: 'The receiver did not move far enough past it, or heard it from only two places, to derive a position. The coordinate is where the readings were taken, or the middle of the two places, not where the radio is; only the radius is a claim.',
   },
   {
     code: 'R', label: 'Moves with the rig',
@@ -42,7 +42,7 @@ export const POSITION_CODES: { code: PositionCode; label: string; meaning: strin
   },
   {
     code: 'F', label: 'Heard too far apart',
-    meaning: 'Heard from places farther apart than one fixed transmitter could be heard from at the strengths read there: a radio carried from one to the other, or more than one radio with this address. It has no position; its findings stand.',
+    meaning: 'Heard at places farther apart than one fixed access point of up to 1 W could be heard from at the strengths read there, so the readings do not fit one fixed transmitter: a radio carried between the places, two radios with this address, or a long-range or elevated access point would explain them. It has no position; its findings stand.',
   },
   {
     code: 'D', label: 'Placed with its device',
