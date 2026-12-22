@@ -267,7 +267,9 @@ HDOP of the fixes (12.2 m at HDOP 1), is now added in quadrature, and the
 strongest reading's distance from the mark is added to the distance it
 implies. Two sightings are measured as far apart as they are: two places 25 m
 or more apart are "heard from only two places", too few to locate from, not
-"0.0 m of travel".
+"0.0 m of travel". Since v2.1.1 the caveat in front of such a position says
+so too, and that its mark is the middle of the two places, not where the
+receiver stood.
 
 On the map these group into **one numbered marker per place the operator
 stood** — every unresolved estimate lands on the receiver, measured at 1.6 m
@@ -290,16 +292,37 @@ receiver.
 
 ### Heard at places too far apart
 
-An address heard at ordinary strength on two drive-bys 2 km apart (a travel
-router, a phone carried by someone else, or two radios with one address) was
-placed by every method about 1 km from both, on ground where it was never
-heard, as resolved. Since v2.1.0 each sighting is given the farthest a fixed
-transmitter could be at the strength read there, and when the sightings form
-two groups that no one place is within reach of, the access point is marked
-**heard too far apart** (code F in the report) and given no position, as a
-hotspot in the car is. A strong access point heard all along a road is one
-group however long the road, and a GPS jump of a reading or two is not a
-second group. Its findings stand.
+An address heard on two drive-bys 2 km apart (a travel router, a phone carried
+by someone else, or two radios with one address) was placed by every method
+about 1 km from both, on ground where it was never heard, as resolved. Since
+v2.1.0 such an access point is marked **heard too far apart** (code F in the
+report) and given no position, as a hotspot in the car is. Its findings stand.
+
+v2.1.0 decided it with the position model's own range, which is an ordinary
+access point's among walls, so a loud fixed access point heard across open
+ground was called a carried radio and lost its position: in 199 to 200 of 200
+simulated runs at 14 to 30 dBm. Since v2.1.1 the sightings are still grouped
+by the model (a strong access point heard all along a road is one group
+however long the road, and a GPS jump of a reading or two is not a second
+group), but two groups count only when physics rules out one fixed
+transmitter. Two places of each must be farther from both places of the other
+than an access point radiating 30 dBm (1 W), with 6 dB to spare, could be
+heard from in free space at the strengths read there. The same simulated
+access point is now flagged in none of 200 runs at 14 to 26 dBm and 2 of 200
+at 30 dBm. The note gives the two readings that decided it, how far apart they
+were and how far each could reach, and says the readings do not fit one fixed
+transmitter: a radio carried between the places, two radios with this address,
+or a long-range or elevated access point radiating more than that would
+explain them.
+
+It still gets no position. Where the rule fires on one address heard at two
+places, the grid would have put it hundreds of metres from both with a radius
+covering neither, in all 46 simulated runs. On the development database 4 of
+the 7 networks v2.1.0 flagged still are, all with randomised addresses, and
+none was added. The cost is the other way round: an address carried between
+two places but heard there only weakly is placed between them again, because
+one access point could reach both. At 2.4 GHz, places 2 km apart rule that out
+only when it was read at about -64 dBm or stronger at both.
 
 ### The radio model
 
