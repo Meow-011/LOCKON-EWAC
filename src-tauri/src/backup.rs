@@ -2534,7 +2534,7 @@ mod tests {
     /// database and in Downloads as a version that applied them all, started,
     /// and was used. So the newer copy is named, which never predates work done
     /// since; but the older version's copy is still kept, through every retry.
-    /// The newest three were kept, and the third retry deleted it.
+    /// The newest three were kept, and the newer version's third start deleted it.
     #[test]
     fn a_version_that_failed_once_keeps_its_copy_through_the_next_versions_retries() {
         let dir = scratch("once");
