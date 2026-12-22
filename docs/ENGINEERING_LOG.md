@@ -4787,6 +4787,120 @@ survey; the cell merge then follows the readings as they come, as it always
 did. An address heard at moderate strength along one long drive is still one
 group however it moved, since nothing in its readings says it did.
 
+### v2.1.1: CVE matches an sshd banner cannot carry, and a fix NVD's range leaves out
+
+Items 4, 5 and 16 of the review of v2.1.0 (engine findings 2, 3 and 6): false
+positives that comparing ranges across version lines exposed. Each fix has a
+test that fails without it; no migration, and the rule set stays 13 (below).
+
+- **A client flaw was reported on nearly every sshd.** CVE-2025-26465 is ssh,
+  the client, accepting a server's key when its VerifyHostKeyDNS option is on.
+  Its description has none of the wording the client-side rule knew, so once
+  ranges were compared across lines it matched every sshd from 6.9 to 9.8,
+  MEDIUM at LIKELY. The rule now reads the client's own configuration as the
+  client (`VerifyHostKeyDNS`, `ssh_config`), "ssh in OpenSSH" wherever it
+  stands, not only after "In", and `ssh-keysign`. Every OpenSSH entry in a copy
+  of a real snapshot (generated 2026-12-20, format 3, 34,770 entries, 80
+  OpenSSH CVEs) was read: the rule dropped 12 and drops 22 now. The ten it
+  missed are CVE-2025-26465; CVE-2026-35386, a user name on the ssh command
+  line expanded through "%" in ssh_config, which matched every sshd from 10.0
+  to 10.2; CVE-2007-4752 ("ssh in OpenSSH before 4.7") and CVE-2011-4327
+  (`ssh-keysign`), by the new wording too; and six from 2000 to 2006 that no
+  safe pattern reads (scp writing where a malicious server tells it to, or
+  expanding a file name twice; the client's X11 default; its known_hosts in
+  plain text; its `-D` option), named by id in `_CLIENT_SIDE_CVES`.
+  "Malicious servers" is not a pattern, because CVE-2002-0083 is open to
+  "local users or remote malicious servers"; it stays, as do CVE-2019-16905
+  ("a client or server"), CVE-2008-1483 (sshd's X11 display, worded "causing
+  ssh to set DISPLAY") and every sshd flaw.
+- **A vendor's sshd build was a plain match.** Red Hat Enterprise Linux 9, 8
+  and 7, and the distributions built from them, send `OpenSSH_8.7`,
+  `OpenSSH_8.0` and `OpenSSH_7.4`, with no portable number and no distribution
+  tag; OpenBSD's own sshd sends its release the same way, and Windows sends
+  `OpenSSH_for_Windows_9.5`. Their vendors fix flaws without changing the
+  version, but each match was plain, at LIKELY, and told to update to a
+  version outside the range: regreSSHion was HIGH at LIKELY on every RHEL
+  9-family host. `vendor_build` names such a build, and its matches are
+  qualified as a distribution's are (`possibly_backported`, SUSPECTED, the
+  `22:backport` fingerprint), with a basis that is true whoever built it: a
+  bare release names OpenBSD and Red Hat as builders that leave the number out,
+  and the Windows one says the version names the release Microsoft's port is
+  based on, not its patch level. A banner that names a distribution keeps the
+  distribution's reason, a host's other port naming one does not qualify the
+  match again, and a bare release is no evidence of a distribution for the
+  host's other ports, since it may be OpenBSD.
+- **OpenBSD's 9.8, the release that fixed regreSSHion, was reported.** NVD's
+  "up to and including 9.8" took in the bare 9.8, and qualified it would still
+  be HIGH. A bare OpenSSH release on an inclusive bound is not placed against
+  it now, as 9.8p1 has not been since v2.1.0: it may be a vendor's 9.8p1 with
+  the number left out. That costs three true matches, the same ones the p1
+  releases lost in v2.1.0: CVE-2002-0639 on a bare 3.3, CVE-2018-15919 on 7.8
+  and CVE-2019-16905 on 7.9, the snapshot's other OpenSSH inclusive bounds
+  besides CVE-2025-26465's. The matcher errs toward missing.
+- **The advice sent a vendor's build out of the range.** A possibly backported
+  match told the reader to check "the installed package against the
+  distribution's security tracker". It names the installed build and its
+  vendor's security advisories now, the distribution's tracker for a Linux
+  package, and the method appendix says that an OpenSSH banner with no portable
+  number, and OpenSSH for Windows, are SUSPECTED in sweeps from v2.1.1.
+- **A range matched across lines repeated what NVD's range leaves out.** NVD
+  gives CVE-2018-16845 for nginx as 1.1.3 up to 1.15.6, and its own text says
+  "before versions 1.15.6, 1.14.1": 1.14.1 fixed the 1.14 branch, and 1.14.1
+  and 1.14.2 were reported. A range matched in another line is skipped now when
+  the entry's description names a release in the version's line, at or below
+  it, as fixed (`_named_fixes`, `_fixed_in_line_by_description`). The line is
+  the first two numbers, or the whole release for OpenSSL and ProFTPD, whose
+  1.0.1t says nothing of 1.0.2g. NVD's wording that only looks like a fix is
+  left out, each shape found in the snapshot: a release that begins the next
+  clause ("1.0.1 before 1.0.1t"), another vendor's package ("Percona Server
+  before 5.5.51-38.2" in a MySQL advisory), what follows "from before"
+  (Tomcat's affected versions), a two-number release, which is as often a line
+  ("before 2.0.59, and 2.2, when RewriteEngine is enabled"), and a release a
+  description ends on where the snapshot cut it at 300 characters ("prior to
+  6.0." was 6.0.19, `cve_feed.DESCRIPTION_KEPT`). Leaving a fix out keeps the
+  match, as before.
+
+**Checked against the snapshot copy**, main against this branch (products,
+versions and CVE ids only). Every range the matcher compares across lines was
+read (4,556; 703 name a fix in their text), and each of the 602 fixes named
+below a range's end was tried at the release and the next ones (841 versions),
+besides 4,362 versions on a grid of every key and bound the snapshot names: the
+description rule takes out three advisories and nothing else, each fixed in
+that line by its own text. nginx 1.14.1 and 1.14.2 lose CVE-2018-16845; Exim
+4.92.1 to 4.92.3 lose CVE-2019-13917 ("fixed in 4.92.1", where NVD's "through
+4.92" became a `fixed_in` of 4.93 and took in 4.92.1); Elasticsearch 7.11.0
+loses CVE-2021-22134 ("before 7.11.0", which NVD's range includes). With the
+rule, the only versions above an inclusive bound that still match are Tomcat
+9.0.35 with a packager's tail (9.0.35-3.39.1), which is 9.0.35. Banner by
+banner: OpenSSH 9.7p1 and 9.9p2 lose CVE-2025-26465, and so does every
+distribution build that had it; 10.0p2 and 10.2p1 lose CVE-2026-35386, their
+only match; 4.3p2 and 4.4p1 lose CVE-2007-4752 and CVE-2011-4327. A bare 8.7
+goes from 4 LIKELY to 3 SUSPECTED, regreSSHion among them; 8.0 and 7.4 from 4
+LIKELY to 3 SUSPECTED; 9.8 from 4 LIKELY to 2 SUSPECTED, without regreSSHion;
+OpenSSH for Windows 9.5 from 4 LIKELY to 3 SUSPECTED, 8.1 from 3 to 2. The
+Apache, OpenSSL, ProFTPD, vsftpd and Exim banners tried match as before.
+
+The rule set stays 13 (`METHODOLOGY_VERSION`). The engine decides which
+matches are made and how they are qualified, as in v2.1.0; the rule set's part
+is wording, the backport group's rationale and remedy and the method appendix,
+which moves no score, confidence or fingerprint. An archive keeps the matches
+its sweep stored, and reads as before until it is swept again. A retest against
+a baseline from before this version moves once: a bare OpenSSH or OpenSSH for
+Windows finding changes fingerprint (`22` to `22:backport`), so it reads NO
+LONGER SEEN beside a NEWLY FOUND, and a port whose only match was a client flaw
+or a fixed line reads NO LONGER SEEN.
+
+Left out: CVE-2000-0999 ("format string vulnerabilities in OpenBSD ssh
+program", which NVD keys to OpenSSH 4.5 alone) stays, since its text does not
+say which side. The description rule applies across lines only; within the
+line a range is keyed to, its own bound decides, as before. There the same
+reading would take out 24 more matches over 11 advisories: 20 the text names as
+fixed (PostgreSQL 7.3.13 to 7.3.17 for CVE-2007-0555, "7.3 before 7.3.13"),
+and 4 misread, because two MySQL advisories name MariaDB's releases too
+(CVE-2016-2047 and CVE-2016-6662 give MariaDB 5.5.47 and 5.5.51 as fixed, and
+MySQL 5.5.48 and 5.5.52 as affected). Across lines a release of another product
+in the version's line would be misread the same way; none in the snapshot is.
+
 ### v2.1.1: The GPS port search: a found receiver's backlog, two receivers, STOP, and a port that sends nothing
 
 Findings 1, 4 and 5 and ideas 1 and 2 of the v2.1.0 review of the engine.
@@ -4889,7 +5003,10 @@ search was checked against fakes only.
   reached** — test 3 of the manual install steps passes on any machine that
   already has the runtime.
 - **CVE coverage is a curated set**, keyed to the services the scanner
-  fingerprints. Absence of a CVE is not evidence a host is unaffected.
+  fingerprints. Absence of a CVE is not evidence a host is unaffected. Which
+  OpenSSH advisories are the client's, and which release an advisory's text
+  names as fixed, are read from NVD's English: a client flaw worded another
+  way is matched on an sshd until the rule learns its wording.
 - **The localization accuracy figures come from the simulator**, whose radio
   model is the estimator's own inverse. A field check now exists
   (`scripts/field-accuracy.mjs`), but no field figures have been recorded with

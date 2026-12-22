@@ -41,6 +41,11 @@ STALE_AFTER_DAYS = 30
 # then, each range only in the line it is keyed to; `load_snapshot` reads both.
 SNAPSHOT_SCHEMA = 3
 
+# How much of an advisory's NVD description an entry keeps. `cve_db` reads a
+# fixed release out of the text, and a description cut here can end in half a
+# version ("prior to 6.0." for 6.0.19), which it must not take as a release.
+DESCRIPTION_KEPT = 300
+
 
 def compares_ranges(snap):
     """True when `cve_db` compares the ranges in `snap` across version lines.
@@ -214,7 +219,11 @@ def describe(seed_entry_count: int = 0, seed_generated_at: str = None) -> dict:
                      "upper bound only within the version line it starts in. A release that "
                      "adds a letter or a portable number to an upper bound NVD includes, "
                      "such as 9.8p1 against a range up to and including 9.8, is not matched "
-                     "against it.")
+                     "against it, nor is an OpenSSH release reported with no portable number, "
+                     "such as 9.8, which may be 9.8p1 with the number left out. Nor is a range "
+                     "matched in another version line at or past the release the advisory's "
+                     "own description names as fixed in that line, as \"before versions "
+                     "1.15.6, 1.14.1\" names 1.14.1 for the 1.14 line.")
         else:
             if _keeps_lower_bounds(snap):
                 note += (" This data was downloaded before ranges kept an inclusive upper "
@@ -695,7 +704,7 @@ def entries_from_cve(item, cpe_products):
                     entry = {
                         "cve": cve_id,
                         "severity": severity,
-                        "description": (text[:300] if text
+                        "description": (text[:DESCRIPTION_KEPT] if text
                                         else "No description supplied by NVD."),
                     }
                     if fixed_in:

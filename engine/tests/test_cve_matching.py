@@ -932,6 +932,75 @@ def test_a_client_side_openssh_advisory_from_a_snapshot_is_not_matched():
         assert "CVE-2020-14145" not in ids and "CVE-2023-51385" not in ids, ids
 
 
+def test_a_client_flaw_named_by_the_clients_own_wording_is_not_matched():
+    """CVE-2025-26465 is ssh, the client, accepting a server's key when its
+    VerifyHostKeyDNS option is on, and CVE-2026-35386 a user name on ssh's
+    command line expanded through "%" in ssh_config. Neither was read as the
+    client's, so once ranges were compared across lines the first was reported
+    on every sshd from 6.9 to 9.8 and the second on every one from 10.0 to
+    10.2. Each is tried with a server's wording too, so the range is shown to
+    match and only the wording decides."""
+    cases = (
+        ("CVE-2025-26465", {"versionStartIncluding": "6.9", "versionEndIncluding": "9.8"},
+         "A flaw in OpenSSH when the VerifyHostKeyDNS option is enabled lets a machine in the "
+         "middle impersonate a server.", ("7.4p1", "8.9p1", "9.6p1")),
+        ("CVE-2026-35386", {"versionStartIncluding": "10.0", "versionEndExcluding": "10.3"},
+         "In OpenSSH before 10.3, a user name on the command line can run commands, given a "
+         "non-default use of % in ssh_config.", ("10.1p1", "10.2p1")),
+        ("CVE-2007-4752", {"versionStartIncluding": "4.0", "versionEndExcluding": "4.7"},
+         "ssh in OpenSSH before 4.7 uses a trusted X11 cookie when an untrusted one cannot be "
+         "created.", ("4.3p2", "4.5p1")),
+        ("CVE-2011-4327", {"versionStartIncluding": "5.0", "versionEndExcluding": "5.8p2"},
+         "ssh-keysign in OpenSSH before 5.8p2 runs a helper with open file descriptors.",
+         ("5.3p1", "5.8p1")),
+    )
+    for cve_id, bounds, text, versions in cases:
+        client = _nvd_snapshot("openssh", "openbsd:openssh", cve_id, bounds, description=text)
+        server = _nvd_snapshot("openssh", "openbsd:openssh", cve_id, bounds,
+                               description="A flaw in sshd in OpenSSH.")
+        for version in versions:
+            with _with_snapshot(server):
+                assert cve_id in _ids(lookup_cves("OpenSSH", version)), (cve_id, version, "server")
+            with _with_snapshot(client):
+                assert cve_id not in _ids(lookup_cves("OpenSSH", version)), (cve_id, version)
+
+
+def test_client_flaws_no_safe_wording_marks_are_named_by_id():
+    """scp writing where a malicious server tells it to (CVE-2004-0175) or the
+    client keeping known_hosts in plain text (CVE-2005-2666) cannot be read off
+    the wording: "malicious servers" is also in CVE-2002-0083, open to "local
+    users or remote malicious servers", and sshd reads known_hosts for
+    host-based authentication. So the client-only ones are named."""
+    from scanner.cve_db import _CLIENT_SIDE_CVES
+    named = _CLIENT_SIDE_CVES["openssh"]
+    assert len(named) == 6, sorted(named)
+    for cve_id in sorted(named):
+        with _with_snapshot({"openssh": {"3.0": [
+                {"cve": cve_id, "severity": "MEDIUM", "description": "A flaw."},
+                {"cve": "CVE-2099-0083", "severity": "MEDIUM", "description": "A flaw."}]}}):
+            ids = _ids(lookup_cves("OpenSSH", "3.0p1"))
+            assert "CVE-2099-0083" in ids and cve_id not in ids, (cve_id, ids)
+    with _with_snapshot({"openssh": {"3.0": [
+            {"cve": "CVE-2002-0083", "severity": "CRITICAL", "fixed_in": "3.1",
+             "description": "Off-by-one error in the channel code of OpenSSH 2.0 through 3.0.2 "
+                            "allows local users or remote malicious servers to gain privileges."}]}}):
+        assert "CVE-2002-0083" in _ids(lookup_cves("OpenSSH", "3.0p1"))
+
+
+def test_the_servers_own_wording_is_not_read_as_the_clients():
+    from scanner.cve_db import _not_server_evidence
+    for text in (
+            "sshd in OpenSSH 6.2 through 8.x before 8.8 fails to initialize supplemental groups.",
+            "OpenSSH before 9.3p2 mishandles a Match block in a non-default sshd_config.",
+            "Off-by-one error in the channel code of OpenSSH 2.0 through 3.0.2 allows local users "
+            "or remote malicious servers to gain privileges.",
+            "A pre-authentication integer overflow if a client or server is configured to use a "
+            "crafted XMSS key.",
+            "scp in OpenSSH through 8.3p1 allows command injection in the scp.c toremote function."):
+        entry = {"cve": "CVE-2099-0001", "description": text}
+        assert not _not_server_evidence("openssh", entry, "SSH-2.0-OpenSSH_9.6p1"), text
+
+
 def test_a_windows_only_advisory_needs_a_windows_banner():
     with seed_only():
         assert "CVE-2019-0232" not in _ids(lookup_cves("tomcat", "9.0.0"))
@@ -1111,12 +1180,12 @@ def test_the_same_openssl_on_two_tls_ports_is_counted_once():
 
 # ── Ranges that span version lines ──────────────────────────────────────────
 
-def _nvd_snapshot(product, cpe, cve_id, *ranges):
+def _nvd_snapshot(product, cpe, cve_id, *ranges, description="A described flaw."):
     """The snapshot `cve_feed` builds for one CVE given as NVD ranges on `cpe`."""
     import cve_feed
     item = {"cve": {
         "id": cve_id,
-        "descriptions": [{"lang": "en", "value": "A described flaw."}],
+        "descriptions": [{"lang": "en", "value": description}],
         "metrics": {"cvssMetricV31": [{"cvssData": {"baseSeverity": "HIGH"}}]},
         "configurations": [{"nodes": [{"cpeMatch": [
             dict(criteria=f"cpe:2.3:a:{cpe}:*:*:*:*:*:*:*:*", vulnerable=True, **r)
@@ -1260,12 +1329,8 @@ def _matrix_of(product, cpe, item):
     return {product: table}
 
 
-def test_regresshion_as_nvd_states_it_is_not_reported_on_the_release_that_fixed_it():
-    """NVD states regreSSHion for OpenSSH as 8.6 up to and including 9.8, beside
-    concrete 8.5p1 and 8.6 entries and a range below 4.4 with no lower bound.
-    `fixed_in` is exclusive, so the inclusive bound arrived as 9.9, and once
-    ranges were compared across lines 9.8p1 -- the release that fixed it -- was
-    reported."""
+def _regresshion():
+    """The snapshot matrix for regreSSHion as NVD records it (`_REGRESSHION_CPE_MATCHES`)."""
     item = {"cve": {
         "id": "CVE-2024-6387",
         "descriptions": [{"lang": "en", "value": "A signal handler race condition in sshd."}],
@@ -1273,7 +1338,16 @@ def test_regresshion_as_nvd_states_it_is_not_reported_on_the_release_that_fixed_
         "configurations": [{"nodes": [{"operator": "OR", "negate": False,
                                        "cpeMatch": _REGRESSHION_CPE_MATCHES}]}],
     }}
-    with _with_snapshot(_matrix_of("openssh", "openbsd:openssh", item)):
+    return _matrix_of("openssh", "openbsd:openssh", item)
+
+
+def test_regresshion_as_nvd_states_it_is_not_reported_on_the_release_that_fixed_it():
+    """NVD states regreSSHion for OpenSSH as 8.6 up to and including 9.8, beside
+    concrete 8.5p1 and 8.6 entries and a range below 4.4 with no lower bound.
+    `fixed_in` is exclusive, so the inclusive bound arrived as 9.9, and once
+    ranges were compared across lines 9.8p1 -- the release that fixed it -- was
+    reported."""
+    with _with_snapshot(_regresshion()):
         def kind(version):
             return {c["cve"]: c["version_match"]
                     for c in lookup_cves("OpenSSH", version)}.get("CVE-2024-6387")
@@ -1331,6 +1405,188 @@ def test_data_written_before_inclusive_bounds_were_kept_matches_each_range_in_it
     finally:
         cve_feed.load_snapshot = original
         cve_db._ACTIVE_CACHE["snapshot"] = None
+
+
+# ── Vendor builds that name no distribution ─────────────────────────────────
+
+#: A server flaw across OpenSSH releases, as CVE-2021-41617 is: 6.2 up to 8.8.
+_SSHD_RANGE = ({"versionStartIncluding": "6.2", "versionEndExcluding": "8.8"},)
+
+
+def _sshd_snapshot():
+    return _nvd_snapshot("openssh", "openbsd:openssh", "CVE-2099-1617", *_SSHD_RANGE,
+                         description="sshd in OpenSSH 6.2 through 8.x before 8.8 mishandles groups.")
+
+
+def _hit(cve_id, service, version, banner=None):
+    if banner is None:
+        banner = f"SSH-2.0-{service}_{version}"
+    return next((c for c in lookup_cves(service, version, banner=banner) if c["cve"] == cve_id), None)
+
+
+def test_which_openssh_banners_show_a_vendors_build():
+    from scanner.cve_db import vendor_build
+    assert vendor_build("OpenSSH", "8.7") == "bare"
+    assert vendor_build("OpenSSH", "6.6.1") == "bare"
+    assert vendor_build("OpenSSH_for_Windows", "9.5") == "windows"
+    assert vendor_build("OpenSSH_for_Windows", "9.5p1") == "windows"
+    for name, version in (("OpenSSH", "8.7p1"), ("OpenSSH", "6.6.1p1"), ("OpenSSH", "9.6p1-debian"),
+                          ("nginx", "1.18.0"), ("dropbear", "2022.83"), ("OpenSSH", ""), (None, None)):
+        assert vendor_build(name, version) is None, (name, version)
+
+
+def test_an_openssh_release_with_no_portable_number_is_qualified_not_asserted():
+    """"OpenSSH_8.7", "OpenSSH_8.0" and "OpenSSH_7.4" are what Red Hat
+    Enterprise Linux 9, 8 and 7, and the distributions built from them, send,
+    and OpenBSD's own sshd sends its release the same way. Both fix flaws
+    without changing the version and neither banner names a distribution, so a
+    match was plain, at LIKELY: regreSSHion was HIGH at LIKELY on every RHEL
+    9-family host. The reason given has to be true whoever built it."""
+    with _with_snapshot(_sshd_snapshot()):
+        for version in ("7.4", "8.0", "8.7", "6.6.1"):
+            hit = _hit("CVE-2099-1617", "OpenSSH", version)
+            assert hit["possibly_backported"] is True and hit["inferred"] is True, hit
+            assert f"OpenSSH {version} with no portable number such as p1" in hit["basis"], hit["basis"]
+            assert "OpenBSD" in hit["basis"] and "Red Hat" in hit["basis"], hit["basis"]
+            assert "may already carry the fix" in hit["basis"], hit["basis"]
+        # A portable build is a plain match, as before.
+        for version in ("7.4p1", "8.0p1", "8.7p1", "6.6.1p1"):
+            hit = _hit("CVE-2099-1617", "OpenSSH", version)
+            assert not hit.get("inferred") and not hit.get("possibly_backported"), hit
+        # A distribution the banner names is the reason, not the missing number.
+        hit = _hit("CVE-2099-1617", "OpenSSH", "7.4", banner="SSH-2.0-OpenSSH_7.4 FreeBSD-20170903")
+        assert "packaged by FreeBSD" in hit["basis"] and "no portable number" not in hit["basis"], hit
+    with _with_snapshot(_regresshion()):
+        hit = _hit("CVE-2024-6387", "OpenSSH", "8.7")
+        assert hit["possibly_backported"] is True and hit["version_match"] == "version_range", hit
+
+
+def test_openssh_for_windows_is_qualified_as_microsofts_build():
+    """"OpenSSH_for_Windows_9.5" is Microsoft's port, which Windows ships and
+    Microsoft updates; its version names the OpenSSH release the port is based
+    on, not its patch level. regreSSHion was HIGH at LIKELY on it."""
+    with _with_snapshot(_regresshion()):
+        for version in ("9.5", "9.5p1", "8.6"):
+            hit = _hit("CVE-2024-6387", "OpenSSH_for_Windows", version)
+            assert hit["possibly_backported"] is True and hit["inferred"] is True, hit
+            assert f"OpenSSH for Windows {version}, Microsoft's port of OpenSSH" in hit["basis"], hit["basis"]
+            assert "Red Hat" not in hit["basis"], hit["basis"]
+
+
+def test_a_bare_openssh_release_on_an_inclusive_bound_is_not_placed_against_it():
+    """OpenBSD's own 9.8 is the release that fixed regreSSHion, and NVD's "up
+    to and including 9.8" took it in; qualified, it would still be reported. A
+    release with no portable number can also be 9.8p1 with the number left out,
+    as Red Hat's builds leave it, so the bound places it no better than 9.8p1,
+    which it has not placed since v2.1.0."""
+    with _with_snapshot(_regresshion()):
+        assert _hit("CVE-2024-6387", "OpenSSH", "9.8") is None
+        assert _hit("CVE-2024-6387", "OpenSSH", "9.8p1") is None
+        assert _hit("CVE-2024-6387", "OpenSSH_for_Windows", "9.8") is None
+        for version in ("8.6", "8.7", "9.3", "9.7"):
+            assert _hit("CVE-2024-6387", "OpenSSH", version), version
+
+
+def test_a_vendor_build_keeps_its_reason_and_names_no_distribution_for_the_host():
+    """A host's other port naming a distribution does not qualify a bare
+    release a second time; and a bare release names no distribution, so it
+    says nothing of the nginx beside it, which OpenBSD may serve as well."""
+    with _with_snapshot(_sshd_snapshot()):
+        ports = [_port(22, "OpenSSH", "8.7", banner="SSH-2.0-OpenSSH_8.7"),
+                 _port(80, "Apache", "2.4.37", banner="HTTP/1.1 200 OK",
+                       server_header="Apache/2.4.37 (Red Hat Enterprise Linux)")]
+        _qualify(ports)
+        hit = next(c for c in ports[0]["cves"] if c["cve"] == "CVE-2099-1617")
+        assert hit["basis"].count("no portable number") == 1 and "port 80" not in hit["basis"], hit["basis"]
+        ports = [_port(22, "OpenSSH", "8.7", banner="SSH-2.0-OpenSSH_8.7"),
+                 _port(80, "nginx", "1.18.0", banner="HTTP/1.1 200 OK", server_header="nginx/1.18.0")]
+        _qualify(ports)
+        hit = next(c for c in ports[1]["cves"] if c["cve"] == "CVE-2021-23017")
+        assert not hit.get("inferred") and not hit.get("possibly_backported"), hit
+
+
+# ── A fix the advisory's own text names ─────────────────────────────────────
+
+def test_the_releases_a_description_names_as_fixed():
+    """What NVD's own wording names as fixed, and the wording found in real
+    advisories that only looks like it: each of the last group named a release
+    that was affected, another vendor's package, or half a version."""
+    from scanner.cve_db import _named_fixes
+    cases = {
+        "nginx before versions 1.15.6, 1.14.1 has a vulnerability": ("1.15.6", "1.14.1"),
+        "OpenSSL before 0.9.8zh, 1.0.1 before 1.0.1t, and 1.0.2 before 1.0.2h": ("0.9.8zh", "1.0.1t", "1.0.2h"),
+        "Exim 4.85 through 4.92 (fixed in 4.92.1) allows": ("4.92.1",),
+        "Apache HTTP Server 2.4.x prior to 2.4.52.": ("2.4.52",),
+        "OpenSSH before 9.8p1 has a race.": ("9.8p1",),
+        # A line, a release candidate, a wildcard and a version that is not a fix name none.
+        "Samba 4.x before 4.5.x": (),
+        "ProFTPD before 1.3.5rc3": (),
+        "builds before 2.4.* are affected": (),
+        "A flaw in OpenSSH 9.8.": (),
+        "": (),
+        # A two-part release is as often a line, which is affected.
+        "Apache 1.3 from 1.3.28, 2.0.46 and other versions before 2.0.59, and 2.2, when RewriteEngine is enabled":
+            ("2.0.59",),
+        "PostgreSQL versions before 13.2 and 12.6 allow": (),
+        # Another vendor's package, and the versions before a range named as affected.
+        "MySQL through 5.5.51; Percona Server before 5.5.51-38.2, and 5.7.x before 5.7.14-8": (),
+        "OpenSSL 0.9.8c-1 up to versions before 0.9.8g-9 on Debian-based operating systems": (),
+        "This issue affects Apache Tomcat: from 8.5.0 through 8.5.100, from before 7.0.0.": (),
+    }
+    for text, expected in cases.items():
+        assert _named_fixes(text) == expected, (text, _named_fixes(text))
+    # A description a snapshot cut (`cve_feed.DESCRIPTION_KEPT`) can end in half a version.
+    import cve_feed
+    head = "x" * (cve_feed.DESCRIPTION_KEPT - len(" prior to 6.0.")) + " prior to 6.0."
+    assert len(head) == cve_feed.DESCRIPTION_KEPT and _named_fixes(head) == (), _named_fixes(head)
+    head = "x" * (cve_feed.DESCRIPTION_KEPT - len(" prior to 7.0.1")) + " prior to 7.0.1"
+    assert _named_fixes(head) == (), _named_fixes(head)
+    assert _named_fixes("MongoDB v7.0 versions prior to 7.0.1.") == ("7.0.1",), "an uncut text keeps it"
+
+
+def test_a_range_is_not_matched_in_a_line_its_own_description_says_was_fixed():
+    """NVD gives CVE-2018-16845 for nginx as 1.1.3 up to 1.15.6, while its own
+    description says "before versions 1.15.6, 1.14.1": 1.14.1 fixed the 1.14
+    branch. Compared across lines, 1.14.1 and 1.14.2 were reported."""
+    nginx = _nvd_snapshot("nginx", "f5:nginx", "CVE-2018-16845",
+                          {"versionStartIncluding": "1.1.3", "versionEndExcluding": "1.15.6"},
+                          description="nginx before versions 1.15.6, 1.14.1 has a vulnerability in "
+                                      "the ngx_http_mp4_module.")
+    with _with_snapshot(nginx):
+        for affected in ("1.1.3", "1.10.3", "1.12.2", "1.13.12", "1.14.0", "1.15.5"):
+            assert "CVE-2018-16845" in _ids(lookup_cves("nginx", affected)), affected
+        for clear in ("1.14.1", "1.14.2", "1.15.6", "1.16.1"):
+            assert "CVE-2018-16845" not in _ids(lookup_cves("nginx", clear)), clear
+    # A release that begins the next clause is affected, not fixed: 1.21.0 is in "1.21.0 before 1.21.3".
+    nginx = _nvd_snapshot("nginx", "f5:nginx", "CVE-2099-0023",
+                          {"versionStartIncluding": "1.0.0", "versionEndExcluding": "1.21.3"},
+                          description="nginx before 1.20.2, 1.21.0 before 1.21.3 mishandles a header.")
+    with _with_snapshot(nginx):
+        for affected in ("1.19.10", "1.20.1", "1.21.0", "1.21.2"):
+            assert "CVE-2099-0023" in _ids(lookup_cves("nginx", affected)), affected
+        for clear in ("1.20.2", "1.21.3"):
+            assert "CVE-2099-0023" not in _ids(lookup_cves("nginx", clear)), clear
+    # OpenSSL's series are whole releases: 1.0.1t fixed 1.0.1, and says nothing of 1.0.2g.
+    openssl = _nvd_snapshot("openssl", "openssl:openssl", "CVE-2099-2107",
+                            {"versionStartIncluding": "0.9.8", "versionEndExcluding": "1.0.2h"},
+                            description="OpenSSL before 0.9.8zh, 1.0.1 before 1.0.1t, and 1.0.2 "
+                                        "before 1.0.2h mishandles a padding check.")
+    with _with_snapshot(openssl):
+        for affected in ("1.0.1", "1.0.1s", "1.0.2", "1.0.2g"):
+            assert "CVE-2099-2107" in _ids(lookup_cves("OpenSSL", affected)), affected
+        for clear in ("1.0.1t", "1.0.1u", "1.0.2h"):
+            assert "CVE-2099-2107" not in _ids(lookup_cves("OpenSSL", clear)), clear
+    # Only across lines. In the line a range is keyed to, its own bound decides,
+    # as before: two MySQL advisories name MariaDB's releases beside MySQL's,
+    # and MySQL 5.5.51 and 5.5.52 are affected whatever MariaDB 5.5.51 fixed.
+    mysql = _nvd_snapshot("mysql", "oracle:mysql", "CVE-2099-6662",
+                          {"versionStartIncluding": "5.5.0", "versionEndIncluding": "5.5.52"},
+                          description="Oracle MySQL through 5.5.52; MariaDB before 5.5.51 allow local users "
+                                      "to create arbitrary configurations.")
+    with _with_snapshot(mysql):
+        for affected in ("5.5.50", "5.5.51", "5.5.52"):
+            assert "CVE-2099-6662" in _ids(lookup_cves("MySQL", affected)), affected
+        assert "CVE-2099-6662" not in _ids(lookup_cves("MySQL", "5.5.53"))
 
 
 def _main():
