@@ -1115,6 +1115,30 @@ test('the summary states what the report cannot tell you, from this document\'s 
   assert.doesNotMatch(lanOnly, /radio range|position|WPS/);
 });
 
+test('the limits count every network with no position, one heard too far apart included', async () => {
+  /*
+    "Have no position" added no fix (U) and moves with the rig (R) and left out
+    heard too far apart (F), which has no position either: on this survey it
+    said 2 for 3.
+  */
+  const at = { latitude: 19.8421, longitude: -141.2367 };
+  const aps = [
+    { bssid: '00:00:5E:00:53:61', ssid: 'no-fix', encryption: 'WPA2' },
+    { bssid: '00:00:5E:00:53:62', ssid: 'in-the-car', encryption: 'WPA2', ...at, location_resolved: false, location_moving: true, location_error_m: null },
+    { bssid: '00:00:5E:00:53:63', ssid: 'far-apart', encryption: 'WPA2', ...at, location_resolved: false, location_moving: true, location_apart: true, location_error_m: null },
+    { bssid: '00:00:5E:00:53:64', ssid: 'placed', encryption: 'WPA2', ...at, location_error_m: 30 },
+  ];
+  const text = textOf((await summaryOf([wifi(aps)])).lines);
+  assert.match(text, /of the networks, 3 have no position\./);
+  // One network with two of those codes is one network: here R from the flags
+  // of a record without the apart flag, and F from its note.
+  const both = { bssid: '00:00:5E:00:53:65', ssid: 'both', encryption: 'WPA2', ...at, location_resolved: false, location_moving: true, location_error_m: null,
+    location_notes: JSON.stringify(['Heard at places too far apart for one fixed transmitter: at -40 dBm and -42 dBm from places 160 m apart.']) };
+  assert.deepEqual(positionCodes(both), ['R', 'F'], 'the premise: two codes');
+  const twice = textOf((await summaryOf([wifi([...aps, both])])).lines);
+  assert.match(twice, /of the networks, 4 have no position\./);
+});
+
 test('a web exposure check that did not test every path is a limit the summary states', async () => {
   /*
     A run where some paths got no answer, or most paths a redirect, says
