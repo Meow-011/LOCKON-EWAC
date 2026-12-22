@@ -90,6 +90,7 @@ import {
   archivedApCount,
   archivedPathLength,
   assembleReportData,
+  assessReport,
   readFirstHeard,
 } from '../.test-build/db.mjs';
 
@@ -2022,6 +2023,199 @@ test('a DEEP retest from before 034 does not call a baseline finding on 3000 NO 
     assert.deepEqual(titles(delta.not_rechecked), ['3000'], report.rawData.sessionId);
     assert.deepEqual(titles(delta.no_longer_seen), ['3306'], report.rawData.sessionId);
   }
+});
+
+// ── What the SMB and TLS checks recorded (v2.1.1) ───────────────────────────
+//
+// From the review of v2.1.0. The first DEEP retest against a baseline from
+// before v2.1.0 listed SMB signing and SMBv1, which no sweep read before
+// v2.1.0, and weak cipher families v2.0.18 could not offer, as NEWLY FOUND,
+// though the baseline never asked. And no DEEP retest could call a fixed SMB
+// or TLS finding NO LONGER SEEN: `sweepCovers` is false for every
+// service_config finding, so it was NOT RE-CHECKED whatever the sweep read.
+// Both sides are read from the archives now, the baseline's out of
+// `intel_reports` by its session id.
+
+const SMB_HOST = '192.0.2.20';
+const TLS_HOST = '192.0.2.30';
+const FAMILIES = ['RC4', '3DES', 'DES', 'EXPORT', 'NULL', 'anonymous'];
+const DES3 = { name: 'DES-CBC3-SHA', bits: 112, family: '3DES' };
+
+/** A sweep's archive, saved as SAVE TO ARCHIVE saves it, with its row unless `row` is false. */
+async function sweptArchive(sessionId, hosts, { mode = 'DEEP', row = true, ...over } = {}) {
+  if (row) await createSession(sessionId, '192.0.2.0/24', mode);
+  const report = {
+    id: `INT-${sessionId}`, type: 'INTRUSION', targetName: '192.0.2.0/24', timestamp: Date.now(),
+    summary: { totalNodes: hosts.length, criticalNodes: 0 },
+    rawData: { sessionId, hosts, sweepScopes: [{ subnet: '192.0.2.0/24', scanMode: mode }], credentialFree: true, ...over },
+  };
+  await saveReport(report);
+  return report;
+}
+/** A baseline recorded from an archive, as BASELINE on the Archive page records one. */
+const baselineFrom = report => createBaseline('baseline', { session_id: report.rawData.sessionId, findings: assessReport(report) });
+/** The delta the PDF prints for these archives against that baseline. */
+const retestOf = async (baselineId, ...reports) => (await assembleReportData(reports, { baselineId, baselineDelta: null })).retest;
+/** A group's SMB and TLS findings, as `<host>|<port>:<code>`. */
+const config = group => group.filter(f => f.category === 'service_config')
+  .map(f => `${f.subject_id}|${f.fingerprint.split('|')[3]}`).sort();
+
+/** The DEEP sweep's SMB record (`host.smb`); null is a reading that did not complete. */
+const smbRead = (signing_required, smbv1_enabled) => ({
+  port: 445, signing_required, smbv1_enabled, smbv1_note: null, computer_name: null, os_version: null,
+});
+const smbHost = (smb, ports = [445]) => ({ ip: SMB_HOST, open_ports: ports.map(port => ({ port })), ...(smb ? { smb } : {}) });
+/** The DEEP sweep's TLS record (`host.ssl_cert`) on 443: a valid certificate, TLS 1.0/1.1 refused, HSTS sent. */
+const tlsRecord = (audit, over = {}) => ({
+  port: 443, cn: 'gw.kestrel.example', issuer: 'Port Kestrel CA', expires: '2027-06-01', days_until_expiry: 160,
+  expired: false, not_yet_valid: false, self_signed: false, signature_algorithm: '1.2.840.113549.1.1.11',
+  deprecated_tls: { accepted: [], refused: [{ version: 'TLSv1.0' }, { version: 'TLSv1.1' }], untested: [] },
+  hsts: { enabled: true, value: 'max-age=31536000', error: null },
+  findings: [{ severity: 'OK', finding: 'Certificate appears valid' }],
+  cipher_audit: { weak: [], strong: [{ name: 'TLS_AES_256_GCM_SHA384', bits: 256 }], error: null, ...audit },
+  ...over,
+});
+const tlsHost = ssl_cert => ({ ip: TLS_HOST, open_ports: [{ port: 443 }], ssl_cert });
+/** v2.0.18's audit: this client's OpenSSL could not offer RC4, 3DES, DES or EXPORT. */
+const AUDIT_V2018 = {
+  families_accepted: [], families_refused: ['NULL', 'anonymous'],
+  families_not_tested: ['RC4', '3DES', 'DES', 'EXPORT'].map(family => ({ family, reason: "this client's OpenSSL build cannot offer them" })),
+};
+/** An audit that tested every family; `accepted` were accepted, with the weak suites seen. */
+const auditAll = (accepted = [], weak = []) => ({
+  families_accepted: accepted, families_refused: FAMILIES.filter(f => !accepted.includes(f)), families_not_tested: [], weak,
+});
+
+test('SMB findings a DEEP baseline from before v2.1.0 never read are NOT CHECKED IN THE BASELINE', async () => {
+  // v2.0.18: the sweep read the Windows version on 445, and neither signing nor SMBv1.
+  const baselineId = await baselineFrom(await sweptArchive('SCAN-V2018', [smbHost(null)]));
+  const delta = await retestOf(baselineId, await sweptArchive('SCAN-V211', [smbHost(smbRead(false, true))]));
+  assert.deepEqual(config(delta.not_checked_then), [`${SMB_HOST}|445:smb_signing`, `${SMB_HOST}|445:smb_v1_enabled`]);
+  assert.deepEqual(config(delta.newly_found), []);
+  assert.equal(delta.baseline_sweep_mode, 'DEEP');
+});
+
+test('an SMB finding stays NEWLY FOUND where the baseline read it, had 445 closed, or cannot be told', async () => {
+  const retest = async (baselineId, n) => retestOf(baselineId, await sweptArchive(`SCAN-RETEST-${n}`, [smbHost(smbRead(false, true))]));
+  const both = [`${SMB_HOST}|445:smb_signing`, `${SMB_HOST}|445:smb_v1_enabled`];
+
+  // The baseline's sweep read both (v2.1.0), and they have changed since.
+  const read = await retest(await baselineFrom(await sweptArchive('SCAN-READ', [smbHost(smbRead(true, false))])), 1);
+  assert.deepEqual(config(read.newly_found), both);
+  assert.deepEqual(config(read.not_checked_then), []);
+
+  // The drawer's SMB check read signing at the baseline, and not SMBv1: only SMBv1 was not checked.
+  const drawer = await retest(await baselineFrom(await sweptArchive('SCAN-DRAWER', [smbHost(null)], {
+    smbEnums: [{ target: SMB_HOST, signing_required: true, smbv1_enabled: null, shares: null }],
+  })), 2);
+  assert.deepEqual(config(drawer.newly_found), [`${SMB_HOST}|445:smb_signing`]);
+  assert.deepEqual(config(drawer.not_checked_then), [`${SMB_HOST}|445:smb_v1_enabled`]);
+
+  // 445 was closed at the baseline: the port is what is new, and so is what it serves.
+  const closed = await retest(await baselineFrom(await sweptArchive('SCAN-CLOSED', [smbHost(null, [22])])), 3);
+  assert.deepEqual(config(closed.newly_found), both);
+
+  // The baseline's sweep row is gone (what it probed cannot be told), or its archive is.
+  const noRow = await retest(await baselineFrom(await sweptArchive('SCAN-NOROW', [smbHost(null)], { row: false })), 4);
+  assert.equal(noRow.baseline_sweep_mode, null);
+  assert.deepEqual(config(noRow.newly_found), both);
+  const gone = await sweptArchive('SCAN-GONE', [smbHost(null)]);
+  const goneId = await baselineFrom(gone);
+  await removeReport(gone.id);
+  const noArchive = await retest(goneId, 5);
+  assert.deepEqual(config(noArchive.newly_found), both);
+  assert.deepEqual(config(noArchive.not_checked_then), []);
+});
+
+test('a weak cipher only in families the baseline could not test is NOT CHECKED IN THE BASELINE', async () => {
+  // The review's case: a printer that accepts only 3DES, which v2.0.18 listed as not tested.
+  const baselineId = await baselineFrom(await sweptArchive('SCAN-V2018', [tlsHost(tlsRecord(AUDIT_V2018))]));
+  const delta = await retestOf(baselineId, await sweptArchive('SCAN-V211', [tlsHost(tlsRecord(auditAll(['3DES'], [DES3])))]));
+  assert.deepEqual(config(delta.not_checked_then), [`${TLS_HOST}|443:tls_weak_cipher`]);
+  assert.deepEqual(config(delta.newly_found), []);
+});
+
+test('a weak cipher the baseline could have seen stays NEWLY FOUND', async () => {
+  const v2018 = await baselineFrom(await sweptArchive('SCAN-V2018', [tlsHost(tlsRecord(AUDIT_V2018))]));
+  const weakNow = async (n, accepted, weak) => (await retestOf(v2018,
+    await sweptArchive(`SCAN-RETEST-${n}`, [tlsHost(tlsRecord(auditAll(accepted, weak)))]))).newly_found;
+  // NULL was offered in v2.0.18 too, and refused then.
+  assert.deepEqual(config(await weakNow(1, ['NULL'], [{ name: 'NULL-SHA256', bits: 0, family: 'NULL' }])), [`${TLS_HOST}|443:tls_weak_cipher`]);
+  // A weak suite the server negotiated has no family: the baseline's own handshake could have met it.
+  assert.deepEqual(config(await weakNow(2, ['3DES'], [{ name: 'IDEA-CBC-MD5', bits: 128 }, DES3])), [`${TLS_HOST}|443:tls_weak_cipher`]);
+
+  // A baseline that tested 3DES (v2.1.0) and found it refused.
+  const v210 = await baselineFrom(await sweptArchive('SCAN-V210', [tlsHost(tlsRecord(auditAll()))]));
+  const delta = await retestOf(v210, await sweptArchive('SCAN-RETEST-3', [tlsHost(tlsRecord(auditAll(['3DES'], [DES3])))]));
+  assert.deepEqual(config(delta.newly_found), [`${TLS_HOST}|443:tls_weak_cipher`]);
+  assert.deepEqual(config(delta.not_checked_then), []);
+});
+
+/** A DEEP baseline (v2.1.0) whose sweep raised SMB signing, SMBv1, 3DES and no HSTS. */
+const sweepFindings = async () => baselineFrom(await sweptArchive('SCAN-BASE', [
+  smbHost(smbRead(false, true)),
+  tlsHost(tlsRecord(auditAll(['3DES'], [DES3]), { hsts: { enabled: false, value: null, error: null } })),
+]));
+const FOUR = [`${SMB_HOST}|445:smb_signing`, `${SMB_HOST}|445:smb_v1_enabled`, `${TLS_HOST}|443:tls_no_hsts`, `${TLS_HOST}|443:tls_weak_cipher`];
+
+test("a DEEP retest whose own checks completed calls the sweep's fixed SMB and TLS findings NO LONGER SEEN", async () => {
+  const baselineId = await sweepFindings();
+  const fixed = await sweptArchive('SCAN-FIXED', [smbHost(smbRead(true, false)), tlsHost(tlsRecord(auditAll()))]);
+  const delta = await retestOf(baselineId, fixed);
+  assert.deepEqual(config(delta.no_longer_seen), FOUR);
+  assert.deepEqual(config(delta.not_rechecked), []);
+  // Seen again where they were not fixed.
+  const half = await sweptArchive('SCAN-HALF', [smbHost(smbRead(false, false)),
+    tlsHost(tlsRecord(auditAll(['3DES'], [DES3])))]);
+  const again = await retestOf(baselineId, half);
+  assert.deepEqual(config(again.still_open), [`${SMB_HOST}|445:smb_signing`, `${TLS_HOST}|443:tls_weak_cipher`]);
+  assert.deepEqual(config(again.no_longer_seen), [`${SMB_HOST}|445:smb_v1_enabled`, `${TLS_HOST}|443:tls_no_hsts`]);
+});
+
+test('a retest check that did not complete, or did not run, leaves the finding NOT RE-CHECKED', async () => {
+  const baselineId = await sweepFindings();
+  // Signing not read, RC4 not tested, HSTS unanswered; SMBv1 refused.
+  const partial = await sweptArchive('SCAN-PARTIAL', [
+    smbHost(smbRead(null, false)),
+    tlsHost(tlsRecord({
+      ...auditAll(), families_refused: FAMILIES.filter(f => f !== 'RC4'),
+      families_not_tested: [{ family: 'RC4', reason: 'the server reset the connection' }],
+    }, { hsts: { enabled: null, value: null, error: 'URLError: timed out' } })),
+  ]);
+  const delta = await retestOf(baselineId, partial);
+  assert.deepEqual(config(delta.no_longer_seen), [`${SMB_HOST}|445:smb_v1_enabled`]);
+  assert.deepEqual(config(delta.not_rechecked), [`${SMB_HOST}|445:smb_signing`, `${TLS_HOST}|443:tls_no_hsts`, `${TLS_HOST}|443:tls_weak_cipher`]);
+
+  // A DEEP retest whose SMB read failed (no record), and a QUICK one, which runs neither check.
+  const none = await sweptArchive('SCAN-NONE', [smbHost(null), tlsHost(undefined)]);
+  assert.deepEqual(config((await retestOf(baselineId, none)).not_rechecked), FOUR);
+  const quick = await sweptArchive('SCAN-QUICK', [smbHost(null), tlsHost(undefined)], { mode: 'QUICK' });
+  assert.deepEqual(config((await retestOf(baselineId, quick)).not_rechecked), FOUR);
+});
+
+test("only the sweep's own check, at both, settles a finding", async () => {
+  // The baseline's SMB finding came from the drawer, not the sweep (v2.0.18): a DEEP retest's reading settles nothing.
+  const drawer = await baselineFrom(await sweptArchive('SCAN-DRAWER', [smbHost(null)], {
+    smbEnums: [{ target: SMB_HOST, signing_required: false, smbv1_enabled: null, shares: null }],
+  }));
+  const fixed = await sweptArchive('SCAN-FIXED', [smbHost(smbRead(true, false))]);
+  const fromDrawer = await retestOf(drawer, fixed);
+  assert.deepEqual(config(fromDrawer.not_rechecked), [`${SMB_HOST}|445:smb_signing`]);
+  assert.deepEqual(config(fromDrawer.no_longer_seen), []);
+
+  // The baseline's sweep raised 3DES while RC4 went untested: its check ran there, and a complete retest settles it.
+  const raised = await baselineFrom(await sweptArchive('SCAN-RAISED', [tlsHost(tlsRecord({
+    ...auditAll(['3DES'], [DES3]), families_refused: ['DES', 'EXPORT', 'NULL', 'anonymous'],
+    families_not_tested: [{ family: 'RC4', reason: 'the server reset the connection' }],
+  }))]));
+  const clean = await sweptArchive('SCAN-CLEAN', [tlsHost(tlsRecord(auditAll()))]);
+  assert.deepEqual(config((await retestOf(raised, clean)).no_longer_seen), [`${TLS_HOST}|443:tls_weak_cipher`]);
+
+  // The baseline's archive was deleted: nothing says what its sweep read.
+  const base = await sweptArchive('SCAN-DELETED', [smbHost(smbRead(false, true))]);
+  const deleted = await baselineFrom(base);
+  await removeReport(base.id);
+  assert.deepEqual(config((await retestOf(deleted, fixed)).not_rechecked), [`${SMB_HOST}|445:smb_signing`, `${SMB_HOST}|445:smb_v1_enabled`]);
 });
 
 test('a baseline recorded before its findings were kept says so rather than comparing', async () => {

@@ -44,6 +44,7 @@ import {
 } from '../findingsDB';
 import { computeAndStoreCoverage, getCoverage, type CoverageRow } from '../coverageDB';
 import { deviceCount } from '../devices';
+import { archiveChecks, emptyChecks } from '../sweepChecks';
 import {
   apsOf,
   assessReport,
@@ -469,7 +470,11 @@ export async function assembleReportData(
       }
       const wpsMeasuredSubjects = reportsArray.flatMap(r => apsOf(r))
         .filter(wpsMeasured).map((ap: any) => String(ap?.bssid ?? '')).filter(Boolean);
-      retest = await compareToBaseline(baselineId, { findings: allFindings, observedSubjects, sweeps, wpsMeasuredSubjects });
+      // What each SMB and TLS check in this export recorded, so a DEEP sweep's
+      // completed check can settle a finding of its own.
+      const checks = reportsArray.filter(r => r.type === 'INTRUSION')
+        .reduce((into, r) => archiveChecks(r.rawData, into), emptyChecks());
+      retest = await compareToBaseline(baselineId, { findings: allFindings, observedSubjects, sweeps, wpsMeasuredSubjects, checks });
     } catch (err) {
       retestError = errText(err);
     }

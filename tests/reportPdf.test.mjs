@@ -1697,7 +1697,7 @@ test('an empty NOT CHECKED IN THE BASELINE says whether the baseline sweep could
   assert.match(only, /NEWLY FOUND SINCE THE BASELINE \(0\) Nothing was observed that the baseline did not already hold, apart from what its sweep did not look for \(below\)\./);
 
   const known = textOf(await retestSection(retestDelta({ baseline_sweep_mode: 'QUICK' })));
-  assert.match(known, /NOT CHECKED IN THE BASELINE \(0\) Nothing was observed on a port the baseline's sweep is not known to have probed\./);
+  assert.match(known, /NOT CHECKED IN THE BASELINE \(0\) Nothing was observed on a port the baseline's sweep is not known to have probed, or by an SMB or TLS check its archive shows it did not run\./);
   assert.match(known, /NEWLY FOUND SINCE THE BASELINE \(0\) Nothing was observed that the baseline did not already hold\. /);
 
   // A baseline from a wireless survey, or a sweep whose row is gone: everything it lacks is new, as before.

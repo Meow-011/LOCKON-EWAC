@@ -37,6 +37,8 @@ export { engineIPC } from '../../src/lib/ipc';
   numbers, which are the whole point.
 */
 export { assembleReportData, recordedCveDataOf } from '../../src/lib/report/assemble';
+// The findings BASELINE records from an archive, for the retest tests that start from one.
+export { assessReport } from '../../src/lib/report/archive';
 // The replay's first-heard read, for the test that whole-mission reads go in time order.
 export { readFirstHeard } from '../../src/lib/report/replay';
 export { useEngineStore } from '../../src/stores/engineStore';
