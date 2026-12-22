@@ -373,16 +373,17 @@ export function LocalDataCard() {
           <RowCallout tone="warn"><span className="break-words">{backup.backup.note}</span></RowCallout>
         )}
         {/*
-          From the second start after a failed migration, the copy that start
-          made may already hold part of the update: the first one is named as
-          the copy from before it.
+          From the second start after a failed migration, by this version or
+          one that fixes it, the copy that start made may already hold part of
+          the update: an earlier one is named as the copy from before it, and
+          an earlier version may have made it.
         */}
         {automatic?.status === 'saved' && (
           <RowNote title={automatic.path}>
             {automatic.first ? (
               <>
-                Before this version updated the database, it saved a copy as{' '}
-                <span className="break-all">{automatic.first}</span>. At this start it saved another,
+                Before this update changed the database, a copy was saved as{' '}
+                <span className="break-all">{automatic.first}</span>. Another was saved at this start,
                 which may already hold some of this update's changes, as{' '}
                 <span className="break-all">{automatic.path}</span>
               </>
@@ -409,8 +410,9 @@ export function LocalDataCard() {
         {backupFolderError && <RowCallout tone="bad">{backupFolderError}</RowCallout>}
         <RowNote>
           Safe to press while a survey records. A copy is also made by itself before an update
-          changes the database: the newest three of those are kept, and so is the first one made
-          for this version. Neither PURGE nor the uninstaller deletes these copies ({BACKUP_FILES} in
+          changes the database: the first one made by each of the last three versions is kept, and
+          the newest; after an update fails, so is the copy from before it, with a few made since.
+          Neither PURGE nor the uninstaller deletes these copies ({BACKUP_FILES} in
           Downloads), or what a copy cut short leaves there ({BACKUP_FILES}.partial and
           .partial-journal): delete them yourself before passing this machine on.
         </RowNote>

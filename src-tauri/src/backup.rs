@@ -42,10 +42,11 @@
 //! for longer than the rename waits keeps its `.partial` name instead, and the
 //! message says where it is ([`finish`]): it is never deleted for want of a name.
 //!
-//! Nothing deletes a BACK UP NOW copy: not the uninstaller, not PURGE. Copies
-//! made before an update are kept three at a time, and the first one made for
-//! the running version as well: each new one deletes the oldest beyond that,
-//! and only files named exactly as those copies are named
+//! Nothing deletes a BACK UP NOW copy: not the uninstaller, not PURGE. Of the
+//! copies made before an update, the first made by each of the last three
+//! versions is kept, and the newest; after an update fails, so is the copy from
+//! before it, with the copies that lead back to it. Each new copy deletes the
+//! others, and only files named exactly as those copies are named
 //! ([`prune_before_update`]). What such a copy left when it was cut short is
 //! deleted before the next one is made ([`remove_stale_partials`]).
 //!
@@ -78,7 +79,9 @@ pub const PREFIX: &str = "LOCKON-EWAC-backup-";
 /// What follows the time in the name of a copy made before an update.
 const BEFORE: &str = "-before-v";
 
-/// How many copies made before an update are kept. Older ones are deleted.
+/// For how many versions the first copy made before an update is kept, the
+/// versions that made one most recently first. A version that started at once
+/// made one copy, so after updates that start, this is how many are kept.
 pub const KEEP_BEFORE_UPDATE: usize = 3;
 
 /// How many backups one second may name before the next is refused.
@@ -185,14 +188,7 @@ fn version_tag(version: &str) -> String {
 /// pre-release version is not read either, so its copies are never deleted.
 fn before_update_copy(name: &str) -> Option<(&str, &str, u32)> {
     let rest = name.strip_prefix(PREFIX)?.strip_suffix(".db")?;
-    let stamp = rest.get(..17)?;
-    let shaped = stamp.bytes().enumerate().all(|(i, b)| match i {
-        4 | 7 | 10 => b == b'-',
-        _ => b.is_ascii_digit(),
-    });
-    if !shaped {
-        return None;
-    }
+    let stamp = rest.get(..17).filter(|s| stamp_shaped(s))?;
     let tail = rest[17..].strip_prefix(BEFORE)?;
     let (version, n) = match tail.split_once('-') {
         None => (tail, 1),
@@ -205,9 +201,59 @@ fn before_update_copy(name: &str) -> Option<(&str, &str, u32)> {
             (version, parsed)
         }
     };
-    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    release_version(version).then_some((stamp, version, n))
+}
+
+/// `YYYY-MM-DD-HHMMSS`, the time as [`file_name`] writes it.
+fn stamp_shaped(stamp: &str) -> bool {
+    stamp.len() == 17
+        && stamp.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 | 10 => b == b'-',
+            _ => b.is_ascii_digit(),
+        })
+}
+
+/// A release's version as a name holds it: three numbers, `2.0.18`.
+fn release_version(version: &str) -> bool {
     let parts: Vec<&str> = version.split('.').collect();
-    (parts.len() == 3 && parts.iter().all(|p| number(p))).then_some((stamp, version, n))
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The time, the version and the `-n` of a copy made before an update, read
+/// loosely: for naming the copy from before an update, never for deleting one.
+///
+/// [`before_update_copy`] reads only the names the host writes, because only
+/// those are ever deleted. But the copy from before an update is still that
+/// copy after the operator renames it to keep it (`…-before-v2.0.18-KEEP.db`,
+/// `… - Copy.db`, `….pre-incident.db`), and after it kept its `.partial` name
+/// because another program held it ([`finish`]). So this reads the time,
+/// `-before-v` and a version of three numbers, then anything, then `.db` or
+/// `.db.partial`. The `-n` is read where one follows the version, and is 1
+/// otherwise. A pre-release's copy (`…-before-v2.1.0-rc.1.db`) reads as one
+/// of its release renamed; only development builds make those.
+fn named_before_update(name: &str) -> Option<(&str, &str, u32)> {
+    let rest = name.strip_prefix(PREFIX)?;
+    let rest = rest.strip_suffix(PARTIAL).unwrap_or(rest).strip_suffix(".db")?;
+    let stamp = rest.get(..17).filter(|s| stamp_shaped(s))?;
+    let tail = rest[17..].strip_prefix(BEFORE)?;
+    let end = tail
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(tail.len());
+    // `….pre-incident` leaves a dot after the version.
+    let version = tail[..end].trim_end_matches('.');
+    if !release_version(version) {
+        return None;
+    }
+    let n = tail[version.len()..]
+        .strip_prefix('-')
+        .map(|s| &s[..s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len())])
+        .and_then(|digits| digits.parse::<u32>().ok())
+        .filter(|n| (2..=MAX_NAMES).contains(n))
+        .unwrap_or(1);
+    Some((stamp, version, n))
 }
 
 fn all_taken(folder: &Path) -> String {
@@ -565,11 +611,13 @@ pub fn show_backup_in_folder(last: State<'_, LastBackup>) -> Result<(), String> 
 /// Local Data, as a warning when the window opens if it failed, and in the
 /// startup error if a migration then fails.
 ///
-/// `first` is the first copy made for this version, when the one this start
-/// made is not it. sqlx runs each migration in a transaction of its own and
-/// stops at the first that fails, so a start after a failed one copies a
-/// database the migrations before it have already changed. The copy from before
-/// the update is the first one, so that is the one named as such.
+/// `first` is the copy that holds the database as it was before the update this
+/// start continues, when the one this start made is not it. sqlx runs each
+/// migration in a transaction of its own and stops at the first that fails, so
+/// a start after a failed one copies a database the migrations before it have
+/// already changed, whether this version or one that fixes it makes the start.
+/// The copy from before the update is then an earlier one, under whatever name
+/// it now has ([`copy_from_before`]), so that is the one named as such.
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum BeforeUpdate {
@@ -589,32 +637,50 @@ pub enum BeforeUpdate {
 /// This run's [`BeforeUpdate`], set once by the plugin's setup.
 static BEFORE_UPDATE: Mutex<Option<BeforeUpdate>> = Mutex::new(None);
 
-/// Whether the database `conn` reads has a migration still to run: one of
-/// `versions`, the migrations this build carries, that sqlx has not recorded.
+/// The migrations the database `conn` reads records as applied, in order; None
+/// when it has no `_sqlx_migrations` at all.
 ///
-/// sqlx applies exactly those (`Migrator::run`: a version with no row in
-/// `_sqlx_migrations` is applied; one with a row is only checked). A database
-/// with tables and no `_sqlx_migrations` at all predates that record, and every
-/// migration would run against it, so it counts as pending. One with no tables
-/// has nothing in it to lose.
-async fn migrations_pending(conn: &mut SqliteConnection, versions: &[i64]) -> Result<bool, sqlx::Error> {
+/// That is all the record says. Each migration's row is written in the
+/// migration's own transaction (`success` is always true in SQLite), and
+/// nothing is written when a start succeeds, so the database cannot say
+/// whether one did.
+async fn recorded_migrations(conn: &mut SqliteConnection) -> Result<Option<Vec<i64>>, sqlx::Error> {
     let recorded: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = '_sqlx_migrations'",
     )
     .fetch_one(&mut *conn)
     .await?;
     if recorded == 0 {
-        let tables: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-        return Ok(tables > 0);
+        return Ok(None);
     }
-    let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations")
+    let applied = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
         .fetch_all(&mut *conn)
         .await?;
-    Ok(versions.iter().any(|v| !applied.contains(v)))
+    Ok(Some(applied))
+}
+
+/// The migrations the database `conn` reads has had applied, when it has one
+/// still to run: one of `versions`, the migrations this build carries, that
+/// sqlx has not recorded. None when it has none.
+///
+/// sqlx applies exactly those (`Migrator::run`: a version with no row in
+/// `_sqlx_migrations` is applied; one with a row is only checked). A database
+/// with tables and no `_sqlx_migrations` at all predates that record, and every
+/// migration would run against it, so it counts as pending, with none applied.
+/// One with no tables has nothing in it to lose.
+async fn migrations_pending(
+    conn: &mut SqliteConnection,
+    versions: &[i64],
+) -> Result<Option<Vec<i64>>, sqlx::Error> {
+    if let Some(applied) = recorded_migrations(conn).await? {
+        return Ok(versions.iter().any(|v| !applied.contains(v)).then_some(applied));
+    }
+    let tables: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok((tables > 0).then(Vec::new))
 }
 
 /// Copy `db` into `downloads` if this build's migrations are about to change it.
@@ -625,9 +691,11 @@ async fn migrations_pending(conn: &mut SqliteConnection, versions: &[i64]) -> Re
 /// copy that cannot be made is reported, and the update goes ahead.
 ///
 /// Before the copy, what an earlier one that was cut short left is deleted
-/// ([`remove_stale_partials`]). After a copy is made, older copies made before
-/// an update are pruned to [`KEEP_BEFORE_UPDATE`], and the first one made for
-/// `version` is kept whatever its age; after a failure no copy is deleted.
+/// ([`remove_stale_partials`]), and the copy from before the update this start
+/// continues is found, if it is an earlier one ([`copy_from_before`]). After a
+/// copy is made, older copies made before an update are pruned
+/// ([`prune_before_update`]), and that one is kept whatever its age; after a
+/// failure no copy is deleted.
 pub async fn copy_before_migrations(
     db: &Path,
     downloads: Option<&Path>,
@@ -652,19 +720,19 @@ pub async fn copy_before_migrations(
         Err(e) => return failed(unreadable(e)),
     };
     let pending = migrations_pending(&mut conn, versions).await;
-    let folder = match (pending, downloads) {
-        (Ok(true), Some(folder)) => folder,
+    let (applied, folder) = match (pending, downloads) {
+        (Ok(Some(applied)), Some(folder)) => (applied, folder),
         (pending, _) => {
             let _ = conn.close().await;
             return match pending {
-                Ok(false) => BeforeUpdate::NotNeeded,
-                Ok(true) => failed("Your Downloads folder could not be found.".to_string()),
+                Ok(None) => BeforeUpdate::NotNeeded,
+                Ok(Some(_)) => failed("Your Downloads folder could not be found.".to_string()),
                 Err(e) => failed(unreadable(e)),
             };
         }
     };
     remove_stale_partials(folder);
-    let first = first_copy(folder, &version_tag(version));
+    let from_before = copy_from_before(folder, version, &applied).await;
     // The connection goes to the copy once a name is reserved. When none can
     // be, it is closed here instead: shut before the SQL plugin opens the file.
     let mut unused = Some(conn);
@@ -679,15 +747,18 @@ pub async fn copy_before_migrations(
     }
     match copied {
         Ok(copy) => {
-            prune_before_update(folder, &copy.path, first.as_deref());
+            prune_before_update(folder, &copy.path, &from_before);
             BeforeUpdate::Saved {
                 path: copy.path,
                 size_bytes: copy.size_bytes,
-                first,
+                first: from_before.first,
                 note: copy.note,
             }
         }
-        Err(error) => BeforeUpdate::Failed { error, first },
+        Err(error) => BeforeUpdate::Failed {
+            error,
+            first: from_before.first,
+        },
     }
 }
 
@@ -720,40 +791,237 @@ fn before_update_copies(folder: &Path) -> Vec<Found> {
         .collect()
 }
 
-/// The oldest copy in `folder` made before an update to `version`, by the time
-/// in its name: the first one, made before that version's migrations first ran,
-/// and so the only one sure to hold none of them.
-fn first_copy(folder: &Path, version: &str) -> Option<PathBuf> {
-    before_update_copies(folder)
-        .into_iter()
-        .filter(|c| c.version == version)
-        .min_by(|a, b| (&a.stamp, a.n).cmp(&(&b.stamp, b.n)))
-        .map(|c| c.path)
+/// A copy made before an update, found in Downloads under any name
+/// [`named_before_update`] reads.
+struct Named {
+    stamp: String,
+    version: String,
+    n: u32,
+    path: PathBuf,
+    /// Only in the cloud ([`only_in_the_cloud`]), so it is not read.
+    remote: bool,
 }
 
-/// Delete the copies made before an update beyond the newest
-/// [`KEEP_BEFORE_UPDATE`], counting `keep`, which is never deleted, and never
-/// deleting `first` either: the first copy made for the running version
-/// ([`first_copy`]). Only files whose names [`before_update_copy`] reads are
-/// considered: BACK UP NOW's copies and every other file are left alone. Newest
-/// is by the time in the name.
+/// Every regular file in `folder` that [`named_before_update`] reads, but a
+/// `.partial` that is not complete: an empty one, or one with its journal still
+/// beside it ([`remove_stale_partials`]).
+fn named_copies(folder: &Path) -> Vec<Named> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            // On Windows, from the directory listing: the file is not opened.
+            let metadata = e.metadata().ok().filter(std::fs::Metadata::is_file)?;
+            let name = e.file_name().into_string().ok()?;
+            let (stamp, version, n) = named_before_update(&name)?;
+            let path = e.path();
+            if name.ends_with(PARTIAL) && (metadata.len() == 0 || journal_of(&path).exists()) {
+                return None;
+            }
+            Some(Named {
+                stamp: stamp.to_string(),
+                version: version.to_string(),
+                n,
+                remote: only_in_the_cloud(&metadata),
+                path,
+            })
+        })
+        .collect()
+}
+
+/// A file that is only in the cloud, which reading would first download: a
+/// Downloads folder synced by OneDrive with Files On-Demand, where Storage
+/// Sense can leave an old copy online only. No window is open while the copy
+/// before an update is made, so a start would hang with nothing on screen.
+#[cfg(windows)]
+fn only_in_the_cloud(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+    };
+    let remote =
+        FILE_ATTRIBUTE_OFFLINE.0 | FILE_ATTRIBUTE_RECALL_ON_OPEN.0 | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0;
+    metadata.file_attributes() & remote != 0
+}
+
+#[cfg(not(windows))]
+fn only_in_the_cloud(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// The migrations the copy at `path` records, or None when it cannot be read:
+/// another program holds it, or it is not a database. A copy with no record of
+/// migrations records none. Read-only, and closed before this returns.
+async fn recorded_in(path: &Path) -> Option<Vec<i64>> {
+    let options = SqliteConnectOptions::new().filename(path).read_only(true);
+    let mut conn = SqliteConnection::connect_with(&options).await.ok()?;
+    let recorded = recorded_migrations(&mut conn).await;
+    let _ = conn.close().await;
+    Some(recorded.ok()?.unwrap_or_default())
+}
+
+/// What [`copy_from_before`] found in Downloads.
+#[derive(Debug, Default)]
+struct FromBefore {
+    /// The copy from before the update this start continues, when it is not
+    /// the one this start makes.
+    first: Option<PathBuf>,
+    /// The copies between this start's and `first` where the version that made
+    /// them changes: the next start finds `first` again through them.
+    links: Vec<PathBuf>,
+}
+
+/// The copy that holds the database as it was before the update this start
+/// continues, when that is not the copy this start is about to make.
 ///
-/// `first` is what a retry after a failed migration would otherwise lose. Each
-/// retry makes a copy, so the fourth deleted the only one from before the
-/// update and kept three of a database the update had already changed.
-fn prune_before_update(folder: &Path, keep: &Path, first: Option<&Path>) -> Vec<PathBuf> {
-    let mut older: Vec<Found> = before_update_copies(folder)
-        .into_iter()
-        .filter(|c| c.path.file_name() != keep.file_name())
+/// sqlx runs each migration in a transaction of its own and stops at the first
+/// that fails, so a start after a failed one copies a database the migrations
+/// before it may already have changed, and the copy from before the update is
+/// an earlier one. That was the first copy made for the running version, read
+/// by its exact name: so after an update whose second migration failed, the
+/// version that fixed it named its own first copy, which holds the first
+/// migration, and a copy renamed to keep it was passed over for the next one.
+///
+/// The database records which migrations it has had applied, not whether a
+/// start succeeded ([`recorded_migrations`]), and each copy records the same of
+/// the database it copied. So the copies are walked back from this start,
+/// newest first, for as long as each was made at a start that cannot have
+/// succeeded: one made by the version that made the next copy, which found a
+/// migration still to run again; or one that records what the next records, so
+/// nothing was applied in between, where a start that succeeds applies at
+/// least one (a copy is only made when one is waiting). The walk stops at a
+/// copy that records a migration the next lacks: the database was put back past
+/// it, as the restore steps tell the operator to, and the copies before it are
+/// another history. It also stops at one made by another version that records
+/// less than the next: that start may have succeeded. A version that applied
+/// part of its migrations and failed, followed by another version, looks the
+/// same in the database and in Downloads as one that applied them all and
+/// started, and naming the earlier copy then would send the operator back past
+/// everything recorded since.
+///
+/// Every copy walked holds the database at a start that failed. The oldest
+/// records what the database had before the update. If this start's database
+/// records the same, none of the update has been applied, and this start's copy
+/// is from before it, and newer. Otherwise the copy from before it is the newest
+/// that records what the oldest does: after a restore and work under the
+/// previous version, that is the one with the work in it.
+///
+/// A copy that is not read (only in the cloud, held, or not a database) is
+/// walked past only when the next was made by the same version, and if it is
+/// the oldest it is named by its name alone, as the first copy was.
+async fn copy_from_before(folder: &Path, version: &str, applied: &[i64]) -> FromBefore {
+    let mut copies = named_copies(folder);
+    copies.sort_by(|a, b| (&b.stamp, b.n, &b.path).cmp(&(&a.stamp, a.n, &a.path)));
+    // The version that made the next copy, and what that copy records: this
+    // start's first.
+    let running = version_tag(version);
+    let mut next_version = running.clone();
+    let mut next_held = Some(applied.to_vec());
+    let mut walked: Vec<(Named, Option<Vec<i64>>)> = Vec::new();
+    for copy in copies {
+        let held = if copy.remote {
+            None
+        } else {
+            recorded_in(&copy.path).await
+        };
+        let same_version = copy.version == next_version;
+        let failed = match (&held, &next_held) {
+            (Some(held), Some(next)) => {
+                if !held.iter().all(|m| next.contains(m)) {
+                    break;
+                }
+                same_version || held == next
+            }
+            _ => same_version,
+        };
+        if !failed {
+            break;
+        }
+        next_version.clone_from(&copy.version);
+        next_held.clone_from(&held);
+        walked.push((copy, held));
+    }
+    let Some((_, oldest)) = walked.last() else {
+        return FromBefore::default();
+    };
+    let at = match oldest {
+        None => walked.len() - 1,
+        Some(oldest) if oldest.as_slice() == applied => return FromBefore::default(),
+        Some(oldest) => walked
+            .iter()
+            .position(|(_, held)| held.as_ref() == Some(oldest))
+            .unwrap_or(walked.len() - 1),
+    };
+    let walked = &walked[..=at];
+    let mut links = Vec::new();
+    let mut newer = running.as_str();
+    for (i, (copy, _)) in walked.iter().enumerate() {
+        if copy.version != newer {
+            links.extend(i.checked_sub(1).map(|j| walked[j].0.path.clone()));
+            links.push(copy.path.clone());
+        }
+        newer = &copy.version;
+    }
+    FromBefore {
+        first: Some(walked[at].0.path.clone()),
+        links,
+    }
+}
+
+/// Delete the copies made before an update but these: the first made by each
+/// of the [`KEEP_BEFORE_UPDATE`] versions that made one most recently; `keep`,
+/// the copy this start made; and the copy from before the update this start
+/// continues, with the copies that lead back to it ([`copy_from_before`]). Only
+/// files whose names [`before_update_copy`] reads are considered: BACK UP NOW's
+/// copies and every other file are left alone. First and most recently are by
+/// the time in the name.
+///
+/// This kept the newest three, and the first made for the running version.
+/// After an update whose second migration failed, at every start, the version
+/// that fixed it kept its own first copy instead, and its first start deleted
+/// the only copy from before the update. A version's first copy is the one made
+/// before its migrations first ran. The copies its later starts made, which all
+/// failed, hold no more than the newest; they are kept only where the version
+/// that made them changes, on the way back to the copy from before the update,
+/// because that is how the next start recognises it. A version that started at
+/// once made one copy, so updates that start keep three.
+fn prune_before_update(folder: &Path, keep: &Path, from_before: &FromBefore) -> Vec<PathBuf> {
+    let copies = before_update_copies(folder);
+    // Each version's first copy, and its newest, for the order.
+    let mut versions: Vec<(&Found, &Found)> = Vec::new();
+    for copy in &copies {
+        match versions.iter_mut().find(|(f, _)| f.version == copy.version) {
+            Some((f, l)) => {
+                if (&copy.stamp, copy.n) < (&f.stamp, f.n) {
+                    *f = copy;
+                }
+                if (&copy.stamp, copy.n) > (&l.stamp, l.n) {
+                    *l = copy;
+                }
+            }
+            None => versions.push((copy, copy)),
+        }
+    }
+    // The versions that made a copy most recently first.
+    versions.sort_by(|(_, a), (_, b)| (&b.stamp, b.n, &b.version).cmp(&(&a.stamp, a.n, &a.version)));
+    let kept: Vec<&std::ffi::OsStr> = versions
+        .iter()
+        .take(KEEP_BEFORE_UPDATE)
+        .map(|(f, _)| f.path.as_path())
+        .chain([keep])
+        .chain(from_before.first.as_deref())
+        .chain(from_before.links.iter().map(PathBuf::as_path))
+        .filter_map(Path::file_name)
         .collect();
-    older.sort_by(|a, b| (&b.stamp, b.n).cmp(&(&a.stamp, a.n)));
     let mut deleted = Vec::new();
-    for copy in older.into_iter().skip(KEEP_BEFORE_UPDATE.saturating_sub(1)) {
-        if first.is_some_and(|f| f.file_name() == copy.path.file_name()) {
+    for copy in &copies {
+        if copy.path.file_name().is_some_and(|name| kept.contains(&name)) {
             continue;
         }
         if delete(&copy.path, "an older copy made before an update") {
-            deleted.push(copy.path);
+            deleted.push(copy.path.clone());
         }
     }
     deleted
@@ -911,9 +1179,9 @@ pub fn before_update_note() -> Option<String> {
 /// [`before_update_note`] for one outcome.
 ///
 /// At a later start the copy this start made may already hold some of the
-/// update, so it is not called a copy from before the update: the first one
-/// is ([`BeforeUpdate`]). It said "as it was before this update" of every copy,
-/// and from the second start on that was false.
+/// update, so it is not called a copy from before the update: the earlier one
+/// that holds none of it is ([`BeforeUpdate`]). It said "as it was before this
+/// update" of every copy, and from the second start on that was false.
 fn startup_note(outcome: &BeforeUpdate) -> Option<String> {
     let also = |note: &Option<String>| note.as_ref().map(|n| format!(" {n}")).unwrap_or_default();
     match outcome {
@@ -978,8 +1246,8 @@ fn local_now() -> Result<Stamp, String> {
 mod tests {
     use super::{
         back_up, before_update_copy, copy_before_migrations, copy_into, file_name, finish,
-        journal_of, plain, publish, remove_stale_partials, rename_wait, startup_note,
-        BeforeUpdate, Kind, Stamp, DB, PREFIX,
+        journal_of, named_before_update, plain, publish, remove_stale_partials, rename_wait,
+        startup_note, BeforeUpdate, Kind, Stamp, DB, PREFIX,
     };
     use crate::sql_guard::guard_every_connection;
     use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -1656,7 +1924,8 @@ mod tests {
             assert!(matches!(outcome, BeforeUpdate::Saved { .. }), "{outcome:?}");
             pool.close().await;
         });
-        // The newest three copies, the new one among them, and every renamed one.
+        // The copies of the last three versions, the new one among them, and
+        // every renamed one.
         let mut want: Vec<String> = renamed
             .iter()
             .chain(newer[1..].iter())
@@ -1807,8 +2076,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The first copy each of the last three versions made, and the newest. A
+    /// version that started at once made one copy, so this is three after
+    /// updates that start; v2.0.16 here made two in one second, and its second
+    /// goes. The newest three were kept, whichever version made them.
     #[test]
-    fn only_the_newest_three_copies_made_before_an_update_are_kept() {
+    fn the_first_copy_of_each_of_the_last_three_versions_is_kept() {
         let dir = scratch("prune");
         let downloads = dir.join("Downloads");
         std::fs::create_dir_all(&downloads).unwrap();
@@ -1844,7 +2117,7 @@ mod tests {
             pool.close().await;
         });
 
-        let mut want: Vec<String> = [BEFORE_FIRST, older[3], older[4]]
+        let mut want: Vec<String> = [BEFORE_FIRST, older[2], older[3]]
             .iter()
             .chain(others.iter())
             .map(|s| s.to_string())
@@ -1921,7 +2194,7 @@ mod tests {
         let downloads = dir.join("Downloads");
         std::fs::create_dir_all(&downloads).unwrap();
         let db = dir.join("ewac.db");
-        // Made before the update before this one: the newest-three rule takes it.
+        // Made before the update before this one, the only copy of v2.0.17.
         let earlier = "LOCKON-EWAC-backup-2026-11-01-090000-before-v2.0.17.db";
         std::fs::write(downloads.join(earlier), b"older").unwrap();
         let at = |minute| Stamp { minute, ..WHEN };
@@ -1968,14 +2241,442 @@ mod tests {
             assert!(tables(inventory(&mut last).await).contains(&"step_2".to_string()));
             last.close().await.unwrap();
         });
-        // The newest three and the first: the copy before v2.0.17 and the one
-        // from the second start were pruned.
-        let mut want: Vec<String> = [30, 32, 33, 34]
+        // The first and the last copy of v2.0.18, and v2.0.17's. The retries'
+        // copies between held what the last one does. The newest three used to
+        // be kept instead, and the copy made before v2.0.17 deleted.
+        let mut want: Vec<String> = [30, 34]
             .map(|m| copy(m).file_name().unwrap().to_string_lossy().into_owned())
             .to_vec();
+        want.push(earlier.to_string());
         want.sort();
         assert_eq!(names(&downloads), want);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A copy made before an update by `version`, on 2026-12-`day` at 14:`minute`:05.
+    fn made(downloads: &Path, day: u16, minute: u16, version: &str) -> PathBuf {
+        downloads.join(format!(
+            "LOCKON-EWAC-backup-2026-12-{day:02}-14{minute:02}05-before-v{version}.db"
+        ))
+    }
+
+    fn on(day: u16, minute: u16) -> Stamp {
+        Stamp { day, minute, ..WHEN }
+    }
+
+    /// Every table in the database at `path`.
+    async fn tables(path: &Path) -> Vec<String> {
+        let mut conn = open(path).await;
+        let names = inventory(&mut conn).await.into_iter().map(|(t, _)| t).collect();
+        conn.close().await.unwrap();
+        names
+    }
+
+    /// The v2.1.0 review's finding 2. An update brings two migrations; the first
+    /// is kept and the second fails, at every start. The previous version refuses
+    /// a database with a migration it does not know, so what follows is a version
+    /// that fixes the second. Its first start found no copy named for itself,
+    /// called its own copy, which holds the first migration, the one "as it was
+    /// before this update", and kept the newest three, deleting the only copy
+    /// from before the update.
+    #[test]
+    fn a_version_that_fixes_a_failed_update_names_and_keeps_the_copy_from_before_it() {
+        let dir = scratch("hotfix");
+        let downloads = dir.join("Downloads");
+        let db = dir.join("ewac.db");
+        let note = |outcome: &BeforeUpdate| startup_note(outcome).unwrap();
+        tauri::async_runtime::block_on(async {
+            let pool = source(&dir).await;
+            migrate(&dir, &pool, &[1]).await;
+            // v2.1.1 brings 2 and 3: 2 is kept and 3 fails, at three starts.
+            for minute in 30..=32 {
+                let outcome =
+                    copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.1", on(18, minute)).await;
+                assert!(matches!(outcome, BeforeUpdate::Saved { .. }), "{outcome:?}");
+                migrate(&dir, &pool, &[1, 2]).await;
+            }
+            let before = made(&downloads, 18, 30, "2.1.1");
+            // v2.1.2 fixes 3, and fails at it too, at four starts.
+            for minute in 0..=3 {
+                let outcome =
+                    copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.2", on(19, minute)).await;
+                let BeforeUpdate::Saved { path, first, .. } = &outcome else { panic!("{outcome:?}") };
+                assert_eq!(path, &made(&downloads, 19, minute, "2.1.2"));
+                assert_eq!(first.as_ref(), Some(&before), "the start at 19 Dec 14:{minute:02}");
+                assert_eq!(
+                    note(&outcome),
+                    format!(
+                        "The copy of the database from before this update is {}. A copy made at this start, \
+                         which may already hold some of this update's changes, was saved as {}.",
+                        before.display(),
+                        path.display()
+                    )
+                );
+                assert!(before.is_file(), "the copy from before the update was deleted at 14:{minute:02}");
+            }
+            pool.close().await;
+            // It holds none of the update; the fix's own first copy holds 2.
+            assert!(!tables(&before).await.contains(&"step_2".to_string()));
+            assert!(tables(&made(&downloads, 19, 0, "2.1.2")).await.contains(&"step_2".to_string()));
+        });
+        // The first and the last copy of each version; the ones between held
+        // what the last one does.
+        let mut want: Vec<String> = [(18, 30, "2.1.1"), (18, 32, "2.1.1"), (19, 0, "2.1.2"), (19, 3, "2.1.2")]
+            .iter()
+            .map(|&(d, m, v)| made(&downloads, d, m, v).file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        want.sort();
+        assert_eq!(names(&downloads), want);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Versions that each fail the same way, one after another. The copy from
+    /// before the update is named and kept through all of them, and the copies
+    /// that lead back to it are kept while the update has not started. Once it
+    /// has, the next updates take Downloads back to three.
+    #[test]
+    fn the_copy_from_before_the_update_is_found_across_versions_that_all_fail() {
+        let dir = scratch("chain");
+        let downloads = dir.join("Downloads");
+        let db = dir.join("ewac.db");
+        let before = made(&downloads, 18, 30, "2.1.1");
+        tauri::async_runtime::block_on(async {
+            let pool = source(&dir).await;
+            migrate(&dir, &pool, &[1]).await;
+            copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.1", on(18, 30)).await;
+            migrate(&dir, &pool, &[1, 2]).await;
+            let starts = [
+                (18, 31, "2.1.1"),
+                (19, 0, "2.1.2"),
+                (20, 0, "2.1.3"),
+                (21, 0, "2.1.4"),
+                (21, 1, "2.1.4"),
+                (21, 2, "2.1.4"),
+            ];
+            for (day, minute, version) in starts {
+                let outcome =
+                    copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], version, on(day, minute)).await;
+                let BeforeUpdate::Saved { first, .. } = &outcome else { panic!("{outcome:?}") };
+                assert_eq!(first.as_ref(), Some(&before), "v{version} on the {day}th at 14:{minute:02}");
+            }
+            // v2.1.4 starts at last, and v2.1.5 comes.
+            migrate(&dir, &pool, &[1, 2, 3]).await;
+            let outcome =
+                copy_before_migrations(&db, Some(&downloads), &[1, 2, 3, 4], "2.1.5", on(22, 0)).await;
+            assert!(matches!(outcome, BeforeUpdate::Saved { first: None, .. }), "{outcome:?}");
+            pool.close().await;
+        });
+        let mut want: Vec<String> = [(20, 0, "2.1.3"), (21, 0, "2.1.4"), (22, 0, "2.1.5")]
+            .iter()
+            .map(|&(d, m, v)| made(&downloads, d, m, v).file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        want.sort();
+        assert_eq!(names(&downloads), want);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Names ending in `-KEEP` are never pruned, so renaming the copy from before
+    /// an update is a way to keep it. The next start then named the copy after it
+    /// as the one from before the update, because it read exact names only. A
+    /// copy that kept its `.partial` name is the same copy too.
+    #[test]
+    fn the_copy_from_before_the_update_is_named_under_the_name_it_was_given() {
+        for (case, renamed) in [("keep", "-KEEP.db"), ("copy", " - Copy.db"), ("partial", ".db.partial")] {
+            let dir = scratch(&format!("renamed-first-{case}"));
+            let downloads = dir.join("Downloads");
+            let db = dir.join("ewac.db");
+            tauri::async_runtime::block_on(async {
+                let pool = source(&dir).await;
+                migrate(&dir, &pool, &[1]).await;
+                let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.1", on(18, 30)).await;
+                let BeforeUpdate::Saved { path, .. } = outcome else { panic!("{outcome:?}") };
+                migrate(&dir, &pool, &[1, 2]).await;
+                let kept = downloads.join(
+                    path.file_name().unwrap().to_string_lossy().replace(".db", "") + renamed,
+                );
+                std::fs::rename(&path, &kept).unwrap();
+                for minute in 31..=33 {
+                    let outcome =
+                        copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.1", on(18, minute)).await;
+                    let BeforeUpdate::Saved { first, .. } = &outcome else { panic!("{outcome:?}") };
+                    assert_eq!(first.as_ref(), Some(&kept), "{case}, the start at 14:{minute:02}");
+                }
+                pool.close().await;
+                assert!(kept.is_file());
+            });
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The database put back to the copy from before the update, as the restore
+    /// steps say, and used under the previous version. The copy from before the
+    /// update is then the next one made, with that work in it, not the first.
+    #[test]
+    fn after_a_restore_the_copy_named_is_the_one_with_the_work_in_it() {
+        let dir = scratch("restored");
+        let downloads = dir.join("Downloads");
+        let db = dir.join("ewac.db");
+        let work = |path: PathBuf| async move {
+            let mut conn = open(&path).await;
+            let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM missions WHERE id = 'm3'")
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+            conn.close().await.unwrap();
+            n == 1
+        };
+        tauri::async_runtime::block_on(async {
+            let pool = source(&dir).await;
+            migrate(&dir, &pool, &[1]).await;
+            for minute in 30..=31 {
+                copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.1", on(18, minute)).await;
+                migrate(&dir, &pool, &[1, 2]).await;
+            }
+            pool.close().await;
+            // The restore steps: the database moved aside, the copy put in its place.
+            for name in ["ewac.db", "ewac.db-wal", "ewac.db-shm"] {
+                let _ = std::fs::remove_file(dir.join(name));
+            }
+            std::fs::copy(made(&downloads, 18, 30, "2.1.1"), &db).unwrap();
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(SqliteConnectOptions::new().filename(&db))
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO missions VALUES ('m3', 'Port Kestrel north')")
+                .execute(&pool)
+                .await
+                .unwrap();
+
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.2", on(19, 0)).await;
+            let BeforeUpdate::Saved { path, first: None, .. } = &outcome else { panic!("{outcome:?}") };
+            let fresh = made(&downloads, 19, 0, "2.1.2");
+            assert_eq!(path, &fresh);
+            assert_eq!(
+                startup_note(&outcome).unwrap(),
+                format!("A copy of the database as it was before this update was saved as {}.", fresh.display())
+            );
+            // The fix keeps 2 and fails at 3, and is started again.
+            migrate(&dir, &pool, &[1, 2]).await;
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.2", on(19, 1)).await;
+            let BeforeUpdate::Saved { first, .. } = &outcome else { panic!("{outcome:?}") };
+            assert_eq!(first.as_ref(), Some(&fresh));
+            pool.close().await;
+            assert!(work(fresh).await, "the copy named lacks the work");
+            assert!(!work(made(&downloads, 18, 30, "2.1.1")).await);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A first migration that fails changes nothing, so the previous version
+    /// still opens the database and can be used meanwhile. The copy from before
+    /// the update is the newest one made before any of it was applied: the one
+    /// with that work in it.
+    #[test]
+    fn after_work_under_the_previous_version_the_copy_named_is_the_one_with_it() {
+        let dir = scratch("worked");
+        let downloads = dir.join("Downloads");
+        let db = dir.join("ewac.db");
+        tauri::async_runtime::block_on(async {
+            let pool = source(&dir).await;
+            migrate(&dir, &pool, &[1]).await;
+            // v2.1.1 fails at 2, which changes nothing.
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.1", on(18, 30)).await;
+            assert!(matches!(outcome, BeforeUpdate::Saved { first: None, .. }), "{outcome:?}");
+            // A week's work under the previous version.
+            sqlx::query("INSERT INTO missions VALUES ('m3', 'Port Kestrel north')")
+                .execute(&pool)
+                .await
+                .unwrap();
+            // v2.1.2's first start: none of the update is in the database yet.
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.2", on(25, 0)).await;
+            assert!(matches!(outcome, BeforeUpdate::Saved { first: None, .. }), "{outcome:?}");
+            // It keeps 2 and fails at 3, and is started again.
+            migrate(&dir, &pool, &[1, 2]).await;
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.2", on(25, 1)).await;
+            let BeforeUpdate::Saved { first, .. } = &outcome else { panic!("{outcome:?}") };
+            assert_eq!(first.as_ref(), Some(&made(&downloads, 25, 0, "2.1.2")), "not the copy without the week");
+            pool.close().await;
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The previous update started, and the database has been used since. Its
+    /// copy is not the one from before this update, and naming it would send the
+    /// operator back past everything recorded since. Nor is the first copy named
+    /// when this update failed without changing anything: the newest is as good.
+    #[test]
+    fn a_copy_from_before_an_update_that_started_is_not_named_again() {
+        let dir = scratch("started");
+        let downloads = dir.join("Downloads");
+        let db = dir.join("ewac.db");
+        tauri::async_runtime::block_on(async {
+            let pool = source(&dir).await;
+            migrate(&dir, &pool, &[1]).await;
+            copy_before_migrations(&db, Some(&downloads), &[1, 2], "2.1.0", on(1, 0)).await;
+            migrate(&dir, &pool, &[1, 2]).await;
+            for minute in 30..=31 {
+                let outcome =
+                    copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.1", on(18, minute)).await;
+                let BeforeUpdate::Saved { path, first: None, .. } = &outcome else { panic!("{outcome:?}") };
+                assert_eq!(
+                    startup_note(&outcome).unwrap(),
+                    format!("A copy of the database as it was before this update was saved as {}.", path.display())
+                );
+            }
+            pool.close().await;
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the app cannot tell. A version that kept part of its migrations at
+    /// its one start, followed by another version, looks the same in the
+    /// database and in Downloads as a version that applied them all, started,
+    /// and was used. So the newer copy is named, which never predates work done
+    /// since; but the older version's copy is still kept, through every retry.
+    /// The newest three were kept, and the newer version's third start deleted it.
+    #[test]
+    fn a_version_that_failed_once_keeps_its_copy_through_the_next_versions_retries() {
+        let dir = scratch("once");
+        let downloads = dir.join("Downloads");
+        let db = dir.join("ewac.db");
+        let before = made(&downloads, 18, 30, "2.1.1");
+        tauri::async_runtime::block_on(async {
+            let pool = source(&dir).await;
+            migrate(&dir, &pool, &[1]).await;
+            copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.1", on(18, 30)).await;
+            migrate(&dir, &pool, &[1, 2]).await;
+            for minute in 0..=4 {
+                let outcome =
+                    copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.2", on(19, minute)).await;
+                assert!(matches!(outcome, BeforeUpdate::Saved { first: None, .. }), "{outcome:?}");
+                assert!(before.is_file(), "deleted at 14:{minute:02}");
+            }
+            pool.close().await;
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The extra copies a failed update kept go as later updates start, so
+    /// Downloads does not collect one per release.
+    #[test]
+    fn the_copies_a_failed_update_kept_go_as_later_updates_start() {
+        let dir = scratch("drained");
+        let downloads = dir.join("Downloads");
+        let db = dir.join("ewac.db");
+        tauri::async_runtime::block_on(async {
+            let pool = source(&dir).await;
+            migrate(&dir, &pool, &[1]).await;
+            for minute in 30..=32 {
+                copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.1", on(18, minute)).await;
+                migrate(&dir, &pool, &[1, 2]).await;
+            }
+            // The fix starts.
+            copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.2", on(19, 0)).await;
+            migrate(&dir, &pool, &[1, 2, 3]).await;
+            assert_eq!(names(&downloads).len(), 3, "{:?}", names(&downloads));
+            // Three more updates, each starting.
+            for (i, version) in ["2.1.3", "2.1.4", "2.1.5"].into_iter().enumerate() {
+                let upto: Vec<i64> = (1..=4 + i as i64).collect();
+                let outcome =
+                    copy_before_migrations(&db, Some(&downloads), &upto, version, on(20 + i as u16, 0)).await;
+                assert!(matches!(outcome, BeforeUpdate::Saved { first: None, .. }), "{outcome:?}");
+                migrate(&dir, &pool, &upto).await;
+            }
+            pool.close().await;
+        });
+        let mut want: Vec<String> = [(20, "2.1.3"), (21, "2.1.4"), (22, "2.1.5")]
+            .iter()
+            .map(|&(d, v)| made(&downloads, d, 0, v).file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        want.sort();
+        assert_eq!(names(&downloads), want);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A copy only in the cloud is not opened: reading it would download it
+    /// first, with no window to say why the start is slow. Here the update
+    /// changed nothing, so reading it would have named this start's copy; unread,
+    /// it is named by its name alone, as the first copy of this version.
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_only_in_the_cloud_is_not_read() {
+        use windows::core::HSTRING;
+        use windows::Win32::Storage::FileSystem::{
+            GetFileAttributesW, SetFileAttributesW, FILE_ATTRIBUTE_OFFLINE, FILE_FLAGS_AND_ATTRIBUTES,
+        };
+        let dir = scratch("cloud");
+        let downloads = dir.join("Downloads");
+        let db = dir.join("ewac.db");
+        let first = made(&downloads, 18, 30, "2.1.1");
+        let set = |attributes: u32| {
+            // SAFETY: a NUL-terminated wide string that outlives the call.
+            unsafe { SetFileAttributesW(&HSTRING::from(first.as_path()), FILE_FLAGS_AND_ATTRIBUTES(attributes)) }
+                .unwrap()
+        };
+        tauri::async_runtime::block_on(async {
+            let pool = source(&dir).await;
+            migrate(&dir, &pool, &[1]).await;
+            copy_before_migrations(&db, Some(&downloads), &[1, 2], "2.1.1", on(18, 30)).await;
+            // SAFETY: as above.
+            let attributes = unsafe { GetFileAttributesW(&HSTRING::from(first.as_path())) };
+            set(attributes | FILE_ATTRIBUTE_OFFLINE.0);
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2], "2.1.1", on(18, 31)).await;
+            set(attributes);
+            let BeforeUpdate::Saved { first: named, .. } = &outcome else { panic!("{outcome:?}") };
+            assert_eq!(named.as_ref(), Some(&first));
+            // Read, it would not have been.
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2], "2.1.1", on(18, 32)).await;
+            assert!(matches!(outcome, BeforeUpdate::Saved { first: None, .. }), "{outcome:?}");
+            pool.close().await;
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// For naming the copy from before an update, a renamed one still counts,
+    /// and so does one kept under its `.partial` name; never for deleting one.
+    #[test]
+    fn a_copy_is_read_loosely_for_naming_it() {
+        let base = "LOCKON-EWAC-backup-2026-12-18-143005-before-v2.0.18";
+        for (name, n) in [
+            (format!("{base}.db"), 1),
+            (format!("{base}-2.db"), 2),
+            (format!("{base}-KEEP.db"), 1),
+            (format!("{base}_keep.db"), 1),
+            (format!("{base} - Copy.db"), 1),
+            (format!("{base} (1).db"), 1),
+            (format!("{base}.pre-incident.db"), 1),
+            (format!("{base}-good-before-restore.db"), 1),
+            (format!("{base}-2-KEEP.db"), 2),
+            (format!("{base}.db.partial"), 1),
+            (format!("{base}-3.db.partial"), 3),
+            (format!("{base}-KEEP.db.partial"), 1),
+        ] {
+            assert_eq!(
+                named_before_update(&name),
+                Some(("2026-12-18-143005", "2.0.18", n)),
+                "{name}"
+            );
+            if name != format!("{base}.db") && name != format!("{base}-2.db") {
+                assert_eq!(before_update_copy(&name), None, "{name} would be pruned");
+            }
+        }
+        for other in [
+            format!("{base}.db.partial-journal"),
+            format!("{base}.db.bak"),
+            format!("KEEP-{base}.db"),
+            "LOCKON-EWAC-backup-2026-12-18-143005.db".to_string(),
+            "LOCKON-EWAC-backup-2026-12-18-143005-2.db".to_string(),
+            "LOCKON-EWAC-backup-2026-12-18-143005-before-v2.0.db".to_string(),
+            "LOCKON-EWAC-backup-2026-12-18-143005-before-v2.0.18.1.db".to_string(),
+            "LOCKON-EWAC-backup-2026-12-18-143005-before-v2..18.db".to_string(),
+            "LOCKON-EWAC-backup-2026-12-18-143005-before-vv2.0.18.db".to_string(),
+            "lockon-ewac-backup-2026-12-18-143005-before-v2.0.18.db".to_string(),
+            "LOCKON-EWAC-backup-2026-12-18-1430-before-v2.0.18.db".to_string(),
+            "ewac.db".to_string(),
+        ] {
+            assert_eq!(named_before_update(&other), None, "{other}");
+        }
     }
 
     /// What the startup error says in each case. A copy that could not be made
