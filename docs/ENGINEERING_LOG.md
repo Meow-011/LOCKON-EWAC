@@ -5287,6 +5287,29 @@ FOUND, since no version boundary explains them; an inspection run from the
 drawer at the retest settles no finding, only the sweep's own check does; and
 an archive saved before v2.1.1 stays unstamped.
 
+### v2.1.2: SPREAD drew the rings in a column
+
+Reported by the owner, with screenshots. Both survey maps draw SPREAD with the
+same element, so both did this. With SPREAD on, the first group's ring sat
+where its access points were heard and every other ring sat below it, one
+under another. The column kept its spacing at every zoom, so
+zoomed out it ran hundreds of kilometres from the survey.
+
+`spreadGroupElement` set `position: relative` on the ring's root. MapLibre
+places a marker with its class, `.maplibregl-marker { position: absolute;
+top: 0; left: 0 }`, and a transform from there. The inline style won, so each
+ring was laid out in the page flow below the rings before it, and the
+transform moved it from that spot instead of from the top of the map. The
+counted circles set no position, which is why REGROUP looked right.
+
+The root now sets no position. The spokes, the dots and the count sit in an
+inner box that does, so they still have something to be placed against
+wherever the ring is drawn, the replay video included. Measured in Edge with
+MapLibre's own stylesheet: three rings were 0, 88 and 272 px off their spots
+before, the heights of the rings above them added up, and 0, 0 and 0 after.
+jsdom has no layout, so the component test pins the cause instead: no
+position on the root, and a positioned box holding the rest.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

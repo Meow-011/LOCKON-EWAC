@@ -228,6 +228,15 @@ export function mergeNearbyGroups(
  * Shared by the live map and the report's map; `onPick` is what a click on a
  * dot does in each. The centre is `[data-part="count"]`, so a replay can
  * recount it without rebuilding the ring.
+ *
+ * The root sets no `position` of its own. MapLibre places a marker through its
+ * class, `.maplibregl-marker { position: absolute; top: 0; left: 0 }`, and a
+ * transform. The root used to set `position: relative` inline, which overrides
+ * the class, so every ring after the first sat in the page flow below the ones
+ * before it. SPREAD drew the groups in a column under the first, a ring's
+ * height apart at every zoom: hundreds of kilometres from where they were heard
+ * once the map was zoomed out. The children are placed against an inner box
+ * instead, which is positioned whatever holds the root.
  */
 export function spreadGroupElement(g: UnresolvedGroup, onPick: (bssid: string) => void): HTMLDivElement {
   const offsets = spreadOffsets(g.aps.length);
@@ -238,8 +247,14 @@ export function spreadGroupElement(g: UnresolvedGroup, onPick: (bssid: string) =
   root.dataset.testid = 'spread-group';
   root.style.width = `${size}px`;
   root.style.height = `${size}px`;
-  root.style.position = 'relative';
   root.style.pointerEvents = 'none';
+
+  const box = document.createElement('div');
+  box.dataset.part = 'ring';
+  box.style.position = 'relative';
+  box.style.width = `${size}px`;
+  box.style.height = `${size}px`;
+  root.appendChild(box);
 
   const svgNs = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(svgNs, 'svg');
@@ -257,7 +272,7 @@ export function spreadGroupElement(g: UnresolvedGroup, onPick: (bssid: string) =
     line.setAttribute('stroke-width', '1');
     svg.appendChild(line);
   }
-  root.appendChild(svg);
+  box.appendChild(svg);
 
   const centre = document.createElement('div');
   centre.dataset.part = 'count';
@@ -268,7 +283,7 @@ export function spreadGroupElement(g: UnresolvedGroup, onPick: (bssid: string) =
   centre.style.top = `${half - 10}px`;
   centre.style.background = 'rgba(2,6,23,0.75)';
   centre.textContent = String(g.n);
-  root.appendChild(centre);
+  box.appendChild(centre);
 
   g.aps.forEach((ap, i) => {
     const o = offsets[i];
@@ -290,7 +305,7 @@ export function spreadGroupElement(g: UnresolvedGroup, onPick: (bssid: string) =
       e.stopPropagation();
       onPick(ap.bssid);
     });
-    root.appendChild(dot);
+    box.appendChild(dot);
   });
   return root;
 }

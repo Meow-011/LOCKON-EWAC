@@ -288,6 +288,24 @@ describe('a survey that did not move', () => {
     expect(markers.filter(m => m.added && m.element?.dataset.testid === 'unresolved-group')).toHaveLength(1);
   });
 
+  test('a spread ring leaves its place to the map, so every ring sits at its own spot', () => {
+    // MapLibre places a marker through `.maplibregl-marker { position: absolute }`
+    // and a transform. The ring set `position: relative` inline, which won, so
+    // every ring after the first sat in the page flow under the ones before it:
+    // a column of rings, a ring's height apart at every zoom.
+    mount([unlocated(1, 13.7563), unlocated(2, 13.7566)]);
+    fireEvent.click(screen.getByTestId('spread-toggle'));
+    const rings = markers.filter(m => m.added && m.element?.dataset.testid === 'spread-group');
+    expect(rings).toHaveLength(2);
+    for (const ring of rings) {
+      expect(ring.element!.style.position).toBe('');
+      const box = ring.element!.querySelector<HTMLElement>('[data-part="ring"]');
+      expect(box?.style.position).toBe('relative');
+      expect(box?.querySelectorAll('[data-bssid]')).toHaveLength(1);
+      expect(box?.querySelector('[data-part="count"]')?.textContent).toBe('1');
+    }
+  });
+
   test('with nothing unplaced there is nothing to spread', () => {
     mount([AP()]);
     expect(screen.queryByTestId('spread-toggle')).toBeNull();
