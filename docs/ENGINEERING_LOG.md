@@ -5310,6 +5310,47 @@ before, the heights of the rings above them added up, and 0, 0 and 0 after.
 jsdom has no layout, so the component test pins the cause instead: no
 position on the root, and a positioned box holding the rest.
 
+### v2.1.2: The CSV, filed as the KMZ files it
+
+From the same report. The owner found the KMZ easy to read, every access
+point filed under its level and then its issue, and the CSV of the same
+survey hard to read beside it. The CSV listed the access points in the order
+the archive held them. SEVERITY was column 29 and there was no issue column,
+so nothing said which rows belonged together. Its metres were written as the
+estimator returned them, 37.48291 for a 95% radius.
+
+The level, the issue and the order now come from one module, `apFolders.ts`,
+which the KMZ and the CSV both read. The order is the KMZ's: worst level
+first; within a level, the issue with the most access points first; within an
+issue, by name, then BSSID. `headlineOf`, `displayName` and the level names
+moved there from `kml.ts`. A KML built from a test survey before and after the
+move differs only in its export time.
+
+The CSV's first columns are SEVERITY, ISSUE, SSID, BSSID, ENCRYPTION and
+POSITION, so a spreadsheet opened at column A shows where each row is filed
+and which network it is. Three columns are new:
+
+- ISSUE: the headline finding's issue, which names the KMZ folder.
+- POSITION: the access point's position in the KMZ's words. That is placed,
+  "1 of 2 possible positions" or "Heard, not placed", or the reason it has
+  none: moves with the rig, heard too far apart, or no position.
+- WHAT_TO_DO: the fix the KMZ card puts in its box.
+
+CONFIDENCE is now the confidence of the finding ISSUE names; it was the worst
+finding's, which can be a different one at the same level. FINDINGS lists each
+finding as its level and issue, worst first. Before, each title repeated the
+SSID and BSSID that already have columns of their own. Metres are rounded as the
+PDF and the KMZ print them: whole from 10 m, one decimal below. The long text
+(WHAT_TO_DO, FINDINGS, POSITION_CODES, POSITION_NOTES) is last, so it does not
+push the short columns off the screen.
+
+No column was dropped and none was renamed, so a reader that finds its
+columns by name still works. A reader that counts columns by position has to
+be updated. The LAN CSV is as it was.
+
+A CSV cannot carry column widths, colours or folders. A spreadsheet with a
+sheet per level would need an XLSX writer, which was not added for this.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
