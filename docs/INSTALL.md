@@ -373,7 +373,9 @@ and nothing recovers that afterwards.
 **Recommended modules:** **GlobalSat BU-353-S4** (USB puck, weatherproof,
 magnetic -- built for exactly this); **u-blox NEO-6M** or **NEO-M8N** (cheap,
 reliable, well supported). Baud defaults to `9600`; set it and the COM port in
-Settings.
+Settings. A port that is missing, or that opens and sends no GPS data for 10
+seconds, is looked past: the engine finds the receiver on the other ports and
+saves the port it answers on ([GPS and survey](GPS_AND_SURVEY.md#if-the-receiver-stops-sending)).
 
 > **Which module you buy matters less than where you put its antenna and how you
 > drive.** Both decide whether positions can be computed **at all**, not merely

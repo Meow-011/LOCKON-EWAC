@@ -4901,6 +4901,81 @@ and 4 misread, because two MySQL advisories name MariaDB's releases too
 MySQL 5.5.48 and 5.5.52 as affected). Across lines a release of another product
 in the version's line would be misread the same way; none in the snapshot is.
 
+### v2.1.1: The GPS port search: a found receiver's backlog, two receivers, STOP, and a port that sends nothing
+
+Findings 1, 4 and 5 and ideas 1 and 2 of the v2.1.0 review of the engine.
+Each change has a test that fails without it. Every test runs against fake
+ports on a fake clock, under a guard that blocks and records any real serial
+open: none was opened.
+
+- **A receiver found by the search started from what it had sent during the
+  search.** The search keeps a port that sends NMEA open while it reads the
+  others, so that two such ports are seen as two; on a laptop with an AMT port
+  and Bluetooth links that took 23 s. The backlog was then read as current: the
+  clock offset that dates a fix (`_fix_is_current`) is learned from a survey's
+  first fix, so nothing refused it, and at 50 km/h the first 22 fixes were
+  292 m to 0 m behind the rig, and a reading heard just before them was placed
+  278 m off. What the port holds is now thrown away when it is taken
+  (`reset_input_buffer`), however it was found, so the first fix read is one
+  the receiver sent after that.
+- **The live fixes after such a burst were refused as jumps.** Fixes judged
+  less than 0.1 s apart were accepted unchecked and did not move the jump
+  check's reference, so after a burst the reference was its oldest fix and each
+  live fix implied an impossible speed from there: 7 refused after 23 s of
+  backlog, under a message blaming a moved rig or a simulated survey. Such fixes
+  are now judged as 1 s apart (`READ_TOGETHER_SECONDS`,
+  `READ_TOGETHER_AS_SECONDS`), and the one accepted becomes the reference. In
+  the review's arithmetic none is refused now, and a 5 km jump read in the same
+  instant as a good fix is still refused.
+- **Two ports sending NMEA were said in the log only, and never read again.**
+  Neither is taken, as before: a USB receiver beside a laptop's own GNSS gives
+  no telling which is meant. The operator now hears it, once for each set of
+  ports, as a warning naming them: choose the receiver's port in Settings, then
+  PAUSE and RESUME, or unplug the other one. They are no longer kept in
+  `_probed`, so they are read again at each search, and once only one still
+  sends NMEA it is taken. In the review's repro the one left had been opened no
+  more times in two minutes; it is now taken at the next search. The cost: while
+  both send, both are opened again at each search, up to every 5 s.
+- **STOP did not end a search.** Stop waits two seconds for the GPS thread, and
+  the candidates after the one being read were still opened afterwards,
+  Bluetooth links among them: 16.5 s of search after STOP in the repro. The
+  search now ends at the port it is reading once the survey it was started for
+  is stopped, or stopped and started again (`_search_wanted`), and `_probe`
+  opens nothing after that.
+- **A port that opens and sends nothing was never looked past.** COM3, the
+  default in Settings, is often a laptop's own Intel AMT serial-over-LAN or
+  modem port, and a survey on it ran with no positions and nothing said. When
+  the open port has sent no checksummed NMEA for 10 s (`SILENT_PORT_SECONDS`),
+  the operator is told, and the engine looks for the receiver as it does for a
+  missing one (`search_if_silent`): each other listed port once, quietly, any
+  port connected later as it appears, and one taken only when no other sends
+  NMEA too. The port found becomes the GPS port in Settings, as before, and the
+  silent port is closed. With none found the silent port is kept and still
+  read, in case the receiver is on it after all; if it starts sending, that is
+  said and the search ends. The USB identity taken when the silent port opened
+  is set aside for the search: kept, an Arduino's serial number would have
+  ended it before any port was read, and its model would have narrowed it to
+  its own.
+- **The ports were read in name order,** COM10 before COM3. Likely receivers
+  now come first: u-blox, and the Prolific, FTDI and Silicon Labs USB-serial
+  chips (`LIKELY_RECEIVER_VIDS`), then other USB devices, then ports with no USB
+  identity, and Bluetooth links last, each group by COM number
+  (`_probe_order`).
+
+The two warnings that ask for something to be done or waited for, two ports
+and a silent port, stay on screen 15 s rather than 5. One test of the
+hardware check passed COM250 to it with no stub and tried to open that port on
+the machine it ran on; it now opens none.
+
+Left out: the review expected the new order to shorten the search and the
+hold. It does neither while every candidate is read, which is what lets two
+receivers be seen as two. Ending the search at the first likely receiver would
+shorten both, and would also take a USB receiver beside a laptop's own GNSS,
+which the search leaves to the operator: that is the owner's decision. The hold
+no longer reaches the fixes, since what was sent during it is thrown away.
+Nothing here has met a real AMT port, Bluetooth link or second receiver; the
+search was checked against fakes only.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

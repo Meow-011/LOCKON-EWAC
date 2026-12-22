@@ -977,6 +977,8 @@ def test_a_benchmark_names_the_adapter_it_measured():
 
 
 def test_the_hardware_test_says_when_it_is_testing_another_adapter():
+    import serial
+
     def run(_adapters):
         h = make_handler()
         h.gps = type("G", (), {"is_connected": lambda self: False, "port": None})()
@@ -984,13 +986,20 @@ def test_the_hardware_test_says_when_it_is_testing_another_adapter():
         _wait_for(h, "diagnostic_complete", timeout=20)
         lines = [d["message"] for d in events(h, "diagnostic_log")]
         assert any("TP-Link USB" in m and "not connected" in m and "Intel BE200" in m for m in lines), lines
+
+    def no_such_port(port, *a, **k):
+        # The hardware test opens the GPS port it is given. No test opens a
+        # real one: this one used to try COM250 on the machine it ran on.
+        raise serial.SerialException(f"could not open port '{port}': FileNotFoundError(2, "
+                                     "'The system cannot find the file specified.', None, 2)")
     import time as _t
-    saved_sleep = _t.sleep
+    saved_sleep, saved_serial = _t.sleep, serial.Serial
     _t.sleep = lambda _s: None
+    serial.Serial = no_such_port
     try:
         _with_fake_pywifi(["Intel BE200"], run)
     finally:
-        _t.sleep = saved_sleep
+        _t.sleep, serial.Serial = saved_sleep, saved_serial
 
 
 # ── A stopped survey's loops end with it ────────────────────────────────────

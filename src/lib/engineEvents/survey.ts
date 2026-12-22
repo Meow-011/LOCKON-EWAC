@@ -341,11 +341,15 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     on, and that port becomes the one in Settings, so the next survey opens it
     straight away. It was ignored: Settings kept the COM number the receiver
     had left, and every later Start failed on it the same way.
+
+    A port that is open and sends no GPS data (`silent`), and ports that all
+    send it (`ports`, none of them used), are plain warnings with something
+    to wait for or to do, in more words than five seconds allow: shown for 15.
   */
   const unsubGpsError = engineIPC.on('gps_error', (msg: EngineMessage) => {
     const data = (msg.data ?? {}) as {
       message?: string; stale?: boolean; recovered?: boolean; rebaselined?: boolean; implied_speed_kmh?: number;
-      reconnected?: boolean; port?: unknown;
+      reconnected?: boolean; port?: unknown; silent?: boolean; ports?: unknown;
     };
     let text = `GPS: ${data.message ?? 'receiver error'}`;
     if (data.recovered === true || data.rebaselined === true) {
@@ -358,7 +362,7 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
       showEngineToast(text, 'info');
       return;
     }
-    showEngineToast(text, 'warning');
+    showEngineToast(text, 'warning', data.silent === true || Array.isArray(data.ports) ? 15000 : undefined);
     if (data.stale === true || (data.stale === undefined && data.implied_speed_kmh === undefined)) {
       useEngineStore.getState().setGpsLocked(false);
     }
