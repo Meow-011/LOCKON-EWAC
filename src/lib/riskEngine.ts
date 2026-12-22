@@ -894,9 +894,12 @@ export interface HostPort {
      */
     inferred?: boolean;
     /**
-     * The banner names a distribution (Ubuntu, Debian, Red Hat ...), which
-     * backports fixes without changing the version string, so the version in
-     * the range does not show the host is unpatched. Reported at SUSPECTED.
+     * Whoever built the service fixes flaws without changing the version
+     * string, so the version in the range does not show the host is
+     * unpatched: the banner names a distribution (Ubuntu, Debian, Red Hat
+     * ...), or, in sweeps from v2.1.1, shows a vendor's OpenSSH build (a
+     * release with no portable number, "OpenSSH_8.7", or
+     * "OpenSSH_for_Windows_9.5"). `basis` names which. Reported at SUSPECTED.
      */
     possibly_backported?: boolean;
     /** What the inference rests on, printed as the rationale when set. */
@@ -1126,8 +1129,10 @@ const CVE_LIST_LIMIT = 10;
  *   - a banner match (LIKELY): the version this service reported falls inside
  *     the affected range;
  *   - a banner match the engine marked `possibly_backported` (SUSPECTED): the
- *     banner names a distribution, which patches without changing the version,
- *     so the version alone does not show the host is unpatched;
+ *     banner names a distribution, or shows a vendor's OpenSSH build, and that
+ *     vendor patches without changing the version, so the version alone does
+ *     not show the host is unpatched. The advice is the vendor's advisories,
+ *     not a version outside the range, which a patched build never reaches;
  *   - an OS-inferred advisory (SUSPECTED): SMB and RDP publish no patch level,
  *     so the claim rests on the operating system's era and a patched host looks
  *     identical.
@@ -1198,8 +1203,8 @@ function cveFindingsForPort(ip: string, label: string, port: HostPort, simulated
     } else if (kind === 'backport') {
       rationale = `The version reported on port ${port.port}${svc} ${matched} ${listed}.${worstText}${evidence}${moved} `
         + `${worst.basis || 'The banner names a Linux distribution, which backports security fixes without changing the version number.'} `
-        + 'So the version alone does not show these are unpatched; check the installed package against the distribution\'s security tracker. Not exploited during this assessment.';
-      remediation = 'Check the installed package version against the distribution\'s security advisories for these CVEs, and update the package if it predates the fix.';
+        + 'So the version alone does not show these are unpatched; check the installed build against its vendor\'s security advisories (for a Linux package, the distribution\'s security tracker). Not exploited during this assessment.';
+      remediation = 'Check the installed build against its vendor\'s security advisories for these CVEs (for a Linux package, the distribution\'s), and update it if it predates the fix.';
     } else {
       rationale = `The version reported on port ${port.port}${svc} ${matched} ${listed}.${worstText}${evidence}${moved} `
         + 'Matched from the service banner; not exploited during this assessment.';
@@ -2056,7 +2061,7 @@ export function describeMethodology() {
     limitations: [
       'Severity is assessed from network-observable properties only; it does not account for the business value of the asset or compensating controls that are not visible over the network.',
       HEADLINE_COUNT_RULE,
-      'CVE findings are matched from service banners and were not exploited. A banner can be inaccurate or deliberately altered. They are reported as one finding per port, naming every matched CVE, and a banner that names a Linux distribution is reported at SUSPECTED confidence because distributions backport fixes without changing the version.',
+      'CVE findings are matched from service banners and were not exploited. A banner can be inaccurate or deliberately altered. They are reported as one finding per port, naming every matched CVE, and a banner that names a Linux distribution is reported at SUSPECTED confidence because distributions backport fixes without changing the version. In sweeps from v2.1.1 so is an OpenSSH banner with no portable number such as p1 (OpenBSD\'s own sshd, or a vendor\'s build such as Red Hat\'s), and OpenSSH for Windows: neither version shows the patch level either.',
       'A small number of advisories cannot be matched from a banner at all, because the service does not publish a patch level — SMB and RDP are the cases here. Those are inferred from the Windows version in the NTLM challenge the host\'s SMB service sends to an unauthenticated session setup (DEEP sweeps only), together with the open port, are reported at SUSPECTED confidence with the basis stated in the finding, and must be confirmed by hand: a patched host is indistinguishable from an unpatched one by this method, and their absence is not evidence that a host is patched.',
       'Service-configuration findings state their own basis in each rationale. Some are demonstrated (an anonymous login that was accepted, a database that answered without authentication); others are read from a banner and are recorded at SUSPECTED confidence because no vulnerability was tested. An observation the rule set does not recognise is reported at the lowest reportable score with its severity explicitly unassessed, rather than being dropped or given the scanning module\'s own label.',
       'Absence of a finding is not proof of security: coverage depends on adapter capability, scan duration and the area and address ranges surveyed.',
