@@ -490,11 +490,15 @@ def test_the_coverage_note_is_true_of_the_data_actually_loaded():
             assert "matched only in the version line it starts in" in note, note
             assert "UPDATE NOW (Settings, Local Data, CVE intelligence)" in note, note
             assert "comparing versions" not in note, note
+            assert "no portable number" not in note and "names as fixed" not in note, note
         current = {"schema": cve_feed.SNAPSHOT_SCHEMA, "matrix": {"apache": {"2.4": [with_lower]}}}
         cve_feed.load_snapshot = lambda force=False: current
         note = cve_feed.describe(seed_entry_count=10)["coverage_note"]
         assert "matched by comparing versions" in note and "UPDATE NOW" not in note, note
         assert "such as 9.8p1 against a range up to and including 9.8" in note, note
+        # A bare OpenSSH release at such a bound, and a line the advisory's text says was fixed.
+        assert "an OpenSSH release reported with no portable number, such as 9.8" in note, note
+        assert "names as fixed in that line" in note, note
     finally:
         cve_feed.load_snapshot = original
     # The button as the note names it: `uppercase` renders "Update now" as UPDATE NOW.

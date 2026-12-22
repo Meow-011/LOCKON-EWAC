@@ -11,6 +11,7 @@ Nothing here should be read as complete coverage of NVD. `cve_feed.describe()`
 carries that caveat so a report built on this data cannot overstate it.
 """
 import copy
+import functools
 import re
 
 # The newest entry in the seed list is from 2023, so this is the honest date for
@@ -457,7 +458,7 @@ def _below_affected_range(ver, entry):
 _RELEASE_AND_SUFFIX = re.compile(r"(\d+(?:\.\d+)*)([a-z][a-z0-9]*)?", re.I)
 
 
-def _suffixed_on_inclusive_bound(ver, entry):
+def _suffixed_on_inclusive_bound(ver, entry, product=None):
     """True when `ver` adds a suffix to an inclusive upper bound that has none.
 
     NVD states some upper bounds inclusively, and `fixed_in` is exclusive:
@@ -467,15 +468,23 @@ def _suffixed_on_inclusive_bound(ver, entry):
     "1.0.2" its lettered releases, the bound does not say, so such a version is
     not placed against it, and the matcher errs toward missing. A version below
     the bound's release (9.7p1) is placed as before, and so is the bound's own
-    release without a suffix (9.8). An entry without `affected_to` -- an
-    exclusive bound, or data written before it was kept -- is unaffected.
+    release without a suffix (9.8), except for OpenSSH. An entry without
+    `affected_to` -- an exclusive bound, or data written before it was kept --
+    is unaffected.
+
+    An OpenSSH release with no portable number is OpenBSD's own release or a
+    vendor's build of a portable one with the number left out (`vendor_build`),
+    so "9.8" can be 9.8p1, and the bound places it no better. regreSSHion's
+    bound put OpenBSD's 9.8, the release that fixed it, inside the range.
     """
     bound = entry.get("affected_to")
     if not bound:
         return False
     v = _RELEASE_AND_SUFFIX.match(ver or "")
     b = _RELEASE_AND_SUFFIX.match(str(bound))
-    if not v or not b or not v.group(2) or b.group(2):
+    if not v or not b or b.group(2):
+        return False
+    if not v.group(2) and product != "openssh":
         return False
     release, bound_release = _version_tuple(v.group(1)), _version_tuple(b.group(1))
     width = max(len(release), len(bound_release))
@@ -575,6 +584,13 @@ def _version_match(ver, known_ver, letter_releases=False):
 # reported. A release that adds a suffix to such a bound is not placed against
 # it (`_suffixed_on_inclusive_bound`). Data downloaded before keeps each range
 # in its own line until UPDATE NOW replaces it, and the coverage note says so.
+#
+# A range matched in another line also carries whatever NVD's range leaves out.
+# NVD gives CVE-2018-16845 for nginx as 1.1.3 up to 1.15.6, while its own
+# description says "before versions 1.15.6, 1.14.1": the 1.14 branch was fixed
+# in 1.14.1, and 1.14.1 and 1.14.2 were reported. So a range is not matched in
+# another line when the entry's description names a release in the version's
+# own line, at or below it, as fixed (`_fixed_in_line_by_description`).
 
 #: A version that can be placed against a range's bounds: dotted numbers, an
 #: OpenSSH portable number, a release letter for the products that use them,
@@ -592,6 +608,85 @@ def _comparable(ver, product):
 
 def _padded(parts, width):
     return parts + (0,) * (width - len(parts))
+
+
+#: A release a description names as fixed, in a list after "before", "prior to"
+#: or "fixed in": "before versions 1.15.6, 1.14.1", "prior to 2.4.52". Not a
+#: line ("4.17.x before 4.17.12" gives 4.17.12 only), not another vendor's
+#: package ("Percona Server before 5.5.51-38.2" in a MySQL advisory, "before
+#: 0.9.8g-9 on Debian"), and not a release that begins the next clause, which is
+#: affected rather than fixed: "before 0.9.8zh, 1.0.1 before 1.0.1t" gives
+#: 0.9.8zh and 1.0.1t, never 1.0.1. Nor what follows "from before", which is
+#: affected too: Tomcat's "from 8.5.0 through 8.5.100, from before 7.0.0".
+_NAMED_RELEASE = (r"\d+(?:\.\d+)+(?:p\d+|[a-z]{1,2})?(?!\w)(?!\.[\w*])(?!-\w)"
+                  r"(?!\s+(?:before|prior|through|to|up|and later|or later|onwards?)\b)")
+_NAMED_FIXES = re.compile(
+    rf"(?<!\bfrom\s)\b(?:before|prior to|fixed in)\s+(?:versions?\s+)?"
+    rf"({_NAMED_RELEASE}(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or)\s+){_NAMED_RELEASE})*)", re.I)
+_RELEASE_TOKEN = re.compile(r"\d+(?:\.\d+)+(?:p\d+|[a-z]{1,2})?", re.I)
+
+
+@functools.lru_cache(maxsize=4096)
+def _named_fixes(description):
+    """The releases `description` names as fixed (see `_NAMED_RELEASE`).
+
+    Two more are left out, both found in NVD's text: a release of two numbers
+    and no suffix, which is as often a line ("before 2.0.59, and 2.2, when
+    RewriteEngine is enabled" names 2.2 as affected), and a release the text
+    ends on where a snapshot cut it (`cve_feed.DESCRIPTION_KEPT`): "prior to
+    6.0." was "prior to 6.0.19". Leaving a fix out keeps a match, as before.
+    """
+    from cve_feed import DESCRIPTION_KEPT
+    text = description or ""
+    cut = len(text) >= DESCRIPTION_KEPT
+    found = []
+    for clause in _NAMED_FIXES.finditer(text):
+        for token in _RELEASE_TOKEN.finditer(text, clause.start(1), clause.end(1)):
+            if cut and not text[token.end():].strip(" ."):
+                continue
+            m = _RELEASE_AND_SUFFIX.fullmatch(token.group(0))
+            if m and (m.group(2) or m.group(1).count(".") >= 2):
+                found.append(token.group(0))
+    return tuple(found)
+
+
+def _release_line(ver, product):
+    """The series `ver` belongs to, to set it beside a fix a description names.
+
+    Its first two numbers (nginx 1.14.2 is in 1.14, OpenSSH 9.8p1 in 9.8),
+    or all of them for a product whose patch releases are letters: OpenSSL
+    1.0.1 and 1.0.2 are separate series, and 1.0.1t, which fixed a flaw in
+    one, says nothing of 1.0.2g. None for a single number.
+    """
+    m = _RELEASE_AND_SUFFIX.match(str(ver or ""))
+    if not m:
+        return None
+    parts = tuple(int(p) for p in m.group(1).split("."))
+    if product in _LETTER_RELEASE_PRODUCTS:
+        return parts
+    return parts[:2] if len(parts) >= 2 else None
+
+
+def _fixed_in_line_by_description(ver, entry, product):
+    """True when the entry's description names a release in `ver`'s line, at or below `ver`, as fixed.
+
+    Applied to a range matched in another line only, where NVD's bounds are
+    all that placed the version: "before versions 1.15.6, 1.14.1" keeps nginx
+    1.14.0 and 1.12.2 inside a range up to 1.15.6, and takes 1.14.1 and 1.14.2
+    out of it.
+
+    The text is English, read by pattern: a release of another product that
+    falls in the version's line would be taken as this one's fix, as two MySQL
+    advisories give MariaDB's "before 5.5.51" beside MySQL "through 5.5.52".
+    Those are matched in their own line, where this is not applied, and over a
+    real snapshot no range matched across lines is misread (ENGINEERING_LOG,
+    v2.1.1).
+    """
+    line = _release_line(ver, product)
+    if line is None:
+        return False
+    return any(_release_line(fix, product) == line and _is_fixed(ver, fix)
+               for fix in _named_fixes(entry.get("description") or ""))
 
 
 #: `(matrix, index, width)` for the matrix in force; see `_range_index`. One
@@ -686,6 +781,76 @@ def _qualify_distro_build(cve_entry, packager, service_name, service_version, ev
     cve_entry["basis"] = f"{prior} {backport}" if prior else backport
 
 
+# ── Vendor builds that name no distribution ──────────────────────────────────
+#
+# Two kinds of OpenSSH banner show a vendor's build without naming a
+# distribution for `distro_packager` to find:
+#
+#   * a release with no portable number, "OpenSSH_8.7". Portable OpenSSH, which
+#     Linux distributions and most devices build, reports its number
+#     ("OpenSSH_8.7p1"). OpenBSD's own sshd does not, and nor do builds whose
+#     vendor leaves it out: Red Hat Enterprise Linux and the distributions built
+#     from it send "OpenSSH_8.7" (9), "OpenSSH_8.0" (8) and "OpenSSH_7.4" (7);
+#   * "OpenSSH_for_Windows_9.5", Microsoft's port, which Windows ships.
+#
+# Red Hat backports fixes and OpenBSD issues them as errata, neither changing
+# the version, and Microsoft's port is its own build of an OpenSSH release. So
+# the version is not the patch level, as it is not for a distribution's
+# package. Such a match was a plain one, at LIKELY, with advice to update to a
+# release outside the range, which a patched build never does: once ranges were
+# compared across lines, regreSSHion was HIGH at LIKELY on every RHEL 9-family
+# host and on OpenSSH for Windows from 8.6 to 9.8. It is qualified the way a
+# distribution's is.
+
+#: An OpenSSH version with its portable number: "8.9p1", "6.6.1p1", "9.6p1-debian".
+_PORTABLE_RELEASE = re.compile(r"\d+(?:\.\d+)*p\d+(?:[-+~_].*)?", re.I)
+
+
+def vendor_build(service_name, service_version):
+    """Whose build an OpenSSH banner that names no distribution shows, or None.
+
+    "windows" for Microsoft's port (`OpenSSH_for_Windows`), "bare" for an
+    OpenSSH release reported without its portable number (OpenBSD's own, or a
+    vendor's such as Red Hat's), None for anything else, a portable build
+    included.
+    """
+    name = str(service_name or "").strip().lower()
+    if name == "openssh_for_windows":
+        return "windows"
+    version = str(service_version or "").strip()
+    if name == "openssh" and version and not _PORTABLE_RELEASE.fullmatch(version):
+        return "bare"
+    return None
+
+
+def _qualify_vendor_build(cve_entry, vendor, service_version):
+    """Mark a match as possibly fixed by the vendor `vendor_build` named.
+
+    Worded to be true whoever built it: a bare release is OpenBSD's as well as
+    Red Hat's, and not every vendor that leaves the number out is named.
+    """
+    cve_entry["inferred"] = True
+    cve_entry["possibly_backported"] = True
+    if vendor == "windows":
+        basis = (
+            f"The banner reports OpenSSH for Windows {service_version}, Microsoft's port of "
+            "OpenSSH. The version names the OpenSSH release the port is based on; whether a "
+            "flaw in that release applies to the port, and whether Microsoft has fixed it in "
+            "an update, cannot be read from the banner. The version matched; the patch level "
+            "could not be read."
+        )
+    else:
+        basis = (
+            f"The banner reports OpenSSH {service_version} with no portable number such as p1. "
+            "OpenBSD's own sshd reports its version that way, and so do some vendors' builds, "
+            "Red Hat Enterprise Linux and the distributions built from it among them. OpenBSD "
+            "and Red Hat both fix flaws without changing the version, so this build may already "
+            "carry the fix: the version matched, the patch level could not be read."
+        )
+    prior = cve_entry.get("basis")
+    cve_entry["basis"] = f"{prior} {basis}" if prior else basis
+
+
 # ── Advisories a server banner cannot speak to ───────────────────────────────
 #
 # Two kinds of advisory are filed under a product and still say nothing about
@@ -703,12 +868,39 @@ def _qualify_distro_build(cve_entry, packager, service_name, service_version, ev
 # `coverage_note` already says absence is not evidence.
 
 #: Per product, description text that marks a client-side flaw. Narrow on
-#: purpose: only wording NVD uses for the client binaries themselves.
+#: purpose: only wording NVD uses for the client binaries themselves, and for
+#: the client's own configuration.
+#:
+#: `ssh_config` and `VerifyHostKeyDNS` are that configuration. Without them
+#: CVE-2025-26465 ("when the VerifyHostKeyDNS option is enabled", ssh checking
+#: the server it connects to) matched every sshd from 6.9 to 9.8 once ranges
+#: were compared across lines, and CVE-2026-35386 (a user name on the ssh
+#: command line, expanded by "%" in ssh_config) every sshd from 10.0 to 10.2.
+#: "ssh in OpenSSH" names the client wherever it stands: NVD also begins a
+#: description with it ("ssh in OpenSSH before 4.7", CVE-2007-4752), not only
+#: "In ssh in OpenSSH". `ssh-keysign` is the client's host-based helper.
 _CLIENT_SIDE = {
     "openssh": re.compile(
-        r"\bssh-agent\b|\bssh-add\b|\bssh-keygen\b|\bssh-keyscan\b|\bclient[- ]side\b"
-        r"|\bthe client in\b|\bin the client\b|\bscp client\b|\bOpenSSH client\b"
-        r"|\bIn ssh in OpenSSH\b|\bssh\(1\)", re.I),
+        r"\bssh-agent\b|\bssh-add\b|\bssh-keygen\b|\bssh-keyscan\b|\bssh-keysign\b"
+        r"|\bclient[- ]side\b|\bthe client in\b|\bin the client\b|\bscp client\b"
+        r"|\bOpenSSH client\b|\bssh in OpenSSH\b|\bssh\(1\)|\bssh_config\b"
+        r"|\bVerifyHostKeyDNS\b", re.I),
+}
+
+#: Per product, client-only advisories whose descriptions no safe pattern
+#: reads, each checked by hand against its text. A pattern for "malicious
+#: servers" or `known_hosts` would also take server flaws: CVE-2002-0083 is
+#: open to "local users or remote malicious servers", and sshd reads
+#: known_hosts for host-based authentication.
+_CLIENT_SIDE_CVES = {
+    "openssh": frozenset({
+        "CVE-2000-0217",   # the client's X11 forwarding default, used by a malicious server
+        "CVE-2000-0992",   # scp, writing where a malicious scp server tells it to
+        "CVE-2004-0175",   # scp, the same, from "remote malicious servers"
+        "CVE-2005-2666",   # the client's known_hosts kept in plain text
+        "CVE-2005-2797",   # ssh's -D option turning on GatewayPorts
+        "CVE-2006-0225",   # scp expanding file names twice in a local copy
+    }),
 }
 
 _WINDOWS_ONLY = re.compile(
@@ -720,6 +912,8 @@ _WINDOWS_BANNER = re.compile(r"win32|win64|windows|microsoft", re.I)
 
 def _not_server_evidence(known_svc, entry, banner):
     """True when this advisory cannot be read off the banner of the audited host."""
+    if entry.get("cve") in _CLIENT_SIDE_CVES.get(known_svc, ()):
+        return True
     text = entry.get("description") or ""
     client = _CLIENT_SIDE.get(known_svc)
     if client is not None and client.search(text):
@@ -754,7 +948,9 @@ def lookup_cves(service_name, service_version, banner=None):
 
     `banner` is the text the version was read from. When it names a
     distribution build, each match is qualified as possibly backported (see
-    `distro_packager`) instead of being stated as a plain version match.
+    `distro_packager`) instead of being stated as a plain version match, and so
+    is each match for an OpenSSH build the version shows a vendor made
+    (`vendor_build`).
 
     Matching is deliberately narrow. It used to end in a substring test on the
     version string — `if known_ver in ver` — which asserted CVEs that the
@@ -850,7 +1046,7 @@ def lookup_cves(service_name, service_version, banner=None):
                     continue
                 # Nor one that adds a suffix to an inclusive upper bound (9.8p1
                 # against "up to and including 9.8"), which the bound cannot place.
-                if _suffixed_on_inclusive_bound(ver, entry):
+                if _suffixed_on_inclusive_bound(ver, entry, known_svc):
                     continue
                 # Nor is one older than the range's first affected release.
                 if _below_affected_range(ver, entry):
@@ -878,8 +1074,9 @@ def lookup_cves(service_name, service_version, banner=None):
                     continue
                 if (_too_coarse_for(ver, entry.get("fixed_in"), known_svc)
                         or _too_coarse_for(ver, entry.get("affected_from"), known_svc)
-                        or _suffixed_on_inclusive_bound(ver, entry)
-                        or _not_server_evidence(known_svc, entry, banner)):
+                        or _suffixed_on_inclusive_bound(ver, entry, known_svc)
+                        or _not_server_evidence(known_svc, entry, banner)
+                        or _fixed_in_line_by_description(ver, entry, known_svc)):
                     continue
                 matched.append((entry, "version_range"))
 
@@ -903,6 +1100,12 @@ def lookup_cves(service_name, service_version, banner=None):
     if packager:
         for cve_entry in cves:
             _qualify_distro_build(cve_entry, packager, service_name, service_version)
+    else:
+        # A vendor build the version shows: "OpenSSH_8.7", "OpenSSH_for_Windows_9.5".
+        vendor = vendor_build(service_name, service_version)
+        if vendor:
+            for cve_entry in cves:
+                _qualify_vendor_build(cve_entry, vendor, service_version)
 
     return cves
 
