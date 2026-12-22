@@ -23,9 +23,18 @@ moved from COM4 to COM7 before the survey started was never opened, because
 COM7 was "already plugged in", and the whole survey had no positions. Those
 ports are opened with DTR and RTS low and are only read.
 
+v2.1.1, from the review of v2.1.0: a receiver found by that search was held
+unread while the other ports were read, and its backlog was then taken as
+current, 292 m behind the rig at 50 km/h, with the live fixes after it refused
+as jumps; two ports sending NMEA were said only in the log and never read
+again; STOP did not end a search; a port that opens and sends no NMEA (COM3,
+the default, is often a laptop's own AMT port) was never looked past; and the
+ports were read in name order, COM10 before COM3, Bluetooth links among them.
+
 Every test here runs against a fake port listing and fake ports on a fake
 clock: no serial port is opened.
 """
+import math
 import os
 import sys
 import threading
@@ -55,33 +64,78 @@ GPS_STREAM = [GGA, GSV]
 PL2303 = dict(vid=0x067B, pid=0x23A3)
 UBLOX = dict(vid=0x1546, pid=0x01A7)
 ARDUINO = dict(vid=0x2341, pid=0x0043)
+FTDI = dict(vid=0x0403, pid=0x6001)
+CP2102 = dict(vid=0x10C4, pid=0xEA60)
+
+# Ports with no USB identity, as Windows names their hardware (made-up instances).
+BLUETOOTH = dict(hwid="BTHENUM\\{00001101-0000-1000-8000-00805F9B34FB}_LOCALMFG&0000\\7&0&0&000000000000_00000000")
+BUILT_IN = dict(hwid="ACPI\\PNP0501\\1")
+AMT_SOL = dict(hwid="PCI\\VEN_8086&DEV_0000&SUBSYS_00000000&REV_00\\3&0&0&B3")
+# What opening a Bluetooth link to a device that is away does: seconds, then this.
+BT_AWAY = dict(open_delay=8.0,
+               open_error="OSError(22, 'The semaphore timeout period has expired.', None, 121)")
+
+# The fake clock's start, the UTC time it stands for, and a drive east from
+# Port Kestrel at 50 km/h, for the receiver that sends what it measures.
+CLOCK_ZERO = 1000.0
+UTC_ZERO = 1_797_000_000.0
+KESTREL = (19.8421, -141.2367)
+SPEED_MS = 50 / 3.6
+M_PER_DEG_LON = 111_320 * math.cos(math.radians(KESTREL[0]))
+
+
+def _track(t):
+    """Where the rig is `t` seconds after the fake clock's start."""
+    return KESTREL[0], KESTREL[1] + SPEED_MS * t / M_PER_DEG_LON
+
+
+def _gga_at(utc, lat, lon):
+    """A GGA for a fix measured at `utc` (Unix seconds) at `lat`, `lon`."""
+    s = utc % 86400
+    la, lo = abs(lat), abs(lon)
+    return _nmea(f"GPGGA,{int(s // 3600):02d}{int(s // 60) % 60:02d}{s % 60:05.2f},"
+                 f"{int(la):02d}{(la - int(la)) * 60:07.4f},{'N' if lat >= 0 else 'S'},"
+                 f"{int(lo):03d}{(lo - int(lo)) * 60:07.4f},{'E' if lon >= 0 else 'W'},"
+                 "1,09,0.9,10.0,M,46.9,M,,")
+
+
+class _Live:
+    """What a receiver sends: a GGA for where the rig is (`_track`) and a GSV,
+    at each whole second of the fake clock. Its port holds them until read."""
 
 
 class _Info:
     """What `serial.tools.list_ports.comports()` lists for one port."""
 
-    def __init__(self, device, vid=None, pid=None, serial_number=None, description="USB Serial"):
+    def __init__(self, device, vid=None, pid=None, serial_number=None, description="USB Serial", hwid=None):
         self.device = device
         self.vid, self.pid = vid, pid
         self.serial_number = serial_number
         self.description = f"{description} ({device})"
-        self.hwid = f"USB VID:PID={vid or 0:04X}:{pid or 0:04X} SER={serial_number or ''}"
+        self.hwid = hwid or f"USB VID:PID={vid or 0:04X}:{pid or 0:04X} SER={serial_number or ''}"
 
 
 class _World:
     """The machine's serial ports: what is listed, what each one sends."""
 
     def __init__(self):
-        self.clock = [1000.0]
-        self.devices = {}      # name -> (_Info, lines it sends)
+        self.clock = [CLOCK_ZERO]
+        self.devices = {}      # name -> (_Info, lines it sends, or a _Live receiver)
+        self.opening = {}      # name -> (seconds an open takes, the error it ends in, if any)
         self.held = set()      # listed, but open in another program
+        self.attempts = []     # every open tried, by name, in order
         self.opens = []        # every successful open, by name
+        self.opened_at = {}    # name -> the fake clock when it last opened
         self.lines = {}        # name -> (DTR, RTS) as it was last opened
         self.writes = []       # anything written to any port: there must be none
+        self.flushes = []      # every input buffer thrown away, by name
         self.handles = []      # every port handed out
+        self.on_read = None    # called with the port's name before each read
 
-    def plug(self, device, lines, **info):
-        self.devices[device.upper()] = (_Info(device, **info), list(lines))
+    def plug(self, device, lines, open_delay=0.0, open_error=None, **info):
+        self.devices[device.upper()] = (_Info(device, **info),
+                                        lines if isinstance(lines, _Live) else list(lines))
+        self.opening[device.upper()] = (open_delay, open_error)
 
     def unplug(self, device):
         self.devices.pop(device.upper(), None)
@@ -109,24 +163,44 @@ class _Port:
         self.timeout = timeout
         self.dtr = self.rts = True
         self.i = 0
+        self.held_lines = []   # what a _Live receiver sent and nobody has read
+        self.sent_to = None    # the fake clock up to which it has sent
 
     def open(self):
         name = str(self.port).upper()
+        self.world.attempts.append(name)
         if name not in self.world.devices:
             raise serial.SerialException(f"could not open port '{self.port}': FileNotFoundError")
+        delay, error = self.world.opening.get(name, (0.0, None))
+        self.world.clock[0] += delay
+        if error:
+            raise serial.SerialException(f"could not open port '{self.port}': {error}")
         if name in self.world.held:
             raise serial.SerialException(
                 f"could not open port '{self.port}': PermissionError(13, 'Access is denied.', None, 5)")
         self.world.opens.append(name)
+        self.world.opened_at[name] = self.world.clock[0]
         self.world.lines[name] = (self.dtr, self.rts)
         self.world.handles.append(self)
         self.name, self.device, self.is_open = name, self.world.devices[name], True
+        self.sent_to = self.world.clock[0]
 
     def write(self, data):
         self.world.writes.append((self.name, data))
         return len(data)
 
     def readline(self):
+        if self.world.on_read is not None:
+            self.world.on_read(self.name)
+        if isinstance(self.device[1], _Live):
+            if self.world.devices.get(self.name) is not self.device:
+                raise serial.SerialException("ClearCommError failed")
+            self._receive()
+            if not self.held_lines:
+                # Nothing waiting: the read lasts until the next second's sentences.
+                self.world.clock[0] = math.floor(self.world.clock[0]) + 1.0001
+                self._receive()
+            return (self.held_lines.pop(0) + "\r\n").encode("ascii")
         self.world.clock[0] += 0.2
         if self.world.devices.get(self.name) is not self.device:
             raise serial.SerialException("ClearCommError failed")
@@ -137,25 +211,47 @@ class _Port:
         self.i += 1
         return (line + "\r\n").encode("ascii")
 
+    def _receive(self):
+        """What a _Live receiver has sent since `sent_to`, into the port's buffer."""
+        second = math.floor(self.sent_to) + 1
+        while second <= self.world.clock[0]:
+            lat, lon = _track(second - CLOCK_ZERO)
+            self.held_lines += [_gga_at(UTC_ZERO + second - CLOCK_ZERO, lat, lon), GSV]
+            second += 1
+        self.sent_to = max(self.sent_to, self.world.clock[0])
+
+    def reset_input_buffer(self):
+        self.world.flushes.append(self.name)
+        if isinstance(self.device[1], _Live):
+            self._receive()
+            self.held_lines = []
+
     def close(self):
         self.is_open = False
 
 
 class _Patched:
-    """Point the reader at a `_World` for the length of a `with` block."""
+    """Point the reader at a `_World` for the length of a `with` block; with
+    `utc`, its UTC clock too, so a `_Live` receiver's fixes are judged by the
+    fake clock (`_fix_is_current`)."""
 
-    def __init__(self, world):
+    def __init__(self, world, utc=False):
         self.world = world
+        self.utc = utc
 
     def __enter__(self):
-        self.saved = (reader_module.serial.Serial, reader_module._now, reader_module._list_ports)
+        self.saved = (reader_module.serial.Serial, reader_module._now, reader_module._list_ports,
+                      reader_module._utc_now)
         reader_module.serial.Serial = self.world.Serial
         reader_module._now = lambda: self.world.clock[0]
         reader_module._list_ports = self.world.listed
+        if self.utc:
+            reader_module._utc_now = lambda: UTC_ZERO + self.world.clock[0] - CLOCK_ZERO
         return self.world
 
     def __exit__(self, *exc):
-        reader_module.serial.Serial, reader_module._now, reader_module._list_ports = self.saved
+        (reader_module.serial.Serial, reader_module._now, reader_module._list_ports,
+         reader_module._utc_now) = self.saved
         return False
 
 
@@ -177,7 +273,20 @@ def _search(r, world, seconds, step=0.1):
 
 
 def _kinds(r):
-    return [(n["kind"], n["port"], n.get("how")) for n in r.take_notices()]
+    return [(n["kind"], n.get("port"), n.get("how")) for n in r.take_notices()]
+
+
+def _run(r, world, seconds, step=0.1):
+    """The GPS loop's calls on the reader for `seconds` of the fake clock:
+    `reconnect()` while no port is open; `search_if_silent()`, then `update()`,
+    while one is; a pause of `step` whenever there was nothing to do."""
+    end = world.clock[0] + seconds
+    while world.clock[0] < end:
+        if not r.is_connected():
+            if not r.reconnect():
+                world.clock[0] += step
+        elif not r.search_if_silent() and r.update() is None:
+            world.clock[0] += step
 
 
 # ── Unplugged and plugged back in ──────────────────────────────────────────
@@ -392,8 +501,70 @@ def test_two_listed_ports_sending_nmea_are_left_for_the_operator():
         r = GPSReader()
         r.start("COM4")
         assert _search(r, world, 20) is False
-    assert world.opens.count("COM7") == 1 and world.opens.count("COM8") == 1, world.opens
+    # Never taken while both send. Read again at each search (v2.1.1), so the
+    # one left is taken once the other is gone, and each time quietly, closed
+    # after, and never written to.
+    assert world.opens.count("COM7") == world.opens.count("COM8") >= 2, world.opens
     assert not any(h.is_open for h in world.handles)
+    assert world.lines["COM7"] == world.lines["COM8"] == (False, False) and world.writes == []
+    assert r.take_notices() == [{"kind": "ambiguous", "ports": ["COM7", "COM8"]}]
+
+
+def test_two_ports_sending_nmea_are_named_to_the_operator_with_what_to_do():
+    """Finding 4 of the review of v2.1.0: the only word of it was in the log,
+    and the operator, told at Start that positions begin as soon as the
+    receiver answers, drove with none."""
+    world = _World()
+    world.plug("COM10", GPS_STREAM, **PL2303)
+    world.plug("COM3", GPS_STREAM, **BUILT_IN)          # a computer's own GNSS
+    with _Patched(world):
+        r = GPSReader()
+        r.start("COM4")
+        assert _search(r, world, 30) is False
+    notices = r.take_notices()
+    assert notices == [{"kind": "ambiguous", "ports": ["COM3", "COM10"]}], notices
+    h = _handler(_Notices(*notices))
+    h._say_gps_notices()
+    (said,) = [d for e, d in h.events if e == "gps_error"]
+    # A warning (the UI shows it and unlocks the GPS indicator), not news.
+    assert said["waiting"] is True and said["ports"] == ["COM3", "COM10"], said
+    assert "recovered" not in said and "reconnected" not in said and "port" not in said
+    message = said["message"]
+    assert "COM3 and COM10" in message and "neither is used" in message, message
+    assert "Choose the receiver's port in Settings, then PAUSE and RESUME" in message, message
+    assert "unplug the other one" in message, message
+
+
+def test_when_one_of_two_nmea_ports_is_unplugged_the_other_is_taken():
+    """Finding 4 too: both went into `_probed`, so the one left was never read
+    again while it stayed listed. Two minutes after the other was unplugged it
+    had been opened no more times."""
+    world = _World()
+    world.plug("COM3", GPS_STREAM, **BUILT_IN)
+    world.plug("COM7", GPS_STREAM, **PL2303)
+    with _Patched(world):
+        r = GPSReader()
+        r.start("COM4")
+        assert _search(r, world, 20) is False
+        world.unplug("COM3")
+        assert _search(r, world, 10) is True
+        assert any(r.update() for _ in range(2))
+    assert r.port == "COM7"
+    assert _kinds(r) == [("ambiguous", None, None), ("found", "COM7", "nmea")]
+
+
+def test_a_port_that_stops_sending_nmea_leaves_the_other_one_taken():
+    world = _World()
+    world.plug("COM3", GPS_STREAM, **BUILT_IN)
+    world.plug("COM7", GPS_STREAM, **PL2303)
+    with _Patched(world):
+        r = GPSReader()
+        r.start("COM4")
+        assert _search(r, world, 20) is False
+        world.devices["COM3"][1].clear()                 # its GNSS turned off: silent
+        assert _search(r, world, 10) is True
+    assert r.port == "COM7"
+    assert _kinds(r)[-1] == ("found", "COM7", "nmea")
 
 
 def test_a_receiver_back_in_the_next_socket_before_its_loss_is_noticed_is_found():
@@ -465,7 +636,9 @@ def test_two_new_ports_sending_nmea_at_once_are_left_for_the_operator():
         world.plug("COM8", GPS_STREAM, **UBLOX)
         world.plug("COM9", GPS_STREAM, **UBLOX)
         assert _search(r, world, 20) is False
-    assert world.opens.count("COM8") == 1 and world.opens.count("COM9") == 1, world.opens
+    assert world.opens.count("COM8") == world.opens.count("COM9") >= 2, world.opens
+    assert not any(h.is_open for h in world.handles)
+    assert r.take_notices() == [{"kind": "ambiguous", "ports": ["COM8", "COM9"]}]
 
 
 def test_only_whole_sentences_with_a_correct_checksum_count_as_nmea():
@@ -567,6 +740,253 @@ def test_a_search_from_a_stopped_run_does_not_take_the_port_of_the_next_one():
     assert old_search is False
     assert r.serial is new_handle and new_handle.is_open
     assert not world.handles[0].is_open, "the old run's handle was left open"
+
+
+# ── A receiver found by the search starts from what it sends next ──────────
+
+def test_a_receiver_found_by_the_search_starts_from_what_it_sends_once_taken():
+    """
+    Finding 1 of the review of v2.1.0. Settings has COM9, which is not listed.
+    The receiver is on COM10, with no USB serial number, beside a laptop's AMT
+    port, a Bluetooth link that answers nothing and two links to a device that
+    is away. It was read first and then held open, unread, while the rest were
+    read: 22 s. Its backlog was then read as current, since the clock offset
+    that would have dated it is learned from a survey's first fix: at 50 km/h
+    the first fix read was 292 m behind the rig.
+    """
+    world = _World()
+    world.plug("COM10", _Live(), **PL2303)
+    world.plug("COM3", [], **AMT_SOL)
+    world.plug("COM4", [], **BLUETOOTH)
+    world.plug("COM5", [], **BLUETOOTH, **BT_AWAY)
+    world.plug("COM6", [], **BLUETOOTH, **BT_AWAY)
+    with _Patched(world, utc=True):
+        r = GPSReader()
+        assert r.start("COM9")[0] is False
+        assert r.reconnect() is True
+        held = world.clock[0] - world.opened_at["COM10"]
+        assert r.port == "COM10" and held >= 15, (r.port, held)
+        while r.update() is not True:
+            pass
+        fix = r.get_position()
+        behind_m = (_track(world.clock[0] - CLOCK_ZERO)[1] - fix["longitude"]) * M_PER_DEG_LON
+    assert behind_m < SPEED_MS + 1, f"the first fix read was {behind_m:.0f} m behind the rig"
+    assert world.flushes == ["COM10"], world.flushes
+    assert world.writes == [] and world.lines["COM10"] == (False, False)
+
+
+# ── STOP ends a search ─────────────────────────────────────────────────────
+
+def test_stop_ends_a_search_at_the_port_being_read():
+    """
+    Finding 5 of the review of v2.1.0: STOP while a silent port was read, and
+    every port after it was still opened once Stop had returned (it waits two
+    seconds for the GPS thread), Bluetooth links among them: 16.5 s more.
+    """
+    world = _World()
+    world.plug("COM3", [], **BUILT_IN)
+    world.plug("COM7", [], **BUILT_IN)
+    world.plug("COM5", [], **BLUETOOTH, **BT_AWAY)
+    world.plug("COM6", [], **BLUETOOTH, **BT_AWAY)
+    with _Patched(world):
+        r = GPSReader()
+        r.start("COM9")
+        world.attempts.clear()
+        world.on_read = lambda name: r.stop()          # STOP while COM3 is read
+        began = world.clock[0]
+        assert r.reconnect() is False
+        ran_on = world.clock[0] - began
+    assert world.attempts == ["COM9", "COM3"], world.attempts
+    assert ran_on < 1.0, f"the search ran on {ran_on:.1f} s after STOP"
+    assert not any(h.is_open for h in world.handles)
+
+
+def test_a_stopped_search_opens_no_port():
+    world = _World()
+    world.plug("COM7", GPS_STREAM, **UBLOX)
+    with _Patched(world):
+        r = GPSReader()
+        r.start("COM9")
+        r.stop()
+        world.attempts.clear()
+        assert r._probe("COM7") is None
+        assert r.reconnect() is False
+    assert world.attempts == [], world.attempts
+
+
+def test_a_search_from_a_stopped_run_ends_when_the_next_run_starts():
+    """STOP and RESUME while the old run's search reads a port: `running` is
+    true again, the new run's, and the old search read on through the rest."""
+    world = _World()
+    world.plug("COM3", [], **BUILT_IN)
+    world.plug("COM7", [], **BUILT_IN)
+    world.plug("COM5", [], **BLUETOOTH, **BT_AWAY)
+    with _Patched(world):
+        r = GPSReader()
+        r.start("COM9")
+        resumed = []
+
+        def stop_and_resume(name):
+            if not resumed:
+                resumed.append(name)
+                r.stop()
+                assert r.start("COM9")[0] is False     # RESUME, Settings unchanged
+
+        world.on_read = stop_and_resume
+        world.attempts.clear()
+        assert r.reconnect() is False
+    # The old search's COM9 and COM3, then the new run's Start: nothing more.
+    assert world.attempts == ["COM9", "COM3", "COM9"], world.attempts
+    assert r._probed == set(), "the old search wrote into the new run's record"
+    assert not any(h.is_open for h in world.handles)
+
+
+# ── A port that opens and sends no NMEA ────────────────────────────────────
+
+def test_a_configured_port_that_sends_no_nmea_is_looked_past():
+    """
+    Idea 1 of the review of v2.1.0. Settings has COM3, the default, which here
+    is the laptop's own AMT serial-over-LAN port: it opens and sends nothing.
+    The receiver is on COM7. The survey ran its whole length with no
+    positions, and nothing said why.
+    """
+    world = _World()
+    world.plug("COM3", [], **AMT_SOL)
+    world.plug("COM7", GPS_STREAM, **UBLOX)
+    with _Patched(world):
+        r = GPSReader()
+        assert r.start("COM3")[0] is True
+        _run(r, world, reader_module.SILENT_PORT_SECONDS - 1)
+        assert r.port == "COM3" and "COM7" not in world.attempts, "looked elsewhere before its time"
+        _run(r, world, 3)
+        assert r.port == "COM7" and r.is_connected()
+        assert any(r.update() for _ in range(2))
+    notices = r.take_notices()
+    assert [(n["kind"], n["port"]) for n in notices] == [("silent", "COM3"), ("found", "COM7")], notices
+    assert notices[1]["silent_port"] == "COM3" and notices[1]["how"] == "nmea", notices
+    assert not any(h.is_open for h in world.handles if h.name == "COM3"), "the silent port was left open"
+    assert world.lines["COM7"] == (False, False) and world.writes == []
+    assert r.configured_port == "COM3"
+
+
+def test_a_silent_port_stays_in_use_when_no_other_port_sends_nmea():
+    world = _World()
+    world.plug("COM3", [], **AMT_SOL)
+    world.plug("COM5", [], **ARDUINO)                                       # silent
+    world.plug("COM6", ["READY", "temp=21.5", "$not,nmea*00"], **ARDUINO)   # talks, not NMEA
+    with _Patched(world):
+        r = GPSReader()
+        assert r.start("COM3")[0] is True
+        _run(r, world, 120)
+        assert r.port == "COM3" and r.is_connected()
+    # Each read once, quietly, never written to; the operator told once.
+    assert world.opens.count("COM5") == 1 and world.opens.count("COM6") == 1, world.opens
+    assert world.lines["COM5"] == world.lines["COM6"] == (False, False) and world.writes == []
+    assert _kinds(r) == [("silent", "COM3", None)]
+    # Read on from what it sends after the search, not from what it held meanwhile.
+    assert "COM3" in world.flushes, world.flushes
+
+
+def test_a_port_that_sends_nmea_is_not_looked_past_even_with_no_fix_yet():
+    world = _World()
+    world.plug("COM3", [GSV], **UBLOX)                  # the receiver, still acquiring
+    world.plug("COM7", GPS_STREAM, **PL2303)
+    with _Patched(world):
+        r = GPSReader()
+        assert r.start("COM3")[0] is True
+        _run(r, world, 60)
+    assert r.port == "COM3" and "COM7" not in world.attempts, world.attempts
+    assert r.take_notices() == []
+
+
+def test_the_silent_ports_own_usb_identity_does_not_end_the_search():
+    """Settings names an Arduino's port. Its USB identity, serial number and
+    all, was taken as the receiver's when it opened, and a serial number ends
+    the search before any port is read for NMEA."""
+    world = _World()
+    world.plug("COM5", [], serial_number="ARD0042", **ARDUINO)
+    world.plug("COM7", GPS_STREAM, **UBLOX)
+    with _Patched(world):
+        r = GPSReader()
+        assert r.start("COM5")[0] is True
+        _run(r, world, 15)
+    assert r.port == "COM7", r.port
+    assert r.identity["device"] == "COM7"
+
+
+def test_two_receivers_past_a_silent_port_are_named_and_it_stays_open():
+    world = _World()
+    world.plug("COM3", [], **AMT_SOL)
+    world.plug("COM7", GPS_STREAM, **UBLOX)
+    world.plug("COM8", GPS_STREAM, **PL2303)
+    with _Patched(world):
+        r = GPSReader()
+        r.start("COM3")
+        _run(r, world, 30)
+        assert r.port == "COM3" and r.is_connected()
+    assert [(n["kind"], n.get("ports")) for n in r.take_notices()] == [
+        ("silent", None), ("ambiguous", ["COM7", "COM8"])]
+
+
+def test_a_port_said_to_send_nothing_that_starts_to_is_kept_and_said():
+    """A receiver slower than ten seconds to start: it is the receiver after
+    all, the search past it ends, and the operator hears that it sends now."""
+    world = _World()
+    world.plug("COM3", [], **UBLOX)
+    with _Patched(world):
+        r = GPSReader()
+        r.start("COM3")
+        _run(r, world, 12)
+        world.devices["COM3"][1].extend(GPS_STREAM)       # it starts to send
+        _run(r, world, 3)
+        world.plug("COM8", GPS_STREAM, **PL2303)          # no longer looked for
+        _run(r, world, 10)
+    assert r.port == "COM3" and "COM8" not in world.attempts
+    assert r.identity["device"] == "COM3" and r.identity["vid"] == UBLOX["vid"], r.identity
+    notices = r.take_notices()
+    assert [(n["kind"], n["port"]) for n in notices] == [("silent", "COM3"), ("found", "COM3")], notices
+    h = _handler(_Notices(*notices))
+    h._say_gps_notices()
+    said = [d for e, d in h.events if e == "gps_error"]
+    assert said[1]["message"] == ("GPS data (NMEA) is arriving on COM3 now: it is the receiver's port "
+                                  "after all, and the other ports are no longer searched."), said
+    assert said[1]["port"] == said[1]["previous_port"] == "COM3"      # Settings stays as it is
+
+
+# ── Likely receivers first ─────────────────────────────────────────────────
+
+def test_likely_receivers_are_read_first_and_bluetooth_links_last():
+    """Idea 2 of the review of v2.1.0: USB receivers and the USB-serial chips
+    most receivers use first, Bluetooth links last. They were read in name
+    order, COM10 before COM3."""
+    world = _World()
+    world.plug("COM1", [], **BUILT_IN)
+    world.plug("COM4", [], **BLUETOOTH)
+    world.plug("COM9", [], **ARDUINO)
+    world.plug("COM12", [], **FTDI)
+    world.plug("COM10", [], **PL2303)
+    world.plug("COM2", [], **CP2102)
+    world.plug("COM11", [], **UBLOX)
+    with _Patched(world):
+        r = GPSReader()
+        r.start("COM20")
+        world.attempts.clear()
+        assert r.reconnect() is False
+    assert world.attempts == ["COM20", "COM2", "COM10", "COM11", "COM12", "COM9", "COM1", "COM4"], \
+        world.attempts
+
+
+def test_a_likely_receiver_answering_first_does_not_end_the_search():
+    """Every candidate is still read, so a second port sending NMEA, here a
+    Bluetooth receiver read last, is seen, and neither is taken."""
+    world = _World()
+    world.plug("COM11", GPS_STREAM, **UBLOX)
+    world.plug("COM4", GPS_STREAM, **BLUETOOTH)
+    with _Patched(world):
+        r = GPSReader()
+        r.start("COM20")
+        assert r.reconnect() is False
+    assert r.take_notices() == [{"kind": "ambiguous", "ports": ["COM4", "COM11"]}]
 
 
 # ── The GPS loop: what is said, and the jump check across a gap ────────────
@@ -676,6 +1096,98 @@ def test_the_gps_loop_resumes_the_track_on_the_new_port():
     assert [d.get("waiting") for d in said][:1] == [True], said
     assert any(d.get("reconnected") and d["port"] == "COM7" for d in said), said
     assert any(e == "gps_update" for e, _ in h.events), h.events
+
+
+def test_the_gps_loop_says_a_silent_port_and_moves_the_track_to_the_receiver():
+    world = _World()
+    world.plug("COM3", [], **AMT_SOL)
+    world.plug("COM7", GPS_STREAM, **UBLOX)
+    with _Patched(world):
+        r = GPSReader()
+        assert r.start("COM3")[0] is True
+        h = _handler(r)
+        emit = h.emit
+
+        def emit_and_stop(event, data=None):
+            emit(event, data)
+            if event == "gps_update":
+                h.scanning = False
+
+        def wait(stop, seconds):                        # the fake clock, not a sleep
+            world.clock[0] += seconds
+
+        h.emit, h._run_wait = emit_and_stop, wait
+        t = threading.Thread(target=h._gps_loop_inner, args=(None, None), daemon=True)
+        t.start()
+        t.join(10)
+        h.scanning = False
+        t.join(3)
+    assert not t.is_alive()
+    said = [d for e, d in h.events if e == "gps_error"]
+    assert said[0]["silent"] is True and said[0]["waiting"] is True and said[0]["port"] == "COM3", said
+    assert said[0]["message"].startswith("COM3 is open but has sent no GPS data (NMEA) in 10 seconds"), said
+    # News that names the new port, which the UI makes the GPS port in Settings.
+    assert said[1]["reconnected"] is True and said[1]["port"] == "COM7", said
+    assert said[1]["message"].startswith("GPS receiver found on COM7; COM3 sent no GPS data."), said
+    assert any(e == "gps_update" for e, _ in h.events), h.events
+
+
+class _MonotonicClock:
+    """Stands in for `time` in `ipc.gps_track`: the jump check's clock, set by the test."""
+
+    def __init__(self):
+        self.t = 5000.0
+
+    def monotonic(self):
+        return self.t
+
+    def time(self):
+        return 1.8e9 + self.t
+
+
+def test_fixes_read_together_move_the_jump_check_reference():
+    """
+    Finding 1 of the review of v2.1.0, the jump check's half: 23 s of backlog
+    read in one instant, then live fixes a second apart, at 50 km/h. Fixes
+    judged under 0.1 s apart were accepted unchecked and the reference left on
+    the burst's oldest, so 7 live fixes were refused as jumps, under a message
+    blaming a moved rig or a simulated survey.
+    """
+    from ipc import gps_track
+    clock = _MonotonicClock()
+    saved = gps_track.time
+    gps_track.time = clock
+    try:
+        h = _handler(_Notices())
+        for i in range(23):
+            fix = _track(i - 22)
+            assert h._validate_gps(*fix, 0.9, fix_id=f"held{i}") == fix, i
+        for k in range(1, 10):
+            clock.t += 1.0
+            fix = _track(k)
+            assert h._validate_gps(*fix, 0.9, fix_id=f"live{k}") == fix, f"live fix {k} was refused"
+    finally:
+        gps_track.time = saved
+    assert [d for e, d in h.events if e == "gps_error"] == [], h.events
+
+
+def test_a_jump_read_together_with_a_good_fix_is_still_refused():
+    """Judged as a second apart rather than waved through: 5 km in one
+    instant is refused, and the reference stays on the good fix."""
+    from ipc import gps_track
+    clock = _MonotonicClock()
+    saved = gps_track.time
+    gps_track.time = clock
+    try:
+        h = _handler(_Notices())
+        here = _track(0)
+        assert h._validate_gps(*here, 0.9, fix_id="a") == here
+        far = (here[0] + 0.045, here[1])                # 5 km north, in the same instant
+        assert h._validate_gps(*far, 0.9, fix_id="b") == (None, None)
+        clock.t += 1.0
+        assert h._validate_gps(*_track(1), 0.9, fix_id="c") == _track(1)
+    finally:
+        gps_track.time = saved
 
 
 def _main():
