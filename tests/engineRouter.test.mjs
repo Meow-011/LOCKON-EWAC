@@ -1430,6 +1430,73 @@ test('the port a receiver is found on becomes the GPS port in Settings', () => {
   assert.equal(useEngineStore.getState().config.comPort, 'COM7');
 });
 
+/*
+  Two ports sending NMEA (a USB receiver beside a laptop's own GNSS) left the
+  survey with no positions, and the only word of it was in the engine log. The
+  engine says it now (engine/ipc/gps_track.py, `_say_gps_notices`), naming both
+  ports; neither may go into Settings, since neither is known to be the one.
+*/
+test('two ports sending GPS data are a warning that names both and changes no setting', () => {
+  const engine = useEngineStore.getState();
+  engine.setConfig({ comPort: 'COM9' });
+  engine.setGpsLocked(true);
+  emit('gps_error', {
+    message: "GPS data (NMEA) is arriving on COM3 and COM10, so there is no telling which is the receiver, "
+      + 'and neither is used: access points are recorded with no position. Choose the receiver\'s port in '
+      + 'Settings, then PAUSE and RESUME; or unplug the other one, and the one left is used by itself.',
+    waiting: true, ports: ['COM3', 'COM10'],
+  });
+  const said = toasts.at(-1);
+  assert.equal(said.type, 'warning');
+  assert.match(said.message, /^GPS: GPS data \(NMEA\) is arriving on COM3 and COM10,/);
+  assert.match(said.message, /Choose the receiver's port in Settings, then PAUSE and RESUME/);
+  assert.equal(said.duration, 15000, 'a warning that asks for something to be done went in the usual 5 s');
+  assert.equal(useEngineStore.getState().config.comPort, 'COM9', 'one of the two ports was put in Settings');
+  assert.equal(useEngineStore.getState().gpsLocked, false);
+});
+
+/*
+  COM3, the default, is often a laptop's own AMT or modem port: it opens and
+  sends nothing, and the survey ran with no positions and nothing said. The
+  engine says so after 10 s, looks for the receiver on the other ports, and
+  names the port it found, which becomes the GPS port in Settings.
+*/
+test('a port that sends no GPS data is said, and the receiver found past it goes into Settings', () => {
+  const engine = useEngineStore.getState();
+  engine.setConfig({ comPort: 'COM3' });
+  engine.setGpsLocked(true);
+  emit('gps_error', {
+    message: "COM3 is open but has sent no GPS data (NMEA) in 10 seconds: it may not be the receiver's port, "
+      + "or the receiver may not be at the baud rate in Settings. Looking for the receiver on the other serial "
+      + 'ports: positions start as soon as it answers, and the port it answers on becomes the GPS port in Settings.',
+    waiting: true, silent: true, port: 'COM3',
+  });
+  assert.equal(toasts.at(-1).type, 'warning');
+  assert.match(toasts.at(-1).message, /^GPS: COM3 is open but has sent no GPS data/);
+  assert.equal(toasts.at(-1).duration, 15000);
+  assert.equal(useEngineStore.getState().config.comPort, 'COM3');
+  assert.equal(useEngineStore.getState().gpsLocked, false);
+
+  emit('gps_error', { message: 'GPS receiver found on COM7; COM3 sent no GPS data. Positions start with its first fix.',
+    recovered: true, reconnected: true, port: 'COM7', previous_port: 'COM3' });
+  assert.equal(useEngineStore.getState().config.comPort, 'COM7');
+  assert.equal(toasts.at(-1).type, 'info');
+  assert.match(toasts.at(-1).message, /COM3 sent no GPS data\. Positions start with its first fix\. Settings now uses COM7\.$/);
+
+  // The silent port turning out to be the receiver: news, and Settings already names it.
+  engine.setConfig({ comPort: 'COM3' });
+  emit('gps_error', { message: "GPS data (NMEA) is arriving on COM3 now: it is the receiver's port after all, "
+      + 'and the other ports are no longer searched.',
+    recovered: true, reconnected: true, port: 'COM3', previous_port: 'COM3' });
+  assert.equal(toasts.at(-1).type, 'info');
+  assert.doesNotMatch(toasts.at(-1).message, /Settings now uses/);
+  assert.equal(useEngineStore.getState().config.comPort, 'COM3');
+
+  // Other GPS warnings keep the usual time.
+  emit('gps_error', { message: 'No GPS fix for 9.0s', stale: true, fix_age_seconds: 9 });
+  assert.equal(toasts.at(-1).duration, undefined);
+});
+
 test('a stale receiver and a GPS that failed still read as no fix', () => {
   useEngineStore.getState().setGpsLocked(true);
   emit('gps_error', { message: 'No GPS fix for 6.1s', stale: true, fix_age_seconds: 6.1 });
