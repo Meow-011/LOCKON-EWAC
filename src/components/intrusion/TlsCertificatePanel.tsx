@@ -23,9 +23,10 @@
  * a reader trusts without opening the findings underneath it must not drift
  * silently; that an absent expiry figure renders no badge rather than a zero,
  * because 0 there would read as "expires today"; that an empty cipher audit
- * renders nothing rather than an empty bar that reads as clean; and that a weak
+ * renders nothing rather than an empty bar that reads as clean; that a weak
  * suite family the audit could not test keeps the grade from A+, greys its share
- * of the bar and is named.
+ * of the bar and is named; and that a TLS 1.0/1.1 probe or an HSTS request that
+ * did not complete does the same, with a grey "? HSTS" rather than "✗ HSTS".
  */
 
 import { untestedCipherFamilies } from '../../lib/riskEngine';
@@ -73,6 +74,32 @@ export function TlsCertificatePanel({ cert }: { cert: any }) {
     */
     const untested = untestedCipherFamilies(cert);
 
+    /*
+      TLS 1.0/1.1 and HSTS checks that did not complete.
+
+      The engine leaves a version in `deprecated_tls.untested` when its probe
+      could not finish (no connection, a reset mid-handshake, or a version this
+      client cannot offer), and sets `hsts.enabled` to null when the HTTPS
+      request got no answer. Neither is a pass, and the findings rightly raise
+      nothing for them. Up to v2.1.0 the card still graded A+, and showed
+      "✗ HSTS" in amber, which says the header is missing. The families' rule
+      applies: no A+ while either is open, a grey "? HSTS", and the checks
+      named (NOT ESTABLISHED, each reason in the tooltip). A missing `hsts`,
+      from an archive older than the check, is shown as unknown but does not
+      move the grade.
+    */
+    const notEstablished: { check: string; reason: string }[] = [];
+    for (const v of Array.isArray(cert?.deprecated_tls?.untested) ? cert.deprecated_tls.untested : []) {
+      const version = v && typeof v === 'object' ? v.version : v;
+      if (version == null || version === '') continue;
+      notEstablished.push({ check: String(version), reason: String((v && typeof v === 'object' && v.reason) || 'the probe did not complete') });
+    }
+    const hstsEnabled = cert?.hsts?.enabled;
+    const hstsError = cert?.hsts?.error ? String(cert.hsts.error) : '';
+    if (cert?.hsts && typeof cert.hsts === 'object' && hstsEnabled === null) {
+      notEstablished.push({ check: 'HSTS', reason: hstsError || 'the HTTPS request did not complete' });
+    }
+
     // Compute SSL Grade
     let grade = 'A+', gradeColor = 'text-signal-strong', gradeBg = 'bg-signal-strong/10 border-signal-strong/30';
     if (notAssessed) { grade = 'NOT ASSESSED'; gradeColor = 'text-gray-400'; gradeBg = 'bg-space-900 border-space-500/30'; }
@@ -80,9 +107,9 @@ export function TlsCertificatePanel({ cert }: { cert: any }) {
     else if (highCount >= 1) { grade = 'C'; gradeColor = 'text-risk-high'; gradeBg = 'bg-risk-high/10 border-risk-high/30'; }
     else if (medCount >= 3) { grade = 'C'; gradeColor = 'text-amber-400'; gradeBg = 'bg-amber-400/10 border-amber-400/30'; }
     else if (medCount >= 1) { grade = 'B'; gradeColor = 'text-amber-300'; gradeBg = 'bg-amber-300/10 border-amber-300/30'; }
-    else if (!isClean || untested.length > 0) { grade = 'A'; }
+    else if (!isClean || untested.length > 0 || notEstablished.length > 0) { grade = 'A'; }
 
-    const hstsEnabled = cert.hsts?.enabled;
+    const hstsKnown = hstsEnabled === true || hstsEnabled === false;
     const weakCiphers: any[] = cert.cipher_audit?.weak || [];
     const strongCiphers: any[] = cert.cipher_audit?.strong || [];
     const cipherTotal = strongCiphers.length + weakCiphers.length + untested.length;
@@ -104,8 +131,15 @@ export function TlsCertificatePanel({ cert }: { cert: any }) {
 
         {/* Status Badges Row */}
         <div className="flex flex-wrap gap-1.5 px-4 pb-3">
-          <span className={`text-[9px] font-tactical px-2 py-0.5 rounded border ${hstsEnabled ? 'border-signal-strong/40 bg-signal-strong/10 text-signal-strong' : 'border-amber-500/30 bg-amber-500/10 text-amber-400'}`}>
-            {hstsEnabled ? '✓ HSTS' : '✗ HSTS'}
+          <span data-tls-hsts
+            title={hstsKnown ? undefined
+              : hstsEnabled === null ? `The HSTS check did not complete${hstsError ? `: ${hstsError}` : '.'}`
+                : 'No HSTS reading was recorded.'}
+            className={`text-[9px] font-tactical px-2 py-0.5 rounded border ${
+              hstsEnabled === true ? 'border-signal-strong/40 bg-signal-strong/10 text-signal-strong'
+                : hstsEnabled === false ? 'border-amber-500/30 bg-amber-500/10 text-amber-400'
+                  : 'border-space-500/30 bg-space-900 text-gray-400'}`}>
+            {hstsEnabled === true ? '✓ HSTS' : hstsEnabled === false ? '✗ HSTS' : '? HSTS'}
           </span>
           {cert.protocol && (
             <span className="text-[9px] font-tactical px-2 py-0.5 rounded border border-space-500/30 bg-space-900 text-gray-400">{cert.protocol}</span>
@@ -117,6 +151,13 @@ export function TlsCertificatePanel({ cert }: { cert: any }) {
             <span className="text-[9px] font-tactical px-2 py-0.5 rounded border border-risk-critical/30 bg-risk-critical/10 text-risk-critical">⚠ WEAK CIPHER</span>
           )}
         </div>
+        {notEstablished.length > 0 && (
+          <div data-tls-not-established className="flex items-start gap-1 px-4 pb-3 -mt-1 text-[8px] font-mono text-gray-400"
+            title={notEstablished.map(c => `${c.check}: ${c.reason}`).join('\n')}>
+            <span className="w-1.5 h-1.5 rounded-sm bg-gray-600 mt-0.5 shrink-0" />
+            <span>NOT ESTABLISHED: {notEstablished.map(c => c.check).join(', ')}</span>
+          </div>
+        )}
 
         {/* Certificate Details */}
         {(cert.issuer || cert.cn) && (

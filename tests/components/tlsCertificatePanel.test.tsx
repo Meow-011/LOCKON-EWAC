@@ -241,6 +241,86 @@ describe('weak cipher families the audit could not test', () => {
   });
 });
 
+describe('TLS 1.0/1.1 and HSTS checks that did not complete', () => {
+  /*
+    The review of v2.1.0 (docs-operator finding 3): a DEEP sweep reaches an
+    HTTPS appliance whose certificate is fine and which refuses all six weak
+    families, but the TLS 1.0/1.1 probes are reset mid-handshake and the HSTS
+    request times out. The engine puts all three in `inconclusive` and raises
+    nothing, rightly; the card graded A+ and showed "✗ HSTS", which says the
+    header is missing.
+  */
+  const BASE = {
+    protocol: 'TLSv1.3', cipher_name: 'TLS_AES_256_GCM_SHA384', cipher_bits: 256, expired: false, self_signed: false,
+    findings: [{ severity: 'OK', finding: 'Certificate appears valid' }],
+    cipher_audit: { weak: [], strong: [{ name: 'TLS_AES_256_GCM_SHA384', bits: 256 }], families_not_tested: [],
+      families_refused: ['RC4', '3DES', 'DES', 'EXPORT', 'NULL', 'anonymous'], error: null },
+  };
+  const ALL_REFUSED = { accepted: [], refused: [{ version: 'TLSv1.0' }, { version: 'TLSv1.1' }], untested: [] };
+  const RESET = 'connection dropped during handshake (ConnectionResetError)';
+  const BOTH_UNTESTED = { accepted: [], refused: [], untested: [
+    { version: 'TLSv1.0', reason: RESET }, { version: 'TLSv1.1', reason: RESET }] };
+  const grade = () => document.querySelector('[data-tls-grade]')!.textContent;
+  const hsts = () => document.querySelector('[data-tls-hsts]')!;
+  const open = () => document.querySelector('[data-tls-not-established]');
+
+  test('with every check established, a clean certificate is A+ with ✓ HSTS and nothing named', () => {
+    render(<TlsCertificatePanel cert={CERT({ ...BASE, deprecated_tls: ALL_REFUSED,
+      hsts: { enabled: true, value: 'max-age=31536000', error: null }, inconclusive: [] })} />);
+    expect(grade()).toBe('A+');
+    expect(hsts().textContent).toBe('✓ HSTS');
+    expect(hsts().getAttribute('title')).toBeNull();
+    expect(open()).toBeNull();
+  });
+
+  test('the review\'s case: no A+, a grey "? HSTS" that says why, and the open checks named', () => {
+    render(<TlsCertificatePanel cert={CERT({ ...BASE, deprecated_tls: BOTH_UNTESTED,
+      hsts: { enabled: null, value: null, error: 'URLError: timed out' } })} />);
+    expect(grade()).toBe('A');
+    expect(screen.queryByText('A+')).toBeNull();
+    expect(hsts().textContent).toBe('? HSTS');
+    expect(screen.queryByText('✗ HSTS')).toBeNull();
+    expect(hsts().className).not.toMatch(/amber|signal-strong|risk-/);
+    expect(hsts().getAttribute('title')).toBe('The HSTS check did not complete: URLError: timed out');
+    expect(open()!.textContent).toBe('NOT ESTABLISHED: TLSv1.0, TLSv1.1, HSTS');
+    expect(open()!.getAttribute('title')).toBe(`TLSv1.0: ${RESET}\nTLSv1.1: ${RESET}\nHSTS: URLError: timed out`);
+  });
+
+  test('either one alone keeps a clean certificate from A+', () => {
+    const { unmount } = render(<TlsCertificatePanel cert={CERT({ ...BASE, deprecated_tls: ALL_REFUSED,
+      hsts: { enabled: null, value: null, error: null } })} />);
+    expect(grade()).toBe('A');
+    expect(hsts().getAttribute('title')).toBe('The HSTS check did not complete.');
+    expect(open()!.textContent).toBe('NOT ESTABLISHED: HSTS');
+    unmount();
+
+    render(<TlsCertificatePanel cert={CERT({ ...BASE, hsts: { enabled: true, value: 'max-age=1' },
+      deprecated_tls: { accepted: [], refused: [{ version: 'TLSv1.1' }], untested: [{ version: 'TLSv1.0', reason: RESET }] } })} />);
+    expect(grade()).toBe('A');
+    expect(hsts().textContent).toBe('✓ HSTS');
+    expect(open()!.textContent).toBe('NOT ESTABLISHED: TLSv1.0');
+  });
+
+  test('a missing header is still "✗ HSTS", and a finding grades as before', () => {
+    render(<TlsCertificatePanel cert={CERT({ ...BASE, deprecated_tls: BOTH_UNTESTED, findings: [], expired: true,
+      hsts: { enabled: false, value: null, error: null } })} />);
+    // An expired certificate is MEDIUM (HSTS not enabled is LOW): B, whatever else was open.
+    expect(grade()).toBe('B');
+    expect(hsts().textContent).toBe('✗ HSTS');
+    expect(hsts().className).toMatch(/amber/);
+    expect(open()!.textContent).toBe('NOT ESTABLISHED: TLSv1.0, TLSv1.1');
+  });
+
+  test('a record from before the HSTS check reads unknown without moving the grade', () => {
+    // No `hsts` at all: nothing says the check failed, only that it was not recorded.
+    render(<TlsCertificatePanel cert={CERT({ ...BASE, deprecated_tls: ALL_REFUSED })} />);
+    expect(grade()).toBe('A+');
+    expect(hsts().textContent).toBe('? HSTS');
+    expect(hsts().getAttribute('title')).toBe('No HSTS reading was recorded.');
+    expect(open()).toBeNull();
+  });
+});
+
 test('a certificate with almost nothing in it still renders', () => {
   // The panel is handed whatever the engine recorded, and a sweep that reached a
   // service without completing the inspection records very little.
