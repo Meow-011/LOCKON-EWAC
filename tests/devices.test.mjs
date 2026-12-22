@@ -432,8 +432,9 @@ test('the map popup names the device and a pooled position', () => {
 
 test('the published method states the device rule and its version', () => {
   // 3 since v2.1.0: the receiver's own error, the span of two sightings, and
-  // networks heard at places too far apart.
-  assert.equal(LOCALIZATION_VERSION, 3);
+  // networks heard at places too far apart. 4 since v2.1.1: "too far apart" is
+  // decided by a physical bound, not the model's range.
+  assert.equal(LOCALIZATION_VERSION, 4);
   const m = describeLocalizationMethodology();
   assert.equal(m.version, LOCALIZATION_VERSION);
   assert.match(m.device_rule, /first 5 octets/);

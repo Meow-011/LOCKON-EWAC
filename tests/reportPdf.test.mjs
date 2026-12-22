@@ -1612,7 +1612,7 @@ test('the headline and the coverage count networks from about so many devices', 
   assert.match(text, /hidden network on the same device as Office/);
   assert.match(text, /Placed with its device 2 D/, 'POSITIONS does not count the pooled networks');
   // The appendix names the method's version and the device rule.
-  assert.match(text, /Position method version 3/);
+  assert.match(text, /Position method version 4/);
   assert.match(text, /Networks and devices: Networks \(BSSIDs\) whose MAC addresses share the first 5 octets/);
 });
 

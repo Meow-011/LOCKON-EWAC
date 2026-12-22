@@ -48,6 +48,10 @@ import {
   repeatBiasDb,
   detectMovingWithRig,
   detectHeardApart,
+  maximumReachM,
+  plausibleRangeM,
+  APART_EIRP_CEILING_DBM,
+  APART_ALLOWANCE_DB,
   receiverError95M,
   GPS_UERE_M,
   MOVING_STRONG_DBM,
@@ -1472,41 +1476,147 @@ function driveBy(rng, ap, road, { txOffsetDb = 0 } = {}) {
   return out;
 }
 
-test('a network heard at two places 2 km apart is not placed between them', () => {
+/** One address on two drive-bys `apartM` apart: a radio carried from one to the other, or two radios. */
+function twoDriveBys(seed, offRoadM, txOffsetDb, apartM = 2000) {
+  const rng = mulberry32(seed * 7 + offRoadM);
+  return historyFromReadings([
+    ...driveBy(rng, offsetFrom(KESTREL, 0, offRoadM), KESTREL, { txOffsetDb }),
+    ...driveBy(rng, offsetFrom(KESTREL, apartM, offRoadM), offsetFrom(KESTREL, apartM, 0), { txOffsetDb }),
+  ]);
+}
+
+test('a network heard well at two places kilometres apart is not placed between them', () => {
   /*
     The same address heard on two drive-bys 2 km apart -- a travel router, or a
-    phone carried by someone else -- at ordinary strength, never at -60 dBm or
-    stronger at both, so not "moves with the rig". Every estimator placed it
-    about 1 km from both places, as resolved, with a radius covering neither.
+    phone carried by someone else -- never at -60 dBm or stronger at both, so
+    not "moves with the rig". Every estimator placed it about 1 km from both
+    places, as resolved, with a radius covering neither. Read at about -53 dBm
+    at best 2 km apart, or -56 dBm 3 km apart, no access point of up to 1 W
+    could be heard that strongly anywhere within reach of both places.
   */
   for (let seed = 1; seed <= 6; seed++) {
-    for (const [offRoadM, txOffsetDb] of [[40, -5], [10, 0]]) {
-      const rng = mulberry32(seed * 7 + offRoadM);
-      const here = offsetFrom(KESTREL, 0, offRoadM);
-      const there = offsetFrom(KESTREL, 2000, offRoadM);
-      const readings = [
-        ...driveBy(rng, here, KESTREL, { txOffsetDb }),
-        ...driveBy(rng, there, offsetFrom(KESTREL, 2000, 0), { txOffsetDb }),
-      ];
-      const found = detectHeardApart(historyFromReadings(readings));
-      assert.ok(found, `seed ${seed}, ${offRoadM} m off the road: not found`);
-      assert.ok(found.gapM > 1000 && found.groups === 2, JSON.stringify(found));
+    for (const [apartM, offRoadM, txOffsetDb] of [[2000, 10, 3], [3000, 10, 0]]) {
+      const history = twoDriveBys(seed, offRoadM, txOffsetDb, apartM);
+      const found = detectHeardApart(history);
+      assert.ok(found, `seed ${seed}, ${apartM} m apart: not found`);
+      assert.ok(found.gapM > apartM - 500 && found.groups === 2, JSON.stringify(found));
+      // What the note claims: the two readings it names cannot both be in reach of one place.
+      assert.ok(found.reachM[0] + found.reachM[1] < found.gapM, JSON.stringify(found));
       for (const method of ['bayesian_grid', 'trilateration', 'weighted_centroid']) {
-        const est = estimateLocation(historyFromReadings(readings), method);
-        assert.equal(est.apart, true, `${method}, seed ${seed}, ${offRoadM} m`);
+        const est = estimateLocation(history, method);
+        assert.equal(est.apart, true, `${method}, seed ${seed}, ${apartM} m apart`);
         assert.equal(est.moving, true);
         assert.equal(est.resolved, false);
         assert.equal(est.errorRadiusM, null);
         assert.equal(est.confidence, null);
-        assert.match(est.notes[0], /^Heard at places too far apart for one fixed transmitter: two groups of places \d+ m apart/);
+        assert.match(est.notes[0], /^Heard at places too far apart for one fixed transmitter: at -\d+ dBm and -\d+ dBm from places \d+ m apart/);
+        // The causes, none of them taken for the answer.
+        assert.match(est.notes[0], /do not fit one fixed transmitter: a radio carried between the places, two radios with this address, or a long-range or elevated access point/);
+        assert.match(est.notes[0], /It has no position; its security findings stand\.$/);
       }
+    }
+  }
+  /*
+    Heard at about -66 or -74 dBm at best, two drive-bys 2 km apart fit one
+    fixed transmitter between them: a 1 W access point in the middle, 1 km from
+    each place, is heard in free space at about -70 dBm. So it is placed, as
+    any access point heard from far off is (v2.1.0 gave it no position).
+  */
+  for (let seed = 1; seed <= 6; seed++) {
+    for (const [offRoadM, txOffsetDb] of [[20, -2], [40, -5]]) {
+      const history = twoDriveBys(seed, offRoadM, txOffsetDb);
+      assert.equal(detectHeardApart(history), null, `seed ${seed}, ${offRoadM} m off the road`);
+      assert.notEqual(estimateLocation(history, 'bayesian_grid').resolved, false);
     }
   }
   // The report's method appendix states both rules.
   const m = describeLocalizationMethodology();
   assert.match(m.apart_rule, /given no position/);
   assert.match(m.apart_rule, new RegExp(`x${SINGLE_READING_DISTANCE_FACTOR_95.toFixed(2)}`));
+  assert.match(m.apart_rule, /radiating 30 dBm \(1 W\) with 6 dB to spare, in free space/);
   assert.match(m.receiver_error, /2\.448 x 5 m/);
+  assert.ok(m.limitations.some(l => /radiating about 30 dBm \(1 W\) or more towards the receiver/.test(l)));
+});
+
+/** A reading of a transmitter radiating `eirpDbm` at `ap`, taken at `at`, in free space with `sigmaDb` of fading. */
+function freeSpaceAt(rng, ap, at, { eirpDbm, frequency = 2437, sigmaDb = 3, hdop = 0.8 }) {
+  const d = Math.max(1, metresBetween(ap.lon, ap.lat, at.lon, at.lat));
+  const rssi = Math.round(eirpDbm - (20 * Math.log10(d) + 20 * Math.log10(frequency) - 27.55) + gauss(rng, sigmaDb));
+  return rssi < -91 ? null : { ...at, rssi, frequency, hdop };
+}
+
+test('a loud fixed access point heard across open ground is placed, not taken for one heard too far apart', () => {
+  /*
+    Found in the review of v2.1.0. The "too far apart" test used the model's
+    own range (-40 dBm at 1 m, exponent 2.5, 6 dB to spare), which is an
+    ordinary access point's among walls. With a clear line of sight a fixed one
+    is heard much farther than that, so the places either side of it fell into
+    two groups, and it was called a carried radio and given no position.
+    v2.1.0 did that to all 30 of the first runs below and 19 of the 20 routers.
+    The test is now physical: free space from 1 W, with 6 dB to spare.
+  */
+  // A 5 GHz access point heard from a road 100 m north of it and another 480 m south.
+  for (const eirpDbm of [14, 20, 26]) {
+    for (let seed = 1; seed <= 10; seed++) {
+      const rng = mulberry32(seed * 101 + eirpDbm);
+      const readings = [];
+      const road = (north, from, to) => {
+        const step = from < to ? 25 : -25;
+        for (let e = from; from < to ? e <= to : e >= to; e += step) {
+          const r = freeSpaceAt(rng, KESTREL, offsetFrom(KESTREL, e + gauss(rng, 2), north + gauss(rng, 2)), { eirpDbm, frequency: 5180 });
+          if (r) readings.push(r);
+        }
+      };
+      road(100, -150, 150);
+      road(-480, -250, 250);
+      road(100, 150, -150);
+      const history = historyFromReadings(readings);
+      const what = `${eirpDbm} dBm, seed ${seed}`;
+      assert.equal(detectHeardApart(history), null, what);
+      const est = estimateLocation(history, 'bayesian_grid');
+      assert.notEqual(est.apart, true, what);
+      assert.notEqual(est.resolved, false, what);
+      const off = metresBetween(est.lon, est.lat, KESTREL.lon, KESTREL.lat);
+      assert.ok(off <= est.errorRadiusM, `${what}: ${off.toFixed(0)} m off, radius ${est.errorRadiusM.toFixed(0)} m`);
+    }
+  }
+  // A 20 dBm router 8 or 20 m off a road, one pass, a scan every 40 m.
+  for (const setbackM of [8, 20]) {
+    for (let seed = 1; seed <= 10; seed++) {
+      const rng = mulberry32(seed * 211 + setbackM);
+      const readings = [];
+      for (let e = -600 + rng() * 40; e <= 600; e += 40) {
+        const r = freeSpaceAt(rng, KESTREL, offsetFrom(KESTREL, e + gauss(rng, 2.5), setbackM + gauss(rng, 2.5)), { eirpDbm: 20, sigmaDb: 4, hdop: 1 });
+        if (r) readings.push(r);
+      }
+      const history = historyFromReadings(readings);
+      if (detectMovingWithRig(history)) continue;
+      assert.equal(detectHeardApart(history), null, `${setbackM} m, seed ${seed}`);
+    }
+  }
+});
+
+test('the reach that decides "too far apart" is free space from 1 W, with 6 dB to spare', () => {
+  assert.equal(APART_EIRP_CEILING_DBM, 30);
+  assert.equal(APART_ALLOWANCE_DB, 6);
+  const at = (rssi, extra = {}) => ({ ...KESTREL, rssi, frequency: 2437, ...extra });
+  const freeSpace = (rssi, mhz) => Math.pow(10, (30 + 6 - rssi - (20 * Math.log10(mhz) - 27.55)) / 20);
+  // -40 dBm at 2.4 GHz: 61.7 m of free space, and the receiver's own 12.2 m added.
+  assert.ok(Math.abs(maximumReachM(at(-40)) - (freeSpace(-40, 2437) + receiverError95M(1))) < 1e-9);
+  assert.ok(Math.abs(maximumReachM(at(-40)) - 74.0) < 0.1, maximumReachM(at(-40)));
+  // 5 GHz loses 6.5 dB more, so the same reading reaches about half as far.
+  assert.ok(Math.abs(maximumReachM(at(-40, { frequency: 5180 })) - (freeSpace(-40, 5180) + receiverError95M(1))) < 1e-9);
+  // A frequency in kHz is read as MHz, and none as 2.4 GHz.
+  assert.equal(maximumReachM(at(-40, { frequency: 2437000 })), maximumReachM(at(-40)));
+  assert.equal(maximumReachM(at(-40, { frequency: null })), maximumReachM(at(-40)));
+  // The receiver's error is added in full, not in quadrature: a bound adds its worst cases.
+  assert.ok(Math.abs(maximumReachM(at(-40, { hdop: 2 })) - maximumReachM(at(-40)) - receiverError95M(1)) < 1e-9);
+  // A cell read 10 times is taken at its typical reading, not its best: it reaches farther.
+  assert.ok(Math.abs(maximumReachM(at(-40, { count: 10 })) - (freeSpace(-40 - repeatBiasDb(10), 2437) + receiverError95M(1))) < 1e-9);
+  // Longer than the model's range at every strength: it is a bound, the model an estimate.
+  for (const rssi of [-30, -50, -70, -90]) {
+    assert.ok(maximumReachM(at(rssi)) > 2 * plausibleRangeM(at(rssi)), `${rssi} dBm`);
+  }
 });
 
 test('one fixed access point is never taken for one heard too far apart', () => {
