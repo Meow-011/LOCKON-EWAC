@@ -5,6 +5,7 @@ mod engine;
 mod explorer;
 mod keep_awake;
 mod sql_guard;
+mod web_cache;
 
 use tauri_plugin_sql::{Migration, MigrationKind};
 
@@ -541,7 +542,8 @@ pub fn run() {
             engine::engine_start,
             engine::engine_send,
             engine::engine_stop,
-            keep_awake::set_keep_awake
+            keep_awake::set_keep_awake,
+            web_cache::clear_web_cache
         ])
         // `tauri.conf.json` preloads `sqlite:ewac.db`, so the pool exists before the
         // page does and the page reaches it with `Database.get`. The renderer holds

@@ -70,3 +70,11 @@ windows = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# PURGE empties WebView2's HTTP cache, which holds the map tiles of every area
+# viewed, and nothing else of its profile (src/web_cache.rs). Tauri offers only a
+# clear of everything, local storage and so the settings with it, so the profile
+# is reached through the webview2-com Tauri itself is built on, and the
+# windows-core its interfaces are cast with: the versions Cargo.lock already
+# holds for Tauri, so nothing new is built or downloaded.
+webview2-com = "0.39"
+windows-core = "0.62"

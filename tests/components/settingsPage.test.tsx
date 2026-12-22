@@ -28,7 +28,7 @@ import { useIntrusionStore } from '../../src/stores/intrusionStore';
 import { useAuditResultsStore } from '../../src/stores/auditResultsStore';
 import { useMissionStore } from '../../src/stores/missionStore';
 import { whenSql, resetSqlStub, sqlCalls } from './stubs/plugin-sql';
-import { whenInvoke } from './stubs/api-core';
+import { invoked, whenInvoke } from './stubs/api-core';
 
 function emit(event: string, data: Record<string, unknown> = {}) {
   const listeners = (engineIPC as unknown as {
@@ -50,6 +50,7 @@ function renderPage() {
   whenSql({ match: '', result: { rowsAffected: 0 } });
   whenInvoke('basemap_status', () => ({ installed: true, path: 'C:\\x\\basemap.pmtiles', size_bytes: 47_000_000 }));
   whenInvoke('db_transaction', () => [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]);
+  whenInvoke('clear_web_cache', () => undefined);
   (engineIPC as unknown as { send: unknown }).send = async (cmd: string, args?: unknown) => {
     sent.push({ cmd, args });
   };
@@ -307,6 +308,46 @@ describe('the purge', () => {
     await userEvent.click(await screen.findByRole('button', { name: /CANCEL/i }));
     expect(screen.queryByPlaceholderText('PURGE')).toBeNull();
     expect(sent.map(s => s.cmd)).not.toContain('purge_data');
+    expect(invoked.map(c => c.cmd)).not.toContain('clear_web_cache');
+  });
+
+  /*
+    Review of v2.1.0, item 17. WebView2 caches every map tile the page fetches,
+    so after a purge its cache still showed the streets around each site
+    surveyed online. The host empties that cache and nothing else of the
+    profile: local storage, where the settings are, is kept.
+  */
+  test('empties the map tile cache too, after the database, and says so', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /REVIEW & PURGE/i }));
+    const go = await screen.findByRole('button', { name: 'EXECUTE PURGE' }) as HTMLButtonElement;
+    await userEvent.type(await screen.findByPlaceholderText('PURGE'), 'PURGE');
+    await waitFor(() => expect(go.disabled).toBe(false));
+    await userEvent.click(go);
+
+    expect(await screen.findByText(/PURGE COMPLETE/)).toBeTruthy();
+    const order = invoked.map(c => c.cmd);
+    expect(order).toContain('db_transaction');
+    expect(order.lastIndexOf('clear_web_cache')).toBeGreaterThan(order.lastIndexOf('db_transaction'));
+    expect(order.filter(c => c === 'clear_web_cache')).toHaveLength(1);
+    expect(screen.getByTestId('purge-cache').textContent).toMatch(/map tile cache was emptied/);
+    expect(useEngineStore.getState().config.interfaceName).toBe('Wi-Fi');
+  });
+
+  test('a cache that could not be emptied is said, with the folder to delete', async () => {
+    renderPage();
+    whenInvoke('clear_web_cache', () => { throw new Error('WebView2 did not finish within 30 seconds'); });
+    await userEvent.click(await screen.findByRole('button', { name: /REVIEW & PURGE/i }));
+    const go = await screen.findByRole('button', { name: 'EXECUTE PURGE' }) as HTMLButtonElement;
+    await userEvent.type(await screen.findByPlaceholderText('PURGE'), 'PURGE');
+    await waitFor(() => expect(go.disabled).toBe(false));
+    await userEvent.click(go);
+
+    // The rows are still deleted: the cache does not undo the purge.
+    expect(await screen.findByText(/PURGE COMPLETE/)).toBeTruthy();
+    const said = screen.getByTestId('purge-cache').textContent ?? '';
+    expect(said).toMatch(/could not be emptied \(.*did not finish within 30 seconds\)/);
+    expect(said).toContain('%LOCALAPPDATA%\\com.lockon.ewac\\EBWebView\\Default\\Cache');
   });
 });
 
