@@ -4787,6 +4787,86 @@ survey; the cell merge then follows the readings as they come, as it always
 did. An address heard at moderate strength along one long drive is still one
 group however it moved, since nothing in its readings says it did.
 
+### v2.1.1: What the TLS card, an archive and a retest can say was checked
+
+From the review of v2.1.0 (docs-operator: findings 3, 4 and 5, and the upgrade
+question with its two ideas; host-ui-new: findings 3 and 5, and idea 1). Each
+fix has a test that fails without it; no migration. No rule or score changes,
+so the rule set stays at 13, and nothing here moves a position.
+
+- **The TLS card graded A+ on checks that did not complete.** A TLS 1.0 or 1.1
+  probe that was reset or timed out lands in `deprecated_tls.untested`, and an
+  HSTS request with no answer leaves `hsts.enabled` null; the engine lists both
+  under `inconclusive`. The card read neither: it drew A+, and "✗ HSTS" in
+  amber, which says the header is missing. It now grades no better than A, the
+  badge is a grey "? HSTS" with the error in its title, and a NOT ESTABLISHED
+  line names the checks with their reasons. The sweep's card in the host drawer
+  is this card. The report's WHAT THIS REPORT CANNOT TELL YOU names the service
+  and the checks, unless another record of that service, an inspection from
+  the drawer, answered them.
+- **An archive did not say what made it.** The appendix printed this build's
+  "Position method version 3" under every survey, positions frozen by version
+  2 included, and an application version that said nothing about which build
+  ran a sweep. From v2.1.1 an archive records `savedBy`: the application
+  version, and on a survey `LOCALIZATION_VERSION`, read from the constant so a
+  bump moves it. There is no time in it, so SAVE pressed again still finds the
+  archive it made. The appendix prints a row of the builds that saved the
+  archives and a Position method row of what each survey recorded, grouped
+  when they differ, "not recorded (saved before v2.1.1)" for an older archive,
+  and says the method it describes is this build's when a survey's is not. An
+  imported archive keeps its stamp; a malformed one is repaired like any other
+  field. Two versions are not stamped. Every finding is assessed at export by
+  the rule set the appendix names, so that row was already right; the rogue-AP
+  verdicts are frozen by the engine while the survey runs, not at the save, so
+  a version read then could be wrong for a replayed older survey.
+- **The appendix said every DEEP sweep read SMB signing and SMBv1.** "...and
+  from v2.1.0 also read ... whether signing is required ... whether SMBv1 is
+  accepted" was printed for a v2.0.18 sweep, which read neither, so a host with
+  445 open and no SMB finding read as checked and passed. The sentence now
+  counts the hosts with TCP 445 open and the hosts whose sweep record read each,
+  once per sweep (a sweep archived twice is counted once), and says it did not
+  record SMB signing or SMBv1 where none was read. The summary's limits name
+  each host with 445 open that no record (the sweep's, or the drawer's SMB
+  check) read signing or SMBv1 on.
+- **The first retest against an older baseline called findings new that the
+  baseline never looked for.** A DEEP baseline from v2.0.18 holds no SMB
+  reading, and that build could not offer RC4, 3DES, DES or EXPORT; against it
+  SMB signing, SMBv1 and a 3DES-only server were NEWLY FOUND. The retest now
+  reads the baseline's own archives (every archive of its sweep, by session
+  id) through `src/lib/sweepChecks.ts`. An SMB finding on a host the baseline
+  lists with TCP 445 open and no reading of that field, and a weak cipher whose
+  every weak suite is in a family the baseline marked not tested and no record
+  of it settled, are NOT CHECKED IN THE BASELINE. Only on that evidence: a weak
+  suite seen only as the negotiated one has no family and stays NEWLY FOUND, as
+  does everything when the baseline's sweep row or its archive is gone. The
+  CVE matches v2.1.0 keys differently (vsftpd 2.3.4, a match another port's
+  distribution qualifies, an OpenSSL on the TLS port) still show once under
+  both NO LONGER SEEN and NEWLY FOUND; nothing in the baseline tells those
+  apart from a real change, so TROUBLESHOOTING and the PLAYBOOK (§19, item 7)
+  say so and say to record a new baseline.
+- **A DEEP retest never settled the sweep's own SMB and TLS findings.**
+  `sweepCovers` is false for every `service_config` finding, so an SMBv1 the
+  owner turned off was NOT RE-CHECKED however clearly the retest's sweep had
+  read it refused. It is NO LONGER SEEN now when the DEEP sweep's own check ran
+  on that host and port at the baseline (its record settled the check, or
+  raised the finding) and completed at the retest: a true or false reading, a
+  cipher audit with no family untested, an HSTS request answered. A check that
+  did not complete, a finding the drawer raised rather than the sweep, or a
+  baseline whose archive was deleted leaves it NOT RE-CHECKED.
+- **The DEEP card said the TLS check "reads the certificate".** It makes about
+  11 TLS connections to the port: the certificate, TLS 1.0, TLS 1.1, the
+  negotiated suite, one per weak family and the HSTS request, some of them
+  offering only weak ciphers. The card names the checks, gives the count
+  (`TLS_CONNECTIONS`) and says an IDS may log it as a TLS scan; the test reads
+  the families, the versions and the order of the checks out of
+  `ssl_check.py`.
+
+Left as they are: a baseline's other checks that did not complete (TLS 1.0 and
+1.1, HSTS, the certificate's dates) still leave a new finding there NEWLY
+FOUND, since no version boundary explains them; an inspection run from the
+drawer at the retest settles no finding, only the sweep's own check does; and
+an archive saved before v2.1.1 stays unstamped.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

@@ -97,6 +97,7 @@ LOCKON-EWAC/
 │       ├── sweepScope.ts         # Per-subnet scope readings the live notices and the report share
 │       ├── reportDB.ts           # Intel report CRUD + export stamping
 │       ├── findingsDB.ts         # Findings and retest baselines
+│       ├── sweepChecks.ts        # What an archive's SMB and TLS records settled, host by host and port by port
 │       ├── coverageDB.ts         # Survey coverage, frozen into the archive
 │       ├── benchmarkDB.ts        # Antenna benchmark records
 │       ├── riskEngine.ts         # The one rule set behind every severity
@@ -152,6 +153,7 @@ LOCKON-EWAC/
 │           ├── replay.ts         # A survey's route and first-heard times, as replay frames
 │           ├── replayVideo.ts    # SAVE VIDEO: the replay recorded at Standard, High or Sharpest
 │           ├── sweepArchive.ts   # The records SAVE INTEL and EXPORT NODE REPORT write
+│           ├── savedBy.ts        # The build and position method an archive records when it is saved
 │           ├── sections/         # Each document section, one module each (limits.ts: the summary's limits)
 │           └── exports/          # CSV, KML, GeoJSON: archive in, document text out
 ├── engine/                       # Python Backend (Sidecar)
@@ -218,10 +220,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (34), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate
-├── tests/                        # 33 frontend suites (1135 tests)
+├── tests/                        # 33 frontend suites (1151 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks; both refuse what the Tauri IPC refuses
-│   └── components/               # 40 files, 650 tests: vitest + jsdom against real components
+│   └── components/               # 40 files, 657 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses
