@@ -175,8 +175,9 @@ export function isMirrorAmbiguous(ap: any): boolean {
  * Distinct from mirror ambiguity, and weaker. Ambiguous means two positions fit
  * and the survey cannot choose between them --- both are real candidates.
  * Unresolved means the receiver never moved far enough for any position to be
- * derived, so the coordinate marks where the operator stood and the only claim
- * being made is the radius.
+ * derived, so the coordinate marks where the operator stood (or, for one heard
+ * from only two places, `isHeardFromTwoPlaces`, the middle of the two) and the
+ * only claim being made is the radius.
  *
  * Absent on archives written before the flag existed, which is why this tests
  * for `false` rather than falsiness: an older archive should keep reading as a
@@ -207,8 +208,9 @@ export function isMovingWithRig(ap: any): boolean {
 
 /**
  * Heard at places too far apart for one fixed transmitter
- * (`detectHeardApart`): a radio carried from one place to another, or more than
- * one radio with this address. No position, like one that moves with the rig.
+ * (`detectHeardApart`): the readings fit a radio carried between the places,
+ * two radios with this address, or a long-range or elevated access point, and
+ * not one ordinary fixed one. No position, like one that moves with the rig.
  */
 export function isHeardApart(ap: any): boolean {
   return isMovingWithRig(ap) && ap?.location_apart === true;
@@ -249,24 +251,48 @@ export function locationNotesOf(ap: any): string[] {
   }
 }
 
+/**
+ * Whether an unresolved access point was heard from only two places 25 m or
+ * more apart (`estimateUnresolved`), not from a receiver that did not move far
+ * enough. Its coordinate is then the middle of the two places, where it may
+ * never have been heard, not where the receiver stood. Read from the
+ * estimator's note, which an archive keeps.
+ */
+export function isHeardFromTwoPlaces(ap: any): boolean {
+  return isUnresolved(ap) && locationNotesOf(ap).some(n => /^Heard from only two places/i.test(n));
+}
+
 /** Every caveat that belongs with this position, including the mirror warning. */
 export const UNRESOLVED_CAVEAT =
   'UNRESOLVED: the receiver did not move far enough past this access point for any position to be derived. '
   + 'The coordinate is where the sightings were taken, not where the radio is; only the radius is a claim.';
+
+/*
+  The same caveat for one heard from only two places. UNRESOLVED_CAVEAT was put
+  first on those too, saying the receiver had not moved far enough and the
+  coordinate was where the sightings were taken, above a note saying the two
+  places were so many metres apart and the mark was the middle of them. On one
+  real database that was 972 of the 5,950 unresolved networks, heard from two
+  places a median 45 m apart and up to 1.2 km.
+*/
+export const TWO_PLACES_CAVEAT =
+  'UNRESOLVED: heard from only two places, too few for any position to be derived. '
+  + 'The coordinate is the middle of the two, not where the radio is; only the radius is a claim.';
 
 export const MOVING_CAVEAT =
   'MOBILE DEVICE (moved with the survey vehicle): heard strongly from places too far apart for a fixed transmitter, so it travelled with the receiver '
   + '(a phone hotspot or an in-vehicle device). It has no position; its security findings stand.';
 
 export const APART_CAVEAT =
-  'HEARD TOO FAR APART: heard from places farther apart than one fixed transmitter could be heard from at the strengths read there, '
-  + 'so it is a radio carried from one place to another, or more than one radio with this address. It has no position; its security findings stand.';
+  'HEARD TOO FAR APART: heard at places farther apart than one fixed access point of up to 1 W could be heard from at the strengths read there, '
+  + 'so the readings do not fit one fixed transmitter: a radio carried between the places, two radios with this address, '
+  + 'or a long-range or elevated access point would explain them. It has no position; its security findings stand.';
 
 export function positionCaveats(ap: any): string[] {
   const notes = locationNotesOf(ap);
   if (isHeardApart(ap)) return [APART_CAVEAT, ...notes.filter(n => !/^Heard at places too far apart/i.test(n))];
   if (isMovingWithRig(ap)) return [MOVING_CAVEAT, ...notes.filter(n => !/^Moves with the rig/i.test(n))];
-  if (isUnresolved(ap)) return [UNRESOLVED_CAVEAT, ...notes];
+  if (isUnresolved(ap)) return [isHeardFromTwoPlaces(ap) ? TWO_PLACES_CAVEAT : UNRESOLVED_CAVEAT, ...notes];
   if (!isMirrorAmbiguous(ap)) return notes;
   const mirror = apMirror(ap);
   const separation = mirror?.distanceM;

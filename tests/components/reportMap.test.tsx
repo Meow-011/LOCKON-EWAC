@@ -21,8 +21,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 
 import { ReportMap } from '../../src/components/reports/ReportMap';
 import { ArchiveDataViews } from '../../src/components/reports/ArchiveDataViews';
+import { MAP_STYLES } from '../../src/lib/constants';
+import { CONNECTION_TIMING as T } from '../../src/lib/map/basemapFallback';
 import { instances, markers, popups, resetMapStub } from './stubs/maplibre-gl';
 import { whenSql } from './stubs/plugin-sql';
+import { net } from './setup';
 
 const AP = (over: Record<string, unknown> = {}) => ({
   bssid: 'AA:BB:CC:DD:EE:01',
@@ -232,7 +235,7 @@ describe('a survey that did not move', () => {
     expect(note).toMatch(/3 of the 4 access points have no position/);
     // The fixture's route is about 1.5 km: these were missed at a stop, not by
     // a survey that never moved, and the note must not blame the route.
-    expect(note).toMatch(/did not move far enough past them/);
+    expect(note).toMatch(/did not move far enough past them, or heard them from only two places\./);
     expect(note).not.toMatch(/too short/);
   });
 
@@ -349,12 +352,16 @@ describe('a survey that did not move', () => {
     const toggle = screen.getByRole('button', { name: /POSITIONS/ });
     expect(toggle.textContent).toBe('POSITIONS1 unplaced · 1 moves with the rig · 1 heard too far apart');
     expect(toggle.getAttribute('title')).toMatch(/1 moves with the rig and has no position to find/);
-    expect(toggle.getAttribute('title')).toMatch(/1 was heard at places too far apart for one fixed transmitter and has no position to find/);
+    expect(toggle.getAttribute('title')).toMatch(/1 was heard at places too far apart for one fixed transmitter and is not placed\./);
     const group = markers.find(m => m.added && m.element?.dataset.testid === 'unresolved-group');
     expect(group?.element?.title).toMatch(/1 not located, 1 moving with the rig, 1 heard too far apart\./);
     openPositions();
     expect(screen.getByTestId('moving-note').textContent).toMatch(/^1 access point moves with the rig/);
-    expect(screen.getByTestId('apart-note').textContent).toMatch(/^1 access point was heard too far apart/);
+    const apart = screen.getByTestId('apart-note').textContent;
+    expect(apart).toMatch(/^1 access point was heard too far apart/);
+    // v2.1.1: what would explain it, a loud fixed access point among them.
+    expect(apart).toMatch(/a radio carried between the places, two radios with one address, or a long-range or elevated access point\. It is not placed/);
+    expect(apart).not.toMatch(/more than one radio|No route places/);
   });
 
   test('with nothing unplaced or ambiguous the chip is a bare POSITIONS, still saying they are estimates', () => {
@@ -426,6 +433,51 @@ describe('when the basemap does not arrive', () => {
     act(() => { map.emit('error', { error: new Error('style 404') }); });
     expect(screen.getByText(/BASEMAP OFFLINE/)).toBeTruthy();
     expect(screen.getByText(/offline grid in use/)).toBeTruthy();
+  });
+
+  test('a connection lost and found: the archive, then the online map again, the marks on both', async () => {
+    /*
+      Review of v2.1.0, item 2: this map, like the dashboard's, stayed on the
+      online style with holes in it when the connection went, and needed the
+      page reopened when it came back. A survey at Port Kestrel, fictional.
+    */
+    vi.useFakeTimers();
+    archive.style = { version: 8, name: 'installed archive', sources: {}, layers: [] };
+    const kestrel = {
+      ...report([AP({ bssid: '00:00:5E:00:53:01', ssid: 'KESTREL-NET', latitude: 19.8421, longitude: -141.2367 })]),
+      id: 'WIFI-PK',
+      targetName: 'Port Kestrel survey',
+    };
+    kestrel.rawData = { ...kestrel.rawData, pathCoords: [[-141.2367, 19.8421], [-141.2361, 19.8426]] };
+    render(<ReportMap report={kestrel} focusBssid={null} />);
+    const map = instances[0];
+    act(() => { map.emit('load'); });
+    const settle = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+
+    act(() => {
+      Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
+      window.dispatchEvent(new Event('offline'));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(T.offlineGraceMs); });
+    await settle();
+    expect(currentStyle(map)).toBe(archive.style);
+    expect(screen.getByText(/BASEMAP OFFLINE/)).toBeTruthy();
+    expect(screen.getByText(/Connection lost — using the installed offline basemap/)).toBeTruthy();
+    act(() => { map.emit('styledata'); });
+    expect(map.record.sources.has('aps-data')).toBe(true);
+
+    net.reachable = true;
+    act(() => {
+      Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true });
+      window.dispatchEvent(new Event('online'));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(T.settleMs); });
+    await settle();
+    expect(currentStyle(map)).toBe(MAP_STYLES.DARK);
+    act(() => { map.emit('styledata'); });
+    expect(map.record.sources.has('aps-data')).toBe(true);
+    expect(screen.queryByText(/BASEMAP OFFLINE/)).toBeNull();
+    expect(net.requests.map(r => r.url)).toEqual([MAP_STYLES.DARK]);
   });
 });
 

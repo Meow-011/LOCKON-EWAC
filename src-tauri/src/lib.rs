@@ -5,6 +5,7 @@ mod engine;
 mod explorer;
 mod keep_awake;
 mod sql_guard;
+mod web_cache;
 
 use tauri_plugin_sql::{Migration, MigrationKind};
 
@@ -541,7 +542,8 @@ pub fn run() {
             engine::engine_start,
             engine::engine_send,
             engine::engine_stop,
-            keep_awake::set_keep_awake
+            keep_awake::set_keep_awake,
+            web_cache::clear_web_cache
         ])
         // `tauri.conf.json` preloads `sqlite:ewac.db`, so the pool exists before the
         // page does and the page reaches it with `Database.get`. The renderer holds
@@ -594,9 +596,9 @@ pub fn run() {
                 ""
             };
             // Which copy to go back to, or why there is none. From the second
-            // start after a failed migration, the copy that start made may
-            // already hold part of the update, so the note names the first
-            // copy as the one from before it.
+            // start after a failed migration, by this version or one that
+            // fixes it, the copy that start made may already hold part of the
+            // update, so the note names the earlier copy that holds none of it.
             let copy = backup::before_update_note()
                 .map(|note| format!("\n\n{note}"))
                 .unwrap_or_default();

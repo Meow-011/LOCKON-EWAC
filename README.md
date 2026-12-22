@@ -67,7 +67,7 @@ what it finds. One installer, nothing else to set up, no account and no cloud.
 
 - **States what it does not know.** Positions carry an error radius, coverage says what was never surveyed, and a missing value is shown as a dash, not a guess.
 - **Simulated runs are marked** on screen and on every page of the report.
-- **Works offline.** Data stays on your machine, with no telemetry. Only map tiles (which an offline basemap replaces) and a CVE refresh, when you ask for one, reach the internet.
+- **Works offline.** Data stays on your machine, with no telemetry. Online, the map loads tiles from CARTO, Esri and Amazon, which see the area you view; with no connection an installed offline basemap takes over by itself until the connection returns. A CVE refresh reaches the internet only when you ask for one. [What leaves the machine](SECURITY.md#what-leaves-the-machine).
 - **Audit only.** v2.0 removed every attack feature: deauthentication, interception, brute force and cracking.
 
 ## Get started

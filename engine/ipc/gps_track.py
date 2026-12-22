@@ -16,6 +16,21 @@ logger = logging.getLogger('ewac.ipc')
 #: One knot is one international nautical mile (1852 m) an hour.
 KNOTS_TO_KMH = 1.852
 
+#: Two fixes judged less than this many seconds apart were read together: one
+#: epoch's GGA and RMC, or a burst the serial driver had held. They are judged
+#: as READ_TOGETHER_AS_SECONDS apart, one epoch at the 1 Hz most receivers
+#: send (`GpsTrackMixin._judge_fix`).
+READ_TOGETHER_SECONDS = 0.1
+READ_TOGETHER_AS_SECONDS = 1.0
+
+
+def _list_of(names):
+    """`["COM3", "COM7", "COM9"]` as "COM3, COM7 and COM9"."""
+    names = list(names)
+    if len(names) < 2:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
 
 class GpsTrackMixin:
     def _gps_loop(self, run=None, stop=None):
@@ -100,6 +115,17 @@ class GpsTrackMixin:
                      self._run_wait(stop, 0.5)
                  continue
 
+             # Open, but no NMEA from it in SILENT_PORT_SECONDS: the receiver
+             # may be on another port (COM3, the default, is often a laptop's
+             # own AMT or modem port). The reader looks, on the same backoff,
+             # and moves to the receiver if it finds one; meanwhile this port
+             # is read as before. Said here too: a port that was said to be
+             # silent and starts to send says so from `update()`.
+             searched = self.gps.search_if_silent()
+             self._say_gps_notices()
+             if searched:
+                 continue
+
              # True: a fix. False: a line with no fix in it. None: nothing to read.
              got = self.gps.update()
              if got:
@@ -134,7 +160,9 @@ class GpsTrackMixin:
 
         On the `gps_error` channel the UI already reads: a lost receiver is a
         warning that unlocks the GPS indicator (`waiting`), a found one is news
-        (`recovered`, `reconnected`) that leaves it to the next fix.
+        (`recovered`, `reconnected`) that leaves it to the next fix. A port
+        that sends no NMEA (`silent`) and ports that all do (`ports`, none of
+        them used) are warnings too, each naming its ports and what to do.
 
         A receiver back after a gap re-baselines the jump check. The reference
         is the last fix before the gap, and its age is measured on the monotonic
@@ -158,13 +186,50 @@ class GpsTrackMixin:
                     "port": port,
                 })
                 continue
+            if kind == "silent":
+                seconds = notice.get("seconds") or 10
+                self.emit("gps_error", {
+                    "message": (
+                        f"{port} is open but has sent no GPS data (NMEA) in {seconds:.0f} seconds: it may "
+                        "not be the receiver's port, or the receiver may not be at the baud rate in "
+                        "Settings. Looking for the receiver on the other serial ports: positions start "
+                        "as soon as it answers, and the port it answers on becomes the GPS port in "
+                        "Settings."
+                    ),
+                    "waiting": True,
+                    "silent": True,
+                    "port": port,
+                })
+                continue
+            if kind == "ambiguous":
+                ports = [str(p) for p in notice.get("ports") or []]
+                two = len(ports) == 2
+                self.emit("gps_error", {
+                    "message": (
+                        f"GPS data (NMEA) is arriving on {_list_of(ports)}, so there is no telling "
+                        f"which is the receiver, and {'neither' if two else 'none'} is used: access "
+                        "points are recorded with no position. Choose the receiver's port in Settings, "
+                        f"then PAUSE and RESUME; or unplug {'the other one' if two else 'the others'}, "
+                        "and the one left is used by itself."
+                    ),
+                    "waiting": True,
+                    "ports": ports,
+                })
+                continue
             if kind not in ("found", "reconnected"):
                 continue
             with self._gps_state_lock:
                 self._reset_gps_baseline()
             previous = notice.get("previous_port")
             moved = f" (it was on {previous})" if previous and previous != port else ""
-            if kind == "found":
+            silent = notice.get("silent_port")
+            if kind == "found" and silent and silent == port:
+                text = (f"GPS data (NMEA) is arriving on {port} now: it is the receiver's port after "
+                        "all, and the other ports are no longer searched.")
+            elif kind == "found" and silent:
+                text = (f"GPS receiver found on {port}; {silent} sent no GPS data. Positions start "
+                        "with its first fix.")
+            elif kind == "found":
                 text = f"GPS receiver found on {port}{moved}; positions start with its first fix."
             else:
                 text = f"GPS receiver reconnected on {port}{moved}."
@@ -405,8 +470,17 @@ class GpsTrackMixin:
 
         # Stage 2: Speed-based Outlier Detection
         time_diff = now - self._last_valid_time
-        if time_diff < 0.1:  # Avoid division by near-zero
-            return lat, lon  # Accept if timestamps are too close
+        if time_diff < READ_TOGETHER_SECONDS:
+            # Read together: one epoch's GGA and RMC, or a burst the serial
+            # driver had held. The time between the two judgements says nothing
+            # about the time between the two fixes. Such a fix used to be
+            # accepted unchecked and the reference left where it was, so after
+            # a burst the reference was the burst's oldest fix, and each live fix
+            # for seconds afterwards implied an impossible speed from there: 7
+            # refused after 23 s of backlog at 50 km/h, under a message blaming
+            # a moved rig. Judged as one epoch apart instead, and when accepted
+            # it becomes the reference, as any accepted fix does.
+            time_diff = READ_TOGETHER_AS_SECONDS
 
         distance = self._haversine(
             self._last_valid_lat, self._last_valid_lon, lat, lon

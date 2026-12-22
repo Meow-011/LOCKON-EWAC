@@ -363,8 +363,9 @@ export function renderSurveyCoverage(
               : '')
             + (surveyMap.unresolved > 0
               ? `${surveyMap.unresolved} are drawn hollow because no position could be derived for them `
-                + `at all - the receiver never moved far enough for any estimator to run, so the mark is `
-                + `where it stood and the radius is the only claim being made. `
+                + `at all - the receiver never moved far enough, or heard them from only two places, for any `
+                + `estimator to run, so the mark is where it stood, or the middle of the two places, and the `
+                + `radius is the only claim being made. `
               : '')
             // Not plotted at all, and said in the words the position tables use
             // (MOVING_FLAG): driving on would never have placed them.
@@ -372,7 +373,7 @@ export function renderSurveyCoverage(
               ? `${(surveyMap.moving ?? 0) - (surveyMap.apart ?? 0)} mobile device(s) moved with the survey vehicle and are not plotted: `
                 + `they have no position, and their findings are in the tables. `
               : '')
-            // APART_FLAG: not one fixed transmitter, so nowhere to plot either.
+            // APART_FLAG: the readings do not fit one fixed transmitter, so nowhere to plot either.
             + ((surveyMap.apart ?? 0) > 0
               ? `${surveyMap.apart} access point(s) were heard at places too far apart for one fixed transmitter `
                 + `and are not plotted: they have no position, and their findings are in the tables. `
@@ -390,8 +391,9 @@ export function renderSurveyCoverage(
         );
 
         // Which backdrop the reader is looking at: the online cartography needs
-        // no comment; the installed archive and the grid each say what they are.
-        const note = basemapNote(surveyMap.basemap, surveyMap.basemapCover);
+        // no comment; the installed archive and the grid each say what they are,
+        // and whether there was a connection to fetch the online map at all.
+        const note = basemapNote(surveyMap.basemap, surveyMap.basemapCover, !!surveyMap.basemapNoNetwork);
         if (note) {
           mapY += 2;
           if (note.warn) {

@@ -36,9 +36,10 @@ export interface DatabaseBackup {
 
 /**
  * What the host did before this version's migrations ran (`BeforeUpdate` in
- * backup.rs). `first` is the first copy made for this version when this start's
- * is not it: after a migration failed, a later start copies a database the
- * update may already have partly changed, so `first` is the one from before it.
+ * backup.rs). `first` is the copy from before the update this start continues,
+ * when this start's is not it: after a migration failed, a later start, by this
+ * version or one that fixes it, copies a database the update may already have
+ * partly changed, so `first` is an earlier copy, under whatever name it now has.
  */
 export type AutomaticBackup =
   | { status: 'not_needed' }

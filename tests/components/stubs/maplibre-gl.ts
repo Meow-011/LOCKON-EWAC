@@ -107,6 +107,10 @@ export class FakeMap {
     // Enough of a canvas for the replay's video recorder to size its frames.
     width: 800, height: 600, clientWidth: 800, clientHeight: 600,
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    // And for the report figure's capture: an image long enough to pass its
+    // blank check. What it shows is not knowable here; which basemap it was
+    // drawn on is, from `record.styles`.
+    toDataURL: () => `data:image/jpeg;base64,${'A'.repeat(8000)}`,
   };
   private container = typeof document !== 'undefined' ? document.createElement('div') : null;
 

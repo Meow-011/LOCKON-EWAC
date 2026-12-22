@@ -45,11 +45,18 @@ no account.
   database on a slow disk it can take minutes, so give it time. A copy cut short
   leaves a file ending in `.partial`, often with one ending in
   `.partial-journal`, and the next start deletes them before it copies again.
-  The newest three such copies are kept, and so is the first one made for a
-  version: if the update fails and you start the app again, that first copy is
-  still the one from before the update. If the copy cannot be made, the update
-  goes ahead, a warning says why when the window opens, and Settings → Local
-  Data says so too.
+  The first such copy made by each of the last three versions is kept, and so
+  is the newest. If the update fails, the copy from before it is kept too,
+  whether you start the same version again or a newer one that fixes it, and so
+  are a few made since, which the app reads to tell which copy that is. If the
+  copy cannot be made, the update goes ahead, a warning says why when the window
+  opens, and Settings → Local Data says so too.
+- **After an update, press UPDATE NOW once** in Settings → Local Data → CVE
+  intelligence, with a connection, if that row says **UPDATE NEEDED**. CVE data
+  downloaded by a version before v2.1.0 matches each range only in the version
+  line it starts in, so findings miss affected releases on later lines: no
+  CVE-2024-6387 for OpenSSH 8.7 to 9.7p1, for example. The app also says so in
+  a message when it starts.
 
 ### Check what you downloaded
 
@@ -373,7 +380,9 @@ and nothing recovers that afterwards.
 **Recommended modules:** **GlobalSat BU-353-S4** (USB puck, weatherproof,
 magnetic -- built for exactly this); **u-blox NEO-6M** or **NEO-M8N** (cheap,
 reliable, well supported). Baud defaults to `9600`; set it and the COM port in
-Settings.
+Settings. A port that is missing, or that opens and sends no GPS data for 10
+seconds, is looked past: the engine finds the receiver on the other ports and
+saves the port it answers on ([GPS and survey](GPS_AND_SURVEY.md#if-the-receiver-stops-sending)).
 
 > **Which module you buy matters less than where you put its antenna and how you
 > drive.** Both decide whether positions can be computed **at all**, not merely
@@ -437,6 +446,12 @@ AREA** when none of them lies inside it.
 
 ### What to expect
 
+- **When it is drawn.** Whenever the online map cannot be reached: at startup,
+  or later when Windows reports the connection lost or the online tiles keep
+  failing. The dashboard map, the Reports map and the report figure switch to it
+  by themselves, and the two maps go back to the online one by themselves once
+  the connection answers. While online, the online map is used, and its
+  providers see the area viewed ([SECURITY.md](../SECURITY.md#what-leaves-the-machine)).
 - **Zoom.** `--maxzoom=14` is streets and building outlines, which is what a
   survey needs; 15 and 16 add detail and multiply the size.
 - **Edges.** Outside the extract's bounding box the map is plain background. That
@@ -595,7 +610,7 @@ of it:
 | `%APPDATA%\com.lockon.ewac\ewac.db`    | Access points, LAN hosts, findings and archived reports |
 | `%LOCALAPPDATA%\LOCKON-EWAC\data`      | The downloaded CVE snapshot                             |
 | `%LOCALAPPDATA%\LOCKON-EWAC\logs`      | The engine log                                          |
-| `%LOCALAPPDATA%\com.lockon.ewac`       | The interface's WebView2 profile (`EBWebView`): the HTTP cache of every map tile fetched, so the streets around each site you surveyed, plus the page's local and session storage |
+| `%LOCALAPPDATA%\com.lockon.ewac`       | The interface's WebView2 profile (`EBWebView`): the HTTP cache of every map tile fetched, so the streets around each site you surveyed, plus the page's local and session storage. PURGE in Settings empties the tile cache and keeps the storage, where the settings are |
 
 A machine that ran v1 may also have `evidence` and `wordlists` folders there.
 v2.0 no longer uses them; the uninstaller removes them with the rest if asked.

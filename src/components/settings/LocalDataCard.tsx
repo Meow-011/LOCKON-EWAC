@@ -43,6 +43,13 @@ export function LocalDataCard() {
   const [cveMessage, setCveMessage] = useState<string | null>(null);
   const cveUpdatingRef = useRef(cveUpdating);
   cveUpdatingRef.current = cveUpdating;
+  /*
+    Data an earlier version downloaded matches each range only in the version
+    line it starts in. That was said only in the grey note below, under a green
+    badge, so after an upgrade nothing on the screen looked wrong while findings
+    were missing. `null` is the seed, whose age already turns the row amber.
+  */
+  const cveNeedsUpdate = cveInfo?.compares_ranges === false;
 
   /*
     Offline basemap state.
@@ -165,8 +172,9 @@ export function LocalDataCard() {
       {/* ── CVE snapshot ── */}
       <DataRow
         name="CVE intelligence"
-        badge={cveInfo ? (cveInfo.age_days != null ? `${cveInfo.age_days} DAYS OLD` : 'AGE UNKNOWN') : null}
-        tone={cveInfo?.stale ? 'warn' : cveInfo ? 'ok' : 'idle'}
+        badge={cveInfo ? (cveNeedsUpdate ? 'UPDATE NEEDED'
+          : cveInfo.age_days != null ? `${cveInfo.age_days} DAYS OLD` : 'AGE UNKNOWN') : null}
+        tone={cveInfo?.stale || cveNeedsUpdate ? 'warn' : cveInfo ? 'ok' : 'idle'}
         facts={!cveInfo ? (connected ? 'Reading provenance…' : 'Engine offline.') : (
           <>
             {cveInfo.entry_count.toLocaleString('en-US')} CVEs{cveInfo.product_count ? ` across ${cveInfo.product_count} products` : ''} · {
@@ -199,6 +207,14 @@ export function LocalDataCard() {
           </button>
         }
       >
+        {cveNeedsUpdate && (
+          <RowCallout tone="warn">
+            This data was downloaded by an earlier version, which matches each CVE range only in the
+            version line the range starts in, so a host on a later line inside the range gets no
+            finding: regreSSHion (CVE-2024-6387) is not raised for OpenSSH 8.7 to 9.7p1. Press Update
+            now once, with a connection, to download data whose ranges are compared.
+          </RowCallout>
+        )}
         {cveInfo?.stale && (
           <RowCallout tone="warn">
             This data is older than {cveInfo.stale_after_days ?? 30} days. Findings still reflect
@@ -289,7 +305,8 @@ export function LocalDataCard() {
         )}
         {basemap?.installed && basemapCoverageInfo && (
           <RowNote>
-            Used automatically whenever the remote basemap is unreachable. The area outside those
+            Used by itself whenever the online basemap cannot be reached, at startup or later, and
+            left by itself for the online one when the connection answers again. The area outside those
             bounds is drawn as plain background, which is the edge of the data rather than a map that
             failed to load.
           </RowNote>
@@ -356,16 +373,17 @@ export function LocalDataCard() {
           <RowCallout tone="warn"><span className="break-words">{backup.backup.note}</span></RowCallout>
         )}
         {/*
-          From the second start after a failed migration, the copy that start
-          made may already hold part of the update: the first one is named as
-          the copy from before it.
+          From the second start after a failed migration, by this version or
+          one that fixes it, the copy that start made may already hold part of
+          the update: an earlier one is named as the copy from before it, and
+          an earlier version may have made it.
         */}
         {automatic?.status === 'saved' && (
           <RowNote title={automatic.path}>
             {automatic.first ? (
               <>
-                Before this version updated the database, it saved a copy as{' '}
-                <span className="break-all">{automatic.first}</span>. At this start it saved another,
+                Before this update changed the database, a copy was saved as{' '}
+                <span className="break-all">{automatic.first}</span>. Another was saved at this start,
                 which may already hold some of this update's changes, as{' '}
                 <span className="break-all">{automatic.path}</span>
               </>
@@ -392,8 +410,9 @@ export function LocalDataCard() {
         {backupFolderError && <RowCallout tone="bad">{backupFolderError}</RowCallout>}
         <RowNote>
           Safe to press while a survey records. A copy is also made by itself before an update
-          changes the database: the newest three of those are kept, and so is the first one made
-          for this version. Neither PURGE nor the uninstaller deletes these copies ({BACKUP_FILES} in
+          changes the database: the first one made by each of the last three versions is kept, and
+          the newest; after an update fails, so is the copy from before it, with a few made since.
+          Neither PURGE nor the uninstaller deletes these copies ({BACKUP_FILES} in
           Downloads), or what a copy cut short leaves there ({BACKUP_FILES}.partial and
           .partial-journal): delete them yourself before passing this machine on.
         </RowNote>

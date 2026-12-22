@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { MAP_DEFAULT_CENTER, MAP_DEFAULT_ZOOM, MAP_STYLES } from '../../lib/constants';
+import { MAP_DEFAULT_CENTER, MAP_DEFAULT_ZOOM, MAP_STYLES, isRemoteMapStyle } from '../../lib/constants';
 import {
   addApLayers, addApSource, addFocusLayers, addHeatmapLayer, addTerrain, addTrackLayers,
   BRIDGE_DASH, BRIDGE_HEX, setTrackParts, applyApFocus, FOCUS_FADE, isBssid, setFocusReadings, type FocusReading,
@@ -92,7 +92,7 @@ const MAP_KEY_ROWS: { swatch: ReactNode; label: string; note: string }[] = [
       </span>
     ),
     label: 'Heard here, not located',
-    note: 'never moved far enough, moves with the rig, or heard too far apart (counted apart on hover); coloured by the worst among them',
+    note: 'never moved far enough, heard from only two places, moves with the rig, or heard too far apart (counted apart on hover); coloured by the worst among them',
   },
   {
     swatch: <span className="block w-4 h-0.5 rounded" style={{ background: '#38bdf8' }} />,
@@ -376,7 +376,8 @@ export function MapView() {
 
     // navigator.onLine is only a HINT — a captive portal still reports "online",
     // and a stale "offline" can follow a reconnect. It therefore only decides
-    // where we START; the actual decision is made by the map.on('error') handler.
+    // where we START; after that the map's errors and the window's online and
+    // offline events decide, in basemapFallback.ts.
     // An explicit operator RETRY always attempts the remote basemap, even if
     // navigator.onLine still claims we are offline (it lags behind reality).
     const forceRemote = forceRemoteRef.current;
@@ -583,12 +584,13 @@ export function MapView() {
       }
     };
 
-    // A style that fails, a source that keeps failing, a request that hangs:
-    // the same handling as the Reports map. See basemapFallback.ts.
+    // A style that fails, a source that keeps failing, a request that hangs, a
+    // connection that goes and comes back: the same handling as the Reports
+    // map. See basemapFallback.ts.
     const fallback = attachBasemapFallback(map, {
       styleName: mapStyle,
+      remoteStyle: isRemoteMapStyle(mapStyle) ? MAP_STYLES[mapStyle] : null,
       startOffline,
-      online: isOnline,
       sentinelSource: 'aps-data',
       onFault: setBasemapFault,
       addProtocol,
@@ -814,8 +816,8 @@ export function MapView() {
     if (mapRef.current) applyFollowZoom(mapRef.current, following);
   }, [following, layersReady]);
 
-  // Track connectivity — a HINT only, used for the initial style choice and to
-  // explain the degraded state. The error handler remains the authority.
+  // Track connectivity — for the banner's title only. Which basemap is drawn,
+  // and the switch to and from the offline one, is basemapFallback.ts's.
   useEffect(() => {
     const goOnline = () => setIsOnline(true);
     const goOffline = () => setIsOnline(false);
@@ -1261,7 +1263,7 @@ export function MapView() {
                 setBasemapRetry(v => v + 1);
               }}
               className="shrink-0 self-center px-2 py-1 text-[9px] font-tactical tracking-widest rounded border border-space-500/50 text-gray-300 hover:text-white hover:border-gray-400 transition-colors"
-              title="Rebuild the map and retry the remote basemap"
+              title="Rebuild the map and try the online basemap now. The map also goes back to it by itself once the connection answers."
             >
               RETRY
             </button>

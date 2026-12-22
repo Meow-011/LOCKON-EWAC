@@ -27,7 +27,7 @@ Everything the application does, and why each part works the way it does. The [R
   - **Movement threshold** — a fix joins the track only once it is `GPS_STEP_M` (5 m) from the last one, or HDOP × 5 m when the fix reports a poorer HDOP, so a receiver standing still under a weak fix does not draw its scatter as travel (`gpsStepFloorM`). Not cosmetic: the track **is** the baseline the estimators trilaterate from, so recording stationary scatter as travel hands them a survey geometry that does not exist.
 - **OUI Vendor Identification:** Built-in Scapy `manufdb` integration providing offline lookup for over 50,000 MAC manufacturer prefixes. Capable of detecting Randomized (Locally Administered) MAC addresses.
 - **Sonar Audio:** a short Web Audio ping when a new access point is heard, and a harsher one when it is high risk, so the operator does not have to watch the screen while driving.
-- **Rogue AP / Evil Twin Scoring:** each access point is scored against the others broadcasting its SSID on seven weighted indicators (an open clone of a secured SSID, a vendor mismatch, an encryption downgrade, and others), and the reasons reach the report. WPA2/WPA3 transition mode is recognised as legitimate. Described under "Rogue AP / Evil Twin Detection" below.
+- **Rogue AP / Evil Twin Scoring:** each access point is scored against the others broadcasting its SSID on eleven weighted indicators (an open clone of a secured SSID, a vendor mismatch, an encryption downgrade, and others), and the reasons reach the report. WPA2/WPA3 transition mode is recognised as legitimate. Described under "Rogue AP / Evil Twin Detection" below.
 
 ---
 
@@ -41,7 +41,7 @@ Everything the application does, and why each part works the way it does. The [R
 - **MAC Address & Hardware Vendor Resolution:** Retrieves MAC via `ipconfig /all` (local NICs) and ARP cache (remote hosts), with Locally-Administered bit stripping for accurate OUI vendor lookup.
 - **Scan History Diff Detection:** Compares current vs. previous scan results to detect newly appeared and disappeared devices in real-time.
 - **Context-Aware Vulnerability Matrix:** Port-to-CVE mapping that factors in OS version and service banner. EternalBlue (445) and BlueKeep (3389) are flagged only as suspected, and only when a DEEP sweep reads a Windows version of 7 / Server 2008 R2 or earlier from the host's SMB service — a patched host, or for BlueKeep one enforcing NLA, is not affected, and that cannot be told from outside.
-- **Offline CVE Intelligence Engine:** A localized, high-speed vulnerability lookup engine that maps raw service banners (e.g., Apache 2.4.49, vsftpd 2.3.4) against a curated matrix of high-impact Common Vulnerabilities and Exposures (CVEs) without requiring internet access. A downloaded NVD range is matched in every version line it spans (data downloaded before v2.1.0 keeps each range in its own line until UPDATE NOW replaces it, and the report's coverage note says which), and a banner match is qualified by what the host's other ports show: a distribution another service names, or where an OpenSSL named over plain HTTP can be reached.
+- **Offline CVE Intelligence Engine:** A localized, high-speed vulnerability lookup engine that maps raw service banners (e.g., Apache 2.4.49, vsftpd 2.3.4) against a curated matrix of high-impact Common Vulnerabilities and Exposures (CVEs) without requiring internet access. A downloaded NVD range is matched in every version line it spans (data downloaded before v2.1.0 keeps each range in its own line until UPDATE NOW replaces it, and the report's coverage note says which), and a banner match is qualified by what the host's other ports show: a distribution another service names, or where an OpenSSL named over plain HTTP can be reached. An OpenSSH build its vendor patches without changing the version (a release with no portable number, such as Red Hat's `OpenSSH_8.7` or OpenBSD's own, and OpenSSH for Windows) is reported at SUSPECTED and sent to the vendor's advisories, a flaw in the OpenSSH client is not reported against a server, and a range matched across version lines stops at the release its own advisory names as the fix for that line.
 - **Intelligent Risk Scoring:** Dynamically styles UI elements (IP colors, port badges) based on the calculated threat level from the CVE database rather than generic open ports.
 - **VPN/Overlay Filtering:** VMware, Hyper-V/WSL, Tailscale and other VPN adapters are offered marked VIRTUAL and left unticked, judged by the adapter (its name, description and MAC), not its address range, so a real network on 172.31.x or 100.64/10 can be swept. Two adapters on one range are one row that says which adapter the sweep goes through, and when the other is a different network, that it is not swept.
 - **No password guessing:** no sweep tries a login or an SNMP community string (removed in v2.0.7: on a client's network such attempts can lock accounts and go past an audit). An archive recorded by an older build still shows the factory logins and community strings it found accepted.
@@ -56,7 +56,7 @@ Everything the application does, and why each part works the way it does. The [R
 - **Exports are one grouped menu.** PDF, CSV, JSON, KMZ and GeoJSON live under a single `EXPORT` menu grouped by what the reader of the file will do with it. The map export is a KMZ rather than a KML because the two placemark icons travel inside it: as hrefs they were fetched from Google over plain HTTP, which meant a cleartext request leaving the client's machine at the moment they opened the assessment. `PURGE` sits outside the menu, behind a divider, because it is irreversible. Spatial exports are disabled with the reason shown for a LAN sweep, which has no coordinates in it, rather than accepting the click and answering with a toast.
 - **Persistent Asset Database:** Native SQLite persistence layer (`ewac.db`) for all intel reports, findings, and host discovery state. Prevents `QuotaExceededError` from local storage limitations and ensures enterprise-scale data integrity.
 - **Database backup in one click:** BACK UP NOW in Settings → Local Data saves a copy of `ewac.db` in your Downloads folder, named for the date and time. It is safe during a survey, never overwrites a file, and neither PURGE nor the uninstaller deletes it. Restoring is by hand, with the steps on the card and in docs/TROUBLESHOOTING.md.
-- **A copy before every update that changes the database:** a new version that is about to change the database saves a copy in Downloads first, named `…-before-v` plus the version, and keeps the newest three, and the first one made for that version. Nothing to set up; Settings → Local Data names the last one. If it could not be made, a warning says why when the window opens. A failed copy never stops the app from starting.
+- **A copy before every update that changes the database:** a new version that is about to change the database saves a copy in Downloads first, named `…-before-v` plus the version, and keeps the first one made by each of the last three versions, and the newest. After a failed update it also keeps the copy from before it, and a few made since, whether you start the same version again or a newer one that fixes the update. Nothing to set up; Settings → Local Data names the last one. If it could not be made, a warning says why when the window opens. A failed copy never stops the app from starting.
 - **Comprehensive Intelligence Reports:** Select multiple archives across both wardriving surveys and LAN audits to combine them into a single PDF, complete with an **Interactive Clickable Table of Contents**. The PDF is written for the people who own the networks: a two-page executive summary with the top actions and what the report cannot tell you, then findings grouped by issue with one row per affected network or host. Its length follows the findings, not the number of networks heard; the per-network detail is in the CSV and KMZ.
 - **Archive import:** IMPORT on the Archive page loads an archive from a JSON file. It is marked as imported on screen ("IMPORTED — NOT FROM THIS TOOL") and in the PDF, because this installation cannot vouch for where it came from.
 - **An archive says what saved it.** From v2.1.1 every archive records the application version that saved it, and a survey the version of the position method that placed its access points. The PDF's appendix prints what each archive recorded, or "not recorded (saved before v2.1.1)", rather than this build's version for all of them, and an imported archive keeps the stamp it came with. What a DEEP sweep read on port 445 is counted from its hosts: the appendix says how many had 445 open and on how many SMB signing and SMBv1 were read, and a sweep that read neither (one from before v2.1.0) says so.
@@ -65,7 +65,7 @@ Everything the application does, and why each part works the way it does. The [R
 - **Dynamic Network Context:** Automatically captures and appends Wi-Fi SSID context to subnet archives in the background, making historical analysis significantly easier.
 - **Scan History (LAN AUDIT):** a drawer listing every recorded sweep, with inline details, a filter, a RE-SCAN button that reopens the sweep setup on that subnet and mode, and empty sweeps dimmed.
 - **Mission Debriefing:** Structured report generation with risk scoring, remediation guidance, and a PREPARED BY line taken from Settings → Report.
-- **Offline-First Privacy:** All recon data, GPS logs, and network footprints are stored strictly on the local SQLite database, and nothing about a survey or an audit is sent anywhere — no telemetry, no account. Two things do reach the internet, and both can be avoided: the online map loads its tiles from CARTO, Esri and Amazon S3, which see the area being viewed (install an offline basemap and it needs none), and a CVE refresh asks the NVD, only when the operator presses the button.
+- **Offline-First Privacy:** All recon data, GPS logs, and network footprints are stored strictly on the local SQLite database, and nothing about a survey or an audit is sent anywhere — no telemetry, no account. The map reaches the internet whenever there is a connection: it loads its tiles from CARTO, Esri and Amazon S3, which see the area being viewed, when, and from which public IP address. With no connection the dashboard map, the Reports map and the report figure use the installed offline basemap by themselves, and the two maps go back to the online one by themselves when the connection answers again, so disconnecting is how to keep the map from asking. A CVE refresh asks the NVD, only when the operator presses the button. [SECURITY.md](../SECURITY.md#what-leaves-the-machine) lists everything that leaves the machine, the reverse DNS lookups included.
 
 ---
 
@@ -268,7 +268,9 @@ HDOP of the fixes (12.2 m at HDOP 1), is now added in quadrature, and the
 strongest reading's distance from the mark is added to the distance it
 implies. Two sightings are measured as far apart as they are: two places 25 m
 or more apart are "heard from only two places", too few to locate from, not
-"0.0 m of travel".
+"0.0 m of travel". Since v2.1.1 the caveat in front of such a position says
+so too, and that its mark is the middle of the two places, not where the
+receiver stood.
 
 On the map these group into **one numbered marker per place the operator
 stood** — every unresolved estimate lands on the receiver, measured at 1.6 m
@@ -291,16 +293,37 @@ receiver.
 
 ### Heard at places too far apart
 
-An address heard at ordinary strength on two drive-bys 2 km apart (a travel
-router, a phone carried by someone else, or two radios with one address) was
-placed by every method about 1 km from both, on ground where it was never
-heard, as resolved. Since v2.1.0 each sighting is given the farthest a fixed
-transmitter could be at the strength read there, and when the sightings form
-two groups that no one place is within reach of, the access point is marked
-**heard too far apart** (code F in the report) and given no position, as a
-hotspot in the car is. A strong access point heard all along a road is one
-group however long the road, and a GPS jump of a reading or two is not a
-second group. Its findings stand.
+An address heard on two drive-bys 2 km apart (a travel router, a phone carried
+by someone else, or two radios with one address) was placed by every method
+about 1 km from both, on ground where it was never heard, as resolved. Since
+v2.1.0 such an access point is marked **heard too far apart** (code F in the
+report) and given no position, as a hotspot in the car is. Its findings stand.
+
+v2.1.0 decided it with the position model's own range, which is an ordinary
+access point's among walls, so a loud fixed access point heard across open
+ground was called a carried radio and lost its position: in 199 to 200 of 200
+simulated runs at 14 to 30 dBm. Since v2.1.1 the sightings are still grouped
+by the model (a strong access point heard all along a road is one group
+however long the road, and a GPS jump of a reading or two is not a second
+group), but two groups count only when physics rules out one fixed
+transmitter. Two places of each must be farther from both places of the other
+than an access point radiating 30 dBm (1 W), with 6 dB to spare, could be
+heard from in free space at the strengths read there. The same simulated
+access point is now flagged in none of 200 runs at 14 to 26 dBm and 2 of 200
+at 30 dBm. The note gives the two readings that decided it, how far apart they
+were and how far each could reach, and says the readings do not fit one fixed
+transmitter: a radio carried between the places, two radios with this address,
+or a long-range or elevated access point radiating more than that would
+explain them.
+
+It still gets no position. Where the rule fires on one address heard at two
+places, the grid would have put it hundreds of metres from both with a radius
+covering neither, in all 46 simulated runs. On the development database 4 of
+the 7 networks v2.1.0 flagged still are, all with randomised addresses, and
+none was added. The cost is the other way round: an address carried between
+two places but heard there only weakly is placed between them again, because
+one access point could reach both. At 2.4 GHz, places 2 km apart rule that out
+only when it was read at about -64 dBm or stronger at both.
 
 ### The radio model
 

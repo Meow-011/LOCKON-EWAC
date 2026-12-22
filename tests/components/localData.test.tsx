@@ -122,6 +122,57 @@ describe('the CVE row', () => {
     expect(r.textContent).toMatch(/generated 29 Nov 2026/);
     expect(r.textContent).not.toMatch(/11\/29\/2026/);
   });
+
+  const DOWNLOADED = {
+    origin: 'snapshot+seed', source: 'NVD', generated_at: '2026-12-12T08:00:00+00:00',
+    age_days: 10, stale: false, entry_count: 34770, product_count: 21,
+    coverage_note: 'Limited to the 21 products this scanner fingerprints.',
+  };
+
+  /*
+    After an upgrade, data an earlier version downloaded matches each range only
+    in the version line it starts in. The row said so in grey, under a green
+    "10 DAYS OLD", so nothing on the screen looked wrong while findings were missing.
+  */
+  test('data that does not compare ranges is UPDATE NEEDED, amber, and says what it misses', async () => {
+    script([]);
+    useEngineStore.setState({ cveInfo: { ...DOWNLOADED, compares_ranges: false } } as any);
+    render(<SettingsPage />);
+    const r = await row(/^CVE intelligence$/i);
+    const badge = within(r).getByTestId('data-row-badge');
+    expect(badge.textContent).toBe('UPDATE NEEDED');
+    expect(badge.className).toMatch(/risk-high/);
+    const callout = within(r).getByText(/downloaded by an earlier version/);
+    expect(callout.className).toMatch(/risk-high/);
+    expect(callout.textContent).toMatch(/matches each CVE range only in the version line the range starts in/);
+    expect(callout.textContent).toMatch(/regreSSHion \(CVE-2024-6387\) is not raised for OpenSSH 8\.7 to 9\.7p1/);
+    expect(callout.textContent).toMatch(/Press Update now once, with a connection/);
+    // The age is still on the row, as a fact.
+    expect(r.textContent).toMatch(/generated 12 Dec 2026/);
+  });
+
+  test('data that compares ranges, and the seed, keep the badge and tone they had', async () => {
+    script([]);
+    useEngineStore.setState({ cveInfo: { ...DOWNLOADED, compares_ranges: true } } as any);
+    const { unmount } = render(<SettingsPage />);
+    let r = await row(/^CVE intelligence$/i);
+    expect(within(r).getByTestId('data-row-badge').textContent).toBe('10 DAYS OLD');
+    expect(within(r).getByTestId('data-row-badge').className).toMatch(/signal-strong/);
+    expect(within(r).queryByText(/downloaded by an earlier version/)).toBeNull();
+    unmount();
+
+    // The seed has no downloaded ranges: its age is the warning, as before.
+    useEngineStore.setState({ cveInfo: {
+      ...DOWNLOADED, origin: 'builtin', generated_at: '2023-12-31T00:00:00+00:00', age_days: 1087,
+      stale: true, compares_ranges: null,
+    } } as any);
+    render(<SettingsPage />);
+    r = await row(/^CVE intelligence$/i);
+    expect(within(r).getByTestId('data-row-badge').textContent).toBe('1087 DAYS OLD');
+    expect(within(r).getByTestId('data-row-badge').className).toMatch(/risk-high/);
+    expect(within(r).getByText(/This data is older than 30 days/)).toBeTruthy();
+    expect(within(r).queryByText(/downloaded by an earlier version/)).toBeNull();
+  });
 });
 
 describe('the database backup row', () => {
@@ -228,22 +279,33 @@ describe('the database backup row', () => {
   /*
     A start after a migration failed copies a database the update may already
     have partly changed. The row called that copy the one from before the
-    update; the first copy is.
+    update; an earlier one is. It said this version had saved that one, and
+    after a version that fixes a failed update, the version before it had.
   */
   const FIRST = 'C:\\Users\\x\\Downloads\\LOCKON-EWAC-backup-2026-12-18-143005-before-v2.0.18.db';
   const LATER = 'C:\\Users\\x\\Downloads\\LOCKON-EWAC-backup-2026-12-18-143105-before-v2.0.18.db';
+  const FIXED = 'C:\\Users\\x\\Downloads\\LOCKON-EWAC-backup-2026-12-19-090005-before-v2.0.19.db';
 
-  test('at a later start, the first copy is the one from before the update, and this start\'s is said to be newer', async () => {
+  const namesTheCopyFromBefore = async (path: string) => {
     script([]);
     whenInvoke('automatic_backup', () => ({
-      status: 'saved', path: LATER, size_bytes: 13_107_200, first: FIRST, note: null,
+      status: 'saved', path, size_bytes: 13_107_200, first: FIRST, note: null,
     }));
     render(<SettingsPage />);
     const r = await row(/^Database backup$/i);
-    const note = await within(r).findByTitle(LATER);
+    const note = await within(r).findByTitle(path);
     expect(note.textContent).toBe(
-      `Before this version updated the database, it saved a copy as ${FIRST}. At this start it saved another, `
-      + `which may already hold some of this update's changes, as ${LATER}`);
+      `Before this update changed the database, a copy was saved as ${FIRST}. Another was saved at this start, `
+      + `which may already hold some of this update's changes, as ${path}`);
+    expect(note.textContent).not.toMatch(/this version/);
+  };
+
+  test('at a later start, the copy from before the update is named, and this start\'s is said to be newer', async () => {
+    await namesTheCopyFromBefore(LATER);
+  });
+
+  test('at the start of a version that fixes a failed update, the copy an earlier version made is named', async () => {
+    await namesTheCopyFromBefore(FIXED);
   });
 
   test('at a later start a copy that could not be made still names the one from before the update', async () => {
@@ -314,7 +376,8 @@ describe('the database backup row', () => {
     render(<SettingsPage />);
     const r = await row(/^Database backup$/i);
     const text = r.textContent ?? '';
-    expect(text).toMatch(/the newest three of those are kept, and so is the first one made for this version\./);
+    expect(text).toMatch(
+      /the first one made by each of the last three versions is kept, and the newest; after an update fails, so is the copy from before it, with a few made since\./);
     // And what a copy cut short leaves, up to the database's size, which was named nowhere.
     expect(text).toMatch(
       /Neither PURGE nor the uninstaller deletes these copies \(LOCKON-EWAC-backup-\*\.db in Downloads\), or what a copy cut short leaves there \(LOCKON-EWAC-backup-\*\.db\.partial and \.partial-journal\): delete them yourself/);

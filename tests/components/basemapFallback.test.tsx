@@ -21,16 +21,25 @@
  * only thing that broke; the contacts, the track and the recording are untouched.
  * An operator who reads "BASEMAP DEGRADED" and stops surveying has been misled by
  * this application, which is the specific harm these paths exist to avoid.
+ *
+ * Since v2.1.1 the map also moves by itself mid-session: to the offline basemap
+ * when the connection goes, back to the online one when it answers again. Those
+ * tests are at the end. The check that the online basemap answers is a `fetch`,
+ * which `setup.ts` answers here: no test reaches another machine.
  */
 import { describe, expect, test, beforeEach, afterEach, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen } from '@testing-library/react';
 
 import { MapView } from '../../src/components/dashboard/MapView';
 import { useMissionStore } from '../../src/stores/missionStore';
 import { useUIStore } from '../../src/stores/uiStore';
 import { useEngineStore } from '../../src/stores/engineStore';
+import { MAP_STYLES, REPORT_MAP_STYLE } from '../../src/lib/constants';
+import { CONNECTION_TIMING as T } from '../../src/lib/map/basemapFallback';
+import { basemapNote, captureSurveyMap } from '../../src/lib/report/surveyMap';
 import { instances, markers, resetMapStub } from './stubs/maplibre-gl';
 import { whenInvoke } from './stubs/api-core';
+import { net } from './setup';
 
 /*
   The installed archive, when a test wants one. Reading a real PMTiles header is
@@ -134,7 +143,10 @@ describe('a start with no network', () => {
 });
 
 /** The smallest PMTiles v3 archive the reader accepts, as the host returns it. */
-function tinyArchiveBase64(): string {
+function tinyArchiveBase64(
+  bounds: [number, number, number, number] = [100.3, 13.5, 100.9, 14.0],
+  maxZoom = 12,
+): string {
   const bytes = new Uint8Array(128);
   const v = new DataView(bytes.buffer);
   'PMTiles'.split('').forEach((c, i) => { bytes[i] = c.charCodeAt(0); });
@@ -142,9 +154,8 @@ function tinyArchiveBase64(): string {
   const u64 = (at: number, n: number) => v.setBigUint64(at, BigInt(n), true);
   u64(8, 127); u64(16, 1); u64(24, 128); u64(32, 0); u64(40, 128); u64(48, 0);
   u64(56, 128); u64(64, 0); u64(72, 0); u64(80, 0); u64(88, 0);
-  bytes[96] = 1; bytes[97] = 1; bytes[98] = 1; bytes[99] = 1; bytes[100] = 0; bytes[101] = 12;
-  v.setInt32(102, 100.3e7, true); v.setInt32(106, 13.5e7, true);
-  v.setInt32(110, 100.9e7, true); v.setInt32(114, 14.0e7, true);
+  bytes[96] = 1; bytes[97] = 1; bytes[98] = 1; bytes[99] = 1; bytes[100] = 0; bytes[101] = maxZoom;
+  bounds.forEach((deg, i) => v.setInt32(102 + 4 * i, Math.round(deg * 1e7), true));
   return btoa(String.fromCharCode(...bytes));
 }
 
@@ -288,5 +299,324 @@ describe('once the layers exist', () => {
 
     expect(map.record.styles.length).toBe(after);
     expect(screen.getByText(/imagery may be incomplete/i)).toBeTruthy();
+  });
+});
+
+/*
+  The connection, mid-session (review of v2.1.0, item 2).
+
+  The offline basemap was reached only at startup or when the style never
+  loaded. A connection lost once the map had loaded left the online style up
+  with holes in it and a line saying "imagery may be incomplete", and one that
+  came back needed RETRY. The owner's design: online, the online map; no
+  connection, the installed offline one; and between the two by itself.
+*/
+const setOnline = (on: boolean) =>
+  Object.defineProperty(window.navigator, 'onLine', { value: on, configurable: true });
+const goesOffline = () => act(() => { setOnline(false); window.dispatchEvent(new Event('offline')); });
+const comesBack = () => act(() => { setOnline(true); window.dispatchEvent(new Event('online')); });
+/** Run the fake clock forward, and the promises its timers start. */
+const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+/** Let promises already started settle: an archive read, a check's answer. */
+const settle = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+/** A basemap tile, failed or loaded, as MapLibre reports one: its source comes with it. */
+const tileFails = (map: any) => map.emit('error', {
+  sourceId: 'carto', source: { type: 'vector' }, tile: {}, error: new Error('Failed to fetch'),
+});
+const tileLoads = (map: any, type = 'vector') => map.emit('sourcedata', {
+  sourceId: type === 'geojson' ? 'aps-data' : 'carto', source: { type }, tile: {}, dataType: 'source',
+});
+
+describe('a connection lost once the map has loaded', () => {
+  test('the map moves to the installed archive, and the contacts and track go with it', async () => {
+    vi.useFakeTimers();
+    archive.style = { version: 8, name: 'installed archive', sources: {}, layers: [] };
+    const map = mount();
+    act(() => { map.emit('load'); });
+    const online = currentStyle(map);
+
+    goesOffline();
+    await wait(T.offlineGraceMs - 500);
+    expect(currentStyle(map)).toBe(online);   // not yet: a roam between access points is shorter
+
+    await wait(500);
+    await settle();
+    expect(currentStyle(map)).toBe(archive.style);
+    expect(screen.getByText(/Connection lost — using the installed offline basemap/)).toBeTruthy();
+    expect(screen.getByText(/Scanning, GPS logging and recording are UNAFFECTED/)).toBeTruthy();
+
+    // The swap dropped every source the application owns; the next styledata puts them back.
+    expect(map.record.sources.has('aps-data')).toBe(false);
+    act(() => { map.emit('styledata'); });
+    expect(map.record.sources.has('aps-data')).toBe(true);
+    expect(map.record.sources.has('gps-path')).toBe(true);
+    // With no network there is nothing to ask.
+    await wait(T.maxWaitMs);
+    expect(net.requests).toHaveLength(0);
+  });
+
+  test('a connection that drops for a moment does not touch the map', async () => {
+    vi.useFakeTimers();
+    const map = mount();
+    act(() => { map.emit('load'); });
+    const before = map.record.styles.length;
+
+    goesOffline();
+    await wait(1000);
+    comesBack();
+    await wait(T.offlineGraceMs * 5);
+
+    expect(map.record.styles.length).toBe(before);
+    expect(screen.queryByText(/BASEMAP DEGRADED/)).toBeNull();
+    expect(net.requests).toHaveLength(0);
+  });
+
+  test('tiles that keep failing move the map offline; one burst of failures does not', async () => {
+    /*
+      Windows keeps calling a network connected when it no longer reaches the
+      internet (a phone hotspot in a dead spot), so the `offline` event never
+      comes. Tiles that keep failing, with none loading in between, are then the
+      only sign. One burst is not: a view needs many tiles, and a blip fails
+      them all at once.
+    */
+    vi.useFakeTimers();
+    const map = mount();
+    act(() => { map.emit('load'); });
+    const online = currentStyle(map);
+
+    act(() => { for (let i = 0; i < T.lostAfterFailures * 2; i++) tileFails(map); });
+    await wait(T.lostAfterMs * 3);
+    expect(currentStyle(map)).toBe(online);
+    expect(screen.getByText(/imagery may be incomplete/i)).toBeTruthy();
+
+    // Still failing, long after the first: the connection has gone.
+    act(() => { tileFails(map); });
+    expect(currentStyle(map)).toBe(MAP_STYLES.OFFLINE);   // nothing installed: the grid
+    expect(screen.getByText(/Basemap tiles stopped arriving — offline grid in use/)).toBeTruthy();
+  });
+
+  test('a basemap tile that loads in between is the network working; the map\'s own data is not', async () => {
+    vi.useFakeTimers();
+    const map = mount();
+    act(() => { map.emit('load'); });
+    const online = currentStyle(map);
+
+    act(() => { for (let i = 0; i < T.lostAfterFailures; i++) tileFails(map); });
+    await wait(T.lostAfterMs);
+    act(() => { tileLoads(map); });
+    await wait(1000);
+    act(() => { tileFails(map); });
+    expect(currentStyle(map)).toBe(online);
+
+    // The contacts' and track's own GeoJSON say nothing about the basemap's server.
+    act(() => { for (let i = 0; i < T.lostAfterFailures; i++) tileFails(map); });
+    await wait(T.lostAfterMs);
+    act(() => { tileLoads(map, 'geojson'); });
+    act(() => { tileFails(map); });
+    expect(currentStyle(map)).toBe(MAP_STYLES.OFFLINE);
+  });
+
+  test('a map that has been closed no longer follows the connection', async () => {
+    vi.useFakeTimers();
+    const added = vi.spyOn(window, 'addEventListener');
+    const removed = vi.spyOn(window, 'removeEventListener');
+    try {
+      const map = mount();
+      act(() => { map.emit('load'); });
+      const before = map.record.styles.length;
+      cleanup();
+
+      goesOffline();
+      await wait(T.offlineGraceMs * 2);
+      expect(map.record.styles.length).toBe(before);
+      // Nor is anything of it left listening: a style change or RETRY builds a new map each time.
+      const connection = (spy: typeof added) => spy.mock.calls
+        .filter(([type]) => type === 'online' || type === 'offline').map(([, listener]) => listener);
+      expect(connection(added).length).toBeGreaterThan(0);
+      expect(connection(removed)).toEqual(expect.arrayContaining(connection(added)));
+    } finally {
+      added.mockRestore();
+      removed.mockRestore();
+    }
+  });
+});
+
+describe('a connection that comes back', () => {
+  /** A map started with no network, on the grid: nothing is installed in these. */
+  async function startedOffline() {
+    vi.useFakeTimers();
+    setOnline(false);
+    const map = mount();
+    await settle();
+    expect(currentStyle(map)).toBe(MAP_STYLES.OFFLINE);
+    return map;
+  }
+
+  test('the map goes back to the online style once its server answers, and the banner clears', async () => {
+    const map = await startedOffline();
+    expect(screen.getByText(/No network detected at startup/)).toBeTruthy();
+    net.reachable = true;
+
+    comesBack();
+    await wait(T.settleMs - 1);
+    expect(net.requests).toHaveLength(0);
+    await wait(1);
+    await settle();
+
+    // One request, to the style it returns to, that the HTTP cache cannot answer.
+    expect(net.requests).toHaveLength(1);
+    expect(net.requests[0].url).toBe(MAP_STYLES.DARK);
+    expect(net.requests[0].init).toMatchObject({ method: 'HEAD', cache: 'no-store', credentials: 'omit' });
+    expect(currentStyle(map)).toBe(MAP_STYLES.DARK);
+    expect(screen.getByText(/Connection back — loading the online basemap/)).toBeTruthy();
+
+    // The online style loads and the layers go on it: the banner has nothing left to say.
+    act(() => { map.emit('styledata'); });
+    expect(map.record.sources.has('aps-data')).toBe(true);
+    expect(screen.queryByText(/BASEMAP DEGRADED/)).toBeNull();
+  });
+
+  test('a portal that answers the check and hangs the map is left by the watchdog, and the next try waits longer', async () => {
+    const map = await startedOffline();
+    net.reachable = true;
+    comesBack();
+    await wait(T.settleMs);
+    await settle();
+    expect(currentStyle(map)).toBe(MAP_STYLES.DARK);
+
+    // Nothing loads and nothing fails: the watchdog a first load has.
+    await wait(8000);
+    expect(currentStyle(map)).toBe(MAP_STYLES.OFFLINE);
+    expect(screen.getByText(/timed out \(dead spot or captive portal\)/)).toBeTruthy();
+
+    // A return that did not last: twice the wait before the next.
+    const asked = net.requests.length;
+    await wait(T.settleMs * 2 - 1);
+    await settle();
+    expect(net.requests).toHaveLength(asked);
+    await wait(1);
+    await settle();
+    expect(net.requests).toHaveLength(asked + 1);
+    expect(currentStyle(map)).toBe(MAP_STYLES.DARK);
+  });
+
+  test('while the server does not answer, it asks again after longer and longer waits, and the map stays put', async () => {
+    const map = await startedOffline();
+    const styles = map.record.styles.length;
+    comesBack();
+
+    await wait(T.settleMs);
+    await settle();
+    expect(net.requests).toHaveLength(1);
+    await wait(T.settleMs * 2);
+    await settle();
+    expect(net.requests).toHaveLength(2);
+    await wait(T.settleMs * 4 - 1);
+    await settle();
+    expect(net.requests).toHaveLength(2);
+    await wait(1);
+    await settle();
+    expect(net.requests).toHaveLength(3);
+
+    // Never more often than the longest wait, however long it goes on.
+    net.requests.length = 0;
+    await wait(T.maxWaitMs * 10);
+    await settle();
+    expect(net.requests.length).toBeLessThanOrEqual(10 + 1);
+    expect(net.requests.length).toBeGreaterThanOrEqual(10 - 1);
+    expect(map.record.styles.length).toBe(styles);
+    expect(screen.getByText(/BASEMAP DEGRADED/)).toBeTruthy();
+  });
+
+  test('a connection lost again stops the checks until it is back', async () => {
+    await startedOffline();
+    comesBack();
+    goesOffline();
+    await wait(T.maxWaitMs);
+    await settle();
+    expect(net.requests).toHaveLength(0);
+  });
+});
+
+/*
+  The report figure, which renders its own map off screen. With no connection
+  it asked for the online basemap anyway and waited up to twelve seconds for an
+  answer that could not come before it looked for the archive; its note then
+  said the online map "could not be fetched". A survey at Port Kestrel, a
+  fictional place, inside an archive that covers it.
+*/
+describe('the report figure', () => {
+  const KESTREL_APS = [{
+    bssid: '00:00:5E:00:53:01', ssid: 'KESTREL-NET', encryption: 'WPA2', rssi: -60,
+    latitude: 19.8421, longitude: -141.2367,
+  }];
+
+  async function withKestrelArchive() {
+    const { resetOfflineStyle } = await import('../../src/lib/basemap');
+    resetOfflineStyle();
+    const b64 = tinyArchiveBase64([-141.4, 19.7, -141.0, 20.0], 14);
+    whenInvoke('basemap_status', () => ({ installed: true, path: 'x', size_bytes: 128 }));
+    whenInvoke('read_basemap_range', () => b64);
+    return resetOfflineStyle;
+  }
+
+  test('with no network it is drawn on the installed archive from the start, and says why', async () => {
+    const reset = await withKestrelArchive();
+    setOnline(false);
+    try {
+      const pending = captureSurveyMap(KESTREL_APS, [], { timeoutMs: 50 });
+      await vi.waitFor(() => expect(instances).toHaveLength(1));
+      const map = instances[0];
+      // The first style it was given is the archive's: the online basemap was never asked for.
+      expect(Object.keys(map.record.styles[0]?.sources ?? {})).toContain('protomaps');
+      map.emit('load');
+      const result = await pending;
+
+      expect(map.record.styles).not.toContain(REPORT_MAP_STYLE);
+      expect(result.basemap).toBe('offline-archive');
+      expect(result.basemapNoNetwork).toBe(true);
+      expect(result.basemapCover).toEqual({ covered: 1, total: 1 });
+      expect(basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork)?.body)
+        .toMatch(/^There was no network connection when this document was generated/);
+    } finally {
+      reset();
+    }
+  });
+
+  test('a connection lost while the online basemap loads ends the wait for it', async () => {
+    const reset = await withKestrelArchive();
+    try {
+      const pending = captureSurveyMap(KESTREL_APS, [], { timeoutMs: 10_000 });
+      await vi.waitFor(() => expect(instances).toHaveLength(1));
+      const map = instances[0];
+      expect(map.record.styles[0]).toBe(REPORT_MAP_STYLE);
+
+      act(() => { setOnline(false); window.dispatchEvent(new Event('offline')); });
+      // At once, not after the ten seconds it would otherwise have waited.
+      await vi.waitFor(() => expect(map.record.styles).toHaveLength(2));
+      expect(Object.keys(map.record.styles[1]?.sources ?? {})).toContain('protomaps');
+      map.emit('load');
+      await vi.waitFor(() => expect(map.record.layers.length).toBeGreaterThan(0));
+      map.emit('idle');
+      const result = await pending;
+
+      expect(result.basemap).toBe('offline-archive');
+      expect(result.basemapNoNetwork).toBe(true);
+    } finally {
+      reset();
+    }
+  });
+
+  test('online, nothing changes: the online basemap, and no note', async () => {
+    const pending = captureSurveyMap(KESTREL_APS, [], { timeoutMs: 50 });
+    await vi.waitFor(() => expect(instances).toHaveLength(1));
+    const map = instances[0];
+    map.emit('load');
+    const result = await pending;
+
+    expect(map.record.styles).toEqual([REPORT_MAP_STYLE]);
+    expect(result.basemap).toBe('cartography');
+    expect(result.basemapNoNetwork).toBeUndefined();
+    expect(basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork)).toBeNull();
   });
 });

@@ -142,17 +142,19 @@ export function unresolvedGroupTitle(
       + '.';
   const parts = [
     still > 0
-      ? 'The receiver did not move far enough for any estimator to run, so '
-        + 'there is no position to draw for them - only the fact that they '
-        + 'were audible from this spot. Drive or walk past them to resolve.'
+      ? 'The receiver did not move far enough, or heard them from only two places, '
+        + 'for any estimator to run, so there is no position to draw for them - only '
+        + 'the fact that they were audible from this spot, or from two places either '
+        + 'side of it. Drive or walk past them to resolve.'
       : '',
     rig > 0
       ? 'Moving with the rig: heard strongly from places too far apart for a '
         + 'fixed transmitter, so a hotspot or a device in the vehicle. No route places it.'
       : '',
     apart > 0
-      ? 'Heard too far apart: heard from places too far apart for one fixed transmitter, '
-        + 'so a radio carried from one to another, or more than one radio with one address. No route places it.'
+      ? 'Heard too far apart: heard from places too far apart for one fixed transmitter '
+        + 'at the strengths read there, so the readings fit a radio carried between the places, '
+        + 'two radios with one address, or a long-range or elevated access point. Not placed.'
       : '',
   ].filter(Boolean);
   return `${counts}\n`

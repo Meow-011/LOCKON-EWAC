@@ -1,5 +1,6 @@
 /**
- * What a map does when its basemap does not arrive.
+ * Which basemap a map shows: the online one while the network answers, the
+ * installed offline one when it does not, and back again by itself.
  *
  * Shared by the dashboard (`MapView`) and the Reports page (`ReportMap`). The
  * dashboard's version was the one that had been worked on: a grace period so one
@@ -11,6 +12,29 @@
  * a black grid; with 3D on, one failed terrain tile degraded a working basemap.
  *
  * One copy now, so the two maps cannot behave differently again.
+ *
+ * **Both ways, by itself (v2.1.1).** The offline basemap used to be reached only
+ * when the map started with no network or its style never loaded. A connection
+ * lost once the map had loaded only raised "imagery may be incomplete", and a
+ * connection that came back needed RETRY. Now the map moves:
+ *
+ *  - to the offline basemap (the installed archive, the grid if there is none)
+ *    when the window's `offline` event holds for a moment, or when basemap
+ *    tiles keep failing: `lostAfterFailures` of them over at least
+ *    `lostAfterMs`, none loading in between. One bad tile is never enough.
+ *  - back to the online style when the connection is back. The `online` event
+ *    is a hint, and Windows also reports online a network that does not reach
+ *    the internet (a phone hotspot in a dead spot), so the map first asks the
+ *    online basemap's server: one HEAD request, never answered from the cache,
+ *    naming no area. While that fails it asks again, each time after twice
+ *    the wait, up to `maxWaitMs`; with no network at all it waits for the
+ *    `online` event. The swap back has the watchdog a first load has, so a
+ *    portal that answers the request and hangs the tiles cannot leave a blank map.
+ *  - and a return lost again within `flapWindowMs` doubles the wait before the
+ *    next one, so a link that comes and goes does not swap the map back and forth.
+ *
+ * The data layers ride every swap: the caller re-registers them on `styledata`.
+ * RETRY stays, for an operator who wants the online map tried now.
  */
 import { MAP_STYLES } from '../constants';
 import { offlineStyleIfReady, resolveOfflineStyle } from '../basemap';
@@ -19,7 +43,7 @@ type AddProtocol = Parameters<typeof resolveOfflineStyle>[0];
 
 /** The part of a MapLibre map this needs. */
 interface FallbackMap {
-  on(type: 'error', listener: (e: any) => void): unknown;
+  on(type: 'error' | 'sourcedata', listener: (e: any) => void): unknown;
   getSource(id: string): unknown;
   setStyle(style: any, options?: any): unknown;
 }
@@ -27,10 +51,14 @@ interface FallbackMap {
 export interface BasemapFallbackOptions {
   /** Display name of the chosen basemap, for the messages. */
   styleName: string;
+  /**
+   * The online style the map was built for, which it returns to when the
+   * connection does. Null for a basemap that needs no network (the flat grid):
+   * then nothing is switched on the connection's account.
+   */
+  remoteStyle: unknown;
   /** Whether the map was created on the offline style already. */
   startOffline: boolean;
-  /** navigator.onLine when the map was created; a hint, used only in messages. */
-  online: boolean;
   /** A source the caller adds with its data layers: present means "registered". */
   sentinelSource: string;
   /** Show a message about the basemap, or clear it with null. */
@@ -45,12 +73,30 @@ export interface BasemapFallbackOptions {
 }
 
 export interface BasemapFallback {
-  /** True once the map is on the offline style, from the start or by fallback. */
+  /** True while the map is on the offline style, from the start or by a switch. */
   isActive(): boolean;
   /** The caller's layers are on the style: a hang or a failure is no longer fatal. */
   layersRegistered(): void;
   dispose(): void;
 }
+
+/** How the map decides the connection has gone, or come back. */
+export const CONNECTION_TIMING = {
+  /** Basemap tile failures in a row, none loading between, that mean the connection has gone... */
+  lostAfterFailures: 6,
+  /** ...and the least time from the first of them to the last, in milliseconds. */
+  lostAfterMs: 4000,
+  /** How long the window's `offline` must hold: a roam between access points does not. */
+  offlineGraceMs: 2000,
+  /** The wait before the first check that the online basemap answers again. */
+  settleMs: 3000,
+  /** The longest wait between two checks. */
+  maxWaitMs: 120_000,
+  /** A return lost again within this long was a flap: the next one waits twice as long. */
+  flapWindowMs: 60_000,
+  /** How long one check may take. */
+  probeTimeoutMs: 10_000,
+} as const;
 
 /**
  * Start reading the installed archive now, whether or not it is needed yet.
@@ -69,25 +115,92 @@ export function prefetchOfflineBasemap(addProtocol: AddProtocol): void {
  * The style a map should be created with, and what to say about it.
  *
  * navigator.onLine is only a hint (a captive portal still reports online), so it
- * decides only where the map starts; the error handler decides the rest.
+ * decides only where the map starts; the events and the error handler decide the rest.
  */
 export function initialBasemap(remoteStyle: unknown, startOffline: boolean): { style: unknown; fault: string | null } {
   if (!startOffline) return { style: remoteStyle, fault: null };
   const archive = offlineStyleIfReady();
   return archive
-    ? { style: archive, fault: 'No network detected at startup — using the installed offline basemap.' }
-    : { style: MAP_STYLES.OFFLINE, fault: 'No network detected at startup — offline grid basemap in use.' };
+    ? { style: archive, fault: `${NO_NETWORK_AT_START}${ON_ARCHIVE}` }
+    : { style: MAP_STYLES.OFFLINE, fault: `${NO_NETWORK_AT_START}${ON_GRID}` };
 }
 
+const NO_NETWORK_AT_START = 'No network detected at startup';
+const ON_ARCHIVE = ' — using the installed offline basemap.';
+const ON_GRID = ' — offline grid in use.';
+
+/**
+ * What to ask to learn whether the online basemap answers: its style document,
+ * or for a style written out here, its first source's TileJSON or its tile at
+ * zoom 0, which is the whole world and so names no area. Only HTTPS.
+ */
+export function probeUrlFor(style: unknown): string | null {
+  const https = (u: unknown): u is string => typeof u === 'string' && /^https:\/\//i.test(u);
+  if (typeof style === 'string') return https(style) ? style : null;
+  for (const source of Object.values((style as any)?.sources ?? {})) {
+    const s = source as any;
+    if (https(s?.url)) return s.url;
+    const tile = Array.isArray(s?.tiles) ? s.tiles[0] : null;
+    if (https(tile)) return tile.replace('{z}', '0').replace('{x}', '0').replace('{y}', '0');
+  }
+  return null;
+}
+
+/**
+ * Whether a request to `url` gets an answer now. Any answer counts, an error
+ * page included: the question is whether the network carries the request, and
+ * a portal that cannot show a certificate for the provider fails it.
+ */
+async function answers(url: string, timeoutMs: number): Promise<boolean> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), timeoutMs);
+  try {
+    await fetch(url, {
+      method: 'HEAD',
+      // An opaque answer is enough, and the HTTP cache must not stand in for the network.
+      mode: 'no-cors',
+      cache: 'no-store',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      signal: abort.signal,
+    });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A basemap tile, by the source it came from: the application's own sources are GeoJSON. */
+const isBasemapSource = (e: any) => !!e?.sourceId && e?.source?.type !== 'geojson';
+
+const onlineNow = () => typeof navigator === 'undefined' || navigator.onLine !== false;
+
 export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOptions): BasemapFallback {
-  const { styleName, sentinelSource, onFault, addProtocol, tag } = opts;
+  const { styleName, sentinelSource, onFault, addProtocol, tag, remoteStyle } = opts;
   const graceMs = opts.graceMs ?? 1500;
   const watchdogMs = opts.watchdogMs ?? 8000;
+  const T = CONNECTION_TIMING;
+  const probeUrl = probeUrlFor(remoteStyle);
 
   let active = opts.startOffline;
   let disposed = false;
+  /** Back on the online style, and its layers not registered yet. */
+  let returning = false;
+  /** Counts the moves to the offline style, so a late archive read cannot act on an earlier one. */
+  let offlineMove = 0;
   let graceTimer: ReturnType<typeof setTimeout> | null = null;
   let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  let offlineTimer: ReturnType<typeof setTimeout> | null = null;
+  let returnTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Bumped to cancel a check in flight: its answer is then ignored. */
+  let returnTicket = 0;
+  /** Basemap tile failures since the last one that loaded: how many, and since when. */
+  let streak: { failures: number; since: number } | null = null;
+  /** When the map last went back online by itself, and how long the next return waits. */
+  let returnedAt: number | null = null;
+  let holdOff: number = T.settleMs;
 
   const clearTimers = () => {
     if (graceTimer) clearTimeout(graceTimer);
@@ -95,50 +208,116 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
     graceTimer = null;
     watchdogTimer = null;
   };
+  const cancelReturn = () => {
+    returnTicket += 1;
+    if (returnTimer) clearTimeout(returnTimer);
+    returnTimer = null;
+  };
+  const cancelLost = () => {
+    if (offlineTimer) clearTimeout(offlineTimer);
+    offlineTimer = null;
+  };
   const registered = () => !!map.getSource(sentinelSource);
 
   /**
    * Replace the flat grid with the installed archive once its header is read.
    *
-   * Needed on both roads to the offline map: a fallback, and a launch with no
+   * Needed on every road to the offline map: a switch, and a launch with no
    * network, which starts on the grid before the archive has been read. When it
    * lived only inside the fallback, the second road kept the grid up for the
    * whole session over an installed basemap.
    */
-  const adoptArchiveWhenRead = () => {
+  const adoptArchiveWhenRead = (cause: string) => {
+    const move = offlineMove;
     void resolveOfflineStyle(addProtocol)
       .then(style => {
-        // Re-checked: an operator who pressed RETRY in the meantime is back on
-        // the remote basemap, and swapping it out from under them would undo it.
-        if (style && !disposed && active) {
+        // Re-checked: a map that went back online in the meantime would have
+        // the online map taken away from under it.
+        if (style && !disposed && active && move === offlineMove) {
           map.setStyle(style as any, { diff: false });
-          onFault('No network — using the installed offline basemap.');
+          onFault(`${cause}${ON_ARCHIVE}`);
         }
       })
       .catch(err => console.error(`[${tag}] Offline basemap could not be loaded:`, err));
   };
 
+  /** Arm the watchdog for a style that hangs: no error arrives and `load` never fires. */
+  const armWatchdog = () => {
+    watchdogTimer = setTimeout(() => {
+      watchdogTimer = null;
+      if (!disposed && !registered()) {
+        goOffline('Basemap request timed out (dead spot or captive portal)');
+      }
+    }, watchdogMs);
+  };
+
+  /**
+   * Check that the online basemap answers after `ms`, and go back to it if it
+   * does; if not, check again after twice the wait. With no network at all
+   * there is nothing to check: the `online` event starts this again.
+   */
+  const tryReturnIn = (ms: number) => {
+    cancelReturn();
+    if (disposed || !active || remoteStyle == null || !onlineNow()) return;
+    const ticket = returnTicket;
+    returnTimer = setTimeout(() => {
+      returnTimer = null;
+      if (!onlineNow()) return;
+      void (probeUrl ? answers(probeUrl, T.probeTimeoutMs) : Promise.resolve(true)).then(ok => {
+        if (ticket !== returnTicket || disposed || !active) return;
+        if (ok && onlineNow()) goOnline();
+        else tryReturnIn(Math.min(ms * 2, T.maxWaitMs));
+      });
+    }, ms);
+  };
+
   /** Swap to the offline style so the data layers still get a home. */
-  const fallBack = (reason: string) => {
+  function goOffline(cause: string) {
     if (disposed || active) return;
     active = true;
+    returning = false;
+    offlineMove += 1;
     clearTimers();
-    onFault(reason);
+    streak = null;
+    // A return that did not last: wait longer before the next one.
+    if (returnedAt !== null) {
+      holdOff = Date.now() - returnedAt < T.flapWindowMs ? Math.min(holdOff * 2, T.maxWaitMs) : T.settleMs;
+      returnedAt = null;
+    }
     try {
       // The archive if it has been read, the grid now and the archive later if
       // not: reading its header is a disk read, and the map is already broken.
       const ready = offlineStyleIfReady();
+      onFault(`${cause}${ready ? ON_ARCHIVE : ON_GRID}`);
       // The failed style never fired `load`; setStyle gives a fresh chance, and
       // the caller's `styledata` handler re-registers its sources.
       map.setStyle((ready ?? MAP_STYLES.OFFLINE) as any, { diff: false });
-      if (!ready) adoptArchiveWhenRead();
+      if (!ready) adoptArchiveWhenRead(cause);
     } catch (err) {
       console.error(`[${tag}] Offline basemap fallback failed:`, err);
     }
-  };
+    tryReturnIn(holdOff);
+  }
+
+  /** Back to the online style, under the watchdog a first load has. */
+  function goOnline() {
+    if (disposed || !active || remoteStyle == null) return;
+    active = false;
+    returning = true;
+    clearTimers();
+    streak = null;
+    returnedAt = Date.now();
+    onFault('Connection back — loading the online basemap.');
+    try {
+      map.setStyle(remoteStyle as any, { diff: false });
+    } catch (err) {
+      console.error(`[${tag}] Online basemap could not be restored:`, err);
+    }
+    armWatchdog();
+  }
 
   // Started with no network, on the grid because the archive was not read yet.
-  if (opts.startOffline && !offlineStyleIfReady()) adoptArchiveWhenRead();
+  if (opts.startOffline && !offlineStyleIfReady()) adoptArchiveWhenRead(NO_NETWORK_AT_START);
 
   // Every MapLibre error is surfaced, never swallowed.
   map.on('error', (e: any) => {
@@ -149,14 +328,25 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
     if (registered()) {
       // The layers are on the style, so this is a tile, sprite or glyph
       // failure: the basemap is patchy but the data drawn over it is intact.
-      if (!active) onFault('Basemap tiles unavailable — imagery may be incomplete.');
+      if (active) return;
+      if (isBasemapSource(e)) {
+        // One tile is a tile. Failures without a break, for a while, are the connection.
+        const now = Date.now();
+        if (!streak) streak = { failures: 0, since: now };
+        streak.failures += 1;
+        if (streak.failures >= T.lostAfterFailures && now - streak.since >= T.lostAfterMs) {
+          goOffline('Basemap tiles stopped arriving');
+          return;
+        }
+      }
+      onFault('Basemap tiles unavailable — imagery may be incomplete.');
       return;
     }
 
     if (!e?.sourceId) {
       // A style document, sprite or glyph failure: the style will never load,
       // so `load` never fires. Fall back now.
-      fallBack(`Basemap "${styleName}" could not be loaded${opts.online ? '' : ' (no network)'} — offline grid in use.`);
+      goOffline(`Basemap "${styleName}" could not be loaded${onlineNow() ? '' : ' (no network)'}`);
       return;
     }
 
@@ -167,29 +357,59 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
       graceTimer = setTimeout(() => {
         graceTimer = null;
         if (!disposed && !registered()) {
-          fallBack(`Basemap sources for "${styleName}" are unreachable — offline grid in use.`);
+          goOffline(`Basemap sources for "${styleName}" are unreachable`);
         }
       }, graceMs);
     }
   });
 
+  // A basemap tile that loaded ends a run of failures: the network carried it.
+  // MapLibre reports a 404 this way too, which is the server answering.
+  map.on('sourcedata', (e: any) => {
+    if (streak && e?.tile && isBasemapSource(e)) streak = null;
+  });
+
+  // The window's word on the connection, for a basemap that needs one.
+  const lost = () => {
+    cancelReturn();
+    if (offlineTimer) return;
+    offlineTimer = setTimeout(() => {
+      offlineTimer = null;
+      if (!onlineNow()) goOffline('Connection lost');
+    }, T.offlineGraceMs);
+  };
+  const back = () => {
+    cancelLost();
+    if (active) tryReturnIn(holdOff);
+  };
+  const follow = remoteStyle != null && typeof window !== 'undefined';
+  if (follow) {
+    window.addEventListener('offline', lost);
+    window.addEventListener('online', back);
+  }
+
   // Captive portals and dead spots can hang a request instead of failing it, in
   // which case no error arrives and `load` never fires.
-  if (!opts.startOffline) {
-    watchdogTimer = setTimeout(() => {
-      watchdogTimer = null;
-      if (!disposed && !registered()) {
-        fallBack('Basemap request timed out (dead spot or captive portal) — offline grid in use.');
-      }
-    }, watchdogMs);
-  }
+  if (!opts.startOffline) armWatchdog();
 
   return {
     isActive: () => active,
-    layersRegistered: clearTimers,
+    layersRegistered: () => {
+      clearTimers();
+      if (returning) {
+        returning = false;
+        onFault(null);
+      }
+    },
     dispose: () => {
       disposed = true;
       clearTimers();
+      cancelLost();
+      cancelReturn();
+      if (follow) {
+        window.removeEventListener('offline', lost);
+        window.removeEventListener('online', back);
+      }
     },
   };
 }

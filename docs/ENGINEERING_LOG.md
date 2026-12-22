@@ -4787,6 +4787,426 @@ survey; the cell merge then follows the readings as they come, as it always
 did. An address heard at moderate strength along one long drive is still one
 group however it moved, since nothing in its readings says it did.
 
+### v2.1.1: CVE matches an sshd banner cannot carry, and a fix NVD's range leaves out
+
+Items 4, 5 and 16 of the review of v2.1.0 (engine findings 2, 3 and 6): false
+positives that comparing ranges across version lines exposed. Each fix has a
+test that fails without it; no migration, and the rule set stays 13 (below).
+
+- **A client flaw was reported on nearly every sshd.** CVE-2025-26465 is ssh,
+  the client, accepting a server's key when its VerifyHostKeyDNS option is on.
+  Its description has none of the wording the client-side rule knew, so once
+  ranges were compared across lines it matched every sshd from 6.9 to 9.8,
+  MEDIUM at LIKELY. The rule now reads the client's own configuration as the
+  client (`VerifyHostKeyDNS`, `ssh_config`), "ssh in OpenSSH" wherever it
+  stands, not only after "In", and `ssh-keysign`. Every OpenSSH entry in a copy
+  of a real snapshot (generated 2026-12-20, format 3, 34,770 entries, 80
+  OpenSSH CVEs) was read: the rule dropped 12 and drops 22 now. The ten it
+  missed are CVE-2025-26465; CVE-2026-35386, a user name on the ssh command
+  line expanded through "%" in ssh_config, which matched every sshd from 10.0
+  to 10.2; CVE-2007-4752 ("ssh in OpenSSH before 4.7") and CVE-2011-4327
+  (`ssh-keysign`), by the new wording too; and six from 2000 to 2006 that no
+  safe pattern reads (scp writing where a malicious server tells it to, or
+  expanding a file name twice; the client's X11 default; its known_hosts in
+  plain text; its `-D` option), named by id in `_CLIENT_SIDE_CVES`.
+  "Malicious servers" is not a pattern, because CVE-2002-0083 is open to
+  "local users or remote malicious servers"; it stays, as do CVE-2019-16905
+  ("a client or server"), CVE-2008-1483 (sshd's X11 display, worded "causing
+  ssh to set DISPLAY") and every sshd flaw.
+- **A vendor's sshd build was a plain match.** Red Hat Enterprise Linux 9, 8
+  and 7, and the distributions built from them, send `OpenSSH_8.7`,
+  `OpenSSH_8.0` and `OpenSSH_7.4`, with no portable number and no distribution
+  tag; OpenBSD's own sshd sends its release the same way, and Windows sends
+  `OpenSSH_for_Windows_9.5`. Their vendors fix flaws without changing the
+  version, but each match was plain, at LIKELY, and told to update to a
+  version outside the range: regreSSHion was HIGH at LIKELY on every RHEL
+  9-family host. `vendor_build` names such a build, and its matches are
+  qualified as a distribution's are (`possibly_backported`, SUSPECTED, the
+  `22:backport` fingerprint), with a basis that is true whoever built it: a
+  bare release names OpenBSD and Red Hat as builders that leave the number out,
+  and the Windows one says the version names the release Microsoft's port is
+  based on, not its patch level. A banner that names a distribution keeps the
+  distribution's reason, a host's other port naming one does not qualify the
+  match again, and a bare release is no evidence of a distribution for the
+  host's other ports, since it may be OpenBSD.
+- **OpenBSD's 9.8, the release that fixed regreSSHion, was reported.** NVD's
+  "up to and including 9.8" took in the bare 9.8, and qualified it would still
+  be HIGH. A bare OpenSSH release on an inclusive bound is not placed against
+  it now, as 9.8p1 has not been since v2.1.0: it may be a vendor's 9.8p1 with
+  the number left out. That costs three true matches, the same ones the p1
+  releases lost in v2.1.0: CVE-2002-0639 on a bare 3.3, CVE-2018-15919 on 7.8
+  and CVE-2019-16905 on 7.9, the snapshot's other OpenSSH inclusive bounds
+  besides CVE-2025-26465's. The matcher errs toward missing.
+- **The advice sent a vendor's build out of the range.** A possibly backported
+  match told the reader to check "the installed package against the
+  distribution's security tracker". It names the installed build and its
+  vendor's security advisories now, the distribution's tracker for a Linux
+  package, and the method appendix says that an OpenSSH banner with no portable
+  number, and OpenSSH for Windows, are SUSPECTED in sweeps from v2.1.1.
+- **A range matched across lines repeated what NVD's range leaves out.** NVD
+  gives CVE-2018-16845 for nginx as 1.1.3 up to 1.15.6, and its own text says
+  "before versions 1.15.6, 1.14.1": 1.14.1 fixed the 1.14 branch, and 1.14.1
+  and 1.14.2 were reported. A range matched in another line is skipped now when
+  the entry's description names a release in the version's line, at or below
+  it, as fixed (`_named_fixes`, `_fixed_in_line_by_description`). The line is
+  the first two numbers, or the whole release for OpenSSL and ProFTPD, whose
+  1.0.1t says nothing of 1.0.2g. NVD's wording that only looks like a fix is
+  left out, each shape found in the snapshot: a release that begins the next
+  clause ("1.0.1 before 1.0.1t"), another vendor's package ("Percona Server
+  before 5.5.51-38.2" in a MySQL advisory), what follows "from before"
+  (Tomcat's affected versions), a two-number release, which is as often a line
+  ("before 2.0.59, and 2.2, when RewriteEngine is enabled"), and a release a
+  description ends on where the snapshot cut it at 300 characters ("prior to
+  6.0." was 6.0.19, `cve_feed.DESCRIPTION_KEPT`). Leaving a fix out keeps the
+  match, as before.
+
+**Checked against the snapshot copy**, main against this branch (products,
+versions and CVE ids only). Every range the matcher compares across lines was
+read (4,556; 703 name a fix in their text), and each of the 602 fixes named
+below a range's end was tried at the release and the next ones (841 versions),
+besides 4,362 versions on a grid of every key and bound the snapshot names: the
+description rule takes out three advisories and nothing else, each fixed in
+that line by its own text. nginx 1.14.1 and 1.14.2 lose CVE-2018-16845; Exim
+4.92.1 to 4.92.3 lose CVE-2019-13917 ("fixed in 4.92.1", where NVD's "through
+4.92" became a `fixed_in` of 4.93 and took in 4.92.1); Elasticsearch 7.11.0
+loses CVE-2021-22134 ("before 7.11.0", which NVD's range includes). With the
+rule, the only versions above an inclusive bound that still match are Tomcat
+9.0.35 with a packager's tail (9.0.35-3.39.1), which is 9.0.35. Banner by
+banner: OpenSSH 9.7p1 and 9.9p2 lose CVE-2025-26465, and so does every
+distribution build that had it; 10.0p2 and 10.2p1 lose CVE-2026-35386, their
+only match; 4.3p2 and 4.4p1 lose CVE-2007-4752 and CVE-2011-4327. A bare 8.7
+goes from 4 LIKELY to 3 SUSPECTED, regreSSHion among them; 8.0 and 7.4 from 4
+LIKELY to 3 SUSPECTED; 9.8 from 4 LIKELY to 2 SUSPECTED, without regreSSHion;
+OpenSSH for Windows 9.5 from 4 LIKELY to 3 SUSPECTED, 8.1 from 3 to 2. The
+Apache, OpenSSL, ProFTPD, vsftpd and Exim banners tried match as before.
+
+The rule set stays 13 (`METHODOLOGY_VERSION`). The engine decides which
+matches are made and how they are qualified, as in v2.1.0; the rule set's part
+is wording, the backport group's rationale and remedy and the method appendix,
+which moves no score, confidence or fingerprint. An archive keeps the matches
+its sweep stored, and reads as before until it is swept again. A retest against
+a baseline from before this version moves once: a bare OpenSSH or OpenSSH for
+Windows finding changes fingerprint (`22` to `22:backport`), so it reads NO
+LONGER SEEN beside a NEWLY FOUND, and a port whose only match was a client flaw
+or a fixed line reads NO LONGER SEEN.
+
+Left out: CVE-2000-0999 ("format string vulnerabilities in OpenBSD ssh
+program", which NVD keys to OpenSSH 4.5 alone) stays, since its text does not
+say which side. The description rule applies across lines only; within the
+line a range is keyed to, its own bound decides, as before. There the same
+reading would take out 24 more matches over 11 advisories: 20 the text names as
+fixed (PostgreSQL 7.3.13 to 7.3.17 for CVE-2007-0555, "7.3 before 7.3.13"),
+and 4 misread, because two MySQL advisories name MariaDB's releases too
+(CVE-2016-2047 and CVE-2016-6662 give MariaDB 5.5.47 and 5.5.51 as fixed, and
+MySQL 5.5.48 and 5.5.52 as affected). Across lines a release of another product
+in the version's line would be misread the same way; none in the snapshot is.
+
+### v2.1.1: The GPS port search: a found receiver's backlog, two receivers, STOP, and a port that sends nothing
+
+Findings 1, 4 and 5 and ideas 1 and 2 of the v2.1.0 review of the engine.
+Each change has a test that fails without it. Every test runs against fake
+ports on a fake clock, under a guard that blocks and records any real serial
+open: none was opened.
+
+- **A receiver found by the search started from what it had sent during the
+  search.** The search keeps a port that sends NMEA open while it reads the
+  others, so that two such ports are seen as two; on a laptop with an AMT port
+  and Bluetooth links that took 23 s. The backlog was then read as current: the
+  clock offset that dates a fix (`_fix_is_current`) is learned from a survey's
+  first fix, so nothing refused it, and at 50 km/h the first 22 fixes were
+  292 m to 0 m behind the rig, and a reading heard just before them was placed
+  278 m off. What the port holds is now thrown away when it is taken
+  (`reset_input_buffer`), however it was found, so the first fix read is one
+  the receiver sent after that.
+- **The live fixes after such a burst were refused as jumps.** Fixes judged
+  less than 0.1 s apart were accepted unchecked and did not move the jump
+  check's reference, so after a burst the reference was its oldest fix and each
+  live fix implied an impossible speed from there: 7 refused after 23 s of
+  backlog, under a message blaming a moved rig or a simulated survey. Such fixes
+  are now judged as 1 s apart (`READ_TOGETHER_SECONDS`,
+  `READ_TOGETHER_AS_SECONDS`), and the one accepted becomes the reference. In
+  the review's arithmetic none is refused now, and a 5 km jump read in the same
+  instant as a good fix is still refused.
+- **Two ports sending NMEA were said in the log only, and never read again.**
+  Neither is taken, as before: a USB receiver beside a laptop's own GNSS gives
+  no telling which is meant. The operator now hears it, once for each set of
+  ports, as a warning naming them: choose the receiver's port in Settings, then
+  PAUSE and RESUME, or unplug the other one. They are no longer kept in
+  `_probed`, so they are read again at each search, and once only one still
+  sends NMEA it is taken. In the review's repro the one left had been opened no
+  more times in two minutes; it is now taken at the next search. The cost: while
+  both send, both are opened again at each search, up to every 5 s.
+- **STOP did not end a search.** Stop waits two seconds for the GPS thread, and
+  the candidates after the one being read were still opened afterwards,
+  Bluetooth links among them: 16.5 s of search after STOP in the repro. The
+  search now ends at the port it is reading once the survey it was started for
+  is stopped, or stopped and started again (`_search_wanted`), and `_probe`
+  opens nothing after that.
+- **A port that opens and sends nothing was never looked past.** COM3, the
+  default in Settings, is often a laptop's own Intel AMT serial-over-LAN or
+  modem port, and a survey on it ran with no positions and nothing said. When
+  the open port has sent no checksummed NMEA for 10 s (`SILENT_PORT_SECONDS`),
+  the operator is told, and the engine looks for the receiver as it does for a
+  missing one (`search_if_silent`): each other listed port once, quietly, any
+  port connected later as it appears, and one taken only when no other sends
+  NMEA too. The port found becomes the GPS port in Settings, as before, and the
+  silent port is closed. With none found the silent port is kept and still
+  read, in case the receiver is on it after all; if it starts sending, that is
+  said and the search ends. The USB identity taken when the silent port opened
+  is set aside for the search: kept, an Arduino's serial number would have
+  ended it before any port was read, and its model would have narrowed it to
+  its own.
+- **The ports were read in name order,** COM10 before COM3. Likely receivers
+  now come first: u-blox, and the Prolific, FTDI and Silicon Labs USB-serial
+  chips (`LIKELY_RECEIVER_VIDS`), then other USB devices, then ports with no USB
+  identity, and Bluetooth links last, each group by COM number
+  (`_probe_order`).
+
+The two warnings that ask for something to be done or waited for, two ports
+and a silent port, stay on screen 15 s rather than 5. One test of the
+hardware check passed COM250 to it with no stub and tried to open that port on
+the machine it ran on; it now opens none.
+
+Left out: the review expected the new order to shorten the search and the
+hold. It does neither while every candidate is read, which is what lets two
+receivers be seen as two. Ending the search at the first likely receiver would
+shorten both, and would also take a USB receiver beside a laptop's own GNSS,
+which the search leaves to the operator: that is the owner's decision. The hold
+no longer reaches the fixes, since what was sent during it is thrown away.
+Nothing here has met a real AMT port, Bluetooth link or second receiver; the
+search was checked against fakes only.
+
+### v2.1.1: The copy from before a failed update, found by what it holds
+
+From the review of v2.1.0 (host and new UI: finding 2, MEDIUM, latent: no
+update has failed this way). Each fix has a test that fails without it; no
+migration, and nothing new for the operator to set or answer.
+
+- **A version that fixed a failed update named its own copy.** sqlx keeps the
+  migrations before the one that fails, so after an update whose second
+  migration failed, the copy made at its first start was the only one without
+  the first migration. The copy named as the one from before the update was
+  the first made for the running version, found by its name, so the version
+  that fixed the update named its own first copy, which holds that migration,
+  "a copy of the database as it was before this update". Keeping the newest
+  three, its first start had also deleted the copy it should have named.
+- **Which copy that is, read from the copies.** `_sqlx_migrations` records
+  which migrations ran, not whether a start succeeded, and a copy records the
+  same of the database it copied. The host reads it in each earlier copy,
+  newest first, and walks back while a copy cannot have come from a start that
+  succeeded: one the same version made, which found a migration still to run
+  again, or one that records exactly what the next does, since a start that
+  succeeds applies at least one. It stops at a copy that records a migration
+  the next lacks (the database was put back past it) and at one another
+  version made that records less (that start may have succeeded). The oldest
+  copy walked holds the database from before the update. If this start's
+  database records the same, none of the update was applied and this start's
+  copy is named; otherwise the newest copy that records what the oldest does.
+  After a restore and work under the previous version, that is the copy with
+  the work in it, not the first. A copy is opened read-only for its record of
+  migrations; one only in the cloud (OneDrive Files On-Demand) is not opened,
+  since that would download it with no window open to say why the start is
+  slow.
+- **Found under the name it was given.** Renaming the copy with `-KEEP` keeps
+  it from pruning, and the next start then named the copy after it. For naming,
+  a copy is now read by the time, `-before-v` and a version of three numbers,
+  with anything after them, ending in `.db` or a finished `.db.partial` (one
+  another program kept from its name). Pruning still reads only the names the
+  host writes.
+- **What is kept.** The first copy made by each of the last three versions to
+  make one, the newest, the copy from before the update this start continues,
+  and the copies on the way back to it where the version changes, which is how
+  the next start finds it again. A version that started at once made one copy,
+  so after updates that start three are kept, as before. Retries of one version
+  keep its first copy and its newest, and the copies a failed update kept go as
+  later updates start, so Downloads does not collect one per release. A test
+  runs four versions that fail the same way: every start names the first copy,
+  and once one starts, the next update leaves three.
+- **The Local Data card** said "Before this version updated the database, it
+  saved a copy as …" of the copy from before the update; it now says "Before
+  this update changed the database, a copy was saved as …", since an earlier
+  version may have made it. Its note states the new rule.
+
+Left out: a version that applied part of its migrations at its only start and
+failed, followed by another version, looks the same in the database and in
+Downloads as one that applied them all, started and was used, so the newer
+version names its own copy: naming the earlier one could send the operator back
+past work recorded since. That copy, which the failed start's own error named,
+is kept until three newer versions have each made one. Telling the two apart
+would take a record of each start, which the database does not keep.
+
+Not tried in the built app: a real failed update, a version that fixes it, or a
+copy only in the cloud. The Rust tests run sqlx's own migrator against SQLite
+files in a temporary folder, and set the offline attribute on a copy
+themselves; the card is tested under jsdom.
+
+### v2.1.1: The map offline and back by itself, and what leaves the machine
+
+From the review of v2.1.0 (application security, and the docs read as an
+operator): two MEDIUM findings, four LOW and two ideas. Each fix has a test
+that fails without it; no migration.
+
+- **The map stayed on the online basemap when the connection went.** The
+  installed offline basemap was used only when the app started with no network
+  or the style never loaded. Once the map had loaded, lost tiles raised
+  "imagery may be incomplete" and the archive stood idle; once on the archive,
+  only RETRY went back. As the owner asked, `attachBasemapFallback` now
+  switches both ways by itself, with no setting. Windows reporting the
+  connection lost for 2 s, or basemap tiles failing at least six times over at
+  least 4 s with none loading in between, puts the map on the archive (the grid
+  when none is installed) with the data layers on top. One bad tile, one burst,
+  a drop shorter than 2 s while roaming, and a failing data source do not.
+  Windows reporting a connection again is not trusted alone, because a hotspot
+  with no internet is "connected" to Windows: the map sends one HEAD request,
+  with no cookies, cache or referrer, for the online style or its world tile,
+  and goes back only once that answers. The 8 s watchdog still catches a
+  captive portal that answers that and nothing else. It first asks 3 s after
+  Windows reports the connection; unanswered, it asks again after twice as
+  long each time, up to every two minutes, and a return lost again within a
+  minute doubles the wait before the next one. RETRY still tries at once. The
+  Reports map does the same. The report figure starts on the archive at once
+  with no connection, stops waiting for the online style when the connection
+  drops, and its note then says there was no connection rather than that the
+  online map could not be fetched.
+- **What leaves the machine was written down wrong.** README and FEATURES said
+  that with an offline basemap installed the map needs no tile provider; it was
+  used only when the online map failed. SECURITY.md now lists every request
+  the app makes and what each tells the other side: map tiles from CARTO, Esri
+  and Amazon S3 while online (the area viewed, when, from which public IP), the
+  connection check while on the offline basemap (no area), the NVD on UPDATE
+  NOW, reverse DNS to the configured DNS server, and the WebView2 runtime's own
+  requests. It says disconnecting keeps the map offline by itself. README,
+  FEATURES, INSTALL, TROUBLESHOOTING, About and the Settings texts say the same.
+- **CVE data from before v2.1.0 looked current.** After an upgrade, data
+  downloaded before ranges were compared across version lines got one grey
+  sentence under CVE intelligence and a green badge: an OpenSSH 9.2p1 raised
+  no CVE-2024-6387, and nothing louder said why until the data passed 30 days
+  and the stale message came. The engine's description of the data now says
+  whether it compares ranges (`compares_ranges`). When it does not, the row is
+  UPDATE NEEDED in the warn tone, with a note saying what is missed and to
+  press Update now once, and the app says the same in a message when it
+  starts. INSTALL and TROUBLESHOOTING say to press UPDATE NOW once after an
+  update.
+- **PURGE left the map tiles.** WebView2's HTTP cache holds a tile of every
+  area viewed online: the streets around each site surveyed. PURGE now ends by
+  asking the host to empty that cache and nothing else. `clear_web_cache`
+  (`src-tauri/src/web_cache.rs`) calls WebView2's `ClearBrowsingData` with the
+  disk-cache kind alone, so the local storage the settings live in stays; a
+  Rust test holds that kind apart from every storage kind. If WebView2 cannot
+  do it (an old runtime lacks the call), PURGE says so and names the folder to
+  delete. The uninstaller is unchanged.
+- **A join cut off could leave the passphrase in a file.** CONNECT & AUDIT
+  writes the Wi-Fi profile, passphrase included, to
+  `%TEMP%\lockon-join-*\profile.xml` and deletes it once netsh has read it; an
+  engine killed in between left it there. The engine now deletes such folders
+  when it starts, before it reads a command: only one named exactly as
+  `mkdtemp` names them, not a link, and holding that one file or nothing. The
+  test kills a real child process between the two steps, in a temp folder of
+  its own.
+- **UPDATE NOW's requests had no overall bound.** Each read waited up to 60 s
+  and the answer was read whole into memory, so a server sending a byte at a
+  time could hold the update for hours. Each request now has 180 s from start
+  to its last byte, still 60 s for any one read, and a 64 MiB limit on the
+  answer, checked against its stated length and as it arrives. The request is
+  still `urlopen` with its default certificate checks; the tests use plain HTTP
+  on 127.0.0.1.
+- **WebView2's own background requests.** wry starts WebView2 with
+  `--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`, and
+  `additionalBrowserArgs` in `tauri.conf.json` replaces wry's arguments, so
+  those are repeated there and `--disable-background-networking
+  --disable-component-update` added. A Rust test reads the config and the wry
+  version in Cargo.lock (0.58.2), so a wry update fails it until its defaults
+  are read again.
+- **Supported versions and a count.** SECURITY.md lists 2.1.x as supported and
+  tells 2.0.x to upgrade, which keeps the data. FEATURES said seven rogue-AP
+  indicators; `WEIGHTS` has eleven.
+
+Left as they are: with no archive installed, a connection lost mid-session
+puts the grid where the online tiles already loaded were, as the design asks,
+until the connection answers again. The connection check is itself a request
+to CARTO or Esri, made only while on the offline basemap with Windows
+reporting a network; it names no area, and SECURITY.md lists it.
+
+Not tried in the built app, which was not launched, because it would open the
+owner's database: a real loss of connection with a map open, a captive portal,
+PURGE emptying the real cache, and what WebView2 sends with the new arguments.
+MapLibre's events are faked in the component tests; the Rust tests hold what
+the host asks WebView2 for, not that WebView2 does it.
+
+### v2.1.1: Heard too far apart, decided by physics, and the middle of two places
+
+Items 6, 8 and 11 of the v2.1.0 review. Each change has a test that fails
+without it.
+
+- **A loud fixed access point was called a carried radio.** `detectHeardApart`
+  decided "too far apart" with the position model's own range (-40 dBm at 1 m,
+  exponent 2.5, 6 dB to spare), which is an ordinary access point's among
+  walls. A fixed one heard across open ground with a clear line of sight, as
+  on an airfield, is heard much farther, so the places either side of it fell
+  into two groups, and it was called "a radio carried from one to another, or
+  more than one radio with this address" and given no position. Simulated, a
+  fixed 5 GHz access point heard in free space from roads 100 m and 480 m
+  either side of it was flagged in 199 to 200 runs of 200 at 14 to 30 dBm
+  EIRP, a 20 dBm router beside a road in 2,718 of 5,626 runs over 32
+  settings, and one 10 m up over open ground (two-ray) in 169 of 192 runs at
+  2.4 GHz and 147 of 200 at 5 GHz. The model still forms the groups, chain and
+  all, but two groups now count only when two places of each are out of reach
+  of both places of the other. A reading's reach (`maximumReachM`) is free
+  space from 30 dBm (1 W) with 6 dB to spare for the receiving antenna and a
+  ground reflection, from the reading less `repeatBiasDb(k)`, plus the
+  receiver's 95% error in full: at 2.4 GHz and HDOP 1, 74 m for -40 dBm,
+  630 m for -60 dBm and 2.0 km for -70 dBm, against 13, 35 and 84 m by the
+  model. The same runs are now flagged in none at 14 to 26 dBm and 2 of 200
+  at 30 dBm, and none of the routers or of the one 10 m up. Position method
+  version 4 (`LOCALIZATION_VERSION`).
+- **One heard too far apart still gets no position, from evidence.** #119
+  gave it none because the estimators put a carried radio on ground where it
+  was never heard. On #119's own case, one address on two drive-bys 2 km
+  apart, the new rule fires in 46 of the 90 runs whose strongest reading is
+  about -56, -53 or -50 dBm (moving with the rig takes 32 more), and the grid
+  would have put it a median 570 to 900 m from the nearer place in every one,
+  with a radius that covered neither. On the development database (15
+  missions, 8,805 network histories) v2.1.0 flagged 7 networks; the new rule
+  keeps 4 and adds none. All 4 have randomised (locally administered)
+  addresses read at -23 to -44 dBm at places 94 to 214 m apart, where a 1 W
+  access point could have been no more than 27 to 52 m from each, and the
+  grid's 16 to 29 m radius covered at most one of the two places that decided
+  each. Of the 3 dropped, one is the 5 GHz network with a vendor address that
+  the review took for a fixed long-range access point; the other two have
+  randomised addresses and were heard more weakly. The rule took about 20 ms
+  over all 8,805 histories and under 2 ms for any one. The note now gives the
+  two readings that decided it, how far apart they were and how far each
+  could reach, and says the readings do not fit one fixed transmitter: a
+  radio carried between the places, two radios with this address, or a
+  long-range or elevated access point radiating more than that would explain
+  them. Code F, the caveat, the popup, the archive table, END MISSION, the
+  maps' counts and the method appendix say the same.
+- **The PDF left F out of the networks with no position.** WHAT THIS REPORT
+  CANNOT TELL YOU added U and R, so a network heard too far apart was counted
+  nowhere in that line. It now counts every network with any of the three,
+  once, so a record carrying both R and F is not counted twice.
+- **The caveat on a position from two places contradicted its note.** Every
+  unresolved position carried the caveat that the receiver did not move far
+  enough and the coordinate is where the sightings were taken, above a note
+  saying the network was heard from two places so many metres apart and is
+  marked at the middle of them. On the development database 972 of 5,950
+  unresolved networks are such pairs, a median 45 m apart and up to 1.2 km.
+  `positionCaveats` now picks the caveat by the note (`isHeardFromTwoPlaces`,
+  `TWO_PLACES_CAVEAT`), and so do the GeoJSON's `position_caveat` and the
+  popup. The texts that speak of all the unresolved at once (the KML cards and
+  folder, the map's group title and legend, the Reports map, END MISSION, the
+  survey coverage section and code S) name both reasons.
+
+Left out: what the bound costs. A fixed access point radiating about 30 dBm or
+more towards the receiver can still be flagged: at 5 GHz in 2 and 17 runs of
+200 at 30 dBm on two layouts of road, and in 132 and 14 at 33 dBm, where the
+grid would have covered it in all but 6. An address carried between two
+places but heard only weakly there is placed between them again, as v2.0
+placed it, because one 1 W access point could reach both: at 2.4 GHz two
+places 2 km apart rule that out only at about -64 dBm or stronger at both. The
+rule that marks a network as moving with the rig rests on the same model and
+was not changed (see Known gaps).
+
 ### v2.1.1: What the TLS card, an archive and a retest can say was checked
 
 From the review of v2.1.0 (docs-operator: findings 3, 4 and 5, and the upgrade
@@ -4894,11 +5314,23 @@ an archive saved before v2.1.1 stays unstamped.
   reached** — test 3 of the manual install steps passes on any machine that
   already has the runtime.
 - **CVE coverage is a curated set**, keyed to the services the scanner
-  fingerprints. Absence of a CVE is not evidence a host is unaffected.
+  fingerprints. Absence of a CVE is not evidence a host is unaffected. Which
+  OpenSSH advisories are the client's, and which release an advisory's text
+  names as fixed, are read from NVD's English: a client flaw worded another
+  way is matched on an sshd until the rule learns its wording.
 - **The localization accuracy figures come from the simulator**, whose radio
   model is the estimator's own inverse. A field check now exists
   (`scripts/field-accuracy.mjs`), but no field figures have been recorded with
   it yet.
+- **A loud fixed access point in the open can read as moving with the rig.**
+  `detectMovingWithRig` takes -60 dBm or stronger at places 300 m apart as
+  proof of travel, which holds for a transmitter about 6 dB above the model's
+  reference power, not for one radiating 26 dBm or more with a clear line of
+  sight. Simulated in free space from roads 100 m and 480 m either side of it,
+  a 2.4 GHz access point read as moving in 22 and 174 runs of 200 at 26 dBm
+  (roads 300 to 500 m long and 1.8 km long) and 181 and 200 at 30 dBm, and was
+  given no position. v2.1.1 moved "heard too far apart" to a physical bound
+  and left this rule as it was.
 - **The LAN sweep probes what answers ARP**, capped at 1,024 addresses per
   subnet. When the ARP table cannot be read, DEEP probes the whole range and
   QUICK a fallback sample. A typed range off this machine's segment is probed
@@ -4912,4 +5344,8 @@ an archive saved before v2.1.1 stays unstamped.
 - **The null-session share enumeration's success path** has been exercised
   against a scripted server, not a real one that accepts anonymous sessions.
 - **Nothing checks where things appear on screen.** jsdom has no layout engine.
+- **What the WebView2 runtime sends has not been watched.** The app asks it to
+  make no background requests (`--disable-background-networking`,
+  `--disable-component-update`); whether it makes none has not been measured on
+  the wire, and Microsoft Edge Update keeps the runtime current outside the app.
 - **The installer is unsigned**, so SmartScreen warns on first run.

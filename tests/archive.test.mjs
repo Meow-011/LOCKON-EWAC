@@ -71,6 +71,9 @@ import {
   MOVING_CAVEAT,
   MOVING_LABEL,
   isHeardApart,
+  isHeardFromTwoPlaces,
+  UNRESOLVED_CAVEAT,
+  TWO_PLACES_CAVEAT,
   movingLabelOf,
   APART_FLAG,
   APART_CAVEAT,
@@ -640,10 +643,38 @@ test('an access point heard too far apart is named as such, not as a hotspot in 
   assert.equal(isHeardApart({ ...apart, location_resolved: true }), false, 'the flag alone, on a resolved row, is not trusted');
   assert.equal(movingLabelOf(apart), APART_LABEL);
   assert.equal(movingLabelOf(tether), MOVING_LABEL);
-  assert.equal(positionCell(apart), `${APART_FLAG}\nnot one fixed transmitter; not placed`, 'no coordinate is printed for it');
+  assert.equal(positionCell(apart), `${APART_FLAG}\ndoes not fit one fixed transmitter; not placed`, 'no coordinate is printed for it');
   assert.equal(positionCell(tether), `${MOVING_FLAG}\nmoved with the survey vehicle; not placed`);
   assert.deepEqual(positionCaveats(apart), [APART_CAVEAT], 'the estimator note says the same thing and is not repeated');
   assert.doesNotMatch(APART_CAVEAT, /vehicle|rig|hotspot/i);
+  // v2.1.1: what would explain the readings, a loud fixed access point among
+  // them, and not a verdict on which.
+  assert.match(APART_CAVEAT, /the readings do not fit one fixed transmitter: a radio carried between the places, two radios with this address, or a long-range or elevated access point/);
+  assert.doesNotMatch(APART_CAVEAT, /more than one radio|so it is a radio/);
+});
+
+test('one heard from only two places is not said to be where a receiver that did not move stood', () => {
+  /*
+    The caveat put first on every unresolved position said the receiver did not
+    move far enough and the coordinate was where the sightings were taken; the
+    note under it said the network was heard from two places 30 m apart and
+    marked at the middle of them.
+  */
+  const at = { latitude: 19.8421, longitude: -141.2367, location_resolved: false, location_error_m: 31.4 };
+  const two = ap({ ...at, location_notes: JSON.stringify(['Heard from only two places, 30.0 m apart: too few to locate this transmitter.']) });
+  const parked = ap({ ...at, location_notes: JSON.stringify(['The receiver did not move far enough to locate this transmitter: 4.0 m of travel against the 25 m needed.']) });
+  assert.equal(isHeardFromTwoPlaces(two), true);
+  assert.equal(isHeardFromTwoPlaces(parked), false);
+  assert.equal(isHeardFromTwoPlaces({ ...two, location_resolved: true }), false, 'only an unresolved position is the middle of two places');
+  const caveats = positionCaveats(two);
+  assert.equal(caveats[0], TWO_PLACES_CAVEAT);
+  assert.match(caveats[0], /heard from only two places.*the middle of the two/);
+  assert.doesNotMatch(caveats.join(' '), /did not move far enough|where the sightings were taken/);
+  assert.equal(caveats.length, 2, 'the note itself is kept, with its distance');
+  // A receiver that did not move keeps the caveat it had.
+  assert.equal(positionCaveats(parked)[0], UNRESOLVED_CAVEAT);
+  // An archive with no notes, or from before notes, reads as before.
+  assert.deepEqual(positionCaveats({ ...at, latitude: 19.8421 }), [UNRESOLVED_CAVEAT]);
 });
 
 test('an empty survey reports nulls, not zeroes', () => {
@@ -1195,4 +1226,24 @@ test('the figure names the installed archive as its backdrop, and what lies outs
   assert.match(grid.title, /GRID, NOT CARTOGRAPHY/);
   assert.match(grid.body, /no offline basemap archive could be read/);
   for (const n of [inside, part, grid]) assert.match(n.body, /positions are unaffected/);
+});
+
+test('with no connection, the figure\'s note says so rather than that the online map failed', () => {
+  /*
+    Review of v2.1.0, item 2. With no network the figure now starts on the
+    installed archive and never asks for the online basemap, so "could not be
+    fetched" would describe a request that was not made.
+  */
+  const archive = basemapNote('offline-archive', { covered: 12, total: 12 }, true);
+  assert.match(archive.body, /^There was no network connection when this document was generated, so the backdrop is drawn from the offline basemap archive installed on this machine\./);
+  assert.equal(archive.title, 'BASEMAP FROM THE OFFLINE ARCHIVE ON THIS MACHINE');
+
+  const grid = basemapNote('offline-grid', undefined, true);
+  assert.match(grid.body, /^There was no network connection when this document was generated and no offline basemap archive could be read on this machine, so the backdrop is the offline grid\./);
+  assert.equal(grid.warn, true);
+
+  // With a connection that failed, the old words still apply.
+  assert.match(basemapNote('offline-archive', { covered: 12, total: 12 }).body, /^The online basemap could not be fetched/);
+  assert.match(basemapNote('offline-grid').body, /^The online basemap could not be fetched/);
+  for (const n of [archive, grid]) assert.match(n.body, /positions are unaffected/);
 });

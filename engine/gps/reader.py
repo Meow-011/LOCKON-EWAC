@@ -3,6 +3,7 @@
 Reads NMEA 0183 sentences from a USB GPS Receiver.
 """
 import logging
+import re
 import time
 import serial
 import serial.tools.list_ports
@@ -61,6 +62,20 @@ NMEA_PROBE_SENTENCES = 2
 #: Lines read from a probed port at most, whatever the clock says, so a device
 #: streaming something else at speed cannot hold the probe.
 NMEA_PROBE_MAX_LINES = 50
+
+#: How long the port a survey opened may go without one checksummed NMEA
+#: sentence before the receiver is looked for on the other ports
+#: (`GPSReader.search_if_silent`). A receiver sends several sentences a second
+#: from power-up, fix or no fix, so a port that has sent none in ten seconds is
+#: not the receiver's, or not at this baud rate. COM3, the default in Settings,
+#: is often a laptop's own serial-over-LAN (Intel AMT) or modem port: it opens,
+#: sends nothing, and a survey on it had no positions and nothing to say why.
+SILENT_PORT_SECONDS = 10.0
+
+#: USB vendors whose ports the search reads first: u-blox, whose receivers are
+#: USB devices of their own, and Prolific, FTDI and Silicon Labs, the USB-serial
+#: chips most other receivers are built on. See `_probe_order`.
+LIKELY_RECEIVER_VIDS = (0x1546, 0x067B, 0x0403, 0x10C4)
 
 #: How far behind the receiver's own clock a fix may be and still be current,
 #: in seconds.
@@ -146,6 +161,47 @@ def _list_ports() -> list:
     except Exception as e:
         logger.debug("Serial ports could not be listed: %s", e)
         return []
+
+
+def _com_number(device) -> int:
+    """The number a port's name ends in, so COM3 comes before COM10."""
+    match = re.search(r"(\d+)$", str(device))
+    return int(match.group(1)) if match else 1 << 30
+
+
+def _probe_order(info):
+    """Where a listed port comes in the search for the receiver.
+
+    Likely receivers first (`LIKELY_RECEIVER_VIDS`), then other USB devices,
+    then ports with no USB identity (the computer's own serial port, Intel AMT
+    serial-over-LAN), and Bluetooth links last, which Windows takes seconds to
+    open, or to give up on when their device is away; each group in COM-number
+    order. They were read in name order, COM10 before COM3.
+
+    Every candidate is still read, whatever the order, so that two ports
+    sending NMEA are seen as two (`_refind`): the order does not make the
+    search shorter. Ending it at the first likely receiver would, and would
+    also take a USB receiver beside a computer's own GNSS, which the search
+    leaves to the operator.
+    """
+    vid = getattr(info, "vid", None)
+    if vid in LIKELY_RECEIVER_VIDS:
+        group = 0
+    elif vid is not None:
+        group = 1
+    elif str(getattr(info, "hwid", "") or "").upper().startswith("BTHENUM"):
+        group = 3
+    else:
+        group = 2
+    return group, _com_number(info.device), str(info.device).upper()
+
+
+def _close(handle):
+    """Close a port, whatever state it is in."""
+    try:
+        handle.close()
+    except Exception:
+        pass
 
 
 def _serial_number(info):
@@ -340,19 +396,30 @@ class GPSReader:
         # description), taken each time its port opens. Kept across surveys in
         # this process, so a receiver that has moved to another COM number is
         # still recognised the next time a survey cannot open the old one.
+        # Dropped when the port it was taken from turns out to send no NMEA.
         self.identity = None
         # The port the survey was started with; `port` follows the receiver.
         self.configured_port = None
-        # Changes the GPS loop announces: the receiver lost, found or back.
+        # Changes the GPS loop announces: the receiver lost, found or back, a
+        # port that sends no NMEA, ports that all do.
         self._notices = []
         # Names listed when the survey started or the receiver was lost. A port
         # that appears after that is probed for NMEA as it appears. One that was
         # already listed is probed only when the configured port was not listed
-        # at Start, or the receiver was lost (`_look_at_listed`): once each,
-        # quietly (`_open_quietly`). Ports probed and not taken are in `_probed`.
+        # at Start, the receiver was lost, or the port open sends no NMEA
+        # (`_look_at_listed`): once each, quietly (`_open_quietly`). Ports
+        # probed that sent no NMEA are in `_probed`; ports that do, while more
+        # than one does, are read again at each search.
         self._known_ports = None
         self._probed = set()
         self._look_at_listed = False
+        # Whether the port open now has sent a checksummed NMEA sentence, and
+        # whether the operator has been told it has not (`search_if_silent`).
+        # Nothing is open yet, so there is nothing to look past.
+        self._heard_nmea = True
+        self._silence_said = False
+        # The ports last named to the operator as all sending NMEA (`_refind`).
+        self._ambiguous_said = frozenset()
 
     @staticmethod
     def get_available_ports() -> list[dict]:
@@ -387,6 +454,9 @@ class GPSReader:
         self._notices = []
         self._probed = set()
         self._look_at_listed = False
+        self._heard_nmea = False
+        self._silence_said = False
+        self._ambiguous_said = frozenset()
         self._retry_wait = 0.0
         self._known_ports = {p.device.upper() for p in _list_ports()}
         self._read_failures = 0
@@ -451,7 +521,12 @@ class GPSReader:
         Each is a dict with `kind`: "lost" (the port was dropped), "found" (a
         receiver that had not opened this survey now has) or "reconnected", and
         `port`, plus `previous_port` and `how` ("identity", "same_port",
-        "nmea") for the last two.
+        "nmea") for the last two; a receiver found past a port that sent no
+        NMEA also has `silent_port` (the same as `port` when that port starts
+        to send after all). "silent" is that port (`port`, `seconds`),
+        said once, when the search past it starts (`search_if_silent`), and
+        "ambiguous" names the `ports` that all send NMEA, of which none is
+        taken (`_refind`).
         """
         notices, self._notices = getattr(self, "_notices", []), []
         return notices
@@ -541,7 +616,8 @@ class GPSReader:
              exactly one does. When the configured port was not listed at
              Start, or the receiver was lost, the ports listed then are
              candidates too, each probed once, quietly (`_open_quietly`): DTR
-             and RTS low, read and never written.
+             and RTS low, read and never written. Likely receivers are read
+             first (`_probe_order`).
 
         Nothing is tried before the wait has run out: after a port that failed
         again straight after opening (`_read_failed`), or after a search that
@@ -554,15 +630,83 @@ class GPSReader:
             return False
         previous = self.port
         generation = getattr(self, "_generation", 0)
-        found = self._refind()
-        if getattr(self, "_generation", 0) != generation:
-            # Stopped and started again while the search ran: this call is the
-            # old survey's, and what it found, or did not, is not the new one's.
-            if found is not None:
+        found = self._refind(generation)
+        return self._settle(found, generation, previous)
+
+    def search_if_silent(self) -> bool:
+        """Look for the receiver on the other ports while the open one sends no NMEA.
+
+        A port can open and not be the receiver's: COM3, the default in
+        Settings, is often a laptop's own serial-over-LAN (Intel AMT) or modem
+        port, and a survey on it ran its whole length with no positions and
+        nothing said. Once the port has been open SILENT_PORT_SECONDS without
+        one checksummed NMEA sentence, the operator is told, and the receiver
+        is looked for the way `reconnect()` looks for a missing one: by its USB
+        identity, then on each port listed, once and quietly, and on any port
+        connected later, as it appears; taken only when exactly one sends NMEA.
+        The silent port stays open and is read between searches, in case the
+        receiver is on it after all (still starting, or at another baud rate);
+        a search that finds nothing waits as `reconnect()`'s does, 1 s doubling
+        to 5 s.
+
+        True when a search ran, whatever it found: the GPS loop then says the
+        notices, and `port` is where the reader is now.
+        """
+        if not self.running or not self.is_connected() or getattr(self, "_heard_nmea", True):
+            return False
+        now = _now()
+        opened_at = getattr(self, "_opened_at", None)
+        if opened_at is None or now - opened_at < SILENT_PORT_SECONDS:
+            return False
+        if now < getattr(self, "_next_reopen_at", 0.0):
+            return False
+        silent = self.port
+        if not getattr(self, "_silence_said", False):
+            self._silence_said = True
+            self._notices = getattr(self, "_notices", [])
+            self._notices.append({"kind": "silent", "port": silent, "seconds": SILENT_PORT_SECONDS})
+            logger.warning("GPS: %s has sent no NMEA in %.0fs; looking for the receiver on the other "
+                           "serial ports: NMEA read, nothing written", silent, now - opened_at)
+            # Every port listed is a candidate now, once each, as after a loss.
+            self._look_at_listed = True
+            # Taken when this port opened (`_remember`), and it has not shown
+            # itself to be the receiver. Kept, its serial number would end the
+            # search before any port is read for NMEA, and its model would
+            # narrow the search to its own.
+            identity = getattr(self, "identity", None)
+            if identity and str(identity.get("device", "")).upper() == str(silent).upper():
+                self.identity = None
+        generation = getattr(self, "_generation", 0)
+        found = self._refind(generation, skip=silent)
+        if not self._settle(found, generation, silent, silent_port=silent) and self._search_wanted(generation):
+            # Read on, from what it sends after this: it was not read while
+            # the search ran.
+            flush = getattr(self.serial, "reset_input_buffer", None)
+            if flush is not None:
                 try:
-                    found[0].close()
-                except Exception:
-                    pass
+                    flush()
+                except Exception as e:
+                    logger.debug("GPS input buffer on %s could not be flushed: %s", silent, e)
+            self._last_read_end = None
+        return True
+
+    def _search_wanted(self, generation) -> bool:
+        """Whether the survey a search was started for is still running: not
+        stopped, and not stopped and started again (`_generation`)."""
+        return bool(self.running) and getattr(self, "_generation", 0) == generation
+
+    def _settle(self, found, generation, previous, silent_port=None) -> bool:
+        """Take what a search found, or wait before the next one. True when taken.
+
+        `silent_port`: the search was `search_if_silent`'s, and that port, still
+        open, is closed when a receiver is taken in its place.
+        """
+        if not self._search_wanted(generation):
+            # Stopped, or stopped and started again, while the search ran: this
+            # call is the old survey's, what it found, or did not, is not the
+            # new one's, and nothing would close a handle kept now.
+            if found is not None:
+                _close(found[0])
             return False
         if found is None:
             wait = getattr(self, "_retry_wait", 0.0)
@@ -570,22 +714,42 @@ class GPSReader:
             self._next_reopen_at = _now() + self._retry_wait
             return False
         handle, device, how = found
-        if not self.running:
-            # Stopped while the search ran: nothing would close this handle later.
+        if silent_port is not None and self.serial is not None:
+            _close(self.serial)
+        self._take(handle, device, how, previous, silent_port)
+        return True
+
+    def _take(self, handle, device, how, previous, silent_port=None):
+        """Make `handle`, open on `device`, the receiver's port, and say so."""
+        # What the port holds was sent before it was taken. A receiver found
+        # by its NMEA was kept open and unread while every other candidate was
+        # read, 23 s on a laptop with an AMT port and Bluetooth links, and that
+        # backlog was then read as current: the clock offset that judges a fix's age
+        # (`_fix_is_current`) is learned from the first fix a survey reads, so
+        # nothing refused it, and at 50 km/h the first fixes were up to 292 m
+        # behind the rig. Thrown away here, so the first fix read is one the
+        # receiver sent after this.
+        flush = getattr(handle, "reset_input_buffer", None)
+        if flush is not None:
             try:
-                handle.close()
-            except Exception:
-                pass
-            return False
+                flush()
+            except Exception as e:
+                logger.debug("GPS input buffer on %s could not be flushed: %s", device, e)
         self.serial = handle
         self.port = device
         self._opened_at = _now()
+        self._last_read_end = None
         self._read_failures = 0
         self._read_since_open = False
         self._retry_wait = 0.0
+        # The NMEA search took it for the NMEA it sent; a port taken any other
+        # way has yet to send some (`search_if_silent`).
+        self._heard_nmea = how == "nmea"
+        self._silence_said = False
+        self._ambiguous_said = frozenset()
         self.last_error = None
         self._remember(device)
-        if not getattr(self, "_ever_opened", True):
+        if silent_port is not None or not getattr(self, "_ever_opened", True):
             kind = "found"
         elif getattr(self, "_loss_announced", False):
             kind = "reconnected"
@@ -595,17 +759,22 @@ class GPSReader:
         self._lost = False
         self._loss_announced = False
         if kind:
+            notice = {"kind": kind, "port": device, "previous_port": previous, "how": how}
+            if silent_port is not None:
+                notice["silent_port"] = silent_port
             self._notices = getattr(self, "_notices", [])
-            self._notices.append({"kind": kind, "port": device, "previous_port": previous, "how": how})
+            self._notices.append(notice)
         # Said the first time. While the port keeps failing again straight away,
         # the drop's own line says each step of the wait.
-        if getattr(self, "_reopen_wait", 0.0) and device == previous:
+        if silent_port is not None:
+            logger.info("GPS receiver found on %s by its NMEA; %s, which sent none, is closed",
+                        device, silent_port)
+        elif getattr(self, "_reopen_wait", 0.0) and device == previous:
             logger.debug("GPS port %s reopened", device)
         elif device == previous:
             logger.info("GPS port %s reopened", device)
         else:
             logger.info("GPS receiver found on %s (was %s, matched by %s)", device, previous, how)
-        return True
 
     def _open(self, device, timeout=1, probing=False, quietly=False):
         """A handle on `device`, or None when it will not open.
@@ -623,16 +792,27 @@ class GPSReader:
                 self.last_error = describe_serial_error(device, e)
             return None
 
-    def _refind(self):
-        """`(handle, device, how)` for the receiver, or None. See `reconnect()`."""
+    def _refind(self, generation=None, skip=None):
+        """`(handle, device, how)` for the receiver, or None. See `reconnect()`.
+
+        `skip` is a port not to open: the one open now that sends no NMEA
+        (`search_if_silent`). The search ends where it is when the survey it
+        was started for is stopped (`_search_wanted`): Stop waits two seconds
+        for the GPS thread, and the candidates after the one being read were
+        still opened after Stop had returned, a Bluetooth link among them.
+        """
+        if generation is None:
+            generation = getattr(self, "_generation", 0)
         listed = _list_ports()
         by_name = {str(p.device).upper(): p for p in listed}
         identity = getattr(self, "identity", None)
-        tried = set()
+        tried = {str(skip).upper()} if skip else set()
 
         # 1. The receiver itself, wherever it is listed now.
         for info in listed:
-            if _is_receiver(identity, info):
+            if _is_receiver(identity, info) and str(info.device).upper() not in tried:
+                if not self._search_wanted(generation):
+                    return None
                 tried.add(str(info.device).upper())
                 handle = self._open(info.device)
                 if handle is not None:
@@ -641,6 +821,8 @@ class GPSReader:
         # 2. The name it had, unless that is visibly someone else's port now.
         name = self.port
         if name.upper() not in tried and not _is_other_device(identity, by_name.get(name.upper())):
+            if not self._search_wanted(generation):
+                return None
             tried.add(name.upper())
             handle = self._open(name)
             if handle is not None:
@@ -661,42 +843,64 @@ class GPSReader:
         fresh = current - self._known_ports - self._probed - tried
         # Listed already when the survey started without its port, or when the
         # receiver was lost: looked at once each, since `_probed` keeps them.
-        listed = (self._known_ports - self._probed - tried
-                  if getattr(self, "_look_at_listed", False) else set())
-        candidates = sorted(fresh | listed)
+        already = (self._known_ports - self._probed - tried
+                   if getattr(self, "_look_at_listed", False) else set())
+        candidates = sorted(fresh | already, key=lambda n: _probe_order(by_name[n]))
         if identity and identity.get("vid") is not None:
             candidates = [n for n in candidates
                           if (by_name[n].vid, by_name[n].pid) == (identity["vid"], identity["pid"])]
-        if any(n in listed for n in candidates):
+        if any(n in already for n in candidates):
             logger.info("Looking for the GPS receiver on %s, already listed: NMEA read, nothing written",
-                        ", ".join(n for n in candidates if n in listed))
+                        ", ".join(n for n in candidates if n in already))
         hits = []
         for n in candidates:
-            handle = self._probe(by_name[n].device, quietly=n in listed)
-            if handle is None:
-                self._probed.add(n)
-            else:
+            if not self._search_wanted(generation):
+                break
+            handle = self._probe(by_name[n].device, quietly=n in already, generation=generation)
+            if handle is not None:
                 hits.append((handle, by_name[n].device))
+            elif self._search_wanted(generation):
+                self._probed.add(n)
+        if not self._search_wanted(generation):
+            for handle, _ in hits:
+                _close(handle)
+            return None
         if len(hits) == 1:
             return hits[0][0], hits[0][1], "nmea"
-        if hits:
-            # Two receivers appeared at once: no telling which is the one meant.
-            logger.warning("NMEA is arriving on %s; not choosing between them. Pick the port in "
-                           "Settings and restart the survey.", ", ".join(d for _, d in hits))
-            for handle, device in hits:
-                self._probed.add(device.upper())
-                try:
-                    handle.close()
-                except Exception:
-                    pass
+        for handle, _ in hits:
+            _close(handle)
+        if not hits:
+            self._ambiguous_said = frozenset()
+            return None
+        # Two or more ports send NMEA: two receivers, or a receiver and a
+        # computer's own GNSS. No telling which is the one meant, so none is
+        # taken. That was said in the log only, and the ports went into
+        # `_probed`, so neither was read again while both stayed listed: with
+        # one unplugged, the other was still never taken. They are read again
+        # at every search now, so the one left is taken once the other is gone
+        # or quiet, and the operator is told which they are, once for these.
+        ports = sorted((d for _, d in hits), key=lambda d: (_com_number(d), str(d).upper()))
+        said = frozenset(str(d).upper() for d in ports)
+        if said != getattr(self, "_ambiguous_said", frozenset()):
+            self._ambiguous_said = said
+            self._notices = getattr(self, "_notices", [])
+            self._notices.append({"kind": "ambiguous", "ports": ports})
+            logger.warning("GPS: NMEA is arriving on %s; not choosing between them, so none is used "
+                           "until the receiver's port is chosen in Settings or the others are unplugged",
+                           ", ".join(ports))
         return None
 
-    def _probe(self, device, quietly=False):
+    def _probe(self, device, quietly=False, generation=None):
         """An open handle on `device` if it sends NMEA, else None (and closed).
 
         Only ever read. `quietly` is for a port that was already plugged in:
-        opened with DTR and RTS low (`_open_quietly`).
+        opened with DTR and RTS low (`_open_quietly`). Not opened at all once
+        the survey the search was started for is stopped (`_search_wanted`).
         """
+        if generation is None:
+            generation = getattr(self, "_generation", 0)
+        if not self._search_wanted(generation):
+            return None
         handle = self._open(device, timeout=0.5, probing=True, quietly=quietly)
         if handle is None:
             return None
@@ -704,7 +908,7 @@ class GPSReader:
         good = 0
         try:
             for _ in range(NMEA_PROBE_MAX_LINES):
-                if not self.running or _now() >= deadline:
+                if not self._search_wanted(generation) or _now() >= deadline:
                     break
                 raw = handle.readline()
                 if _is_nmea(raw.decode("ascii", errors="ignore").strip()):
@@ -772,6 +976,17 @@ class GPSReader:
             # checksum; a line without one is a fragment.
             if not _is_nmea(line):
                 return False
+            if not getattr(self, "_heard_nmea", True):
+                self._heard_nmea = True
+                if getattr(self, "_silence_said", False):
+                    # Said to send nothing, and the receiver after all (it was
+                    # still starting): said too, the search past it ends, and
+                    # its identity, dropped for the search, is taken again.
+                    self._notices = getattr(self, "_notices", [])
+                    self._notices.append({"kind": "found", "port": self.port, "previous_port": self.port,
+                                          "how": "same_port", "silent_port": self.port})
+                    self._remember(self.port)
+                    logger.info("GPS: NMEA is arriving on %s now", self.port)
 
             sentence = _sentence_type(line)
             if sentence == 'GGA':

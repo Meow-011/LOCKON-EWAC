@@ -310,7 +310,19 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
   const unsubCveInfo = engineIPC.on('cve_info', (msg: EngineMessage) => {
     const info = msg.data as any;
     useEngineStore.setState({ cveInfo: info });
-    if (info?.stale) {
+    /*
+      Data an earlier version downloaded matches each range only in the version
+      line it starts in. After an upgrade that was said only in grey under the
+      CVE row, behind a green badge, so findings went missing with no warning
+      until the data turned 30 days old. One toast, not two: UPDATE NOW fixes
+      the age as well.
+    */
+    if (info?.compares_ranges === false) {
+      showEngineToast(
+        'CVE data was downloaded by an earlier version, so findings miss affected releases outside the version line each range starts in. Press UPDATE NOW once (Settings, Local Data, CVE intelligence).',
+        'warning', 12000
+      );
+    } else if (info?.stale) {
       const age = info.age_days != null ? `${info.age_days} days old` : 'of unknown age';
       showEngineToast(
         `CVE data is ${age}. Findings reflect that vintage — update it in Settings before relying on them.`,

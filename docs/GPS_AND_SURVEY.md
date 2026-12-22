@@ -43,7 +43,10 @@ There is no software fallback and no network-location mode.
 | **u-blox NEO-6M / NEO-M8N** | Cheap, reliable, very well supported. Usually a bare board — you supply the mounting |
 
 Set the COM port and baud in **Settings**; the default is `9600`, which is what
-most NMEA modules ship with.
+most NMEA modules ship with. A wrong port is not fatal: when the port in
+Settings is missing, or opens and sends no GPS data for 10 seconds, the engine
+looks for the receiver on the other serial ports itself (see
+[If the receiver stops sending](#if-the-receiver-stops-sending)).
 
 ### Antenna placement beats module choice
 
@@ -100,14 +103,34 @@ position the engine gave them.
   then on the port it was on, and, for a receiver with no serial number, on a
   port that sends valid NMEA within 3 seconds: one connected since, as it
   appears, and each port that was already listed when the receiver was lost,
-  once. Only a port of the same USB model is tried, one that sends no NMEA is
-  not taken, and two that both send NMEA are left alone. A port that was already
-  plugged in is opened with DTR and RTS held low (raising DTR resets many
-  boards, an Arduino among them), and nothing is ever written to any port. The
-  track resumes with no need to restart the survey, the app says which port the
-  receiver is on now, and the jump check starts from the first fix after it. If
-  the port opens and fails again within 10 seconds, the engine waits before the
-  next try: 2 seconds, then doubling up to 30 seconds.
+  once. Only a port of the same USB model is tried, and one that sends no NMEA
+  is not taken. A port that was already plugged in is opened with DTR and RTS
+  held low (raising DTR resets many boards, an Arduino among them), and nothing
+  is ever written to any port. The track resumes with no need to restart the
+  survey, the app says which port the receiver is on now, and the jump check
+  starts from the first fix after it. If the port opens and fails again within
+  10 seconds, the engine waits before the next try: 2 seconds, then doubling up
+  to 30 seconds.
+* **Ports are read likely receivers first:** u-blox receivers and the Prolific,
+  FTDI and Silicon Labs USB-serial chips most receivers are built on, then other
+  USB devices, then the computer's own serial ports, and Bluetooth links last,
+  each group by COM number. Every candidate is still read, so the order does not
+  make a search shorter: about 3 seconds for each port that sends nothing, and
+  up to several seconds more for a Bluetooth link whose device is away.
+* **A receiver found this way starts from what it sends next.** It is kept open,
+  unread, while the other ports are read; what it sent meanwhile is thrown away
+  when it is taken. In v2.1.0 that backlog was read as current: after a
+  23-second search at 50 km/h, the first fixes were up to 292 m behind the rig,
+  and the live fixes after them were refused as jumps.
+* **When two or more ports send NMEA, none is taken,** since there is no
+  telling which is the receiver (a USB receiver beside a laptop's own GNSS, for
+  instance). The app names them and says to choose the receiver's port in
+  Settings, then PAUSE and RESUME, or to unplug the other one. They are read
+  again at each search, so once only one of them still sends NMEA, it is taken.
+  In v2.1.0 this was said in the engine log only, and neither port was read
+  again while both stayed listed.
+* **STOP or PAUSE ends a search** at the port it is reading; no other port is
+  opened after it.
 * **A port that could not be opened at the start is retried the same way.** The
   survey carries on without positions, says why and where it is looking, and
   starts recording positions as soon as the receiver answers. When the COM port
@@ -116,6 +139,18 @@ position the engine gave them.
   was never opened before v2.1.0. When the port is listed but would not open
   (another program holds it), only that port and ports connected later are
   tried.
+* **A port that opens and sends no GPS data is looked past.** COM3, the default
+  in Settings, is often a laptop's own serial-over-LAN (Intel AMT) or modem
+  port: it opens and sends nothing. When the open port has sent no checksummed
+  NMEA for 10 seconds, the app says so, and the engine looks for the receiver
+  the same quiet way: each other listed port once, any port connected later as
+  it appears, taken only when exactly one sends NMEA. The receiver found becomes
+  the GPS port in Settings and the silent port is closed. With none found, the
+  silent port stays open and is still read, since the receiver may be on it
+  after all (slow to start, or at another baud rate), and the engine looks
+  again after 1, 2 and 4 seconds and every 5 seconds after that, for ports
+  connected since. If the port starts sending, the app says so and the search
+  ends.
 * **The port the receiver is found on becomes the GPS port in Settings,** so the
   next survey opens it straight away, and the feed says so. Settings shows a
   saved port that is not connected as "COM4 — NOT CONNECTED" rather than as
@@ -173,7 +208,7 @@ wrong was drawn on the map — see
 |---|---|---|
 | **Fix validity** | GGA `gps_qual` > 0, RMC `status` = `A` | No position recorded. A receiver with no lock still emits sentences carrying a stale latitude, and those are refused rather than plotted |
 | **Satellite geometry** | HDOP ≤ 5.0 | Access points recorded with **no coordinates**. They are in the scan and cannot be mapped. A receiver that sends only RMC reports no HDOP, and its fixes are accepted |
-| **Plausibility** | Implied speed ≤ 200 km/h between fixes | A multipath jump is dropped rather than drawn as travel. After 20 rejected fixes in a row the reference position is taken to be the wrong one and is rebuilt from the current fix. The app checks again before it records: a fix implying over 200 km/h from the last one it used (within 30 s) moves neither the marker nor the route, and 3 refused fixes that agree with each other are believed instead |
+| **Plausibility** | Implied speed ≤ 200 km/h between fixes | A multipath jump is dropped rather than drawn as travel. After 20 rejected fixes in a row the reference position is taken to be the wrong one and is rebuilt from the current fix. Two fixes read within 0.1 s of each other (one second's GGA and RMC, or a burst the serial driver held) are judged as 1 s apart, and the one accepted becomes the reference; before v2.1.1 they were accepted unchecked and the reference stayed behind, so the live fixes after a burst were refused. The app checks again before it records: a fix implying over 200 km/h from the last one it used (within 30 s) moves neither the marker nor the route, and 3 refused fixes that agree with each other are believed instead |
 | **Movement** | ≥ `GPS_STEP_M` (5 m), or 5 m × HDOP when that is larger, since the last recorded point | Nothing is added to the track while you are stationary. On a poor fix the marker holds still longer |
 | **Settling** | 5 agreeing fixes at HDOP ≤ 2.0, at most 30 s, at the start and after a pause or a 30 s gap | The first few seconds of a survey add nothing to the track, and the top bar says GPS SETTLING |
 
@@ -305,15 +340,18 @@ The position quality section states the recorded track's extent in metres, how
 many positions were mirror-ambiguous, and how many could not be resolved at all.
 The survey map draws unresolved positions hollow and groups them.
 
-If it says the receiver never moved far enough, that is a statement about the
-drive and not about the tool. The fix is to go back and drive past them. An
-access point listed as **moves with the rig** is different: it was heard
-strongly over hundreds of metres of road, so it is travelling with you (a phone
-hotspot, the car's Wi-Fi). Driving more will not place it. One listed as
-**heard too far apart** was heard at two groups of places farther apart than
-one fixed transmitter could be heard from at the strengths read there: a radio
-carried from one to the other, or two radios with one address. It has no
-position either, and its findings stand.
+If it says the receiver never moved far enough, or that an access point was
+heard from only two places, that is a statement about the drive and not about
+the tool. The fix is to go back and drive past them. An access point listed as
+**moves with the rig** is different: it was heard strongly over hundreds of
+metres of road, so it is travelling with you (a phone hotspot, the car's
+Wi-Fi). Driving more will not place it. One listed as **heard too far apart**
+was heard at two groups of places farther apart than any fixed access point of
+up to 1 W could be heard from at the strengths read there. The readings do not
+fit one fixed transmitter: a radio carried from one place to the other, two
+radios with one address, or a long-range or elevated access point (a
+directional antenna on a mast) would explain them. It has no position either,
+and its findings stand.
 
 The coverage section states how much of the mission recorded something. Time
 before the first fix and after the last counts as a dropout by the same rule as
