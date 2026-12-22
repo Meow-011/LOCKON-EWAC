@@ -42,6 +42,8 @@ import {
   estimateLocation,
   expectedRssi,
   M_PER_DEG_LAT,
+  LOCALIZATION_VERSION,
+  savedByStamp,
   INVENTORY_LIMIT,
   renderMethodAppendix,
   assessmentScopeLines,
@@ -867,10 +869,108 @@ test('a wireless-only document says no authentication was attempted and no wired
 
 test('a DEEP sweep from v2.0.7 on says it tried no password and no community string', () => {
   const text = assessmentScopeLines([sweep('DEEP', { credentialFree: true })]).join(' ');
-  assert.match(text, /the DEEP sweep began an SMB session setup without credentials/);
+  // Its one host had 21 open and not 445: no SMB session setup to describe.
+  assert.match(text, /the DEEP sweep found no host with port 445 open, so began no SMB session setup/);
   assert.match(text, /tried no password and no SNMP community string, and asked UDP 161 with one SNMPv3 discovery request/);
   assert.match(text, /No other authentication was attempted/);
   assert.doesNotMatch(text, /community strings public|default credential check/);
+});
+
+// ── What the DEEP sweep read on 445, as its archive recorded it (v2.1.1) ────
+//
+// From the review of v2.1.0 (docs-operator finding 5). One sentence served
+// every DEEP sweep from v2.0.7 on: "and from v2.1.0 also read ... whether
+// signing is required ... whether SMBv1 is accepted". Beside a sweep from
+// v2.0.18, which read neither, that told the reader a host with 445 open and
+// no SMB finding had been checked and passed.
+
+/** The DEEP sweep's SMB record on a host (`host.smb`, v2.1.0 on). */
+const smbOf = (signing_required, smbv1_enabled) => ({ port: 445, signing_required, smbv1_enabled, smbv1_note: null, computer_name: null, os_version: null });
+const host445 = (ip, smb) => ({ ip, open_ports: [{ port: 445, service: 'microsoft-ds' }], ...(smb ? { smb } : {}) });
+const deepWith = (hosts, sessionId) => lan({ hosts, sweepScopes: [{ subnet: '192.0.2.0/24', scanMode: 'DEEP' }], credentialFree: true, ...(sessionId ? { sessionId } : {}) });
+
+test('a DEEP sweep from before v2.1.0 does not claim it read SMB signing or SMBv1', () => {
+  // The review's repro: v2.0.18, one host with 445 open, no SMB record.
+  const text = assessmentScopeLines([deepWith([host445('192.0.2.20')])]).join(' ');
+  assert.match(text, /began an SMB session setup without credentials on port 445 of the one host found with it open, to read the Windows version from the server's reply \(no login completes\), but did not record SMB signing or SMBv1 on it;/);
+  assert.doesNotMatch(text, /from v2\.1\.0|read whether signing is required/);
+});
+
+test('the SMB sentence counts the hosts the sweep read signing and SMBv1 on', () => {
+  const all = assessmentScopeLines([deepWith([host445('192.0.2.20', smbOf(true, false)), host445('192.0.2.21', smbOf(false, true))])]).join(' ');
+  assert.match(all, /on port 445 of the 2 hosts found with it open, .*and from that reply read whether signing is required, and asked with one more negotiate whether SMBv1 is accepted, on all 2;/);
+
+  // One host read, one not (it answered too late, or ran no SMB at all).
+  const some = assessmentScopeLines([deepWith([host445('192.0.2.20', smbOf(true, false)), host445('192.0.2.21'), { ip: '192.0.2.22', open_ports: [{ port: 22 }] }])]).join(' ');
+  assert.match(some, /of the 2 hosts found with it open, .*and recorded whether signing is required and, with one more negotiate, whether SMBv1 is accepted on 1 of the 2;/);
+
+  // Signing read and SMBv1 not, on one host; and the two counted apart on two.
+  const one = assessmentScopeLines([deepWith([host445('192.0.2.20', smbOf(false, null))])]).join(' ');
+  assert.match(one, /and recorded whether signing is required on it but not whether SMBv1 is accepted;/);
+  const apart = assessmentScopeLines([deepWith([host445('192.0.2.20', smbOf(false, null)), host445('192.0.2.21', smbOf(true, false))])]).join(' ');
+  assert.match(apart, /and recorded whether signing is required on all 2 and, with one more negotiate, whether SMBv1 is accepted on 1 of the 2;/);
+
+  // A UDP 445 is not the SMB port.
+  const udp = assessmentScopeLines([deepWith([{ ip: '192.0.2.20', open_ports: [{ port: 445, protocol: 'UDP' }] }])]).join(' ');
+  assert.match(udp, /found no host with port 445 open/);
+});
+
+test('a sweep saved twice is counted once, and two sweeps are counted together', () => {
+  const host = [host445('192.0.2.20', smbOf(true, false))];
+  const twice = assessmentScopeLines([deepWith(host, 'SCAN-A'), deepWith(host, 'SCAN-A')]).join(' ');
+  assert.match(twice, /the 2 DEEP sweeps began an SMB session setup without credentials on port 445 of the one host found with it open/);
+  const two = assessmentScopeLines([deepWith(host, 'SCAN-A'), deepWith([host445('192.0.2.20')], 'SCAN-B')]).join(' ');
+  assert.match(two, /on port 445 of the 2 hosts found with it open, .*whether SMBv1 is accepted on 1 of the 2;/);
+});
+
+// ── What saved each archive (v2.1.1) ───────────────────────────────────────
+//
+// From the review of v2.1.0 (docs-operator finding 4). An archive recorded
+// nothing about the build that made it, so the appendix printed this build's
+// "Position method version 3" under positions frozen by version 2.
+
+/** TOOLING AND RULE SET, as label and value pairs: each row is drawn as two cells. */
+function toolingRows(lines) {
+  const at = lines.findIndex(l => l.text === 'TOOLING AND RULE SET');
+  const end = lines.findIndex((l, i) => i > at && l.text === 'SEVERITY AND CONFIDENCE');
+  return lines.slice(at + 1, end).map(l => l.text).join(' ').replace(/\s+/g, ' ');
+}
+
+test('the appendix prints the build and position method each archive recorded', async () => {
+  const stamped = (app, positionMethod) => wifi([], { rawData: { accessPoints: [], savedBy: { app, positionMethod } } });
+  const same = toolingRows((await renderDocument([stamped('2.1.1', LOCALIZATION_VERSION)])).lines);
+  assert.match(same, /Archives saved by 2\.1\.1 /);
+  assert.match(same, new RegExp(`Position method version ${LOCALIZATION_VERSION} `));
+  assert.doesNotMatch(same, /described below/, 'no note where the archive and this build agree');
+
+  // Two builds, one before the stamp, and an older position method.
+  const mixed = toolingRows((await renderDocument([stamped('2.1.1', LOCALIZATION_VERSION - 1), wifi([])])).lines);
+  assert.match(mixed, /Archives saved by 2\.1\.1: 1 archive; not recorded \(saved before v2\.1\.1\): 1 archive /);
+  assert.match(mixed, new RegExp(`Position method version ${LOCALIZATION_VERSION - 1}: 1 survey; not recorded \\(saved before v2\\.1\\.1\\): 1 survey\\. The method described below is this build's, version ${LOCALIZATION_VERSION} `));
+
+  // A build with no version in it (a development build) still stamps the method.
+  const dev = toolingRows((await renderDocument([stamped(null, LOCALIZATION_VERSION)])).lines);
+  assert.match(dev, /Archives saved by a build with no version stamped /);
+});
+
+test('a sweep archive names its build too, and has no position method', async () => {
+  const text = toolingRows((await renderDocument([lan({ hosts: [], savedBy: { app: '2.1.1' } })])).lines);
+  assert.match(text, /Archives saved by 2\.1\.1 /);
+  assert.doesNotMatch(text, /Position method/);
+});
+
+test('saving a sweep or a survey stamps this build and the methods the appendix prints', () => {
+  const inspections = {
+    vulnByTarget: {}, webExposure: {}, smbFindings: null, tlsReport: null, vlanReport: null, vlanError: null,
+    trace: { hops: [], analysis: [], target: null },
+  };
+  const save = now => sweepReport({ hosts: [], targetSubnet: '192.0.2.0/24', sessionId: 'S', sweepScopes: [], inspections, now });
+  const s = save(Date.UTC(2026, 11, 22));
+  // The test build defines no app version: a stamp says so rather than guessing.
+  assert.deepEqual(s.rawData.savedBy, { app: null });
+  assert.deepEqual(savedByStamp('survey'), { app: null, positionMethod: LOCALIZATION_VERSION });
+  // No time in it: saving the same sweep again the next day must still find the archive it made.
+  assert.equal(sameSweepArchive(s, save(Date.UTC(2026, 11, 23))), true);
 });
 
 test('an older DEEP sweep beside a new one is named as recorded before v2.0.7', () => {
@@ -1451,6 +1551,61 @@ test('a TLS check that could not test every weak cipher family is a limit the su
   assert.doesNotMatch(textOf((await summaryOf([tested])).lines), /weak cipher family/);
 });
 
+test('a TLS 1.0/1.1 probe or HSTS request that did not complete is a limit the summary states', async () => {
+  /*
+    The review of v2.1.0 (host-ui-new finding 3). The card graded such a
+    service A+, and nothing in the report said a probe got no answer: no
+    TLS 1.0 finding read as TLS 1.0 refused, no HSTS finding as HSTS sent.
+  */
+  const RESET = { reason: 'connection dropped during handshake (ConnectionResetError)' };
+  const cert = (over) => ({ port: 443, findings: [], cipher_audit: { families_not_tested: [] },
+    deprecated_tls: { accepted: [], refused: [{ version: 'TLSv1.0' }, { version: 'TLSv1.1' }], untested: [] },
+    hsts: { enabled: true, value: 'max-age=31536000', error: null }, ...over });
+  const report = lan({
+    hosts: [
+      { ip: '192.0.2.30', open_ports: [{ port: 443 }], ssl_cert: cert({
+        deprecated_tls: { accepted: [], refused: [], untested: [{ version: 'TLSv1.0', ...RESET }, { version: 'TLSv1.1', ...RESET }] },
+        hsts: { enabled: null, value: null, error: 'URLError: timed out' } }) },
+      { ip: '192.0.2.31', open_ports: [{ port: 443 }], ssl_cert: cert({}) },
+      // The sweep's HSTS request timed out, and an inspection from the drawer read it later.
+      { ip: '192.0.2.32', open_ports: [{ port: 443 }], ssl_cert: cert({ hsts: { enabled: null, value: null, error: 'URLError: timed out' } }) },
+    ],
+    tlsInspections: [{ target: '192.0.2.32', port: 443, hsts: { enabled: false, value: null, error: null } }],
+  });
+  const text = textOf((await summaryOf([report])).lines);
+  assert.match(text, /OFFICE LAN: the TLS check could not complete every probe on 192\.0\.2\.30:443 \(TLSv1\.0, TLSv1\.1, HSTS\)\. /);
+  assert.match(text, /so no finding there does not mean the server refuses TLS 1\.0 and 1\.1, or sends HSTS/);
+  assert.doesNotMatch(text, /192\.0\.2\.3[12]:443/);
+  // Every probe answered: no line.
+  const clean = lan({ hosts: [{ ip: '192.0.2.31', open_ports: [{ port: 443 }], ssl_cert: cert({}) }] });
+  assert.doesNotMatch(textOf((await summaryOf([clean])).lines), /could not complete every probe/);
+});
+
+test('a DEEP sweep that recorded no SMB reading on a host with 445 open is a limit the summary states', async () => {
+  /*
+    The review of v2.1.0 (docs-operator idea 2). A DEEP sweep from v2.0.18
+    read no SMB signing or SMBv1, and a v2.1.0 one can miss them on a host
+    that answered too late; either way no SMB finding read as a pass.
+  */
+  const deep = hosts => lan({ hosts, sweepScopes: [{ subnet: '192.0.2.0/24', scanMode: 'DEEP' }], credentialFree: true });
+  const report = deep([
+    host445('192.0.2.20'),
+    host445('192.0.2.21', smbOf(false, null)),
+    host445('192.0.2.22', smbOf(true, false)),
+    { ...host445('192.0.2.23'), isSelf: true },
+  ]);
+  const text = textOf((await summaryOf([report])).lines);
+  assert.match(text, /OFFICE LAN: the DEEP sweep did not record whether SMB signing is required or SMBv1 is accepted on 192\.0\.2\.20, 192\.0\.2\.21 \(SMBv1 only\), which had port 445 open\. No SMB finding there does not mean signing is required or SMBv1 is off\./);
+  assert.doesNotMatch(text, /192\.0\.2\.2[23]/);
+  // The drawer's SMB check read what the sweep did not.
+  const drawer = deep([host445('192.0.2.20')]);
+  drawer.rawData.smbEnums = [{ target: '192.0.2.20', signing_required: true, smbv1_enabled: false, shares: null }];
+  assert.doesNotMatch(textOf((await summaryOf([drawer])).lines), /did not record whether SMB signing/);
+  // A QUICK sweep never reads SMB: its scope already says what it ran.
+  const quick = lan({ hosts: [host445('192.0.2.20')], sweepScopes: [{ subnet: '192.0.2.0/24', scanMode: 'QUICK' }] });
+  assert.doesNotMatch(textOf((await summaryOf([quick])).lines), /did not record whether SMB signing/);
+});
+
 // ── Segmentation: the rule set's severity, not the engine's ─────────────────
 
 test('a segmentation finding carries the rule set severity, or none', async () => {
@@ -1611,8 +1766,9 @@ test('the headline and the coverage count networks from about so many devices', 
   assert.match(text, /1 of 2 networks on this device/);
   assert.match(text, /hidden network on the same device as Office/);
   assert.match(text, /Placed with its device 2 D/, 'POSITIONS does not count the pooled networks');
-  // The appendix names the method's version and the device rule.
-  assert.match(text, /Position method version 3/);
+  // The appendix names the method's version and the device rule. The archive
+  // recorded none (saved before v2.1.1), so it says this build's is described.
+  assert.match(text, /Position method not recorded \(saved before v2\.1\.1\)\. The method described below is this build's, version 3/);
   assert.match(text, /Networks and devices: Networks \(BSSIDs\) whose MAC addresses share the first 5 octets/);
 });
 
