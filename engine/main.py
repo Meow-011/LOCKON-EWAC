@@ -74,6 +74,16 @@ def main():
         "log_error": _log_info.get("error"),
     })
 
+    # Before the first command, so no join of this engine's is running: a join
+    # cut off by a kill left its profile, passphrase and all, in %TEMP%.
+    try:
+        from scanner import wlan_join
+        removed = wlan_join.remove_leftover_workdirs()
+        if removed:
+            logger.info("Removed %d profile folder(s) an interrupted join left in %%TEMP%%", removed)
+    except Exception:  # noqa: BLE001 -- never a reason not to start
+        logger.warning("Could not check %s for an interrupted join's profile", "%TEMP%", exc_info=True)
+
     # Main loop — read JSON commands from stdin
     for line in sys.stdin:
         try:

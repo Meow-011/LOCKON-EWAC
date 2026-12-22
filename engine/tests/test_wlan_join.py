@@ -11,15 +11,22 @@ passphrase to do it. Four properties have to hold whatever Windows answers:
     message or a file left on disk;
   * nothing the operator saved is touched: profiles made here have their own
     prefix, and only that prefix can be deleted;
-  * a failed attempt leaves nothing behind;
+  * a failed attempt leaves nothing behind, and neither, by the next start,
+    does a join cut off by a kill;
   * "joined" is measured, and which radio was joined is stated -- Windows joins
     by SSID, so it may pick a different access point than the one selected.
 
-Nothing here touches the network or the real adapter: netsh is a fake.
+Nothing here touches the network or the real adapter: netsh is a fake. The
+leftover-folder tests work in a fresh folder of their own and never read the
+real %TEMP%.
 """
+import ast
 import json
 import os
+import subprocess
 import sys
+import tempfile
+import threading
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -528,6 +535,155 @@ def test_every_netsh_call_is_an_argument_list_to_the_system32_binary():
     assert netsh.calls, "netsh was called"
     for call in netsh.calls:
         assert isinstance(call, list) and call[0] == system_tool("netsh"), call[0]
+
+
+# ── A join cut off by a kill ─────────────────────────────────────────────────
+#
+# `_add_profile` deletes its folder in a `finally`, which a killed process never
+# runs. Every test here stands a fresh folder in for %TEMP%; none reads the real one.
+
+ENGINE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _fake_temp():
+    return tempfile.TemporaryDirectory(prefix="ewac-test-temp-")
+
+
+def _leftover(base, content=SECRET):
+    """A folder named and filled as `_add_profile` does it, left as a kill leaves it."""
+    workdir = tempfile.mkdtemp(prefix=wlan_join._WORKDIR_PREFIX, dir=base)
+    if content is not None:
+        with open(os.path.join(workdir, "profile.xml"), "w", encoding="utf-8") as f:
+            f.write(f"<keyMaterial>{content}</keyMaterial>")
+    return workdir
+
+
+def test_a_join_killed_while_netsh_had_the_file_leaves_it_and_the_next_start_deletes_it():
+    # The engine really is killed (TerminateProcess on Windows) while the fake
+    # netsh holds the file, as closing the app mid-join does.
+    with _fake_temp() as base:
+        child = "\n".join([
+            "import sys, tempfile, time",
+            f"sys.path.insert(0, {ENGINE_DIR!r})",
+            f"tempfile.tempdir = {base!r}",
+            "from scanner import wlan_join",
+            "def netsh(args, timeout=15):",
+            "    print('READY', flush=True)",
+            "    time.sleep(60)",
+            "    return 0, ''",
+            f"wlan_join._add_profile({'<keyMaterial>' + SECRET + '</keyMaterial>'!r}, None, netsh)",
+        ])
+        proc = subprocess.Popen([sys.executable, "-B", "-c", child], stdout=subprocess.PIPE, text=True)
+        guard = threading.Timer(30, proc.kill)
+        guard.start()
+        try:
+            assert proc.stdout.readline().strip() == "READY"
+            proc.kill()
+            proc.wait()
+        finally:
+            guard.cancel()
+            proc.kill()
+            proc.stdout.close()
+        left = [n for n in os.listdir(base) if n.startswith(wlan_join._WORKDIR_PREFIX)]
+        assert len(left) == 1, left
+        with open(os.path.join(base, left[0], "profile.xml"), encoding="utf-8") as f:
+            assert SECRET in f.read(), "the kill left the passphrase in plain text"
+        assert wlan_join.remove_leftover_workdirs(base) == 1
+        assert os.listdir(base) == []
+
+
+def test_a_folder_killed_before_the_file_was_written_is_deleted_too():
+    with _fake_temp() as base:
+        full, empty = _leftover(base), _leftover(base, content=None)
+        assert wlan_join.remove_leftover_workdirs(base) == 2
+        assert not os.path.exists(full) and not os.path.exists(empty)
+
+
+def test_the_folder_a_join_makes_is_one_the_cleanup_recognises():
+    # The pattern has to stay in step with how mkdtemp names the folder.
+    with _fake_temp() as base:
+        saved, tempfile.tempdir = tempfile.tempdir, base
+        try:
+            netsh = FakeNetsh()
+            do_join(dict(REQ), netsh, connected("Office-5G"))
+        finally:
+            tempfile.tempdir = saved
+        workdir = os.path.dirname(netsh.profile_path)
+        assert os.path.dirname(workdir) == base
+        assert wlan_join._WORKDIR_NAME.fullmatch(os.path.basename(workdir)), workdir
+
+
+def test_nothing_but_a_folder_a_join_could_have_made_is_touched():
+    with _fake_temp() as base:
+        def folder(name, *files, subdir=None):
+            os.mkdir(os.path.join(base, name))
+            for f in files:
+                with open(os.path.join(base, name, f), "w", encoding="utf-8") as fh:
+                    fh.write("not a join's")
+            if subdir:
+                os.mkdir(os.path.join(base, name, subdir))
+        folder("lockon-join-abc", "profile.xml")          # shorter than mkdtemp names
+        folder("lockon-join-abcdefghi", "profile.xml")    # longer
+        folder("lockon-join-ZYXWVUTS", "profile.xml")     # mkdtemp never uses capitals
+        folder("my-lockon-join-abcdefgh", "profile.xml")  # does not start with the prefix
+        folder("lockon-join-abcdefgh", "profile.xml", "notes.txt")  # holds something else too
+        folder("lockon-join-ijklmnop", "notes.txt")
+        folder("lockon-join-qrstuvwx", subdir="profile.xml")        # a folder, not the file
+        with open(os.path.join(base, "lockon-join-01234567"), "w", encoding="utf-8") as fh:
+            fh.write("a file, not a folder")
+        before = sorted((d, sorted(fs)) for d, _, fs in os.walk(base))
+        assert wlan_join.remove_leftover_workdirs(base) == 0
+        assert sorted((d, sorted(fs)) for d, _, fs in os.walk(base)) == before
+
+
+def test_a_link_named_like_a_join_folder_is_not_followed():
+    with _fake_temp() as base:
+        target = os.path.join(base, "elsewhere")
+        os.mkdir(target)
+        with open(os.path.join(target, "profile.xml"), "w", encoding="utf-8") as fh:
+            fh.write("someone else's")
+        link = os.path.join(base, "lockon-join-abcdefgh")
+        if sys.platform == "win32":
+            import _winapi
+            _winapi.CreateJunction(target, link)   # no privilege needed, unlike a symlink
+        else:
+            os.symlink(target, link, target_is_directory=True)
+        try:
+            assert wlan_join.remove_leftover_workdirs(base) == 0
+            assert os.path.exists(os.path.join(target, "profile.xml"))
+            assert os.path.lexists(link)
+        finally:
+            if os.path.islink(link):
+                os.unlink(link)
+            elif os.path.lexists(link):
+                os.rmdir(link)   # removes a junction, never what it points to
+
+
+def test_with_no_folder_named_it_looks_where_mkdtemp_puts_the_profile():
+    with _fake_temp() as base:
+        left = _leftover(base)
+        real = tempfile.gettempdir
+        tempfile.gettempdir = lambda: base
+        try:
+            assert wlan_join.remove_leftover_workdirs() == 1
+        finally:
+            tempfile.gettempdir = real
+        assert not os.path.exists(left)
+
+
+def test_a_temp_folder_that_cannot_be_read_is_not_an_error():
+    with _fake_temp() as base:
+        assert wlan_join.remove_leftover_workdirs(os.path.join(base, "missing")) == 0
+
+
+def test_the_engine_clears_leftovers_before_it_reads_a_command():
+    with open(os.path.join(ENGINE_DIR, "main.py"), encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
+    calls = [n.lineno for n in ast.walk(main) if isinstance(n, ast.Call)
+             and getattr(n.func, "attr", None) == "remove_leftover_workdirs"]
+    loop = next(n for n in ast.walk(main) if isinstance(n, ast.For) and ast.unparse(n.iter) == "sys.stdin")
+    assert calls and min(calls) < loop.lineno, (calls, loop.lineno)
 
 
 if __name__ == "__main__":
