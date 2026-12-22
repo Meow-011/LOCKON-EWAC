@@ -594,9 +594,9 @@ pub fn run() {
                 ""
             };
             // Which copy to go back to, or why there is none. From the second
-            // start after a failed migration, the copy that start made may
-            // already hold part of the update, so the note names the first
-            // copy as the one from before it.
+            // start after a failed migration, by this version or one that
+            // fixes it, the copy that start made may already hold part of the
+            // update, so the note names the earlier copy that holds none of it.
             let copy = backup::before_update_note()
                 .map(|note| format!("\n\n{note}"))
                 .unwrap_or_default();
