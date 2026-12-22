@@ -35,7 +35,7 @@
  */
 import { PROVENANCE_LABEL, provenanceOf, xmlEscape } from '../archive';
 import { escapeHtml } from '../../html';
-import { apMirror, formatCoord, formatErrorRadius, formatMetres, isMirrorAmbiguous, isUnresolved, locationMethodLabel, locationNotesOf, formatLocationConfidence } from '../../position';
+import { apMirror, formatCoord, formatErrorRadius, formatMetres, isHeardFromTwoPlaces, isMirrorAmbiguous, isUnresolved, locationMethodLabel, locationNotesOf, formatLocationConfidence } from '../../position';
 import { wpsLabel } from '../../apRisk';
 import { SEVERITY_ORDER, type Finding, type Severity } from '../../riskEngine';
 import { AP_SHAPES, findingShape, markHex, markOfFindings, type ApShape } from '../../apMarks';
@@ -315,7 +315,9 @@ function positionOf(it: Item): string {
   let say = '';
   if (it.unresolved) {
     status = pill('NO POSITION DERIVED', '#64748b');
-    say = 'The receiver did not move far enough past it to place it. This mark is where it was heard from, not where it is.';
+    say = isHeardFromTwoPlaces(ap)
+      ? 'It was heard from only two places, too few to place it. This mark is the middle of the two, not where it is.'
+      : 'The receiver did not move far enough past it to place it. This mark is where it was heard from, not where it is.';
   } else if (it.ambiguous) {
     status = pill('1 of 2 possible', AMBER);
     say = it.mirror
@@ -580,8 +582,9 @@ function groupCardOf(g: UnresolvedGroup, members: Item[]): string {
     `<div style="${FONT};width:400px">`,
     band(g.worst, markHex(g.worst), `${plural(g.n, 'ACCESS POINT', 'ACCESS POINTS')} HEARD HERE`, flagged ? `${flagged} with a finding` : 'none with a finding'),
     `<div style="${LABEL};margin-top:10px">POSITION &nbsp;${pill('NO POSITION DERIVED', '#64748b')}</div>`,
-    '<div style="margin-top:2px">None of these could be placed: the receiver did not move far enough past them. '
-      + 'The ring marks where they were heard from, not where any of them is. A pass by them places them.</div>',
+    '<div style="margin-top:2px">None of these could be placed: the receiver did not move far enough past them, '
+      + 'or heard them from only two places. The ring marks where they were heard from, or the middle of the two places, '
+      + 'not where any of them is. A pass by them places them.</div>',
     ...sections,
     '</div>',
   ].join('');
@@ -635,7 +638,7 @@ function summaryOf(report: IntelReport, placed: Item[], unplaced: Item[], spots:
     '<div>Every position is an estimate from received signal along the route, not a surveyed location. '
       + 'Each card states the radius containing roughly 95% of the estimate; the folder "Position uncertainty (95%)" draws them.</div>',
     unplaced.length > 0
-      ? `<div style="margin-top:4px">${plural(unplaced.length, 'access point')} could not be placed: the receiver did not move far enough past them. `
+      ? `<div style="margin-top:4px">${plural(unplaced.length, 'access point')} could not be placed: the receiver did not move far enough past them, or heard them from only two places. `
         + `They are grouped into ${plural(spots, 'dashed ring')} where they were heard, in "Heard, not placed". A re-drive past them places them.</div>`
       : '',
     ambiguous > 0
@@ -713,7 +716,7 @@ export function buildKml(report: IntelReport, tracks: SurveyTrack[] = []): strin
 
   const groupFolder = groups.length
     ? folder(`Heard, not placed · ${unplaced.length}`, groups.map(g => groupPlacemarkOf(g, membersOf(g))), {
-      snippet: `${plural(groups.length, 'spot')}. The receiver did not move far enough past them to place them.`,
+      snippet: `${plural(groups.length, 'spot')}. The receiver did not move far enough past them, or heard them from only two places, to place them.`,
     })
     : '';
   const mirrorFolder = withMirror.length

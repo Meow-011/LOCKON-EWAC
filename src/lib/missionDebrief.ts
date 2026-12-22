@@ -44,7 +44,7 @@ export interface MissionDebrief {
   distanceM: number;
   accessPoints: number;
   highRisk: number;
-  /** Access points no estimator could place: the receiver did not move far enough. */
+  /** Access points no estimator could place: the receiver did not move far enough, or heard them from only two places. */
   unresolved: number;
   /**
    * Access points that travelled with the receiver: no position, and none to

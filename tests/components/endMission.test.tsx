@@ -102,7 +102,10 @@ describe('END MISSION asks first', () => {
   test('access points with no position are named, while they can still be fixed by driving on', () => {
     mountMission([ap(1, { location_resolved: false }), ap(2, { location_resolved: false }), ap(3)]);
     fireEvent.click(screen.getByRole('button', { name: /^End Mission$/i }));
-    expect(screen.getByTestId('unresolved-warning').textContent).toMatch(/2 of the 3 access points have no position/);
+    const warning = screen.getByTestId('unresolved-warning').textContent;
+    expect(warning).toMatch(/2 of the 3 access points have no position/);
+    // Not only a receiver that did not move: one heard from only two places too.
+    expect(warning).toMatch(/did not move far enough past them, or heard them from only two places/);
   });
 
   test('a hotspot that moved with the rig is named apart, not as something driving on would fix', () => {
@@ -120,7 +123,11 @@ describe('END MISSION asks first', () => {
     ]);
     fireEvent.click(screen.getByRole('button', { name: /^End Mission$/i }));
     expect(screen.getByTestId('moving-note').textContent).toMatch(/^1 access point\(s\) moved with the rig/);
-    expect(screen.getByTestId('apart-note').textContent).toMatch(/^1 access point\(s\) were heard at places too far apart for one fixed transmitter/);
+    const apart = screen.getByTestId('apart-note').textContent;
+    expect(apart).toMatch(/^1 access point\(s\) were heard at places too far apart for one fixed transmitter/);
+    // What would explain it, a loud fixed access point among them, not a verdict.
+    expect(apart).toMatch(/a radio carried between the places, two radios with the same address, or a\s+long-range or elevated access point/);
+    expect(apart).not.toMatch(/more than one radio/);
     expect(screen.queryByTestId('unresolved-warning')).toBeNull();
   });
 

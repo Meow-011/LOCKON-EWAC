@@ -1206,7 +1206,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
                 + (unresolved > 0 ? ` ${unresolved} of the ${of} access points have no position.` : '')
                 + (ambiguousOnMap > 0 ? ` ${ambiguousOnMap} have two equally good positions.` : '')
                 + (moving - apart > 0 ? ` ${moving - apart} ${moving - apart === 1 ? 'moves' : 'move'} with the rig and ${moving - apart === 1 ? 'has' : 'have'} no position to find.` : '')
-                + (apart > 0 ? ` ${apart} ${apart === 1 ? 'was' : 'were'} heard at places too far apart for one fixed transmitter and ${apart === 1 ? 'has' : 'have'} no position to find.` : '')
+                + (apart > 0 ? ` ${apart} ${apart === 1 ? 'was' : 'were'} heard at places too far apart for one fixed transmitter and ${apart === 1 ? 'is' : 'are'} not placed.` : '')
                 + ' Click for what each mark means.'}
               after={
                 /* Beside the key this chip holds: why a mark is the shape and colour it is. */
@@ -1229,7 +1229,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
                   </span>{' '}
                   {routeM < STATIONARY_ROUTE_M
                     ? `the route is ${formatDistance(routeM)}, too short to place any of them.`
-                    : 'the receiver did not move far enough past them.'}
+                    : 'the receiver did not move far enough past them, or heard them from only two places.'}
                   {' '}Each dashed circle counts those heard from one spot.
                 </p>
               )}
@@ -1245,14 +1245,14 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
               )}
               {apart > 0 && (
                 <p data-testid="apart-note" className="text-amber-200/90">
-                  <span className="text-amber-300">{apart} access point{apart === 1 ? ' was' : 's were'} heard too far apart</span>: heard from places too far apart for one fixed transmitter, so a radio carried from one to another, or more than one radio with one address. No route places {apart === 1 ? 'it' : 'them'}; {apart === 1 ? 'it is' : 'they are'} counted in the dashed circles with the unlocated.
+                  <span className="text-amber-300">{apart} access point{apart === 1 ? ' was' : 's were'} heard too far apart</span>: heard from places too far apart for one fixed transmitter at the strengths read there, so the readings fit a radio carried between the places, two radios with one address, or a long-range or elevated access point. {apart === 1 ? 'It is' : 'They are'} not placed, and {apart === 1 ? 'is' : 'are'} counted in the dashed circles with the unlocated.
                 </p>
               )}
               <div className="pt-1.5 border-t border-space-500/30 text-gray-400 space-y-1">
                 <p>Hovering a marker draws the radius containing roughly 95% of that estimate; the figure is in the popup either way, and UNCERTAINTY RING switches between the hovered one, all of them, and none.</p>
                 <p>Clicking a marker, or a row in the table, selects it: the others fade, its radius is drawn, and small white points show where it was heard from, larger where the signal was stronger. Esc, the X or a click on empty map shows everything again.</p>
                 {ambiguousOnMap > 0 && <p>Two positions: the route past those radios was straight, so which side they are on cannot be determined. Selecting one draws the alternative as a hollow copy of its mark, the same shape and colour, on a dashed line: the same network, not another one. One turn in a re-drive resolves it.</p>}
-                {unresolved > 0 && <p>No position: the receiver did not move far enough past them for any estimator to run. They are listed in the table and the report; driving or walking past them places them.</p>}
+                {unresolved > 0 && <p>No position: the receiver did not move far enough past them, or heard them from only two places, for any estimator to run. They are listed in the table and the report; driving or walking past them places them.</p>}
                 <p>The green S is where the route started and E where it ended; the arrows on the line point the way it went. At crawling speed the line is steadied for drawing, so the fix wandering is not drawn as a zig-zag; the recorded track is unchanged.</p>
                 <p data-testid="bridge-note">
                   A thin dashed grey line means no position was recorded between its ends: a GPS dropout of over {GAP_THRESHOLD_SECONDS} s, or a pause. Nobody was seen to travel along it, so it has no arrows and is not counted in the route's length.

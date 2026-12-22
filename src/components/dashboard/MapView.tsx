@@ -92,7 +92,7 @@ const MAP_KEY_ROWS: { swatch: ReactNode; label: string; note: string }[] = [
       </span>
     ),
     label: 'Heard here, not located',
-    note: 'never moved far enough, moves with the rig, or heard too far apart (counted apart on hover); coloured by the worst among them',
+    note: 'never moved far enough, heard from only two places, moves with the rig, or heard too far apart (counted apart on hover); coloured by the worst among them',
   },
   {
     swatch: <span className="block w-4 h-0.5 rounded" style={{ background: '#38bdf8' }} />,

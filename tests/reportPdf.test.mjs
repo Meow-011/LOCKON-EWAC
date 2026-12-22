@@ -518,8 +518,20 @@ test('heard too far apart is F, not R; heard from only two places is S', () => {
   assert.deepEqual(positionCodes(apart), ['F']);
   assert.deepEqual(positionCodes(tether), ['R']);
   assert.deepEqual(positionCodes(two), ['S']);
+  // v2.1.1: F says the readings do not fit one fixed transmitter and lists what
+  // would explain them, a loud fixed one among them; it no longer says which.
   const f = POSITION_CODES.find(c => c.code === 'F');
-  assert.match(f.meaning, /farther apart than one fixed transmitter could be heard from/);
+  assert.match(f.meaning, /the readings do not fit one fixed transmitter: a radio carried between the places, two radios with this address, or a long-range or elevated access point/);
+  assert.doesNotMatch(f.meaning, /more than one radio/);
+  // And S says where the coordinate of one heard from only two places is.
+  assert.match(POSITION_CODES.find(c => c.code === 'S').meaning, /or the middle of the two places/);
+  // The note the estimator writes now is coded F, as v2.1.0's (above) still is, and nothing else.
+  const lonAt = m => at.longitude + m / (M_PER_DEG_LAT * Math.cos(at.latitude * Math.PI / 180));
+  const history = [[0, -62], [8, -61], [16, -63], [3000, -62], [3008, -63], [3016, -61]]
+    .map(([m, rssi]) => ({ lat: at.latitude, lon: lonAt(m), rssi, frequency: 2437 }));
+  const est = estimateLocation(history, 'bayesian_grid');
+  assert.equal(est.apart, true);
+  assert.deepEqual(positionCodes({ ...apart, location_notes: est.notes }), ['F']);
 });
 
 test('a clean fix carries no caveat code, from either solver that states a radius', () => {

@@ -103,8 +103,9 @@ export function EndMissionModal({
               {debrief.unresolved === debrief.accessPoints
                 ? `None of the ${debrief.accessPoints} access points has a position`
                 : `${debrief.unresolved} of the ${debrief.accessPoints} access points have no position`}: the
-              receiver did not move far enough past them. They are kept, marked UNRESOLVED, at the point they
-              were heard from. KEEP SURVEYING and drive past them to place them.
+              receiver did not move far enough past them, or heard them from only two places. They are kept,
+              marked UNRESOLVED, at the point they were heard from or the middle of the two. KEEP SURVEYING and
+              drive past them to place them.
             </div>
           )}
 
@@ -118,9 +119,9 @@ export function EndMissionModal({
 
           {(debrief.apart ?? 0) > 0 && (
             <div data-testid="apart-note" className="text-[11px] font-mono text-gray-300 bg-space-800/60 border border-space-500/30 rounded px-3 py-2 leading-relaxed">
-              {debrief.apart} access point(s) were heard at places too far apart for one fixed transmitter: a radio
-              carried from one place to another, or more than one radio with the same address. They are not placed,
-              and their findings are kept.
+              {debrief.apart} access point(s) were heard at places too far apart for one fixed transmitter at the
+              strengths read there: a radio carried between the places, two radios with the same address, or a
+              long-range or elevated access point. They are not placed, and their findings are kept.
             </div>
           )}
 

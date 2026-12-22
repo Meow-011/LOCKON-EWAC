@@ -35,7 +35,7 @@ export function RouteAdvice() {
   const moving = [
     read.moving > 0 ? `${read.moving} move${read.moving === 1 ? 's' : ''} with the rig and cannot be placed from any route.` : '',
     read.apart > 0
-      ? `${read.apart} ${read.apart === 1 ? 'was' : 'were'} heard at places too far apart for one fixed transmitter and cannot be placed from any route.`
+      ? `${read.apart} ${read.apart === 1 ? 'was' : 'were'} heard at places too far apart for one fixed transmitter and ${read.apart === 1 ? 'is' : 'are'} not placed.`
       : '',
   ].filter(Boolean).join(' ');
   const summary = [

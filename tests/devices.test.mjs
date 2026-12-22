@@ -506,6 +506,11 @@ test('one heard too far apart is counted on its own, not as moving with the rig'
   const title = unresolvedGroupTitle(groups[0]);
   assert.match(title, /1 not located, 1 moving with the rig, 1 heard too far apart\./);
   assert.match(title, /Heard too far apart: heard from places too far apart for one fixed transmitter/);
+  // What would explain it, a loud fixed access point among them, not a verdict.
+  assert.match(title, /a radio carried between the places, two radios with one address, or a long-range or elevated access point\. Not placed\./);
+  assert.doesNotMatch(title, /more than one radio/);
+  // And the unlocated: a receiver that did not move, or only two places.
+  assert.match(title, /The receiver did not move far enough, or heard them from only two places, for any estimator to run/);
   const alone = unresolvedGroupTitle({ ...groups[0], n: 1, moving: 1, apart: 1 });
   assert.match(alone, /0 not located, 1 heard too far apart\./);
   assert.doesNotMatch(alone, /moving with the rig|hotspot|Drive or walk past/);

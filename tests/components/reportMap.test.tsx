@@ -232,7 +232,7 @@ describe('a survey that did not move', () => {
     expect(note).toMatch(/3 of the 4 access points have no position/);
     // The fixture's route is about 1.5 km: these were missed at a stop, not by
     // a survey that never moved, and the note must not blame the route.
-    expect(note).toMatch(/did not move far enough past them/);
+    expect(note).toMatch(/did not move far enough past them, or heard them from only two places\./);
     expect(note).not.toMatch(/too short/);
   });
 
@@ -349,12 +349,16 @@ describe('a survey that did not move', () => {
     const toggle = screen.getByRole('button', { name: /POSITIONS/ });
     expect(toggle.textContent).toBe('POSITIONS1 unplaced · 1 moves with the rig · 1 heard too far apart');
     expect(toggle.getAttribute('title')).toMatch(/1 moves with the rig and has no position to find/);
-    expect(toggle.getAttribute('title')).toMatch(/1 was heard at places too far apart for one fixed transmitter and has no position to find/);
+    expect(toggle.getAttribute('title')).toMatch(/1 was heard at places too far apart for one fixed transmitter and is not placed\./);
     const group = markers.find(m => m.added && m.element?.dataset.testid === 'unresolved-group');
     expect(group?.element?.title).toMatch(/1 not located, 1 moving with the rig, 1 heard too far apart\./);
     openPositions();
     expect(screen.getByTestId('moving-note').textContent).toMatch(/^1 access point moves with the rig/);
-    expect(screen.getByTestId('apart-note').textContent).toMatch(/^1 access point was heard too far apart/);
+    const apart = screen.getByTestId('apart-note').textContent;
+    expect(apart).toMatch(/^1 access point was heard too far apart/);
+    // v2.1.1: what would explain it, a loud fixed access point among them.
+    expect(apart).toMatch(/a radio carried between the places, two radios with one address, or a long-range or elevated access point\. It is not placed/);
+    expect(apart).not.toMatch(/more than one radio|No route places/);
   });
 
   test('with nothing unplaced or ambiguous the chip is a bare POSITIONS, still saying they are estimates', () => {

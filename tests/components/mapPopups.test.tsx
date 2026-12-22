@@ -173,10 +173,23 @@ describe('a popup for a radio with no position', () => {
 
   test('one heard too far apart says so, not "moved with the survey vehicle"', () => {
     const html = positionQualifier(apPopupFacts(AP({ location_resolved: false, location_moving: true, location_apart: true }), false));
-    expect(html).toContain('HEARD TOO FAR APART (not one fixed transmitter)');
+    expect(html).toContain('HEARD TOO FAR APART (does not fit one fixed transmitter)');
     expect(html).not.toContain('MOBILE DEVICE');
     expect(html).not.toContain('POSITION UNRESOLVED');
     expect(html).not.toMatch(/Drive or walk past/);
+    // What would explain it, a loud fixed access point among them, not a verdict.
+    expect(html).toMatch(/or a long-range or elevated access point\. Not placed;/);
+    expect(html).not.toMatch(/more than one radio/);
+  });
+
+  test('one heard from only two places is marked at their middle, not where the receiver stood', () => {
+    const two = AP({ location_resolved: false, location_notes: JSON.stringify(['Heard from only two places, 30.0 m apart: too few to locate this transmitter.']) });
+    const html = positionQualifier(apPopupFacts(two, false));
+    expect(html).toContain('POSITION UNRESOLVED');
+    expect(html).toMatch(/Heard from only two places, too few for any estimator to run\. This mark is\s+the middle of the two/);
+    expect(html).not.toMatch(/did not travel far enough/);
+    // A parked receiver keeps its own words.
+    expect(positionQualifier(apPopupFacts(AP({ location_resolved: false }), false))).toMatch(/did not travel far enough/);
   });
 });
 
