@@ -43,8 +43,8 @@
 //! message says where it is ([`finish`]): it is never deleted for want of a name.
 //!
 //! Nothing deletes a BACK UP NOW copy: not the uninstaller, not PURGE. Of the
-//! copies made before an update, the first made by each of the last three
-//! versions is kept, and the newest; after an update fails, so is the copy from
+//! copies made before an update, the first and the newest made by each of the
+//! last three versions are kept; after an update fails, so is the copy from
 //! before it, with the copies that lead back to it. Each new copy deletes the
 //! others, and only files named exactly as those copies are named
 //! ([`prune_before_update`]). What such a copy left when it was cut short is
@@ -79,9 +79,10 @@ pub const PREFIX: &str = "LOCKON-EWAC-backup-";
 /// What follows the time in the name of a copy made before an update.
 const BEFORE: &str = "-before-v";
 
-/// For how many versions the first copy made before an update is kept, the
-/// versions that made one most recently first. A version that started at once
-/// made one copy, so after updates that start, this is how many are kept.
+/// For how many versions the first and the newest copy made before an update
+/// are kept, the versions that made one most recently first. A version that
+/// started at once made one copy, its first and its newest, so after updates
+/// that start, this is how many are kept.
 pub const KEEP_BEFORE_UPDATE: usize = 3;
 
 /// How many backups one second may name before the next is refused.
@@ -970,26 +971,41 @@ async fn copy_from_before(folder: &Path, version: &str, applied: &[i64]) -> From
     }
 }
 
-/// Delete the copies made before an update but these: the first made by each
-/// of the [`KEEP_BEFORE_UPDATE`] versions that made one most recently; `keep`,
-/// the copy this start made; and the copy from before the update this start
-/// continues, with the copies that lead back to it ([`copy_from_before`]). Only
-/// files whose names [`before_update_copy`] reads are considered: BACK UP NOW's
-/// copies and every other file are left alone. First and most recently are by
-/// the time in the name.
+/// Delete the copies made before an update but these: the first and the newest
+/// made by each of the [`KEEP_BEFORE_UPDATE`] versions that made one most
+/// recently; `keep`, the copy this start made; and the copy from before the
+/// update this start continues, with the copies that lead back to it
+/// ([`copy_from_before`]). Only files whose names [`before_update_copy`] reads
+/// are considered: BACK UP NOW's copies and every other file are left alone.
+/// First, newest and most recently are by the time in the name.
 ///
 /// This kept the newest three, and the first made for the running version.
 /// After an update whose second migration failed, at every start, the version
 /// that fixed it kept its own first copy instead, and its first start deleted
 /// the only copy from before the update. A version's first copy is the one made
-/// before its migrations first ran. The copies its later starts made, which all
-/// failed, hold no more than the newest; they are kept only where the version
-/// that made them changes, on the way back to the copy from before the update,
-/// because that is how the next start recognises it. A version that started at
-/// once made one copy, so updates that start keep three.
+/// before its migrations first ran.
+///
+/// Then it kept each version's first copy and not its newest. An update failed
+/// part-way, the copy its error named was put back and used under the previous
+/// version, and the update, tried again, failed the same way. Its error named
+/// that start's own copy, the version's newest, the only one with the work in
+/// it and none of the update. The next version cannot tell such a start from
+/// one that succeeded ([`copy_from_before`]), so it names its own copy, and its
+/// first start deleted the one the last error named. A version's newest copy is
+/// the one its last start made. The copies between its first and its newest,
+/// made at starts that failed, hold no more than the newest; they are kept only
+/// where the version that made them changes, on the way back to the copy from
+/// before the update, because that is how the next start recognises it. A
+/// version that started at once made one copy, its first and its newest, so
+/// updates that start keep three.
+///
+/// When the next version cannot tell a start failed, the copy that start's
+/// error named is kept only while it is the first or the newest of one of the
+/// last three versions: always when that start made it, not always when it was
+/// an earlier copy, found by walking back.
 fn prune_before_update(folder: &Path, keep: &Path, from_before: &FromBefore) -> Vec<PathBuf> {
     let copies = before_update_copies(folder);
-    // Each version's first copy, and its newest, for the order.
+    // Each version's first copy and its newest.
     let mut versions: Vec<(&Found, &Found)> = Vec::new();
     for copy in &copies {
         match versions.iter_mut().find(|(f, _)| f.version == copy.version) {
@@ -1009,7 +1025,7 @@ fn prune_before_update(folder: &Path, keep: &Path, from_before: &FromBefore) -> 
     let kept: Vec<&std::ffi::OsStr> = versions
         .iter()
         .take(KEEP_BEFORE_UPDATE)
-        .map(|(f, _)| f.path.as_path())
+        .flat_map(|(first, newest)| [first.path.as_path(), newest.path.as_path()])
         .chain([keep])
         .chain(from_before.first.as_deref())
         .chain(from_before.links.iter().map(PathBuf::as_path))
@@ -2076,12 +2092,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The first copy each of the last three versions made, and the newest. A
+    /// The first and the newest copy each of the last three versions made. A
     /// version that started at once made one copy, so this is three after
-    /// updates that start; v2.0.16 here made two in one second, and its second
-    /// goes. The newest three were kept, whichever version made them.
+    /// updates that start. v2.0.16 here made two in one second and a third a
+    /// week later, and its second goes: the time in the name decides which is
+    /// newest before the `-n` does. The newest three were kept, whichever
+    /// version made them; then each version's first, and not its newest.
     #[test]
-    fn the_first_copy_of_each_of_the_last_three_versions_is_kept() {
+    fn the_first_and_the_newest_copy_of_each_of_the_last_three_versions_are_kept() {
         let dir = scratch("prune");
         let downloads = dir.join("Downloads");
         std::fs::create_dir_all(&downloads).unwrap();
@@ -2091,6 +2109,7 @@ mod tests {
             "LOCKON-EWAC-backup-2026-06-05-090000-before-v2.0.14.db",
             "LOCKON-EWAC-backup-2026-09-05-090000-before-v2.0.16.db",
             "LOCKON-EWAC-backup-2026-09-05-090000-before-v2.0.16-2.db",
+            "LOCKON-EWAC-backup-2026-09-12-090000-before-v2.0.16.db",
         ];
         // Never deleted: BACK UP NOW's copies, one of them cut short, one someone
         // copied, another file, and a folder named like a copy. (What a copy
@@ -2117,7 +2136,7 @@ mod tests {
             pool.close().await;
         });
 
-        let mut want: Vec<String> = [BEFORE_FIRST, older[2], older[3]]
+        let mut want: Vec<String> = [BEFORE_FIRST, older[2], older[3], older[5]]
             .iter()
             .chain(others.iter())
             .map(|s| s.to_string())
@@ -2272,6 +2291,16 @@ mod tests {
         names
     }
 
+    /// The names of `paths`, sorted, as [`names`] lists a folder.
+    fn listing(paths: &[&PathBuf]) -> Vec<String> {
+        let mut names: Vec<String> = paths
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
     /// The v2.1.0 review's finding 2. An update brings two migrations; the first
     /// is kept and the second fails, at every start. The previous version refuses
     /// a database with a migration it does not know, so what follows is a version
@@ -2333,7 +2362,10 @@ mod tests {
     /// Versions that each fail the same way, one after another. The copy from
     /// before the update is named and kept through all of them, and the copies
     /// that lead back to it are kept while the update has not started. Once it
-    /// has, the next updates take Downloads back to three.
+    /// has, the next update keeps the first and the newest copy of each of the
+    /// last three versions: v2.1.4 made three, so four are left. Later updates
+    /// take Downloads back to three as v2.1.4 drops out of the last three, as
+    /// `the_copies_a_failed_update_kept_go_as_later_updates_start` shows.
     #[test]
     fn the_copy_from_before_the_update_is_found_across_versions_that_all_fail() {
         let dir = scratch("chain");
@@ -2366,7 +2398,7 @@ mod tests {
             assert!(matches!(outcome, BeforeUpdate::Saved { first: None, .. }), "{outcome:?}");
             pool.close().await;
         });
-        let mut want: Vec<String> = [(20, 0, "2.1.3"), (21, 0, "2.1.4"), (22, 0, "2.1.5")]
+        let mut want: Vec<String> = [(20, 0, "2.1.3"), (21, 0, "2.1.4"), (21, 2, "2.1.4"), (22, 0, "2.1.5")]
             .iter()
             .map(|&(d, m, v)| made(&downloads, d, m, v).file_name().unwrap().to_string_lossy().into_owned())
             .collect();
@@ -2554,6 +2586,95 @@ mod tests {
             }
             pool.close().await;
         });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The v2.1.2 review's finding 1. An update fails part-way, and the
+    /// operator does what the restore steps say: puts back the copy its error
+    /// named, goes back to the previous version and works on. Tried again, the
+    /// update fails the same way, and its error names that start's own copy,
+    /// the only one with the work in it and none of the update. The version
+    /// after it cannot tell that start from one that succeeded, so it names its
+    /// own copy, the limit above; and pruning kept each version's first copy
+    /// only, so its first start deleted the one the last error named. That copy
+    /// is now kept, as the docs say, until three newer versions have each made
+    /// one.
+    #[test]
+    fn after_a_restore_and_a_retry_the_copy_the_last_error_named_is_kept() {
+        let dir = scratch("retried");
+        let downloads = dir.join("Downloads");
+        let db = dir.join("ewac.db");
+        let restored = made(&downloads, 10, 0, "2.1.6");
+        let retried = made(&downloads, 17, 0, "2.1.6");
+        let fix = made(&downloads, 24, 0, "2.1.7");
+        let next = [made(&downloads, 25, 0, "2.1.8"), made(&downloads, 26, 0, "2.1.9")];
+        let worked = |path: PathBuf| async move {
+            let mut conn = open(&path).await;
+            let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM missions WHERE id = 'm3'")
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+            conn.close().await.unwrap();
+            n == 1
+        };
+        tauri::async_runtime::block_on(async {
+            let pool = source(&dir).await;
+            migrate(&dir, &pool, &[1]).await;
+            // v2.1.6 brings 2 and 3: 2 is kept and 3 fails. Its error names its copy.
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.6", on(10, 0)).await;
+            let BeforeUpdate::Saved { path, first: None, .. } = &outcome else { panic!("{outcome:?}") };
+            assert_eq!(path, &restored);
+            migrate(&dir, &pool, &[1, 2]).await;
+            pool.close().await;
+            // The restore steps: the database moved aside and that copy put in its
+            // place. The previous version makes no copy, and a week's work follows.
+            for name in ["ewac.db", "ewac.db-wal", "ewac.db-shm"] {
+                let _ = std::fs::remove_file(dir.join(name));
+            }
+            std::fs::copy(&restored, &db).unwrap();
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(SqliteConnectOptions::new().filename(&db))
+                .await
+                .unwrap();
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1], "2.1.5", on(10, 30)).await;
+            assert!(matches!(outcome, BeforeUpdate::NotNeeded), "{outcome:?}");
+            sqlx::query("INSERT INTO missions VALUES ('m3', 'Port Kestrel north')")
+                .execute(&pool)
+                .await
+                .unwrap();
+            // v2.1.6 a week later fails the same way. Its error names its own
+            // copy, which holds the week.
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.6", on(17, 0)).await;
+            let BeforeUpdate::Saved { path, first: None, .. } = &outcome else { panic!("{outcome:?}") };
+            assert_eq!(path, &retried);
+            migrate(&dir, &pool, &[1, 2]).await;
+            // v2.1.7, which fails at 3 too, names its own copy: the limit.
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.7", on(24, 0)).await;
+            let BeforeUpdate::Saved { path, first: None, .. } = &outcome else { panic!("{outcome:?}") };
+            assert_eq!(path, &fix);
+            assert_eq!(
+                names(&downloads),
+                listing(&[&restored, &retried, &fix]),
+                "v2.1.7's first start deleted the copy v2.1.6's last error named"
+            );
+            // That copy is the one to go back to v2.1.5 with: the week, and none
+            // of the update. The one restored lacks the week; v2.1.7's holds 2.
+            assert!(worked(retried.clone()).await, "the copy kept lacks the week");
+            assert!(!tables(&retried).await.contains(&"step_2".to_string()));
+            assert!(!worked(restored.clone()).await);
+            assert!(tables(&fix).await.contains(&"step_2".to_string()));
+            // v2.1.8 fixes 3 and starts, and v2.1.9 brings 4. v2.1.6's copies are
+            // kept until three newer versions have each made one.
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.8", on(25, 0)).await;
+            assert!(matches!(outcome, BeforeUpdate::Saved { first: None, .. }), "{outcome:?}");
+            migrate(&dir, &pool, &[1, 2, 3]).await;
+            assert_eq!(names(&downloads), listing(&[&restored, &retried, &fix, &next[0]]));
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3, 4], "2.1.9", on(26, 0)).await;
+            assert!(matches!(outcome, BeforeUpdate::Saved { first: None, .. }), "{outcome:?}");
+            pool.close().await;
+        });
+        assert_eq!(names(&downloads), listing(&[&fix, &next[0], &next[1]]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
