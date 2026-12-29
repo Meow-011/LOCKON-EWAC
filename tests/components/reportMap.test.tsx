@@ -497,6 +497,41 @@ describe('when the basemap does not arrive', () => {
     expect(screen.queryByText(/BASEMAP OFFLINE/)).toBeNull();
     expect(net.requests.map(r => r.url)).toEqual([MAP_STYLES.DARK]);
   });
+
+  test('a server that answers while its style will not load: one return, and no promise of another', async () => {
+    /*
+      Review of v2.1.2, host-ui-diff finding 3. The check counts any answer, so
+      a web filter's 403 page passes it: this panel went back to the online
+      style and off it again every two minutes, and said each time that the
+      online map comes back by itself.
+    */
+    vi.useFakeTimers();
+    archive.style = { version: 8, name: 'installed archive', sources: {}, layers: [] };
+    net.reachable = true;
+    const map = mountUnloaded();
+    const settle = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+    const PROMISE = /The online map comes back by itself once the connection answers/;
+
+    act(() => { map.emit('error', { error: new Error('style.json: 403 Forbidden') }); });
+    await settle();
+    expect(currentStyle(map)).toBe(archive.style);
+    expect(screen.getByText(PROMISE)).toBeTruthy();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(T.settleMs); });
+    await settle();
+    expect(currentStyle(map)).toBe(MAP_STYLES.DARK);
+    act(() => { map.emit('error', { error: new Error('style.json: 403 Forbidden') }); });
+    await settle();
+    expect(currentStyle(map)).toBe(archive.style);
+    expect(screen.getByText(/BASEMAP OFFLINE/)).toBeTruthy();
+    expect(screen.getByText(/keeps this one until the connection changes/)).toBeTruthy();
+    expect(screen.queryByText(PROMISE)).toBeNull();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(20 * 60_000); });
+    await settle();
+    expect(net.requests).toHaveLength(1);
+    expect(currentStyle(map)).toBe(archive.style);
+  });
 });
 
 /*

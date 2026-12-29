@@ -53,10 +53,10 @@ Everything the application does, and why each part works the way it does. The [R
 ---
 
 ## Reports & Archive
-- **Exports are one grouped menu.** PDF, CSV, JSON, KMZ and GeoJSON live under a single `EXPORT` menu grouped by what the reader of the file will do with it. The map export is a KMZ rather than a KML because the two placemark icons travel inside it: as hrefs they were fetched from Google over plain HTTP, which meant a cleartext request leaving the client's machine at the moment they opened the assessment. A survey's CSV is filed the way the KMZ's folders are: worst severity first, then by issue, then by name, and its first columns are SEVERITY, ISSUE, SSID, BSSID, ENCRYPTION and POSITION, with what to do about the finding in WHAT_TO_DO. `PURGE` sits outside the menu, behind a divider, because it is irreversible. Spatial exports are disabled with the reason shown for a LAN sweep, which has no coordinates in it, rather than accepting the click and answering with a toast.
+- **Exports are one grouped menu.** PDF, CSV, JSON, KMZ and GeoJSON live under a single `EXPORT` menu grouped by what the reader of the file will do with it. The map export is a KMZ rather than a KML because the two placemark icons travel inside it: as hrefs they were fetched from Google over plain HTTP, which meant a cleartext request leaving the client's machine at the moment they opened the assessment. A survey's CSV is filed the way the KMZ's folders are: worst severity first, then by issue, then by name, and its first columns are SEVERITY, ISSUE, SSID, BSSID, ENCRYPTION and POSITION, with what to do about the finding in WHAT_TO_DO. SEVERITY says "No finding" where nothing was raised, and "not assessed" for the computer that ran a LAN sweep. An access point with a likely or confirmed rogue verdict is filed under that verdict in both, even when another of its findings is worse, because the first thing to find out is whose radio it is; its colour and shape stay those of its worst finding. The KMZ draws only access points with a position, but its summary counts every one in the survey and says how many it left off the map, why (moved with the receiver, heard too far apart, or no GPS fix), and how many of those are CRITICAL or HIGH. `PURGE` sits outside the menu, behind a divider, because it is irreversible. Spatial exports are disabled with the reason shown for a LAN sweep, which has no coordinates in it, rather than accepting the click and answering with a toast.
 - **Persistent Asset Database:** Native SQLite persistence layer (`ewac.db`) for all intel reports, findings, and host discovery state. Prevents `QuotaExceededError` from local storage limitations and ensures enterprise-scale data integrity.
 - **Database backup in one click:** BACK UP NOW in Settings → Local Data saves a copy of `ewac.db` in your Downloads folder, named for the date and time. It is safe during a survey, never overwrites a file, and neither PURGE nor the uninstaller deletes it. Restoring is by hand, with the steps on the card and in docs/TROUBLESHOOTING.md.
-- **A copy before every update that changes the database:** a new version that is about to change the database saves a copy in Downloads first, named `…-before-v` plus the version, and keeps the first one made by each of the last three versions, and the newest. After a failed update it also keeps the copy from before it, and a few made since, whether you start the same version again or a newer one that fixes the update. Nothing to set up; Settings → Local Data names the last one. If it could not be made, a warning says why when the window opens. A failed copy never stops the app from starting.
+- **A copy before every update that changes the database:** a new version that is about to change the database saves a copy in Downloads first, named `…-before-v` plus the version, and keeps the first and the newest one made by each of the last three versions. After a failed update it also keeps the copy from before it, and a few made since, whether you start the same version again or a newer one that fixes the update. Nothing to set up; Settings → Local Data names the last one. If it could not be made, a warning says why when the window opens. A failed copy never stops the app from starting.
 - **Comprehensive Intelligence Reports:** Select multiple archives across both wardriving surveys and LAN audits to combine them into a single PDF, complete with an **Interactive Clickable Table of Contents**. The PDF is written for the people who own the networks: a two-page executive summary with the top actions and what the report cannot tell you, then findings grouped by issue with one row per affected network or host. Its length follows the findings, not the number of networks heard; the per-network detail is in the CSV and KMZ.
 - **Archive import:** IMPORT on the Archive page loads an archive from a JSON file. It is marked as imported on screen ("IMPORTED — NOT FROM THIS TOOL") and in the PDF, because this installation cannot vouch for where it came from.
 - **An archive says what saved it.** From v2.1.1 every archive records the application version that saved it, and a survey the version of the position method that placed its access points. The PDF's appendix prints what each archive recorded, or "not recorded (saved before v2.1.1)", rather than this build's version for all of them, and an imported archive keeps the stamp it came with. What a DEEP sweep read on port 445 is counted from its hosts: the appendix says how many had 445 open and on how many SMB signing and SMBv1 were read, and a sweep that read neither (one from before v2.1.0) says so.
@@ -96,7 +96,7 @@ This replaced five separate rule sets that disagreed with each other — badly e
 - **Five levels** (CRITICAL/HIGH/MEDIUM/LOW/INFO) from a 0-100 score, with the bands printed in the report so a label can be checked.
 - **The criteria on screen.** CRITERIA beside either survey map's key, and "Why this rating?" on an access point, open the rules the rating came from: every Wi-Fi security, WPS and rogue-AP rule with its score, level, reason and fix, read from the tables the rule set scores with rather than restated.
 - **Confidence is separate from severity.** A suspected rogue AP is a high-severity finding at low confidence, not a low-severity one — a reader needs both facts. `CONFIRMED` means directly observed; `LIKELY` means inferred from strong evidence such as a version banner but not exercised; `SUSPECTED` means indicators present but insufficient to assert.
-- **Findings persist with a stable fingerprint**, so a retest recognises the same issue instead of reporting everything as new. A baseline keeps the findings of the archive it was recorded from; the PDF's retest section sorts them into STILL OPEN, NEWLY FOUND, NOT CHECKED IN THE BASELINE (on a port the baseline's sweep did not probe, so not called new), NO LONGER SEEN (surveyed again, issue absent) and NOT RE-CHECKED — and never calls anything fixed on the strength of not having seen it. What each LAN sweep probed is read from that sweep's own record, the baseline's and the retest's, not from the lists of the version making the PDF. The SMB and TLS checks a DEEP sweep runs itself are read from the archives: a fixed SMB signing, SMBv1 or TLS finding is NO LONGER SEEN when the retest's own check completed on that host and port, and an SMB or weak-cipher finding the baseline's archive shows it never read is NOT CHECKED IN THE BASELINE rather than new.
+- **Findings persist with a stable fingerprint**, so a retest recognises the same issue instead of reporting everything as new. A baseline keeps the findings of the archive it was recorded from; the PDF's retest section sorts them into STILL OPEN, NEWLY FOUND, NOT CHECKED IN THE BASELINE (on a port the baseline's sweep did not probe, so not called new), NO LONGER SEEN (surveyed again, issue absent) and NOT RE-CHECKED — and never calls anything fixed on the strength of not having seen it. What each LAN sweep probed is read from that sweep's own record, the baseline's and the retest's, not from the lists of the version making the PDF. The SMB and TLS checks a DEEP sweep runs itself are read from the archives: a fixed SMB signing, SMBv1 or TLS finding is NO LONGER SEEN when the retest's own check completed on that host and port, and an SMB or weak-cipher finding the baseline's archive shows it never read is NOT CHECKED IN THE BASELINE rather than new. So is a TLS finding on a port the baseline's archive lists open but holds no TLS record for: QUICK and STEALTH inspect no TLS, and DEEP inspects only a host's first HTTPS port. A service check's finding on a port a retest sweep that saw the host probed and found closed is NO LONGER SEEN, as the port is. A port-only Telnet, Redis or MySQL finding and the service check's finding that proved the problem on the same host and port are one issue, so it is STILL OPEN whichever visit ran the check. The section dates the baseline by when its data was gathered (when its sweep ended, or the archive's own time), with when it was recorded where that differs.
 - **CVE findings say they were banner-matched, not exploited**, and carry the age of the CVE data they came from.
 
 ---
@@ -309,21 +309,52 @@ group), but two groups count only when physics rules out one fixed
 transmitter. Two places of each must be farther from both places of the other
 than an access point radiating 30 dBm (1 W), with 6 dB to spare, could be
 heard from in free space at the strengths read there. The same simulated
-access point is now flagged in none of 200 runs at 14 to 26 dBm and 2 of 200
+access point was then flagged in none of 200 runs at 14 to 26 dBm and 2 of 200
 at 30 dBm. The note gives the two readings that decided it, how far apart they
 were and how far each could reach, and says the readings do not fit one fixed
 transmitter: a radio carried between the places, two radios with this address,
 or a long-range or elevated access point radiating more than that would
 explain them.
 
-It still gets no position. Where the rule fires on one address heard at two
-places, the grid would have put it hundreds of metres from both with a radius
-covering neither, in all 46 simulated runs. On the development database 4 of
-the 7 networks v2.1.0 flagged still are, all with randomised addresses, and
-none was added. The cost is the other way round: an address carried between
-two places but heard there only weakly is placed between them again, because
-one access point could reach both. At 2.4 GHz, places 2 km apart rule that out
-only when it was read at about -64 dBm or stronger at both.
+Those 6 dB were meant for a ground reflection and the receiving antenna
+together, which covers a 0 dBi antenna. The antennas [INSTALL](INSTALL.md)
+recommends are 5 to 9 dBi, and through one an ordinary fixed access point read
+louder than that. Simulated in free space from roads either side of it (100 m
+and 480 m, or 30 m and 700 m), at 20 dBm on 2.4 and 5 GHz and 27 dBm on
+5.8 GHz, it was heard too far apart in up to 101 of 200 runs through a 9 dBi
+antenna. "Moves with the rig" was not bounded at all: -60 dBm or stronger at
+places more than 300 m apart was proof of travel, and the same access point
+lost its position that way in up to 200 of 200 runs, and in 189 of 200 through
+a 5 dBi antenna on the 30 m and 700 m roads. Since v2.1.3 the bound has 15 dB
+to spare, **a receiving antenna of up to 9 dBi** and a ground reflection of up
+to 6 dB, and strong readings prove travel only when they were taken farther
+apart than one fixed access point could be heard from by that bound (and more
+than 300 m apart, so a GPS jump beside a parked receiver still does not
+count). On those runs neither rule fires through 0, 5 or 9 dBi: 0 of 200 in
+every case. Through 0 dBi, from the 100 m and 480 m roads, neither fires on
+2.4 or 5 GHz at 14 to 33 dBm either, nor where the roads are 1.8 km long; in
+v2.1.2 they took up to all 200 runs from 26 dBm. With a ground reflection
+drawn onto every reading as well, 27 dBm on 5.8 GHz through 9 dBi still does,
+in 5 and 47 runs of 200 on the two pairs of roads: that is 3 dB under the
+bound, and the 3 dB of fading on every reading takes some over it. Through an
+antenna of more gain, a directional one above all, a fixed access point can
+still be marked either way, and the report says so wherever R or F is in it.
+
+It still gets no position. Where the rule fires on one address heard on two
+drive-bys 4 to 8 km apart, the grid would have put it 1.5 to 2.7 km from the
+nearer with a radius covering neither, in all 106 simulated runs. In v2.1.1 on
+the development database 4 of the 7 networks v2.1.0 flagged still were, all
+with randomised addresses, and none was added; v2.1.3 keeps 2 of those 4 and
+all 6 that move with the rig, and adds none. The cost is the other way
+round: an address carried between two places but heard there only weakly is
+placed between them again, because one access point could reach both. At
+2.4 GHz, places 2 km apart rule that out only when it was read at about
+-55 dBm or stronger at both (-64 dBm with 6 dB to spare), and an address read
+that strongly at both is mostly marked "moves with the rig" instead.
+Simulated through a 0 dBi antenna, one address on two drive-bys 2 km apart now
+gets no position in 9 of 90 runs, where v2.1.2 refused it in 78. Through the
+9 dBi antenna the bound makes room for, it reads 9 dB stronger, and gets none
+in 82 of 90.
 
 ### The radio model
 
@@ -347,7 +378,7 @@ Recorded per mission (`mission_coverage`): distance travelled, duration, GPS fix
 
 ## Hardware Readiness
 
-`check_capabilities` probes Npcap, raw layer-2 capture, elevation and the Wi-Fi interface, and Settings shows the result per feature with the reason anything is blocked. A feature is READY or BLOCKED; a feature that could start but whose precondition was never verified would show **UNCONFIRMED**, and that is never summed into ALL AVAILABLE, on screen or in the report.
+`check_capabilities` probes Npcap, raw layer-2 capture, elevation and the Wi-Fi interface, and Settings shows the result per feature with the reason anything is blocked. A feature is READY or BLOCKED; a feature that could start but whose precondition was never verified would show **UNCONFIRMED**, and that is never summed into ALL AVAILABLE, on screen or in the report. A band is a limit of its own: the report's method appendix names a band the adapter cannot tune, where a network would not have been heard, and one whose support is unknown, where it may not have been, and says no finding is limited by the adapter only when every feature was available and all three bands are supported.
 
 This is the gap most likely to produce a *wrong* report. A passive capture with no Npcap returns nothing, and nothing is indistinguishable from a clean result. The only precondition anything used to check was whether scapy could be imported, which succeeds on a machine with no Npcap at all.
 

@@ -5351,6 +5351,410 @@ be updated. The LAN CSV is as it was.
 A CSV cannot carry column widths, colours or folders. A spreadsheet with a
 sheet per level would need an XLSX writer, which was not added for this.
 
+### v2.1.3: A retest that read a service check, a sweep with no TLS check and a closed port as change
+
+From the review of v2.1.2 (deliverables: M1 and L7; host-ui-diff: findings 5
+and 6). Each fix has a test that fails without it; no migration. No rule or
+score changes, so the rule set stays at 13, and nothing here moves a position.
+
+- **A service check's proof and the port it proved were two issues.** A
+  port-only Telnet, Redis or MySQL finding and the service check's finding that
+  demonstrates the problem on that port (`telnet_cleartext` on 23,
+  `redis_no_auth` on 6379, `mysql_exposed` on 3306) are one exposure, and
+  `dedupeFindings` keeps the demonstrated one. Their fingerprints differ, and
+  the check runs only on the hosts the operator inspects, so a retest that
+  inspected a host the baseline had not called the exposure NO LONGER SEEN and
+  the proof NEWLY FOUND with nothing changed; the reverse called the exposure
+  NEWLY FOUND and the proof NOT RE-CHECKED. `compareToBaseline` now compares
+  the two as one issue on the same host and port, reading
+  `SUPERSEDES_EXPOSED_PORT`, which `riskEngine.ts` exports rather than a copy
+  being kept: seen on both visits, it is STILL OPEN, listed as the export holds
+  it. A proof on another host, or a code on a port it does not demonstrate, is
+  not paired.
+- **A service check's finding on a port the baseline's sweep never probed was
+  new.** Only an exposed service or a CVE on such a port was NOT CHECKED IN
+  THE BASELINE, so a Redis or MySQL proof after a QUICK baseline, which probes
+  neither port, was NEWLY FOUND. A service check examines only ports a sweep
+  found open, so any service check's finding on a port the baseline's sweep
+  did not probe is now NOT CHECKED IN THE BASELINE (`lookedThen`), as the
+  section's key already said.
+- **After a QUICK or STEALTH baseline, every TLS finding of a DEEP retest was
+  NEWLY FOUND.** Neither mode inspects TLS, and DEEP inspects only the first
+  HTTPS port a host has open. A TLS finding on a host and port the baseline's
+  archive lists open but holds no TLS record for, the sweep's or the drawer's,
+  is now NOT CHECKED IN THE BASELINE (`tcpOpen` in `sweepChecks.ts`, read
+  beside `families`). One on a port the baseline probed and found closed stays
+  NEWLY FOUND, as an SMB finding does on a 445 that was closed, and so does
+  everything when the baseline's archive is gone. The empty group's sentence
+  says "on a port it lists open", so it stays true.
+- **A service check's finding on a port the retest found closed was NOT
+  RE-CHECKED.** When the fix was closing the port, the port's exposure read NO
+  LONGER SEEN while the SMB or TLS finding on it stayed NOT RE-CHECKED,
+  "nothing looked again", though the retest's sweep had probed the port. A
+  baseline service check's finding is now NO LONGER SEEN when a retest sweep
+  that saw the host probed its port and no archive in the export lists it open.
+  Everything else keeps the safe direction: a port the retest did not probe
+  (8443 by QUICK), a host it did not see, a port still open with no reading, or
+  a port another archive in the export lists open leaves it NOT RE-CHECKED. The
+  engine drops a host whose port probe STOP interrupted, so the ports of a host
+  an archive lists were all probed.
+- **The section dated the baseline by when it was recorded.** "Compared
+  against baseline ..., taken" printed the baseline row's `created_at`, so a
+  sweep four weeks old, recorded on the day of the retest, read as taken that
+  day. It now prints when the data was gathered: when the baseline's sweep
+  ended (`scan_sessions.completed_at`, written at the end and at HALT), or with
+  no such time (the app was closed during the sweep, its row is gone, or the
+  baseline is a survey's) when the earliest archive of that sweep or survey on
+  this computer was saved. "Recorded as a baseline" and its time follow where
+  they print differently, and with neither the section says the time cannot be
+  told. An archive is matched after parsing, so one whose text merely mentions
+  the session id is not taken for it.
+
+Left as they are: when the retest's own check no longer proves the problem (a
+Redis that now asks for a password) on a port still open, the pair is STILL
+OPEN as the port-only finding the retest holds, and the section does not say
+the password part was fixed; a baseline TLS record that did not complete on a
+port still leaves a new finding there NEWLY FOUND, as v2.1.1 left it; and an
+imported archive is dated by the time it carries.
+
+### v2.1.3: What the KMZ leaves off the map, a likely rogue's folder, and SEVERITY's words
+
+Items 5, 13, 14 and 15 of the review of v2.1.2 (deliverables: findings M4,
+L4, L5 and L6). Each fix has a test that fails without it; no migration. No
+rule or score changes, so the rule set stays at 13, and nothing here moves a
+position.
+
+- **The KMZ counted only what it drew.** It draws no access point without a
+  position, which is right: one that moved with the receiver carries the
+  receiver's coordinate, one heard too far apart has none that fits, and one
+  heard with no GPS fix has none at all. But the summary's headline and the
+  line under the document's name counted the drawn ones only, so a 60-network
+  survey read "55 access points" beside a PDF of 60 and a CSV of 60 rows, and
+  the two CRITICAL open networks among the five left out were mentioned
+  nowhere in the KMZ. Both now count every access point, the line under the
+  name adds "5 with no position", and one line under WHAT IS ON THE MAP says
+  how many were left off the map, how many for each reason, how many of them
+  are CRITICAL or HIGH, and that all of them are in the CSV, with each one
+  that has a finding at MEDIUM or above under FINDINGS in the PDF. With
+  nothing left off there is no such line.
+- **The PDF said the CSV holds each lower-severity finding's reason and
+  remedy.** The CSV names each one on its network's or host's row (FINDINGS).
+  It holds no reason, and a remedy only for the finding a survey row is filed
+  under (WHAT_TO_DO); the LAN CSV has no remedy column. The sentence under
+  LOWER SEVERITY now says the CSV lists each with its network or host, and
+  that the reason and remedy are shown on screen. No column was added.
+- **An open copy with a LIKELY rogue verdict was filed as an unencrypted
+  network.** Its open network scores 95 (CRITICAL) and the LIKELY verdict 75
+  (HIGH), so `headlineOf` chose the open network. The KMZ filed the copy under
+  "Unencrypted network", and its card and the CSV's WHAT_TO_DO said to enable
+  WPA2-Enterprise or WPA3 on a radio that may not be the reader's. A CONFIRMED
+  copy (90) won the tie as a rogue, so LIKELY and CONFIRMED copies landed in
+  different folders. A rogue verdict of LIKELY or CONFIRMED is now the
+  headline whatever else the access point has: the folder's issue, the card's
+  band and WHAT TO DO, and the CSV's ISSUE, CONFIDENCE and WHAT_TO_DO. The
+  open network goes under ALSO FOUND and stays in FINDINGS. A SUSPECTED
+  verdict still leads only where it is the worst finding. The level, and so
+  the colour, is still the worst severity.
+- **The CSV's SEVERITY said INFO for no finding.** It wrote the level
+  `worstOf` gives an empty list: 43 INFO rows in that survey, beside a PDF
+  that counted no INFO finding and a KMZ that said "No finding". The LAN CSV
+  graded the computer that ran the sweep the same way, which the PDF marks
+  "THIS MACHINE: ran the sweep, not assessed". SEVERITY now says "No finding",
+  and "not assessed" for that computer unless a check raised a finding about
+  it. A real INFO finding still prints INFO; no rule raises one today.
+
+Left as they are: the mark's shape. On every map it is the kind of the worst
+finding (`markOfFindings`): the live map, the report's map, the PDF figure and
+the KMZ draw it so, and the report map's key, the PDF figure's caption, the
+CRITERIA panel and the KMZ's key say so in words. Drawing a likely rogue as a
+diamond whatever else it has would change that rule in each of them. So the
+open copy is still a red triangle, now in the folder
+"Possible rogue access point (LIKELY)", and the KMZ's summary says why when
+such a mark is in the file. The GeoJSON is unchanged: its `severity` is still
+INFO for no finding, beside a null `confidence`.
+
+### v2.1.3: Tables above the footer, the surest issue first, and two limits said where they are read
+
+From the review of v2.1.2 (deliverables: findings M3, L1, L2 and L3). Each
+fix has a test that fails without it; no migration. No rule, score, label or
+count changes, so the rule set stays at 13, and nothing here moves a position.
+
+- **Tables ran under the footer.** `TABLE_MARGIN` set no `bottom`, so
+  autotable kept its own 14.1 mm, and a table that reached the foot of a page
+  ran to 282.9 mm: past the last body line at 272 and across the footer rule
+  at 280. The review found the last TOP ACTIONS row of a combined report under
+  the rule, and a row under it at page breaks of a 71-host audit's tables.
+  Tables now stop at `CONTENT_BOTTOM_GAP`, where the body does. The review
+  counted 24 tables on `TABLE_MARGIN`; there are 20, and four of them set only
+  their sides: SUBNET SWEEP COVERAGE's subnet table, a traceroute path's hops
+  and its analysis, and the segmentation table. Those also began a
+  continuation page at 14.1 mm, over the running head, and use
+  `TABLE_MARGIN` now. The test draws a 48-network survey and a 90-host audit,
+  with four 30-hop paths and a 40-subnet segmentation table, in one document,
+  and checks every line of text, every cell and every rule on every page
+  against the body's top and bottom: 224 fell outside on 16 pages before,
+  none now.
+- **TOP ACTIONS put two CVE guesses before a proven Redis.** Within a severity
+  the groups were ordered by top score, count and then the issue's name, so
+  the CRITICAL rows ran: a LIKELY CVE match, two SUSPECTED ones, then the
+  unauthenticated Redis and the served `.env`, only because "C" sorts before
+  "R" and "S". After severity a group now ranks by its surest finding:
+  CONFIRMED, then LIKELY, then SUSPECTED. A finding with no confidence ranks
+  as CONFIRMED, which is what the findings table stores for it and how the
+  headline counts it. Score, count and name order the rest as before. FINDINGS
+  reads the same order, and so does the choice of which MEDIUM issues fill
+  TOP ACTIONS's ten rows.
+- **The appendix said nothing was limited by the adapter, under "6 GHz
+  UNKNOWN".** It decided that from the 802.11 features and never read the
+  bands. A band is a limit of its own: the appendix now names a band the
+  adapter at export cannot tune ("a network on 6 GHz would not have been
+  heard") and one whose support is unknown ("may not have been heard"), after
+  whatever it says about the features. An engine that reports no bands leaves
+  all three unknown. The sentence that nothing is limited is printed only when
+  every feature was available and all three bands are supported.
+- **Only the appendix said a QUICK sweep asks each host nine ports.** A reader
+  who stopped at the summary read "19 of 254 addresses probed" as a full look
+  at each of the 19. WHAT THIS REPORT CANNOT TELL YOU now has a line for each
+  QUICK or STEALTH archive: each host was asked only the QUICK ports, nothing
+  is said about a service on any other port, and a DEEP sweep asks 37 TCP and
+  7 UDP. The appendix printed the word "nine"; both now print the length of
+  the Sweep Configurator's QUICK list, which a component test holds to the
+  engine's `TARGET_PORTS`, so the two cannot disagree.
+
+### v2.1.3: A style that will not load is not tried every two minutes, and the figure sees its tiles
+
+From the review of v2.1.2 (host-ui-diff: findings 3 and 4). Each fix has a
+test that fails without it; no migration, and no new setting.
+
+- **The map went back and forth for as long as it was open.** Before a
+  return the map asks whether the online basemap's server answers, and any
+  answer counts, an error page included. Behind a web filter that blocks the
+  provider with a 403 page, or with a style that moved (404), the server
+  answers, the map goes back, the style fails, and the map goes offline
+  again. The review's run counted 29 style swaps, 14 checks and the
+  "Connection back" banner 14 times in 20 minutes, with the data layers
+  rebuilt each time. A return that fails at once on the style or its sources
+  now ends the returns until the window next reports a connection, or RETRY
+  builds a new map. A return lost to the watchdog still backs off as before,
+  and a first load that fails still gets its one return, since it may have
+  met a passing fault. The message says why the map stays: "Its server
+  answers, but the online basemap does not load, so the map keeps this one
+  until the connection changes." The Reports map leaves out its own line
+  that the online map comes back by itself while that is so
+  (`returnsByItself`). The other way offered, asking with CORS and requiring
+  a 2xx answer, would catch the 403 page but not a style whose sources fail,
+  and it would make every return depend on each provider answering a CORS
+  HEAD request, which could not be checked without the internet.
+- **The PDF's survey figure could be the online map with the survey blank.**
+  The capture watched the style's own failure only until it loaded, at zoom
+  2; after framing the survey it waited for `idle` and never looked at the
+  tiles. It now counts the framed view's basemap tiles, failed and loaded, by
+  the rule the maps on screen use (`isBasemapSource`). When more failed than
+  loaded, the figure is redrawn as for a style that will not load: on the
+  installed archive, or on the grid with none, with the BASEMAP note under
+  it. Once a map has loaded a style MapLibre no longer fires `load`, so this
+  swap waits for `style.load` (read from MapLibre 6.23's source). The tests
+  run on the recording stub; a real WebView2 losing its tiles mid-capture has
+  not been seen.
+
+### v2.1.3: The GPS port search: a receiver slow to start, STOP during a take, and baud rates
+
+Findings 1, 2 and 4 of the review of v2.1.2's engine changes. Each code change
+has a test that fails without it. Every test runs against fake ports on a fake
+clock, under a guard that blocks and records any real serial open: none was
+opened.
+
+- **A receiver on the port in Settings that was slow to start lost its port.**
+  The search past a silent port reads the other ports, and the silent one is
+  not read while it runs. In the review's repro the receiver on COM5 first sent
+  12 s after its port opened. The search had begun at 10 s, took about 20 s
+  past an AMT port and two Bluetooth links whose devices were away, and found
+  one other port sending NMEA, a WWAN modem's GNSS. "Taken only when no other
+  port sends NMEA" did not count the port being looked past, so the modem's
+  port was taken and COM5 closed, the feed said COM5 "sent no GPS data", and
+  Settings was moved to the modem's port. Before a port found is taken, what
+  the silent port received meanwhile is now read without waiting
+  (`_holds_nmea`: only what `in_waiting` says is there, at most 64 KiB). If it
+  holds a whole checksummed sentence, the port in Settings is kept, the port
+  found is closed, and the feed says the receiver is on the port in Settings
+  after all; Settings is not changed. A silent port still silent loses to the
+  port found, as before.
+- **A STOP as the search took a receiver left its port open.** The take checked
+  once that the survey was running, then threw away the found port's backlog,
+  closed the silent port, and put the handle in place. A STOP in between, from
+  the IPC thread, found nothing left to close, and the port taken stayed open
+  after Stop: RESUME on it said the port was "already open by another program"
+  until the dropped handle was collected. `start()`, `stop()` and the take now
+  share a lock (`_port_lock`), and the take checks the survey again inside it.
+  A STOP before that makes the take close its handle; one during it waits the
+  moment the take lasts, then closes the port taken. The backlog is thrown away
+  before the lock is taken, since a flush can block and STOP must not wait for
+  it.
+- **The GPS guide said `9600` was what most NMEA modules ship with,** beside the
+  GlobalSat BU-353-S4. The standard rate of NMEA 0183 is 4800, and receivers
+  ship at 4800 or 9600. The table of recommended modules gives each one's rate
+  now: the u-blox NEO-6M and NEO-M8N at 9600, the BU-353-S4 (SiRF Star IV) at
+  4800. The guide, INSTALL and TROUBLESHOOTING also say that the search reads
+  every port at the rate in Settings, so it cannot find a receiver at another
+  rate. The default stays 9600, and the app's silent-port message, which names
+  no rate, is unchanged.
+
+Left out: when the search finds two or more other ports sending NMEA, it names
+them before the silent port is read, so a receiver slow to start beside two
+such ports is named in that warning about a second before it is said to be the
+receiver after all. Its port is kept either way. The BU-353-S4's rate is from
+its datasheet as remembered; it was not checked against the datasheet for this
+release. Nothing here has met a real receiver slow to start or a real WWAN
+modem.
+
+### v2.1.3: UPDATE NOW cut off, and three client-only advisories named before they match
+
+Finding 3 and idea 1 of the same review. Each change has a test that fails
+without it.
+
+- **An NVD answer cut off before its end read as a parse error.** A body that
+  stops short of its Content-Length ends with an empty read, as a whole one
+  does, so `_read_capped` handed what it had to the JSON parser. In the
+  review's repro the operator read "Update failed: NVD request failed for
+  'nginx:nginx': Unterminated string starting at: line 1 column 227 (char
+  226)" for a dropped connection, and for a chunked answer cut off,
+  "IncompleteRead(0 bytes read)". Both now say "the answer was cut off after
+  N of M bytes", or "after N bytes" when it was chunked, with the figures, and
+  the data in force stays as it was, as it did before. A Content-Length beside a
+  chunked encoding is ignored, as HTTP says it must be. Tested against a
+  server on 127.0.0.1, through UPDATE NOW's own call, with the snapshot in
+  force compared byte for byte afterwards.
+- **Three client-only OpenSSH advisories are named by id before they match.**
+  CVE-2024-39894 (the client's ObscureKeystrokeTiming), CVE-2019-6110 (the scp
+  client showing a malicious server's stderr as sent) and CVE-2021-36368 (a
+  client forwarding its agent cannot tell what FIDO authentication will
+  confirm) are the client's, and nothing in their wording says so to the rule.
+  None is in the snapshot the review read (generated 2026-12-20), so none is
+  reported today. Built with a lower bound, each matched every sshd banner
+  tried in its range: 9.6p1, 9.7p1 and OpenSSH for Windows 9.5 for the first,
+  7.4 and 7.4p1 for the second, 8.4p1 and 8.7 for the third.
+  `_CLIENT_SIDE_CVES` names nine now. The test builds each beside the same
+  range and wording under another id, which is matched, and a server advisory
+  that names agent forwarding too, which still is.
+
+The rule set stays 13 (`METHODOLOGY_VERSION`), as in v2.1.1: the engine decides
+which matches are made, and nothing here moves a score, confidence or
+fingerprint of a match already stored.
+
+Left out: an answer with neither a Content-Length nor a chunked encoding ends
+where the connection closes, cannot be told from a whole one, and still goes to
+the parser when cut. The three advisories' descriptions in the test are close
+to NVD's, from memory; they were not checked against NVD for this release.
+CVE-2019-6109 (the scp client's progress display), which the review also looked
+for and did not find in the snapshot, reads as remembered much as CVE-2019-6110
+does, and no rule would read it as the client's either. It was not part of what
+was approved, and is not named.
+
+### v2.1.3: Room in the bound for the recommended antennas, and moves with the rig held to it
+
+Item 2 of the v2.1.2 review. Each change has a test that fails without it.
+
+- **Through the antennas INSTALL recommends, a fixed access point lost its
+  position.** `maximumReachM` left 6 dB (`APART_ALLOWANCE_DB`) for the
+  receiving antenna and a ground reflection together, which covers a 0 dBi
+  antenna, and INSTALL recommends 5 to 9 dBi omnis. The review simulated a
+  fixed access point in free space heard from roads either side of it (100 m
+  and 480 m, or 30 m and 700 m) at 20 dBm on 2.4 and 5 GHz and 27 dBm on
+  5.8 GHz: through 9 dBi it was heard too far apart in up to 101 runs of 200.
+  The allowance is now 15 dB, a receiving antenna of up to 9 dBi
+  (`RECEIVE_ANTENNA_MAX_DBI`) and a ground reflection of up to 6 dB
+  (`GROUND_REFLECTION_MAX_DB`). At 2.4 GHz and HDOP 1 a -40 dBm reading
+  reaches 186 m, -60 dBm 1.75 km and -70 dBm 5.5 km (74 m, 630 m and 2.0 km
+  before).
+- **"Moves with the rig" was not bounded at all.** `detectMovingWithRig` took
+  -60 dBm or stronger at places more than 300 m apart as proof of travel, which
+  holds for a transmitter radiating about 6 dBm. Through 5 to 9 dBi an ordinary
+  20 dBm access point is read that strongly up to 170 to 280 m away at
+  2.4 GHz, from places up to 560 m apart. On the 30 m and 700 m roads it moved
+  with the rig in 189 runs of 200 through 5 dBi and in all 200 through 9 dBi.
+  Two strong readings now count as far apart only when they are farther apart
+  than their two reaches together, by the same bound, as well as more than
+  300 m, which still stops a GPS jump beside a parked receiver from counting.
+  The note names the two readings and how far a 1 W access point could be
+  heard that strongly from each. On the review's runs neither rule fires
+  through 0, 5 or 9 dBi, at any of the three settings, on either pair of
+  roads. Through 0 dBi nothing is flagged at 14 to 33 dBm on 2.4 or 5 GHz,
+  where a loud access point in the open had read as moving with the rig (the
+  known gap of that name, closed). A carried radio still moves with the rig:
+  the 5 GHz tether at -41 dBm in all 20 runs, as before. Position method
+  version 5 (`LOCALIZATION_VERSION`).
+- **The report says what R and F assume.** WHAT THIS REPORT CANNOT TELL YOU
+  adds a line wherever a network is marked R or F: both rules assume a
+  receiving antenna of up to 9 dBi, and through one of more gain a fixed access
+  point can be marked so. The method appendix states the 15 dB and its two
+  parts in the rule and in the limits of the positions, and INSTALL says it
+  beside the antennas it recommends.
+
+Left out: what the room costs. With a ground reflection drawn onto every
+reading as well, 27 dBm on 5.8 GHz through 9 dBi is still flagged, in 5 and 47
+runs of 200 on the two pairs of roads (2 of them heard too far apart): that is
+3 dB under the bound, and the simulation's 3 dB of fading takes some readings
+over it. 30 dBm through 9 dBi is flagged in 7 and 39. The test holds the first
+at those counts. Clearing them would take 3 to 4 dB more, and every dB costs
+the case F was made for: one address on two drive-bys 2 km apart, heard
+through 0 dBi, now gets no position in 9 of 90 runs, where v2.1.2 refused it
+in 78. At 2.4 GHz places 2 km apart are out of each other's reach only at about
+-55 dBm or stronger at both (-64 dBm before). Through 9 dBi the same radio
+reads 9 dB louder and gets none in 82 of 90, and on drive-bys 6 km apart at
+about -53 dBm it is heard too far apart again, in 20 runs of 30. On the
+development database (15 missions, 8,805 network histories) the change keeps
+all 6 networks that move with the rig and 2 of the 4 heard too far apart, and
+adds none. The 2 now placed have randomised addresses read at -29 to -46 dBm;
+the grid gives them a 28 and a 29 m radius, and their readings were taken up
+to 151 and 91 m from its point. Through a 9 dBi antenna one 1 W access point
+could have been heard that strongly at every place, so the rule cannot say
+otherwise. An antenna of more gain than 9 dBi, a directional one above all,
+can still cost a fixed access point its position to either rule (see Known
+gaps).
+
+### v2.1.3: The copy a retry after a restore named is kept
+
+From the review of v2.1.2 (host and UI: finding 1, MEDIUM; item 6), latent:
+no update has failed this way. The fix has a test that fails without it; no
+migration, and nothing new for the operator to set or answer.
+
+An update failed part-way. The operator did what the restore steps say: put
+back the copy its error named, went back to the previous version, worked on,
+and tried the update again. It failed the same way, and its error named that
+start's own copy, the only one with the new work and none of the update. A
+version that fixes the update cannot tell such a start from one that succeeded,
+the limit v2.1.1 left, so it names its own copy. Pruning kept each version's
+first copy and not its newest, so that version's first start deleted the copy
+the last error named. Had it failed too, no copy could take the operator back to
+the previous version with the work. TROUBLESHOOTING said the failed version's
+copy "is still kept until three newer versions have each made one"; it was gone
+after one.
+
+- **What is kept.** The first and the newest copy of each of the last three
+  versions to make one. A version's newest copy is the one its last start made,
+  which its error named when it named its own. A version that started at once
+  made one copy, so after updates that start three are kept, as before. After
+  retries, the version's newest is one copy more, until that version is no
+  longer among the last three: a test that runs four versions failing the same
+  way now leaves four copies after the next update, not three.
+- **The test** runs the review's sequence with sqlx's own migrator: the update
+  fails, the copy is put back, a week's work is done, the update fails the same
+  way, and the next version fails too. The copy with the week and none of the
+  update is still in Downloads, and goes only when three newer versions have
+  each made a copy. The review's model of the pruning and its fuzzer (3,000
+  histories of broken migrations, fixes, and an operator who follows the error)
+  agree: a copy lost before three newer versions had made one, in 726 histories
+  before and 18 after.
+
+Left out: those 18. In each, a version failed at its only start, and its error
+named an earlier copy, found by walking back, not the one that start made. The
+next version cannot tell that start failed, so it keeps that copy only if it is
+the first or the newest of one of the last three versions. In 12 it was neither,
+made at a retry in between; in 6 the version that made it had left the last
+three. Keeping it would mean walking back at the next start from the failed
+start's copy too, to find what its error named. TROUBLESHOOTING says so: such a
+copy can go sooner, so rename it to keep it.
+
 ### v2.1.3: A log of the app's own
 
 From the review of v2.1.2 (idea C). The engine keeps a log, and Settings
@@ -5479,15 +5883,15 @@ Settings card test checks the new path.
   model is the estimator's own inverse. A field check now exists
   (`scripts/field-accuracy.mjs`), but no field figures have been recorded with
   it yet.
-- **A loud fixed access point in the open can read as moving with the rig.**
-  `detectMovingWithRig` takes -60 dBm or stronger at places 300 m apart as
-  proof of travel, which holds for a transmitter about 6 dB above the model's
-  reference power, not for one radiating 26 dBm or more with a clear line of
-  sight. Simulated in free space from roads 100 m and 480 m either side of it,
-  a 2.4 GHz access point read as moving in 22 and 174 runs of 200 at 26 dBm
-  (roads 300 to 500 m long and 1.8 km long) and 181 and 200 at 30 dBm, and was
-  given no position. v2.1.1 moved "heard too far apart" to a physical bound
-  and left this rule as it was.
+- **Codes R and F assume a receiving antenna of up to 9 dBi.** Both decide by
+  free space from 1 W with 15 dB to spare, a 9 dBi antenna and a 6 dB ground
+  reflection (v2.1.3). Through an antenna of more gain, a directional one above
+  all, or from an access point radiating about 30 dBm or more towards the
+  receiver, a fixed access point can be marked moving with the rig or heard too
+  far apart, and is given no position. Simulated at 5.8 GHz from roads either
+  side of it, 27 dBm through 9 dBi with a ground reflection on every reading
+  was flagged in 5 and 47 runs of 200, and 30 dBm through 9 dBi in 7 and 39.
+  The report's summary says so wherever either code is in it.
 - **The LAN sweep probes what answers ARP**, capped at 1,024 addresses per
   subnet. When the ARP table cannot be read, DEEP probes the whole range and
   QUICK a fallback sample. A typed range off this machine's segment is probed

@@ -16,11 +16,14 @@ import {
 } from '../archive';
 import { WEB_PORTS } from '../../constants';
 import { formatSpan } from '../../coverageDB';
+import { RECEIVE_ANTENNA_MAX_DBI } from '../../localization';
 import { untestedCipherFamilies } from '../../riskEngine';
 import { archiveChecks, tcpPortOpen } from '../../sweepChecks';
+import { tcpPorts, udpPorts } from '../../../components/intrusion/sweepModes';
 import type { Report } from '../../../stores/reportStore';
 import type { ReportData } from '../assemble';
 import { positionCodes } from '../positionCodes';
+import { QUICK_TCP_PORTS } from './methodAppendix';
 import { scopeFigures } from './sweepCoverage';
 import { surveyedAps } from './positions';
 
@@ -187,6 +190,16 @@ export function limitLines(data: ReportData): string[] {
       : `coverage of ${f.subnet} was not recorded`)).join('; ')}. Nothing is said about the rest (SUBNET SWEEP COVERAGE).`);
   }
 
+  // How much of each host a QUICK or STEALTH sweep asked. Only the appendix
+  // said so, and a reader who stopped at the summary took the probed-address
+  // counts above for a full look at each host (review of v2.1.2). The count is
+  // the appendix's own.
+  for (const r of reportsArray.filter(r => !isWirelessReport(r))) {
+    const mode = sweepModeOf(r);
+    if (mode !== 'QUICK' && mode !== 'STEALTH') continue;
+    lines.push(`${r.targetName}: the sweep ran in ${mode} mode, which asks each host only ${QUICK_TCP_PORTS} TCP ports. Nothing is said about a service on any other port; a DEEP sweep asks ${tcpPorts('DEEP').length} TCP and ${udpPorts('DEEP').length} UDP ports (appendix).`);
+  }
+
   // Web services where a missing file finding says nothing.
   for (const r of reportsArray.filter(r => !isWirelessReport(r))) {
     const where = incompleteWebChecks(serviceObservationsOf(r));
@@ -235,9 +248,11 @@ export function limitLines(data: ReportData): string[] {
     // were counted nowhere here. Counted once each, whatever codes it has.
     const counts = { M: 0, S: 0 };
     let none = 0;
+    let notFixed = 0;
     for (const { ap } of surveyedAps(reportsArray)) {
       const codes = positionCodes(ap);
       if (codes.some(c => c === 'U' || c === 'R' || c === 'F')) none++;
+      if (codes.some(c => c === 'R' || c === 'F')) notFixed++;
       for (const c of codes) if (c in counts) counts[c as keyof typeof counts]++;
     }
     const parts = [
@@ -246,6 +261,12 @@ export function limitLines(data: ReportData): string[] {
       counts.S > 0 ? `${counts.S} were not passed closely enough to place (S)` : '',
     ].filter(Boolean);
     lines.push(`Every position is estimated from signal strength, not surveyed${parts.length ? `: of the networks, ${parts.join(', ')}` : ''}. Read the 95% radius, not the coordinate (POSITIONS).`);
+    // R and F rest on a bound that makes room for the receiving antenna up to
+    // a stated gain. Through one of more gain a fixed access point is read
+    // louder than the bound allows, and can be given either code.
+    if (notFixed > 0) {
+      lines.push(`${notFixed} network(s) are marked R or F (moves with the rig, heard too far apart). Both rules assume a receiving antenna of up to ${RECEIVE_ANTENNA_MAX_DBI} dBi: through one of more gain, a fixed access point can be marked so (appendix).`);
+    }
 
     lines.push('Findings are not filtered by ownership: a neighbour\'s network in radio range is reported like yours. Confirm which networks are yours before acting.');
 
