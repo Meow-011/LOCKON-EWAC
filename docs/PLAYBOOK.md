@@ -705,12 +705,31 @@ directory scanner.
    - `onConfirm` may be async: the modal stays open until it settles, and shows the error if it throws, so a purge that failed does not look like one that worked.
 4. **Error Boundary (`src/components/common/ErrorBoundary.tsx`, wrapped around the routes in `App.tsx`)**:
    - React ErrorBoundary wrapper prevents white-screen crashes by catching component-level errors and displaying a recovery UI.
+   - `componentDidCatch` sends the error's name and its masked message to the app's own log (`recordPageError` in `src/lib/appLog.ts`). It never sends the stack, props or state.
 5. **Non-Blocking Toast System (`AppShell.tsx`)**:
    - Engine errors, disconnections, and reconnection events use color-coded toasts (red for errors, orange for warnings, purple otherwise). Engine toasts last 5 seconds by default, toasts raised elsewhere in the app 4 seconds (6 for errors), and "Engine reconnected" 3 seconds.
 6. **Type-Safe IPC (`src/types/engine.ts`)**:
-   - All 33 engine commands are mapped to the `EngineCommand` union type, ensuring compile-time safety for every IPC call.
+   - All 34 engine commands are mapped to the `EngineCommand` union type, ensuring compile-time safety for every IPC call.
 7. **Report DB Sync (`reportStore.ts` + `reportDB.ts`)**:
    - `clearAll()` action now executes `DELETE FROM intel_reports` before clearing UI state, preventing zombie reports on reload.
+8. **The app's own log (`src-tauri/src/app_log.rs`, `src/lib/appLog.ts`)**:
+   - **Where.** The host writes `lockon-ewac.log` beside the engine's log in `%LOCALAPPDATA%\LOCKON-EWAC\logs`. It uses the engine's line layout and rotates as the engine's log does: 2 MB a file and three older files.
+   - **What it records:**
+     - the app's start, from a plugin registered right after single-instance, so a second copy writes nothing;
+     - the app's close;
+     - each engine start, stop (with who asked) and exit (with the exit code);
+     - an engine ended because it had not stopped `STOP_GRACE` (4 s) after it was asked;
+     - what the copy before an update did;
+     - a start that failed, by kind;
+     - a panic, by file name and line only.
+   - **Page errors.** The page sends three kinds through the `app_log` command: an error nothing caught, a rejection nothing handled, and an error an error boundary caught. Each is sent as its kind, the error's name and its message, never a stack.
+   - **Masking.** The page masks the message, and the host masks it again:
+     - secrets are withheld;
+     - quoted text, URLs, paths, MACs, IP addresses and numbers with four or more decimals are replaced;
+     - the result is one line of at most 300 characters.
+
+     Both sides are tested against the 29 cases in `tests/app-log-cases.json`.
+   - **Limits.** The page sends at most 10 errors a minute and 100 a page load. The host writes at most 10 a minute and 100 a run.
 
 ---
 

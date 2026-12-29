@@ -454,7 +454,9 @@ AREA** when none of them lies inside it.
   or later when Windows reports the connection lost or the online tiles keep
   failing. The dashboard map, the Reports map and the report figure switch to it
   by themselves, and the two maps go back to the online one by themselves once
-  the connection answers. While online, the online map is used, and its
+  the connection answers. If it answers but the online map does not load, they
+  try once, then keep this one until the connection changes or RETRY is
+  pressed. While online, the online map is used, and its
   providers see the area viewed ([SECURITY.md](../SECURITY.md#what-leaves-the-machine)).
 - **Zoom.** `--maxzoom=14` is streets and building outlines, which is what a
   survey needs; 15 and 16 add detail and multiply the size.
