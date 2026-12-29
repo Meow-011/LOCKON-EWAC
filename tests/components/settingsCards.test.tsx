@@ -293,5 +293,8 @@ describe('the engine log while the engine is offline', () => {
     useEngineStore.setState({ connected: false } as any);
     render(<SettingsPage />);
     expect(await screen.findByText(/LOCKON-EWAC\\logs\\ewac-engine\.log/)).toBeTruthy();
+    // And the app's own, which says whether the engine started at all: an
+    // engine that never ran wrote nothing in its log.
+    expect(screen.getByText(/LOCKON-EWAC\\logs\\lockon-ewac\.log/)).toBeTruthy();
   });
 });

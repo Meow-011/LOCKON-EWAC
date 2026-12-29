@@ -1,5 +1,6 @@
 /** LOCKON EWAC — Error Boundary Component */
 import { Component, type ReactNode } from 'react';
+import { recordPageError } from '../../lib/appLog';
 
 interface Props {
   children: ReactNode;
@@ -28,6 +29,9 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
     console.error('[LOCKON ErrorBoundary]', error, info.componentStack);
+    // The app's log: the error's name and its message, masked, and nothing of
+    // the component stack, props or state (src/lib/appLog.ts).
+    recordPageError('boundary', error);
   }
 
   render() {

@@ -5,6 +5,7 @@ import App from './App';
 import './fonts.css';
 import './index.css';
 import { installCspReporter, cspViolations } from './lib/cspReporter';
+import { installAppLog } from './lib/appLog';
 import { setWorkerUrl } from 'maplibre-gl';
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 
@@ -26,6 +27,14 @@ setWorkerUrl(maplibreWorkerUrl);
   a console line naming the directive and the blocked URI.
 */
 installCspReporter();
+
+/*
+  Also before React renders: an error nothing catches, and a promise rejected
+  that nothing awaits, go to the app's own log by name and message, masked, as
+  an error boundary's do (src/lib/appLog.ts). The built app has no console, so
+  until this they went nowhere.
+*/
+installAppLog();
 
 // Reachable from the console and from an automated smoke test, which is the
 // only way to ask "did anything get blocked?" after the fact rather than
