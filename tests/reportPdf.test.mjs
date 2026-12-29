@@ -639,8 +639,10 @@ test('heard too far apart is F, not R; heard from only two places is S', () => {
   // And S says where the coordinate of one heard from only two places is.
   assert.match(POSITION_CODES.find(c => c.code === 'S').meaning, /or the middle of the two places/);
   // The note the estimator writes now is coded F, as v2.1.0's (above) still is, and nothing else.
+  // 6 km apart: since v2.1.3 the bound makes room for a 9 dBi antenna, and
+  // about -62 dBm at places 3 km apart fits one access point between them.
   const lonAt = m => at.longitude + m / (M_PER_DEG_LAT * Math.cos(at.latitude * Math.PI / 180));
-  const history = [[0, -62], [8, -61], [16, -63], [3000, -62], [3008, -63], [3016, -61]]
+  const history = [[0, -62], [8, -61], [16, -63], [6000, -62], [6008, -63], [6016, -61]]
     .map(([m, rssi]) => ({ lat: at.latitude, lon: lonAt(m), rssi, frequency: 2437 }));
   const est = estimateLocation(history, 'bayesian_grid');
   assert.equal(est.apart, true);
@@ -1446,6 +1448,8 @@ test('the summary states what the report cannot tell you, from this document\'s 
   assert.match(text, /WPS was read from the beacons of 1 of 2 networks; the other 1 were not measured/);
   assert.match(text, /not filtered by ownership/);
   assert.match(text, /2 have no position/);
+  // Neither has R or F (no fix is U), so nothing is said of the receiving antenna.
+  assert.doesNotMatch(text, /marked R or F|receiving antenna/);
   // A LAN-only summary says nothing of radio range or positions.
   const lanOnly = textOf((await summaryOf([lan({ hosts: [{ ip: '10.0.0.5', open_ports: [] }] })])).lines);
   assert.doesNotMatch(lanOnly, /radio range|position|WPS/);
@@ -1494,6 +1498,16 @@ test('the limits count every network with no position, one heard too far apart i
   ];
   const text = textOf((await summaryOf([wifi(aps)])).lines);
   assert.match(text, /of the networks, 3 have no position\./);
+  /*
+    v2.1.3: R and F rest on a bound that assumes a receiving antenna of up to
+    9 dBi. Through one of more gain a fixed access point can be given either
+    code, so where either is in the document the summary says so, and the
+    appendix's limits state the assumption.
+  */
+  assert.match(text, /2 network\(s\) are marked R or F \(moves with the rig, heard too far apart\)\. Both rules assume a receiving antenna of up to 9 dBi: through one of more gain, a fixed access point can be marked so \(appendix\)\./);
+  const appendix = textOf((await renderDocument([wifi(aps)])).lines);
+  assert.match(appendix, /Codes R and F assume a receiving antenna of up to 9 dBi and a ground reflection of up to 6 dB\./);
+  assert.match(appendix, /with 15 dB to spare \(a receiving antenna of up to 9 dBi and a ground reflection of up to 6 dB\)/);
   // One network with two of those codes is one network: here R from the flags
   // of a record without the apart flag, and F from its note.
   const both = { bssid: '00:00:5E:00:53:65', ssid: 'both', encryption: 'WPA2', ...at, location_resolved: false, location_moving: true, location_error_m: null,
@@ -1501,6 +1515,7 @@ test('the limits count every network with no position, one heard too far apart i
   assert.deepEqual(positionCodes(both), ['R', 'F'], 'the premise: two codes');
   const twice = textOf((await summaryOf([wifi([...aps, both])])).lines);
   assert.match(twice, /of the networks, 4 have no position\./);
+  assert.match(twice, /3 network\(s\) are marked R or F/);
 });
 
 test('a web exposure check that did not test every path is a limit the summary states', async () => {
@@ -2105,7 +2120,7 @@ test('the headline and the coverage count networks from about so many devices', 
   assert.match(text, /Placed with its device 2 D/, 'POSITIONS does not count the pooled networks');
   // The appendix names the method's version and the device rule. The archive
   // recorded none (saved before v2.1.1), so it says this build's is described.
-  assert.match(text, /Position method not recorded \(saved before v2\.1\.1\)\. The method described below is this build's, version 4/);
+  assert.match(text, new RegExp(`Position method not recorded \\(saved before v2\\.1\\.1\\)\\. The method described below is this build's, version ${LOCALIZATION_VERSION}`));
   assert.match(text, /Networks and devices: Networks \(BSSIDs\) whose MAC addresses share the first 5 octets/);
 });
 

@@ -548,13 +548,26 @@ grid gives it a confident radius: one such hotspot was stored as resolved within
 
 `detectMovingWithRig` runs before the baseline gate and before any estimator.
 It flags an access point heard at **-60 dBm or stronger (`MOVING_STRONG_DBM`)
-from places more than 300 m apart (`MOVING_SEPARATION_M`)**. Of two places
-300 m apart, one is at least 150 m from any fixed transmitter. The model puts
-2.4 GHz at 150 m at about -94 dBm. Free space (exponent 2) with a transmitter
-6 dB hot gives about -78 dBm. -60 dBm is 34 dB above the model, about 5.7σ of
-shadowing, and 18 dB above even that free-space case. One stray GPS position is
-not enough: at least four strong points are needed, and at least two of them
-must each have two strong points more than 300 m away.
+from places out of each other's reach by the bound of the next section
+(`maximumReachM`), and more than 300 m apart (`MOVING_SEPARATION_M`)**: no
+fixed access point radiating up to 1 W could be heard that strongly at both,
+through a receiving antenna of up to 9 dBi with a ground reflection. At 2.4 GHz
+two -40 dBm readings are out of each other's reach beyond 373 m, and two
+-55 dBm readings beyond 2.0 km; the 300 m floor decides only for readings
+stronger than about -38 dBm, and stops a GPS jump beside a parked receiver
+from counting. One stray GPS position is not enough: at least four strong
+points are needed, and at least two of them must each have two strong points
+that far away.
+
+Until v2.1.3 300 m was the whole rule. Of two places 300 m apart, one is at
+least 150 m from any fixed transmitter, where the model puts 2.4 GHz at about
+-94 dBm and free space from a transmitter 6 dB above the reference power at
+about -78 dBm. That transmitter radiates about 6 dBm. An ordinary access point
+radiates 20 dBm, and through the 5 to 9 dBi antennas INSTALL recommends it is
+read at -60 dBm or stronger up to 170 to 280 m away at 2.4 GHz, from places up
+to 560 m apart. On an airfield's roads, 30 m and 700 m from it, the rule took
+it for a radio in the car in 189 runs of 200 through 5 dBi and in all 200
+through 9 dBi (the v2.1.2 review); held to the bound, in none.
 
 A flagged access point gets `moving: true`, `resolved: false`, no radius and no
 confidence. Its stored coordinate is where it was heard strongest, which is the
@@ -564,10 +577,10 @@ figure. The map popup, the archive table, END MISSION and the report call it
 place it. Its security findings are kept.
 
 On the eight field missions in the development database (6,684 access-point
-histories) the rule flags four, with median readings of -32 to -42 dBm, each
-heard strongly across 1.4 to 3.5 km. Lowering the threshold to -65 dBm adds
-three more and -70 dBm four, with 13 to 49 readings at medians of -60 to
--73 dBm. Those are ambiguous, so the threshold was not lowered.
+histories) the 300 m rule flagged four, with median readings of -32 to
+-42 dBm, each heard strongly across 1.4 to 3.5 km. Lowering the threshold to
+-65 dBm added three more and -70 dBm four, with 13 to 49 readings at medians
+of -60 to -73 dBm. Those are ambiguous, so the threshold was not lowered.
 
 ### Heard at places too far apart (v2.1.0, a physical bound since v2.1.1)
 
@@ -606,34 +619,72 @@ of each are out of reach of both places of the other. A sighting's reach
 (`maximumReachM`) is the farthest any fixed access point could be and still be
 heard that strongly: free space, the least loss any path has
 (`20·log10(d) + 20·log10(f_MHz) - 27.55` dB), from a transmitter radiating
-`APART_EIRP_CEILING_DBM` (30 dBm, 1 W) with `APART_ALLOWANCE_DB` (6 dB) to
-spare for the receiving antenna and a ground reflection adding in phase, from
-the reading less `repeatBiasDb(k)`, with the receiver's own 95% error added
-in full. At 2.4 GHz and HDOP 1 a -40 dBm reading reaches 74 m, -60 dBm 630 m
-and -70 dBm 2.0 km, against 13, 35 and 84 m by the model; 5 GHz reaches about
-half as far. Two places are out of reach of each other when they are farther
-apart than their two reaches together.
+`APART_EIRP_CEILING_DBM` (30 dBm, 1 W) with `APART_ALLOWANCE_DB` to spare,
+from the reading less `repeatBiasDb(k)`, with the receiver's own 95% error
+added in full. The allowance was 6 dB in v2.1.1 and v2.1.2, for the receiving
+antenna and a ground reflection adding in phase together. Since v2.1.3
+(position method version 5) it is 15 dB: a receiving antenna of up to 9 dBi
+(`RECEIVE_ANTENNA_MAX_DBI`) and a ground reflection of up to 6 dB
+(`GROUND_REFLECTION_MAX_DB`). At 2.4 GHz and HDOP 1 a -40 dBm reading reaches
+186 m, -60 dBm 1.75 km and -70 dBm 5.5 km (74 m, 630 m and 2.0 km with 6 dB),
+against 13, 35 and 84 m by the model; 5 GHz reaches about half as far. Two
+places are out of reach of each other when they are farther apart than their
+two reaches together.
 
-| Simulated case | v2.1.0 | v2.1.1 |
-|---|---|---|
-| Fixed 5 GHz access point, roads 100 m and 480 m from it, 14 / 20 / 26 / 30 dBm | 199 / 200 / 200 / 200 of 200 | 0 / 0 / 0 / 2 of 200 |
-| Fixed 20 dBm router beside a road, 32 settings | 2,718 of 5,626 | 0 of 5,626 |
-| Fixed access point 10 m up over open ground, two-ray, 20 dBm, 2.4 / 5 GHz | 169 of 192 / 147 of 200 | 0 / 0 |
-| One address on two drive-bys 2 km apart, strongest reading about -74 / -66 dBm | 30 / 30 of 30 | 0 / 0 |
-| The same, about -56 / -53 / -50 dBm | 29 / 20 / 9 of 30 | 18 / 19 / 9 of 30 |
+| Simulated case | v2.1.0 | v2.1.1 | v2.1.3 |
+|---|---|---|---|
+| Fixed 5 GHz access point, roads 100 m and 480 m from it, 14 / 20 / 26 / 30 dBm | 199 / 200 / 200 / 200 of 200 | 0 / 0 / 0 / 2 of 200 | 0 / 0 / 0 / 0 of 200 |
+| Fixed 20 dBm router beside a road, 32 settings | 2,718 of 5,626 | 0 of 5,626 | not rerun |
+| Fixed access point 10 m up over open ground, two-ray, 20 dBm, 2.4 / 5 GHz | 169 of 192 / 147 of 200 | 0 / 0 | not rerun |
+| One address on two drive-bys 2 km apart, strongest reading about -74 / -66 dBm | 30 / 30 of 30 | 0 / 0 | 0 / 0 |
+| The same, about -56 / -53 / -50 dBm | 29 / 20 / 9 of 30 | 18 / 19 / 9 of 30 | 0 / 0 / 0 of 30 |
 
 In the last two rows the rest are moves with the rig (the readings were -60 dBm
 or stronger at both places) or placed. An address heard only weakly at two
-places 2 km apart now fits one access point between them and is placed, as
-v2.0 placed it: at 2.4 GHz places 2 km apart are out of each other's reach
-only at about -64 dBm or stronger. On the 15 missions in the development
-database (8,805 network histories) v2.1.0 flagged 7 networks. v2.1.1 keeps 4
-and adds none. All 4 have locally administered (randomised) addresses and were
-read at -23 to -44 dBm at places 94 to 214 m apart, where a 1 W access point
-could have been no more than 27 to 52 m from each. One of the 3 it drops is
-the 5 GHz network with a vendor address that the review took for a fixed
-long-range access point; the other two have randomised addresses and were
-heard more weakly.
+places 2 km apart fits one access point between them and is placed, as v2.0
+placed it: at 2.4 GHz places 2 km apart are out of each other's reach only at
+about -55 dBm or stronger (-64 dBm with 6 dB). With 15 dB, of the 90 runs of
+the last row 9 move with the rig (0, 1 and 8) and the rest are placed; v2.1.1
+gave 78 no position. The rows not rerun are readings of a 20 dBm transmitter
+through a 0 dBi antenna, at most 6 dB louder by the two-ray reflection: 19 dB
+under the v2.1.3 bound, where both rules need two or more readings over it.
+
+Through the antennas INSTALL recommends, 5 to 9 dBi, 6 dB was not enough. The
+v2.1.2 review simulated a fixed access point in free space, heard from roads
+either side of it, 200 runs each, with "moves with the rig" still on its fixed
+300 m. Heard too far apart (F) and moving with the rig (R):
+
+| Fixed access point, free space | Antenna | v2.1.2, F / R | v2.1.3, F / R |
+|---|---|---|---|
+| Roads 100 m and 480 m from it: 2.4 GHz 20 dBm, 5 GHz 20 dBm, 5.8 GHz 27 dBm | 0 dBi | 0 / 0, 0 / 0, 0 / 0 | 0 / 0 in each |
+| | 5 dBi | 0 / 7, 0 / 0, 70 / 2 | 0 / 0 in each |
+| | 9 dBi | 0 / 134, 1 / 0, 101 / 99 | 0 / 0 in each |
+| | 9 dBi and a ground reflection | 0 / 188, 43 / 3, 28 / 172 | 0 / 0, 0 / 0, 0 / 5 |
+| Roads 30 m and 700 m from it, as above | 0 dBi | 0 / 1, 0 / 0, 0 / 1 | 0 / 0 in each |
+| | 5 dBi | 0 / 189, 0 / 0, 20 / 178 | 0 / 0 in each |
+| | 9 dBi | 0 / 200, 6 / 59, 0 / 200 | 0 / 0 in each |
+| | 9 dBi and a ground reflection | 0 / 200, 39 / 144, 0 / 200 | 0 / 0, 0 / 0, 2 / 45 |
+
+The reflection is drawn for each reading, in phase up to +6 dB half the time
+and out of phase down to -10 dB the other half, on top of 3 dB of fading. The
+cells left are 27 dBm through 9 dBi with an in-phase reflection, 3 dB under the
+bound, where the fading takes some readings over it; `tests/localization.test.mjs`
+holds them at those counts. Through 0 dBi, on the first pair of roads, short or
+1.8 km long, nothing is flagged at 14 to 33 dBm on 2.4 or 5 GHz, where v2.1.2
+flagged up to all 200 runs from 26 dBm.
+
+On the 15 missions in the development database (8,805 network histories)
+v2.1.0 flagged 7 networks. v2.1.1 kept 4 and added none. All 4 have locally
+administered (randomised) addresses and were read at -23 to -44 dBm at places
+94 to 214 m apart, where a 1 W access point could have been no more than 27 to
+52 m from each with 6 dB to spare. One of the 3 it dropped is the 5 GHz network
+with a vendor address that the review took for a fixed long-range access point;
+the other two have randomised addresses and were heard more weakly. v2.1.3
+keeps 2 of the 4 and adds none, and keeps all 6 networks that move with the
+rig. The 2 it places, read at -29 to -46 dBm, get a 28 and a 29 m radius from
+the grid, with readings up to 151 and 91 m from its point: through a 9 dBi
+antenna one 1 W access point could have been heard that strongly at every
+place.
 
 Such an access point gets `moving: true` and `apart: true`, `resolved: false`,
 no radius and no confidence, and its mark is where it was heard strongest. It
@@ -647,20 +698,28 @@ address, or a long-range or elevated access point radiating more than 1 W
 would explain them. Its security findings are kept.
 
 It gets no position because the position the estimators would give it is
-wrong in the cases the rule now fires on. One address on two drive-bys 2 km
-apart: in all 46 runs flagged above, the grid would have put it a median 570
-to 900 m from the nearer place, with a radius that covered neither. The 4 real
-networks: the grid's radius, 16 to 29 m, covered at most one of the two places
-that decided it. The price is paid by a fixed access point radiating about
-30 dBm (1 W) or more towards the receiver, such as a sector antenna on a mast.
-Through the whole estimate at 5 GHz, on the roads of the table's first row and
-on two roads 1.8 km long at the same distances, the rule fired in 2 and 17
-runs of 200 at 30 dBm and in 132 and 14 at 33 dBm, where the grid's radius
-would have covered it in all but 6 of those 165. No ordinary access point
-radiates that much. Louder still, most runs read as moving with the rig
-instead, and at 2.4 GHz they start sooner (22 and 174 runs of 200 at 26 dBm,
-181 and 200 at 30 dBm): that rule rests on the same model and is unchanged
-(see ENGINEERING_LOG, Known gaps).
+wrong in the cases the rule fires on. One address on two drive-bys 2 km apart,
+with 6 dB to spare: in all 46 runs flagged, the grid would have put it a median
+570 to 900 m from the nearer place, with a radius that covered neither. With
+15 dB the rule fires on such drive-bys farther apart (at 2.4 GHz, in 20 runs of
+30 at 6 km at about -53 dBm, and in 28 at 8 km at about -56 dBm; at 5 GHz from
+4 km), and in all 106 runs flagged at 4 to 8 km the grid would have put it a
+median 1.5 to 2.7 km from the nearer place, covering neither. The 4 real
+networks of v2.1.1: the grid's radius, 16 to 29 m, covered at most one of the
+two places that decided it.
+
+The price is paid by a fixed access point whose readings come within a few dB
+of the bound: one radiating 30 dBm (1 W) or more towards the receiver, such as
+a sector antenna on a mast, heard through a 9 dBi antenna, or one heard
+through an antenna of more gain than 9 dBi, a directional one above all. On
+the review's roads at 5.8 GHz, 30 dBm through 9 dBi was flagged in 7 and 39
+runs of 200 (1 of them heard too far apart), and with a ground reflection on
+top in 109 and 198. With 6 dB to spare the rule had fired on 30 dBm through a
+0 dBi antenna (2 and 17 runs of 200 on the roads of the first row and on two
+roads 1.8 km long at the same distances, and 132 and 14 at 33 dBm), and
+"moves with the rig", then on its fixed 300 m, took most louder ones, at
+2.4 GHz from 26 dBm (22 and 174 runs of 200). Since v2.1.3 neither fires on
+those through 0 dBi up to 33 dBm.
 
 ## 4f. Networks and the devices that broadcast them
 
@@ -676,7 +735,9 @@ and 73 of those groups spanned both bands.
 once. Position method version 2 (`LOCALIZATION_VERSION`). Version 3 (v2.1.0)
 adds the receiver's own error to the parked and single-reading radii (§4d) and
 the heard-too-far-apart rule (§4e). Version 4 (v2.1.1) decides that rule by a
-physical bound instead of the model's range (§4e).
+physical bound instead of the model's range (§4e). Version 5 (v2.1.3) makes
+room in that bound for a receiving antenna of up to 9 dBi, and holds the
+moves-with-the-rig rule to it too (§4e).
 
 **Structure.** Networks whose addresses share the first five octets
 (`DEVICE_PREFIX_OCTETS`) are candidates. A locally administered address (bit

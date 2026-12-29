@@ -5650,6 +5650,68 @@ for and did not find in the snapshot, reads as remembered much as CVE-2019-6110
 does, and no rule would read it as the client's either. It was not part of what
 was approved, and is not named.
 
+### v2.1.3: Room in the bound for the recommended antennas, and moves with the rig held to it
+
+Item 2 of the v2.1.2 review. Each change has a test that fails without it.
+
+- **Through the antennas INSTALL recommends, a fixed access point lost its
+  position.** `maximumReachM` left 6 dB (`APART_ALLOWANCE_DB`) for the
+  receiving antenna and a ground reflection together, which covers a 0 dBi
+  antenna, and INSTALL recommends 5 to 9 dBi omnis. The review simulated a
+  fixed access point in free space heard from roads either side of it (100 m
+  and 480 m, or 30 m and 700 m) at 20 dBm on 2.4 and 5 GHz and 27 dBm on
+  5.8 GHz: through 9 dBi it was heard too far apart in up to 101 runs of 200.
+  The allowance is now 15 dB, a receiving antenna of up to 9 dBi
+  (`RECEIVE_ANTENNA_MAX_DBI`) and a ground reflection of up to 6 dB
+  (`GROUND_REFLECTION_MAX_DB`). At 2.4 GHz and HDOP 1 a -40 dBm reading
+  reaches 186 m, -60 dBm 1.75 km and -70 dBm 5.5 km (74 m, 630 m and 2.0 km
+  before).
+- **"Moves with the rig" was not bounded at all.** `detectMovingWithRig` took
+  -60 dBm or stronger at places more than 300 m apart as proof of travel, which
+  holds for a transmitter radiating about 6 dBm. Through 5 to 9 dBi an ordinary
+  20 dBm access point is read that strongly up to 170 to 280 m away at
+  2.4 GHz, from places up to 560 m apart. On the 30 m and 700 m roads it moved
+  with the rig in 189 runs of 200 through 5 dBi and in all 200 through 9 dBi.
+  Two strong readings now count as far apart only when they are farther apart
+  than their two reaches together, by the same bound, as well as more than
+  300 m, which still stops a GPS jump beside a parked receiver from counting.
+  The note names the two readings and how far a 1 W access point could be
+  heard that strongly from each. On the review's runs neither rule fires
+  through 0, 5 or 9 dBi, at any of the three settings, on either pair of
+  roads. Through 0 dBi nothing is flagged at 14 to 33 dBm on 2.4 or 5 GHz,
+  where a loud access point in the open had read as moving with the rig (the
+  known gap of that name, closed). A carried radio still moves with the rig:
+  the 5 GHz tether at -41 dBm in all 20 runs, as before. Position method
+  version 5 (`LOCALIZATION_VERSION`).
+- **The report says what R and F assume.** WHAT THIS REPORT CANNOT TELL YOU
+  adds a line wherever a network is marked R or F: both rules assume a
+  receiving antenna of up to 9 dBi, and through one of more gain a fixed access
+  point can be marked so. The method appendix states the 15 dB and its two
+  parts in the rule and in the limits of the positions, and INSTALL says it
+  beside the antennas it recommends.
+
+Left out: what the room costs. With a ground reflection drawn onto every
+reading as well, 27 dBm on 5.8 GHz through 9 dBi is still flagged, in 5 and 47
+runs of 200 on the two pairs of roads (2 of them heard too far apart): that is
+3 dB under the bound, and the simulation's 3 dB of fading takes some readings
+over it. 30 dBm through 9 dBi is flagged in 7 and 39. The test holds the first
+at those counts. Clearing them would take 3 to 4 dB more, and every dB costs
+the case F was made for: one address on two drive-bys 2 km apart, heard
+through 0 dBi, now gets no position in 9 of 90 runs, where v2.1.2 refused it
+in 78. At 2.4 GHz places 2 km apart are out of each other's reach only at about
+-55 dBm or stronger at both (-64 dBm before). Through 9 dBi the same radio
+reads 9 dB louder and gets none in 82 of 90, and on drive-bys 6 km apart at
+about -53 dBm it is heard too far apart again, in 20 runs of 30. On the
+development database (15 missions, 8,805 network histories) the change keeps
+all 6 networks that move with the rig and 2 of the 4 heard too far apart, and
+adds none. The 2 now placed have randomised addresses read at -29 to -46 dBm;
+the grid gives them a 28 and a 29 m radius, and their readings were taken up
+to 151 and 91 m from its point. Through a 9 dBi antenna one 1 W access point
+could have been heard that strongly at every place, so the rule cannot say
+otherwise. An antenna of more gain than 9 dBi, a directional one above all,
+can still cost a fixed access point its position to either rule (see Known
+gaps).
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
@@ -5685,15 +5747,15 @@ was approved, and is not named.
   model is the estimator's own inverse. A field check now exists
   (`scripts/field-accuracy.mjs`), but no field figures have been recorded with
   it yet.
-- **A loud fixed access point in the open can read as moving with the rig.**
-  `detectMovingWithRig` takes -60 dBm or stronger at places 300 m apart as
-  proof of travel, which holds for a transmitter about 6 dB above the model's
-  reference power, not for one radiating 26 dBm or more with a clear line of
-  sight. Simulated in free space from roads 100 m and 480 m either side of it,
-  a 2.4 GHz access point read as moving in 22 and 174 runs of 200 at 26 dBm
-  (roads 300 to 500 m long and 1.8 km long) and 181 and 200 at 30 dBm, and was
-  given no position. v2.1.1 moved "heard too far apart" to a physical bound
-  and left this rule as it was.
+- **Codes R and F assume a receiving antenna of up to 9 dBi.** Both decide by
+  free space from 1 W with 15 dB to spare, a 9 dBi antenna and a 6 dB ground
+  reflection (v2.1.3). Through an antenna of more gain, a directional one above
+  all, or from an access point radiating about 30 dBm or more towards the
+  receiver, a fixed access point can be marked moving with the rig or heard too
+  far apart, and is given no position. Simulated at 5.8 GHz from roads either
+  side of it, 27 dBm through 9 dBi with a ground reflection on every reading
+  was flagged in 5 and 47 runs of 200, and 30 dBm through 9 dBi in 7 and 39.
+  The report's summary says so wherever either code is in it.
 - **The LAN sweep probes what answers ARP**, capped at 1,024 addresses per
   subnet. When the ARP table cannot be read, DEEP probes the whole range and
   QUICK a fallback sample. A typed range off this machine's segment is probed
