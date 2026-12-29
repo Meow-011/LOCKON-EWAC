@@ -5351,6 +5351,99 @@ be updated. The LAN CSV is as it was.
 A CSV cannot carry column widths, colours or folders. A spreadsheet with a
 sheet per level would need an XLSX writer, which was not added for this.
 
+### v2.1.3: The GPS port search: a receiver slow to start, STOP during a take, and baud rates
+
+Findings 1, 2 and 4 of the review of v2.1.2's engine changes. Each code change
+has a test that fails without it. Every test runs against fake ports on a fake
+clock, under a guard that blocks and records any real serial open: none was
+opened.
+
+- **A receiver on the port in Settings that was slow to start lost its port.**
+  The search past a silent port reads the other ports, and the silent one is
+  not read while it runs. In the review's repro the receiver on COM5 first sent
+  12 s after its port opened. The search had begun at 10 s, took about 20 s
+  past an AMT port and two Bluetooth links whose devices were away, and found
+  one other port sending NMEA, a WWAN modem's GNSS. "Taken only when no other
+  port sends NMEA" did not count the port being looked past, so the modem's
+  port was taken and COM5 closed, the feed said COM5 "sent no GPS data", and
+  Settings was moved to the modem's port. Before a port found is taken, what
+  the silent port received meanwhile is now read without waiting
+  (`_holds_nmea`: only what `in_waiting` says is there, at most 64 KiB). If it
+  holds a whole checksummed sentence, the port in Settings is kept, the port
+  found is closed, and the feed says the receiver is on the port in Settings
+  after all; Settings is not changed. A silent port still silent loses to the
+  port found, as before.
+- **A STOP as the search took a receiver left its port open.** The take checked
+  once that the survey was running, then threw away the found port's backlog,
+  closed the silent port, and put the handle in place. A STOP in between, from
+  the IPC thread, found nothing left to close, and the port taken stayed open
+  after Stop: RESUME on it said the port was "already open by another program"
+  until the dropped handle was collected. `start()`, `stop()` and the take now
+  share a lock (`_port_lock`), and the take checks the survey again inside it.
+  A STOP before that makes the take close its handle; one during it waits the
+  moment the take lasts, then closes the port taken. The backlog is thrown away
+  before the lock is taken, since a flush can block and STOP must not wait for
+  it.
+- **The GPS guide said `9600` was what most NMEA modules ship with,** beside the
+  GlobalSat BU-353-S4. The standard rate of NMEA 0183 is 4800, and receivers
+  ship at 4800 or 9600. The table of recommended modules gives each one's rate
+  now: the u-blox NEO-6M and NEO-M8N at 9600, the BU-353-S4 (SiRF Star IV) at
+  4800. The guide, INSTALL and TROUBLESHOOTING also say that the search reads
+  every port at the rate in Settings, so it cannot find a receiver at another
+  rate. The default stays 9600, and the app's silent-port message, which names
+  no rate, is unchanged.
+
+Left out: when the search finds two or more other ports sending NMEA, it names
+them before the silent port is read, so a receiver slow to start beside two
+such ports is named in that warning about a second before it is said to be the
+receiver after all. Its port is kept either way. The BU-353-S4's rate is from
+its datasheet as remembered; it was not checked against the datasheet for this
+release. Nothing here has met a real receiver slow to start or a real WWAN
+modem.
+
+### v2.1.3: UPDATE NOW cut off, and three client-only advisories named before they match
+
+Finding 3 and idea 1 of the same review. Each change has a test that fails
+without it.
+
+- **An NVD answer cut off before its end read as a parse error.** A body that
+  stops short of its Content-Length ends with an empty read, as a whole one
+  does, so `_read_capped` handed what it had to the JSON parser. In the
+  review's repro the operator read "Update failed: NVD request failed for
+  'nginx:nginx': Unterminated string starting at: line 1 column 227 (char
+  226)" for a dropped connection, and for a chunked answer cut off,
+  "IncompleteRead(0 bytes read)". Both now say "the answer was cut off after
+  N of M bytes", or "after N bytes" when it was chunked, with the figures, and
+  the data in force stays as it was, as it did before. A Content-Length beside a
+  chunked encoding is ignored, as HTTP says it must be. Tested against a
+  server on 127.0.0.1, through UPDATE NOW's own call, with the snapshot in
+  force compared byte for byte afterwards.
+- **Three client-only OpenSSH advisories are named by id before they match.**
+  CVE-2024-39894 (the client's ObscureKeystrokeTiming), CVE-2019-6110 (the scp
+  client showing a malicious server's stderr as sent) and CVE-2021-36368 (a
+  client forwarding its agent cannot tell what FIDO authentication will
+  confirm) are the client's, and nothing in their wording says so to the rule.
+  None is in the snapshot the review read (generated 2026-12-20), so none is
+  reported today. Built with a lower bound, each matched every sshd banner
+  tried in its range: 9.6p1, 9.7p1 and OpenSSH for Windows 9.5 for the first,
+  7.4 and 7.4p1 for the second, 8.4p1 and 8.7 for the third.
+  `_CLIENT_SIDE_CVES` names nine now. The test builds each beside the same
+  range and wording under another id, which is matched, and a server advisory
+  that names agent forwarding too, which still is.
+
+The rule set stays 13 (`METHODOLOGY_VERSION`), as in v2.1.1: the engine decides
+which matches are made, and nothing here moves a score, confidence or
+fingerprint of a match already stored.
+
+Left out: an answer with neither a Content-Length nor a chunked encoding ends
+where the connection closes, cannot be told from a whole one, and still goes to
+the parser when cut. The three advisories' descriptions in the test are close
+to NVD's, from memory; they were not checked against NVD for this release.
+CVE-2019-6109 (the scp client's progress display), which the review also looked
+for and did not find in the snapshot, reads as remembered much as CVE-2019-6110
+does, and no rule would read it as the client's either. It was not part of what
+was approved, and is not named.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
