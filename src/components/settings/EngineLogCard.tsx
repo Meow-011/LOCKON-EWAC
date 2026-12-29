@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { useEngineStore } from '../../stores/engineStore';
 import { engineIPC } from '../../lib/ipc';
-import { ENGINE_LOG_PATH } from '../../lib/constants';
+import { APP_LOG_PATH, ENGINE_LOG_PATH } from '../../lib/constants';
 import type { EngineMessage } from '../../types/engine';
 
 export function EngineLogCard() {
@@ -57,6 +57,8 @@ export function EngineLogCard() {
         <div className="text-xs font-mono text-gray-500">
           <p>The engine is offline, so it cannot send its log. Open the file directly:</p>
           <div className="mt-1 text-gray-300 break-all select-all">{ENGINE_LOG_PATH}</div>
+          <p className="mt-3">Whether it started, and how it stopped, is in the app's own log beside it:</p>
+          <div className="mt-1 text-gray-300 break-all select-all">{APP_LOG_PATH}</div>
         </div>
       )}
     </div>

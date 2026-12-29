@@ -24,7 +24,8 @@ LOCKON utilizes a **"Decoupled Triple-Stack Architecture"**:
 │  Core (Tauri v2 / Rust)                                │
 │  Owns the engine process (engine.rs), SQLite plugin +  │
 │  transactions (db.rs), navigation guard, basemap.rs,   │
-│  database backups, also before migrations (backup.rs)  │
+│  database backups, also before migrations (backup.rs), │
+│  and its own log (app_log.rs)                          │
 └─────────────────────────┬──────────────────────────────┘
                           │ Sidecar process: JSON lines on stdin/stdout
 ┌─────────────────────────┴──────────────────────────────┐
@@ -116,6 +117,7 @@ LOCKON-EWAC/
 │       ├── time.ts               # Database timestamps read as UTC; printed Gregorian, 24-hour
 │       ├── constants.ts          # App and map constants (no thresholds; see the note in it)
 │       ├── cspReporter.ts        # Names a Content-Security-Policy violation
+│       ├── appLog.ts             # An error nothing caught, to the app's log by name and masked message
 │       ├── html.ts               # Escaping between an SSID and a map popup
 │       ├── basemap.ts            # Offline basemap: pmtiles:// over two narrow Rust commands
 │       ├── basemapStyle.ts       # The offline style; names no host, which a test enforces
@@ -213,6 +215,7 @@ LOCKON-EWAC/
 │   ├── src/
 │   │   ├── main.rs               # Entry point; calls lib.rs
 │   │   ├── lib.rs                # Plugins, migrations, commands, navigation guard
+│   │   ├── app_log.rs            # lockon-ewac.log beside the engine's: fixed words and numbers, and the page's errors masked
 │   │   ├── engine.rs             # Starts, feeds and stops the engine; the renderer cannot spawn
 │   │   ├── db.rs                 # db_transaction: a batch of statements in one transaction
 │   │   ├── sql_guard.rs          # SQLite authorizer: the page's SQL cannot ATTACH or VACUUM INTO a file
@@ -225,7 +228,7 @@ LOCKON-EWAC/
 ├── tests/                        # 33 frontend suites (1190 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks; both refuse what the Tauri IPC refuses
-│   └── components/               # 40 files, 685 tests: vitest + jsdom against real components
+│   └── components/               # 41 files, 693 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

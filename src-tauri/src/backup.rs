@@ -66,6 +66,7 @@ use tauri::plugin::{Builder as PluginBuilder, TauriPlugin};
 use tauri::{AppHandle, Manager, Runtime, State};
 use tauri_plugin_sql::{DbInstances, DbPool};
 
+use crate::app_log;
 use crate::sql_guard::OneFilePermit;
 
 /// The database the host preloads (tauri.conf.json) and the page uses.
@@ -1099,15 +1100,17 @@ fn remove_stale_partials(folder: &Path) -> Vec<PathBuf> {
     deleted
 }
 
-/// Delete one file, and say so on stderr either way.
+/// Delete one file, and say so in the app's log either way: what it was, not
+/// its path, which names the user's folder.
 fn delete(path: &Path, what: &str) -> bool {
     match std::fs::remove_file(path) {
         Ok(()) => {
-            eprintln!("[backup] deleted {what}: {}", path.display());
+            app_log::info("backup", &format!("deleted {what}"));
             true
         }
         Err(e) => {
-            eprintln!("[backup] {} could not be deleted: {e}", path.display());
+            let code = e.raw_os_error().map(|c| format!(": Windows error {c}")).unwrap_or_default();
+            app_log::warning("backup", &format!("{what} could not be deleted{code}"));
             false
         }
     }
@@ -1152,18 +1155,36 @@ pub fn before_migrations<R: Runtime>(versions: Vec<i64>) -> TauriPlugin<R> {
     PluginBuilder::new("backup-before-update")
         .setup(move |app, _api| {
             let outcome = tauri::async_runtime::block_on(before_update(app, &versions));
+            // The app's log: what happened, in fixed words and the size, and no
+            // path or error text, which name the user's folders.
+            let earlier = |first: &Option<PathBuf>| {
+                if first.is_some() { "; the copy from before the update is an earlier one" } else { "" }
+            };
             match &outcome {
-                BeforeUpdate::NotNeeded => {}
-                BeforeUpdate::Saved { path, .. } => {
-                    eprintln!("[backup] before the update: copied to {}", path.display());
+                BeforeUpdate::NotNeeded => {
+                    app_log::info("backup", "no migration to run, so no copy was made before it")
+                }
+                BeforeUpdate::Saved { path, size_bytes, first, note } => {
+                    app_log::info(
+                        "backup",
+                        &format!(
+                            "the database was copied to Downloads before this version's migrations, {size_bytes} bytes{}{}",
+                            earlier(first),
+                            if note.is_some() { "; another program kept the copy from its name" } else { "" },
+                        ),
+                    );
                     // So SHOW IN FOLDER finds it.
                     if let Some(last) = app.try_state::<LastBackup>() {
                         *last.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(path.clone());
                     }
                 }
-                BeforeUpdate::Failed { error, .. } => {
-                    eprintln!("[backup] before the update: no copy was made: {error}")
-                }
+                BeforeUpdate::Failed { first, .. } => app_log::warning(
+                    "backup",
+                    &format!(
+                        "no copy of the database could be made before this version's migrations{}",
+                        earlier(first)
+                    ),
+                ),
             }
             *BEFORE_UPDATE.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
             Ok(())
@@ -1238,9 +1259,10 @@ fn startup_note(outcome: &BeforeUpdate) -> Option<String> {
     }
 }
 
-/// The local time, which the standard library does not give.
+/// The local time, which the standard library does not give. The app's log
+/// reads it too.
 #[cfg(windows)]
-fn local_now() -> Result<Stamp, String> {
+pub(crate) fn local_now() -> Result<Stamp, String> {
     // SAFETY: takes nothing, returns a SYSTEMTIME by value.
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     Ok(Stamp {
@@ -1254,7 +1276,7 @@ fn local_now() -> Result<Stamp, String> {
 }
 
 #[cfg(not(windows))]
-fn local_now() -> Result<Stamp, String> {
+pub(crate) fn local_now() -> Result<Stamp, String> {
     Err("Backing up is only supported on Windows.".to_string())
 }
 

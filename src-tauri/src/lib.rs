@@ -1,3 +1,4 @@
+mod app_log;
 mod backup;
 mod basemap;
 mod db;
@@ -223,6 +224,9 @@ fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // First, so a panic anywhere after it is written down (src/app_log.rs).
+    app_log::init();
+
     let migrations = vec![
         Migration {
             version: 1,
@@ -445,6 +449,7 @@ pub fn run() {
     // it the renderer's SQL could write files anywhere (src/sql_guard.rs), so
     // failing to install it is a reason not to start.
     if let Err(e) = sql_guard::guard_every_connection() {
+        app_log::error("app", "LOCKON EWAC did not start: the SQL guard could not be installed");
         show_fatal_error(&e);
         std::process::exit(1);
     }
@@ -503,6 +508,9 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
+        // The app's start, in its own log: here, so a second copy, which
+        // single-instance has just ended, writes none (src/app_log.rs).
+        .plugin(app_log::started())
         /*
           A copy of ewac.db in Downloads before this version's migrations
           change it, when they are about to (src/backup.rs). Where it is
@@ -532,6 +540,7 @@ pub fn run() {
         .manage(backup::LastBackup::default())
         .invoke_handler(tauri::generate_handler![
             get_system_vitals,
+            app_log::app_log,
             backup::automatic_backup,
             backup::backup_database,
             backup::show_backup_in_folder,
@@ -579,10 +588,24 @@ pub fn run() {
             // A checksum mismatch is the failure an operator has no chance of
             // diagnosing on their own, so it is named explicitly and the fix is
             // spelled out.
-            let hint = if detail.contains("checksum")
+            let mismatch = detail.contains("checksum")
                 || detail.contains("VersionMismatch")
-                || detail.contains("was previously applied")
-            {
+                || detail.contains("was previously applied");
+            // The app's log gets the kind of failure, not `detail`, which can
+            // name the database's path.
+            let (source, text) = if mismatch {
+                ("database", "LOCKON EWAC did not start: a migration in this build differs from the one the database applied")
+            } else if detail.contains("already exists") {
+                ("database", "LOCKON EWAC did not start: another copy of the app was creating the database")
+            } else {
+                (
+                    "app",
+                    "LOCKON EWAC did not start: the database could not be opened or updated, or another part \
+                     of the start failed; the error was shown on screen and is not recorded here",
+                )
+            };
+            app_log::error(source, text);
+            let hint = if mismatch {
                 "\n\nThis looks like a database migration mismatch: a migration file in this \
                  build differs from the one that was applied to your existing database. sqlx \
                  hashes the whole file, comments included, so even a reworded comment causes \
@@ -612,6 +635,7 @@ pub fn run() {
         // (a tracert child, a capture thread) instead of the job object's kill.
         if let tauri::RunEvent::Exit = event {
             engine::shutdown_blocking(app);
+            app_log::info("app", "LOCKON EWAC closed");
         }
     });
 }

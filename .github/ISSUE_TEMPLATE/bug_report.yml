@@ -72,7 +72,9 @@ body:
       description: >-
         Settings loads it without leaving the app, or find it at
         `%LOCALAPPDATA%\LOCKON-EWAC\logs\ewac-engine.log`. The last 30 lines are
-        usually enough. **Redact SSIDs, BSSIDs and hostnames** of any network
+        usually enough. If the engine did not start, add the last lines of
+        `lockon-ewac.log` beside it, the app's own log, from v2.1.3.
+        **Redact SSIDs, BSSIDs and hostnames** of any network
         that is not yours — this is a public issue tracker.
       render: text
 

@@ -31,7 +31,9 @@
 //! bounded queue (a full queue is an error, not a wait), and the kill goes
 //! through a process handle rather than through the child the writer owns.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -40,6 +42,8 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 use tokio::sync::watch;
+
+use crate::app_log;
 
 /// One command line, bounded: a message larger than this is not one the
 /// application ever sends.
@@ -58,6 +62,37 @@ struct Running {
     /// sender: dropping it ends the thread, which closes the engine's stdin.
     lines: SyncSender<Vec<u8>>,
     killer: Killer,
+    /// Set when the host asks this engine to stop, so the app's log can say
+    /// whether its exit was asked for.
+    asked: Arc<AtomicBool>,
+}
+
+/// Who asked an engine to stop, for the app's log.
+#[derive(Clone, Copy)]
+enum Why {
+    Page,
+    Replaced,
+    Closing,
+}
+
+impl Why {
+    fn text(self) -> &'static str {
+        match self {
+            Why::Page => "the page asked",
+            Why::Replaced => "a new engine is starting in its place",
+            Why::Closing => "the app is closing",
+        }
+    }
+}
+
+/// An exit code as Windows gives it, and in hex when it is negative: a crash's
+/// status, such as 0xC0000005.
+fn exit_code(code: Option<i32>) -> String {
+    match code {
+        Some(code) if code < 0 => format!("code {code} (0x{:08X})", code as u32),
+        Some(code) => format!("code {code}"),
+        None => "no exit code".to_string(),
+    }
 }
 
 #[cfg(windows)]
@@ -140,8 +175,10 @@ struct TerminatedPayload<'a> {
 ///
 /// Bounded whatever state the engine is in: the request is queued without
 /// waiting, and the kill does not need the pipe.
-async fn stop(running: Running) {
-    let Running { lines, mut exited, killer, .. } = running;
+async fn stop(running: Running, why: Why) {
+    let Running { lines, mut exited, killer, asked, .. } = running;
+    asked.store(true, Ordering::SeqCst);
+    app_log::info("engine", &format!("stopping the engine: {}", why.text()));
     let _ = lines.try_send(SHUTDOWN.to_vec());
     // The last sender: once the queue is written the writer thread ends and the
     // engine's stdin closes, and EOF stops it too.
@@ -155,7 +192,23 @@ async fn stop(running: Running) {
     })
     .await;
     if finished.is_err() {
+        app_log::warning(
+            "engine",
+            &format!("the engine had not stopped {} s after it was asked to, so it was ended", STOP_GRACE.as_secs()),
+        );
         killer.kill();
+    }
+}
+
+/// A spawn error for the app's log: the Windows error number when there is
+/// one, never the error's text, which names the program's path.
+fn spawn_error(e: &tauri_plugin_shell::Error) -> String {
+    match e {
+        tauri_plugin_shell::Error::Io(io) => match io.raw_os_error() {
+            Some(code) => format!("the engine could not be started: Windows error {code}"),
+            None => "the engine could not be started".to_string(),
+        },
+        _ => "the engine could not be started".to_string(),
     }
 }
 
@@ -163,28 +216,44 @@ fn spawn_engine<R: Runtime>(app: &AppHandle<R>, session: String) -> Result<Runni
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .ok_or("could not resolve the application directory")?;
+        .ok_or_else(|| {
+            app_log::error("engine", "the engine could not be started: the app's folder could not be found");
+            "could not resolve the application directory"
+        })?;
 
     let (mut events, child) = app
         .shell()
         .sidecar("ewac-engine")
-        .map_err(|e| e.to_string())?
+        .map_err(|e| {
+            app_log::error("engine", "the engine could not be started: its program could not be found");
+            e.to_string()
+        })?
         .current_dir(&exe_dir)
         // Defence in depth for any bare program name the engine still runs:
         // CreateProcess then skips the working directory when searching.
         .env("NoDefaultCurrentDirectoryInExePath", "1")
         .spawn()
-        .map_err(|e| format!("the engine could not be started: {e}"))?;
+        .map_err(|e| {
+            app_log::error("engine", &spawn_error(&e));
+            format!("the engine could not be started: {e}")
+        })?;
 
-    let killer = Killer::for_pid(child.pid());
+    let pid = child.pid();
+    let killer = Killer::for_pid(pid);
     let (lines, queued) = mpsc::sync_channel::<Vec<u8>>(QUEUE_LINES);
     // If this fails the closure, and with it the child, is dropped: the engine's
     // stdin closes and it exits on EOF.
     std::thread::Builder::new()
         .name("engine-stdin".into())
         .spawn(move || write_lines(child, queued))
-        .map_err(|e| format!("the engine's input could not be set up: {e}"))?;
+        .map_err(|e| {
+            app_log::error("engine", "the engine was started, but its input could not be set up");
+            format!("the engine's input could not be set up: {e}")
+        })?;
+    app_log::info("engine", &format!("the engine started, process {pid}"));
 
+    let asked = Arc::new(AtomicBool::new(false));
+    let asked_here = asked.clone();
     let (exited_tx, exited) = watch::channel(false);
     let handle = app.clone();
     let tag = session.clone();
@@ -200,9 +269,21 @@ fn spawn_engine<R: Runtime>(app: &AppHandle<R>, session: String) -> Result<Runni
                     let _ = handle.emit("engine://stderr", LinePayload { session: &tag, line });
                 }
                 CommandEvent::Error(message) => {
+                    app_log::warning("engine", "the engine's output could not be read");
                     let _ = handle.emit("engine://stderr", LinePayload { session: &tag, line: message });
                 }
                 CommandEvent::Terminated(payload) => {
+                    if asked_here.load(Ordering::SeqCst) {
+                        app_log::info(
+                            "engine",
+                            &format!("the engine exited, {}, after it was asked to stop", exit_code(payload.code)),
+                        );
+                    } else {
+                        app_log::warning(
+                            "engine",
+                            &format!("the engine exited by itself, {}; it was not asked to stop", exit_code(payload.code)),
+                        );
+                    }
                     let _ = exited_tx.send(true);
                     // Forget the handle if it is still this run's, so a later
                     // send fails cleanly instead of queueing for a dead engine.
@@ -223,7 +304,7 @@ fn spawn_engine<R: Runtime>(app: &AppHandle<R>, session: String) -> Result<Runni
         }
     });
 
-    Ok(Running { session, exited, lines, killer })
+    Ok(Running { session, exited, lines, killer, asked })
 }
 
 /// The writer thread: the only code that touches the engine's stdin.
@@ -251,7 +332,7 @@ pub async fn engine_start<R: Runtime>(
     }
     let mut slot = host.running.lock().await;
     if let Some(previous) = slot.take() {
-        stop(previous).await;
+        stop(previous, Why::Replaced).await;
     }
     *slot = Some(spawn_engine(&app, session)?);
     Ok(())
@@ -285,7 +366,7 @@ pub async fn engine_send(host: State<'_, EngineHost>, line: String) -> Result<()
 pub async fn engine_stop(host: State<'_, EngineHost>) -> Result<(), String> {
     let previous = host.running.lock().await.take();
     if let Some(running) = previous {
-        stop(running).await;
+        stop(running, Why::Page).await;
     }
     Ok(())
 }
@@ -297,6 +378,6 @@ pub fn shutdown_blocking<R: Runtime>(app: &AppHandle<R>) {
     let host = app.state::<EngineHost>();
     let previous = tauri::async_runtime::block_on(async { host.running.lock().await.take() });
     if let Some(running) = previous {
-        tauri::async_runtime::block_on(stop(running));
+        tauri::async_runtime::block_on(stop(running, Why::Closing));
     }
 }

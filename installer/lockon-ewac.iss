@@ -604,7 +604,7 @@ end;
   a city extract is a few megabytes but a planet is tens of gigabytes, and nobody
   should discover that after agreeing to something that did not mention it.
     %LOCALAPPDATA%\LOCKON-EWAC\data     the downloaded CVE snapshot
-    %LOCALAPPDATA%\LOCKON-EWAC\logs     the engine log
+    %LOCALAPPDATA%\LOCKON-EWAC\logs     the engine's log and the app's own
     %LOCALAPPDATA%\LOCKON-EWAC\evidence capture files written by 1.x, if any
     %LOCALAPPDATA%\LOCKON-EWAC\wordlists wordlists uploaded under 1.x, if any
 
@@ -681,7 +681,7 @@ begin
     + 'offline basemap, if you installed one.' #13#10 #13#10
     + '    ' + DataDir + #13#10
     + '  \data       the downloaded CVE snapshot' #13#10
-    + '  \logs       the engine log' #13#10
+    + '  \logs       the engine''s log and the app''s own' #13#10
     + '  \evidence   capture files written by version 1.x, if any' #13#10
     + '  \wordlists  wordlists uploaded under version 1.x, if any' #13#10 #13#10
     + '    ' + WebViewDir + #13#10

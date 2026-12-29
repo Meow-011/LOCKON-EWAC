@@ -141,6 +141,13 @@ export const NAV_ITEMS = [
 export const ENGINE_LOG_PATH = '%LOCALAPPDATA%\\LOCKON-EWAC\\logs\\ewac-engine.log';
 
 /**
+ * The app's own log, beside the engine's (src-tauri/src/app_log.rs): whether
+ * the engine started, how it stopped and with what exit code, which the
+ * engine's own log cannot say when it never ran.
+ */
+export const APP_LOG_PATH = '%LOCALAPPDATA%\\LOCKON-EWAC\\logs\\lockon-ewac.log';
+
+/**
  * The web ports: the drawer offers a web exposure check on each, and the
  * vulnerability scan runs the check on each it finds open. The engine's
  * `WEB_PORTS` (engine/scanner/web_exposure.py) is the same list; a test holds
