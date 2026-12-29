@@ -5521,6 +5521,42 @@ count changes, so the rule set stays at 13, and nothing here moves a position.
   the Sweep Configurator's QUICK list, which a component test holds to the
   engine's `TARGET_PORTS`, so the two cannot disagree.
 
+### v2.1.3: A style that will not load is not tried every two minutes, and the figure sees its tiles
+
+From the review of v2.1.2 (host-ui-diff: findings 3 and 4). Each fix has a
+test that fails without it; no migration, and no new setting.
+
+- **The map went back and forth for as long as it was open.** Before a
+  return the map asks whether the online basemap's server answers, and any
+  answer counts, an error page included. Behind a web filter that blocks the
+  provider with a 403 page, or with a style that moved (404), the server
+  answers, the map goes back, the style fails, and the map goes offline
+  again. The review's run counted 29 style swaps, 14 checks and the
+  "Connection back" banner 14 times in 20 minutes, with the data layers
+  rebuilt each time. A return that fails at once on the style or its sources
+  now ends the returns until the window next reports a connection, or RETRY
+  builds a new map. A return lost to the watchdog still backs off as before,
+  and a first load that fails still gets its one return, since it may have
+  met a passing fault. The message says why the map stays: "Its server
+  answers, but the online basemap does not load, so the map keeps this one
+  until the connection changes." The Reports map leaves out its own line
+  that the online map comes back by itself while that is so
+  (`returnsByItself`). The other way offered, asking with CORS and requiring
+  a 2xx answer, would catch the 403 page but not a style whose sources fail,
+  and it would make every return depend on each provider answering a CORS
+  HEAD request, which could not be checked without the internet.
+- **The PDF's survey figure could be the online map with the survey blank.**
+  The capture watched the style's own failure only until it loaded, at zoom
+  2; after framing the survey it waited for `idle` and never looked at the
+  tiles. It now counts the framed view's basemap tiles, failed and loaded, by
+  the rule the maps on screen use (`isBasemapSource`). When more failed than
+  loaded, the figure is redrawn as for a style that will not load: on the
+  installed archive, or on the grid with none, with the BASEMAP note under
+  it. Once a map has loaded a style MapLibre no longer fires `load`, so this
+  swap waits for `style.load` (read from MapLibre 6.23's source). The tests
+  run on the recording stub; a real WebView2 losing its tiles mid-capture has
+  not been seen.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
