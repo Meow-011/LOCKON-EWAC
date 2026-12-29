@@ -347,7 +347,7 @@ Recorded per mission (`mission_coverage`): distance travelled, duration, GPS fix
 
 ## Hardware Readiness
 
-`check_capabilities` probes Npcap, raw layer-2 capture, elevation and the Wi-Fi interface, and Settings shows the result per feature with the reason anything is blocked. A feature is READY or BLOCKED; a feature that could start but whose precondition was never verified would show **UNCONFIRMED**, and that is never summed into ALL AVAILABLE, on screen or in the report.
+`check_capabilities` probes Npcap, raw layer-2 capture, elevation and the Wi-Fi interface, and Settings shows the result per feature with the reason anything is blocked. A feature is READY or BLOCKED; a feature that could start but whose precondition was never verified would show **UNCONFIRMED**, and that is never summed into ALL AVAILABLE, on screen or in the report. A band is a limit of its own: the report's method appendix names a band the adapter cannot tune, where a network would not have been heard, and one whose support is unknown, where it may not have been, and says no finding is limited by the adapter only when every feature was available and all three bands are supported.
 
 This is the gap most likely to produce a *wrong* report. A passive capture with no Npcap returns nothing, and nothing is indistinguishable from a clean result. The only precondition anything used to check was whether scapy could be imported, which succeeds on a machine with no Npcap at all.
 
