@@ -10,6 +10,7 @@
  */
 export { jsPDF } from 'jspdf';
 export { createLayout } from '../../src/lib/report/layout';
+export { CONTENT_BOTTOM_GAP, HEADER_RULE_Y } from '../../src/lib/report/geometry';
 export { assembleReportData } from '../../src/lib/report/assemble';
 export { renderCoverPage } from '../../src/lib/report/sections/coverPage';
 export { renderExecutiveSummary } from '../../src/lib/report/sections/executiveSummary';

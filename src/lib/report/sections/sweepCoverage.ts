@@ -23,6 +23,7 @@ import { type Report as IntelReport } from '../../../stores/reportStore';
 import { segmentationFindingRating } from '../../riskEngine';
 import { probedWholeRange, skippedPrefilter } from '../../sweepScope';
 import type { ReportData } from '../assemble';
+import { TABLE_MARGIN } from '../geometry';
 import { truncateToWidth, type PdfLayout } from '../layout';
 
 /**
@@ -174,7 +175,10 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
 
       autoTable(doc, {
         startY: swY,
-        margin: { left: layout.left(), right: layout.left() },
+        // The shared margins: these four tables set the sides alone, so a
+        // continuation page began at 14.1 mm, over the running head, and a page
+        // ended at 282.9, past the footer rule (review of v2.1.2).
+        margin: TABLE_MARGIN,
         // "Silent" and "never contacted" are separate columns because they are
         // separate claims. An address that was asked and did not answer is a
         // weak observation; one that was never asked is not an observation at
@@ -523,7 +527,7 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
       if (hops.length > 0) {
         autoTable(doc, {
           startY: ptY,
-          margin: { left: layout.left(), right: layout.left() },
+          margin: TABLE_MARGIN,
           head: [['Hop', 'Address', 'Reverse name', 'Avg RTT', 'Answered']],
           body: hops.map((h: any) => [
             String(h?.hop ?? '?'),
@@ -554,7 +558,7 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
       if (analysis.length > 0) {
         autoTable(doc, {
           startY: ptY,
-          margin: { left: layout.left(), right: layout.left() },
+          margin: TABLE_MARGIN,
           head: [['Observation', 'Detail']],
           body: analysis.map((a: any) => [
             ascii(String(a?.type ?? 'info').toUpperCase()),
@@ -654,7 +658,7 @@ export function renderSweepCoverage(layout: PdfLayout, data: ReportData): void {
           theme: 'grid',
           styles: { fontSize: 8, cellPadding: 2 },
           headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold', fontSize: 8 },
-          margin: { left: layout.left(), right: layout.left() },
+          margin: TABLE_MARGIN,
         });
         sgY = (doc as any).lastAutoTable.finalY + 6;
       }

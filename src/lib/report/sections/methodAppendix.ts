@@ -16,7 +16,8 @@ import {
   locationMethodLabel, serviceObservationsOf, sessionIdOf, smbEnumsOf, surveyKindsOf, sweepModeOf,
 } from '../archive';
 import { defaultCredsOf } from '../../apRisk';
-import { describeWifiBands } from '../../bandSupport';
+import { tcpPorts } from '../../../components/intrusion/sweepModes';
+import { bandLimitSentence, describeWifiBands } from '../../bandSupport';
 import { WEB_PORTS } from '../../constants';
 import type { Report as IntelReport } from '../../../stores/reportStore';
 import type { Severity } from '../../riskEngine';
@@ -32,6 +33,15 @@ import { formatLocalWithZone } from '../../time';
  * The sweep now sends one SNMPv3 discovery request with no community string.
  */
 export const SNMP_COMMUNITIES = ['public', 'private', 'community', 'snmp', 'monitor', 'admin'];
+
+/**
+ * How many TCP ports a QUICK or STEALTH sweep asks each host: `TARGET_PORTS` in
+ * engine/scanner/lan_probe.py, as the Sweep Configurator lists it
+ * (`sweepModes.ts`, which a component test holds to the engine). Every version
+ * has asked the same ones (`sweepCompare.ts`). The summary's limits read it from
+ * here too, so the two cannot state different numbers.
+ */
+export const QUICK_TCP_PORTS = tcpPorts('QUICK').length;
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** "the DEEP sweep" or "the 3 DEEP sweeps". */
@@ -216,7 +226,7 @@ export function assessmentScopeLines(reports: IntelReport[]): string[] {
     lines.push('No authentication of any kind was attempted: the LAN sweeps here connect to a fixed set of ports and read what the services announce, and no login was tried.');
   }
   if (light.length) {
-    lines.push(`${plural(light.length, 'LAN sweep')} ran in QUICK or STEALTH mode, which probes nine TCP ports, tries no SNMP community string and no login, and says nothing about default credentials.`);
+    lines.push(`${plural(light.length, 'LAN sweep')} ran in QUICK or STEALTH mode, which probes ${QUICK_TCP_PORTS} TCP ports, tries no SNMP community string and no login, and says nothing about default credentials.`);
   }
   if (credsOff.length) {
     lines.push(`The default credential check was off for ${plural(credsOff.length, 'DEEP sweep')}, so ${credsOff.length === 1 ? 'it says' : 'they say'} nothing about default credentials.`);
@@ -495,6 +505,9 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
         const requires = features[name]?.requires;
         return `${name}${requires ? ` (requires ${requires})` : ''}`;
       }).join('; ');
+      // A band the adapter cannot tune, or may not, limits what was heard
+      // whatever the features could do, so it is said after any of the three.
+      const bandLimit = bandLimitSentence(caps.wifi_bands);
       if (unavailable.length > 0) {
         appY = callout(
           appY,
@@ -512,9 +525,15 @@ export function renderMethodAppendix(layout: PdfLayout, data: ReportData): void 
         appY += 3;
       } else {
         appY = paragraph(
-          'Every 802.11 capability this build probes for was available on this machine, so no finding in this document is limited by adapter capability.',
+          bandLimit
+            ? 'Every 802.11 capability this build probes for was available on this machine.'
+            : 'Every 802.11 capability this build probes for was available on this machine, so no finding in this document is limited by adapter capability.',
           appY, { size: 8, color: [13, 148, 136] }
         );
+        appY += 3;
+      }
+      if (bandLimit) {
+        appY = paragraph(ascii(bandLimit), appY, { size: 8, color: [161, 98, 7] });
         appY += 3;
       }
     }
