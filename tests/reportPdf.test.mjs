@@ -25,6 +25,8 @@ import { migrationFiles } from './stubs/plugin-sql-sqlite.mjs';
 import {
   jsPDF,
   createLayout,
+  CONTENT_BOTTOM_GAP,
+  HEADER_RULE_Y,
   assembleReportData,
   renderCoverPage,
   renderExecutiveSummary,
@@ -75,32 +77,76 @@ const SLACK = 0.5;
  * Installed *before* `installThaiText`, so it sits underneath the Thai
  * wrapper and sees each line in the font it is actually drawn in. `raw` is the
  * string as drawn, with any of the font's alternate glyphs for Thai marks;
- * `text` is what it stands for.
+ * `text` is what it stands for. `y` is the line's own baseline: a block drawn
+ * in one call is laid out a line height apart, as jsPDF (and the Thai wrapper)
+ * lays it out.
+ *
+ * `phase` says what was being drawn, set by whoever draws: the cover, the body,
+ * or the running head and footer (`furniture`), which sit outside the text
+ * column on purpose and which a check of the body leaves out.
  */
 function record(doc) {
   const lines = [];
+  lines.phase = 'body';
+  const page = () => doc.internal.getCurrentPageInfo().pageNumber;
+  const pageHeight = () => doc.internal.pageSize.getHeight();
   const original = doc.text.bind(doc);
   doc.text = (text, x, y, opts, ...rest) => {
-    const page = doc.internal.getCurrentPageInfo().pageNumber;
     const pageWidth = doc.internal.pageSize.getWidth();
     const align = opts && typeof opts === 'object' ? opts.align : undefined;
     const { fontName: font, fontStyle: style } = doc.getFont();
-    for (const raw of Array.isArray(text) ? text : String(text).split('\n')) {
+    const leading = doc.getFontSize() * (opts?.lineHeightFactor ?? doc.getLineHeightFactor()) / doc.internal.scaleFactor;
+    (Array.isArray(text) ? text : String(text).split('\n')).forEach((raw, i) => {
       const s = String(raw);
       const w = doc.getTextWidth(s);
       const left = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x;
-      lines.push({ text: plainThai(s), raw: s, page, y, left, right: left + w, pageWidth, size: doc.getFontSize(), font, style });
-    }
+      lines.push({
+        text: plainThai(s), raw: s, page: page(), y: y + i * leading, left, right: left + w, pageWidth,
+        pageHeight: pageHeight(), size: doc.getFontSize(), font, style, phase: lines.phase,
+      });
+    });
     return original(text, x, y, opts, ...rest);
   };
   // Rectangles too -- table cells -- which is what `check:margins` measures.
   lines.rects = [];
   const rect = doc.rect.bind(doc);
   doc.rect = (x, y, w, h, ...rest) => {
-    lines.rects.push({ page: doc.internal.getCurrentPageInfo().pageNumber, right: x + w, pageWidth: doc.internal.pageSize.getWidth() });
+    lines.rects.push({
+      page: page(), right: x + w, pageWidth: doc.internal.pageSize.getWidth(),
+      top: Math.min(y, y + h), bottom: Math.max(y, y + h), pageHeight: pageHeight(), phase: lines.phase,
+    });
     return rect(x, y, w, h, ...rest);
   };
+  // And ruled lines: a table's cell borders, a section's rule.
+  lines.rules = [];
+  const line = doc.line.bind(doc);
+  doc.line = (x1, y1, x2, y2, ...rest) => {
+    lines.rules.push({ page: page(), top: Math.min(y1, y2), bottom: Math.max(y1, y2), pageHeight: pageHeight(), phase: lines.phase });
+    return line(x1, y1, x2, y2, ...rest);
+  };
   return lines;
+}
+
+/**
+ * Everything the body drew outside its page's text column, top or bottom: text
+ * whose baseline is below the last body baseline (`CONTENT_BOTTOM_GAP` above
+ * the foot of the page, 272 mm on A4), a table cell or rule that ends below it,
+ * and anything that starts above the running head's rule.
+ */
+function outsideColumn(lines) {
+  const EPS = 0.01;
+  const out = (top, bottom, pageHeight) =>
+    bottom > pageHeight - CONTENT_BOTTOM_GAP + EPS || top < HEADER_RULE_Y - EPS;
+  const body = x => x.phase === 'body';
+  const mm = n => n.toFixed(1);
+  return [
+    ...lines.filter(l => body(l) && l.text.trim() && out(l.y, l.y, l.pageHeight))
+      .map(l => `page ${l.page}: "${l.text.slice(0, 40)}" at ${mm(l.y)} mm`),
+    ...lines.rects.filter(r => body(r) && out(r.top, r.bottom, r.pageHeight))
+      .map(r => `page ${r.page}: a cell from ${mm(r.top)} to ${mm(r.bottom)} mm`),
+    ...lines.rules.filter(r => body(r) && out(r.top, r.bottom, r.pageHeight))
+      .map(r => `page ${r.page}: a rule from ${mm(r.top)} to ${mm(r.bottom)} mm`),
+  ];
 }
 
 /** Lines whose right edge is past the right margin of their page. */
@@ -135,12 +181,16 @@ async function renderDocument(reports, { surveyMap = NO_FIGURE, data: given, tha
   const lines = record(doc);
   if (thai) installThaiText(doc);
   const reportIdStr = reports.length > 1 ? 'MULTI-TEST' : reports[0].id;
+  lines.phase = 'cover';
   await renderCoverPage({ doc, data, reportIdStr });
+  lines.phase = 'body';
   doc.addPage();
   const tocPageNum = doc.internal.getNumberOfPages();
   const layout = createLayout(doc);
   renderReportBody(layout, data, { reportIdStr, surveyMap, baselineId: null });
+  lines.phase = 'furniture';
   renderPageFooter(layout, data, { reportIdStr });
+  lines.phase = 'body';
   renderTableOfContents(layout, data, { tocPageNum, reportIdStr });
   return { data, doc, lines, layout };
 }
@@ -1192,6 +1242,73 @@ test('nothing in the document is landscape; a LAN archive after a Wi-Fi one is p
     const box = doc.internal.getPageInfo(p).pageContext.mediaBox;
     assert.ok(box.topRightX - box.bottomLeftX < box.topRightY - box.bottomLeftY, `page ${p} is landscape`);
   }
+});
+
+// ── Nothing under the footer (v2.1.3) ───────────────────────────────────────
+//
+// From the review of v2.1.2 (deliverables M3, item 4). `TABLE_MARGIN` set no
+// bottom, so autotable kept its own 14.1 mm: a table that reached the foot of a
+// page ran down to 282.9 mm, past the last body baseline at 272 and across the
+// footer rule at 280. The footer rule struck through the last TOP ACTIONS row of
+// the review's combined report, and every page break of a 71-host audit ran
+// past 272. The four tables in SUBNET SWEEP COVERAGE and the path and
+// segmentation sections set their own margins with neither a top nor a bottom,
+// so they also began a continuation page at 14.1 mm, over the running head.
+
+/** A made-up office audit long enough for its tables to break across pages, several times. */
+function longAudit() {
+  const hosts = Array.from({ length: 90 }, (_, i) => ({
+    ip: `192.0.2.${10 + i}`,
+    hostname: `ws-${String(i + 1).padStart(3, '0')}`,
+    os: 'Windows 10',
+    open_ports: [
+      { port: 23, service: 'telnet' },
+      { port: 445, service: 'microsoft-ds' },
+      ...(i % 3 === 0 ? [{ port: 3389, service: 'ms-wbt-server' }] : []),
+      ...(i % 4 === 0 ? [{ port: 21, service: 'ftp' }] : []),
+    ],
+  }));
+  // 30 hops, tracert's most.
+  const path = target => ({
+    target,
+    hops: Array.from({ length: 30 }, (_, k) => ({
+      hop: k + 1, ip: k < 29 ? `198.51.100.${k + 1}` : target, hostname: `hop-${k + 1}`, avg_rtt: (k + 1) * 1.5, is_target: k === 29,
+    })),
+    analysis: [{ type: 'nat', message: 'NAT boundary detected at hop 4.' }],
+  });
+  return lan({
+    hosts,
+    sweepScopes: ['192.0.2.0/24', '198.51.100.0/24', '203.0.113.0/24'].map(subnet => (
+      { subnet, scanMode: 'DEEP', addressesInRange: 254, addressesProbed: 254, addressesNeverSwept: 0 })),
+    traceroutePaths: ['192.0.2.10', '192.0.2.11', '192.0.2.12', '192.0.2.13'].map(path),
+    segmentation: {
+      vlan_map: Array.from({ length: 40 }, (_, i) => (
+        { subnet: `10.20.${i}.0/24`, vlan_id: i, vlan_id_basis: 'third octet', gateway: `10.20.${i}.1`, gateway_alive: i % 2 === 0 })),
+      findings: [],
+    },
+  }, { targetName: 'KESTREL OFFICE' });
+}
+
+/** A made-up survey of 48 networks at Port Kestrel, most of them with an issue, listed in NETWORKS. */
+function wideSurvey() {
+  const security = ['OPEN', 'WEP', 'WPA', 'WPA2', 'WPA2'];
+  return wifi(Array.from({ length: 48 }, (_, i) => ({
+    bssid: `00:00:5E:00:53:${i.toString(16).toUpperCase().padStart(2, '0')}`,
+    ssid: `kestrel-${i + 1}`, encryption: security[i % security.length], channel: i % 2 ? 6 : 36,
+    latitude: 19.8421 + i * 1e-4, longitude: -141.2367 + (i % 7) * 1e-4, location_error_m: 25 + i,
+    ...(i % 6 === 0 ? { wps_enabled: true, wps_locked: false, wps_scanned_at: '2026-12-08 10:00:00' } : {}),
+  })), { targetName: 'PORT KESTREL WATERFRONT' });
+}
+
+test('no body text and no table line runs below the last body baseline or above the running head, on any page', async () => {
+  const { lines } = await renderDocument([wideSurvey(), longAudit()]);
+  // The premise: tables broke across pages, several times, the four with
+  // margins of their own among them.
+  const pagesWith = head => new Set(lines.filter(l => l.phase === 'body' && l.text === head).map(l => l.page)).size;
+  assert.ok(pagesWith('IP Address') >= 3, `HOSTS ran over ${pagesWith('IP Address')} page(s)`);
+  assert.ok(lines.filter(l => l.text === 'Hop').length > 4, 'no path table broke across a page');
+  assert.ok(pagesWith('Gateway answered') >= 2, 'the segmentation table did not break across a page');
+  assert.deepEqual(outsideColumn(lines), []);
 });
 
 test('the summary states what the report cannot tell you, from this document\'s own limits', async () => {
