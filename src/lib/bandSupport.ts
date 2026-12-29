@@ -24,6 +24,33 @@ export function describeWifiBands(wb: WifiBands | null | undefined): string {
   return `${parts} (source: ${wb.source || 'none'}${wb.adapter ? `; adapter ${wb.adapter}` : ''})`;
 }
 
+/**
+ * What the bands the adapter could not tune, or might not, leave out of a
+ * survey, as a sentence for the method appendix; null when all three are
+ * supported.
+ *
+ * The appendix said no finding was limited by adapter capability right under
+ * "6 GHz UNKNOWN", because it read the 802.11 features and not the bands
+ * (review of v2.1.2). A band is a limit of its own: a network on one the
+ * adapter cannot tune is never heard, and the survey counts zero there. A band
+ * not reported (an older engine reports none) is unknown.
+ */
+export function bandLimitSentence(wb: WifiBands | null | undefined): string | null {
+  const state = (band: (typeof BANDS)[number]) => wb?.bands?.[band]?.state;
+  const cannot = BANDS.filter(b => state(b) === 'not_supported');
+  const unknown = BANDS.filter(b => state(b) !== 'supported' && state(b) !== 'not_supported');
+  const either = (bands: readonly string[]) => (bands.length < 2
+    ? bands.join('')
+    : `${bands.slice(0, -1).join(', ')} or ${bands[bands.length - 1]}`);
+  const clauses = [
+    cannot.length ? `the adapter at export cannot tune ${either(cannot)}, so a network on ${either(cannot)} would not have been heard` : '',
+    unknown.length ? `whether ${cannot.length ? 'it' : 'the adapter at export'} can tune ${either(unknown)} is unknown, so a network on ${either(unknown)} may not have been heard` : '',
+  ].filter(Boolean);
+  if (clauses.length === 0) return null;
+  const sentence = clauses.join('; ');
+  return `${sentence[0].toUpperCase()}${sentence.slice(1)}.`;
+}
+
 /** The 6 GHz qualifier for the coverage line, e.g. "adapter at export: 6 GHz not supported". */
 export function sixGhzSupportNote(caps: Pick<EngineCapabilities, 'wifi_bands'> | null | undefined): string {
   const state = caps?.wifi_bands?.bands?.['6 GHz']?.state;

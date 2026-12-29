@@ -1229,6 +1229,64 @@ test('the appendix says the CRITERIA panel lists the access-point rules, not eve
   assert.deepEqual(overrun(lines), []);
 });
 
+// From the review of v2.1.2 (deliverables L2, item 11). The appendix decided
+// "no finding in this document is limited by adapter capability" from the
+// 802.11 features alone, and printed it right under "6 GHz UNKNOWN".
+
+/** The engine's capability answer, every feature available, with each band's state as given. */
+const capabilitiesWith = (bands, over = {}) => ({
+  platform: 'Windows', elevated: true, scapy: { available: true }, npcap: { available: true }, raw_socket: { available: true },
+  features: {}, unavailable_features: [], unconfirmed_features: [], summary: 'Probe complete.',
+  ...(bands ? {
+    wifi_bands: {
+      adapter: 'Test adapter', source: 'driver band list (netsh wlan show drivers)',
+      bands: Object.fromEntries(Object.entries(bands).map(([band, state]) => [band, { state, source: 'driver band list (netsh wlan show drivers)' }])),
+    },
+  } : {}),
+  ...over,
+});
+
+/** ADAPTER AND HARDWARE CAPABILITY, as text, for a document drawn with these capabilities. */
+async function capabilitySection(capabilities, reports = [wifi([])]) {
+  const data = await assembleReportData(reports, NO_BASELINE);
+  const { lines } = await renderDocument(reports, { data: { ...data, capabilities } });
+  const at = lines.findIndex(l => l.text === 'ADAPTER AND HARDWARE CAPABILITY');
+  const end = lines.findIndex((l, i) => i > at && l.text === 'WHAT THIS ASSESSMENT DID NOT COVER');
+  assert.ok(at >= 0 && end > at, 'the capability section was not found');
+  return textOf(lines.slice(at, end));
+}
+
+test('the appendix names a band the adapter cannot tune, or may not, rather than saying nothing was limited', async () => {
+  const CLAIM = /no finding in this document is limited by adapter capability/;
+  const all = { '2.4 GHz': 'supported', '5 GHz': 'supported', '6 GHz': 'supported' };
+
+  const every = await capabilitySection(capabilitiesWith(all));
+  assert.match(every, CLAIM);
+  assert.doesNotMatch(every, /have been heard/);
+
+  const unknown = await capabilitySection(capabilitiesWith({ ...all, '6 GHz': 'unknown' }));
+  assert.doesNotMatch(unknown, CLAIM);
+  assert.match(unknown, /Every 802\.11 capability this build probes for was available on this machine\. Whether the adapter at export can tune 6 GHz is unknown, so a network on 6 GHz may not have been heard\./);
+
+  const cannot = await capabilitySection(capabilitiesWith({ ...all, '6 GHz': 'not_supported' }));
+  assert.doesNotMatch(cannot, CLAIM);
+  assert.match(cannot, /The adapter at export cannot tune 6 GHz, so a network on 6 GHz would not have been heard\./);
+
+  // Both at once, and an engine that reports no bands at all.
+  const both = await capabilitySection(capabilitiesWith({ ...all, '5 GHz': 'not_supported', '6 GHz': 'unknown' }));
+  assert.match(both, /cannot tune 5 GHz, so a network on 5 GHz would not have been heard; whether it can tune 6 GHz is unknown, so a network on 6 GHz may not have been heard\./);
+  const unreported = await capabilitySection(capabilitiesWith(null));
+  assert.doesNotMatch(unreported, CLAIM);
+  assert.match(unreported, /Whether the adapter at export can tune 2\.4 GHz, 5 GHz or 6 GHz is unknown/);
+
+  // Said after an unavailable feature too, and not in a document with no survey.
+  const blocked = await capabilitySection(capabilitiesWith({ ...all, '6 GHz': 'not_supported' }, { unavailable_features: ['passive_capture'] }));
+  assert.match(blocked, /802\.11 FEATURE\(S\) WERE UNAVAILABLE/);
+  assert.match(blocked, /a network on 6 GHz would not have been heard\./);
+  const lanOnly = await capabilitySection(capabilitiesWith({ ...all, '6 GHz': 'not_supported' }), [lan({})]);
+  assert.doesNotMatch(lanOnly, /have been heard|limited by adapter capability/);
+});
+
 test('FINDINGS has no STATUS column, and its tables fill the content width', async () => {
   // Owner decision: new and resolved are stated by the retest delta, against a
   // chosen baseline, not by whatever the local finding history held.
@@ -1388,6 +1446,34 @@ test('the summary states what the report cannot tell you, from this document\'s 
   // A LAN-only summary says nothing of radio range or positions.
   const lanOnly = textOf((await summaryOf([lan({ hosts: [{ ip: '10.0.0.5', open_ports: [] }] })])).lines);
   assert.doesNotMatch(lanOnly, /radio range|position|WPS/);
+});
+
+// From the review of v2.1.2 (deliverables L3, item 12). Only the appendix said
+// a QUICK or STEALTH sweep asks each host a few ports. The summary's limits
+// gave the addresses probed and stopped, so a reader who stopped there took a
+// host with no finding for a host with nothing to find.
+
+test('the limits say a QUICK or STEALTH sweep asked each host only the QUICK ports, with the appendix\'s count', async () => {
+  const limitsOf = async report => {
+    const { lines } = await summaryOf([report]);
+    const at = lines.findIndex(l => l.text === 'WHAT THIS REPORT CANNOT TELL YOU');
+    assert.ok(at >= 0, 'the summary printed no limits');
+    return textOf(lines.slice(at));
+  };
+  const quick = await limitsOf(sweep('QUICK'));
+  const said = quick.match(/OFFICE LAN: the sweep ran in QUICK mode, which asks each host only (\d+) TCP ports\. Nothing is said about a service on any other port; a DEEP sweep asks (\d+) TCP and (\d+) UDP ports \(appendix\)\./);
+  assert.ok(said, `the limits held: ${quick}`);
+  const appendix = assessmentScopeLines([sweep('QUICK')]).join(' ').match(/ran in QUICK or STEALTH mode, which probes (\d+) TCP ports/);
+  assert.ok(appendix, 'the appendix no longer states the QUICK port count');
+  assert.equal(said[1], appendix[1], 'the summary and the appendix state different counts');
+  // QUICK asks 9 TCP ports; DEEP 37 TCP and 7 UDP (FEATURES, Sweep Configurator).
+  assert.deepEqual(said.slice(1).map(Number), [9, 37, 7]);
+
+  assert.match(await limitsOf(sweep('STEALTH')), /OFFICE LAN: the sweep ran in STEALTH mode, which asks each host only 9 TCP ports\./);
+  // DEEP asks the full set, and a mode that was not recorded is not guessed at.
+  for (const mode of ['DEEP', undefined]) {
+    assert.doesNotMatch(await limitsOf(sweep(mode)), /asks each host only/, `mode ${mode}`);
+  }
 });
 
 test('the limits count every network with no position, one heard too far apart included', async () => {
