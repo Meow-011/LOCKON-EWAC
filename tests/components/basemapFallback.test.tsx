@@ -34,7 +34,7 @@ import { MapView } from '../../src/components/dashboard/MapView';
 import { useMissionStore } from '../../src/stores/missionStore';
 import { useUIStore } from '../../src/stores/uiStore';
 import { useEngineStore } from '../../src/stores/engineStore';
-import { MAP_STYLES, REPORT_MAP_STYLE } from '../../src/lib/constants';
+import { MAP_STYLES, REPORT_MAP_OFFLINE_STYLE, REPORT_MAP_STYLE } from '../../src/lib/constants';
 import { CONNECTION_TIMING as T } from '../../src/lib/map/basemapFallback';
 import { basemapNote, captureSurveyMap } from '../../src/lib/report/surveyMap';
 import { instances, markers, resetMapStub } from './stubs/maplibre-gl';
@@ -711,6 +711,80 @@ describe('the report figure', () => {
     expect(map.record.styles).toEqual([REPORT_MAP_STYLE]);
     expect(result.basemap).toBe('cartography');
     expect(result.basemapNoNetwork).toBeUndefined();
+    expect(basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork)).toBeNull();
+  });
+
+  /*
+    Online, the style loads, and the tiles for the survey do not (review of
+    v2.1.2, host-ui-diff finding 4): a phone hotspot with no data behind it and
+    the light style from the WebView2 cache, or a connection that drops just
+    after the style loads. Only the style's own failure was watched, until it
+    loaded at zoom 2, so the figure was the online map with the survey's area
+    blank, and no BASEMAP note under it.
+  */
+  const basemapTile = { sourceId: 'carto', source: { type: 'vector' }, tile: {} };
+
+  /** A figure whose style loads and whose framed view gets these tile outcomes. */
+  async function framedWith(failed: number, loaded: number) {
+    const pending = captureSurveyMap(KESTREL_APS, [], { timeoutMs: 10_000 });
+    await vi.waitFor(() => expect(instances).toHaveLength(1));
+    const map = instances[0];
+    map.emit('load');
+    await vi.waitFor(() => expect(map.record.fitted).toHaveLength(1));
+    for (let i = 0; i < failed; i++) map.emit('error', { ...basemapTile, error: new Error('Failed to fetch') });
+    for (let i = 0; i < loaded; i++) map.emit('sourcedata', { ...basemapTile, dataType: 'source' });
+    // The survey's own GeoJSON says nothing about the basemap's server.
+    map.emit('error', { sourceId: 'survey-aps', source: { type: 'geojson' }, error: new Error('x') });
+    map.emit('idle');
+    return { map, pending };
+  }
+
+  /** The style it swapped to has loaded: the survey goes back on it, and the view settles. */
+  async function swappedAndSettled(map: any) {
+    map.emit('style.load');
+    await vi.waitFor(() => expect(map.record.sources.has('survey-aps')).toBe(true));
+    map.emit('idle');
+  }
+
+  test('online, with most of the framed view\'s basemap tiles failing: the archive and its note, not a blank online map', async () => {
+    const reset = await withKestrelArchive();
+    try {
+      const { map, pending } = await framedWith(5, 1);
+      await vi.waitFor(() => expect(map.record.styles).toHaveLength(2));
+      expect(Object.keys(map.record.styles[1]?.sources ?? {})).toContain('protomaps');
+      await swappedAndSettled(map);
+      const result = await pending;
+
+      expect(result.basemap).toBe('offline-archive');
+      expect(result.basemapCover).toEqual({ covered: 1, total: 1 });
+      expect(result.basemapNoNetwork).toBeUndefined();
+      expect(basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork)?.body)
+        .toMatch(/^The online basemap could not be fetched when this document was generated, so the backdrop is drawn from the offline basemap archive/);
+    } finally {
+      reset();
+    }
+  });
+
+  test('with no archive installed it is the grid, stated as one', async () => {
+    const { resetOfflineStyle } = await import('../../src/lib/basemap');
+    resetOfflineStyle();
+    const { map, pending } = await framedWith(4, 0);
+    await vi.waitFor(() => expect(map.record.styles).toHaveLength(2));
+    expect(map.record.styles[1]).toBe(REPORT_MAP_OFFLINE_STYLE);
+    await swappedAndSettled(map);
+    const result = await pending;
+
+    expect(result.basemap).toBe('offline-grid');
+    expect(basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork)?.title)
+      .toBe('BASEMAP UNAVAILABLE - THIS IS A GRID, NOT CARTOGRAPHY');
+  });
+
+  test('a few failed tiles among more that loaded change nothing', async () => {
+    const { map, pending } = await framedWith(3, 4);
+    const result = await pending;
+
+    expect(map.record.styles).toEqual([REPORT_MAP_STYLE]);
+    expect(result.basemap).toBe('cartography');
     expect(basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork)).toBeNull();
   });
 });

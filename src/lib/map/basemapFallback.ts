@@ -191,8 +191,11 @@ async function answers(url: string, timeoutMs: number): Promise<boolean> {
   }
 }
 
-/** A basemap tile, by the source it came from: the application's own sources are GeoJSON. */
-const isBasemapSource = (e: any) => !!e?.sourceId && e?.source?.type !== 'geojson';
+/**
+ * A basemap tile, by the source it came from: the application's own sources are
+ * GeoJSON. The report figure counts its tiles by the same rule.
+ */
+export const isBasemapSource = (e: any) => !!e?.sourceId && e?.source?.type !== 'geojson';
 
 const onlineNow = () => typeof navigator === 'undefined' || navigator.onLine !== false;
 
