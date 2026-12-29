@@ -7,7 +7,7 @@
  * their inputs -- that is what makes them testable at all, and it is new.
  */
 export { apExportRows, positionedRows, exportBaseName } from '../../src/lib/report/exports/apRows';
-export { buildCsv } from '../../src/lib/report/exports/csv';
+export { buildCsv, severityCell } from '../../src/lib/report/exports/csv';
 export { buildKml } from '../../src/lib/report/exports/kml';
 export { buildGeoJson } from '../../src/lib/report/exports/geojson';
 export { PROVENANCE_LABEL, provenanceOf } from '../../src/lib/report/archive';

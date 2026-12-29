@@ -28,9 +28,9 @@ import {
 } from '../../position';
 import { toHostInput, worstOf, wpsLabel } from '../../apRisk';
 import { finiteNumber } from '../../numbers';
-import { SEVERITY_ORDER, type Finding } from '../../riskEngine';
+import { SEVERITY_ORDER, type Finding, type Severity } from '../../riskEngine';
 import { apExportRows, exportTime } from './apRows';
-import { inFolderOrder } from './apFolders';
+import { inFolderOrder, NO_FINDING } from './apFolders';
 import { issueOf } from '../findingGroups';
 import { positionCodeCell } from '../positionCodes';
 import type { Report as IntelReport } from '../../../stores/reportStore';
@@ -62,6 +62,26 @@ function metres(value: unknown): number | '' {
   const m = finiteNumber(value);
   if (m === null) return '';
   return Math.abs(m) >= 10 ? Math.round(m) : Math.round(m * 10) / 10;
+}
+
+/**
+ * What SEVERITY says for the computer that ran the sweep. The PDF's HOSTS table
+ * notes it "THIS MACHINE: ran the sweep, not assessed".
+ */
+export const NOT_ASSESSED = 'not assessed';
+
+/**
+ * The SEVERITY cell: `level`, the worst finding's, when there is a finding.
+ * Otherwise why there is none: "No finding", as the PDF and the KMZ say, or "not
+ * assessed" for the computer that ran the sweep, which the rule set leaves out
+ * (`assessHost`). It was the level `worstOf` gives an empty list, INFO, which
+ * read as a finding at INFO: 43 such rows beside a PDF that counted no INFO
+ * finding, and the auditor's own laptop graded like a host under audit. A real
+ * INFO finding still prints INFO.
+ */
+export function severityCell(level: Severity, findings: readonly unknown[], notAssessed = false): string {
+  if (findings.length > 0) return level;
+  return notAssessed ? NOT_ASSESSED : NO_FINDING;
 }
 
 /**
@@ -121,7 +141,7 @@ export function buildCsv(report: IntelReport): string {
         const mirror = apMirror(ap);
         const ambiguous = isMirrorAmbiguous(ap);
         csvContent += csvRow([
-          filing.level,
+          severityCell(filing.level, findings),
           filing.issue,
           ap.ssid ?? '',
           ap.bssid ?? '',
@@ -218,7 +238,7 @@ export function buildCsv(report: IntelReport): string {
           (h.snmp_communities || []).length,
           // Services, not passwords: the CSV travels further than the report.
           (input.default_creds ?? []).map(c => `${c.service ?? 'service'}:${c.port ?? '?'}`).join(';'),
-          worst.severity,
+          severityCell(worst.severity, findings, input.isSelf === true),
           worst.confidence ?? '',
           findings.length ? Math.max(...findings.map(f => f.risk_score)) : 0,
           findings.map(f => f.title).join(' | '),
@@ -232,7 +252,7 @@ export function buildCsv(report: IntelReport): string {
           subject,
           `[${type}]`,
           '', '', '', '', '',
-          worst.severity,
+          severityCell(worst.severity, findings),
           worst.confidence ?? '',
           findings.length ? Math.max(...findings.map(f => f.risk_score)) : 0,
           findings.map(f => f.title).join(' | '),

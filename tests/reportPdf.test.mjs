@@ -378,7 +378,10 @@ test('LOW and INFO are counted by issue, not listed network by network', async (
   const text = textOf(lines);
   assert.match(text, /LOWER SEVERITY \(COUNTED, NOT LISTED\)/);
   assert.match(text, /3 networks/);
-  assert.match(text, /CSV export \(FINDINGS column\)/);
+  // v2.1.3: the CSV names each one with its network or host, and no more. The
+  // sentence said it also held each one's reason and remedy, which it does not.
+  assert.match(text, /The archive's CSV export lists each of these with its network or host \(FINDINGS column\)\. The reason and remedy for each are shown on screen\./);
+  assert.doesNotMatch(text, /reason and remedy in the archive's CSV/);
   // Listed once each in the small survey's inventory, not again under FINDINGS.
   const findings = lines.find(l => l.text === 'FINDINGS' && l.size > 12).page;
   const inventory = lines.find(l => l.text.startsWith('NETWORKS: ')).page;
@@ -1936,6 +1939,7 @@ test('a segmentation finding carries the rule set severity, or none', async () =
 const retestDelta = (over = {}) => ({
   still_open: [], newly_found: [], not_checked_then: [], no_longer_seen: [], not_rechecked: [],
   baseline_label: 'BEFORE THE FIX', baseline_at: '2026-12-01 10:00:00', baseline_unrecorded: false,
+  baseline_gathered_at: '2026-12-01 09:40:00', baseline_gathered_from: 'sweep',
   baseline_sweep_mode: 'DEEP', ...over,
 });
 const portIssue = (category, key, title) => ({
@@ -1994,12 +1998,48 @@ test('an empty NOT CHECKED IN THE BASELINE says whether the baseline sweep could
   assert.match(only, /NEWLY FOUND SINCE THE BASELINE \(0\) Nothing was observed that the baseline did not already hold, apart from what its sweep did not look for \(below\)\./);
 
   const known = textOf(await retestSection(retestDelta({ baseline_sweep_mode: 'QUICK' })));
-  assert.match(known, /NOT CHECKED IN THE BASELINE \(0\) Nothing was observed on a port the baseline's sweep is not known to have probed, or by an SMB or TLS check its archive shows it did not run\./);
+  assert.match(known, /NOT CHECKED IN THE BASELINE \(0\) Nothing was observed on a port the baseline's sweep is not known to have probed, or by an SMB or TLS check its archive shows did not run on a port it lists open\./);
   assert.match(known, /NEWLY FOUND SINCE THE BASELINE \(0\) Nothing was observed that the baseline did not already hold\. /);
 
   // A baseline from a wireless survey, or a sweep whose row is gone: everything it lacks is new, as before.
   const unknown = textOf(await retestSection(retestDelta({ baseline_sweep_mode: null })));
   assert.match(unknown, /NOT CHECKED IN THE BASELINE \(0\) The baseline does not name a LAN sweep this computer holds a record of, so what it probed cannot be told: every finding it does not hold is under NEWLY FOUND\./);
+});
+
+test("the retest section dates the baseline by when its data was gathered, and by when it was recorded where that differs", async () => {
+  /*
+    From the review of v2.1.2 (deliverables L7). It printed "taken" and the
+    time the baseline was recorded, so a sweep four weeks old, recorded on the
+    day of the retest, read as taken that day. Midday UTC, so the local date is
+    the same in any zone from UTC-11 to UTC+11.
+  */
+  const TIME = '\\d\\d:\\d\\d UTC[+-]\\d\\d:\\d\\d';
+  const opening = async over => {
+    const text = textOf(await retestSection(retestDelta({ baseline_at: '2026-12-29 12:00:00', ...over })));
+    assert.doesNotMatch(text, /taken/);
+    return text.slice(text.indexOf('Compared against baseline'), text.indexOf(': the findings of the archive'));
+  };
+  // "Ended", not "completed": HALT records the time too.
+  assert.match(await opening({ baseline_gathered_at: '2026-12-01 12:00:00', baseline_gathered_from: 'sweep' }),
+    new RegExp(`^Compared against baseline "BEFORE THE FIX", from a sweep that ended 2026-12-01 ${TIME}, recorded as a baseline 2026-12-29 ${TIME}$`));
+  assert.match(await opening({ baseline_gathered_at: Date.UTC(2026, 11, 1, 12), baseline_gathered_from: 'archive' }),
+    new RegExp(`^Compared against baseline "BEFORE THE FIX", from an archive saved 2026-12-01 ${TIME}, recorded as a baseline 2026-12-29 ${TIME}$`));
+  // Recorded the same minute: one time.
+  assert.match(await opening({ baseline_gathered_at: '2026-12-29 12:00:20', baseline_gathered_from: 'sweep' }),
+    new RegExp(`^Compared against baseline "BEFORE THE FIX", from a sweep that ended 2026-12-29 ${TIME}$`));
+  // Neither held: said, not guessed.
+  assert.match(await opening({ baseline_gathered_at: null, baseline_gathered_from: null }),
+    new RegExp(`^Compared against baseline "BEFORE THE FIX", recorded as a baseline 2026-12-29 ${TIME}; when its data was gathered cannot be told, as this computer holds neither its archive nor the time its sweep ended$`));
+});
+
+test('the retest key names the pair that is one issue, the TLS check a baseline did not run, and a port found closed', async () => {
+  // From the review of v2.1.2 (deliverables M1; host-ui-diff findings 5 and 6).
+  const lines = await retestSection(retestDelta());
+  const text = textOf(lines);
+  assert.match(text, /A port-only Telnet, Redis or MySQL finding and the service check's finding that proved the problem on the same host and port are one issue: seen on both visits, it is STILL OPEN whichever visit ran the check/);
+  assert.match(text, /a TLS finding on a host and port the baseline's archive lists open but holds no TLS record for \(QUICK and STEALTH inspect no TLS; DEEP inspects only a host's first HTTPS port\)/);
+  assert.match(text, /any finding of a service check \(SMB, TLS, a web file, Telnet, Redis\) where a retest sweep that saw the host probed its port and found it closed/);
+  assert.deepEqual(overrun(lines), []);
 });
 
 // ── A document says nothing about a kind of survey it does not contain ───────

@@ -5351,6 +5351,128 @@ be updated. The LAN CSV is as it was.
 A CSV cannot carry column widths, colours or folders. A spreadsheet with a
 sheet per level would need an XLSX writer, which was not added for this.
 
+### v2.1.3: A retest that read a service check, a sweep with no TLS check and a closed port as change
+
+From the review of v2.1.2 (deliverables: M1 and L7; host-ui-diff: findings 5
+and 6). Each fix has a test that fails without it; no migration. No rule or
+score changes, so the rule set stays at 13, and nothing here moves a position.
+
+- **A service check's proof and the port it proved were two issues.** A
+  port-only Telnet, Redis or MySQL finding and the service check's finding that
+  demonstrates the problem on that port (`telnet_cleartext` on 23,
+  `redis_no_auth` on 6379, `mysql_exposed` on 3306) are one exposure, and
+  `dedupeFindings` keeps the demonstrated one. Their fingerprints differ, and
+  the check runs only on the hosts the operator inspects, so a retest that
+  inspected a host the baseline had not called the exposure NO LONGER SEEN and
+  the proof NEWLY FOUND with nothing changed; the reverse called the exposure
+  NEWLY FOUND and the proof NOT RE-CHECKED. `compareToBaseline` now compares
+  the two as one issue on the same host and port, reading
+  `SUPERSEDES_EXPOSED_PORT`, which `riskEngine.ts` exports rather than a copy
+  being kept: seen on both visits, it is STILL OPEN, listed as the export holds
+  it. A proof on another host, or a code on a port it does not demonstrate, is
+  not paired.
+- **A service check's finding on a port the baseline's sweep never probed was
+  new.** Only an exposed service or a CVE on such a port was NOT CHECKED IN
+  THE BASELINE, so a Redis or MySQL proof after a QUICK baseline, which probes
+  neither port, was NEWLY FOUND. A service check examines only ports a sweep
+  found open, so any service check's finding on a port the baseline's sweep
+  did not probe is now NOT CHECKED IN THE BASELINE (`lookedThen`), as the
+  section's key already said.
+- **After a QUICK or STEALTH baseline, every TLS finding of a DEEP retest was
+  NEWLY FOUND.** Neither mode inspects TLS, and DEEP inspects only the first
+  HTTPS port a host has open. A TLS finding on a host and port the baseline's
+  archive lists open but holds no TLS record for, the sweep's or the drawer's,
+  is now NOT CHECKED IN THE BASELINE (`tcpOpen` in `sweepChecks.ts`, read
+  beside `families`). One on a port the baseline probed and found closed stays
+  NEWLY FOUND, as an SMB finding does on a 445 that was closed, and so does
+  everything when the baseline's archive is gone. The empty group's sentence
+  says "on a port it lists open", so it stays true.
+- **A service check's finding on a port the retest found closed was NOT
+  RE-CHECKED.** When the fix was closing the port, the port's exposure read NO
+  LONGER SEEN while the SMB or TLS finding on it stayed NOT RE-CHECKED,
+  "nothing looked again", though the retest's sweep had probed the port. A
+  baseline service check's finding is now NO LONGER SEEN when a retest sweep
+  that saw the host probed its port and no archive in the export lists it open.
+  Everything else keeps the safe direction: a port the retest did not probe
+  (8443 by QUICK), a host it did not see, a port still open with no reading, or
+  a port another archive in the export lists open leaves it NOT RE-CHECKED. The
+  engine drops a host whose port probe STOP interrupted, so the ports of a host
+  an archive lists were all probed.
+- **The section dated the baseline by when it was recorded.** "Compared
+  against baseline ..., taken" printed the baseline row's `created_at`, so a
+  sweep four weeks old, recorded on the day of the retest, read as taken that
+  day. It now prints when the data was gathered: when the baseline's sweep
+  ended (`scan_sessions.completed_at`, written at the end and at HALT), or with
+  no such time (the app was closed during the sweep, its row is gone, or the
+  baseline is a survey's) when the earliest archive of that sweep or survey on
+  this computer was saved. "Recorded as a baseline" and its time follow where
+  they print differently, and with neither the section says the time cannot be
+  told. An archive is matched after parsing, so one whose text merely mentions
+  the session id is not taken for it.
+
+Left as they are: when the retest's own check no longer proves the problem (a
+Redis that now asks for a password) on a port still open, the pair is STILL
+OPEN as the port-only finding the retest holds, and the section does not say
+the password part was fixed; a baseline TLS record that did not complete on a
+port still leaves a new finding there NEWLY FOUND, as v2.1.1 left it; and an
+imported archive is dated by the time it carries.
+
+### v2.1.3: What the KMZ leaves off the map, a likely rogue's folder, and SEVERITY's words
+
+Items 5, 13, 14 and 15 of the review of v2.1.2 (deliverables: findings M4,
+L4, L5 and L6). Each fix has a test that fails without it; no migration. No
+rule or score changes, so the rule set stays at 13, and nothing here moves a
+position.
+
+- **The KMZ counted only what it drew.** It draws no access point without a
+  position, which is right: one that moved with the receiver carries the
+  receiver's coordinate, one heard too far apart has none that fits, and one
+  heard with no GPS fix has none at all. But the summary's headline and the
+  line under the document's name counted the drawn ones only, so a 60-network
+  survey read "55 access points" beside a PDF of 60 and a CSV of 60 rows, and
+  the two CRITICAL open networks among the five left out were mentioned
+  nowhere in the KMZ. Both now count every access point, the line under the
+  name adds "5 with no position", and one line under WHAT IS ON THE MAP says
+  how many were left off the map, how many for each reason, how many of them
+  are CRITICAL or HIGH, and that all of them are in the CSV, with each one
+  that has a finding at MEDIUM or above under FINDINGS in the PDF. With
+  nothing left off there is no such line.
+- **The PDF said the CSV holds each lower-severity finding's reason and
+  remedy.** The CSV names each one on its network's or host's row (FINDINGS).
+  It holds no reason, and a remedy only for the finding a survey row is filed
+  under (WHAT_TO_DO); the LAN CSV has no remedy column. The sentence under
+  LOWER SEVERITY now says the CSV lists each with its network or host, and
+  that the reason and remedy are shown on screen. No column was added.
+- **An open copy with a LIKELY rogue verdict was filed as an unencrypted
+  network.** Its open network scores 95 (CRITICAL) and the LIKELY verdict 75
+  (HIGH), so `headlineOf` chose the open network. The KMZ filed the copy under
+  "Unencrypted network", and its card and the CSV's WHAT_TO_DO said to enable
+  WPA2-Enterprise or WPA3 on a radio that may not be the reader's. A CONFIRMED
+  copy (90) won the tie as a rogue, so LIKELY and CONFIRMED copies landed in
+  different folders. A rogue verdict of LIKELY or CONFIRMED is now the
+  headline whatever else the access point has: the folder's issue, the card's
+  band and WHAT TO DO, and the CSV's ISSUE, CONFIDENCE and WHAT_TO_DO. The
+  open network goes under ALSO FOUND and stays in FINDINGS. A SUSPECTED
+  verdict still leads only where it is the worst finding. The level, and so
+  the colour, is still the worst severity.
+- **The CSV's SEVERITY said INFO for no finding.** It wrote the level
+  `worstOf` gives an empty list: 43 INFO rows in that survey, beside a PDF
+  that counted no INFO finding and a KMZ that said "No finding". The LAN CSV
+  graded the computer that ran the sweep the same way, which the PDF marks
+  "THIS MACHINE: ran the sweep, not assessed". SEVERITY now says "No finding",
+  and "not assessed" for that computer unless a check raised a finding about
+  it. A real INFO finding still prints INFO; no rule raises one today.
+
+Left as they are: the mark's shape. On every map it is the kind of the worst
+finding (`markOfFindings`): the live map, the report's map, the PDF figure and
+the KMZ draw it so, and the report map's key, the PDF figure's caption, the
+CRITERIA panel and the KMZ's key say so in words. Drawing a likely rogue as a
+diamond whatever else it has would change that rule in each of them. So the
+open copy is still a red triangle, now in the folder
+"Possible rogue access point (LIKELY)", and the KMZ's summary says why when
+such a mark is in the file. The GeoJSON is unchanged: its `severity` is still
+INFO for no finding, beside a null `confidence`.
+
 ### v2.1.3: Tables above the footer, the surest issue first, and two limits said where they are read
 
 From the review of v2.1.2 (deliverables: findings M3, L1, L2 and L3). Each
