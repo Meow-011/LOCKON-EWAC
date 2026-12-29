@@ -90,7 +90,9 @@ only requests the app makes, and what each one tells the other side:
   offline basemap and Windows reports a network, it asks the online map's
   server whether it answers again, every few seconds at first and every two
   minutes at most: one HEAD request for the style document or for the tile
-  that shows the whole world, which names no area.
+  that shows the whole world, which names no area. If the server answers but
+  the online map then fails to load at once, as behind a web filter's block
+  page, the map stops asking until the connection changes or RETRY is pressed.
 - **CVE data, when you press UPDATE NOW.** Requests to the NVD
   (`services.nvd.nist.gov`) name products from the matcher's own list
   (OpenSSH, nginx and the like), never anything found on your network. The
