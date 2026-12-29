@@ -1,0 +1,150 @@
+{
+  "about": "Page error messages, and what the app's log writes for each. Both maskMessage in src/lib/appLog.ts and mask in src-tauri/src/app_log.rs are tested against every case. The addresses are documentation ranges (RFC 5737, RFC 3849 and the 00:00:5E:00:53 MAC block) and the place is the fictional Port Kestrel.",
+  "cases": [
+    {
+      "why": "a property's name in single quotes is kept",
+      "in": "Cannot read properties of undefined (reading 'map')",
+      "out": "Cannot read properties of undefined (reading 'map')"
+    },
+    {
+      "why": "an IPv4 address, with its port",
+      "in": "could not reach 192.0.2.17:8080",
+      "out": "could not reach <ip>:8080"
+    },
+    {
+      "why": "an IPv6 address",
+      "in": "no route to 2001:db8::1 from here",
+      "out": "no route to <ip> from here"
+    },
+    {
+      "why": "an IPv6 address with a zone keeps only the zone's number",
+      "in": "link-local fe80::1%12 answered",
+      "out": "link-local <ip>%12 answered"
+    },
+    {
+      "why": "the IPv6 loopback, and an IPv4 address written as IPv6",
+      "in": "listening on ::1 and ::ffff:192.0.2.5",
+      "out": "listening on <ip> and <ip>"
+    },
+    {
+      "why": "MAC addresses, in the three ways they are written",
+      "in": "BSSID 00:00:5E:00:53:01, 00-00-5E-00-53-02 and 0000.5E00.5303",
+      "out": "BSSID <mac>, <mac> and <mac>"
+    },
+    {
+      "why": "a JSON parse error quotes what it could not parse: a survey's data",
+      "in": "Unexpected token 'P', \"Port Kestrel Guest\" is not valid JSON",
+      "out": "Unexpected token 'P', \"…\" is not valid JSON"
+    },
+    {
+      "why": "a longer input is quoted in part, quotes inside it and all",
+      "in": "Unexpected token 'o', ...\"\"ssid\":\"Port Kestrel Guest\",\"bssid\":\"00:00:5E:00:53:01\"\"... is not valid JSON",
+      "out": "Unexpected token 'o', ...\"…\"... is not valid JSON"
+    },
+    {
+      "why": "a secret's value in JSON goes, as the engine withholds it, and the quoted text with it",
+      "in": "bad line {\"cmd\":\"connect\",\"data\":{\"passphrase\":\"Kestrel-2026\"}}",
+      "out": "bad line {\"…\"}}"
+    },
+    {
+      "why": "a secret's value after = goes, up to the next separator",
+      "in": "login failed: password=hunter2&user=operator",
+      "out": "login failed: password=<withheld>&user=operator"
+    },
+    {
+      "why": "a key's value after : goes, whatever case the word is written in",
+      "in": "API Key: 3f9a77c1, retry later",
+      "out": "API Key: <withheld>, retry later"
+    },
+    {
+      "why": "any key's value goes, a secret or not",
+      "in": "Unknown key: compact",
+      "out": "Unknown key: <withheld>"
+    },
+    {
+      "why": "a secret in single quotes keeps its quotes, and what is left in them is not a name",
+      "in": "secret='s3cr3t-value' was refused",
+      "out": "secret='…' was refused"
+    },
+    {
+      "why": "a URL, which can hold a host name",
+      "in": "Failed to load https://tiles.example.org/14/8191/8191.pbf (404)",
+      "out": "Failed to load <url> (404)"
+    },
+    {
+      "why": "a file URL is a URL",
+      "in": "blocked file:///C:/Users/operator/report.pdf",
+      "out": "blocked <url>"
+    },
+    {
+      "why": "a URL's scheme starts at its first letter",
+      "in": "see (https://example.org/a) or 1.2x://b",
+      "out": "see (<url> or 1.2<url>"
+    },
+    {
+      "why": "a path, with a space in a folder's name",
+      "in": "could not write C:\\Users\\operator\\Survey Exports\\port-kestrel.db: access denied",
+      "out": "could not write <path> access denied"
+    },
+    {
+      "why": "a network path, which names a computer",
+      "in": "share \\\\FIELD-LAPTOP-07\\exports is offline",
+      "out": "share <path> is offline"
+    },
+    {
+      "why": "coordinates, which have four decimals or more",
+      "in": "position 19.8421, -141.2367 is outside the map",
+      "out": "position <num>, -<num> is outside the map"
+    },
+    {
+      "why": "versions and sizes are not addresses",
+      "in": "v2.1.3 needs 4.5 GB, Chrome/120.0.6099.109",
+      "out": "v2.1.3 needs 4.5 GB, Chrome/120.0.6099.109"
+    },
+    {
+      "why": "four groups of one to three digits are an address, whatever the words around them",
+      "in": "build 203.0.113.4 failed",
+      "out": "build <ip> failed"
+    },
+    {
+      "why": "an address at the end of a sentence keeps its full stop",
+      "in": "the gateway is 198.51.100.1.",
+      "out": "the gateway is <ip>."
+    },
+    {
+      "why": "a Rust path and a time are not IPv6 addresses",
+      "in": "std::io::Error at 12:30:45",
+      "out": "std::io::Error at 12:30:45"
+    },
+    {
+      "why": "a newline is a space, so a message cannot write a line of its own",
+      "in": "boom\n2026-12-29T10:00:00 INFO     [host] app: LOCKON EWAC closed",
+      "out": "boom 2026-12-29T10:00:00 INFO     [host] app: LOCKON EWAC closed"
+    },
+    {
+      "why": "other kinds of space are spaces",
+      "in": "\u00a0tab\there\u2028end",
+      "out": " tab here end"
+    },
+    {
+      "why": "apostrophes open and close nothing; a name with a space in it, in quotes, goes",
+      "in": "it's the operator's 'Port Kestrel' network",
+      "out": "it's the operator's '…' network"
+    },
+    {
+      "why": "single-quoted text that is not a name goes",
+      "in": "'#ap-PortKestrel' is not a valid selector",
+      "out": "'…' is not a valid selector"
+    },
+    {
+      "why": "text in backquotes goes",
+      "in": "template `Port Kestrel ${x}` failed",
+      "out": "template `…` failed"
+    },
+    {
+      "why": "a lone double quote takes the rest of the message",
+      "in": "say \"Port Kestrel Guest",
+      "out": "say \"…"
+    }
+  ]
+}
