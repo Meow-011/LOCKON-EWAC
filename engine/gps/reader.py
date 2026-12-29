@@ -4,6 +4,7 @@ Reads NMEA 0183 sentences from a USB GPS Receiver.
 """
 import logging
 import re
+import threading
 import time
 import serial
 import serial.tools.list_ports
@@ -71,6 +72,12 @@ NMEA_PROBE_MAX_LINES = 50
 #: is often a laptop's own serial-over-LAN (Intel AMT) or modem port: it opens,
 #: sends nothing, and a survey on it had no positions and nothing to say why.
 SILENT_PORT_SECONDS = 10.0
+
+#: The most of a port's waiting input read to see whether it holds NMEA
+#: (`_holds_nmea`): more than a search's worth. A receiver at 9600 baud sends
+#: under 1,000 bytes a second, and a search past a silent port takes about
+#: 30 s with an AMT port and two Bluetooth links away.
+WAITING_INPUT_MAX_BYTES = 64 * 1024
 
 #: USB vendors whose ports the search reads first: u-blox, whose receivers are
 #: USB devices of their own, and Prolific, FTDI and Silicon Labs, the USB-serial
@@ -290,6 +297,30 @@ def _is_nmea(line: str) -> bool:
         got ^= ord(ch)
     return got == want
 
+
+def _holds_nmea(handle) -> bool:
+    """Whether what `handle` has received and nobody has read holds a whole
+    checksummed NMEA sentence.
+
+    Read without waiting: only the bytes already waiting (`in_waiting`), at
+    most WAITING_INPUT_MAX_BYTES, so it returns at once whatever the port's
+    timeout. What is read is gone from the port, as the flush that follows a
+    search would have thrown it away: it was sent while nobody read it.
+    """
+    if handle is None:
+        return False
+    try:
+        waiting = int(getattr(handle, "in_waiting", 0) or 0)
+        if waiting <= 0:
+            return False
+        raw = handle.read(min(waiting, WAITING_INPUT_MAX_BYTES))
+    except Exception as e:
+        logger.debug("GPS input waiting on a port could not be read: %s", e)
+        return False
+    text = raw.decode("ascii", errors="ignore")
+    return any(_is_nmea(line.strip()) for line in text.splitlines())
+
+
 def describe_serial_error(port: str, error: Exception) -> str:
     """Turn a serial exception into something an operator can act on.
 
@@ -380,7 +411,14 @@ class GPSReader:
     Supports dynamic port configuration via UI.
     """
 
+    #: Held by `start()`, `stop()` and a search taking the port it found
+    #: (`_settle`), so that a stopped survey never ends up holding a port. Each
+    #: reader makes its own in `__init__`; this one is for a reader made
+    #: without it.
+    _port_lock = threading.Lock()
+
     def __init__(self):
+        self._port_lock = threading.Lock()
         self.port = None
         self.baudrate = 9600
         self.running = False
@@ -436,7 +474,15 @@ class GPSReader:
         The message is written for the operator, not for a log: "access denied"
         from the OS means almost nothing, while "another program is holding the
         port" tells them what to do about it.
+
+        Under `_port_lock`, so the search of a survey stopped just before cannot
+        take a port while this one starts (`_settle`).
         """
+        with self._port_lock:
+            return self._start(port, baudrate)
+
+    def _start(self, port, baudrate):
+        """`start()`, with `_port_lock` held."""
         self.port = port
         self.configured_port = port
         self.baudrate = baudrate
@@ -523,7 +569,8 @@ class GPSReader:
         `port`, plus `previous_port` and `how` ("identity", "same_port",
         "nmea") for the last two; a receiver found past a port that sent no
         NMEA also has `silent_port` (the same as `port` when that port starts
-        to send after all). "silent" is that port (`port`, `seconds`),
+        to send after all, read from it or found waiting on it before a search
+        takes another port: `_settle`). "silent" is that port (`port`, `seconds`),
         said once, when the search past it starts (`search_if_silent`), and
         "ambiguous" names the `ports` that all send NMEA, of which none is
         taken (`_refind`).
@@ -532,11 +579,22 @@ class GPSReader:
         return notices
 
     def stop(self):
-        """Close the connection."""
-        self.running = False
-        if self.serial and self.serial.is_open:
-            self.serial.close()
-            self.serial = None
+        """Close the connection.
+
+        Under `_port_lock`, which a search also holds while it takes the port
+        it found (`_settle`). A STOP sent then (from the IPC thread) waits the
+        moment the take lasts and closes the port taken; one sent before it is
+        seen by the take, which closes its handle instead. The take checked the
+        survey once, before throwing away the found port's backlog and closing
+        the silent port, and assigned the handle afterwards: a STOP in between
+        found the silent port already closed, or no port at all, and the port
+        taken stayed open after Stop, so RESUME could not open it.
+        """
+        with self._port_lock:
+            self.running = False
+            if self.serial and self.serial.is_open:
+                self.serial.close()
+                self.serial = None
 
     def is_connected(self) -> bool:
         return self.serial is not None and self.serial.is_open
@@ -647,7 +705,9 @@ class GPSReader:
         The silent port stays open and is read between searches, in case the
         receiver is on it after all (still starting, or at another baud rate);
         a search that finds nothing waits as `reconnect()`'s does, 1 s doubling
-        to 5 s.
+        to 5 s. It is not read while a search runs, so before a port found is
+        taken, what it received meanwhile is looked at (`_settle`): if that
+        holds NMEA, it is kept and the port found is closed.
 
         True when a search ran, whatever it found: the GPS loop then says the
         notices, and `port` is where the reader is now.
@@ -699,7 +759,18 @@ class GPSReader:
         """Take what a search found, or wait before the next one. True when taken.
 
         `silent_port`: the search was `search_if_silent`'s, and that port, still
-        open, is closed when a receiver is taken in its place.
+        open, is closed when a receiver is taken in its place -- unless it has
+        started to send NMEA while the search ran. Then it is kept, and the
+        port found is closed: the port in Settings is the operator's choice,
+        and the search was only for its silence. Until v2.1.3 the port found
+        was taken: a receiver on the port in Settings that first sent 12 s
+        after it opened lost to another port sending NMEA, a WWAN modem's GNSS
+        for one, the feed said the port in Settings "sent no GPS data", and
+        Settings was moved to the other port. The rule that a port is taken
+        only when no other sends NMEA did not count the port being looked past.
+
+        The take is under `_port_lock`, and the survey is checked again there:
+        see `stop()`.
         """
         if not self._search_wanted(generation):
             # Stopped, or stopped and started again, while the search ran: this
@@ -714,13 +785,6 @@ class GPSReader:
             self._next_reopen_at = _now() + self._retry_wait
             return False
         handle, device, how = found
-        if silent_port is not None and self.serial is not None:
-            _close(self.serial)
-        self._take(handle, device, how, previous, silent_port)
-        return True
-
-    def _take(self, handle, device, how, previous, silent_port=None):
-        """Make `handle`, open on `device`, the receiver's port, and say so."""
         # What the port holds was sent before it was taken. A receiver found
         # by its NMEA was kept open and unread while every other candidate was
         # read, 23 s on a laptop with an AMT port and Bluetooth links, and that
@@ -728,13 +792,42 @@ class GPSReader:
         # (`_fix_is_current`) is learned from the first fix a survey reads, so
         # nothing refused it, and at 50 km/h the first fixes were up to 292 m
         # behind the rig. Thrown away here, so the first fix read is one the
-        # receiver sent after this.
+        # receiver sent after this. Outside the lock: a flush can block, and
+        # STOP must not wait for it.
         flush = getattr(handle, "reset_input_buffer", None)
         if flush is not None:
             try:
                 flush()
             except Exception as e:
                 logger.debug("GPS input buffer on %s could not be flushed: %s", device, e)
+        with self._port_lock:
+            if not self._search_wanted(generation):
+                _close(handle)
+                return False
+            if silent_port is not None and _holds_nmea(self.serial):
+                _close(handle)
+                self._sends_after_all()
+                logger.info("GPS: %s sent NMEA while the other ports were searched; kept, and %s, "
+                            "found by the search, is closed", self.port, device)
+                return False
+            if silent_port is not None and self.serial is not None:
+                _close(self.serial)
+            self._take(handle, device, how, previous, silent_port)
+            return True
+
+    def _sends_after_all(self):
+        """The port said to send no NMEA has sent some: the receiver is on it
+        after all (it was still starting). Said, the search past it ends, and
+        its identity, set aside for the search, is taken again."""
+        self._heard_nmea = True
+        self._notices = getattr(self, "_notices", [])
+        self._notices.append({"kind": "found", "port": self.port, "previous_port": self.port,
+                              "how": "same_port", "silent_port": self.port})
+        self._remember(self.port)
+
+    def _take(self, handle, device, how, previous, silent_port=None):
+        """Make `handle`, open on `device`, the receiver's port, and say so.
+        The caller holds `_port_lock` and has thrown away what the port held."""
         self.serial = handle
         self.port = device
         self._opened_at = _now()
@@ -979,13 +1072,8 @@ class GPSReader:
             if not getattr(self, "_heard_nmea", True):
                 self._heard_nmea = True
                 if getattr(self, "_silence_said", False):
-                    # Said to send nothing, and the receiver after all (it was
-                    # still starting): said too, the search past it ends, and
-                    # its identity, dropped for the search, is taken again.
-                    self._notices = getattr(self, "_notices", [])
-                    self._notices.append({"kind": "found", "port": self.port, "previous_port": self.port,
-                                          "how": "same_port", "silent_port": self.port})
-                    self._remember(self.port)
+                    # Said to send nothing, and the receiver after all.
+                    self._sends_after_all()
                     logger.info("GPS: NMEA is arriving on %s now", self.port)
 
             sentence = _sentence_type(line)

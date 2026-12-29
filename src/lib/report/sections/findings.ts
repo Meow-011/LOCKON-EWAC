@@ -138,8 +138,11 @@ export function renderFindings(layout: PdfLayout, data: ReportData): void {
       },
     });
     y = (doc as any).lastAutoTable.finalY + 3;
+    // The CSV names each finding on its network's or host's row. It carries no
+    // reason, and a remedy only for the finding a survey row is filed under
+    // (WHAT_TO_DO); the LAN CSV has none. This said it carried both for each.
     y = paragraph(
-      'Each of these is listed with its network or host, reason and remedy in the archive\'s CSV export (FINDINGS column), and shown on screen.',
+      'The archive\'s CSV export lists each of these with its network or host (FINDINGS column). The reason and remedy for each are shown on screen.',
       y, { size: 7.5, color: [110, 110, 110] },
     );
   }

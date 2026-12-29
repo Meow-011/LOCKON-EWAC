@@ -892,6 +892,11 @@ _CLIENT_SIDE = {
 #: servers" or `known_hosts` would also take server flaws: CVE-2002-0083 is
 #: open to "local users or remote malicious servers", and sshd reads
 #: known_hosts for host-based authentication.
+#:
+#: The last three were added in v2.1.3, before any of them was matched: the
+#: snapshot read in the review of v2.1.2 (generated 2026-12-20) has none of
+#: them. Given a range with a lower bound, each would match every sshd in it
+#: at the next UPDATE NOW.
 _CLIENT_SIDE_CVES = {
     "openssh": frozenset({
         "CVE-2000-0217",   # the client's X11 forwarding default, used by a malicious server
@@ -900,6 +905,9 @@ _CLIENT_SIDE_CVES = {
         "CVE-2005-2666",   # the client's known_hosts kept in plain text
         "CVE-2005-2797",   # ssh's -D option turning on GatewayPorts
         "CVE-2006-0225",   # scp expanding file names twice in a local copy
+        "CVE-2019-6110",   # the scp client showing a server's stderr as sent: a malicious one masks its output
+        "CVE-2021-36368",  # a client forwarding its agent cannot tell what FIDO confirms, server offering None
+        "CVE-2024-39894",  # the client's ObscureKeystrokeTiming error, timing attacks on echo-off passwords
     }),
 }
 

@@ -1618,8 +1618,8 @@ export function describeLocalizationMethodology() {
     version: LOCALIZATION_VERSION,
     repeat_correction: `Readings repeated within about ${CELL_MERGE_M} m are kept as the strongest of them, which overstates that spot by about ${TEMPORAL_SIGMA_DB} * sqrt(2 ln k) dB for k readings; the likelihood grid takes that back out, and so does the radius of a parked receiver, whose readings are all taken at one spot. ${TEMPORAL_SIGMA_DB} dB is the reading-to-reading spread at one spot (measured at about 2.2 dB with the receiver parked), not the ${SHADOWING_SIGMA_DB} dB shadowing between places, because repeats at one spot share its shadowing. That shadowing is not reduced by repeating the reading, so a parked radius keeps a single reading's ${SHADOWING_SIGMA_DB} dB spread.`,
     device_rule: `Networks (BSSIDs) whose MAC addresses share the first ${DEVICE_PREFIX_OCTETS} octets are taken as one device when their strongest readings are no farther apart than the two networks' spreads together, and never less than ${DEVICE_GATE_FLOOR_M} m. A network's spread is the larger of the farthest place it read within ${SHADOWING_SIGMA_DB} dB of its strongest and the range that strongest reading implies. A locally administered (randomised) address joins a device only as a sibling's address with the local bit set (octets two to five equal, the last within ${DEVICE_LA_LAST_OCTET_WINDOW - 1}). The readings of a device's networks are pooled into one position, each reading modelled at its own band; a network that could not be placed alone takes that position, flagged as placed with its device, and one that could keeps its own unless the device's is tighter and agrees with it. A network that moves with the rig is never pooled into a fixed device. Findings stay per network.`,
-    moving_rule: `An access point heard at ${MOVING_STRONG_DBM} dBm or stronger from places more than ${MOVING_SEPARATION_M} m apart is reported as moving with the receiver and is given no position. A fixed transmitter cannot be heard that strongly at both: one of the two places is at least ${MOVING_SEPARATION_M / 2} m from it, where even free-space propagation from a transmitter ${TX_POWER_SPREAD_DB} dB above the reference power predicts ${Math.round(freeSpaceRssiDbm(MOVING_SEPARATION_M / 2) + TX_POWER_SPREAD_DB)} dBm.`,
-    apart_rule: `An access point heard from two groups of places that no fixed transmitter could reach from both is reported as heard at places too far apart and is given no position. The places are grouped by the model: each reading's plausible range is the distance it implies at 95% (x${SINGLE_READING_DISTANCE_FACTOR_95.toFixed(2)}) for a transmitter ${TX_POWER_SPREAD_DB} dB above the reference power, less the repeat correction for a reading that stands for several, with the receiver's own 95% error in quadrature. Two places are compatible when they are no farther apart than their two ranges together; places joined by compatible pairs are one group, so an access point heard all along a road is one group however long the road. A group needs at least ${APART_MIN_READINGS} readings and two places. Two groups count only when physics rules out one fixed transmitter: two places of each are farther from both places of the other than the two readings could reach from an access point radiating ${APART_EIRP_CEILING_DBM} dBm (1 W) with ${APART_ALLOWANCE_DB} dB to spare, in free space (loss 20*log10(d) + 20*log10(f_MHz) - 27.55 dB), each reach from the reading less the repeat correction, plus the receiver's own 95% error. Such readings fit a radio carried between the places, two radios with one address, or a long-range or elevated access point radiating more than that.`,
+    moving_rule: `An access point heard at ${MOVING_STRONG_DBM} dBm or stronger from places more than ${MOVING_SEPARATION_M} m apart, and out of each other's reach by the bound in the next rule, is reported as moving with the receiver and is given no position: no fixed access point of up to 1 W could be heard that strongly at both. Two of its strong readings must each have two strong readings that far from them, so one stray position does not count.`,
+    apart_rule: `An access point heard from two groups of places that no fixed transmitter could reach from both is reported as heard at places too far apart and is given no position. The places are grouped by the model: each reading's plausible range is the distance it implies at 95% (x${SINGLE_READING_DISTANCE_FACTOR_95.toFixed(2)}) for a transmitter ${TX_POWER_SPREAD_DB} dB above the reference power, less the repeat correction for a reading that stands for several, with the receiver's own 95% error in quadrature. Two places are compatible when they are no farther apart than their two ranges together; places joined by compatible pairs are one group, so an access point heard all along a road is one group however long the road. A group needs at least ${APART_MIN_READINGS} readings and two places. Two groups count only when physics rules out one fixed transmitter: two places of each are farther from both places of the other than the two readings could reach from an access point radiating ${APART_EIRP_CEILING_DBM} dBm (1 W) with ${APART_ALLOWANCE_DB} dB to spare (a receiving antenna of up to ${RECEIVE_ANTENNA_MAX_DBI} dBi and a ground reflection of up to ${GROUND_REFLECTION_MAX_DB} dB), in free space (loss 20*log10(d) + 20*log10(f_MHz) - 27.55 dB), each reach from the reading less the repeat correction, plus the receiver's own 95% error. Such readings fit a radio carried between the places, two radios with one address, or a long-range or elevated access point radiating more than that.`,
     receiver_error: `A parked receiver's radius and the strongest single reading's include the receiver's own 95% error in quadrature: ${RADIUS_95_SIGMA.toFixed(3)} x ${GPS_UERE_M} m (an assumed range error for a consumer receiver) x the HDOP of the fixes (for a parked receiver, the middle HDOP its fixes state), with HDOP 1 when none is stated. Averaging fixes taken at one place removes their scatter, not their shared bias. A parked radius is measured from the strongest reading, so the distance from that reading to the mark is added to it.`,
     band_correction: 'Reference power is adjusted by 20*log10(f/2437 MHz), so 5 GHz reads about 6.5 dB and 6 GHz about 7.8 dB weaker at the same range.',
     linearity_ambiguous_below: LINEARITY_AMBIGUOUS_BELOW,
@@ -1654,8 +1654,8 @@ export function describeLocalizationMethodology() {
       'The signal-weighted track position cannot lie off the surveyed path and is not a transmitter location.',
       'Walls, vehicles and terrain are not modelled; a single path loss exponent is assumed throughout.',
       'Positions are estimates from radio measurements and should not be treated as a survey-grade fix.',
-      `An access point that moved but was never heard at ${MOVING_STRONG_DBM} dBm or stronger from two places ${MOVING_SEPARATION_M} m apart, nor from places too far apart for one fixed transmitter, is not recognised as moving and is placed like a fixed one: one that kept pace with the receiver at moderate strength is heard all along the route, which is what a fixed one heard from far off looks like. So is one carried between two places but heard there only weakly: at 2.4 GHz, two places 2 km apart are both within reach of one ${APART_EIRP_CEILING_DBM} dBm access point between them unless it was read at about -64 dBm or stronger at both.`,
-      `A fixed access point radiating about ${APART_EIRP_CEILING_DBM} dBm (1 W) or more towards the receiver, as a directional or sector antenna on a mast can, may be heard at places too far apart for one fixed transmitter by the rule above, and is then given no position though it is fixed.`,
+      `An access point that moved but was never heard at ${MOVING_STRONG_DBM} dBm or stronger from places out of each other's reach, nor from places too far apart for one fixed transmitter, is not recognised as moving and is placed like a fixed one: one that kept pace with the receiver at moderate strength is heard all along the route, which is what a fixed one heard from far off looks like. So is one carried between two places but heard there only weakly: at 2.4 GHz, two places 2 km apart are both within reach of one ${APART_EIRP_CEILING_DBM} dBm access point between them unless it was read at about ${Math.round(APART_EIRP_CEILING_DBM + APART_ALLOWANCE_DB - freeSpaceLoss1mDb(REF_FREQ_MHZ) - 20 * Math.log10(1000 - receiverError95M(1)))} dBm or stronger at both.`,
+      `Codes R and F assume a receiving antenna of up to ${RECEIVE_ANTENNA_MAX_DBI} dBi and a ground reflection of up to ${GROUND_REFLECTION_MAX_DB} dB. A fixed access point radiating about ${APART_EIRP_CEILING_DBM} dBm (1 W) or more towards the receiver, as a directional or sector antenna on a mast can, or heard through a receiving antenna of more gain than that, a directional one above all, may read as moving with the rig or heard too far apart, and is then given no position though it is fixed. Through an antenna of less gain, a radio carried between two places reads weaker, and is placed between them more often.`,
       `The receiver's own error is an assumed ${GPS_UERE_M} m range error times the HDOP the receiver reports, not a measured one; a receiver whose fixes are worse than their HDOP says makes a parked radius too small.`,
       'A device is inferred from MAC addresses and where the networks were heard, not read from the air. Office access points with consecutive addresses that were heard from the same stretch of road can be taken as one device, and a device whose networks were heard only from places far apart is left as several. Its 2.4 and 5 GHz readings are pooled as if their shadowing were independent, which it is only in part, so a pooled radius may be slightly tight.',
     ],
@@ -1671,14 +1671,23 @@ export function describeLocalizationMethodology() {
 export const MOVING_STRONG_DBM = -60;
 
 /**
- * Two strong readings further apart than this, in metres, cannot both be close
- * to one fixed transmitter.
+ * Two strong readings count as far apart only beyond this, in metres, however
+ * strong: a floor under `maximumReachM`, which for the strongest readings is
+ * shorter, so a GPS jump of a hundred metres beside a parked receiver is not
+ * travel. See `detectMovingWithRig`.
  */
 export const MOVING_SEPARATION_M = 300;
 
-/** Received power in free space (exponent 2) at `distanceM` from a reference-power 2.4 GHz transmitter. */
-function freeSpaceRssiDbm(distanceM: number): number {
-  return REFERENCE_2G4_DBM - 20 * Math.log10(Math.max(1, distanceM));
+/** What `detectMovingWithRig` found, for the note. */
+export interface MovingWithRig {
+  /** The farthest apart of the strong readings that are out of each other's reach, in metres. */
+  spanM: number;
+  /** Readings at `MOVING_STRONG_DBM` or stronger. */
+  strong: number;
+  /** The two readings `spanM` apart, in dBm, as recorded. */
+  rssiDbm: [number, number];
+  /** How far a fixed access point could be from each of those two (`maximumReachM`), in metres. */
+  reachM: [number, number];
 }
 
 /**
@@ -1691,46 +1700,66 @@ function freeSpaceRssiDbm(distanceM: number): number {
  * such hotspot on a real drive was heard 540 times at a median -40 dBm,
  * strongly at places 1.39 km apart, and was stored as resolved within 70 m.
  *
- * The test is physical, not statistical. Of two places more than
- * `MOVING_SEPARATION_M` (300 m) apart, at least one is 150 m or more from any
- * fixed transmitter. At 150 m the model here predicts -94 dBm at 2.4 GHz (5 and
- * 6 GHz lower still); even free space -- exponent 2, no walls -- from a
- * transmitter 6 dB above the reference power gives about -78 dBm. A reading of
- * -60 dBm there would be 18 dB above that most generous case and 34 dB above
- * the model, five and a half shadowing standard deviations. So two -60 dBm
- * readings 300 m apart mean the transmitter was near the receiver at both, and
- * it moved.
+ * The test is physical, not statistical. Two readings of `MOVING_STRONG_DBM`
+ * (-60 dBm) or stronger count as far apart when no fixed access point could be
+ * heard that strongly at both: they are farther apart than their two
+ * `maximumReachM` together, the bound `detectHeardApart` decides by (free space
+ * from 1 W, with room for the receiving antenna and a ground reflection), and
+ * more than `MOVING_SEPARATION_M` (300 m). At 2.4 GHz and HDOP 1 two -40 dBm
+ * readings are that far apart beyond 373 m, and two -55 dBm readings beyond
+ * 2.0 km.
+ *
+ * Until v2.1.3 two strong readings counted beyond 300 m whatever their
+ * strength, on the model's argument: one of the two places is 150 m or more
+ * from any fixed transmitter, where free space from a transmitter 6 dB above
+ * the reference power gives about -78 dBm. That transmitter radiates about
+ * 6 dBm. A fixed access point of 20 dBm heard through a 5 to 9 dBi antenna
+ * across open ground is read at -60 dBm or stronger up to 170 to 280 m from it
+ * at 2.4 GHz, so from places up to 560 m apart: simulated in free space from a
+ * road 30 m from it and another 700 m away, it moved with the rig in 189 runs
+ * of 200 with a 5 dBi antenna, and in all 200 with 9 dBi; with the bound, in
+ * none.
  *
  * An ordinary drive-by is nowhere near this: a fixed AP heard across 500 m is
  * heard at -80 dBm or so at the far ends, and a parked receiver never spans
- * 300 m at all. On the eight field surveys this was checked against (6,758
- * access-point sightings), the rule flagged four, all with median readings of
- * -32 to -42 dBm; at -65 dBm it flagged seven and at -70 dBm eight, the extra
- * ones heard 13 to 49 times at medians of -60 to -73 dBm -- a strong roadside
- * AP or a passing vehicle, which the record cannot tell apart, so they are left
- * to the estimators.
+ * 300 m at all. On the eight field surveys the threshold was chosen on (6,758
+ * access-point sightings), the 300 m rule flagged four, all with median
+ * readings of -32 to -42 dBm; at -65 dBm it flagged seven and at -70 dBm
+ * eight, the extra ones heard 13 to 49 times at medians of -60 to -73 dBm -- a
+ * strong roadside AP or a passing vehicle, which the record cannot tell apart,
+ * so they are left to the estimators.
  *
  * One stray position does not make a transmitter move: a GPS jump can put a
- * single strong reading 300 m away. So at least two strong points must each
- * have at least two strong points more than 300 m from them -- a strong
- * reading at both ends, twice over.
+ * single strong reading far away. So at least two strong points must each have
+ * at least two strong points far apart from them -- a strong reading at both
+ * ends, twice over.
  */
-export function detectMovingWithRig(history: Observation[]): { spanM: number; strong: number } | null {
+export function detectMovingWithRig(history: Observation[]): MovingWithRig | null {
   const strong = history.filter(o => o.rssi >= MOVING_STRONG_DBM);
   if (strong.length < 4) return null;
+  const reach = strong.map(maximumReachM);
   let spanM = 0;
+  let pair: [number, number] = [0, 0];
   let anchored = 0;
   for (let i = 0; i < strong.length; i++) {
     let far = 0;
     for (let j = 0; j < strong.length; j++) {
       if (i === j) continue;
       const d = metresBetween(strong[i].lon, strong[i].lat, strong[j].lon, strong[j].lat);
-      if (d > MOVING_SEPARATION_M) far++;
-      if (d > spanM) spanM = d;
+      if (d <= MOVING_SEPARATION_M || d <= reach[i] + reach[j]) continue;
+      far++;
+      if (d > spanM) { spanM = d; pair = [i, j]; }
     }
     if (far >= 2) anchored++;
   }
-  return anchored >= 2 ? { spanM, strong: strong.length } : null;
+  return anchored >= 2
+    ? {
+      spanM,
+      strong: strong.length,
+      rssiDbm: [strong[pair[0]].rssi, strong[pair[1]].rssi],
+      reachM: [reach[pair[0]], reach[pair[1]]],
+    }
+    : null;
 }
 
 /**
@@ -1745,7 +1774,7 @@ export function estimateMoving(
   history: Observation[],
   method: LocationMethod,
   geometry: GeometryAssessment,
-  found: { spanM: number; strong: number },
+  found: MovingWithRig,
 ): LocationEstimate {
   const p = peak(history);
   return {
@@ -1758,8 +1787,11 @@ export function estimateMoving(
     mirrorCandidate: null,
     notes: [
       `Moves with the rig: heard at ${MOVING_STRONG_DBM} dBm or stronger from places `
-      + `${Math.round(found.spanM)} m apart (${found.strong} strong points). A fixed `
-      + `transmitter cannot be heard that strongly at both, so this one travelled with `
+      + `${Math.round(found.spanM)} m apart (${found.strong} strong points), at ${found.rssiDbm[0]} dBm `
+      + `and ${found.rssiDbm[1]} dBm. An access point radiating ${APART_EIRP_CEILING_DBM} dBm (1 W), `
+      + `with ${APART_ALLOWANCE_DB} dB to spare, is heard that strongly in free space from no more than `
+      + `${Math.round(found.reachM[0])} m and ${Math.round(found.reachM[1])} m away, so a fixed `
+      + `transmitter cannot be heard that strongly at both: this one travelled with `
       + `the receiver - a phone hotspot or an in-vehicle device - and has no position. `
       + `Its security findings stand.`,
     ],
@@ -1798,11 +1830,35 @@ export const APART_MIN_READINGS = 3;
 export const APART_EIRP_CEILING_DBM = 30;
 
 /**
- * Added to the ceiling, in dB, for what free space leaves out on the receiving
- * side: the adapter's own antenna gain, and a reflection off the ground adding
- * in phase with the direct path, which can raise a reading by up to 6 dB.
+ * The most gain, in dBi, the receiving antenna is taken to have when deciding
+ * whether one fixed access point could have been heard at two places: the 5 to
+ * 9 dBi omnidirectional antennas `docs/INSTALL.md` recommends for a survey. An
+ * antenna of more gain, a directional one above all, hears a fixed access point
+ * louder than `maximumReachM` allows for, and both rules that use it can then
+ * give that access point no position.
  */
-export const APART_ALLOWANCE_DB = 6;
+export const RECEIVE_ANTENNA_MAX_DBI = 9;
+
+/** The most, in dB, a reflection off the ground adding in phase with the direct path raises a reading. */
+export const GROUND_REFLECTION_MAX_DB = 6;
+
+/**
+ * Added to the ceiling, in dB, for what free space leaves out on the receiving
+ * side: the adapter's own antenna gain, up to `RECEIVE_ANTENNA_MAX_DBI`, and a
+ * reflection off the ground, up to `GROUND_REFLECTION_MAX_DB`. 15 dB.
+ *
+ * It was 6 dB until v2.1.3, meant to cover both and enough only for a 0 dBi
+ * antenna. Through the recommended antennas a fixed access point read louder
+ * than the bound allowed: simulated in free space from roads either side of it
+ * (100 m and 480 m, or 30 m and 700 m), at 20 dBm on 2.4 and 5 GHz and 27 dBm
+ * on 5.8 GHz, it was heard too far apart in up to 101 runs of 200 with a 9 dBi
+ * antenna, and moved with the rig (`detectMovingWithRig`, then on a fixed
+ * 300 m) in up to 200. With 15 dB neither rule fires on those runs. With a
+ * ground reflection added to every reading as well, they still fire at 27 dBm,
+ * in 5 and 47 runs of 200: 27 dBm through 9 dBi with a 6 dB reflection is 3 dB
+ * under the bound, and the simulation's 3 dB of fading is on top.
+ */
+export const APART_ALLOWANCE_DB = RECEIVE_ANTENNA_MAX_DBI + GROUND_REFLECTION_MAX_DB;
 
 /** Free-space path loss at 1 m, in dB: `20·log10(f_MHz) - 27.55`, 40.2 dB at 2437 MHz. */
 function freeSpaceLoss1mDb(frequencyMhz?: number | null): number {
@@ -1824,8 +1880,9 @@ function freeSpaceLoss1mDb(frequencyMhz?: number | null): number {
  * worst cases. Frequency counts: 5 GHz loses 6.5 dB more than 2.4 GHz, so the
  * same reading reaches half as far.
  *
- * At 2.4 GHz and HDOP 1, a -40 dBm reading reaches 74 m, -60 dBm 630 m and
- * -70 dBm 2.0 km, against 13, 35 and 84 m for `plausibleRangeM`.
+ * At 2.4 GHz and HDOP 1, a -40 dBm reading reaches 186 m, -60 dBm 1.75 km and
+ * -70 dBm 5.5 km, against 13, 35 and 84 m for `plausibleRangeM`. (74 m, 630 m
+ * and 2.0 km with v2.1.1's 6 dB allowance.)
  */
 export function maximumReachM(o: Observation): number {
   const reading = o.rssi - repeatBiasDb(countOf(o));
@@ -1891,16 +1948,24 @@ function outOfReach(history: Observation[], reach: number[], a: number[], b: num
  * at 14 to 30 dBm EIRP, and a 20 dBm router beside a road in 2,718 of 5,626
  * runs over 32 settings of setback, scan spacing, passes and HDOP.
  * Two groups now count only when two places of each are out of `maximumReachM`
- * of both places of the other: no fixed access point radiating up to 36 dBm
- * could be heard at those strengths at all four. The same runs flag none at 14
- * to 26 dBm, 2 of 200 at 30 dBm, and none of the routers. The 2 km case above
- * still gets no position in 19 runs of 30 when its strongest reading is about
- * -56 dBm, and in 29 or 30 from about -53 dBm: heard too far apart, or moving
- * with the rig where it was read at -60 dBm or stronger at both places. Heard
- * at about -66 dBm at best, it fits one fixed transmitter between the places
- * (at 2.4 GHz, places 2 km apart are out of each other's reach only at about
- * -64 dBm or stronger), so it is placed, as any access point heard from far
- * off is.
+ * of both places of the other: no fixed access point radiating up to 1 W could
+ * be heard at those strengths at all four, through a 9 dBi antenna with a
+ * ground reflection. The same runs flag none at 14 to 33 dBm, and none of the
+ * routers (v2.1.1, which allowed 6 dB for antenna and reflection together: 2 of
+ * 200 at 30 dBm).
+ *
+ * The price of room for the antenna is paid by the case above. Heard through a
+ * 0 dBi antenna, one address on two drive-bys 2 km apart gets no position in
+ * 0, 1 and 8 runs of 30 when its strongest reading is about -56, -53 and
+ * -50 dBm (v2.1.1: 19, 29 and 30), every one as moving with the rig: at
+ * 2.4 GHz places 2 km apart are out of each other's reach only at about
+ * -55 dBm or stronger at both (v2.1.1: -64), and readings that strong at both
+ * places trip `detectMovingWithRig` first. Through the 9 dBi antenna the bound
+ * makes room for, the same radio reads 9 dB stronger and gets no position in
+ * 23, 29 and 30. Farther apart it is heard too far apart again: on drive-bys
+ * 6 km apart at about -53 dBm, in 20 runs of 30 (10 more move with the rig).
+ * Heard at about -66 dBm at best, it fits one fixed transmitter between the
+ * places, so it is placed, as any access point heard from far off is.
  */
 export function detectHeardApart(history: Observation[]): HeardApart | null {
   const n = history.length;
@@ -1956,15 +2021,18 @@ export function detectHeardApart(history: Observation[]): HeardApart | null {
  * handled as one that moves with the rig (`moving`), said differently (`apart`).
  *
  * No position, because there is none to give. One address heard on two
- * drive-bys 2 km apart and flagged here would have been placed by the grid a
- * median 570 to 900 m from the nearer of its two radios, with a radius that
- * covered neither, in all 46 simulated runs. The price is paid by a fixed
- * access point radiating about 30 dBm or more towards the receiver: at 5 GHz
- * the rule fired in 2 and 17 runs of 200 at 30 dBm and in 132 and 14 at
- * 33 dBm, on two layouts of road, where the grid would have covered it in all
- * but 6 of those 165. No ordinary access point radiates that much, and louder
- * ones mostly read as moving with the rig instead (`detectMovingWithRig`,
- * unchanged).
+ * drive-bys 4 to 8 km apart and flagged here would have been placed by the
+ * grid a median 1.5 to 2.7 km from the nearer of its two radios, with a radius
+ * that covered neither, in all 106 simulated runs (v2.1.1 measured the same on
+ * drive-bys 2 km apart: 570 to 900 m, in all 46). The price is paid by a fixed
+ * access point whose readings come within a few dB of the bound: radiating
+ * about 30 dBm towards a 9 dBi antenna, or 27 dBm with a ground reflection on
+ * top. Simulated at 5.8 GHz from roads either side of it (100 m and 480 m, or
+ * 30 m and 700 m), those were flagged, heard too far apart or moving with the
+ * rig, in 7 and 39 runs of 200, and in 5 and 47. Through a 0 dBi antenna, on
+ * the first pair of roads, short or 1.8 km long, nothing was flagged at 14 to
+ * 33 dBm on 2.4 or 5 GHz, where v2.1.1 flagged up to 129 runs of 200 and
+ * moving with the rig took up to all 200.
  */
 export function estimateHeardApart(
   history: Observation[],
@@ -2014,9 +2082,13 @@ export function estimateHeardApart(
  * heard at places too far apart for one fixed transmitter (`detectHeardApart`).
  * 4 (v2.1.1) decides "too far apart" by a physical bound (`maximumReachM`)
  * instead of the model's range, so a loud fixed access point heard across open
- * ground is placed again.
+ * ground is placed again. 5 (v2.1.3) makes room in that bound for a receiving
+ * antenna of up to 9 dBi as well as a ground reflection (`APART_ALLOWANCE_DB`,
+ * 15 dB, was 6), and holds "moves with the rig" to it too
+ * (`detectMovingWithRig`), so a fixed access point heard through the
+ * recommended antennas keeps its position.
  */
-export const LOCALIZATION_VERSION = 4;
+export const LOCALIZATION_VERSION = 5;
 
 /**
  * Octets of the MAC address two networks must share to be considered for one

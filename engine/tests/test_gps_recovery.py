@@ -31,6 +31,12 @@ again; STOP did not end a search; a port that opens and sends no NMEA (COM3,
 the default, is often a laptop's own AMT port) was never looked past; and the
 ports were read in name order, COM10 before COM3, Bluetooth links among them.
 
+v2.1.3, from the review of v2.1.2: a receiver on the port in Settings that
+first sent 12 s after it opened lost to another port sending NMEA, a WWAN
+modem's GNSS, because the port being looked past was not read while the search
+ran; and a STOP at the moment a search took the receiver left that port open
+after Stop.
+
 Every test here runs against a fake port listing and fake ports on a fake
 clock: no serial port is opened.
 """
@@ -66,6 +72,8 @@ UBLOX = dict(vid=0x1546, pid=0x01A7)
 ARDUINO = dict(vid=0x2341, pid=0x0043)
 FTDI = dict(vid=0x0403, pid=0x6001)
 CP2102 = dict(vid=0x10C4, pid=0xEA60)
+# A laptop's WWAN modem, whose GNSS port sends NMEA too.
+WWAN_GNSS = dict(vid=0x1199, pid=0x9071)
 
 # Ports with no USB identity, as Windows names their hardware (made-up instances).
 BLUETOOTH = dict(hwid="BTHENUM\\{00001101-0000-1000-8000-00805F9B34FB}_LOCALMFG&0000\\7&0&0&000000000000_00000000")
@@ -101,7 +109,12 @@ def _gga_at(utc, lat, lon):
 
 class _Live:
     """What a receiver sends: a GGA for where the rig is (`_track`) and a GSV,
-    at each whole second of the fake clock. Its port holds them until read."""
+    at each whole second of the fake clock, from `starts_at` seconds after the
+    clock's start (a receiver still starting sends nothing). Its port holds
+    them until read."""
+
+    def __init__(self, starts_at=0.0):
+        self.starts_at = starts_at
 
 
 class _Info:
@@ -131,6 +144,8 @@ class _World:
         self.flushes = []      # every input buffer thrown away, by name
         self.handles = []      # every port handed out
         self.on_read = None    # called with the port's name before each read
+        self.on_flush = None   # ... before each flush of its input buffer
+        self.on_close = None   # ... before an open port is closed
 
     def plug(self, device, lines, open_delay=0.0, open_error=None, **info):
         self.devices[device.upper()] = (_Info(device, **info),
@@ -200,6 +215,8 @@ class _Port:
                 # Nothing waiting: the read lasts until the next second's sentences.
                 self.world.clock[0] = math.floor(self.world.clock[0]) + 1.0001
                 self._receive()
+                if not self.held_lines:
+                    return b""          # still starting: the read timed out
             return (self.held_lines.pop(0) + "\r\n").encode("ascii")
         self.world.clock[0] += 0.2
         if self.world.devices.get(self.name) is not self.device:
@@ -213,20 +230,54 @@ class _Port:
 
     def _receive(self):
         """What a _Live receiver has sent since `sent_to`, into the port's buffer."""
+        starts_at = self.device[1].starts_at
         second = math.floor(self.sent_to) + 1
         while second <= self.world.clock[0]:
-            lat, lon = _track(second - CLOCK_ZERO)
-            self.held_lines += [_gga_at(UTC_ZERO + second - CLOCK_ZERO, lat, lon), GSV]
+            if second - CLOCK_ZERO >= starts_at:
+                lat, lon = _track(second - CLOCK_ZERO)
+                self.held_lines += [_gga_at(UTC_ZERO + second - CLOCK_ZERO, lat, lon), GSV]
             second += 1
         self.sent_to = max(self.sent_to, self.world.clock[0])
 
+    def _readable(self):
+        if not self.is_open:
+            raise serial.PortNotOpenError()
+        if self.world.devices.get(self.name) is not self.device:
+            raise serial.SerialException("ClearCommError failed")
+
+    @property
+    def in_waiting(self):
+        """Bytes received and not read: what a _Live receiver's port holds. A
+        port given as a list of lines hands one out at each read and holds none."""
+        self._readable()
+        if not isinstance(self.device[1], _Live):
+            return 0
+        self._receive()
+        return sum(len(line) + 2 for line in self.held_lines)
+
+    def read(self, size=1):
+        """Up to `size` of the bytes waiting, at once: the fake clock does not move."""
+        self._readable()
+        if not isinstance(self.device[1], _Live):
+            return b""
+        self._receive()
+        data = "".join(line + "\r\n" for line in self.held_lines).encode("ascii")
+        out, rest = data[:size], data[size:]
+        # What is left starts where the read stopped, mid-sentence if need be.
+        self.held_lines = rest.decode("ascii").split("\r\n")[:-1]
+        return out
+
     def reset_input_buffer(self):
+        if self.world.on_flush is not None:
+            self.world.on_flush(self.name)
         self.world.flushes.append(self.name)
         if isinstance(self.device[1], _Live):
             self._receive()
             self.held_lines = []
 
     def close(self):
+        if self.is_open and self.world.on_close is not None:
+            self.world.on_close(self.name)
         self.is_open = False
 
 
@@ -841,6 +892,74 @@ def test_a_search_from_a_stopped_run_ends_when_the_next_run_starts():
     assert not any(h.is_open for h in world.handles)
 
 
+def test_a_stop_as_the_search_takes_the_receiver_leaves_no_port_open():
+    """
+    Finding 2 of the review of v2.1.2. The take checked once that the survey
+    was running, then threw away the found port's backlog, closed the silent
+    port, and only then put the handle in place. A STOP in between closed
+    nothing, since the silent port was closed already, and the port taken
+    stayed open after Stop: RESUME on it failed with "already open by another
+    program ... most often LOCKON itself" until the dropped handle was collected.
+    STOP is forced here from the found port's flush, as the review forced it.
+    """
+    world = _World()
+    world.plug("COM3", [], **AMT_SOL)
+    world.plug("COM7", GPS_STREAM, **UBLOX)
+    with _Patched(world):
+        r = GPSReader()
+        assert r.start("COM3")[0] is True
+        stopped = []
+
+        def stop_during_the_take(name):
+            if name == "COM7" and r.running:
+                stopped.append(name)
+                r.stop()                            # what _halt_survey does
+        world.on_flush = stop_during_the_take
+        _run(r, world, 30)
+        world.on_flush = None
+        assert stopped == ["COM7"], stopped
+        assert r.running is False and not r.is_connected() and r.serial is None
+        assert not any(h.is_open for h in world.handles), \
+            f"open after STOP: {[h.name for h in world.handles if h.is_open]}"
+        # Nor is a receiver announced that the stopped survey did not keep.
+        assert [n["kind"] for n in r.take_notices()] == ["silent"]
+        assert r.start("COM7")[0] is True           # RESUME, on the port found
+
+
+def test_a_stop_sent_while_the_search_takes_the_receiver_waits_and_then_closes_it():
+    """
+    The same window, with STOP sent from another thread, as the IPC thread
+    sends it, while the take closes the silent port. stop() and the take run
+    one at a time (`_port_lock`): STOP waits until the receiver's port is in
+    place, then closes it.
+    """
+    world = _World()
+    world.plug("COM3", [], **AMT_SOL)
+    world.plug("COM7", GPS_STREAM, **UBLOX)
+    stoppers, held_off = [], []
+    with _Patched(world):
+        r = GPSReader()
+        assert r.start("COM3")[0] is True
+
+        def stop_from_the_ipc_thread(name):
+            if name == "COM3" and r.running and not stoppers:
+                stopper = threading.Thread(target=r.stop, daemon=True)
+                stoppers.append(stopper)
+                stopper.start()
+                stopper.join(0.5)
+                held_off.append(stopper.is_alive())
+        world.on_close = stop_from_the_ipc_thread
+        _run(r, world, 15)
+        world.on_close = None
+        assert stoppers, "the silent port was never closed for the receiver's"
+        stoppers[0].join(5)
+        assert not stoppers[0].is_alive(), "STOP never returned"
+    assert held_off == [True], "STOP ran in the middle of the take"
+    assert r.running is False and not r.is_connected()
+    assert not any(h.is_open for h in world.handles), \
+        f"open after STOP: {[h.name for h in world.handles if h.is_open]}"
+
+
 # ── A port that opens and sends no NMEA ────────────────────────────────────
 
 def test_a_configured_port_that_sends_no_nmea_is_looked_past():
@@ -951,6 +1070,99 @@ def test_a_port_said_to_send_nothing_that_starts_to_is_kept_and_said():
     assert said[1]["message"] == ("GPS data (NMEA) is arriving on COM3 now: it is the receiver's port "
                                   "after all, and the other ports are no longer searched."), said
     assert said[1]["port"] == said[1]["previous_port"] == "COM3"      # Settings stays as it is
+
+
+def _late_receiver_world(configured):
+    """Settings has COM5. Beside it: a laptop's AMT port, two Bluetooth links
+    whose devices are away (8 s each to fail), and a WWAN modem whose GNSS port
+    sends NMEA from the start."""
+    world = _World()
+    world.plug("COM5", configured, **UBLOX)
+    world.plug("COM3", [], **AMT_SOL)
+    world.plug("COM20", [], **BLUETOOTH, **BT_AWAY)
+    world.plug("COM21", [], **BLUETOOTH, **BT_AWAY)
+    world.plug("COM4", _Live(), **WWAN_GNSS)
+    return world
+
+
+def test_a_receiver_that_starts_late_on_the_configured_port_keeps_it_past_another_nmea_port():
+    """
+    Finding 1 of the review of v2.1.2. The receiver is on COM5, the port in
+    Settings, and sends its first sentence 12 s after the port opens. At 10 s
+    the search past the silent port began, and COM5 was not read while it ran
+    (about 20 s here). It saw one port sending NMEA, the modem's, took it and
+    closed COM5: the feed said COM5 "sent no GPS data", and COM4 became the GPS
+    port in Settings. What COM5 received meanwhile is read before the take now,
+    without waiting; it holds NMEA, so COM5 is kept and Settings stays as it is.
+    """
+    world = _late_receiver_world(_Live(starts_at=12))
+    with _Patched(world, utc=True):
+        r = GPSReader()
+        assert r.start("COM5")[0] is True
+        _run(r, world, 60)
+        assert r.port == "COM5" and r.is_connected()
+        assert any(r.update() for _ in range(3)), "no fix read from COM5"
+    assert "COM4" in world.opens, "the search never found the modem's port"
+    assert not any(h.is_open for h in world.handles if h.name == "COM4"), "the port found was left open"
+    notices = r.take_notices()
+    assert [(n["kind"], n["port"]) for n in notices] == [("silent", "COM5"), ("found", "COM5")], notices
+    assert notices[1]["previous_port"] == notices[1]["silent_port"] == "COM5", notices
+    assert r.configured_port == "COM5" and r.identity["device"] == "COM5", r.identity
+    assert world.writes == []
+    h = _handler(_Notices(*notices))
+    h._say_gps_notices()
+    said = [d for e, d in h.events if e == "gps_error"]
+    assert said[1]["message"].startswith("GPS data (NMEA) is arriving on COM5 now: it is the receiver's "
+                                         "port after all"), said
+    assert said[1]["port"] == said[1]["previous_port"] == "COM5"      # Settings stays as it is
+
+
+def test_with_the_configured_port_still_silent_the_search_takes_the_nmea_port_it_found():
+    world = _late_receiver_world([])
+    with _Patched(world, utc=True):
+        r = GPSReader()
+        assert r.start("COM5")[0] is True
+        _run(r, world, 60)
+        assert r.port == "COM4" and r.is_connected()
+        assert any(r.update() for _ in range(3)), "no fix read from COM4"
+    notices = r.take_notices()
+    assert [(n["kind"], n["port"]) for n in notices] == [("silent", "COM5"), ("found", "COM4")], notices
+    assert notices[1]["silent_port"] == "COM5" and notices[1]["how"] == "nmea", notices
+    assert not any(h.is_open for h in world.handles if h.name == "COM5"), "the silent port was left open"
+
+
+def test_the_waiting_input_is_read_without_waiting_and_needs_a_whole_checksummed_sentence():
+    class Waiting:
+        def __init__(self, data, fails=False):
+            self.data, self.fails, self.asked = data, fails, []
+
+        @property
+        def in_waiting(self):
+            if self.fails:
+                raise serial.SerialException("ClearCommError failed")
+            return len(self.data)
+
+        def read(self, size=1):
+            self.asked.append((size, len(self.data)))
+            out, self.data = self.data[:size], self.data[size:]
+            return out
+
+    holds = reader_module._holds_nmea
+    cut = GGA[7:]                       # the end of a sentence sent before the buffer starts
+    port = Waiting(f"{cut}\r\n{GSV}\r\n".encode("ascii"))
+    waiting = len(port.data)
+    assert holds(port) is True
+    assert port.asked == [(waiting, waiting)], port.asked         # what was waiting, and no more
+    for data in (f"{cut}\r\n{GGA[:20]}".encode("ascii"),                  # no whole sentence
+                 (GGA[:-2] + "00\r\n").encode("ascii"),                   # a wrong checksum
+                 b"\x00\xffU\xaa garbage\r\n" * 50):
+        assert holds(Waiting(data)) is False, data
+    empty = Waiting(b"")
+    assert holds(empty) is False and empty.asked == [], "read with nothing waiting: it would wait"
+    assert holds(Waiting(b"", fails=True)) is False and holds(None) is False
+    flood = Waiting(b"x" * (2 * reader_module.WAITING_INPUT_MAX_BYTES))
+    assert holds(flood) is False
+    assert flood.asked == [(reader_module.WAITING_INPUT_MAX_BYTES, 2 * reader_module.WAITING_INPUT_MAX_BYTES)]
 
 
 # ── Likely receivers first ─────────────────────────────────────────────────

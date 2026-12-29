@@ -60,8 +60,13 @@ export const CONTENT_BOTTOM_GAP = 25;
  * the exact kind of near-miss that reads as "nobody laid this out".
  *
  * `top` applies to continuation pages, so it has to clear the header rule.
+ *
+ * `bottom` is where a table breaks to the next page: the body's own bottom, so a
+ * row ends where the last body line may. Without it autotable kept its default
+ * of 14.1 mm, and a table that reached the foot of a page ran down to 282.9 mm,
+ * across the footer rule at 280 (review of v2.1.2).
  */
-export const TABLE_MARGIN = { top: CONTENT_TOP, left: MARGIN_X, right: MARGIN_X };
+export const TABLE_MARGIN = { top: CONTENT_TOP, left: MARGIN_X, right: MARGIN_X, bottom: CONTENT_BOTTOM_GAP };
 
 export interface PageGeometry {
   /** Page width in mm, as jsPDF reports it for the current page. */
