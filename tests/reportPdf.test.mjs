@@ -277,6 +277,64 @@ test('banner CVE matches and OS-inferred ones keep their confidence apart in a g
   assert.equal(group.confidence.SUSPECTED, 2);
 });
 
+// From the review of v2.1.2 (deliverables L1, item 10). TOP ACTIONS and
+// FINDINGS ranked a severity's issues by top score, count and then name, so the
+// CRITICAL rows ran: a LIKELY CVE match, two SUSPECTED CVE guesses, and only then
+// the proven Redis and .env findings, because "C" sorts before "R" and "S".
+
+test('within a severity the surest issue comes first, then score, count and name as before', () => {
+  const issue = (title, confidence, over = {}) => highFinding('service_config', {
+    severity: 'CRITICAL', risk_score: 95, confidence, title: `${title} — 192.0.2.41`,
+    remediation: `fix: ${title}`, fingerprint: `HOST|192.0.2.41|${title}`, ...over,
+  });
+  const groups = groupFindings([
+    issue('CVE-2011-2523 on port 21', 'SUSPECTED', { category: 'service_cve' }),
+    issue('CVE-2017-0144 on port 445', 'SUSPECTED', { category: 'service_cve', risk_score: 98 }),
+    issue('2 known CVEs on port 80', 'LIKELY', { category: 'service_cve' }),
+    issue('Secret-bearing file served (.env)', 'CONFIRMED', { category: 'web_exposure', risk_score: 90 }),
+    issue('Redis accepts unauthenticated commands', 'CONFIRMED'),
+    issue('Telnet service reachable', 'CONFIRMED', { severity: 'HIGH', risk_score: 85 }),
+  ]);
+  assert.deepEqual(groups.map(g => g.issue), [
+    'Redis accepts unauthenticated commands', // CONFIRMED, 95
+    'Secret-bearing file served (.env)', // CONFIRMED, 90
+    '2 known CVEs on port 80', // LIKELY
+    'CVE-2017-0144 on port 445', // SUSPECTED, 98
+    'CVE-2011-2523 on port 21', // SUSPECTED, 95
+    'Telnet service reachable', // HIGH, after every CRITICAL however sure
+  ]);
+});
+
+test('a group ranks by its surest finding, and a finding with no confidence ranks as observed', () => {
+  const cve = (n, confidence, remediation) => highFinding('service_cve', {
+    severity: 'CRITICAL', risk_score: 95, confidence, subject_id: `192.0.2.${n}`,
+    title: `CVE match — 192.0.2.${n}`, remediation, fingerprint: `cve|${n}`,
+  });
+  // Three guesses, a banner match beside a guess, and one with no confidence
+  // (the findings table stores CONFIRMED for it, and the headline counts it).
+  const guesses = [3, 4, 5].map(n => cve(n, 'SUSPECTED', 'Patch Windows.'));
+  const mixed = [cve(1, 'LIKELY', 'Update the web server.'), cve(2, 'SUSPECTED', 'Update the web server.')];
+  const unstated = cve(6, undefined, 'Remove the file.');
+  const groups = groupFindings([...guesses, ...mixed, unstated]);
+  assert.deepEqual(groups.map(g => g.remediation), ['Remove the file.', 'Update the web server.', 'Patch Windows.']);
+});
+
+test('TOP ACTIONS lists a proven issue before a CVE match and a CVE match before a guess', async () => {
+  const { lines } = await summaryOf([lan({
+    hosts: [
+      { ip: '192.0.2.20', open_ports: [{ port: 80, service: 'http', banner: 'Apache/2.4.49',
+        cves: [{ cve: 'CVE-2021-41773', severity: 'CRITICAL' }, { cve: 'CVE-2021-42013', severity: 'CRITICAL' }] }] },
+      { ip: '192.0.2.30', open_ports: [{ port: 445, service: 'microsoft-ds',
+        cves: [{ cve: 'CVE-2017-0144', severity: 'CRITICAL', inferred: true, inferred_from: 'Windows 7' }] }] },
+    ],
+    serviceObservations: [{ target: '192.0.2.41', findings: [{ code: 'redis_no_auth', port: 6379 }] }],
+  })]);
+  const rows = topActions(lines)?.join(' ') ?? '';
+  const at = ['Redis accepts unauthenticated commands', '2 known CVEs on port 80', 'CVE-2017-0144 on port 445'].map(s => rows.indexOf(s));
+  assert.ok(at.every(i => i >= 0), `TOP ACTIONS held: ${rows}`);
+  assert.deepEqual([...at].sort((a, b) => a - b), at, `TOP ACTIONS held: ${rows}`);
+});
+
 test('rogue-AP verdicts are separate issues, and SUSPECTED is never an accusation', async () => {
   const twin = (n, verdict, score) => ({
     bssid: `AA:00:00:00:00:0${n}`, ssid: 'corp', encryption: 'WPA2', rogue_verdict: verdict, rogue_score: score,
