@@ -2218,6 +2218,239 @@ test("only the sweep's own check, at both, settles a finding", async () => {
   assert.deepEqual(config((await retestOf(deleted, fixed)).not_rechecked), [`${SMB_HOST}|445:smb_signing`, `${SMB_HOST}|445:smb_v1_enabled`]);
 });
 
+// ── A service check's proof and the port it was found on (v2.1.3) ───────────
+//
+// From the review of v2.1.2 (deliverables M1). A service check that proves the
+// problem on a port (Telnet in cleartext, Redis without a password, MySQL
+// reachable) replaces the port-only finding (`dedupeFindings`), and the two
+// have different fingerprints. The check runs only on the hosts the operator
+// inspects, so a retest that inspected a host the baseline had not called the
+// exposure NO LONGER SEEN and the proof NEWLY FOUND; the reverse called the
+// exposure NEWLY FOUND and the proof NOT RE-CHECKED. Nothing had changed.
+
+const TELNET_HOST = '192.0.2.31';
+const REDIS_HOST = '192.0.2.41';
+const MYSQL_HOST = '192.0.2.42';
+/** Three hosts, each with the one port a service check can prove a problem on. */
+const exposedHosts = () => [
+  { ip: TELNET_HOST, open_ports: [{ port: 23 }] },
+  { ip: REDIS_HOST, open_ports: [{ port: 6379 }] },
+  { ip: MYSQL_HOST, open_ports: [{ port: 3306 }] },
+];
+/** The service check run on each of them (INSPECT), as an archive keeps it. */
+const inspected = {
+  serviceObservations: [
+    { target: TELNET_HOST, findings: [{ code: 'telnet_cleartext', port: 23 }], ports_examined: [23] },
+    { target: REDIS_HOST, findings: [{ code: 'redis_no_auth', port: 6379, description: 'INFO answered without AUTH.' }], ports_examined: [6379] },
+    { target: MYSQL_HOST, findings: [{ code: 'mysql_exposed', port: 3306 }], ports_examined: [3306] },
+  ],
+};
+const PROVED = [`${TELNET_HOST}|service_config|23:telnet_cleartext`, `${REDIS_HOST}|service_config|6379:redis_no_auth`,
+  `${MYSQL_HOST}|service_config|3306:mysql_exposed`];
+const PORT_ONLY = [`${TELNET_HOST}|exposed_service|23`, `${REDIS_HOST}|exposed_service|6379`, `${MYSQL_HOST}|exposed_service|3306`];
+/** A group's findings, as `<host>|<category>|<key>`. */
+const keys = group => group.map(f => f.fingerprint.split('|').slice(1).join('|')).sort();
+const OTHER_GROUPS = ['newly_found', 'not_checked_then', 'no_longer_seen', 'not_rechecked'];
+
+test('an exposure only the retest proved with a service check is STILL OPEN, not gone and new', async () => {
+  const baselineId = await baselineFrom(await sweptArchive('SCAN-PORTS', exposedHosts()));
+  const delta = await retestOf(baselineId, await sweptArchive('SCAN-INSPECTED', exposedHosts(), inspected));
+  assert.deepEqual(keys(delta.still_open), PROVED, 'listed as the retest holds it');
+  for (const group of OTHER_GROUPS) assert.deepEqual(keys(delta[group]), [], group);
+});
+
+test('an exposure only the baseline proved with a service check is STILL OPEN, not new and unchecked', async () => {
+  const baselineId = await baselineFrom(await sweptArchive('SCAN-INSPECTED', exposedHosts(), inspected));
+  const delta = await retestOf(baselineId, await sweptArchive('SCAN-PORTS', exposedHosts()));
+  assert.deepEqual(keys(delta.still_open), PORT_ONLY);
+  for (const group of OTHER_GROUPS) assert.deepEqual(keys(delta[group]), [], group);
+});
+
+test('a proof is one issue only with the exposure on its own host and port', async () => {
+  // The baseline's Redis host closed 6379; another host's Redis was proved at the retest.
+  const OTHER = '192.0.2.43';
+  const baselineId = await baselineFrom(await sweptArchive('SCAN-BASE', [{ ip: REDIS_HOST, open_ports: [{ port: 6379 }] }]));
+  const delta = await retestOf(baselineId, await sweptArchive('SCAN-RETEST', [
+    { ip: REDIS_HOST, open_ports: [{ port: 22 }] }, { ip: OTHER, open_ports: [{ port: 6379 }] },
+  ], { serviceObservations: [{ target: OTHER, findings: [{ code: 'redis_no_auth', port: 6379 }], ports_examined: [6379] }] }));
+  assert.deepEqual(keys(delta.no_longer_seen), [`${REDIS_HOST}|exposed_service|6379`]);
+  assert.deepEqual(keys(delta.newly_found), [`${OTHER}|service_config|6379:redis_no_auth`]);
+  assert.deepEqual(delta.still_open, []);
+
+  // A check stands in only for the port it demonstrates, as `dedupeFindings` reads it.
+  const pairs = await createBaseline('baseline', {
+    findings: [portFinding('exposed_service', '6379'), portFinding('exposed_service', '3306')],
+  });
+  const odd = await compareToBaseline(pairs, {
+    findings: [portFinding('service_config', '6379:redis_no_auth'), portFinding('service_config', '3306:redis_no_auth')],
+    observedSubjects: [LAN_HOST],
+  });
+  assert.deepEqual(titles(odd.still_open), ['6379:redis_no_auth']);
+  assert.deepEqual(titles(odd.newly_found), ['3306:redis_no_auth']);
+  assert.deepEqual(titles(odd.not_rechecked), ['3306']);
+});
+
+test("a proof on a port the baseline's sweep never probed is NOT CHECKED IN THE BASELINE, as the port would be", async () => {
+  // QUICK probes 23, and neither 3306 nor 6379.
+  const baselineId = await baselineFrom(await sweptArchive('SCAN-QUICK', [
+    { ip: TELNET_HOST, open_ports: [{ port: 23 }] },
+    { ip: REDIS_HOST, open_ports: [{ port: 22 }] },
+    { ip: MYSQL_HOST, open_ports: [{ port: 22 }] },
+  ], { mode: 'QUICK' }));
+  const delta = await retestOf(baselineId, await sweptArchive('SCAN-DEEP', exposedHosts(), inspected));
+  assert.deepEqual(keys(delta.still_open), PROVED.slice(0, 1));
+  assert.deepEqual(keys(delta.not_checked_then), PROVED.slice(1));
+  assert.deepEqual(keys(delta.newly_found), []);
+  assert.deepEqual(keys(delta.no_longer_seen), []);
+});
+
+// ── TLS after a sweep that inspected none, and a port found closed (v2.1.3) ──
+//
+// From the review of v2.1.2 (host-ui-diff findings 5 and 6). QUICK and STEALTH
+// probe 443 and inspect no TLS, so after a QUICK or STEALTH baseline a DEEP
+// retest listed every TLS finding as NEWLY FOUND, there all along or not. And
+// when the fix was closing the port, the port's exposure read NO LONGER SEEN
+// while the SMB or TLS finding on it stayed NOT RE-CHECKED, "nothing looked
+// again", though the retest's sweep had probed the port.
+
+/** A certificate the DEEP sweep found self-signed, on a server that sends no HSTS. */
+const selfSigned = (over = {}) => tlsRecord(auditAll(), { self_signed: true, hsts: { enabled: false, value: null, error: null }, ...over });
+const SIGNED_NO_HSTS = [`${TLS_HOST}|443:tls_certificate_self_signed`, `${TLS_HOST}|443:tls_no_hsts`];
+
+test('TLS findings after a QUICK or STEALTH baseline, which inspected no TLS, are NOT CHECKED IN THE BASELINE', async () => {
+  for (const mode of ['QUICK', 'STEALTH']) {
+    const baselineId = await baselineFrom(await sweptArchive(`SCAN-${mode}`, [tlsHost(undefined)], { mode }));
+    const delta = await retestOf(baselineId, await sweptArchive(`SCAN-DEEP-${mode}`, [tlsHost(selfSigned())]));
+    assert.deepEqual(config(delta.not_checked_then), SIGNED_NO_HSTS, mode);
+    assert.deepEqual(config(delta.newly_found), [], mode);
+    assert.equal(delta.baseline_sweep_mode, mode);
+  }
+});
+
+test('a TLS finding stays NEWLY FOUND where the baseline inspected that port, had it closed, or cannot be told', async () => {
+  // The DEEP baseline's own check read a valid certificate and HSTS on 443.
+  const deep = await baselineFrom(await sweptArchive('SCAN-DEEP', [tlsHost(tlsRecord(auditAll()))]));
+  const read = await retestOf(deep, await sweptArchive('SCAN-RETEST-1', [tlsHost(selfSigned())]));
+  assert.deepEqual(config(read.newly_found), SIGNED_NO_HSTS);
+  assert.deepEqual(config(read.not_checked_then), []);
+
+  // The QUICK baseline probed 443 and found it closed: the HTTPS service is what is new.
+  const closed = await baselineFrom(await sweptArchive('SCAN-CLOSED', [{ ip: TLS_HOST, open_ports: [{ port: 22 }] }], { mode: 'QUICK' }));
+  const opened = await retestOf(closed, await sweptArchive('SCAN-RETEST-2', [tlsHost(selfSigned())]));
+  assert.deepEqual(config(opened.newly_found), SIGNED_NO_HSTS);
+  assert.deepEqual(config(opened.not_checked_then), []);
+
+  // The baseline's archive is gone: nothing says what its sweep inspected.
+  const gone = await sweptArchive('SCAN-GONE', [tlsHost(undefined)], { mode: 'QUICK' });
+  const goneId = await baselineFrom(gone);
+  await removeReport(gone.id);
+  const unknown = await retestOf(goneId, await sweptArchive('SCAN-RETEST-3', [tlsHost(selfSigned())]));
+  assert.deepEqual(config(unknown.newly_found), SIGNED_NO_HSTS);
+});
+
+test("a TLS finding on a port the baseline did not inspect is NOT CHECKED IN THE BASELINE: DEEP inspects a host's first HTTPS port", async () => {
+  // The DEEP baseline listed 443 and 8443 open and inspected 443; the operator inspects 8443 from the drawer at the retest.
+  const twoPorts = { ip: TLS_HOST, open_ports: [{ port: 443 }, { port: 8443 }], ssl_cert: tlsRecord(auditAll()) };
+  const on8443 = { tlsInspections: [selfSigned({ port: 8443, target: TLS_HOST })] };
+  const SIGNED_8443 = [`${TLS_HOST}|8443:tls_certificate_self_signed`, `${TLS_HOST}|8443:tls_no_hsts`];
+  const deep = await baselineFrom(await sweptArchive('SCAN-DEEP', [twoPorts]));
+  const delta = await retestOf(deep, await sweptArchive('SCAN-RETEST-1', [twoPorts], on8443));
+  assert.deepEqual(config(delta.not_checked_then), SIGNED_8443);
+  assert.deepEqual(config(delta.newly_found), []);
+
+  // A QUICK baseline never probed 8443: a service check's finding there is not new either.
+  const quick = await baselineFrom(await sweptArchive('SCAN-QUICK', [tlsHost(undefined)], { mode: 'QUICK' }));
+  const unprobed = await retestOf(quick, await sweptArchive('SCAN-RETEST-2', [twoPorts], on8443));
+  assert.deepEqual(config(unprobed.not_checked_then), SIGNED_8443);
+  assert.deepEqual(config(unprobed.newly_found), []);
+});
+
+test('a service finding on a port a retest sweep found closed is NO LONGER SEEN, as the port is', async () => {
+  const baselineId = await sweepFindings();
+  const shut = [smbHost(null, [22]), { ip: TLS_HOST, open_ports: [{ port: 22 }] }];
+  const deep = await retestOf(baselineId, await sweptArchive('SCAN-SHUT', shut));
+  assert.deepEqual(config(deep.no_longer_seen), FOUR);
+  assert.deepEqual(config(deep.not_rechecked), []);
+  assert.ok(deep.no_longer_seen.some(f => f.fingerprint === `HOST|${SMB_HOST}|exposed_service|445`), 'the port itself');
+  // QUICK probes 445 and 443 too.
+  const quick = await retestOf(baselineId, await sweptArchive('SCAN-SHUT-QUICK', shut, { mode: 'QUICK' }));
+  assert.deepEqual(config(quick.no_longer_seen), FOUR);
+
+  // A service check's proof from the drawer, the same: Redis closed 6379.
+  const redis = await baselineFrom(await sweptArchive('SCAN-REDIS', [{ ip: REDIS_HOST, open_ports: [{ port: 6379 }] }],
+    { serviceObservations: inspected.serviceObservations.filter(o => o.target === REDIS_HOST) }));
+  const gone = await retestOf(redis, await sweptArchive('SCAN-NO-REDIS', [{ ip: REDIS_HOST, open_ports: [{ port: 22 }] }]));
+  assert.deepEqual(keys(gone.no_longer_seen), [`${REDIS_HOST}|service_config|6379:redis_no_auth`]);
+});
+
+test('a service finding stays NOT RE-CHECKED where no retest sweep saw the host, probed the port, or found it closed', async () => {
+  // A DEEP baseline: a self-signed certificate on 8443, which QUICK does not probe, and SMB signing and SMBv1.
+  const on8443 = { ip: TLS_HOST, open_ports: [{ port: 8443 }], ssl_cert: selfSigned({ port: 8443 }) };
+  const baselineId = await baselineFrom(await sweptArchive('SCAN-BASE', [on8443, smbHost(smbRead(false, true))]));
+  const SIGNED = `${TLS_HOST}|8443:tls_certificate_self_signed`;
+  const SMB = [`${SMB_HOST}|445:smb_signing`, `${SMB_HOST}|445:smb_v1_enabled`];
+
+  const quick = await retestOf(baselineId, await sweptArchive('SCAN-QUICK',
+    [{ ip: TLS_HOST, open_ports: [{ port: 22 }] }, smbHost(null)], { mode: 'QUICK' }));
+  assert.ok(config(quick.not_rechecked).includes(SIGNED), 'a port QUICK does not probe');
+  const absent = await retestOf(baselineId, await sweptArchive('SCAN-ABSENT', [smbHost(null)]));
+  assert.ok(config(absent.not_rechecked).includes(SIGNED), 'a host no retest sweep saw');
+  // 445 still open, and no SMB reading at the retest: nothing looked again.
+  assert.deepEqual(config(absent.not_rechecked).filter(k => k.startsWith(SMB_HOST)), SMB);
+
+  // Two archives in the export, one listing 445 open: not called closed.
+  const both = await retestOf(baselineId,
+    await sweptArchive('SCAN-OPEN', [smbHost(null)], { mode: 'QUICK' }),
+    await sweptArchive('SCAN-SHUT', [smbHost(null, [22])]));
+  assert.deepEqual(config(both.not_rechecked).filter(k => k.startsWith(SMB_HOST)), SMB);
+  assert.deepEqual(config(both.no_longer_seen).filter(k => k.startsWith(SMB_HOST)), []);
+});
+
+// ── When the baseline's data was gathered (v2.1.3) ──────────────────────────
+//
+// From the review of v2.1.2 (deliverables L7). The section dated a baseline by
+// when it was recorded, so a sweep four weeks old, recorded on the day of the
+// retest, read as taken that day.
+
+/** An archive saved at `at` (epoch ms) under its own id. */
+const archiveAt = (id, type, at, rawData) => saveReport({ id, type, targetName: '192.0.2.0/24', timestamp: at, summary: {}, rawData });
+
+test("a baseline's data is dated by when its sweep ended, or else by its earliest archive", async () => {
+  const DEC_1 = Date.UTC(2026, 11, 1, 3, 5);
+  await createSession('SCAN-OLD', '192.0.2.0/24', 'DEEP');
+  await raw().execute("UPDATE scan_sessions SET completed_at = '2026-12-01 03:00:00' WHERE id = 'SCAN-OLD'");
+  // SAVE wrote the sweep twice, the second time with an SMB check added.
+  await archiveAt('INT-OLD-2', 'INTRUSION', Date.UTC(2026, 11, 3, 9), { sessionId: 'SCAN-OLD', hosts: [smbHost(null)],
+    smbEnums: [{ target: SMB_HOST, signing_required: true, smbv1_enabled: false, shares: null }] });
+  await archiveAt('INT-OLD-1', 'INTRUSION', DEC_1, { sessionId: 'SCAN-OLD', hosts: [smbHost(null)] });
+  // An archive that names the session in its text, not as its own, is not one of them.
+  await archiveAt('INT-OTHER', 'INTRUSION', Date.UTC(2026, 10, 1), { sessionId: 'SCAN-OTHER', note: 'compare with SCAN-OLD' });
+  const baselineId = await createBaseline('baseline', { session_id: 'SCAN-OLD', findings: [portFinding('exposed_service', '22')] });
+  const dated = async () => {
+    const d = await compareToBaseline(baselineId, { findings: [], observedSubjects: [] });
+    return [d.baseline_gathered_at, d.baseline_gathered_from];
+  };
+
+  assert.deepEqual(await dated(), ['2026-12-01 03:00:00', 'sweep']);
+  // A sweep the app was closed during records no end, and is dated by its archive, as is one whose row is gone.
+  await raw().execute("UPDATE scan_sessions SET completed_at = NULL WHERE id = 'SCAN-OLD'");
+  assert.deepEqual(await dated(), [DEC_1, 'archive']);
+  await raw().execute("DELETE FROM scan_sessions WHERE id = 'SCAN-OLD'");
+  assert.deepEqual(await dated(), [DEC_1, 'archive']);
+  // With neither, it cannot be told, and is not guessed.
+  await removeReport('INT-OLD-1');
+  await removeReport('INT-OLD-2');
+  assert.deepEqual(await dated(), [null, null]);
+});
+
+test("a survey's baseline is dated by its archive", async () => {
+  const at = Date.UTC(2026, 11, 2, 1);
+  await archiveAt('WIFI-KESTREL', 'WIFI_WARDRIVE', at, { missionId: 'MISSION-KESTREL', accessPoints: [] });
+  const baselineId = await createBaseline('survey', { mission_id: 'MISSION-KESTREL', findings: [apFinding('00:00:5E:00:53:01')] });
+  const delta = await compareToBaseline(baselineId, { findings: [], observedSubjects: [] });
+  assert.deepEqual([delta.baseline_gathered_at, delta.baseline_gathered_from], [at, 'archive']);
+});
+
 test('a baseline recorded before its findings were kept says so rather than comparing', async () => {
   await raw().execute(
     "INSERT INTO assessment_baselines (label, finding_count) VALUES ('old', 4)");

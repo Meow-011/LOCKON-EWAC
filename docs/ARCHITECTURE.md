@@ -136,7 +136,7 @@ LOCKON-EWAC/
 │       ├── apMarks.ts            # A map mark: colour from the worst finding's severity, shape from its kind
 │       ├── criteria.ts           # CRITERIA: the rule set's tables as rows, and where "Why this rating?" opens
 │       ├── engineMethodology.ts  # The engine's own methodology: asked by the report and the CRITERIA panel
-│       ├── bandSupport.ts        # Whether the adapter could tune 6 GHz, said beside the 6 GHz count
+│       ├── bandSupport.ts        # Whether the adapter could tune each band: beside the 6 GHz count, and in the appendix
 │       └── report/
 │           ├── archive.ts        # Reading an archive and wording it for a document
 │           ├── assemble.ts       # Every figure the report states, gathered before drawing
@@ -222,7 +222,7 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (34), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate; WebView2's browser arguments
-├── tests/                        # 33 frontend suites (1167 tests)
+├── tests/                        # 33 frontend suites (1189 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks; both refuse what the Tauri IPC refuses
 │   └── components/               # 40 files, 685 tests: vitest + jsdom against real components

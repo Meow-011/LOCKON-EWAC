@@ -86,7 +86,10 @@ export function exportTime(value: unknown): string | null {
   return d ? toIsoUtc(d) : String(value);
 }
 
-/** Only the rows a geospatial export may draw. */
-export function positionedRows(report: IntelReport): ApExportRow[] {
-  return apExportRows(report).filter(r => r.fix !== null);
+/**
+ * Only the rows a geospatial export may draw. `rows` is `apExportRows(report)`
+ * when the caller has it already: the KML counts every row and draws these.
+ */
+export function positionedRows(report: IntelReport, rows: ApExportRow[] = apExportRows(report)): ApExportRow[] {
+  return rows.filter(r => r.fix !== null);
 }

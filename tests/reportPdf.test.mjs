@@ -25,6 +25,8 @@ import { migrationFiles } from './stubs/plugin-sql-sqlite.mjs';
 import {
   jsPDF,
   createLayout,
+  CONTENT_BOTTOM_GAP,
+  HEADER_RULE_Y,
   assembleReportData,
   renderCoverPage,
   renderExecutiveSummary,
@@ -75,32 +77,76 @@ const SLACK = 0.5;
  * Installed *before* `installThaiText`, so it sits underneath the Thai
  * wrapper and sees each line in the font it is actually drawn in. `raw` is the
  * string as drawn, with any of the font's alternate glyphs for Thai marks;
- * `text` is what it stands for.
+ * `text` is what it stands for. `y` is the line's own baseline: a block drawn
+ * in one call is laid out a line height apart, as jsPDF (and the Thai wrapper)
+ * lays it out.
+ *
+ * `phase` says what was being drawn, set by whoever draws: the cover, the body,
+ * or the running head and footer (`furniture`), which sit outside the text
+ * column on purpose and which a check of the body leaves out.
  */
 function record(doc) {
   const lines = [];
+  lines.phase = 'body';
+  const page = () => doc.internal.getCurrentPageInfo().pageNumber;
+  const pageHeight = () => doc.internal.pageSize.getHeight();
   const original = doc.text.bind(doc);
   doc.text = (text, x, y, opts, ...rest) => {
-    const page = doc.internal.getCurrentPageInfo().pageNumber;
     const pageWidth = doc.internal.pageSize.getWidth();
     const align = opts && typeof opts === 'object' ? opts.align : undefined;
     const { fontName: font, fontStyle: style } = doc.getFont();
-    for (const raw of Array.isArray(text) ? text : String(text).split('\n')) {
+    const leading = doc.getFontSize() * (opts?.lineHeightFactor ?? doc.getLineHeightFactor()) / doc.internal.scaleFactor;
+    (Array.isArray(text) ? text : String(text).split('\n')).forEach((raw, i) => {
       const s = String(raw);
       const w = doc.getTextWidth(s);
       const left = align === 'center' ? x - w / 2 : align === 'right' ? x - w : x;
-      lines.push({ text: plainThai(s), raw: s, page, y, left, right: left + w, pageWidth, size: doc.getFontSize(), font, style });
-    }
+      lines.push({
+        text: plainThai(s), raw: s, page: page(), y: y + i * leading, left, right: left + w, pageWidth,
+        pageHeight: pageHeight(), size: doc.getFontSize(), font, style, phase: lines.phase,
+      });
+    });
     return original(text, x, y, opts, ...rest);
   };
   // Rectangles too -- table cells -- which is what `check:margins` measures.
   lines.rects = [];
   const rect = doc.rect.bind(doc);
   doc.rect = (x, y, w, h, ...rest) => {
-    lines.rects.push({ page: doc.internal.getCurrentPageInfo().pageNumber, right: x + w, pageWidth: doc.internal.pageSize.getWidth() });
+    lines.rects.push({
+      page: page(), right: x + w, pageWidth: doc.internal.pageSize.getWidth(),
+      top: Math.min(y, y + h), bottom: Math.max(y, y + h), pageHeight: pageHeight(), phase: lines.phase,
+    });
     return rect(x, y, w, h, ...rest);
   };
+  // And ruled lines: a table's cell borders, a section's rule.
+  lines.rules = [];
+  const line = doc.line.bind(doc);
+  doc.line = (x1, y1, x2, y2, ...rest) => {
+    lines.rules.push({ page: page(), top: Math.min(y1, y2), bottom: Math.max(y1, y2), pageHeight: pageHeight(), phase: lines.phase });
+    return line(x1, y1, x2, y2, ...rest);
+  };
   return lines;
+}
+
+/**
+ * Everything the body drew outside its page's text column, top or bottom: text
+ * whose baseline is below the last body baseline (`CONTENT_BOTTOM_GAP` above
+ * the foot of the page, 272 mm on A4), a table cell or rule that ends below it,
+ * and anything that starts above the running head's rule.
+ */
+function outsideColumn(lines) {
+  const EPS = 0.01;
+  const out = (top, bottom, pageHeight) =>
+    bottom > pageHeight - CONTENT_BOTTOM_GAP + EPS || top < HEADER_RULE_Y - EPS;
+  const body = x => x.phase === 'body';
+  const mm = n => n.toFixed(1);
+  return [
+    ...lines.filter(l => body(l) && l.text.trim() && out(l.y, l.y, l.pageHeight))
+      .map(l => `page ${l.page}: "${l.text.slice(0, 40)}" at ${mm(l.y)} mm`),
+    ...lines.rects.filter(r => body(r) && out(r.top, r.bottom, r.pageHeight))
+      .map(r => `page ${r.page}: a cell from ${mm(r.top)} to ${mm(r.bottom)} mm`),
+    ...lines.rules.filter(r => body(r) && out(r.top, r.bottom, r.pageHeight))
+      .map(r => `page ${r.page}: a rule from ${mm(r.top)} to ${mm(r.bottom)} mm`),
+  ];
 }
 
 /** Lines whose right edge is past the right margin of their page. */
@@ -135,12 +181,16 @@ async function renderDocument(reports, { surveyMap = NO_FIGURE, data: given, tha
   const lines = record(doc);
   if (thai) installThaiText(doc);
   const reportIdStr = reports.length > 1 ? 'MULTI-TEST' : reports[0].id;
+  lines.phase = 'cover';
   await renderCoverPage({ doc, data, reportIdStr });
+  lines.phase = 'body';
   doc.addPage();
   const tocPageNum = doc.internal.getNumberOfPages();
   const layout = createLayout(doc);
   renderReportBody(layout, data, { reportIdStr, surveyMap, baselineId: null });
+  lines.phase = 'furniture';
   renderPageFooter(layout, data, { reportIdStr });
+  lines.phase = 'body';
   renderTableOfContents(layout, data, { tocPageNum, reportIdStr });
   return { data, doc, lines, layout };
 }
@@ -227,6 +277,64 @@ test('banner CVE matches and OS-inferred ones keep their confidence apart in a g
   assert.equal(group.confidence.SUSPECTED, 2);
 });
 
+// From the review of v2.1.2 (deliverables L1, item 10). TOP ACTIONS and
+// FINDINGS ranked a severity's issues by top score, count and then name, so the
+// CRITICAL rows ran: a LIKELY CVE match, two SUSPECTED CVE guesses, and only then
+// the proven Redis and .env findings, because "C" sorts before "R" and "S".
+
+test('within a severity the surest issue comes first, then score, count and name as before', () => {
+  const issue = (title, confidence, over = {}) => highFinding('service_config', {
+    severity: 'CRITICAL', risk_score: 95, confidence, title: `${title} — 192.0.2.41`,
+    remediation: `fix: ${title}`, fingerprint: `HOST|192.0.2.41|${title}`, ...over,
+  });
+  const groups = groupFindings([
+    issue('CVE-2011-2523 on port 21', 'SUSPECTED', { category: 'service_cve' }),
+    issue('CVE-2017-0144 on port 445', 'SUSPECTED', { category: 'service_cve', risk_score: 98 }),
+    issue('2 known CVEs on port 80', 'LIKELY', { category: 'service_cve' }),
+    issue('Secret-bearing file served (.env)', 'CONFIRMED', { category: 'web_exposure', risk_score: 90 }),
+    issue('Redis accepts unauthenticated commands', 'CONFIRMED'),
+    issue('Telnet service reachable', 'CONFIRMED', { severity: 'HIGH', risk_score: 85 }),
+  ]);
+  assert.deepEqual(groups.map(g => g.issue), [
+    'Redis accepts unauthenticated commands', // CONFIRMED, 95
+    'Secret-bearing file served (.env)', // CONFIRMED, 90
+    '2 known CVEs on port 80', // LIKELY
+    'CVE-2017-0144 on port 445', // SUSPECTED, 98
+    'CVE-2011-2523 on port 21', // SUSPECTED, 95
+    'Telnet service reachable', // HIGH, after every CRITICAL however sure
+  ]);
+});
+
+test('a group ranks by its surest finding, and a finding with no confidence ranks as observed', () => {
+  const cve = (n, confidence, remediation) => highFinding('service_cve', {
+    severity: 'CRITICAL', risk_score: 95, confidence, subject_id: `192.0.2.${n}`,
+    title: `CVE match — 192.0.2.${n}`, remediation, fingerprint: `cve|${n}`,
+  });
+  // Three guesses, a banner match beside a guess, and one with no confidence
+  // (the findings table stores CONFIRMED for it, and the headline counts it).
+  const guesses = [3, 4, 5].map(n => cve(n, 'SUSPECTED', 'Patch Windows.'));
+  const mixed = [cve(1, 'LIKELY', 'Update the web server.'), cve(2, 'SUSPECTED', 'Update the web server.')];
+  const unstated = cve(6, undefined, 'Remove the file.');
+  const groups = groupFindings([...guesses, ...mixed, unstated]);
+  assert.deepEqual(groups.map(g => g.remediation), ['Remove the file.', 'Update the web server.', 'Patch Windows.']);
+});
+
+test('TOP ACTIONS lists a proven issue before a CVE match and a CVE match before a guess', async () => {
+  const { lines } = await summaryOf([lan({
+    hosts: [
+      { ip: '192.0.2.20', open_ports: [{ port: 80, service: 'http', banner: 'Apache/2.4.49',
+        cves: [{ cve: 'CVE-2021-41773', severity: 'CRITICAL' }, { cve: 'CVE-2021-42013', severity: 'CRITICAL' }] }] },
+      { ip: '192.0.2.30', open_ports: [{ port: 445, service: 'microsoft-ds',
+        cves: [{ cve: 'CVE-2017-0144', severity: 'CRITICAL', inferred: true, inferred_from: 'Windows 7' }] }] },
+    ],
+    serviceObservations: [{ target: '192.0.2.41', findings: [{ code: 'redis_no_auth', port: 6379 }] }],
+  })]);
+  const rows = topActions(lines)?.join(' ') ?? '';
+  const at = ['Redis accepts unauthenticated commands', '2 known CVEs on port 80', 'CVE-2017-0144 on port 445'].map(s => rows.indexOf(s));
+  assert.ok(at.every(i => i >= 0), `TOP ACTIONS held: ${rows}`);
+  assert.deepEqual([...at].sort((a, b) => a - b), at, `TOP ACTIONS held: ${rows}`);
+});
+
 test('rogue-AP verdicts are separate issues, and SUSPECTED is never an accusation', async () => {
   const twin = (n, verdict, score) => ({
     bssid: `AA:00:00:00:00:0${n}`, ssid: 'corp', encryption: 'WPA2', rogue_verdict: verdict, rogue_score: score,
@@ -270,7 +378,10 @@ test('LOW and INFO are counted by issue, not listed network by network', async (
   const text = textOf(lines);
   assert.match(text, /LOWER SEVERITY \(COUNTED, NOT LISTED\)/);
   assert.match(text, /3 networks/);
-  assert.match(text, /CSV export \(FINDINGS column\)/);
+  // v2.1.3: the CSV names each one with its network or host, and no more. The
+  // sentence said it also held each one's reason and remedy, which it does not.
+  assert.match(text, /The archive's CSV export lists each of these with its network or host \(FINDINGS column\)\. The reason and remedy for each are shown on screen\./);
+  assert.doesNotMatch(text, /reason and remedy in the archive's CSV/);
   // Listed once each in the small survey's inventory, not again under FINDINGS.
   const findings = lines.find(l => l.text === 'FINDINGS' && l.size > 12).page;
   const inventory = lines.find(l => l.text.startsWith('NETWORKS: ')).page;
@@ -1121,6 +1232,64 @@ test('the appendix says the CRITERIA panel lists the access-point rules, not eve
   assert.deepEqual(overrun(lines), []);
 });
 
+// From the review of v2.1.2 (deliverables L2, item 11). The appendix decided
+// "no finding in this document is limited by adapter capability" from the
+// 802.11 features alone, and printed it right under "6 GHz UNKNOWN".
+
+/** The engine's capability answer, every feature available, with each band's state as given. */
+const capabilitiesWith = (bands, over = {}) => ({
+  platform: 'Windows', elevated: true, scapy: { available: true }, npcap: { available: true }, raw_socket: { available: true },
+  features: {}, unavailable_features: [], unconfirmed_features: [], summary: 'Probe complete.',
+  ...(bands ? {
+    wifi_bands: {
+      adapter: 'Test adapter', source: 'driver band list (netsh wlan show drivers)',
+      bands: Object.fromEntries(Object.entries(bands).map(([band, state]) => [band, { state, source: 'driver band list (netsh wlan show drivers)' }])),
+    },
+  } : {}),
+  ...over,
+});
+
+/** ADAPTER AND HARDWARE CAPABILITY, as text, for a document drawn with these capabilities. */
+async function capabilitySection(capabilities, reports = [wifi([])]) {
+  const data = await assembleReportData(reports, NO_BASELINE);
+  const { lines } = await renderDocument(reports, { data: { ...data, capabilities } });
+  const at = lines.findIndex(l => l.text === 'ADAPTER AND HARDWARE CAPABILITY');
+  const end = lines.findIndex((l, i) => i > at && l.text === 'WHAT THIS ASSESSMENT DID NOT COVER');
+  assert.ok(at >= 0 && end > at, 'the capability section was not found');
+  return textOf(lines.slice(at, end));
+}
+
+test('the appendix names a band the adapter cannot tune, or may not, rather than saying nothing was limited', async () => {
+  const CLAIM = /no finding in this document is limited by adapter capability/;
+  const all = { '2.4 GHz': 'supported', '5 GHz': 'supported', '6 GHz': 'supported' };
+
+  const every = await capabilitySection(capabilitiesWith(all));
+  assert.match(every, CLAIM);
+  assert.doesNotMatch(every, /have been heard/);
+
+  const unknown = await capabilitySection(capabilitiesWith({ ...all, '6 GHz': 'unknown' }));
+  assert.doesNotMatch(unknown, CLAIM);
+  assert.match(unknown, /Every 802\.11 capability this build probes for was available on this machine\. Whether the adapter at export can tune 6 GHz is unknown, so a network on 6 GHz may not have been heard\./);
+
+  const cannot = await capabilitySection(capabilitiesWith({ ...all, '6 GHz': 'not_supported' }));
+  assert.doesNotMatch(cannot, CLAIM);
+  assert.match(cannot, /The adapter at export cannot tune 6 GHz, so a network on 6 GHz would not have been heard\./);
+
+  // Both at once, and an engine that reports no bands at all.
+  const both = await capabilitySection(capabilitiesWith({ ...all, '5 GHz': 'not_supported', '6 GHz': 'unknown' }));
+  assert.match(both, /cannot tune 5 GHz, so a network on 5 GHz would not have been heard; whether it can tune 6 GHz is unknown, so a network on 6 GHz may not have been heard\./);
+  const unreported = await capabilitySection(capabilitiesWith(null));
+  assert.doesNotMatch(unreported, CLAIM);
+  assert.match(unreported, /Whether the adapter at export can tune 2\.4 GHz, 5 GHz or 6 GHz is unknown/);
+
+  // Said after an unavailable feature too, and not in a document with no survey.
+  const blocked = await capabilitySection(capabilitiesWith({ ...all, '6 GHz': 'not_supported' }, { unavailable_features: ['passive_capture'] }));
+  assert.match(blocked, /802\.11 FEATURE\(S\) WERE UNAVAILABLE/);
+  assert.match(blocked, /a network on 6 GHz would not have been heard\./);
+  const lanOnly = await capabilitySection(capabilitiesWith({ ...all, '6 GHz': 'not_supported' }), [lan({})]);
+  assert.doesNotMatch(lanOnly, /have been heard|limited by adapter capability/);
+});
+
 test('FINDINGS has no STATUS column, and its tables fill the content width', async () => {
   // Owner decision: new and resolved are stated by the retest delta, against a
   // chosen baseline, not by whatever the local finding history held.
@@ -1194,6 +1363,73 @@ test('nothing in the document is landscape; a LAN archive after a Wi-Fi one is p
   }
 });
 
+// ── Nothing under the footer (v2.1.3) ───────────────────────────────────────
+//
+// From the review of v2.1.2 (deliverables M3, item 4). `TABLE_MARGIN` set no
+// bottom, so autotable kept its own 14.1 mm: a table that reached the foot of a
+// page ran down to 282.9 mm, past the last body baseline at 272 and across the
+// footer rule at 280. The footer rule struck through the last TOP ACTIONS row of
+// the review's combined report, and every page break of a 71-host audit ran
+// past 272. The four tables in SUBNET SWEEP COVERAGE and the path and
+// segmentation sections set their own margins with neither a top nor a bottom,
+// so they also began a continuation page at 14.1 mm, over the running head.
+
+/** A made-up office audit long enough for its tables to break across pages, several times. */
+function longAudit() {
+  const hosts = Array.from({ length: 90 }, (_, i) => ({
+    ip: `192.0.2.${10 + i}`,
+    hostname: `ws-${String(i + 1).padStart(3, '0')}`,
+    os: 'Windows 10',
+    open_ports: [
+      { port: 23, service: 'telnet' },
+      { port: 445, service: 'microsoft-ds' },
+      ...(i % 3 === 0 ? [{ port: 3389, service: 'ms-wbt-server' }] : []),
+      ...(i % 4 === 0 ? [{ port: 21, service: 'ftp' }] : []),
+    ],
+  }));
+  // 30 hops, tracert's most.
+  const path = target => ({
+    target,
+    hops: Array.from({ length: 30 }, (_, k) => ({
+      hop: k + 1, ip: k < 29 ? `198.51.100.${k + 1}` : target, hostname: `hop-${k + 1}`, avg_rtt: (k + 1) * 1.5, is_target: k === 29,
+    })),
+    analysis: [{ type: 'nat', message: 'NAT boundary detected at hop 4.' }],
+  });
+  return lan({
+    hosts,
+    sweepScopes: ['192.0.2.0/24', '198.51.100.0/24', '203.0.113.0/24'].map(subnet => (
+      { subnet, scanMode: 'DEEP', addressesInRange: 254, addressesProbed: 254, addressesNeverSwept: 0 })),
+    traceroutePaths: ['192.0.2.10', '192.0.2.11', '192.0.2.12', '192.0.2.13'].map(path),
+    segmentation: {
+      vlan_map: Array.from({ length: 40 }, (_, i) => (
+        { subnet: `10.20.${i}.0/24`, vlan_id: i, vlan_id_basis: 'third octet', gateway: `10.20.${i}.1`, gateway_alive: i % 2 === 0 })),
+      findings: [],
+    },
+  }, { targetName: 'KESTREL OFFICE' });
+}
+
+/** A made-up survey of 48 networks at Port Kestrel, most of them with an issue, listed in NETWORKS. */
+function wideSurvey() {
+  const security = ['OPEN', 'WEP', 'WPA', 'WPA2', 'WPA2'];
+  return wifi(Array.from({ length: 48 }, (_, i) => ({
+    bssid: `00:00:5E:00:53:${i.toString(16).toUpperCase().padStart(2, '0')}`,
+    ssid: `kestrel-${i + 1}`, encryption: security[i % security.length], channel: i % 2 ? 6 : 36,
+    latitude: 19.8421 + i * 1e-4, longitude: -141.2367 + (i % 7) * 1e-4, location_error_m: 25 + i,
+    ...(i % 6 === 0 ? { wps_enabled: true, wps_locked: false, wps_scanned_at: '2026-12-08 10:00:00' } : {}),
+  })), { targetName: 'PORT KESTREL WATERFRONT' });
+}
+
+test('no body text and no table line runs below the last body baseline or above the running head, on any page', async () => {
+  const { lines } = await renderDocument([wideSurvey(), longAudit()]);
+  // The premise: tables broke across pages, several times, the four with
+  // margins of their own among them.
+  const pagesWith = head => new Set(lines.filter(l => l.phase === 'body' && l.text === head).map(l => l.page)).size;
+  assert.ok(pagesWith('IP Address') >= 3, `HOSTS ran over ${pagesWith('IP Address')} page(s)`);
+  assert.ok(lines.filter(l => l.text === 'Hop').length > 4, 'no path table broke across a page');
+  assert.ok(pagesWith('Gateway answered') >= 2, 'the segmentation table did not break across a page');
+  assert.deepEqual(outsideColumn(lines), []);
+});
+
 test('the summary states what the report cannot tell you, from this document\'s own limits', async () => {
   const coverage = {
     distance_metres: 1200, duration_seconds: 900, unrecorded_seconds: 120, point_count: 40, gap_count: 2, gap_threshold_seconds: 30,
@@ -1213,6 +1449,34 @@ test('the summary states what the report cannot tell you, from this document\'s 
   // A LAN-only summary says nothing of radio range or positions.
   const lanOnly = textOf((await summaryOf([lan({ hosts: [{ ip: '10.0.0.5', open_ports: [] }] })])).lines);
   assert.doesNotMatch(lanOnly, /radio range|position|WPS/);
+});
+
+// From the review of v2.1.2 (deliverables L3, item 12). Only the appendix said
+// a QUICK or STEALTH sweep asks each host a few ports. The summary's limits
+// gave the addresses probed and stopped, so a reader who stopped there took a
+// host with no finding for a host with nothing to find.
+
+test('the limits say a QUICK or STEALTH sweep asked each host only the QUICK ports, with the appendix\'s count', async () => {
+  const limitsOf = async report => {
+    const { lines } = await summaryOf([report]);
+    const at = lines.findIndex(l => l.text === 'WHAT THIS REPORT CANNOT TELL YOU');
+    assert.ok(at >= 0, 'the summary printed no limits');
+    return textOf(lines.slice(at));
+  };
+  const quick = await limitsOf(sweep('QUICK'));
+  const said = quick.match(/OFFICE LAN: the sweep ran in QUICK mode, which asks each host only (\d+) TCP ports\. Nothing is said about a service on any other port; a DEEP sweep asks (\d+) TCP and (\d+) UDP ports \(appendix\)\./);
+  assert.ok(said, `the limits held: ${quick}`);
+  const appendix = assessmentScopeLines([sweep('QUICK')]).join(' ').match(/ran in QUICK or STEALTH mode, which probes (\d+) TCP ports/);
+  assert.ok(appendix, 'the appendix no longer states the QUICK port count');
+  assert.equal(said[1], appendix[1], 'the summary and the appendix state different counts');
+  // QUICK asks 9 TCP ports; DEEP 37 TCP and 7 UDP (FEATURES, Sweep Configurator).
+  assert.deepEqual(said.slice(1).map(Number), [9, 37, 7]);
+
+  assert.match(await limitsOf(sweep('STEALTH')), /OFFICE LAN: the sweep ran in STEALTH mode, which asks each host only 9 TCP ports\./);
+  // DEEP asks the full set, and a mode that was not recorded is not guessed at.
+  for (const mode of ['DEEP', undefined]) {
+    assert.doesNotMatch(await limitsOf(sweep(mode)), /asks each host only/, `mode ${mode}`);
+  }
 });
 
 test('the limits count every network with no position, one heard too far apart included', async () => {
@@ -1675,6 +1939,7 @@ test('a segmentation finding carries the rule set severity, or none', async () =
 const retestDelta = (over = {}) => ({
   still_open: [], newly_found: [], not_checked_then: [], no_longer_seen: [], not_rechecked: [],
   baseline_label: 'BEFORE THE FIX', baseline_at: '2026-12-01 10:00:00', baseline_unrecorded: false,
+  baseline_gathered_at: '2026-12-01 09:40:00', baseline_gathered_from: 'sweep',
   baseline_sweep_mode: 'DEEP', ...over,
 });
 const portIssue = (category, key, title) => ({
@@ -1733,12 +1998,48 @@ test('an empty NOT CHECKED IN THE BASELINE says whether the baseline sweep could
   assert.match(only, /NEWLY FOUND SINCE THE BASELINE \(0\) Nothing was observed that the baseline did not already hold, apart from what its sweep did not look for \(below\)\./);
 
   const known = textOf(await retestSection(retestDelta({ baseline_sweep_mode: 'QUICK' })));
-  assert.match(known, /NOT CHECKED IN THE BASELINE \(0\) Nothing was observed on a port the baseline's sweep is not known to have probed, or by an SMB or TLS check its archive shows it did not run\./);
+  assert.match(known, /NOT CHECKED IN THE BASELINE \(0\) Nothing was observed on a port the baseline's sweep is not known to have probed, or by an SMB or TLS check its archive shows did not run on a port it lists open\./);
   assert.match(known, /NEWLY FOUND SINCE THE BASELINE \(0\) Nothing was observed that the baseline did not already hold\. /);
 
   // A baseline from a wireless survey, or a sweep whose row is gone: everything it lacks is new, as before.
   const unknown = textOf(await retestSection(retestDelta({ baseline_sweep_mode: null })));
   assert.match(unknown, /NOT CHECKED IN THE BASELINE \(0\) The baseline does not name a LAN sweep this computer holds a record of, so what it probed cannot be told: every finding it does not hold is under NEWLY FOUND\./);
+});
+
+test("the retest section dates the baseline by when its data was gathered, and by when it was recorded where that differs", async () => {
+  /*
+    From the review of v2.1.2 (deliverables L7). It printed "taken" and the
+    time the baseline was recorded, so a sweep four weeks old, recorded on the
+    day of the retest, read as taken that day. Midday UTC, so the local date is
+    the same in any zone from UTC-11 to UTC+11.
+  */
+  const TIME = '\\d\\d:\\d\\d UTC[+-]\\d\\d:\\d\\d';
+  const opening = async over => {
+    const text = textOf(await retestSection(retestDelta({ baseline_at: '2026-12-29 12:00:00', ...over })));
+    assert.doesNotMatch(text, /taken/);
+    return text.slice(text.indexOf('Compared against baseline'), text.indexOf(': the findings of the archive'));
+  };
+  // "Ended", not "completed": HALT records the time too.
+  assert.match(await opening({ baseline_gathered_at: '2026-12-01 12:00:00', baseline_gathered_from: 'sweep' }),
+    new RegExp(`^Compared against baseline "BEFORE THE FIX", from a sweep that ended 2026-12-01 ${TIME}, recorded as a baseline 2026-12-29 ${TIME}$`));
+  assert.match(await opening({ baseline_gathered_at: Date.UTC(2026, 11, 1, 12), baseline_gathered_from: 'archive' }),
+    new RegExp(`^Compared against baseline "BEFORE THE FIX", from an archive saved 2026-12-01 ${TIME}, recorded as a baseline 2026-12-29 ${TIME}$`));
+  // Recorded the same minute: one time.
+  assert.match(await opening({ baseline_gathered_at: '2026-12-29 12:00:20', baseline_gathered_from: 'sweep' }),
+    new RegExp(`^Compared against baseline "BEFORE THE FIX", from a sweep that ended 2026-12-29 ${TIME}$`));
+  // Neither held: said, not guessed.
+  assert.match(await opening({ baseline_gathered_at: null, baseline_gathered_from: null }),
+    new RegExp(`^Compared against baseline "BEFORE THE FIX", recorded as a baseline 2026-12-29 ${TIME}; when its data was gathered cannot be told, as this computer holds neither its archive nor the time its sweep ended$`));
+});
+
+test('the retest key names the pair that is one issue, the TLS check a baseline did not run, and a port found closed', async () => {
+  // From the review of v2.1.2 (deliverables M1; host-ui-diff findings 5 and 6).
+  const lines = await retestSection(retestDelta());
+  const text = textOf(lines);
+  assert.match(text, /A port-only Telnet, Redis or MySQL finding and the service check's finding that proved the problem on the same host and port are one issue: seen on both visits, it is STILL OPEN whichever visit ran the check/);
+  assert.match(text, /a TLS finding on a host and port the baseline's archive lists open but holds no TLS record for \(QUICK and STEALTH inspect no TLS; DEEP inspects only a host's first HTTPS port\)/);
+  assert.match(text, /any finding of a service check \(SMB, TLS, a web file, Telnet, Redis\) where a retest sweep that saw the host probed its port and found it closed/);
+  assert.deepEqual(overrun(lines), []);
 });
 
 // ── A document says nothing about a kind of survey it does not contain ───────

@@ -982,9 +982,11 @@ const EXPOSED_SERVICE_RULES: Record<number, { score: number; name: string; ratio
  * Service checks that demonstrate what a port-only rule could only suspect,
  * keyed by check code, with the port-only rule's port. When both fire on the
  * same host and port, `dedupeFindings` keeps the demonstrated one: an exposed
- * Redis and an unauthenticated Redis on 6379 are one exposure, not two.
+ * Redis and an unauthenticated Redis on 6379 are one exposure, not two. The
+ * retest reads it too (`compareToBaseline`), so a visit that ran the check and
+ * one that did not still compare as one issue.
  */
-const SUPERSEDES_EXPOSED_PORT: Record<string, number> = {
+export const SUPERSEDES_EXPOSED_PORT: Readonly<Record<string, number>> = {
   telnet_cleartext: 23,
   redis_no_auth: 6379,
   mysql_exposed: 3306,
