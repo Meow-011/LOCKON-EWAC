@@ -52,11 +52,12 @@ import {
   plausibleRangeM,
   APART_EIRP_CEILING_DBM,
   APART_ALLOWANCE_DB,
+  RECEIVE_ANTENNA_MAX_DBI,
+  GROUND_REFLECTION_MAX_DB,
   receiverError95M,
   GPS_UERE_M,
   MOVING_STRONG_DBM,
   MOVING_SEPARATION_M,
-  expectedRssi,
 } from '../.test-build/localization.mjs';
 
 /** The old rule passed anything above 0.15; a blob scores far higher. */
@@ -1252,17 +1253,40 @@ function tetherHistory(seed, lengthM = 1400) {
   })));
 }
 
-test('the threshold is the physics: a fixed transmitter cannot be that strong at both ends', () => {
-  // One of two places 300 m apart is >= 150 m from any fixed transmitter.
+test('strong readings prove travel only out of reach of one fixed access point, and never within 300 m', () => {
+  /*
+    Until v2.1.3 -60 dBm or stronger at places more than 300 m apart was proof
+    of travel, on the model's argument that one of the two places is 150 m from
+    any fixed transmitter, where free space from one 6 dB above the reference
+    power gives -78 dBm. That transmitter radiates about 6 dBm; an ordinary
+    access point heard through a 9 dBi antenna reads -60 dBm 280 m away. Two
+    strong readings now count as far apart only when they are farther apart
+    than their two maximumReachM together, the bound "too far apart" decides
+    by, and more than 300 m, which still stops a GPS jump beside a parked
+    receiver from counting.
+  */
   assert.equal(MOVING_STRONG_DBM, -60);
   assert.equal(MOVING_SEPARATION_M, 300);
-  const modelAtHalf = expectedRssi(MOVING_SEPARATION_M / 2, 2437);
-  assert.ok(MOVING_STRONG_DBM - modelAtHalf > 5 * SHADOWING_SIGMA_DB,
-    `-60 dBm is only ${(MOVING_STRONG_DBM - modelAtHalf).toFixed(1)} dB above the model at 150 m`);
-  // Free space, exponent 2, a transmitter 6 dB hot: still well short.
-  const freeSpaceHot = -40 - 20 * Math.log10(MOVING_SEPARATION_M / 2) + TX_POWER_SPREAD_DB;
-  assert.ok(MOVING_STRONG_DBM - freeSpaceHot > 15);
-  assert.match(describeLocalizationMethodology().moving_rule, /-60 dBm or stronger from places more than 300 m apart/);
+  const at = (north, rssi) => ({ ...offsetFrom(KESTREL, 0, north), rssi, frequency: 2437 });
+  // Two readings at each end, 5 m apart, `apartM` from the other two.
+  const ends = (apartM, rssi) => [at(0, rssi), at(5, rssi), at(apartM, rssi), at(apartM + 5, rssi)];
+  const near = (a, b, tol, what) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} against ${b}`);
+  near(2 * maximumReachM(at(0, -40)), 372.6, 0.1, 'two -40 dBm readings reach');
+  near(2 * maximumReachM(at(0, -55)), 1981.8, 0.1, 'two -55 dBm readings reach');
+  near(2 * maximumReachM(at(0, -30)), 134.6, 0.1, 'two -30 dBm readings reach');
+  for (const [rssi, apartM, travelled] of [
+    [-40, 360, false], [-40, 390, true],     // the bound decides: 373 m
+    [-55, 1900, false], [-55, 2100, true],   // 1.98 km
+    [-30, 250, false], [-30, 320, true],     // the floor decides: 300 m, though the bound is 135 m
+  ]) {
+    const found = detectMovingWithRig(ends(apartM, rssi));
+    assert.equal(!!found, travelled, `${rssi} dBm, ${apartM} m apart`);
+    // What the note will claim: those two readings are out of each other's reach.
+    if (found) assert.ok(found.reachM[0] + found.reachM[1] < found.spanM && found.spanM > MOVING_SEPARATION_M, JSON.stringify(found));
+  }
+  // Weaker than -60 dBm is not strong, however far apart: that is "too far apart".
+  assert.equal(detectMovingWithRig(ends(9000, -61)), null);
+  assert.match(describeLocalizationMethodology().moving_rule, /-60 dBm or stronger from places more than 300 m apart, and out of each other's reach/);
 });
 
 test('a hotspot travelling with the rig is not placed, whichever method is selected', () => {
@@ -1270,7 +1294,10 @@ test('a hotspot travelling with the rig is not placed, whichever method is selec
   // readings 1.39 km apart, stored as resolved within 70 m.
   for (let seed = 1; seed <= 20; seed++) {
     const h = tetherHistory(seed);
-    assert.ok(detectMovingWithRig(h), `seed ${seed}: the tether was not recognised`);
+    const found = detectMovingWithRig(h);
+    assert.ok(found, `seed ${seed}: the tether was not recognised`);
+    // The two readings the note names are out of each other's reach.
+    assert.ok(found.reachM[0] + found.reachM[1] < found.spanM, JSON.stringify(found));
     for (const method of ['bayesian_grid', 'trilateration', 'weighted_centroid', 'peak_rssi']) {
       const est = estimateLocation(h, method);
       assert.equal(est.resolved, false);
@@ -1278,7 +1305,8 @@ test('a hotspot travelling with the rig is not placed, whichever method is selec
       assert.equal(est.errorRadiusM, null, 'no radius: there is no position to bound');
       assert.equal(est.confidence, null);
       assert.equal(est.method, method);
-      assert.match(est.notes[0], /^Moves with the rig: heard at -60 dBm or stronger from places \d+ m apart/);
+      assert.match(est.notes[0], /^Moves with the rig: heard at -60 dBm or stronger from places \d+ m apart \(\d+ strong points\), at -\d+ dBm and -\d+ dBm\. An access point radiating 30 dBm \(1 W\), with 15 dB to spare, is heard that strongly in free space from no more than \d+ m and \d+ m away, so a fixed transmitter cannot be heard that strongly at both: this one travelled with the receiver/);
+      assert.match(est.notes[0], /has no position\. Its security findings stand\.$/);
     }
   }
 });
@@ -1315,13 +1343,15 @@ test('a parked receiver beside its own AP is not flagged', () => {
 });
 
 test('one stray position does not make a transmitter move', () => {
-  // A GPS jump puts a single strong reading 400 m away from a parked cluster.
+  // A GPS jump puts a single strong reading 2.5 km away from a parked cluster.
   const h = parkedHistory(3, 200, 2, 5);
-  const stray = { lat: h[0].lat + 400 / M_PER_DEG_LAT, lon: h[0].lon, rssi: -45, frequency: 2437 };
-  assert.equal(detectMovingWithRig([...h, stray]), null);
-  // Two strong places at each end is a different matter.
   const far = (dy, r) => ({ lat: h[0].lat + dy / M_PER_DEG_LAT, lon: h[0].lon, rssi: r, frequency: 2437 });
-  assert.ok(detectMovingWithRig([...h, far(400, -45), far(420, -47)]));
+  assert.equal(detectMovingWithRig([...h, far(2500, -45)]), null);
+  // Two strong places at each end is a different matter.
+  assert.ok(detectMovingWithRig([...h, far(2500, -45), far(2520, -47)]));
+  // 400 m away they fit one fixed access point between the two places, heard
+  // through a 9 dBi antenna, so they are not travel. Until v2.1.3 they were.
+  assert.equal(detectMovingWithRig([...h, far(400, -45), far(420, -47)]), null);
 });
 
 // ── The antimeridian ────────────────────────────────────────────────────────
@@ -1487,15 +1517,18 @@ function twoDriveBys(seed, offRoadM, txOffsetDb, apartM = 2000) {
 
 test('a network heard well at two places kilometres apart is not placed between them', () => {
   /*
-    The same address heard on two drive-bys 2 km apart -- a travel router, or a
-    phone carried by someone else -- never at -60 dBm or stronger at both, so
-    not "moves with the rig". Every estimator placed it about 1 km from both
+    The same address heard on two drive-bys kilometres apart -- a travel
+    router, or a phone carried by someone else -- never at -60 dBm or stronger
+    at both, so not "moves with the rig". Every estimator placed it between the
     places, as resolved, with a radius covering neither. Read at about -53 dBm
-    at best 2 km apart, or -56 dBm 3 km apart, no access point of up to 1 W
-    could be heard that strongly anywhere within reach of both places.
+    at best 6 km apart, or -56 dBm 8 km apart, no access point of up to 1 W
+    could be heard that strongly anywhere within reach of both places, even
+    through a 9 dBi antenna with a ground reflection. (2 and 3 km were enough
+    with v2.1.1's 6 dB for both: a 1 W access point midway, heard through
+    9 dBi, reads about -55 dBm 1 km away.)
   */
   for (let seed = 1; seed <= 6; seed++) {
-    for (const [apartM, offRoadM, txOffsetDb] of [[2000, 10, 3], [3000, 10, 0]]) {
+    for (const [apartM, offRoadM, txOffsetDb] of [[6000, 10, 3], [8000, 10, 0]]) {
       const history = twoDriveBys(seed, offRoadM, txOffsetDb, apartM);
       const found = detectHeardApart(history);
       assert.ok(found, `seed ${seed}, ${apartM} m apart: not found`);
@@ -1529,20 +1562,66 @@ test('a network heard well at two places kilometres apart is not placed between 
       assert.notEqual(estimateLocation(history, 'bayesian_grid').resolved, false);
     }
   }
-  // The report's method appendix states both rules.
+  /*
+    Drive-bys 2 km apart, heard through the 9 dBi antenna the bound makes room
+    for: the antenna lifts the carried radio's readings by 9 dB as much as a
+    fixed one's, so it still gets no position, as moving with the rig, for it
+    is read at -60 dBm or stronger at both places. Through 0 dBi the same radio
+    now fits one access point midway, and is placed (in 29 runs of 30).
+  */
+  for (let seed = 1; seed <= 6; seed++) {
+    const est = estimateLocation(twoDriveBys(seed, 10, 3 + RECEIVE_ANTENNA_MAX_DBI), 'bayesian_grid');
+    assert.equal(est.resolved, false, `seed ${seed}`);
+    assert.equal(est.moving, true, `seed ${seed}`);
+  }
+  // The report's method appendix states both rules, and what they assume.
   const m = describeLocalizationMethodology();
   assert.match(m.apart_rule, /given no position/);
   assert.match(m.apart_rule, new RegExp(`x${SINGLE_READING_DISTANCE_FACTOR_95.toFixed(2)}`));
-  assert.match(m.apart_rule, /radiating 30 dBm \(1 W\) with 6 dB to spare, in free space/);
+  assert.match(m.apart_rule, /radiating 30 dBm \(1 W\) with 15 dB to spare \(a receiving antenna of up to 9 dBi and a ground reflection of up to 6 dB\), in free space/);
   assert.match(m.receiver_error, /2\.448 x 5 m/);
+  assert.ok(m.limitations.some(l => /^Codes R and F assume a receiving antenna of up to 9 dBi and a ground reflection of up to 6 dB\./.test(l)));
   assert.ok(m.limitations.some(l => /radiating about 30 dBm \(1 W\) or more towards the receiver/.test(l)));
+  // The weakest pair 2 km apart that no one access point could reach, derived from the bound.
+  assert.ok(m.limitations.some(l => /two places 2 km apart are both within reach of one 30 dBm access point between them unless it was read at about -55 dBm or stronger at both/.test(l)));
 });
 
-/** A reading of a transmitter radiating `eirpDbm` at `ap`, taken at `at`, in free space with `sigmaDb` of fading. */
-function freeSpaceAt(rng, ap, at, { eirpDbm, frequency = 2437, sigmaDb = 3, hdop = 0.8 }) {
+/**
+ * A reading of a transmitter radiating `eirpDbm` at `ap`, taken at `at`, in free space with `sigmaDb` of fading,
+ * through a receiving antenna of `gainDbi`. With `reflection`, a reflection off the ground is added to the reading,
+ * drawn afresh for each: in phase up to +6 dB half the time, out of phase down to -10 dB the other half.
+ */
+function freeSpaceAt(rng, ap, at, { eirpDbm, frequency = 2437, sigmaDb = 3, hdop = 0.8, gainDbi = 0, reflection = false }) {
   const d = Math.max(1, metresBetween(ap.lon, ap.lat, at.lon, at.lat));
-  const rssi = Math.round(eirpDbm - (20 * Math.log10(d) + 20 * Math.log10(frequency) - 27.55) + gauss(rng, sigmaDb));
+  const ground = reflection ? (rng() < 0.5 ? 6 * rng() : -10 * rng()) : 0;
+  const rssi = Math.round(eirpDbm + gainDbi + ground - (20 * Math.log10(d) + 20 * Math.log10(frequency) - 27.55) + gauss(rng, sigmaDb));
   return rssi < -91 ? null : { ...at, rssi, frequency, hdop };
+}
+
+/**
+ * The readings of a fixed access point at Port Kestrel heard from roads either side of it, as the reviews laid
+ * them out. 'A' is PR #127's: a road 100 m north driven both ways (300 m) and one 480 m south (500 m), a scan every
+ * 25 m. 'B' an airfield's: an apron road 30 m north (600 m) and a perimeter road 700 m south (1.2 km), every 20 m.
+ */
+function roadsEitherSide(rng, layout, opts) {
+  const readings = [];
+  const add = (east, north) => {
+    const r = freeSpaceAt(rng, KESTREL, offsetFrom(KESTREL, east + gauss(rng, 2), north + gauss(rng, 2)), opts);
+    if (r) readings.push(r);
+  };
+  if (layout === 'A') {
+    const road = (north, from, to) => {
+      const step = from < to ? 25 : -25;
+      for (let e = from; from < to ? e <= to : e >= to; e += step) add(e, north);
+    };
+    road(100, -150, 150);
+    road(-480, -250, 250);
+    road(100, 150, -150);
+  } else {
+    for (let e = -300; e <= 300; e += 20) add(e, 30);
+    for (let e = -600; e <= 600; e += 20) add(e, -700);
+  }
+  return readings;
 }
 
 test('a loud fixed access point heard across open ground is placed, not taken for one heard too far apart', () => {
@@ -1559,18 +1638,7 @@ test('a loud fixed access point heard across open ground is placed, not taken fo
   for (const eirpDbm of [14, 20, 26]) {
     for (let seed = 1; seed <= 10; seed++) {
       const rng = mulberry32(seed * 101 + eirpDbm);
-      const readings = [];
-      const road = (north, from, to) => {
-        const step = from < to ? 25 : -25;
-        for (let e = from; from < to ? e <= to : e >= to; e += step) {
-          const r = freeSpaceAt(rng, KESTREL, offsetFrom(KESTREL, e + gauss(rng, 2), north + gauss(rng, 2)), { eirpDbm, frequency: 5180 });
-          if (r) readings.push(r);
-        }
-      };
-      road(100, -150, 150);
-      road(-480, -250, 250);
-      road(100, 150, -150);
-      const history = historyFromReadings(readings);
+      const history = historyFromReadings(roadsEitherSide(rng, 'A', { eirpDbm, frequency: 5180 }));
       const what = `${eirpDbm} dBm, seed ${seed}`;
       assert.equal(detectHeardApart(history), null, what);
       const est = estimateLocation(history, 'bayesian_grid');
@@ -1596,14 +1664,56 @@ test('a loud fixed access point heard across open ground is placed, not taken fo
   }
 });
 
-test('the reach that decides "too far apart" is free space from 1 W, with 6 dB to spare', () => {
+test('a fixed access point heard through the antennas INSTALL recommends is neither moving nor heard too far apart', () => {
+  /*
+    Found in the review of v2.1.2. INSTALL recommends 5 to 9 dBi omnis, and the
+    bound left 6 dB for the antenna and a ground reflection together, which
+    covers a 0 dBi antenna. "Moves with the rig" was not bounded at all: -60 dBm
+    or stronger at places 300 m apart was proof of travel. Through such an
+    antenna an ordinary fixed access point beside an airfield's roads lost its
+    position: at 2.4 GHz and 20 dBm with 9 dBi, on roads 30 m and 700 m from
+    it, it moved with the rig in 200 runs of 200, and at 5.8 GHz and 27 dBm on
+    PR #127's roads it was heard too far apart in 101. The bound now makes room
+    for 9 dBi and a 6 dB reflection, and "moves with the rig" is held to it.
+
+    The review's runs, seeded as it seeded them. 20 dBm is Thailand's limit at
+    2.4 GHz; 27 dBm is common at 5.8 GHz. One setting still fires: 27 dBm
+    through 9 dBi with an in-phase reflection is 3 dB under the bound, and the
+    3 dB of fading on every reading takes some readings over it. Those runs are
+    stated here as the most allowed, so a change that adds to them fails.
+  */
+  const allowed = { 'A 5785 MHz 27 dBm 9 dBi + reflection': { F: 0, R: 5 }, 'B 5785 MHz 27 dBm 9 dBi + reflection': { F: 2, R: 45 } };
+  const over = [];
+  for (const layout of ['A', 'B']) {
+    for (const [frequency, eirpDbm] of [[2437, 20], [5180, 20], [5785, 27]]) {
+      for (const [gainDbi, reflection] of [[0, false], [5, false], [9, false], [9, true]]) {
+        let F = 0, R = 0;
+        for (let seed = 1; seed <= 200; seed++) {
+          const rng = mulberry32(seed * 977 + gainDbi * 13 + frequency + eirpDbm);
+          const history = historyFromReadings(roadsEitherSide(rng, layout, { eirpDbm, frequency, gainDbi, reflection }));
+          if (detectMovingWithRig(history)) R++;
+          else if (detectHeardApart(history)) F++;
+        }
+        const what = `${layout} ${frequency} MHz ${eirpDbm} dBm ${gainDbi} dBi${reflection ? ' + reflection' : ''}`;
+        const most = allowed[what] ?? { F: 0, R: 0 };
+        if (F > most.F || R > most.R) over.push(`${what}: heard too far apart in ${F} of 200, moving with the rig in ${R}`);
+      }
+    }
+  }
+  assert.deepEqual(over, []);
+});
+
+test('the reach that decides "too far apart" is free space from 1 W, with room for a 9 dBi antenna and a 6 dB reflection', () => {
   assert.equal(APART_EIRP_CEILING_DBM, 30);
-  assert.equal(APART_ALLOWANCE_DB, 6);
+  // v2.1.1 allowed 6 dB for the two together, which covered a 0 dBi antenna.
+  assert.equal(RECEIVE_ANTENNA_MAX_DBI, 9);
+  assert.equal(GROUND_REFLECTION_MAX_DB, 6);
+  assert.equal(APART_ALLOWANCE_DB, 15);
   const at = (rssi, extra = {}) => ({ ...KESTREL, rssi, frequency: 2437, ...extra });
-  const freeSpace = (rssi, mhz) => Math.pow(10, (30 + 6 - rssi - (20 * Math.log10(mhz) - 27.55)) / 20);
-  // -40 dBm at 2.4 GHz: 61.7 m of free space, and the receiver's own 12.2 m added.
+  const freeSpace = (rssi, mhz) => Math.pow(10, (30 + 15 - rssi - (20 * Math.log10(mhz) - 27.55)) / 20);
+  // -40 dBm at 2.4 GHz: 174.1 m of free space, and the receiver's own 12.2 m added.
   assert.ok(Math.abs(maximumReachM(at(-40)) - (freeSpace(-40, 2437) + receiverError95M(1))) < 1e-9);
-  assert.ok(Math.abs(maximumReachM(at(-40)) - 74.0) < 0.1, maximumReachM(at(-40)));
+  assert.ok(Math.abs(maximumReachM(at(-40)) - 186.3) < 0.1, maximumReachM(at(-40)));
   // 5 GHz loses 6.5 dB more, so the same reading reaches about half as far.
   assert.ok(Math.abs(maximumReachM(at(-40, { frequency: 5180 })) - (freeSpace(-40, 5180) + receiverError95M(1))) < 1e-9);
   // A frequency in kHz is read as MHz, and none as 2.4 GHz.

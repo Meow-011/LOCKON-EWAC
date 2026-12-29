@@ -16,6 +16,7 @@ import {
 } from '../archive';
 import { WEB_PORTS } from '../../constants';
 import { formatSpan } from '../../coverageDB';
+import { RECEIVE_ANTENNA_MAX_DBI } from '../../localization';
 import { untestedCipherFamilies } from '../../riskEngine';
 import { archiveChecks, tcpPortOpen } from '../../sweepChecks';
 import type { Report } from '../../../stores/reportStore';
@@ -235,9 +236,11 @@ export function limitLines(data: ReportData): string[] {
     // were counted nowhere here. Counted once each, whatever codes it has.
     const counts = { M: 0, S: 0 };
     let none = 0;
+    let notFixed = 0;
     for (const { ap } of surveyedAps(reportsArray)) {
       const codes = positionCodes(ap);
       if (codes.some(c => c === 'U' || c === 'R' || c === 'F')) none++;
+      if (codes.some(c => c === 'R' || c === 'F')) notFixed++;
       for (const c of codes) if (c in counts) counts[c as keyof typeof counts]++;
     }
     const parts = [
@@ -246,6 +249,12 @@ export function limitLines(data: ReportData): string[] {
       counts.S > 0 ? `${counts.S} were not passed closely enough to place (S)` : '',
     ].filter(Boolean);
     lines.push(`Every position is estimated from signal strength, not surveyed${parts.length ? `: of the networks, ${parts.join(', ')}` : ''}. Read the 95% radius, not the coordinate (POSITIONS).`);
+    // R and F rest on a bound that makes room for the receiving antenna up to
+    // a stated gain. Through one of more gain a fixed access point is read
+    // louder than the bound allows, and can be given either code.
+    if (notFixed > 0) {
+      lines.push(`${notFixed} network(s) are marked R or F (moves with the rig, heard too far apart). Both rules assume a receiving antenna of up to ${RECEIVE_ANTENNA_MAX_DBI} dBi: through one of more gain, a fixed access point can be marked so (appendix).`);
+    }
 
     lines.push('Findings are not filtered by ownership: a neighbour\'s network in radio range is reported like yours. Confirm which networks are yours before acting.');
 
