@@ -611,7 +611,7 @@ of it:
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | `%APPDATA%\com.lockon.ewac\ewac.db`    | Access points, LAN hosts, findings and archived reports |
 | `%LOCALAPPDATA%\LOCKON-EWAC\data`      | The downloaded CVE snapshot                             |
-| `%LOCALAPPDATA%\LOCKON-EWAC\logs`      | The engine log                                          |
+| `%LOCALAPPDATA%\LOCKON-EWAC\logs`      | The engine's log (`ewac-engine.log`) and the app's own (`lockon-ewac.log`) |
 | `%LOCALAPPDATA%\com.lockon.ewac`       | The interface's WebView2 profile (`EBWebView`): the HTTP cache of every map tile fetched, so the streets around each site you surveyed, plus the page's local and session storage. PURGE in Settings empties the tile cache and keeps the storage, where the settings are |
 
 A machine that ran v1 may also have `evidence` and `wordlists` folders there.

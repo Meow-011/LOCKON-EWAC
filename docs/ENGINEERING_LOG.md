@@ -5351,6 +5351,99 @@ be updated. The LAN CSV is as it was.
 A CSV cannot carry column widths, colours or folders. A spreadsheet with a
 sheet per level would need an XLSX writer, which was not added for this.
 
+### v2.1.3: A log of the app's own
+
+From the review of v2.1.2 (idea C). The engine keeps a log, and Settings
+loads it. The host and the page kept none, and the built app has no console,
+so what they printed went nowhere. When the engine would not start, the
+banner said so and the engine's log held nothing, because the engine had not
+run: whether Windows refused the program, or it started and exited at once,
+and with what code, was written nowhere. Nor was what the copy before an
+update did, a start the database stopped beyond the dialog that said so once,
+a panic in the host, or an error that stopped the page, which went to the
+WebView's console.
+
+The host now writes `lockon-ewac.log` beside the engine's log, in
+`%LOCALAPPDATA%\LOCKON-EWAC\logs`, in the engine's layout, with who wrote the
+line where the engine names its thread:
+`2026-12-29T22:40:01 INFO     [host] engine: the engine started, process 4120`.
+
+- **From the host:** the app's start with its version, and its close; each
+  engine start with its process number, each stop with who asked (the page, a
+  new engine starting in its place, or the app closing), and each exit with
+  its code, in hex too when it is negative, as a crash's status is, and
+  whether the stop was asked for; an engine that had not stopped 4 s after it
+  was asked, and was ended; an engine that could not be started, with the
+  Windows error number; what the copy before an update did, with its size, and
+  each copy it deleted or could not; and a start that failed, by kind: a
+  migration that differs from the one the database applied, another copy of
+  the app creating the database, or anything else, whose error was shown on
+  screen and is not written here. And a panic, by file and line.
+- **From the page,** through one command, `app_log`: an error nothing caught,
+  a rejection nothing handled, and an error an error boundary caught, by kind,
+  name and message.
+
+**What it never holds.** The log must never hold an SSID, BSSID, MAC, IP
+address, host name, coordinate, passphrase or password. The host writes fixed
+words and numbers: no path and no error text from Windows or a library, either
+of which can name a user's folder; no panic message, which can carry whatever
+the code that panicked held; and of a panic's place, the file's name and not
+its path, which for a dependency names the user of the machine that built it.
+The page sends an error's name and message, never its stack, a component's
+props or state, or an argument. A name is written if it is a plain one of up
+to 40 characters, as `TypeError` is, and as `Error` if not. The message is
+masked by the page and again by the host, whatever the page sent:
+
+- every control character and every kind of space becomes a space, so a
+  message is one line and cannot write a line of its own;
+- the value after passphrase, password, secret or key and a `:` or `=` is
+  withheld, as the engine withholds it from a line it could not read;
+- text in double quotes or backquotes becomes `…`: a JSON parse error quotes
+  what it could not parse, and that is a survey's data. Text in single quotes
+  too, unless it is one character or a plain name, as the property in
+  `reading 'map'` is;
+- a URL, a Windows path, a MAC address, an IPv4 or IPv6 address, and a number
+  with four or more decimals, as a coordinate has, become `<url>`, `<path>`,
+  `<mac>`, `<ip>` and `<num>`;
+- then it is cut to 300 characters.
+
+One list of 29 cases, `tests/app-log-cases.json`, tests both masks.
+
+**How much.** No more than 10 page errors a minute and 100 a run are written.
+The next one written after a refusal says how many were refused, and the
+hundredth says it is the last. The page holds itself to the same 10, and 100
+a page load. The file rotates as the engine's does: 2 MB, then three older
+files, about 8 MB in all. There is nothing to set.
+
+**Reading it.** In a text editor. While the engine is offline, Settings →
+Engine Log shows the engine log's path, and now this one's under it. PURGE
+leaves the logs folder, as before; the uninstaller's Yes deletes it with the
+rest of `%LOCALAPPDATA%\LOCKON-EWAC`, and its prompt now says the folder holds
+both logs. As for the other host commands, registering `app_log` is all the
+permission it takes: the capability is unchanged.
+
+**The tests.** Twelve in Rust, each writing to a folder of its own in the
+temp folder: the log rotates as the engine's `RotatingFileHandler` does, and a
+line that would take the file to the limit starts a new one, as Python's
+does; however much is written, the four files stay under four times the
+limit; the 29 cases; a secret's value; the cut; one line; a name; the limits;
+the layout; a panic by place; and the start written after single-instance, so
+a second copy of the app, which only brings the window forward, writes no
+start without a close. Eight component tests hold the page's side, and the
+Settings card test checks the new path.
+
+**Left out.**
+
+- The masking does not recognise a network's or a host's name written plainly
+  in a message, outside quotes and URLs, or as one word in single quotes, the
+  way JavaScript quotes a property's name. None of the app's own errors writes
+  one; reading a property named by an SSID on something undefined would.
+- A handler for an engine event that throws is caught where it runs
+  (`src/lib/ipc.ts`) and still goes to the console only: it is not uncaught,
+  so it is not this log's.
+- The app does not show the file. A command to read it back would be one more
+  way for the page to read a file, for a file a text editor opens.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
