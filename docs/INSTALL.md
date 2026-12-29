@@ -45,10 +45,10 @@ no account.
   database on a slow disk it can take minutes, so give it time. A copy cut short
   leaves a file ending in `.partial`, often with one ending in
   `.partial-journal`, and the next start deletes them before it copies again.
-  The first such copy made by each of the last three versions is kept, and so
-  is the newest. If the update fails, the copy from before it is kept too,
-  whether you start the same version again or a newer one that fixes it, and so
-  are a few made since, which the app reads to tell which copy that is. If the
+  The first and the newest such copy made by each of the last three versions
+  are kept. If the update fails, the copy from before it is kept too, whether
+  you start the same version again or a newer one that fixes it, and so are a
+  few made since, which the app reads to tell which copy that is. If the
   copy cannot be made, the update goes ahead, a warning says why when the window
   opens, and Settings → Local Data says so too.
 - **After an update, press UPDATE NOW once** in Settings → Local Data → CVE
