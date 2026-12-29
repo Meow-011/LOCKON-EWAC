@@ -32,6 +32,15 @@
  *    portal that answers the request and hangs the tiles cannot leave a blank map.
  *  - and a return lost again within `flapWindowMs` doubles the wait before the
  *    next one, so a link that comes and goes does not swap the map back and forth.
+ *  - but a return that fails at once on the style or its sources, not on the
+ *    watchdog, ends the returns until the window reports the connection again
+ *    or RETRY builds a new map (v2.1.3). The check only asks whether the
+ *    server answers, and any answer counts: a web filter's 403 page and a
+ *    style that moved answer it too, and the map went back and forth every two
+ *    minutes for as long as it was open, with a banner and the data layers
+ *    rebuilt each time (review of v2.1.2). Asking with CORS and requiring a 2xx
+ *    would have caught the 403 but not a style whose sources fail, and would
+ *    stake every return on each provider answering a CORS HEAD request.
  *
  * The data layers ride every swap: the caller re-registers them on `styledata`.
  * RETRY stays, for an operator who wants the online map tried now.
@@ -75,6 +84,13 @@ export interface BasemapFallbackOptions {
 export interface BasemapFallback {
   /** True while the map is on the offline style, from the start or by a switch. */
   isActive(): boolean;
+  /**
+   * False while the map waits for the connection to change before it tries the
+   * online style again: that style failed at once the last time the map went
+   * back to it. The message says so; a caller that adds its own line about
+   * coming back by itself should leave it out then.
+   */
+  returnsByItself(): boolean;
   /** The caller's layers are on the style: a hang or a failure is no longer fatal. */
   layersRegistered(): void;
   dispose(): void;
@@ -128,6 +144,9 @@ export function initialBasemap(remoteStyle: unknown, startOffline: boolean): { s
 const NO_NETWORK_AT_START = 'No network detected at startup';
 const ON_ARCHIVE = ' — using the installed offline basemap.';
 const ON_GRID = ' — offline grid in use.';
+/** After a return that failed at once: why the map does not go back again by itself. */
+const UNTIL_THE_CONNECTION_CHANGES =
+  ' Its server answers, but the online basemap does not load, so the map keeps this one until the connection changes.';
 
 /**
  * What to ask to learn whether the online basemap answers: its style document,
@@ -188,6 +207,11 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
   let disposed = false;
   /** Back on the online style, and its layers not registered yet. */
   let returning = false;
+  /**
+   * The last return failed at once on the style or its sources: no more
+   * returns until the window's next `online` event. RETRY builds a new map.
+   */
+  let refused = false;
   /** Counts the moves to the offline style, so a late archive read cannot act on an earlier one. */
   let offlineMove = 0;
   let graceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -235,7 +259,7 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
         // the online map taken away from under it.
         if (style && !disposed && active && move === offlineMove) {
           map.setStyle(style as any, { diff: false });
-          onFault(`${cause}${ON_ARCHIVE}`);
+          onFault(`${cause}${ON_ARCHIVE}${refused ? UNTIL_THE_CONNECTION_CHANGES : ''}`);
         }
       })
       .catch(err => console.error(`[${tag}] Offline basemap could not be loaded:`, err));
@@ -271,9 +295,17 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
     }, ms);
   };
 
-  /** Swap to the offline style so the data layers still get a home. */
-  function goOffline(cause: string) {
+  /**
+   * Swap to the offline style so the data layers still get a home.
+   *
+   * `failedAtOnce`: the style or its sources failed, rather than the connection
+   * going or the watchdog running out. On the way back to the online style that
+   * means the server answers and the style will not load, so asking again would
+   * only repeat it: the map stays put until the connection changes.
+   */
+  function goOffline(cause: string, failedAtOnce = false) {
     if (disposed || active) return;
+    if (failedAtOnce && returning) refused = true;
     active = true;
     returning = false;
     offlineMove += 1;
@@ -288,7 +320,7 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
       // The archive if it has been read, the grid now and the archive later if
       // not: reading its header is a disk read, and the map is already broken.
       const ready = offlineStyleIfReady();
-      onFault(`${cause}${ready ? ON_ARCHIVE : ON_GRID}`);
+      onFault(`${cause}${ready ? ON_ARCHIVE : ON_GRID}${refused ? UNTIL_THE_CONNECTION_CHANGES : ''}`);
       // The failed style never fired `load`; setStyle gives a fresh chance, and
       // the caller's `styledata` handler re-registers its sources.
       map.setStyle((ready ?? MAP_STYLES.OFFLINE) as any, { diff: false });
@@ -296,7 +328,7 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
     } catch (err) {
       console.error(`[${tag}] Offline basemap fallback failed:`, err);
     }
-    tryReturnIn(holdOff);
+    if (!refused) tryReturnIn(holdOff);
   }
 
   /** Back to the online style, under the watchdog a first load has. */
@@ -346,7 +378,7 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
     if (!e?.sourceId) {
       // A style document, sprite or glyph failure: the style will never load,
       // so `load` never fires. Fall back now.
-      goOffline(`Basemap "${styleName}" could not be loaded${onlineNow() ? '' : ' (no network)'}`);
+      goOffline(`Basemap "${styleName}" could not be loaded${onlineNow() ? '' : ' (no network)'}`, true);
       return;
     }
 
@@ -357,7 +389,7 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
       graceTimer = setTimeout(() => {
         graceTimer = null;
         if (!disposed && !registered()) {
-          goOffline(`Basemap sources for "${styleName}" are unreachable`);
+          goOffline(`Basemap sources for "${styleName}" are unreachable`, true);
         }
       }, graceMs);
     }
@@ -380,6 +412,8 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
   };
   const back = () => {
     cancelLost();
+    // A new connection may reach what the last one could not: try once more.
+    refused = false;
     if (active) tryReturnIn(holdOff);
   };
   const follow = remoteStyle != null && typeof window !== 'undefined';
@@ -394,6 +428,7 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
 
   return {
     isActive: () => active,
+    returnsByItself: () => !refused,
     layersRegistered: () => {
       clearTimers();
       if (returning) {

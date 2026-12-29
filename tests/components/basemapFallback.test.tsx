@@ -539,6 +539,100 @@ describe('a connection that comes back', () => {
 });
 
 /*
+  A server that answers while its style will not load (review of v2.1.2,
+  host-ui-diff finding 3). The check counts any answer, so a web filter's 403
+  page and a style that moved pass it. The map went back to the online style,
+  failed, went offline, and did it again every two minutes at most for as long
+  as it was open: in the review's twenty minutes, 29 style swaps, 14 checks and
+  the "Connection back" banner 14 times.
+*/
+describe('a server that answers while its style will not load', () => {
+  const STYLE_403 = { error: new Error('style.json: 403 Forbidden') };
+  const dark = (map: any) => map.record.styles.filter((s: unknown) => s === MAP_STYLES.DARK).length;
+
+  /** A map whose online style fails at load and fails again at the one return. */
+  async function refusedTwice() {
+    vi.useFakeTimers();
+    net.reachable = true;
+    const map = mount();
+    act(() => { map.emit('error', STYLE_403); });
+    expect(currentStyle(map)).toBe(MAP_STYLES.OFFLINE);
+
+    // The first load may have met a passing fault: one return, once the server answers.
+    await wait(T.settleMs);
+    await settle();
+    expect(net.requests).toHaveLength(1);
+    expect(currentStyle(map)).toBe(MAP_STYLES.DARK);
+    act(() => { map.emit('error', STYLE_403); });
+    expect(currentStyle(map)).toBe(MAP_STYLES.OFFLINE);
+    return map;
+  }
+
+  test('it gets one return, not a loop, and the banner says why the map stays put', async () => {
+    const map = await refusedTwice();
+    expect(screen.getByText(/does not load, so the map keeps this one until the connection changes/)).toBeTruthy();
+    expect(screen.getByText(/Scanning, GPS logging and recording are UNAFFECTED/)).toBeTruthy();
+
+    const styles = map.record.styles.length;
+    await wait(20 * 60_000);
+    await settle();
+    expect(map.record.styles).toHaveLength(styles);
+    expect(net.requests).toHaveLength(1);
+    expect(dark(map)).toBe(2);   // the first load and the one return
+    expect(screen.queryByText(/Connection back/)).toBeNull();
+  });
+
+  test('sources that fail at once on the way back stop the returns too', async () => {
+    vi.useFakeTimers();
+    net.reachable = true;
+    const map = mount();
+    act(() => { map.emit('error', STYLE_403); });
+    await wait(T.settleMs);
+    await settle();
+    expect(currentStyle(map)).toBe(MAP_STYLES.DARK);
+
+    // An unreachable TileJSON: a source error, given its grace period, then given up on.
+    act(() => { map.emit('error', { sourceId: 'carto', source: { type: 'vector' }, error: new Error('403') }); });
+    await wait(2000);
+    expect(currentStyle(map)).toBe(MAP_STYLES.OFFLINE);
+    await wait(20 * 60_000);
+    await settle();
+    expect(net.requests).toHaveLength(1);
+    expect(dark(map)).toBe(2);
+  });
+
+  test('a connection that changes is tried again, and a style that loads then stays', async () => {
+    const map = await refusedTwice();
+    goesOffline();
+    comesBack();
+    // The wait doubled when the return failed inside the flap window.
+    await wait(T.settleMs * 2);
+    await settle();
+    expect(net.requests).toHaveLength(2);
+    expect(currentStyle(map)).toBe(MAP_STYLES.DARK);
+    expect(screen.getByText(/Connection back — loading the online basemap/)).toBeTruthy();
+
+    act(() => { map.emit('styledata'); });
+    expect(map.record.sources.has('aps-data')).toBe(true);
+    expect(screen.queryByText(/BASEMAP DEGRADED/)).toBeNull();
+  });
+
+  test('RETRY tries the online style at once', async () => {
+    const first = await refusedTwice();
+    act(() => { screen.getByText('RETRY').click(); });
+    const second = instances[instances.length - 1];
+    expect(second).not.toBe(first);
+    expect(second.record.styles[0]).toBe(MAP_STYLES.DARK);
+    expect(screen.queryByText(/BASEMAP DEGRADED/)).toBeNull();
+
+    act(() => { second.emit('load'); });
+    await wait(T.maxWaitMs);
+    expect(currentStyle(second)).toBe(MAP_STYLES.DARK);
+    expect(screen.queryByText(/BASEMAP DEGRADED/)).toBeNull();
+  });
+});
+
+/*
   The report figure, which renders its own map off screen. With no connection
   it asked for the online basemap anyway and waited up to twelve seconds for an
   answer that could not come before it looked for the archive; its note then
