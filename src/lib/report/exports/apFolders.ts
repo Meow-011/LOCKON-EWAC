@@ -10,7 +10,7 @@
  * list. The order is: worst level first; within a level, the issue with the most
  * access points first; within an issue, by name, then BSSID.
  */
-import { SEVERITY_ORDER, type Finding, type Severity } from '../../riskEngine';
+import { SEVERITY_ORDER, type Confidence, type Finding, type Severity } from '../../riskEngine';
 import { AP_SHAPES, findingShape, markOfFindings, type ApShape } from '../../apMarks';
 import { issueOf } from '../findingGroups';
 import type { ApExportRow } from './apRows';
@@ -23,15 +23,45 @@ export const LEVEL_LABEL: Record<Severity, string> = {
   CRITICAL: 'CRITICAL', HIGH: 'HIGH', MEDIUM: 'MEDIUM', LOW: 'LOW', INFO: 'No finding',
 };
 
-/** The issue of an access point no rule raised a finding against. */
+/**
+ * The issue of an access point no rule raised a finding against, and what the
+ * CSV's SEVERITY says for it: the words the PDF and the KMZ use.
+ */
 export const NO_FINDING = 'No finding';
 
 /**
- * The finding a mark stands for: the worst, ties broken by the shape order,
- * exactly as `markOfFindings` picks the shape. Its issue names the folder the
- * access point is filed under, so the folder and the mark always agree.
+ * The rogue verdicts that lead an access point's filing, whatever else it has.
+ *
+ * An open copy of the office network with a LIKELY verdict scores 75 (HIGH) as
+ * a rogue and 95 (CRITICAL) as an open network, so the worst finding was the
+ * open network. The KMZ filed it under "Unencrypted network", and its card and
+ * the CSV said to enable WPA2 or WPA3 on a radio that may not be the reader's.
+ * Finding out whose it is comes first. A CONFIRMED twin (90, CRITICAL) already
+ * won the tie with an open network, so LIKELY and CONFIRMED twins also landed
+ * in different folders. A SUSPECTED verdict is not enough to set a worse
+ * finding aside: it leads only where it is the worst, as before.
+ */
+const LEADING_ROGUE: ReadonlySet<Confidence> = new Set<Confidence>(['LIKELY', 'CONFIRMED']);
+
+/**
+ * The finding an access point is filed under. Its issue names the KMZ folder and
+ * the CSV's ISSUE, and its fix is the card's WHAT TO DO and the CSV's WHAT_TO_DO.
+ *
+ * A rogue verdict of LIKELY or CONFIRMED when there is one (`LEADING_ROGUE`).
+ * Otherwise the worst finding, ties broken by the shape order, exactly as
+ * `markOfFindings` picks the shape, so the folder and the mark agree.
+ *
+ * The level stays the worst severity (`filingOf`), and the mark keeps the worst
+ * finding's colour and shape: an open copy with a LIKELY verdict is a CRITICAL
+ * triangle in the folder "Possible rogue access point (LIKELY)", with the open
+ * network under ALSO FOUND. Every map draws the worst finding's shape, as their
+ * keys say, so the mark is not changed here; the KMZ's summary says why such a
+ * mark is filed under the rogue verdict.
  */
 export function headlineOf(findings: readonly Finding[]): Finding | null {
+  const rogue = findings.filter(f => f.category === 'rogue_ap' && LEADING_ROGUE.has(f.confidence))
+    .sort((a, b) => b.risk_score - a.risk_score)[0];
+  if (rogue) return rogue;
   const order = new Map(AP_SHAPES.map((row, i) => [row.shape, i]));
   let best: Finding | null = null;
   for (const f of findings) {
@@ -52,11 +82,13 @@ export function displayName(ap: any): string {
 
 /** Where one access point is filed. */
 export interface Filing {
+  /** The worst finding's severity: the mark's colour. INFO when none was raised. */
   level: Severity;
+  /** The worst finding's kind, as `markOfFindings` decides it on every map. */
   shape: ApShape;
   /** The headline finding's issue, or `NO_FINDING`. */
   issue: string;
-  /** The finding the mark stands for; null when none was raised. */
+  /** The finding the access point is filed under (`headlineOf`); null when none was raised. */
   headline: Finding | null;
   name: string;
 }
