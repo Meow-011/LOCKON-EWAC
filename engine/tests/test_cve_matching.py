@@ -973,7 +973,7 @@ def test_client_flaws_no_safe_wording_marks_are_named_by_id():
     host-based authentication. So the client-only ones are named."""
     from scanner.cve_db import _CLIENT_SIDE_CVES
     named = _CLIENT_SIDE_CVES["openssh"]
-    assert len(named) == 6, sorted(named)
+    assert len(named) == 9, sorted(named)
     for cve_id in sorted(named):
         with _with_snapshot({"openssh": {"3.0": [
                 {"cve": cve_id, "severity": "MEDIUM", "description": "A flaw."},
@@ -985,6 +985,58 @@ def test_client_flaws_no_safe_wording_marks_are_named_by_id():
              "description": "Off-by-one error in the channel code of OpenSSH 2.0 through 3.0.2 "
                             "allows local users or remote malicious servers to gain privileges."}]}}):
         assert "CVE-2002-0083" in _ids(lookup_cves("OpenSSH", "3.0p1"))
+
+
+#: Client-only advisories named in v2.1.3, each given a lower bound, and worded
+#: close to the advisory's own text: no wording rule reads them as the
+#: client's. With the sshd banners whose range each covers.
+_NAMED_BEFORE_THEY_MATCH = (
+    ("CVE-2024-39894", {"versionStartIncluding": "9.5", "versionEndExcluding": "9.8"},
+     "OpenSSH 9.5 through 9.7 before 9.8 sometimes allows timing attacks against echo-off "
+     "password entry (e.g., for su and Sudo) because of an ObscureKeystrokeTiming logic error.",
+     (("OpenSSH", "9.6p1"), ("OpenSSH", "9.7p1"), ("OpenSSH_for_Windows", "9.5"))),
+    ("CVE-2019-6110", {"versionStartIncluding": "7.0", "versionEndIncluding": "7.9"},
+     "In OpenSSH 7.9, due to accepting and displaying arbitrary stderr output from the server, "
+     "a malicious server (or Man-in-The-Middle attacker) can manipulate the client output.",
+     (("OpenSSH", "7.4p1"), ("OpenSSH", "7.4"))),
+    ("CVE-2021-36368", {"versionStartIncluding": "8.2", "versionEndExcluding": "8.9"},
+     "An issue was discovered in OpenSSH before 8.9. If a client is using public-key "
+     "authentication with agent forwarding but without -oLogLevel=verbose, and an attacker has "
+     "silently modified the server to support the None authentication option, then the user "
+     "cannot determine whether FIDO authentication is going to confirm.",
+     (("OpenSSH", "8.4p1"), ("OpenSSH", "8.7"))),
+)
+
+
+def test_client_only_advisories_given_a_lower_bound_are_not_matched_on_an_sshd():
+    """
+    Idea 1 of the review of v2.1.2. CVE-2024-39894 (the client's
+    ObscureKeystrokeTiming), CVE-2019-6110 (the scp client showing a server's
+    stderr as sent) and CVE-2021-36368 (agent forwarding and FIDO) are the
+    client's, and nothing in their wording says so to a rule. None is in the
+    snapshot the review read, so none is matched today; given a lower bound,
+    each was matched on every sshd in its range. Beside each: the same range
+    and wording under another id, which is matched, so the id is what decides;
+    and a server advisory naming agent forwarding too, which still is.
+    """
+    server = _nvd_snapshot("openssh", "openbsd:openssh", "CVE-2025-32728",
+                           {"versionStartIncluding": "7.4", "versionEndExcluding": "10.0"},
+                           description="In sshd in OpenSSH before 10.0, the DisableForwarding directive "
+                                       "does not adhere to the documentation stating that it disables X11 "
+                                       "and agent forwarding.")
+    for cve_id, bounds, text, hosts in _NAMED_BEFORE_THEY_MATCH:
+        table = {}
+        for snap in (_nvd_snapshot("openssh", "openbsd:openssh", cve_id, bounds, description=text),
+                     _nvd_snapshot("openssh", "openbsd:openssh", "CVE-2099-0001", bounds, description=text),
+                     server):
+            for key, entries in snap["openssh"].items():
+                table.setdefault(key, []).extend(entries)
+        with _with_snapshot({"openssh": table}):
+            for service, version in hosts:
+                ids = _ids(lookup_cves(service, version, banner=f"SSH-2.0-{service}_{version}"))
+                assert cve_id not in ids, (cve_id, service, version, ids)
+                assert "CVE-2099-0001" in ids, (cve_id, service, version, "not in the range", ids)
+                assert "CVE-2025-32728" in ids, (cve_id, service, version, "a server flaw dropped", ids)
 
 
 def test_the_servers_own_wording_is_not_read_as_the_clients():

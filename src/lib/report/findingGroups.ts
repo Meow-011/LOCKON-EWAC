@@ -55,7 +55,28 @@ export function subjectNoun(type: Finding['subject_type'], n: number): string {
 }
 
 /**
+ * How sure a finding is, for ordering: observed, then strong evidence, then
+ * indicators only.
+ *
+ * A finding with no confidence ranks as observed: the findings table stores
+ * CONFIRMED when none is given, and the headline counts every finding that is
+ * not SUSPECTED (`countsInHeadline`).
+ */
+const confidenceRank = (c: Confidence | null | undefined): number =>
+  (c === 'SUSPECTED' ? 0 : c === 'LIKELY' ? 1 : 2);
+
+/** The rank of the surest finding in a group. */
+const surest = (g: FindingGroup): number => Math.max(...g.findings.map(f => confidenceRank(f.confidence)));
+
+/**
  * Group findings by rule outcome, worst group first.
+ *
+ * Within a severity the surest group comes first: one with a CONFIRMED finding,
+ * then one whose best is LIKELY, then one that is all SUSPECTED. TOP ACTIONS and
+ * FINDINGS are read to decide what to fix first, and they ranked by score,
+ * count and then the issue's name, so two SUSPECTED CVE guesses came before a
+ * proven unauthenticated Redis only because "C" sorts before "R" (review of
+ * v2.1.2). Score, count and the name still order groups that are equally sure.
  *
  * Within a group the rows are worst first, then by subject, so the order of a
  * printed table does not depend on the order the archives were selected in.
@@ -106,6 +127,7 @@ export function groupFindings(findings: Finding[]): FindingGroup[] {
   }
   return groups.sort((a, b) =>
     SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity]
+    || surest(b) - surest(a)
     || b.maxScore - a.maxScore
     || b.findings.length - a.findings.length
     || a.issue.localeCompare(b.issue));

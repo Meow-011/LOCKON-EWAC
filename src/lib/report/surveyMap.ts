@@ -49,6 +49,7 @@ import { severityRgb } from '../severityStyle';
 import { SEVERITY_LEVELS } from '../severityStyle';
 import { AP_SHAPES, type ApShape } from '../apMarks';
 import { addMarkImages, markIconExpression, MARK_ICON_RADIUS } from '../map/markIcons';
+import { isBasemapSource } from '../map/basemapFallback';
 import { circlePolygon, isMirrorAmbiguous, isUnresolved, isMovingWithRig, isHeardApart, apMirror } from './archive';
 import { coordinatePair, finiteNumber } from '../numbers';
 import { GAP_THRESHOLD_SECONDS } from '../coverageDB';
@@ -650,11 +651,15 @@ export async function captureSurveyMap(
       if (follow) window.addEventListener('offline', lost);
     });
 
-    /** Swap the style and wait for it: true on `load`, false on error or timeout. */
-    const swapTo = (style: unknown, ms: number) => new Promise<boolean>((resolve) => {
+    /**
+     * Swap the style and wait for it: true when it is ready, false on error or
+     * timeout. Ready is `load` while the map has not loaded a style yet; once
+     * it has, MapLibre fires `load` no more and `style.load` for each new style.
+     */
+    const swapTo = (style: unknown, ms: number, ready: 'load' | 'style.load' = 'load') => new Promise<boolean>((resolve) => {
       const done = (ok: boolean) => { clearTimeout(timer); resolve(ok); };
       const timer = setTimeout(() => done(false), ms);
-      map!.once('load', () => done(true));
+      map!.once(ready, () => done(true));
       map!.once('error', () => done(false));
       map!.setStyle(style as any);
     });
@@ -687,73 +692,96 @@ export async function captureSurveyMap(
       }
     }
 
-    map.addSource('survey-rings', { type: 'geojson', data: { type: 'FeatureCollection', features: rings } as any });
-    map.addSource('survey-route', {
-      type: 'geojson',
-      // A MultiLineString: one line per archive and per stretch between
-      // dropouts, so nothing is drawn between two of them.
-      data: { type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: routeLines } } as any,
-    });
-    map.addSource('survey-aps', { type: 'geojson', data: { type: 'FeatureCollection', features: points } as any });
+    /** The survey on the current style; a style swap drops it, so it is drawn again after one. */
+    const drawData = () => {
+      const m = map!;
+      m.addSource('survey-rings', { type: 'geojson', data: { type: 'FeatureCollection', features: rings } as any });
+      m.addSource('survey-route', {
+        type: 'geojson',
+        // A MultiLineString: one line per archive and per stretch between
+        // dropouts, so nothing is drawn between two of them.
+        data: { type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: routeLines } } as any,
+      });
+      m.addSource('survey-aps', { type: 'geojson', data: { type: 'FeatureCollection', features: points } as any });
+
+      /*
+        Outlines only. A filled ring cannot work here at any opacity — see the
+        comment on RING_LIMIT_M — so the radius is carried by its edge.
+      */
+      m.addLayer({
+        id: 'survey-rings-line', type: 'line', source: 'survey-rings',
+        paint: {
+          'line-color': bySeverity('#64748b'),
+          'line-width': 0.8, 'line-opacity': 0.3, 'line-dasharray': [2, 2],
+        },
+      });
+      /*
+        Dark green, not the screen's `#22c55e`.
+
+        The route is drawn under the dots on a light basemap now. At green-500 it
+        washed out against pale road fill to the point where the track was hard to
+        follow; green-700 holds its line, and it is the same hue the application's
+        own route uses.
+      */
+      m.addLayer({
+        id: 'survey-route-line', type: 'line', source: 'survey-route',
+        paint: { 'line-color': '#15803d', 'line-width': 2.2, 'line-opacity': 0.85 },
+      });
+      /*
+        The marks, as on the application's maps: a symbol per access point, its
+        shape from `shape` and its colour from `sev`, drawn from the same
+        distance-field images (`src/lib/map/markIcons.ts`).
+
+        Hollow means "this is the same radio's other candidate position", or no
+        position at all. Fill carries certainty, shape the kind of problem and hue
+        severity, so none of the three competes for another's channel. The mirror
+        keeps its own shape and severity colour in the outline, which is what ties
+        the pair together without needing a line drawn between them.
+
+        Larger than the 3.4 px dot it replaces: at that size a triangle and a
+        circle are the same speck on paper, and telling them apart is the point.
+      */
+      addMarkImages(m);
+      m.addLayer({
+        id: 'survey-aps-dot', type: 'symbol', source: 'survey-aps',
+        layout: {
+          'icon-image': [
+            'case', ['==', ['get', 'mirror'], true], markIconExpression(true), markIconExpression(false),
+          ],
+          'icon-size': MARK_SIZE_PX / MARK_ICON_RADIUS,
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+        },
+        paint: {
+          'icon-color': bySeverity('#64748b'),
+          'icon-opacity': ['case', ['==', ['get', 'mirror'], true], 1, 0.92],
+          // White around every mark so dense clusters still separate on the
+          // light basemap. A distance-field halo, with no blur: an edge, not a glow.
+          'icon-halo-color': '#ffffff',
+          'icon-halo-width': 0.9,
+          'icon-halo-blur': 0,
+        },
+      });
+    };
+    drawData();
 
     /*
-      Outlines only. A filled ring cannot work here at any opacity — see the
-      comment on RING_LIMIT_M — so the radius is carried by its edge.
-    */
-    map.addLayer({
-      id: 'survey-rings-line', type: 'line', source: 'survey-rings',
-      paint: {
-        'line-color': bySeverity('#64748b'),
-        'line-width': 0.8, 'line-opacity': 0.3, 'line-dasharray': [2, 2],
-      },
-    });
-    /*
-      Dark green, not the screen's `#22c55e`.
+      The online basemap's tiles for the framed view, as they arrive or fail.
 
-      The route is drawn under the dots on a light basemap now. At green-500 it
-      washed out against pale road fill to the point where the track was hard to
-      follow; green-700 holds its line, and it is the same hue the application's
-      own route uses.
+      The style's own failure is watched above, but only until it loads, at
+      zoom 2. A style that loads (from the WebView2 cache, or just before the
+      connection drops) and then gets no tiles for the survey's area was
+      captured as the online map with the area blank, and no BASEMAP note
+      (review of v2.1.2). Counted from the framing on, by the rule the maps on
+      screen use for a basemap tile (`isBasemapSource`).
     */
-    map.addLayer({
-      id: 'survey-route-line', type: 'line', source: 'survey-route',
-      paint: { 'line-color': '#15803d', 'line-width': 2.2, 'line-opacity': 0.85 },
-    });
-    /*
-      The marks, as on the application's maps: a symbol per access point, its
-      shape from `shape` and its colour from `sev`, drawn from the same
-      distance-field images (`src/lib/map/markIcons.ts`).
-
-      Hollow means "this is the same radio's other candidate position", or no
-      position at all. Fill carries certainty, shape the kind of problem and hue
-      severity, so none of the three competes for another's channel. The mirror
-      keeps its own shape and severity colour in the outline, which is what ties
-      the pair together without needing a line drawn between them.
-
-      Larger than the 3.4 px dot it replaces: at that size a triangle and a
-      circle are the same speck on paper, and telling them apart is the point.
-    */
-    addMarkImages(map);
-    map.addLayer({
-      id: 'survey-aps-dot', type: 'symbol', source: 'survey-aps',
-      layout: {
-        'icon-image': [
-          'case', ['==', ['get', 'mirror'], true], markIconExpression(true), markIconExpression(false),
-        ],
-        'icon-size': MARK_SIZE_PX / MARK_ICON_RADIUS,
-        'icon-allow-overlap': true,
-        'icon-ignore-placement': true,
-      },
-      paint: {
-        'icon-color': bySeverity('#64748b'),
-        'icon-opacity': ['case', ['==', ['get', 'mirror'], true], 1, 0.92],
-        // White around every mark so dense clusters still separate on the
-        // light basemap. A distance-field halo, with no blur: an edge, not a glow.
-        'icon-halo-color': '#ffffff',
-        'icon-halo-width': 0.9,
-        'icon-halo-blur': 0,
-      },
-    });
+    const tiles = { failed: 0, loaded: 0 };
+    const tileFailed = (e: any) => { if (isBasemapSource(e)) tiles.failed += 1; };
+    const tileLoaded = (e: any) => { if (e?.tile && isBasemapSource(e)) tiles.loaded += 1; };
+    if (basemap === 'cartography') {
+      map.on('error', tileFailed);
+      map.on('sourcedata', tileLoaded);
+    }
 
     // Framed by the data, never by the UI.
     const bounds = new maplibregl.LngLatBounds();
@@ -769,10 +797,33 @@ export async function captureSurveyMap(
     }
 
     // `idle` means every tile and layer for the current view has finished.
-    await new Promise<void>((resolve) => {
+    const viewSettled = () => new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, TIMEOUT);
       map!.once('idle', () => { clearTimeout(timer); resolve(); });
     });
+    await viewSettled();
+    map.off('error', tileFailed);
+    map.off('sourcedata', tileLoaded);
+
+    /*
+      Most of the view's basemap tiles failed: the backdrop is blank where the
+      survey is, so it is replaced as a style that would not load is, by the
+      archive or else the grid, and the note under the figure says so. A few
+      failed tiles among many that loaded change nothing.
+    */
+    if (basemap === 'cartography' && tiles.failed > tiles.loaded) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) noNetwork = true;
+      const archive = await readArchive();
+      if (archive && await swapTo(archive.style, 8000, 'style.load')) {
+        basemap = 'offline-archive';
+        basemapCover = coverOf(archive.bounds);
+      } else {
+        basemap = 'offline-grid';
+        await swapTo(REPORT_MAP_OFFLINE_STYLE, 4000, 'style.load');
+      }
+      drawData();
+      await viewSettled();
+    }
     // One more frame, because `idle` can fire fractionally before the last paint.
     await new Promise(r => requestAnimationFrame(() => setTimeout(r, 250)));
 

@@ -19,9 +19,11 @@ import { formatSpan } from '../../coverageDB';
 import { RECEIVE_ANTENNA_MAX_DBI } from '../../localization';
 import { untestedCipherFamilies } from '../../riskEngine';
 import { archiveChecks, tcpPortOpen } from '../../sweepChecks';
+import { tcpPorts, udpPorts } from '../../../components/intrusion/sweepModes';
 import type { Report } from '../../../stores/reportStore';
 import type { ReportData } from '../assemble';
 import { positionCodes } from '../positionCodes';
+import { QUICK_TCP_PORTS } from './methodAppendix';
 import { scopeFigures } from './sweepCoverage';
 import { surveyedAps } from './positions';
 
@@ -186,6 +188,16 @@ export function limitLines(data: ReportData): string[] {
     lines.push(`${r.targetName}: ${short.map(f => (f.inRange !== null && f.probed !== null
       ? `${f.probed} of ${f.inRange} addresses in ${f.subnet} were probed${f.aborted ? ' before the sweep was stopped' : ''}`
       : `coverage of ${f.subnet} was not recorded`)).join('; ')}. Nothing is said about the rest (SUBNET SWEEP COVERAGE).`);
+  }
+
+  // How much of each host a QUICK or STEALTH sweep asked. Only the appendix
+  // said so, and a reader who stopped at the summary took the probed-address
+  // counts above for a full look at each host (review of v2.1.2). The count is
+  // the appendix's own.
+  for (const r of reportsArray.filter(r => !isWirelessReport(r))) {
+    const mode = sweepModeOf(r);
+    if (mode !== 'QUICK' && mode !== 'STEALTH') continue;
+    lines.push(`${r.targetName}: the sweep ran in ${mode} mode, which asks each host only ${QUICK_TCP_PORTS} TCP ports. Nothing is said about a service on any other port; a DEEP sweep asks ${tcpPorts('DEEP').length} TCP and ${udpPorts('DEEP').length} UDP ports (appendix).`);
   }
 
   // Web services where a missing file finding says nothing.

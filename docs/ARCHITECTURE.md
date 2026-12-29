@@ -136,7 +136,7 @@ LOCKON-EWAC/
 │       ├── apMarks.ts            # A map mark: colour from the worst finding's severity, shape from its kind
 │       ├── criteria.ts           # CRITERIA: the rule set's tables as rows, and where "Why this rating?" opens
 │       ├── engineMethodology.ts  # The engine's own methodology: asked by the report and the CRITERIA panel
-│       ├── bandSupport.ts        # Whether the adapter could tune 6 GHz, said beside the 6 GHz count
+│       ├── bandSupport.ts        # Whether the adapter could tune each band: beside the 6 GHz count, and in the appendix
 │       └── report/
 │           ├── archive.ts        # Reading an archive and wording it for a document
 │           ├── assemble.ts       # Every figure the report states, gathered before drawing
@@ -193,7 +193,7 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 45 files, 1283 tests; no third-party packages needed
+│   ├── tests/                    # 45 files, 1291 tests; no third-party packages needed
 │   ├── models/                   # Pydantic data models
 │   ├── main.py                   # Sidecar entry point: logging, stdio encoding, the IPC loop
 │   ├── rf.py                     # Frequency and channel maths, shared by the scanner and the benchmark
@@ -222,10 +222,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (34), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate; WebView2's browser arguments
-├── tests/                        # 33 frontend suites (1168 tests)
+├── tests/                        # 33 frontend suites (1190 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks; both refuse what the Tauri IPC refuses
-│   └── components/               # 40 files, 677 tests: vitest + jsdom against real components
+│   └── components/               # 40 files, 685 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

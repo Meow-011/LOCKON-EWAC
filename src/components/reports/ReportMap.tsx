@@ -189,6 +189,8 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
    */
   const [basemapFault, setBasemapFault] = useState<string | null>(null);
   const basemapDegraded = basemapFault !== null;
+  /** Whether the panel may say the online map comes back by itself: not while it waits for the connection to change. */
+  const [basemapReturns, setBasemapReturns] = useState(true);
   const degradedRef = useRef(false);
   /**
    * How many markers on this map have a second, equally good candidate position.
@@ -346,6 +348,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
 
     degradedRef.current = false;
     setBasemapFault(null);
+    setBasemapReturns(true);
     // A new map starts at the default centre: it has framed nothing yet.
     frameRef.current = null;
     flownRef.current = null;
@@ -614,6 +617,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
         const replaced = fallback.isActive();
         degradedRef.current = replaced;
         setBasemapFault(replaced ? message : null);
+        setBasemapReturns(fallback.returnsByItself());
       },
       addProtocol,
       tag: 'ReportMap',
@@ -1163,7 +1167,7 @@ export function ReportMap({ report, focusBssid, onClearFocus }: {
           <div className="bg-amber-400/15 border border-amber-400/50 rounded px-3 py-2 backdrop-blur-sm">
             <div className="text-[10px] font-tactical tracking-widest text-amber-300 mb-0.5">BASEMAP OFFLINE</div>
             <div className="text-[10px] font-mono text-amber-200/90 leading-snug">
-              {basemapFault} The online map comes back by itself once the connection answers. The access point markers and the GPS track below are complete and unaffected. Do not read missing streets as missing coverage, and do not use this view as a coverage screenshot.
+              {basemapFault}{basemapReturns ? ' The online map comes back by itself once the connection answers.' : ''} The access point markers and the GPS track below are complete and unaffected. Do not read missing streets as missing coverage, and do not use this view as a coverage screenshot.
             </div>
           </div>
         )}

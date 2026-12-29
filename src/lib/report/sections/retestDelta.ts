@@ -13,9 +13,26 @@ import { SEVERITY_RGB } from '../../severityStyle';
 import { TABLE_MARGIN } from '../geometry';
 import type { ReportData } from '../assemble';
 import type { PdfLayout } from '../layout';
-import type { DeltaFinding } from '../../findingsDB';
+import type { DeltaFinding, RetestDelta } from '../../findingsDB';
 // `baseline_at` is the baseline row's `created_at`: SQLite UTC with no zone.
 import { showDbTime } from '../../time';
+
+/**
+ * When the baseline's data was gathered, and when it was recorded as a
+ * baseline where that prints differently. Only the recorded time was printed
+ * ("taken"), so a sweep four weeks old, recorded on the day of the retest, read
+ * as taken that day (the review of v2.1.2). A sweep "ended", not "completed":
+ * HALT records the time too.
+ */
+function baselineWhen(retest: Pick<RetestDelta, 'baseline_at' | 'baseline_gathered_at' | 'baseline_gathered_from'>): string {
+  const recorded = showDbTime(retest.baseline_at, { zone: true, fallback: '' });
+  const gathered = showDbTime(retest.baseline_gathered_at, { zone: true, fallback: '' });
+  if (!gathered) {
+    return `recorded as a baseline ${recorded || 'at an unrecorded time'}; when its data was gathered cannot be told, as this computer holds neither its archive nor the time its sweep ended`;
+  }
+  const source = retest.baseline_gathered_from === 'sweep' ? 'from a sweep that ended' : 'from an archive saved';
+  return `${source} ${gathered}${recorded && recorded !== gathered ? `, recorded as a baseline ${recorded}` : ''}`;
+}
 
 export interface RetestDeltaOptions {
   /**
@@ -59,7 +76,7 @@ export function renderRetestDelta(
           );
         } else {
           reY = paragraph(
-            ascii(`Compared against baseline "${retest.baseline_label ?? `#${baselineId}`}", taken ${showDbTime(retest.baseline_at, { zone: true, fallback: 'at an unrecorded time' })}: the findings of the archive it was recorded from, against the findings of the archives in this document. Findings are matched on a stable fingerprint of the subject and the issue, not on a score or a timestamp, so the same issue is recognised across visits rather than being reported as new each time.`),
+            ascii(`Compared against baseline "${retest.baseline_label ?? `#${baselineId}`}", ${baselineWhen(retest)}: the findings of the archive it was recorded from, against the findings of the archives in this document. Findings are matched on a stable fingerprint of the subject and the issue, not on a score or a timestamp, so the same issue is recognised across visits rather than being reported as new each time.`),
             reY, { size: 9.5 }
           );
           reY += 4;
@@ -69,7 +86,9 @@ export function renderRetestDelta(
             than in it: a finding on a port the baseline's sweep never probed
             was counted as new, though nobody had looked there then. So was an
             SMB or weak-cipher finding a baseline from before v2.1.0 could not
-            have raised, until v2.1.1 read the baseline's archive.
+            have raised, until v2.1.1 read the baseline's archive, and until
+            v2.1.3 every TLS finding after a QUICK or STEALTH baseline, which
+            inspects no TLS.
           */
           autoTable(doc, {
             startY: reY,
@@ -155,7 +174,7 @@ export function renderRetestDelta(
           // Next to NEWLY FOUND, because it is the rest of what the baseline does not hold.
           reY = deltaGroup(reY, 'NOT CHECKED IN THE BASELINE', retest.not_checked_then, [100, 116, 139],
             retest.baseline_sweep_mode !== null
-              ? 'Nothing was observed on a port the baseline\'s sweep is not known to have probed, or by an SMB or TLS check its archive shows it did not run.'
+              ? 'Nothing was observed on a port the baseline\'s sweep is not known to have probed, or by an SMB or TLS check its archive shows did not run on a port it lists open.'
               : 'The baseline does not name a LAN sweep this computer holds a record of, so what it probed cannot be told: every finding it does not hold is under NEWLY FOUND.');
           reY = deltaGroup(reY, 'NO LONGER SEEN', retest.no_longer_seen, [13, 148, 136],
             'No baseline finding was absent from a subject that was re-checked.');
@@ -163,7 +182,7 @@ export function renderRetestDelta(
             'Every baseline finding was either observed again or re-checked.');
 
           paragraph(
-            'NO LONGER SEEN means the subject was surveyed again by a check that would have raised the issue, and it was not observed: encryption and rogue access point scoring on an access point; on a host, an exposed service or service CVE only where a retest sweep is known to have probed that port: the ports its sweep record lists, or for a sweep recorded before sweeps listed them, what every version probes in its mode (QUICK and STEALTH probe nine TCP ports; only DEEP probes the database, remote-access and UDP services and reads the Windows version the OS-inferred advisories rest on); and an SMB signing, SMBv1 or TLS finding only where the DEEP sweep\'s own check ran on that host and port at the baseline and completed at the retest. That is evidence of remediation, not a record of it: confirm before closing. NOT RE-CHECKED means nothing in this document looked again -- the subject was not surveyed, the finding came from a check that does not reach every subject and did not reach this one again (WPS, read only where a scan returned the beacon elements of the access point; an inspection or the default-login test, run only on request), the check ran again but did not complete (a weak cipher family left untested, an HSTS request unanswered, an SMB reading not returned), or no retest sweep is known to have probed that port. Neither group is called fixed, because an access point that was switched off or out of range would otherwise look remediated. NOT CHECKED IN THE BASELINE lists what this document found that the baseline lacks on a port the baseline\'s sweep is not known to have probed, an OS-inferred advisory where that sweep was not DEEP, an SMB signing or SMBv1 finding on a host the baseline\'s archive lists with port 445 open but holds no such reading for, or a weak cipher accepted only in families the baseline\'s TLS check marked not tested: it is listed apart from NEWLY FOUND because nobody looked for it then, so it may have been there all along.',
+            'NO LONGER SEEN means the subject was surveyed again by a check that would have raised the issue, and it was not observed: encryption and rogue access point scoring on an access point; on a host, an exposed service or service CVE only where a retest sweep is known to have probed that port: the ports its sweep record lists, or for a sweep recorded before sweeps listed them, what every version probes in its mode (QUICK and STEALTH probe nine TCP ports; only DEEP probes the database, remote-access and UDP services and reads the Windows version the OS-inferred advisories rest on); an SMB signing, SMBv1 or TLS finding only where the DEEP sweep\'s own check ran on that host and port at the baseline and completed at the retest; and any finding of a service check (SMB, TLS, a web file, Telnet, Redis) where a retest sweep that saw the host probed its port and found it closed. That is evidence of remediation, not a record of it: confirm before closing. NOT RE-CHECKED means nothing in this document looked again -- the subject was not surveyed, the finding came from a check that does not reach every subject and did not reach this one again (WPS, read only where a scan returned the beacon elements of the access point; an inspection or the default-login test, run only on request), the check ran again but did not complete (a weak cipher family left untested, an HSTS request unanswered, an SMB reading not returned), or no retest sweep is known to have probed that port. Neither group is called fixed, because an access point that was switched off or out of range would otherwise look remediated. A port-only Telnet, Redis or MySQL finding and the service check\'s finding that proved the problem on the same host and port are one issue: seen on both visits, it is STILL OPEN whichever visit ran the check, listed as this document holds it. NOT CHECKED IN THE BASELINE lists what this document found that the baseline lacks on a port the baseline\'s sweep is not known to have probed (an exposed service, a CVE, or a service check\'s finding), an OS-inferred advisory where that sweep was not DEEP, an SMB signing or SMBv1 finding on a host the baseline\'s archive lists with port 445 open but holds no such reading for, a TLS finding on a host and port the baseline\'s archive lists open but holds no TLS record for (QUICK and STEALTH inspect no TLS; DEEP inspects only a host\'s first HTTPS port), or a weak cipher accepted only in families the baseline\'s TLS check marked not tested: it is listed apart from NEWLY FOUND because nobody looked for it then, so it may have been there all along.',
             fit(reY, 12), { size: 8, color: [110, 110, 110] }
           );
         }

@@ -15,7 +15,7 @@
  *    here" can be told apart from "never went here".
  */
 import { getDb, executeTransaction } from './database';
-import type { Finding, Severity, Confidence } from './riskEngine';
+import { SUPERSEDES_EXPOSED_PORT, type Finding, type Severity, type Confidence } from './riskEngine';
 import { portsProbedBy } from './sweepCompare';
 import { archiveChecks, emptyChecks, type ArchiveChecks } from './sweepChecks';
 
@@ -192,21 +192,30 @@ export interface DeltaFinding {
 }
 
 export interface RetestDelta {
-  /** In the baseline and in this export. */
+  /**
+   * In the baseline and in this export, listed as this export holds it. A
+   * port-only Telnet, Redis or MySQL finding and the service check's finding
+   * that proved the problem on the same host and port are one issue
+   * (`exposureOf`), so the pair is here whichever visit ran the check.
+   */
   still_open: DeltaFinding[];
   /** In this export, not in the baseline, and not in `not_checked_then`. */
   newly_found: DeltaFinding[];
   /**
    * In this export, not in the baseline, and the baseline's sweep did not look
-   * for it: a host finding on a port that sweep is not known to have probed, or
-   * an advisory inferred from the Windows version, which only a DEEP sweep
-   * reads, against one that was not DEEP. Also, from the baseline's own
-   * archive, an SMB signing or SMBv1 finding on a host it lists with 445 open
-   * but recorded neither reading for, and a weak cipher accepted only in
-   * families the baseline's TLS check marked not tested. Absent from the
-   * baseline because nobody looked, so it is not called new. Always empty when
-   * the baseline's sweep cannot be told (`baseline_sweep_mode` null): those
-   * findings stay in `newly_found`, as they always were.
+   * for it: a host finding on a port that sweep is not known to have probed
+   * (an exposed service, a CVE match, or a service check's finding, which a
+   * check can only have examined where the sweep found the port open), or an
+   * advisory inferred from the Windows version, which only a DEEP sweep reads,
+   * against one that was not DEEP. Also, from the baseline's own archive, an
+   * SMB signing or SMBv1 finding on a host it lists with 445 open but recorded
+   * neither reading for, a TLS finding on a host and port it lists open but
+   * holds no TLS record for (QUICK and STEALTH inspect no TLS, DEEP only a
+   * host's first HTTPS port), and a weak cipher accepted only in families the
+   * baseline's TLS check marked not tested. Absent from the baseline because
+   * nobody looked, so it is not called new. Always empty when the baseline's
+   * sweep cannot be told (`baseline_sweep_mode` null): those findings stay in
+   * `newly_found`, as they always were.
    */
   not_checked_then: DeltaFinding[];
   /**
@@ -214,8 +223,11 @@ export interface RetestDelta {
    * raised it (encryption and rogue scoring on an access point; on a host, a
    * port a retest sweep is known to have probed, or an SMB or TLS check the
    * DEEP sweep itself ran there at the baseline and completed at the retest),
-   * and the issue was not observed. The closest this tool comes to "fixed"
-   * without someone marking it so.
+   * and the issue was not observed. A service check's finding (SMB, TLS, a web
+   * file, Telnet ...) also counts as re-checked when a retest sweep that saw
+   * the host probed its port and found it closed: the service it was about is
+   * not there, as the port's own exposure finding says by being here. The
+   * closest this tool comes to "fixed" without someone marking it so.
    */
   no_longer_seen: DeltaFinding[];
   /**
@@ -226,7 +238,19 @@ export interface RetestDelta {
    */
   not_rechecked: DeltaFinding[];
   baseline_label: string | null;
+  /** When the baseline was recorded: its row's `created_at`, SQLite UTC. */
   baseline_at: string | null;
+  /**
+   * When the baseline's data was gathered, which can be weeks before it was
+   * recorded (`baseline_at`): the time the row of the sweep it names records it
+   * ended (`completed_at`, written at the end and at HALT; SQLite UTC), or else
+   * when the earliest archive on this computer holding that sweep, or for a
+   * survey its mission, was saved (epoch ms). Null when this computer holds
+   * neither.
+   */
+  baseline_gathered_at: string | number | null;
+  /** What `baseline_gathered_at` is: the sweep's end, or an archive's save. */
+  baseline_gathered_from: 'sweep' | 'archive' | null;
   /**
    * The mode of the LAN sweep the baseline was recorded from, when what it
    * probed can be told from its row; null when it cannot: the baseline names no
@@ -335,6 +359,58 @@ export function sweepCovers(sweep: SweepCoverage, category: string | null, finge
   return false;
 }
 
+/** The TCP port a `service_config` finding names (`…|service_config|445:smb_signing`), or null. */
+function portOf(f: DeltaFinding): number | null {
+  const m = /^(\d+):/.exec(String(f.fingerprint ?? '').split('|')[3] ?? '');
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Whether the baseline's sweep looked where a new host finding is, as far as
+ * its probes decide: the port of an exposed service or a CVE match as
+ * `sweepCovers` reads it, and the port of a service check's finding (SMB, TLS,
+ * a web file, Redis ...), which a check can only have examined where the sweep
+ * had found the port open. True for anything its probes do not decide.
+ *
+ * A service check's finding used to be NEWLY FOUND whatever the baseline's
+ * sweep had probed: an unauthenticated Redis, or a self-signed certificate on
+ * 8443, after a QUICK baseline that never probed either port.
+ */
+function lookedThen(sweep: SweepCoverage, f: DeltaFinding): boolean {
+  const category = String(f.category ?? '');
+  if (PER_PORT.has(category)) return sweepCovers(sweep, category, f.fingerprint);
+  const port = category === 'service_config' ? portOf(f) : null;
+  return port === null || sweep.tcp.has(port);
+}
+
+/** The ports a service check's finding can stand in for (`SUPERSEDES_EXPOSED_PORT`). */
+const DEMONSTRABLE_PORTS = new Set(Object.values(SUPERSEDES_EXPOSED_PORT));
+
+/**
+ * The port-only exposure a host finding is, or stands in for, as that
+ * finding's fingerprint (`HOST|<ip>|exposed_service|<port>`); null for any
+ * other finding.
+ *
+ * When a service check proves the problem on a port (Telnet in cleartext,
+ * Redis without a password, MySQL reachable), `dedupeFindings` drops the
+ * port-only finding and keeps the check's, whose fingerprint differs. The check
+ * runs only on the hosts the operator inspects, so a baseline and a retest
+ * often inspected different hosts, and an exposure nothing had changed read
+ * as NO LONGER SEEN beside a NEWLY FOUND (the review of v2.1.2). Both findings
+ * give the exposure's fingerprint here, read through `dedupeFindings`' own map,
+ * so the pair compares as one issue.
+ */
+function exposureOf(f: DeltaFinding): string | null {
+  const [type = '', id = '', , key = ''] = String(f.fingerprint ?? '').split('|');
+  let port = '';
+  if (f.category === 'exposed_service') port = key;
+  else if (f.category === 'service_config') {
+    const [p = '', code = ''] = key.split(':');
+    if (code && SUPERSEDES_EXPOSED_PORT[code] === Number(p)) port = p;
+  }
+  return /^\d+$/.test(port) && DEMONSTRABLE_PORTS.has(Number(port)) ? `${type}|${id}|exposed_service|${port}` : null;
+}
+
 /**
  * One sweep in an export that saw a host: its session id on this computer, and
  * the mode its archive records. Either may be missing.
@@ -369,12 +445,18 @@ async function sweepArchiveChecks(sessionId: string): Promise<ArchiveChecks | nu
  * Whether the baseline's own archive shows it did not run the check behind
  * this new finding, where the finding could have been there all along.
  *
- * Two cases, both one-time effects of a baseline from before v2.1.0, and only
- * on that evidence:
+ * Three cases, each only on that evidence:
  *
  *   - SMB signing and SMBv1, which a DEEP sweep reads from v2.1.0: the
  *     baseline lists the host with TCP 445 open and none of its records (the
  *     sweep's `smb`, or the drawer's SMB check) read that field.
+ *   - A TLS finding, on a host and port the baseline lists open but holds no
+ *     TLS record for, the sweep's or the drawer's: QUICK and STEALTH inspect
+ *     no TLS, and DEEP inspects a host's first HTTPS port only. Every one was
+ *     NEWLY FOUND after a QUICK or STEALTH baseline (the review of v2.1.2). A
+ *     port the baseline did not list open was closed then or not probed, which
+ *     `lookedThen` has already settled: the service is what is new, and so is
+ *     what it serves.
  *   - A weak cipher, when every weak suite the retest saw on that port belongs
  *     to a family the baseline's TLS check marked not tested and none of its
  *     records settled: RC4, 3DES, DES and EXPORT on every host up to v2.0.18.
@@ -388,25 +470,56 @@ function uncheckedInBaseline(f: DeltaFinding, baseline: ArchiveChecks, current: 
   if (key === '445:smb_signing' || key === '445:smb_v1_enabled') {
     return baseline.smbOpen.has(host) && !baseline.settled.has(`${host}|${key}`);
   }
-  const weak = /^(\d+):tls_weak_cipher$/.exec(key);
-  if (!weak || !current) return false;
-  const service = `${host}|${weak[1]}`;
-  const seen = current.weak.get(service) ?? [];
+  const tls = /^(\d+):(tls_\w+)$/.exec(key);
+  if (!tls) return false;
+  const service = `${host}|${tls[1]}`;
   const then = baseline.families.get(service);
-  return !!then && seen.length > 0
+  if (!then) return baseline.tcpOpen.has(service);
+  if (tls[2] !== 'tls_weak_cipher' || !current) return false;
+  const seen = current.weak.get(service) ?? [];
+  return seen.length > 0
     && seen.every(family => family !== null && then.untested.has(family) && !then.settled.has(family));
 }
 
+interface SweepRow { scan_mode: string; probed_ports: string | null; completed_at: string | null }
+
 /** The rows of these sweeps this computer holds, by session id. */
-async function sweepRows(ids: Iterable<string>): Promise<Map<string, { scan_mode: string; probed_ports: string | null }>> {
+async function sweepRows(ids: Iterable<string>): Promise<Map<string, SweepRow>> {
   const db = await getDb();
-  const rows = new Map<string, { scan_mode: string; probed_ports: string | null }>();
+  const rows = new Map<string, SweepRow>();
   for (const id of new Set(ids)) {
-    const [row] = await db.select<{ scan_mode: string; probed_ports: string | null }[]>(
-      `SELECT scan_mode, probed_ports FROM scan_sessions WHERE id = $1`, [id]);
+    const [row] = await db.select<SweepRow[]>(
+      `SELECT scan_mode, probed_ports, completed_at FROM scan_sessions WHERE id = $1`, [id]);
     if (row) rows.set(id, row);
   }
   return rows;
+}
+
+/**
+ * When the earliest archive on this computer holding the baseline's sweep (by
+ * its session id) or, for a baseline that names no sweep, its survey (by its
+ * mission id) was saved, in epoch ms; null when none does. Matched after
+ * parsing, as `sweepArchiveChecks` matches, so an archive whose text merely
+ * contains the id is not taken for it, and one that cannot be read is skipped.
+ */
+async function baselineArchivedAt(sessionId: string | null, missionId: string | null): Promise<number | null> {
+  const id = sessionId ?? missionId;
+  if (!id) return null;
+  const db = await getDb();
+  const rows = await db.select<{ timestamp: unknown; raw_data: unknown }[]>(
+    `SELECT timestamp, raw_data FROM intel_reports WHERE instr(raw_data, $1) > 0`, [id]);
+  let earliest: number | null = null;
+  for (const { timestamp, raw_data } of rows) {
+    let raw: any;
+    try { raw = typeof raw_data === 'string' ? JSON.parse(raw_data) : null; } catch { continue; }
+    if (!raw || typeof raw !== 'object') continue;
+    const holds = sessionId
+      ? (raw.sessionId ?? raw.session_id) === sessionId
+      : (raw.missionId ?? raw.mission_id ?? raw.mission?.id) === missionId;
+    const at = Number(timestamp);
+    if (holds && Number.isFinite(at) && at > 0 && (earliest === null || at < earliest)) earliest = at;
+  }
+  return earliest;
 }
 
 function toDelta(f: Finding | DeltaFinding): DeltaFinding {
@@ -479,8 +592,9 @@ export async function listBaselines(): Promise<{ id: number; label: string; crea
  * otherwise read as remediation.
  *
  * Nor is a host finding on a port the baseline's sweep did not probe called
- * new: it is NOT CHECKED IN THE BASELINE (`not_checked_then`). Both sides read
- * what a sweep probed from its row (`sweepCoverage`), the baseline's through the
+ * new: it is NOT CHECKED IN THE BASELINE (`not_checked_then`), a service
+ * check's finding included from v2.1.3 (`lookedThen`). Both sides read what a
+ * sweep probed from its row (`sweepCoverage`), the baseline's through the
  * session id it was recorded with.
  *
  * `sweeps` gives, per host IP, each sweep in this export that saw it. A sweep
@@ -492,7 +606,15 @@ export async function listBaselines(): Promise<{ id: number; label: string; crea
  * from `checks`. A finding those checks raise is settled by a DEEP retest when
  * the sweep's own check ran on that host and port at the baseline and
  * completed at the retest: absent then, it is NO LONGER SEEN. Up to v2.1.0
- * every such finding was NOT RE-CHECKED, whatever the retest had read.
+ * every such finding was NOT RE-CHECKED, whatever the retest had read. From
+ * v2.1.3 any service check's finding is also NO LONGER SEEN when a retest
+ * sweep that saw the host probed its port and no archive in `checks` lists the
+ * port open: the fix was closing the port.
+ *
+ * A port-only Telnet, Redis or MySQL finding and the service check's finding
+ * that proved it on the same host and port compare as one issue
+ * (`exposureOf`): until v2.1.3 a retest that inspected a host the baseline had
+ * not called the exposure NO LONGER SEEN and the proof NEWLY FOUND.
  */
 export async function compareToBaseline(
   baselineId: number,
@@ -511,8 +633,10 @@ export async function compareToBaseline(
   },
 ): Promise<RetestDelta> {
   const db = await getDb();
-  const base = await db.select<{ label: string; created_at: string; finding_count: number; session_id: string | null }[]>(
-    `SELECT label, created_at, finding_count, session_id FROM assessment_baselines WHERE id = $1`, [baselineId]);
+  const base = await db.select<{
+    label: string; created_at: string; finding_count: number; session_id: string | null; mission_id: string | null;
+  }[]>(
+    `SELECT label, created_at, finding_count, session_id, mission_id FROM assessment_baselines WHERE id = $1`, [baselineId]);
   if (base.length === 0) throw new Error(`Baseline ${baselineId} not found`);
 
   const recorded = await db.select<DeltaFinding[]>(
@@ -523,6 +647,7 @@ export async function compareToBaseline(
   const delta: RetestDelta = {
     still_open: [], newly_found: [], not_checked_then: [], no_longer_seen: [], not_rechecked: [],
     baseline_label: base[0].label, baseline_at: base[0].created_at, baseline_sweep_mode: null,
+    baseline_gathered_at: null, baseline_gathered_from: null,
     // A count with no rows behind it: recorded before the rows were kept.
     baseline_unrecorded: recorded.length === 0 && (base[0].finding_count ?? 0) > 0,
   };
@@ -553,6 +678,23 @@ export async function compareToBaseline(
   const baselineSweep = baselineRow ? sweepCoverage(baselineRow) : null;
   delta.baseline_sweep_mode = baselineSweep && baselineRow ? baselineRow.scan_mode : null;
   /*
+    When the baseline's data was gathered. The section printed only when the
+    baseline was recorded, so a sweep four weeks old, recorded on the day of the
+    retest, read as taken that day (the review of v2.1.2). When the sweep ended,
+    as its row records it, or else (the app closed during the sweep, or the row
+    is gone) when its archive was saved.
+  */
+  if (baselineRow?.completed_at) {
+    delta.baseline_gathered_at = baselineRow.completed_at;
+    delta.baseline_gathered_from = 'sweep';
+  } else {
+    const saved = await baselineArchivedAt(baselineSession, base[0].mission_id || null);
+    if (saved !== null) {
+      delta.baseline_gathered_at = saved;
+      delta.baseline_gathered_from = 'archive';
+    }
+  }
+  /*
     This export's sweeps, from their rows too. One whose row this computer does
     not hold (deleted, or an archive imported from another computer) is read
     from the mode its archive records, through the same frozen list, so a DEEP
@@ -580,24 +722,50 @@ export async function compareToBaseline(
     const key = `${String(f.subject_id ?? '').trim().toUpperCase()}|${String(f.fingerprint ?? '').split('|')[3] ?? ''}`;
     return baselineChecks.sweepRan.has(key) && currentChecks.sweepSettled.has(key);
   };
+  /*
+    A service check's finding on a port that a retest sweep which saw the host
+    probed and found closed: the service it was about is not there. It stayed
+    NOT RE-CHECKED, "nothing looked again", while the port's own exposure
+    finding read NO LONGER SEEN (the review of v2.1.2). Every archive in this
+    export is asked, so a port any of them lists open is not called closed.
+  */
+  const closedNow = (f: DeltaFinding, subject: string): boolean => {
+    if (f.category !== 'service_config' || !currentChecks) return false;
+    const port = portOf(f);
+    if (port === null) return false;
+    const host = String(f.subject_id ?? '').trim().toUpperCase();
+    return !currentChecks.tcpOpen.has(`${host}|${port}`)
+      && (coverage.get(subject) ?? []).some(c => c.tcp.has(port));
+  };
+
+  // The exposures each side holds, so a port-only finding on one visit and the
+  // check's proof of it on the other are one issue (`exposureOf`).
+  const exposuresOf = (findings: Iterable<DeltaFinding>) =>
+    new Set([...findings].map(exposureOf).filter((e): e is string => e !== null));
+  const exposedThen = exposuresOf(then.values());
+  const exposedNow = exposuresOf(now.values());
+  const sameExposure = (f: DeltaFinding, held: Set<string>): boolean => {
+    const exposure = exposureOf(f);
+    return exposure !== null && held.has(exposure);
+  };
 
   for (const [fp, f] of now) {
-    if (then.has(fp)) delta.still_open.push(f);
+    if (then.has(fp) || sameExposure(f, exposedThen)) delta.still_open.push(f);
     // Absent from the baseline because its sweep did not look there.
-    else if (baselineSweep && PER_PORT.has(String(f.category ?? ''))
-             && !sweepCovers(baselineSweep, f.category, f.fingerprint)) delta.not_checked_then.push(f);
+    else if (baselineSweep && !lookedThen(baselineSweep, f)) delta.not_checked_then.push(f);
     // Absent because the baseline's own record shows its check did not run.
     else if (baselineSweep && baselineChecks && uncheckedInBaseline(f, baselineChecks, currentChecks)) delta.not_checked_then.push(f);
     else delta.newly_found.push(f);
   }
   for (const [fp, f] of then) {
-    if (now.has(fp)) continue;
+    if (now.has(fp) || sameExposure(f, exposedNow)) continue;
     const subject = String(f.subject_id).toUpperCase();
     const rechecked = observed.has(subject) && (
       ALWAYS_EVALUATED.has(String(f.category ?? ''))
       || (f.category === 'wps' && wpsMeasured.has(subject))
       || (coverage.get(subject) ?? []).some(c => sweepCovers(c, f.category, f.fingerprint))
-      || sweepRechecked(f));
+      || sweepRechecked(f)
+      || closedNow(f, subject));
     (rechecked ? delta.no_longer_seen : delta.not_rechecked).push(f);
   }
   delta.still_open.sort(byRisk);
