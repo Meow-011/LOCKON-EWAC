@@ -377,7 +377,7 @@ describe('the database backup row', () => {
     const r = await row(/^Database backup$/i);
     const text = r.textContent ?? '';
     expect(text).toMatch(
-      /the first one made by each of the last three versions is kept, and the newest; after an update fails, so is the copy from before it, with a few made since\./);
+      /the first and the newest made by each of the last three versions are kept; after an update fails, so is the copy from before it, with a few made since\./);
     // And what a copy cut short leaves, up to the database's size, which was named nowhere.
     expect(text).toMatch(
       /Neither PURGE nor the uninstaller deletes these copies \(LOCKON-EWAC-backup-\*\.db in Downloads\), or what a copy cut short leaves there \(LOCKON-EWAC-backup-\*\.db\.partial and \.partial-journal\): delete them yourself/);

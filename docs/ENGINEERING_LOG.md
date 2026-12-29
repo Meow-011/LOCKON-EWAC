@@ -5351,6 +5351,49 @@ be updated. The LAN CSV is as it was.
 A CSV cannot carry column widths, colours or folders. A spreadsheet with a
 sheet per level would need an XLSX writer, which was not added for this.
 
+### v2.1.3: The copy a retry after a restore named is kept
+
+From the review of v2.1.2 (host and UI: finding 1, MEDIUM; item 6), latent:
+no update has failed this way. The fix has a test that fails without it; no
+migration, and nothing new for the operator to set or answer.
+
+An update failed part-way. The operator did what the restore steps say: put
+back the copy its error named, went back to the previous version, worked on,
+and tried the update again. It failed the same way, and its error named that
+start's own copy, the only one with the new work and none of the update. A
+version that fixes the update cannot tell such a start from one that succeeded,
+the limit v2.1.1 left, so it names its own copy. Pruning kept each version's
+first copy and not its newest, so that version's first start deleted the copy
+the last error named. Had it failed too, no copy could take the operator back to
+the previous version with the work. TROUBLESHOOTING said the failed version's
+copy "is still kept until three newer versions have each made one"; it was gone
+after one.
+
+- **What is kept.** The first and the newest copy of each of the last three
+  versions to make one. A version's newest copy is the one its last start made,
+  which its error named when it named its own. A version that started at once
+  made one copy, so after updates that start three are kept, as before. After
+  retries, the version's newest is one copy more, until that version is no
+  longer among the last three: a test that runs four versions failing the same
+  way now leaves four copies after the next update, not three.
+- **The test** runs the review's sequence with sqlx's own migrator: the update
+  fails, the copy is put back, a week's work is done, the update fails the same
+  way, and the next version fails too. The copy with the week and none of the
+  update is still in Downloads, and goes only when three newer versions have
+  each made a copy. The review's model of the pruning and its fuzzer (3,000
+  histories of broken migrations, fixes, and an operator who follows the error)
+  agree: a copy lost before three newer versions had made one, in 726 histories
+  before and 18 after.
+
+Left out: those 18. In each, a version failed at its only start, and its error
+named an earlier copy, found by walking back, not the one that start made. The
+next version cannot tell that start failed, so it keeps that copy only if it is
+the first or the newest of one of the last three versions. In 12 it was neither,
+made at a retry in between; in 6 the version that made it had left the last
+three. Keeping it would mean walking back at the next start from the failed
+start's copy too, to find what its error named. TROUBLESHOOTING says so: such a
+copy can go sooner, so rename it to keep it.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

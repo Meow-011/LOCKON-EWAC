@@ -410,8 +410,8 @@ export function LocalDataCard() {
         {backupFolderError && <RowCallout tone="bad">{backupFolderError}</RowCallout>}
         <RowNote>
           Safe to press while a survey records. A copy is also made by itself before an update
-          changes the database: the first one made by each of the last three versions is kept, and
-          the newest; after an update fails, so is the copy from before it, with a few made since.
+          changes the database: the first and the newest made by each of the last three versions
+          are kept; after an update fails, so is the copy from before it, with a few made since.
           Neither PURGE nor the uninstaller deletes these copies ({BACKUP_FILES} in
           Downloads), or what a copy cut short leaves there ({BACKUP_FILES}.partial and
           .partial-journal): delete them yourself before passing this machine on.
