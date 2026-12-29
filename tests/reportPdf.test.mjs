@@ -270,7 +270,10 @@ test('LOW and INFO are counted by issue, not listed network by network', async (
   const text = textOf(lines);
   assert.match(text, /LOWER SEVERITY \(COUNTED, NOT LISTED\)/);
   assert.match(text, /3 networks/);
-  assert.match(text, /CSV export \(FINDINGS column\)/);
+  // v2.1.3: the CSV names each one with its network or host, and no more. The
+  // sentence said it also held each one's reason and remedy, which it does not.
+  assert.match(text, /The archive's CSV export lists each of these with its network or host \(FINDINGS column\)\. The reason and remedy for each are shown on screen\./);
+  assert.doesNotMatch(text, /reason and remedy in the archive's CSV/);
   // Listed once each in the small survey's inventory, not again under FINDINGS.
   const findings = lines.find(l => l.text === 'FINDINGS' && l.size > 12).page;
   const inventory = lines.find(l => l.text.startsWith('NETWORKS: ')).page;

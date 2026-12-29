@@ -32,6 +32,7 @@ import {
   positionedRows,
   exportBaseName,
   buildCsv,
+  severityCell,
   buildKml,
   buildGeoJson,
   PROVENANCE_LABEL,
@@ -750,7 +751,7 @@ test('the CSV lists access points where the KMZ files them: worst level, then th
     // HIGH: three on WPA1 come before the one advertising WPS, though Kilo sorts
     // before Mike: the issue with the most access points is first.
     ['HIGH', 'Delta'], ['HIGH', 'Golf'], ['HIGH', 'Mike'], ['HIGH', 'Kilo'],
-    ['INFO', 'Zulu'],
+    ['No finding', 'Zulu'],
   ]);
   // The issues are the KMZ's folders, in the KMZ's order.
   const kml = buildKml(report);
@@ -833,11 +834,165 @@ test('FINDINGS lists each finding worst first by level and issue, and WHAT_TO_DO
 
 test('an access point with no finding is filed under No finding, with no fix to do', () => {
   const { rows: [row], cell } = csvTable(wirelessReport([AP()]));
-  assert.equal(cell(row, 'SEVERITY'), 'INFO');
+  // v2.1.3: "No finding", as the PDF and the KMZ say; it was INFO.
+  assert.equal(cell(row, 'SEVERITY'), 'No finding');
   assert.equal(cell(row, 'ISSUE'), 'No finding');
   assert.equal(cell(row, 'CONFIDENCE'), '');
   assert.equal(cell(row, 'WHAT_TO_DO'), '');
   assert.equal(cell(row, 'FINDINGS'), '');
+});
+
+// ── From the review of v2.1.2 ───────────────────────────────────────────────
+//
+// What a reader of the KMZ or the CSV was told wrongly, or not told at all. The
+// data is made up: documentation addresses (RFC 7042, RFC 5737), Port Kestrel.
+
+const kap = (n, over = {}) => ({
+  bssid: `00:00:5E:00:53:${n.toString(16).toUpperCase().padStart(2, '0')}`,
+  ssid: `KESTREL-${n}`,
+  encryption: 'WPA2',
+  latitude: 19.8421 + n / 1e4,
+  longitude: -141.2367,
+  ...over,
+});
+
+test('the KMZ counts every access point, and says how many it left off the map, why, and how many are serious', () => {
+  /*
+    Not drawing an access point with no position is the rule. The headline
+    counted only the drawn ones, though: a 60-network survey read "55 access
+    points" beside a PDF of 60 and a CSV of 60 rows, and two CRITICAL open
+    networks with no position were in no folder and no line of the KMZ.
+  */
+  const moving = { location_resolved: false, location_moving: true, location_error_m: null };
+  const noFix = { latitude: null, longitude: null };
+  const report = wirelessReport([
+    kap(1, { encryption: 'OPEN' }),
+    kap(2),
+    kap(3, { encryption: 'WEP' }),
+    kap(4, { encryption: 'OPEN', ...moving }),
+    kap(5, { ...moving, location_apart: true }),
+    kap(6, { encryption: 'OPEN', ...noFix }),
+    kap(7, { encryption: 'WPA', ...noFix }),
+  ], { targetName: 'Port Kestrel' });
+  const kml = buildKml(report);
+  assert.match(kml, /Wireless survey · 7 access points · exported/);
+  assert.match(kml, /<Snippet maxLines="1">7 access points · 3 placed · 4 with no position<\/Snippet>/);
+  assert.ok(kml.includes('4 access points were recorded with no position, so they are not on the map: '
+    + '1 moved with the receiver, 1 was heard too far apart and 2 had no GPS fix. 3 of them are CRITICAL or HIGH. '
+    + 'All of them are in the CSV, and the PDF lists under FINDINGS each one that has a finding at MEDIUM or above.'),
+  'no line accounts for the access points left off the map');
+  // Still drawn nowhere.
+  for (const n of [4, 5, 6, 7]) assert.doesNotMatch(kml, new RegExp(`<name>KESTREL-${n}</name>`));
+  // The figures are the CSV's.
+  const { rows, cell } = csvTable(report);
+  assert.equal(rows.length, 7);
+  const off = rows.filter(r => ['Moves with the rig', 'Heard too far apart', 'No position'].includes(cell(r, 'POSITION')));
+  assert.equal(off.length, 4);
+  assert.equal(off.filter(r => ['CRITICAL', 'HIGH'].includes(cell(r, 'SEVERITY'))).length, 3);
+
+  // One left off.
+  const one = buildKml(wirelessReport([kap(1), kap(2, { encryption: 'OPEN', ...noFix })]));
+  assert.match(one, /<Snippet maxLines="1">2 access points · 1 placed · 1 with no position<\/Snippet>/);
+  assert.ok(one.includes('1 access point was recorded with no position, so it is not on the map: it had no GPS fix. It is CRITICAL. '
+    + 'It is in the CSV, and the PDF lists it under FINDINGS if it has a finding at MEDIUM or above.'));
+  // None left off: no such line, and the headline is what is drawn.
+  const all = buildKml(MIXED());
+  assert.match(all, /Wireless survey · 5 access points · exported/);
+  assert.doesNotMatch(all, /recorded with no position/);
+});
+
+test('an open copy with a LIKELY rogue verdict is filed under the verdict, in the colour and shape of its worst finding', () => {
+  /*
+    Its open network scores 95 (CRITICAL) and the LIKELY verdict 75 (HIGH), so
+    the KMZ filed it under "Unencrypted network", and its card and the CSV said
+    to enable WPA2 or WPA3 on a radio that may not be the reader's. A CONFIRMED
+    copy (90, CRITICAL) won the tie as a rogue, so the two verdicts landed in
+    different folders. A SUSPECTED verdict does not set a worse finding aside.
+  */
+  const copy = (n, ssid, verdict) => kap(n, {
+    ssid, encryption: 'OPEN', rogue_verdict: verdict, rogue_score: 60,
+    rogue_indicators: [{ code: 'open_clone_of_secured', weight: 50, detail: 'Open network named like a secured one.' }],
+  });
+  const report = wirelessReport([
+    copy(1, 'OPS-LIKELY', 'LIKELY'), copy(2, 'OPS-CONFIRMED', 'CONFIRMED'), copy(3, 'OPS-SUSPECTED', 'SUSPECTED'),
+  ]);
+  const findingsOf = ssid => apExportRows(report).find(r => r.ap.ssid === ssid).findings;
+  const rogue = findingsOf('OPS-LIKELY').find(f => f.category === 'rogue_ap');
+  const open = findingsOf('OPS-LIKELY').find(f => f.category === 'encryption');
+  assert.equal(rogue?.severity, 'HIGH', 'a LIKELY verdict is no longer HIGH: the case this tests has moved');
+  assert.equal(open?.severity, 'CRITICAL');
+
+  const kml = buildKml(report);
+  const folders = folderNames(folderXml(kml, 'CRITICAL'));
+  for (const name of ['Possible rogue access point (LIKELY) · 1', 'Possible rogue access point (CONFIRMED) · 1', 'Unencrypted network · 1']) {
+    assert.ok(folders.includes(name), `no folder "${name}": ${folders.join(' | ')}`);
+  }
+  assert.match(kml, /<name>OPS-LIKELY<\/name>\n<Snippet maxLines="1">CRITICAL · Possible rogue access point \(LIKELY\)<\/Snippet>/);
+  // The card: the verdict in the band, its fix in the box, the open network under ALSO FOUND.
+  const card = kml.match(/<name>OPS-LIKELY<\/name>[^]*?<description><!\[CDATA\[([^]*?)\]\]><\/description>/)[1];
+  assert.match(card, />CRITICAL · Possible rogue access point \(LIKELY\)<\/td>/);
+  const at = s => card.indexOf(s);
+  assert.ok(at('WHAT TO DO') < at(rogue.remediation) && at(rogue.remediation) < at('ALSO FOUND'), 'the boxed fix is not the rogue one');
+  assert.ok(at('ALSO FOUND') < at('Unencrypted network') && at('ALSO FOUND') < at(open.remediation), 'the open network is not under ALSO FOUND');
+  // Colour and shape stay the worst finding's, and the summary says why that mark is in this folder.
+  const styleOf = ssid => kml.match(new RegExp(`<name>${ssid}</name>\\n<Snippet[^]*?<styleUrl>#([^<]+)</styleUrl>`))?.[1];
+  assert.equal(styleOf('OPS-LIKELY'), 'm-CRITICAL-triangle');
+  assert.equal(styleOf('OPS-CONFIRMED'), 'm-CRITICAL-diamond');
+  assert.equal(styleOf('OPS-SUSPECTED'), 'm-CRITICAL-triangle');
+  assert.match(kml, /filed under the verdict even when another of its findings is worse/);
+  assert.doesNotMatch(buildKml(MIXED()), /filed under the verdict/);
+
+  // The CSV says the same, row for row in the KMZ's order.
+  const { rows, cell } = csvTable(report);
+  const row = ssid => rows.find(r => cell(r, 'SSID') === ssid);
+  assert.equal(cell(row('OPS-LIKELY'), 'SEVERITY'), 'CRITICAL');
+  assert.equal(cell(row('OPS-LIKELY'), 'ISSUE'), 'Possible rogue access point (LIKELY)');
+  assert.equal(cell(row('OPS-LIKELY'), 'CONFIDENCE'), 'LIKELY');
+  assert.equal(cell(row('OPS-LIKELY'), 'WHAT_TO_DO'), rogue.remediation);
+  assert.equal(cell(row('OPS-LIKELY'), 'FINDINGS'), 'CRITICAL Unencrypted network | HIGH Possible rogue access point (LIKELY)');
+  assert.equal(cell(row('OPS-CONFIRMED'), 'ISSUE'), 'Possible rogue access point (CONFIRMED)');
+  assert.equal(cell(row('OPS-SUSPECTED'), 'ISSUE'), 'Unencrypted network');
+  assert.equal(cell(row('OPS-SUSPECTED'), 'WHAT_TO_DO'), open.remediation);
+  const marks = [...kml.matchAll(/<Placemark>\n<name>([^<]*)<\/name>/g)].map(m => m[1]);
+  assert.deepEqual(rows.map(r => cell(r, 'SSID')), marks);
+});
+
+test('SEVERITY says No finding where nothing was raised, and not assessed for the computer that ran the sweep', () => {
+  /*
+    It printed the level `worstOf` gives an empty list, INFO: 43 rows of a
+    60-network survey, beside a PDF that counted no INFO finding and a KMZ
+    that said "No finding". The LAN CSV graded the auditor's own laptop the
+    same way, which the PDF marks "THIS MACHINE: ran the sweep, not assessed".
+  */
+  const sweep = extra => buildCsv({
+    id: 'SCAN-3', targetName: '192.0.2.0/24', type: 'INTRUSION', timestamp: 0, simulated: false,
+    rawData: {
+      hosts: [
+        { ip: '192.0.2.10', hostname: 'audit-laptop', os: 'Windows', isSelf: true, open_ports: [{ port: 135 }, { port: 445 }] },
+        { ip: '192.0.2.20', hostname: 'printer', os: 'Linux', open_ports: [] },
+        { ip: '192.0.2.30', hostname: 'switch', os: 'Linux', open_ports: [{ port: 23 }] },
+      ],
+      ...extra,
+    },
+  });
+  const severityOf = (csv, ip) => {
+    const [header, ...lines] = csv.trim().split(/\r?\n/);
+    return csvCells(lines.find(l => l.startsWith(`"${ip}"`)))[csvCells(header).indexOf('SEVERITY')];
+  };
+  const csv = sweep({});
+  assert.equal(severityOf(csv, '192.0.2.10'), 'not assessed');
+  assert.equal(severityOf(csv, '192.0.2.20'), 'No finding');
+  assert.equal(severityOf(csv, '192.0.2.30'), 'HIGH');
+  assert.doesNotMatch(csv, /"INFO"/);
+  // A finding raised about that computer all the same, by a check run on it, is graded.
+  assert.equal(severityOf(sweep({ serviceObservations: [{ target: '192.0.2.10', findings: [{ code: 'redis_no_auth', port: 6379 }] }] }), '192.0.2.10'), 'CRITICAL');
+  // A survey: every row with nothing raised says so.
+  const { rows, cell } = csvTable(FILED());
+  assert.deepEqual(rows.filter(r => cell(r, 'FINDINGS') === '').map(r => cell(r, 'SEVERITY')), ['No finding']);
+  // A real INFO finding, if a rule ever raises one, still prints INFO.
+  assert.equal(severityCell('INFO', [{ severity: 'INFO' }]), 'INFO');
+  assert.equal(severityCell('INFO', []), 'No finding');
+  assert.equal(severityCell('INFO', [], true), 'not assessed');
 });
 
 // ── Provenance ──────────────────────────────────────────────────────────────

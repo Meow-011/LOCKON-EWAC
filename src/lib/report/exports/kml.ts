@@ -21,6 +21,14 @@
  * the spot it was heard from: a pile of marks along the road, each implying a
  * radio there.
  *
+ * An access point with no position at all (it moved with the receiver, was
+ * heard too far apart, or was heard with no GPS fix) is drawn nowhere, but it
+ * is counted: the summary's headline counts every access point in the survey,
+ * as the PDF and the CSV do, and one line says how many were left off the map,
+ * why, and how many of them are CRITICAL or HIGH. The headline used to count
+ * only what was drawn, so a 60-network survey opened as "55 access points" and
+ * two CRITICAL open networks went unmentioned.
+ *
  * Marks use the app's own vocabulary (`apMarks.ts`): colour is the worst
  * finding's severity, shape is its kind, and a hollow mark is the second
  * candidate of a mirror-ambiguous position, joined to the first by a line.
@@ -35,14 +43,14 @@
  */
 import { PROVENANCE_LABEL, provenanceOf, xmlEscape } from '../archive';
 import { escapeHtml } from '../../html';
-import { apMirror, formatCoord, formatErrorRadius, formatMetres, isHeardFromTwoPlaces, isMirrorAmbiguous, isUnresolved, locationMethodLabel, locationNotesOf, formatLocationConfidence } from '../../position';
+import { apMirror, formatCoord, formatErrorRadius, formatMetres, isHeardApart, isHeardFromTwoPlaces, isMirrorAmbiguous, isMovingWithRig, isUnresolved, locationMethodLabel, locationNotesOf, formatLocationConfidence } from '../../position';
 import { wpsLabel } from '../../apRisk';
 import { SEVERITY_ORDER, type Finding, type Severity } from '../../riskEngine';
-import { AP_SHAPES, markHex, type ApShape } from '../../apMarks';
+import { AP_SHAPES, isHighRiskSeverity, markHex, type ApShape } from '../../apMarks';
 import { finiteNumber } from '../../numbers';
 import { issueOf } from '../findingGroups';
 import { groupUnresolved, type UnresolvedGroup } from '../../map/unresolvedGroups';
-import { exportTime, positionedRows, type ApExportRow } from './apRows';
+import { apExportRows, exportTime, positionedRows, type ApExportRow } from './apRows';
 import { byName, filingOf, issueGroups, LEVEL_LABEL, LEVELS } from './apFolders';
 import { toIsoUtc } from '../../time';
 import type { SurveyTrack } from '../surveyTracks';
@@ -101,7 +109,7 @@ interface Item {
   level: Severity;
   shape: ApShape;
   issue: string;
-  /** The finding the mark stands for; null when none was raised. */
+  /** The finding the access point is filed under (`headlineOf`); null when none was raised. */
   headline: Finding | null;
   colour: string;
   lat: number;
@@ -574,7 +582,45 @@ function groupPlacemarkOf(g: UnresolvedGroup, members: Item[]): string {
 
 // ── Document ─────────────────────────────────────────────────────────────────
 
-function summaryOf(report: IntelReport, placed: Item[], unplaced: Item[], spots: number, mirrors: number, hasRoute: boolean): string {
+/** "a", "a and b", "a, b and c". */
+function inWords(parts: string[]): string {
+  return parts.length <= 1 ? (parts[0] ?? '') : `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`;
+}
+
+/**
+ * The line that accounts for the access points this document cannot draw.
+ *
+ * Drawing none of them is the rule: one that moved with the receiver carries
+ * the receiver's own coordinate, one heard too far apart has no position that
+ * fits, and one heard with no GPS fix has none at all. Saying nothing about them
+ * was the defect. The headline counted the drawn ones only, so a 60-network
+ * survey read "55 access points", and the two CRITICAL open networks among the
+ * five left out were in the CSV and the PDF and nowhere here.
+ */
+function notDrawnLine(rows: readonly ApExportRow[]): string {
+  const n = rows.length;
+  const apart = rows.filter(r => isHeardApart(r.ap)).length;
+  const moving = rows.filter(r => isMovingWithRig(r.ap)).length - apart;
+  const noFix = n - apart - moving;
+  const levels = rows.map(r => filingOf(r).level);
+  const serious = levels.filter(isHighRiskSeverity).length;
+  if (n === 1) {
+    const why = moving ? 'it moved with the receiver' : apart ? 'it was heard too far apart' : 'it had no GPS fix';
+    return `1 access point was recorded with no position, so it is not on the map: ${why}. `
+      + `${serious ? `It is ${levels[0]}.` : 'It is not CRITICAL or HIGH.'} `
+      + 'It is in the CSV, and the PDF lists it under FINDINGS if it has a finding at MEDIUM or above.';
+  }
+  const why = inWords([
+    moving ? `${moving} moved with the receiver` : '',
+    apart ? `${apart} ${apart === 1 ? 'was' : 'were'} heard too far apart` : '',
+    noFix ? `${noFix} had no GPS fix` : '',
+  ].filter(Boolean));
+  return `${n} access points were recorded with no position, so they are not on the map: ${why}. `
+    + `${serious === 0 ? 'None of them is' : `${serious} of them ${serious === 1 ? 'is' : 'are'}`} CRITICAL or HIGH. `
+    + 'All of them are in the CSV, and the PDF lists under FINDINGS each one that has a finding at MEDIUM or above.';
+}
+
+function summaryOf(report: IntelReport, placed: Item[], unplaced: Item[], notDrawn: readonly ApExportRow[], spots: number, mirrors: number, hasRoute: boolean): string {
   const ambiguous = placed.filter(it => it.ambiguous).length;
   const count = (list: Item[], l: Severity) => list.filter(it => it.level === l).length;
   const swatch = (hex: string) => `<span style="display:inline-block;width:10px;height:10px;border-radius:5px;background:${hex}"></span>`;
@@ -583,7 +629,11 @@ function summaryOf(report: IntelReport, placed: Item[], unplaced: Item[], spots:
     report.origin === 'IMPORTED' ? 'IMPORTED: this data came from a file and was not gathered by this tool; its provenance cannot be established from it.' : '',
     report.simulated ? 'SIMULATED: this data came from the hardware simulator and is not field-verified.' : '',
   ].filter(Boolean);
-  const total = placed.length + unplaced.length;
+  // Every access point in the survey, as the PDF and the CSV count them, not
+  // only the ones drawn; `notDrawnLine` accounts for the difference.
+  const total = placed.length + unplaced.length + notDrawn.length;
+  // Filed under a rogue verdict while drawn in another finding's shape (`headlineOf`).
+  const filedAsRogue = placed.some(it => it.headline?.category === 'rogue_ap' && it.shape !== 'diamond');
   return [
     `<div style="${FONT};width:440px">`,
     `<div style="font-size:18px;font-weight:bold">${escapeHtml(report.targetName)}</div>`,
@@ -596,12 +646,17 @@ function summaryOf(report: IntelReport, placed: Item[], unplaced: Item[], spots:
       + `<td style="text-align:right">${count(placed, l)}</td><td style="text-align:right">${count(unplaced, l)}</td>`
       + `<td style="${MUTED}">${l === 'INFO' ? 'placed ones off when the file opens' : ''}</td></tr>`),
     '</table>',
+    notDrawn.length > 0 ? `<div style="margin-top:4px">${escapeHtml(notDrawnLine(notDrawn))}</div>` : '',
     `<div style="${SECTION}">HOW TO READ A MARK</div>`,
     '<div>Colour is the severity of the worst finding; grey means none was raised, which is not a clearance. Shape is the kind of that finding:</div>',
     `<table cellspacing="0" cellpadding="2" style="${FONT}">`,
     ...AP_SHAPES.map(s => `<tr><td style="font-size:14px">${s.glyph}</td><td>${escapeHtml(s.label)}</td><td style="${MUTED}">${escapeHtml(s.meaning)}</td></tr>`),
     `<tr><td style="font-size:14px">&#9676;</td><td>Heard here</td><td style="${MUTED}">a dashed ring: access points heard from this spot that could not be placed, coloured by the worst of them</td></tr>`,
     '</table>',
+    filedAsRogue
+      ? '<div style="margin-top:4px">An access point with a likely or confirmed rogue verdict is filed under the verdict even when another of its findings is worse: '
+        + 'the first thing to find out is whose radio it is. Its mark keeps the colour and shape of the worst finding.</div>'
+      : '',
     '<div style="margin-top:4px">Names appear when the pointer is on a mark. Click a mark for its card.</div>',
     `<div style="${SECTION}">POSITIONS</div>`,
     '<div>Every position is an estimate from received signal along the route, not a surveyed location. '
@@ -633,8 +688,12 @@ function summaryOf(report: IntelReport, placed: Item[], unplaced: Item[], spots:
  * route folder and its summary says so.
  */
 export function buildKml(report: IntelReport, tracks: SurveyTrack[] = []): string | null {
-  const rows = positionedRows(report);
+  // Counted: every row. Drawn: the rows `positionedRows` keeps.
+  const all = apExportRows(report);
+  const rows = positionedRows(report, all);
   if (rows.length === 0) return null;
+  const drawn = new Set(rows);
+  const notDrawn = all.filter(r => !drawn.has(r));
 
   const source = PROVENANCE_LABEL[provenanceOf(report)].text;
   const items = rows.map(itemOf).sort((a, b) => byName({ name: a.name, bssid: a.row.ap.bssid }, { name: b.name, bssid: b.row.ap.bssid }));
@@ -708,11 +767,14 @@ export function buildKml(report: IntelReport, tracks: SurveyTrack[] = []): strin
   ];
   // Counts of placed and unplaced, not of findings: the folders count placed
   // access points only, and "45 critical" above "CRITICAL · 9" read as a
-  // contradiction. The summary card has the findings by level, both ways.
+  // contradiction. The summary card has the findings by level, both ways. The
+  // total is every access point in the survey, those with no position included,
+  // as in the summary's headline.
   const docSnippet = [
-    plural(items.length, 'access point'),
+    plural(all.length, 'access point'),
     ...(placed.length ? [`${placed.length} placed`] : []),
     ...(unplaced.length ? [`${unplaced.length} heard, not placed`] : []),
+    ...(notDrawn.length ? [`${notDrawn.length} with no position`] : []),
   ].join(' · ');
   const title = `LOCKON EWAC ${report.targetName}${report.origin === 'IMPORTED' ? ' [IMPORTED]' : ''}${report.simulated ? ' [SIMULATED]' : ''}`;
 
@@ -723,7 +785,7 @@ export function buildKml(report: IntelReport, tracks: SurveyTrack[] = []): strin
     `  <name>${xmlEscape(title)}</name>`,
     '  <open>1</open>',
     `  <Snippet maxLines="1">${xmlEscape(docSnippet)}</Snippet>`,
-    `  <description><![CDATA[${summaryOf(report, placed, unplaced, groups.length, withMirror.length, route !== null)}]]></description>`,
+    `  <description><![CDATA[${summaryOf(report, placed, unplaced, notDrawn, groups.length, withMirror.length, route !== null)}]]></description>`,
     lookAt(framed),
     ...styles,
     route?.xml ?? '',
