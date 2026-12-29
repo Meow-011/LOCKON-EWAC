@@ -37,15 +37,20 @@ There is no software fallback and no network-location mode.
 
 **Recommended modules**
 
-| Module | Why |
-|---|---|
-| **GlobalSat BU-353-S4** | USB puck, weatherproof, magnetic mount. Built for exactly this and the easiest way to get the antenna onto the roof |
-| **u-blox NEO-6M / NEO-M8N** | Cheap, reliable, very well supported. Usually a bare board — you supply the mounting |
+| Module | Baud as shipped | Why |
+|---|---|---|
+| **GlobalSat BU-353-S4** | `4800` (SiRF Star IV) | USB puck, weatherproof, magnetic mount. Built for exactly this and the easiest way to get the antenna onto the roof |
+| **u-blox NEO-6M / NEO-M8N** | `9600` | Cheap, reliable, very well supported. Usually a bare board — you supply the mounting |
 
-Set the COM port and baud in **Settings**; the default is `9600`, which is what
-most NMEA modules ship with. A wrong port is not fatal: when the port in
-Settings is missing, or opens and sends no GPS data for 10 seconds, the engine
-looks for the receiver on the other serial ports itself (see
+Set the COM port and baud in **Settings**; the default is `9600`. The standard
+rate of NMEA 0183 is `4800`, and receivers ship at 4800 or 9600: the table gives
+each module's. At the wrong rate the port opens and nothing on it reads as GPS
+data, and the app says the port has sent none and that the receiver may not be
+at the baud rate in Settings. The search below reads every port at that rate,
+so it cannot find a receiver at another one: set the rate the receiver sends
+at. A wrong port is not fatal: when the port in Settings is missing, or opens
+and sends no GPS data for 10 seconds, the engine looks for the receiver on the
+other serial ports itself (see
 [If the receiver stops sending](#if-the-receiver-stops-sending)).
 
 ### Antenna placement beats module choice
@@ -130,7 +135,9 @@ position the engine gave them.
   In v2.1.0 this was said in the engine log only, and neither port was read
   again while both stayed listed.
 * **STOP or PAUSE ends a search** at the port it is reading; no other port is
-  opened after it.
+  opened after it. One sent at the moment a search takes the receiver waits for
+  the take and closes that port: in v2.1.2 the port taken could stay open after
+  STOP, and RESUME then said another program held it.
 * **A port that could not be opened at the start is retried the same way.** The
   survey carries on without positions, says why and where it is looking, and
   starts recording positions as soon as the receiver answers. When the COM port
@@ -150,7 +157,12 @@ position the engine gave them.
   after all (slow to start, or at another baud rate), and the engine looks
   again after 1, 2 and 4 seconds and every 5 seconds after that, for ports
   connected since. If the port starts sending, the app says so and the search
-  ends.
+  ends. That holds while a search runs too: before a port found is taken, what
+  the silent port received meanwhile is read, and if it holds NMEA the port in
+  Settings is kept and the one found is closed. In v2.1.2 a receiver that
+  started sending 12 seconds after its port opened lost to another port sending
+  NMEA (a laptop's WWAN modem with GNSS, say), and Settings was moved to that
+  port.
 * **The port the receiver is found on becomes the GPS port in Settings,** so the
   next survey opens it straight away, and the feed says so. Settings shows a
   saved port that is not connected as "COM4 — NOT CONNECTED" rather than as

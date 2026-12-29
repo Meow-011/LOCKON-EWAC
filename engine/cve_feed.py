@@ -394,17 +394,37 @@ _READ_CHUNK = 64 * 1024
 
 
 def _read_capped(resp, deadline, max_bytes, clock):
-    """The body of `resp`, refused past `max_bytes` or once `deadline` has passed."""
+    """The body of `resp`, refused past `max_bytes`, once `deadline` has passed,
+    or when the connection ends before the answer does.
+
+    A body that stops short of its Content-Length ends like a whole one, an
+    empty read, and was handed to the JSON parser, so the operator read
+    "Unterminated string starting at: line 1 column 227" for a dropped
+    connection; a chunked one that stops short raised "IncompleteRead(0 bytes
+    read)". Both now say the answer was cut off, and after how much.
+    """
+    import http.client
+
     declared = str(resp.headers.get("Content-Length") or "").strip()
     if declared.isdigit() and int(declared) > max_bytes:
         raise RuntimeError(f"the answer would be {int(declared):,} bytes, over the "
                            f"{max_bytes:,}-byte limit")
+    # A chunked answer's own framing says where it ends; a Content-Length
+    # beside it is to be ignored (RFC 9112, 6.3).
+    chunked = "chunked" in str(resp.headers.get("Transfer-Encoding") or "").lower()
+    expected = int(declared) if declared.isdigit() and not chunked else None
     body = bytearray()
     while True:
         if clock() > deadline:
             raise TimeoutError("the answer was still arriving at the deadline")
-        chunk = resp.read1(_READ_CHUNK)
+        try:
+            chunk = resp.read1(_READ_CHUNK)
+        except http.client.IncompleteRead:
+            raise ConnectionError(f"the answer was cut off after {len(body):,} bytes") from None
         if not chunk:
+            if expected is not None and len(body) < expected:
+                raise ConnectionError(f"the answer was cut off after {len(body):,} of "
+                                      f"{expected:,} bytes")
             return bytes(body)
         body += chunk
         if len(body) > max_bytes:

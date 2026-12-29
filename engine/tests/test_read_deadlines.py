@@ -19,7 +19,8 @@ UPDATE NOW's requests to the NVD had the same per-receive timeout and no total,
 and read an answer of any size into memory. Each now has a deadline over the
 whole request and a size cap; the tests below hold both against servers on
 127.0.0.1, over plain HTTP, so nothing in the product's certificate checks is
-loosened for them.
+loosened for them. From v2.1.3 an answer cut off before its end says so, and
+after how many bytes, rather than failing to parse.
 """
 import json
 import os
@@ -287,6 +288,77 @@ def test_an_nvd_answer_over_the_size_cap_is_refused():
     finally:
         stop()
     assert isinstance(got, list) and len(got) == 4001, type(got)
+
+
+#: A page with one made-up record, long enough to be cut in the middle of a string.
+_RECORD_PAGE = json.dumps({"totalResults": 1, "vulnerabilities": [{"cve": {
+    "id": "CVE-2099-0001", "descriptions": [{"lang": "en", "value": "A made-up flaw. " + "x" * 2000}]}}]}).encode()
+
+
+def _cut_answers():
+    """The page cut off halfway, in each shape: past a Content-Length, inside a
+    chunk, and before the chunk that ends the answer. With what each must say."""
+    half = _RECORD_PAGE[: len(_RECORD_PAGE) // 2]
+    return half, (
+        (b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(_RECORD_PAGE), half),
+         f"the answer was cut off after {len(half):,} of {len(_RECORD_PAGE):,} bytes"),
+        (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s" % (len(_RECORD_PAGE), half),
+         f"the answer was cut off after {len(half):,} bytes"),
+        (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n" % (len(half), half),
+         f"the answer was cut off after {len(half):,} bytes"),
+    )
+
+
+def test_an_nvd_answer_cut_off_says_so_and_after_how_much():
+    """
+    Finding 3 of the review of v2.1.2. A body that stops short of its
+    Content-Length ends with an empty read, as a whole one does, and went to
+    the JSON parser: the operator read "Unterminated string starting at: line
+    1 column 227 (char 226)" for a dropped connection. A chunked one read
+    "IncompleteRead(0 bytes read)".
+    """
+    _, answers = _cut_answers()
+    for answer, said in answers:
+        port, stop = _trickle_server(prefix=answer, total=0)
+        try:
+            got, took = _nvd_get(port, deadline_s=5, wait_s=2)
+        finally:
+            stop()
+        assert isinstance(got, ConnectionError) and str(got) == said, (said, got)
+        assert took < 4, f"took {took:.1f}s"
+
+
+def test_a_cut_off_update_says_so_and_leaves_the_data_in_force_as_it_was():
+    """Through UPDATE NOW's own call: what the operator reads, and the snapshot
+    in force, byte for byte, with nothing left beside it."""
+    import tempfile
+    _, answers = _cut_answers()
+    answer, said = answers[0]
+    old = json.dumps({"schema": cve_feed.SNAPSHOT_SCHEMA, "generated_at": "2026-11-01T00:00:00+00:00",
+                      "source": "made-up old snapshot", "entry_count": 1, "matrix": {"openssh": {"8.6": [
+                          {"cve": "CVE-2099-0002", "severity": "HIGH", "description": "made up",
+                           "fixed_in": "9.9"}]}}}).encode()
+    port, stop = _trickle_server(prefix=answer, total=0)
+    saved = (cve_feed._data_dir, cve_feed._NVD_BASE, cve_feed._snapshot_cache)
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            cve_feed._data_dir = lambda: d
+            cve_feed._NVD_BASE = f"http://127.0.0.1:{port}/rest/json/cves/2.0"
+            cve_feed._snapshot_cache = None
+            with open(cve_feed.snapshot_path(), "wb") as f:
+                f.write(old)
+            try:
+                cve_feed.fetch_from_nvd(products=["openssh"], api_key="loopback-test")
+                got = None
+            except RuntimeError as e:
+                got = e
+        finally:
+            stop()
+            cve_feed._data_dir, cve_feed._NVD_BASE, cve_feed._snapshot_cache = saved
+        with open(os.path.join(d, "cve_snapshot.json"), "rb") as f:
+            assert f.read() == old, "the snapshot in force was changed"
+        assert os.listdir(d) == ["cve_snapshot.json"], os.listdir(d)
+    assert str(got) == f"NVD request failed for 'openbsd:openssh': {said}", got
 
 
 def test_the_nvd_request_is_urlopens_own_so_certificates_are_checked_as_before():
