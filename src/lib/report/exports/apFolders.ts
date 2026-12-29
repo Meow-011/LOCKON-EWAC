@@ -54,9 +54,9 @@ const LEADING_ROGUE: ReadonlySet<Confidence> = new Set<Confidence>(['LIKELY', 'C
  * The level stays the worst severity (`filingOf`), and the mark keeps the worst
  * finding's colour and shape: an open copy with a LIKELY verdict is a CRITICAL
  * triangle in the folder "Possible rogue access point (LIKELY)", with the open
- * network under ALSO FOUND. Every map draws the worst finding's shape, as their
- * keys say, so the mark is not changed here; the KMZ's summary says why such a
- * mark is filed under the rogue verdict.
+ * network under ALSO FOUND. Every map draws the worst finding's shape
+ * (`markOfFindings`), so the mark is not changed here; the KMZ's summary says
+ * why such a mark is filed under the rogue verdict.
  */
 export function headlineOf(findings: readonly Finding[]): Finding | null {
   const rogue = findings.filter(f => f.category === 'rogue_ap' && LEADING_ROGUE.has(f.confidence))

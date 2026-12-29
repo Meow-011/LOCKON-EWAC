@@ -5398,10 +5398,11 @@ position.
   it. A real INFO finding still prints INFO; no rule raises one today.
 
 Left as they are: the mark's shape. On every map it is the kind of the worst
-finding (`markOfFindings`), and the live map, the report's map, the PDF figure
-and its caption, the CRITERIA panel and the KMZ's key all say so; drawing a
-likely rogue as a diamond whatever else it has would change that vocabulary in
-each of them. So the open copy is still a red triangle, now in the folder
+finding (`markOfFindings`): the live map, the report's map, the PDF figure and
+the KMZ draw it so, and the report map's key, the PDF figure's caption, the
+CRITERIA panel and the KMZ's key say so in words. Drawing a likely rogue as a
+diamond whatever else it has would change that rule in each of them. So the
+open copy is still a red triangle, now in the folder
 "Possible rogue access point (LIKELY)", and the KMZ's summary says why when
 such a mark is in the file. The GeoJSON is unchanged: its `severity` is still
 INFO for no finding, beside a null `confidence`.
