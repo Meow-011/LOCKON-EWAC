@@ -5473,6 +5473,54 @@ open copy is still a red triangle, now in the folder
 such a mark is in the file. The GeoJSON is unchanged: its `severity` is still
 INFO for no finding, beside a null `confidence`.
 
+### v2.1.3: Tables above the footer, the surest issue first, and two limits said where they are read
+
+From the review of v2.1.2 (deliverables: findings M3, L1, L2 and L3). Each
+fix has a test that fails without it; no migration. No rule, score, label or
+count changes, so the rule set stays at 13, and nothing here moves a position.
+
+- **Tables ran under the footer.** `TABLE_MARGIN` set no `bottom`, so
+  autotable kept its own 14.1 mm, and a table that reached the foot of a page
+  ran to 282.9 mm: past the last body line at 272 and across the footer rule
+  at 280. The review found the last TOP ACTIONS row of a combined report under
+  the rule, and a row under it at page breaks of a 71-host audit's tables.
+  Tables now stop at `CONTENT_BOTTOM_GAP`, where the body does. The review
+  counted 24 tables on `TABLE_MARGIN`; there are 20, and four of them set only
+  their sides: SUBNET SWEEP COVERAGE's subnet table, a traceroute path's hops
+  and its analysis, and the segmentation table. Those also began a
+  continuation page at 14.1 mm, over the running head, and use
+  `TABLE_MARGIN` now. The test draws a 48-network survey and a 90-host audit,
+  with four 30-hop paths and a 40-subnet segmentation table, in one document,
+  and checks every line of text, every cell and every rule on every page
+  against the body's top and bottom: 224 fell outside on 16 pages before,
+  none now.
+- **TOP ACTIONS put two CVE guesses before a proven Redis.** Within a severity
+  the groups were ordered by top score, count and then the issue's name, so
+  the CRITICAL rows ran: a LIKELY CVE match, two SUSPECTED ones, then the
+  unauthenticated Redis and the served `.env`, only because "C" sorts before
+  "R" and "S". After severity a group now ranks by its surest finding:
+  CONFIRMED, then LIKELY, then SUSPECTED. A finding with no confidence ranks
+  as CONFIRMED, which is what the findings table stores for it and how the
+  headline counts it. Score, count and name order the rest as before. FINDINGS
+  reads the same order, and so does the choice of which MEDIUM issues fill
+  TOP ACTIONS's ten rows.
+- **The appendix said nothing was limited by the adapter, under "6 GHz
+  UNKNOWN".** It decided that from the 802.11 features and never read the
+  bands. A band is a limit of its own: the appendix now names a band the
+  adapter at export cannot tune ("a network on 6 GHz would not have been
+  heard") and one whose support is unknown ("may not have been heard"), after
+  whatever it says about the features. An engine that reports no bands leaves
+  all three unknown. The sentence that nothing is limited is printed only when
+  every feature was available and all three bands are supported.
+- **Only the appendix said a QUICK sweep asks each host nine ports.** A reader
+  who stopped at the summary read "19 of 254 addresses probed" as a full look
+  at each of the 19. WHAT THIS REPORT CANNOT TELL YOU now has a line for each
+  QUICK or STEALTH archive: each host was asked only the QUICK ports, nothing
+  is said about a service on any other port, and a DEEP sweep asks 37 TCP and
+  7 UDP. The appendix printed the word "nine"; both now print the length of
+  the Sweep Configurator's QUICK list, which a component test holds to the
+  engine's `TARGET_PORTS`, so the two cannot disagree.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
