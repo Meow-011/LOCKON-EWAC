@@ -105,20 +105,29 @@ function familiesOf(payload: Record<string, any>): { untested: string[]; settled
 export interface ArchiveChecks {
   /** Hosts the archive lists with TCP 445 open: those a DEEP sweep asks about SMB. */
   smbOpen: Set<string>;
+  /** `<HOST>|<port>` for every TCP port the archive lists open on a host. */
+  tcpOpen: Set<string>;
   /** `<HOST>|<port>:<code>` the DEEP sweep's own check (`host.smb`, `host.ssl_cert`) settled either way. */
   sweepSettled: Set<string>;
   /** The same, settled or raised by the sweep's own check: it ran there, and a finding it raised is its own. */
   sweepRan: Set<string>;
   /** `<HOST>|<port>:<code>` settled by any record: the sweep's, or a check run from the drawer. */
   settled: Set<string>;
-  /** Per `<HOST>|<port>`: the weak cipher families any TLS record left untested, and those one settled. */
+  /**
+   * Per `<HOST>|<port>` that any TLS record is about, the sweep's or the
+   * drawer's: the weak cipher families those records left untested, and those
+   * one settled. A host and port with no entry had no TLS check recorded.
+   */
   families: Map<string, { untested: Set<string>; settled: Set<string> }>;
   /** Per `<HOST>|<port>`: the family of each weak suite a TLS record saw; null for one only negotiated. */
   weak: Map<string, (string | null)[]>;
 }
 
 export function emptyChecks(): ArchiveChecks {
-  return { smbOpen: new Set(), sweepSettled: new Set(), sweepRan: new Set(), settled: new Set(), families: new Map(), weak: new Map() };
+  return {
+    smbOpen: new Set(), tcpOpen: new Set(), sweepSettled: new Set(), sweepRan: new Set(), settled: new Set(),
+    families: new Map(), weak: new Map(),
+  };
 }
 
 /** A list an archive keeps per subject, or its single older field (`smbEnum`, `tlsInspection`). */
@@ -161,6 +170,10 @@ export function archiveChecks(raw: unknown, into: ArchiveChecks = emptyChecks())
     if (!isObj(h) || !key(h.ip)) continue;
     const host = key(h.ip);
     if (tcpPortOpen(h, 445)) into.smbOpen.add(host);
+    for (const p of Array.isArray(h.open_ports) ? h.open_ports : []) {
+      const port = isObj(p) ? Number(p.port) : NaN;
+      if (Number.isInteger(port) && port > 0 && String(p.protocol ?? '').toUpperCase() !== 'UDP') into.tcpOpen.add(`${host}|${port}`);
+    }
     if (isObj(h.ssl_cert)) tls(host, h.ssl_cert, true);
     if (isObj(h.smb)) smb(host, h.smb, true);
   }

@@ -5351,6 +5351,72 @@ be updated. The LAN CSV is as it was.
 A CSV cannot carry column widths, colours or folders. A spreadsheet with a
 sheet per level would need an XLSX writer, which was not added for this.
 
+### v2.1.3: A retest that read a service check, a sweep with no TLS check and a closed port as change
+
+From the review of v2.1.2 (deliverables: M1 and L7; host-ui-diff: findings 5
+and 6). Each fix has a test that fails without it; no migration. No rule or
+score changes, so the rule set stays at 13, and nothing here moves a position.
+
+- **A service check's proof and the port it proved were two issues.** A
+  port-only Telnet, Redis or MySQL finding and the service check's finding that
+  demonstrates the problem on that port (`telnet_cleartext` on 23,
+  `redis_no_auth` on 6379, `mysql_exposed` on 3306) are one exposure, and
+  `dedupeFindings` keeps the demonstrated one. Their fingerprints differ, and
+  the check runs only on the hosts the operator inspects, so a retest that
+  inspected a host the baseline had not called the exposure NO LONGER SEEN and
+  the proof NEWLY FOUND with nothing changed; the reverse called the exposure
+  NEWLY FOUND and the proof NOT RE-CHECKED. `compareToBaseline` now compares
+  the two as one issue on the same host and port, reading
+  `SUPERSEDES_EXPOSED_PORT`, which `riskEngine.ts` exports rather than a copy
+  being kept: seen on both visits, it is STILL OPEN, listed as the export holds
+  it. A proof on another host, or a code on a port it does not demonstrate, is
+  not paired.
+- **A service check's finding on a port the baseline's sweep never probed was
+  new.** Only an exposed service or a CVE on such a port was NOT CHECKED IN
+  THE BASELINE, so a Redis or MySQL proof after a QUICK baseline, which probes
+  neither port, was NEWLY FOUND. A service check examines only ports a sweep
+  found open, so any service check's finding on a port the baseline's sweep
+  did not probe is now NOT CHECKED IN THE BASELINE (`lookedThen`), as the
+  section's key already said.
+- **After a QUICK or STEALTH baseline, every TLS finding of a DEEP retest was
+  NEWLY FOUND.** Neither mode inspects TLS, and DEEP inspects only the first
+  HTTPS port a host has open. A TLS finding on a host and port the baseline's
+  archive lists open but holds no TLS record for, the sweep's or the drawer's,
+  is now NOT CHECKED IN THE BASELINE (`tcpOpen` in `sweepChecks.ts`, read
+  beside `families`). One on a port the baseline probed and found closed stays
+  NEWLY FOUND, as an SMB finding does on a 445 that was closed, and so does
+  everything when the baseline's archive is gone. The empty group's sentence
+  says "on a port it lists open", so it stays true.
+- **A service check's finding on a port the retest found closed was NOT
+  RE-CHECKED.** When the fix was closing the port, the port's exposure read NO
+  LONGER SEEN while the SMB or TLS finding on it stayed NOT RE-CHECKED,
+  "nothing looked again", though the retest's sweep had probed the port. A
+  baseline service check's finding is now NO LONGER SEEN when a retest sweep
+  that saw the host probed its port and no archive in the export lists it open.
+  Everything else keeps the safe direction: a port the retest did not probe
+  (8443 by QUICK), a host it did not see, a port still open with no reading, or
+  a port another archive in the export lists open leaves it NOT RE-CHECKED. The
+  engine drops a host whose port probe STOP interrupted, so the ports of a host
+  an archive lists were all probed.
+- **The section dated the baseline by when it was recorded.** "Compared
+  against baseline ..., taken" printed the baseline row's `created_at`, so a
+  sweep four weeks old, recorded on the day of the retest, read as taken that
+  day. It now prints when the data was gathered: when the baseline's sweep
+  ended (`scan_sessions.completed_at`, written at the end and at HALT), or with
+  no such time (the app was closed during the sweep, its row is gone, or the
+  baseline is a survey's) when the earliest archive of that sweep or survey on
+  this computer was saved. "Recorded as a baseline" and its time follow where
+  they print differently, and with neither the section says the time cannot be
+  told. An archive is matched after parsing, so one whose text merely mentions
+  the session id is not taken for it.
+
+Left as they are: when the retest's own check no longer proves the problem (a
+Redis that now asks for a password) on a port still open, the pair is STILL
+OPEN as the port-only finding the retest holds, and the section does not say
+the password part was fixed; a baseline TLS record that did not complete on a
+port still leaves a new finding there NEWLY FOUND, as v2.1.1 left it; and an
+imported archive is dated by the time it carries.
+
 ### v2.1.3: What the KMZ leaves off the map, a likely rogue's folder, and SEVERITY's words
 
 Items 5, 13, 14 and 15 of the review of v2.1.2 (deliverables: findings M4,
