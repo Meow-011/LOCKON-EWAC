@@ -309,21 +309,52 @@ group), but two groups count only when physics rules out one fixed
 transmitter. Two places of each must be farther from both places of the other
 than an access point radiating 30 dBm (1 W), with 6 dB to spare, could be
 heard from in free space at the strengths read there. The same simulated
-access point is now flagged in none of 200 runs at 14 to 26 dBm and 2 of 200
+access point was then flagged in none of 200 runs at 14 to 26 dBm and 2 of 200
 at 30 dBm. The note gives the two readings that decided it, how far apart they
 were and how far each could reach, and says the readings do not fit one fixed
 transmitter: a radio carried between the places, two radios with this address,
 or a long-range or elevated access point radiating more than that would
 explain them.
 
-It still gets no position. Where the rule fires on one address heard at two
-places, the grid would have put it hundreds of metres from both with a radius
-covering neither, in all 46 simulated runs. On the development database 4 of
-the 7 networks v2.1.0 flagged still are, all with randomised addresses, and
-none was added. The cost is the other way round: an address carried between
-two places but heard there only weakly is placed between them again, because
-one access point could reach both. At 2.4 GHz, places 2 km apart rule that out
-only when it was read at about -64 dBm or stronger at both.
+Those 6 dB were meant for a ground reflection and the receiving antenna
+together, which covers a 0 dBi antenna. The antennas [INSTALL](INSTALL.md)
+recommends are 5 to 9 dBi, and through one an ordinary fixed access point read
+louder than that. Simulated in free space from roads either side of it (100 m
+and 480 m, or 30 m and 700 m), at 20 dBm on 2.4 and 5 GHz and 27 dBm on
+5.8 GHz, it was heard too far apart in up to 101 of 200 runs through a 9 dBi
+antenna. "Moves with the rig" was not bounded at all: -60 dBm or stronger at
+places more than 300 m apart was proof of travel, and the same access point
+lost its position that way in up to 200 of 200 runs, and in 189 of 200 through
+a 5 dBi antenna on the 30 m and 700 m roads. Since v2.1.3 the bound has 15 dB
+to spare, **a receiving antenna of up to 9 dBi** and a ground reflection of up
+to 6 dB, and strong readings prove travel only when they were taken farther
+apart than one fixed access point could be heard from by that bound (and more
+than 300 m apart, so a GPS jump beside a parked receiver still does not
+count). On those runs neither rule fires through 0, 5 or 9 dBi: 0 of 200 in
+every case. Through 0 dBi, from the 100 m and 480 m roads, neither fires on
+2.4 or 5 GHz at 14 to 33 dBm either, nor where the roads are 1.8 km long; in
+v2.1.2 they took up to all 200 runs from 26 dBm. With a ground reflection
+drawn onto every reading as well, 27 dBm on 5.8 GHz through 9 dBi still does,
+in 5 and 47 runs of 200 on the two pairs of roads: that is 3 dB under the
+bound, and the 3 dB of fading on every reading takes some over it. Through an
+antenna of more gain, a directional one above all, a fixed access point can
+still be marked either way, and the report says so wherever R or F is in it.
+
+It still gets no position. Where the rule fires on one address heard on two
+drive-bys 4 to 8 km apart, the grid would have put it 1.5 to 2.7 km from the
+nearer with a radius covering neither, in all 106 simulated runs. In v2.1.1 on
+the development database 4 of the 7 networks v2.1.0 flagged still were, all
+with randomised addresses, and none was added; v2.1.3 keeps 2 of those 4 and
+all 6 that move with the rig, and adds none. The cost is the other way
+round: an address carried between two places but heard there only weakly is
+placed between them again, because one access point could reach both. At
+2.4 GHz, places 2 km apart rule that out only when it was read at about
+-55 dBm or stronger at both (-64 dBm with 6 dB to spare), and an address read
+that strongly at both is mostly marked "moves with the rig" instead.
+Simulated through a 0 dBi antenna, one address on two drive-bys 2 km apart now
+gets no position in 9 of 90 runs, where v2.1.2 refused it in 78. Through the
+9 dBi antenna the bound makes room for, it reads 9 dB stronger, and gets none
+in 82 of 90.
 
 ### The radio model
 

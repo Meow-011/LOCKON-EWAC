@@ -343,15 +343,18 @@ The survey map draws unresolved positions hollow and groups them.
 If it says the receiver never moved far enough, or that an access point was
 heard from only two places, that is a statement about the drive and not about
 the tool. The fix is to go back and drive past them. An access point listed as
-**moves with the rig** is different: it was heard strongly over hundreds of
-metres of road, so it is travelling with you (a phone hotspot, the car's
-Wi-Fi). Driving more will not place it. One listed as **heard too far apart**
-was heard at two groups of places farther apart than any fixed access point of
-up to 1 W could be heard from at the strengths read there. The readings do not
-fit one fixed transmitter: a radio carried from one place to the other, two
-radios with one address, or a long-range or elevated access point (a
-directional antenna on a mast) would explain them. It has no position either,
-and its findings stand.
+**moves with the rig** is different: it was heard strongly at places farther
+apart than any fixed access point of up to 1 W could be heard that strongly
+from, so it is travelling with you (a phone hotspot, the car's Wi-Fi). Driving
+more will not place it. One listed as **heard too far apart** was heard at two
+groups of places farther apart than any fixed access point of up to 1 W could
+be heard from at the strengths read there. The readings do not fit one fixed
+transmitter: a radio carried from one place to the other, two radios with one
+address, or a long-range or elevated access point (a directional antenna on a
+mast) would explain them. It has no position either, and its findings stand.
+Both rules allow for a receiving antenna of up to 9 dBi ([INSTALL](INSTALL.md)
+recommends 5 to 9 dBi omnis); survey through one of more gain and a fixed
+access point can be listed as either.
 
 The coverage section states how much of the mission recorded something. Time
 before the first fix and after the last counts as a dropout by the same rule as

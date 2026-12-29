@@ -369,7 +369,7 @@ and the other's signal readings are put on its scale, band by band.
 
 Your Wi-Fi adapter is only as good as the antenna attached to it. Choose based on your mission profile:
 
-- **Omni-Directional (Rubber Duckies):** Best for **Wardriving** in vehicles. They capture signals in a 360-degree donut shape. Recommended: 5dBi to 9dBi gain.
+- **Omni-Directional (Rubber Duckies):** Best for **Wardriving** in vehicles. They capture signals in a 360-degree donut shape. Recommended: 5dBi to 9dBi gain. The position rules that mark a network "moves with the rig" (R) or "heard too far apart" (F) assume a receiving antenna of up to 9dBi: survey through one of more gain and a fixed access point may lose its position to either.
 - **Directional (Yagi / Panel):** Best for confirming where one radio is from a fixed spot — the TARGET drawer's direction card and a slow sweep of the antenna. Focuses reception into a narrow beam, multiplying range significantly but requiring physical aiming.
 
 ### 3. The GPS Receiver (For Wardriving)
