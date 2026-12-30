@@ -136,6 +136,18 @@ describe('the TLS inspection control', () => {
     expect(screen.queryByText(/NEGOTIATING TLS/i)).toBeNull();
     expect(await screen.findByText(/could not be started/i)).toBeTruthy();
   });
+
+  // Item 13 of the review of v2.1.3: a reason with a full stop of its own was given a second.
+  test('a refusal that ends with a full stop is not given a second', async () => {
+    renderPage();
+    (engineIPC as unknown as { send: unknown }).send = async () => {
+      throw new Error('The engine is not running.');
+    };
+    await openHost(HOST);
+    await startTlsScan();
+    expect(await screen.findByText('The scan could not be started — The engine is not running. Nothing was inspected.'))
+      .toBeTruthy();
+  });
 });
 
 describe('what the panel does with an answer it did not get', () => {
