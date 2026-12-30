@@ -160,10 +160,10 @@ pub fn init() {
         let place = info.location().map(|at| (at.file(), at.line()));
         let thread = std::thread::current();
         let line = line(&timestamp(), Level::Error, "host", "panic", &panic_text(place, thread.name()));
-        eprint!("{line}");
         if let Some(log) = LOG.get() {
             log.append_from_panic(&line);
         }
+        to_console(&line);
         previous(info);
     }));
 }
@@ -217,11 +217,18 @@ pub fn error(source: &str, text: &str) {
 
 fn record(level: Level, who: &str, source: &str, text: &str) {
     let line = line(&timestamp(), level, who, source, text);
-    // `tauri dev` has a console; the built app has none.
-    eprint!("{line}");
     if let Some(log) = LOG.get() {
         log.append(&line);
     }
+    to_console(&line);
+}
+
+/// The line on stderr too: `tauri dev` has a console, and the built app has
+/// none. Written after the file, and a write that fails is let be: `eprint!`
+/// panics when stderr is a closed pipe, and in the panic hook that ends the app
+/// before its line is written.
+fn to_console(line: &str) {
+    let _ = std::io::stderr().write_all(line.as_bytes());
 }
 
 /// The engine's layout, with who wrote it where the engine names its thread:
@@ -272,12 +279,16 @@ fn plain_thread(name: &str) -> bool {
 /// promise nothing awaited) or `boundary` (caught by an error boundary, which
 /// drew its fault screen instead). The message is masked here whatever the page
 /// did first. A record over the limit is not written, and that is no error: the
-/// page has nothing to do about it.
+/// page has nothing to do about it. `dropped` is how many errors the page did
+/// not send since the last it did, held to a limit of its own: they are counted
+/// with those refused here, in the line written before the next error.
 #[tauri::command(async)]
-pub fn app_log(kind: String, name: String, message: String) -> Result<(), String> {
+pub fn app_log(kind: String, name: String, message: String, dropped: Option<u32>) -> Result<(), String> {
     let kind = page_kind(&kind).ok_or_else(|| "kind must be error, rejection or boundary".to_string())?;
     let now = STARTED.get().map_or(Duration::ZERO, Instant::elapsed);
-    let Some(admitted) = PAGE.lock().unwrap_or_else(PoisonError::into_inner).admit(now) else {
+    let Some(admitted) =
+        PAGE.lock().unwrap_or_else(PoisonError::into_inner).admit(now, dropped.unwrap_or(0))
+    else {
         return Ok(());
     };
     if admitted.refused > 0 {
@@ -318,7 +329,7 @@ struct PageLimit {
     /// When those written in the last minute were, from the app's start.
     times: VecDeque<Duration>,
     written: u32,
-    /// Refused since the last one written.
+    /// Refused since the last one written, and dropped by the page.
     refused: u32,
 }
 
@@ -334,7 +345,9 @@ impl PageLimit {
         Self { times: VecDeque::new(), written: 0, refused: 0 }
     }
 
-    fn admit(&mut self, now: Duration) -> Option<Admitted> {
+    /// One more page error, with how many the page `dropped` before it.
+    fn admit(&mut self, now: Duration, dropped: u32) -> Option<Admitted> {
+        self.refused = self.refused.saturating_add(dropped);
         if self.written >= PAGE_PER_RUN {
             return None;
         }
@@ -342,7 +355,7 @@ impl PageLimit {
             self.times.pop_front();
         }
         if self.times.len() >= PAGE_PER_MINUTE {
-            self.refused += 1;
+            self.refused = self.refused.saturating_add(1);
             return None;
         }
         self.times.push_back(now);
@@ -367,28 +380,38 @@ fn page_text(name: &str, message: &str) -> String {
 /// - every control character and every kind of space becomes a space, so a
 ///   message is one line and cannot write a line of its own;
 /// - only the first 2,000 characters are read, back to a space;
-/// - the value after `passphrase`, `password`, `secret` or `key` and a `:` or
-///   `=` is `<withheld>`, as the engine withholds it from a line it could not
-///   read (engine/main.py);
+/// - the value after one of [`SECRET_WORDS`] and a `:` or `=` is `<withheld>`,
+///   as the engine withholds it from a line it could not read (engine/main.py).
+///   After `passphrase`, `password` or `authorization` a space does not end the
+///   value, and a value in single quotes goes on to the end of the message; after
+///   `passphrase` or `password` and a space, with no `:` or `=`, the rest of the
+///   message is withheld. So is what a Wi-Fi profile holds in `<keyMaterial>`;
+/// - degrees with minutes, `19°50'31.6"N`, or with decimals become `<num>`;
 /// - text in double quotes or backquotes becomes `…`, from the first quote to
 ///   the last: where a JSON parse error quotes what it could not parse, that is
 ///   a survey's data. Text in single quotes too, unless it is one character or
 ///   a name, as the property in `reading 'map'` is;
-/// - a URL becomes `<url>`, a Windows path `<path>`, a MAC address `<mac>`, an
-///   IPv4 or IPv6 address `<ip>`, and a number with four or more decimals, as a
-///   coordinate has, `<num>`;
+/// - a URL becomes `<url>`; a Windows path `<path>`, with a name in it that has
+///   a space, `C:\Users\<first> <last>` or `OneDrive - <organisation>`; a MAC
+///   address `<mac>`, with separators, as twelve hex digits or in short form,
+///   `0:0:5e:0:53:1`; an IPv4 or IPv6 address `<ip>`, after a word and a colon
+///   too; a number with four or more decimals, as a coordinate has, `<num>`,
+///   and each of a pair joined by a comma, as `19.842, -141.237` is;
 /// - then it is cut to 300 characters.
 ///
-/// An SSID or a host name written plainly, outside quotes and URLs, is not
-/// recognised; none of the errors the app throws itself writes one.
+/// Not recognised: an SSID or a host name written plainly, outside quotes and
+/// URLs, or as one word in single quotes, and the other kinds SECURITY.md lists;
+/// none of the errors the app throws itself writes one.
 fn mask(message: &str) -> String {
     let s = bounded(message);
     let s = withhold_secrets(&s);
+    let s = hide_degrees(&s);
     let s = hide_quoted(&s);
     let s = hide_urls(&s);
     let s = hide_paths(&s);
     let s = hide_macs(&s);
     let s = hide_ipv6(&s);
+    let s = hide_coordinates(&s);
     let s = hide_numbers(&s);
     cut(s, MESSAGE_CHARS)
 }
@@ -410,9 +433,11 @@ fn space_like(c: char) -> bool {
 }
 
 /// One line of at most [`INPUT_CHARS`] characters, cut back to a space so no
-/// address is cut in half.
+/// address is cut in half. Only what can be kept is read: a page that sends a
+/// longer message costs no more.
 fn bounded(message: &str) -> Vec<char> {
-    let mut s: Vec<char> = message.chars().map(|c| if space_like(c) { ' ' } else { c }).collect();
+    let mut s: Vec<char> =
+        message.chars().take(INPUT_CHARS + 1).map(|c| if space_like(c) { ' ' } else { c }).collect();
     if s.len() > INPUT_CHARS {
         let next_is_space = s[INPUT_CHARS] == ' ';
         s.truncate(INPUT_CHARS);
@@ -430,13 +455,39 @@ fn is_identifier(s: &[char]) -> bool {
         && s.iter().all(|&c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
 }
 
-const SECRET_WORDS: [&str; 4] = ["passphrase", "password", "secret", "key"];
+/// The names a value is withheld after, in any case and inside a longer name,
+/// as `client_secret` or `apiKey`: `pass` after the two that start with it.
+const SECRET_WORDS: [&str; 9] =
+    ["passphrase", "password", "pass", "psk", "pwd", "secret", "token", "key", "authorization"];
+/// Values that can hold a space: a passphrase, or `Basic` and the credentials
+/// after it.
+const PHRASE_WORDS: [&str; 3] = ["passphrase", "password", "authorization"];
+/// Withheld from even with no `:` or `=`: `wrong passphrase 'Kestrel2026'`.
+const BARE_WORDS: [&str; 2] = ["passphrase", "password"];
+/// A Wi-Fi profile's passphrase, as Windows writes the profile.
+const KEY_MATERIAL: &str = "<keymaterial>";
+const KEY_MATERIAL_END: &str = "</keymaterial>";
 const WITHHELD: &str = "<withheld>";
+
+/// `word`, in lower case, at `i`, in any case.
+fn word_at(s: &[char], i: usize, word: &str) -> bool {
+    word.chars().enumerate().all(|(k, wc)| s.get(i + k).is_some_and(|c| c.to_ascii_lowercase() == wc))
+}
 
 fn withhold_secrets(s: &[char]) -> Vec<char> {
     let mut out = Vec::with_capacity(s.len());
     let mut i = 0;
     while i < s.len() {
+        if word_at(s, i, KEY_MATERIAL) {
+            let from = i + KEY_MATERIAL.len();
+            let to = (from..s.len()).find(|&k| word_at(s, k, KEY_MATERIAL_END)).unwrap_or(s.len());
+            out.extend_from_slice(&s[i..from]);
+            if to > from {
+                out.extend(WITHHELD.chars());
+            }
+            i = to;
+            continue;
+        }
         if let Some((start, end)) = secret_at(s, i) {
             out.extend_from_slice(&s[i..start]);
             match s[start] {
@@ -457,25 +508,29 @@ fn withhold_secrets(s: &[char]) -> Vec<char> {
 }
 
 /// At `i`, a secret's name, a quote or none, spaces, `:` or `=`, spaces and a
-/// value: where the value starts and ends.
+/// value: where the value starts and ends. After one of [`BARE_WORDS`] and a
+/// space, with no `:` or `=`, the value is all that follows.
 fn secret_at(s: &[char], i: usize) -> Option<(usize, usize)> {
-    let word = SECRET_WORDS.iter().find(|w| {
-        w.chars().enumerate().all(|(k, wc)| s.get(i + k).is_some_and(|c| c.to_ascii_lowercase() == wc))
-    })?;
-    let mut j = i + word.len();
+    let word = SECRET_WORDS.iter().find(|w| word_at(s, i, w))?;
+    let after = i + word.len();
+    let mut j = after;
     if matches!(s.get(j), Some('"' | '\'')) {
         j += 1;
     }
     while s.get(j) == Some(&' ') {
         j += 1;
     }
-    if !matches!(s.get(j), Some(':' | '=')) {
+    if matches!(s.get(j), Some(':' | '=')) {
+        j += 1;
+        while s.get(j) == Some(&' ') {
+            j += 1;
+        }
+    } else if BARE_WORDS.contains(word) && s.get(after) == Some(&' ') {
+        return (j < s.len()).then_some((j, s.len()));
+    } else {
         return None;
     }
-    j += 1;
-    while s.get(j) == Some(&' ') {
-        j += 1;
-    }
+    let phrase = PHRASE_WORDS.contains(word);
     let start = j;
     match s.get(start)? {
         '"' => {
@@ -492,18 +547,92 @@ fn secret_at(s: &[char], i: usize) -> Option<(usize, usize)> {
             }
             Some((start, s.len()))
         }
+        // A passphrase in single quotes can hold one.
+        '\'' if phrase => Some((start, s.len())),
         '\'' => {
             let end = s[start + 1..].iter().position(|&c| c == '\'').map_or(s.len(), |p| start + p + 2);
             Some((start, end))
         }
         _ => {
-            let end = s[start..]
-                .iter()
-                .position(|&c| matches!(c, ' ' | ',' | ';' | '&' | ')' | ']' | '}' | '"' | '\''))
-                .map_or(s.len(), |p| start + p);
+            let ends = |c: char| {
+                matches!(c, ',' | ';' | '&' | ')' | ']' | '}' | '"') || (!phrase && matches!(c, ' ' | '\''))
+            };
+            let end = s[start..].iter().position(|&c| ends(c)).map_or(s.len(), |p| start + p);
             (end > start).then_some((start, end))
         }
     }
+}
+
+/// Degrees with minutes, and seconds or not (`19°50'31.6"N`, `19° 50.527′`),
+/// or with decimals (`19.842°`), become `<num>`; the hemisphere's letter after
+/// them stays. Whole degrees alone, as a temperature is written, stay too.
+/// Before quotes are read: a minute's and a second's marks are quotes.
+fn hide_degrees(s: &[char]) -> Vec<char> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        if let Some(end) = degrees_at(s, i) {
+            out.extend("<num>".chars());
+            i = end;
+        } else {
+            out.push(s[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Digits, then `.` and digits or not: where the number ends, and whether it
+/// has decimals.
+fn number_at(s: &[char], i: usize) -> Option<(usize, bool)> {
+    let digit = |k: usize| s.get(k).is_some_and(char::is_ascii_digit);
+    let mut k = i;
+    while digit(k) {
+        k += 1;
+    }
+    if k == i {
+        return None;
+    }
+    if s.get(k) == Some(&'.') && digit(k + 1) {
+        k += 1;
+        while digit(k) {
+            k += 1;
+        }
+        return Some((k, true));
+    }
+    Some((k, false))
+}
+
+fn degrees_at(s: &[char], i: usize) -> Option<usize> {
+    if i.checked_sub(1).is_some_and(|p| s[p].is_ascii_alphanumeric() || s[p] == '.') {
+        return None;
+    }
+    let (k, decimals) = number_at(s, i)?;
+    if s.get(k) != Some(&'°') {
+        return None;
+    }
+    let mut end = k + 1;
+    let mut minutes = false;
+    let mut j = end;
+    while s.get(j) == Some(&' ') {
+        j += 1;
+    }
+    if let Some((m, _)) = number_at(s, j).filter(|&(m, _)| matches!(s.get(m), Some('\'' | '′' | '’'))) {
+        minutes = true;
+        end = m + 1;
+        j = end;
+        while s.get(j) == Some(&' ') {
+            j += 1;
+        }
+        if let Some((sec, _)) = number_at(s, j) {
+            if matches!(s.get(sec), Some('"' | '″' | '”')) {
+                end = sec + 1;
+            } else if s.get(sec) == Some(&'\'') && s.get(sec + 1) == Some(&'\'') {
+                end = sec + 2;
+            }
+        }
+    }
+    (minutes || decimals).then_some(end)
 }
 
 fn hide_quoted(s: &[char]) -> Vec<char> {
@@ -591,8 +720,12 @@ fn hide_urls(s: &[char]) -> Vec<char> {
     out
 }
 
-/// `C:\…`, `C:/…` or `\\server\…` up to a space, and each word after a space
-/// that holds a separator: a folder name with a space in it.
+/// `C:\…`, `C:/…` or `\\server\…` up to a space, and the words after it that
+/// belong to it: each that holds a separator, a folder name with a space in it;
+/// the words that can be part of a name before one of those, as in
+/// `OneDrive - Kestrel Air Wing\Downloads`; and after a profile folder,
+/// `C:\Users\<first>`, or `OneDrive`, the words that can be part of its name,
+/// where the path ends.
 fn hide_paths(s: &[char]) -> Vec<char> {
     let mut out = Vec::with_capacity(s.len());
     let mut i = 0;
@@ -602,24 +735,67 @@ fn hide_paths(s: &[char]) -> Vec<char> {
             i += 1;
             continue;
         }
-        let mut end = i;
-        while end < s.len() && s[end] != ' ' {
-            end += 1;
-        }
+        let mut end = word_end(s, i);
         while end < s.len() {
-            let mut next = end + 1;
-            while next < s.len() && s[next] != ' ' {
-                next += 1;
+            // The words after `end` that can be part of a name, and the first
+            // after them that holds a separator, if one does.
+            let mut k = end;
+            let mut joined = None;
+            while k < s.len() {
+                let next = word_end(s, k + 1);
+                let word = &s[k + 1..next];
+                if word.iter().any(|&c| c == '\\' || c == '/') {
+                    joined = Some(next);
+                    break;
+                }
+                if !name_like(word) {
+                    break;
+                }
+                k = next;
             }
-            if !s[end + 1..next].iter().any(|&c| c == '\\' || c == '/') {
-                break;
+            if let Some(next) = joined {
+                end = next;
+                continue;
             }
-            end = next;
+            if k > end && names_follow(&s[i..end]) {
+                end = k;
+            }
+            break;
         }
         out.extend("<path>".chars());
         i = end;
     }
     out
+}
+
+/// Where the word at `from` ends: at the next space.
+fn word_end(s: &[char], from: usize) -> usize {
+    s[from..].iter().position(|&c| c == ' ').map_or(s.len(), |p| from + p)
+}
+
+/// A word that can be part of a folder's or a person's name: one that starts
+/// with a capital or with a letter outside ASCII, or a dash.
+fn name_like(word: &[char]) -> bool {
+    match word.first() {
+        Some(&c) => c.is_ascii_uppercase() || !c.is_ascii() || (word.len() == 1 && c == '-'),
+        None => false,
+    }
+}
+
+/// Whether a path ends at a profile folder, `…\Users\<name>`, or at
+/// `…\OneDrive`: a name that can go on after a space.
+fn names_follow(path: &[char]) -> bool {
+    let parts: Vec<&[char]> = path.split(|&c| c == '\\' || c == '/').collect();
+    let lowered = |part: &[char]| part.iter().map(char::to_ascii_lowercase).collect::<String>();
+    let Some(last) = parts.last() else {
+        return false;
+    };
+    if lowered(last) == "onedrive" {
+        return true;
+    }
+    parts.len() >= 2
+        && lowered(parts[parts.len() - 2]) == "users"
+        && last.last().is_some_and(|&c| c.is_ascii_alphanumeric() || !c.is_ascii())
 }
 
 fn path_starts(s: &[char], i: usize) -> bool {
@@ -636,7 +812,8 @@ fn path_starts(s: &[char], i: usize) -> bool {
 }
 
 /// Six pairs of hex digits joined by `:` or by `-`, or three fours joined by
-/// `.`, with no hex digit on either side.
+/// `.`, with no hex digit on either side; twelve hex digits with no separator;
+/// or six groups of one or two joined by `:`, the short form.
 fn hide_macs(s: &[char]) -> Vec<char> {
     let mut out = Vec::with_capacity(s.len());
     let mut i = 0;
@@ -662,7 +839,10 @@ fn mac_at(s: &[char], i: usize, before: Option<char>) -> Option<usize> {
             let at = i + g * 3;
             hex(at) && hex(at + 1) && (g == 5 || s.get(at + 2) == Some(&sep))
         });
-        if pairs && !hex(i + 17) {
+        // Nor the separator and a hex digit after: in `MAC:00:00:5E:00:53:01`
+        // the address is the last six pairs, not `AC` and five of them.
+        let more = s.get(i + 17) == Some(&sep) && hex(i + 18);
+        if pairs && !hex(i + 17) && !more {
             return Some(17);
         }
     }
@@ -670,11 +850,47 @@ fn mac_at(s: &[char], i: usize, before: Option<char>) -> Option<usize> {
         let at = i + g * 5;
         (0..4).all(|d| hex(at + d)) && (g == 2 || s.get(at + 4) == Some(&'.'))
     });
-    (fours && before != Some('.') && !hex(i + 14)).then_some(14)
+    if fours && before != Some('.') && !hex(i + 14) {
+        return Some(14);
+    }
+    // Twelve with no separator, a letter among them, and no letter or digit on
+    // either side: a number of twelve digits, a size in bytes, is not one.
+    let alnum = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+    if (0..12).all(|d| hex(i + d))
+        && s[i..i + 12].iter().any(char::is_ascii_alphabetic)
+        && !alnum(before)
+        && !alnum(s.get(i + 12).copied())
+    {
+        return Some(12);
+    }
+    // The short form, `0:0:5e:0:53:1`, with no hex digit or `:` on either side:
+    // not part of an IPv6 address.
+    if before == Some(':') {
+        return None;
+    }
+    let mut k = i;
+    for g in 0..6 {
+        let mut n = 0;
+        while n < 3 && hex(k + n) {
+            n += 1;
+        }
+        if n == 0 || n > 2 {
+            return None;
+        }
+        k += n;
+        if g < 5 {
+            if s.get(k) != Some(&':') {
+                return None;
+            }
+            k += 1;
+        }
+    }
+    (!hex(k) && s.get(k) != Some(&':')).then_some(k - i)
 }
 
 /// A run of hex digits, colons and dots with `::` in it or seven colons, and no
-/// letter or `_` on either side: not `std::io`, nor a time.
+/// letter or `_` on either side: not `std::io`, nor a time. A colon after a
+/// word joins the run and is not part of it: `host:2001:db8::1`.
 fn hide_ipv6(s: &[char]) -> Vec<char> {
     let in_run = |c: char| c.is_ascii_hexdigit() || c == ':' || c == '.';
     let word = |c: Option<&char>| c.is_some_and(|&c| c.is_ascii_alphanumeric() || c == '_');
@@ -690,10 +906,12 @@ fn hide_ipv6(s: &[char]) -> Vec<char> {
         while end < s.len() && in_run(s[end]) {
             end += 1;
         }
-        let run = &s[i..end];
+        let start = if s[i] == ':' && word(i.checked_sub(1).and_then(|p| s.get(p))) { i + 1 } else { i };
+        let run = &s[start..end];
         let colons = run.iter().filter(|&&c| c == ':').count();
         let double = run.windows(2).any(|w| w == [':', ':']);
-        let before = i.checked_sub(1).and_then(|p| s.get(p));
+        let before = start.checked_sub(1).and_then(|p| s.get(p));
+        out.extend_from_slice(&s[i..start]);
         if colons >= 2 && (double || colons >= 7) && !word(before) && !word(s.get(end)) {
             out.extend("<ip>".chars());
         } else {
@@ -702,6 +920,76 @@ fn hide_ipv6(s: &[char]) -> Vec<char> {
         i = end;
     }
     out
+}
+
+/// Two numbers joined by a comma, as a latitude and longitude are written,
+/// `19.842, -141.237`: each becomes `<num>`, and their signs and the comma
+/// stay. Each has one to three digits before its point and two or more after
+/// it, three in one of them at least: about 100 m, where two decimals are a
+/// kilometre, and `3.10, 3.11` are versions. The first is a latitude or the
+/// second is, and neither is more than 180.
+fn hide_coordinates(s: &[char]) -> Vec<char> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        if let Some((a_end, b_start, b_end)) = pair_at(s, i) {
+            out.extend("<num>".chars());
+            out.extend_from_slice(&s[a_end..b_start]);
+            out.extend("<num>".chars());
+            i = b_end;
+        } else {
+            out.push(s[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn pair_at(s: &[char], i: usize) -> Option<(usize, usize, usize)> {
+    let (a_end, a_decimals, a) = coordinate_at(s, i)?;
+    let mut j = a_end;
+    while s.get(j) == Some(&' ') {
+        j += 1;
+    }
+    if s.get(j) != Some(&',') {
+        return None;
+    }
+    j += 1;
+    while s.get(j) == Some(&' ') {
+        j += 1;
+    }
+    if s.get(j) == Some(&'-') {
+        j += 1;
+    }
+    let (b_end, b_decimals, b) = coordinate_at(s, j)?;
+    let fits = a <= 180 && b <= 180 && (a <= 90 || b <= 90) && a_decimals.max(b_decimals) >= 3;
+    fits.then_some((a_end, j, b_end))
+}
+
+/// A number at `i` as a coordinate is written, with nothing joined to it but
+/// a sign: where it ends, how many decimals it has, and its whole part.
+fn coordinate_at(s: &[char], i: usize) -> Option<(usize, usize, u32)> {
+    if i.checked_sub(1).is_some_and(|p| s[p].is_ascii_alphanumeric() || s[p] == '.') {
+        return None;
+    }
+    let digit = |k: usize| s.get(k).is_some_and(char::is_ascii_digit);
+    let mut k = i;
+    while digit(k) {
+        k += 1;
+    }
+    if !(1..=3).contains(&(k - i)) || s.get(k) != Some(&'.') {
+        return None;
+    }
+    let mut e = k + 1;
+    while digit(e) {
+        e += 1;
+    }
+    let decimals = e - k - 1;
+    if decimals < 2 || s.get(e).is_some_and(char::is_ascii_alphabetic) || (s.get(e) == Some(&'.') && digit(e + 1)) {
+        return None;
+    }
+    let whole = s[i..k].iter().collect::<String>().parse().ok()?;
+    Some((e, decimals, whole))
 }
 
 /// In each run of digits and dots, dots at either end aside: four or more
@@ -909,12 +1197,12 @@ mod tests {
         let mut limit = PageLimit::new();
         let at = |s: u64| Duration::from_secs(s);
         for n in 0..10 {
-            let admitted = limit.admit(at(n)).expect("one of the first ten was refused");
+            let admitted = limit.admit(at(n), 0).expect("one of the first ten was refused");
             assert_eq!(admitted.refused, 0);
         }
-        assert!(limit.admit(at(10)).is_none());
-        assert!(limit.admit(at(59)).is_none());
-        let admitted = limit.admit(MINUTE).expect("refused a minute after the first");
+        assert!(limit.admit(at(10), 0).is_none());
+        assert!(limit.admit(at(59), 0).is_none());
+        let admitted = limit.admit(MINUTE, 0).expect("refused a minute after the first");
         assert_eq!(admitted.refused, 2);
         // A hundred in all, a minute's worth at a time.
         let mut written = 11;
@@ -922,7 +1210,7 @@ mod tests {
         let mut last = false;
         while !last {
             for s in 0..10 {
-                if let Some(admitted) = limit.admit(at(minute * 60 + s)) {
+                if let Some(admitted) = limit.admit(at(minute * 60 + s), 0) {
                     written += 1;
                     last = admitted.last;
                     if last {
@@ -933,7 +1221,42 @@ mod tests {
             minute += 1;
         }
         assert_eq!(written, 100);
-        assert!(limit.admit(at(10_000)).is_none(), "the 101st was written");
+        assert!(limit.admit(at(10_000), 0).is_none(), "the 101st was written");
+    }
+
+    /// The page holds itself to ten a minute too, so in a loop of errors the
+    /// host refuses none: the page sends how many it dropped with the next one,
+    /// and they are counted with any refused here, so the log shows where a
+    /// loop was cut.
+    #[test]
+    fn the_errors_the_page_dropped_are_counted() {
+        let mut limit = PageLimit::new();
+        let at = |s: u64| Duration::from_secs(s);
+        assert_eq!(limit.admit(at(0), 4).expect("refused the first").refused, 4);
+        for n in 1..10 {
+            assert_eq!(limit.admit(at(n), 0).expect("refused one of the first ten").refused, 0);
+        }
+        // Over the limit here: two the page dropped and this one, refused.
+        assert!(limit.admit(at(20), 2).is_none());
+        assert_eq!(limit.admit(MINUTE, 1).expect("refused a minute after the first").refused, 4);
+        assert_eq!(limit.admit(MINUTE + at(1), u32::MAX).expect("refused the next").refused, u32::MAX);
+    }
+
+    /// Nothing here writes to stderr in a way that panics: `eprint!` does when
+    /// stderr is a closed pipe, and in the panic hook that ends the app before
+    /// the line reaches the file. The file is written first.
+    #[test]
+    fn a_closed_stderr_cannot_stop_a_line() {
+        let source = include_str!("app_log.rs");
+        for banned in [concat!("eprint", "!("), concat!("eprintln", "!(")] {
+            assert!(!source.contains(banned), "app_log.rs uses {banned}");
+        }
+        for writer in ["fn record(", "set_hook("] {
+            let body = &source[source.find(writer).unwrap()..];
+            let file = body.find(".append").unwrap();
+            let console = body.find("to_console(&line)").unwrap();
+            assert!(file < console, "{writer} writes to stderr before the file");
+        }
     }
 
     /// The engine's layout, so both logs read alike.
