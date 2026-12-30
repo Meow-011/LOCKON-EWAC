@@ -17,10 +17,17 @@ Design points that matter for this particular tool:
     a failure after the fact.
   - Secrets are not logged. Credential material is deliberately kept out; call
     sites log the target and the outcome, not the password that worked.
+  - The Windows user's name is not logged either. A folder in the user's
+    profile is written as the variable that names it
+    (`%LOCALAPPDATA%\\LOCKON-EWAC\\logs`), in every line and traceback
+    (`shown_paths`): the bug template asks for the last lines of this file in
+    a public issue, and every start used to write the log's own path.
 """
+import functools
 import logging
 import logging.handlers
 import os
+import re
 import sys
 
 LOG_FILENAME = "ewac-engine.log"
@@ -77,6 +84,66 @@ def log_path() -> str:
     return os.path.join(log_dir(), LOG_FILENAME)
 
 
+# The folders a path in a log line can start with that are named after the
+# Windows user, and how a line shows each. The longest value is replaced first,
+# so a path in %TEMP%, which is inside %LOCALAPPDATA%, is shown as %TEMP%.
+PROFILE_FOLDERS = (
+    ("LOCALAPPDATA", "%LOCALAPPDATA%"),
+    ("APPDATA", "%APPDATA%"),
+    ("TEMP", "%TEMP%"),
+    ("TMP", "%TMP%"),
+    ("OneDriveCommercial", "%OneDriveCommercial%"),
+    ("OneDriveConsumer", "%OneDriveConsumer%"),
+    ("OneDrive", "%OneDrive%"),
+    ("USERPROFILE", "%USERPROFILE%"),
+    ("HOME", "~"),
+)
+
+# A separator as a path has it in text: `\`, `/`, or `\\` as repr() writes one,
+# which is how an OSError's message quotes the file it could not open.
+_SEPARATOR = r"(?:\\\\|\\|/)"
+
+
+@functools.lru_cache(maxsize=8)
+def _profile_patterns(folders):
+    """A pattern for each (value, shown) pair, longest value first."""
+    patterns = []
+    for value, shown in sorted(folders, key=lambda f: len(f[0]), reverse=True):
+        parts = [p for p in re.split(r"[\\/]+", value) if p]
+        # A drive or a root alone would turn every path on it into the variable.
+        if len(parts) < 2:
+            continue
+        body = _SEPARATOR.join(re.escape(p) for p in parts)
+        # Then a separator, a quote, a space or the end: not C:\Users\ann when
+        # the profile is C:\Users\an.
+        patterns.append((re.compile(body + r"(?=$|[\\/\s'\"),;:\]}>])", re.IGNORECASE), shown))
+    return tuple(patterns)
+
+
+def shown_paths(text, environ=None):
+    """`text` with every folder of the user's profile in it written as the
+    variable that names it: `C:\\Users\\<name>\\AppData\\Local\\LOCKON-EWAC\\logs`
+    becomes `%LOCALAPPDATA%\\LOCKON-EWAC\\logs`, so a line names no user.
+
+    For log text only: the UI is still sent the real path (`ready`,
+    `engine_error`, `tail`), which Settings shows.
+    """
+    environ = os.environ if environ is None else environ
+    folders = tuple((environ[name], shown) for name, shown in PROFILE_FOLDERS if environ.get(name))
+    for pattern, shown in _profile_patterns(folders):
+        # A function, so a backslash in what is shown is not read as an escape.
+        text = pattern.sub(lambda _m, shown=shown: shown, text)
+    return text
+
+
+class ProfilePathFormatter(logging.Formatter):
+    """A formatter whose lines, tracebacks included, name no profile folder
+    (`shown_paths`)."""
+
+    def format(self, record):
+        return shown_paths(super().format(record))
+
+
 def configure(level=logging.INFO) -> dict:
     """Install the file handler. Safe to call more than once.
 
@@ -116,7 +183,7 @@ def configure(level=logging.INFO) -> dict:
     except Exception:
         pass
 
-    formatter = logging.Formatter(
+    formatter = ProfilePathFormatter(
         "%(asctime)s %(levelname)-8s [%(threadName)s] %(name)s: %(message)s",
         datefmt="%Y-%m-%dT%H:%M:%S",
     )
