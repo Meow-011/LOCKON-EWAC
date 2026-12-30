@@ -5848,6 +5848,62 @@ Settings card test checks the new path.
 - The app does not show the file. A command to read it back would be one more
   way for the page to read a file, for a file a text editor opens.
 
+### v2.1.4: STOP as a failing receiver's port is dropped, and one full stop after an update's reason
+
+Items 12 and 13 of the review of v2.1.3 (positions, map and engine: findings 5
+and 6), both LOW, and both from before v2.1.3. Each change has a test that
+fails without it. The GPS tests run against fake ports on a fake clock, under a
+guard that blocks and records any real serial open or port listing: it
+recorded none.
+
+- **STOP could fail as the port of an unplugged receiver was dropped.** STOP
+  looked at `serial` twice under `_port_lock`, to see that it was open and then
+  to close it. The GPS thread closes a port whose third read in a row has
+  failed, and it set `serial` to None without that lock. A drop between STOP's
+  two looks left STOP closing None, and the engine answered "Command
+  'stop_scan' failed: 'NoneType' object has no attribute 'close'", shown as an
+  engine error. That came before the GPS thread was joined, before the engine
+  log recorded the stop and before `scan_stopped` was sent; the port was
+  closed anyway, by the drop. STOP now takes the handle out of `serial`, then
+  closes it, and the drop takes it out and closes it under the same lock, so
+  the two can no longer close one handle at once either. No code that holds
+  the lock takes it again or waits for another thread while it does (pyserial's
+  close cancels a pending read and does not wait for it), and the drop lists
+  the ports after it lets go.
+- **The port read twice where once would do.** `is_connected()` read `serial`
+  twice (`serial is not None and serial.is_open`), and `update()` once more for
+  the line. A STOP or a drop between two reads raised "'NoneType' object has no
+  attribute 'is_open'": on the GPS thread at STOP, ending a loop that was ending
+  anyway, and in the hardware test, which asks from a thread of its own whether
+  the survey holds the port, and went no further. Each reads it once now. Once
+  the reader is made, `serial` is set only under `_port_lock`.
+- **"…keeping the existing snapshot.. Still using data…"** Settings says a
+  failed UPDATE NOW as "Update failed: <reason>. Still using data generated …",
+  and the reason the engine gives when NVD sends nothing it can use ends with a
+  full stop of its own. Of the engine's own reasons only that one does, but the
+  Windows and library text the others carry can. Settings now ends the reason
+  with one full stop where it joins it, whoever wrote it; the engine's words
+  are unchanged.
+
+**The tests.** Three in `test_gps_recovery.py`. The review's interleaving, with
+the third failed read let fail from the port's `is_open` as STOP reads it:
+STOP returns, no port is open, and RESUME opens the port; before, STOP failed
+with the review's error. The other order, STOP sent while the drop closes the
+port: STOP waits for the close, finds no port, and the port is closed once;
+before, STOP closed it inside the drop's close. STOP right after one read of
+`serial`: neither `is_connected()` nor `update()` raises. One component test:
+the engine's own reason, and a reason with no data left to name, each end with
+a single full stop. The review's threaded race, 150 runs each of STOP and of
+STOP then RESUME at random moments around a search, still leaves no port open,
+no loop exception and no RESUME refused.
+
+Left out: the window is a few bytecodes. 3,000 runs of STOP at random moments
+around a drop, on real threads, found no failure on the old code either, so
+only the forced tests show it. Settings adds a full stop to a host error the
+same way when the offline basemap cannot be checked, when OPEN FOLDER or SHOW
+IN FOLDER fails, and when the purge fails, and some host errors end with one.
+Those were not among these items and are unchanged.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
