@@ -978,6 +978,49 @@ test('an archive with no passive capture prints no passive section', async () =>
   assert.doesNotMatch(textOf(lines), /HEARD PASSIVELY/);
 });
 
+test('an archive with nothing in it prints a sentence, not a table with only its header row', async () => {
+  /*
+    Review of v2.1.3, retest-report LOW 5: a sweep saved after STOP with no
+    host printed a HOSTS page holding the column headings and nothing else.
+    Addresses from RFC 5737; the station is made up.
+  */
+  const onPageOf = (lines, heading) => {
+    const page = lines.find(l => l.text === heading)?.page;
+    assert.ok(page, `no "${heading}" page`);
+    return lines.filter(l => l.page === page).map(l => l.text);
+  };
+
+  const sweep = await renderDocument([lan({ subnet: '192.0.2.0/24' }, { targetName: 'STOPPED SWEEP' })]);
+  const hosts = onPageOf(sweep.lines, 'HOSTS: STOPPED SWEEP');
+  assert.ok(hosts.includes('No host answered in this sweep (see SUBNET SWEEP COVERAGE).'), JSON.stringify(hosts));
+  assert.ok(!hosts.includes('IP Address'), 'the empty table is still drawn');
+  assert.ok(sweep.lines.some(l => l.text === 'SUBNET SWEEP COVERAGE'), 'the sentence points at a section that is not there');
+
+  // What a passive capture heard still follows, on the same page.
+  const heard = await renderDocument([lan({
+    subnet: '192.0.2.0/24',
+    passiveCapture: {
+      startedAt: Date.UTC(2026, 11, 8, 9, 0, 0), interface: 'Wi-Fi', dropped: 0,
+      hosts: [{ ip: '192.0.2.77', mac: '00:00:5e:00:53:77', hostname: 'printer', source: 'MDNS', timestamp: '2026-12-08T09:02:00Z' }],
+    },
+  }, { targetName: 'QUIET LAN' })]);
+  const quiet = onPageOf(heard.lines, 'HOSTS: QUIET LAN');
+  assert.ok(quiet.includes('No host answered in this sweep (see SUBNET SWEEP COVERAGE).'));
+  assert.ok(quiet.includes('HEARD PASSIVELY, NOT PROBED'), JSON.stringify(quiet));
+  assert.ok(quiet.includes('00:00:5E:00:53:77'));
+  const at = text => heard.lines.find(l => l.text === text);
+  assert.ok(at('HEARD PASSIVELY, NOT PROBED').y > at('No host answered in this sweep (see SUBNET SWEEP COVERAGE).').y,
+    'the passive section is not below the sentence');
+
+  // A survey that heard nothing, likewise, and no line about position codes it does not have.
+  const survey = await renderDocument([wifi([], { targetName: 'QUIET ROAD' })]);
+  const networks = onPageOf(survey.lines, 'NETWORKS: QUIET ROAD');
+  assert.ok(networks.includes('No network was heard in this survey.'), JSON.stringify(networks));
+  assert.ok(!networks.includes('BSSID'));
+  assert.doesNotMatch(networks.join(' '), /Pos\. codes are explained/);
+  for (const doc of [sweep, heard, survey]) assert.deepEqual(overrun(doc.lines), []);
+});
+
 test('the table of archives in a consolidated summary keeps to the document margins', async () => {
   /*
     The one summary table with no `margin`: autotable's default is 14.1 mm a
