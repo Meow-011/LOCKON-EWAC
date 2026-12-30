@@ -5848,6 +5848,83 @@ Settings card test checks the new path.
 - The app does not show the file. A command to read it back would be one more
   way for the page to read a file, for a file a text editor opens.
 
+### v2.1.4: Tiles refused behind a block page, a figure left waiting, empty tables, and every retest row
+
+From the review of v2.1.3 (positions-map-engine: findings 1 and 4;
+retest-report: LOW 1 and 5, and idea 2). Each fix has a test that fails
+without it; no migration, no dependency and no new setting.
+
+- **SATELLITE still went back and forth behind a block page, and so did DARK
+  with its style read from the cache.** v2.1.3 ended the returns when a return
+  failed at once on its style. SATELLITE's style is written out in the code,
+  and DARK's can come from the WebView's cache, so behind a filter that
+  answers the check and refuses the tiles, the style loads, every tile fails,
+  and the map went offline on its tiles 4 s or more later, as for a lost
+  connection. The review's driver counted 13 returns in 20 minutes. A tile
+  error cannot tell a filter from a dead spot: MapLibre reports a network
+  failure, a CORS refusal and a 403 page sent without CORS headers alike, as
+  status 0. So a return that draws no basemap tile before its tiles fail now
+  asks the server once more, at once, with the same HEAD request, which names
+  no area. An answer means the server is there and its tiles are not: the
+  returns end, as for a style, until the window reports a connection or RETRY
+  builds a new map. No answer means a dead spot began after the return, and
+  the returns go on, the hold-off doubling as before. A return whose tiles
+  drew is a return that worked, and a later run of failures is a connection
+  lost, as before. On the stub, over 20 minutes, each basemap now makes one
+  return, two checks and no more. The style path is unchanged.
+- **A parked rig's map stayed blank.** Tiles count as stopped only after 6
+  failures spread over at least 4 s (`lostAfterMs`), so that a burst of bad
+  tiles is never enough. MapLibre does not ask again for a failed tile while
+  it is in view, so a map that does not move fails in one burst: parked where
+  the tiles cannot load, it never went offline and said only that the imagery
+  might be incomplete. A map that has drawn no basemap tile since its style
+  was set now gives a burst `lostAfterMs` for one to load, and goes offline if
+  none has. One that has drawn a tile keeps the online map, as before.
+- **The message kept saying the map waits for the connection to change after
+  it had changed.** After a refused return, a new connection set the returns
+  going again but left the text, so the dashboard still read "…keeps this one
+  until the connection changes" and the Reports map still left out that the
+  online map comes back by itself. Both now go back to the plain offline text
+  when the window reports a connection.
+- **The report figure kept an online map whose tiles never arrived.** v2.1.3
+  swapped the backdrop when more tiles failed than loaded once the view
+  settled. A request that hangs holds back MapLibre's `idle`, and a SYN that
+  gets no answer fails on Windows after about 21 s, past the figure's 20 s
+  wait: the wait ran out with nothing failed, and the figure was the online
+  map with the survey blank. A wait that runs out now swaps the backdrop too.
+  An online figure that draws reaches `idle` well inside the wait.
+- **"No offline basemap archive could be read" under a grid drawn because the
+  installed archive would not load.** The note now says the archive was read
+  but would not load, on each of the three ways to the grid.
+- **An empty sweep printed a HOSTS table with its header and no rows.** It now
+  says "No host answered in this sweep (see SUBNET SWEEP COVERAGE)", with the
+  passive capture under it as before. A survey that heard no network says "No
+  network was heard in this survey." in place of a bare NETWORKS table and the
+  key under it.
+- **The PDF printed 60 rows a retest group and the rest nowhere:** in the
+  review's run, 60 of 318 STILL OPEN. **RETEST CSV**, in the EXPORT menu under
+  DATA once a baseline is chosen, writes every finding of the comparison, one
+  row each: RETEST (the group), SEVERITY, SUBJECT, FINDING, RISK_SCORE,
+  SUBJECT_TYPE, CATEGORY, FINGERPRINT, BASELINE and BASELINE_RECORDED, in the
+  PDF's order, through the cell writer the other CSVs use. The comparison is
+  the one a PDF of the archive holds (`ReportData.retest`), so the two cannot
+  disagree about a group. It is a file of its own: rows for the retest in the
+  archive's CSV would break its one row per access point or host, and a
+  second file from the same click would meet WebView2's prompt for more than
+  one download. The sentence under a cut group now says where the rest are.
+
+**Left out.**
+
+- A return that meets a passing failure of its style still ends the returns
+  until the connection changes or RETRY, as v2.1.3 designed it (the review's
+  scenario D). The tile path has the same edge, narrower: the link must drop
+  for the 4 s the tiles take to fail and be back for the check at once.
+- A merged PDF's retest has no CSV of its own. The RETEST CSV is made from one
+  archive and compares that archive alone with the baseline; the merged PDF's
+  sentence says so.
+- The second check and the tile rules are tested on the recording stub. A real
+  block page has not been met in WebView2.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
