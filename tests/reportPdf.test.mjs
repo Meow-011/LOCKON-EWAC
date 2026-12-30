@@ -883,6 +883,26 @@ test('the survey map key draws the four shapes with their counts, and the captio
   assert.deepEqual(overrun(lines), [], 'a key or caption line runs past the margin');
 });
 
+test('a figure on the grid because the installed archive would not load says so under it', () => {
+  // Review of v2.1.3, retest-report LOW 1: it said no archive could be read.
+  const doc = new jsPDF();
+  const lines = record(doc);
+  doc.addImage = () => doc;
+  const layout = createLayout(doc);
+  const surveyMap = {
+    ...NO_FIGURE, reason: undefined, image: 'data:image/jpeg;base64,AAAA', width: 1600, height: 1100,
+    plotted: 1, counts: { HIGH: 1 }, shapes: { diamond: 0, triangle: 0, square: 0, circle: 1 },
+    basemap: 'offline-grid', basemapArchiveFailed: true,
+  };
+  renderSurveyCoverage(layout, { coverageSections: [] }, { surveyMap });
+
+  const text = textOf(lines);
+  assert.match(text, /BASEMAP UNAVAILABLE - THIS IS A GRID, NOT CARTOGRAPHY/);
+  assert.match(text, /the offline basemap archive installed on this machine was read but would not load, so the backdrop is the offline grid/);
+  assert.doesNotMatch(text, /no offline basemap archive could be read/);
+  assert.deepEqual(overrun(lines), []);
+});
+
 test('an export with nothing to draw prints no survey-map notice', async () => {
   const { lines } = await renderDocument([lan({ hosts: [] })]);
   assert.ok(!lines.some(l => l.text === 'SURVEY MAP'));

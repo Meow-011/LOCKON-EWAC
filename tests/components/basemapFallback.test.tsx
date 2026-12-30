@@ -941,15 +941,20 @@ describe('the report figure', () => {
   });
 
   test('online, nothing changes: the online basemap, and no note', async () => {
-    const pending = captureSurveyMap(KESTREL_APS, [], { timeoutMs: 50 });
+    const pending = captureSurveyMap(KESTREL_APS, [], { timeoutMs: 10_000 });
     await vi.waitFor(() => expect(instances).toHaveLength(1));
     const map = instances[0];
     map.emit('load');
+    // The framed view's tiles arrive, and the view settles well inside the wait.
+    await vi.waitFor(() => expect(map.record.fitted).toHaveLength(1));
+    map.emit('sourcedata', { sourceId: 'carto', source: { type: 'vector' }, tile: {}, dataType: 'source' });
+    map.emit('idle');
     const result = await pending;
 
     expect(map.record.styles).toEqual([REPORT_MAP_STYLE]);
     expect(result.basemap).toBe('cartography');
     expect(result.basemapNoNetwork).toBeUndefined();
+    expect(result.basemapArchiveFailed).toBeUndefined();
     expect(basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork)).toBeNull();
   });
 
@@ -1025,5 +1030,80 @@ describe('the report figure', () => {
     expect(map.record.styles).toEqual([REPORT_MAP_STYLE]);
     expect(result.basemap).toBe('cartography');
     expect(basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork)).toBeNull();
+  });
+
+  /*
+    Tiles that neither load nor fail before the wait runs out (review of
+    v2.1.3, retest-report LOW 1). A tile request with no answer fails on
+    Windows after about 21 s, past the 20 s wait, and only failures inside
+    the wait were counted: the online map was kept with the survey's area
+    blank, and no note. The wait is cut to 100 ms here.
+  */
+  async function framedAndLeftHanging(loaded: number) {
+    const pending = captureSurveyMap(KESTREL_APS, [], { timeoutMs: 100 });
+    await vi.waitFor(() => expect(instances).toHaveLength(1));
+    const map = instances[0];
+    map.emit('load');
+    await vi.waitFor(() => expect(map.record.fitted).toHaveLength(1));
+    for (let i = 0; i < loaded; i++) map.emit('sourcedata', { ...basemapTile, dataType: 'source' });
+    // No `idle`: the rest of the view's requests are still open when the wait ends.
+    return { map, pending };
+  }
+
+  test.each([
+    ['every tile still hanging', 0],
+    ['one tile loaded and the rest still pending', 1],
+  ])('%s when the wait runs out: the archive and its note, not a blank online map', async (_, loaded) => {
+    const reset = await withKestrelArchive();
+    try {
+      const { map, pending } = await framedAndLeftHanging(loaded as number);
+      await vi.waitFor(() => expect(map.record.styles).toHaveLength(2));
+      expect(Object.keys(map.record.styles[1]?.sources ?? {})).toContain('protomaps');
+      await swappedAndSettled(map);
+      const result = await pending;
+
+      expect(result.basemap).toBe('offline-archive');
+      expect(basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork)?.title)
+        .toBe('BASEMAP FROM THE OFFLINE ARCHIVE ON THIS MACHINE');
+    } finally {
+      reset();
+    }
+  });
+
+  test('with no archive installed, a wait that runs out gives the grid, stated as one', async () => {
+    const { resetOfflineStyle } = await import('../../src/lib/basemap');
+    resetOfflineStyle();
+    const { map, pending } = await framedAndLeftHanging(0);
+    await vi.waitFor(() => expect(map.record.styles).toHaveLength(2));
+    expect(map.record.styles[1]).toBe(REPORT_MAP_OFFLINE_STYLE);
+    await swappedAndSettled(map);
+    const result = await pending;
+
+    expect(result.basemap).toBe('offline-grid');
+    expect(result.basemapArchiveFailed).toBeUndefined();
+    expect(basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork, result.basemapArchiveFailed)?.body)
+      .toMatch(/and no offline basemap archive could be read on this machine, so the backdrop is the offline grid/);
+  });
+
+  test('an archive that was read and would not load is not called one that could not be read', async () => {
+    const reset = await withKestrelArchive();
+    try {
+      const { map, pending } = await framedWith(4, 0);
+      await vi.waitFor(() => expect(map.record.styles).toHaveLength(2));
+      // The archive's style: a glyph or sprite request fails before style.load.
+      map.emit('error', { error: new Error('glyphs 404') });
+      await vi.waitFor(() => expect(map.record.styles).toHaveLength(3));
+      expect(map.record.styles[2]).toBe(REPORT_MAP_OFFLINE_STYLE);
+      await swappedAndSettled(map);
+      const result = await pending;
+
+      expect(result.basemap).toBe('offline-grid');
+      expect(result.basemapArchiveFailed).toBe(true);
+      const body = basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork, result.basemapArchiveFailed)?.body;
+      expect(body).toMatch(/^The online basemap could not be fetched when this document was generated and the offline basemap archive installed on this machine was read but would not load, so the backdrop is the offline grid\./);
+      expect(body).not.toMatch(/no offline basemap archive could be read/);
+    } finally {
+      reset();
+    }
   });
 });
