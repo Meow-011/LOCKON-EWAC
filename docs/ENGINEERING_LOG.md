@@ -5899,10 +5899,16 @@ no loop exception and no RESUME refused.
 
 Left out: the window is a few bytecodes. 3,000 runs of STOP at random moments
 around a drop, on real threads, found no failure on the old code either, so
-only the forced tests show it. Settings adds a full stop to a host error the
-same way when the offline basemap cannot be checked, when OPEN FOLDER or SHOW
-IN FOLDER fails, and when the purge fails, and some host errors end with one.
-Those were not among these items and are unchanged.
+only the forced tests show it. The drop closes the port the reader holds when
+it gets the lock, and does not check that it is the one whose reads failed: a
+RESUME that opened a port in between would see that port closed as lost. The
+engine runs one command at a time, STOP waits up to 2 s for the GPS thread,
+and a read in progress ends when STOP closes the port, so that needs the GPS
+thread held up past STOP's wait; nothing guards against it. Settings adds a
+full stop to a host error the same way when the offline basemap cannot be
+checked, when OPEN FOLDER or SHOW IN FOLDER fails, and when the purge fails,
+and some host errors end with one. Those were not among these items and are
+unchanged.
 
 ### Known gaps, stated plainly
 
