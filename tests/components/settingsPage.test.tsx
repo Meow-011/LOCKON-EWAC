@@ -93,6 +93,21 @@ describe('the CVE update', () => {
     expect(await screen.findByText('Update failed: NVD returned 503. Still using data generated 29 Nov 2026.')).toBeTruthy();
     expect(screen.getByRole('button', { name: /Update now/i })).toBeTruthy();
   });
+
+  // Finding 6 of the review of v2.1.3: "…keeping the existing snapshot.. Still using data…".
+  test('a reason that ends with a full stop of its own is not given a second', async () => {
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /Update now/i }));
+    // engine/cve_feed.py's own words when NVD sends nothing it can use.
+    act(() => emit('cve_update_error', {
+      message: 'NVD returned no version-pinned entries; keeping the existing snapshot.',
+      retained: { generated_at: '2026-11-29T08:00:00+00:00' },
+    }));
+    expect(await screen.findByText('Update failed: NVD returned no version-pinned entries; keeping the existing snapshot. Still using data generated 29 Nov 2026.')).toBeTruthy();
+    // Nor when there is no data left to name, and whoever wrote the stop.
+    act(() => emit('cve_update_error', { message: "NVD request failed for 'nginx:nginx': timed out." }));
+    expect(await screen.findByText("Update failed: NVD request failed for 'nginx:nginx': timed out.")).toBeTruthy();
+  });
 });
 
 describe('the CVE update and a lost engine', () => {

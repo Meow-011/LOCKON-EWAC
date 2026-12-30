@@ -112,7 +112,11 @@ export function LocalDataCard() {
       const kept = d.retained?.generated_at
         ? ` Still using data generated ${dayLabel(d.retained.generated_at)}.`
         : '';
-      setCveMessage(`Update failed: ${d.message}.${kept}`);
+      // The reason can end with a full stop of its own, the engine's or that of
+      // the Windows or library text inside it: "…keeping the existing
+      // snapshot.. Still using data…". It ends with one here, whoever wrote it.
+      const reason = String(d.message).trim().replace(/\.+$/, '');
+      setCveMessage(`Update failed: ${reason}.${kept}`);
     });
 
     /*
