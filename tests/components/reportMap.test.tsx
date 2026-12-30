@@ -532,6 +532,36 @@ describe('when the basemap does not arrive', () => {
     expect(net.requests).toHaveLength(1);
     expect(currentStyle(map)).toBe(archive.style);
   });
+
+  test('after a refused return, a connection that changes brings the promise back with it', async () => {
+    /*
+      Review of v2.1.3, positions-map-engine finding 4. The map asked again
+      once the connection changed, and this panel went on leaving out that the
+      online map comes back by itself, until the next return.
+    */
+    vi.useFakeTimers();
+    archive.style = { version: 8, name: 'installed archive', sources: {}, layers: [] };
+    net.reachable = true;
+    const map = mountUnloaded();
+    const settle = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); });
+    const PROMISE = /The online map comes back by itself once the connection answers/;
+    const setOnline = (on: boolean) =>
+      Object.defineProperty(window.navigator, 'onLine', { value: on, configurable: true });
+
+    act(() => { map.emit('error', { error: new Error('style.json: 403 Forbidden') }); });
+    await settle();
+    await act(async () => { await vi.advanceTimersByTimeAsync(T.settleMs); });
+    await settle();
+    act(() => { map.emit('error', { error: new Error('style.json: 403 Forbidden') }); });
+    await settle();
+    expect(screen.queryByText(PROMISE)).toBeNull();
+
+    act(() => { setOnline(false); window.dispatchEvent(new Event('offline')); });
+    act(() => { setOnline(true); window.dispatchEvent(new Event('online')); });
+    expect(screen.getByText(PROMISE)).toBeTruthy();
+    expect(screen.getByText(/using the installed offline basemap/)).toBeTruthy();
+    expect(screen.queryByText(/until the connection changes/)).toBeNull();
+  });
 });
 
 /*

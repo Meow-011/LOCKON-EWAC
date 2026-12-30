@@ -41,6 +41,25 @@
  *    rebuilt each time (review of v2.1.2). Asking with CORS and requiring a 2xx
  *    would have caught the 403 but not a style whose sources fail, and would
  *    stake every return on each provider answering a CORS HEAD request.
+ *    When the window reports the connection again, the banner stops saying
+ *    the map waits for it (v2.1.4).
+ *  - and so does a return on which no basemap tile loads while they keep
+ *    failing, if the server still answers when asked again at once (v2.1.4).
+ *    SATELLITE is a style written out here, with no document to fail, and
+ *    DARK's can come from WebView2's cache: behind a filter that answers the
+ *    check and blocks every tile, the map went back and forth, 13 returns in
+ *    20 minutes (review of v2.1.3). The error a tile gets cannot tell the
+ *    filter from a dead spot (a block page with no CORS header fails as a
+ *    network error does), and the tiles take four seconds or more to show
+ *    either, long enough for a dead spot to begin after the return. Asked
+ *    again, a dead spot does not answer: the connection went, and the returns
+ *    go on. A style fails within moments of the first check's answer, so
+ *    that path keeps v2.1.3's rule.
+ *  - A burst of failed tiles too short to count, on a basemap with no tile
+ *    drawn since its style was set, gets `lostAfterMs` for one to load before
+ *    the map moves (v2.1.4). A view asks for its tiles at once and a parked
+ *    rig asks for no more, so the failures stopped short of the count's time
+ *    and the map stayed blank online over an installed archive.
  *
  * The data layers ride every swap: the caller re-registers them on `styledata`.
  * RETRY stays, for an operator who wants the online map tried now.
@@ -86,9 +105,10 @@ export interface BasemapFallback {
   isActive(): boolean;
   /**
    * False while the map waits for the connection to change before it tries the
-   * online style again: that style failed at once the last time the map went
-   * back to it. The message says so; a caller that adds its own line about
-   * coming back by itself should leave it out then.
+   * online style again: the last time the map went back to it, its server
+   * answered and the style, or every tile of it, failed. The message says so;
+   * a caller that adds its own line about coming back by itself should leave
+   * it out then. The message is sent again when the connection changes.
    */
   returnsByItself(): boolean;
   /** The caller's layers are on the style: a hang or a failure is no longer fatal. */
@@ -100,7 +120,12 @@ export interface BasemapFallback {
 export const CONNECTION_TIMING = {
   /** Basemap tile failures in a row, none loading between, that mean the connection has gone... */
   lostAfterFailures: 6,
-  /** ...and the least time from the first of them to the last, in milliseconds. */
+  /**
+   * ...and the least time from the first of them to the last, in milliseconds.
+   * On a basemap with no tile drawn since its style was set, this long from the
+   * first of them with none loading is enough: a parked rig asks for no more
+   * tiles once a view's have failed.
+   */
   lostAfterMs: 4000,
   /** How long the window's `offline` must hold: a roam between access points does not. */
   offlineGraceMs: 2000,
@@ -144,7 +169,8 @@ export function initialBasemap(remoteStyle: unknown, startOffline: boolean): { s
 const NO_NETWORK_AT_START = 'No network detected at startup';
 const ON_ARCHIVE = ' — using the installed offline basemap.';
 const ON_GRID = ' — offline grid in use.';
-/** After a return that failed at once: why the map does not go back again by itself. */
+const TILES_STOPPED = 'Basemap tiles stopped arriving';
+/** After a return that failed while the server answered: why the map does not go back again by itself. */
 const UNTIL_THE_CONNECTION_CHANGES =
   ' Its server answers, but the online basemap does not load, so the map keeps this one until the connection changes.';
 
@@ -211,8 +237,9 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
   /** Back on the online style, and its layers not registered yet. */
   let returning = false;
   /**
-   * The last return failed at once on the style or its sources: no more
-   * returns until the window's next `online` event. RETRY builds a new map.
+   * The last return failed while the server answered (the style or its sources
+   * at once, or every tile of it): no more returns until the window's next
+   * `online` event. RETRY builds a new map.
    */
   let refused = false;
   /** Counts the moves to the offline style, so a late archive read cannot act on an earlier one. */
@@ -225,9 +252,18 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
   let returnTicket = 0;
   /** Basemap tile failures since the last one that loaded: how many, and since when. */
   let streak: { failures: number; since: number } | null = null;
+  /**
+   * A tile of the online basemap has loaded since its style was last set. A
+   * return on which none has, while they kept failing, did not work.
+   */
+  let tileLoaded = false;
+  /** Looks again at a burst of failures too short to count, on a basemap with nothing drawn. */
+  let burstTimer: ReturnType<typeof setTimeout> | null = null;
   /** When the map last went back online by itself, and how long the next return waits. */
   let returnedAt: number | null = null;
   let holdOff: number = T.settleMs;
+  /** What the banner says about the offline style, before why it stays there. */
+  let offlineText = '';
 
   const clearTimers = () => {
     if (graceTimer) clearTimeout(graceTimer);
@@ -235,6 +271,13 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
     graceTimer = null;
     watchdogTimer = null;
   };
+  // Not in clearTimers: the caller's layers going on the style is not a tile loading.
+  const clearBurst = () => {
+    if (burstTimer) clearTimeout(burstTimer);
+    burstTimer = null;
+  };
+  /** The banner for the offline style, and while the map waits for a new connection, why. */
+  const showOffline = () => onFault(`${offlineText}${refused ? UNTIL_THE_CONNECTION_CHANGES : ''}`);
   const cancelReturn = () => {
     returnTicket += 1;
     if (returnTimer) clearTimeout(returnTimer);
@@ -262,7 +305,8 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
         // the online map taken away from under it.
         if (style && !disposed && active && move === offlineMove) {
           map.setStyle(style as any, { diff: false });
-          onFault(`${cause}${ON_ARCHIVE}${refused ? UNTIL_THE_CONNECTION_CHANGES : ''}`);
+          offlineText = `${cause}${ON_ARCHIVE}`;
+          showOffline();
         }
       })
       .catch(err => console.error(`[${tag}] Offline basemap could not be loaded:`, err));
@@ -299,20 +343,52 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
   };
 
   /**
+   * After a return on which no basemap tile loaded while they kept failing.
+   * Either the server answers and its tiles do not load (a web filter's block
+   * page, a portal's login page), or the connection went again just after the
+   * return (a dead spot). Asked once more, now: an answer means the first, and
+   * the map stays put until the connection changes; none means the second, and
+   * the returns go on as after any lost connection.
+   */
+  const refuseIfServerAnswers = () => {
+    cancelReturn();
+    if (disposed || !active || remoteStyle == null || !onlineNow()) {
+      tryReturnIn(holdOff);
+      return;
+    }
+    const ticket = returnTicket;
+    void (probeUrl ? answers(probeUrl, T.probeTimeoutMs) : Promise.resolve(true)).then(ok => {
+      if (ticket !== returnTicket || disposed || !active) return;
+      if (ok && onlineNow()) {
+        refused = true;
+        showOffline();
+      } else {
+        tryReturnIn(holdOff);
+      }
+    });
+  };
+
+  /**
    * Swap to the offline style so the data layers still get a home.
    *
-   * `failedAtOnce`: the style or its sources failed, rather than the connection
-   * going or the watchdog running out. On the way back to the online style that
-   * means the server answers and the style will not load, so asking again would
-   * only repeat it: the map stays put until the connection changes.
+   * `why`, when it is not the connection going or the watchdog running out:
+   *  - 'failed': the style or its sources failed at once. On the way back to
+   *    the online style that means the server answers and the style will not
+   *    load, so asking again would only repeat it: the map stays put until the
+   *    connection changes.
+   *  - 'tiles': its tiles stopped arriving. On a return on which none loaded,
+   *    that is the same, if the server still answers: `refuseIfServerAnswers`.
    */
-  function goOffline(cause: string, failedAtOnce = false) {
+  function goOffline(cause: string, why: 'lost' | 'failed' | 'tiles' = 'lost') {
     if (disposed || active) return;
-    if (failedAtOnce && returning) refused = true;
+    if (why === 'failed' && returning) refused = true;
+    // Read before the return is forgotten below.
+    const returnDrewNothing = why === 'tiles' && returnedAt !== null && !tileLoaded;
     active = true;
     returning = false;
     offlineMove += 1;
     clearTimers();
+    clearBurst();
     streak = null;
     // A return that did not last: wait longer before the next one.
     if (returnedAt !== null) {
@@ -323,7 +399,8 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
       // The archive if it has been read, the grid now and the archive later if
       // not: reading its header is a disk read, and the map is already broken.
       const ready = offlineStyleIfReady();
-      onFault(`${cause}${ready ? ON_ARCHIVE : ON_GRID}${refused ? UNTIL_THE_CONNECTION_CHANGES : ''}`);
+      offlineText = `${cause}${ready ? ON_ARCHIVE : ON_GRID}`;
+      showOffline();
       // The failed style never fired `load`; setStyle gives a fresh chance, and
       // the caller's `styledata` handler re-registers its sources.
       map.setStyle((ready ?? MAP_STYLES.OFFLINE) as any, { diff: false });
@@ -331,7 +408,9 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
     } catch (err) {
       console.error(`[${tag}] Offline basemap fallback failed:`, err);
     }
-    if (!refused) tryReturnIn(holdOff);
+    if (refused) return;
+    if (returnDrewNothing) refuseIfServerAnswers();
+    else tryReturnIn(holdOff);
   }
 
   /** Back to the online style, under the watchdog a first load has. */
@@ -340,7 +419,9 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
     active = false;
     returning = true;
     clearTimers();
+    clearBurst();
     streak = null;
+    tileLoaded = false;
     returnedAt = Date.now();
     onFault('Connection back — loading the online basemap.');
     try {
@@ -369,9 +450,21 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
         const now = Date.now();
         if (!streak) streak = { failures: 0, since: now };
         streak.failures += 1;
-        if (streak.failures >= T.lostAfterFailures && now - streak.since >= T.lostAfterMs) {
-          goOffline('Basemap tiles stopped arriving');
-          return;
+        if (streak.failures >= T.lostAfterFailures) {
+          if (now - streak.since >= T.lostAfterMs) {
+            goOffline(TILES_STOPPED, 'tiles');
+            return;
+          }
+          // A view asks for its tiles at once and a parked rig asks for no
+          // more, so the failures can stop short of lostAfterMs. A blip on a
+          // basemap that has drawn is not worth leaving it for; one with
+          // nothing drawn is blank. Look again once lostAfterMs have passed.
+          if (!tileLoaded && !burstTimer) {
+            burstTimer = setTimeout(() => {
+              burstTimer = null;
+              if (!disposed && !active && !tileLoaded) goOffline(TILES_STOPPED, 'tiles');
+            }, streak.since + T.lostAfterMs - now);
+          }
         }
       }
       onFault('Basemap tiles unavailable — imagery may be incomplete.');
@@ -381,7 +474,7 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
     if (!e?.sourceId) {
       // A style document, sprite or glyph failure: the style will never load,
       // so `load` never fires. Fall back now.
-      goOffline(`Basemap "${styleName}" could not be loaded${onlineNow() ? '' : ' (no network)'}`, true);
+      goOffline(`Basemap "${styleName}" could not be loaded${onlineNow() ? '' : ' (no network)'}`, 'failed');
       return;
     }
 
@@ -392,7 +485,7 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
       graceTimer = setTimeout(() => {
         graceTimer = null;
         if (!disposed && !registered()) {
-          goOffline(`Basemap sources for "${styleName}" are unreachable`, true);
+          goOffline(`Basemap sources for "${styleName}" are unreachable`, 'failed');
         }
       }, graceMs);
     }
@@ -401,7 +494,10 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
   // A basemap tile that loaded ends a run of failures: the network carried it.
   // MapLibre reports a 404 this way too, which is the server answering.
   map.on('sourcedata', (e: any) => {
-    if (streak && e?.tile && isBasemapSource(e)) streak = null;
+    if (!e?.tile || !isBasemapSource(e)) return;
+    streak = null;
+    clearBurst();
+    if (!active) tileLoaded = true;
   });
 
   // The window's word on the connection, for a basemap that needs one.
@@ -415,8 +511,13 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
   };
   const back = () => {
     cancelLost();
-    // A new connection may reach what the last one could not: try once more.
-    refused = false;
+    // A new connection may reach what the last one could not: try once more,
+    // and stop saying the map waits for one. The Reports map takes its own
+    // line about coming back by itself from the same call (review of v2.1.3).
+    if (refused) {
+      refused = false;
+      if (active) showOffline();
+    }
     if (active) tryReturnIn(holdOff);
   };
   const follow = remoteStyle != null && typeof window !== 'undefined';
@@ -442,6 +543,7 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
     dispose: () => {
       disposed = true;
       clearTimers();
+      clearBurst();
       cancelLost();
       cancelReturn();
       if (follow) {
