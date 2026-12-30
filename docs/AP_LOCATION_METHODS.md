@@ -721,6 +721,111 @@ roads 1.8 km long at the same distances, and 132 and 14 at 33 dBm), and
 2.4 GHz from 26 dBm (22 and 174 runs of 200). Since v2.1.3 neither fires on
 those through 0 dBi up to 33 dBm.
 
+The price on the other side is not only at 2 km. At 2.4 GHz, HDOP 1, two places
+are out of reach of each other only when the reading at both was about
+-43 dBm or stronger 500 m apart, -46 dBm 700 m apart, -49 dBm 1 km apart and
+-55 dBm 2 km apart. The v2.1.3 review simulated two radios with one address, a
+clone of an access point on two sites, each passed 30 m away on a 500 m road:
+about -50 dBm at both places at 2.4 GHz through 0 dBi. Through 0 to 5 dBi the
+bound gives them no position only from about 0.3 to 1.5 km apart, by band and
+antenna. At 500 m apart, 2.4 GHz, 0 dBi, all 60 runs of 60 were placed between
+the two, as resolved, a median 210 m from the nearer radio with a median
+radius of 186 m that covered either radio in 7. The same reach holds for
+"moves with the rig": strong readings prove travel only at places out of reach
+of each other, so a radio read at -45 to -55 dBm is recognised as moving only
+over about 0.6 to 2.0 km of route. A hotspot read at -45 dBm round a 250 m
+loop, or along 500 m of road, was marked R in 1 and 3 runs of 60.
+
+### Heard at two groups of places (code G, since v2.1.4)
+
+The bound asks whether one fixed transmitter could have been heard at both
+places. It cannot ask where one would have to be. Along a road driven past a
+radio the readings rise towards the point nearest it and fall away, and how
+fast they fall says how far off the road it is. Two groups of places heard
+strongly each have such a shape; one transmitter must explain both from one
+position, and a clone or a carried radio explains each from its own.
+
+`detectTwoGroups` runs on every estimate the estimators resolve, after them,
+and only adds a mark: `twoGroups: true` and a note put first. The groups are
+`detectHeardApart`'s, with one change: places `TWO_GROUPS_JOIN_M` (100 m) apart
+or less are always one group (`modelGroups(history, joinM)`). The model's ranges
+alone split a road heard strongly into pieces, because a -40 dBm reading's
+range is about 11 m and scans are 18 to 27 m apart; pieces of one road share a
+transmitter, so comparing them would test nothing. Only groups of
+`TWO_GROUPS_MIN_PLACES` (5) places or more with a reading of -60 dBm or
+stronger are compared: weak readings carry little of the shape and much of the
+walls.
+
+Each group is fitted alone over a grid of positions (`shapeMisfit`): at each
+position the reading less the band's reference power and the repeat
+correction is a straight line in `10·log10(d)`, with its power free and its
+exponent free between `TWO_GROUPS_EXPONENT_MIN` and `_MAX` (2 to 4), solved in
+closed form. Then both groups are fitted from one position, each group
+keeping its own power and exponent, so a radio heard through a wall from one
+road and across open ground from the other is not taken for two; that search
+is wider and also starts from each group's own best position and from the
+middle of the two, because overstating one position's misfit would overstate
+the case for two. One position costs two degrees of freedom, so how much worse
+it fits is an F statistic on 2 and n - 8 of them, with the spread the groups'
+own fits leave (never taken under `TEMPORAL_SIGMA_DB`, 2.5 dB). Its chance
+under one transmitter is `(1 + 2F/(n - 8))^(-(n - 8)/2)`, times the pairs of
+groups compared. Below `TWO_GROUPS_P_MAX` (1 in 100,000) the access point is
+marked. Its note gives the nearest distance between the two groups, the
+strongest reading of each and how far apart the two groups' own fits are.
+
+It keeps the estimator's position and radius. One fixed access point could
+still have been heard at both groups, so the rule cannot say there are two;
+the position is said to be in doubt, the way a mirror candidate is: code G in
+the report's POSITIONS table and on each network's row, "Placed, heard at two
+groups of places" in the CSV's POSITION column, a TWO GROUPS pill and a count
+in the KMZ, `two_groups` in the GeoJSON, a line in the map popups, the archive
+table and the drawer, and none of the "well constrained" figures.
+
+60 runs a setting, 3 dB of fading, `TWO_GROUPS_P_MAX` 1 in 100,000:
+
+| Simulated case | v2.1.3 | v2.1.4 |
+|---|---|---|
+| One fixed access point, the review's roads either side of it, 2.4 / 5 / 5.8 GHz, 0 / 5 / 9 dBi, with and without a ground reflection, 36 settings | not checked | marked in 0 runs in every setting |
+| One fixed access point, two roads within 300 m of it (parallel, offset, L-shaped, one through it; free space, and among walls), 2.4 to 5.8 GHz, 20 to 30 dBm, 0 to 9 dBi, 137 settings | not checked | marked in 0 of 8,220 runs (6,062 heard strongly from both roads) |
+| Two radios 300 m to 1.5 km apart, each 15 m from its road, placed by the bound | 0 marked | 579 of 589 (98%) |
+| The same, 30 m from each road | 0 marked | 778 of 1,018 (76%) |
+| The same, 60 m from each road | 0 marked | 290 of 1,643 (18%) |
+| One fixed access point under shadowing alike for 50 to 100 m along each road (6 to 8 dB), heard strongly from two roads, 72 settings | not checked | marked in 17 of 1,237 runs, up to 3 of 60 in one setting |
+| Two radios in that shade, 30 m from each road, placed by the bound | 0 marked | 101 of 790 (13%) |
+
+The two-radio rows are 2.4 GHz at 20 dBm, 5 GHz at 23 dBm and 5.8 GHz at
+27 dBm, each through 0, 5 and 9 dBi, at 300, 400, 500, 700, 1,000 and 1,500 m
+apart, counting the runs the bound left placed; the rest already had no
+position. At 60 m from each road the readings fall off too gently along it
+to show where they point. Shadowing that stays alike for 50 to 100 m bends a
+road's readings the way a transmitter elsewhere would; a fixed access point
+marked G there keeps its position and costs the reader a look at both places.
+In a 30-run screen of thresholds, 1 in 10,000 marked such an access point in
+38 of 1,382 runs where 1 in 100,000 marked 10, and caught nine clones in ten
+at 30 m instead of three in four.
+
+On the development database (13 missions, 446,663 readings, 8,805 network
+histories) version 6 marks no network G and changes no code, position or
+radius against version 5, before and after the device pass: no placed network
+there was heard at -60 dBm or stronger in two groups of places. All 6 networks
+that move with the rig and both heard too far apart are as they were.
+
+**Not shipped: a steadiness test for "moves with the rig".** A hotspot in the
+car reads about the same all along the route; a fixed access point's readings
+rise and fall with range. The test took an address read at -60 dBm or
+stronger at places more than 300 m apart, and asked how much worse its
+readings fit the best fixed transmitter the bound allows (free space, at most
+1 W with 15 dB to spare, at any position) than one steady level, in units of
+their spread. At its most sensitive setting that marked no fixed access point in
+any of 52 simulated settings (the review's roads through 9 dBi, with and
+without a reflection, an access point inside a walked loop and one 300 to
+700 m off a long road, 60 runs each), it marked a hotspot carried round a
+250 m loop in 23 runs of 60 (v2.1.3: 1) and round a 400 m loop in 17 (2), and
+no more than v2.1.3 on straight drives of 500 m, 1 km and 1.5 km (3, 39 and
+28). A looser setting marked one fixed access point inside a walked loop.
+That is not "most runs", so R still rests on the bound alone, and its reach is
+the one stated above.
+
 ## 4f. Networks and the devices that broadcast them
 
 A BSSID is one network, not one device. A home router broadcasting 2.4 and
@@ -737,7 +842,9 @@ adds the receiver's own error to the parked and single-reading radii (§4d) and
 the heard-too-far-apart rule (§4e). Version 4 (v2.1.1) decides that rule by a
 physical bound instead of the model's range (§4e). Version 5 (v2.1.3) makes
 room in that bound for a receiving antenna of up to 9 dBi, and holds the
-moves-with-the-rig rule to it too (§4e).
+moves-with-the-rig rule to it too (§4e). Version 6 (v2.1.4) marks a placed
+network heard at two groups of places (§4e); no position or other code
+changes.
 
 **Structure.** Networks whose addresses share the first five octets
 (`DEVICE_PREFIX_OCTETS`) are candidates. A locally administered address (bit

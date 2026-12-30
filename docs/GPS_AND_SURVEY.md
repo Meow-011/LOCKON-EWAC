@@ -368,6 +368,15 @@ Both rules allow for a receiving antenna of up to 9 dBi ([INSTALL](INSTALL.md)
 recommends 5 to 9 dBi omnis); survey through one of more gain and a fixed
 access point can be listed as either.
 
+One marked **heard at two groups of places** (code G, since v2.1.4) does have
+a position, but it was heard strongly at two groups of places and the readings
+of each fall off towards a transmitter of their own. One fixed access point
+could still have been heard at both, so it is placed; but two radios with one
+address, such as a copy of your access point, or one carried between the
+places, explain the readings better, and then the position and its radius may
+be neither radio's. Its note says how far apart the two groups were. Look at
+both places. A survey saved before v2.1.4 was not checked for this.
+
 The coverage section states how much of the mission recorded something. Time
 before the first fix and after the last counts as a dropout by the same rule as
 a gap in the middle, and any stretch longer than that with no fix and no reading

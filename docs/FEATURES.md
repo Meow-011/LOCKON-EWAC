@@ -356,13 +356,73 @@ gets no position in 9 of 90 runs, where v2.1.2 refused it in 78. Through the
 9 dBi antenna the bound makes room for, it reads 9 dB stronger, and gets none
 in 82 of 90.
 
+The same holds at the scale of one site, where it matters more. At 2.4 GHz the
+bound rules out one access point between two places only when it was read at
+about -43 dBm or stronger at both 500 m apart, -46 dBm 700 m apart and
+-49 dBm 1 km apart. Two radios with one address (a copy of an access point
+across a base), each passed 30 m away on a drive-by, read about -50 dBm at
+both places, which is strong, and through a 0 to 5 dBi antenna they are given
+no position only from about 0.3 to 1.5 km apart, by band and antenna. Nearer,
+every method placed them between the two, as resolved: 500 m apart, at
+2.4 GHz through 0 dBi, in 60 of 60 simulated runs, with a radius that covered
+either radio in 7. "Moves with the rig" has the same reach: a radio read at
+-45 to -55 dBm is recognised as moving only once it has been read that strongly
+at places about 0.6 to 2.0 km apart, so a hotspot read at -45 dBm, carried
+round a 250 m loop or 500 m along a road, was marked R in only 1 and 3 of 60
+simulated runs.
+
+### Heard at two groups of places
+
+Since v2.1.4 a placed access point that may be two radios is said to be in
+doubt, as a mirror-ambiguous one is: **heard at two groups of places** (code G
+in the report). Where the bound cannot rule out one transmitter, the shape of
+the readings can still point to two. Along a road driven past a radio the
+readings rise towards the point nearest it and fall away, and how they do says
+where it is. So each group of places heard at -60 dBm or stronger (5 places or
+more; places 100 m apart or less are always one group, so one drive-by is
+never compared with itself) is fitted alone, with its own position, power and
+path loss exponent (2 to 4), and then both from one position, each group
+keeping its own power and exponent, so a radio heard through a wall from one
+road and across open ground from the other is not taken for two. When one
+position fits so much worse that one transmitter would leave such a misfit
+less than once in 100,000 (an F test, times the pairs of groups compared), the
+network is marked G. Its note gives how far apart the two groups were, the
+strongest reading of each, and how far apart their own fits put a transmitter.
+It keeps the estimator's position and radius, which may be neither radio's,
+because one fixed access point could still have been heard at both.
+
+Simulated with 3 dB of fading, one fixed access point heard from roads either
+side of it was marked in none of 60 runs in any of the 36 settings the v2.1.3
+review tried (2.4, 5 and 5.8 GHz, 0, 5 or 9 dBi, with or without a ground
+reflection), nor in any of 8,220 runs on two roads within 300 m of it. Two
+radios 300 m to 1.5 km apart that the bound left placed were marked in 1,647
+of 3,250 runs: 98% with each radio 15 m from its road, 76% at 30 m, and 18% at
+60 m, where the readings fall off too gently along a road to show where they
+point. Buildings shape the readings too. Where they shade a road alike for 50
+to 100 m (6 to 8 dB), one fixed access point heard strongly from two roads was
+marked in 17 of 1,237 simulated runs that compared the two (up to 3 of 60 in
+one setting), and two radios in that shade in 101 of 790. On the development
+database version 6 marks no network and changes no other code or position: no
+placed network there was heard at -60 dBm or stronger in two groups of places.
+A survey placed before v2.1.4 was not checked, and the report's limits say how
+many of its placed networks that leaves.
+
+A steadiness test for "moves with the rig" was tried with it and not shipped.
+A hotspot in the car reads about the same all along the route, where a fixed
+access point's readings rise and fall with range. At its most sensitive
+setting that marked no fixed access point in any of 52 simulated settings, the
+test caught a hotspot carried round a 250 m loop in 23 of 60 runs (1 before)
+and round a 400 m loop in 17 (2 before), and no more than before on straight
+drives of 0.5 to 1.5 km. That is not most of them, so R still rests on the
+bound alone.
+
 ### The radio model
 
 Reference power is corrected for frequency: 5 GHz reads about 6.5 dB weaker and 6 GHz about 7.8 dB weaker than 2.4 GHz at the same range, and using one reference for all three placed the higher bands far too distant. The absolute 2.4 GHz reference (-40 dBm at 1 m) is a rule of thumb, **not a calibration against measured hardware** — distances scale with it, so systematic error is possible. The relative band correction is physics and is reliable. All of this, including the confidence-to-metres mapping, is printed in the report's method appendix.
 
 ### Cost
 
-The grid search was 40 ms per AP, which is nine seconds of frozen UI to open a 200-AP archive. It is now ~6 ms: squared-distance arithmetic (no square root in the inner loop), typed arrays, the posterior reusing the search grid instead of a third pass, and a capped diverse subset of sightings. Live scanning is additionally bounded by a per-second estimation budget so a dense city block cannot saturate the render thread, and archive post-processing yields to the event loop as it goes.
+The grid search was 40 ms per AP, which is nine seconds of frozen UI to open a 200-AP archive. It is now ~6 ms: squared-distance arithmetic (no square root in the inner loop), typed arrays, the posterior reusing the search grid instead of a third pass, and a capped diverse subset of sightings. Live scanning is additionally bounded by a per-second estimation budget so a dense city block cannot saturate the render thread, and archive post-processing yields to the event loop as it goes. The check for two groups of places costs nothing measurable on an ordinary drive-by; where an access point was heard strongly at two groups it took 2 to 6 ms when one position fits both (the search stops at the first that does), and 20 to 75 ms for one it marks, on 40 to 100 places.
 
 ---
 
