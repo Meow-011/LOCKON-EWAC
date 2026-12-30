@@ -98,6 +98,23 @@ describe('the offline basemap row', () => {
     expect(calls[0].args ?? {}).toEqual({});
   });
 
+  // Item 13 of the review of v2.1.3: a reason with a full stop of its own was given a second.
+  test('a check or OPEN FOLDER that fails ends the reason with one full stop', async () => {
+    script([]);
+    // basemap.rs's words when the app's data folder cannot be found: no full stop.
+    whenInvoke('basemap_status', () => { throw 'the application data directory could not be resolved: unknown path'; });
+    // explorer.rs's words where Explorer cannot be used: one full stop.
+    whenInvoke('open_basemap_folder', () => { throw 'Opening the folder is only supported on Windows.'; });
+    render(<SettingsPage />);
+    const r = await row(/^Offline basemap$/i);
+    expect(await within(r).findByText(
+      'The offline basemap could not be checked — the application data directory could not be resolved: unknown path.',
+    )).toBeTruthy();
+    await act(async () => { fireEvent.click(within(r).getByTestId('basemap-open-folder')); });
+    expect(await within(r).findByText('The folder could not be opened: Opening the folder is only supported on Windows.'))
+      .toBeTruthy();
+  });
+
   test('the notes sit under the facts column, not under the badge', async () => {
     script([BKK]);
     render(<SettingsPage />);
@@ -205,6 +222,21 @@ describe('the database backup row', () => {
     await act(async () => { fireEvent.click(within(r).getByTestId('backup-show-in-folder')); });
     expect(calls('show_backup_in_folder')).toHaveLength(1);
     expect(calls('show_backup_in_folder')[0].args ?? {}).toEqual({});
+  });
+
+  // Item 13 of the review of v2.1.3: a reason with a full stop of its own was given a second.
+  test("SHOW IN FOLDER that fails ends the host's reason with one full stop", async () => {
+    script([]);
+    whenInvoke('backup_database', () => SAVED);
+    // explorer.rs's words where Explorer cannot be used.
+    whenInvoke('show_backup_in_folder', () => { throw 'Opening the folder is only supported on Windows.'; });
+    render(<SettingsPage />);
+    const r = await row(/^Database backup$/i);
+    await act(async () => { fireEvent.click(within(r).getByTestId('backup-now')); });
+    const show = await within(r).findByTestId('backup-show-in-folder');
+    await act(async () => { fireEvent.click(show); });
+    expect(await within(r).findByText('The folder could not be opened: Opening the folder is only supported on Windows.'))
+      .toBeTruthy();
   });
 
   test('while it runs the button is disabled and says so, and a second press starts nothing', async () => {

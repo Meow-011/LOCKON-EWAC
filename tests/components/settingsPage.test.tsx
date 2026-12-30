@@ -251,6 +251,21 @@ describe('the purge', () => {
     expect(screen.getByText(/still be read from ewac\.db/)).toBeTruthy();
   });
 
+  // Item 13 of the review of v2.1.3: a reason with a full stop of its own was given a second.
+  test('a purge that fails ends its reason with one full stop, and goes no further', async () => {
+    renderPage();
+    // Any reason that ends with a full stop of its own.
+    whenInvoke('db_transaction', () => { throw 'The database is in use by another program.'; });
+    await userEvent.click(await screen.findByRole('button', { name: /REVIEW & PURGE/i }));
+    const go = await screen.findByRole('button', { name: 'EXECUTE PURGE' }) as HTMLButtonElement;
+    await userEvent.type(await screen.findByPlaceholderText('PURGE'), 'PURGE');
+    await waitFor(() => expect(go.disabled).toBe(false));
+    await userEvent.click(go);
+    expect(await screen.findByText('Purge failed: The database is in use by another program. '
+      + 'Nothing is guaranteed to have been deleted — re-check the footprint.')).toBeTruthy();
+    expect(sent.map(s => s.cmd)).not.toContain('purge_data');
+  });
+
   test('the browser-side copies of the LAN audit go too, not only memory', async () => {
     useIntrusionStore.setState({
       activeSsid: 'CORP-WIFI', targetSubnet: '10.0.0.0/24',

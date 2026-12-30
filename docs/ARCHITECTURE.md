@@ -228,7 +228,7 @@ LOCKON-EWAC/
 ├── tests/                        # 33 frontend suites (1190 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks; both refuse what the Tauri IPC refuses
-│   └── components/               # 41 files, 694 tests: vitest + jsdom against real components
+│   └── components/               # 41 files, 697 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses
