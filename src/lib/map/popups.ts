@@ -23,6 +23,7 @@ import {
   formatErrorRadius,
   formatMetres,
   isHeardApart,
+  isHeardAtTwoGroups,
   isHeardFromTwoPlaces,
   isMirrorAmbiguous,
   isMovingWithRig,
@@ -51,6 +52,8 @@ export interface ApPopupFacts {
   locationErrorM?: unknown;
   ambiguous?: unknown;
   mirrorDistanceM?: unknown;
+  /** Placed, but heard at two groups of places that may be two radios (`isHeardAtTwoGroups`). */
+  twoGroups?: unknown;
   resolved?: unknown;
   /** Unresolved, and heard from only two places (`isHeardFromTwoPlaces`): marked at the middle of them. */
   twoPlaces?: unknown;
@@ -89,6 +92,7 @@ export function apPopupFacts(ap: any, simulated: boolean, severity?: string): Ap
     locationErrorM: finiteNumber(ap?.location_error_m),
     ambiguous: isMirrorAmbiguous(ap),
     mirrorDistanceM: apMirror(ap)?.distanceM ?? null,
+    twoGroups: isHeardAtTwoGroups(ap),
     resolved: ap?.location_resolved !== false,
     twoPlaces: isHeardFromTwoPlaces(ap),
     moving: isMovingWithRig(ap),
@@ -182,6 +186,7 @@ export function positionQualifier(props: ApPopupFacts): string {
         ${method}
         <span class="${radiusM !== null && !tooWide ? 'text-gray-300' : 'text-amber-400/90'}">${radius}</span>
       </div>
+      ${truthy(props.twoGroups) ? `<div class="text-amber-400/90 mt-0.5">heard at two groups of places: may be two radios with this address, or one that was carried</div>` : ''}
       ${truthy(props.ambiguous) ? `<div class="text-amber-400/90 mt-0.5">1 of 2 positions that fit${
         typeof props.mirrorDistanceM === 'number'
           ? `, ${escapeHtml(formatMetres(props.mirrorDistanceM))} apart`

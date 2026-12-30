@@ -26,6 +26,11 @@ export interface EstimateFields {
   location_moving: boolean;
   /** True when it was heard at places too far apart for one fixed transmitter. */
   location_apart: boolean;
+  /**
+   * True when it was placed, but heard strongly at two groups of places whose
+   * readings each point to a transmitter of their own (`detectTwoGroups`).
+   */
+  location_two_groups: boolean;
   /** True when the position pooled every network of this one's device (`resolveDevices`). */
   location_pooled: boolean;
   location_confidence: number | null;
@@ -58,6 +63,8 @@ export function estimateFields(estimate: LocationEstimate | null): EstimateField
     location_moving: estimate?.moving === true,
     // Said differently from the hotspot in the car: it was not in the car.
     location_apart: estimate?.apart === true,
+    // Placed, and said to be in doubt: it may be two radios with one address.
+    location_two_groups: estimate?.twoGroups === true,
     // Placed from the readings of every network its device broadcasts, not its
     // own alone. False whenever its own estimate is applied, so a live update
     // after an archive-time pooling cannot keep a stale flag.

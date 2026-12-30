@@ -10,8 +10,8 @@ import { defaultCredsOf } from '../../lib/apRisk';
 import { wpsVersion2OrLater } from '../../lib/riskEngine';
 import {
   AMBIGUOUS_FLAG, apMirror, formatCoord, formatErrorRadius, formatLocationConfidence, formatMetres,
-  isMirrorAmbiguous, isMovingWithRig, isWirelessReport, locationMethodLabel, locationMethodNote, locationNotesOf,
-  movingLabelOf, positionCaveats, rogueVerdictOf, wpsObserved, type worstBySubject,
+  isHeardAtTwoGroups, isMirrorAmbiguous, isMovingWithRig, isWirelessReport, locationMethodLabel, locationMethodNote, locationNotesOf,
+  movingLabelOf, positionCaveats, rogueVerdictOf, TWO_GROUPS_LABEL, wpsObserved, type worstBySubject,
 } from '../../lib/report/archive';
 import type { ViewMode, SortConfig } from './ArchiveDataViews';
 import { KEY_MANAGEMENT_EXPLANATION, KEY_MANAGEMENT_SHORT, keyManagementOf } from '../../lib/keyManagement';
@@ -226,6 +226,19 @@ export function ArchiveTable({ selectedReport, tableData, sortConfig, handleSort
                         </span>
                         {isPlacedWithDevice(ap) && (
                           <span data-testid="placed-with-device" className="block text-gray-400">{PLACED_WITH_DEVICE_LABEL}</span>
+                        )}
+                        {isHeardAtTwoGroups(ap) && (
+                          <span data-testid="two-groups" className="mt-1 block">
+                            <span
+                              className="inline-block px-1.5 py-0.5 rounded text-[9px] font-tactical border bg-amber-400/10 text-amber-300 border-amber-400/40"
+                              title="Heard strongly at two groups of places, and the readings of each fall off towards a transmitter of its own. One fixed access point could still be heard at both, so it is placed, but this position and its radius may be neither radio's: two radios with this address, or one carried between the places, would explain the readings."
+                            >
+                              TWO GROUPS
+                            </span>
+                            <span className="mt-0.5 block text-[9px] text-amber-200/80 leading-snug">
+                              {TWO_GROUPS_LABEL}: may be two radios
+                            </span>
+                          </span>
                         )}
                         {isMirrorAmbiguous(ap) && (
                           <span className="mt-1 block">

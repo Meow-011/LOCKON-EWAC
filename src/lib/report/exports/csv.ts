@@ -23,8 +23,8 @@
 import { csvRow } from '../../csv';
 import { assessReport, hostsOf, isWirelessReport, PROVENANCE_LABEL, provenanceOf } from '../archive';
 import {
-  APART_LABEL, apMirror, formatLocationConfidence, isHeardApart, isMirrorAmbiguous, isMovingWithRig, isUnresolved,
-  MOVING_LABEL, positionCaveats,
+  APART_LABEL, apMirror, formatLocationConfidence, isHeardApart, isHeardAtTwoGroups, isMirrorAmbiguous, isMovingWithRig,
+  isUnresolved, MOVING_LABEL, positionCaveats, TWO_GROUPS_LABEL,
 } from '../../position';
 import { toHostInput, worstOf, wpsLabel } from '../../apRisk';
 import { finiteNumber } from '../../numbers';
@@ -40,15 +40,19 @@ const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /**
  * The POSITION column: where the access point is, in the KMZ's words. Placed,
- * "1 of 2 possible positions" (a placed one on a straight stretch of route),
- * "Heard, not placed" (the KMZ's folder for those it rings where they were
- * heard), or why it has no position at all, which the KMZ leaves out.
+ * "Placed, heard at two groups of places" (one that may be two radios with one
+ * address), "1 of 2 possible positions" (a placed one on a straight stretch of
+ * route), "Heard, not placed" (the KMZ's folder for those it rings where they
+ * were heard), or why it has no position at all, which the KMZ leaves out.
+ * Two groups is named before the mirror: both are in POSITION_CODES, and it is
+ * the larger doubt.
  */
 export function positionStatus(ap: any, fix: { lat: number; lon: number } | null): string {
   if (isHeardApart(ap)) return sentence(APART_LABEL);
   if (isMovingWithRig(ap)) return sentence(MOVING_LABEL);
   if (!fix) return 'No position';
   if (isUnresolved(ap)) return 'Heard, not placed';
+  if (isHeardAtTwoGroups(ap)) return `Placed, ${TWO_GROUPS_LABEL}`;
   if (isMirrorAmbiguous(ap)) return '1 of 2 possible positions';
   return 'Placed';
 }
@@ -126,8 +130,8 @@ export function buildCsv(report: IntelReport): string {
         'FIRST_SEEN', 'LAST_SEEN', 'DATA_SOURCE',
         // The long text last. WHAT_TO_DO is the KMZ card's boxed fix, for the
         // finding ISSUE names. POSITION_CODES is the PDF's Pos. column (M, S, R,
-        // F, D, E, A, N, U; legend under POSITIONS), so a row in the report can
-        // be found here and sorted, beside the notes it codes.
+        // F, G, D, E, A, N, U; legend under POSITIONS), so a row in the report
+        // can be found here and sorted, beside the notes it codes.
         'WHAT_TO_DO', 'FINDINGS', 'POSITION_CODES', 'POSITION_NOTES',
       ]);
       /*

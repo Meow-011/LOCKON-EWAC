@@ -11,7 +11,7 @@ import { useMissionStore } from '../../stores/missionStore';
 import { coordinatePair } from '../../lib/numbers';
 import { visibleText } from '../../lib/html';
 import { isHighRiskAp } from '../../lib/apRisk';
-import { apMirror, formatMetres, isHeardApart, isMirrorAmbiguous, isMovingWithRig } from '../../lib/position';
+import { apMirror, formatMetres, isHeardApart, isHeardAtTwoGroups, isMirrorAmbiguous, isMovingWithRig } from '../../lib/position';
 import { joinPlan, startJoin, checkSavedProfile, STAGE_TEXT } from '../../lib/joinNetwork';
 import type { AccessPoint } from '../../types/models';
 import { CriteriaPanel } from '../common/CriteriaPanel';
@@ -386,6 +386,11 @@ export function TargetDrawer() {
                           <div className="text-[10px] font-mono text-amber-400/90 leading-snug">
                             NOT A BEARING — this radio was never located, so the dial points at
                             where it was heard from. Move, and it will resolve.
+                          </div>
+                        ) : isHeardAtTwoGroups(ap) ? (
+                          <div className="text-[10px] font-mono text-amber-400/90 leading-snug">
+                            DIRECTION IN DOUBT — heard at two groups of places, so this may be two radios
+                            with one address and the estimate neither of them.
                           </div>
                         ) : isMirrorAmbiguous(ap) ? (
                           <div className="text-[10px] font-mono text-amber-400/90 leading-snug">

@@ -88,6 +88,24 @@ describe('the DIRECTION dial', () => {
     expect(screen.getByText(/89 m away/)).toBeTruthy();
   });
 
+  test('a radio heard at two groups of places says the direction is in doubt', () => {
+    // v2.1.4: the estimate may sit between two radios with one address, so the
+    // dial may point at neither. Said before the mirror's line: it is the larger doubt.
+    mount(AP({
+      latitude: 19.8421,
+      longitude: -141.2367,
+      location_error_m: 180,
+      location_two_groups: true,
+      geometry_ambiguous: 1,
+      location_mirror_lat: 19.8429,
+      location_mirror_lon: -141.2367,
+      location_mirror_distance_m: 89,
+    }), { lat: 19.8400, lon: -141.2400 });
+
+    expect(screen.getByText(/DIRECTION IN DOUBT — heard at two groups of places/)).toBeTruthy();
+    expect(screen.queryByText(/1 OF 2 DIRECTIONS/)).toBeNull();
+  });
+
   test('a resolved, unambiguous radio is not qualified at all', () => {
     // The caveats have to be absent when they do not apply, or they stop being
     // read when they do.
@@ -95,6 +113,7 @@ describe('the DIRECTION dial', () => {
 
     expect(screen.queryByText(/NOT A BEARING/)).toBeNull();
     expect(screen.queryByText(/1 OF 2 DIRECTIONS/)).toBeNull();
+    expect(screen.queryByText(/DIRECTION IN DOUBT/)).toBeNull();
   });
 
   test('a missing receiver fix and a missing radio position are different problems', () => {

@@ -143,6 +143,14 @@ export interface LocationEstimate {
   /** Heard at places too far apart for one fixed transmitter. Comes with `moving`. */
   apart?: boolean;
   /**
+   * Placed, but heard strongly at two groups of places whose readings each
+   * point to a transmitter of their own (`detectTwoGroups`): two radios with
+   * one address, or one carried between the places, fit better than one fixed
+   * access point. The position and radius are the estimator's, and may be
+   * neither radio's. Never with `moving`.
+   */
+  twoGroups?: boolean;
+  /**
    * Set when this estimate pooled the readings of every network one device
    * broadcasts, not this network's alone: how many networks were pooled. See
    * `resolveDevices` in `devices.ts`.
@@ -1610,6 +1618,13 @@ export function radiusToConfidence(radiusM: number): number {
 }
 
 export function describeLocalizationMethodology() {
+  // The weakest reading, at both of two places `apartM` apart at 2.4 GHz, that
+  // rules out one access point between them (`maximumReachM`, HDOP 1).
+  const atBothDbm = (apartM: number) => Math.round(APART_EIRP_CEILING_DBM + APART_ALLOWANCE_DB
+    - freeSpaceLoss1mDb(REF_FREQ_MHZ) - 20 * Math.log10(apartM / 2 - receiverError95M(1)));
+  // How far apart two readings of `rssi` at 2.4 GHz must be before they prove travel, in km.
+  const travelKm = (rssi: number) => (2 * (Math.pow(10, (APART_EIRP_CEILING_DBM + APART_ALLOWANCE_DB - rssi
+    - freeSpaceLoss1mDb(REF_FREQ_MHZ)) / 20) + receiverError95M(1)) / 1000).toFixed(1);
   return {
     reference_power_2g4_dbm: REFERENCE_2G4_DBM,
     path_loss_exponent: PATH_LOSS_EXPONENT,
@@ -1620,6 +1635,7 @@ export function describeLocalizationMethodology() {
     device_rule: `Networks (BSSIDs) whose MAC addresses share the first ${DEVICE_PREFIX_OCTETS} octets are taken as one device when their strongest readings are no farther apart than the two networks' spreads together, and never less than ${DEVICE_GATE_FLOOR_M} m. A network's spread is the larger of the farthest place it read within ${SHADOWING_SIGMA_DB} dB of its strongest and the range that strongest reading implies. A locally administered (randomised) address joins a device only as a sibling's address with the local bit set (octets two to five equal, the last within ${DEVICE_LA_LAST_OCTET_WINDOW - 1}). The readings of a device's networks are pooled into one position, each reading modelled at its own band; a network that could not be placed alone takes that position, flagged as placed with its device, and one that could keeps its own unless the device's is tighter and agrees with it. A network that moves with the rig is never pooled into a fixed device. Findings stay per network.`,
     moving_rule: `An access point heard at ${MOVING_STRONG_DBM} dBm or stronger from places more than ${MOVING_SEPARATION_M} m apart, and out of each other's reach by the bound in the next rule, is reported as moving with the receiver and is given no position: no fixed access point of up to 1 W could be heard that strongly at both. Two of its strong readings must each have two strong readings that far from them, so one stray position does not count.`,
     apart_rule: `An access point heard from two groups of places that no fixed transmitter could reach from both is reported as heard at places too far apart and is given no position. The places are grouped by the model: each reading's plausible range is the distance it implies at 95% (x${SINGLE_READING_DISTANCE_FACTOR_95.toFixed(2)}) for a transmitter ${TX_POWER_SPREAD_DB} dB above the reference power, less the repeat correction for a reading that stands for several, with the receiver's own 95% error in quadrature. Two places are compatible when they are no farther apart than their two ranges together; places joined by compatible pairs are one group, so an access point heard all along a road is one group however long the road. A group needs at least ${APART_MIN_READINGS} readings and two places. Two groups count only when physics rules out one fixed transmitter: two places of each are farther from both places of the other than the two readings could reach from an access point radiating ${APART_EIRP_CEILING_DBM} dBm (1 W) with ${APART_ALLOWANCE_DB} dB to spare (a receiving antenna of up to ${RECEIVE_ANTENNA_MAX_DBI} dBi and a ground reflection of up to ${GROUND_REFLECTION_MAX_DB} dB), in free space (loss 20*log10(d) + 20*log10(f_MHz) - 27.55 dB), each reach from the reading less the repeat correction, plus the receiver's own 95% error. Such readings fit a radio carried between the places, two radios with one address, or a long-range or elevated access point radiating more than that.`,
+    two_groups_rule: `A placed access point heard at ${MOVING_STRONG_DBM} dBm or stronger in two groups of places, each of ${TWO_GROUPS_MIN_PLACES} places or more (grouped as in the previous rule, and places ${TWO_GROUPS_JOIN_M} m apart or less always one group, so a road driven past it is one), is checked for two transmitters. Each group's readings are fitted alone, with a position, a power and a path loss exponent (${TWO_GROUPS_EXPONENT_MIN} to ${TWO_GROUPS_EXPONENT_MAX}) of their own, and then both from one position, each group keeping its own power and exponent. When one position fits so much worse that one transmitter would leave such a misfit less than once in ${Math.round(1 / TWO_GROUPS_P_MAX).toLocaleString('en-US')} (an F test on 2 and n - 8 degrees of freedom, with the spread the groups' own fits leave and never under ${TEMPORAL_SIGMA_DB} dB, times the pairs of groups compared), the access point keeps its position and radius and is marked heard at two groups of places: two radios with one address, or one carried between the places, fit the readings better than one fixed transmitter, though one could still have been heard at both.`,
     receiver_error: `A parked receiver's radius and the strongest single reading's include the receiver's own 95% error in quadrature: ${RADIUS_95_SIGMA.toFixed(3)} x ${GPS_UERE_M} m (an assumed range error for a consumer receiver) x the HDOP of the fixes (for a parked receiver, the middle HDOP its fixes state), with HDOP 1 when none is stated. Averaging fixes taken at one place removes their scatter, not their shared bias. A parked radius is measured from the strongest reading, so the distance from that reading to the mark is added to it.`,
     band_correction: 'Reference power is adjusted by 20*log10(f/2437 MHz), so 5 GHz reads about 6.5 dB and 6 GHz about 7.8 dB weaker at the same range.',
     linearity_ambiguous_below: LINEARITY_AMBIGUOUS_BELOW,
@@ -1654,7 +1670,8 @@ export function describeLocalizationMethodology() {
       'The signal-weighted track position cannot lie off the surveyed path and is not a transmitter location.',
       'Walls, vehicles and terrain are not modelled; a single path loss exponent is assumed throughout.',
       'Positions are estimates from radio measurements and should not be treated as a survey-grade fix.',
-      `An access point that moved but was never heard at ${MOVING_STRONG_DBM} dBm or stronger from places out of each other's reach, nor from places too far apart for one fixed transmitter, is not recognised as moving and is placed like a fixed one: one that kept pace with the receiver at moderate strength is heard all along the route, which is what a fixed one heard from far off looks like. So is one carried between two places but heard there only weakly: at 2.4 GHz, two places 2 km apart are both within reach of one ${APART_EIRP_CEILING_DBM} dBm access point between them unless it was read at about ${Math.round(APART_EIRP_CEILING_DBM + APART_ALLOWANCE_DB - freeSpaceLoss1mDb(REF_FREQ_MHZ) - 20 * Math.log10(1000 - receiverError95M(1)))} dBm or stronger at both.`,
+      `An access point that moved but was never heard at ${MOVING_STRONG_DBM} dBm or stronger from places out of each other's reach, nor from places too far apart for one fixed transmitter, is not recognised as moving and is placed like a fixed one: one that kept pace with the receiver at moderate strength is heard all along the route, which is what a fixed one heard from far off looks like. At 2.4 GHz a radio read at -45 to -55 dBm is recognised as moving only once it has been read that strongly at places about ${travelKm(-45)} to ${travelKm(-55)} km apart. So is one carried between two places, or two radios with one address, unless it was read very strongly at both: at 2.4 GHz, two places are both within reach of one ${APART_EIRP_CEILING_DBM} dBm access point between them unless it was read at about ${atBothDbm(500)} dBm or stronger at both 500 m apart, ${atBothDbm(700)} dBm 700 m apart, ${atBothDbm(1000)} dBm 1 km apart and ${atBothDbm(2000)} dBm 2 km apart. Two radios with one address, each passed 30 m away, read about -50 dBm at 2.4 GHz through a 0 dBi antenna, so through a 0 to 5 dBi antenna they are given no position only from about 0.3 to 1.5 km apart, by band and antenna. Nearer, they are placed, and marked heard at two groups of places (G) when the readings of each point to a transmitter of their own; one left unmarked is placed between the two as if it were one, with a radius that may cover neither.`,
+      `Code G compares how the readings of two groups of places fall off, and buildings shape that too. Simulated in free space with 3 dB of fading, it marked two radios with one address 300 m to 1.5 km apart, where the bound left them placed, in about three runs of four with each passed 30 m away (nearly all at 15 m, one in five at 60 m), and one fixed access point in none. Where buildings shade a road alike for 50 to 100 m (6 to 8 dB), it marked one fixed access point heard strongly from two roads in 17 of 1,237 simulated runs that compared the two, and two radios in that shade in about one run in eight. A network marked G keeps the estimator's position and radius, which may be neither radio's. A survey placed before position method version 6 was not checked.`,
       `Codes R and F assume a receiving antenna of up to ${RECEIVE_ANTENNA_MAX_DBI} dBi and a ground reflection of up to ${GROUND_REFLECTION_MAX_DB} dB. A fixed access point radiating about ${APART_EIRP_CEILING_DBM} dBm (1 W) or more towards the receiver, as a directional or sector antenna on a mast can, or heard through a receiving antenna of more gain than that, a directional one above all, may read as moving with the rig or heard too far apart, and is then given no position though it is fixed. Through an antenna of less gain, a radio carried between two places reads weaker, and is placed between them more often.`,
       `The receiver's own error is an assumed ${GPS_UERE_M} m range error times the HDOP the receiver reports, not a measured one; a receiver whose fixes are worse than their HDOP says makes a parked radius too small.`,
       'A device is inferred from MAC addresses and where the networks were heard, not read from the air. Office access points with consecutive addresses that were heard from the same stretch of road can be taken as one device, and a device whose networks were heard only from places far apart is left as several. Its 2.4 and 5 GHz readings are pooled as if their shadowing were independent, which it is only in part, so a pooled radius may be slightly tight.',
@@ -1903,6 +1920,42 @@ export interface HeardApart {
 }
 
 /**
+ * The places of a history in groups, by the model's ranges: the indexes of
+ * each group's places. Two places are compatible when they are no farther
+ * apart than their two `plausibleRangeM` together, and places joined by a
+ * chain of compatible pairs are one group. Only groups of two places or more
+ * and at least `APART_MIN_READINGS` readings are returned, so a GPS jump that
+ * puts a reading or two somewhere else is not a group. Fewer than four places
+ * make no groups worth comparing.
+ *
+ * With `joinM`, places no farther apart than that are compatible as well,
+ * whatever their ranges (`detectTwoGroups`).
+ */
+export function modelGroups(history: Observation[], joinM = 0): number[][] {
+  const n = history.length;
+  if (n < 4) return [];
+  const range = history.map(plausibleRangeM);
+  const group = history.map((_, i) => i);
+  const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i])));
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const a = root(i), b = root(j);
+      if (a === b) continue;
+      const d = metresBetween(history[i].lon, history[i].lat, history[j].lon, history[j].lat);
+      if (d <= Math.max(range[i] + range[j], joinM)) group[Math.max(a, b)] = Math.min(a, b);
+    }
+  }
+  const members = new Map<number, number[]>();
+  for (let i = 0; i < n; i++) {
+    const r = root(i);
+    const list = members.get(r);
+    if (list) list.push(i); else members.set(r, [i]);
+  }
+  return [...members.values()].filter(m => m.length >= 2
+    && m.reduce((sum, i) => sum + countOf(history[i]), 0) >= APART_MIN_READINGS);
+}
+
+/**
  * Two places of group `a` and two of group `b`, every one of the four pairs
  * between them farther apart than the two readings' `maximumReachM` together,
  * or null. Returned as `[a1, a2, b1, b2]`.
@@ -1965,30 +2018,12 @@ function outOfReach(history: Observation[], reach: number[], a: number[], b: num
  * 23, 29 and 30. Farther apart it is heard too far apart again: on drive-bys
  * 6 km apart at about -53 dBm, in 20 runs of 30 (10 more move with the rig).
  * Heard at about -66 dBm at best, it fits one fixed transmitter between the
- * places, so it is placed, as any access point heard from far off is.
+ * places, so it is placed, as any access point heard from far off is. A clone
+ * heard strongly from roads 300 m to 1.5 km apart is placed too, and since
+ * v2.1.4 marked when its readings point to two transmitters (`detectTwoGroups`).
  */
 export function detectHeardApart(history: Observation[]): HeardApart | null {
-  const n = history.length;
-  if (n < 4) return null;
-  const range = history.map(plausibleRangeM);
-  const group = history.map((_, i) => i);
-  const root = (i: number): number => (group[i] === i ? i : (group[i] = root(group[i])));
-  for (let i = 0; i < n; i++) {
-    for (let j = i + 1; j < n; j++) {
-      const a = root(i), b = root(j);
-      if (a === b) continue;
-      const d = metresBetween(history[i].lon, history[i].lat, history[j].lon, history[j].lat);
-      if (d <= range[i] + range[j]) group[Math.max(a, b)] = Math.min(a, b);
-    }
-  }
-  const members = new Map<number, number[]>();
-  for (let i = 0; i < n; i++) {
-    const r = root(i);
-    const list = members.get(r);
-    if (list) list.push(i); else members.set(r, [i]);
-  }
-  const groups = [...members.values()].filter(m => m.length >= 2
-    && m.reduce((sum, i) => sum + countOf(history[i]), 0) >= APART_MIN_READINGS);
+  const groups = modelGroups(history);
   if (groups.length < 2) return null;
   const reach = history.map(maximumReachM);
   for (let g = 0; g < groups.length; g++) {
@@ -2063,6 +2098,303 @@ export function estimateHeardApart(
   };
 }
 
+// ── Transmitters heard at two groups of places ──────────────────────────────
+
+/** Fewest places each of two groups needs before their readings are compared (`detectTwoGroups`). */
+export const TWO_GROUPS_MIN_PLACES = 5;
+
+/**
+ * Places no farther apart than this, in metres, are in one group for
+ * `detectTwoGroups`, whatever their readings. The model's ranges alone split a
+ * road heard strongly into pieces: a -40 dBm reading's range is about 11 m,
+ * and readings are taken 18 to 27 m apart (the median on three field drives;
+ * `DEVICE_GATE_FLOOR_M`). Pieces of one road share a transmitter, so comparing
+ * them would test nothing and dilute the test that matters. 100 m joins a road
+ * with a scan or two missed, and keeps apart two drive-bys with no road
+ * between them.
+ */
+export const TWO_GROUPS_JOIN_M = 100;
+
+/**
+ * The path-loss exponents a group's own fit may take (`detectTwoGroups`): free
+ * space (2) to a street lined with buildings (4). The model's 2.5 is an
+ * ordinary access point's among walls; the radio past a clear road may fall off
+ * slower, and one heard round a corner faster. Each group takes its own, so a
+ * fixed access point heard across open ground from one road and through
+ * buildings from another still fits one position.
+ */
+export const TWO_GROUPS_EXPONENT_MIN = 2;
+export const TWO_GROUPS_EXPONENT_MAX = 4;
+
+/**
+ * How small the chance must be, at most, that one transmitter left two groups
+ * of readings fitting one position this badly, before they are said to point
+ * at two: 1 in 100,000, with the pairs of groups compared counted
+ * (`detectTwoGroups`). Buildings whose shadow stays alike for 50 to 100 m
+ * along a road can make one fixed access point fit one position that badly: in
+ * 60 simulated runs in each of 72 such settings, this marked one heard strongly
+ * from two roads in 17 of the 1,237 runs that compared two groups, up to 3 in
+ * one setting. 1 in 10,000 marked it about four times as often (38 of 1,382
+ * runs against 10 at this threshold, 30 runs a setting) and caught nine clones
+ * in ten instead of three in four (30 m from each road, 300 m to 1.5 km apart).
+ */
+export const TWO_GROUPS_P_MAX = 1e-5;
+
+/** What `detectTwoGroups` found, for the note. */
+export interface TwoGroups {
+  /** Groups of places that each have `TWO_GROUPS_MIN_PLACES` places and a reading of `MOVING_STRONG_DBM` or stronger. */
+  groups: number;
+  /** The nearest two places of the two groups compared, one from each, in metres. */
+  gapM: number;
+  /** How far apart the two groups' own best positions are, in metres. */
+  fitsApartM: number;
+  /** The strongest reading of each group, in dBm, as recorded. */
+  rssiDbm: [number, number];
+  /** Places in each group. */
+  places: [number, number];
+  /** The chance one transmitter fits the two groups this badly, with the pairs compared counted. */
+  p: number;
+}
+
+/**
+ * A group's places in metres, and each reading less the repeat correction and
+ * the band's reference power. Typed arrays, because the fits below read them a
+ * few hundred thousand times.
+ */
+interface ShapePoints { x: Float64Array; y: Float64Array; k: Float64Array }
+
+/**
+ * How badly one position fits the way a group's readings fall off: the sum of
+ * squared residuals, in dB², of `k = P - n·10·log10(d)` with the power `P`
+ * free and the exponent `n` free within `TWO_GROUPS_EXPONENT_MIN` to
+ * `TWO_GROUPS_EXPONENT_MAX`. Closed form: for a fixed position both are a
+ * least-squares line through the points, the exponent clamped to its range.
+ */
+function shapeMisfit(points: ShapePoints, x: number, y: number): number {
+  let sL = 0, sLL = 0, sK = 0, sKK = 0, sKL = 0;
+  const { x: px, y: py, k: pk } = points;
+  const m = px.length;
+  for (let i = 0; i < m; i++) {
+    const dx = x - px[i], dy = y - py[i];
+    const dsq = Math.max(1, dx * dx + dy * dy);
+    const logD = 5 * Math.log10(dsq); // 10·log10(d)
+    const k = pk[i];
+    sL += logD; sLL += logD * logD; sK += k; sKK += k * k; sKL += k * logD;
+  }
+  const varL = sLL - (sL * sL) / m;
+  const covKL = sKL - (sK * sL) / m;
+  const varK = sKK - (sK * sK) / m;
+  const n = Math.min(TWO_GROUPS_EXPONENT_MAX, Math.max(TWO_GROUPS_EXPONENT_MIN, varL > 1e-9 ? -covKL / varL : TWO_GROUPS_EXPONENT_MIN));
+  return Math.max(0, varK + 2 * n * covKL + n * n * varL);
+}
+
+/** The middle of the places of some groups and the diagonal of the box round them, in metres. */
+function boxOf(...groups: ShapePoints[]): { x: number; y: number; span: number } {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const { x: px, y: py } of groups) {
+    for (let i = 0; i < px.length; i++) {
+      if (px[i] < minX) minX = px[i];
+      if (px[i] > maxX) maxX = px[i];
+      if (py[i] < minY) minY = py[i];
+      if (py[i] > maxY) maxY = py[i];
+    }
+  }
+  return { x: (minX + maxX) / 2, y: (minY + maxY) / 2, span: Math.hypot(maxX - minX, maxY - minY) };
+}
+
+/**
+ * The lowest value of `f` found over a square grid of half-width `half` about
+ * (x0, y0), `steps` cells each way, then refined about its `keep` best points
+ * and any `seeds`: each round a grid of `reach` cells each way over one and a
+ * half cells of the last, five times narrower each round.
+ *
+ * With `stopAt`, it returns the first point found at or under that value,
+ * seeds first: a caller that needs only to know whether the minimum is above
+ * it learns as much there, at a fraction of the cost. Otherwise the search,
+ * and what it returns, are as without it.
+ */
+function gridMinimum(
+  f: (x: number, y: number) => number,
+  x0: number, y0: number, half: number, steps: number, keep: number, rounds: number,
+  seeds: readonly { x: number; y: number }[] = [],
+  stopAt = -Infinity,
+  reach = 10,
+): { x: number; y: number; v: number } {
+  const seeded = seeds.map(s => ({ x: s.x, y: s.y, v: f(s.x, s.y) }));
+  for (const s of seeded) if (s.v <= stopAt) return s;
+  const step = half / steps;
+  const tried: { x: number; y: number; v: number }[] = [];
+  for (let i = -steps; i <= steps; i++) {
+    for (let j = -steps; j <= steps; j++) {
+      const x = x0 + i * step, y = y0 + j * step;
+      const v = f(x, y);
+      if (v <= stopAt) return { x, y, v };
+      tried.push({ x, y, v });
+    }
+  }
+  tried.push(...seeded);
+  tried.sort((a, b) => a.v - b.v);
+  let best = tried[0];
+  let around = tried.slice(0, keep + seeds.length);
+  let h = step * 1.5;
+  for (let r = 0; r < rounds; r++) {
+    const next: { x: number; y: number; v: number }[] = [];
+    const fine = h / reach;
+    for (const s of around) {
+      for (let i = -reach; i <= reach; i++) {
+        for (let j = -reach; j <= reach; j++) {
+          const x = s.x + i * fine, y = s.y + j * fine;
+          const v = f(x, y);
+          if (v <= stopAt) return { x, y, v };
+          next.push({ x, y, v });
+          if (v < best.v) best = { x, y, v };
+        }
+      }
+    }
+    next.sort((a, b) => a.v - b.v);
+    around = next.slice(0, Math.max(2, keep >> 1));
+    h /= 5;
+  }
+  return best;
+}
+
+/**
+ * Whether this access point was heard strongly at two groups of places whose
+ * readings each point to a transmitter of their own, and how the record shows
+ * it. Null when it was not.
+ *
+ * `detectHeardApart` gives no position only when physics rules out one fixed
+ * transmitter. A clone of an access point across a site, each radio passed
+ * 30 m away, reads about -50 dBm at both places, and through a 0 to 5 dBi
+ * antenna the bound rules out one transmitter between them only from about
+ * 0.3 to 1.5 km apart. Nearer than that the estimators placed it between the
+ * two, as resolved: 500 m apart, at 2.4 GHz through 0 dBi, in 60 runs of 60,
+ * with a radius that covered neither radio in 53 (the v2.1.3 review).
+ *
+ * The shapes of the two groups say what the bound cannot. Within each group,
+ * how the readings fall off along the road points to where its transmitter
+ * is. So each group is fitted alone, with its own power and its own exponent
+ * (`shapeMisfit`), and then both from one position, each group still with its
+ * own power and exponent, so a radio heard through a wall from one road and
+ * across open ground from the other is not penalised for that. One position
+ * costs two degrees of freedom; how much worse it fits is an F statistic on
+ * 2 and n - 8 of them, and its chance under one transmitter is
+ * `(1 + 2F/(n - 8))^(-(n - 8)/2)`, times the pairs of groups compared. Below
+ * `TWO_GROUPS_P_MAX` the groups point to two transmitters. The spread of the
+ * readings is each group's own, from its fit, and never taken under
+ * `TEMPORAL_SIGMA_DB`.
+ *
+ * The places are grouped as `detectHeardApart` groups them, except that places
+ * `TWO_GROUPS_JOIN_M` (100 m) apart or less are always in one group, so a road
+ * driven past a radio is one group however strongly it was heard. Only groups
+ * heard strongly are compared: `TWO_GROUPS_MIN_PLACES` places or more and a
+ * reading of `MOVING_STRONG_DBM` (-60 dBm) or stronger in each. Weak readings
+ * carry little of the shape and much of the walls.
+ *
+ * Simulated in free space with 3 dB of fading, one fixed access point heard
+ * from roads either side of it was marked in none of 60 runs in any of the 36
+ * settings the v2.1.3 review tried (2.4, 5 and 5.8 GHz, through 0, 5 or
+ * 9 dBi, with or without a ground reflection), nor in any of 8,220 runs on two
+ * roads within 300 m of it (6,062 of them heard strongly from both). Two
+ * radios 300 m to 1.5 km apart that the bound left placed were marked in 1,647
+ * of 3,250 runs: 98% with each radio 15 m from its road, 76% at 30 m, and 18%
+ * at 60 m, where the readings fall off too gently along a road to show where
+ * they point. Where buildings shade each road alike, see `TWO_GROUPS_P_MAX`.
+ *
+ * It does not take the position away: one fixed access point could still have
+ * been heard at both places, and an access point is not two radios because two
+ * fit better. The estimate is kept and said to be in doubt, as a mirror
+ * candidate is (`twoGroups`, code G).
+ */
+export function detectTwoGroups(history: Observation[]): TwoGroups | null {
+  const strong = modelGroups(history, TWO_GROUPS_JOIN_M)
+    .filter(g => g.length >= TWO_GROUPS_MIN_PLACES && g.some(i => history[i].rssi >= MOVING_STRONG_DBM));
+  if (strong.length < 2) return null;
+  const lat0 = history.reduce((a, o) => a + o.lat, 0) / history.length;
+  const proj = makeProjection(lat0, meanLon(history));
+  const shapes = strong.map((g): ShapePoints => {
+    const x = new Float64Array(g.length), y = new Float64Array(g.length), k = new Float64Array(g.length);
+    g.forEach((i, at) => {
+      const o = history[i];
+      const m = proj.toMetres(o.lat, o.lon);
+      x[at] = m.x;
+      y[at] = m.y;
+      k[at] = o.rssi - repeatBiasDb(countOf(o)) - referencePowerDbm(o.frequency);
+    });
+    return { x, y, k };
+  });
+  // Each group's own best position. Searched wider than the group, because a
+  // group heard along a road is fitted best by a transmitter off it. More
+  // coarsely than one position for both: a group's own fit found a little
+  // worse than it is can only make the two groups look more alike.
+  const own = shapes.map(points => {
+    const box = boxOf(points);
+    return gridMinimum((x, y) => shapeMisfit(points, x, y), box.x, box.y, Math.max(150, box.span), 15, 4, 3, [], -Infinity, 5);
+  });
+  const pairs = (strong.length * (strong.length - 1)) / 2;
+  let best: TwoGroups | null = null;
+  for (let a = 0; a < strong.length; a++) {
+    for (let b = a + 1; b < strong.length; b++) {
+      const A = shapes[a], B = shapes[b];
+      const freedom = A.x.length + B.x.length - 8;
+      if (freedom < 1) continue;
+      const apart = own[a].v + own[b].v;
+      const variance = Math.max(TEMPORAL_SIGMA_DB * TEMPORAL_SIGMA_DB, apart / freedom);
+      // The misfit one position must leave for the chance to fall under
+      // TWO_GROUPS_P_MAX: p < P_MAX exactly when F > (n - 8)/2 · ((pairs /
+      // P_MAX)^(2/(n - 8)) - 1). A position that fits better settles that this
+      // pair is not marked, so the search stops at the first one (a hair under,
+      // so a rounding never decides it). One fixed access point usually fits
+      // there at once, from a group's own best position or the middle of the two.
+      const critical = (freedom / 2) * (Math.pow(pairs / TWO_GROUPS_P_MAX, 2 / freedom) - 1);
+      const stopAt = (apart + 2 * variance * critical) * (1 - 1e-9);
+      // One position for both. Overstating its misfit would overstate the
+      // case for two, so the search is wide and starts from each group's own
+      // best position and the middle of the two as well as from its grid.
+      const box = boxOf(A, B);
+      const middle = { x: (own[a].x + own[b].x) / 2, y: (own[a].y + own[b].y) / 2 };
+      const one = gridMinimum((x, y) => shapeMisfit(A, x, y) + shapeMisfit(B, x, y),
+        box.x, box.y, Math.max(300, box.span), 50, 8, 3, [own[a], own[b], middle], stopAt);
+      const F = Math.max(0, one.v - apart) / (2 * variance);
+      const p = Math.min(1, pairs * Math.pow(1 + (2 * F) / freedom, -freedom / 2));
+      if (p >= TWO_GROUPS_P_MAX || (best && p >= best.p)) continue;
+      let gapM = Infinity;
+      for (const i of strong[a]) {
+        for (const j of strong[b]) {
+          gapM = Math.min(gapM, metresBetween(history[i].lon, history[i].lat, history[j].lon, history[j].lat));
+        }
+      }
+      best = {
+        groups: strong.length,
+        gapM,
+        fitsApartM: Math.hypot(own[a].x - own[b].x, own[a].y - own[b].y),
+        rssiDbm: [Math.max(...strong[a].map(i => history[i].rssi)), Math.max(...strong[b].map(i => history[i].rssi))],
+        places: [strong[a].length, strong[b].length],
+        p,
+      };
+    }
+  }
+  return best;
+}
+
+/** The note `withTwoGroups` puts first; `TWO_GROUPS_NOTE` in position.ts reads its opening words. */
+export function twoGroupsNote(found: TwoGroups): string {
+  return `Heard at two groups of places ${Math.round(found.gapM)} m apart, at ${found.rssiDbm[0]} dBm and `
+    + `${found.rssiDbm[1]} dBm at best, and the readings of each fall off towards a transmitter of its own, `
+    + `the two about ${Math.round(found.fitsApartM)} m apart: one position fits both groups far worse than one each. `
+    + `One fixed access point of up to 1 W could still be heard at both, so it is placed, but the position and `
+    + `its radius may be neither radio's: two radios with this address, or one carried between the places, `
+    + `would explain the readings.`;
+}
+
+/**
+ * A placed estimate, said to be in doubt: `twoGroups`, and the note first.
+ * The position and the radius are the estimator's, unchanged.
+ */
+export function withTwoGroups(estimate: LocationEstimate, found: TwoGroups): LocationEstimate {
+  return { ...estimate, twoGroups: true, notes: [twoGroupsNote(found), ...estimate.notes] };
+}
+
 // ── Networks and the devices that broadcast them ────────────────────────────
 //
 // The rule itself is in `devices.ts`; its constants are here so the published
@@ -2086,9 +2418,12 @@ export function estimateHeardApart(
  * antenna of up to 9 dBi as well as a ground reflection (`APART_ALLOWANCE_DB`,
  * 15 dB, was 6), and holds "moves with the rig" to it too
  * (`detectMovingWithRig`), so a fixed access point heard through the
- * recommended antennas keeps its position.
+ * recommended antennas keeps its position. 6 (v2.1.4) marks a placed access
+ * point heard strongly at two groups of places whose readings each point to a
+ * transmitter of their own (`detectTwoGroups`, code G); positions, radii and
+ * every other code are as version 5 gives them.
  */
-export const LOCALIZATION_VERSION = 5;
+export const LOCALIZATION_VERSION = 6;
 
 /**
  * Octets of the MAC address two networks must share to be considered for one
@@ -2264,10 +2599,19 @@ export function estimateLocation(
     return estimateUnresolved(history, method, geometry);
   }
 
+  let estimate: LocationEstimate;
   switch (method) {
-    case 'bayesian_grid': return estimateBayesian(history, options);
-    case 'trilateration': return estimateTrilateration(history);
-    case 'weighted_centroid': return estimateTrackPosition(history);
-    default: return estimatePeak(history);
+    case 'bayesian_grid': estimate = estimateBayesian(history, options); break;
+    case 'trilateration': estimate = estimateTrilateration(history); break;
+    case 'weighted_centroid': estimate = estimateTrackPosition(history); break;
+    default: estimate = estimatePeak(history);
   }
+  // Placed, so one fixed transmitter could reach every place it was heard;
+  // but two groups whose readings each point to a transmitter of their own
+  // make the position doubtful, and it is said so.
+  if (estimate.resolved !== false) {
+    const two = detectTwoGroups(history);
+    if (two) return withTwoGroups(estimate, two);
+  }
+  return estimate;
 }

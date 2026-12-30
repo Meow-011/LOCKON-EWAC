@@ -39,11 +39,14 @@
  * owns the access point and must never be able to close a tag), and nothing the
  * survey could not determine is drawn as if it had. An ambiguous position still
  * carries both candidates; the second is in a folder that is off when the file
- * opens, and the first says in its own line and card that it is one of two.
+ * opens, and the first says in its own line and card that it is one of two. A
+ * position heard at two groups of places (code G) is drawn where it was placed,
+ * in its severity's folder, and says in its line, its card and the summary that
+ * it may be neither of two radios.
  */
 import { PROVENANCE_LABEL, provenanceOf, xmlEscape } from '../archive';
 import { escapeHtml } from '../../html';
-import { apMirror, formatCoord, formatErrorRadius, formatMetres, isHeardApart, isHeardFromTwoPlaces, isMirrorAmbiguous, isMovingWithRig, isUnresolved, locationMethodLabel, locationNotesOf, formatLocationConfidence } from '../../position';
+import { apMirror, formatCoord, formatErrorRadius, formatMetres, isHeardApart, isHeardAtTwoGroups, isHeardFromTwoPlaces, isMirrorAmbiguous, isMovingWithRig, isUnresolved, locationMethodLabel, locationNotesOf, formatLocationConfidence, TWO_GROUPS_CAVEAT, TWO_GROUPS_NOTE } from '../../position';
 import { wpsLabel } from '../../apRisk';
 import { SEVERITY_ORDER, type Finding, type Severity } from '../../riskEngine';
 import { AP_SHAPES, isHighRiskSeverity, markHex, type ApShape } from '../../apMarks';
@@ -116,6 +119,8 @@ interface Item {
   lon: number;
   mirror: { lat: number; lon: number; distanceM: number | null } | null;
   ambiguous: boolean;
+  /** Placed, but heard at two groups of places that may be two radios (`isHeardAtTwoGroups`). */
+  twoGroups: boolean;
   unresolved: boolean;
   radius: number | null;
 }
@@ -137,6 +142,7 @@ function itemOf(row: ApExportRow): Item {
     lon: fix!.lon,
     mirror: unresolved ? null : apMirror(ap),
     ambiguous: !unresolved && isMirrorAmbiguous(ap),
+    twoGroups: isHeardAtTwoGroups(ap),
     unresolved,
     radius: finiteNumber(ap.location_error_m),
   };
@@ -150,6 +156,7 @@ function snippetOf(it: Item): string {
   if (it.unresolved) parts.push('position not derived');
   else {
     if (it.radius !== null) parts.push(formatErrorRadius(it.radius));
+    if (it.twoGroups) parts.push('heard at two groups of places');
     if (it.ambiguous) parts.push('1 of 2 possible positions');
   }
   return parts.join(' · ');
@@ -288,6 +295,7 @@ const AMBER = '#d97706';
 function positionOf(it: Item): string {
   const { ap } = it.row;
   const radius = it.radius !== null ? formatErrorRadius(it.radius) : '';
+  const own = locationNotesOf(ap);
   let status = '';
   let say = '';
   if (it.unresolved) {
@@ -295,14 +303,25 @@ function positionOf(it: Item): string {
     say = isHeardFromTwoPlaces(ap)
       ? 'It was heard from only two places, too few to place it. This mark is the middle of the two, not where it is.'
       : 'The receiver did not move far enough past it to place it. This mark is where it was heard from, not where it is.';
-  } else if (it.ambiguous) {
-    status = pill('1 of 2 possible', AMBER);
-    say = it.mirror
-      ? `The route here was a straight line, so the radio may be on the other side of it: ${formatCoord(it.mirror.lat, it.mirror.lon)}`
-        + `${it.mirror.distanceM !== null ? `, about ${formatMetres(it.mirror.distanceM)} away` : ''}, the hollow mark in "Second possible positions". `
-        + 'Neither is the better one; one more pass with a turn settles it.'
-      : 'The route here was a straight line, so the radio may be on the other side of it, and that position was not recorded. '
-        + 'One more pass with a turn settles it.';
+  } else {
+    const pills: string[] = [];
+    const says: string[] = [];
+    // The estimator's note says it with its figures; the caveat stands in for a record without it.
+    if (it.twoGroups) {
+      pills.push(pill('TWO GROUPS', AMBER));
+      says.push(own.find(n => TWO_GROUPS_NOTE.test(n)) ?? TWO_GROUPS_CAVEAT);
+    }
+    if (it.ambiguous) {
+      pills.push(pill('1 of 2 possible', AMBER));
+      says.push(it.mirror
+        ? `The route here was a straight line, so the radio may be on the other side of it: ${formatCoord(it.mirror.lat, it.mirror.lon)}`
+          + `${it.mirror.distanceM !== null ? `, about ${formatMetres(it.mirror.distanceM)} away` : ''}, the hollow mark in "Second possible positions". `
+          + 'Neither is the better one; one more pass with a turn settles it.'
+        : 'The route here was a straight line, so the radio may be on the other side of it, and that position was not recorded. '
+          + 'One more pass with a turn settles it.');
+    }
+    status = pills.join(' ');
+    say = says.join(' ');
   }
   const spread = finiteNumber(ap.location_mode_error_m);
   const figures = [
@@ -311,8 +330,8 @@ function positionOf(it: Item): string {
     ...(spread !== null ? [`spread ${formatMetres(spread)}`] : []),
     ...(finiteNumber(ap.location_confidence) !== null ? [`confidence ${formatLocationConfidence(ap.location_confidence)} (from the radius)`] : []),
   ];
-  // The estimator's own notes, less the one about the mirror: the sentence above says it.
-  const notes = locationNotesOf(ap).filter(n => !(it.ambiguous && /mirror/i.test(n)));
+  // The estimator's own notes, less the ones about the mirror and the two groups: the sentences above say them.
+  const notes = own.filter(n => !(it.ambiguous && /mirror/i.test(n)) && !(it.twoGroups && TWO_GROUPS_NOTE.test(n)));
   return `<div style="${LABEL};margin-top:10px">POSITION &nbsp;${status}${radius ? ` &nbsp;<span style="font-weight:normal;color:#0f172a">${escapeHtml(radius)}</span>` : ''}</div>`
     + (say ? `<div style="margin-top:2px">${escapeHtml(say)}</div>` : '')
     + `<div style="${SMALL};margin-top:3px">${figures.map(escapeHtml).join(' &nbsp;·&nbsp; ')}</div>`
@@ -622,6 +641,7 @@ function notDrawnLine(rows: readonly ApExportRow[]): string {
 
 function summaryOf(report: IntelReport, placed: Item[], unplaced: Item[], notDrawn: readonly ApExportRow[], spots: number, mirrors: number, hasRoute: boolean): string {
   const ambiguous = placed.filter(it => it.ambiguous).length;
+  const twoGroups = placed.filter(it => it.twoGroups).length;
   const count = (list: Item[], l: Severity) => list.filter(it => it.level === l).length;
   const swatch = (hex: string) => `<span style="display:inline-block;width:10px;height:10px;border-radius:5px;background:${hex}"></span>`;
   const SECTION = `${LABEL};margin:12px 0 3px`;
@@ -669,6 +689,11 @@ function summaryOf(report: IntelReport, placed: Item[], unplaced: Item[], notDra
       ? `<div style="margin-top:4px">${plural(ambiguous, 'placed access point')} could be on either side of a straight stretch of route. `
         + `${mirrors > 0 ? `The other possible position of ${mirrors === ambiguous ? 'each' : `${mirrors} of them`} is a hollow mark in "Second possible positions", off when the file opens. ` : ''}`
         + 'Neither position is the better one; a re-drive with one turn settles it.</div>'
+      : '',
+    twoGroups > 0
+      ? `<div style="margin-top:4px">${plural(twoGroups, 'placed access point')} ${twoGroups === 1 ? 'was' : 'were'} heard strongly at two groups of places whose readings each point to a transmitter of their own: `
+        + 'two radios with one address, or one carried between the places, would explain them, so the mark and its radius may be neither radio\'s. '
+        + 'Each card says where; look at both places.</div>'
       : '',
     hasRoute ? '' : '<div style="margin-top:4px">No route was recorded with this archive.</div>',
     footer([`Data source: ${PROVENANCE_LABEL[provenanceOf(report)].text}`, `Report ${report.id}`]),

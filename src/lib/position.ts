@@ -227,6 +227,27 @@ export function movingLabelOf(ap: any): string {
   return isHeardApart(ap) ? APART_LABEL : MOVING_LABEL;
 }
 
+/** The opening words of the note `detectTwoGroups` leaves (`twoGroupsNote` in localization.ts). */
+export const TWO_GROUPS_NOTE = /^Heard at two groups of places/i;
+
+/**
+ * Placed, but heard strongly at two groups of places whose readings each point
+ * to a transmitter of their own (`detectTwoGroups`): two radios with this
+ * address, or one carried between the places, fit better than one fixed access
+ * point, though one could still have been heard at both. The position is kept
+ * and said to be in doubt, as a mirror-ambiguous one is.
+ *
+ * From the flag, or from the estimator's note, which an archive keeps. Never
+ * true for a network with no position: the check runs only on a placed one.
+ */
+export function isHeardAtTwoGroups(ap: any): boolean {
+  if (isUnresolved(ap)) return false;
+  return ap?.location_two_groups === true || locationNotesOf(ap).some(n => TWO_GROUPS_NOTE.test(n));
+}
+
+/** The words for it, beside a position. */
+export const TWO_GROUPS_LABEL = 'heard at two groups of places';
+
 /**
  * The caveats the estimator attached to this position.
  *
@@ -288,11 +309,22 @@ export const APART_CAVEAT =
   + 'so the readings do not fit one fixed transmitter: a radio carried between the places, two radios with this address, '
   + 'or a long-range or elevated access point would explain them. It has no position; its security findings stand.';
 
+/*
+  Only where the flag is set and the estimator's own note is missing, which a
+  record edited by hand can be: the note says the same with its figures, and
+  comes first.
+*/
+export const TWO_GROUPS_CAVEAT =
+  'HEARD AT TWO GROUPS OF PLACES: the readings of each group fall off towards a transmitter of its own, and one position fits both groups far worse. '
+  + 'One fixed access point of up to 1 W could still be heard at both, so it is placed, but the position and its radius may be neither radio\'s: '
+  + 'two radios with this address, or one carried between the places, would explain the readings.';
+
 export function positionCaveats(ap: any): string[] {
   const notes = locationNotesOf(ap);
   if (isHeardApart(ap)) return [APART_CAVEAT, ...notes.filter(n => !/^Heard at places too far apart/i.test(n))];
   if (isMovingWithRig(ap)) return [MOVING_CAVEAT, ...notes.filter(n => !/^Moves with the rig/i.test(n))];
   if (isUnresolved(ap)) return [isHeardFromTwoPlaces(ap) ? TWO_PLACES_CAVEAT : UNRESOLVED_CAVEAT, ...notes];
+  if (isHeardAtTwoGroups(ap) && !notes.some(n => TWO_GROUPS_NOTE.test(n))) notes.unshift(TWO_GROUPS_CAVEAT);
   if (!isMirrorAmbiguous(ap)) return notes;
   const mirror = apMirror(ap);
   const separation = mirror?.distanceM;

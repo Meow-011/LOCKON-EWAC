@@ -21,10 +21,10 @@
  * Pure, so the codes the PDF prints and the codes the CSV writes are one rule.
  */
 import { coordinatePair } from '../numbers';
-import { isHeardApart, isMirrorAmbiguous, isMovingWithRig, isUnresolved, locationNotesOf } from '../position';
+import { isHeardApart, isHeardAtTwoGroups, isMirrorAmbiguous, isMovingWithRig, isUnresolved, locationNotesOf, TWO_GROUPS_NOTE } from '../position';
 import { isPlacedWithDevice } from '../devices';
 
-export type PositionCode = 'M' | 'S' | 'R' | 'F' | 'D' | 'E' | 'A' | 'N' | 'U';
+export type PositionCode = 'M' | 'S' | 'R' | 'F' | 'G' | 'D' | 'E' | 'A' | 'N' | 'U';
 
 /** Every code, in the order the legend prints them, with what it means. */
 export const POSITION_CODES: { code: PositionCode; label: string; meaning: string }[] = [
@@ -43,6 +43,10 @@ export const POSITION_CODES: { code: PositionCode; label: string; meaning: strin
   {
     code: 'F', label: 'Heard too far apart',
     meaning: 'Heard at places farther apart than one fixed access point of up to 1 W could be heard from at the strengths read there, so the readings do not fit one fixed transmitter: a radio carried between the places, two radios with this address, or a long-range or elevated access point would explain them. It has no position; its findings stand.',
+  },
+  {
+    code: 'G', label: 'Two groups',
+    meaning: 'Heard strongly at two groups of places, and the readings of each fall off towards a transmitter of its own. One fixed access point could still be heard at both, so it is placed, but the position and radius may be neither radio\'s: two radios with this address, or one carried between the places, would explain the readings. Look at both places.',
   },
   {
     code: 'D', label: 'Placed with its device',
@@ -88,6 +92,7 @@ function noteCode(note: string): PositionCode | null {
   if (BENIGN.some(re => re.test(note))) return null;
   if (/^Moves with the rig/i.test(note)) return 'R';
   if (/^Heard at places too far apart/i.test(note)) return 'F';
+  if (TWO_GROUPS_NOTE.test(note)) return 'G';
   if (/^Placed with its device/i.test(note)) return 'D';
   if (/effectively a straight line|may be mirrored|mirror/i.test(note)) return 'M';
   if (/did not move far enough|scatter of a stationary receiver|no baseline|too few to locate/i.test(note)) return 'S';
@@ -110,6 +115,7 @@ export function positionCodes(ap: any): PositionCode[] {
   else if (!positioned) codes.add('U');
   if (positioned && isMirrorAmbiguous(ap)) codes.add('M');
   if (positioned && isUnresolved(ap)) codes.add('S');
+  if (positioned && isHeardAtTwoGroups(ap)) codes.add('G');
   if (isPlacedWithDevice(ap)) codes.add('D');
   for (const note of locationNotesOf(ap)) {
     const code = noteCode(note);
