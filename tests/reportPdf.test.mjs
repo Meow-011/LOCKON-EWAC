@@ -2120,6 +2120,31 @@ test('the retest key names the pair that is one issue, the TLS check a baseline 
   assert.deepEqual(overrun(lines), []);
 });
 
+test('a retest group past 60 rows says where the rest are', async () => {
+  /*
+    Review of v2.1.3, retest-report idea 2. "N further row(s) in this group
+    are not printed", and they were printed nowhere: 258 of 318 STILL OPEN.
+  */
+  const many = Array.from({ length: 65 }, (_, i) =>
+    portIssue('exposed_service', String(2000 + i), `Service on port ${2000 + i} reachable`));
+  const one = await retestSection(retestDelta({ still_open: many }));
+  assert.match(textOf(one), /5 further row\(s\) in this group are not printed\. Every row of every group is in the RETEST CSV \(EXPORT menu, under DATA, with this baseline selected\)\./);
+  assert.ok(one.some(l => l.text.includes('Service on port 2059 reachable')), 'the 60th row is not printed');
+  assert.ok(!one.some(l => l.text.includes('Service on port 2060 reachable')), 'the 61st row is printed');
+  assert.deepEqual(overrun(one), []);
+
+  // A document of several archives: the CSV is made from one, and says so.
+  const data = await assembleReportData([lan({ hosts: [] }), lan({ hosts: [] })], { baselineId: 1, baselineDelta: retestDelta({ still_open: many }) });
+  const doc = new jsPDF();
+  const several = record(doc);
+  renderRetestDelta(createLayout(doc), data, { baselineId: 1 });
+  assert.match(textOf(several), /5 further row\(s\) in this group are not printed\. The RETEST CSV \(EXPORT menu, under DATA, with this baseline selected\) lists every row for one archive at a time, comparing that archive alone with the baseline\./);
+  assert.deepEqual(overrun(several), []);
+
+  // Under the cap, nothing is said.
+  assert.doesNotMatch(textOf(await retestSection(retestDelta({ still_open: many.slice(0, 60) }))), /further row|RETEST CSV/);
+});
+
 // ── A document says nothing about a kind of survey it does not contain ───────
 
 /** The two figures under ACCESS POINTS and LAN NODES in the summary's tiles. */

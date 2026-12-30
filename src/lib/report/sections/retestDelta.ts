@@ -51,7 +51,7 @@ export function renderRetestDelta(
   { baselineId }: RetestDeltaOptions,
 ): void {
   const { doc, tocEntries, fit, sectionHeading, paragraph, callout } = layout;
-  const { retest, retestError } = data;
+  const { retest, retestError, isMulti } = data;
       // --- 12. RETEST / REMEDIATION DELTA ---
       // The "did the fixes work" answer. Only printed when a baseline was chosen,
       // because inventing a comparison point would be worse than omitting one.
@@ -157,8 +157,17 @@ export function renderRetestDelta(
             });
             let after = (doc as any).lastAutoTable.finalY + 4;
             if (rows.length > 60) {
+              /*
+                Where the rest are (review of v2.1.3, retest-report idea 2):
+                they appeared nowhere. The RETEST CSV is made from one
+                archive, so for a document of several it is that archive's
+                comparison alone, and the sentence says so.
+              */
+              const where = '(EXPORT menu, under DATA, with this baseline selected)';
               after = paragraph(
-                ascii(`${rows.length - 60} further row(s) in this group are not printed.`),
+                ascii(`${rows.length - 60} further row(s) in this group are not printed. ${isMulti
+                  ? `The RETEST CSV ${where} lists every row for one archive at a time, comparing that archive alone with the baseline.`
+                  : `Every row of every group is in the RETEST CSV ${where}.`}`),
                 after, { size: 7.5, color: [161, 98, 7] }
               ) + 3;
             }
