@@ -5848,6 +5848,123 @@ Settings card test checks the new path.
 - The app does not show the file. A command to read it back would be one more
   way for the page to read a file, for a file a text editor opens.
 
+### v2.1.4: Back to an update that failed, what the log's mask let through, and the user's name in the engine's log
+
+From the review of v2.1.3 (host, Rust and log: findings 1 to 3, all LOW;
+items 14 to 16) and its idea E. None of it has been seen in the field. No
+migration, and nothing new for the operator to set or answer.
+
+**The copy a second try named, after going back to that update (item 14).**
+v2.1.3 kept the copy a retry after a restore named. The review found a longer
+history that still lost it. An update fails; its copy is put back and a week's
+work is done under the previous version; the update, tried again, fails the
+same way, and its error names that start's own copy, the only one with the week
+in it and none of the update. Then the version meant to fix it fails too, and
+the operator goes back to the update, which makes a newer copy of its own and
+fails once more. The copy the second try named was then neither that version's
+first copy nor its newest, and that start deleted it after only one newer
+version had made a copy. TROUBLESHOOTING promised three.
+
+The walk back from each start (in `backup.rs`) stops at a copy another version
+made that records less than the next copy: that start may have succeeded. The
+copy it stops at is now kept as well (`FromBefore::stopped_at`).
+After an update that started, it is the previous version's newest, kept anyway;
+after a return like this one, it is the copy the second try named.
+
+- **The test** runs the review's sequence with sqlx's own migrator: the copy is
+  still in Downloads after the return and after the next version, and goes when
+  the third newer version makes a copy.
+- **The model.** The review's model of the pruning and its fuzzers, with the
+  change: no history loses a copy it did not lose before. In 3,000 histories of
+  60 starts, a copy that a failed start made and named was deleted before three
+  newer versions had each made one, with no other copy holding its work, 352
+  times before and 178 after; after only one newer version, 211 times before
+  and 23 after. The copies stay bounded: with sqlx's rule that a migration once
+  applied cannot change, the most any of 1,000 histories of 200 starts held at
+  once went from 8 to 10 (in one history; 9 in ten more), and histories of 600
+  starts hold no more.
+
+Left out: those 178. In each the operator went back to the failed version, and
+then a newer version applied part of its update and failed, or a copy the update
+had already partly changed was restored; either moves the walk's stop past the
+copy. TROUBLESHOOTING now says so.
+
+**What the log's mask let through (item 15).** The page and the host mask a
+page error's message by the same rules before `lockon-ewac.log` holds it. The
+review fed both hostile messages and found values that went through whole: an
+IPv6 address after a word and a colon (`host:2001:db8::1`); a MAC with no
+separators or in short form; a position with three decimals or fewer, or in
+degrees and minutes; a passphrase after `password` and a space, or in single
+quotes; the values after `psk`, `pwd`, `pass`, `token` and
+`Authorization: Basic`; what a Wi-Fi profile holds in `<keyMaterial>`; and a
+profile folder with a space in its name, `C:\Users\<first> <last>`, of which the
+mask kept the second name. Each is masked now, in both twins:
+
+- the value after `psk`, `pwd`, `pass`, `token` and `authorization` as after
+  `passphrase`, `password`, `secret` and `key`; after `passphrase`, `password`
+  or `authorization` a space does not end it, and a value in single quotes after
+  them, or what follows `passphrase` or `password` and a space with no `:` or
+  `=`, withholds the rest of the message; so does `<keyMaterial>`;
+- degrees with minutes, and seconds, or with decimals become `<num>`; so does
+  each of two numbers joined by a comma that fit a latitude and a longitude,
+  with one to three digits before the point and two or more after it, three in
+  one of them at least;
+- a MAC as twelve hex digits with a letter among them and no letter or digit
+  either side, and in short form, `0:0:5e:0:53:1`. After a word that ends in
+  two hex letters, `MAC:00:00:5E:00:53:01`, the address is now the last six
+  pairs: the mask had taken `AC` and five of them, and left the last pair;
+- an IPv6 address after a word and a colon;
+- a path through folder names with spaces in a user's profile folder or
+  `OneDrive - <organisation>`, to the end of the name.
+
+The rest stays as written: negative cases hold versions, durations, sizes,
+ports, error numbers, a temperature in degrees and a message about passwords.
+`tests/app-log-cases.json` went from 29 cases to 50, and both twins pass every
+one. A port of the Rust rules to Python, run beside the page's bundled
+TypeScript on 301,500 random messages built from the characters and words the
+rules key on, found none the two mask differently. Masking a masked message
+again changes about 7 of 10,000 of them, always by masking more (a number glued
+to a drive letter, quotes the second pass pairs); the old rules did so about 9
+times in 10,000.
+
+Left out: what the mask still does not recognise, which SECURITY's "Data at
+rest" row lists: an SSID or a host name written plainly, an e-mail address, an
+IPv6 address or a MAC glued to a word, a position given as two separate values
+or with two decimals, a path with no drive letter, and a few rarer kinds.
+
+**The user's name in the engine's log (item 16).** The bug template asks for the
+last 30 lines of `ewac-engine.log` in a public issue. Every engine start wrote
+the log's own path and the build's `bundle_dir`, both under the folder Windows
+names after the user: the review counted the account's name in 186 of a real
+log's 357 lines, all from those two lines. The log's formatter now writes a
+folder of the profile as the variable that names it, longest first
+(`logging_setup.shown_paths`), so a start writes
+`Engine starting (log: %LOCALAPPDATA%\LOCKON-EWAC\logs\ewac-engine.log)`. It
+does so for every line and traceback, so an OSError that quotes a folder in
+`%TEMP%` is covered too. The UI
+still gets the real path: `ready` and `engine_error` carry it, and so does the
+tail the Engine Log card shows. `test_log_paths.py` holds it, end to end through
+`configure()` with `%LOCALAPPDATA%` in a temp folder. The bug template now asks
+for IP addresses and the Windows user name to be taken out as well, of the
+reporter's own networks too, and SECURITY says what the engine's log holds.
+
+**Idea E.**
+
+- The page's own limit dropped errors the host never heard of, so the host's
+  "N page errors were not recorded" line counted only its own refusals. The
+  next error the page sends now says how many it dropped, and the host adds
+  them to its count.
+- The host wrote each log line and the panic line to stderr with `eprint!`,
+  which panics when stderr cannot be written. Each line now goes to the file
+  first, then to stderr, and an error writing stderr is ignored.
+- The host read a page error's whole message into memory before cutting it to
+  2,000 characters; it now reads 2,001 at most.
+
+**The tests.** In Rust, the backup test above, two app_log tests (the page's
+dropped count with the host's, held to a limit; no `eprint!`, and the file
+before stderr) and the 50 cases; a component test for the dropped count; and
+`test_log_paths.py`, nine.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**

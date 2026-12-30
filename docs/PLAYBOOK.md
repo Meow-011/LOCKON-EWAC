@@ -724,12 +724,14 @@ directory scanner.
      - a panic, by file name and line only.
    - **Page errors.** The page sends three kinds through the `app_log` command: an error nothing caught, a rejection nothing handled, and an error an error boundary caught. Each is sent as its kind, the error's name and its message, never a stack.
    - **Masking.** The page masks the message, and the host masks it again:
-     - secrets are withheld;
-     - quoted text, URLs, paths, MACs, IP addresses and numbers with four or more decimals are replaced;
+     - secrets are withheld: the value after `passphrase`, `password`, `pass`, `psk`, `pwd`, `secret`, `token`, `key` or `authorization` and a `:` or `=`, the rest of the message after `passphrase` or `password` and a space, and what a Wi-Fi profile holds in `<keyMaterial>`;
+     - quoted text, URLs, paths (a profile folder with a space in its name too), MACs (with no separator and in short form too), IP addresses (after a word and a colon too), degrees with minutes, numbers with four or more decimals, and a pair of numbers written as a position are replaced;
      - the result is one line of at most 300 characters.
 
-     Both sides are tested against the 29 cases in `tests/app-log-cases.json`.
-   - **Limits.** The page sends at most 10 errors a minute and 100 a page load. The host writes at most 10 a minute and 100 a run.
+     Both sides are tested against the 50 cases in `tests/app-log-cases.json`. What the masking does not recognise is listed in SECURITY.md's "Data at rest" row.
+   - **Limits.** The page sends at most 10 errors a minute and 100 a page load, and the next error it sends says how many it did not send. The host writes at most 10 a minute and 100 a run, and its next line counts what it and the page refused.
+   - **A closed console.** The host writes each line to the file first, then to stderr, and a stderr that is closed or gone stops nothing: a release build has no console.
+   - **The engine's log** writes a folder of the Windows profile as the variable that names it (`logging_setup.shown_paths`, from v2.1.4): `Engine starting (log: %LOCALAPPDATA%\LOCKON-EWAC\logs\ewac-engine.log)`. The `ready` event and the tail the Engine Log card shows still carry the real path.
 
 ---
 

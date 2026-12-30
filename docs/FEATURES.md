@@ -412,8 +412,9 @@ Previously every source and layer was registered inside MapLibre's `load` event,
 - **A log of the app's own.** Beside the engine's log, the app writes `lockon-ewac.log` in `%LOCALAPPDATA%\LOCKON-EWAC\logs`.
   - It records the app's start and close; each engine start, stop and exit, with the exit code; what the copy before an update did; a start that failed; where a crash happened; and errors the page did not catch, by name and a masked message.
   - It matters most when the engine will not start. The engine's own log is empty then, and this one says whether Windows refused to start the engine, or whether it started and exited at once.
-  - It is written to hold no SSID, BSSID, MAC, IP address, host name, coordinate, passphrase or password. [SECURITY.md](../SECURITY.md) states what the masking cannot catch.
+  - It is written to hold no SSID, BSSID, MAC, IP address, host name, coordinate, passphrase or password. The masking cannot catch a network's or a host's name written plainly in an error, an e-mail address, a position written as two separate values or with two decimals or fewer, or a path with no drive letter; [SECURITY.md](../SECURITY.md) lists every kind.
   - It keeps 2 MB and three older files. Open it in a text editor; Settings → Engine Log shows its path while the engine is offline.
+  - From v2.1.4 the engine's log writes a folder in your Windows profile as the variable that names it, such as `%LOCALAPPDATA%`, so its lines do not hold your Windows user name.
 - **Configuration Persistence:** Engine settings (COM port, baud rate, map style, location method, 3D/heatmap toggles) persist across app restarts via Zustand middleware.
 - **Tactical Confirm Modal:** Destructive actions (purge history, delete a mission or sweep) use a branded modal instead of native browser dialogs.
 - **Global Keyboard Shortcuts:** `Ctrl+1-4` page navigation, `Esc` close drawers/modals, `Ctrl+B` toggle sidebar, `Ctrl+,` settings, `F11` fullscreen, and **`Ctrl+S` start/stop a live wardriving scan** — that last one creates a mission row, so it is worth knowing before you press it.
