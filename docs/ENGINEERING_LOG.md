@@ -6268,8 +6268,11 @@ they were.
 
 ### v2.1.5: A retest that called an issue gone without reading what it rests on
 
-From the review of v2.1.4 (items 2, 3, 13, 14, 15 and 16, and idea B). The rule
-throughout: when nothing shows a fix, the answer is NOT RE-CHECKED. Each fix has
+From the review of v2.1.4 (items 2, 3, 13, 14, 15 and 16, and idea B), then
+from the review of the v2.1.5 candidate (items 1, 10, 13 and 14, and idea A;
+the second list below). The rule throughout: when nothing shows a fix, the
+answer is NOT RE-CHECKED, and when the baseline did not read what a finding
+rests on, it is not called new. Each fix has
 a test that fails without it; no migration. No rule or score changes, so the
 rule set stays at 13. The five groups keep their names. The rules are in
 `src/lib/retestEvidence.ts`; the PDF and the RETEST CSV read one comparison.
@@ -6280,8 +6283,8 @@ rule set stays at 13. The five groups keep their names. The rules are in
   baseline's each matched no CVE on an unchanged host, and read as remediation.
   A CVE finding is now NO LONGER SEEN when a retest sweep found its port
   closed, or read every product the finding rests on again with another
-  version, against CVE data known on both sides and neither older nor smaller
-  than the baseline's. A version that only says less ("2.4" after "2.4.49")
+  version, against CVE data known on both sides that covers the baseline's
+  (below). A version that only says less ("2.4" after "2.4.49")
   is not another version. EternalBlue and BlueKeep need the sweep to have read
   the Windows version over SMB. An OpenSSL a header names is not gone while
   another port of the host names that version, as its advisories move between
@@ -6315,8 +6318,8 @@ rule set stays at 13. The five groups keep their names. The rules are in
   v2.1.4 still reads the source of such a baseline; a `kept` that is missing,
   malformed or of a later version is read as none, and the baseline as an older
   one. MAC addresses are kept only for hosts with a finding. Host records stop
-  at 256 KB, hosts with findings first, and a finding on a host left out is NOT
-  RE-CHECKED. SECURITY.md says what stays when the archive is deleted.
+  at 256 KB, hosts with findings first, and a baseline finding on a host left
+  out is NOT RE-CHECKED. SECURITY.md says what stays when the archive is deleted.
 - **A host report did not name the CVE data its sweep used**, so no retest
   could have shown a CVE of its baseline gone. EXPORT NODE REPORT records it.
 
@@ -6331,6 +6334,58 @@ stating one, and a network that is really gone beside its copy are NOT
 RE-CHECKED where they were NO LONGER SEEN. An access point copying a name with
 look-alike letters is compared by the engine but not paired by name here, so it
 is NOT RE-CHECKED too.
+
+The second review found the same error mirrored: what only the retest had read
+was called new.
+
+- **An unchanged CVE was NEWLY FOUND** when the baseline had the port open but
+  read no version there, or when its CVE data was older, which is every retest
+  after an UPDATE NOW. The rule for a CVE that is gone is now asked of the
+  baseline too (`cveUnreadThen`): on a port it lists open, it has to have read
+  another version of every product the finding rests on, against data that
+  covers the retest's, or for EternalBlue and BlueKeep the Windows version.
+  Otherwise the finding is NOT CHECKED IN THE BASELINE. A port or a host the
+  baseline did not have is still new. `kept` gained the products and versions
+  read on each open port, and whether the Windows version was. The evidence is
+  the baseline's own, so this also works for one recorded from a host report.
+- **Deleting the archive of a very large baseline changed its comparison.** Its
+  archive was read while it was there, and `kept`, cut at 256 KB, after that: a
+  TLS finding went from NOT CHECKED IN THE BASELINE to NEWLY FOUND. `kept` is
+  read first now, and the archive only for a baseline without one; and nothing
+  is called new on a host that `kept` left out. The cost is that a sweep of
+  more than some 1,500 hosts says less about the hosts with no finding, even
+  while its archive is there.
+- **A sweep recorded the CVE data in force at SAVE, not at the sweep.** UPDATE
+  NOW between the two gave it newer data than it was matched against, which the
+  rule above trusts. The store takes `cveInfo` when the sweep starts, so data
+  that changes during the sweep is recorded as the older. An update that
+  finished with Settings closed was not noticed until the next start, and is
+  now.
+- **"No smaller" was the wrong test for CVE data.** An update asks NVD for
+  every product again and fails whole, so newer data is never a part of an
+  answer. But the count is of claims: the download of 2026-12-20 held 34,770
+  for 3,161 advisories, 284 of them for one, which NVD can rewrite as a single
+  range; and MySQL was cut at the newest 1,000 of 1,328 records, so old ones
+  drop out as new ones come. The same data also had two counts, 34,770 right
+  after the update and 34,782 from the next start, as `cve_update_complete`
+  left out the built-in list; it no longer does. One entry fewer left every
+  upgraded service NOT RE-CHECKED. The data now has to be no older and hold at
+  least 95% as many entries, which still tells the 22 built-in entries from a
+  download. Growth was never evidence that nothing had dropped out, so nothing
+  that could be trusted is lost.
+- **Wi-Fi findings were NEWLY FOUND whatever the baseline had read.** `kept`
+  now holds, for each access point a survey did not read in full, which part it
+  did not: the mode, the ciphers, the key management, the WPS, or the
+  comparison a rogue verdict comes from, with a hash of the name it was heard
+  alone under. A new finding that rests on that part is NOT CHECKED IN THE
+  BASELINE. A radio that took the copied network's name since is still new,
+  which is what the hash is for. An access point the baseline never heard stays
+  NEWLY FOUND, and the key says that this does not mean it was absent. Where
+  the baseline's coverage records Wi-Fi outages, a box above the counts says
+  for how long.
+- **The section shows both sides' CVE data** (idea A), date and entries, with a
+  sentence where one does not cover the other. The RETEST CSV has the two dates
+  in two more columns at the end.
 
 ### Known gaps, stated plainly
 
@@ -6399,7 +6454,17 @@ is NOT RE-CHECKED too.
   host on a routed subnet. A baseline recorded before v2.1.5 whose archive is
   gone has no MAC address to compare. A baseline recorded from a host report,
   or one whose sweep's row is gone, moves nothing to NOT CHECKED IN THE
-  BASELINE (v2.1.4).
+  BASELINE (v2.1.4) but a CVE it shows it could not have matched (v2.1.5).
+- **NEWLY FOUND is not proof that an issue is new.** An access point the
+  baseline never heard may have been there; nothing records where it could have
+  been heard. A rogue one heard then with another access point of the copied
+  name, but not the genuine one, is called new too. And a baseline from before
+  v2.1.5 whose archive is gone does not say what it read (v2.1.5).
+- **A CVE that is new on a service that was already there is called new only
+  against comparable CVE data.** After an UPDATE NOW between the visits it is
+  NOT CHECKED IN THE BASELINE even where the service really changed to a
+  vulnerable version, as the older data cannot show that it had not been
+  vulnerable before (v2.1.5).
 - **A fix that only a check run by hand can show stays NOT RE-CHECKED while
   its port is open** (anonymous FTP, a readable `.git/config`, an open share).
   INSPECT's checks answer the same for a service that passed and one that did
