@@ -46,7 +46,7 @@ no account.
   leaves a file ending in `.partial`, often with one ending in
   `.partial-journal`, and the next start deletes them before it copies again.
   The first and the newest such copy made by each of the last three versions
-  are kept. If the update fails, the copy from before it is kept too, whether
+  are kept, with up to two more of each that hold work those do not. If the update fails, the copy from before it is kept too, whether
   you start the same version again or a newer one that fixes it, and so are a
   few made since, which the app reads to tell which copy that is. If the
   copy cannot be made, the update goes ahead, a warning says why when the window
