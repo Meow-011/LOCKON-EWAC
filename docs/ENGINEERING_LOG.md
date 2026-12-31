@@ -6309,6 +6309,39 @@ items; items 1, 6, 7, 8 and 20, and the user's idea A).
 - **A clock set back mid-drive** left fixes in the history whose times came
   round again: 167 m off for a 30 s step at 40 km/h. A fix more than 2 s older
   than the newest one held empties the history.
+- **Leaving town became an outage** (this and the four below are from the
+  review of the v2.1.5 candidate). With a driver that sends no scan-complete
+  notices, a list of access points none of which is re-heard was a bad cycle,
+  so an empty road was a stall until the next network. An empty list was no
+  evidence at all, so a radio that died silently went in as surveyed. Both are
+  now `unsure`, by the same threshold: `scan_stalled` with `certain: false`, a
+  SCAN_ERROR whose text says it is not known, and a stretch counted neither as
+  surveyed nor as an outage, and said. A refused request is still certain, and
+  replaces an unsure run; accepted requests with nothing heard turn it back.
+- **A stalled first adapter was an outage while a second one was scanning.**
+  Only networks heard took time out of an outage. The engine now says when an
+  extra adapter is completing scans (`extra_adapter`, `state: cover`), dated
+  from its last good scan when it stops, and `wifiFaults.ts` writes a fault only
+  when nothing covers. It covers only once its readings are being recorded, not
+  while a band is held back for calibration.
+- **A clock set back hid an outage or invented one.** Events were sorted by
+  their stamps, so a RESUMED stamped before its PAUSED left the survey paused
+  for good. They are read by row id. The step is measured against
+  `performance.now()` on the 2 s poll and at each event, and written as a
+  SCAN_RECOVERED row with its own text, since the table's CHECK allows no new
+  kind without a migration. Where the step is known, an outage has its real
+  length and the mission too. Where it is not, the notes give the outage with
+  its length not known. Readings stamped in a repeated stretch take nothing out
+  of an outage.
+- **Automatic resume used the interval the survey began with.** Moving the
+  slider now changes what a restarted engine is sent, also while it is
+  restarting. RESUME already read the setting. The GPS port the engine finds is
+  the only other thing that changes in a running survey, and was already kept.
+- **PAUSE and RESUME before the engine had answered** showed PAUSED over a
+  running scan, and an engine that then died was neither resumed nor written
+  down. The engine answers in order, so `surveyControl.ts` keeps what it was
+  sent, and an answer to a stop is old news while a start sent after it is
+  still to come. The 2 s status is treated the same way.
 - **Beacons from before START.** With a scripted scan, a newly started engine
   published every row it was given, however old. A row heard more than 3 s
   before START is now left out of the first results. How long Windows itself
@@ -6316,7 +6349,10 @@ items; items 1, 6, 7, 8 and 20, and the user's idea A).
 
 Left as they are: the maps and the KMZ draw an outage's route like the rest,
 and until the first fix after a clock step a reading can still be misplaced or
-get no position.
+get no position. With a driver that sends no notices every long quiet road is
+listed as not known, since nothing on that computer can tell. Near a clock step
+the route and its distance are approximate. The new events have been run only
+against scripted adapters and a stub engine, not on a drive.
 
 ### Known gaps, stated plainly
 
