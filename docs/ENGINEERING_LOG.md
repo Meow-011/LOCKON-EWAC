@@ -6299,6 +6299,14 @@ a test that fails without it; no migration, no dependency and no new setting.
   no known maker, 60,000 made-up combinations of ports, name and TTL give the
   answer they gave, but for two rules: 135 alone now says Windows, and a
   printing port beside 135, 3389 or WinRM no longer says printer.
+- **445 still said Windows for a maker with no rule.** A Synology or a Brother
+  printer that shares files, with a TTL of 64, was passed over by the maker
+  rules and then given the Windows label the TTL had ruled out (review of the
+  v2.1.5 candidate). `_os_from_ports` reads the TTL too: with one Windows does
+  not send, 445 says Windows only beside 135, 3389 or WinRM. Without another
+  clue such a host is Linux/Unix or a router, by its TTL. Synology and QNAP have
+  a maker rule, "Storage / NAS". 5000 beside 445 no longer says Apple, since it
+  is a NAS's own page, and a random address with 445 open is not a phone.
 - **The maker rules matched parts of words.** "LG", "HTC" and "Amazon" were
   looked for anywhere in the name, which was safe for 78 short names. In
   `manufdb` they stand in ALGOSYSTEM, BHTC and Digitron da Amazonia. Each rule

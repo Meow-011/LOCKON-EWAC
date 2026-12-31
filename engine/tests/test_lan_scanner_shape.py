@@ -270,6 +270,33 @@ def test_samba_and_a_shared_printer_do_not_make_a_mac_or_a_router_windows():
     assert s.determine_os(_ports(22, 9100), "VMware, Inc.") == "Virtual Machine"
 
 
+def test_a_nas_or_a_printer_that_shares_files_is_not_windows():
+    """445 beside a web page was "Windows Server (Web / IIS)" whatever the TTL
+    said, unless the maker had a rule of its own (review of the v2.1.5
+    candidate)."""
+    s = _scanner()
+    for maker in ("Synology Incorporated", "QNAP Systems, Inc."):
+        for ttl in ("Linux", None):
+            for ports in ((445,), (80, 443, 445), (22, 80, 443, 445, 5000, 5432)):
+                assert s.determine_os(_ports(*ports), maker, ttl) == "Storage / NAS", (maker, ttl, ports)
+    # No maker rule: the TTL is what is left to say.
+    for maker in ("Brother Industries, LTD.", "HP Inc.", "Buffalo.inc", None):
+        for ports in ((445,), (80, 445), (80, 443, 445), (80, 443, 445, 5000)):
+            assert s.determine_os(_ports(*ports), maker, "Linux") == "Linux/Unix", (maker, ports)
+    assert s.determine_os(_ports(445), "Ubiquiti Inc", "Router") == "Network Router"
+    assert s.determine_os(_ports(445, 1433), None, "Linux") == "Database Server (MSSQL)"
+    # No phone shares files.
+    assert s.determine_os(_ports(445), "Randomized (Local)", "Linux") == "Linux/Unix"
+    # A printer that says so by its ports still is one, and so is Windows.
+    assert s.determine_os(_ports(80, 443, 445, 9100), "Brother Industries, LTD.", "Linux") == "Network Printer"
+    for ttl in ("Windows", None):
+        assert s.determine_os(_ports(80, 443, 445), "HP Inc.", ttl) == "Windows Server (Web / IIS)"
+        assert s.determine_os(_ports(445, 1433), None, ttl) == "Windows Server (MSSQL)"
+        assert s.determine_os(_ports(445), None, ttl) == "Windows"
+    # RPC or Remote Desktop beside it: Windows, whatever became of the TTL.
+    assert s.determine_os(_ports(80, 135, 445), None, "Linux") == "Windows Server (Web / IIS)"
+
+
 def test_a_maker_rule_matches_the_company_meant_and_no_other():
     """The rules looked for "LG", "HTC" or "Amazon" anywhere in the name, which
     was safe for 78 short names and is not for `manufdb`'s full ones."""

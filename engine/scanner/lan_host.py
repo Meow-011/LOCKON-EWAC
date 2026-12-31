@@ -312,10 +312,20 @@ _ROUTER_PORTS = frozenset({53, 80, 443, 8080, 8443})
 _NOT_A_PHONE_PORTS = _ROUTER_PORTS | {21, 22, 23, 139, 445}
 #: Makers whose network card is a virtual machine's (`HYPERVISOR_OUIS` and `manufdb`).
 _VIRTUAL_MAKERS = ("vmware", "virtualbox", "hyper-v", "qemu", "xensource", "parallels", "proxmox")
+#: Makers of network storage and nothing else that is swept.
+_NAS_MAKERS = ("synology", "qnap")
 
 
-def _os_from_ports(ports):
-    """What a host's open TCP ports say it is, or None."""
+def _os_from_ports(ports, ttl_hint=None):
+    """What a host's open TCP ports say it is, or None.
+
+    445 says Windows unless the TTL is one no Windows sends: then it is Samba,
+    on a NAS, a printer or a router. That was so only where the maker had a rule
+    of its own, so a NAS that shares files was a "Windows Server (Web / IIS)"
+    whatever its TTL (review of the v2.1.5 candidate).
+    """
+    smb_is_windows = 445 in ports and (
+        ttl_hint not in ("Linux", "Router") or bool(_WINDOWS_PORTS & set(ports)))
     # Domain Controller (very specific combo)
     if 88 in ports and 389 in ports and 445 in ports:
         return "Windows Server (Domain Controller)"
@@ -356,7 +366,7 @@ def _os_from_ports(ports):
     if (80 in ports or 443 in ports or 8080 in ports) and 22 in ports:
         return "Linux Server (Web)"
 
-    if (80 in ports or 443 in ports) and 445 in ports:
+    if (80 in ports or 443 in ports) and smb_is_windows:
         return "Windows Server (Web / IIS)"
 
     # Smart TV / Chromecast / Media Player
@@ -372,7 +382,7 @@ def _os_from_ports(ports):
         return "Windows Server (WinRM)"
     # MSSQL
     if 1433 in ports:
-        if 445 in ports or 3389 in ports:
+        if smb_is_windows or 3389 in ports:
             return "Windows Server (MSSQL)"
         return "Database Server (MSSQL)"
     # Elasticsearch / Monitoring
@@ -388,7 +398,7 @@ def _os_from_ports(ports):
         return "Cache Server (Memcached)"
 
     # General Windows
-    if 445 in ports or 3389 in ports or 135 in ports:
+    if smb_is_windows or 3389 in ports or 135 in ports:
         return "Windows"
 
     # General Linux
@@ -396,11 +406,11 @@ def _os_from_ports(ports):
         return "Linux/Unix"
 
     # IoT fallback (few ports, only HTTP)
-    if 80 in ports and len(ports) <= 2:
+    if 80 in ports and len(ports) <= 2 and 445 not in ports:
         return "IoT Device / Router"
 
-    # Apple Devices
-    if 5000 in ports or 62078 in ports:
+    # Apple Devices. 5000 is also a NAS's own page, beside the files it shares.
+    if (5000 in ports and 445 not in ports) or 62078 in ports:
         return "Apple Device"
     return None
 
@@ -414,13 +424,13 @@ def _ports_outweigh_maker(ports, vendor, ttl_hint):
 
     445 alone counts as Windows unless something says otherwise: a TTL no
     Windows sends (Samba on a NAS or a router), or a maker whose machines run
-    its own system. That exception holds for the printing ports too, since macOS
-    and Raspberry Pi OS share a printer on 631; and a virtual machine is no
+    its own system. That exception holds for the printing ports too, since macOS,
+    Raspberry Pi OS and a NAS share a printer on 631; and a virtual machine is no
     printer (9100 is also where Prometheus reads a server).
     """
     ports = set(ports)
     name = (vendor or "").lower()
-    own_system = _mentions(name, "apple", "raspberry pi")
+    own_system = _mentions(name, "apple", "raspberry pi", *_NAS_MAKERS)
     if ports & _ROLE_PORTS or {902, 443} <= ports:
         return True
     if ports & _PRINTING_PORTS and not own_system and not _mentions(name, *_VIRTUAL_MAKERS):
@@ -468,6 +478,8 @@ def _device_from_maker(vendor, ports, ttl_hint):
         return "Cisco Network Device"
     if _mentions(name, *_VIRTUAL_MAKERS):
         return "Virtual Machine"
+    if _mentions(name, *_NAS_MAKERS):
+        return "Storage / NAS"
     if _mentions(name, "amazon technologies", "amazon.com"):
         return "Smart Speaker (Alexa)"
     if _mentions(name, "sonos"):
@@ -991,15 +1003,16 @@ class HostIdentityMixin:
         # ──────────────────────────────────────────────
         # 2. Ports, then the maker, then the ports that say less
         # ──────────────────────────────────────────────
-        from_ports = _os_from_ports(ports)
+        from_ports = _os_from_ports(ports, ttl_hint)
         if from_ports and _ports_outweigh_maker(ports, vendor, ttl_hint):
             return from_ports
         guess = _device_from_maker(vendor, ports, ttl_hint) or from_ports
         if guess:
             return guess
         # A random address says "a phone or tablet" only when no port says more:
-        # virtual machines and a router's extra interfaces use one too.
-        if vendor == oui.RANDOMIZED and ttl_hint in (None, "Linux"):
+        # virtual machines and a router's extra interfaces use one too, and no
+        # phone shares files on 445.
+        if vendor == oui.RANDOMIZED and ttl_hint in (None, "Linux") and 445 not in ports:
             return "Mobile Phone (Random MAC)"
 
         # ──────────────────────────────────────────────
