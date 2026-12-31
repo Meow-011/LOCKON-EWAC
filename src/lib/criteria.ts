@@ -202,15 +202,15 @@ export const ROGUE_INDICATORS: readonly { code: string; encryption: boolean; mea
   },
   {
     code: 'lookalike_ssid', encryption: false,
-    meaning: 'Its name displays the same as another access point\'s but is a different string: invisible characters (zero-width, direction controls), other Unicode forms of the same letters, or Cyrillic or Greek letters that look like Latin ones ("HOME" with a Cyrillic O). Only the name written with the look-alike letters is marked, and only beside a name in a script it does not use; a Russian or Greek name with no Latin look-alike nearby is not. Latin look-alikes such as "rn" for "m" or "0" for "O" are not caught.',
+    meaning: 'Its name displays the same as another access point\'s but is a different string: invisible characters (zero-width, direction controls, control characters), other Unicode forms of the same letters, or Cyrillic or Greek letters that look like Latin ones ("HOME" with a Cyrillic O). Only the name written with the look-alike letters is marked, and only beside a name in a script it does not use; a Russian or Greek name with no Latin look-alike nearby is not. Latin look-alikes such as "rn" for "m" or "0" for "O" are not caught.',
   },
   {
     code: 'encryption_downgrade', encryption: true,
-    meaning: 'Offers WEP or WPA1 for the name while other access points offer WPA2 or WPA3.',
+    meaning: 'Offers WEP or WPA1 for the name while other access points offer WPA2 or WPA3. WPA1 is not marked beside WPA2 alone, nor where the name has WPA1, WPA2 and WPA3 access points, unless in that case it is another vendor\'s hardware.',
   },
   {
     code: 'unexpected_encryption_split', encryption: true,
-    meaning: 'The name is offered under security modes that are not a recognised transition pair, and this access point is on the weaker side.',
+    meaning: 'The name is offered under security modes that are not a recognised transition pair, and this access point is on the weaker side. WPA1, WPA2 and WPA3 together are an estate being renewed, and are recognised. One whose security was not read is on neither side.',
   },
   {
     code: 'fresh_boot', encryption: false,

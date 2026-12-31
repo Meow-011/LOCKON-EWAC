@@ -28,11 +28,11 @@ from scanner import wlan_api  # noqa: E402
 OUI = b"\x00\x0f\xac"
 
 
-def _rsn(akms, pairwise=(4,), group=4):
+def _rsn(akms, pairwise=(4,), group=4, caps=0):
     body = struct.pack("<H", 1) + OUI + bytes([group])
     body += struct.pack("<H", len(pairwise)) + b"".join(OUI + bytes([c]) for c in pairwise)
     body += struct.pack("<H", len(akms)) + b"".join(OUI + bytes([a]) for a in akms)
-    body += b"\x00\x00"  # RSN capabilities
+    body += struct.pack("<H", caps)  # RSN capabilities
     return bytes([48, len(body)]) + body
 
 
@@ -51,10 +51,9 @@ def _ssid(name=b"Office"):
 def test_wpa2_personal_and_enterprise_are_told_apart():
     assert wlan_api.security_from_ies(_ssid() + _rsn([2]), 0x11) == ("WPA2-Personal", "CCMP")
     assert wlan_api.security_from_ies(_ssid() + _rsn([1]), 0x11) == ("WPA2-Enterprise", "CCMP")
-    # 802.1X with SHA-256 alone is WPA3-Enterprise; beside SHA-1 it is the
-    # WPA2-Enterprise a WPA2 client still joins.
-    assert wlan_api.security_from_ies(_rsn([5]), 0x11) == ("WPA3-Enterprise", "CCMP")
-    assert wlan_api.security_from_ies(_rsn([1, 5]), 0x11) == ("WPA2-Enterprise", "CCMP")
+    # 802.1X with SHA-256 beside SHA-1 is the WPA2-Enterprise a WPA2 client
+    # still joins, with management frame protection optional.
+    assert wlan_api.security_from_ies(_rsn([1, 5], caps=0x80), 0x11) == ("WPA2-Enterprise", "CCMP")
     assert wlan_api.security_family("WPA3-Enterprise", "CCMP") == "WPA3"
 
 
@@ -73,6 +72,52 @@ def test_transition_mode_says_wpa2_is_still_accepted():
 def test_suite_b_and_owe():
     assert wlan_api.security_from_ies(_rsn([12], pairwise=(9,)), 0x11) == ("WPA3-Enterprise 192-bit", "GCMP-256")
     assert wlan_api.security_from_ies(_rsn([18]), 0x11)[0] == "OWE"
+
+
+def test_wpa3_enterprise_is_sha2_logins_with_management_frame_protection_required():
+    """802.1X with SHA-256 alone was called WPA3-Enterprise without reading
+    whether protection was required, and SHA-384 alone WPA2-Enterprise."""
+    required, capable = 0xC0, 0x80
+    for akms in ([5], [23], [5, 23], [22, 23]):
+        assert wlan_api.security_from_ies(_rsn(akms, caps=required), 0x11)[0] == "WPA3-Enterprise", akms
+        for caps in (capable, 0):
+            assert wlan_api.security_from_ies(_rsn(akms, caps=caps), 0x11)[0] == "WPA2-Enterprise", (akms, caps)
+        assert wlan_api.security_from_ies(_rsn([1, *akms], caps=required), 0x11)[0] == "WPA2-Enterprise", akms
+    # An RSN element that ends before its capabilities states no protection.
+    whole = _rsn([5], caps=required)
+    assert wlan_api.security_from_ies(bytes([48, whole[1] - 2]) + whole[2:-2], 0x11)[0] == "WPA2-Enterprise"
+
+
+def test_a_pre_shared_key_with_sha_384_is_personal():
+    for akm in (19, 20):
+        assert wlan_api.security_from_ies(_rsn([akm]), 0x11) == ("WPA2-Personal", "CCMP"), akm
+    assert wlan_api.security_from_ies(_rsn([20, 24]), 0x11)[0] == "WPA3-Personal (WPA2 transition)"
+
+
+def _override(akms, pairwise=(4,), kind=0x29, caps=0xC0):
+    """An RSN Override element: an RSN element's body behind the Wi-Fi Alliance's OUI and a type."""
+    body = b"\x50\x6f\x9a" + bytes([kind]) + _rsn(akms, pairwise, caps=caps)[2:]
+    return bytes([221, len(body)]) + body
+
+
+def test_wpa3_compatibility_mode_is_read_from_the_rsn_override_elements():
+    """Its RSN element says WPA2-PSK, and the SAE it offers is in the others."""
+    both = _rsn([2]) + _override([8]) + _override([24], (9,), kind=0x2A)
+    assert wlan_api.security_from_ies(both, 0x11) == ("WPA3-Personal (WPA2 transition)", "GCMP-256+CCMP")
+    assert wlan_api.security_from_ies(_rsn([2]) + _override([8]), 0x11) == ("WPA3-Personal (WPA2 transition)", "CCMP")
+    # One that offers no SAE, and one beside another kind of network, change nothing.
+    assert wlan_api.security_from_ies(_rsn([2]) + _override([2]), 0x11) == ("WPA2-Personal", "CCMP")
+    assert wlan_api.security_from_ies(_rsn([1]) + _override([8]), 0x11) == ("WPA2-Enterprise", "CCMP")
+    # Security, so it is judged by its label and is not part of the fingerprint.
+    assert wlan_api.ie_fingerprint(both) == ()
+
+
+def test_wpa3_transition_beside_a_wpa1_element_keeps_its_wpa1_mark():
+    auth, cipher = wlan_api.security_from_ies(_wpa1([2], (4,)) + _rsn([2, 8]), 0x11)
+    assert (auth, cipher) == ("WPA/WPA2/WPA3-Personal (transition)", "CCMP")
+    assert wlan_api.security_family(auth, cipher) == "WPA3"
+    assert wlan_api.security_from_ies(_wpa1([2]) + _rsn([2]) + _override([8]), 0x11) == (
+        "WPA/WPA2/WPA3-Personal (transition)", "CCMP+TKIP")
 
 
 def test_wpa1_and_mixed_ciphers():
@@ -146,6 +191,52 @@ def test_open_and_wep_from_the_privacy_bit():
     assert (auth, cipher) == ("Open", "WEP")
     # Windows' own spelling of WEP, which security_family already reads as WEP.
     assert wlan_api.security_family(auth, cipher) == "WEP"
+
+
+def _ie(eid, body=b""):
+    return bytes([eid, len(body)]) + body
+
+
+#: An old 802.11b/g access point's beacon, whole: rates, channel, TIM, ERP.
+_OLD_BG = (_ssid() + _ie(1, b"\x82\x84\x8b\x96\x0c\x12\x18\x24") + _ie(3, b"\x06") + _ie(5, b"\x00\x01\x00\x00")
+           + _ie(42, b"\x00") + _ie(50, b"\x30\x48\x60\x6c") + _ie(221, b"\x00\x10\x18\x02\x00"))
+
+
+def test_a_beacon_not_read_whole_is_unknown_not_wep_or_open():
+    """A WPA2 network whose elements the driver returned empty or cut was
+    reported as WEP, CRITICAL, because no RSN element was found in them."""
+    beacon = _OLD_BG + _rsn([2])
+    for blob in (b"", beacon[:-3], _OLD_BG[:-1], _ssid() + b"\x30", _ssid() + _rsn([2])[:5]):
+        for capability in (0x11, 0x01):
+            assert wlan_api.security_from_ies(blob, capability) == (None, None), (blob, capability)
+    row = wlan_api.row_from_bss(b"\x00" * 6, b"x", 7, 2_437_000, 0x11, b"")
+    assert row["encryption"] is None and row["is_vulnerable"] is None, row
+    # Read before the cut, the security stands.
+    assert wlan_api.security_from_ies(_rsn([2]) + _OLD_BG[:-1], 0x11) == ("WPA2-Personal", "CCMP")
+
+
+def test_a_real_wep_and_a_real_open_network_are_still_reported():
+    n_radio = _ie(45, b"\x00" * 26) + _ie(61, b"\x06" + b"\x00" * 21)
+    for blob in (_OLD_BG, _OLD_BG + b"\x00", _OLD_BG + b"\x00" * 7):   # zeros: padding, not a cut element
+        assert wlan_api.security_from_ies(blob, 0x11) == ("Open", "WEP"), blob
+        assert wlan_api.security_from_ies(blob, 0x01) == ("Open", "None"), blob
+    assert wlan_api.security_from_ies(_OLD_BG + n_radio + _ie(255, b"\x23" + b"\x00" * 21), 0x01) == ("Open", "None")
+    # Element 68 is BSS AC Access Delay as well as WAPI, and that says nothing of security.
+    assert wlan_api.security_from_ies(_OLD_BG + _ie(68, b"\x01\x00\x01\x00"), 0x11) == ("Open", "WEP")
+    assert wlan_api.security_from_ies(_OLD_BG + _ie(221, b"\x50\x6f\x9a\x10\x00"), 0x01) == ("Open", "None")
+
+
+def test_another_kind_of_security_is_unknown_not_wep():
+    wapi = _ie(68, b"\x01\x00\x01\x00\x00\x14\x72\x02\x01\x00\x00\x14\x72\x01\x00\x14\x72\x01\x00\x00")
+    osen = _ie(221, b"\x50\x6f\x9a\x12" + _rsn([1])[4:])
+    for extra in (wapi, osen, _override([8]),
+                  _ie(45, b"\x00" * 26), _ie(61, b"\x06" + b"\x00" * 21), _ie(191, b"\x00" * 12),
+                  _ie(255, b"\x23" + b"\x00" * 21), _ie(255, b"\x6c" + b"\x00" * 12)):
+        assert wlan_api.security_from_ies(_OLD_BG + extra, 0x11) == (None, None), extra
+    # Beside an RSN element, that element answers.
+    assert wlan_api.security_from_ies(_OLD_BG + _rsn([2]) + wapi, 0x11) == ("WPA2-Personal", "CCMP")
+    # An extension element that is not HE or EHT leaves an old network's WEP alone.
+    assert wlan_api.security_from_ies(_OLD_BG + _ie(255, b"\x20\x00"), 0x11) == ("Open", "WEP")
 
 
 def test_an_unrecognised_suite_leaves_the_answer_unknown_not_guessed():
@@ -278,7 +369,7 @@ def test_a_row_has_the_shape_netsh_rows_have():
     assert row["encryption"] == "WPA2" and row["is_vulnerable"] is False
     assert row["auth_type"] == "WPA2-Enterprise"
     assert (row["band"], row["channel"], row["radio_type"]) == ("5 GHz", 36, "802.11ac")
-    assert wlan_api.row_from_bss(b"\x00" * 6, b"x", 7, 2_437_000, 0x01, b"")["is_vulnerable"] is True
+    assert wlan_api.row_from_bss(b"\x00" * 6, b"x", 7, 2_437_000, 0x01, _ssid())["is_vulnerable"] is True
 
 
 def test_the_entry_layout_matches_the_sdk():

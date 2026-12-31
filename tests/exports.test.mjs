@@ -168,8 +168,7 @@ test('one beacon named with a character XML refuses leaves the KML a document', 
   const at = n => ({ latitude: 19.8421 + n / 1e4, longitude: -141.2367 });
   const names = ['Depot', 'Depot\uFFFF', 'Depot\uFFFE', 'Depot\uD83D', '\uDC80Depot'];
   const report = wirelessReport(
-    // The vendor carries a C0 control as well, which XML refuses too and which
-    // was already taken out.
+    // The vendor carries a C0 control as well, which XML refuses too.
     names.map((ssid, n) => AP({ bssid: `00:00:5E:00:53:0${n + 1}`, ssid, vendor: 'Acme\u0001\uFFFF', ...at(n) })),
     { targetName: 'Port Kestrel\uFFFE' },
   );
@@ -181,13 +180,43 @@ test('one beacon named with a character XML refuses leaves the KML a document', 
   const parsed = new DOMParser().parseFromString(kml, 'application/xml');
   const errors = parsed.getElementsByTagName('parsererror');
   assert.equal(errors.length, 0, errors[0]?.textContent);
-  for (const shown of ['Depot⟨U+FFFF⟩', 'Depot⟨U+FFFE⟩', 'Depot⟨U+D83D⟩', '⟨U+DC80⟩Depot', 'Acme⟨U+FFFF⟩', 'Port Kestrel⟨U+FFFE⟩']) {
+  for (const shown of ['Depot⟨U+FFFF⟩', 'Depot⟨U+FFFE⟩', 'Depot⟨U+D83D⟩', '⟨U+DC80⟩Depot', 'Acme⟨U+0001⟩⟨U+FFFF⟩', 'Port Kestrel⟨U+FFFE⟩']) {
     assert.ok(kml.includes(shown), `${shown} is not in the KML`);
   }
   const placemarkNames = [...parsed.getElementsByTagName('Placemark')]
     .map(p => p.getElementsByTagName('name')[0]?.textContent);
   assert.equal(placemarkNames.length, names.length);
   assert.equal(new Set(placemarkNames).size, names.length, 'two networks read as one name');
+});
+
+test('a name padded with a control or blank character is marked in the CSV and the KML, and a real one is not touched', () => {
+  const at = n => ({ latitude: 19.8421 + n / 1e4, longitude: -141.2367 });
+  const names = ['KESTREL', 'KESTREL\u0001', 'KESTREL\u007F', 'KESTREL\u3164', 'KESTREL\u2800', 'KES\tTREL', 'KESTREL\uFE0F',
+    'ร้านกาแฟ น้ำใส', 'I \u2764\uFE0F WiFi', '\u06A9\u062A\u0627\u0628\u200C\u0647\u0627'];
+  const shown = ['KESTREL', 'KESTREL⟨U+0001⟩', 'KESTREL⟨U+007F⟩', 'KESTREL⟨U+3164⟩', 'KESTREL⟨U+2800⟩', 'KES⟨U+0009⟩TREL', 'KESTREL⟨U+FE0F⟩',
+    ...names.slice(7)];
+  const report = wirelessReport(names.map((ssid, n) => AP({ bssid: `00:00:5E:00:53:${10 + n}`, ssid, ...at(n) })));
+  const rows = buildCsv(report).trim().split('\r\n').filter(l => !l.startsWith('#'));
+  const col = rows[0].slice(1, -1).split('","').indexOf('SSID');
+  assert.deepEqual(rows.slice(1).map(r => r.slice(1, -1).split('","')[col]).sort(), [...shown].sort());
+  const { DOMParser } = new JSDOM('').window;
+  const parsed = new DOMParser().parseFromString(buildKml(report), 'application/xml');
+  assert.equal(parsed.getElementsByTagName('parsererror').length, 0);
+  assert.deepEqual([...parsed.getElementsByTagName('Placemark')].map(p => p.getElementsByTagName('name')[0].textContent).sort(), [...shown].sort());
+  // The guard against formulas is on the marked text.
+  assert.ok(buildCsv(wirelessReport([AP({ ssid: '=1+1\u0001' })])).includes('"\'=1+1⟨U+0001⟩"'));
+});
+
+test('a WPA1 network that offers only AES is not said to offer TKIP, in the CSV or the KML', () => {
+  const at = { latitude: 19.8421, longitude: -141.2367 };
+  const report = wirelessReport([
+    AP({ bssid: '00:00:5E:00:53:01', ssid: 'Kestrel A', encryption: 'WPA2', auth_type: 'WPA/WPA2-Personal', cipher: 'CCMP', wps_enabled: false, ...at }),
+    AP({ bssid: '00:00:5E:00:53:02', ssid: 'Kestrel B', encryption: 'WPA', auth_type: 'WPA-Personal', cipher: 'CCMP', wps_enabled: false, ...at }),
+  ]);
+  for (const [text, name] of [[buildCsv(report), 'CSV'], [buildKml(report), 'KML']]) {
+    assert.ok(text.includes('WPA1 still accepted, with AES') && text.includes('WPA1 encryption, AES only (deprecated)'), name);
+    assert.ok(!/Legacy TKIP|WPA1\/TKIP enc/.test(text), name);
+  }
 });
 
 test('coordinates are written longitude first, as KML requires', () => {

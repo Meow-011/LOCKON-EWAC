@@ -6,6 +6,7 @@
 import { motion } from 'framer-motion';
 import { forgetProfile } from '../../lib/joinNetwork';
 import { formatLocal } from '../../lib/time';
+import { visibleText } from '../../lib/html';
 
 export type ViewMode = 'ACTIVE' | 'PASSIVE';
 /** SAVE TO ARCHIVE: nothing in hand, the write in flight, or the write done. */
@@ -125,7 +126,7 @@ export function AuditHeader({
               {loneSsid && (
                 <div data-testid="active-ssid" className="px-3 py-1 bg-neon-500/10 border border-neon-500/30 text-neon-400 rounded text-[10px] font-tactical flex items-center gap-2">
                   <WifiIcon />
-                  {loneSsid}
+                  {visibleText(loneSsid)}
                 </div>
               )}
               {loneSsid && chips.length > 0 && (
@@ -143,7 +144,7 @@ export function AuditHeader({
                   {subnetSsids[sub] && (
                     <span className="font-tactical flex items-center gap-1">
                       <WifiIcon />
-                      {`${subnetSsids[sub]} `}
+                      {`${visibleText(subnetSsids[sub])} `}
                       <span className="text-gray-500">{'· '}</span>
                     </span>
                   )}

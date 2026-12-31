@@ -323,6 +323,10 @@ function methodologyTag(rule: string) {
  *
  * Exported so the CRITERIA panel can print these rows rather than a copy of
  * them; nothing outside this file may score with it.
+ *
+ * WPA, WPAPSK and WPA2TKIP each cover networks that offer TKIP and networks
+ * that do not. What is written here is true of all of them; a finding adds what
+ * its own beacon showed (`encryptionRuleText`).
  */
 export const ENCRYPTION_RULES: Record<string, { score: number; title: string; rationale: string; remediation: string }> = {
   OPEN: {
@@ -339,14 +343,14 @@ export const ENCRYPTION_RULES: Record<string, { score: number; title: string; ra
   },
   WPA: {
     score: 72,
-    title: 'WPA1/TKIP encryption (deprecated)',
-    rationale: 'WPA1 with TKIP is deprecated and has known practical attacks. It is materially weaker than WPA2-AES and is no longer considered adequate.',
+    title: 'WPA1 or TKIP-only encryption (deprecated)',
+    rationale: 'WPA1, and TKIP, the cipher it was made for, are deprecated and no longer considered adequate. Both fall short of WPA2 with AES.',
     remediation: 'Reconfigure for WPA2-AES at minimum; prefer WPA3 where the hardware supports it.',
   },
   WPAPSK: {
     score: 72,
-    title: 'WPA1/TKIP encryption (deprecated)',
-    rationale: 'WPA1 with TKIP is deprecated and has known practical attacks. It is materially weaker than WPA2-AES.',
+    title: 'WPA1 or TKIP-only encryption (deprecated)',
+    rationale: 'WPA1, and TKIP, the cipher it was made for, are deprecated and no longer considered adequate. Both fall short of WPA2 with AES.',
     remediation: 'Reconfigure for WPA2-AES at minimum; prefer WPA3 where supported.',
   },
   WPA2: {
@@ -375,9 +379,9 @@ export const ENCRYPTION_RULES: Record<string, { score: number; title: string; ra
   },
   WPA2TKIP: {
     score: 55,
-    title: 'Legacy TKIP / WPA still accepted',
-    rationale: 'The beacon advertises TKIP (or WPA1 beside WPA2), so a client can still join with the deprecated cipher. Modern clients use AES, but the network keeps a weaker path open, and its group traffic is protected only as well as the weakest cipher it accepts.',
-    remediation: 'Set the network to WPA2-AES (CCMP) only, or WPA3. Retire any client that needs TKIP.',
+    title: 'Legacy TKIP or WPA1 still accepted',
+    rationale: 'Current clients join this network with WPA2 or WPA3, but it keeps a deprecated path open beside them, and a client can still join through it.',
+    remediation: 'Set the network to WPA2-AES (CCMP) only, or WPA3. Retire any client that needs WPA1 or TKIP.',
   },
   WPA3TRANSITION: {
     score: 10,
@@ -463,7 +467,7 @@ export const ENCRYPTION_RULE_SELECTION: {
     rule: 'WPA',
   },
   {
-    when: 'A WPA2 or WPA3 family that still lists TKIP beside AES, or whose key management offers WPA1 beside WPA2 ("WPA/WPA2-..."), is legacy TKIP still accepted.',
+    when: 'A WPA2 or WPA3 family that still lists TKIP beside AES, or whose key management offers WPA1 beside WPA2 ("WPA/WPA2-..."), whatever the cipher, is a legacy path still accepted.',
     check: 'TKIP beside AES, or WPA/WPA2 key management',
     reads: ['family', 'cipher', 'key management'],
     example: { encryption: 'WPA2', auth_type: 'WPA/WPA2-Personal', cipher: 'CCMP+TKIP' },
@@ -495,6 +499,72 @@ export const ENCRYPTION_RULE_SELECTION: {
 const hasCipher = (cipher: string, name: string) =>
   cipher.split('+').some(c => c.trim() === name);
 
+const hasAes = (cipher: string) => ['CCMP', 'CCMP-256', 'GCMP', 'GCMP-256'].some(c => hasCipher(cipher, c));
+
+/**
+ * What a finding under an encryption rule says: the rule's own text, and for
+ * the three rules that cover networks with and without TKIP, what this beacon
+ * showed. Only words: the score, the remedy and the fingerprint are the rule's
+ * whatever the ciphers.
+ *
+ * Every network accepting WPA1 was told that a client can join with TKIP: in one
+ * real database, 498 access points that offered only AES (review of the v2.1.5
+ * candidate). The sentence on group traffic went
+ * with it: the group cipher is never read.
+ *
+ * The titles are what the report groups access points by, so there is one for
+ * each thing that can be said, and within one a longer reason starts with the
+ * shorter one (`groupFindings`).
+ */
+export function encryptionRuleText(
+  key: string, encryption?: string | null, authType?: string | null, cipher?: string | null,
+): { title: string; rationale: string } {
+  const { title, rationale } = ENCRYPTION_RULES[key];
+  const ciphers = (cipher ?? '').toUpperCase();
+  const tkip = hasCipher(ciphers, 'TKIP');
+  const aes = hasAes(ciphers);
+  const notRead = 'Neither TKIP nor AES was read as its cipher, so whether it offers TKIP is not known.';
+  if (key === 'WPA' || key === 'WPAPSK') {
+    if (normEnc(encryption ?? undefined).startsWith('WPA2')) {
+      return {
+        title: 'WPA2 with TKIP only (deprecated)',
+        rationale: `${rationale} This is a WPA2 network whose beacon offers TKIP, which has known practical attacks, and no AES.`,
+      };
+    }
+    if (tkip) {
+      return {
+        title: 'WPA1/TKIP encryption (deprecated)',
+        rationale: `${rationale} The beacon offers TKIP, which has known practical attacks.${aes ? ' AES is offered beside it.' : ''}`,
+      };
+    }
+    return aes
+      ? {
+        title: 'WPA1 encryption, AES only (deprecated)',
+        rationale: `${rationale} The beacon offers AES and no TKIP, so the attacks on TKIP do not apply, but the network still runs WPA1, which WPA2 replaced.`,
+      }
+      : { title: 'WPA1 encryption (deprecated)', rationale: `${rationale} ${notRead}` };
+  }
+  if (key === 'WPA2TKIP') {
+    if (tkip) {
+      const wpa1 = (authType ?? '').toUpperCase().startsWith('WPA/WPA2');
+      return {
+        title: 'Legacy TKIP still accepted',
+        rationale: `${rationale} The beacon offers TKIP, a deprecated cipher with known practical attacks.${wpa1 ? ' It accepts WPA1 as well, which WPA2 replaced.' : ''}`,
+      };
+    }
+    return aes
+      ? {
+        title: 'WPA1 still accepted, with AES',
+        rationale: `${rationale} WPA1, which WPA2 replaced, is still accepted, with AES: the beacon offers no TKIP, so the attacks on TKIP do not apply.`,
+      }
+      : {
+        title: 'WPA1 still accepted, cipher not read',
+        rationale: `${rationale} WPA1, which WPA2 replaced, is still accepted. ${notRead}`,
+      };
+  }
+  return { title, rationale };
+}
+
 /**
  * The rule a security mode is scored by, from the family and, when the engine
  * sent them, the key management and pairwise ciphers read from the beacon.
@@ -519,7 +589,7 @@ export function encryptionRuleKey(
   const wpa3 = enc === 'WPA3' || enc === 'WPA3SAE';
   if (wpa2 || wpa3) {
     const tkip = hasCipher(ciphers, 'TKIP');
-    const aes = ['CCMP', 'CCMP-256', 'GCMP', 'GCMP-256'].some(c => hasCipher(ciphers, c));
+    const aes = hasAes(ciphers);
     if (wpa2 && tkip && !aes) return 'WPA';
     if (tkip || auth.startsWith('WPA/WPA2')) return 'WPA2TKIP';
     if (wpa3 && auth.includes('TRANSITION')) return 'WPA3TRANSITION';
@@ -781,15 +851,16 @@ export function assessAccessPoint(ap: ApInput): Finding[] {
         under every WPA2 row would be noise in a document that has to stay
         readable.
       */
+      const text = encryptionRuleText(enc, ap.encryption, ap.auth_type, ap.cipher);
       const exposesTraffic = enc === 'OPEN' || enc === 'WEP' || enc === 'OWE_TRANSITION_OPEN';
       findings.push({
         subject_type: 'AP', subject_id: ap.bssid,
         category: 'encryption',
-        title: `${rule.title} — ${label}`,
+        title: `${text.title} — ${label}`,
         risk_score: rule.score,
         severity: scoreToSeverity(rule.score),
         confidence: 'CONFIRMED',
-        rationale: rule.rationale
+        rationale: text.rationale
           + (exposesTraffic ? exposureEvidence(ap.connected_stations) : ''),
         methodology: methodologyTag('encryption'),
         remediation: rule.remediation,

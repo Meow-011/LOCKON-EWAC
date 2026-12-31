@@ -1715,7 +1715,7 @@ test('rule set 8: a WPA2 network still accepting TKIP is its own MEDIUM finding'
   assert.equal(f.confidence, 'CONFIRMED');
   assert.match(f.title, /Legacy TKIP/);
   assert.equal(f.fingerprint.endsWith('|WPA2TKIP'), true, f.fingerprint);
-  // WPA1 offered beside WPA2 is the same weakness, whatever the cipher list says.
+  // WPA1 offered beside WPA2 is a deprecated path too, whatever the cipher list says.
   assert.equal(encryptionRuleKey('WPA2', 'WPA/WPA2-Personal', 'CCMP'), 'WPA2TKIP');
 });
 
@@ -1751,6 +1751,48 @@ test('rule set 8: without cipher and key management the family decides, as befor
   const plain = encFinding({ encryption: 'OPEN' });
   assert.equal(plain.fingerprint, encFinding({ encryption: 'OPEN', auth_type: 'Open', cipher: 'None' }).fingerprint);
   assert.equal(encFinding({ encryption: 'WPA2', auth_type: 'WPA2-Personal', cipher: 'CCMP' }), undefined);
+});
+
+// ── What a finding says follows the ciphers read ────────────────────────────
+
+/*
+  A WPA/WPA2 network offering only AES was told that a client can still join with
+  the deprecated cipher, and a WPA1 one offering only AES was titled "WPA1/TKIP"
+  and told of the attacks on TKIP: 498 and 10 access points of one real database.
+*/
+test('no finding says TKIP is offered where the beacon offers only AES, or where the cipher was not read', () => {
+  const claimsTkip = /The beacon offers TKIP|offers TKIP, |WPA1\/TKIP|Legacy TKIP|TKIP only/;
+  const cases = [
+    [{ encryption: 'WPA2', auth_type: 'WPA/WPA2-Personal' }, 55, 'WPA2TKIP'],
+    [{ encryption: 'WPA3', auth_type: 'WPA/WPA2/WPA3-Personal (transition)' }, 55, 'WPA2TKIP'],
+    [{ encryption: 'WPA', auth_type: 'WPA-Personal' }, 72, 'WPA'],
+    [{ encryption: 'WPA-PSK' }, 72, 'WPAPSK'],
+  ];
+  for (const [over, ...rule] of cases) {
+    for (const cipher of ['CCMP', 'GCMP-256+CCMP', null, undefined, 'None', 'CCMP+TKIP', 'TKIP']) {
+      const f = encFinding({ ...over, cipher });
+      // A WPA2 family offering TKIP and nothing else is scored as WPA1 (rule set 8).
+      const [score, key] = over.encryption === 'WPA2' && cipher === 'TKIP' ? [72, 'WPA'] : rule;
+      const tkip = !!cipher?.includes('TKIP');
+      const said = `${f.title} ${f.rationale}`;
+      assert.equal(claimsTkip.test(said), tkip, `${key} ${cipher}: ${said}`);
+      assert.equal(/not known/.test(said), !tkip && !cipher?.includes('CCMP'), `${key} ${cipher}: ${said}`);
+      assert.equal(/offers no TKIP|AES and no TKIP/.test(said), !tkip && !!cipher?.includes('CCMP'), `${key} ${cipher}: ${said}`);
+      assert.doesNotMatch(said, /group/);
+      // Only the words: the score, the remedy and what a retest matches are the rule's.
+      assert.deepEqual([f.risk_score, f.fingerprint.split('|').pop(), f.remediation, f.confidence],
+        [score, key, ENCRYPTION_RULES[key].remediation, 'CONFIRMED']);
+    }
+  }
+  assert.match(encFinding({ encryption: 'WPA2', auth_type: 'WPA2-Personal', cipher: 'TKIP' }).title, /^WPA2 with TKIP only/);
+  assert.doesNotMatch(encFinding({ encryption: 'WPA2', auth_type: 'WPA2-Personal', cipher: 'CCMP+TKIP' }).rationale, /WPA1/,
+    'WPA1 is named only where the network accepts it');
+});
+
+test('a WPA3 transition network that also takes WPA1 is rated as any other that does', () => {
+  // Its WPA1 mark was lost, and it raised nothing where a WPA/WPA2 one is MEDIUM.
+  assert.equal(encryptionRuleKey('WPA3', 'WPA/WPA2/WPA3-Personal (transition)', 'CCMP'), 'WPA2TKIP');
+  assert.equal(encryptionRuleKey('WPA3', 'WPA3-Personal (WPA2 transition)', 'GCMP-256+CCMP'), 'WPA3TRANSITION');
 });
 
 // ── Rule set 10: the open half of an Enhanced Open transition pair ──────────

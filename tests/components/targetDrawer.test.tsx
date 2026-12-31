@@ -182,6 +182,29 @@ describe('the LAN AUDIT control', () => {
     expect(text).toMatch(/No Wi-Fi encryption/);
     expect(text).not.toMatch(/decrypt/i);
   });
+
+  test('TKIP is named only where the beacon offers it', () => {
+    joinedTo(null, null);
+    const said = (over: Record<string, unknown>) => {
+      const { unmount } = mount(AP(over));
+      const text = screen.getByTestId('security-explanation').textContent ?? '';
+      unmount();
+      return text;
+    };
+    const mixed = { encryption: 'WPA2', auth_type: 'WPA/WPA2-Personal' };
+    expect(said({ ...mixed, cipher: 'CCMP' })).toMatch(/WPA1.* with AES: the beacon offers no TKIP/);
+    expect(said({ ...mixed, cipher: 'CCMP+TKIP' })).toMatch(/The beacon offers TKIP/);
+    expect(said({ ...mixed, cipher: null })).toMatch(/whether it offers TKIP is not known/);
+    expect(said({ encryption: 'WPA', auth_type: 'WPA-Personal', cipher: 'CCMP' })).toMatch(/AES and no TKIP/);
+  });
+
+  test('a security that was not read says so, and a control character in the name is shown', () => {
+    joinedTo(null, null);
+    mount(AP({ ssid: 'KESTREL\u0001', encryption: null, is_vulnerable: false }));
+    expect(screen.getByText('UNKNOWN')).toBeTruthy();
+    expect(screen.getByTestId('security-explanation').textContent).toMatch(/could not be read/);
+    expect(document.body.textContent).toContain('KESTREL⟨U+0001⟩');
+  });
 });
 
 describe('CONNECT & AUDIT', () => {

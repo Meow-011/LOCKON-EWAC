@@ -16,6 +16,7 @@
  * of them on the receiver for as long as the live one had grouped them.
  */
 import { coordinatePair } from '../numbers';
+import { visibleText } from '../html';
 import { isHighRiskSeverity, type ApMark } from '../apMarks';
 import { SEVERITY_ORDER, type Severity } from '../riskEngine';
 import { isHeardApart, isMovingWithRig } from '../position';
@@ -298,7 +299,7 @@ export function spreadGroupElement(g: UnresolvedGroup, onPick: (bssid: string) =
     dot.style.left = `${half + o.x - 7}px`;
     dot.style.top = `${half + o.y - 7}px`;
     dot.style.pointerEvents = 'auto';
-    dot.title = `${ap.ssid || '(hidden network)'}  ${ap.bssid}${ap.severity !== 'INFO' ? `  -  ${ap.severity}` : ''}\n`
+    dot.title = `${visibleText(ap.ssid) || '(hidden network)'}  ${ap.bssid}${ap.severity !== 'INFO' ? `  -  ${ap.severity}` : ''}\n`
       + 'Position not determined: it was heard from this spot, and the ring only '
       + 'arranges it so it can be clicked. Click for details.';
     dot.addEventListener('click', (e) => {

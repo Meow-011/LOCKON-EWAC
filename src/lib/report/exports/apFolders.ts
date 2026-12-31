@@ -13,6 +13,7 @@
 import { SEVERITY_ORDER, type Confidence, type Finding, type Severity } from '../../riskEngine';
 import { AP_SHAPES, findingShape, markOfFindings, type ApShape } from '../../apMarks';
 import { issueOf } from '../findingGroups';
+import { visibleText } from '../../html';
 import type { ApExportRow } from './apRows';
 
 /** The levels an access point is filed under, worst first. INFO is the level of no finding. */
@@ -72,10 +73,13 @@ export function headlineOf(findings: readonly Finding[]): Finding | null {
   return best;
 }
 
-/** What an access point is called in a list: the network name, or a short stand-in for a hidden one. */
+/**
+ * What an access point is called in a list: the network name, its invisible
+ * characters marked, or a short stand-in for a hidden one.
+ */
 export function displayName(ap: any): string {
   const ssid = typeof ap.ssid === 'string' ? ap.ssid.trim() : '';
-  if (ssid) return ssid;
+  if (ssid) return visibleText(ssid);
   const bssid = String(ap.bssid ?? '').toUpperCase();
   return bssid ? `(hidden) …${bssid.slice(-8)}` : '(hidden)';
 }

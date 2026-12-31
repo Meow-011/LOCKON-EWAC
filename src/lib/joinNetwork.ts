@@ -23,7 +23,7 @@ export interface JoinPlan {
 const REFUSALS: Record<string, string> = {
   ENTERPRISE: '802.1X (Enterprise) networks need an account and certificate trust this cannot set up honestly. Join through Windows, then audit.',
   WEP: 'WEP is a legacy cipher. Join through Windows if this audit really needs it.',
-  WPA: 'WPA1 (TKIP) is legacy. Join through Windows if this audit really needs it.',
+  WPA: 'WPA1 is legacy. Join through Windows if this audit really needs it.',
   UNKNOWN: 'This network\'s security type was not reported, so it cannot be joined from here. Join through Windows, then audit.',
 };
 
