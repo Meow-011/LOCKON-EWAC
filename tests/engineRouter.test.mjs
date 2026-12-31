@@ -1746,6 +1746,34 @@ test('a saved-profile answer is kept per SSID, and an unclear one stays unknown'
     { 'Office-5G': true, 'ฟุฟุฟ': false, Cafe: null, Odd: null });
 });
 
+test('a sweep keeps the CVE data in force when it started, whatever an update brings after', () => {
+  const data = (generated_at, entry_count) => ({ generated_at, entry_count, source: 'NVD', origin: 'snapshot+seed', age_days: 2, stale: false });
+  const [before, after] = [data('2026-11-01T00:00:00Z', 5000), data('2026-12-20T00:00:00Z', 5100)];
+  const held = () => useIntrusionStore.getState().sweepCveData?.generated_at ?? null;
+  emit('cve_info', before);
+  useIntrusionStore.getState().startIntrusion('192.0.2.0/24', 'QUICK');
+  assert.equal(held(), before.generated_at);
+  // UPDATE NOW during the sweep, with the Settings page closed: the app knows, and the sweep keeps the older.
+  emit('cve_update_complete', after);
+  assert.equal(useEngineStore.getState().cveInfo.generated_at, after.generated_at);
+  assert.equal(held(), before.generated_at);
+  // And after it, before SAVE TO ARCHIVE.
+  useIntrusionStore.getState().stopIntrusion();
+  emit('cve_info', after);
+  assert.equal(held(), before.generated_at);
+  useIntrusionStore.getState().startIntrusion('192.0.2.0/24', 'QUICK');
+  assert.equal(held(), after.generated_at, 'the next sweep is matched against the new data');
+
+  // Started before the engine had answered: the answer is the data it matches against.
+  useEngineStore.setState({ cveInfo: null });
+  useIntrusionStore.getState().startIntrusion('192.0.2.0/24', 'QUICK');
+  assert.equal(held(), null);
+  emit('cve_info', before);
+  assert.equal(held(), before.generated_at);
+  useIntrusionStore.getState().reset();
+  assert.equal(held(), null);
+});
+
 // ── Failures the operator has to be told about ──────────────────────────────
 
 /*
@@ -1999,6 +2027,7 @@ test('the returned cleanup detaches every handler', () => {
  */
 const ROUTED_EVENTS = [
   'ap_found', 'aps_batch', 'audit_profiles', 'capabilities', 'capabilities_error', 'computer_slept', 'cve_info',
+  'cve_update_complete',
   'data_purged', 'deep_ssl_scan_completed', 'disconnected', 'engine_error', 'error', 'extra_adapter',
   'forget_network_completed',
   'gps_error', 'gps_update', 'interfaces_list',

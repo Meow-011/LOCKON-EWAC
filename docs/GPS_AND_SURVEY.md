@@ -374,8 +374,14 @@ of each fall off towards a transmitter of their own. One fixed access point
 could still have been heard at both, so it is placed; but two radios with one
 address, such as a copy of your access point, or one carried between the
 places, explain the readings better, and then the position and its radius may
-be neither radio's. Its note says how far apart the two groups were. Look at
-both places. A survey saved before v2.1.4 was not checked for this.
+be neither radio's. If the device's other networks could be placed, the
+position is theirs, usually your own access point's and not the copy's. Its
+note says how far apart the two groups were. Look at both places. Drive at
+least 500 m past each place, or go slowly: after passes of 300 m or less at
+normal speed this is seldom marked even when there are two radios. A route
+walked or driven several times among buildings marks a fixed access point more
+often. A survey saved before v2.1.4 was not checked for this, and one saved by
+v2.1.4 may lack the mark on a network placed with its device.
 
 The coverage section states how much of the mission recorded something. Time
 before the first fix and after the last counts as a dropout by the same rule as

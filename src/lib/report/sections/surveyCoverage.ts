@@ -420,7 +420,7 @@ export function renderSurveyCoverage(
         // the grid whether an archive was read and would not load.
         const note = basemapNote(
           surveyMap.basemap, surveyMap.basemapCover,
-          !!surveyMap.basemapNoNetwork, !!surveyMap.basemapArchiveFailed,
+          !!surveyMap.basemapNoNetwork, !!surveyMap.basemapArchiveFailed, surveyMap.basemapIncomplete,
         );
         if (note) {
           mapY += 2;

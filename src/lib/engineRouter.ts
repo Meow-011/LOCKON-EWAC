@@ -324,9 +324,18 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     );
   });
 
+  // Settings listens too, but only while it is open: an update that ended on
+  // another page left the older data's date on every sweep after it.
+  const unsubCveUpdated = engineIPC.on('cve_update_complete', (msg: EngineMessage) => {
+    useEngineStore.setState({ cveInfo: msg.data as any });
+  });
+
   const unsubCveInfo = engineIPC.on('cve_info', (msg: EngineMessage) => {
     const info = msg.data as any;
     useEngineStore.setState({ cveInfo: info });
+    // A sweep started before the engine had said which data it matches against.
+    const sweep = useIntrusionStore.getState();
+    if (sweep.isActive && !sweep.sweepCveData) useIntrusionStore.setState({ sweepCveData: info });
     /*
       Data an earlier version downloaded matches each range only in the version
       line it starts in. After an upgrade that was said only in grey under the
@@ -389,6 +398,7 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     unsubSpawnFailed();
     unsubCapabilities();
     unsubCapabilitiesError();
+    unsubCveUpdated();
     unsubCveInfo();
     unsubEngineError();
     detachSurvey();

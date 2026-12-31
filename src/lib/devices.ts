@@ -32,6 +32,9 @@
  *  3. Motion. A network that moves with the rig, or was heard at places too
  *     far apart for one fixed transmitter, is never pooled into a fixed
  *     device; such siblings form a device of their own, with no position.
+ *  4. Doubt. A network marked heard at two groups of places (code G) stays on
+ *     its device, but its readings are not pooled: some may be another radio's
+ *     (`resolveDevices`).
  *
  * No last-octet window applies to globally administered siblings. On the
  * 510-network drive, pairs 32 or more apart were never heard from the same
@@ -56,6 +59,7 @@ import {
   type LocationMethod,
   type Observation,
 } from './localization';
+import { TWO_GROUPS_NOTE } from './position';
 
 // ── Structure ───────────────────────────────────────────────────────────────
 
@@ -327,6 +331,8 @@ export interface DeviceSummary {
   placedWithDevice: number;
   /** Networks resolved alone that took the device's tighter estimate. */
   tightenedByDevice: number;
+  /** Networks marked heard at two groups of places (G) that took the position of their device's other networks. */
+  markedTookDevice: number;
   /** Networks resolved alone that kept their own estimate. */
   keptOwn: number;
   /** Of those, how many because the device's estimate disagreed with theirs. */
@@ -371,7 +377,18 @@ function namedSibling(members: readonly DeviceInput[]): string | null {
  *    of their radii). A device estimate that disagrees means the grouping is
  *    suspect for that network, and a network's own measured position is not
  *    replaced by a suspect one.
+ *  - Marked heard at two groups of places (`twoGroups`, code G): its own
+ *    readings are left out of the pool, for part of them may be another radio's,
+ *    and its own position is the mix of the two that the mark doubts. So it
+ *    takes the position of the device's other networks wherever those resolve,
+ *    agreeing or not, and keeps its mark and its note. A device's other
+ *    networks can be one, whose own estimate is then the device's.
  *  - The device does not resolve: every network keeps its own.
+ *
+ * Until v2.1.5 a marked network was pooled like any other, and lost the mark
+ * whenever the pooled estimate was tighter and agreed: the pool holds the
+ * genuine radio's other networks, so it seldom reads as two radios (review of
+ * v2.1.4). See AP_LOCATION_METHODS.md §4f for what each choice measured.
  *
  * A device whose pooled readings trip `detectMovingWithRig` -- strong readings
  * from places too far apart for one fixed transmitter -- is not one fixed
@@ -407,6 +424,7 @@ export async function resolveDevices(
     keptOwn: 0,
     keptOwnInconsistent: 0,
     refusedMoving: 0,
+    markedTookDevice: 0,
     hiddenAttributed: 0,
   };
 
@@ -419,12 +437,16 @@ export async function resolveDevices(
 
     let pooled: LocationEstimate | null = null;
     const fixed = multi && members.every(m => m.estimate?.moving !== true);
-    if (fixed) {
-      const estimate = estimateLocation(pooledHistory(members.map(m => m.history)), method);
-      if (estimate.moving) {
+    // Readings that may be another radio's place no one else (rule 4 above).
+    const pool = members.filter(m => m.estimate?.twoGroups !== true);
+    if (fixed && pool.length > 0) {
+      const estimate = pool.length === 1
+        ? pool[0].estimate
+        : estimateLocation(pooledHistory(pool.map(m => m.history)), method);
+      if (estimate?.moving) {
         summary.refusedMoving++;
-      } else if (estimate.resolved !== false) {
-        pooled = withDeviceNote(estimate, members);
+      } else if (estimate && estimate.resolved !== false) {
+        pooled = estimate;
       }
       if (performance.now() - sinceYield > 30) {
         await new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -439,21 +461,25 @@ export async function resolveDevices(
       const ownResolved = resolvedOf(own);
       placedBefore ||= ownResolved;
       let take: LocationEstimate | null = null;
-      if (pooled) {
+      if (pooled && own?.twoGroups === true) {
+        take = withMarkOf(own, withDeviceNote(pooled, members, pool, m));
+      } else if (pooled && pool.length > 1) {
         if (!ownResolved) {
-          if (own?.moving !== true) take = pooled;
+          if (own?.moving !== true) take = withDeviceNote(pooled, members, pool, m);
         } else {
           const apart = metresBetween(own!.lon, own!.lat, pooled.lon, pooled.lat);
           const agree = own!.errorRadiusM != null && pooled.errorRadiusM != null
             && apart <= own!.errorRadiusM + pooled.errorRadiusM;
           const tighter = pooled.errorRadiusM != null
             && (own!.errorRadiusM == null || pooled.errorRadiusM < own!.errorRadiusM);
-          if (agree && tighter) take = pooled;
+          if (agree && tighter) take = withDeviceNote(pooled, members, pool, m);
           else if (!agree) summary.keptOwnInconsistent++;
         }
       }
       if (take) {
-        if (ownResolved) summary.tightenedByDevice++; else summary.placedWithDevice++;
+        if (own?.twoGroups === true) summary.markedTookDevice++;
+        else if (ownResolved) summary.tightenedByDevice++;
+        else summary.placedWithDevice++;
       } else if (ownResolved && multi) {
         summary.keptOwn++;
       }
@@ -481,7 +507,16 @@ export async function resolveDevices(
   return { outcomes, summary };
 }
 
-function withDeviceNote(estimate: LocationEstimate, members: readonly DeviceInput[]): LocationEstimate {
+/**
+ * The device's estimate as one of its networks takes it: `pool` are the
+ * networks it was placed from, which `taker` is one of unless it is marked G.
+ */
+function withDeviceNote(
+  estimate: LocationEstimate,
+  members: readonly DeviceInput[],
+  pool: readonly DeviceInput[],
+  taker: DeviceInput,
+): LocationEstimate {
   const footprints = members.map(m => footprintOf(m.history)).filter((f): f is Footprint => f !== null);
   let apart = 0;
   for (let i = 0; i < footprints.length; i++) {
@@ -489,18 +524,39 @@ function withDeviceNote(estimate: LocationEstimate, members: readonly DeviceInpu
       apart = Math.max(apart, metresBetween(footprints[i].lon, footprints[i].lat, footprints[j].lon, footprints[j].lat));
     }
   }
-  const bands = [...new Set(members.flatMap(m => m.history.map(o => bandOf(o.frequency))))]
+  const left = members.length - pool.length;
+  const from = !pool.includes(taker)
+    ? `the position is that of the ${pool.length === 1 ? 'other network' : `${pool.length} other networks`} this device broadcasts${
+      pool.length === 1 ? '' : ', their readings pooled'}. This network's own readings were left out, because part of them may be another radio's. `
+    : left > 0
+      ? `the readings of ${pool.length} of the ${members.length} networks this device broadcasts were pooled into one position; `
+        + `${left === 1 ? 'the other was' : `the other ${left} were`} heard at two groups of places, and left out, because part of ${left === 1 ? 'its' : 'their'} readings may be another radio's. `
+      : `the readings of all ${members.length} networks this device broadcasts were pooled into one position. `;
+  const bands = [...new Set(pool.flatMap(m => m.history.map(o => bandOf(o.frequency))))]
     .filter(b => b !== '?').sort();
   return {
     ...estimate,
-    pooledWith: members.length,
+    pooledWith: pool.length,
     notes: [
-      `Placed with its device: the readings of all ${members.length} networks this device broadcasts `
-      + `were pooled into one position. Their BSSIDs share the first ${DEVICE_PREFIX_OCTETS} octets and their `
+      `Placed with its device: ${from}The device's BSSIDs share the first ${DEVICE_PREFIX_OCTETS} octets and their `
       + `strongest readings are at most ${Math.round(apart)} m apart`
       + (bands.length > 1 ? `; ${bands.join(' and ')} GHz readings were each modelled at their own band.` : '.'),
       ...estimate.notes,
     ],
+  };
+}
+
+/**
+ * The device's estimate for a network marked heard at two groups of places,
+ * with that network's mark and its note, first as `withTwoGroups` puts it: the
+ * position is the device's, and the doubt about this address is its own.
+ */
+function withMarkOf(own: LocationEstimate, estimate: LocationEstimate): LocationEstimate {
+  const isMark = (note: string) => TWO_GROUPS_NOTE.test(note);
+  return {
+    ...estimate,
+    twoGroups: true,
+    notes: [...own.notes.filter(isMark), ...estimate.notes.filter(n => !isMark(n))],
   };
 }
 

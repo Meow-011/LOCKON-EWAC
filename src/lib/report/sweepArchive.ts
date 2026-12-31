@@ -58,7 +58,8 @@ export interface PassiveCapture {
 
 /**
  * The CVE data a sweep's matches were made against, as the engine described it
- * when the sweep was saved. The report printed the data in force at *export*,
+ * when the sweep started (`sweepCveData`; when it was saved, up to v2.1.4, so
+ * UPDATE NOW between the two gave it data it was not matched against). The report printed the data in force at *export*,
  * so updating the CVE data between a sweep and its report put the wrong date
  * and size under every CVE in it.
  *
@@ -111,7 +112,7 @@ export function sweepArchiveName(subnets: readonly SweptSubnet[]): string {
 }
 
 export function sweepReport({ hosts, targetSubnet, subnets = [], sessionId, sweepScopes, aborted = false, inspections, passive = null, cveData = null, now = Date.now() }: {
-  /** The engine's `cve_info` when the sweep is saved; see `RecordedCveData`. */
+  /** The engine's `cve_info` for this sweep (`sweepCveData`); see `RecordedCveData`. */
   cveData?: unknown;
   hosts: DiscoveredHost[];
   targetSubnet: string | null;
@@ -273,8 +274,11 @@ function mergeLatest<T>(byKey: Record<string, T> | undefined, latest: T | null |
  * One host's archive. Labelled with the host's own subnet, out of `subnets`
  * (the sweep's, primary first): it was labelled with the primary's, so a host
  * on the second adapter's network was filed under the first.
+ *
+ * With the CVE data its sweep was matched against, as the sweep's archive has it: a baseline recorded
+ * from a host report named none, so no retest could show a CVE match gone.
  */
-export function nodeReport(host: DiscoveredHost, subnets: string | null | readonly string[], now = Date.now()) {
+export function nodeReport(host: DiscoveredHost, subnets: string | null | readonly string[], now = Date.now(), cveData: unknown = null) {
   const list = typeof subnets === 'string' ? [subnets] : [...(subnets ?? [])];
   const subnet = list.find(c => ipInCidr(host.ip, c)) ?? list[0] ?? null;
   return {
@@ -299,6 +303,7 @@ export function nodeReport(host: DiscoveredHost, subnets: string | null | readon
       subnet,
       hosts: [host],
       savedBy: savedByStamp('sweep'),
+      ...(recordedCveData(cveData) ? { cveData: recordedCveData(cveData) } : {}),
     },
   };
 }

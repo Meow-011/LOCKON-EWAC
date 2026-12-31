@@ -98,6 +98,11 @@ import {
   assessReport,
   baselineSourceOf,
   nodeReport,
+  apReads,
+  archiveChecks,
+  packChecks,
+  packGaps,
+  unpackChecks,
   readFirstHeard,
 } from '../.test-build/db.mjs';
 
@@ -1140,6 +1145,32 @@ test('a replay groups the networks of one device and places them together', asyn
   assert.equal(by['AA:BB:CC:DD:EE:77'].location_pooled, false);
 });
 
+test('a replay keeps the two-groups mark of a network placed with its device', async () => {
+  // Review of v2.1.4, positions finding 1: the same drive as the store's test,
+  // read back from the database. Port Kestrel, a copy 500 m away.
+  const id = await createMission('M');
+  const lat0 = 19.8421, lon0 = -141.2367, M = 111320, mLon = M * Math.cos(lat0 * Math.PI / 180);
+  const cloned = '00:00:5E:00:53:10', guest = '00:00:5E:00:53:11';
+  let k = 0;
+  for (const east of [-30, 530]) {
+    for (let north = -250; north <= 250; north += 25) {
+      const lat = lat0 + north / M, lon = lon0 + east / mLon;
+      const wobble = [2, -3, 1, 3, -2, -1][k++ % 6];
+      const rssi = radio => Math.round(20 - 20 * Math.log10(Math.hypot(east - radio, north)) - 20 * Math.log10(2437) + 27.55) + wobble;
+      await logAccessPoint(id, ap({ bssid: cloned, ssid: 'Office', frequency: 2437, rssi: Math.max(rssi(0), rssi(500)) }), lat, lon);
+      if (rssi(0) >= -91) await logAccessPoint(id, ap({ bssid: guest, ssid: 'Guest', frequency: 2437, rssi: rssi(0) }), lat, lon);
+    }
+  }
+  const { aps } = await getMissionData(id);
+  const by = Object.fromEntries(aps.map(a => [a.bssid, a]));
+  assert.equal(by[cloned].device_networks, 2);
+  assert.equal(by[cloned].location_pooled, true);
+  assert.equal(by[cloned].location_two_groups, true, 'the device pass dropped the mark');
+  assert.match(JSON.parse(by[cloned].location_notes)[0], /^Heard at two groups of places /);
+  assert.ok(!by[guest].location_two_groups);
+  assert.deepEqual([by[cloned].latitude, by[cloned].longitude], [by[guest].latitude, by[guest].longitude]);
+});
+
 // ── Deleting a mission ──────────────────────────────────────────────────────
 
 test('deleting a mission leaves nothing of it behind', async () => {
@@ -2084,8 +2115,13 @@ test('a new issue is NEWLY FOUND', async () => {
 
 test('an issue gone from a subject that was surveyed again is NO LONGER SEEN', async () => {
   const baseline = await createBaseline('A', { findings: [apFinding('AA:01')] });
-  const delta = await compareToBaseline(baseline, { findings: [], observedSubjects: ['aa:01'] });
+  const delta = await compareToBaseline(baseline, {
+    findings: [], observedSubjects: ['aa:01'], surveys: [apReads({ accessPoints: [{ bssid: 'aa:01', encryption: 'WPA2' }] })],
+  });
   assert.deepEqual(delta.no_longer_seen.map(f => f.subject_id), ['AA:01']);
+  // Seen, with nothing saying what was read of it.
+  const unread = await compareToBaseline(baseline, { findings: [], observedSubjects: ['aa:01'] });
+  assert.deepEqual(unread.not_rechecked.map(f => f.subject_id), ['AA:01']);
 });
 
 test('an issue whose subject was not surveyed again is NOT RE-CHECKED, never fixed', async () => {
@@ -2134,18 +2170,19 @@ test('a QUICK retest re-checks only the ports a QUICK sweep probes', async () =>
   const delta = await compareToBaseline(baseline, {
     findings: [], observedSubjects: ['10.0.0.5'], sweeps: new Map([['10.0.0.5', [{ mode: 'QUICK' }]]]),
   });
-  assert.deepEqual(delta.no_longer_seen.map(f => f.title).sort(), ['22:CVE-2023-38408', '445']);
+  assert.deepEqual(delta.no_longer_seen.map(f => f.title).sort(), ['445']);
   assert.deepEqual(delta.not_rechecked.map(f => f.title).sort(),
-    ['445:CVE-2017-0144', '6379', 'udp/1900'], 'never probed is not gone');
+    ['22:CVE-2023-38408', '445:CVE-2017-0144', '6379', 'udp/1900'], 'never probed, or with nothing saying what was read, is not gone');
 });
 
-test('a DEEP retest re-checks the DEEP ports, UDP and the OS-inferred advisories', async () => {
+test('a DEEP retest re-checks the DEEP ports and UDP', async () => {
   const baseline = await createBaseline('deep', { findings: deepBaseline() });
   const delta = await compareToBaseline(baseline, {
     findings: [], observedSubjects: ['10.0.0.5'], sweeps: new Map([['10.0.0.5', [{ mode: 'QUICK' }, { mode: 'DEEP' }]]]),
   });
-  assert.equal(delta.no_longer_seen.length, 5);
-  assert.deepEqual(delta.not_rechecked, []);
+  assert.deepEqual(delta.no_longer_seen.map(f => f.title).sort(), ['445', '6379', 'udp/1900']);
+  // The two CVE matches also need what the sweep read there (v2.1.5).
+  assert.deepEqual(delta.not_rechecked.map(f => f.title).sort(), ['22:CVE-2023-38408', '445:CVE-2017-0144']);
 });
 
 test('a host seen by a sweep whose mode is not recorded re-checks nothing', async () => {
@@ -2758,11 +2795,13 @@ test("a survey's baseline is dated by its archive", async () => {
 // not said to be stopped; and the retest sweep saved before and after INSPECT
 // counted one baseline issue twice under STILL OPEN.
 
-/** A baseline recorded from an archive as BASELINE on the Archive page records one from v2.1.4: with its source. */
-const recordFrom = report => createBaseline('baseline', {
+/** A baseline recorded from an archive as BASELINE on the Archive page records one: with its source, and what a retest reads of it (v2.1.5). */
+const recordFrom = (report, over = {}) => createBaseline('baseline', {
   mission_id: report.rawData.missionId ?? null, session_id: report.rawData.sessionId ?? null,
-  source: baselineSourceOf(report), findings: assessReport(report),
+  source: baselineSourceOf(report), archive: report.rawData, findings: assessReport(report), ...over,
 });
+/** The same, as v2.1.4 recorded one: its source, and nothing kept of the archive. */
+const recordV214From = report => recordFrom(report, { archive: undefined });
 /** A group's service check findings, as `<host>|service_config|<key>`. */
 const configKeys = group => keys(group).filter(k => k.includes('|service_config|'));
 
@@ -2927,7 +2966,8 @@ test('a baseline keeps the archive it was recorded from, and is dated by it what
   const sweep = await sweptArchive('SCAN-OPEN-ENDED', [smbHost(null)]);
   const sweepId = await recordFrom(sweep);
   const [{ notes }] = await raw().select('SELECT notes FROM assessment_baselines WHERE id = $1', [sweepId]);
-  assert.deepEqual(JSON.parse(notes), { v: 1, source: { kind: 'sweep', archive_id: sweep.id, saved_at: sweep.timestamp } });
+  const written = JSON.parse(notes);
+  assert.deepEqual([written.v, written.source], [1, { kind: 'sweep', archive_id: sweep.id, saved_at: sweep.timestamp }], 'as v2.1.4 reads it');
   assert.deepEqual(await dated(sweepId), [sweep.timestamp, 'archive', 'sweep']);
   assert.deepEqual((await compareToBaseline(sweepId, { findings: [], observedSubjects: [] })).baseline_source,
     { kind: 'sweep', archive_id: sweep.id, saved_at: sweep.timestamp });
@@ -2979,10 +3019,12 @@ test("a baseline's checks are read from the archive it was recorded from, not ev
   // From the second, or before v2.1.4 (every archive of the sweep): asked, and new.
   assert.deepEqual(await smbFound(await recordFrom(second), 2), { unchecked: [], found: [...SHARES, SIGNING].sort() });
   assert.deepEqual(await smbFound(await baselineFrom(first), 3), { unchecked: [], found: [...SHARES, SIGNING].sort() });
-  // The first deleted: read from the sweep's other archive, as for an older baseline.
+  // The first deleted: read from what the baseline kept of it, or, recorded by v2.1.4, from the sweep's other archive.
   const firstId = await recordFrom(first);
+  const v214 = await recordV214From(first);
   await removeReport(first.id);
-  assert.deepEqual(await smbFound(firstId, 4), { unchecked: [], found: [...SHARES, SIGNING].sort() });
+  assert.deepEqual(await smbFound(firstId, 4), { unchecked: [...SHARES, SIGNING].sort(), found: [] });
+  assert.deepEqual(await smbFound(v214, 5), { unchecked: [], found: [...SHARES, SIGNING].sort() });
 });
 
 test('a baseline from a stopped sweep says so, and a finding on a host it names as not probed is NOT CHECKED IN THE BASELINE', async () => {
@@ -3016,6 +3058,625 @@ test('a baseline from a stopped sweep says so, and a finding on a host it names 
   const unread = await retestOf(noRow, await sweptArchive('SCAN-AFTER-4', retestHosts));
   assert.deepEqual(unread.baseline_stopped, { reached: 150, planned: 230 });
   assert.deepEqual(unread.not_checked_then, []);
+});
+
+// ── What a finding rests on has to be read again (v2.1.5) ───────────────────
+//
+// From the review of v2.1.4. NO LONGER SEEN claimed fixes nobody observed: a
+// CVE match whose service hid its version, was slow to answer, or was matched
+// against older CVE data; EternalBlue where the SMB service was not read; a
+// rogue access point heard without the network it copies; an access point whose
+// security the adapter could not read. One unchanged CVE was under NO LONGER
+// SEEN and NEWLY FOUND because its key's kind changed. And the different-MAC
+// rule stopped working once the baseline's archive was deleted, or two archives
+// were exported together.
+
+const CVE_HOST = '192.0.2.60';
+const CVE_MAC = '00:00:5e:00:53:60';
+const cveData = (generated_at = '2026-12-01T00:00:00Z', entry_count = 5000) =>
+  ({ generated_at, entry_count, source: 'NVD', origin: 'bundled', age_at: 'saved' });
+const cve = (id, over = {}) => ({ cve: id, severity: 'CRITICAL', version_match: 'exact', ...over });
+/** A web port as the engine records it: its Server header, the product read from it, and what matched. */
+const webPort = (server, cves = [], over = {}) => {
+  const [, name, version] = /^([A-Za-z-]+)(?:\/([\w.]+))?/.exec(server ?? '') ?? [];
+  return {
+    port: 80, service: 'http', banner: server === null ? '' : 'HTTP/1.1 200 OK',
+    ...(server ? { server_header: server } : {}), ...(name ? { service_name: name } : {}), ...(version ? { service_version: version } : {}),
+    ...(cves.length ? { cves } : {}), ...over,
+  };
+};
+const cveHost = (ports, over = {}) => ({ ip: CVE_HOST, open_ports: ports, ...over });
+let sweepNo = 0;
+/** A sweep of one host with these ports, matched against this CVE data. */
+const cveSweep = (ports, { host = {}, data = cveData(), ...over } = {}) =>
+  sweptArchive(`SCAN-CVE-${++sweepNo}`, [cveHost(ports, host)], { ...(data ? { cveData: data } : {}), ...over });
+/** Which group each baseline or retest CVE finding is in, as `<group>:<key>`. */
+const cveGroups = delta => ['still_open', ...OTHER_GROUPS].flatMap(group =>
+  delta[group].filter(f => f.category === 'service_cve').map(f => `${group}:${f.fingerprint.split('|')[3]}`)).sort();
+const APACHE = [cve('CVE-2021-41773')];
+
+test('a CVE match is NO LONGER SEEN only where the retest read the product again, at another version', async () => {
+  const baselineId = await recordFrom(await cveSweep([webPort('Apache/2.4.49', APACHE)]));
+  const found = async (ports, over) => cveGroups(await retestOf(baselineId, await cveSweep(ports, over)));
+  const gone = ['no_longer_seen:80'];
+  const unread = ['not_rechecked:80'];
+  // Fixed, and seen to be: updated, replaced by another product, or the port closed. In any mode.
+  assert.deepEqual(await found([webPort('Apache/2.4.62')]), gone);
+  assert.deepEqual(await found([webPort('Apache/2.4.62')], { mode: 'QUICK' }), gone);
+  assert.deepEqual(await found([webPort('nginx/1.28.0')]), gone);
+  assert.deepEqual(await found([{ port: 22 }]), gone);
+  assert.deepEqual(await found([{ port: 22 }], { data: null }), gone, 'a closed port needs no CVE data');
+
+  // The review's cases: `ServerTokens Prod`, no answer in time, a name with no version, and one that says less.
+  assert.deepEqual(await found([webPort('Apache')]), unread);
+  assert.deepEqual(await found([webPort(null)]), unread);
+  assert.deepEqual(await found([webPort('nginx')]), unread);
+  assert.deepEqual(await found([webPort('Apache/2.4')]), unread);
+  // The same version, which this sweep's CVE data did not match.
+  assert.deepEqual(await found([webPort('Apache/2.4.49')]), unread);
+  // CVE data older than the baseline's, smaller, or not recorded.
+  assert.deepEqual(await found([webPort('Apache/2.4.62')], { data: cveData('2026-11-01T00:00:00Z') }), unread);
+  assert.deepEqual(await found([webPort('Apache/2.4.62')], { data: cveData('2026-12-20T00:00:00Z', 60) }), unread);
+  assert.deepEqual(await found([webPort('Apache/2.4.62')], { data: null }), unread);
+  // Newer data that counts a few entries fewer still holds what the baseline's did.
+  assert.deepEqual(await found([webPort('Apache/2.4.62')], { data: cveData('2026-12-20T00:00:00Z', 4990) }), gone);
+  assert.deepEqual(await found([webPort('Apache/2.4.62')], { data: cveData('2026-12-20T00:00:00Z', 4700) }), unread);
+});
+
+test('a CVE match is NOT RE-CHECKED where the baseline does not say which version it rests on', async () => {
+  // Older archives: no product beside the match, or no CVE data recorded.
+  const noProduct = await recordFrom(await cveSweep([{ port: 80, cves: APACHE }]));
+  const noData = await recordFrom(await cveSweep([webPort('Apache/2.4.49', APACHE)], { data: null }));
+  // An older baseline whose archive is gone.
+  const base = await cveSweep([webPort('Apache/2.4.49', APACHE)]);
+  const older = await recordV214From(base);
+  await removeReport(base.id);
+  const fixed = await cveSweep([webPort('Apache/2.4.62')]);
+  const closed = await cveSweep([{ port: 22 }]);
+  for (const id of [noProduct, noData, older]) {
+    assert.deepEqual(cveGroups(await retestOf(id, fixed)), ['not_rechecked:80']);
+    assert.deepEqual(cveGroups(await retestOf(id, closed)), ['no_longer_seen:80']);
+  }
+});
+
+test('an advisory inferred from the Windows version is NO LONGER SEEN only where the sweep read that version again', async () => {
+  const windows = (...cves) => [
+    { port: 445, ...(cves[0] ? { cves: [cve('CVE-2017-0144', { inferred: true, inferred_from: 'Windows 6.1 build 7601' })] } : {}) },
+    { port: 3389, ...(cves[1] ? { cves: [cve('CVE-2019-0708', { inferred: true, inferred_from: 'Windows 6.1 build 7601' })] } : {}) },
+  ];
+  const smb = os_version => ({ host: { smb: { ...smbRead(true, false), os_version } } });
+  const baselineId = await recordFrom(await cveSweep(windows(true, true), smb('Windows 6.1 build 7601')));
+  const found = async (ports, over) => cveGroups(await retestOf(baselineId, await cveSweep(ports, over)));
+  const both = group => [`${group}:3389:inferred`, `${group}:445:inferred`];
+  assert.deepEqual(await found(windows(), smb('Windows 10.0 build 20348')), both('no_longer_seen'));
+  // The SMB service did not answer, gave no version, or answered with Samba's placeholder.
+  assert.deepEqual(await found(windows()), both('not_rechecked'));
+  assert.deepEqual(await found(windows(), smb(null)), both('not_rechecked'));
+  assert.deepEqual(await found(windows(), smb('Windows 6.1 build 0')), both('not_rechecked'));
+  // The drawer's SMB check reads a version too, and infers nothing from it.
+  assert.deepEqual(await found(windows(), { smbEnums: [{ target: CVE_HOST, os_version: 'Windows 10.0 build 20348', signing_required: true, smbv1_enabled: false, shares: null }] }),
+    both('not_rechecked'));
+  // 445 closed: EternalBlue has nothing to reach, and nothing says what Windows version is behind 3389.
+  assert.deepEqual(await found([{ port: 3389 }]), ['no_longer_seen:445:inferred', 'not_rechecked:3389:inferred']);
+});
+
+test('an OpenSSL a Server header names is NO LONGER SEEN only when no port still names that version', async () => {
+  const heartbleed = [cve('CVE-2014-0160', { matched_product: 'OpenSSL 1.0.1e', matched_on_port: 80 })];
+  const old = 'Apache/2.4.62 OpenSSL/1.0.1e';
+  const baselineId = await recordFrom(await cveSweep([webPort(old), { port: 443, cves: heartbleed }]));
+  const found = async (...ports) => cveGroups(await retestOf(baselineId, await cveSweep(ports)));
+  assert.deepEqual(await found(webPort('Apache/2.4.62 OpenSSL/3.0.15'), { port: 443 }), ['no_longer_seen:443']);
+  // Named no more: hidden is not updated.
+  assert.deepEqual(await found(webPort('Apache/2.4.62'), { port: 443 }), ['not_rechecked:443']);
+  // The TLS port closed, and the library still named on 80, where its advisories are filed now.
+  assert.deepEqual(await found(webPort(old), { port: 22 }), ['not_rechecked:443']);
+});
+
+test('one unchanged CVE filed under another kind of evidence is STILL OPEN, once', async () => {
+  const plain = [webPort('Apache/2.4.49', APACHE)];
+  const backported = [webPort('Apache/2.4.49', [cve('CVE-2021-41773', { possibly_backported: true, inferred: true })])];
+  const inferred = [webPort('Apache/2.4.49', [cve('CVE-2021-41773', { inferred: true, basis: 'x' })])];
+  const between = async (before, after) => cveGroups(await retestOf(await recordFrom(await cveSweep(before)), await cveSweep(after)));
+  // The review's case, both ways: another port of the host names a distribution at one visit.
+  assert.deepEqual(await between(plain, backported), ['still_open:80:backport']);
+  assert.deepEqual(await between(backported, plain), ['still_open:80']);
+  assert.deepEqual(await between(plain, inferred), ['still_open:80:inferred']);
+  // Two findings at the baseline, one of them filed with the other now.
+  const two = [webPort('Apache/2.4.49', [...APACHE, cve('CVE-2099-0001', { inferred: true, basis: 'x' })])];
+  assert.deepEqual(await between(two, [webPort('Apache/2.4.49', [...APACHE, cve('CVE-2099-0001')])]), ['still_open:80']);
+  // Another CVE on the port is another issue, and another port another service.
+  assert.deepEqual(await between(plain, [webPort('nginx/1.4.0', [cve('CVE-2099-0002', { inferred: true, basis: 'x' })])]),
+    ['newly_found:80:inferred', 'no_longer_seen:80']);
+  assert.deepEqual(await between(plain, [{ port: 22 }, { ...backported[0], port: 8080 }]),
+    ['newly_found:8080:backport', 'no_longer_seen:80']);
+
+  // A baseline from before rule set 7 kept one finding per CVE.
+  const legacy = await createBaseline('legacy', { findings: ['80:CVE-2021-41773', '80:CVE-2099-0003'].map(key => finding({
+    subject_id: CVE_HOST, category: 'service_cve', fingerprint: `HOST|${CVE_HOST}|service_cve|${key}`, title: key,
+  })) });
+  assert.deepEqual(cveGroups(await retestOf(legacy, await cveSweep(plain))), ['not_rechecked:80:CVE-2099-0003', 'still_open:80']);
+});
+
+const LEGIT = '00:00:5E:00:53:10';
+const LEGIT_2 = '00:00:5E:00:53:11';
+const COPY = '00:00:5E:00:53:66';
+const heard = (bssid, over = {}) => ({
+  bssid, ssid: 'KST-Admin', encryption: 'WPA2', auth_type: 'WPA2-Enterprise', cipher: 'CCMP', rogue_verdict: 'CLEAR', rogue_score: 0,
+  rogue_indicators: [], first_seen: '2026-12-02T10:00:00', last_seen: '2026-12-02T10:05:00', ...over,
+});
+const indicator = (code, weight) => ({ code, weight, detail: code });
+const rogue = (indicators = [indicator('vendor_mismatch', 25)], over = {}) =>
+  heard(COPY, { rogue_verdict: 'SUSPECTED', rogue_score: 25, rogue_indicators: indicators, ...over });
+let surveyNo = 0;
+/** A survey's archive, saved. */
+async function surveyed(...accessPoints) {
+  const n = ++surveyNo;
+  const report = { id: `WIFI-${n}`, type: 'WIFI_WARDRIVE', targetName: 'Port Kestrel', timestamp: Date.UTC(2026, 11, 2, 0, n), summary: {},
+    rawData: { missionId: `MISSION-${n}`, accessPoints } };
+  await saveReport(report);
+  return report;
+}
+/** The group a baseline's one finding of this category is in at a retest. */
+const groupOf = (delta, category) => ['still_open', 'no_longer_seen', 'not_rechecked']
+  .filter(g => delta[g].some(f => f.category === category)).join();
+
+test('a rogue access point is NO LONGER SEEN only when heard with the network it was compared with', async () => {
+  const base = await surveyed(heard(LEGIT), heard(LEGIT_2), rogue());
+  const baselineId = await recordFrom(base);
+  const after = async (...aps) => groupOf(await retestOf(baselineId, await surveyed(...aps)), 'rogue_ap');
+  // Compared again with an access point it was compared with then, and clear.
+  assert.equal(await after(heard(LEGIT), heard(COPY)), 'no_longer_seen');
+  assert.equal(await after(heard(LEGIT_2), heard(COPY)), 'no_longer_seen');
+  // The review's case: heard alone, it is compared with nothing and scores CLEAR.
+  assert.equal(await after(heard(COPY)), 'not_rechecked');
+  // Nor is it with an access point the baseline did not hold, or one of another name.
+  assert.equal(await after(heard('00:00:5E:00:53:67'), heard(COPY)), 'not_rechecked');
+  assert.equal(await after(heard(LEGIT, { ssid: 'KST-Guest' }), heard(COPY)), 'not_rechecked');
+  // The two heard, minutes apart: the engine compares those heard within 30 seconds.
+  assert.equal(await after(heard(LEGIT, { first_seen: '2026-12-02T10:20:00', last_seen: '2026-12-02T10:25:00' }), heard(COPY)), 'not_rechecked');
+  // Heard together, with the security of one not read, or no verdict given.
+  assert.equal(await after(heard(LEGIT, { encryption: 'Unknown' }), heard(COPY)), 'not_rechecked');
+  assert.equal(await after(heard(LEGIT), heard(COPY, { encryption: null })), 'not_rechecked');
+  assert.equal(await after(heard(LEGIT), heard(COPY, { rogue_verdict: undefined })), 'not_rechecked');
+  // In one document, the network from one survey and the copy from another were never compared.
+  const apart = await retestOf(baselineId, await surveyed(heard(LEGIT)), await surveyed(heard(COPY)));
+  assert.equal(groupOf(apart, 'rogue_ap'), 'not_rechecked');
+});
+
+test('what a rogue verdict rested on decides what has to be read again', async () => {
+  const after = async (base, ...aps) => groupOf(await retestOf(await recordFrom(await surveyed(...base)), await surveyed(...aps)), 'rogue_ap');
+  // A copy of an Enterprise network with a pre-shared key: the key management has to be read.
+  const psk = [heard(LEGIT), rogue([indicator('key_management_mismatch', 45)], { auth_type: 'WPA2-Personal' })];
+  assert.equal(await after(psk, heard(LEGIT), heard(COPY, { auth_type: null })), 'not_rechecked');
+  assert.equal(await after(psk, heard(LEGIT), heard(COPY)), 'no_longer_seen');
+  // A radio just started, in a strong signal: an hour later it scores less, and is the same radio.
+  const fresh = [heard(LEGIT), rogue([indicator('fresh_boot', 15), indicator('signal_outlier', 10)])];
+  assert.equal(await after(fresh, heard(LEGIT), heard(COPY)), 'not_rechecked');
+  // Two copies marked beside the real network: hearing the other copy is not hearing the network.
+  const OTHER_COPY = '00:00:5E:00:53:68';
+  const marked = (bssid) => rogue(undefined, { bssid });
+  const copies = await recordFrom(await surveyed(heard(LEGIT), marked(COPY), marked(OTHER_COPY)));
+  assert.deepEqual((await retestOf(copies, await surveyed(heard(COPY), heard(OTHER_COPY)))).no_longer_seen, []);
+  // Every one marked: none is known to be the network, so all have to be heard again.
+  const all = await recordFrom(await surveyed(marked(LEGIT), marked(COPY), marked(OTHER_COPY)));
+  assert.deepEqual((await retestOf(all, await surveyed(heard(LEGIT), heard(COPY)))).no_longer_seen, []);
+  assert.equal((await retestOf(all, await surveyed(heard(LEGIT), heard(COPY), heard(OTHER_COPY)))).no_longer_seen.length, 3);
+});
+
+test("an access point's security is NO LONGER SEEN only where it was read again", async () => {
+  const after = async (before, now) => groupOf(await retestOf(
+    await recordFrom(await surveyed(heard(LEGIT, before))), await surveyed(heard(LEGIT, now))), 'encryption');
+  const wep = { encryption: 'WEP', auth_type: null, cipher: null };
+  assert.equal(await after(wep, {}), 'no_longer_seen');
+  for (const encryption of ['Unknown', 'UNKNOWN', '', null]) assert.equal(await after(wep, { ...wep, encryption }), 'not_rechecked', String(encryption));
+  // WEP needs only the mode. TKIP and WPA3 transition rest on the ciphers and the key management.
+  assert.equal(await after(wep, { auth_type: null, cipher: null }), 'no_longer_seen');
+  const tkip = { cipher: 'CCMP+TKIP' };
+  assert.equal(await after(tkip, {}), 'no_longer_seen');
+  assert.equal(await after(tkip, { cipher: null }), 'not_rechecked');
+  assert.equal(await after(tkip, { auth_type: null, cipher: null }), 'not_rechecked');
+});
+
+test('an export of several archives settles a host finding only with a sweep that met the same device', async () => {
+  // The review's case: the baseline's device in one archive, with its port open or not probed, another at its address in the next.
+  const baselineId = await recordFrom(await sweptArchive('SCAN-MAC-BASE', [{ ip: MOVED_FROM, mac: RDP_MAC, open_ports: [{ port: 6379 }] }]));
+  const same = (n, mode) => sweptArchive(`SCAN-MAC-SAME-${n}`, [{ ip: MOVED_FROM, mac: RDP_MAC, open_ports: [{ port: 22 }] }], { mode });
+  const other = await sweptArchive('SCAN-MAC-OTHER', [{ ip: MOVED_FROM, mac: OTHER_MAC, open_ports: [{ port: 22 }] }]);
+  const none = await sweptArchive('SCAN-MAC-NONE', [{ ip: MOVED_FROM, open_ports: [{ port: 22 }] }]);
+  const REDIS = [`${MOVED_FROM}|exposed_service|6379`];
+  // QUICK met the device and never probed 6379; the DEEP sweep that did met another one.
+  const mixed = await retestOf(baselineId, await same(1, 'QUICK'), other);
+  assert.deepEqual(keys(mixed.not_rechecked), REDIS);
+  assert.deepEqual(mixed.no_longer_seen, []);
+  // Nor does a sweep that recorded no MAC address settle it, where another shows the address changed hands.
+  assert.deepEqual(keys((await retestOf(baselineId, none, other)).not_rechecked), REDIS);
+  // The DEEP sweep that met the device settles it, whatever else is in the export.
+  assert.deepEqual(keys((await retestOf(baselineId, await same(2, 'DEEP'), other)).no_longer_seen), REDIS);
+  assert.deepEqual(keys((await retestOf(baselineId, await same(3, 'QUICK'), none)).no_longer_seen), REDIS);
+});
+
+test('INSPECT run again that found nothing leaves its finding NOT RE-CHECKED while the port is open', async () => {
+  // Its record cannot tell a service that passed from one that did not answer (`ports_examined` lists both).
+  const inspect = findings => ({ serviceObservations: [{ target: BY_HAND, findings, ports_examined: [21, 80, 445] }] });
+  const baselineId = await recordFrom(await sweptArchive('SCAN-FTP', [byHandHost()], inspect([{ code: 'ftp_anonymous', port: 21 }])));
+  const again = await retestOf(baselineId, await sweptArchive('SCAN-FTP-AGAIN', [byHandHost()], inspect([])));
+  assert.deepEqual(configKeys(again.not_rechecked), [FTP]);
+  assert.deepEqual(configKeys(again.no_longer_seen), []);
+  const closed = await retestOf(baselineId, await sweptArchive('SCAN-FTP-CLOSED', [byHandHost([80, 445])], inspect([])));
+  assert.deepEqual(configKeys(closed.no_longer_seen), [FTP]);
+});
+
+/** A delta's groups by fingerprint, and what it says of the baseline. */
+const wholeDelta = d => ({ ...d, ...Object.fromEntries(['still_open', ...OTHER_GROUPS].map(g => [g, d[g].map(f => f.fingerprint).sort()])) });
+
+test("deleting a baseline's archive changes nothing in its retest", async () => {
+  // A sweep with something for every rule that reads the baseline's side, stopped part-way.
+  const hosts = [
+    cveHost([webPort('Apache/2.4.49', APACHE), { port: 22 }], { mac: CVE_MAC }),
+    smbHost(smbRead(false, true)),
+    tlsHost(tlsRecord({ ...auditAll(['3DES'], [DES3]), families_not_tested: [{ family: 'RC4', reason: 'x' }] })),
+    { ip: MOVED_FROM, mac: RDP_MAC, open_ports: [{ port: 3389 }] },
+    byHandHost(),
+  ];
+  const base = await sweptArchive('SCAN-KEPT', hosts, {
+    aborted: true, cveData: cveData(),
+    serviceObservations: [{ target: BY_HAND, findings: [], ports_examined: [21] }],
+    sweepScopes: [{ subnet: '192.0.2.0/24', scanMode: 'DEEP', aborted: true, addressesProbed: 60, addressesPlanned: 254, failedHosts: [{ ip: '192.0.2.77' }] }],
+  });
+  const kept = await recordFrom(base);
+  const v214 = await recordV214From(base);
+  const retests = [
+    await sweptArchive('SCAN-KEPT-1', [
+      cveHost([webPort('Apache/2.4.62'), { port: 22 }], { mac: CVE_MAC }),
+      smbHost(smbRead(true, false)), tlsHost(tlsRecord(auditAll())),
+      { ip: MOVED_FROM, mac: OTHER_MAC, open_ports: [{ port: 22 }] },
+      byHandHost(), { ip: '192.0.2.77', open_ports: [{ port: 23 }] },
+    ], { cveData: cveData(), ...BY_HAND_CHECKS }),
+    await sweptArchive('SCAN-KEPT-2', [
+      cveHost([webPort('Apache')], { mac: CVE_MAC }), smbHost(null), tlsHost(tlsRecord(auditAll(['RC4'], [{ name: 'RC4-SHA', bits: 128, family: 'RC4' }]))),
+      { ip: MOVED_FROM, open_ports: [{ port: 22 }] },
+    ], { cveData: cveData() }),
+  ];
+  const read = async id => [wholeDelta(await retestOf(id, retests[0])), wholeDelta(await retestOf(id, retests[1])), wholeDelta(await retestOf(id, ...retests))];
+  const before = await read(kept);
+  assert.deepEqual(before, await read(v214), 'the archive itself is read while it is here');
+  assert.deepEqual(before[0].no_longer_seen.filter(fp => /service_cve|3389/.test(fp)), [`HOST|${CVE_HOST}|service_cve|80`]);
+  assert.ok(before[0].not_rechecked.includes(`HOST|${MOVED_FROM}|exposed_service|3389`), 'another device at the address');
+  assert.deepEqual(before[0].baseline_stopped, { reached: 60, planned: 254 });
+  assert.ok(before[0].not_checked_then.includes('HOST|192.0.2.77|exposed_service|23'));
+
+  await removeReport(base.id);
+  assert.deepEqual(await read(kept), before);
+  // Recorded by v2.1.4, it lost what the archive said: as before, except that a CVE match claims nothing.
+  const [lost] = await read(v214);
+  assert.ok(lost.no_longer_seen.includes(`HOST|${MOVED_FROM}|exposed_service|3389`));
+  assert.ok(lost.not_rechecked.includes(`HOST|${CVE_HOST}|service_cve|80`));
+
+  // A survey, the same.
+  const survey = await surveyed(heard(LEGIT), rogue());
+  const surveyId = await recordFrom(survey);
+  const together = await surveyed(heard(LEGIT), heard(COPY));
+  const beside = await surveyed(heard('00:00:5E:00:53:67'), heard(COPY));
+  const groups = async id => [groupOf(await retestOf(id, together), 'rogue_ap'), groupOf(await retestOf(id, beside), 'rogue_ap')];
+  const older = await recordV214From(survey);
+  assert.deepEqual(await groups(surveyId), ['no_longer_seen', 'not_rechecked']);
+  await removeReport(survey.id);
+  assert.deepEqual(await groups(surveyId), ['no_longer_seen', 'not_rechecked']);
+  // Nothing says what it was compared with, so any access point of the name the baseline did not mark stands for the network.
+  assert.deepEqual(await groups(older), ['no_longer_seen', 'no_longer_seen']);
+});
+
+test('what a baseline kept in another version, or a shape that cannot be read, is read as nothing kept', async () => {
+  const base = await sweptArchive('SCAN-ODD-KEPT', [{ ip: MOVED_FROM, mac: RDP_MAC, open_ports: [{ port: 3389 }] }]);
+  const id = await recordFrom(base);
+  await removeReport(base.id);
+  const retest = await sweptArchive('SCAN-ODD-RETEST', [{ ip: MOVED_FROM, mac: OTHER_MAC, open_ports: [{ port: 22 }] }]);
+  const [{ notes }] = await raw().select('SELECT notes FROM assessment_baselines WHERE id = $1', [id]);
+  const good = JSON.parse(notes);
+  const withKept = async kept => {
+    await raw().execute('UPDATE assessment_baselines SET notes = $1 WHERE id = $2', [JSON.stringify({ ...good, kept }), id]);
+    const d = await retestOf(id, retest);
+    assert.deepEqual(d.baseline_source, good.source, 'the source is read whatever is beside it');
+    return d.no_longer_seen.length ? 'as an older baseline' : 'kept';
+  };
+  assert.equal(await withKept(good.kept), 'kept');
+  for (const odd of [undefined, null, 'text', [], { ...good.kept, v: 2 }, { v: 1 }, { v: 1, checks: 'x' }, { v: 1, checks: { hosts: [], unprobed: [], cve: [] } }]) {
+    assert.equal(await withKept(odd), 'as an older baseline', JSON.stringify(odd));
+  }
+  // One host's record of the wrong shape: that host is not known, which claims nothing.
+  assert.equal(await withKept({ v: 1, checks: { hosts: { [MOVED_FROM]: 5 }, unprobed: [], cve: [] } }), 'kept');
+  assert.equal(await withKept({ v: 1, checks: { hosts: { [MOVED_FROM]: { t: 'x', m: [5, RDP_MAC], f: [1], c: [[80, 'x']] } }, unprobed: [null], cve: ['x'] } }), 'kept');
+});
+
+test('what a baseline keeps is bounded, and a host it left out is NOT RE-CHECKED rather than taken as the same device', () => {
+  const hosts = Array.from({ length: 1000 }, (_, i) => ({ ip: `198.51.${100 + (i >> 8)}.${i & 255}`, mac: CVE_MAC, open_ports: [{ port: 22 }, { port: 80 }] }));
+  const checks = archiveChecks({ hosts });
+  const LAST = hosts[999].ip;
+  const packed = packChecks(checks, new Set([LAST]), 4000);
+  assert.ok(JSON.stringify(packed.hosts).length <= 4100, `${JSON.stringify(packed.hosts).length} characters`);
+  assert.equal(packed.truncated, true);
+  // The host with a finding is kept, and it alone with its MAC address.
+  assert.deepEqual(packed.hosts[LAST].m, [CVE_MAC]);
+  assert.equal(Object.values(packed.hosts).filter(h => h.m).length, 1);
+  assert.equal(unpackChecks(JSON.parse(JSON.stringify(packed))).truncated, true);
+  // A whole /22 of ordinary hosts fits.
+  assert.equal(packChecks(checks, new Set(hosts.map(h => h.ip))).truncated, undefined);
+});
+
+test('a finding on a host left out of what a baseline kept is NOT RE-CHECKED', async () => {
+  const base = await sweptArchive('SCAN-LEFT-OUT', [{ ip: MOVED_FROM, mac: RDP_MAC, open_ports: [{ port: 3389 }] }]);
+  const id = await recordFrom(base);
+  await removeReport(base.id);
+  const [{ notes }] = await raw().select('SELECT notes FROM assessment_baselines WHERE id = $1', [id]);
+  const written = JSON.parse(notes);
+  written.kept.checks = { ...written.kept.checks, hosts: {}, truncated: true };
+  await raw().execute('UPDATE assessment_baselines SET notes = $1 WHERE id = $2', [JSON.stringify(written), id]);
+  const delta = await retestOf(id, await sweptArchive('SCAN-LEFT-OUT-2', [{ ip: MOVED_FROM, mac: OTHER_MAC, open_ports: [{ port: 22 }] }]));
+  assert.deepEqual(keys(delta.not_rechecked), [`${MOVED_FROM}|exposed_service|3389`]);
+});
+
+// ── And the same asked of the baseline (review of the v2.1.5 candidate) ─────
+//
+// A CVE only the retest matched was NEWLY FOUND on a server nothing had changed
+// on: the baseline had read no version there, or its CVE data did not hold it.
+
+/**
+ * Which group a retest's CVE findings are in, against a baseline from this
+ * archive read each way it can be: from what the baseline kept, the same with
+ * the archive deleted, and from the archive for a baseline of v2.1.4.
+ */
+async function eachWayRead(base, retest, groups = cveGroups) {
+  const [kept, v214] = [await recordFrom(base), await recordV214From(base)];
+  const whole = async id => wholeDelta(await retestOf(id, retest));
+  const before = await whole(kept);
+  assert.deepEqual(await whole(v214), before, 'the archive itself says the same');
+  await removeReport(base.id);
+  assert.deepEqual(await whole(kept), before, 'and so does the baseline without it');
+  return groups(await retestOf(kept, retest));
+}
+
+test('a CVE the baseline lacks is NEWLY FOUND only where the baseline read another version there', async () => {
+  const VULNERABLE = [webPort('Apache/2.4.49', APACHE)];
+  const since = async (ports, over) => eachWayRead(await cveSweep(ports, over), await cveSweep(VULNERABLE));
+  const isNew = ['newly_found:80'];
+  const unread = ['not_checked_then:80'];
+  // Really new: another version then, or another product, read against data that covers this one.
+  assert.deepEqual(await since([webPort('Apache/2.4.48')]), isNew);
+  assert.deepEqual(await since([webPort('nginx/1.28.0')]), isNew);
+  assert.deepEqual(await since([webPort('Apache/2.4.48')], { mode: 'QUICK' }), isNew);
+  assert.deepEqual(await since([webPort('Apache/2.4.48')], { data: cveData('2026-12-20T00:00:00Z', 4990) }), isNew);
+  // The port was closed, so the service itself is new, whatever the data.
+  assert.deepEqual(await since([{ port: 22 }]), isNew);
+  assert.deepEqual(await since([{ port: 22 }], { data: null }), isNew);
+
+  // The review's cases: no version read there, or the same server against older data.
+  assert.deepEqual(await since([webPort('Apache')]), unread);
+  assert.deepEqual(await since([webPort(null)]), unread);
+  assert.deepEqual(await since([webPort('Apache/2.4')]), unread);
+  assert.deepEqual(await since([webPort('Apache/2.4.49')], { data: cveData('2026-11-01T00:00:00Z') }), unread);
+  // The same version, so nothing was introduced since.
+  assert.deepEqual(await since([webPort('Apache/2.4.49')]), unread);
+  // Another version, against data that need not have held this CVE: older, another kind, or not recorded.
+  for (const data of [cveData('2026-11-01T00:00:00Z'), cveData('2026-12-20T00:00:00Z', 60), null]) {
+    assert.deepEqual(await since([webPort('Apache/2.4.48')], { data }), unread);
+  }
+  // A host the baseline did not see at all.
+  const elsewhere = await sweptArchive('SCAN-ELSEWHERE', [{ ip: '192.0.2.61', open_ports: [{ port: 80 }] }], { cveData: cveData() });
+  assert.deepEqual(await eachWayRead(elsewhere, await cveSweep(VULNERABLE)), isNew);
+});
+
+test('a baseline from a host report says what it read, though it names no sweep', async () => {
+  const from = async server => {
+    const node = nodeReport(cveHost([webPort(server)]), '192.0.2.0/24', Date.UTC(2026, 11, 2, 3, ++sweepNo), cveData());
+    await saveReport(node);
+    return cveGroups(await retestOf(await recordFrom(node), await cveSweep([webPort('Apache/2.4.49', APACHE)])));
+  };
+  assert.deepEqual(await from('Apache'), ['not_checked_then:80']);
+  assert.deepEqual(await from('Apache/2.4.48'), ['newly_found:80']);
+});
+
+test('an advisory inferred from the Windows version is NEWLY FOUND only where the baseline read that version', async () => {
+  const inferred = id => [cve(id, { inferred: true, inferred_from: 'Windows 6.1 build 7601' })];
+  const smb = os_version => ({ host: { smb: { ...smbRead(true, false), os_version } } });
+  const ports = [{ port: 445 }, { port: 3389 }];
+  const retest = () => cveSweep([{ port: 445, cves: inferred('CVE-2017-0144') }, { port: 3389, cves: inferred('CVE-2019-0708') }],
+    smb('Windows 6.1 build 7601'));
+  const both = group => [`${group}:3389:inferred`, `${group}:445:inferred`];
+  assert.deepEqual(await eachWayRead(await cveSweep(ports, smb('Windows 10.0 build 20348')), await retest()), both('newly_found'));
+  for (const unread of [undefined, smb(null), smb('Windows 6.1 build 0')]) {
+    assert.deepEqual(await eachWayRead(await cveSweep(ports, unread), await retest()), both('not_checked_then'));
+  }
+  // It rests on no CVE data, so older data at the baseline changes nothing.
+  const older = await cveSweep(ports, { ...smb('Windows 10.0 build 20348'), data: cveData('2026-11-01T00:00:00Z') });
+  assert.deepEqual(await eachWayRead(older, await retest()), both('newly_found'));
+});
+
+test('an OpenSSL advisory that only moved to another port is not NEWLY FOUND there', async () => {
+  const old = 'Apache/2.4.62 OpenSSL/1.0.1e';
+  const filedOn = port => ({ port, cves: [cve('CVE-2014-0160', { matched_product: 'OpenSSL 1.0.1e', matched_on_port: 80 })] });
+  const retest = await cveSweep([webPort(old), { port: 443 }, filedOn(8443)]);
+  assert.deepEqual(await eachWayRead(await cveSweep([webPort(old), filedOn(443), { port: 8443 }]), retest),
+    ['not_checked_then:8443', 'not_rechecked:443']);
+  assert.deepEqual(await eachWayRead(await cveSweep([webPort('Apache/2.4.62 OpenSSL/3.0.15'), { port: 443 }, { port: 8443 }]), retest),
+    ['newly_found:8443'], 'the library really is another version now');
+});
+
+test('a baseline that kept less than this, or nothing, reads a new CVE from what it has', async () => {
+  const VULNERABLE = await cveSweep([webPort('Apache/2.4.49', APACHE)]);
+  const base = await cveSweep([webPort('Apache/2.4.48')]);
+  const id = await recordFrom(base);
+  await removeReport(base.id);
+  const [{ notes }] = await raw().select('SELECT notes FROM assessment_baselines WHERE id = $1', [id]);
+  const withHost = async change => {
+    const written = JSON.parse(notes);
+    change(written.kept.checks.hosts[CVE_HOST]);
+    await raw().execute('UPDATE assessment_baselines SET notes = $1 WHERE id = $2', [JSON.stringify(written), id]);
+    return cveGroups(await retestOf(id, VULNERABLE));
+  };
+  assert.deepEqual(await withHost(() => {}), ['newly_found:80']);
+  // The port open and no version beside it, or versions in a shape that cannot be read.
+  assert.deepEqual(await withHost(h => { delete h.v; }), ['not_checked_then:80']);
+  for (const v of ['x', [5], [[80]], [[80, 1, 'Apache']], [[80, 1, 7, 8]], [['x', 1, 'Apache', '2.4.48']]]) {
+    assert.deepEqual(await withHost(h => { h.v = v; }), ['not_checked_then:80'], JSON.stringify(v));
+  }
+  // Nothing kept and no archive: nothing says the port was open, and it is NEWLY FOUND as before.
+  await raw().execute('UPDATE assessment_baselines SET notes = NULL WHERE id = $1', [id]);
+  assert.deepEqual(cveGroups(await retestOf(id, VULNERABLE)), ['newly_found:80']);
+});
+
+test('a baseline too large to keep whole claims nothing new on a host it left out, its archive deleted or not', async () => {
+  // The review's case: a TLS finding was NOT CHECKED IN THE BASELINE, and NEWLY FOUND once the archive was deleted.
+  const ip = i => `198.51.${i >> 8}.${i & 255}`;
+  const LAST = ip(2999);
+  const ports = [webPort('Apache/2.4.62'), { port: 443 }, { port: 22, service_name: 'OpenSSH', service_version: '9.8p1' }];
+  const hosts = Array.from({ length: 3000 }, (_, i) => ({ ip: ip(i), open_ports: ports }));
+  const base = await sweptArchive('SCAN-LARGE', hosts, { mode: 'QUICK', cveData: cveData() });
+  const id = await recordFrom(base);
+  const [{ notes }] = await raw().select('SELECT notes FROM assessment_baselines WHERE id = $1', [id]);
+  const kept = JSON.parse(notes).kept.checks;
+  assert.equal(kept.truncated, true);
+  assert.ok(!kept.hosts[LAST] && kept.hosts[ip(0)]);
+  assert.ok(JSON.stringify(kept.hosts).length <= 256 * 1024 + 100);
+
+  const telnet = { port: 23 };
+  const retest = await sweptArchive('SCAN-LARGE-RETEST', [
+    { ip: LAST, open_ports: [...ports, telnet], ssl_cert: { port: 443, expired: true } },
+    { ip: ip(0), open_ports: [...ports, telnet], ssl_cert: { port: 443, expired: true } },
+  ], { cveData: cveData() });
+  const read = async () => wholeDelta(await retestOf(id, retest));
+  const before = await read();
+  const on = (group, host) => before[group].filter(fp => fp.includes(`|${host}|`)).map(fp => fp.split('|').slice(2).join('|'));
+  assert.deepEqual(on('newly_found', LAST), []);
+  assert.ok(on('not_checked_then', LAST).includes('exposed_service|23'));
+  assert.ok(on('not_checked_then', LAST).includes('service_config|443:tls_certificate_expired'));
+  // On a host it kept, a port that was closed is new, and the TLS it did not inspect is not.
+  assert.ok(on('newly_found', ip(0)).includes('exposed_service|23'));
+  assert.ok(on('not_checked_then', ip(0)).includes('service_config|443:tls_certificate_expired'));
+  await removeReport(base.id);
+  assert.deepEqual(await read(), before);
+});
+
+test('the delta carries the CVE data of each side', async () => {
+  const id = await recordFrom(await cveSweep([webPort('Apache')]));
+  const delta = await retestOf(id, await cveSweep([webPort('Apache')], { data: cveData('2026-12-20T00:00:00Z', 5100) }), await cveSweep([webPort('Apache')], { data: null }));
+  assert.deepEqual(delta.baseline_cve_data, [{ at: Date.UTC(2026, 11, 1), entries: 5000 }]);
+  assert.deepEqual(delta.retest_cve_data, [{ at: Date.UTC(2026, 11, 20), entries: 5100 }, { at: null, entries: null }]);
+  const survey = await retestOf(await recordFrom(await surveyed(heard(LEGIT))), await surveyed(heard(LEGIT)));
+  assert.deepEqual([survey.baseline_cve_data, survey.retest_cve_data], [[], []]);
+});
+
+/** Which group a retest's findings of one category are in, by BSSID, however the baseline is read. */
+const apGroup = category => delta => ['still_open', ...OTHER_GROUPS].flatMap(group =>
+  delta[group].filter(f => f.category === category).map(f => `${group}:${f.subject_id}`)).sort();
+
+test('an access point finding is NOT CHECKED IN THE BASELINE where the survey heard it without reading that', async () => {
+  const since = async (before, now, category = 'encryption') =>
+    eachWayRead(await surveyed(...before), await surveyed(...now), apGroup(category));
+  const tkip = [heard(LEGIT, { cipher: 'CCMP+TKIP' })];
+  const isNew = [`newly_found:${LEGIT}`];
+  const unread = [`not_checked_then:${LEGIT}`];
+  assert.deepEqual(await since([heard(LEGIT)], tkip), isNew);
+  // The review's case: a cipher the baseline did not read. Nor its key management, or its mode.
+  assert.deepEqual(await since([heard(LEGIT, { cipher: null })], tkip), unread);
+  assert.deepEqual(await since([heard(LEGIT, { auth_type: null })], tkip), unread);
+  assert.deepEqual(await since([heard(LEGIT, { encryption: 'Unknown' })], tkip), unread);
+  // WEP needs only the mode, which was read.
+  const wep = [heard(LEGIT, { encryption: 'WEP', auth_type: null, cipher: null })];
+  assert.deepEqual(await since([heard(LEGIT, { auth_type: null, cipher: null })], wep), isNew);
+  assert.deepEqual(await since([heard(LEGIT, { encryption: null })], wep), unread);
+  // Never heard: the baseline cannot say, and the section's key does.
+  assert.deepEqual(await since([heard(LEGIT_2)], tkip), isNew);
+
+  const wps = [heard(LEGIT, { wps_enabled: true, wps_scanned_at: '2026-12-02T10:01:00' })];
+  assert.deepEqual(await since([heard(LEGIT, { wps_enabled: false, wps_scanned_at: '2026-12-02T10:01:00' })], wps, 'wps'), isNew);
+  assert.deepEqual(await since([heard(LEGIT)], wps, 'wps'), unread);
+});
+
+test('a rogue access point is NEWLY FOUND unless the baseline heard it without the network it copies', async () => {
+  // A name is compared as the scorer reads it: a control character shows as nothing, a tab or a Braille blank as a space.
+  assert.deepEqual(
+    apReads({ accessPoints: ['KESTREL\u0001', 'KESTREL\u007F', 'PORT\tKESTREL', 'PORT\u2800KESTREL'].map((ssid, i) => ({ bssid: `AA:0${i}`, ssid })) }).map(ap => ap.name),
+    ['KESTREL', 'KESTREL', 'PORT KESTREL', 'PORT KESTREL'],
+  );
+  const since = async (before, ...now) =>
+    eachWayRead(await surveyed(...before), await surveyed(...(now.length ? now : [heard(LEGIT), rogue()])), apGroup('rogue_ap'));
+  const isNew = [`newly_found:${COPY}`];
+  const unread = [`not_checked_then:${COPY}`];
+  assert.deepEqual(await since([heard(LEGIT), heard(COPY)]), isNew, 'compared then, and clear');
+  assert.deepEqual(await since([heard(LEGIT)]), isNew, 'not heard then');
+  // The review's case.
+  assert.deepEqual(await since([heard(COPY)]), unread);
+  assert.deepEqual(await since([heard(LEGIT, { first_seen: '2026-12-02T10:20:00', last_seen: '2026-12-02T10:25:00' }), heard(COPY)]), unread);
+  assert.deepEqual(await since([heard(LEGIT), heard(COPY, { encryption: null })]), unread);
+  assert.deepEqual(await since([heard(LEGIT), heard(COPY, { rogue_verdict: undefined })]), unread);
+  assert.deepEqual(await since([heard(LEGIT, { encryption: 'Unknown' }), heard(COPY)]), unread);
+  // Heard alone under a name of its own then: taking the network's name since is new.
+  assert.deepEqual(await since([heard(LEGIT), heard(COPY, { ssid: 'KST-Cafe' })]), isNew);
+  // A verdict that rests on the key management, which was not read then.
+  const psk = rogue([indicator('key_management_mismatch', 45)], { auth_type: 'WPA2-Personal' });
+  assert.deepEqual(await since([heard(LEGIT), heard(COPY, { auth_type: null })], heard(LEGIT), psk), unread);
+  assert.deepEqual(await since([heard(LEGIT), heard(COPY)], heard(LEGIT), psk), isNew);
+});
+
+test('what a baseline keeps of a survey names no network, is bounded, and claims nothing past the bound', async () => {
+  const base = await surveyed(heard(LEGIT), heard(COPY, { ssid: 'KST-Cafe' }));
+  const id = await recordFrom(base);
+  await removeReport(base.id);
+  const [{ notes }] = await raw().select('SELECT notes FROM assessment_baselines WHERE id = $1', [id]);
+  assert.doesNotMatch(notes, /KST/);
+  const gaps = new Map(Array.from({ length: 50 }, (_, i) => [`00:00:5E:00:53:${i.toString(16).padStart(2, '0').toUpperCase()}`, 'ckw']));
+  const packed = packGaps(gaps, 500);
+  assert.equal(packed.more, true);
+  assert.ok(JSON.stringify(packed.aps).length <= 502);
+  assert.equal(packGaps(gaps).more, undefined);
+
+  const written = JSON.parse(notes);
+  written.kept.unread = { aps: {}, more: true };
+  await raw().execute('UPDATE assessment_baselines SET notes = $1 WHERE id = $2', [JSON.stringify(written), id]);
+  const tkip = await surveyed(heard(LEGIT, { cipher: 'CCMP+TKIP' }));
+  assert.deepEqual(apGroup('encryption')(await retestOf(id, tkip)), [`not_checked_then:${LEGIT}`]);
+  // Kept before this was, or not readable: as before.
+  for (const unread of [undefined, 'x', { aps: 5 }, { aps: { [LEGIT]: 7 } }]) {
+    await raw().execute('UPDATE assessment_baselines SET notes = $1 WHERE id = $2',
+      [JSON.stringify({ ...written, kept: { ...written.kept, unread } }), id]);
+    assert.deepEqual(apGroup('encryption')(await retestOf(id, tkip)), [`newly_found:${LEGIT}`], JSON.stringify(unread));
+  }
+});
+
+test("a baseline survey's Wi-Fi outages are told, its archive deleted or not", async () => {
+  const outage = seconds => ({ from: '2026-12-02 10:01:00', to: '2026-12-02 10:21:00', seconds, metres: 900, reason: 'x', toEnd: false });
+  const told = async coverage => {
+    const report = await surveyed(heard(LEGIT));
+    report.rawData.coverage = coverage;
+    await saveReport({ ...report, id: `${report.id}-C` });
+    const id = await recordFrom({ ...report, id: `${report.id}-C` });
+    const now = await surveyed(heard(LEGIT));
+    const before = (await retestOf(id, now)).baseline_wifi_outages;
+    await removeReport(`${report.id}-C`);
+    assert.deepEqual((await retestOf(id, now)).baseline_wifi_outages, before);
+    return before;
+  };
+  const spans = wifi => ({ unrecorded_spans: JSON.stringify([{ from: '2026-12-02 10:30:00', to: '2026-12-02 10:40:00', seconds: 600, reason: 'x' }, { wifi }]) });
+  assert.deepEqual(await told(spans({ logged: true, outages: [outage(1200), outage(300)] })), { count: 2, seconds: 1500 });
+  // A stretch in which nobody could tell whether the radio scanned is not one in which it did not.
+  const quiet = seconds => ({ ...outage(seconds), unsure: true });
+  assert.deepEqual(await told(spans({ logged: true, outages: [outage(1200), quiet(90)] })), { count: 1, seconds: 1200, unsure: 90 });
+  assert.deepEqual(await told(spans({ logged: true, outages: [quiet(90), quiet(60)] })), { count: 0, seconds: 0, unsure: 150 });
+  // None, none logged, and a coverage record this cannot read.
+  assert.equal(await told(spans({ logged: true, outages: [] })), null);
+  assert.equal(await told(spans({ outages: [{ seconds: 'x' }, null, outage(-5)] })), null);
+  for (const coverage of [undefined, null, 'x', {}, { unrecorded_spans: null }, { unrecorded_spans: '{' }, { unrecorded_spans: '[null, 5]' }, { unrecorded_spans: '{"wifi": 1}' }]) {
+    assert.equal(await told(coverage), null, JSON.stringify(coverage));
+  }
+});
+
+test('EXPORT NODE REPORT records the CVE data in use, so a baseline from one can show a CVE match gone', async () => {
+  const AT = Date.UTC(2026, 11, 2, 2);
+  const node = nodeReport(cveHost([webPort('Apache/2.4.49', APACHE)]), '192.0.2.0/24', AT, { ...cveData(), age_days: 1 });
+  assert.equal(node.rawData.cveData.generated_at, '2026-12-01T00:00:00Z');
+  assert.equal('cveData' in nodeReport(cveHost([]), '192.0.2.0/24', AT).rawData, false);
+  await saveReport(node);
+  assert.deepEqual(cveGroups(await retestOf(await recordFrom(node), await cveSweep([webPort('Apache/2.4.62')]))), ['no_longer_seen:80']);
 });
 
 test('a baseline recorded before its findings were kept says so rather than comparing', async () => {
