@@ -168,8 +168,7 @@ test('one beacon named with a character XML refuses leaves the KML a document', 
   const at = n => ({ latitude: 19.8421 + n / 1e4, longitude: -141.2367 });
   const names = ['Depot', 'Depot\uFFFF', 'Depot\uFFFE', 'Depot\uD83D', '\uDC80Depot'];
   const report = wirelessReport(
-    // The vendor carries a C0 control as well, which XML refuses too and which
-    // was already taken out.
+    // The vendor carries a C0 control as well, which XML refuses too.
     names.map((ssid, n) => AP({ bssid: `00:00:5E:00:53:0${n + 1}`, ssid, vendor: 'Acme\u0001\uFFFF', ...at(n) })),
     { targetName: 'Port Kestrel\uFFFE' },
   );
@@ -181,13 +180,43 @@ test('one beacon named with a character XML refuses leaves the KML a document', 
   const parsed = new DOMParser().parseFromString(kml, 'application/xml');
   const errors = parsed.getElementsByTagName('parsererror');
   assert.equal(errors.length, 0, errors[0]?.textContent);
-  for (const shown of ['Depot⟨U+FFFF⟩', 'Depot⟨U+FFFE⟩', 'Depot⟨U+D83D⟩', '⟨U+DC80⟩Depot', 'Acme⟨U+FFFF⟩', 'Port Kestrel⟨U+FFFE⟩']) {
+  for (const shown of ['Depot⟨U+FFFF⟩', 'Depot⟨U+FFFE⟩', 'Depot⟨U+D83D⟩', '⟨U+DC80⟩Depot', 'Acme⟨U+0001⟩⟨U+FFFF⟩', 'Port Kestrel⟨U+FFFE⟩']) {
     assert.ok(kml.includes(shown), `${shown} is not in the KML`);
   }
   const placemarkNames = [...parsed.getElementsByTagName('Placemark')]
     .map(p => p.getElementsByTagName('name')[0]?.textContent);
   assert.equal(placemarkNames.length, names.length);
   assert.equal(new Set(placemarkNames).size, names.length, 'two networks read as one name');
+});
+
+test('a name padded with a control or blank character is marked in the CSV and the KML, and a real one is not touched', () => {
+  const at = n => ({ latitude: 19.8421 + n / 1e4, longitude: -141.2367 });
+  const names = ['KESTREL', 'KESTREL\u0001', 'KESTREL\u007F', 'KESTREL\u3164', 'KESTREL\u2800', 'KES\tTREL', 'KESTREL\uFE0F',
+    'ร้านกาแฟ น้ำใส', 'I \u2764\uFE0F WiFi', '\u06A9\u062A\u0627\u0628\u200C\u0647\u0627'];
+  const shown = ['KESTREL', 'KESTREL⟨U+0001⟩', 'KESTREL⟨U+007F⟩', 'KESTREL⟨U+3164⟩', 'KESTREL⟨U+2800⟩', 'KES⟨U+0009⟩TREL', 'KESTREL⟨U+FE0F⟩',
+    ...names.slice(7)];
+  const report = wirelessReport(names.map((ssid, n) => AP({ bssid: `00:00:5E:00:53:${10 + n}`, ssid, ...at(n) })));
+  const rows = buildCsv(report).trim().split('\r\n').filter(l => !l.startsWith('#'));
+  const col = rows[0].slice(1, -1).split('","').indexOf('SSID');
+  assert.deepEqual(rows.slice(1).map(r => r.slice(1, -1).split('","')[col]).sort(), [...shown].sort());
+  const { DOMParser } = new JSDOM('').window;
+  const parsed = new DOMParser().parseFromString(buildKml(report), 'application/xml');
+  assert.equal(parsed.getElementsByTagName('parsererror').length, 0);
+  assert.deepEqual([...parsed.getElementsByTagName('Placemark')].map(p => p.getElementsByTagName('name')[0].textContent).sort(), [...shown].sort());
+  // The guard against formulas is on the marked text.
+  assert.ok(buildCsv(wirelessReport([AP({ ssid: '=1+1\u0001' })])).includes('"\'=1+1⟨U+0001⟩"'));
+});
+
+test('a WPA1 network that offers only AES is not said to offer TKIP, in the CSV or the KML', () => {
+  const at = { latitude: 19.8421, longitude: -141.2367 };
+  const report = wirelessReport([
+    AP({ bssid: '00:00:5E:00:53:01', ssid: 'Kestrel A', encryption: 'WPA2', auth_type: 'WPA/WPA2-Personal', cipher: 'CCMP', wps_enabled: false, ...at }),
+    AP({ bssid: '00:00:5E:00:53:02', ssid: 'Kestrel B', encryption: 'WPA', auth_type: 'WPA-Personal', cipher: 'CCMP', wps_enabled: false, ...at }),
+  ]);
+  for (const [text, name] of [[buildCsv(report), 'CSV'], [buildKml(report), 'KML']]) {
+    assert.ok(text.includes('WPA1 still accepted, with AES') && text.includes('WPA1 encryption, AES only (deprecated)'), name);
+    assert.ok(!/Legacy TKIP|WPA1\/TKIP enc/.test(text), name);
+  }
 });
 
 test('coordinates are written longitude first, as KML requires', () => {
@@ -562,7 +591,8 @@ const deltaFinding = (over = {}) => ({
 const retestDelta = (over = {}) => ({
   still_open: [], newly_found: [], not_checked_then: [], no_longer_seen: [], not_rechecked: [],
   baseline_label: 'BEFORE THE FIX', baseline_at: '2026-12-01 10:00:00', baseline_unrecorded: false,
-  baseline_gathered_at: null, baseline_gathered_from: null, baseline_sweep_mode: 'DEEP', ...over,
+  baseline_gathered_at: null, baseline_gathered_from: null, baseline_sweep_mode: 'DEEP',
+  baseline_cve_data: [], retest_cve_data: [], ...over,
 });
 /** Every cell is quoted by `csvRow`; these cells hold no `","`. */
 const cellsOf = line => line.slice(1, -1).split('","').map(c => c.replace(/""/g, '"'));
@@ -589,6 +619,8 @@ test('the retest CSV holds every row of every group, past the 60 the PDF prints'
   assert.deepEqual(header, [
     'RETEST', 'SEVERITY', 'SUBJECT', 'FINDING', 'RISK_SCORE',
     'SUBJECT_TYPE', 'CATEGORY', 'FINGERPRINT', 'BASELINE', 'BASELINE_RECORDED',
+    'BASELINE_GATHERED', 'BASELINE_GATHERED_FROM', 'BASELINE_SWEEP_STOPPED',
+    'BASELINE_CVE_DATA', 'RETEST_CVE_DATA',
   ]);
   assert.equal(rows.length, 318 + 4);
   assert.ok(rows.every(r => r.length === header.length), 'a row and the header disagree about column count');
@@ -602,10 +634,37 @@ test('the retest CSV holds every row of every group, past the 60 the PDF prints'
   assert.deepEqual(open.map(r => r[7]), stillOpen.map(f => f.fingerprint));
   assert.deepEqual(open[317], [
     'STILL OPEN', 'HIGH', '192.0.2.117', 'Service on port 1317 reachable', '83',
-    'HOST', 'exposed_service', 'HOST|192.0.2.117|exposed_service|1317', 'BEFORE THE FIX', '2026-12-01T10:00:00Z',
+    'HOST', 'exposed_service', 'HOST|192.0.2.117|exposed_service|1317', 'BEFORE THE FIX', '2026-12-01T10:00:00Z', '', '', '', '', '',
   ]);
   assert.deepEqual(rows.find(r => r[0] === 'NO LONGER SEEN').slice(0, 4), ['NO LONGER SEEN', 'CRITICAL', '00:00:5E:00:53:01', 'WEP encryption']);
   assert.deepEqual(rows.find(r => r[0] === 'NOT RE-CHECKED').slice(0, 4), ['NOT RE-CHECKED', 'HIGH', '198.51.100.7', 'Default login accepted']);
+});
+
+test("the retest CSV says when the baseline's data was gathered and that its sweep was stopped, as the PDF does", () => {
+  /*
+    From the review of v2.1.4: the PDF says both above its counts, and the CSV
+    carried only when the baseline was recorded.
+  */
+  const last = over => cellsOf(buildRetestCsv(retestDelta({ still_open: [deltaFinding()], ...over })).split('\r\n')[1]).slice(-6, -2);
+  assert.deepEqual(last({ baseline_gathered_at: '2026-11-03 09:00:00', baseline_gathered_from: 'sweep', baseline_stopped: { reached: 60, planned: 254 } }),
+    ['2026-12-01T10:00:00Z', '2026-11-03T09:00:00Z', 'Sweep ended', 'Stopped after 60 of 254 planned addresses']);
+  // An archive's save is kept in epoch ms.
+  assert.deepEqual(last({ baseline_gathered_at: Date.UTC(2026, 10, 3, 9), baseline_gathered_from: 'archive', baseline_stopped: { reached: null, planned: null } }),
+    ['2026-12-01T10:00:00Z', '2026-11-03T09:00:00Z', 'Archive saved', 'Stopped, addresses reached not recorded']);
+  // Not told, and not stopped: empty cells.
+  assert.deepEqual(last({ baseline_stopped: null }), ['2026-12-01T10:00:00Z', '', '', '']);
+});
+
+test('the retest CSV gives the date of the CVE data each side was matched against, last', () => {
+  const rows = over => buildRetestCsv(retestDelta({ still_open: [deltaFinding()], ...over })).split('\r\n').map(cellsOf);
+  const [header, row] = rows({
+    baseline_cve_data: [{ at: Date.UTC(2026, 10, 1), entries: 5000 }],
+    // Two archives matched against one data set, and one that does not say.
+    retest_cve_data: [{ at: Date.UTC(2026, 11, 20), entries: 5100 }, { at: Date.UTC(2026, 11, 20), entries: 5100 }, { at: null, entries: null }],
+  });
+  assert.deepEqual(header.slice(-2), ['BASELINE_CVE_DATA', 'RETEST_CVE_DATA']);
+  assert.deepEqual(row.slice(-2), ['2026-11-01T00:00:00Z', '2026-12-20T00:00:00Z; Not recorded']);
+  assert.deepEqual(rows()[1].slice(-2), ['', '']);
 });
 
 test('the retest CSV writes its cells as the other CSVs do', () => {

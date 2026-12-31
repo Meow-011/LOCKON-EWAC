@@ -20,7 +20,7 @@ import { showDbTime } from '../../time';
 import type { ReportData } from '../assemble';
 import type { PdfLayout } from '../layout';
 import { deviceCount, networksFromDevices } from '../../devices';
-import { formatSpan } from '../../coverageDB';
+import { formatSpan, outageTotals } from '../../coverageDB';
 import { allSuspected, groupFindings, groupsAtLeast, subjectNoun } from '../findingGroups';
 import { scopeFigures } from './sweepCoverage';
 import { limitLines } from './limits';
@@ -49,6 +49,8 @@ function coveredCell(data: ReportData, r: ReportData['reportsArray'][number]): s
     ].filter(Boolean);
     const gaps = [
       (row.unrecorded_seconds ?? 0) > 0 ? `${formatSpan(row.unrecorded_seconds!)} recorded nothing` : null,
+      outageTotals(row).seconds > 0 ? `${formatSpan(outageTotals(row).seconds)} with the Wi-Fi not scanning` : null,
+      outageTotals(row, true).seconds > 0 ? `${formatSpan(outageTotals(row, true).seconds)} with Wi-Fi scanning not known` : null,
       (row.gap_count ?? 0) > 0 ? `${row.gap_count} GPS dropout(s)` : null,
     ].filter(Boolean);
     return `${parts.join(', ')}${gaps.length ? `; ${gaps.join(', ')}` : ''}`;

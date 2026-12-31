@@ -46,11 +46,13 @@ import { useReportStore } from '../stores/reportStore';
 import { usePassiveSigintStore } from '../stores/passiveSigintStore';
 import { completeSession } from './intrusionDB';
 import { sweepEndOf } from './sweepCompare';
-import { recordMissionEvent } from './wardrivingDB';
+import { noteClock, recordMissionEvent } from './wardrivingDB';
 import type { EngineMessage } from '../types/engine';
 import { mapEngineStatus } from '../types/engine';
 import { routerContext, type EngineRouterHooks } from './engineEvents/context';
 import { registerSurveyEvents, noteEngineError } from './engineEvents/survey';
+import { forgetWifiFaults } from './engineEvents/wifiFaults';
+import { askStatus, engineAnswered, engineIsReady, engineLost, engineStopped, resumeIfPending, resumePending } from './surveyControl';
 import { registerScanHealthEvents } from './engineEvents/scanHealth';
 import { registerIntrusionEvents } from './engineEvents/intrusion';
 import { registerNetworkEvents } from './engineEvents/network';
@@ -88,7 +90,10 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     // straight into the camelCase store meant `wifiReady` was never set by
     // anything, so the adapter readout said "SEARCHING" forever, while the
     // unmapped keys were written as junk state on every 2s poll.
-    updateStatus(mapEngineStatus(msg.data));
+    const status = mapEngineStatus(msg.data);
+    // Asked before a start or stop the engine has still to take, it is about the run before.
+    if (engineAnswered('status') !== null) delete status.scanning;
+    updateStatus(status);
   });
 
   const unsubInterfaces = engineIPC.on('interfaces_list', (msg: EngineMessage) => {
@@ -145,6 +150,7 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
       import('../stores/engineStore').EngineBuild | null;
     useEngineStore.getState().setEngineBuild(d.version ?? build?.version ?? null, build);
     syncEngineState();
+    engineIsReady(showEngineToast);
   });
 
   const unsubPing = engineIPC.on('pong', () => setConnected(true));
@@ -204,10 +210,13 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
       A survey that was recording stops too: the replacement engine starts idle.
       It is written down as SCAN_ABORTED, so the report says why the stretch is
       empty, the route is not joined across it, and the top bar shows PAUSED
-      with RESUME rather than SCANNING and the last fix until a restart.
+      with RESUME rather than SCANNING and the last fix. It is resumed once the
+      replacement is ready (`surveyControl.ts`), and the toast says which.
     */
     const engine = useEngineStore.getState();
     const mission = useMissionStore.getState().activeMission;
+    const surveyNext = engineStopped(engine.scanning);
+    forgetWifiFaults();
     if (engine.scanning) {
       engine.setScanning(false);
       if (mission) {
@@ -231,11 +240,11 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     const webCut = useAuditResultsStore.getState().interruptWebExposure(
       'The engine disconnected before this check finished; nothing was concluded. Run it again.');
     if (webCut > 0) cut.push(webCut === 1 ? 'a web exposure check' : `${webCut} web exposure checks`);
-    showEngineToast(
-      cut.length
-        ? `Engine disconnected; ${cut.join(', ')} ${cut.length === 1 ? 'was' : 'were'} interrupted. Attempting reconnection...`
-        : 'Engine disconnected. Attempting reconnection...',
-      'warning', cut.length ? 8000 : 4000);
+    const lost = cut.length
+      ? `Engine disconnected; ${cut.join(', ')} ${cut.length === 1 ? 'was' : 'were'} interrupted. Attempting reconnection...`
+      : 'Engine disconnected. Attempting reconnection...';
+    showEngineToast(surveyNext ? `${lost} ${surveyNext}` : lost,
+      'warning', surveyNext ? 15000 : cut.length ? 8000 : 4000);
   });
 
   const unsubError = engineIPC.on('error', (msg: EngineMessage) => {
@@ -254,7 +263,13 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
   const unsubReconnected = engineIPC.on('reconnected', () => {
     setConnected(true);
     setConnError(null);
-    showEngineToast('Engine reconnected successfully', 'info', 3000);
+    if (resumeIfPending(showEngineToast) || resumePending()) {
+      showEngineToast('Engine reconnected; resuming the survey...', 'info', 8000);
+    } else if (useMissionStore.getState().activeMission) {
+      showEngineToast('Engine reconnected. The survey is PAUSED: press RESUME to carry on.', 'warning', 15000);
+    } else {
+      showEngineToast('Engine reconnected successfully', 'info', 3000);
+    }
     syncEngineState();
   });
 
@@ -264,9 +279,10 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     It now says: restart, and where the log is if that fails too.
   */
   const unsubReconnectFailed = engineIPC.on('reconnect_failed', () => {
-    setConnError(`The engine could not be started. Restart LOCKON EWAC; if it fails again, its log is at ${ENGINE_LOG_PATH}`);
+    const survey = engineLost();
+    setConnError(`The engine could not be started. ${survey ? `${survey} If` : 'Restart LOCKON EWAC; if'} it fails again, its log is at ${ENGINE_LOG_PATH}`);
     window.dispatchEvent(new CustomEvent('lockon:toast', {
-      detail: { message: 'ENGINE CONNECTION LOST - MAX RETRIES REACHED', type: 'error' }
+      detail: { message: `ENGINE CONNECTION LOST - MAX RETRIES REACHED${survey ? `. ${survey}` : ''}`, type: 'error' }
     }));
   });
 
@@ -310,9 +326,18 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     );
   });
 
+  // Settings listens too, but only while it is open: an update that ended on
+  // another page left the older data's date on every sweep after it.
+  const unsubCveUpdated = engineIPC.on('cve_update_complete', (msg: EngineMessage) => {
+    useEngineStore.setState({ cveInfo: msg.data as any });
+  });
+
   const unsubCveInfo = engineIPC.on('cve_info', (msg: EngineMessage) => {
     const info = msg.data as any;
     useEngineStore.setState({ cveInfo: info });
+    // A sweep started before the engine had said which data it matches against.
+    const sweep = useIntrusionStore.getState();
+    if (sweep.isActive && !sweep.sweepCveData) useIntrusionStore.setState({ sweepCveData: info });
     /*
       Data an earlier version downloaded matches each range only in the version
       line it starts in. After an upgrade that was said only in grey under the
@@ -353,8 +378,11 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
   const interval = setInterval(() => {
     if (engineIPC.connected) {
       engineIPC.send('ping').catch(() => {});
-      engineIPC.send('get_status').catch(() => {});
+      askStatus().catch(() => {});
     }
+    // A clock set back is dated to within a poll or so of when it was.
+    const surveyed = useMissionStore.getState().activeMission;
+    if (surveyed) void noteClock(surveyed.id);
   }, 2000);
 
   return () => {
@@ -372,6 +400,7 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     unsubSpawnFailed();
     unsubCapabilities();
     unsubCapabilitiesError();
+    unsubCveUpdated();
     unsubCveInfo();
     unsubEngineError();
     detachSurvey();

@@ -76,11 +76,13 @@ export function useBaselines(showNotification: ShowNotification) {
       // The archive's own findings, assessed now, are what later exports are
       // compared against -- the same rule set the PDF applies to them.
       // And the archive itself, so a retest can date the baseline and read its
-      // checks from it, whatever kind of archive it is (v2.1.4).
+      // checks from it, whatever kind of archive it is (v2.1.4). What a retest
+      // reads there is kept with the baseline, for when it is deleted (v2.1.5).
       await createBaseline(label, {
         mission_id: missionIdOf(report),
         session_id: sessionIdOf(report),
         source: baselineSourceOf(report),
+        archive: report.rawData,
         findings: assessReport(report),
       });
       await refreshBaselines();

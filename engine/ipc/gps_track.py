@@ -252,6 +252,11 @@ class GpsTrackMixin:
     #: seconds later is a fabricated coordinate.
     _FIX_BRACKET_S = 3.0
     _FIX_MATCH_S = 1.5
+    #: A fix this much older than the newest one held means the computer's
+    #: clock was set back. The Wi-Fi loop records the receiver's latest fix
+    #: beside the GPS loop, so a fix can arrive one behind the newest; at one
+    #: fix a second that is a second.
+    _CLOCK_BACK_S = 2.0
 
     def _fix_history(self):
         hist = getattr(self, "_fixes", None)
@@ -304,7 +309,18 @@ class GpsTrackMixin:
         can be stored with that fix's HDOP rather than whichever came last."""
         if lat is None or lon is None:
             return
-        self._fix_history().append((time.time() if when is None else when, lat, lon, quality or {}))
+        when = time.time() if when is None else when
+        history = self._fix_history()
+        # Windows set the clock back (a laptop that first gets internet from a
+        # phone, mid-drive). The fixes held carry times that are now coming
+        # round again, and a reading heard at one of them was placed where the
+        # car had been then: 167 m back for a 30 s step at 40 km/h, for as long
+        # as the step. They cannot be told from new ones by time, so they go.
+        if history and when < history[-1][0] - self._CLOCK_BACK_S:
+            logger.warning("GPS: the computer's clock went back %.0f s; the %d fixes held from before "
+                           "it no longer place readings", history[-1][0] - when, len(history))
+            history.clear()
+        history.append((when, lat, lon, quality or {}))
 
     def _fix_near(self, when):
         """The fix a reading heard at `when` was placed from, as the fields a

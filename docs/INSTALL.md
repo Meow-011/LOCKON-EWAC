@@ -46,7 +46,7 @@ no account.
   leaves a file ending in `.partial`, often with one ending in
   `.partial-journal`, and the next start deletes them before it copies again.
   The first and the newest such copy made by each of the last three versions
-  are kept. If the update fails, the copy from before it is kept too, whether
+  are kept, with up to two more of each that hold work those do not. If the update fails, the copy from before it is kept too, whether
   you start the same version again or a newer one that fixes it, and so are a
   few made since, which the app reads to tell which copy that is. If the
   copy cannot be made, the update goes ahead, a warning says why when the window
@@ -614,7 +614,7 @@ of it:
 
 | Path                                   | Contents                                                                                                      |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `%APPDATA%\com.lockon.ewac\ewac.db`    | Access points, LAN hosts, findings and archived reports |
+| `%APPDATA%\com.lockon.ewac\ewac.db`    | Access points, LAN hosts, findings, archived reports and retest baselines |
 | `%LOCALAPPDATA%\LOCKON-EWAC\data`      | The downloaded CVE snapshot                             |
 | `%LOCALAPPDATA%\LOCKON-EWAC\logs`      | The engine's log (`ewac-engine.log`) and the app's own (`lockon-ewac.log`) |
 | `%LOCALAPPDATA%\com.lockon.ewac`       | The interface's WebView2 profile (`EBWebView`): the HTTP cache of every map tile fetched, so the streets around each site you surveyed, plus the page's local and session storage. PURGE in Settings empties the tile cache and keeps the storage, where the settings are |

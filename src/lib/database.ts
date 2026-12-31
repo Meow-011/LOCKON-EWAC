@@ -83,6 +83,12 @@ async function openDb(): Promise<Database> {
     // A pragma that will not apply is not a reason to fail to open the app.
   }
 
+  try {
+    await noteWifiFaultsLogged(db);
+  } catch (err) {
+    console.warn('[DB] could not note when Wi-Fi faults were first logged:', err);
+  }
+
   await runPendingReclaim(db);
   try {
     const closed = await closeInterruptedMissions(db);
@@ -93,6 +99,17 @@ async function openDb(): Promise<Database> {
     console.warn('[DB] could not close interrupted missions:', err);
   }
   return db;
+}
+
+/**
+ * From when every stop in Wi-Fi scanning is written into the mission's record
+ * (v2.1.5): the first time this database is opened by a version that does it.
+ * Coverage reads it to say of an older survey that nobody knows, instead of
+ * calling it recorded throughout (`coverageDB.ts`).
+ */
+export async function noteWifiFaultsLogged(database: Database): Promise<void> {
+  await database.execute(
+    "INSERT OR IGNORE INTO maintenance_flags (key, value) VALUES ('wifi_faults_logged_from', datetime('now'))");
 }
 
 /**

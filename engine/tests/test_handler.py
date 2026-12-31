@@ -1207,6 +1207,27 @@ def test_the_beacon_s_uptime_and_fingerprint_are_scored_but_not_published():
     assert cached["_tsf_uptime_s"] == 120.0 and cached["_ie_fingerprint"] == ("id:127",)
 
 
+def test_an_unread_security_does_not_undo_the_reading_before_it():
+    """A beacon the driver returned cut short says nothing about security. The
+    scorer compared the access point as unknown for that cycle, and an open copy
+    of it was not one."""
+    h = make_handler()
+    real, copy = "00:00:5E:00:53:01", "00:00:5E:00:53:02"
+    read = {"bssid": real, "ssid": "X", "rssi": -50, "encryption": "WPA2", "auth_type": "WPA2-Personal", "cipher": "CCMP"}
+    h._publish_aps([dict(read)], None, None, simulated=True)
+    h._publish_aps([{"bssid": real, "ssid": "X", "rssi": -51, "encryption": None},
+                    {"bssid": copy, "ssid": "X", "rssi": -50, "encryption": "OPEN"}], None, None, simulated=True)
+    cached = h._ap_cache[real]
+    assert (cached["encryption"], cached["auth_type"], cached["cipher"], cached["rssi"]) == (
+        "WPA2", "WPA2-Personal", "CCMP", -51), cached
+    sent = {a["bssid"]: a for a in events(h, "aps_batch")[-1]["aps"]}
+    assert sent[real]["encryption"] is None, "what is published is what was read"
+    assert sent[copy]["is_evil_twin"] is True, sent[copy]
+    # A later reading replaces it, as before.
+    h._publish_aps([dict(read, encryption="WPA3", auth_type="WPA3-Personal")], None, None, simulated=True)
+    assert h._ap_cache[real]["encryption"] == "WPA3"
+
+
 def test_the_hardware_test_never_reads_the_survey_s_serial_port():
     """Reading the survey's own handle took lines its GPS loop then never saw."""
     from ipc.hardware import report_shared_gps
@@ -1501,6 +1522,36 @@ def test_an_adapter_plugged_in_after_start_is_scanned_with():
         survey.SurveyMixin._run_wait = saved_wait
     assert batches, "the adapter was never picked up"
     assert len(events(h, "error")) == 2, h.emitted
+    # The end of the outage, said by the adapter being there: the app used to
+    # take the first network heard for it, which an empty road never gives.
+    back = events(h, "scan_error")
+    assert len(back) == 1 and back[0]["recovered"] is True and "Wi-Fi 2" in back[0]["message"], back
+
+
+def test_a_new_run_says_again_what_is_still_wrong_and_drops_what_was_heard_before_it():
+    """A fault is said once per run, so one that outlasted a PAUSE was not said
+    after RESUME, and the report took the rest of the drive for surveyed."""
+    import threading
+    import time
+    h = make_handler()
+    h.wifi = _SurveyWifi()
+    h.wifi.reset_tracker = lambda: None
+    h.gps = Recorder()
+    h.gps.start = lambda **k: (True, "ok")
+    h._handle_get_net_context = lambda data: None
+    h._fixes = None
+    h._wifi_error_reported = "WlanGetNetworkBssList failed"
+    saved = threading.Thread.start
+    threading.Thread.start = lambda self: None   # no loops for this test
+    before = time.time()
+    try:
+        h._handle_start_scan({"mission_id": "m-resumed"})
+    finally:
+        threading.Thread.start = saved
+        h.scanning = False
+    assert h._wifi_error_reported is None
+    # A beacon heard a moment before START is let in; one from a minute before is not.
+    assert before - 60 < h.wifi.skip_heard_before < before, h.wifi.skip_heard_before
 
 
 def test_a_gps_loop_that_dies_is_logged_with_its_traceback():

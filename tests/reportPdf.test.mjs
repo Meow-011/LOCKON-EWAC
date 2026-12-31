@@ -939,6 +939,26 @@ test('a figure on the grid because the installed archive would not load says so 
   assert.deepEqual(overrun(lines), []);
 });
 
+test('a figure whose online map had not finished loading says it may be incomplete, under it', () => {
+  // Review of v2.1.4, retest-report LOW 2.
+  const doc = new jsPDF();
+  const lines = record(doc);
+  doc.addImage = () => doc;
+  const layout = createLayout(doc);
+  const surveyMap = {
+    ...NO_FIGURE, reason: undefined, image: 'data:image/jpeg;base64,AAAA', width: 1600, height: 1100,
+    plotted: 1, counts: { HIGH: 1 }, shapes: { diamond: 0, triangle: 0, square: 0, circle: 1 },
+    basemap: 'cartography', basemapIncomplete: { missing: 1, total: 12 },
+  };
+  renderSurveyCoverage(layout, { coverageSections: [] }, { surveyMap });
+
+  const text = textOf(lines);
+  assert.match(text, /BASEMAP MAY BE INCOMPLETE/);
+  assert.match(text, /1 of the 12 map tiles asked for here had not arrived/);
+  assert.doesNotMatch(text, /THIS IS A GRID/);
+  assert.deepEqual(overrun(lines), []);
+});
+
 test('an export with nothing to draw prints no survey-map notice', async () => {
   const { lines } = await renderDocument([lan({ hosts: [] })]);
   assert.ok(!lines.some(l => l.text === 'SURVEY MAP'));
@@ -1509,6 +1529,51 @@ function longAudit() {
   }, { targetName: 'KESTREL OFFICE' });
 }
 
+test('a Wi-Fi outage is said in the summary, the limits and the coverage, and an older survey is not said to have none', async () => {
+  const aps = [{ bssid: '00:00:5E:00:53:01', ssid: 'kestrel', encryption: 'WPA2' }];
+  const coverage = {
+    distance_metres: 6660, duration_seconds: 1800, recorded_seconds: 1800, unrecorded_seconds: 0, point_count: 1800,
+    gap_count: 0, gap_threshold_seconds: 30, aps_2g: 1, aps_5g: 0, aps_6g: 0, computed_at: '2026-12-08 10:00:00',
+    unrecorded_spans: JSON.stringify([{ wifi: { logged: true, outages: [{
+      from: '2026-12-08 10:05:00', to: '2026-12-08 10:25:00', seconds: 1200, metres: 13340,
+      reason: 'the Wi-Fi adapter was disconnected', toEnd: false }] } }]),
+  };
+  const survey = cov => wifi(aps, { rawData: { accessPoints: aps, missionId: 'M-OUT', coverage: cov } });
+  const flat = lines => textOf(lines).replace(/\s+/g, ' ');
+
+  const text = flat((await renderDocument([survey(coverage)])).lines);
+  assert.match(text, /20m with the Wi-Fi not scanning/, 'the operations table');
+  assert.match(text, /the Wi-Fi was not scanning from \d\d:\d\d to \d\d:\d\d UTC[+-]\d\d:\d\d \(20m\), the Wi-Fi adapter was disconnected\. The 13\.34 km driven then was not surveyed/, 'the limits');
+  assert.match(text, /10m of 30m; 20m \(67%\) recorded the route only/, 'Time recorded');
+  assert.match(text, /20M OF THIS MISSION HAD NO WI-FI SCANNING/, 'the callout');
+  assert.doesNotMatch(text, /all of it/);
+
+  const old = flat((await renderDocument([survey({ ...coverage, unrecorded_spans: '[]' })])).lines);
+  assert.doesNotMatch(old, /all of it/);
+  assert.match(old, /surveyed before v2\.1\.5, which did not log every time the Wi-Fi adapter stopped scanning/);
+  assert.match(old, /not known throughout/);
+});
+
+test('time in which Wi-Fi scanning is not known is said in the summary, the limits and the coverage, not as an outage', async () => {
+  const aps = [{ bssid: '00:00:5E:00:53:01', ssid: 'kestrel', encryption: 'WPA2' }];
+  const quiet = (from, to, seconds) => ({ from: `2026-12-08 ${from}`, to: `2026-12-08 ${to}`, seconds, metres: 1000, toEnd: false,
+    unsure: true, reason: "nothing has been heard, and this adapter's driver does not say when a scan has finished" });
+  const coverage = {
+    distance_metres: 6660, duration_seconds: 1800, recorded_seconds: 1800, unrecorded_seconds: 0, point_count: 1800,
+    gap_count: 0, gap_threshold_seconds: 30, aps_2g: 1, aps_5g: 0, aps_6g: 0, computed_at: '2026-12-08 10:00:00',
+    unrecorded_spans: JSON.stringify([{ wifi: { logged: true, outages: [
+      quiet('10:05:00', '10:10:00', 300), quiet('10:20:00', '10:25:00', 300)] } }]),
+  };
+  const { lines } = await renderDocument([wifi(aps, { rawData: { accessPoints: aps, missionId: 'M-QUIET', coverage } })]);
+  const text = textOf(lines).replace(/\s+/g, ' ');
+  assert.match(text, /10m with Wi-Fi scanning not known/, 'the operations table');
+  assert.match(text, /whether the Wi-Fi was scanning is not known for 10m, .{10,90}: nothing has been heard/, 'the limits');
+  assert.match(text, /10M WHERE WI-FI SCANNING IS NOT KNOWN/, 'the callout');
+  assert.match(text, /The 2\.00 km of route recorded then is not counted as surveyed\. It is not counted as an outage either\./);
+  assert.match(text, /20m of 30m; 10m \(33%\) recorded the route only, and it is not known/, 'Time recorded');
+  assert.doesNotMatch(text, /HAD NO WI-FI SCANNING|all of it/);
+});
+
 /** A made-up survey of 48 networks at Port Kestrel, most of them with an issue, listed in NETWORKS. */
 function wideSurvey() {
   const security = ['OPEN', 'WEP', 'WPA', 'WPA2', 'WPA2'];
@@ -1649,6 +1714,13 @@ test('the limits say what R and F allowed for in the surveys that marked them, a
   const now = await limits([survey([moving(1), placed(1), placed(2, { location_two_groups: true })], 6)]);
   assert.doesNotMatch(now, /not checked for two groups/);
   assert.match(now, /Both rules assume a receiving antenna of up to 9 dBi/);
+  // Method 6's device pass could drop G (review of v2.1.4), so a network it
+  // placed with its device may have lost the mark; one that has it did not.
+  const withDevice = { location_pooled: true, location_notes: ['Placed with its device: pooled.'] };
+  const six = [placed(1, withDevice), placed(2, { ...withDevice, location_two_groups: true }), placed(3)];
+  assert.match(await limits([survey(six, 6)]), /1 network\(s\) placed with their device \(D\) are in surveys placed by position method 6, which could drop the mark for two groups of places \(G\) there: any of them may be two radios with one address \(appendix\)\./);
+  assert.doesNotMatch(await limits([survey(six, 7)]), /could drop the mark/);
+  assert.doesNotMatch(await limits([survey(six, 5)]), /could drop the mark/);
   // And a network marked G is counted with the others whose position is in doubt.
   assert.match(now, /of the networks, 1 have no position, 1 were heard at two groups of places and may be two radios \(G\)\./);
 });
@@ -2090,7 +2162,8 @@ const retestDelta = (over = {}) => ({
   still_open: [], newly_found: [], not_checked_then: [], no_longer_seen: [], not_rechecked: [],
   baseline_label: 'BEFORE THE FIX', baseline_at: '2026-12-01 10:00:00', baseline_unrecorded: false,
   baseline_gathered_at: '2026-12-01 09:40:00', baseline_gathered_from: 'sweep',
-  baseline_sweep_mode: 'DEEP', baseline_kind: 'sweep', baseline_source: null, baseline_stopped: null, ...over,
+  baseline_sweep_mode: 'DEEP', baseline_kind: 'sweep', baseline_source: null, baseline_stopped: null,
+  baseline_wifi_outages: null, baseline_cve_data: [], retest_cve_data: [], ...over,
 });
 const portIssue = (category, key, title) => ({
   fingerprint: `HOST|192.0.2.10|${category}|${key}`, subject_type: 'HOST', subject_id: '192.0.2.10',
@@ -2145,15 +2218,15 @@ test('an empty NOT CHECKED IN THE BASELINE says whether the baseline sweep could
   const only = textOf(await retestSection(retestDelta({
     not_checked_then: [portIssue('exposed_service', 'udp/1900', 'UPnP answers')],
   })));
-  assert.match(only, /NEWLY FOUND SINCE THE BASELINE \(0\) Nothing was observed that the baseline did not already hold, apart from what its sweep did not look for \(below\)\./);
+  assert.match(only, /NEWLY FOUND SINCE THE BASELINE \(0\) Nothing was observed that the baseline did not already hold, apart from what it did not look for or did not read \(below\)\./);
 
   const known = textOf(await retestSection(retestDelta({ baseline_sweep_mode: 'QUICK' })));
-  assert.match(known, /NOT CHECKED IN THE BASELINE \(0\) Nothing was observed on a port the baseline's sweep is not known to have probed, by an SMB or TLS check or a check the operator runs by hand that its archive shows did not run on a port it lists open, or on a host its archive names as not probed\./);
+  assert.match(known, /NOT CHECKED IN THE BASELINE \(0\) Nothing was observed on a port the baseline's sweep is not known to have probed, by an SMB or TLS check or a check the operator runs by hand that its archive shows did not run on a port it lists open, on a host its archive names as not probed, or among the CVEs on a port it lists open where it did not read what the match rests on\./);
   assert.match(known, /NEWLY FOUND SINCE THE BASELINE \(0\) Nothing was observed that the baseline did not already hold\. /);
 
-  // A baseline from a wireless survey, or a sweep whose row is gone: everything it lacks is new, as before.
+  // A sweep whose row is gone: what it lacks is new, as before, unless its own record says it was not read.
   const unknown = textOf(await retestSection(retestDelta({ baseline_sweep_mode: null })));
-  assert.match(unknown, /NOT CHECKED IN THE BASELINE \(0\) The baseline does not name a LAN sweep this computer holds a record of, so what it probed cannot be told: every finding it does not hold is under NEWLY FOUND\./);
+  assert.match(unknown, /NOT CHECKED IN THE BASELINE \(0\) The baseline does not name a LAN sweep this computer holds a record of, so which ports it probed cannot be told: every finding it does not hold is under NEWLY FOUND, unless its own record shows that it did not read what a CVE match rests on\./);
 });
 
 test("the retest section dates the baseline by when its data was gathered, and by when it was recorded where that differs", async () => {
@@ -2188,8 +2261,64 @@ test('the retest key names the pair that is one issue, the TLS check a baseline 
   const text = textOf(lines);
   assert.match(text, /A port-only Telnet, Redis or MySQL finding and the service check's finding that proved the problem on the same host and port are one issue: seen on both visits, it is STILL OPEN whichever visit ran the check/);
   assert.match(text, /a TLS finding on a host and port the baseline's archive lists open but holds no TLS record for \(QUICK and STEALTH inspect no TLS; DEEP inspects only a host's first HTTPS port\)/);
-  assert.match(text, /any finding of a service check \(SMB, TLS, a web file, Telnet, Redis\) where a retest sweep that saw the host probed its port and found it closed/);
+  assert.match(text, /any service CVE or finding of a service check \(SMB, TLS, a web file, Telnet, Redis\) where a retest sweep that saw the host probed its port and found it closed/);
   assert.deepEqual(overrun(lines), []);
+});
+
+test('the retest key says what has to be read again before an issue is NO LONGER SEEN, and that a check run by hand does not show it gone', async () => {
+  // From the review of v2.1.4 (retest report, MEDIUM 1 and 2, LOW 1 and 6).
+  const lines = await retestSection(retestDelta());
+  const text = textOf(lines);
+  assert.match(text, /a rogue access point where it was scored again while heard together with the network it was compared with;/);
+  assert.match(text, /a service CVE only where such a sweep read the product again with another version, against CVE data that is no older and not much smaller than the baseline's, or, for an advisory inferred from the Windows version, where a DEEP sweep read that version again;/);
+  assert.match(text, /what the finding rests on was not read again \(a service that did not state its version, or stated the same one; an access point whose security was not read; a rogue access point heard without the network it was compared with\)/);
+  assert.match(text, /A check run by hand \(INSPECT, WEB EXPOSURE, the SMB drawer\) that ran again and found nothing also leaves its finding there while the port is open/);
+  // It said nothing had looked again, of a check the operator had just run again.
+  assert.doesNotMatch(text, /nothing in this document looked again/);
+  assert.match(text, /So is one CVE on one host and port that the two visits filed under different evidence/);
+  assert.deepEqual(overrun(lines), []);
+});
+
+test('the retest section shows the CVE data of both sides, and what a gap between them means', async () => {
+  // Midday UTC, so the local date is the same in every zone tested.
+  const data = (month, day, entries) => ({ at: Date.UTC(2026, month, day, 12), entries });
+  const shown = async (before, now) => {
+    const lines = await retestSection(retestDelta({ baseline_cve_data: before, retest_cve_data: now }));
+    assert.deepEqual(overrun(lines), []);
+    return textOf(lines);
+  };
+  const BASELINE_SHORT = /The baseline's CVE data does not cover this document's/;
+  const NOW_SHORT = /This document's CVE data does not cover the baseline's/;
+  const older = await shown([data(10, 1, 41000)], [data(11, 20, 41500), data(11, 20, 41500)]);
+  assert.match(older, /CVE DATA AT THE BASELINE CVE DATA IN THIS DOCUMENT 2026-11-01 \(41,000 entries\) 2026-12-20 \(41,500 entries\)/);
+  assert.match(older, BASELINE_SHORT);
+  assert.doesNotMatch(older, NOW_SHORT);
+  const newer = await shown([data(11, 20, 41500)], [data(10, 1, 41000)]);
+  assert.match(newer, NOW_SHORT);
+  assert.doesNotMatch(newer, BASELINE_SHORT);
+  const same = await shown([data(11, 20, 41500)], [data(11, 20, 41490)]);
+  assert.doesNotMatch(same, /does not cover/);
+  assert.match(await shown([{ at: null, entries: null }], [data(11, 20, 41500)]), /IN THIS DOCUMENT not recorded 2026-12-20/);
+  // No LAN archive on either side: nothing to show.
+  assert.doesNotMatch(await shown([], []), /CVE DATA/);
+});
+
+test('the retest section says what NEWLY FOUND cannot show: a version not read, an access point not heard, a Wi-Fi outage', async () => {
+  const lines = await retestSection(retestDelta({ baseline_kind: 'survey', baseline_sweep_mode: null, baseline_wifi_outages: { count: 2, seconds: 4500 } }));
+  const text = textOf(lines);
+  assert.match(text, /THE BASELINE'S WI-FI WAS NOT SCANNING FOR PART OF ITS SURVEY It was not scanning for 1 h 15 min, in 2 stretch\(es\)\. An access point passed then was not heard, so its findings are listed below as NEWLY FOUND although nobody was listening there at the time\./);
+  assert.match(text, /One on an access point that survey never heard is under NEWLY FOUND\./);
+  const wifiBox = async o => textOf(await retestSection(retestDelta({ baseline_kind: 'survey', baseline_sweep_mode: null, baseline_wifi_outages: o })));
+  assert.match(await wifiBox({ count: 1, seconds: 4500, unsure: 120 }), /WI-FI WAS NOT SCANNING .* in 1 stretch\(es\)\. For another 2 minute\(s\) it is not known whether it was scanning\. An access point passed then was not heard/);
+  const maybe = await wifiBox({ count: 0, seconds: 0, unsure: 120 });
+  assert.match(maybe, /WI-FI MAY NOT HAVE BEEN SCANNING FOR PART OF ITS SURVEY For 2 minute\(s\) it is not known whether it was scanning\. An access point passed then may not have been heard/);
+  assert.doesNotMatch(maybe, /nobody was listening|0 stretch/);
+  assert.match(text, /On Wi-Fi, NEWLY FOUND does not mean an access point was absent at the baseline/);
+  assert.match(text, /a CVE on a port the baseline lists open where it did not read another version of the product/);
+  assert.deepEqual(overrun(lines), []);
+  const texts = lines.map(l => l.text);
+  assert.ok(texts.findIndex(t => t.startsWith("THE BASELINE'S WI-FI WAS NOT")) < texts.indexOf('NO LONGER SEEN'), 'said after the counts');
+  assert.doesNotMatch(textOf(await retestSection(retestDelta())), /WI-FI WAS NOT SCANNING/);
 });
 
 test("the retest section says why a baseline's data cannot be dated from what the baseline names", async () => {
@@ -2235,7 +2364,7 @@ test('the retest key names the checks run by hand, a host not probed, and that h
   const lines = await retestSection(retestDelta());
   const text = textOf(lines);
   assert.match(text, /a finding of a check the operator runs by hand \(INSPECT, WEB EXPOSURE, the SMB drawer's share check\) on a host and port the baseline's archive lists open but holds no record of that check for/);
-  assert.match(text, /or any finding on a host the baseline's archive names as not probed: it is listed apart from NEWLY FOUND/);
+  assert.match(text, /any finding on a host the baseline's archive names as not probed, any finding on a host missing from the record of a sweep too large for the baseline to keep whole, or a finding on an access point the baseline heard without reading what the finding rests on \(.*?\): it is listed apart from NEWLY FOUND/);
   assert.match(text, /or the address answered with another MAC address than at the baseline, so it may be another device\./);
   assert.match(text, /Hosts are matched by address, not by device: a host given another address since the baseline \(a new DHCP lease\) appears at its new address as NEWLY FOUND/);
   assert.deepEqual(overrun(lines), []);

@@ -13,7 +13,7 @@
  * Everything interpolated goes through `escapeHtml`: MapLibre's `setHTML`
  * assigns to innerHTML, and an SSID is chosen by whoever owns the access point.
  */
-import { escapeHtml, HIDDEN_SSID_LABEL } from '../html';
+import { escapeHtml, HIDDEN_SSID_LABEL, visibleText } from '../html';
 import { finiteNumber } from '../numbers';
 import { isHighRiskAp } from '../apRisk';
 import { severityClasses } from '../severityStyle';
@@ -65,7 +65,7 @@ export interface ApPopupFacts {
   deviceShare?: unknown;
   /** "hidden network on the same device as <SSID>" (`hiddenSiblingLabel`), or null. */
   hiddenSibling?: unknown;
-  /** Placed from its whole device's readings (`isPlacedWithDevice`). */
+  /** Placed from its device's readings (`isPlacedWithDevice`). With `twoGroups`, from the other networks' alone. */
   pooled?: unknown;
   /**
    * The widest ring this map draws, where it has a limit (the live map's
@@ -192,7 +192,9 @@ export function positionQualifier(props: ApPopupFacts): string {
           ? `, ${escapeHtml(formatMetres(props.mirrorDistanceM))} apart`
           : ''
       }</div>` : ''}
-      ${truthy(props.pooled) ? `<div class="text-gray-400 mt-0.5">${PLACED_WITH_DEVICE_LABEL}: pooled from all its networks</div>` : ''}
+      ${truthy(props.pooled) ? `<div class="text-gray-400 mt-0.5">${PLACED_WITH_DEVICE_LABEL}: ${
+        // Marked G, its own readings were left out (`resolveDevices`).
+        truthy(props.twoGroups) ? "the position of the device's other networks" : 'pooled from its networks'}</div>` : ''}
       <div class="text-gray-500 mt-0.5">estimated position, not a surveyed one</div>
     </div>
   `;
@@ -228,7 +230,7 @@ export function apPopupHtml(props: ApPopupFacts): string {
     : '';
   return `
     <div class="px-3 py-2 min-w-[160px] pointer-events-none">
-      <div class="text-xs font-bold text-white mb-0.5 truncate max-w-[200px]">${escapeHtml(props.ssid || HIDDEN_SSID_LABEL)}</div>
+      <div class="text-xs font-bold text-white mb-0.5 truncate max-w-[200px]">${escapeHtml(visibleText(props.ssid) || HIDDEN_SSID_LABEL)}</div>
       <div class="flex items-center justify-between mt-1.5 border-b border-space-500/30 pb-1.5">
         <span class="text-[10px] text-gray-400 font-mono">${escapeHtml(props.bssid)}</span>
         <span class="text-[11px] font-mono font-bold ${isHighRisk ? 'text-risk-critical' : 'text-signal-strong'}">${rssi}</span>
@@ -264,7 +266,7 @@ export function mirrorPopupHtml(props: {
   return `
     <div class="px-3 py-2 max-w-[240px] pointer-events-none">
       <div class="text-[10px] font-tactical tracking-widest text-amber-400">SECOND CANDIDATE</div>
-      <div class="text-xs font-bold text-white mt-0.5 truncate">${escapeHtml(props.ssid || HIDDEN_SSID_LABEL)}</div>
+      <div class="text-xs font-bold text-white mt-0.5 truncate">${escapeHtml(visibleText(props.ssid) || HIDDEN_SSID_LABEL)}</div>
       <div class="text-[10px] font-mono text-gray-400">${escapeHtml(props.bssid)}</div>
       <div class="text-[10px] font-mono text-gray-300 mt-1.5 leading-snug">
         The same transmitter. This position and ${other} fit the

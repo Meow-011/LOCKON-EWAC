@@ -277,7 +277,7 @@ def test_enhanced_open_beside_its_open_twin_is_not_a_clone():
 
 def test_methodology_states_the_cap():
     m = describe_methodology()
-    assert m["version"] == 10
+    assert m["version"] == 11
     assert set(m["capped_at_suspected_without"]) == {
         "open_clone_of_secured", "key_management_mismatch", "encryption_downgrade",
         "unexpected_encryption_split"}
@@ -880,6 +880,86 @@ def test_the_invisible_characters_are_unicode_s_default_ignorable_list():
     assert len(_IGNORABLE.findall(every)) == 4174
     for c in ("\u0e31", "\u0e34", "\u0e47", "\u0e48", "\u0e49", "\u0e4c", "\u0301", "\u093f", "\u2800", " "):
         assert not _IGNORABLE.match(c), hex(ord(c))
+
+
+# ── version 11: control characters, an estate being renewed, unknown security ─
+
+def test_a_copy_with_a_control_character_in_its_name_is_compared_and_marked():
+    """An open "KESTREL" plus U+0001 or U+007F was CLEAR beside the secured one."""
+    for copy in ("KESTREL\x01", "KESTREL\x7f", "KES\x02TREL", "\x1bKESTREL", "KESTREL\x9f"):
+        r = analyze([ap("00:00:5E:00:53:01", "KESTREL", "WPA2", "Cisco", 1),
+                     ap("00:00:5E:00:53:02", copy, "OPEN", "Cisco", 6)])
+        clone = r["00:00:5E:00:53:02"]
+        assert _codes(clone)[:2] == ["open_clone_of_secured", "lookalike_ssid"], (ascii(copy), clone)
+        assert clone["verdict"] == "CONFIRMED", clone
+        hidden = next(c for c in copy if c not in "KESTREL")
+        assert f"U+{ord(hidden):04X}" in clone["indicators"][1]["detail"], clone
+        assert not r["00:00:5E:00:53:01"]["indicators"], r
+
+
+def test_a_tab_or_line_break_in_a_name_reads_as_a_space():
+    for blank in "\t\n\r":
+        r = analyze([ap("00:00:5E:00:53:01", "KESTREL GUEST", "WPA2", "Cisco", 1),
+                     ap("00:00:5E:00:53:02", f"KESTREL{blank}GUEST", "OPEN", "Cisco", 6),
+                     ap("00:00:5E:00:53:03", "KESTRELGUEST", "WPA2", "Cisco", 11)])
+        assert r["00:00:5E:00:53:02"]["verdict"] == "CONFIRMED", r
+        assert r["00:00:5E:00:53:02"]["peers"] == ["00:00:5E:00:53:01"], r
+
+
+def test_a_name_in_another_code_page_keeps_its_control_octets():
+    """GBK uses 0x81-0x9F, which are control characters only when listed one per octet."""
+    a, b = "\x85\xc0\x81\xb6", "\x86\xc0\x81\xb6"
+    r = analyze([dict(ap("00:00:5E:00:53:01", a, "WPA2", "Cisco", 1), _ssid_not_utf8=True),
+                 dict(ap("00:00:5E:00:53:02", b, "OPEN", "Cisco", 6), _ssid_not_utf8=True)])
+    assert all(v["verdict"] == "CLEAR" and not v["peers"] for v in r.values()), r
+
+
+def _three(wpa_bssid="02:00:5E:00:53:03", wpa_vendor="Cisco", **extra):
+    return [ap("02:00:5E:00:53:01", "KESTREL", "WPA3", "Cisco", 1),
+            ap("06:00:5E:00:53:02", "KESTREL", "WPA2", "Cisco", 6),
+            {**ap(wpa_bssid, "KESTREL", "WPA", wpa_vendor, 11), **extra}]
+
+
+def test_wpa_wpa2_and_wpa3_under_one_name_is_an_estate_being_renewed():
+    """Each pair was accepted, and the three together made WPA2 score 25 and
+    WPA 30 where the BSSIDs are locally administered."""
+    r = analyze(_three())
+    assert all(v["verdict"] == "CLEAR" and _codes(v) == ["oui_randomized"] for v in r.values()), r
+    ordinary = [dict(a, bssid="00" + a["bssid"][2:]) for a in _three()]
+    assert all(not v["indicators"] for v in analyze(ordinary).values())
+
+
+def test_a_twin_in_a_renewed_estate_is_still_caught():
+    # A WPA copy on other hardware, as it is beside WPA3 alone.
+    wpa = analyze(_three("00:11:22:00:53:03", "TP-Link"))["00:11:22:00:53:03"]
+    assert _codes(wpa) == ["vendor_mismatch", "encryption_downgrade"] and wpa["verdict"] == "LIKELY", wpa
+    # A brought-up copy on a made-up address.
+    fresh = [dict(a, _tsf_uptime_s=9 * 86400) for a in _three()]
+    fresh[2]["_tsf_uptime_s"] = 300
+    assert analyze(fresh)["02:00:5E:00:53:03"]["verdict"] == "SUSPECTED"
+    # An open copy.
+    r = analyze(_three() + [ap("00:00:5E:00:53:04", "KESTREL", "OPEN", "Cisco", 6)])
+    assert "open_clone_of_secured" in _codes(r["00:00:5E:00:53:04"]) and r["00:00:5E:00:53:04"]["is_evil_twin"], r
+
+
+def test_wpa_beside_wpa3_with_no_wpa2_is_still_a_downgrade():
+    r = analyze([ap("00:00:5E:00:53:01", "KESTREL", "WPA3", "Cisco", 1),
+                 ap("02:00:5E:00:53:02", "KESTREL", "WPA", "Cisco", 6)])
+    assert "encryption_downgrade" in _codes(r["02:00:5E:00:53:02"]), r
+    assert ["WPA", "WPA2", "WPA3"] in describe_methodology()["legitimate_encryption_pairs"]
+
+
+def test_an_unread_security_is_not_the_weaker_side_of_a_split():
+    for unread in (None, "", "UNKNOWN"):
+        r = analyze([ap("00:00:5E:00:53:01", "KESTREL", "WPA3", "Cisco", 1),
+                     ap("00:00:5E:00:53:02", "KESTREL", "WPA", "Cisco", 6),
+                     ap("02:00:5E:00:53:03", "KESTREL", unread, "Cisco", 11)])
+        assert _codes(r["02:00:5E:00:53:03"]) == ["oui_randomized"], (unread, r)
+        # Two makers, one security unread: which is the estate is not known, so
+        # neither is taken for it.
+        r = analyze([ap("00:00:5E:00:53:01", "KESTREL", "WPA2", "Cisco", 1),
+                     ap("00:11:22:00:53:02", "KESTREL", unread, "TP-Link", 6)])
+        assert [_codes(v) for v in r.values()] == [["vendor_mismatch"]] * 2, (unread, r)
 
 
 def _main():

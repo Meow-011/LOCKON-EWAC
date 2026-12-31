@@ -69,7 +69,7 @@ export function HostDrawer({ selectedHost, insp, portSeverity, hostFindings, onC
                     <div className="text-sm font-mono text-gray-300">{selectedHost.os}</div>
 
                     <div className="text-[10px] font-tactical text-gray-600 mt-3 mb-1">HARDWARE VENDOR</div>
-                    <div className="text-sm font-mono text-gray-300">{selectedHost.vendor || 'Unknown / Unassigned'}</div>
+                    <div className="text-sm font-mono text-gray-300 break-words">{selectedHost.vendor || 'Unknown / Unassigned'}</div>
                   </div>
                   <div>
                     <div className="text-[10px] font-tactical text-gray-600 mb-1">MAC ADDRESS</div>

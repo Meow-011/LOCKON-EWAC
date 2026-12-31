@@ -12,6 +12,7 @@ import { apDeviceFacts, apPopupFacts, apPopupHtml, mirrorPopupHtml } from '../..
 import { RING_LIMIT_M, ringNoteOf, uncertaintyCaveat, uncertaintyFeatures, type UncertaintyFeatures } from '../../lib/mapUncertainty';
 import { apMirror, isHeardAtTwoGroups, isMirrorAmbiguous } from '../../lib/position';
 import { coordinatePair, finiteNumber } from '../../lib/numbers';
+import { visibleText } from '../../lib/html';
 import { apMark, isHighRiskSeverity, MARK_NEUTRAL_HEX, type ApMark } from '../../lib/apMarks';
 import { useEngineStore } from '../../stores/engineStore';
 import { observationsOf, useMissionStore } from '../../stores/missionStore';
@@ -1204,7 +1205,7 @@ export function MapView() {
       {/* What the map is focused on, and the way out of it. */}
       {selectedBssid && (() => {
         const ap = accessPoints.get(selectedBssid);
-        const ssid = typeof ap?.ssid === 'string' && ap.ssid.trim() ? ap.ssid : 'hidden network';
+        const ssid = typeof ap?.ssid === 'string' && ap.ssid.trim() ? visibleText(ap.ssid) : 'hidden network';
         const places = readingsOf(observationsOf(ap)).length;
         // What its own ring will not show: too wide to draw, or no radius at all.
         const ringNote = ringNoteOf(ap, RING_LIMIT_M);

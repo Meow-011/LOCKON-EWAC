@@ -124,6 +124,12 @@ export interface SurveyMapResult {
    */
   basemapArchiveFailed?: boolean;
   /**
+   * With `cartography`: the wait for the view ran out with most of its tiles
+   * loaded and no offline archive to use instead, so the online map was kept.
+   * How many of the tiles asked for had not arrived, for the note.
+   */
+  basemapIncomplete?: { missing: number; total: number };
+  /**
    * With `offline-archive`: how many plotted marks and route fixes fall inside
    * the archive's bounds. An archive of one city is blank everywhere else, and
    * the caption has to say so rather than let a blank read as empty ground.
@@ -174,7 +180,7 @@ export type SurveyBasemap = 'cartography' | 'offline-archive' | 'offline-grid';
 
 /**
  * The callout under the figure that says what the backdrop is, or null when it
- * is the online cartography and needs no comment.
+ * is the online cartography, all of it, and needs no comment.
  *
  * Each claim is one the capture actually established: which backdrop loaded,
  * and -- for the archive -- how much of the survey its bounds hold.
@@ -184,6 +190,7 @@ export function basemapNote(
   cover?: { covered: number; total: number },
   noNetwork = false,
   archiveFailed = false,
+  incomplete?: { missing: number; total: number },
 ): { title: string; body: string; warn: boolean } | null {
   const unaffected = 'The route and the access point positions are unaffected: they come from the survey, not from the basemap.';
   // Why the online map is not the backdrop. With no connection it was not
@@ -191,7 +198,19 @@ export function basemapNote(
   const why = noNetwork
     ? 'There was no network connection when this document was generated'
     : 'The online basemap could not be fetched when this document was generated';
-  if (basemap === 'cartography') return null;
+  if (basemap === 'cartography') {
+    if (!incomplete) return null;
+    return {
+      title: 'BASEMAP MAY BE INCOMPLETE',
+      body: 'The online basemap had not finished loading when this document was generated'
+        + (incomplete.missing > 0
+          ? `: ${incomplete.missing} of the ${incomplete.total} map tiles asked for here had not arrived`
+          : '')
+        + '. Part of the backdrop may be blank or less detailed for that reason and not because the area is empty. '
+        + unaffected,
+      warn: true,
+    };
+  }
   if (basemap === 'offline-grid') {
     // An archive that was read and then would not draw is not one that is absent.
     const archive = archiveFailed
@@ -793,9 +812,15 @@ export async function captureSurveyMap(
       screen use for a basemap tile (`isBasemapSource`).
     */
     const tiles = { failed: 0, loaded: 0 };
-    const tileFailed = (e: any) => { if (isBasemapSource(e)) tiles.failed += 1; };
-    const tileLoaded = (e: any) => { if (e?.tile && isBasemapSource(e)) tiles.loaded += 1; };
+    /** Asked for, with no answer yet. */
+    const open = new Set<unknown>();
+    const tileAsked = (e: any) => { if (e?.tile && isBasemapSource(e)) open.add(e.tile); };
+    const tileDropped = (e: any) => { open.delete(e?.tile); };
+    const tileFailed = (e: any) => { if (isBasemapSource(e)) { tiles.failed += 1; open.delete(e.tile); } };
+    const tileLoaded = (e: any) => { if (e?.tile && isBasemapSource(e)) { tiles.loaded += 1; open.delete(e.tile); } };
     if (basemap === 'cartography') {
+      map.on('sourcedataloading', tileAsked);
+      map.on('sourcedataabort', tileDropped);
       map.on('error', tileFailed);
       map.on('sourcedata', tileLoaded);
     }
@@ -822,8 +847,12 @@ export async function captureSurveyMap(
       map!.once('idle', () => { clearTimeout(timer); resolve(true); });
     });
     const settled = await viewSettled();
+    map.off('sourcedataloading', tileAsked);
+    map.off('sourcedataabort', tileDropped);
     map.off('error', tileFailed);
     map.off('sourcedata', tileLoaded);
+    const missing = tiles.failed + open.size;
+    let basemapIncomplete: { missing: number; total: number } | undefined;
 
     /*
       Most of the view's basemap tiles failed, or some had neither loaded nor
@@ -839,20 +868,31 @@ export async function captureSurveyMap(
       online map with the survey's area blank and no note. An online figure
       whose tiles arrive reaches `idle` well inside the wait, so nothing
       changes for it.
+
+      With no archive to swap to, a wait that ran out keeps the online map when
+      more of its tiles loaded than did not, and the note says it may be
+      incomplete (review of v2.1.4). On a slow connection one tile of twelve
+      still on its way replaced a nearly complete street map with the grid, and
+      the note said the map could not be fetched. Tiles that hang are not
+      loaded, so an area left blank by them still becomes the grid.
     */
     if (basemap === 'cartography' && (!settled || tiles.failed > tiles.loaded)) {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) noNetwork = true;
       const archive = await readArchive();
-      if (archive && await swapTo(archive.style, 8000, 'style.load')) {
-        basemap = 'offline-archive';
-        basemapCover = coverOf(archive.bounds);
+      if (!archive && !settled && tiles.loaded > missing) {
+        basemapIncomplete = { missing, total: tiles.loaded + missing };
       } else {
-        basemap = 'offline-grid';
-        archiveFailed = archive !== null;
-        await swapTo(REPORT_MAP_OFFLINE_STYLE, 4000, 'style.load');
+        if (archive && await swapTo(archive.style, 8000, 'style.load')) {
+          basemap = 'offline-archive';
+          basemapCover = coverOf(archive.bounds);
+        } else {
+          basemap = 'offline-grid';
+          archiveFailed = archive !== null;
+          await swapTo(REPORT_MAP_OFFLINE_STYLE, 4000, 'style.load');
+        }
+        drawData();
+        await viewSettled();
       }
-      drawData();
-      await viewSettled();
     }
     // One more frame, because `idle` can fire fractionally before the last paint.
     await new Promise(r => requestAnimationFrame(() => setTimeout(r, 250)));
@@ -885,6 +925,7 @@ export async function captureSurveyMap(
       basemapCover,
       ...(noNetwork && basemap !== 'cartography' ? { basemapNoNetwork: true } : {}),
       ...(archiveFailed && basemap === 'offline-grid' ? { basemapArchiveFailed: true } : {}),
+      ...(basemapIncomplete ? { basemapIncomplete } : {}),
       counts,
       shapes,
     };

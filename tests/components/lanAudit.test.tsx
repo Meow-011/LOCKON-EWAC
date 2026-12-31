@@ -815,6 +815,24 @@ describe('archiving', () => {
     expect(stored[0].rawData.hosts.map((h: any) => h.ip)).toEqual([SMB]);
     expect(await screen.findByText(/Sweep saved to the ARCHIVE\./)).toBeTruthy();
   });
+
+  // UPDATE NOW between the sweep and SAVE gave the archive data the sweep was
+  // never matched against, and a retest trusts that date.
+  test('a sweep and a node report record the CVE data the sweep was matched against, not the newer', async () => {
+    const data = (generated_at: string) => ({ generated_at, entry_count: 5000, source: 'NVD', origin: 'snapshot+seed' }) as any;
+    useIntrusionStore.setState({ sweepCveData: data('2026-11-01T00:00:00Z') });
+    useEngineStore.setState({ cveInfo: data('2026-12-20T00:00:00Z') });
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /SAVE TO ARCHIVE/i }));
+    await waitFor(() => expect(stored).toHaveLength(1));
+    await openHost(SMB);
+    await openActions();
+    await userEvent.click(screen.getByRole('button', { name: /EXPORT NODE REPORT/i }));
+    await waitFor(() => expect(stored).toHaveLength(2));
+    expect(stored.map(r => r.rawData.cveData?.generated_at)).toEqual(['2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z']);
+    useIntrusionStore.setState({ sweepCveData: null });
+    useEngineStore.setState({ cveInfo: null });
+  });
 });
 
 describe('the scan history', () => {

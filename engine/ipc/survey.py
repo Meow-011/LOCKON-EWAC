@@ -26,11 +26,20 @@ SCAN_COMPLETE_TIMEOUT_S = 4.0
 #: with, so a USB adapter plugged in mid-drive joins without a restart.
 EXTRA_ADAPTER_POLL_S = 10.0
 
+#: A beacon Windows heard longer than this before START is not a reading of
+#: the survey; see `WiFiScanner.skip_heard_before`.
+HEARD_BEFORE_START_S = 3.0
+
 
 class SurveyMixin:
     #: `_publish_aps` runs on the first adapter's loop and on each extra
     #: adapter's. The rogue-AP cache it updates and scores over is one dict.
     _publish_lock = threading.Lock()
+    #: Whether each extra adapter is scanning ("yes", "unsure", "no"), and the
+    #: best of them as last told to the app; see `_note_cover`.
+    _cover_lock = threading.Lock()
+    _extra_cover = {}
+    _cover_said = "no"
 
     # _handle_status is defined below (after _gps_loop) with full GPS/WiFi status
 
@@ -59,6 +68,16 @@ class SurveyMixin:
         # across surveys, so an AP from the last site came back STABLE rather
         # than NEW, and `scan_stopped.total_aps` counted the whole process.
         self.wifi.reset_tracker()
+        # Nor what Windows heard before it began, which it still lists.
+        self._skip_heard_before = time.time() - HEARD_BEFORE_START_S
+        self.wifi.skip_heard_before = self._skip_heard_before
+        # Nor what the last run said was wrong with the adapter. A fault is
+        # said once, so one that outlasted a PAUSE was not said again after
+        # RESUME, and the report took the rest of the drive for surveyed.
+        self._wifi_error_reported = None
+        # Nor whether a second adapter was scanning beside it.
+        with self._cover_lock:
+            self._extra_cover, self._cover_said = {}, "no"
 
         mission_id = data.get("mission_id", "unknown")
         com_port = data.get("com_port", "COM3")
@@ -330,6 +349,14 @@ class SurveyMixin:
         if not self.wifi.has_interface():
             return False
         logger.info("Survey: Wi-Fi interface %s found; scanning", self.wifi.iface.name())
+        if getattr(self, "_no_iface_logged", False):
+            # The end of the outage "No Wi-Fi interface found" began. The app
+            # used to take the first network heard for it, so an empty road
+            # driven with a working adapter counted as still without one.
+            self.emit("scan_error", {
+                "message": f"A Wi-Fi adapter was found; the survey is scanning with {self.wifi.iface.name()}.",
+                "recovered": True,
+            })
         self._say_adapter_fallback()
         return True
 
@@ -372,6 +399,15 @@ class SurveyMixin:
         if change is None:
             return
         kind, payload = change
+        if self._cover_said == "yes":
+            # Said of the first adapter only: the survey goes on hearing.
+            if kind == "stalled":
+                stopped = "has stopped" if payload["certain"] else "may have stopped"
+                payload["message"] = (
+                    f"The first Wi-Fi adapter {stopped} scanning: {payload['why']}. "
+                    "The other one is still scanning, so the survey carries on with it.")
+            else:
+                payload["message"] = "The first Wi-Fi adapter is scanning again."
         if kind == "stalled":
             self.emit("scan_stalled", payload)
             logger.warning(
@@ -384,6 +420,31 @@ class SurveyMixin:
             self.emit("scan_resumed", payload)
             logger.info("Survey: Wi-Fi scanning resumed after %s s (%d cycles)",
                         payload["stalled_seconds"], payload["stalled_cycles"])
+
+    def _note_cover(self, run, name, scanning, last_good):
+        """Whether an extra adapter is scanning, told to the app when it changes.
+
+        A stretch the first adapter was stalled on was put down as driven with
+        nothing listening although a second one was completing scans there and
+        heard nothing, because there was nothing. The app sets this against the
+        first adapter's faults (`src/lib/engineEvents/wifiFaults.ts`). With
+        several extra adapters the best one counts. `last_good` is when this one
+        last completed a scan: a stop is only known some cycles later.
+        """
+        with self._cover_lock:
+            if not self._run_live(run):
+                return
+            self._extra_cover = {**self._extra_cover, name: scanning}
+            states = self._extra_cover.values()
+            best = next((s for s in ("yes", "unsure") if s in states), "no")
+            if best == self._cover_said:
+                return
+            self._cover_said = best
+            self.emit("extra_adapter", {
+                "name": name, "state": "cover", "scanning": best,
+                "seconds": 0.0 if best == "yes" else round(time.monotonic() - last_good, 1),
+            })
+        logger.info("Survey: an extra adapter scanning beside the first: %s (%s)", best, name)
 
     def _wifi_cycles(self, run, stop, notifier):
         # Whether the radio is actually scanning; see `scanner.scan_health`.
@@ -503,7 +564,13 @@ class SurveyMixin:
                 })
                 logger.info("Survey: the wireless interface is returning scan results again")
 
-            if not wifi_error:
+            if wifi_error:
+                # Nothing was asked of the radio's health meanwhile, so bad
+                # cycles from before the fault are not one run with the ones
+                # after it. A stall already said stays open until it is over.
+                if health.state is None:
+                    health.reset()
+            else:
                 # A lost adapter is `scan_error`'s to report, above; this is
                 # the radio that is there but has stopped scanning.
                 self._note_scan_health(health, CycleOutcome(
@@ -574,6 +641,7 @@ class SurveyMixin:
         scanner.tracker = self.wifi.tracker
         scanner.direct_only = True
         scanner.adjust_reading = calibrator.adjust
+        scanner.skip_heard_before = getattr(self, "_skip_heard_before", None)
         scanner.start()
         notifier = ScanNotifier(scanner._iface_guid())
         if not notifier.open():
@@ -591,6 +659,10 @@ class SurveyMixin:
         # scale because its first wait ran out meanwhile.
         calibrator.restart_wait()
         paused = False
+        # Whether this adapter's scans count for the survey (`_note_cover`):
+        # not before one of its readings has gone in, nor while a band's are
+        # held back, since a network it heard then would not be recorded.
+        health, joined, cover, last_good = ScanHealth(), False, "no", time.monotonic()
         try:
             while self._run_live(run):
                 interval = getattr(self, "scan_interval", 3.0)
@@ -607,6 +679,9 @@ class SurveyMixin:
                     # until it is back; readings on its scale with it gone
                     # would contradict that.
                     paused = True
+                    cover = "no"
+                    self._note_cover(run, name, cover, last_good)
+                    health.reset()
                     self._run_wait(stop, interval)
                     continue
                 if paused:
@@ -616,9 +691,13 @@ class SurveyMixin:
                     calibrator.restart_wait()
                 if notifier is not None:
                     notifier.arm()
+                notices_known = notifier is not None and notifier.heard > 0
+                failed_before = notifier.failed if notifier is not None else 0
+                completed = None
                 rc = scanner.trigger_scan()
                 if rc in (None, 0):
-                    self._wait_for_scan(notifier, stop, interval)
+                    done = self._wait_for_scan(notifier, stop, interval)
+                    completed = True if done else (False if notices_known else None)
                 if not self._run_live(run):
                     break
                 results = scanner.get_results()
@@ -631,6 +710,19 @@ class SurveyMixin:
                     return
                 if results and self._run_live(run):
                     self._publish_aps(results, None, None, simulated=False, run=run)
+                    joined = True
+                outcome = CycleOutcome(
+                    request_rc=rc, completed=completed,
+                    failed=notifier is not None and notifier.failed > failed_before,
+                    fresh=len(results or ()), stale=getattr(scanner, "stale_skipped", 0) or 0)
+                health.record(outcome)
+                if not joined or calibrator.holding():
+                    cover = "no"
+                elif outcome.verdict()[0] == "good":
+                    cover, last_good = "yes", time.monotonic()
+                elif health.state is not None:
+                    cover = "unsure" if health.state == "unsure" else "no"
+                self._note_cover(run, name, cover, last_good)
                 now = calibrator.describe()
                 for band, (offset, samples) in now.items():
                     if band not in calibrated:
@@ -645,6 +737,7 @@ class SurveyMixin:
         except Exception:
             logger.exception("Survey: scanning with %s stopped", name)
         finally:
+            self._note_cover(run, name, "no", last_good)
             scanner.stop()
             if notifier is not None:
                 try:
@@ -755,7 +848,14 @@ class SurveyMixin:
         self._publish_cycle = getattr(self, "_publish_cycle", 0) + 1
         for ap in results:
             if ap.get('bssid'):
-                self._ap_cache[ap['bssid']] = dict(ap, _seen_at=now, _cycle=self._publish_cycle)
+                heard = dict(ap, _seen_at=now, _cycle=self._publish_cycle)
+                # A reading whose security could not be read (a beacon the
+                # driver returned cut short) does not undo the one before it,
+                # as in the store and the database.
+                before = self._ap_cache.get(ap['bssid']) or {}
+                if not heard.get('encryption') and before.get('encryption'):
+                    heard.update({k: before.get(k) for k in ('encryption', 'auth_type', 'cipher')})
+                self._ap_cache[ap['bssid']] = heard
         # pop, not del: purge_data rebinds _ap_cache from the stdin thread, and
         # a KeyError here would end the survey as aborted.
         for bssid in [b for b, a in self._ap_cache.items()

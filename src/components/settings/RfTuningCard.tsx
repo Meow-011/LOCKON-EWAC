@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { useEngineStore, type EngineState } from '../../stores/engineStore';
 import { LocalizationPreview } from './LocalizationPreview';
 import { DiagramFrame, ScanCycleTimeline } from './SettingsDiagrams';
-import { engineIPC } from '../../lib/ipc';
+import { scanIntervalMoved } from '../../lib/surveyControl';
 
 /** The slider's range, and the part of it worth using. */
 const INTERVAL_MIN_S = 1;
@@ -80,9 +80,7 @@ export function RfTuningCard({ updateConfig }: {
   // at start, so a change mid-survey moved the number here and nothing else.
   const setInterval = (scanInterval: number) => {
     updateConfig({ scanInterval });
-    if (useEngineStore.getState().scanning) {
-      engineIPC.send('set_scan_interval', { scan_interval: scanInterval }).catch(console.error);
-    }
+    scanIntervalMoved(scanInterval);
   };
   const [recLo, recHi] = RECOMMENDED_INTERVAL_S;
   const inRecommended = config.scanInterval >= recLo && config.scanInterval <= recHi;

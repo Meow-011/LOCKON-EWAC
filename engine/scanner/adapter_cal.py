@@ -173,6 +173,13 @@ class RssiCalibrator:
                 del self._waiting_since[band]
                 self.uncalibrated.discard(band)
 
+    def holding(self):
+        """Whether a reading on some band heard so far would be held back now."""
+        with self._lock:
+            now = self._clock()
+            return any(self._offset(band) is None and now - since < CALIBRATION_WAIT_S
+                       for band, since in self._waiting_since.items())
+
     def uncalibrated_bands(self):
         """The bands published short of `MIN_PAIRS` samples: on the few there
         are, or on the second adapter's own scale when there is none."""

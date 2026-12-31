@@ -441,6 +441,48 @@ describe('a connection lost once the map has loaded', () => {
     expect(screen.getByText(/Basemap tiles stopped arriving — using the installed offline basemap/)).toBeTruthy();
   });
 
+  /*
+    3D on (review of v2.1.4, retest-report LOW 5). The ground's elevation tiles
+    come from another host than the imagery, and counted as basemap tiles: each
+    one that loaded ended the run of failures, so behind a filter that blocks
+    the imagery alone the map stayed blank online for as long as it was open.
+  */
+  const terrainTile = { sourceId: 'terrain', source: { type: 'raster-dem' }, tile: {} };
+  const terrainLoads = (map: any) => map.emit('sourcedata', { ...terrainTile, dataType: 'source' });
+  const terrainFails = (map: any) => map.emit('error', { ...terrainTile, error: new Error('403') });
+
+  test('with 3D on, elevation tiles that load do not hide a basemap that is blocked', async () => {
+    vi.useFakeTimers();
+    archive.style = { version: 8, name: 'installed archive', sources: {}, layers: [] };
+    const map = mount();
+    act(() => { map.emit('load'); });
+
+    for (let i = 0; i < T.lostAfterFailures; i++) {
+      act(() => { tileFails(map); terrainLoads(map); });
+      await wait(T.lostAfterMs / T.lostAfterFailures);
+    }
+    await wait(1000);
+    await settle();
+    expect(currentStyle(map)).toBe(archive.style);
+    expect(screen.getByText(/Basemap tiles stopped arriving — using the installed offline basemap/)).toBeTruthy();
+  });
+
+  test('elevation tiles that fail do not take a good basemap away, and are not called the basemap', async () => {
+    vi.useFakeTimers();
+    const map = mount();
+    act(() => { map.emit('load'); });
+    act(() => { tileLoads(map); });
+    const online = currentStyle(map);
+
+    for (let i = 0; i < T.lostAfterFailures * 2; i++) {
+      act(() => { terrainFails(map); });
+      await wait(T.lostAfterMs / 2);
+    }
+    expect(currentStyle(map)).toBe(online);
+    expect(screen.getByText(/3D terrain tiles unavailable — the ground may be flat in places/)).toBeTruthy();
+    expect(screen.queryByText(/Basemap tiles unavailable|stopped arriving/)).toBeNull();
+  });
+
   test('a parked rig whose basemap draws a tile in that time keeps the online map', async () => {
     vi.useFakeTimers();
     const map = mount();
@@ -1083,6 +1125,76 @@ describe('the report figure', () => {
     expect(result.basemapArchiveFailed).toBeUndefined();
     expect(basemapNote(result.basemap, result.basemapCover, result.basemapNoNetwork, result.basemapArchiveFailed)?.body)
       .toMatch(/and no offline basemap archive could be read on this machine, so the backdrop is the offline grid/);
+  });
+
+  /*
+    A slow connection (review of v2.1.4, retest-report LOW 2). Eleven tiles had
+    loaded and one was on its way when the wait ran out. With an archive the
+    swap stands; without one the nearly complete street map was replaced by the
+    grid, under a note that it "could not be fetched".
+  */
+  async function framedAndSlow({ loaded = 0, failed = 0, pending: left = 0, dropped = 0 }) {
+    const pending = captureSurveyMap(KESTREL_APS, [], { timeoutMs: 100 });
+    await vi.waitFor(() => expect(instances).toHaveLength(1));
+    const map = instances[0];
+    map.emit('load');
+    await vi.waitFor(() => expect(map.record.fitted).toHaveLength(1));
+    const asked = Array.from({ length: loaded + failed + left + dropped }, () => ({ ...basemapTile, tile: {} }));
+    for (const e of asked) map.emit('sourcedataloading', { ...e, dataType: 'source' });
+    const take = (n: number) => asked.splice(0, n);
+    for (const e of take(loaded)) map.emit('sourcedata', { ...e, dataType: 'source' });
+    for (const e of take(failed)) map.emit('error', { ...e, error: new Error('Failed to fetch') });
+    for (const e of take(dropped)) map.emit('sourcedataabort', { ...e, dataType: 'source' });
+    return { map, pending };
+  }
+  const noteOf = (r: Awaited<ReturnType<typeof captureSurveyMap>>) =>
+    basemapNote(r.basemap, r.basemapCover, r.basemapNoNetwork, r.basemapArchiveFailed, r.basemapIncomplete);
+
+  test('with no archive, an online map that mostly loaded is kept, and the note says it may be incomplete', async () => {
+    const { resetOfflineStyle } = await import('../../src/lib/basemap');
+    resetOfflineStyle();
+    // A tile the view stopped needing was not missed.
+    const { map, pending } = await framedAndSlow({ loaded: 11, pending: 1, dropped: 3 });
+    const result = await pending;
+
+    expect(map.record.styles).toEqual([REPORT_MAP_STYLE]);
+    expect(result.basemap).toBe('cartography');
+    expect(result.basemapIncomplete).toEqual({ missing: 1, total: 12 });
+    expect(noteOf(result)?.title).toBe('BASEMAP MAY BE INCOMPLETE');
+    expect(noteOf(result)?.body).toMatch(/^The online basemap had not finished loading when this document was generated: 1 of the 12 map tiles asked for here had not arrived\. Part of the backdrop may be blank or less detailed for that reason and not because the area is empty\./);
+    expect(noteOf(result)?.warn).toBe(true);
+  });
+
+  test.each([
+    ['one tile loaded and the rest hang', { loaded: 1, pending: 11 }],
+    ['half loaded, and the rest failed or hang', { loaded: 6, failed: 2, pending: 4 }],
+  ])('with no archive, %s: the grid still, not a blank online map', async (_, tiles) => {
+    const { resetOfflineStyle } = await import('../../src/lib/basemap');
+    resetOfflineStyle();
+    const { map, pending } = await framedAndSlow(tiles);
+    await vi.waitFor(() => expect(map.record.styles).toHaveLength(2));
+    expect(map.record.styles[1]).toBe(REPORT_MAP_OFFLINE_STYLE);
+    await swappedAndSettled(map);
+    const result = await pending;
+
+    expect(result.basemap).toBe('offline-grid');
+    expect(result.basemapIncomplete).toBeUndefined();
+    expect(noteOf(result)?.title).toBe('BASEMAP UNAVAILABLE - THIS IS A GRID, NOT CARTOGRAPHY');
+  });
+
+  test('with an archive installed, a map that mostly loaded is still swapped for the whole one', async () => {
+    const reset = await withKestrelArchive();
+    try {
+      const { map, pending } = await framedAndSlow({ loaded: 11, pending: 1 });
+      await vi.waitFor(() => expect(map.record.styles).toHaveLength(2));
+      await swappedAndSettled(map);
+      const result = await pending;
+
+      expect(result.basemap).toBe('offline-archive');
+      expect(result.basemapIncomplete).toBeUndefined();
+    } finally {
+      reset();
+    }
   });
 
   test('an archive that was read and would not load is not called one that could not be read', async () => {

@@ -26,7 +26,8 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { escapeHtml, visibleText, HIDDEN_SSID_LABEL } from '../.test-build/html.mjs';
+import { readFileSync } from 'node:fs';
+import { escapeHtml, visibleProse, visibleText, HIDDEN_SSID_LABEL } from '../.test-build/html.mjs';
 
 test('the five significant characters are all escaped', () => {
   assert.equal(escapeHtml('&<>"\''), '&amp;&lt;&gt;&quot;&#39;');
@@ -59,8 +60,17 @@ test('an SSID cannot break out of a quoted attribute', () => {
   assert.ok(!escapeHtml("' onload='alert(1)").includes("'"));
 });
 
-test('control characters are stripped rather than rendered', () => {
-  assert.equal(escapeHtml('a\x00b\x07c'), 'abc');
+test('control characters are marked, so a name ending in one is not the name without it', () => {
+  // They were stripped: an open "KESTREL" plus U+0001 read as "KESTREL" in the popup.
+  assert.equal(escapeHtml('a\u0000b\u0007c'), 'a⟨U+0000⟩b⟨U+0007⟩c');
+  assert.equal(visibleText('KESTREL\u0001'), 'KESTREL⟨U+0001⟩');
+  assert.equal(visibleText('KESTREL\u007F'), 'KESTREL⟨U+007F⟩');
+  assert.equal(visibleText('KESTREL\u009F'), 'KESTREL⟨U+009F⟩');
+  // White space is as invisible in a name, and is the layout of any other text.
+  assert.equal(visibleText('KESTREL\tGUEST\r\n'), 'KESTREL⟨U+0009⟩GUEST⟨U+000D⟩⟨U+000A⟩');
+  assert.equal(visibleProse('one\ttwo\r\nthree\u0001'), 'one\ttwo\r\nthree⟨U+0001⟩');
+  assert.equal(escapeHtml('one\ntwo'), 'one\ntwo');
+  assert.equal(visibleProse(visibleText('A\tB\u200B')), 'A⟨U+0009⟩B⟨U+200B⟩', 'a marked name is left as it is');
 });
 
 test('a newline and a tab are kept', () => {
@@ -125,6 +135,55 @@ test('every invisible format character is marked, by code point', () => {
     const hex = cp.toString(16).toUpperCase().padStart(4, '0');
     assert.equal(visibleText(`A${String.fromCodePoint(cp)}B`), `A⟨U+${hex}⟩B`, `U+${hex}`);
   }
+});
+
+test('every character the rogue-AP scorer reads as invisible or blank is marked, and no other', () => {
+  /*
+    The scorer calls "KESTREL" plus U+3164 a look-alike of "KESTREL", and the
+    screens drew the two alike. Its list is read from its own source, so one
+    changed without the other fails here.
+  */
+  const engine = readFileSync(new URL('../engine/scanner/evil_twin.py', import.meta.url), 'utf8');
+  const body = /_IGNORABLE = re\.compile\(([\s\S]*?)\)\r?\n/.exec(engine)[1];
+  const ranges = [...body.matchAll(/(\\u[0-9a-f]{4}|\\U[0-9a-f]{8})(?:-(\\u[0-9a-f]{4}|\\U[0-9a-f]{8}))?/g)]
+    .map(m => [m[1], m[2] ?? m[1]].map(x => parseInt(x.slice(2), 16)));
+  const listed = cp => ranges.some(([a, b]) => cp >= a && cp <= b);
+  assert.ok(ranges.length > 15 && listed(0x3164) && listed(0x034F) && listed(0xE0100), 'the engine list was read');
+  assert.match(engine, /_BLANK = dict\.fromkeys\("\\u2800\\t\\n\\v\\f\\r", " "\)/);
+  assert.match(engine, /unicodedata\.category\(c\) in \("Cf", "Cc"\)/);
+  const formatOrControl = /[\p{Cf}\p{Cc}]/u;
+  const notCharacter = /[\p{Noncharacter_Code_Point}\p{Cs}]/u;
+  const wrong = [];
+  for (let cp = 0; cp <= 0x10FFFF; cp++) {
+    const ch = String.fromCodePoint(cp);
+    const expected = listed(cp) || cp === 0x2800 || formatOrControl.test(ch) || notCharacter.test(ch);
+    if ((visibleText(`A${ch}B`) !== `A${ch}B`) !== expected) wrong.push(cp.toString(16));
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('a joiner or selector a script needs is part of the name', () => {
+  for (const name of [
+    '\u06A9\u062A\u0627\u0628\u200C\u0647\u0627',              // Persian, "books"
+    '\u0915\u094D\u200D\u0937', '\u0936\u094D\u0930\u0940\u092E\u093E\u0928\u094D\u200C', // Devanagari, the second ending in one
+    '\u0DC1\u0DCA\u200D\u0DBB\u0DD3 \u0DBD\u0D82\u0D9A\u0DCF',          // Sinhala, "Sri Lanka"
+    '\u0D28\u0D4D\u200D',                                  // Malayalam, a chillu as it was once written
+    '\u1780\u17B6\u200B\u1781\u17D2\u1798\u17C2\u179A',              // Khmer, with its keyboard's space
+    '\u182C\u180E\u1820', '\u1820\u180B',                    // Mongolian
+    'I \u2764\uFE0F WiFi', '\u{1F469}\u{1F3FD}\u200D\u{1F4BB}', '\u{1F575}\uFE0F\u200D\u2642\uFE0F', 'Room 1\uFE0F\u20E3',
+    'ร้านกาแฟ น้ำใส ๒๔', 'Πειραιάς', 'Кафе «Маяк»', '東京　カフェ', '한국 와이파이', 'مقهى الميناء', 'קפה הנמל', 'Café Señor', 'Trä\u00A0Hus',
+  ]) assert.equal(visibleText(name), name, name);
+});
+
+test('the same joiner or selector where nothing needs it is marked', () => {
+  assert.equal(visibleText('KESTREL\uFE0F'), 'KESTREL⟨U+FE0F⟩');
+  assert.equal(visibleText('Room 1\uFE0F'), 'Room 1⟨U+FE0F⟩');
+  assert.equal(visibleText('\u2764\u200D'), '\u2764⟨U+200D⟩', 'an emoji with nothing joined to it');
+  assert.equal(visibleText('KEST\u200CREL'), 'KEST⟨U+200C⟩REL');
+  assert.equal(visibleText('\u06A9\u062A\u0627\u0628\u200C'), '\u06A9\u062A\u0627\u0628⟨U+200C⟩');
+  assert.equal(visibleText('\u06A9\u200C\u200C\u0647'), '\u06A9⟨U+200C⟩⟨U+200C⟩\u0647');
+  assert.equal(visibleText('ร้าน\u200Bกาแฟ'), 'ร้าน⟨U+200B⟩กาแฟ');
+  assert.equal(visibleText('KESTREL\u3164\u2800\u034F'), 'KESTREL⟨U+3164⟩⟨U+2800⟩⟨U+034F⟩');
 });
 
 test('an emoji built with a joiner is left whole', () => {
