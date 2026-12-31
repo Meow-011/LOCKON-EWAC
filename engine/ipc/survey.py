@@ -35,6 +35,11 @@ class SurveyMixin:
     #: `_publish_aps` runs on the first adapter's loop and on each extra
     #: adapter's. The rogue-AP cache it updates and scores over is one dict.
     _publish_lock = threading.Lock()
+    #: Whether each extra adapter is scanning ("yes", "unsure", "no"), and the
+    #: best of them as last told to the app; see `_note_cover`.
+    _cover_lock = threading.Lock()
+    _extra_cover = {}
+    _cover_said = "no"
 
     # _handle_status is defined below (after _gps_loop) with full GPS/WiFi status
 
@@ -70,6 +75,9 @@ class SurveyMixin:
         # said once, so one that outlasted a PAUSE was not said again after
         # RESUME, and the report took the rest of the drive for surveyed.
         self._wifi_error_reported = None
+        # Nor whether a second adapter was scanning beside it.
+        with self._cover_lock:
+            self._extra_cover, self._cover_said = {}, "no"
 
         mission_id = data.get("mission_id", "unknown")
         com_port = data.get("com_port", "COM3")
@@ -391,6 +399,15 @@ class SurveyMixin:
         if change is None:
             return
         kind, payload = change
+        if self._cover_said == "yes":
+            # Said of the first adapter only: the survey goes on hearing.
+            if kind == "stalled":
+                stopped = "has stopped" if payload["certain"] else "may have stopped"
+                payload["message"] = (
+                    f"The first Wi-Fi adapter {stopped} scanning: {payload['why']}. "
+                    "The other one is still scanning, so the survey carries on with it.")
+            else:
+                payload["message"] = "The first Wi-Fi adapter is scanning again."
         if kind == "stalled":
             self.emit("scan_stalled", payload)
             logger.warning(
@@ -403,6 +420,31 @@ class SurveyMixin:
             self.emit("scan_resumed", payload)
             logger.info("Survey: Wi-Fi scanning resumed after %s s (%d cycles)",
                         payload["stalled_seconds"], payload["stalled_cycles"])
+
+    def _note_cover(self, run, name, scanning, last_good):
+        """Whether an extra adapter is scanning, told to the app when it changes.
+
+        A stretch the first adapter was stalled on was put down as driven with
+        nothing listening although a second one was completing scans there and
+        heard nothing, because there was nothing. The app sets this against the
+        first adapter's faults (`src/lib/engineEvents/wifiFaults.ts`). With
+        several extra adapters the best one counts. `last_good` is when this one
+        last completed a scan: a stop is only known some cycles later.
+        """
+        with self._cover_lock:
+            if not self._run_live(run):
+                return
+            self._extra_cover = {**self._extra_cover, name: scanning}
+            states = self._extra_cover.values()
+            best = next((s for s in ("yes", "unsure") if s in states), "no")
+            if best == self._cover_said:
+                return
+            self._cover_said = best
+            self.emit("extra_adapter", {
+                "name": name, "state": "cover", "scanning": best,
+                "seconds": 0.0 if best == "yes" else round(time.monotonic() - last_good, 1),
+            })
+        logger.info("Survey: an extra adapter scanning beside the first: %s (%s)", best, name)
 
     def _wifi_cycles(self, run, stop, notifier):
         # Whether the radio is actually scanning; see `scanner.scan_health`.
@@ -526,7 +568,7 @@ class SurveyMixin:
                 # Nothing was asked of the radio's health meanwhile, so bad
                 # cycles from before the fault are not one run with the ones
                 # after it. A stall already said stays open until it is over.
-                if not health.stalled:
+                if health.state is None:
                     health.reset()
             else:
                 # A lost adapter is `scan_error`'s to report, above; this is
@@ -617,6 +659,10 @@ class SurveyMixin:
         # scale because its first wait ran out meanwhile.
         calibrator.restart_wait()
         paused = False
+        # Whether this adapter's scans count for the survey (`_note_cover`):
+        # not before one of its readings has gone in, nor while a band's are
+        # held back, since a network it heard then would not be recorded.
+        health, joined, cover, last_good = ScanHealth(), False, "no", time.monotonic()
         try:
             while self._run_live(run):
                 interval = getattr(self, "scan_interval", 3.0)
@@ -633,6 +679,9 @@ class SurveyMixin:
                     # until it is back; readings on its scale with it gone
                     # would contradict that.
                     paused = True
+                    cover = "no"
+                    self._note_cover(run, name, cover, last_good)
+                    health.reset()
                     self._run_wait(stop, interval)
                     continue
                 if paused:
@@ -642,9 +691,13 @@ class SurveyMixin:
                     calibrator.restart_wait()
                 if notifier is not None:
                     notifier.arm()
+                notices_known = notifier is not None and notifier.heard > 0
+                failed_before = notifier.failed if notifier is not None else 0
+                completed = None
                 rc = scanner.trigger_scan()
                 if rc in (None, 0):
-                    self._wait_for_scan(notifier, stop, interval)
+                    done = self._wait_for_scan(notifier, stop, interval)
+                    completed = True if done else (False if notices_known else None)
                 if not self._run_live(run):
                     break
                 results = scanner.get_results()
@@ -657,6 +710,19 @@ class SurveyMixin:
                     return
                 if results and self._run_live(run):
                     self._publish_aps(results, None, None, simulated=False, run=run)
+                    joined = True
+                outcome = CycleOutcome(
+                    request_rc=rc, completed=completed,
+                    failed=notifier is not None and notifier.failed > failed_before,
+                    fresh=len(results or ()), stale=getattr(scanner, "stale_skipped", 0) or 0)
+                health.record(outcome)
+                if not joined or calibrator.holding():
+                    cover = "no"
+                elif outcome.verdict()[0] == "good":
+                    cover, last_good = "yes", time.monotonic()
+                elif health.state is not None:
+                    cover = "unsure" if health.state == "unsure" else "no"
+                self._note_cover(run, name, cover, last_good)
                 now = calibrator.describe()
                 for band, (offset, samples) in now.items():
                     if band not in calibrated:
@@ -671,6 +737,7 @@ class SurveyMixin:
         except Exception:
             logger.exception("Survey: scanning with %s stopped", name)
         finally:
+            self._note_cover(run, name, "no", last_good)
             scanner.stop()
             if notifier is not None:
                 try:

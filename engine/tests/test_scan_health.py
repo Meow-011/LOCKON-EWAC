@@ -146,12 +146,13 @@ def test_each_cycle_is_judged_on_whether_the_scan_happened():
     assert v(request_rc=5023) == ("bad", "scan_request_refused")
     assert v(request_rc=0, failed=True) == ("bad", "scan_failed")
     assert v(request_rc=0, completed=False) == ("bad", "scan_not_completed")
-    assert v(completed=None, stale=12) == ("bad", "no_fresh_readings")
     # Completed and nothing new: an empty street, not a stall.
     assert v(request_rc=0, completed=True, fresh=0, stale=12) == ("good", None)
     assert v(completed=None, fresh=3) == ("good", None)
-    # Nothing listed and no word on completion: no evidence either way.
-    assert v(request_rc=0, completed=None) == ("none", None)
+    # No word on completion and nothing newly heard: an empty road or a dead
+    # radio, and nothing in the cycle says which.
+    assert v(completed=None, stale=12) == ("unsure", "no_fresh_readings")
+    assert v(request_rc=0, completed=None) == ("unsure", "nothing_listed")
     # Fresh readings outrank a refusal: the radio is hearing (Windows scans on
     # its own, and a handle gone stale after resume refuses every request).
     assert v(request_rc=6, fresh=2) == ("good", None)
@@ -207,21 +208,73 @@ def test_failed_scans_become_a_stall():
     assert changes[0][1]["reason"] == "scan_failed"
 
 
-def test_a_frozen_cache_without_notices_becomes_a_stall():
+def test_a_frozen_cache_without_notices_is_said_as_not_known():
     # A driver that sends no notices: the OS keeps listing access points, and
     # has re-heard none of them.
     h, clock = _health()
     changes = _feed(h, clock, CycleOutcome(request_rc=0, completed=None, stale=40), 6)
     assert [c[0] for c in changes] == ["stalled"]
-    assert changes[0][1]["reason"] == "no_fresh_readings"
+    p = changes[0][1]
+    assert p["reason"] == "no_fresh_readings" and p["certain"] is False
+    assert p["message"].startswith("It is not known whether") and "airplane mode" in p["message"]
+
+
+OLD, NONE = CycleOutcome(request_rc=0, stale=5), CycleOutcome(request_rc=0)
+HEARD, REFUSED = CycleOutcome(request_rc=0, fresh=2), CycleOutcome(request_rc=RADIO_OFF)
+
+
+def _told(h, clock, *stretches):
+    """(what, certain) for each change over `stretches` of (outcome, cycles)."""
+    return [(what, p.get("certain")) for outcome, n in stretches for what, p in _feed(h, clock, outcome, n)]
+
+
+def test_leaving_town_without_notices_is_never_a_certain_stall():
+    # A minute of old rows, then none at all for 19 minutes, then a network.
+    h, clock = _health()
+    start = clock.t
+    told = _told(h, clock, (HEARD, 1), (OLD, 20), (NONE, 380))
+    assert told == [("stalled", False)], told
+    changes = _feed(h, clock, HEARD, 1)
+    assert [c[0] for c in changes] == ["resumed"] and h.state is None
+    assert "was not scanning" not in changes[0][1]["message"], "not claimed afterwards either"
+    assert changes[0][1]["stalled_seconds"] == clock.t - 3 - (start + 3)
+
+
+def test_a_radio_that_died_silently_is_not_taken_for_an_empty_road():
+    # No notices, no error, and Windows dropped its list at once: this read as
+    # scanning, and the road after it as surveyed.
+    h, clock = _health()
+    assert _told(h, clock, (HEARD, 5), (NONE, 6)) == [("stalled", False)]
+    assert _told(h, clock, (HEARD, 1), (NONE, 5)) == [("resumed", None)], "a short quiet says nothing"
+
+
+def test_a_refusal_outranks_not_knowing_and_accepted_requests_end_it():
+    h, clock = _health()
+    assert _told(h, clock, (HEARD, 1), (NONE, 10)) == [("stalled", False)]
+    changes = _feed(h, clock, REFUSED, 8)
+    assert [(c[0], c[1]["certain"], c[1]["seconds"]) for c in changes] == [("stalled", True, 15.0)], "from the first refusal"
+    # Switched on again on an empty road: no longer known to be off.
+    changes = _feed(h, clock, NONE, 8)
+    assert [(c[0], c[1]["certain"], c[1]["seconds"]) for c in changes] == [("stalled", False, 15.0)]
+    assert _told(h, clock, (HEARD, 1)) == [("resumed", None)]
+
+
+def test_refusals_minutes_apart_are_not_one_stall():
+    # Three, twenty quiet minutes, three more: dated from the first, all of it was an outage.
+    h, clock = _health()
+    assert _told(h, clock, (REFUSED, 3), (NONE, 400), (REFUSED, 3)) == [("stalled", False)]
+
+
+def test_with_notices_an_empty_road_after_town_says_nothing():
+    h, clock = _health()
+    done = lambda stale: CycleOutcome(request_rc=0, completed=True, stale=stale)  # noqa: E731
+    assert _told(h, clock, (HEARD, 1), (done(5), 20), (done(0), 380)) == []
 
 
 def test_an_empty_area_with_completed_scans_is_never_a_stall():
     h, clock = _health()
     assert _feed(h, clock, CycleOutcome(request_rc=0, completed=True), 100) == []
     assert _feed(h, clock, CycleOutcome(request_rc=0, completed=True, stale=30), 100) == []
-    # Nothing listed and nothing known about completion: no warning either.
-    assert _feed(h, clock, CycleOutcome(request_rc=0, completed=None), 100) == []
     assert not h.stalled
 
 

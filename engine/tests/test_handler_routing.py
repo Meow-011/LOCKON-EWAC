@@ -120,6 +120,7 @@ def test_every_name_the_handler_is_reached_by_is_still_on_it():
         "_find_wifi_interface", "emit", "handle", "shutdown",
         "_extra_adapters_loop", "_extra_adapter_loop", "_publish_aps_locked", "_publish_lock",
         "_say_uncalibrated", "_wait_for_publishing",
+        "_note_cover", "_cover_lock", "_cover_said", "_extra_cover",
     }
     have = {n for n in dir(IPCHandler) if not n.startswith("__")}
     assert have == expected, (sorted(expected - have), sorted(have - expected))
