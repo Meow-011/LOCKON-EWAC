@@ -2236,6 +2236,11 @@ test('the retest section says what NEWLY FOUND cannot show: a version not read, 
   const text = textOf(lines);
   assert.match(text, /THE BASELINE'S WI-FI WAS NOT SCANNING FOR PART OF ITS SURVEY It was not scanning for 1 h 15 min, in 2 stretch\(es\)\. An access point passed then was not heard, so its findings are listed below as NEWLY FOUND although nobody was listening there at the time\./);
   assert.match(text, /One on an access point that survey never heard is under NEWLY FOUND\./);
+  const wifiBox = async o => textOf(await retestSection(retestDelta({ baseline_kind: 'survey', baseline_sweep_mode: null, baseline_wifi_outages: o })));
+  assert.match(await wifiBox({ count: 1, seconds: 4500, unsure: 120 }), /WI-FI WAS NOT SCANNING .* in 1 stretch\(es\)\. For another 2 minute\(s\) it is not known whether it was scanning\. An access point passed then was not heard/);
+  const maybe = await wifiBox({ count: 0, seconds: 0, unsure: 120 });
+  assert.match(maybe, /WI-FI MAY NOT HAVE BEEN SCANNING FOR PART OF ITS SURVEY For 2 minute\(s\) it is not known whether it was scanning\. An access point passed then may not have been heard/);
+  assert.doesNotMatch(maybe, /nobody was listening|0 stretch/);
   assert.match(text, /On Wi-Fi, NEWLY FOUND does not mean an access point was absent at the baseline/);
   assert.match(text, /a CVE on a port the baseline lists open where it did not read another version of the product/);
   assert.deepEqual(overrun(lines), []);

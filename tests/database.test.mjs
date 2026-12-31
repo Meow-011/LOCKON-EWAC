@@ -3337,6 +3337,10 @@ test("a baseline survey's Wi-Fi outages are told, its archive deleted or not", a
   };
   const spans = wifi => ({ unrecorded_spans: JSON.stringify([{ from: '2026-12-02 10:30:00', to: '2026-12-02 10:40:00', seconds: 600, reason: 'x' }, { wifi }]) });
   assert.deepEqual(await told(spans({ logged: true, outages: [outage(1200), outage(300)] })), { count: 2, seconds: 1500 });
+  // A stretch in which nobody could tell whether the radio scanned is not one in which it did not.
+  const quiet = seconds => ({ ...outage(seconds), unsure: true });
+  assert.deepEqual(await told(spans({ logged: true, outages: [outage(1200), quiet(90)] })), { count: 1, seconds: 1200, unsure: 90 });
+  assert.deepEqual(await told(spans({ logged: true, outages: [quiet(90), quiet(60)] })), { count: 0, seconds: 0, unsure: 150 });
   // None, none logged, and a coverage record this cannot read.
   assert.equal(await told(spans({ logged: true, outages: [] })), null);
   assert.equal(await told(spans({ outages: [{ seconds: 'x' }, null, outage(-5)] })), null);

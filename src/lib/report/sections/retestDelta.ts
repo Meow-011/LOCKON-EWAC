@@ -142,11 +142,16 @@ export function renderRetestDelta(
 
           // The same for a survey whose Wi-Fi was not scanning for part of its route.
           if (retest.baseline_wifi_outages) {
-            const { count, seconds } = retest.baseline_wifi_outages;
+            const { count, seconds, unsure = 0 } = retest.baseline_wifi_outages;
+            const said = [
+              count ? `It was not scanning for ${lasted(seconds)}, in ${count} stretch(es).` : '',
+              unsure ? `${count ? 'For another' : 'For'} ${lasted(unsure)} it is not known whether it was scanning.` : '',
+            ].filter(Boolean).join(' ');
             reY = callout(
               reY,
-              'THE BASELINE\'S WI-FI WAS NOT SCANNING FOR PART OF ITS SURVEY',
-              ascii(`It was not scanning for ${lasted(seconds)}, in ${count} stretch(es). An access point passed then was not heard, so its findings are listed below as NEWLY FOUND although nobody was listening there at the time.`),
+              `THE BASELINE'S WI-FI ${count ? 'WAS NOT' : 'MAY NOT HAVE BEEN'} SCANNING FOR PART OF ITS SURVEY`,
+              ascii(`${said} An access point passed ${count ? 'then was not heard, so its findings are listed below as NEWLY FOUND although nobody was listening there at the time'
+                : 'then may not have been heard, and its findings would be listed below as NEWLY FOUND'}.`),
               [254, 252, 232], [234, 179, 8], [161, 98, 7]
             );
             reY += 4;

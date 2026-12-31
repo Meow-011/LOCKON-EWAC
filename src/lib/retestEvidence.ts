@@ -459,23 +459,31 @@ export function unpackGaps(value: unknown): { gaps: Map<string, string>; more: b
   };
 }
 
-/** How long a survey's Wi-Fi was known not to be scanning while the rest of it was recorded, and in how many stretches. */
-export interface WifiOutages { count: number; seconds: number }
+/**
+ * How long a survey's Wi-Fi was known not to be scanning while the rest of it
+ * was recorded, and in how many stretches; `unsure`, the seconds in which it is
+ * not known whether it was.
+ */
+export interface WifiOutages { count: number; seconds: number; unsure?: number }
 
 /**
  * The Wi-Fi outages an archive's coverage records, or null for none known. They
  * are an entry of `unrecorded_spans` (JSON) of the shape
- * `{"wifi": {"outages": [{"seconds": n, …}]}}`, which an archive from before
- * they were logged does not have.
+ * `{"wifi": {"outages": [{"seconds": n, …}]}}`, with `unsure: true` on one that
+ * is not known to be an outage. An archive from before they were logged has none.
  */
 export function wifiOutagesOf(raw: unknown): WifiOutages | null {
   let spans: unknown = isObj(raw) && isObj(raw.coverage) ? raw.coverage.unrecorded_spans : null;
   if (typeof spans === 'string') {
     try { spans = JSON.parse(spans); } catch { return null; }
   }
-  const seconds = (Array.isArray(spans) ? spans : [])
+  const outages = (Array.isArray(spans) ? spans : [])
     .flatMap((s): unknown[] => (isObj(s) && isObj(s.wifi) && Array.isArray(s.wifi.outages) ? s.wifi.outages : []))
-    .map(o => (isObj(o) ? o.seconds : null))
-    .filter((s): s is number => typeof s === 'number' && Number.isFinite(s) && s > 0);
-  return seconds.length ? { count: seconds.length, seconds: seconds.reduce((a, b) => a + b, 0) } : null;
+    .flatMap(o => (isObj(o) && typeof o.seconds === 'number' && Number.isFinite(o.seconds) && o.seconds > 0
+      ? [{ seconds: o.seconds, unsure: o.unsure === true }] : []));
+  if (outages.length === 0) return null;
+  const known = outages.filter(o => !o.unsure);
+  const total = (list: typeof outages) => list.reduce((n, o) => n + o.seconds, 0);
+  const unsure = total(outages.filter(o => o.unsure));
+  return { count: known.length, seconds: total(known), ...(unsure ? { unsure } : {}) };
 }

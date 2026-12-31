@@ -6382,7 +6382,8 @@ was called new.
   which is what the hash is for. An access point the baseline never heard stays
   NEWLY FOUND, and the key says that this does not mean it was absent. Where
   the baseline's coverage records Wi-Fi outages, a box above the counts says
-  for how long.
+  for how long, and apart from that for how long it is not known whether the
+  Wi-Fi was scanning.
 - **The section shows both sides' CVE data** (idea A), date and entries, with a
   sentence where one does not cover the other. The RETEST CSV has the two dates
   in two more columns at the end.

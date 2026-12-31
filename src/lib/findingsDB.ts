@@ -285,8 +285,10 @@ function evidenceFromNotes(notes: unknown): BaselineEvidence | null {
   const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
   const stopped = checks && kept.stopped && typeof kept.stopped === 'object'
     ? { reached: count(kept.stopped.reached), planned: count(kept.stopped.planned) } : null;
-  const { count: stretches, seconds } = kept.outages && typeof kept.outages === 'object' ? kept.outages : { count: 0, seconds: 0 };
-  const outages = rogue && count(stretches) && count(seconds) ? { count: stretches, seconds } : null;
+  const o = rogue && kept.outages && typeof kept.outages === 'object' ? kept.outages : {};
+  const known = count(o.count) && count(o.seconds) ? { count: o.count, seconds: o.seconds } : { count: 0, seconds: 0 };
+  const unsure = count(o.unsure) ? { unsure: o.unsure } : null;
+  const outages = known.count || unsure ? { ...known, ...unsure } : null;
   return { checks, stopped, rogue, unread: rogue ? unpackGaps(kept.unread) : null, outages };
 }
 
