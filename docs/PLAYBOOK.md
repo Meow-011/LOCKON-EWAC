@@ -577,7 +577,9 @@ directory scanner.
    - Once the Python engine reports the subnet it resolved (`intrusion_subnets_found`), `updateSessionSubnet()` renames the historical record in the background to that subnet plus the connected Wi-Fi SSID (e.g., `192.168.1.0/24 [Starbucks_WiFi]`).
 2. **Tactical UI Rendering (`src/components/intrusion/ScanHistoryDrawer.tsx`)**:
    - **Zero-Node Dimming**: Sweeps that returned 0 hosts are visually deprioritized (`opacity-50 grayscale`) to draw the operator's eye towards successful reconnaissance data.
-   - **Inline Accordions**: Clicking a session fetches the associated `intrusion_hosts` via `getSessionHosts()`. Instead of scrolling to a separate panel, the discovered nodes animate open inline directly beneath the session card using `framer-motion`.
+   - **Inline Accordions**: Clicking a session fetches the associated `intrusion_hosts` via `getSessionHosts()`. Instead of scrolling to a separate panel, the discovered nodes animate open inline directly beneath the session card using `framer-motion`. The subnet is a button, so the keyboard opens the list too, and hosts that could not be read are said to be unread, with TRY AGAIN.
+   - **How it ended**: COMPLETE, STOPPED (STOP SWEEP, the engine's aborted end, a disconnect, or a subnet that stopped early), or ENDED for a sweep from before v2.1.5 whose end neither its row nor a saved archive records. `completeSession()` keeps it as `end` in the JSON of `probed_ports`; `completed_at` is only when the sweep ended, however it did.
+   - **COMPARE** (`src/lib/sweepCompare.ts`) lists a host as gone only where the later sweep had finished the subnet; on one it did not finish the host is NOT SEEN, PERHAPS NOT REACHED.
    - **Quick Re-Scan**: A dedicated `RE-SCAN` button strips the SSID context, loads the original scan parameters (e.g., `DEEP` mode), and immediately primes the Sweep Configurator for re-engagement.
    - **Delete one, or PURGE all**: each session has a delete button, and **PURGE** clears every recorded sweep (`deleteAllSessions`). Both ask first in a confirm modal (**DELETE** / **PURGE ALL**), and deleting a sweep removes its hosts, ports and findings with it.
 

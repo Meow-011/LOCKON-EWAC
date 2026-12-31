@@ -6266,6 +6266,54 @@ placed network there was heard at -60 dBm or stronger in two groups of
 places, and all 6 that move with the rig and both heard too far apart are as
 they were.
 
+### v2.1.5: A stopped sweep called complete, a purge that could not be finished, and reads that failed as "no data"
+
+From the review of the v2.1.5 candidate (items 2, 16, 18, 19 and 22). No
+migration, no rule or score change, and no position moves.
+
+- **COMPARE listed hosts a stopped sweep never reached as gone.** STOP SWEEP,
+  the engine's aborted end and a disconnect all write `completed_at`, and that
+  was all SCAN HISTORY and COMPARE read: a sweep stopped after 8 of 40 hosts
+  was COMPLETE, and the other 32 were GONE with nothing said. How a sweep ended
+  is now kept with its row, as `end` in the JSON of `probed_ports`:
+  `{"stopped":true,"finished":["192.0.2.0/24"],"unfinished":[]}`, where a
+  finished subnet is one the engine says probed its whole plan. The readers of
+  the ports take `tcp` and `udp` alone, so an older version reads the row as
+  before, and `completed_at` still means when the sweep ended, by which the
+  retest dates its baseline. COMPARE calls a host gone only where the later
+  sweep had finished; the others are under NOT SEEN, PERHAPS NOT REACHED. The
+  history says STOPPED, for a subnet that stopped early in a sweep that ran on
+  too.
+- **An older sweep says what can be known of it.** Where its row records no
+  end, an archive of it saved on this computer may: one that says it was
+  stopped, or whose every subnet had finished. Otherwise it reads ENDED, not
+  COMPLETE, and COMPARE says, where a host differs, that if the sweep was
+  stopped a host it never reached reads as gone (or new).
+- **PURGE INCOMPLETE asked for something the app refused.** After a rewrite
+  that failed the card said to purge once more, and EXECUTE PURGE is refused
+  with every table empty; nothing asked the next start to rewrite the file, so
+  the deleted rows could stay readable in it. The purge now sets
+  `reclaim_pending` in the transaction that deletes, and only a rewrite that
+  finished clears it, so the next start does it, and the one after if that
+  fails. The card says that, and REVIEW & PURGE says when a rewrite is waiting.
+- **Deleting the survey on replay left the replay with no way out.** EXIT
+  PLAYBACK was on the deleted row. The delete now ends the replay.
+- **A failed read looked like no data.** Past Surveys said Archive Empty, the
+  archive list "No reports generated yet.", a sweep's host list did not open,
+  and a host's sighting history said "First time this MAC has been recorded".
+  Each now says it could not be read, with the reason and TRY AGAIN. A replay,
+  a survey or archive delete and opening SCAN HISTORY that fail say so; an
+  archive whose delete failed stays listed and selected.
+- **Two controls needed a mouse.** A past sweep's host list opens from a button
+  that says whether it is open and which list it controls, and an access
+  point's name in the archive table is a button that shows it on the map. A
+  click elsewhere on the row still does.
+
+Left as they are: a stopped sweep's row does not list the addresses it reached
+on an unfinished subnet, so a host that really left one is NOT SEEN; a host
+whose own probe failed on a finished subnet reads as gone; and an app closed
+mid-sweep leaves no end at all, which COMPARE says did not complete.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
