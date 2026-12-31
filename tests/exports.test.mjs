@@ -589,6 +589,7 @@ test('the retest CSV holds every row of every group, past the 60 the PDF prints'
   assert.deepEqual(header, [
     'RETEST', 'SEVERITY', 'SUBJECT', 'FINDING', 'RISK_SCORE',
     'SUBJECT_TYPE', 'CATEGORY', 'FINGERPRINT', 'BASELINE', 'BASELINE_RECORDED',
+    'BASELINE_GATHERED', 'BASELINE_GATHERED_FROM', 'BASELINE_SWEEP_STOPPED',
   ]);
   assert.equal(rows.length, 318 + 4);
   assert.ok(rows.every(r => r.length === header.length), 'a row and the header disagree about column count');
@@ -602,10 +603,25 @@ test('the retest CSV holds every row of every group, past the 60 the PDF prints'
   assert.deepEqual(open.map(r => r[7]), stillOpen.map(f => f.fingerprint));
   assert.deepEqual(open[317], [
     'STILL OPEN', 'HIGH', '192.0.2.117', 'Service on port 1317 reachable', '83',
-    'HOST', 'exposed_service', 'HOST|192.0.2.117|exposed_service|1317', 'BEFORE THE FIX', '2026-12-01T10:00:00Z',
+    'HOST', 'exposed_service', 'HOST|192.0.2.117|exposed_service|1317', 'BEFORE THE FIX', '2026-12-01T10:00:00Z', '', '', '',
   ]);
   assert.deepEqual(rows.find(r => r[0] === 'NO LONGER SEEN').slice(0, 4), ['NO LONGER SEEN', 'CRITICAL', '00:00:5E:00:53:01', 'WEP encryption']);
   assert.deepEqual(rows.find(r => r[0] === 'NOT RE-CHECKED').slice(0, 4), ['NOT RE-CHECKED', 'HIGH', '198.51.100.7', 'Default login accepted']);
+});
+
+test("the retest CSV says when the baseline's data was gathered and that its sweep was stopped, as the PDF does", () => {
+  /*
+    From the review of v2.1.4: the PDF says both above its counts, and the CSV
+    carried only when the baseline was recorded.
+  */
+  const last = over => cellsOf(buildRetestCsv(retestDelta({ still_open: [deltaFinding()], ...over })).split('\r\n')[1]).slice(-4);
+  assert.deepEqual(last({ baseline_gathered_at: '2026-11-03 09:00:00', baseline_gathered_from: 'sweep', baseline_stopped: { reached: 60, planned: 254 } }),
+    ['2026-12-01T10:00:00Z', '2026-11-03T09:00:00Z', 'Sweep ended', 'Stopped after 60 of 254 planned addresses']);
+  // An archive's save is kept in epoch ms.
+  assert.deepEqual(last({ baseline_gathered_at: Date.UTC(2026, 10, 3, 9), baseline_gathered_from: 'archive', baseline_stopped: { reached: null, planned: null } }),
+    ['2026-12-01T10:00:00Z', '2026-11-03T09:00:00Z', 'Archive saved', 'Stopped, addresses reached not recorded']);
+  // Not told, and not stopped: empty cells.
+  assert.deepEqual(last({ baseline_stopped: null }), ['2026-12-01T10:00:00Z', '', '', '']);
 });
 
 test('the retest CSV writes its cells as the other CSVs do', () => {
