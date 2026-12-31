@@ -14,6 +14,7 @@ import { useEngineStore } from '../../stores/engineStore';
 import { useIntrusionStore } from '../../stores/intrusionStore';
 import { useAuditResultsStore } from '../../stores/auditResultsStore';
 import { probedWholeRange } from '../sweepScope';
+import { sweepEndOf } from '../sweepCompare';
 import { ipInCidr } from '../cidr';
 import type { EngineMessage, SweepTarget } from '../../types/engine';
 import type { RouterContext } from './context';
@@ -438,7 +439,12 @@ export function registerIntrusionEvents(ctx: RouterContext): () => void {
     const sessionId = store.currentSessionId;
     const hostCount = Object.keys(store.hosts).length;
     if (sessionId) {
-      completeSession(sessionId, hostCount).catch(err => console.error('[DB] completeSession error:', err));
+      // Recorded as stopped after a HALT too, whose own record this replaces:
+      // the engine has since said which subnets finished. And when it never
+      // started, which is no more a finished sweep than a stopped one.
+      const stopped = d.aborted === true || d.not_started === true || store.sweepAborted;
+      completeSession(sessionId, hostCount, sweepEndOf(Object.values(store.sweepScopes), stopped))
+        .catch(err => console.error('[DB] completeSession error:', err));
     }
     /*
       A sweep that never started is not a stopped one.

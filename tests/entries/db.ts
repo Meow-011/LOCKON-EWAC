@@ -8,7 +8,9 @@
  */
 export * from '../../src/lib/wardrivingDB';
 export * from '../../src/lib/coverageDB';
-export { getDb, reclaimFreePages, reclaimSoon, runPendingReclaim, closeInterruptedMissions } from '../../src/lib/database';
+export {
+  getDb, reclaimFreePages, reclaimSoon, runPendingReclaim, closeInterruptedMissions,
+} from '../../src/lib/database';
 export {
   upsertFindings,
   createBaseline,
@@ -22,7 +24,7 @@ export {
 } from '../../src/lib/findingsDB';
 export * from '../../src/lib/intrusionDB';
 // What a new sweep records as probed, which the retest reads back.
-export { probedPortsRecord } from '../../src/lib/sweepCompare';
+export { probedPortsRecord, portsProbedBy, recordedEnd, sweepEnd } from '../../src/lib/sweepCompare';
 export * from '../../src/lib/reportDB';
 export { engineIPC } from '../../src/lib/ipc';
 

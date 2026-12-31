@@ -9,10 +9,27 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { ConfirmModal } from '../common/ConfirmModal';
 import { useEscapeToClose } from '../common/useEscapeToClose';
 import { SweepComparison } from './SweepComparison';
-import { getSessions, getSessionHosts, deleteSession, deleteAllSessions, type ScanSession } from '../../lib/intrusionDB';
+import { getSessionHosts, deleteSession, deleteAllSessions, type ScanSession } from '../../lib/intrusionDB';
 import type { ScanMode } from './SweepConfigModal';
 import { showDbTime } from '../../lib/time';
-import { sessionSubnets } from '../../lib/sweepCompare';
+import { sessionSubnets, sweepEnd } from '../../lib/sweepCompare';
+
+/**
+ * How a sweep ended. It read COMPLETE for every sweep with an end time, and a
+ * stopped one has that too.
+ */
+function EndLabel({ session }: { session: ScanSession }) {
+  if (!session.completed_at) return null;
+  const end = sweepEnd(session);
+  const [text, tone, why] = !end
+    ? ['ENDED', 'text-gray-500', 'Recorded before v2.1.5, the first version to record that a sweep was stopped, and no saved archive of it tells: it may not have finished.']
+    : end.stopped
+      ? ['STOPPED', 'text-risk-high', 'Stopped before it finished: the nodes listed are what it had reached.']
+      : end.unfinished.length
+        ? ['STOPPED', 'text-risk-high', `The sweep of ${end.unfinished.join(', ')} stopped early: the nodes listed there are what it had reached.`]
+        : ['COMPLETE', 'text-green-500/70', undefined];
+  return <span data-testid="sweep-end" title={why} className={`text-[10px] font-tactical ${tone}`}>{text}</span>;
+}
 
 export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSweep, onRescan }: {
   open: boolean;
@@ -26,7 +43,9 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
 }) {
   const [historySearch, setHistorySearch] = useState('');
   const [selectedSession, setSelectedSession] = useState<any>(null);
-  const [sessionHosts, setSessionHosts] = useState<any[]>([]);
+  /** Null while they are read. */
+  const [sessionHosts, setSessionHosts] = useState<any[] | null>(null);
+  const [hostsError, setHostsError] = useState<string | null>(null);
   const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<ScanSession | null>(null);
   /** The session whose hosts are being loaded; see `toggleSession`. */
@@ -49,15 +68,23 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
       setSelectedSession(null);
       return;
     }
+    await openSession(session);
+  };
+
+  const openSession = async (session: ScanSession) => {
     setSelectedSession(session);
-    setSessionHosts([]);
+    setSessionHosts(null);
+    setHostsError(null);
     openingSessionRef.current = session.id;
     try {
       const hosts = await getSessionHosts(session.id);
       // A slower answer for a session clicked earlier must not land under this
       // one's header.
       if (openingSessionRef.current === session.id) setSessionHosts(hosts);
-    } catch (e) { console.error(e); }
+    } catch (e) {
+      console.error(e);
+      if (openingSessionRef.current === session.id) setHostsError(e instanceof Error ? e.message : String(e));
+    }
   };
 
   return (
@@ -151,14 +178,21 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
                       }`}
                   >
                     <div className="flex justify-between items-start mb-2 gap-3">
-                      <div className="flex-1 cursor-pointer pr-2" onClick={() => toggleSession(session)}>
+                      <button
+                        type="button"
+                        onClick={() => toggleSession(session)}
+                        aria-expanded={selectedSession?.id === session.id}
+                        aria-controls={selectedSession?.id === session.id ? `session-hosts-${session.id}` : undefined}
+                        aria-label={`${sessionSubnets(session).map(n => n.cidr + (n.ssid ? ` [${n.ssid}]` : '')).join(', ')}: hosts found by the sweep of ${showDbTime(session.started_at)}`}
+                        className="flex-1 text-left pr-2 rounded focus:outline-none focus-visible:ring-1 focus-visible:ring-neon-400"
+                      >
                         {/* Every subnet the sweep covered, each with its own SSID. */}
                         {sessionSubnets(session).map(n => (
                           <span key={n.cidr} className="block text-xs font-mono text-neon-400 break-all">
                             {n.cidr}{n.ssid ? ` [${n.ssid}]` : ''}
                           </span>
                         ))}
-                      </div>
+                      </button>
                       <div className="flex items-center gap-2 shrink-0">
                         <span className="text-[10px] font-tactical text-gray-500 px-2 py-0.5 rounded bg-space-800 border border-space-500/20">
                           {session.scan_mode}
@@ -197,9 +231,7 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
                         </div>
                       </div>
                       <div className="flex flex-col items-end gap-1">
-                        {session.completed_at && (
-                          <span className="text-[10px] font-tactical text-green-500/70">COMPLETE</span>
-                        )}
+                        <EndLabel session={session} />
                         <button 
                           onClick={(e) => {
                             e.stopPropagation();
@@ -217,8 +249,9 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
 
                   {/* Inline Expanded session detail (Accordion) */}
                   <AnimatePresence>
-                    {selectedSession?.id === session.id && sessionHosts.length > 0 && (
-                      <motion.div 
+                    {selectedSession?.id === session.id && (
+                      <motion.div
+                        id={`session-hosts-${session.id}`}
                         initial={{ height: 0, opacity: 0 }}
                         animate={{ height: 'auto', opacity: 1 }}
                         exit={{ height: 0, opacity: 0 }}
@@ -230,7 +263,17 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
                             Discovered Nodes
                           </div>
                           <div className="space-y-1.5">
-                            {sessionHosts.map(host => (
+                            {hostsError ? (
+                              <div role="alert" className="text-[10px] font-mono text-risk-critical">
+                                Could not read this sweep's hosts: {hostsError}
+                                <button type="button" onClick={() => openSession(session)} className="ml-2 underline text-neon-400 hover:text-neon-300">TRY AGAIN</button>
+                              </div>
+                            ) : !sessionHosts ? (
+                              <div className="text-[10px] font-mono text-gray-500">Reading the hosts…</div>
+                            ) : sessionHosts.length === 0 && (
+                              <div className="text-[10px] font-mono text-gray-500">No host was recorded for this sweep.</div>
+                            )}
+                            {sessionHosts?.map(host => (
                               <div key={host.id} className="p-2 rounded bg-space-900/50 border border-space-500/5">
                                 <div className="flex justify-between items-center mb-0.5">
                                   <span className="text-xs font-mono text-white">
@@ -293,7 +336,9 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
         if (!confirmDelete) return;
         const id = confirmDelete.id;
         await deleteSession(id);
-        onSessions(await getSessions());
+        // Taken off the list here: reading the list again could fail, and the
+        // dialog then said a delete that had worked had failed.
+        onSessions(sessions.filter(s => s.id !== id));
         if (selectedSession?.id === id) setSelectedSession(null);
       }}
       onCancel={() => setConfirmDelete(null)}

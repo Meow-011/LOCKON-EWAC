@@ -262,14 +262,16 @@ describe('a sweep stopped before it finished', () => {
     The session row was completed only by the engine's completion, which a sweep
     started before the halted run let go is dropped as another session's.
   */
-  test('HALT completes the session row itself', async () => {
-    useIntrusionStore.setState({ isActive: true, sweepAborted: false, currentSessionId: 'halted-1' });
+  test('HALT completes the session row itself, as a stopped sweep', async () => {
+    useIntrusionStore.setState({ isActive: true, sweepAborted: false, currentSessionId: 'halted-1',
+      sweepScopes: { '10.0.0.0/24': { subnet: '10.0.0.0/24', addressesProbed: 40 }, '10.1.0.0/24': { subnet: '10.1.0.0/24', finished: true } } as any });
     renderPage();
     const hostCount = Object.keys(useIntrusionStore.getState().hosts).length;
     await userEvent.click(screen.getByRole('button', { name: /STOP SWEEP/i }));
     await waitFor(() => {
       const done = sqlCalls.find(c => c.sql.includes('SET completed_at'));
-      expect(done?.args).toEqual([hostCount, 'halted-1']);
+      expect(done?.args).toEqual([hostCount, 'halted-1',
+        JSON.stringify({ stopped: true, finished: ['10.1.0.0/24'], unfinished: [] })]);
     });
   });
 
@@ -960,6 +962,15 @@ describe('the scan history', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: /PURGE ALL/ }));
     expect(await within(dialog).findByText(/disk I\/O error/)).toBeTruthy();
     expect(screen.getByText('2 sessions recorded')).toBeTruthy();
+  });
+
+  test('a history that cannot be read says so', async () => {
+    whenSql({ match: 'journal_mode', rows: [{ journal_mode: 'wal' }] });
+    whenSql({ match: 'FROM scan_sessions', throws: 'database is locked' });
+    renderPage([]);
+    await userEvent.click(screen.getByRole('button', { name: /SCAN HISTORY/i }));
+    expect(await screen.findByText(/Could not read the scan history: database is locked/)).toBeTruthy();
+    expect(screen.queryByText(/Archive Empty/i)).toBeNull();
   });
 
   test('with nothing recorded it offers a sweep instead', async () => {

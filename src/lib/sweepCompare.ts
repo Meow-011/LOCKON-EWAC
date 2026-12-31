@@ -30,7 +30,20 @@ export interface ComparedSweep {
   /** JSON of the ports the sweep probed, `{tcp, udp}` (migration 034); null for an older row. */
   probed_ports?: string | null;
   completed_at: string | null;
+  /** How it ended, from a saved archive of it, for a row that does not record it (`sweepEnd`). */
+  archived_end?: SweepEnd | null;
   hosts: ComparedHost[];
+}
+
+/**
+ * How a sweep ended: whether it was stopped before it finished (STOP SWEEP, the
+ * engine's own aborted end, a disconnect), which subnets had probed their whole
+ * plan by then, and which are known not to have.
+ */
+export interface SweepEnd {
+  stopped: boolean;
+  finished: string[];
+  unfinished: string[];
 }
 
 export interface PortChange { ip: string; port: number; service: string }
@@ -40,6 +53,8 @@ export interface SubnetDiff {
   cidr: string;
   added: number;
   gone: number;
+  /** Not found by the later sweep, which may never have reached them. */
+  unseen: number;
   opened: number;
   closed: number;
 }
@@ -47,6 +62,12 @@ export interface SubnetDiff {
 export interface SweepDiff {
   added: ComparedHost[];
   gone: ComparedHost[];
+  /**
+   * Hosts the later sweep did not find on a subnet it did not finish. The row
+   * counts the addresses reached and does not list them, so whether it looked
+   * at these cannot be told: they are not called gone.
+   */
+  unseen: ComparedHost[];
   opened: PortChange[];
   closed: PortChange[];
   /** The ports compared when not every port either sweep probed was; null when every port was. */
@@ -83,6 +104,61 @@ function recordedPorts(sweep: Pick<ComparedSweep, 'probed_ports'>): { tcp: Set<n
   } catch {
     return null;   // unreadable: taken as unrecorded
   }
+}
+
+/** How a sweep that has just ended did, from the coverage its subnets recorded. */
+export function sweepEndOf(
+  scopes: readonly { subnet: string; finished?: boolean; aborted?: boolean; addressesNotReached?: number | null }[],
+  stopped: boolean,
+): SweepEnd {
+  const done = scopes.filter(s => s.finished === true);
+  // A subnet that stopped on an error of its own, in a sweep that went on to its end.
+  const cut = scopes.filter(s => s.finished !== true && (s.aborted === true || (s.addressesNotReached ?? 0) > 0));
+  return { stopped, finished: done.map(s => s.subnet), unfinished: cut.map(s => s.subnet) };
+}
+
+/**
+ * How a sweep ended, as its row records it: `end` in `probed_ports`, beside the
+ * ports, written from v2.1.5 on. Null for an older row, or one that cannot be
+ * read. The readers of the ports take `tcp` and `udp` alone, so a version
+ * without this key reads the ports as before.
+ */
+export function recordedEnd(sweep: { probed_ports?: string | null }): SweepEnd | null {
+  if (!sweep.probed_ports) return null;
+  try {
+    const end = JSON.parse(sweep.probed_ports)?.end;
+    if (!end || typeof end.stopped !== 'boolean') return null;
+    const cidrs = (list: unknown) => (Array.isArray(list) ? list.filter((c): c is string => typeof c === 'string') : []);
+    return { stopped: end.stopped, finished: cidrs(end.finished), unfinished: cidrs(end.unfinished) };
+  } catch {
+    return null;
+  }
+}
+
+/** How a sweep ended: its row's record, else what a saved archive of it says; null when neither tells. */
+export function sweepEnd(sweep: { probed_ports?: string | null; archived_end?: SweepEnd | null }): SweepEnd | null {
+  return recordedEnd(sweep) ?? sweep.archived_end ?? null;
+}
+
+/**
+ * What a sweep that did not finish leaves open: how to say it, and whether it
+ * is known to have looked at an address. Null for one that ran to its end, or
+ * whose row and archives do not tell.
+ */
+function cutShort(sweep: ComparedSweep): { how: string; looked: (ip: string) => boolean } | null {
+  const end = sweepEnd(sweep);
+  const on = (cidrs: string[]) => (ip: string) => cidrs.some(c => ipInCidr(ip, c));
+  if (end?.stopped || !sweep.completed_at) {
+    const finished = end?.finished ?? [];
+    return {
+      how: (end?.stopped ? 'was stopped before it finished' : 'did not complete')
+        + (finished.length ? ` (it had finished ${finished.join(', ')})` : ''),
+      looked: on(finished),
+    };
+  }
+  if (!end?.unfinished.length) return null;
+  const cut = on(end.unfinished);
+  return { how: `did not finish ${end.unfinished.join(', ')}`, looked: ip => !cut(ip) };
 }
 
 /*
@@ -271,15 +347,33 @@ export function compareSweeps(before: ComparedSweep, after: ComparedSweep): Swee
   } else if (sessionTarget(before.subnet) !== sessionTarget(after.subnet)) {
     caveats.push('The sweeps covered different targets: a host in one list may simply be outside the other sweep.');
   }
-  if (!before.completed_at || !after.completed_at) {
-    caveats.push('A sweep did not complete: a host or port it never reached reads as gone.');
+  /*
+    A sweep that did not finish. This was read from `completed_at` alone, which
+    STOP SWEEP and the engine's aborted end both write: a sweep stopped after 8
+    of 40 hosts listed the other 32 as gone, with nothing said.
+  */
+  const cutBefore = cutShort(before);
+  const cutAfter = cutShort(after);
+  if (cutBefore) caveats.push(`The earlier sweep ${cutBefore.how}: a host listed as new may be one it never reached.`);
+  if (cutAfter) {
+    caveats.push(`The later sweep ${cutAfter.how}: a host it did not find where it had not finished is listed as not seen, `
+      + 'not as gone, because it may never have been reached.');
   }
 
   const inScope = (h: ComparedHost) => common === null || common.some(c => ipInCidr(h.ip, c));
   const old = new Map(before.hosts.filter(inScope).map(h => [h.ip, h]));
   const now = new Map(after.hosts.filter(inScope).map(h => [h.ip, h]));
   const added = [...now.values()].filter(h => !old.has(h.ip)).sort(byIp);
-  const gone = [...old.values()].filter(h => !now.has(h.ip)).sort(byIp);
+  const missing = [...old.values()].filter(h => !now.has(h.ip)).sort(byIp);
+  const gone = missing.filter(h => !cutAfter || cutAfter.looked(h.ip));
+  const unseen = missing.filter(h => !gone.includes(h));
+  // Rows from before v2.1.5 that no archive explains, where it could matter.
+  const untold = (sweep: ComparedSweep) => !!sweep.completed_at && sweepEnd(sweep) === null;
+  const untoldCaveat = (which: string, reads: string) =>
+    `The ${which} sweep was recorded before v2.1.5, the first version to record that a sweep was stopped. `
+    + `If it was, a host it never reached reads as ${reads}.`;
+  if (untold(before) && added.length) caveats.push(untoldCaveat('earlier', 'new'));
+  if (untold(after) && gone.length) caveats.push(untoldCaveat('later', 'gone'));
 
   const opened: PortChange[] = [];
   const closed: PortChange[] = [];
@@ -295,7 +389,7 @@ export function compareSweeps(before: ComparedSweep, after: ComparedSweep): Swee
   const order = (a: PortChange, b: PortChange) => byIp(a, b) || a.port - b.port;
   const within = (cidr: string) => (x: { ip: string }) => ipInCidr(x.ip, cidr);
   return {
-    added, gone,
+    added, gone, unseen,
     opened: opened.sort(order), closed: closed.sort(order),
     comparedPorts: compared ? [...compared].sort((a, b) => a - b) : null,
     caveats,
@@ -303,6 +397,7 @@ export function compareSweeps(before: ComparedSweep, after: ComparedSweep): Swee
       cidr,
       added: added.filter(within(cidr)).length,
       gone: gone.filter(within(cidr)).length,
+      unseen: unseen.filter(within(cidr)).length,
       opened: opened.filter(within(cidr)).length,
       closed: closed.filter(within(cidr)).length,
     })),

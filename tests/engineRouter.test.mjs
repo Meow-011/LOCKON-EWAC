@@ -40,6 +40,8 @@ import {
   useAuditResultsStore,
   registerEngineHandlers as register,
   SETTLE_FIXES,
+  createSession,
+  recordedEnd,
 } from '../.test-build/db.mjs';
 
 /** Everything the hooks were asked to show, so a test can assert on it. */
@@ -731,6 +733,77 @@ test('a halted sweep finishing after the next one started still gets its full ho
   assert.equal(s.currentSessionId, next);
   assert.equal(s.isActive, true, 'the halted run ended the current sweep');
   assert.equal(s.sweepAborted, false, 'the halted run marked the current sweep stopped');
+});
+
+/*
+  How a sweep ended is kept with its row (the review of the v2.1.5 candidate,
+  item 2). `completed_at` is written whatever ended it, so nothing in the row
+  told a stopped sweep from a finished one.
+*/
+const endOf = async id => {
+  const db = await getDb();
+  const [row] = await db.select('SELECT probed_ports, completed_at, host_count FROM scan_sessions WHERE id = $1', [id]);
+  assert.ok(row.completed_at, 'the end time is written however the sweep ended');
+  return recordedEnd(row);
+};
+const running = async id => {
+  await createSession(id, '192.0.2.0/24', 'QUICK');
+  useIntrusionStore.getState().reset();
+  useIntrusionStore.setState({ isActive: true, currentSessionId: id, targetSubnet: '192.0.2.0/24' });
+};
+const scope = (subnet, over = {}) => ({
+  subnet, addresses_in_range: 254, addresses_probed: 40, scan_mode: 'QUICK', discovery: 'ARP', caveat: '', ...over,
+});
+
+test('a sweep the engine says it aborted is recorded as stopped, with the subnets it had finished', async () => {
+  await running('S-ABORT');
+  emit('intrusion_scope', scope('192.0.2.0/24', { session_id: 'S-ABORT' }));
+  emit('intrusion_scope', scope('198.51.100.0/24', { session_id: 'S-ABORT', addresses_not_reached: 0, finished: true }));
+  emit('intrusion_scope', scope('192.0.2.0/24', { session_id: 'S-ABORT', addresses_probed: 8, addresses_not_reached: 32, aborted: true }));
+  emit('intrusion_complete', { aborted: true, scanned_count: 8, session_id: 'S-ABORT' });
+  await flush();
+  assert.deepEqual(await endOf('S-ABORT'),
+    { stopped: true, finished: ['198.51.100.0/24'], unfinished: ['192.0.2.0/24'] });
+});
+
+test('a sweep that ran to its end is recorded as not stopped', async () => {
+  await running('S-FULL');
+  emit('intrusion_scope', scope('192.0.2.0/24', { session_id: 'S-FULL', addresses_not_reached: 0, finished: true }));
+  emit('intrusion_complete', { scanned_count: 40, session_id: 'S-FULL' });
+  await flush();
+  assert.deepEqual(await endOf('S-FULL'), { stopped: false, finished: ['192.0.2.0/24'], unfinished: [] });
+});
+
+test('a subnet that stopped on an error in a sweep that went on is recorded as unfinished', async () => {
+  await running('S-STALL');
+  emit('intrusion_scope', scope('192.0.2.0/24', { session_id: 'S-STALL', addresses_not_reached: 0, finished: true }));
+  emit('intrusion_scope', scope('198.51.100.0/24', { session_id: 'S-STALL', addresses_probed: 5, addresses_not_reached: 35, error: 'no address finished in 120 s' }));
+  emit('intrusion_complete', { scanned_count: 40, session_id: 'S-STALL' });
+  await flush();
+  assert.deepEqual(await endOf('S-STALL'),
+    { stopped: false, finished: ['192.0.2.0/24'], unfinished: ['198.51.100.0/24'] });
+});
+
+test('a sweep cut by a disconnect, or that never started, is recorded as stopped', async () => {
+  await running('S-GONE');
+  emit('disconnected');
+  await flush();
+  assert.equal((await endOf('S-GONE')).stopped, true);
+
+  await running('S-NEVER');
+  emit('intrusion_complete', { aborted: false, not_started: true, scanned_count: 0, host_count: 0, session_id: 'S-NEVER' });
+  await flush();
+  assert.deepEqual(await endOf('S-NEVER'), { stopped: true, finished: [], unfinished: [] });
+});
+
+test('a halted sweep stays recorded as stopped when its own completion follows', async () => {
+  await running('S-HALTED');
+  useIntrusionStore.getState().stopIntrusion();
+  useIntrusionStore.getState().markSweepAborted();
+  // The run had drained as STOP was pressed, so the engine does not call it aborted.
+  emit('intrusion_complete', { scanned_count: 40, session_id: 'S-HALTED' });
+  await flush();
+  assert.equal((await endOf('S-HALTED')).stopped, true);
 });
 
 test('a host whose banner ends in half a surrogate pair is stored with its ports and findings', async () => {

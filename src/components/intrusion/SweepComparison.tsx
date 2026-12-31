@@ -43,7 +43,7 @@ export function SweepComparison({ a, b, onClear }: { a: ScanSession; b: ScanSess
     return () => { live = false; };
   }, [before.id, after.id]);
 
-  const none = diff && !diff.added.length && !diff.gone.length && !diff.opened.length && !diff.closed.length;
+  const none = diff && !diff.added.length && !diff.gone.length && !diff.unseen.length && !diff.opened.length && !diff.closed.length;
   return (
     <div data-testid="sweep-comparison" className="p-3 rounded-lg border border-neon-500/40 bg-space-950/60 space-y-2">
       <div className="flex items-start justify-between gap-2">
@@ -68,9 +68,10 @@ export function SweepComparison({ a, b, onClear }: { a: ScanSession; b: ScanSess
                 <div key={n.cidr}>
                   <span className="text-neon-400">{n.cidr}</span>
                   {': '}
-                  {n.added + n.gone + n.opened + n.closed === 0
+                  {n.added + n.gone + n.unseen + n.opened + n.closed === 0
                     ? 'no change'
                     : [n.added && `${n.added} new`, n.gone && `${n.gone} gone`,
+                       n.unseen && `${n.unseen} not seen`,
                        n.opened && `${n.opened} port${n.opened > 1 ? 's' : ''} opened`,
                        n.closed && `${n.closed} port${n.closed > 1 ? 's' : ''} closed`].filter(Boolean).join(', ')}
                 </div>
@@ -79,6 +80,7 @@ export function SweepComparison({ a, b, onClear }: { a: ScanSession; b: ScanSess
           )}
           <List title="NEW HOSTS" tone="text-neon-400" items={diff.added.map(h => h.ip)} />
           <List title="GONE" tone="text-gray-400" items={diff.gone.map(h => h.ip)} />
+          <List title="NOT SEEN, PERHAPS NOT REACHED" tone="text-gray-500" items={diff.unseen.map(h => h.ip)} />
           <List title="PORTS OPENED" tone="text-risk-high" items={diff.opened.map(p => `${p.ip} :${p.port} ${p.service}`)} />
           <List title="PORTS CLOSED" tone="text-green-400" items={diff.closed.map(p => `${p.ip} :${p.port} ${p.service}`)} />
         </>
