@@ -78,6 +78,9 @@ import {
   APART_FLAG,
   APART_CAVEAT,
   APART_LABEL,
+  isHeardAtTwoGroups,
+  TWO_GROUPS_CAVEAT,
+  TWO_GROUPS_LABEL,
   sweepScopesOf,
   toApInput,
   toHostInput,
@@ -651,6 +654,35 @@ test('an access point heard too far apart is named as such, not as a hotspot in 
   // them, and not a verdict on which.
   assert.match(APART_CAVEAT, /the readings do not fit one fixed transmitter: a radio carried between the places, two radios with this address, or a long-range or elevated access point/);
   assert.doesNotMatch(APART_CAVEAT, /more than one radio|so it is a radio/);
+});
+
+test('one heard at two groups of places keeps its position, is said to be in doubt, and is not well constrained', () => {
+  // v2.1.4 (the v2.1.3 review's idea 1): placed, because one fixed access
+  // point could be heard at both groups, but two radios with one address, or
+  // one carried, explain the readings better.
+  const note = 'Heard at two groups of places 560 m apart, at -48 dBm and -51 dBm at best, and the readings of each fall off towards a transmitter of its own, the two about 499 m apart: one position fits both groups far worse than one each. One fixed access point of up to 1 W could still be heard at both, so it is placed, but the position and its radius may be neither radio\'s: two radios with this address, or one carried between the places, would explain the readings.';
+  const at = { latitude: 19.8421, longitude: -141.2367 };
+  const two = ap({ ...at, location_error_m: 180, location_two_groups: true, location_notes: JSON.stringify([note]) });
+  const q = summarisePositions([ap({ ...at, location_error_m: 20 }), two]);
+  assert.equal(q.positioned, 2, 'it keeps its position');
+  assert.equal(q.wellConstrained, 1, 'counted well constrained');
+  assert.equal(q.medianWellConstrainedM, 20, 'its radius is in the well-constrained median');
+  assert.equal(q.moving, 0);
+
+  assert.equal(isHeardAtTwoGroups(two), true);
+  // The note alone is enough (a record that lost the flag), and the flag alone.
+  assert.equal(isHeardAtTwoGroups({ ...two, location_two_groups: undefined }), true);
+  assert.equal(isHeardAtTwoGroups({ ...two, location_notes: null }), true);
+  assert.equal(isHeardAtTwoGroups(ap({ ...at, location_error_m: 20 })), false);
+  // Neither on a record with no position.
+  assert.equal(isHeardAtTwoGroups({ ...two, location_resolved: false }), false);
+  assert.equal(TWO_GROUPS_LABEL, 'heard at two groups of places');
+  // The estimator's note says it with its figures, so the caveat is not added again.
+  assert.deepEqual(positionCaveats(two), [note]);
+  assert.deepEqual(positionCaveats({ ...two, location_notes: null }), [TWO_GROUPS_CAVEAT]);
+  assert.match(TWO_GROUPS_CAVEAT, /^HEARD AT TWO GROUPS OF PLACES: /);
+  // It never claims to know which: a fixed access point is still possible.
+  assert.match(TWO_GROUPS_CAVEAT, /One fixed access point of up to 1 W could still be heard at both, so it is placed/);
 });
 
 test('one heard from only two places is not said to be where a receiver that did not move stood', () => {

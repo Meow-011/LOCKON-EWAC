@@ -23,9 +23,25 @@ import { tcpPorts, udpPorts } from '../../../components/intrusion/sweepModes';
 import type { Report } from '../../../stores/reportStore';
 import type { ReportData } from '../assemble';
 import { positionCodes } from '../positionCodes';
+import { savedByOf } from '../savedBy';
 import { QUICK_TCP_PORTS } from './methodAppendix';
 import { scopeFigures } from './sweepCoverage';
 import { surveyedAps } from './positions';
+
+/** The first position method whose R and F make room for a receiving antenna of up to 9 dBi (v2.1.3). */
+export const ANTENNA_ALLOWANCE_SINCE_METHOD = 5;
+/** The first position method that marks a placed network heard at two groups of places, G (v2.1.4). */
+export const TWO_GROUPS_SINCE_METHOD = 6;
+
+/**
+ * The position method that placed a survey's networks, as it recorded when it
+ * was saved (`savedBy`), or 0 for one that recorded none: saved before
+ * v2.1.1, so placed by method 3 or earlier. Codes are frozen with the survey,
+ * so a limit that depends on the method is the survey's, not this build's.
+ */
+function positionMethodOf(report: Report): number {
+  return savedByOf(report)?.positionMethod ?? 0;
+}
 
 /**
  * Each web service, as "host:port", whose exposure check did not test every
@@ -246,26 +262,52 @@ export function limitLines(data: ReportData): string[] {
     // A network with any code that means no position: no fix (U), moves with
     // the rig (R), heard too far apart (F). F was left out, so those networks
     // were counted nowhere here. Counted once each, whatever codes it has.
-    const counts = { M: 0, S: 0 };
+    const counts = { M: 0, S: 0, G: 0 };
     let none = 0;
     let notFixed = 0;
-    for (const { ap } of surveyedAps(reportsArray)) {
+    // R or F frozen by a method before the antenna allowance, and placed
+    // networks from surveys placed before G existed.
+    let notFixedEarlier = 0;
+    let placedUnchecked = 0;
+    for (const { report, ap } of surveyedAps(reportsArray)) {
       const codes = positionCodes(ap);
+      const method = positionMethodOf(report);
       if (codes.some(c => c === 'U' || c === 'R' || c === 'F')) none++;
-      if (codes.some(c => c === 'R' || c === 'F')) notFixed++;
+      if (codes.some(c => c === 'R' || c === 'F')) {
+        notFixed++;
+        if (method < ANTENNA_ALLOWANCE_SINCE_METHOD) notFixedEarlier++;
+      } else if (method < TWO_GROUPS_SINCE_METHOD && !codes.some(c => c === 'U' || c === 'S')) placedUnchecked++;
       for (const c of codes) if (c in counts) counts[c as keyof typeof counts]++;
     }
     const parts = [
       none > 0 ? `${none} have no position` : '',
       counts.M > 0 ? `${counts.M} have two equally likely positions (M)` : '',
+      counts.G > 0 ? `${counts.G} were heard at two groups of places and may be two radios (G)` : '',
       counts.S > 0 ? `${counts.S} were not passed closely enough to place (S)` : '',
     ].filter(Boolean);
     lines.push(`Every position is estimated from signal strength, not surveyed${parts.length ? `: of the networks, ${parts.join(', ')}` : ''}. Read the 95% radius, not the coordinate (POSITIONS).`);
     // R and F rest on a bound that makes room for the receiving antenna up to
     // a stated gain. Through one of more gain a fixed access point is read
-    // louder than the bound allows, and can be given either code.
+    // louder than the bound allows, and can be given either code. The codes
+    // are frozen when a survey is saved, so the bound is the one its method
+    // used: before method 5, F allowed only for 0 dBi and a reflection (6 dB),
+    // and R rested on 300 m alone, which holds for a transmitter radiating
+    // about 6 dBm. Through the recommended 5 to 9 dBi antenna either could be
+    // wrong.
     if (notFixed > 0) {
-      lines.push(`${notFixed} network(s) are marked R or F (moves with the rig, heard too far apart). Both rules assume a receiving antenna of up to ${RECEIVE_ANTENNA_MAX_DBI} dBi: through one of more gain, a fixed access point can be marked so (appendix).`);
+      const marked = `${notFixed} network(s) are marked R or F (moves with the rig, heard too far apart)`;
+      const earlier = `in surveys placed by position method ${ANTENNA_ALLOWANCE_SINCE_METHOD - 1} or earlier, whose rules allowed at most for a 0 dBi receiving antenna (6 dB): through a 5 to ${RECEIVE_ANTENNA_MAX_DBI} dBi antenna, a fixed access point can be marked so there`;
+      const current = `assume a receiving antenna of up to ${RECEIVE_ANTENNA_MAX_DBI} dBi: through one of more gain, a fixed access point can be marked so (appendix).`;
+      lines.push(notFixedEarlier === 0
+        ? `${marked}. Both rules ${current}`
+        : notFixedEarlier === notFixed
+          ? `${marked}, all ${earlier} (appendix).`
+          : `${marked}, ${notFixedEarlier} of them ${earlier}. The rules of the later surveys ${current}`);
+    }
+    // G is new with method 6. A survey placed before it was never checked, so
+    // its placed networks carry no G whatever they were.
+    if (placedUnchecked > 0) {
+      lines.push(`${placedUnchecked} placed network(s) are in surveys placed before position method ${TWO_GROUPS_SINCE_METHOD}, which were not checked for two groups of places (G): any of them may be two radios with one address, placed where neither is (appendix).`);
     }
 
     lines.push('Findings are not filtered by ownership: a neighbour\'s network in radio range is reported like yours. Confirm which networks are yours before acting.');

@@ -58,6 +58,12 @@ import {
   GPS_UERE_M,
   MOVING_STRONG_DBM,
   MOVING_SEPARATION_M,
+  detectTwoGroups,
+  withTwoGroups,
+  modelGroups,
+  TWO_GROUPS_JOIN_M,
+  TWO_GROUPS_MIN_PLACES,
+  TWO_GROUPS_P_MAX,
 } from '../.test-build/localization.mjs';
 
 /** The old rule passed anything above 0.15; a blob scores far higher. */
@@ -1582,8 +1588,11 @@ test('a network heard well at two places kilometres apart is not placed between 
   assert.match(m.receiver_error, /2\.448 x 5 m/);
   assert.ok(m.limitations.some(l => /^Codes R and F assume a receiving antenna of up to 9 dBi and a ground reflection of up to 6 dB\./.test(l)));
   assert.ok(m.limitations.some(l => /radiating about 30 dBm \(1 W\) or more towards the receiver/.test(l)));
-  // The weakest pair 2 km apart that no one access point could reach, derived from the bound.
-  assert.ok(m.limitations.some(l => /two places 2 km apart are both within reach of one 30 dBm access point between them unless it was read at about -55 dBm or stronger at both/.test(l)));
+  // The weakest pairs that no one access point could reach, derived from the bound: at base
+  // scale as well as 2 km (the v2.1.3 review, finding 2).
+  assert.ok(m.limitations.some(l => /two places are both within reach of one 30 dBm access point between them unless it was read at about -43 dBm or stronger at both 500 m apart, -46 dBm 700 m apart, -49 dBm 1 km apart and -55 dBm 2 km apart\./.test(l)));
+  // And what "moves with the rig" needs of a radio read at ordinary strength.
+  assert.ok(m.limitations.some(l => /a radio read at -45 to -55 dBm is recognised as moving only once it has been read that strongly at places about 0\.6 to 2\.0 km apart/.test(l)));
 });
 
 /**
@@ -1777,4 +1786,161 @@ test('a GPS jump that puts a reading or two far off is not a second place', () =
   const far = offsetFrom(KESTREL, 3000, 0);
   readings.push({ ...far, rssi: -70, frequency: 2437 }, { ...offsetFrom(far, 3, 0), rssi: -72, frequency: 2437 });
   assert.equal(detectHeardApart(historyFromReadings(readings)), null);
+});
+
+// ── Heard at two groups of places (code G) ──────────────────────────────────
+//
+// The v2.1.3 review's idea 1. Two radios with one address, a clone of an access
+// point on two sites, each passed 30 m away on a drive-by, read about -50 dBm at
+// both places. Through a 0 to 5 dBi antenna the bound of `detectHeardApart`
+// rules one transmitter out only from about 0.3 to 1.5 km apart, so nearer than
+// that they were placed between the two, as resolved, with a radius that
+// covered neither (60 runs of 60 at 500 m, 2.4 GHz, 0 dBi).
+
+/**
+ * One address on two radios `apartM` apart, east and west at Port Kestrel, each
+ * passed `roadM` away on a 500 m road beyond it, a scan every 25 m: the
+ * review's clone layout. Each place reads the louder of the two.
+ */
+function twoRadios(rng, apartM, { roadM = 30, eirpDbm = 20, frequency = 2437, gainDbi = 0 } = {}) {
+  const radios = [KESTREL, offsetFrom(KESTREL, apartM, 0)];
+  const readings = [];
+  for (const east of [-roadM, apartM + roadM]) {
+    for (let north = -250; north <= 250; north += 25) {
+      const at = offsetFrom(KESTREL, east + gauss(rng, 2), north + gauss(rng, 2));
+      const heard = radios.map(radio => freeSpaceAt(rng, radio, at, { eirpDbm, frequency, gainDbi })).filter(Boolean);
+      if (heard.length) readings.push(heard.reduce((a, b) => (b.rssi > a.rssi ? b : a)));
+    }
+  }
+  return readings;
+}
+
+/** The groups `detectTwoGroups` compares: `TWO_GROUPS_MIN_PLACES` places or more, and a reading of -60 dBm or stronger. */
+const strongGroups = (history) => modelGroups(history, TWO_GROUPS_JOIN_M)
+  .filter(g => g.length >= TWO_GROUPS_MIN_PLACES && g.some(i => history[i].rssi >= MOVING_STRONG_DBM));
+
+test('two radios with one address, placed between them, are marked as heard at two groups of places', () => {
+  let placed = 0;
+  let marked = 0;
+  for (const apartM of [400, 500, 700]) {
+    for (let seed = 1; seed <= 10; seed++) {
+      const history = historyFromReadings(twoRadios(mulberry32(seed * 389 + apartM), apartM));
+      // Those the bound already gives no position are not this rule's.
+      if (detectMovingWithRig(history) || detectHeardApart(history)) continue;
+      placed++;
+      const what = `${apartM} m apart, seed ${seed}`;
+      const est = estimateLocation(history, 'bayesian_grid');
+      assert.notEqual(est.resolved, false, what);
+      assert.notEqual(est.moving, true, what);
+      if (!est.twoGroups) continue;
+      marked++;
+      // Still placed, with the estimator's radius, and the note says why it is in doubt.
+      assert.equal(typeof est.errorRadiusM, 'number', what);
+      assert.match(est.notes[0], /^Heard at two groups of places \d+ m apart, at -\d+ dBm and -\d+ dBm at best, and the readings of each fall off towards a transmitter of its own, the two about \d+ m apart: one position fits both groups far worse than one each\./, what);
+      assert.match(est.notes[0], /One fixed access point of up to 1 W could still be heard at both, so it is placed, but the position and its radius may be neither radio's: two radios with this address, or one carried between the places, would explain the readings\.$/, what);
+      const found = detectTwoGroups(history);
+      assert.ok(found && found.p < TWO_GROUPS_P_MAX && found.groups === 2, what);
+      // The roads are 60 m farther apart than the radios.
+      assert.ok(Math.abs(found.gapM - (apartM + 60)) < 30, `${what}: groups ${found.gapM} m apart`);
+      assert.ok(Math.abs(found.fitsApartM - apartM) < apartM / 2, `${what}: own positions ${found.fitsApartM} m apart`);
+    }
+  }
+  assert.ok(placed >= 25, `only ${placed} of 30 placed`);
+  assert.ok(marked >= Math.ceil(0.8 * placed), `marked ${marked} of ${placed}`);
+});
+
+test('the mark keeps the estimator\'s position and radius, and puts its note first', () => {
+  const estimate = {
+    lat: KESTREL.lat, lon: KESTREL.lon, method: 'bayesian_grid', errorRadiusM: 52, confidence: 41,
+    geometry: null, resolved: true, mirrorCandidate: null, notes: ['Maximum-likelihood fit over a grid.'],
+  };
+  const found = { groups: 2, gapM: 560.4, fitsApartM: 498.6, rssiDbm: [-48, -51], places: [21, 20], p: 1e-8 };
+  const marked = withTwoGroups(estimate, found);
+  assert.equal(marked.twoGroups, true);
+  for (const key of ['lat', 'lon', 'method', 'errorRadiusM', 'confidence', 'resolved', 'mirrorCandidate']) {
+    assert.equal(marked[key], estimate[key], key);
+  }
+  assert.equal(marked.notes.length, 2);
+  assert.match(marked.notes[0], /^Heard at two groups of places 560 m apart, at -48 dBm and -51 dBm at best, .* the two about 499 m apart: /);
+  assert.equal(marked.notes[1], estimate.notes[0]);
+  assert.equal(estimate.twoGroups, undefined, 'the estimate it was given is not changed');
+});
+
+test('one fixed access point heard from two roads is never marked as heard at two groups of places', () => {
+  const marked = [];
+  let ran = 0;
+  const check = (what, readings) => {
+    const history = historyFromReadings(readings);
+    if (strongGroups(history).length >= 2) ran++;
+    if (detectTwoGroups(history)) marked.push(what);
+  };
+  // The reviews' roads either side of it, through the antennas INSTALL recommends, with and without a reflection.
+  for (const layout of ['A', 'B']) {
+    for (const [frequency, eirpDbm] of [[2437, 20], [5180, 20], [5785, 27]]) {
+      for (const [gainDbi, reflection] of [[0, false], [5, false], [9, false], [9, true]]) {
+        for (let seed = 1; seed <= 10; seed++) {
+          const rng = mulberry32(seed * 977 + gainDbi * 13 + frequency + eirpDbm);
+          check(`${layout} ${frequency} MHz ${eirpDbm} dBm ${gainDbi} dBi${reflection ? ' + reflection' : ''}, seed ${seed}`,
+            roadsEitherSide(rng, layout, { eirpDbm, frequency, gainDbi, reflection }));
+        }
+      }
+    }
+  }
+  // Two 500 m roads nearer it, both heard strongly, so the readings are compared.
+  for (const [north, south, shift] of [[30, 150, 0], [60, 200, 0], [100, 100, 0], [30, 150, 300]]) {
+    for (const [frequency, eirpDbm, gainDbi, reflection] of [[2437, 20, 0, false], [2437, 20, 9, true], [5180, 23, 5, false], [2437, 30, 9, false]]) {
+      for (let seed = 1; seed <= 10; seed++) {
+        const rng = mulberry32(seed * 6151 + north * 7 + south + shift + gainDbi * 13 + eirpDbm);
+        const readings = [];
+        for (const [y, from] of [[north, -250], [-south, -250 + shift]]) {
+          for (let e = from; e <= from + 500; e += 25) {
+            const r = freeSpaceAt(rng, KESTREL, offsetFrom(KESTREL, e + gauss(rng, 2), y + gauss(rng, 2)), { eirpDbm, frequency, gainDbi, reflection });
+            if (r) readings.push(r);
+          }
+        }
+        check(`roads ${north} m N and ${south} m S${shift ? `, shifted ${shift} m` : ''}, ${frequency} MHz ${eirpDbm} dBm ${gainDbi} dBi${reflection ? ' + reflection' : ''}, seed ${seed}`, readings);
+      }
+    }
+  }
+  assert.deepEqual(marked, []);
+  assert.ok(ran >= 150, `the readings were compared in only ${ran} runs`);
+});
+
+test('a road heard strongly all along is one group, so one drive-by is never compared with itself', () => {
+  let split = 0;
+  for (let seed = 1; seed <= 5; seed++) {
+    const rng = mulberry32(seed * 53);
+    const readings = [];
+    for (let e = -500; e <= 500; e += 25) {
+      const r = freeSpaceAt(rng, KESTREL, offsetFrom(KESTREL, e + gauss(rng, 2), 15 + gauss(rng, 2)), { eirpDbm: 20, gainDbi: 5 });
+      if (r) readings.push(r);
+    }
+    const history = historyFromReadings(readings);
+    if (modelGroups(history).length > 1) split++;
+    // Places 100 m apart or less are one group, whatever the model's ranges say.
+    assert.equal(strongGroups(history).length, 1, `seed ${seed}`);
+    assert.equal(detectTwoGroups(history), null, `seed ${seed}`);
+  }
+  // The model's ranges alone split such a road: a -40 dBm reading's is about 11 m.
+  assert.ok(split >= 1, 'the model\'s ranges kept every road whole');
+  // A group needs five places: four strong readings 600 m from a drive-by are not compared.
+  const rng = mulberry32(5);
+  assert.equal(TWO_GROUPS_MIN_PLACES, 5);
+  const readings = driveBy(rng, offsetFrom(KESTREL, 0, 20), KESTREL);
+  const far = offsetFrom(KESTREL, 600, 0);
+  for (let i = 0; i < 4; i++) readings.push({ ...offsetFrom(far, 25 * i, 0), rssi: -45, frequency: 2437 });
+  assert.equal(detectTwoGroups(historyFromReadings(readings)), null);
+});
+
+test('the method appendix states the two-groups rule and what it costs', () => {
+  const m = describeLocalizationMethodology();
+  assert.match(m.two_groups_rule, /^A placed access point heard at -60 dBm or stronger in two groups of places, each of 5 places or more/);
+  assert.match(m.two_groups_rule, /places 100 m apart or less always one group/);
+  assert.match(m.two_groups_rule, /path loss exponent \(2 to 4\) of their own/);
+  assert.match(m.two_groups_rule, new RegExp(`less than once in ${Math.round(1 / TWO_GROUPS_P_MAX).toLocaleString('en-US')} `));
+  assert.match(m.two_groups_rule, /keeps its position and radius and is marked heard at two groups of places/);
+  const cost = m.limitations.find(l => /^Code G /.test(l));
+  assert.ok(cost, 'the limits say what G misses and what it marks wrongly');
+  assert.match(cost, /one fixed access point in none/);
+  assert.match(cost, /A survey placed before position method version 6 was not checked\.$/);
 });

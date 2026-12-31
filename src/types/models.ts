@@ -126,6 +126,8 @@ export interface AccessPoint {
   location_moving?: boolean;
   /** With `location_moving`: heard at places too far apart for one fixed transmitter. See `detectHeardApart`. */
   location_apart?: boolean;
+  /** Placed, but heard strongly at two groups of places that may be two radios with one address. See `detectTwoGroups`. */
+  location_two_groups?: boolean;
   /** Placed from the readings of every network its device broadcasts. See `resolveDevices`. */
   location_pooled?: boolean;
   /**

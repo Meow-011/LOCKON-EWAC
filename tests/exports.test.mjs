@@ -878,6 +878,53 @@ test('POSITION says in words where an access point is, as the KMZ does', () => {
   ]);
 });
 
+// The v2.1.3 review's idea 1 (v2.1.4): a placed network heard strongly at two
+// groups of places, which may be two radios with one address, keeps its mark
+// and says so wherever a position's doubt is said.
+const TWO_GROUPS_NOTE_TEXT = 'Heard at two groups of places 560 m apart, at -48 dBm and -51 dBm at best, and the readings of each fall off towards a transmitter of its own, the two about 499 m apart: one position fits both groups far worse than one each. One fixed access point of up to 1 W could still be heard at both, so it is placed, but the position and its radius may be neither radio\'s: two radios with this address, or one carried between the places, would explain the readings.';
+const twoGroupsAp = (over = {}) => AP({
+  bssid: '00:00:5E:00:53:A1', ssid: 'TWO-GROUPS', latitude: 19.8421, longitude: -141.2367, location_method: 'bayesian_grid',
+  location_error_m: 180, location_two_groups: true, location_notes: JSON.stringify([TWO_GROUPS_NOTE_TEXT]), ...over,
+});
+
+test('a network heard at two groups of places is placed in every export, and each says it may be two radios', () => {
+  const report = wirelessReport([twoGroupsAp(), AP({ bssid: '00:00:5E:00:53:A2', ssid: 'ONE', latitude: 19.8431, longitude: -141.2367, location_error_m: 30 })]);
+  // CSV: placed, with the code and the note beside it.
+  const { rows, cell } = csvTable(report);
+  const row = rows.find(r => cell(r, 'SSID') === 'TWO-GROUPS');
+  assert.equal(cell(row, 'POSITION'), 'Placed, heard at two groups of places');
+  assert.equal(cell(row, 'POSITION_CODES'), 'G');
+  assert.notEqual(cell(row, 'LATITUDE'), '');
+  assert.match(cell(row, 'POSITION_NOTES'), /^Heard at two groups of places 560 m apart/);
+  assert.equal(cell(rows.find(r => cell(r, 'SSID') === 'ONE'), 'POSITION'), 'Placed');
+  // KMZ: drawn where it was placed, its line and card say why it is in doubt, and the summary counts it.
+  const kml = buildKml(report);
+  assert.match(kml, /<Snippet maxLines="1">[^<]*heard at two groups of places<\/Snippet>/);
+  assert.match(kml, /TWO GROUPS<\/span>/);
+  assert.equal(kml.split('one position fits both groups far worse than one each').length - 1, 1, 'the note is said once on the card, as its sentence');
+  assert.match(kml, /1 placed access point was heard strongly at two groups of places whose readings each point to a transmitter of their own: two radios with one address, or one carried between the places, would explain them, so the mark and its radius may be neither radio(&#39;|')s\. Each card says where; look at both places\./);
+  // GeoJSON: a flag, and the caveat in words.
+  const props = buildGeoJson(report).features.find(f => f.properties.ssid === 'TWO-GROUPS').properties;
+  assert.equal(props.two_groups, 1);
+  assert.match(props.position_caveat, /^HEARD AT TWO GROUPS OF PLACES\. /);
+  assert.equal(props.position_notes[0], TWO_GROUPS_NOTE_TEXT);
+  assert.equal(buildGeoJson(report).features.find(f => f.properties.ssid === 'ONE').properties.two_groups, 0);
+});
+
+test('a record that kept the flag but not the note still says it may be two radios', () => {
+  const flagOnly = twoGroupsAp({ location_notes: undefined });
+  const report = wirelessReport([flagOnly]);
+  const { rows: [row], cell } = csvTable(report);
+  assert.equal(cell(row, 'POSITION_CODES'), 'G');
+  assert.match(cell(row, 'POSITION_NOTES'), /^HEARD AT TWO GROUPS OF PLACES: /);
+  assert.match(buildKml(report), /HEARD AT TWO GROUPS OF PLACES: the readings of each group fall off towards a transmitter of its own/);
+  // An unresolved record is not placed, so it is never G, whatever its flag says.
+  const parkedFlag = twoGroupsAp({ location_resolved: false, location_notes: undefined });
+  const { rows: [parkedRow], cell: parkedCell } = csvTable(wirelessReport([parkedFlag]));
+  assert.equal(parkedCell(parkedRow, 'POSITION'), 'Heard, not placed');
+  assert.doesNotMatch(parkedCell(parkedRow, 'POSITION_CODES'), /G/);
+});
+
 test('the CSV rounds metres as the PDF and the KMZ print them', () => {
   // 37.48291 m claimed a precision a signal-strength estimate does not have.
   const { rows: [row], cell } = csvTable(wirelessReport([AP({

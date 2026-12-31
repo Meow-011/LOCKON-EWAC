@@ -10,7 +10,7 @@ import {
 import { attachBasemapFallback, initialBasemap, prefetchOfflineBasemap } from '../../lib/map/basemapFallback';
 import { apDeviceFacts, apPopupFacts, apPopupHtml, mirrorPopupHtml } from '../../lib/map/popups';
 import { RING_LIMIT_M, ringNoteOf, uncertaintyCaveat, uncertaintyFeatures, type UncertaintyFeatures } from '../../lib/mapUncertainty';
-import { apMirror, isMirrorAmbiguous } from '../../lib/position';
+import { apMirror, isHeardAtTwoGroups, isMirrorAmbiguous } from '../../lib/position';
 import { coordinatePair, finiteNumber } from '../../lib/numbers';
 import { apMark, isHighRiskSeverity, MARK_NEUTRAL_HEX, type ApMark } from '../../lib/apMarks';
 import { useEngineStore } from '../../stores/engineStore';
@@ -967,6 +967,7 @@ export function MapView() {
                 locationErrorM: finiteNumber(ap.location_error_m),
                 ambiguous: isMirrorAmbiguous(ap),
                 mirrorDistanceM: apMirror(ap)?.distanceM ?? null,
+                twoGroups: isHeardAtTwoGroups(ap),
                 locationMethod: ap.location_method ?? null,
                 // Always true in this source -- unresolved access points returned
                 // above and are grouped into counted markers instead. Stated

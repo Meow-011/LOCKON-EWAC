@@ -608,7 +608,7 @@ test('a position\'s caveats are codes beside it, explained once, with no per-net
 });
 
 test('every position code has a label and a meaning, and an unknown note is coded N, not dropped', () => {
-  assert.deepEqual(POSITION_CODES.map(c => c.code), ['M', 'S', 'R', 'F', 'D', 'E', 'A', 'N', 'U']);
+  assert.deepEqual(POSITION_CODES.map(c => c.code), ['M', 'S', 'R', 'F', 'G', 'D', 'E', 'A', 'N', 'U']);
   for (const c of POSITION_CODES) assert.ok(c.label && c.meaning.length > 30, c.code);
   const fix = { latitude: 13.75, longitude: 100.5, location_error_m: 30 };
   assert.deepEqual(positionCodes({ ...fix, location_notes: ['Something this build never wrote.'] }), ['N']);
@@ -647,6 +647,42 @@ test('heard too far apart is F, not R; heard from only two places is S', () => {
   const est = estimateLocation(history, 'bayesian_grid');
   assert.equal(est.apart, true);
   assert.deepEqual(positionCodes({ ...apart, location_notes: est.notes }), ['F']);
+});
+
+// The v2.1.3 review's idea 1 (v2.1.4): a network heard strongly at two groups
+// of places whose readings each point to a transmitter of their own keeps its
+// position, said to be in doubt the way a mirror-ambiguous one is.
+
+test('heard at two groups of places is G: placed, in doubt, from the flag or the note an archive keeps', async () => {
+  const at = { latitude: 19.8421, longitude: -141.2367 };
+  const note = 'Heard at two groups of places 560 m apart, at -48 dBm and -51 dBm at best, and the readings of each fall off towards a transmitter of its own, the two about 499 m apart: one position fits both groups far worse than one each. One fixed access point of up to 1 W could still be heard at both, so it is placed, but the position and its radius may be neither radio\'s: two radios with this address, or one carried between the places, would explain the readings.';
+  const flagged = { bssid: '00:00:5E:00:53:91', ssid: 'TWO-A', encryption: 'WPA2', ...at, location_method: 'bayesian_grid', location_error_m: 180, location_two_groups: true, location_notes: [note] };
+  // An archive whose record lost the flag still has the note.
+  const noted = { bssid: '00:00:5E:00:53:92', ssid: 'TWO-B', encryption: 'WPA2', ...at, location_method: 'bayesian_grid', location_error_m: 150, location_notes: JSON.stringify([note]) };
+  const plain = { bssid: '00:00:5E:00:53:93', ssid: 'ONE', encryption: 'WPA2', ...at, location_method: 'bayesian_grid', location_error_m: 30 };
+  assert.deepEqual(positionCodes(flagged), ['G']);
+  assert.deepEqual(positionCodes(noted), ['G']);
+  assert.deepEqual(positionCodes(plain), []);
+  // The note is G and nothing else: not F, whose note also begins "Heard at".
+  assert.deepEqual(positionCodes({ ...plain, location_notes: [note] }), ['G']);
+  // A network with no position is never G, whatever it carries.
+  assert.deepEqual(positionCodes({ ...flagged, location_resolved: false, location_moving: true, location_apart: true }), ['F']);
+  const g = POSITION_CODES.find(c => c.code === 'G');
+  assert.equal(g.label, 'Two groups');
+  assert.match(g.meaning, /so it is placed, but the position and radius may be neither radio's: two radios with this address, or one carried between the places/);
+
+  const { lines } = await renderDocument([wifi([flagged, noted, plain])]);
+  const text = textOf(lines);
+  // The legend counts it; it is not well constrained.
+  const legend = lines.findIndex(l => l.text === 'Two groups');
+  assert.ok(legend >= 0, 'POSITIONS has no Two groups row');
+  assert.equal(lines[legend + 1].text, '2');
+  const well = lines.findIndex(l => l.text === 'Well constrained');
+  assert.equal(lines[well + 1].text, '1', 'a network that may be two radios was counted well constrained');
+  assert.ok(!text.includes('one position fits both groups far worse'), 'the note is printed as prose');
+  // And on each network's row in the inventory.
+  const inventory = lines.find(l => l.text === 'NETWORKS: FIELD SCAN').page;
+  assert.equal(lines.filter(l => l.page >= inventory && l.text === 'G').length, 2);
 });
 
 test('a clean fix carries no caveat code, from either solver that states a radius', () => {
@@ -1565,9 +1601,12 @@ test('the limits count every network with no position, one heard too far apart i
     v2.1.3: R and F rest on a bound that assumes a receiving antenna of up to
     9 dBi. Through one of more gain a fixed access point can be given either
     code, so where either is in the document the summary says so, and the
-    appendix's limits state the assumption.
+    appendix's limits state the assumption. v2.1.4: only for the surveys whose
+    codes that bound decided (position method 5 on); see the next test.
   */
-  assert.match(text, /2 network\(s\) are marked R or F \(moves with the rig, heard too far apart\)\. Both rules assume a receiving antenna of up to 9 dBi: through one of more gain, a fixed access point can be marked so \(appendix\)\./);
+  const saved = (list, positionMethod) => wifi(list, { rawData: { accessPoints: list, savedBy: { app: '2.1.4', positionMethod } } });
+  const current = textOf((await summaryOf([saved(aps, 6)])).lines);
+  assert.match(current, /2 network\(s\) are marked R or F \(moves with the rig, heard too far apart\)\. Both rules assume a receiving antenna of up to 9 dBi: through one of more gain, a fixed access point can be marked so \(appendix\)\./);
   const appendix = textOf((await renderDocument([wifi(aps)])).lines);
   assert.match(appendix, /Codes R and F assume a receiving antenna of up to 9 dBi and a ground reflection of up to 6 dB\./);
   assert.match(appendix, /with 15 dB to spare \(a receiving antenna of up to 9 dBi and a ground reflection of up to 6 dB\)/);
@@ -1579,6 +1618,39 @@ test('the limits count every network with no position, one heard too far apart i
   const twice = textOf((await summaryOf([wifi([...aps, both])])).lines);
   assert.match(twice, /of the networks, 4 have no position\./);
   assert.match(twice, /3 network\(s\) are marked R or F/);
+});
+
+// From the review of v2.1.3 (positions, finding 3; item 11). The line under
+// WHAT THIS REPORT CANNOT TELL YOU said "up to 9 dBi" for every survey, though
+// R and F are frozen when a survey is saved, and before position method 5 they
+// allowed at most for a 0 dBi antenna: through the 5 to 9 dBi antenna INSTALL
+// recommends, the opposite of what the line said held for those codes.
+
+test('the limits say what R and F allowed for in the surveys that marked them, and which surveys were not checked for G', async () => {
+  const at = { latitude: 19.8421, longitude: -141.2367 };
+  const moving = (n, over = {}) => ({ bssid: `00:00:5E:00:53:${70 + n}`, ssid: `moving-${n}`, encryption: 'WPA2', ...at, location_resolved: false, location_moving: true, location_error_m: null, ...over });
+  const placed = (n, over = {}) => ({ bssid: `00:00:5E:00:53:${80 + n}`, ssid: `placed-${n}`, encryption: 'WPA2', ...at, location_error_m: 30, ...over });
+  const survey = (aps, positionMethod) => wifi(aps, { rawData: { accessPoints: aps, ...(positionMethod ? { savedBy: { app: '2.1.x', positionMethod } } : {}) } });
+  const limits = async reports => textOf((await summaryOf(reports)).lines);
+
+  // Method 4 (v2.1.1, v2.1.2): F with 6 dB, R on 300 m alone.
+  const old = await limits([survey([moving(1), moving(2, { location_apart: true }), placed(1)], 4)]);
+  assert.match(old, /2 network\(s\) are marked R or F \(moves with the rig, heard too far apart\), all in surveys placed by position method 4 or earlier, whose rules allowed at most for a 0 dBi receiving antenna \(6 dB\): through a 5 to 9 dBi antenna, a fixed access point can be marked so there \(appendix\)\./);
+  assert.doesNotMatch(old, /Both rules assume/);
+  // An archive that recorded no method was saved before v2.1.1, so by method 3 or earlier.
+  assert.match(await limits([survey([moving(1)], null)]), /1 network\(s\) are marked R or F \(moves with the rig, heard too far apart\), all in surveys placed by position method 4 or earlier/);
+  // One of each: the line says which.
+  const mixed = await limits([survey([moving(1), placed(1)], 4), survey([moving(3, { location_apart: true }), placed(2)], 5)]);
+  assert.match(mixed, /2 network\(s\) are marked R or F \(moves with the rig, heard too far apart\), 1 of them in surveys placed by position method 4 or earlier, whose rules allowed at most for a 0 dBi receiving antenna \(6 dB\): through a 5 to 9 dBi antenna, a fixed access point can be marked so there\. The rules of the later surveys assume a receiving antenna of up to 9 dBi: through one of more gain, a fixed access point can be marked so \(appendix\)\./);
+
+  // G is new with method 6: the placed networks of earlier surveys were not checked. R, F, S and U are not placed.
+  assert.match(old, /1 placed network\(s\) are in surveys placed before position method 6, which were not checked for two groups of places \(G\): any of them may be two radios with one address, placed where neither is \(appendix\)\./);
+  assert.match(mixed, /2 placed network\(s\) are in surveys placed before position method 6/);
+  const now = await limits([survey([moving(1), placed(1), placed(2, { location_two_groups: true })], 6)]);
+  assert.doesNotMatch(now, /not checked for two groups/);
+  assert.match(now, /Both rules assume a receiving antenna of up to 9 dBi/);
+  // And a network marked G is counted with the others whose position is in doubt.
+  assert.match(now, /of the networks, 1 have no position, 1 were heard at two groups of places and may be two radios \(G\)\./);
 });
 
 test('a web exposure check that did not test every path is a limit the summary states', async () => {

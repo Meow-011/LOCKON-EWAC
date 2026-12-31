@@ -333,6 +333,28 @@ describe('the summary and the table', () => {
     expect(screen.getByTestId('placed-with-device').textContent).toBe('placed with its device');
   });
 
+  test('a row heard at two groups of places says it may be two radios', async () => {
+    // v2.1.4: placed, with its coordinate, and marked as the report marks it (G).
+    const twoGroups = {
+      ...WIFI,
+      id: 'WIFI-TWO',
+      rawData: {
+        accessPoints: [
+          { bssid: '00:00:5e:00:53:b1', ssid: 'Copied', encryption: 'WPA2', rssi: -48,
+            latitude: 19.8421, longitude: -141.2367, location_error_m: 180, location_method: 'bayesian_grid', location_two_groups: true },
+          { bssid: '00:00:5e:00:53:b2', ssid: 'Plain', encryption: 'WPA2', rssi: -60,
+            latitude: 19.8431, longitude: -141.2367, location_error_m: 30, location_method: 'bayesian_grid' },
+        ],
+      },
+    };
+    useReportStore.setState({ reports: [twoGroups as never] });
+    render(<ReportsPage />);
+    expect(await screen.findByText('Copied')).toBeTruthy();
+    const marked = screen.getAllByTestId('two-groups');
+    expect(marked).toHaveLength(1);
+    expect(marked[0].textContent).toBe('TWO GROUPSheard at two groups of places: may be two radios');
+  });
+
   test('the view stays where it was when another archive is selected', async () => {
     render(<ReportsPage />);
     await userEvent.click(await screen.findByRole('button', { name: 'RAW JSON' }));

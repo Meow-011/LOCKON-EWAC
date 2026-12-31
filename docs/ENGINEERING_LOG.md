@@ -6196,6 +6196,76 @@ dropped count with the host's, held to a limit; no `eprint!`, and the file
 before stderr) and the 50 cases; a component test for the dropped count; and
 `test_log_paths.py`, nine.
 
+### v2.1.4: Two radios with one address, placed as one, and what R and F allowed for in older surveys
+
+From the review of v2.1.3 (positions: findings 2 and 3, items 10 and 11, and
+ideas 1 and 2, the user's ideas A and B). Each change has a test that fails
+without it.
+
+- **A clone across a base was placed as an ordinary fixed access point.** The
+  bound of v2.1.3 gives an address no position only when physics rules out one
+  fixed transmitter, and at base scale that takes very strong readings: at
+  2.4 GHz about -43 dBm at both places 500 m apart, -46 dBm 700 m apart,
+  -49 dBm 1 km apart. Two radios with one address, each passed 30 m away,
+  read about -50 dBm, so through 0 to 5 dBi they were given no position only
+  from about 0.3 to 1.5 km apart; nearer, every method placed them between
+  the two, as resolved (500 m apart, 2.4 GHz, 0 dBi: 60 runs of 60, the
+  radius covering either radio in 7). `detectTwoGroups` now compares how the
+  readings of two groups of places heard at -60 dBm or stronger fall off:
+  each fitted alone with its own position, power and exponent, then both from
+  one position. When one position fits so much worse that one transmitter
+  would leave the misfit less than once in 100,000 (an F test, times the
+  pairs of groups compared), the estimate keeps its position and radius and
+  is marked **heard at two groups of places**, code G, said to be in doubt as
+  a mirror-ambiguous one is: the POSITIONS legend and each row, the limits,
+  the CSV's POSITION and codes, the KMZ's pill, line and count, the GeoJSON,
+  the popups, the archive table and the drawer, and out of the "well
+  constrained" figures. Simulated with 3 dB of fading, it marked one fixed
+  access point in none of 60 runs in any of the review's 36 settings or 137
+  more with two roads within 300 m of it (8,220 runs), and two radios 300 m
+  to 1.5 km apart that the bound left placed in 1,647 of 3,250 runs: 98% at
+  15 m from each road, 76% at 30 m and 18% at 60 m. Position method version
+  6 (`LOCALIZATION_VERSION`); no position, radius or other code changes.
+- **The docs gave only the 2 km case.** FEATURES, the location methods
+  (§4e) and the appendix's limits now give the base-scale figures beside it,
+  what G catches and misses, and the reach of "moves with the rig": a radio
+  read at -45 to -55 dBm is recognised as moving only over about 0.6 to
+  2.0 km of route.
+- **The limits said "up to 9 dBi" for surveys whose codes allowed for
+  0 dBi.** R and F are frozen when a survey is saved, and before position
+  method 5 F allowed 6 dB, a 0 dBi antenna and a reflection, and R rested on
+  300 m alone. WHAT THIS REPORT CANNOT TELL YOU now reads each survey's
+  method from its `savedBy` and says which: the 9 dBi sentence only for codes
+  from method 5 on, the 0 dBi one for the rest (a survey that recorded no
+  method was saved before v2.1.1, so by method 3 or earlier), and both, with
+  their counts, when a document holds both. A line also counts the placed
+  networks of surveys placed before method 6, which were never checked for
+  G. The appendix names each survey's method as before.
+
+Left out, measured: a steadiness test for "moves with the rig" (idea B). A
+hotspot in the car reads about the same all along the route, and the test
+asked how much worse the readings fit the best fixed transmitter the bound
+allows than one steady level. At its most sensitive setting that marked no
+fixed access point in any of 52 simulated settings, 60 runs each, it marked a
+hotspot carried round a 250 m loop in 23 runs of 60 (v2.1.3: 1) and round a
+400 m loop in 17 (2), and no more than v2.1.3 on straight drives of 500 m,
+1 km and 1.5 km (3, 39 and 28 of 60). A looser setting caught 37 of 60 on
+both loops but marked a fixed access point inside a walked loop. The review
+asked for most runs with no new R on a fixed access point; neither setting
+gives both, so it was not shipped.
+
+What G costs: shadowing that stays alike for 50 to 100 m along a road (6 to
+8 dB) bends a road's readings as a transmitter elsewhere would. One fixed
+access point heard strongly from two roads in such shade was marked in 17 of
+1,237 simulated runs that compared the two (up to 3 of 60 in one setting),
+and two radios in it were caught in only 101 of 790. A survey placed before
+v2.1.4 was not checked. On the development database (13 missions with fixes,
+446,663 readings, 8,805 network histories) version 6 marks no network and
+changes nothing against version 5, before and after the device pass: no
+placed network there was heard at -60 dBm or stronger in two groups of
+places, and all 6 that move with the rig and both heard too far apart are as
+they were.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
@@ -6239,7 +6309,19 @@ before stderr) and the 50 cases; a component test for the dropped count; and
   far apart, and is given no position. Simulated at 5.8 GHz from roads either
   side of it, 27 dBm through 9 dBi with a ground reflection on every reading
   was flagged in 5 and 47 runs of 200, and 30 dBm through 9 dBi in 7 and 39.
-  The report's summary says so wherever either code is in it.
+  The report's summary says so wherever either code is in it. Codes from a
+  survey placed before position method 5 (v2.1.3) allowed at most for a 0 dBi
+  antenna, and the summary says that for them instead.
+- **Two radios with one address are placed between them unless physics rules
+  one out, or code G catches them.** At base scale the bound rules out one
+  fixed transmitter only at about -43 dBm or stronger at both places 500 m
+  apart (2.4 GHz). G compares the shapes of two groups of strong readings and
+  keeps the position, marked in doubt; simulated, it caught 76% of clones 30 m
+  from each road and 18% at 60 m, and marked one fixed access point under
+  shadowing alike along each road in 17 of 1,237 runs that compared two
+  groups. A survey placed before v2.1.4 was not checked, and a radio read
+  at -45 to -55 dBm is recognised as moving only over about 0.6 to 2.0 km of
+  route.
 - **The LAN sweep probes what answers ARP**, capped at 1,024 addresses per
   subnet. When the ARP table cannot be read, DEEP probes the whole range and
   QUICK a fallback sample. A typed range off this machine's segment is probed

@@ -12,7 +12,7 @@
  */
 import { describeLocalizationMethodology } from '../../localization';
 import { describeMethodology } from '../../riskEngine';
-import { apMirror, isHeardFromTwoPlaces, isMirrorAmbiguous, isUnresolved, positionCaveats } from '../../position';
+import { apMirror, isHeardAtTwoGroups, isHeardFromTwoPlaces, isMirrorAmbiguous, isUnresolved, positionCaveats } from '../../position';
 import { wpsLabel } from '../../apRisk';
 import { finiteNumber } from '../../numbers';
 import { exportTime, positionedRows } from './apRows';
@@ -32,6 +32,7 @@ export function buildGeoJson(report: IntelReport): Record<string, unknown> | nul
         const mirror = apMirror(ap);
         const ambiguous = isMirrorAmbiguous(ap);
         const unresolved = isUnresolved(ap);
+        const twoGroups = isHeardAtTwoGroups(ap);
         return {
         type: 'Feature' as const,
         geometry: { type: 'Point' as const, coordinates: [Number(ap.longitude), Number(ap.latitude)] },
@@ -63,11 +64,14 @@ export function buildGeoJson(report: IntelReport): Record<string, unknown> | nul
           mirror_latitude: mirror ? mirror.lat : null,
           mirror_longitude: mirror ? mirror.lon : null,
           mirror_distance_m: mirror ? mirror.distanceM : null,
+          two_groups: twoGroups ? 1 : 0,
           position_notes: positionCaveats(ap),
           position_caveat: unresolved
             ? (isHeardFromTwoPlaces(ap)
               ? 'NO POSITION DERIVED. Heard from only two places, too few for any estimator to place it; the point is the middle of the two, not where the radio is. Only location_error_m is a claim.'
               : 'NO POSITION DERIVED. The receiver did not move far enough past this access point for any estimator to place it; the point is where the sightings were taken, not where the radio is. Only location_error_m is a claim.')
+            : twoGroups
+            ? 'HEARD AT TWO GROUPS OF PLACES. The readings of each group fall off towards a transmitter of its own, and one position fits both far worse. One fixed access point of up to 1 W could still be heard at both, so it is placed, but the point and location_error_m may be neither radio\'s: two radios with this address, or one carried between the places, would explain the readings. position_notes says where.'
             : ambiguous
             ? 'TWO EQUALLY GOOD POSITIONS. The survey route past this access point was effectively straight, so the measurements fit a position on either side of it equally well; mirror_latitude/mirror_longitude hold the alternative. Which side is correct cannot be determined from this data. Re-driving with at least one turn in the route resolves it.'
             : 'Estimated from received-signal observations along the surveyed route; not a surveyed location.',

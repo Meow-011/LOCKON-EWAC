@@ -83,7 +83,7 @@ export function renderPositions(layout: PdfLayout, data: ReportData): void {
 
   const body: string[][] = [
     ['Networks in this report', String(quality.total), '', 'Every network observed, placed or not.'],
-    ['Well constrained', String(quality.wellConstrained), '', 'Placed, and the route settled which side of it the radio is on. The radius still applies.'],
+    ['Well constrained', String(quality.wellConstrained), '', 'Placed, the route settled which side of it the radio is on, and it was not marked G. The radius still applies.'],
     // Only the codes that occur: the legend is for the rows of this report.
     ...POSITION_CODES.filter(c => (counts.get(c.code) ?? 0) > 0)
       .map(c => [c.label, String(counts.get(c.code)), c.code, c.meaning]),
@@ -111,7 +111,7 @@ export function renderPositions(layout: PdfLayout, data: ReportData): void {
     margin: TABLE_MARGIN,
     didParseCell: cell => {
       if (cell.section !== 'body') return;
-      if (cell.column.index === 2 && ['M', 'S', 'R', 'F', 'E', 'A'].includes(String(cell.cell.raw))) {
+      if (cell.column.index === 2 && ['M', 'S', 'R', 'F', 'G', 'E', 'A'].includes(String(cell.cell.raw))) {
         cell.cell.styles.textColor = [161, 98, 7];
       }
     },

@@ -167,12 +167,15 @@ export {
   isMovingWithRig,
   isHeardApart,
   isHeardFromTwoPlaces,
+  isHeardAtTwoGroups,
   UNRESOLVED_CAVEAT,
   TWO_PLACES_CAVEAT,
   MOVING_LABEL,
   MOVING_CAVEAT,
   APART_LABEL,
   APART_CAVEAT,
+  TWO_GROUPS_LABEL,
+  TWO_GROUPS_CAVEAT,
   movingLabelOf,
   locationNotesOf,
   positionCaveats,
@@ -182,7 +185,7 @@ export {
 // Bound here as well as re-exported above: a bare `export ... from` re-exports
 // without binding the names in this module's own scope, and these are called
 // by functions that stayed.
-import { isMirrorAmbiguous, isUnresolved, isMovingWithRig, isHeardApart, formatCoord, formatErrorRadius, AMBIGUOUS_FLAG } from '../position';
+import { isMirrorAmbiguous, isUnresolved, isMovingWithRig, isHeardApart, isHeardAtTwoGroups, formatCoord, formatErrorRadius, AMBIGUOUS_FLAG } from '../position';
 
 /**
  * The flag a table prints beside a position no estimator could derive.
@@ -278,9 +281,11 @@ export interface PositionQuality {
 /**
  * Position quality across a set of access point rows.
  *
- * "Well constrained" means positioned, resolved and not mirror-ambiguous. It does
- * not mean accurate: it means the geometry of the drive was good enough to pick
- * one side of the road, and the stated radius still applies.
+ * "Well constrained" means positioned, resolved, not mirror-ambiguous and not
+ * heard at two groups of places (`isHeardAtTwoGroups`, whose radius may be
+ * neither radio's). It does not mean accurate: it means the geometry of the
+ * drive was good enough to pick one side of the road, and the stated radius
+ * still applies.
  *
  * Unresolved rows are counted apart. `isMirrorAmbiguous` is deliberately false
  * for them (there is no second candidate), so "positioned minus ambiguous" used
@@ -299,8 +304,8 @@ export function summarisePositions(aps: any[]): PositionQuality {
   const radii = positionedAps
     .map(ap => finiteNumber(ap?.location_error_m))
     .filter((v): v is number => v !== null && v >= 0);
-  const wellConstrainedRadii = positionedAps
-    .filter(ap => !isMirrorAmbiguous(ap) && !isUnresolved(ap))
+  const wellConstrainedAps = positionedAps.filter(ap => !isMirrorAmbiguous(ap) && !isUnresolved(ap) && !isHeardAtTwoGroups(ap));
+  const wellConstrainedRadii = wellConstrainedAps
     .map(ap => finiteNumber(ap?.location_error_m))
     .filter((v): v is number => v !== null && v >= 0);
   const methods = new Map<string, number>();
@@ -314,7 +319,7 @@ export function summarisePositions(aps: any[]): PositionQuality {
     ambiguous: ambiguousAps.length,
     unresolved: unresolvedAps.length,
     moving: movingAps.length,
-    wellConstrained: positionedAps.length - ambiguousAps.length - unresolvedAps.length,
+    wellConstrained: wellConstrainedAps.length,
     radiusStated: radii.length,
     radiusMissing: positionedAps.length - radii.length,
     medianErrorM: medianOf(radii),

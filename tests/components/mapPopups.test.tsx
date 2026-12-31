@@ -145,6 +145,21 @@ describe('the live map popup', () => {
     expect(popup.html).toMatch(/89 m apart/);
   });
 
+  test('one heard at two groups of places says it may be two radios, from the live map\'s own feature', () => {
+    // v2.1.4: placed, but the readings point to a transmitter in each of two
+    // groups of places. The popup reads the property MapView puts on the feature.
+    const map = mountWith(AP({ location_error_m: 180, location_two_groups: true }));
+    const html = hoverFirstMark(map).html;
+    expect(html).toMatch(/heard at two groups of places: may be two radios with this address, or one that was carried/);
+    expect(html).not.toMatch(/1 of 2/);
+    // The flag is not trusted on a record with no position, and a plain one says nothing.
+    expect(positionQualifier(apPopupFacts(AP({ location_resolved: false, location_two_groups: true }), false))).not.toMatch(/two groups/);
+    expect(positionQualifier(apPopupFacts(AP({ location_error_m: 30 }), false))).not.toMatch(/two groups/);
+    // The note alone, as an archive keeps it, is enough.
+    const noted = AP({ location_error_m: 180, location_notes: JSON.stringify(['Heard at two groups of places 560 m apart, at -48 dBm and -51 dBm at best.']) });
+    expect(positionQualifier(apPopupFacts(noted, false))).toMatch(/heard at two groups of places/);
+  });
+
   test('an SSID cannot close a tag', () => {
     // MapLibre's `setHTML` assigns to `innerHTML`, and an SSID is chosen by
     // whoever owns the access point.

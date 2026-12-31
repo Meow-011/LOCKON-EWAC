@@ -435,8 +435,9 @@ test('the published method states the device rule and its version', () => {
   // networks heard at places too far apart. 4 since v2.1.1: "too far apart" is
   // decided by a physical bound, not the model's range. 5 since v2.1.3: the
   // bound makes room for a 9 dBi receiving antenna, and "moves with the rig"
-  // is held to it too.
-  assert.equal(LOCALIZATION_VERSION, 5);
+  // is held to it too. 6 since v2.1.4: a placed network heard at two groups of
+  // places is marked G.
+  assert.equal(LOCALIZATION_VERSION, 6);
   const m = describeLocalizationMethodology();
   assert.equal(m.version, LOCALIZATION_VERSION);
   assert.match(m.device_rule, /first 5 octets/);
