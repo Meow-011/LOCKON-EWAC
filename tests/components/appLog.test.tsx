@@ -76,6 +76,21 @@ describe('how many are sent', () => {
     for (let n = 0; n < 150; n++) { now = n * 60_000; if (admit()) admitted++; }
     expect(admitted).toBe(100);
   });
+
+  test('the next one sent says how many were not, so the log shows where a loop was cut', () => {
+    let now = 0;
+    resetAppLogLimit(() => now);
+    for (let n = 0; n < 13; n++) recordPageError('error', new Error(`boom ${n}`));
+    expect(sent()).toHaveLength(10);
+    expect(sent().some(args => 'dropped' in (args as object))).toBe(false);
+    now = 60_000;
+    recordPageError('error', new Error('a minute later'));
+    expect(sent()[10]).toEqual({ kind: 'error', name: 'Error', message: 'a minute later', dropped: 3 });
+    // Counted from nothing again once said.
+    now = 60_001;
+    recordPageError('error', new Error('then'));
+    expect(sent()[11]).toEqual({ kind: 'error', name: 'Error', message: 'then' });
+  });
 });
 
 describe('how an error reaches the log', () => {

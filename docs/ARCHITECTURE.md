@@ -195,14 +195,14 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 45 files, 1294 tests; no third-party packages needed
+│   ├── tests/                    # 46 files, 1303 tests; no third-party packages needed
 │   ├── models/                   # Pydantic data models
 │   ├── main.py                   # Sidecar entry point: logging, stdio encoding, the IPC loop
 │   ├── rf.py                     # Frequency and channel maths, shared by the scanner and the benchmark
 │   ├── capability.py             # What this hardware can actually do
 │   ├── cve_feed.py               # CVE snapshot: CPE-matched NVD pull, merged over the seed
 │   ├── build_stamp.py            # Which build this is: git describe, build time, dependency versions
-│   ├── logging_setup.py          # File logging; stdout stays the IPC channel
+│   ├── logging_setup.py          # File logging, with profile folders by their variable; stdout stays the IPC channel
 │   ├── runctl.py                 # One stop signal per run, so a restart cannot revive the last one
 │   ├── winsys.py                 # Windows tools by their System32 path, never by bare name
 │   ├── power.py                  # The lid's battery action, read at START; a sleep seen as a jump in wall time
@@ -228,7 +228,7 @@ LOCKON-EWAC/
 ├── tests/                        # 33 frontend suites (1210 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks; both refuse what the Tauri IPC refuses
-│   └── components/               # 41 files, 711 tests: vitest + jsdom against real components
+│   └── components/               # 41 files, 712 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

@@ -41,7 +41,7 @@ stamp now, and Settings shows it, because of that.
 npx tsc --noEmit                   # must be 0
 npm test                           # 33 suites
 npm run test:components            # 41 files, against the real components
-python engine/tests/run_all.py     # 45 files
+python engine/tests/run_all.py     # 46 files
 npm run build
 ```
 
