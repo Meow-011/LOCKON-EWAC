@@ -163,6 +163,13 @@ class WiFiScanner:
         # moved since the last cycle is the same reading read again, and is not
         # published twice. See `get_results`.
         self._heard_at = {}
+        #: Set at START (`ipc/survey.py`), Unix seconds: a beacon heard before
+        #: this is not a reading of the survey. Windows lists the last beacon
+        #: of every access point it has heard lately, and a newly started
+        #: engine has nothing in `_heard_at` to know them by. Used for the
+        #: first results of a run only: from then on `_read_again` knows them,
+        #: and a clock set back mid-survey must not hide every later reading.
+        self.skip_heard_before = None
         #: Readings skipped on the last cycle because the OS had not re-heard them.
         #: Read by the survey loop's stall check (`scanner.scan_health`): a
         #: cache full of readings none of which were re-heard is a radio that
@@ -324,6 +331,9 @@ class WiFiScanner:
         # Counted afresh each cycle: an early return below must not leave the
         # previous cycle's count standing for this one.
         self.stale_skipped = 0
+        if getattr(self, "_cutoff_used", False):
+            self._cutoff_used = False
+            self.skip_heard_before = None
 
         if not self.iface or not self.running:
             return []
@@ -463,7 +473,8 @@ class WiFiScanner:
 
     def _read_again(self, key, heard_at) -> bool:
         """
-        Whether this reading is the one already published, read again.
+        Whether this reading is the one already published, read again, or was
+        heard before the survey began (`skip_heard_before`).
 
         Windows keeps each access point's last beacon between scans and returns
         it unchanged; its receive time is what tells the two apart. Counted in
@@ -475,6 +486,12 @@ class WiFiScanner:
             self.stale_skipped += 1
             return True
         self._heard_at[key] = heard_at
+        cutoff = getattr(self, "skip_heard_before", None)
+        if cutoff is not None:
+            self._cutoff_used = True
+            if heard_at < cutoff:
+                self.stale_skipped += 1
+                return True
         return False
 
     def _readings_from_wlanapi(self, rows):
@@ -564,6 +581,8 @@ class WiFiScanner:
         of every AP -- heard before this survey began -- as a fresh reading.
         """
         self.tracker.clear()
+        # Whatever START sets next is for this run's first results.
+        self._cutoff_used = False
 
     def clear_data(self):
         """Purge all discovered targets"""

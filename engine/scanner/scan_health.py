@@ -201,6 +201,8 @@ class ScanHealth:
             why += f": {describe_scan_error(self.last_rc)}"
         return {
             "reason": self.last_reason,
+            # The reason alone, for the mission's record and the report.
+            "why": why,
             "message": (
                 f"The Wi-Fi adapter has not been scanning for {round(span)} s "
                 f"({self.streak} cycles): {why}. Recording continues, but nothing is "

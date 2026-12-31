@@ -26,6 +26,10 @@ SCAN_COMPLETE_TIMEOUT_S = 4.0
 #: with, so a USB adapter plugged in mid-drive joins without a restart.
 EXTRA_ADAPTER_POLL_S = 10.0
 
+#: A beacon Windows heard longer than this before START is not a reading of
+#: the survey; see `WiFiScanner.skip_heard_before`.
+HEARD_BEFORE_START_S = 3.0
+
 
 class SurveyMixin:
     #: `_publish_aps` runs on the first adapter's loop and on each extra
@@ -59,6 +63,13 @@ class SurveyMixin:
         # across surveys, so an AP from the last site came back STABLE rather
         # than NEW, and `scan_stopped.total_aps` counted the whole process.
         self.wifi.reset_tracker()
+        # Nor what Windows heard before it began, which it still lists.
+        self._skip_heard_before = time.time() - HEARD_BEFORE_START_S
+        self.wifi.skip_heard_before = self._skip_heard_before
+        # Nor what the last run said was wrong with the adapter. A fault is
+        # said once, so one that outlasted a PAUSE was not said again after
+        # RESUME, and the report took the rest of the drive for surveyed.
+        self._wifi_error_reported = None
 
         mission_id = data.get("mission_id", "unknown")
         com_port = data.get("com_port", "COM3")
@@ -330,6 +341,14 @@ class SurveyMixin:
         if not self.wifi.has_interface():
             return False
         logger.info("Survey: Wi-Fi interface %s found; scanning", self.wifi.iface.name())
+        if getattr(self, "_no_iface_logged", False):
+            # The end of the outage "No Wi-Fi interface found" began. The app
+            # used to take the first network heard for it, so an empty road
+            # driven with a working adapter counted as still without one.
+            self.emit("scan_error", {
+                "message": f"A Wi-Fi adapter was found; the survey is scanning with {self.wifi.iface.name()}.",
+                "recovered": True,
+            })
         self._say_adapter_fallback()
         return True
 
@@ -503,7 +522,13 @@ class SurveyMixin:
                 })
                 logger.info("Survey: the wireless interface is returning scan results again")
 
-            if not wifi_error:
+            if wifi_error:
+                # Nothing was asked of the radio's health meanwhile, so bad
+                # cycles from before the fault are not one run with the ones
+                # after it. A stall already said stays open until it is over.
+                if not health.stalled:
+                    health.reset()
+            else:
                 # A lost adapter is `scan_error`'s to report, above; this is
                 # the radio that is there but has stopped scanning.
                 self._note_scan_health(health, CycleOutcome(
@@ -574,6 +599,7 @@ class SurveyMixin:
         scanner.tracker = self.wifi.tracker
         scanner.direct_only = True
         scanner.adjust_reading = calibrator.adjust
+        scanner.skip_heard_before = getattr(self, "_skip_heard_before", None)
         scanner.start()
         notifier = ScanNotifier(scanner._iface_guid())
         if not notifier.open():

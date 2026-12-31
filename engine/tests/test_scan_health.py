@@ -345,6 +345,24 @@ def test_a_lost_adapter_is_scan_errors_to_report_not_a_stall():
     assert "scan_error" in names and "scan_stalled" not in names
 
 
+def test_a_stall_says_why_in_words_of_its_own_for_the_record():
+    radio = _Radio([(RADIO_OFF, [], 0, None)] * 5)
+    _, emitted = _run_loop(radio, cycles=5)
+    why = dict(emitted)["scan_stalled"]["why"]
+    assert why.startswith("Windows refused the scan request: the radio is off"), why
+
+
+def test_an_adapter_fault_ends_a_run_of_bad_scans_it_interrupts():
+    """Bad cycles before the fault and after it are not one run: the stall was
+    dated from the first of them, over the stretch the fault already covers."""
+    lost = (0, [], 0, "the adapter this survey runs on is no longer connected")
+    radio = _Radio([(RADIO_OFF, [], 0, None)] * 2 + [lost] * 2 + [(RADIO_OFF, [], 0, None)] * 2
+                   + [(0, [AP], 0, None)] * 2)
+    names, _ = _run_loop(radio, cycles=8)
+    assert "scan_stalled" not in names, names
+    assert names.count("scan_error") == 2, "the fault and its end"
+
+
 # ── Hidden networks and the dedup are untouched ────────────────────────────
 
 def test_a_hidden_network_and_a_repeated_reading_are_handled_as_before():
