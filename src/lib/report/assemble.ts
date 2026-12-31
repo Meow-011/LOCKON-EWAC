@@ -45,6 +45,7 @@ import {
 import { computeAndStoreCoverage, getCoverage, type CoverageRow } from '../coverageDB';
 import { deviceCount } from '../devices';
 import { archiveChecks, emptyChecks } from '../sweepChecks';
+import { apReads } from '../retestEvidence';
 import {
   apsOf,
   assessReport,
@@ -461,8 +462,9 @@ export async function assembleReportData(
       const sweeps = new Map<string, SweepRef[]>();
       for (const r of reportsArray) {
         if (r.type !== 'INTRUSION') continue;   // only a LAN sweep's archive names a sweep
-        const sweep: SweepRef = { sessionId: localSessionIdOf(r), mode: sweepModeOf(r) };
-        if (!sweep.sessionId && !sweep.mode) continue;
+        // Each with what its own archive recorded: which device it met at an
+        // address, and what a CVE match there rests on.
+        const sweep: SweepRef = { sessionId: localSessionIdOf(r), mode: sweepModeOf(r), checks: archiveChecks(r.rawData) };
         for (const h of hostsOf(r)) {
           const ip = String(h?.ip ?? '').toUpperCase();
           if (ip) sweeps.set(ip, [...(sweeps.get(ip) ?? []), sweep]);
@@ -470,11 +472,15 @@ export async function assembleReportData(
       }
       const wpsMeasuredSubjects = reportsArray.flatMap(r => apsOf(r))
         .filter(wpsMeasured).map((ap: any) => String(ap?.bssid ?? '')).filter(Boolean);
-      // What each SMB and TLS check in this export recorded, so a DEEP sweep's
-      // completed check can settle a finding of its own.
+      // What the export's sweeps recorded between them: a port any of them
+      // lists open is not closed.
       const checks = reportsArray.filter(r => r.type === 'INTRUSION')
         .reduce((into, r) => archiveChecks(r.rawData, into), emptyChecks());
-      retest = await compareToBaseline(baselineId, { findings: allFindings, observedSubjects, sweeps, wpsMeasuredSubjects, checks });
+      // Each survey's access points apart: a rogue verdict comes from comparing
+      // the ones heard together.
+      const surveys = reportsArray.map(r => apReads(r.rawData));
+      retest = await compareToBaseline(baselineId,
+        { findings: allFindings, observedSubjects, sweeps, wpsMeasuredSubjects, checks, surveys });
     } catch (err) {
       retestError = errText(err);
     }

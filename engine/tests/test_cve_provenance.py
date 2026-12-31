@@ -626,6 +626,42 @@ def test_every_request_is_paced():
     assert len(calls) == 3
 
 
+def test_an_update_reports_the_data_in_force_as_the_next_start_will():
+    """`cve_update_complete` carried the download's own count and `cve_info`,
+    from the next start on, the count with the seed under it. A sweep's archive
+    records the figure, so one data set had two sizes."""
+    import threading
+    import time
+    from ipc.handler import IPCHandler
+    from scanner import cve_db
+
+    entry = {"cve": "CVE-2099-1", "severity": "HIGH", "description": "x", "exact_version": True}
+    handler = object.__new__(IPCHandler)
+    emitted = []
+    handler.emit = lambda event, data=None: emitted.append((event, data))
+    fetch = cve_feed.fetch_from_nvd
+    with no_snapshot():
+        cve_feed.fetch_from_nvd = lambda emit=None, api_key=None: cve_feed.save_snapshot(
+            {"apache": {"9.9.9": [entry]}}, source="test")
+        try:
+            before = set(threading.enumerate())
+            handler._handle_update_cve_db({})
+            for t in set(threading.enumerate()) - before:
+                t.join(10)
+            deadline = time.monotonic() + 10
+            while len(emitted) < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            handler._handle_get_cve_info({})
+        finally:
+            cve_feed.fetch_from_nvd = fetch
+    cve_db._ACTIVE_CACHE["snapshot"] = None
+    assert [e for e, _ in emitted] == ["cve_update_started", "cve_update_complete", "cve_info"], emitted
+    done, info = emitted[1][1], emitted[2][1]
+    assert done == info, (done, info)
+    assert done["entry_count"] == cve_db._seed_entry_count() + 1
+    assert done["origin"] == "snapshot+seed"
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

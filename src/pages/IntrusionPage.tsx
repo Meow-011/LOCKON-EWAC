@@ -468,7 +468,7 @@ export function IntrusionPage() {
       sessionId: useIntrusionStore.getState().currentSessionId ?? null,
       sweepScopes: Object.values(useIntrusionStore.getState().sweepScopes),
       aborted: useIntrusionStore.getState().sweepAborted,
-      cveData: useEngineStore.getState().cveInfo,
+      cveData: useIntrusionStore.getState().sweepCveData,
       inspections: {
         vulnByTarget: insp.vuln.byTarget,
         webExposure: insp.webExposure,
@@ -537,7 +537,7 @@ export function IntrusionPage() {
     // reject for, and a double-click is the easiest way to reach it.
     try {
       // Labelled with the host's own subnet, out of every one swept.
-      await addReport(nodeReport(host, subnets.length > 0 ? subnets : targetSubnet));
+      await addReport(nodeReport(host, subnets.length > 0 ? subnets : targetSubnet, Date.now(), useIntrusionStore.getState().sweepCveData));
     } catch (err) {
       console.error('[Intrusion] node report failed:', err);
       showToast(
