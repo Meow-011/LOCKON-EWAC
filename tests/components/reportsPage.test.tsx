@@ -206,7 +206,7 @@ describe('the header', () => {
       const text = new TextDecoder().decode(bytes);
       expect(text.startsWith('"RETEST","SEVERITY","SUBJECT","FINDING","RISK_SCORE",')).toBe(true);
       const rows = text.trim().split('\r\n').slice(1);
-      expect(rows).toContain('"NOT RE-CHECKED","HIGH","10.0.0.77","Default login accepted on 10.0.0.77","75","HOST","default_creds","HOST|10.0.0.77|default_creds|22","BEFORE THE FIX","2026-09-01T08:00:00Z","","",""');
+      expect(rows).toContain('"NOT RE-CHECKED","HIGH","10.0.0.77","Default login accepted on 10.0.0.77","75","HOST","default_creds","HOST|10.0.0.77|default_creds|22","BEFORE THE FIX","2026-09-01T08:00:00Z","","","","","Not recorded"');
       expect(rows.some(r => r.startsWith('"NEWLY FOUND",') && r.includes('"10.0.0.9"'))).toBe(true);
       // The archive's own CSV is untouched by the choice: one row per host.
       await openExportMenu();
