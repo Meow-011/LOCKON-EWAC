@@ -127,6 +127,8 @@ test('ascii() tells apart two names that differ only in an emoji or an invisible
   assert.equal(ascii('\u{1F43A}'), '<U+1F43A>');
   // The presentation selector changes how the emoji is drawn, not which it is.
   assert.equal(ascii('\u2728\uFE0F Star'), '<U+2728> Star');
+  // After anything else it is one more invisible character, and was dropped.
+  assert.equal(ascii('KESTREL\uFE0F'), 'KESTREL<U+FE0F>');
   // An invisible format character gets the code point the screens show for it.
   assert.equal(ascii('Free\u200BWiFi'), 'Free<U+200B>WiFi');
   assert.equal(ascii('\u202ETSEUG'), '<U+202E>TSEUG');
@@ -165,10 +167,12 @@ test('xmlEscape() escapes the ampersand first, so an entity cannot be double-bui
   assert.equal(xmlEscape('<a href="x">&\'</a>'), '&lt;a href=&quot;x&quot;&gt;&amp;&apos;&lt;/a&gt;');
 });
 
-test('xmlEscape() strips control characters that are illegal in XML 1.0', () => {
+test('xmlEscape() marks control characters, which are illegal in XML 1.0', () => {
   // An SSID is chosen by whoever owns the access point, including the one being
   // investigated. A raw 0x01 makes the whole KML unparseable.
-  assert.equal(xmlEscape('a\x00\x01\x08\x0b\x0c\x1fb'), 'ab');
+  // They were dropped, and "KESTREL" plus 0x01 was the pin "KESTREL".
+  assert.equal(xmlEscape('a\x00\x01\x08\x0b\x0c\x1fb'), 'a⟨U+0000⟩⟨U+0001⟩⟨U+0008⟩⟨U+000B⟩⟨U+000C⟩⟨U+001F⟩b');
+  assert.equal(xmlEscape('KESTREL\u3164'), 'KESTREL⟨U+3164⟩');
   assert.equal(xmlEscape('keep\ttab\nand\rreturn'), 'keep\ttab\nand\rreturn');
 });
 

@@ -28,7 +28,7 @@
  * vendor strings, service banners, hostnames, and the finding titles built from
  * them.
  */
-import { visibleText } from './html';
+import { visibleProse } from './html';
 
 /**
  * True when a spreadsheet would treat this text as a formula rather than data.
@@ -56,9 +56,9 @@ export function looksLikeSpreadsheetFormula(s: string): boolean {
  * preserved and marked, rather than silently executing on open.
  */
 export function csvCell(value: unknown): string {
-  // Invisible format characters shown as markers, as on screen: a spreadsheet
-  // renders a bidi override, so an SSID could read as another network's name.
-  const raw = visibleText(value);
+  // Invisible characters shown as markers, as on screen: a spreadsheet renders
+  // a bidi override, so an SSID could read as another network's name.
+  const raw = visibleProse(value);
   const s = looksLikeSpreadsheetFormula(raw) ? `'${raw}` : raw;
   return `"${s.replace(/"/g, '""')}"`;
 }

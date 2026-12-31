@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useEngineStore, type EngineState } from '../../stores/engineStore';
 import { useMissionStore } from '../../stores/missionStore';
 import { engineIPC } from '../../lib/ipc';
+import { visibleText } from '../../lib/html';
 import type { HardwareRuns } from './useHardwareRuns';
 import { DiagramFrame, SurveyDataPath } from './SettingsDiagrams';
 
@@ -262,7 +263,7 @@ export function HardwareInterfacesCard({ updateConfig, runs }: {
               {simulation.aps.map(ap => (
                 <div key={ap.bssid} className="flex items-baseline gap-2 text-[9px] font-mono">
                   <span className="text-gray-500 w-[132px] shrink-0">{ap.bssid}</span>
-                  <span className="text-gray-300 w-[112px] shrink-0 truncate">{ap.ssid || '<hidden>'}</span>
+                  <span className="text-gray-300 w-[112px] shrink-0 truncate">{visibleText(ap.ssid) || '<hidden>'}</span>
                   <span className={`w-[42px] shrink-0 ${ap.encryption === 'OPEN' || ap.encryption === 'WEP' ? 'text-risk-critical' : 'text-gray-400'}`}>
                     {ap.encryption}
                   </span>

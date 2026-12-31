@@ -25,14 +25,64 @@
  */
 
 /*
-  Invisible format characters (Unicode category Cf): the bidi overrides and
-  isolates (U+202A-202E, U+2066-2069), the marks (U+200E/F), zero-width spaces
-  and joiners (U+200B-200D), the BOM (U+FEFF), the soft hyphen and the rest.
+  Characters that show as nothing, or as an empty space nobody would take for a
+  character. The same ones the rogue-AP scorer reads as invisible or blank
+  (`_invisible` and `_BLANK` in engine/scanner/evil_twin.py), so a name it calls
+  a look-alike shows why:
 
-  A zero-width joiner directly after an emoji is left alone: it is how a family
-  or a profession emoji is spelled, and it is visible as the emoji it builds.
+    - format characters (category Cf): the bidi overrides and isolates
+      (U+202A-202E, U+2066-2069), the marks (U+200E/F), zero-width spaces and
+      joiners (U+200B-200D), the BOM (U+FEFF), the soft hyphen and the rest;
+    - control characters (category Cc), U+0001 and U+007F for two;
+    - Unicode's other default-ignorable code points: the variation selectors,
+      the combining grapheme joiner (U+034F) and the Hangul fillers (U+3164);
+    - the Braille blank (U+2800).
+
+  `KEPT` says where one of them is part of how a name is written.
 */
-const FORMAT_CHARS = /(?<!\p{Extended_Pictographic}[\u{FE0F}\u{1F3FB}-\u{1F3FF}]?)‍|(?!‍)\p{Cf}/gu;
+const HIDDEN_CHARS = /[\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+
+/**
+ * Scripts whose spelling uses the zero-width joiner and non-joiner: a Persian
+ * plural, a Sinhala or Devanagari conjunct. By script extension, so a vowel mark
+ * several of them share counts as theirs.
+ */
+const JOINING = '\\p{scx=Arab}\\p{scx=Syrc}\\p{scx=Nkoo}\\p{scx=Mong}\\p{scx=Deva}\\p{scx=Beng}\\p{scx=Guru}'
+  + '\\p{scx=Gujr}\\p{scx=Orya}\\p{scx=Taml}\\p{scx=Telu}\\p{scx=Knda}\\p{scx=Mlym}\\p{scx=Sinh}\\p{scx=Khmr}';
+
+/*
+  Where such a character belongs to the name, by what stands before and after
+  it. Anywhere else it is marked:
+
+    - the variation selector that asks for an emoji's drawing, after the emoji,
+      and in a keycap (a digit, U+FE0F, U+20E3);
+    - a zero-width joiner between two emoji: how a family or a profession is
+      spelled, and visible as the emoji it builds;
+    - a joiner or non-joiner between two letters of a script in `JOINING`, or
+      after the sign that takes a consonant's vowel away (the virama), where it
+      can also end a word;
+    - the zero-width space between two Khmer letters, which a Khmer keyboard's
+      space bar types;
+    - the Mongolian vowel separator and variation selectors after a Mongolian
+      letter.
+*/
+const VIRAMA = '\u094D\u09CD\u0A4D\u0ACD\u0B4D\u0BCD\u0C4D\u0CCD\u0D4D\u0DCA\u17D2';
+const KEPT: readonly { chars: string; before: RegExp; after: RegExp }[] = [
+  { chars: '\uFE0E\uFE0F', before: /\p{Extended_Pictographic}$/u, after: /^/u },
+  { chars: '\uFE0E\uFE0F', before: /[0-9#*]$/u, after: /^\u20E3/u },
+  { chars: '\u200D', before: /\p{Extended_Pictographic}[\uFE0F\u{1F3FB}-\u{1F3FF}]?$/u, after: /^\p{Extended_Pictographic}/u },
+  { chars: '\u200C\u200D', before: new RegExp(`[${JOINING}]$`, 'u'), after: new RegExp(`^[${JOINING}]`, 'u') },
+  { chars: '\u200C\u200D', before: new RegExp(`[${VIRAMA}]$`, 'u'), after: /^/u },
+  { chars: '\u200B', before: /\p{scx=Khmr}$/u, after: /^\p{scx=Khmr}/u },
+  { chars: '\u180B\u180C\u180D\u180E\u180F', before: /\p{Script=Mongolian}$/u, after: /^/u },
+];
+
+function belongs(ch: string, at: number, whole: string): boolean {
+  // Four code units back and two on: an emoji and its skin tone, and the next character.
+  const before = whole.slice(Math.max(0, at - 4), at);
+  const after = whole.slice(at + ch.length, at + ch.length + 2);
+  return KEPT.some(k => k.chars.includes(ch) && k.before.test(before) && k.after.test(after));
+}
 
 /*
   Code points that are not characters at all: the 66 noncharacters (U+FFFE,
@@ -61,22 +111,36 @@ function marker(ch: string): string {
 }
 
 /**
- * `value` with every invisible format character shown as a marker: `⟨U+202E⟩`.
- * So is every code point that is not a character (`NOT_CHARACTERS`).
+ * `value`, a name, with every character that shows as nothing given as a marker:
+ * `⟨U+202E⟩`. So is every code point that is not a character (`NOT_CHARACTERS`).
  *
  * An SSID is up to 32 bytes chosen by whoever owns the access point, and these
- * characters render as nothing or reorder what follows. `‮TSEUG-PROC`
+ * characters render as nothing or reorder what follows. `\u202ETSEUG-PROC`
  * displayed as "CORP-GUEST" -- a rogue access point named to read as the
  * client's guest network, in the table, on the map and in every export. A
- * zero-width space makes two different SSIDs look identical. The marker says
- * the character is there and which one it is.
+ * zero-width space, a Hangul filler or a control character makes two different
+ * SSIDs look identical. The marker says the character is there and which one it
+ * is. One a name needs is left alone (`KEPT`): an emoji's, a Persian word's.
  *
  * For display and export only. Stored values, matching and sorting keep the
  * original text: the marker is not the network's name.
  */
 export function visibleText(value: unknown): string {
   const s = value === null || value === undefined ? '' : String(value);
-  return s.replace(FORMAT_CHARS, marker).replace(NOT_CHARACTERS, marker);
+  return s
+    .replace(HIDDEN_CHARS, (ch, at: number, whole: string) => (belongs(ch, at, whole) ? ch : marker(ch)))
+    .replace(NOT_CHARACTERS, marker);
+}
+
+/**
+ * `visibleText` for text of any kind, such as a finding's reason: a tab, a line
+ * feed and a carriage return lay it out, and stay as they are. In a name they
+ * are as invisible as the rest, so a name goes through `visibleText` first; the
+ * markers it leaves pass through here unchanged.
+ */
+export function visibleProse(value: unknown): string {
+  const s = value === null || value === undefined ? '' : String(value);
+  return s.split(/([\t\n\r])/).map((part, i) => (i % 2 ? part : visibleText(part))).join('');
 }
 
 /**
@@ -86,17 +150,16 @@ export function visibleText(value: unknown): string {
  * introduced by the later replacements would be escaped a second time and the
  * SSID `a<b` would render as `a&lt;b`.
  *
- * Control characters are stripped rather than escaped, matching `xmlEscape`: an
- * SSID is 32 arbitrary bytes and nothing is gained by rendering a C0 control.
- * So is anything else XML 1.0 refuses (`NOT_XML_CHAR`): the KML cards are this
+ * Invisible characters are shown as markers (`visibleProse`): a popup is
+ * screenshotted into reports, and a bidi override in it rewrites the name.
+ * Control characters among them: they were stripped, and an SSID ending in one
+ * read as the network it copies. Anything XML 1.0 refuses that is left
+ * (`NOT_XML_CHAR`) is taken out, matching `xmlEscape`: the KML cards are this
  * markup inside CDATA, which is still XML. Null and undefined become the empty
  * string, so a missing field cannot print the word "undefined" into a document.
- *
- * Invisible format characters are shown as markers (`visibleText`): a popup
- * is screenshotted into reports, and a bidi override in it rewrites the name.
  */
 export function escapeHtml(value: unknown): string {
-  const s = visibleText(value);
+  const s = visibleProse(value);
   return s
     .replace(NOT_XML_CHAR, '')
     .replace(/&/g, '&amp;')

@@ -6,6 +6,7 @@
  * documents the contract every handler here keeps.
  */
 import { engineIPC } from '../ipc';
+import { visibleText } from '../html';
 import { useEngineStore } from '../../stores/engineStore';
 import type { EngineMessage, NetContext, JoinResult, JoinStage } from '../../types/engine';
 import type { RouterContext } from './context';
@@ -42,7 +43,7 @@ export function registerNetworkEvents(ctx: RouterContext): () => void {
       },
     });
     if (!result.ok) {
-      showEngineToast(`Could not join ${result.ssid}: ${result.reason ?? 'unknown reason'}`, 'error', 9000);
+      showEngineToast(`Could not join ${visibleText(result.ssid)}: ${result.reason ?? 'unknown reason'}`, 'error', 9000);
     } else if (result.bssid_matches === false) {
       showEngineToast(
         `Joined ${result.ssid} through ${result.bssid_joined}, not the radio that was selected. `
@@ -50,7 +51,7 @@ export function registerNetworkEvents(ctx: RouterContext): () => void {
         'warning', 12000,
       );
     } else {
-      showEngineToast(`Joined ${result.ssid}${result.ip ? ` as ${result.ip}` : ''}.`, 'success');
+      showEngineToast(`Joined ${visibleText(result.ssid)}${result.ip ? ` as ${result.ip}` : ''}.`, 'success');
     }
     engineIPC.send('list_audit_profiles').catch(console.error);
   });

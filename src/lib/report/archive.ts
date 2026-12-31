@@ -17,7 +17,7 @@
  */
 import { type Report as IntelReport } from '../../stores/reportStore';
 import { finiteNumber, coordinatePair } from '../../lib/numbers';
-import { NOT_XML_CHAR, visibleText } from '../html';
+import { NOT_XML_CHAR, visibleProse } from '../html';
 import {
   assessAccessPoint,
   assessHost,
@@ -66,8 +66,8 @@ export const LATIN_EXTRA_CHARS = '\u00A1-\u00AC\u00AE-\u017E\u018F\u0192\u01A0\u
 export const SARABUN_CHARS = THAI_CHARS + LATIN_EXTRA_CHARS;
 // `u`: an emoji is one code point and one marker, not two halves of a pair.
 const NOT_PRINTABLE = new RegExp(`[^\\t\\n\\x20-\\x7e${SARABUN_CHARS}]`, 'gu');
-/** Emoji presentation selectors: they change how a character is drawn, not which. */
-const PRESENTATION_SELECTORS = /[\uFE0E\uFE0F]/g;
+/** Emoji presentation selectors, after an emoji or in a keycap: they change how it is drawn, not which it is. */
+const PRESENTATION_SELECTORS = /(?<=\p{Extended_Pictographic})[\uFE0E\uFE0F]|(?<=[0-9#*])[\uFE0E\uFE0F](?=\u20E3)/gu;
 
 /** `<U+1F337>`: the code point of a character no font in the document draws. */
 function codePointMarker(ch: string): string {
@@ -87,8 +87,9 @@ function codePointMarker(ch: string): string {
  * document can draw it. It was "?", one per UTF-16 unit, so "\u{1F337}Home" and
  * "\u{1F33B}Home" were both "??Home" and two networks could not be told apart
  * in the report. The screens mark only invisible characters (`visibleText`),
- * with the same code point. Emoji presentation selectors (U+FE0E, U+FE0F) are
- * dropped: on screen they change how an emoji is drawn, not which one it is.
+ * with the same code point. An emoji's presentation selector (U+FE0E, U+FE0F) is
+ * dropped: on screen it changes how the emoji is drawn, not which one it is. One
+ * after anything else is invisible, and is printed as its code point.
  *
  * The string is composed (NFC) first, so an "\u00E9" typed as "e" plus a combining
  * accent, as macOS and some routers store it, is the one character Sarabun has
@@ -114,15 +115,15 @@ export function ascii(value: unknown): string {
 
 /**
  * XML text/attribute escaping for KML. Control characters are illegal in XML 1.0,
- * and so are U+FFFE, U+FFFF and a lone surrogate: `visibleText` marks those, and
+ * and so are U+FFFE, U+FFFF and a lone surrogate: `visibleProse` marks those, and
  * anything XML refuses that is left (`NOT_XML_CHAR`) is taken out, so one SSID
  * cannot make the whole document unreadable.
  *
- * Invisible format characters are shown as markers (`visibleText`): Google Earth
+ * Invisible characters are shown as markers (`visibleProse`): Google Earth
  * renders a bidi override, so `‮TSEUG-PROC` read as "CORP-GUEST" on the pin.
  */
 export function xmlEscape(value: unknown): string {
-  const s = visibleText(value);
+  const s = visibleProse(value);
   return s
     .replace(NOT_XML_CHAR, '')
     .replace(/&/g, '&amp;')

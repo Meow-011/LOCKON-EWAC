@@ -21,6 +21,7 @@
  * which the owner found hard to read beside the KMZ.
  */
 import { csvRow } from '../../csv';
+import { visibleText } from '../../html';
 import { assessReport, hostsOf, isWirelessReport, PROVENANCE_LABEL, provenanceOf } from '../archive';
 import {
   APART_LABEL, apMirror, formatLocationConfidence, isHeardApart, isHeardAtTwoGroups, isMirrorAmbiguous, isMovingWithRig,
@@ -148,7 +149,7 @@ export function buildCsv(report: IntelReport): string {
         csvContent += csvRow([
           severityCell(filing.level, findings),
           filing.issue,
-          ap.ssid ?? '',
+          visibleText(ap.ssid),
           ap.bssid ?? '',
           ap.encryption ?? 'Unknown',
           positionStatus(ap, fix),
