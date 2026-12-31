@@ -91,6 +91,8 @@ import {
   archivedPathLength,
   assembleReportData,
   assessReport,
+  baselineSourceOf,
+  nodeReport,
   readFirstHeard,
 } from '../.test-build/db.mjs';
 
@@ -2449,6 +2451,276 @@ test("a survey's baseline is dated by its archive", async () => {
   const baselineId = await createBaseline('survey', { mission_id: 'MISSION-KESTREL', findings: [apFinding('00:00:5E:00:53:01')] });
   const delta = await compareToBaseline(baselineId, { findings: [], observedSubjects: [] });
   assert.deepEqual([delta.baseline_gathered_at, delta.baseline_gathered_from], [at, 'archive']);
+});
+
+// ── From the review of v2.1.3 (v2.1.4) ──────────────────────────────────────
+//
+// A check the operator runs by hand (INSPECT, WEB EXPOSURE, the SMB drawer),
+// run only at the retest, listed problems nothing had changed as NEWLY FOUND;
+// a host DHCP had moved read NO LONGER SEEN at its old address; a baseline
+// recorded from a host report, or from a sweep with no session id, could not
+// be dated, and a survey's spoke of "its sweep"; a stopped baseline sweep was
+// not said to be stopped; and the retest sweep saved before and after INSPECT
+// counted one baseline issue twice under STILL OPEN.
+
+/** A baseline recorded from an archive as BASELINE on the Archive page records one from v2.1.4: with its source. */
+const recordFrom = report => createBaseline('baseline', {
+  mission_id: report.rawData.missionId ?? null, session_id: report.rawData.sessionId ?? null,
+  source: baselineSourceOf(report), findings: assessReport(report),
+});
+/** A group's service check findings, as `<host>|service_config|<key>`. */
+const configKeys = group => keys(group).filter(k => k.includes('|service_config|'));
+
+const BY_HAND = '192.0.2.50';
+/** A host with FTP, HTTP and SMB open. */
+const byHandHost = (ports = [21, 80, 445]) => ({ ip: BY_HAND, open_ports: ports.map(port => ({ port })) });
+const gitConfig = port => ({
+  code: 'web_exposure_high', severity: 'HIGH', port, path: '/.git/config', detail: '/.git/config',
+  title: 'Git repository metadata', description: '/.git/config is readable.',
+});
+/** INSPECT, WEB EXPOSURE on 80 and the SMB drawer, run on that host, as an archive keeps them. */
+const BY_HAND_CHECKS = {
+  serviceObservations: [
+    { target: BY_HAND, findings: [{ code: 'ftp_anonymous', port: 21 }], ports_examined: [21, 80, 445], ports_without_a_check: [], ports_incomplete: [] },
+    { target: BY_HAND, source: 'web_exposure', port: 80, complete: true, caveat: null,
+      findings: [gitConfig(80), { code: 'web_cleartext_login', port: 80 }] },
+  ],
+  smbEnums: [{ target: BY_HAND, port: 445, signing_required: false, smbv1_enabled: false,
+    shares: [{ name: 'public', access: 'OPEN', type: 'DISK' }, { name: 'IPC$', access: 'OPEN', type: 'IPC' }] }],
+};
+const FTP = `${BY_HAND}|service_config|21:ftp_anonymous`;
+const WEB = [`${BY_HAND}|service_config|80:web_cleartext_login`, `${BY_HAND}|service_config|80:web_exposure_high:/.git/config`];
+const SHARES = [`${BY_HAND}|service_config|445:smb_null_session_ipc:IPC$`, `${BY_HAND}|service_config|445:smb_null_session_share:public`];
+const SIGNING = `${BY_HAND}|service_config|445:smb_signing`;
+const BY_HAND_FOUND = [FTP, ...SHARES, SIGNING, ...WEB].sort();
+/** This export: the same host, with every check run by hand. */
+const checkedByHand = n => sweptArchive(`SCAN-BY-HAND-${n}`, [byHandHost()], BY_HAND_CHECKS);
+
+test('a finding of a check the operator ran by hand only at the retest is NOT CHECKED IN THE BASELINE', async () => {
+  // The review's case: nothing changed on the host, and only the retest ran INSPECT, WEB EXPOSURE and the SMB drawer.
+  const baselineId = await baselineFrom(await sweptArchive('SCAN-BASE', [byHandHost()]));
+  const delta = await retestOf(baselineId, await checkedByHand(1));
+  assert.deepEqual(configKeys(delta.not_checked_then), BY_HAND_FOUND);
+  assert.deepEqual(keys(delta.newly_found), []);
+
+  // The other way round, the checks run only at the baseline, their findings are NOT RE-CHECKED, as before.
+  const checkedThen = await baselineFrom(await sweptArchive('SCAN-CHECKED', [byHandHost()], BY_HAND_CHECKS));
+  const unchecked = await retestOf(checkedThen, await sweptArchive('SCAN-PLAIN', [byHandHost()]));
+  assert.deepEqual(configKeys(unchecked.not_rechecked), BY_HAND_FOUND);
+  assert.deepEqual(configKeys(unchecked.no_longer_seen), []);
+});
+
+test('a finding of a check run by hand stays NEWLY FOUND where the baseline ran that check there, the port was closed, or its sweep cannot be told', async () => {
+  // The baseline ran every check there and found nothing: INSPECT examined 21, WEB EXPOSURE ran on 80, the share check answered.
+  const ran = await baselineFrom(await sweptArchive('SCAN-RAN', [byHandHost()], {
+    serviceObservations: [
+      { target: BY_HAND, findings: [], ports_examined: [21, 80, 445] },
+      { target: BY_HAND, source: 'web_exposure', port: 80, findings: [], complete: true, caveat: null },
+    ],
+    smbEnums: [{ target: BY_HAND, port: 445, signing_required: true, smbv1_enabled: false, shares: [] }],
+  }));
+  const found = await retestOf(ran, await checkedByHand(1));
+  assert.deepEqual(configKeys(found.newly_found), BY_HAND_FOUND);
+  assert.deepEqual(keys(found.not_checked_then), []);
+
+  // 21 and 80 were closed at the baseline: the services are new, and so is what they serve.
+  const closed = await baselineFrom(await sweptArchive('SCAN-CLOSED', [byHandHost([445])]));
+  const opened = await retestOf(closed, await checkedByHand(2));
+  assert.deepEqual(configKeys(opened.newly_found), [FTP, ...WEB].sort());
+  assert.deepEqual(configKeys(opened.not_checked_then), [...SHARES, SIGNING].sort());
+
+  // The baseline's sweep row is gone, or its archive: nothing says what it ran.
+  const noRow = await retestOf(await baselineFrom(await sweptArchive('SCAN-NOROW', [byHandHost()], { row: false })), await checkedByHand(3));
+  assert.deepEqual(configKeys(noRow.newly_found), BY_HAND_FOUND);
+  const gone = await sweptArchive('SCAN-GONE', [byHandHost()]);
+  const goneId = await baselineFrom(gone);
+  await removeReport(gone.id);
+  assert.deepEqual(configKeys((await retestOf(goneId, await checkedByHand(4))).newly_found), BY_HAND_FOUND);
+});
+
+test('what counts as a check run by hand having looked: INSPECT by port, the web exposure check by host, the share question answered', async () => {
+  const retest = async (n, over, ports) => retestOf(
+    await baselineFrom(await sweptArchive(`SCAN-B-${n}`, [byHandHost(ports)], over)), await checkedByHand(n));
+
+  // INSPECT stopped before 80 (`reached: false`): it looked at 21, at no web port, and at no share.
+  const halted = await retest(1, { serviceObservations: [{ target: BY_HAND, findings: [], ports_examined: [21], halted: true,
+    ports_incomplete: [{ port: 80, reached: false, caveat: 'The scan was stopped before this port was checked.' }] }] });
+  assert.deepEqual(configKeys(halted.newly_found), [FTP]);
+  assert.deepEqual(configKeys(halted.not_checked_then), [...SHARES, SIGNING, ...WEB].sort());
+
+  // One whose web check on 80 ran in part looked there; a scan from before `ports_examined` cannot say where it looked.
+  const partial = await retest(2, { serviceObservations: [{ target: BY_HAND, findings: [], ports_examined: [21],
+    ports_incomplete: [{ port: 80, caveat: 'Rate limited.' }] }] });
+  assert.deepEqual(configKeys(partial.newly_found), [FTP, ...WEB].sort());
+  const older = await retest(3, { serviceObservations: [{ target: BY_HAND, findings: [] }] });
+  assert.deepEqual(configKeys(older.newly_found), [FTP, ...WEB].sort());
+
+  // A WEB EXPOSURE run on another port of the host may have followed a redirect to 80; it says nothing of FTP.
+  const on443 = await retest(4, { serviceObservations: [{ target: BY_HAND, source: 'web_exposure', port: 443, findings: [], complete: true, caveat: null }] },
+    [21, 80, 443, 445]);
+  assert.deepEqual(configKeys(on443.newly_found), WEB);
+  assert.deepEqual(configKeys(on443.not_checked_then), [FTP, ...SHARES, SIGNING].sort());
+
+  // The SMB drawer ran and the share question went unanswered (`shares: null`): no share was looked for.
+  const unanswered = await retest(5, { smbEnums: [{ target: BY_HAND, port: 445, signing_required: true, smbv1_enabled: false, shares: null }] });
+  assert.deepEqual(configKeys(unanswered.newly_found), [SIGNING]);
+  assert.deepEqual(configKeys(unanswered.not_checked_then), [FTP, ...SHARES, ...WEB].sort());
+});
+
+const MOVED_FROM = '192.0.2.41';
+const MOVED_TO = '192.0.2.42';
+const RDP_MAC = '00:00:5e:00:53:41';
+const OTHER_MAC = '00:00:5e:00:53:99';
+
+test('a host finding at an address that answers with another MAC address now is NOT RE-CHECKED, not NO LONGER SEEN', async () => {
+  // The review's case: DHCP moved the RDP workstation from .41 to .42, and another device took .41 with only 22 open.
+  const baselineId = await baselineFrom(await sweptArchive('SCAN-BASE', [{ ip: MOVED_FROM, mac: RDP_MAC, open_ports: [{ port: 3389 }] }]));
+  const delta = await retestOf(baselineId, await sweptArchive('SCAN-MOVED', [
+    { ip: MOVED_FROM, mac: OTHER_MAC, open_ports: [{ port: 22 }] },
+    { ip: MOVED_TO, mac: RDP_MAC, open_ports: [{ port: 3389 }] },
+  ]));
+  assert.deepEqual(keys(delta.not_rechecked), [`${MOVED_FROM}|exposed_service|3389`]);
+  assert.deepEqual(delta.no_longer_seen, []);
+  // Hosts are matched by address: at its new address the workstation is new.
+  assert.deepEqual(keys(delta.newly_found), [`${MOVED_TO}|exposed_service|3389`]);
+
+  // The SMB check the DEEP sweep runs itself, the same: a clean reading from another device settles nothing.
+  const smb = await baselineFrom(await sweptArchive('SCAN-SMB', [{ ...smbHost(smbRead(false, false)), mac: RDP_MAC }]));
+  const other = await retestOf(smb, await sweptArchive('SCAN-SMB-OTHER', [{ ...smbHost(smbRead(true, false)), mac: OTHER_MAC }]));
+  assert.deepEqual(config(other.not_rechecked), [`${SMB_HOST}|445:smb_signing`]);
+  assert.deepEqual(config(other.no_longer_seen), []);
+});
+
+test('a host finding stays NO LONGER SEEN where the MAC address is the same, or either visit recorded none', async () => {
+  const gone = async (n, before, after) => {
+    const baselineId = await baselineFrom(await sweptArchive(`SCAN-BASE-${n}`, [{ ip: MOVED_FROM, ...before, open_ports: [{ port: 3389 }] }]));
+    return keys((await retestOf(baselineId, await sweptArchive(`SCAN-RETEST-${n}`, [{ ip: MOVED_FROM, ...after, open_ports: [{ port: 22 }] }]))).no_longer_seen);
+  };
+  const RDP = [`${MOVED_FROM}|exposed_service|3389`];
+  // The same device, its MAC written in another case and with dashes; a gateway answering for a routed host both times.
+  assert.deepEqual(await gone(1, { mac: '00-00-5E-00-53-41' }, { mac: RDP_MAC }), RDP);
+  // An archive from before the sweep read MACs, a host the ARP table did not hold (`mac: null`), or no address to compare.
+  assert.deepEqual(await gone(2, {}, { mac: OTHER_MAC }), RDP);
+  assert.deepEqual(await gone(3, { mac: RDP_MAC }, { mac: null }), RDP);
+  assert.deepEqual(await gone(4, { mac: '00:00:00:00:00:00' }, { mac: OTHER_MAC }), RDP);
+});
+
+test('one baseline issue is STILL OPEN once when the export holds the retest sweep saved before and after INSPECT', async () => {
+  // The review's case: SAVE pressed before INSPECT proved the Redis and again after, both archives in one PDF.
+  const redisHost = () => [{ ip: REDIS_HOST, open_ports: [{ port: 6379 }] }];
+  const proof = { serviceObservations: inspected.serviceObservations.filter(o => o.target === REDIS_HOST) };
+  const before = await sweptArchive('SCAN-RETEST', redisHost());
+  const after = { ...before, id: 'INT-SCAN-RETEST-AFTER', timestamp: before.timestamp + 60_000, rawData: { ...before.rawData, ...proof } };
+  await saveReport(after);
+  const REDIS = `${REDIS_HOST}|service_config|6379:redis_no_auth`;
+
+  const portOnly = await retestOf(await baselineFrom(await sweptArchive('SCAN-PORT', redisHost())), before, after);
+  assert.deepEqual(keys(portOnly.still_open), [REDIS], 'listed once, as the export holds the proof');
+  for (const group of OTHER_GROUPS) assert.deepEqual(keys(portOnly[group]), [], group);
+  // A baseline that held the proof, the same.
+  const proved = await retestOf(await baselineFrom(await sweptArchive('SCAN-PROVED', redisHost(), proof)), after, before);
+  assert.deepEqual(keys(proved.still_open), [REDIS]);
+  for (const group of OTHER_GROUPS) assert.deepEqual(keys(proved[group]), [], group);
+});
+
+test('a baseline keeps the archive it was recorded from, and is dated by it whatever kind of archive it is', async () => {
+  const dated = async id => {
+    const d = await compareToBaseline(id, { findings: [], observedSubjects: [] });
+    return [d.baseline_gathered_at, d.baseline_gathered_from, d.baseline_kind];
+  };
+  // A sweep whose row records no end: dated by its archive, which the baseline names in `notes`.
+  const sweep = await sweptArchive('SCAN-OPEN-ENDED', [smbHost(null)]);
+  const sweepId = await recordFrom(sweep);
+  const [{ notes }] = await raw().select('SELECT notes FROM assessment_baselines WHERE id = $1', [sweepId]);
+  assert.deepEqual(JSON.parse(notes), { v: 1, source: { kind: 'sweep', archive_id: sweep.id, saved_at: sweep.timestamp } });
+  assert.deepEqual(await dated(sweepId), [sweep.timestamp, 'archive', 'sweep']);
+  assert.deepEqual((await compareToBaseline(sweepId, { findings: [], observedSubjects: [] })).baseline_source,
+    { kind: 'sweep', archive_id: sweep.id, saved_at: sweep.timestamp });
+  // Still dated once that archive is deleted.
+  await removeReport(sweep.id);
+  assert.deepEqual(await dated(sweepId), [sweep.timestamp, 'archive', 'sweep']);
+
+  // EXPORT NODE REPORT: no session, no mission. Up to v2.1.3 it could not be dated, though its archive was here.
+  const AT = Date.UTC(2026, 11, 2, 1);
+  const node = nodeReport({ ip: '192.0.2.80', mac: '00:00:5e:00:53:80', open_ports: [{ port: 23, service: 'telnet' }] }, '192.0.2.0/24', AT);
+  await saveReport(node);
+  assert.deepEqual(await dated(await recordFrom(node)), [AT, 'archive', 'host']);
+  const oldNode = await createBaseline('node', { findings: assessReport(node) });
+  assert.deepEqual(await dated(oldNode), [null, null, null], 'a baseline that names nothing says so');
+
+  // A sweep archive saved with no session id (a passive capture), and a survey whose archive was deleted.
+  const sessionless = await sweptArchive(null, [], { row: false });
+  assert.deepEqual(await dated(await recordFrom(sessionless)), [sessionless.timestamp, 'archive', 'sweep']);
+  await archiveAt('WIFI-HARBOUR', 'WIFI_WARDRIVE', AT, { missionId: 'MISSION-HARBOUR', accessPoints: [] });
+  const survey = { id: 'WIFI-HARBOUR', type: 'WIFI_WARDRIVE', timestamp: AT, rawData: { missionId: 'MISSION-HARBOUR', accessPoints: [] } };
+  const surveyId = await recordFrom(survey);
+  const oldSurvey = await createBaseline('survey', { mission_id: 'MISSION-HARBOUR', findings: [apFinding('00:00:5E:00:53:01')] });
+  await removeReport('WIFI-HARBOUR');
+  assert.deepEqual(await dated(surveyId), [AT, 'archive', 'survey']);
+  assert.deepEqual(await dated(oldSurvey), [null, null, 'survey']);
+
+  // Anything else in `notes` is no source.
+  for (const text of ['free text', '{"v":2,"source":{"kind":"sweep","archive_id":"X","saved_at":1}}', '{"v":1,"source":{"kind":"lab","archive_id":"X"}}']) {
+    await raw().execute("INSERT INTO assessment_baselines (label, finding_count, notes) VALUES ('odd', 0, $1)", [text]);
+    const [{ id }] = await raw().select('SELECT MAX(id) id FROM assessment_baselines');
+    const d = await compareToBaseline(id, { findings: [], observedSubjects: [] });
+    assert.equal(d.baseline_source, null, text);
+    assert.equal(d.baseline_kind, null, text);
+  }
+});
+
+test("a baseline's checks are read from the archive it was recorded from, not every archive of its sweep", async () => {
+  // SAVE wrote the sweep twice: before the SMB drawer read signing and the shares, and after.
+  const first = await sweptArchive('SCAN-TWICE', [byHandHost()]);
+  const second = { ...first, id: 'INT-SCAN-TWICE-AFTER', timestamp: first.timestamp + 60_000,
+    rawData: { ...first.rawData, smbEnums: [{ target: BY_HAND, port: 445, signing_required: true, smbv1_enabled: false, shares: [] }] } };
+  await saveReport(second);
+  const smbFound = async (baselineId, n) => {
+    const delta = await retestOf(baselineId, await sweptArchive(`SCAN-SHARES-${n}`, [byHandHost()], { smbEnums: BY_HAND_CHECKS.smbEnums }));
+    return { unchecked: configKeys(delta.not_checked_then), found: configKeys(delta.newly_found) };
+  };
+  // Recorded from the first: the baseline it holds never asked.
+  assert.deepEqual(await smbFound(await recordFrom(first), 1), { unchecked: [...SHARES, SIGNING].sort(), found: [] });
+  // From the second, or before v2.1.4 (every archive of the sweep): asked, and new.
+  assert.deepEqual(await smbFound(await recordFrom(second), 2), { unchecked: [], found: [...SHARES, SIGNING].sort() });
+  assert.deepEqual(await smbFound(await baselineFrom(first), 3), { unchecked: [], found: [...SHARES, SIGNING].sort() });
+  // The first deleted: read from the sweep's other archive, as for an older baseline.
+  const firstId = await recordFrom(first);
+  await removeReport(first.id);
+  assert.deepEqual(await smbFound(firstId, 4), { unchecked: [], found: [...SHARES, SIGNING].sort() });
+});
+
+test('a baseline from a stopped sweep says so, and a finding on a host it names as not probed is NOT CHECKED IN THE BASELINE', async () => {
+  const FAILED = '192.0.2.77';
+  const UNREACHED = '192.0.2.100';
+  const REACHED = '192.0.2.101';
+  // The review's case: HALT before .100 was reached; and a probe of .77 that failed, which the scope names.
+  const stopped = {
+    aborted: true,
+    sweepScopes: [
+      { subnet: '192.0.2.0/24', scanMode: 'DEEP', aborted: true, addressesInRange: 254, addressesProbed: 120, addressesPlanned: 200,
+        addressesNotReached: 80, addressesFailed: 1, failedHosts: [{ ip: FAILED, error: 'timed out' }] },
+      { subnet: '198.51.100.0/24', scanMode: 'DEEP', finished: true, addressesInRange: 254, addressesProbed: 30, addressesPlanned: 30 },
+    ],
+  };
+  const retestHosts = [FAILED, UNREACHED, REACHED].map(ip => ({ ip, open_ports: [{ port: 23 }] }));
+  const baselineId = await baselineFrom(await sweptArchive('SCAN-HALTED', [{ ip: REACHED, open_ports: [{ port: 23 }] }], stopped));
+  const delta = await retestOf(baselineId, await sweptArchive('SCAN-AFTER', retestHosts));
+  assert.deepEqual(delta.baseline_stopped, { reached: 150, planned: 230 });
+  assert.deepEqual(keys(delta.not_checked_then), [`${FAILED}|exposed_service|23`]);
+  assert.deepEqual(keys(delta.newly_found), [`${UNREACHED}|exposed_service|23`], 'only counted, so the section says so');
+  assert.deepEqual(keys(delta.still_open), [`${REACHED}|exposed_service|23`]);
+
+  // Stopped before any figure was restated: said, with the figures unknown. Not stopped: nothing to say.
+  const unknown = await baselineFrom(await sweptArchive('SCAN-HALTED-EARLY', [], { aborted: true }));
+  assert.deepEqual((await retestOf(unknown, await sweptArchive('SCAN-AFTER-2', retestHosts))).baseline_stopped, { reached: null, planned: null });
+  const finished = await baselineFrom(await sweptArchive('SCAN-FINISHED', []));
+  assert.equal((await retestOf(finished, await sweptArchive('SCAN-AFTER-3', retestHosts))).baseline_stopped, null);
+  // With no row for the baseline's sweep, what it probed cannot be told: the failed host's finding stays NEWLY FOUND.
+  const noRow = await baselineFrom(await sweptArchive('SCAN-HALTED-NOROW', [], { ...stopped, row: false }));
+  const unread = await retestOf(noRow, await sweptArchive('SCAN-AFTER-4', retestHosts));
+  assert.deepEqual(unread.baseline_stopped, { reached: 150, planned: 230 });
+  assert.deepEqual(unread.not_checked_then, []);
 });
 
 test('a baseline recorded before its findings were kept says so rather than comparing', async () => {

@@ -2018,7 +2018,7 @@ const retestDelta = (over = {}) => ({
   still_open: [], newly_found: [], not_checked_then: [], no_longer_seen: [], not_rechecked: [],
   baseline_label: 'BEFORE THE FIX', baseline_at: '2026-12-01 10:00:00', baseline_unrecorded: false,
   baseline_gathered_at: '2026-12-01 09:40:00', baseline_gathered_from: 'sweep',
-  baseline_sweep_mode: 'DEEP', ...over,
+  baseline_sweep_mode: 'DEEP', baseline_kind: 'sweep', baseline_source: null, baseline_stopped: null, ...over,
 });
 const portIssue = (category, key, title) => ({
   fingerprint: `HOST|192.0.2.10|${category}|${key}`, subject_type: 'HOST', subject_id: '192.0.2.10',
@@ -2076,7 +2076,7 @@ test('an empty NOT CHECKED IN THE BASELINE says whether the baseline sweep could
   assert.match(only, /NEWLY FOUND SINCE THE BASELINE \(0\) Nothing was observed that the baseline did not already hold, apart from what its sweep did not look for \(below\)\./);
 
   const known = textOf(await retestSection(retestDelta({ baseline_sweep_mode: 'QUICK' })));
-  assert.match(known, /NOT CHECKED IN THE BASELINE \(0\) Nothing was observed on a port the baseline's sweep is not known to have probed, or by an SMB or TLS check its archive shows did not run on a port it lists open\./);
+  assert.match(known, /NOT CHECKED IN THE BASELINE \(0\) Nothing was observed on a port the baseline's sweep is not known to have probed, by an SMB or TLS check or a check the operator runs by hand that its archive shows did not run on a port it lists open, or on a host its archive names as not probed\./);
   assert.match(known, /NEWLY FOUND SINCE THE BASELINE \(0\) Nothing was observed that the baseline did not already hold\. /);
 
   // A baseline from a wireless survey, or a sweep whose row is gone: everything it lacks is new, as before.
@@ -2117,6 +2117,55 @@ test('the retest key names the pair that is one issue, the TLS check a baseline 
   assert.match(text, /A port-only Telnet, Redis or MySQL finding and the service check's finding that proved the problem on the same host and port are one issue: seen on both visits, it is STILL OPEN whichever visit ran the check/);
   assert.match(text, /a TLS finding on a host and port the baseline's archive lists open but holds no TLS record for \(QUICK and STEALTH inspect no TLS; DEEP inspects only a host's first HTTPS port\)/);
   assert.match(text, /any finding of a service check \(SMB, TLS, a web file, Telnet, Redis\) where a retest sweep that saw the host probed its port and found it closed/);
+  assert.deepEqual(overrun(lines), []);
+});
+
+test("the retest section says why a baseline's data cannot be dated from what the baseline names", async () => {
+  /*
+    From the review of v2.1.3 (item 4). Every baseline that could not be dated
+    spoke of "its sweep", one recorded from a survey too, and one recorded from
+    a host report was said to have no archive here while its archive was here.
+    A baseline recorded from v2.1.4 names its archive and keeps its time.
+  */
+  const why = async over => {
+    const text = textOf(await retestSection(retestDelta({ baseline_gathered_at: null, baseline_gathered_from: null, ...over })));
+    return text.slice(text.indexOf('cannot be told, as '), text.indexOf(': the findings of the archive'));
+  };
+  assert.equal(await why({ baseline_kind: 'sweep' }), 'cannot be told, as this computer holds neither its archive nor the time its sweep ended');
+  assert.equal(await why({ baseline_kind: 'survey' }), 'cannot be told, as this computer no longer holds the archive of its survey');
+  assert.equal(await why({ baseline_kind: null }), 'cannot be told, as this baseline does not name the sweep or survey it came from');
+  assert.equal(await why({ baseline_kind: 'host', baseline_source: { kind: 'host', archive_id: 'NODE-192-0-2-80-1', saved_at: null } }),
+    'cannot be told, as the archive it was recorded from records no time');
+});
+
+test("a baseline from a sweep that was stopped is said to be stopped, before the counts", async () => {
+  /*
+    From the review of v2.1.3 (item 5). A baseline recorded from a sweep HALT
+    stopped holds nothing about the addresses the sweep never reached, and the
+    section said only when the sweep ended.
+  */
+  const lines = await retestSection(retestDelta({ baseline_stopped: { reached: 150, planned: 230 } }));
+  assert.match(textOf(lines), /THE BASELINE'S SWEEP WAS STOPPED BEFORE IT FINISHED It was stopped after 150 of 230 planned address\(es\)\. The baseline holds nothing about an address its sweep never reached, so a finding on such a host is listed below as NEWLY FOUND although nobody looked there then\. A host its archive names as not probed \(the probe failed\) is under NOT CHECKED IN THE BASELINE instead\./);
+  const texts = lines.map(l => l.text);
+  assert.ok(texts.indexOf("THE BASELINE'S SWEEP WAS STOPPED BEFORE IT FINISHED") < texts.indexOf('NO LONGER SEEN'), 'said after the counts');
+  assert.deepEqual(overrun(lines), []);
+
+  // Stopped before it restated a figure, and with no row to read its failed hosts against.
+  const unknown = textOf(await retestSection(retestDelta({ baseline_stopped: { reached: null, planned: null }, baseline_sweep_mode: null })));
+  assert.match(unknown, /BEFORE IT FINISHED How many addresses it had reached before the stop was not recorded\. The baseline holds nothing about/);
+  assert.doesNotMatch(unknown, /A host its archive names as not probed/);
+  // Not stopped: nothing to say.
+  assert.doesNotMatch(textOf(await retestSection(retestDelta())), /STOPPED BEFORE IT FINISHED/);
+});
+
+test('the retest key names the checks run by hand, a host not probed, and that hosts are matched by address', async () => {
+  // From the review of v2.1.3 (items 1, 2 and 5).
+  const lines = await retestSection(retestDelta());
+  const text = textOf(lines);
+  assert.match(text, /a finding of a check the operator runs by hand \(INSPECT, WEB EXPOSURE, the SMB drawer's share check\) on a host and port the baseline's archive lists open but holds no record of that check for/);
+  assert.match(text, /or any finding on a host the baseline's archive names as not probed: it is listed apart from NEWLY FOUND/);
+  assert.match(text, /or the address answered with another MAC address than at the baseline, so it may be another device\./);
+  assert.match(text, /Hosts are matched by address, not by device: a host given another address since the baseline \(a new DHCP lease\) appears at its new address as NEWLY FOUND/);
   assert.deepEqual(overrun(lines), []);
 });
 

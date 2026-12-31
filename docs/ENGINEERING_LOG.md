@@ -5848,6 +5848,84 @@ Settings card test checks the new path.
 - The app does not show the file. A command to read it back would be one more
   way for the page to read a file, for a file a text editor opens.
 
+### v2.1.4: A retest that read a check run only at the retest, a moved host and a stopped sweep as change
+
+From the review of v2.1.3 (items 1, 2, 4, 5 and 6, and idea C). Each fix has a
+test that fails without it; no migration. No rule or score changes, so the
+rule set stays at 13, and nothing here moves a position. The five groups and
+the delta's fields keep their names; three fields are added.
+
+- **A check the operator ran by hand only at the retest raised NEWLY FOUND.**
+  INSPECT, WEB EXPOSURE and the SMB drawer run only where the operator runs
+  them, so anonymous FTP, a readable `/.git/config` and an open share on a host
+  nothing had changed on were NEWLY FOUND when only the retest had run the
+  check. `archiveChecks` now records where each ran: INSPECT by the ports it
+  examined (`ports_examined`, with a web port whose check ran in part, not one
+  a stopped scan never reached, and each finding's own port), the web exposure
+  check by host, as a run follows a redirect to HTTPS on the same address to
+  another port and the archive keeps the finding's port, not the run's, and the
+  share check where its question was answered (`shares` a list; `[]` is an
+  answer, `null` is not). A finding of one of these on a host and port the
+  baseline's archive lists open, with no record of that check there, is NOT
+  CHECKED IN THE BASELINE. A record from before `ports_examined` is read as
+  having looked everywhere, so an older baseline moves nothing; a port closed
+  at the baseline, a sweep with no row, or no archive leaves the finding NEWLY
+  FOUND, as for the SMB and TLS checks.
+- **A host DHCP moved read NO LONGER SEEN at its old address.** Hosts are
+  matched by address, so the RDP machine moved from .41 to .42 had its finding
+  NO LONGER SEEN, evidence of remediation, because the device now at .41 has no
+  RDP. Where the baseline's archive and the export each record a MAC address
+  for the address (the engine's reading of the ARP table) and none is the same,
+  the address's baseline findings are NOT RE-CHECKED, on every route, the DEEP
+  sweep's own SMB and TLS checks included. Only towards NOT RE-CHECKED: a MAC
+  missing on either side changes nothing, and a case or separator difference
+  is the same MAC. At its new address the host is NEWLY FOUND, and the section's
+  key says hosts are matched by address.
+- **A baseline did not say which archive it was recorded from.** A baseline
+  recorded from a host report (EXPORT NODE REPORT) names no sweep or survey, so
+  the section said its data could not be dated "as this computer holds neither
+  its archive nor the time its sweep ended" while it held the archive, and a
+  survey's baseline whose archive was deleted spoke of a sweep. BASELINE now
+  keeps its archive's id, time and kind (`sweep`, `host` or `survey`) in
+  `assessment_baselines.notes`, a column written as null and read nowhere
+  until now, as `{"v":1,"source":{...}}`. The section dates the baseline by that
+  time where its sweep's row records no end, whether or not the archive is
+  still here, and reads the baseline's checks from that archive rather than
+  every archive of its sweep, so a sweep saved before the SMB drawer ran and
+  again after is the one the baseline holds the findings of. An older baseline
+  is read as before, and when it cannot be dated the section says why for what
+  it names: a sweep's archive and end gone, a survey's archive gone, or no
+  sweep or survey named. A host report's baseline still has no sweep row, so
+  nothing it lacks moves to NOT CHECKED IN THE BASELINE.
+- **A stopped baseline sweep was not said to be stopped.** A baseline from a
+  sweep HALT stopped holds nothing about the addresses it never reached, so a
+  finding on one is NEWLY FOUND though nobody looked there then. The section
+  now says so in an amber box before the counts, with how many of the planned
+  addresses the sweep had reached (summed from `sweepScopes`; "not recorded"
+  where a stopped subnet does not record its figures). A host the sweep names
+  as not probed (`failedHosts`, a probe that failed) is NOT CHECKED IN THE
+  BASELINE; the other addresses it never reached are only counted, so their
+  findings stay NEWLY FOUND, and the box says why.
+- **One baseline issue was STILL OPEN twice.** An export that holds the retest
+  sweep saved before INSPECT and again after holds the port-only Redis finding
+  and its proof from different archives, and `dedupeFindings` works within one
+  archive. The port-only finding is now dropped where the export holds its
+  proof, before comparing.
+
+In-app COMPARE (`compareSweeps`) was checked against these and differs on
+purpose: it compares two sweeps' ports by address and claims no fix, so a moved
+host reads as ports closed at one address and a new host at another, and it
+reads sweep rows, so a sweep stopped by HALT, which writes `completed_at`, is
+not called incomplete; it has no findings, so neither the checks run by hand
+nor the doubled proof reach it.
+
+Left as they are: a host given a new address is NEWLY FOUND there and its old
+findings are NOT RE-CHECKED only where both visits recorded a MAC for the old
+address; a WEB EXPOSURE run on one port counts as the web check having looked
+on the host's other web ports; and an address a stopped sweep never reached,
+which the archive only counts, keeps its findings NEWLY FOUND, as the section
+says.
+
 ### v2.1.4: Tiles refused behind a block page, a figure left waiting, empty tables, and every retest row
 
 From the review of v2.1.3 (positions-map-engine: findings 1 and 4;
@@ -5973,6 +6051,12 @@ without it; no migration, no dependency and no new setting.
   subnet. When the ARP table cannot be read, DEEP probes the whole range and
   QUICK a fallback sample. A typed range off this machine's segment is probed
   whole, with no ping discovery. What was probed is reported per subnet.
+- **A retest matches hosts by address, not by device.** A host given a new
+  address since the baseline (a DHCP lease) is NEWLY FOUND at the new one. Its
+  findings at the old one are NOT RE-CHECKED only where both visits recorded a
+  MAC address there and the two differ, and the ARP table holds none for a
+  host on a routed subnet. A baseline recorded from a host report, or one whose
+  sweep's row is gone, moves nothing to NOT CHECKED IN THE BASELINE (v2.1.4).
 - **A host given up on keeps its socket until its probe returns.** A thread
   cannot be killed in Python, so an additional subnet that the sweep stopped
   waiting for finishes the host it is on before it stops. Nothing it finds is
