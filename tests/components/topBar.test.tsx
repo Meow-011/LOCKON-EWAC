@@ -56,8 +56,11 @@ function mount(engine: Record<string, unknown> = {}, mission: unknown = null) {
 
 const MISSION = { id: 1, name: 'TEST MISSION' };
 
+const setConnected = (v: boolean) => { (engineIPC as unknown as { _connected: boolean })._connected = v; };
+
 beforeEach(() => {
   sent = [];
+  setConnected(true);
   (engineIPC as unknown as { send: unknown }).send = async (cmd: string, data?: unknown) => {
     sent.push({ cmd, data });
   };
@@ -155,6 +158,37 @@ describe('the scan controls', () => {
     expect(events()[1].args).toEqual([MISSION.id, 'RESUMED', 'Resumed by the operator.', null]);
   });
 
+  test('RESUME with the engine offline, or refusing the command, stays PAUSED and says so', async () => {
+    /*
+      It showed SCANNING and wrote RESUMED before knowing whether the engine had
+      taken the command, so the report called the next stretch recorded.
+    */
+    resetSqlStub();
+    for (const match of ['journal_mode', 'SELECT', 'INSERT', 'UPDATE', 'PRAGMA']) whenSql({ match, rows: [] });
+    const events = () => sqlCalls.filter(c => /INSERT\s+INTO\s+mission_events/i.test(c.sql));
+    const toasts: string[] = [];
+    const onToast = (e: Event) => toasts.push((e as CustomEvent).detail.message);
+    window.addEventListener('lockon:toast', onToast);
+    try {
+      setConnected(false);
+      mount({ connected: false, scanning: false }, MISSION);
+      const pauses = useMissionStore.getState().pathPauses.length;
+      fireEvent.click(screen.getByRole('button', { name: /Resume/i }));
+      expect(sent).toEqual([]);
+      expect(toasts.at(-1)).toMatch(/the survey stays PAUSED\. Wait for READY, then press RESUME/);
+
+      setConnected(true);
+      (engineIPC as unknown as { send: unknown }).send = async () => { throw new Error('pipe closed'); };
+      fireEvent.click(screen.getByRole('button', { name: /Resume/i }));
+      await vi.waitFor(() => expect(toasts.at(-1)).toMatch(/Could not resume, so the survey stays PAUSED: .*pipe closed/));
+      expect(useEngineStore.getState().scanning).toBe(false);
+      expect(events()).toHaveLength(0);
+      expect(useMissionStore.getState().pathPauses.length).toBe(pauses);
+    } finally {
+      window.removeEventListener('lockon:toast', onToast);
+    }
+  });
+
   test('there is no WPS scan button: WPS is read from every beacon', () => {
     // The monitor-mode sniff it started came back inconclusive on nearly every
     // adapter. The engine now reads the WPS element from the beacon data the
@@ -171,7 +205,6 @@ describe('the scan controls', () => {
 });
 
 describe('starting a scan', () => {
-  const setConnected = (v: boolean) => { (engineIPC as unknown as { _connected: boolean })._connected = v; };
   const missionInserts = () => sqlCalls.filter(c => /INSERT\s+INTO\s+missions/i.test(c.sql));
 
   test('with the engine down, no mission row is written and the operator is told why', () => {

@@ -9,6 +9,8 @@
 export * from '../../src/lib/wardrivingDB';
 export * from '../../src/lib/coverageDB';
 export { wifiFaultWindows, silentStretches } from '../../src/lib/wifiOutages';
+// Start, pause, resume and end, as the top bar and Ctrl+S call them, and the resume after an engine restart.
+export * from '../../src/lib/surveyControl';
 export { getDb, reclaimFreePages, reclaimSoon, runPendingReclaim, closeInterruptedMissions, noteWifiFaultsLogged } from '../../src/lib/database';
 export {
   upsertFindings,

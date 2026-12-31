@@ -7,7 +7,9 @@
  * documents the contract every handler here keeps.
  */
 import { engineIPC } from '../ipc';
-import { logGps, logAccessPoint, markMissionSimulated, recordMissionEvent, unixToDbTime, type FixQuality, type MissionEventKind } from '../wardrivingDB';
+import { logGps, logAccessPoint, markMissionSimulated, recordMissionEvent, unixToDbTime, type FixQuality } from '../wardrivingDB';
+import { forgetWifiFaults, noteEvent, wifiFaultOver, wifiFaultStarted } from './wifiFaults';
+import { gpsPortMoved, scanStarted } from '../surveyControl';
 import { asleepSentence, formatSleep } from '../coverageDB';
 import { metresBetween, gpsStepFloorM } from '../localization';
 import { settleStep, unsettled, jumpStep, noJump, type SettleState, type JumpState } from '../gpsSettling';
@@ -68,38 +70,12 @@ export function sleptToast(seconds: number): string {
 export const NO_ADAPTER_MESSAGE = /^No Wi-Fi interface found/;
 
 /**
- * The mission a NO_ADAPTER was recorded for and not yet followed by results.
- * The engine repeats that error every five seconds; it is recorded once.
- */
-let adapterLostFor: string | null = null;
-
-/** Record a reason the active mission stopped (or started) recording. */
-function noteEvent(kind: MissionEventKind, detail: string | null = null) {
-  const mission = useMissionStore.getState().activeMission;
-  if (!mission) return;
-  recordMissionEvent(mission.id, kind, detail)
-    .catch(err => console.error('[DB] recordMissionEvent error:', err));
-}
-
-/**
  * An engine `error`, checked for the one that means the survey is recording
  * nothing: no Wi-Fi interface. Called by the router's own `error` handler, so
  * the event keeps a single listener.
  */
 export function noteEngineError(message: string): void {
-  const mission = useMissionStore.getState().activeMission;
-  if (!mission || !NO_ADAPTER_MESSAGE.test(message) || adapterLostFor === mission.id) return;
-  adapterLostFor = mission.id;
-  noteEvent('NO_ADAPTER', message);
-}
-
-/** Results arrived: an adapter recorded as lost is back. */
-function resultsArrived() {
-  const mission = useMissionStore.getState().activeMission;
-  if (mission && adapterLostFor === mission.id) {
-    adapterLostFor = null;
-    noteEvent('SCAN_RECOVERED', 'A Wi-Fi interface is returning scan results again.');
-  }
+  if (NO_ADAPTER_MESSAGE.test(message)) wifiFaultStarted('adapter', 'NO_ADAPTER', message);
 }
 
 function persistFindingsForAp(ap: AccessPoint, missionId: string) {
@@ -140,7 +116,6 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     }
 
     if (mState.activeMission) {
-      resultsArrived();
       const engine = useEngineStore.getState();
       // Fix quality travels with the sighting so coverage reporting can later
       // distinguish an empty area from one surveyed on a poor fix.
@@ -167,8 +142,6 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
 
     let newApFound = false;
     let newHighRisk = false;
-
-    if (mState.activeMission && aps.length > 0) resultsArrived();
 
     for (const ap of aps) {
       const current = merged.get(ap.bssid) ?? ap;
@@ -312,16 +285,33 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
   });
 
   /*
-    Each of these is a reason a stretch of the survey holds no readings, and
-    the report can only say so if it was written down. The engine reports a
-    scan fault and its recovery once per transition, so each is one row.
+    A fault of the adapter is a reason a stretch of the survey holds no
+    readings, and the report can only say so if it was written down. The engine
+    reports one and its recovery once per transition, so each is one row.
+
+    Three things on this event are not that. Another adapter scanning in place
+    of the one chosen in Settings (`adapter_fallback`) works: it was written
+    down as a fault with no recovery, and the report blamed it for the next
+    stretch without data. A refused second START and the message sent with an
+    aborted scan are not `recoverable`; the abort is written below.
   */
   const unsubScanError = engineIPC.on('scan_error', (msg: EngineMessage) => {
-    const data = msg.data as { message: string; recovered?: boolean };
-    showEngineToast(`SCAN: ${data.message}`, data.recovered ? 'info' : 'error');
-    noteEvent(data.recovered ? 'SCAN_RECOVERED' : 'SCAN_ERROR', data.message ?? null);
+    const data = msg.data as { message: string; recovered?: boolean; recoverable?: boolean; adapter_fallback?: boolean };
+    const text = `SCAN: ${data.message}`;
+    if (data.adapter_fallback) {
+      showEngineToast(text, 'warning', 15000);
+      return;
+    }
+    showEngineToast(text, data.recovered ? 'info' : 'error');
+    if (data.recovered) wifiFaultOver(['results', 'adapter'], data.message);
+    else if (data.recoverable) wifiFaultStarted('results', 'SCAN_ERROR', data.message);
   });
 
+  /** A run of the scan began: this survey's first, or after a PAUSE or an engine restart. */
+  const unsubScanStarted = engineIPC.on('scan_started', (msg: EngineMessage) => {
+    forgetWifiFaults();
+    scanStarted((msg.data as { mission_id?: unknown } | undefined)?.mission_id, showEngineToast);
+  });
 
   /*
     Not every gps_error means the fix is gone.
@@ -355,6 +345,7 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     if (data.recovered === true || data.rebaselined === true) {
       const port = typeof data.port === 'string' ? data.port.trim() : '';
       const engine = useEngineStore.getState();
+      if (data.reconnected === true && port) gpsPortMoved(port);
       if (data.reconnected === true && port && engine.config.comPort !== port) {
         engine.setConfig({ comPort: port });
         text += ` Settings now uses ${port}.`;
@@ -411,6 +402,7 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
   const unsubScanStopped = engineIPC.on('scan_stopped', (msg: EngineMessage) => {
     const data = msg.data as { total_aps?: number; aborted?: boolean };
     useEngineStore.getState().setScanning(false);
+    forgetWifiFaults();
     // The scenario belongs to the survey that just ended; keeping it would
     // show a rehearsal's details next to the next live drive.
     useEngineStore.setState({ simulation: null });
@@ -451,6 +443,7 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     unsubAPBatch();
     unsubGPS();
     unsubScanError();
+    unsubScanStarted();
     unsubGpsError();
     unsubSlept();
     unsubPowerWarning();

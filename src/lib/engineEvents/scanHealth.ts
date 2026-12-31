@@ -8,6 +8,10 @@
  * `scan_stalled`; `scan_resumed` when the radio is heard again. The survey is
  * never stopped for it: losing the adapter outright is `scan_error`'s.
  *
+ * Both are written into the mission's record, so the report says which part of
+ * the route was driven with nothing listening. Through v2.1.4 they were not,
+ * and that part was reported as surveyed.
+ *
  * Shown as the other survey warnings are: a toast when it happens, and a
  * badge in the top bar for as long as it lasts (`scanStall` in the engine
  * store), cleared on recovery or when the survey is started or stopped.
@@ -18,6 +22,8 @@ import { engineIPC } from '../ipc';
 import { useEngineStore } from '../../stores/engineStore';
 import type { EngineMessage, ScanStall } from '../../types/engine';
 import type { RouterContext } from './context';
+import { STALL_DETAIL } from '../wifiOutages';
+import { wifiFaultOver, wifiFaultStarted } from './wifiFaults';
 
 /** The payload as a `ScanStall`, or null when it is not one. */
 export function toScanStall(data: unknown): ScanStall | null {
@@ -40,10 +46,15 @@ export function registerScanHealthEvents(ctx: RouterContext): () => void {
     const stall = toScanStall(msg.data);
     if (!stall) return;
     useEngineStore.setState({ scanStall: stall });
+    const why = (msg.data as { why?: unknown }).why;
+    // Dated from the first bad scan: the engine waits for several before it says so.
+    wifiFaultStarted('stall', 'SCAN_ERROR',
+      `${STALL_DETAIL}${typeof why === 'string' && why ? `: ${why}` : ''}.`, stall.seconds);
     showEngineToast(`WI-FI: ${stall.message}`, 'warning', 12000);
   });
 
   const unsubResumed = engineIPC.on('scan_resumed', (msg: EngineMessage) => {
+    wifiFaultOver(['stall'], 'The Wi-Fi adapter is scanning again.');
     const had = useEngineStore.getState().scanStall;
     useEngineStore.setState({ scanStall: null });
     if (!had) return;

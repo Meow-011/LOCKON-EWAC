@@ -6,9 +6,7 @@ import { useMissionStore } from '../../stores/missionStore';
 import { useUIStore } from '../../stores/uiStore';
 import { formatFix } from '../../lib/numbers';
 import { StatusBadge } from '../common/StatusBadge';
-import { engineIPC } from '../../lib/ipc';
-import { createMission, completeMission, recordMissionEvent } from '../../lib/wardrivingDB';
-import type { Mission } from '../../types/models';
+import { endSurvey, pauseSurvey, resumeSurvey, startSurvey } from '../../lib/surveyControl';
 import type { Report } from '../../stores/reportStore';
 import { archiveCurrentSurvey } from '../../lib/archiveSurvey';
 import { debriefOf, type MissionDebrief } from '../../lib/missionDebrief';
@@ -171,16 +169,7 @@ export function TopBar() {
                 every scan (`wps_measured`), which needs no monitor mode. */}
             {scanning ? (
               <button
-                onClick={() => {
-                  engineIPC.send('stop_scan').catch(console.error);
-                  // Optimistically update to avoid jitter
-                  useEngineStore.getState().setScanning(false);
-                  // Written down, so the report can say this stretch was paused
-                  // rather than show it as surveyed (migration 024).
-                  recordMissionEvent(activeMission.id, 'PAUSED', 'Paused by the operator.').catch(console.error);
-                  // And the route is not joined across it (src/lib/track.ts).
-                  useMissionStore.getState().notePathPause();
-                }}
+                onClick={() => pauseSurvey()}
                 className="text-xs px-2.5 py-1 rounded bg-risk-high/20 text-risk-high hover:bg-risk-high/40 transition-colors uppercase font-tactical"
               >
                 Pause
@@ -188,23 +177,7 @@ export function TopBar() {
             ) : (
               <div className="flex gap-2">
                 <button 
-                  onClick={() => {
-                    const { config } = useEngineStore.getState();
-                    // The mission's own mode and id. This sent the override's
-                    // current value and no id, so a paused field mission resumed
-                    // with the switch on carried on as a simulation.
-                    engineIPC.send('start_scan', {
-                      mission_id: activeMission.id,
-                      simulate: Number(activeMission.is_simulated) === 1,
-                      com_port: config.comPort,
-                      baud_rate: config.baudRate,
-                      interface_name: config.interfaceName,
-                      scan_interval: config.scanInterval
-                    }).catch(console.error);
-                    useEngineStore.getState().setScanning(true);
-                    recordMissionEvent(activeMission.id, 'RESUMED', 'Resumed by the operator.').catch(console.error);
-                    useMissionStore.getState().notePathPause();
-                  }}
+                  onClick={() => { void resumeSurvey(); }}
                   className="text-xs px-3 py-1 rounded bg-neon-600/20 text-neon-400 hover:bg-neon-600/40 border border-neon-500/30 transition-colors uppercase font-tactical"
                 >
                   Resume
@@ -278,53 +251,7 @@ export function TopBar() {
             </button>
 
             <button 
-              onClick={async () => {
-                const { config } = useEngineStore.getState();
-                const { startMission } = useMissionStore.getState();
-
-                // Checked before the mission row is written. The send below throws
-                // when the engine is down, but `createMission` had already run by
-                // then, so every failed start left a mission ACTIVE for ever.
-                if (!engineIPC.connected) {
-                  window.dispatchEvent(new CustomEvent('lockon:toast', {
-                    detail: { message: 'Could not start scan: the engine is not connected. Wait for READY; if it stays offline, restart LOCKON EWAC.', type: 'error' }
-                  }));
-                  return;
-                }
-
-                try {
-                  const missionName = `WARDESK-${new Date().toISOString().split('T')[0]}`;
-                  const missionId = await createMission(missionName, config.emulateHardware);
-                  const mission: Mission = {
-                    id: missionId,
-                    name: missionName,
-                    status: 'ACTIVE',
-                    start_time: new Date().toISOString(),
-                    created_at: new Date().toISOString(),
-                    is_simulated: config.emulateHardware ? 1 : 0
-                  };
-                  startMission(mission);
-
-                  await engineIPC.send('start_scan', {
-                    mission_id: missionId,
-                    simulate: config.emulateHardware,
-                    com_port: config.comPort,
-                    baud_rate: config.baudRate,
-                    interface_name: config.interfaceName,
-                    scan_interval: config.scanInterval
-                  });
-                  // The resume path set this; the new-mission path did not, so the
-                  // button showed the wrong label until the 2s status poll caught up.
-                  useEngineStore.getState().setScanning(true);
-                } catch (err) {
-                  // Previously only a console.error: if createMission rejected, the
-                  // start_scan call never ran and "Start Scan" appeared to do nothing.
-                  console.error('[Scan] start failed:', err);
-                  window.dispatchEvent(new CustomEvent('lockon:toast', {
-                    detail: { message: `Could not start scan: ${err}`, type: 'error' }
-                  }));
-                }
-              }}
+              onClick={() => { void startSurvey(); }}
               className="text-xs px-3 py-1 rounded bg-neon-600/20 text-neon-400 hover:bg-neon-600/40 border border-neon-500/30 transition-colors uppercase font-tactical"
             >
               Start Scan
@@ -440,14 +367,14 @@ export function TopBar() {
         debrief={endDebrief}
         onKeepSurveying={() => setEndDebrief(null)}
         onEndOnly={async () => {
-          await endMission();
+          await endSurvey();
           setEndDebrief(null);
           window.dispatchEvent(new CustomEvent('lockon:toast', {
             detail: { message: 'Mission ended. Nothing was heard, so there was nothing to save.', type: 'info' }
           }));
         }}
         onEndAndSave={async () => {
-          await endMission();
+          await endSurvey();
           const outcome = await archiveCurrentSurvey();
           setEndDebrief(null);
           setNextSteps({ report: outcome.report, already: outcome.status === 'already' });
@@ -460,18 +387,4 @@ export function TopBar() {
       />
     </header>
   );
-}
-
-/**
- * Close the mission's row and stop it in the store. The row is written first so
- * the coverage an archive computes straight after has the mission's end. A
- * failed write is logged and the mission still stops, as the button always
- * did: the app closes an unended mission at its next start.
- */
-async function endMission(): Promise<void> {
-  const { activeMission, stopMission } = useMissionStore.getState();
-  if (activeMission) {
-    await completeMission(activeMission.id).catch(err => console.error('[DB] completeMission error:', err));
-  }
-  stopMission();
 }
