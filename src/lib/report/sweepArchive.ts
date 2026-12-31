@@ -273,8 +273,11 @@ function mergeLatest<T>(byKey: Record<string, T> | undefined, latest: T | null |
  * One host's archive. Labelled with the host's own subnet, out of `subnets`
  * (the sweep's, primary first): it was labelled with the primary's, so a host
  * on the second adapter's network was filed under the first.
+ *
+ * With the CVE data in use, as the sweep's archive has it: a baseline recorded
+ * from a host report named none, so no retest could show a CVE match gone.
  */
-export function nodeReport(host: DiscoveredHost, subnets: string | null | readonly string[], now = Date.now()) {
+export function nodeReport(host: DiscoveredHost, subnets: string | null | readonly string[], now = Date.now(), cveData: unknown = null) {
   const list = typeof subnets === 'string' ? [subnets] : [...(subnets ?? [])];
   const subnet = list.find(c => ipInCidr(host.ip, c)) ?? list[0] ?? null;
   return {
@@ -299,6 +302,7 @@ export function nodeReport(host: DiscoveredHost, subnets: string | null | readon
       subnet,
       hosts: [host],
       savedBy: savedByStamp('sweep'),
+      ...(recordedCveData(cveData) ? { cveData: recordedCveData(cveData) } : {}),
     },
   };
 }

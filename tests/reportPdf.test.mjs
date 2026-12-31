@@ -2188,7 +2188,21 @@ test('the retest key names the pair that is one issue, the TLS check a baseline 
   const text = textOf(lines);
   assert.match(text, /A port-only Telnet, Redis or MySQL finding and the service check's finding that proved the problem on the same host and port are one issue: seen on both visits, it is STILL OPEN whichever visit ran the check/);
   assert.match(text, /a TLS finding on a host and port the baseline's archive lists open but holds no TLS record for \(QUICK and STEALTH inspect no TLS; DEEP inspects only a host's first HTTPS port\)/);
-  assert.match(text, /any finding of a service check \(SMB, TLS, a web file, Telnet, Redis\) where a retest sweep that saw the host probed its port and found it closed/);
+  assert.match(text, /any service CVE or finding of a service check \(SMB, TLS, a web file, Telnet, Redis\) where a retest sweep that saw the host probed its port and found it closed/);
+  assert.deepEqual(overrun(lines), []);
+});
+
+test('the retest key says what has to be read again before an issue is NO LONGER SEEN, and that a check run by hand does not show it gone', async () => {
+  // From the review of v2.1.4 (retest report, MEDIUM 1 and 2, LOW 1 and 6).
+  const lines = await retestSection(retestDelta());
+  const text = textOf(lines);
+  assert.match(text, /a rogue access point where it was scored again while heard together with the network it was compared with;/);
+  assert.match(text, /a service CVE only where such a sweep read the product again with another version, against CVE data no older and no smaller than the baseline's, or, for an advisory inferred from the Windows version, where a DEEP sweep read that version again;/);
+  assert.match(text, /what the finding rests on was not read again \(a service that did not state its version, or stated the same one; an access point whose security was not read; a rogue access point heard without the network it was compared with\)/);
+  assert.match(text, /A check run by hand \(INSPECT, WEB EXPOSURE, the SMB drawer\) that ran again and found nothing also leaves its finding there while the port is open/);
+  // It said nothing had looked again, of a check the operator had just run again.
+  assert.doesNotMatch(text, /nothing in this document looked again/);
+  assert.match(text, /So is one CVE on one host and port that the two visits filed under different evidence/);
   assert.deepEqual(overrun(lines), []);
 });
 

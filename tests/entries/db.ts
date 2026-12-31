@@ -21,6 +21,9 @@ export {
   OS_INFERRED_PORTS,
 } from '../../src/lib/findingsDB';
 export * from '../../src/lib/intrusionDB';
+// What a retest reads from the archives on each side, and what a baseline keeps of its own.
+export { archiveChecks, packChecks, unpackChecks } from '../../src/lib/sweepChecks';
+export { apReads } from '../../src/lib/retestEvidence';
 // What a new sweep records as probed, which the retest reads back.
 export { probedPortsRecord } from '../../src/lib/sweepCompare';
 export * from '../../src/lib/reportDB';

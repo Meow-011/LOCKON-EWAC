@@ -537,7 +537,7 @@ export function IntrusionPage() {
     // reject for, and a double-click is the easiest way to reach it.
     try {
       // Labelled with the host's own subnet, out of every one swept.
-      await addReport(nodeReport(host, subnets.length > 0 ? subnets : targetSubnet));
+      await addReport(nodeReport(host, subnets.length > 0 ? subnets : targetSubnet, Date.now(), useEngineStore.getState().cveInfo));
     } catch (err) {
       console.error('[Intrusion] node report failed:', err);
       showToast(

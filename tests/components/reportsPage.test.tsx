@@ -255,9 +255,10 @@ describe('the header', () => {
     const tx = invoked.find(c => c.cmd === 'db_transaction')!.args as { steps: { sql: string; values: unknown[] }[] };
     expect(tx.steps[0].sql).toContain('INSERT INTO assessment_baselines');
     // With the archive it was recorded from, so a retest can date it and read its checks (v2.1.4).
-    expect(JSON.parse(String(tx.steps[0].values[5]))).toEqual({
-      v: 1, source: { kind: 'sweep', archive_id: 'LAN-1', saved_at: Date.parse('2026-09-20T09:00:00.000Z') },
-    });
+    const notes = JSON.parse(String(tx.steps[0].values[5]));
+    expect([notes.v, notes.source]).toEqual([1, { kind: 'sweep', archive_id: 'LAN-1', saved_at: Date.parse('2026-09-20T09:00:00.000Z') }]);
+    // And what a retest reads of it, for when that archive is deleted (v2.1.5).
+    expect(Object.keys(notes.kept.checks.hosts).sort()).toEqual(LAN.rawData.hosts.map((h: any) => h.ip).sort());
     expect(tx.steps.slice(1).every(s => s.sql.includes('INSERT INTO baseline_findings'))).toBe(true);
     // 'No comparison' is still the choice.
     expect(screen.getByRole('menuitem', { name: /No comparison/ }).getAttribute('aria-checked') ?? 'true').not.toBe('false');
