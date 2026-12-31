@@ -91,11 +91,11 @@ This playbook documents the internal architecture, data flow, and logic sequence
      - **The range is the CIDR, not an assumed /24.** `_udp_ping_sweep` enumerates the actual network. It previously took the first three octets and swept 1-254 regardless of prefix length, which sent datagrams *outside* a `/25` and covered 254 of 65,534 addresses on a `/16`.
      - **Capped at `MAX_UDP_SWEEP_ADDRESSES` (1,024) per subnet.** Each datagram to an unused address causes an ARP broadcast the whole segment must process, so sweeping a `/16` in full would degrade the network under assessment. Addresses beyond the cap are never contacted.
      - **This narrows the sweep, and it is reported.** On a wireless guest network 254 addresses routinely reduce to 2. The engine emits `intrusion_scope` per subnet with `addresses_in_range`, `addresses_probed`, `skipped_by_arp_filter` and `addresses_never_swept`, plus the raw `udp_sweep` counters; `intrusion_complete` carries the totals across every subnet. Two different caveats, kept apart on purpose: a host that is powered on but silent, firewalled against ARP, or slow is **asked and absent**, while an address past the cap was **never asked**. Only the first is even a weak observation, and **absence in either case is not evidence that nothing is there**.
-   - **Phase 2 (Service Enumeration)**: TCP connect scans against the live hosts. **QUICK and STEALTH = 9 ports** (`TARGET_PORTS`); **DEEP = 37 TCP + 7 UDP**. Grabs service banners and HTTP `<title>` tags for context. The counts shown in the Sweep Configurator have to match these lists — they describe the scope of the sweep in the report, and they drifted once already.
+   - **Phase 2 (Service Enumeration)**: TCP connect scans against the live hosts. **QUICK and STEALTH = 9 ports** (`TARGET_PORTS`); **DEEP = 37 TCP + 7 UDP**. Grabs service banners and HTTP `<title>` tags for context. A web answer is read to its page's title, for 2,048 bytes and at most 1 s after its headers (`TITLE_READ_S`), and no further than the point where no title can follow; the `Server` header is read from the headers alone, for HTTP, HTTPS and SSDP. The counts shown in the Sweep Configurator have to match these lists — they describe the scope of the sweep in the report, and they drifted once already.
      - **DEEP also does, per host:** TLS inspection (`deep_ssl_scan`) on one port, the first of `TLS_PORTS` (443, 8443, 9443, 5986, 6443, in that order) that is open. Up to v2.0.18 it took whichever of them answered first, which on a host with two of them open could change from run to run, and the findings with it. That inspection is about 11 TLS connections to the port (`TLS_CONNECTIONS` in `sweepModes.ts`: the certificate, TLS 1.0 and 1.1, the negotiated suite and one per weak family, and the HSTS request), some offering only weak ciphers, so an IDS may log it as a TLS scan; the DEEP card says so. UDP probes of 53, 123, 137, 161, 500, 1900 and 5353; on 161, one SNMPv3 discovery request with no community string (an agent that speaks only v1/v2c does not answer it); when 445 is open, the Windows version from the SMB NTLM challenge, whether signing is required (read from the negotiate that exchange opens with, so no extra packet), and whether SMBv1 is accepted (one more negotiate; a measured refusal drops the EternalBlue inference). Signing not required and SMBv1 accepted are reported as the on-demand SMB check reports them, with the same findings (`host.smb`, scored by `assessHost`). No login or community string is tried.
      - QUICK's and DEEP's TCP port probes run through one shared pool capped at `MAX_PORT_PROBE_THREADS` (128). Host workers: 50 for QUICK, 100 for DEEP, 10 for STEALTH. DEEP's 100 workers used to spawn a thread per port each, so the scanner could ask the OS for roughly 3,600 threads at once. **The cap is on the TCP probes only.** Each live host's TTL ping and reverse DNS lookup, and in DEEP its TLS and SMB checks, run in the host's own worker, and DEEP's seven UDP probes (the SNMPv3 request among them) get a thread and a socket each, all outside the pool: a simulated DEEP sweep of a /24 where every address had an open port peaked at 930 threads and 700 UDP sockets, and three such /24s at 1,732 threads and 1,400 sockets. A probe still queued in the pool when its run is stopped never starts (`_probe_port_for_run`), so STOP and a new sweep do not wait behind the old queue; one already connecting runs out its timeout.
      - **STEALTH** shuffles the port order, probes one port at a time with a 0.1-0.5 s gap and 0.5-2.0 s between hosts, ten hosts at a time, and uses a longer per-connection timeout. Its port probes are slower and less bursty than QUICK's, but **discovery is not slowed**: like every mode it starts with one UDP datagram to each address in the range, sent in one burst (253 datagrams within a millisecond on a /24), and the SSDP, NetBIOS and mDNS queries. A full-subnet scan is still a pattern an IDS correlates. Describe it as lower-noise port probing, never as evasion. Its timeout is passed to `scan_port` as a parameter: it used to be assigned to `self.timeout` while ten workers raced, which could leave the scanner permanently slow.
-   - **Phase 3 (OS Fingerprinting)**: Analyzes ICMP TTL return values (e.g., `128` = Windows, `64` = Linux/Unix, `255` = Cisco/Router) and retrieves MAC OUI by stripping Locally-Administered bits.
+   - **Phase 3 (OS Fingerprinting)**: Analyzes ICMP TTL return values (e.g., `128` = Windows, `64` = Linux/Unix, `255` = Cisco/Router) and reads the network card's maker from the table the Wi-Fi survey uses (`engine/scanner/oui.py`; a locally administered address names nobody, and `HYPERVISOR_OUIS` names the virtual machines that table does not). The device guess (`determine_os`) goes from what says most to what says least: a Windows version the SMB service volunteered (DEEP), the services' own words, the host's name, ports that name a device or Windows (`_ports_outweigh_maker`), the maker (`_device_from_maker`), the other ports, a randomised address with nothing open against it, and the TTL. HP has no maker rule: a printer is a host with 9100, 631 or 515 open, which only DEEP probes. 445 alone is Windows unless the TTL is not one Windows sends, or Apple or Raspberry Pi made the machine. No finding reads the guess.
 3. **Vulnerability Mapping & UI Polish**:
    - Python emits discovered hosts to the frontend.
    - **Offline CVE Intelligence (`cve_db.py`)**: During parsing, the engine cross-references open ports, service banners, and OS with an offline matrix of known CVEs (e.g., flagging Apache 2.4.49 for CVE-2021-41773).
@@ -490,6 +490,11 @@ directory scanner.
    answer counts only when the path's validator recognises the body (KEY=value
    lines for `.env`, a `[core]` section for a git config, a SQLite header for a
    database file, the title a server gives a directory listing, and so on).
+   A body sent with `Content-Encoding: gzip` or `deflate`, though none was asked
+   for, is decompressed before it is compared or recognised, up to 8 KiB of
+   output from at most 8 KiB of input, so a compression bomb costs no more than
+   a page. The size of such a file is not given: the server states the
+   compressed one.
    Nothing that changes the server is asked: a GET on `/actuator/heapdump`
    makes the process write a dump of its memory, so the actuator's index is
    read instead and an exposed heap dump is reported from it. Each request has
@@ -522,11 +527,15 @@ directory scanner.
    config is read, a value in double quotes as git reads it, and user
    information is taken out of every URL a shown remote holds.
 7. **Completeness:** `web_exposure_completed` carries `paths_total`,
-   `paths_attempted`, `paths_answered`, `paths_refused`, `complete`, `halted`,
-   `scheme` and `url`. A run is complete only when every path got an answer
+   `paths_attempted`, `paths_answered`, `paths_refused`, `paths_unread`,
+   `complete`, `halted`, `scheme` and `url`. A run is complete only when every path got an answer
    that says something. A path with no answer makes it incomplete, and so does
    a 429 (refused) or a 5xx (failed): that path was not tested, and the caveat
-   names the statuses. A server can answer in bulk: when more than half of the
+   names the statuses. So does a body in an encoding that cannot be undone
+   (`br`, `zstd`, a broken gzip stream; `paths_unread`), unless what was read of
+   it proves the file or it is the catch-all's own answer; and so do the root
+   page and the answer to a missing path when they come that way, because
+   neither could be read for a login form or a debug page. A server can answer in bulk: when more than half of the
    answers to paths that are not dot-files (no part of the path starts with a
    dot; the two such baselines count) are a redirect, 400, 421, 429 or 5xx,
    every such answer tested nothing about its path, a dot-file's too, and is
