@@ -6266,6 +6266,72 @@ placed network there was heard at -60 dBm or stronger in two groups of
 places, and all 6 that move with the rig and both heard too far apart are as
 they were.
 
+### v2.1.5: A retest that called an issue gone without reading what it rests on
+
+From the review of v2.1.4 (items 2, 3, 13, 14, 15 and 16, and idea B). The rule
+throughout: when nothing shows a fix, the answer is NOT RE-CHECKED. Each fix has
+a test that fails without it; no migration. No rule or score changes, so the
+rule set stays at 13. The five groups keep their names. The rules are in
+`src/lib/retestEvidence.ts`; the PDF and the RETEST CSV read one comparison.
+
+- **A service CVE was NO LONGER SEEN because its port had been probed.** A
+  retest whose SMB read timed out, an FTP greeting slower than the engine
+  waits, a version the service now hides, and CVE data older than the
+  baseline's each matched no CVE on an unchanged host, and read as remediation.
+  A CVE finding is now NO LONGER SEEN when a retest sweep found its port
+  closed, or read every product the finding rests on again with another
+  version, against CVE data known on both sides and neither older nor smaller
+  than the baseline's. A version that only says less ("2.4" after "2.4.49")
+  is not another version. EternalBlue and BlueKeep need the sweep to have read
+  the Windows version over SMB. An OpenSSL a header names is not gone while
+  another port of the host names that version, as its advisories move between
+  ports.
+- **A rogue access point heard without the network it copies was NO LONGER
+  SEEN.** It is scored against its neighbours of the same name, so alone it
+  raises nothing. It is now NO LONGER SEEN only where one survey scored it
+  again, heard within 30 seconds of an access point it was compared with, under
+  one name, with the security of both read. Where every access point of the
+  name was marked, none is known to be the genuine one, so all have to be heard
+  again. A verdict that only uptime, signal or channel indicators lifted over
+  the threshold is never shown gone: those change by themselves.
+- **An access point whose security was not read was NO LONGER SEEN.** Its mode
+  has to be read, and for TKIP and WPA3 transition its ciphers and key
+  management.
+- **One unchanged CVE was under both NO LONGER SEEN and NEWLY FOUND** when
+  another port of the host named a distribution on one visit only (a DEEP
+  baseline and a QUICK retest), which files the match as possibly backported.
+  Two CVE findings on one host and port with a CVE in common are one issue,
+  STILL OPEN. Where one side does not name its CVEs, the port decides.
+- **The RETEST CSV did not say when the baseline was gathered or that its
+  sweep was stopped**, so its reader took old data as gathered the day it was
+  recorded. Three columns at the end say what the PDF says.
+- **The rule for another device at an address had two holes.** Deleting the
+  baseline's archive deleted its MAC addresses, and an export of several
+  archives pooled them, so with the baseline's device in one and another device
+  in the next, the other's closed ports settled the finding. Each archive is
+  asked by itself now.
+- **A baseline keeps what a retest reads of its archive** (idea B), as `kept`
+  beside `source` in `assessment_baselines.notes`, with a version of its own.
+  v2.1.4 still reads the source of such a baseline; a `kept` that is missing,
+  malformed or of a later version is read as none, and the baseline as an older
+  one. MAC addresses are kept only for hosts with a finding. Host records stop
+  at 256 KB, hosts with findings first, and a finding on a host left out is NOT
+  RE-CHECKED. SECURITY.md says what stays when the archive is deleted.
+- **A host report did not name the CVE data its sweep used**, so no retest
+  could have shown a CVE of its baseline gone. EXPORT NODE REPORT records it.
+
+Not counted as a re-check: an INSPECT that ran again and found nothing. Each of
+its checks returns None for a service that passed and for one that did not
+answer, and the web check's `complete` can describe the server it was
+redirected to. The report's key said nothing had looked again; it now says the
+record does not tell the two apart, and to confirm the fix by hand.
+
+What the rules cost: a fix that keeps the version string, a service that stops
+stating one, and a network that is really gone beside its copy are NOT
+RE-CHECKED where they were NO LONGER SEEN. An access point copying a name with
+look-alike letters is compared by the engine but not paired by name here, so it
+is NOT RE-CHECKED too.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
@@ -6330,8 +6396,20 @@ they were.
   address since the baseline (a DHCP lease) is NEWLY FOUND at the new one. Its
   findings at the old one are NOT RE-CHECKED only where both visits recorded a
   MAC address there and the two differ, and the ARP table holds none for a
-  host on a routed subnet. A baseline recorded from a host report, or one whose
-  sweep's row is gone, moves nothing to NOT CHECKED IN THE BASELINE (v2.1.4).
+  host on a routed subnet. A baseline recorded before v2.1.5 whose archive is
+  gone has no MAC address to compare. A baseline recorded from a host report,
+  or one whose sweep's row is gone, moves nothing to NOT CHECKED IN THE
+  BASELINE (v2.1.4).
+- **A fix that only a check run by hand can show stays NOT RE-CHECKED while
+  its port is open** (anonymous FTP, a readable `.git/config`, an open share).
+  INSPECT's checks answer the same for a service that passed and one that did
+  not answer, so the archive cannot tell them apart (v2.1.5).
+- **A retest shows a service CVE gone only from a version or a closed port.** A
+  fix that keeps the version string (a distribution's backport), or a service
+  that no longer states one, is NOT RE-CHECKED (v2.1.5).
+- **Whether two access points were heard together is read from when each was
+  first and last heard.** That shows the engine could have compared them, not
+  that it did (v2.1.5).
 - **A host given up on keeps its socket until its probe returns.** A thread
   cannot be killed in Python, so an additional subnet that the sweep stopped
   waiting for finishes the host it is on before it stops. Nothing it finds is

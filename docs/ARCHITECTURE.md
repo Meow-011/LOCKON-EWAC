@@ -98,7 +98,8 @@ LOCKON-EWAC/
 │       ├── sweepScope.ts         # Per-subnet scope readings the live notices and the report share
 │       ├── reportDB.ts           # Intel report CRUD + export stamping
 │       ├── findingsDB.ts         # Findings and retest baselines
-│       ├── sweepChecks.ts        # What an archive's SMB and TLS records settled, host by host and port by port
+│       ├── sweepChecks.ts        # What an archive's checks settled and its CVE matches rest on, host by host; what a baseline keeps of it
+│       ├── retestEvidence.ts     # Whether a retest read what a baseline finding rests on
 │       ├── coverageDB.ts         # Survey coverage, frozen into the archive
 │       ├── benchmarkDB.ts        # Antenna benchmark records
 │       ├── riskEngine.ts         # The one rule set behind every severity
@@ -225,7 +226,7 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (34), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate; WebView2's browser arguments
-├── tests/                        # 33 frontend suites (1220 tests)
+├── tests/                        # 33 frontend suites (1237 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks; both refuse what the Tauri IPC refuses
 │   └── components/               # 41 files, 715 tests: vitest + jsdom against real components
