@@ -23,6 +23,7 @@ test('the strings the WLAN API and netsh write are read the same way', () => {
   assert.equal(keyManagementOf({ encryption: 'WPA2', auth_type: 'WPA2-Enterprise' }), 'enterprise');
   assert.equal(keyManagementOf({ encryption: 'WPA3', auth_type: 'WPA3-Personal' }), 'personal');
   assert.equal(keyManagementOf({ encryption: 'WPA3', auth_type: 'WPA3-Personal (WPA2 transition)' }), 'transition');
+  assert.equal(keyManagementOf({ encryption: 'WPA3', auth_type: 'WPA/WPA2/WPA3-Personal (transition)' }), 'transition');
   assert.equal(keyManagementOf({ encryption: 'WPA3', auth_type: 'WPA3-Enterprise 192-bit' }), 'enterprise');
   assert.equal(keyManagementOf({ encryption: 'WPA', auth_type: 'WPA-Personal' }), 'personal');
   assert.equal(keyManagementOf({ encryption: 'OPEN', auth_type: 'OWE' }), 'owe');

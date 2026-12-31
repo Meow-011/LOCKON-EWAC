@@ -43,9 +43,16 @@ IE_VENDOR = 221
 #: 00-0F-AC key-management suites (IEEE 802.11-2020 Table 9-151).
 _RSN_AKM_ENTERPRISE = {1, 3, 5, 11, 12, 13, 14, 15, 16, 17, 22, 23}
 #: 802.1X with SHA-1 (1) and its fast-transition form (3): what WPA2-Enterprise
-#: uses. A network offering only the SHA-256 form (5) is WPA3-Enterprise.
+#: uses.
 _RSN_AKM_ENTERPRISE_SHA1 = {1, 3}
-_RSN_AKM_PSK = {2, 4, 6}
+#: 802.1X with SHA-256 (5) or SHA-384 (23, and 22 with fast transition). With
+#: none of the SHA-1 forms beside them *and* management frame protection
+#: required, WPA3-Enterprise. The suite alone does not say so: a WPA2-Enterprise
+#: network can offer 802.1X with SHA-256 and leave protection optional or off.
+_RSN_AKM_ENTERPRISE_SHA2 = {5, 22, 23}
+#: A pre-shared key: 2, 4 with fast transition, 6 with SHA-256, and the SHA-384
+#: forms 20 and 19 (with fast transition).
+_RSN_AKM_PSK = {2, 4, 6, 19, 20}
 _RSN_AKM_SAE = {8, 9, 24, 25}
 _RSN_AKM_OWE = {18}
 _RSN_AKM_SUITE_B_192 = {12, 13}
@@ -58,6 +65,21 @@ _PHY = {4: "802.11a", 5: "802.11b", 6: "802.11g", 7: "802.11n", 8: "802.11ac",
         9: "802.11ad", 10: "802.11ax", 11: "802.11be"}
 
 _CAP_PRIVACY = 0x0010
+
+#: RSN Capabilities, bit 6: management frame protection (802.11w) required.
+_RSN_CAP_MFPR = 0x0040
+
+#: Elements of 802.11n and later: HT Capabilities and Operation, VHT
+#: Capabilities and Operation, and under element 255 the HE and EHT ones by
+#: their extension ID. The standard does not allow WEP with any of them.
+_IE_EXTENSION = 255
+_HIGH_THROUGHPUT_IDS = {45, 61, 191, 192}
+_HIGH_THROUGHPUT_EXT_IDS = {35, 36, 106, 108}
+
+#: WAPI, China's own Wi-Fi security. Its element number was also given to BSS AC
+#: Access Delay, so it is told by its suites' OUI, after version and count.
+_IE_WAPI = 68
+_WAPI_OUI = b"\x00\x14\x72"
 
 #: FILETIME of 1970-01-01, in 100 ns ticks since 1601.
 _FILETIME_UNIX_EPOCH = 116444736000000000
@@ -125,6 +147,12 @@ def ssid_hex(octets):
 
 _WPA_OUI = b"\x00\x50\xf2"
 _RSN_OUI = b"\x00\x0f\xac"
+#: The Wi-Fi Alliance's OUI, and the types of its elements read here.
+_WFA_OUI = b"\x50\x6f\x9a"
+_OSEN_PREFIX = _WFA_OUI + b"\x12"
+#: RSN Override and RSN Override 2 (WPA3 compatibility mode): an RSN element's
+#: body, from its version on, after the type.
+_RSN_OVERRIDE_PREFIXES = {_WFA_OUI + b"\x29", _WFA_OUI + b"\x2a"}
 
 
 def iter_ies(blob: bytes):
@@ -155,37 +183,87 @@ def _suites(body: bytes, offset: int):
 
 
 def _parse_security_ie(body: bytes, start: int, oui: bytes):
-    """(akm_types, pairwise_cipher_types) from an RSN body, or a WPA body past its header."""
+    """(akm_types, pairwise_cipher_types, capabilities) from an RSN body, or a WPA body past its header.
+
+    `capabilities` is 0 where the body ends before them, which is what the
+    standard says to assume: no management frame protection.
+    """
     offset = start + 2   # version
     offset += 4          # group cipher
     pairwise, offset = _suites(body, offset)
     akms, offset = _suites(body, offset)
-    return ({t for o, t in akms if o == oui}, [t for o, t in pairwise if o == oui])
+    (caps,) = struct.unpack_from("<H", body, offset) if offset + 2 <= len(body) else (0,)
+    return ({t for o, t in akms if o == oui}, [t for o, t in pairwise if o == oui], caps)
+
+
+def _cut_short(blob: bytes) -> bool:
+    """Whether a set of elements ends in the middle of one, or holds none.
+
+    Zeros at the end are padding, not a cut element. A set cut exactly between
+    two elements looks like a whole one and cannot be told from it.
+    """
+    i = 0
+    while i + 2 <= len(blob):
+        i += 2 + blob[i + 1]
+    return not blob or i > len(blob) or any(blob[i:])
+
+
+def _other_security(eid: int, body: bytes) -> bool:
+    """Whether an element announces a security this module has no label for: WAPI,
+    OSEN (the Wi-Fi Alliance's online sign-up network), or an RSN Override
+    element, which stands beside an RSN element and means nothing without it."""
+    if eid == _IE_WAPI:
+        return body[4:7] == _WAPI_OUI
+    return eid == IE_VENDOR and (body[:4] == _OSEN_PREFIX or body[:4] in _RSN_OVERRIDE_PREFIXES)
+
+
+def _high_throughput(eid: int, body: bytes) -> bool:
+    """Whether an element is one only 802.11n or later carries."""
+    if eid == _IE_EXTENSION:
+        return body[:1] != b"" and body[0] in _HIGH_THROUGHPUT_EXT_IDS
+    return eid in _HIGH_THROUGHPUT_IDS
 
 
 def security_from_ies(blob: bytes, capability: int):
     """(auth_type, cipher) as netsh would print them, from a beacon's elements.
 
-    Returns (None, None) only when the elements say something this does not
-    recognise, so the caller keeps whatever it already had rather than storing
-    a guess.
+    Returns (None, None) when the elements say something this does not
+    recognise, or were not read whole, so the caller keeps whatever it already
+    had rather than storing a guess.
     """
     rsn = wpa = None
+    overrides = []
+    other = high_throughput = False
     for eid, body in iter_ies(blob):
         if eid == IE_RSN and rsn is None:
             rsn = body
         elif eid == IE_VENDOR and body[:4] == _WPA_OUI + b"\x01" and wpa is None:
             wpa = body
+        else:
+            other = other or _other_security(eid, body)
+            high_throughput = high_throughput or _high_throughput(eid, body)
+            if eid == IE_VENDOR and body[:4] in _RSN_OVERRIDE_PREFIXES:
+                overrides.append(body[4:])
 
     if rsn is not None:
-        akms, pairwise = _parse_security_ie(rsn, 0, _RSN_OUI)
+        akms, pairwise, caps = _parse_security_ie(rsn, 0, _RSN_OUI)
+        if akms & _RSN_AKM_PSK:
+            # WPA3 compatibility mode: the RSN element says WPA2-PSK, for every
+            # client, and an RSN Override element, an RSN element in a vendor
+            # one, offers SAE to those that read it. Both are accepted, as in
+            # transition mode, where one element lists the two.
+            for override in overrides:
+                more_akms, more_pairwise, _ = _parse_security_ie(override, 0, _RSN_OUI)
+                if more_akms & _RSN_AKM_SAE:
+                    akms |= more_akms & _RSN_AKM_SAE
+                    pairwise = pairwise + more_pairwise
         legacy = None
         if wpa is not None:
             # Both elements: WPA/WPA2 mixed mode. It still lets a WPA1 client
             # join, usually with TKIP, and calling it "WPA2-Personal" -- as
             # this did -- hid that from the report. The WPA element's ciphers
             # are part of what the network accepts, so they go in the label.
-            legacy_akms, legacy_pairwise = _parse_security_ie(wpa, 4, _WPA_OUI)
+            legacy_akms, legacy_pairwise, _ = _parse_security_ie(wpa, 4, _WPA_OUI)
             pairwise = list(pairwise) + list(legacy_pairwise)
             legacy = ("Enterprise" if 1 in legacy_akms else "Personal" if 2 in legacy_akms else None)
         cipher = _cipher_label(pairwise)
@@ -194,6 +272,10 @@ def security_from_ies(blob: bytes, capability: int):
         if akms & _RSN_AKM_SAE:
             # SAE beside PSK is transition mode: a WPA2 client is still accepted.
             if akms & _RSN_AKM_PSK:
+                # And a WPA1 one, where the WPA element is there too. The label
+                # begins as WPA/WPA2's does, which is how the rules know it.
+                if legacy == "Personal":
+                    return "WPA/WPA2/WPA3-Personal (transition)", cipher
                 return "WPA3-Personal (WPA2 transition)", cipher
             return "WPA3-Personal", cipher
         if akms & _RSN_AKM_OWE:
@@ -201,7 +283,8 @@ def security_from_ies(blob: bytes, capability: int):
         if akms & _RSN_AKM_ENTERPRISE:
             if legacy == "Enterprise":
                 return "WPA/WPA2-Enterprise", cipher
-            if 5 in akms and not akms & _RSN_AKM_ENTERPRISE_SHA1:
+            if (akms & _RSN_AKM_ENTERPRISE_SHA2 and not akms & _RSN_AKM_ENTERPRISE_SHA1
+                    and caps & _RSN_CAP_MFPR):
                 return "WPA3-Enterprise", cipher
             return "WPA2-Enterprise", cipher
         if akms & _RSN_AKM_PSK:
@@ -211,7 +294,7 @@ def security_from_ies(blob: bytes, capability: int):
         return None, None
 
     if wpa is not None:
-        akms, pairwise = _parse_security_ie(wpa, 4, _WPA_OUI)
+        akms, pairwise, _ = _parse_security_ie(wpa, 4, _WPA_OUI)
         cipher = _cipher_label(pairwise)
         if 1 in akms:
             return "WPA-Enterprise", cipher
@@ -219,9 +302,19 @@ def security_from_ies(blob: bytes, capability: int):
             return "WPA-Personal", cipher
         return None, None
 
-    # No security element: WEP if the privacy bit is set, open otherwise.
-    # Windows prints WEP as "Open" + "WEP", and security_family reads it so.
+    # No security element. That says WEP or open only of a beacon read whole:
+    # a driver that returned no elements, or cut them short, may have left out
+    # the RSN one, and a WPA2 network came out as "WEP, CRITICAL" that way. Nor
+    # does it when the beacon announces a security of another kind.
+    if other or _cut_short(blob):
+        return None, None
+    # WEP if the privacy bit is set, open otherwise. Windows prints WEP as
+    # "Open" + "WEP", and security_family reads it so. An 802.11n or later
+    # network may not use WEP, so with those elements the privacy bit means a
+    # security this does not know (a bridge's own, for one).
     if capability & _CAP_PRIVACY:
+        if high_throughput:
+            return None, None
         return "Open", "WEP"
     return "Open", "None"
 
@@ -364,8 +457,7 @@ def bss_load(blob: bytes):
     return None, None
 
 
-#: The Wi-Fi Alliance's OUI, and the type of its OWE Transition Mode element.
-_WFA_OUI = b"\x50\x6f\x9a"
+#: The Wi-Fi Alliance's OWE Transition Mode element.
 _OWE_TRANSITION_PREFIX = _WFA_OUI + b"\x1c"
 
 
@@ -450,11 +542,13 @@ _BAND_NEUTRAL_IDS = (54, 70, 107, 111, 127)
 
 #: Vendor elements left out of the fingerprint: WPA (security, judged
 #: elsewhere), WPS (switched on per radio, and its state changes), Wi-Fi
-#: Direct and Display (the device's, not the network's) and OWE Transition
-#: (only the open half of a pair has the open half's view of it).
+#: Direct and Display (the device's, not the network's), OWE Transition
+#: (only the open half of a pair has the open half's view of it) and the RSN
+#: Override elements (security, as RSN itself: 0x2B is RSN Extension Override).
 _FINGERPRINT_SKIP_VENDOR = {
     _WPA_OUI + b"\x01", _WPS_PREFIX,
     _WFA_OUI + b"\x09", _WFA_OUI + b"\x0a", _OWE_TRANSITION_PREFIX,
+    *_RSN_OVERRIDE_PREFIXES, _WFA_OUI + b"\x2b",
 }
 
 

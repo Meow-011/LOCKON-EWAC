@@ -755,7 +755,14 @@ class SurveyMixin:
         self._publish_cycle = getattr(self, "_publish_cycle", 0) + 1
         for ap in results:
             if ap.get('bssid'):
-                self._ap_cache[ap['bssid']] = dict(ap, _seen_at=now, _cycle=self._publish_cycle)
+                heard = dict(ap, _seen_at=now, _cycle=self._publish_cycle)
+                # A reading whose security could not be read (a beacon the
+                # driver returned cut short) does not undo the one before it,
+                # as in the store and the database.
+                before = self._ap_cache.get(ap['bssid']) or {}
+                if not heard.get('encryption') and before.get('encryption'):
+                    heard.update({k: before.get(k) for k in ('encryption', 'auth_type', 'cipher')})
+                self._ap_cache[ap['bssid']] = heard
         # pop, not del: purge_data rebinds _ap_cache from the stdin thread, and
         # a KeyError here would end the survey as aborted.
         for bssid in [b for b, a in self._ap_cache.items()

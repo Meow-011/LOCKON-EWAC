@@ -1207,6 +1207,27 @@ def test_the_beacon_s_uptime_and_fingerprint_are_scored_but_not_published():
     assert cached["_tsf_uptime_s"] == 120.0 and cached["_ie_fingerprint"] == ("id:127",)
 
 
+def test_an_unread_security_does_not_undo_the_reading_before_it():
+    """A beacon the driver returned cut short says nothing about security. The
+    scorer compared the access point as unknown for that cycle, and an open copy
+    of it was not one."""
+    h = make_handler()
+    real, copy = "00:00:5E:00:53:01", "00:00:5E:00:53:02"
+    read = {"bssid": real, "ssid": "X", "rssi": -50, "encryption": "WPA2", "auth_type": "WPA2-Personal", "cipher": "CCMP"}
+    h._publish_aps([dict(read)], None, None, simulated=True)
+    h._publish_aps([{"bssid": real, "ssid": "X", "rssi": -51, "encryption": None},
+                    {"bssid": copy, "ssid": "X", "rssi": -50, "encryption": "OPEN"}], None, None, simulated=True)
+    cached = h._ap_cache[real]
+    assert (cached["encryption"], cached["auth_type"], cached["cipher"], cached["rssi"]) == (
+        "WPA2", "WPA2-Personal", "CCMP", -51), cached
+    sent = {a["bssid"]: a for a in events(h, "aps_batch")[-1]["aps"]}
+    assert sent[real]["encryption"] is None, "what is published is what was read"
+    assert sent[copy]["is_evil_twin"] is True, sent[copy]
+    # A later reading replaces it, as before.
+    h._publish_aps([dict(read, encryption="WPA3", auth_type="WPA3-Personal")], None, None, simulated=True)
+    assert h._ap_cache[real]["encryption"] == "WPA3"
+
+
 def test_the_hardware_test_never_reads_the_survey_s_serial_port():
     """Reading the survey's own handle took lines its GPS loop then never saw."""
     from ipc.hardware import report_shared_gps
