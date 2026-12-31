@@ -1,6 +1,6 @@
 /**
- * Every export of an archive: the PDF (and its in-app preview), CSV, JSON to
- * the clipboard, KMZ and GeoJSON.
+ * Every export of an archive: the PDF (and its in-app preview), CSV, the
+ * retest CSV against a chosen baseline, JSON to the clipboard, KMZ and GeoJSON.
  */
 import { useEffect, useRef, useState } from 'react';
 import jsPDF from 'jspdf';
@@ -8,7 +8,7 @@ import type { Report as IntelReport } from '../../stores/reportStore';
 import type { RetestDelta } from '../../lib/findingsDB';
 import { sha256Hex, recordExport } from '../../lib/reportDB';
 import { exportBaseName } from '../../lib/report/exports/apRows';
-import { buildCsv } from '../../lib/report/exports/csv';
+import { buildCsv, buildRetestCsv } from '../../lib/report/exports/csv';
 import { buildKml } from '../../lib/report/exports/kml';
 import { buildGeoJson } from '../../lib/report/exports/geojson';
 import { assembleReportData } from '../../lib/report/assemble';
@@ -35,7 +35,8 @@ import { surveyTracksFor } from '../../lib/report/surveyTracks';
 import { apsOf, dedupeApsByBssid, downloadBlob, errText, isWirelessReport, stableSelectionId } from '../../lib/report/archive';
 import type { ShowNotification } from './useReportNotice';
 
-export type ExportState = 'IDLE' | 'PDF_LOADING' | 'PDF_DONE' | 'CSV_DONE' | 'JSON_DONE';
+export type ExportState =
+  | 'IDLE' | 'PDF_LOADING' | 'PDF_DONE' | 'CSV_DONE' | 'RETEST_CSV_LOADING' | 'RETEST_CSV_DONE' | 'JSON_DONE';
 
 export function useArchiveExports({ showNotification, baselineId, baselineDelta }: {
   showNotification: ShowNotification;
@@ -121,6 +122,38 @@ export function useArchiveExports({ showNotification, baselineId, baselineDelta 
 
     setExportState('CSV_DONE');
     showNotification(`CSV HANDED TO DOWNLOAD HANDLER: ${fileName} (check your browser download location)`, 'success');
+    resetExportStateSoon();
+  };
+
+  /**
+   * Every row of every retest group, against the baseline chosen under COMPARE
+   * AGAINST: the rows the PDF does not print past 60 a group. The delta is the
+   * one a PDF of this archive would compare (`assembleReportData`), read as the
+   * report data holds it. That takes as long as the PDF's data does, so the
+   * menu is busy meanwhile, as it is for the PDF.
+   */
+  const handleExportRetestCSV = async (report: IntelReport) => {
+    if (baselineId === null) return;
+    const fileName = `${exportBaseName(report)}-retest.csv`;
+    let rows = 0;
+    setExportState('RETEST_CSV_LOADING');
+    try {
+      const { retest, retestError } = await assembleReportData([report], { baselineId, baselineDelta });
+      if (retestError || !retest) throw new Error(retestError ?? 'the comparison could not be produced');
+      // As the PDF says in its place: a count with no findings behind it is not compared.
+      if (retest.baseline_unrecorded) {
+        throw new Error(`baseline "${retest.baseline_label ?? `#${baselineId}`}" was recorded by an earlier version, which kept only a count of its findings; record a new baseline from the archive it should describe`);
+      }
+      rows = retest.still_open.length + retest.newly_found.length + retest.not_checked_then.length
+        + retest.no_longer_seen.length + retest.not_rechecked.length;
+      downloadBlob(new Blob(['﻿' + buildRetestCsv(retest)], { type: 'text/csv;charset=utf-8;' }), fileName);
+    } catch (err) {
+      setExportState('IDLE');
+      showNotification(`RETEST CSV EXPORT FAILED: ${errText(err)} — no file was written.`, 'error');
+      return;
+    }
+    setExportState('RETEST_CSV_DONE');
+    showNotification(`RETEST CSV HANDED TO DOWNLOAD HANDLER: ${fileName}, ${rows} row(s) (check your browser download location)`, 'success');
     resetExportStateSoon();
   };
 
@@ -501,7 +534,7 @@ export function useArchiveExports({ showNotification, baselineId, baselineDelta 
 
   return {
     exportState, previewPdfUrl, setPreviewPdfUrl,
-    handleCopyRaw, handleExportCSV, handleExportKML, handleExportGeoJSON, handleExportPDF,
+    handleCopyRaw, handleExportCSV, handleExportRetestCSV, handleExportKML, handleExportGeoJSON, handleExportPDF,
   };
 }
 

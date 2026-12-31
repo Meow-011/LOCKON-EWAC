@@ -883,6 +883,26 @@ test('the survey map key draws the four shapes with their counts, and the captio
   assert.deepEqual(overrun(lines), [], 'a key or caption line runs past the margin');
 });
 
+test('a figure on the grid because the installed archive would not load says so under it', () => {
+  // Review of v2.1.3, retest-report LOW 1: it said no archive could be read.
+  const doc = new jsPDF();
+  const lines = record(doc);
+  doc.addImage = () => doc;
+  const layout = createLayout(doc);
+  const surveyMap = {
+    ...NO_FIGURE, reason: undefined, image: 'data:image/jpeg;base64,AAAA', width: 1600, height: 1100,
+    plotted: 1, counts: { HIGH: 1 }, shapes: { diamond: 0, triangle: 0, square: 0, circle: 1 },
+    basemap: 'offline-grid', basemapArchiveFailed: true,
+  };
+  renderSurveyCoverage(layout, { coverageSections: [] }, { surveyMap });
+
+  const text = textOf(lines);
+  assert.match(text, /BASEMAP UNAVAILABLE - THIS IS A GRID, NOT CARTOGRAPHY/);
+  assert.match(text, /the offline basemap archive installed on this machine was read but would not load, so the backdrop is the offline grid/);
+  assert.doesNotMatch(text, /no offline basemap archive could be read/);
+  assert.deepEqual(overrun(lines), []);
+});
+
 test('an export with nothing to draw prints no survey-map notice', async () => {
   const { lines } = await renderDocument([lan({ hosts: [] })]);
   assert.ok(!lines.some(l => l.text === 'SURVEY MAP'));
@@ -956,6 +976,49 @@ test('a passive capture is printed as heard, not probed, and a station also prob
 test('an archive with no passive capture prints no passive section', async () => {
   const { lines } = await renderDocument([lan({ hosts: [{ ip: '10.0.0.5', open_ports: [] }] })]);
   assert.doesNotMatch(textOf(lines), /HEARD PASSIVELY/);
+});
+
+test('an archive with nothing in it prints a sentence, not a table with only its header row', async () => {
+  /*
+    Review of v2.1.3, retest-report LOW 5: a sweep saved after STOP with no
+    host printed a HOSTS page holding the column headings and nothing else.
+    Addresses from RFC 5737; the station is made up.
+  */
+  const onPageOf = (lines, heading) => {
+    const page = lines.find(l => l.text === heading)?.page;
+    assert.ok(page, `no "${heading}" page`);
+    return lines.filter(l => l.page === page).map(l => l.text);
+  };
+
+  const sweep = await renderDocument([lan({ subnet: '192.0.2.0/24' }, { targetName: 'STOPPED SWEEP' })]);
+  const hosts = onPageOf(sweep.lines, 'HOSTS: STOPPED SWEEP');
+  assert.ok(hosts.includes('No host answered in this sweep (see SUBNET SWEEP COVERAGE).'), JSON.stringify(hosts));
+  assert.ok(!hosts.includes('IP Address'), 'the empty table is still drawn');
+  assert.ok(sweep.lines.some(l => l.text === 'SUBNET SWEEP COVERAGE'), 'the sentence points at a section that is not there');
+
+  // What a passive capture heard still follows, on the same page.
+  const heard = await renderDocument([lan({
+    subnet: '192.0.2.0/24',
+    passiveCapture: {
+      startedAt: Date.UTC(2026, 11, 8, 9, 0, 0), interface: 'Wi-Fi', dropped: 0,
+      hosts: [{ ip: '192.0.2.77', mac: '00:00:5e:00:53:77', hostname: 'printer', source: 'MDNS', timestamp: '2026-12-08T09:02:00Z' }],
+    },
+  }, { targetName: 'QUIET LAN' })]);
+  const quiet = onPageOf(heard.lines, 'HOSTS: QUIET LAN');
+  assert.ok(quiet.includes('No host answered in this sweep (see SUBNET SWEEP COVERAGE).'));
+  assert.ok(quiet.includes('HEARD PASSIVELY, NOT PROBED'), JSON.stringify(quiet));
+  assert.ok(quiet.includes('00:00:5E:00:53:77'));
+  const at = text => heard.lines.find(l => l.text === text);
+  assert.ok(at('HEARD PASSIVELY, NOT PROBED').y > at('No host answered in this sweep (see SUBNET SWEEP COVERAGE).').y,
+    'the passive section is not below the sentence');
+
+  // A survey that heard nothing, likewise, and no line about position codes it does not have.
+  const survey = await renderDocument([wifi([], { targetName: 'QUIET ROAD' })]);
+  const networks = onPageOf(survey.lines, 'NETWORKS: QUIET ROAD');
+  assert.ok(networks.includes('No network was heard in this survey.'), JSON.stringify(networks));
+  assert.ok(!networks.includes('BSSID'));
+  assert.doesNotMatch(networks.join(' '), /Pos\. codes are explained/);
+  for (const doc of [sweep, heard, survey]) assert.deepEqual(overrun(doc.lines), []);
 });
 
 test('the table of archives in a consolidated summary keeps to the document margins', async () => {
@@ -1955,7 +2018,7 @@ const retestDelta = (over = {}) => ({
   still_open: [], newly_found: [], not_checked_then: [], no_longer_seen: [], not_rechecked: [],
   baseline_label: 'BEFORE THE FIX', baseline_at: '2026-12-01 10:00:00', baseline_unrecorded: false,
   baseline_gathered_at: '2026-12-01 09:40:00', baseline_gathered_from: 'sweep',
-  baseline_sweep_mode: 'DEEP', ...over,
+  baseline_sweep_mode: 'DEEP', baseline_kind: 'sweep', baseline_source: null, baseline_stopped: null, ...over,
 });
 const portIssue = (category, key, title) => ({
   fingerprint: `HOST|192.0.2.10|${category}|${key}`, subject_type: 'HOST', subject_id: '192.0.2.10',
@@ -2013,7 +2076,7 @@ test('an empty NOT CHECKED IN THE BASELINE says whether the baseline sweep could
   assert.match(only, /NEWLY FOUND SINCE THE BASELINE \(0\) Nothing was observed that the baseline did not already hold, apart from what its sweep did not look for \(below\)\./);
 
   const known = textOf(await retestSection(retestDelta({ baseline_sweep_mode: 'QUICK' })));
-  assert.match(known, /NOT CHECKED IN THE BASELINE \(0\) Nothing was observed on a port the baseline's sweep is not known to have probed, or by an SMB or TLS check its archive shows did not run on a port it lists open\./);
+  assert.match(known, /NOT CHECKED IN THE BASELINE \(0\) Nothing was observed on a port the baseline's sweep is not known to have probed, by an SMB or TLS check or a check the operator runs by hand that its archive shows did not run on a port it lists open, or on a host its archive names as not probed\./);
   assert.match(known, /NEWLY FOUND SINCE THE BASELINE \(0\) Nothing was observed that the baseline did not already hold\. /);
 
   // A baseline from a wireless survey, or a sweep whose row is gone: everything it lacks is new, as before.
@@ -2055,6 +2118,80 @@ test('the retest key names the pair that is one issue, the TLS check a baseline 
   assert.match(text, /a TLS finding on a host and port the baseline's archive lists open but holds no TLS record for \(QUICK and STEALTH inspect no TLS; DEEP inspects only a host's first HTTPS port\)/);
   assert.match(text, /any finding of a service check \(SMB, TLS, a web file, Telnet, Redis\) where a retest sweep that saw the host probed its port and found it closed/);
   assert.deepEqual(overrun(lines), []);
+});
+
+test("the retest section says why a baseline's data cannot be dated from what the baseline names", async () => {
+  /*
+    From the review of v2.1.3 (item 4). Every baseline that could not be dated
+    spoke of "its sweep", one recorded from a survey too, and one recorded from
+    a host report was said to have no archive here while its archive was here.
+    A baseline recorded from v2.1.4 names its archive and keeps its time.
+  */
+  const why = async over => {
+    const text = textOf(await retestSection(retestDelta({ baseline_gathered_at: null, baseline_gathered_from: null, ...over })));
+    return text.slice(text.indexOf('cannot be told, as '), text.indexOf(': the findings of the archive'));
+  };
+  assert.equal(await why({ baseline_kind: 'sweep' }), 'cannot be told, as this computer holds neither its archive nor the time its sweep ended');
+  assert.equal(await why({ baseline_kind: 'survey' }), 'cannot be told, as this computer no longer holds the archive of its survey');
+  assert.equal(await why({ baseline_kind: null }), 'cannot be told, as this baseline does not name the sweep or survey it came from');
+  assert.equal(await why({ baseline_kind: 'host', baseline_source: { kind: 'host', archive_id: 'NODE-192-0-2-80-1', saved_at: null } }),
+    'cannot be told, as the archive it was recorded from records no time');
+});
+
+test("a baseline from a sweep that was stopped is said to be stopped, before the counts", async () => {
+  /*
+    From the review of v2.1.3 (item 5). A baseline recorded from a sweep HALT
+    stopped holds nothing about the addresses the sweep never reached, and the
+    section said only when the sweep ended.
+  */
+  const lines = await retestSection(retestDelta({ baseline_stopped: { reached: 150, planned: 230 } }));
+  assert.match(textOf(lines), /THE BASELINE'S SWEEP WAS STOPPED BEFORE IT FINISHED It was stopped after 150 of 230 planned address\(es\)\. The baseline holds nothing about an address its sweep never reached, so a finding on such a host is listed below as NEWLY FOUND although nobody looked there then\. A host its archive names as not probed \(the probe failed\) is under NOT CHECKED IN THE BASELINE instead\./);
+  const texts = lines.map(l => l.text);
+  assert.ok(texts.indexOf("THE BASELINE'S SWEEP WAS STOPPED BEFORE IT FINISHED") < texts.indexOf('NO LONGER SEEN'), 'said after the counts');
+  assert.deepEqual(overrun(lines), []);
+
+  // Stopped before it restated a figure, and with no row to read its failed hosts against.
+  const unknown = textOf(await retestSection(retestDelta({ baseline_stopped: { reached: null, planned: null }, baseline_sweep_mode: null })));
+  assert.match(unknown, /BEFORE IT FINISHED How many addresses it had reached before the stop was not recorded\. The baseline holds nothing about/);
+  assert.doesNotMatch(unknown, /A host its archive names as not probed/);
+  // Not stopped: nothing to say.
+  assert.doesNotMatch(textOf(await retestSection(retestDelta())), /STOPPED BEFORE IT FINISHED/);
+});
+
+test('the retest key names the checks run by hand, a host not probed, and that hosts are matched by address', async () => {
+  // From the review of v2.1.3 (items 1, 2 and 5).
+  const lines = await retestSection(retestDelta());
+  const text = textOf(lines);
+  assert.match(text, /a finding of a check the operator runs by hand \(INSPECT, WEB EXPOSURE, the SMB drawer's share check\) on a host and port the baseline's archive lists open but holds no record of that check for/);
+  assert.match(text, /or any finding on a host the baseline's archive names as not probed: it is listed apart from NEWLY FOUND/);
+  assert.match(text, /or the address answered with another MAC address than at the baseline, so it may be another device\./);
+  assert.match(text, /Hosts are matched by address, not by device: a host given another address since the baseline \(a new DHCP lease\) appears at its new address as NEWLY FOUND/);
+  assert.deepEqual(overrun(lines), []);
+});
+
+test('a retest group past 60 rows says where the rest are', async () => {
+  /*
+    Review of v2.1.3, retest-report idea 2. "N further row(s) in this group
+    are not printed", and they were printed nowhere: 258 of 318 STILL OPEN.
+  */
+  const many = Array.from({ length: 65 }, (_, i) =>
+    portIssue('exposed_service', String(2000 + i), `Service on port ${2000 + i} reachable`));
+  const one = await retestSection(retestDelta({ still_open: many }));
+  assert.match(textOf(one), /5 further row\(s\) in this group are not printed\. Every row of every group is in the RETEST CSV \(EXPORT menu, under DATA, with this baseline selected\)\./);
+  assert.ok(one.some(l => l.text.includes('Service on port 2059 reachable')), 'the 60th row is not printed');
+  assert.ok(!one.some(l => l.text.includes('Service on port 2060 reachable')), 'the 61st row is printed');
+  assert.deepEqual(overrun(one), []);
+
+  // A document of several archives: the CSV is made from one, and says so.
+  const data = await assembleReportData([lan({ hosts: [] }), lan({ hosts: [] })], { baselineId: 1, baselineDelta: retestDelta({ still_open: many }) });
+  const doc = new jsPDF();
+  const several = record(doc);
+  renderRetestDelta(createLayout(doc), data, { baselineId: 1 });
+  assert.match(textOf(several), /5 further row\(s\) in this group are not printed\. The RETEST CSV \(EXPORT menu, under DATA, with this baseline selected\) lists every row for one archive at a time, comparing that archive alone with the baseline\./);
+  assert.deepEqual(overrun(several), []);
+
+  // Under the cap, nothing is said.
+  assert.doesNotMatch(textOf(await retestSection(retestDelta({ still_open: many.slice(0, 60) }))), /further row|RETEST CSV/);
 });
 
 // ── A document says nothing about a kind of survey it does not contain ───────

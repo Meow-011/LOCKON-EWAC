@@ -161,7 +161,8 @@ export function ArchiveList({
           })()}
           <button
             onClick={() => handleExportPDF(reports.filter(r => selectedIds.includes(r.id)))}
-            disabled={exportState === 'PDF_LOADING'}
+            // One export that takes time at once: the retest CSV assembles the PDF's data too.
+            disabled={exportState === 'PDF_LOADING' || exportState === 'RETEST_CSV_LOADING'}
             className="w-full py-2 bg-red-900/20 hover:bg-red-900/40 border border-red-500/30 text-red-400 rounded text-xs font-tactical tracking-wider flex items-center justify-center gap-2 transition-colors"
           >
             {exportState === 'PDF_LOADING' ? (

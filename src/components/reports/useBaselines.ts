@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { Report as IntelReport } from '../../stores/reportStore';
 import { createBaseline, listBaselines, type RetestDelta } from '../../lib/findingsDB';
-import { assessReport, missionIdOf, sessionIdOf } from '../../lib/report/archive';
+import { assessReport, baselineSourceOf, missionIdOf, sessionIdOf } from '../../lib/report/archive';
 import { withFullStop } from '../../lib/sentence';
 import type { ShowNotification } from './useReportNotice';
 
@@ -75,9 +75,12 @@ export function useBaselines(showNotification: ShowNotification) {
       // its delta counted other engagements' remediation.
       // The archive's own findings, assessed now, are what later exports are
       // compared against -- the same rule set the PDF applies to them.
+      // And the archive itself, so a retest can date the baseline and read its
+      // checks from it, whatever kind of archive it is (v2.1.4).
       await createBaseline(label, {
         mission_id: missionIdOf(report),
         session_id: sessionIdOf(report),
+        source: baselineSourceOf(report),
         findings: assessReport(report),
       });
       await refreshBaselines();
