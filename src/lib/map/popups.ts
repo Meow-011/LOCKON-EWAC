@@ -65,7 +65,7 @@ export interface ApPopupFacts {
   deviceShare?: unknown;
   /** "hidden network on the same device as <SSID>" (`hiddenSiblingLabel`), or null. */
   hiddenSibling?: unknown;
-  /** Placed from its whole device's readings (`isPlacedWithDevice`). */
+  /** Placed from its device's readings (`isPlacedWithDevice`). With `twoGroups`, from the other networks' alone. */
   pooled?: unknown;
   /**
    * The widest ring this map draws, where it has a limit (the live map's
@@ -192,7 +192,9 @@ export function positionQualifier(props: ApPopupFacts): string {
           ? `, ${escapeHtml(formatMetres(props.mirrorDistanceM))} apart`
           : ''
       }</div>` : ''}
-      ${truthy(props.pooled) ? `<div class="text-gray-400 mt-0.5">${PLACED_WITH_DEVICE_LABEL}: pooled from all its networks</div>` : ''}
+      ${truthy(props.pooled) ? `<div class="text-gray-400 mt-0.5">${PLACED_WITH_DEVICE_LABEL}: ${
+        // Marked G, its own readings were left out (`resolveDevices`).
+        truthy(props.twoGroups) ? "the position of the device's other networks" : 'pooled from its networks'}</div>` : ''}
       <div class="text-gray-500 mt-0.5">estimated position, not a surveyed one</div>
     </div>
   `;

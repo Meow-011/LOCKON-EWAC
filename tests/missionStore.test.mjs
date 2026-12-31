@@ -476,6 +476,38 @@ test('settleEstimates places the networks of one device together, as a replay do
   assert.equal(archived._estimate, undefined);
 });
 
+test('a network marked at two groups of places keeps the mark through settleEstimates and into the archive', async () => {
+  /*
+    Review of v2.1.4, positions finding 1. A copy of one of a router's networks
+    500 m away: the cloned one was marked, then placed with its device from the
+    readings of both radios, and the archive had no mark. Port Kestrel.
+  */
+  const lat0 = 19.8421, lon0 = -141.2367, M = 111320, mLon = M * Math.cos(lat0 * Math.PI / 180);
+  const cloned = '00:00:5E:00:53:10', guest = '00:00:5E:00:53:11';
+  let k = 0;
+  for (const east of [-30, 530]) {
+    for (let north = -250; north <= 250; north += 25) {
+      const at = { latitude: lat0 + north / M, longitude: lon0 + east / mLon };
+      const wobble = [2, -3, 1, 3, -2, -1][k++ % 6];
+      const rssi = radio => Math.round(20 - 20 * Math.log10(Math.hypot(east - radio, north)) - 20 * Math.log10(2437) + 27.55) + wobble;
+      const heard = Math.max(rssi(0), rssi(500));
+      add({ bssid: cloned, ssid: 'Office', encryption: 'WPA2', frequency: 2437, ...at, rssi: heard });
+      if (rssi(0) >= -91) add({ bssid: guest, ssid: 'Guest', encryption: 'WPA2', frequency: 2437, ...at, rssi: rssi(0) });
+    }
+  }
+  await settleEstimates();
+  assert.equal(get(cloned)._estimate.twoGroups, true, 'its own estimate is marked');
+  const archived = archivedAccessPoint(get(cloned));
+  assert.equal(archived.device_networks, 2);
+  assert.equal(archived.location_pooled, true);
+  assert.equal(archived.location_two_groups, true, 'the device pass dropped the mark');
+  assert.match(JSON.parse(archived.location_notes)[0], /^Heard at two groups of places /);
+  const other = archivedAccessPoint(get(guest));
+  assert.ok(!other.location_two_groups);
+  assert.equal(archived.latitude, other.latitude);
+  assert.equal(archived.longitude, other.longitude);
+});
+
 /*
   ── The counters re-judged every access point on every batch ─────────────────
 

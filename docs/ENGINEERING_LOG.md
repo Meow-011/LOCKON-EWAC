@@ -6345,6 +6345,105 @@ severity or retest fingerprint reads either field; but a false archive finding
 in a baseline will read NO LONGER SEEN once the check runs again, and an Apache
 CVE taken from another header line likewise.
 
+### v2.1.5: A mark the device pass dropped, a nearly loaded report map, elevation taken for the basemap, and the copy a mistaken restore cost
+
+From the review of v2.1.4: positions-host findings 1 to 4 (items 4, 18 and 19)
+and retest-report LOW 2 and LOW 5 (items 12 and 17).
+
+**Code G lost in the device pass (item 4).** A router's cloned network was
+marked heard at two groups of places, then pooled with the router's other
+networks. Pooled readings seldom read as two radios, so it took the device's
+position and lost the mark, live before an archive, on replay, and in every
+export (224 of 287 runs in the review). `resolveDevices` now leaves a marked
+network's readings out of the pool and gives it the position of the device's
+other networks wherever they resolve, with its mark and note first. Two other
+rules were tried. Keeping its own estimate keeps the mark on a position between
+the two radios: of 590 marked runs its radius covered the genuine radio in 80,
+at a median 227 m, against 578 at 9 m for the rule shipped, and v2.1.4's 471 at
+41 m with the mark lost in 470. Taking the device's only where the two agree and
+it is tighter, as other networks do, covered it about half as often as always
+taking it, because a marked network's own position is the one in doubt.
+
+The siblings were touched too: one with no position of its own was placed from
+readings that were partly the copy's. Where siblings were barely heard (480
+runs), v2.1.4 placed 447, with 125 of their transmitters inside the radius and
+58 siblings marked G for the copy; now 312 are placed, 105 inside, none marked,
+and the rest have no position. Position method version 7
+(`LOCALIZATION_VERSION`): only devices with a marked network change. On the
+development database (13 missions with fixes, 446,663 readings, 8,805 network
+histories) no network is marked, and no position, radius or code changed. The
+limits count the networks method 6 placed with their device, which may have
+lost the mark; the archive cannot say which did.
+
+**What G misses and marks wrongly (item 18).** The figures in the docs were for
+500 m past each radio, driven once, and did not say so. At 30 m from the road
+76% of clones are marked after 500 m, 42% after 400 m, 3% after 300 m and none
+after 200 m, with a scan every 25 m. Walked or repeated routes mark one fixed
+access point more often: places closer together than a shadow is long are not
+independent readings of it, and the F test takes them for such. With shadowing
+alike for 10 to 50 m, one was marked in none of 2,577
+runs driven once, but 4% walked once and 7% walked three times, up to 52 of 243
+in one setting. The appendix's limits, FEATURES and the location methods (§4e)
+say so. The figures for copies, shaded roads and walked routes were measured
+again on the shipped code; the two rows of settings with no false mark are
+v2.1.4's. The rule itself did not change: a correction for correlated places would need the length of the
+shadows, which the readings do not give.
+
+**A nearly loaded report map replaced by the grid (item 12).** v2.1.4 swapped
+any figure whose wait ran out, because tiles that hang never fail. With no
+archive installed, eleven tiles loaded and one on its way became a grid whose
+note said the map could not be fetched. The figure now follows each tile from
+its request to its answer. With no archive to swap to, a wait that ran out keeps
+the online map when more tiles loaded than failed or hang, and the note says
+BASEMAP MAY BE INCOMPLETE and how many of how many had not arrived. All tiles
+hanging, or one loaded and the rest hanging, still gives the grid; an installed
+archive is still used.
+
+**Elevation counted as the basemap (item 17).** `isBasemapSource` took every
+source but GeoJSON for the basemap, and the 3D ground's elevation comes from
+another host. With 3D on behind a filter that blocks the imagery, each elevation
+tile that loaded ended the run of failures and the map stayed blank online; with
+the elevation blocked, its failures could take a good basemap away. Elevation
+sources (`raster-dem`) no longer count, and their failure has its own words. The
+report figure shares the rule, though it draws no 3D ground.
+
+**A mistaken restore cost the newer copy (item 19).** An update failed, its copy
+was put back and used for a week, and the update failed again, naming that
+start's own copy. Put the first back by mistake, both being named for the same
+version, and the next start made a third copy: the one with the week was neither
+the version's first nor its newest, and was deleted. Migrations cannot tell this
+from a retry, since all three record the same ones, so the copies are compared:
+`src-tauri/src/backup.rs` keeps a copy when no kept one of its version both has
+the last row of each of its tables and records no migration it lacks, at most
+two a version, for each of the last three. The queries of one comparison took
+14 ms on a database of 148 MB. Without a restore there is never such a copy, so
+updates that start keep three as before. In a model of 3,000 random histories of 60 starts, v2.1.4
+deleted 178 copies before three other versions had made one with no other copy
+standing for them, and now none; with restores of any copy at random, 1,000
+histories of 200 starts still lose 7 (226 before) to the limit of two. The most
+copies held at once in any history went from 9 or 10 to 11 or 12. TROUBLESHOOTING's
+restore paragraph says what is kept and that limit.
+
+The review of the v2.1.5 candidate found two holes in it. An update that
+rewrites a table's last row and fails at a later migration makes the retry's
+copy differ from the one before it, so the retry's took the second place and an
+earlier week's only copy went: both places are now filled from the copies that
+record the fewest migrations first. And a copy an antivirus or a sync client
+held for the 1.4 s SQLite tries was read as holding nothing, and deleted if the
+program had let go by then: only one SQLite calls no database, or a damaged one,
+is passed over now, and any other that will not open is kept, as one only in
+the cloud is. The figures above were measured before this. In a second model, on
+the tables of the real migrations, where updates rewrite rows and any copy may be
+put back, 150 histories of 60 starts lost 26 copies instead of 36; where only the
+running version's first or newest copy is, 1 or none either way.
+
+**The tests.** Devices: the mark, its note and the position across 18 simulated
+copies, one sibling, and siblings that cannot be placed; the same drive through
+the store into an archive and through a replay from SQLite. The figure and the
+live map: a nearly loaded figure, two that did not load, one with an archive,
+and elevation tiles loading and failing. Five in Rust: the mistaken restore,
+the limit of two, the comparison itself, the rewritten row and the held copy. Each fix's tests fail without it.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
@@ -6396,9 +6495,11 @@ CVE taken from another header line likewise.
   fixed transmitter only at about -43 dBm or stronger at both places 500 m
   apart (2.4 GHz). G compares the shapes of two groups of strong readings and
   keeps the position, marked in doubt; simulated, it caught 76% of clones 30 m
-  from each road and 18% at 60 m, and marked one fixed access point under
-  shadowing alike along each road in 17 of 1,237 runs that compared two
-  groups. A survey placed before v2.1.4 was not checked, and a radio read
+  from each road and 21% at 60 m after 500 m past each, but 3% and none after
+  300 m. It marked one fixed access point under shadowing alike along each road
+  in 40 of 2,251 runs that compared two groups, and in 4 to 7% on walked
+  routes. A survey placed before v2.1.4 was not checked, one placed by v2.1.4
+  may have lost the mark on a network placed with its device, and a radio read
   at -45 to -55 dBm is recognised as moving only over about 0.6 to 2.0 km of
   route.
 - **The LAN sweep probes what answers ARP**, capped at 1,024 addresses per
