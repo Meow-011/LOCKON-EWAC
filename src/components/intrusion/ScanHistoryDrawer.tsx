@@ -12,6 +12,7 @@ import { SweepComparison } from './SweepComparison';
 import { getSessionHosts, deleteSession, deleteAllSessions, type ScanSession } from '../../lib/intrusionDB';
 import type { ScanMode } from './SweepConfigModal';
 import { showDbTime } from '../../lib/time';
+import { visibleText } from '../../lib/html';
 import { sessionSubnets, sweepEnd } from '../../lib/sweepCompare';
 
 /**
@@ -183,13 +184,13 @@ export function ScanHistoryDrawer({ open, sessions, onSessions, onClose, onNewSw
                         onClick={() => toggleSession(session)}
                         aria-expanded={selectedSession?.id === session.id}
                         aria-controls={selectedSession?.id === session.id ? `session-hosts-${session.id}` : undefined}
-                        aria-label={`${sessionSubnets(session).map(n => n.cidr + (n.ssid ? ` [${n.ssid}]` : '')).join(', ')}: hosts found by the sweep of ${showDbTime(session.started_at)}`}
+                        aria-label={`${sessionSubnets(session).map(n => n.cidr + (n.ssid ? ` [${visibleText(n.ssid)}]` : '')).join(', ')}: hosts found by the sweep of ${showDbTime(session.started_at)}`}
                         className="flex-1 text-left pr-2 rounded focus:outline-none focus-visible:ring-1 focus-visible:ring-neon-400"
                       >
                         {/* Every subnet the sweep covered, each with its own SSID. */}
                         {sessionSubnets(session).map(n => (
                           <span key={n.cidr} className="block text-xs font-mono text-neon-400 break-all">
-                            {n.cidr}{n.ssid ? ` [${n.ssid}]` : ''}
+                            {n.cidr}{n.ssid ? ` [${visibleText(n.ssid)}]` : ''}
                           </span>
                         ))}
                       </button>
