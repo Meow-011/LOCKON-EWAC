@@ -18,11 +18,12 @@ import { getDb, executeTransaction } from './database';
 import { SUPERSEDES_EXPOSED_PORT, type Finding, type Severity, type Confidence } from './riskEngine';
 import { portsProbedBy } from './sweepCompare';
 import {
-  archiveChecks, emptyChecks, packChecks, sweepStopped, unpackChecks, type ArchiveChecks, type StoppedSweep,
+  archiveChecks, emptyChecks, packChecks, sweepStopped, unpackChecks, type ArchiveChecks, type CveDataRead, type StoppedSweep,
 } from './sweepChecks';
 import {
-  apReads, cveEvidenceRead, cveGoneWithPort, cveKeyOf, encryptionRead, rogueBases, rogueComparisonRepeated, sameCveIssue,
-  unpackRogueBases, OS_INFERRED_CVE_IDS, OS_INFERRED_PORTS, type ApRead, type RogueBasis,
+  apReads, apUnreadThen, cveEvidenceRead, cveGoneWithPort, cveKeyOf, cveUnreadThen, encryptionRead, packGaps, rogueBases,
+  rogueComparisonRepeated, sameCveIssue, surveyGaps, unpackGaps, unpackRogueBases, wifiOutagesOf,
+  OS_INFERRED_CVE_IDS, OS_INFERRED_PORTS, type ApRead, type RogueBasis, type WifiOutages,
 } from './retestEvidence';
 
 export { OS_INFERRED_CVE_IDS, OS_INFERRED_PORTS };
@@ -249,14 +250,24 @@ interface BaselineEvidence {
   stopped: StoppedSweep | null;
   /** Per rogue access point, what it was compared with; null when that cannot be told. */
   rogue: Map<string, RogueBasis> | null;
+  /** What a survey left unread of the access points it heard (`surveyGaps`); null when that cannot be told. */
+  unread: ReturnType<typeof unpackGaps>;
+  /** The Wi-Fi outages the survey's coverage records. */
+  outages: WifiOutages | null;
 }
 
-const NO_EVIDENCE: BaselineEvidence = { checks: null, stopped: null, rogue: null };
+const NO_EVIDENCE: BaselineEvidence = { checks: null, stopped: null, rogue: null, unread: null, outages: null };
 
 /** `kept`, for a baseline recorded from an archive with this data; nothing when the data cannot be read. */
 function keptEvidence(kind: BaselineSource['kind'], archive: unknown, findings: Iterable<Finding>): { kept?: Record<string, unknown> } {
   if (!archive || typeof archive !== 'object' || Array.isArray(archive)) return {};
-  if (kind === 'survey') return { kept: { v: KEPT_VERSION, rogue: Object.fromEntries(rogueBases(apReads(archive))) } };
+  if (kind === 'survey') {
+    const aps = apReads(archive);
+    const outages = wifiOutagesOf(archive);
+    return { kept: {
+      v: KEPT_VERSION, rogue: Object.fromEntries(rogueBases(aps)), unread: packGaps(surveyGaps(aps)), ...(outages ? { outages } : {}),
+    } };
+  }
   const subjects = new Set([...findings].map(f => hostAddress(f.subject_id)));
   const stopped = sweepStopped(archive);
   return { kept: { v: KEPT_VERSION, checks: packChecks(archiveChecks(archive), subjects), ...(stopped ? { stopped } : {}) } };
@@ -274,7 +285,9 @@ function evidenceFromNotes(notes: unknown): BaselineEvidence | null {
   const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
   const stopped = checks && kept.stopped && typeof kept.stopped === 'object'
     ? { reached: count(kept.stopped.reached), planned: count(kept.stopped.planned) } : null;
-  return { checks, stopped, rogue };
+  const { count: stretches, seconds } = kept.outages && typeof kept.outages === 'object' ? kept.outages : { count: 0, seconds: 0 };
+  const outages = rogue && count(stretches) && count(seconds) ? { count: stretches, seconds } : null;
+  return { checks, stopped, rogue, unread: rogue ? unpackGaps(kept.unread) : null, outages };
 }
 
 /** The source a baseline's `notes` keeps (`baselineNotes`), or null for anything else. */
@@ -314,9 +327,20 @@ export interface RetestDelta {
    * host and port it lists open but holds no record of that check for there
    * (v2.1.4), and any finding on a host a sweep scope of it names as not
    * probed (v2.1.4). Absent from the baseline because nobody looked, so it is
-   * not called new. Always empty when the baseline's sweep cannot be told
-   * (`baseline_sweep_mode` null): those findings stay in `newly_found`, as
-   * they always were.
+   * not called new. When the baseline's sweep cannot be told
+   * (`baseline_sweep_mode` null) those findings stay in `newly_found`, as they
+   * always were.
+   *
+   * From v2.1.5 also, whether or not its sweep can be told, where what the
+   * baseline read shows that
+   *
+   *   - it lists a CVE's port open but read no other version of the product
+   *     there, or no Windows version for an advisory inferred from it, or its
+   *     CVE data does not cover this export's (`cveUnreadThen`);
+   *   - it left the host out of what it kept, to bound its size;
+   *   - its survey heard the access point but did not read what the finding
+   *     rests on: its security, its WPS, or for a rogue verdict the network it
+   *     copies (`apUnreadThen`).
    */
   not_checked_then: DeltaFinding[];
   /**
@@ -394,6 +418,19 @@ export interface RetestDelta {
    * so, or this computer holds no archive of it.
    */
   baseline_stopped: StoppedSweep | null;
+  /**
+   * The Wi-Fi outages the baseline's survey recorded: an access point passed in
+   * one was not heard, so its findings here are not known to be new. Null for
+   * none, for a LAN baseline, and for a survey from before they were logged.
+   */
+  baseline_wifi_outages: WifiOutages | null;
+  /**
+   * The CVE data the baseline's LAN archive and this export's were matched
+   * against, one entry an archive (its date or size null where not recorded).
+   * Empty for a side with no LAN archive, or one whose record cannot be read.
+   */
+  baseline_cve_data: CveDataRead[];
+  retest_cve_data: CveDataRead[];
   /**
    * The mode of the LAN sweep the baseline was recorded from, when what it
    * probed can be told from its row; null when it cannot: the baseline names no
@@ -553,10 +590,12 @@ function parsedRaw(rawData: unknown): Record<string, any> | null {
  * What the baseline's archive recorded: the checks it ran, whether its sweep
  * was stopped, and what each rogue access point was compared with. Read from
  *
- *   1. the archive the baseline was recorded from, where it names one (v2.1.4)
- *      and this computer still holds it;
- *   2. else what the baseline kept of it (v2.1.5), which answers alike, so
- *      deleting an archive changes no retest;
+ *   1. what the baseline kept of the archive it was recorded from (v2.1.5),
+ *      whether or not this computer still holds that archive, so deleting it
+ *      changes no retest. The archive was read first, and a baseline too large
+ *      to keep whole was then compared differently once it was deleted (the
+ *      review of the v2.1.5 candidate);
+ *   2. else that archive, where the baseline names one (v2.1.4);
  *   3. else, for an older baseline, every archive on this computer whose data
  *      names its sweep or its survey (SAVE can write one more than once), read
  *      as text and matched after parsing.
@@ -567,6 +606,8 @@ function parsedRaw(rawData: unknown): Record<string, any> | null {
  */
 async function baselineEvidence(source: BaselineSource | null, notes: unknown, sessionId: string | null, missionId: string | null)
   : Promise<BaselineEvidence> {
+  const kept = evidenceFromNotes(notes);
+  if (kept) return kept;
   const db = await getDb();
   if (source) {
     const [row] = await db.select<{ type: string; raw_data: unknown }[]>(
@@ -574,8 +615,6 @@ async function baselineEvidence(source: BaselineSource | null, notes: unknown, s
     const raw = row && (row.type === 'INTRUSION') === (source.kind !== 'survey') ? parsedRaw(row.raw_data) : null;
     if (raw) return evidenceOf([raw], source.kind === 'survey');
   }
-  const kept = evidenceFromNotes(notes);
-  if (kept) return kept;
 
   const survey = source ? source.kind === 'survey' : !sessionId;
   const id = survey ? missionId : sessionId;
@@ -589,13 +628,19 @@ async function baselineEvidence(source: BaselineSource | null, notes: unknown, s
 
 function evidenceOf(raws: Record<string, any>[], survey: boolean): BaselineEvidence {
   if (survey) {
-    // Of a survey archived twice, the first that marked an access point says what it was compared with.
-    return { ...NO_EVIDENCE, rogue: new Map(raws.map(raw => [...rogueBases(apReads(raw))]).reverse().flat()) };
+    // Of a survey archived twice, the first that marked an access point says what it was compared with,
+    // and the last, which holds all the survey heard, what was left unread.
+    return {
+      ...NO_EVIDENCE,
+      rogue: new Map(raws.map(raw => [...rogueBases(apReads(raw))]).reverse().flat()),
+      unread: { gaps: surveyGaps(apReads(raws[raws.length - 1])), more: false },
+      outages: wifiOutagesOf(raws[raws.length - 1]),
+    };
   }
   return {
+    ...NO_EVIDENCE,
     checks: raws.reduce<ArchiveChecks>((into, raw) => archiveChecks(raw, into), emptyChecks()),
     stopped: raws.map(sweepStopped).find(s => s !== null) ?? null,
-    rogue: null,
   };
 }
 
@@ -706,6 +751,15 @@ function unprobedInBaseline(f: DeltaFinding, baseline: ArchiveChecks): boolean {
   if (!isHostFinding(f)) return false;
   const host = hostAddress(f.subject_id);
   return baseline.unprobed.has(host) && !baseline.hosts.has(host);
+}
+
+/**
+ * Whether the baseline kept no record of a finding's host because its sweep was
+ * too large to keep whole. Whether it saw the host, or what it read there,
+ * cannot be told, so nothing found there is called new.
+ */
+function leftOutOfBaseline(f: DeltaFinding, baseline: ArchiveChecks): boolean {
+  return baseline.truncated && isHostFinding(f) && !baseline.hosts.has(hostAddress(f.subject_id));
 }
 
 interface SweepRow { scan_mode: string; probed_ports: string | null; completed_at: string | null }
@@ -864,7 +918,9 @@ export async function listBaselines(): Promise<{ id: number; label: string; crea
  * From v2.1.5 a CVE match, a rogue access point and an access point's security
  * are NO LONGER SEEN only when the retest read what they rest on
  * (`retestEvidence`), and one CVE filed under another kind of evidence is one
- * issue (`sameCveIssue`).
+ * issue (`sameCveIssue`). A finding only this export has is asked the same of
+ * the baseline: where it did not read what the finding rests on, the finding is
+ * NOT CHECKED IN THE BASELINE, not new.
  */
 export async function compareToBaseline(
   baselineId: number,
@@ -904,7 +960,7 @@ export async function compareToBaseline(
     baseline_gathered_at: null, baseline_gathered_from: null,
     baseline_source: source,
     baseline_kind: source?.kind ?? (base[0].session_id ? 'sweep' : base[0].mission_id ? 'survey' : null),
-    baseline_stopped: null,
+    baseline_stopped: null, baseline_wifi_outages: null, baseline_cve_data: [], retest_cve_data: [],
     // A count with no rows behind it: recorded before the rows were kept.
     baseline_unrecorded: recorded.length === 0 && (base[0].finding_count ?? 0) > 0,
   };
@@ -983,6 +1039,9 @@ export async function compareToBaseline(
   const baselineChecks = baselineRead.checks;
   const currentChecks = current.checks ?? null;
   delta.baseline_stopped = baselineRead.stopped;
+  delta.baseline_wifi_outages = baselineRead.outages;
+  delta.baseline_cve_data = baselineChecks?.cveData ?? [];
+  delta.retest_cve_data = currentChecks?.cveData ?? [];
 
   /** One sweep of this export at a host: what it probed, and what its archive recorded. */
   interface Visit { coverage: SweepCoverage | null; checks: ArchiveChecks | null }
@@ -1064,6 +1123,22 @@ export async function compareToBaseline(
     return surveys.some(aps => rogueComparisonRepeated(bssid, basis, marked, aps));
   };
 
+  /*
+    Whether what the baseline read shows it could not have raised this finding,
+    whichever sweep it names: the evidence is its own archive's.
+  */
+  const unreadThen = (f: DeltaFinding): boolean => {
+    if (baselineChecks) {
+      const cve = f.category === 'service_cve' ? cveKeyOf(f.fingerprint) : null;
+      return leftOutOfBaseline(f, baselineChecks) || (cve !== null && cveUnreadThen(cve, baselineChecks, currentChecks));
+    }
+    if (!baselineRead.unread || String(f.fingerprint ?? '').split('|')[0] !== 'AP') return false;
+    const { gaps, more } = baselineRead.unread;
+    const bssid = String(f.subject_id ?? '').trim().toUpperCase();
+    const left = gaps.get(bssid);
+    return left === undefined ? more : apUnreadThen(f, left, readsOf.get(bssid) ?? []);
+  };
+
   // The exposures each side holds, so a port-only finding on one visit and the
   // check's proof of it on the other are one issue (`exposureOf`).
   const exposuresOf = (findings: Iterable<DeltaFinding>) =>
@@ -1093,6 +1168,8 @@ export async function compareToBaseline(
     if (then.has(fp) || sameExposure(f, exposedThen) || sameCveThen(f)) delta.still_open.push(f);
     // Absent from the baseline because its sweep did not look there.
     else if (baselineSweep && !lookedThen(baselineSweep, f)) delta.not_checked_then.push(f);
+    // Absent because the baseline did not read what it rests on, or kept no record of its host.
+    else if (unreadThen(f)) delta.not_checked_then.push(f);
     // Absent because the baseline's own record shows its check did not run.
     else if (baselineSweep && baselineChecks && uncheckedInBaseline(f, baselineChecks, currentChecks)) delta.not_checked_then.push(f);
     // Absent because the baseline's sweep names the host as not probed.

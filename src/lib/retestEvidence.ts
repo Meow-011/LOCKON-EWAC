@@ -1,5 +1,5 @@
 /**
- * Whether a retest read the evidence a baseline finding rests on.
+ * Whether one visit read the evidence a finding of the other rests on.
  *
  * A finding that is gone was called NO LONGER SEEN when its subject was seen
  * again: a CVE match when the sweep probed the port, a rogue verdict or a
@@ -12,7 +12,15 @@
  *
  * So each rule here asks for the reading that would have raised the finding
  * again. Without it the answer is no, and the finding is NOT RE-CHECKED.
+ *
+ * The same holds the other way round (the review of the v2.1.5 candidate). A
+ * CVE only the retest matched was NEWLY FOUND on a server nothing had changed
+ * on, because the baseline had read no version there or had older CVE data. So
+ * the same rules are asked of the baseline, and where it did not read what a
+ * new finding rests on, the finding is NOT CHECKED IN THE BASELINE.
  */
+import { wpsMeasured } from './apRisk';
+import { textHash } from './report/archiveDigest';
 import { encryptionRuleKey } from './riskEngine';
 import { parseDbTime } from './time';
 import type { ArchiveChecks, CveDataRead, CveKind, CveRead, ServiceRead } from './sweepChecks';
@@ -105,15 +113,15 @@ const productKey = (name: string): string =>
   (name.toLowerCase().replace(/^microsoft[\s_-]+/, '').match(/[a-z0-9]+/) ?? [''])[0];
 
 /**
- * Whether this sweep read a product the baseline matched, and found another
+ * Whether this sweep read a product the other visit matched, and found another
  * version of it: on the port it was read on, or the one it was reported on. A
  * service that is another product now, with a version of its own, was replaced.
  *
- * A library the Server header names (OpenSSL) must be named again, and not
- * with the baseline's version on any port of the host: its advisories are
+ * A library the Server header names (OpenSSL) must be named here too, and not
+ * with the matched version on any port of the host: its advisories are
  * reported on one port of those that name it, so they can move.
  */
-function versionMovedOn(was: CveRead, host: string, port: number, now: ArchiveChecks): boolean {
+function anotherVersionRead(was: CveRead, host: string, port: number, now: ArchiveChecks): boolean {
   if (!was.name || !was.version) return false;
   const wasVersion = was.version;
   const name = productKey(was.name);
@@ -129,7 +137,7 @@ function versionMovedOn(was: CveRead, host: string, port: number, now: ArchiveCh
     && productKey(r.name) !== name && productKey(r.name) !== 'openssl' && !mayBeSameVersion(r.version, wasVersion));
 }
 
-/** Whether any port of the host still names a header's library with the version the baseline matched. */
+/** Whether any port of the host names a header's library with the version the other visit matched. */
 function libraryStillNamed(was: CveRead, host: string, now: ArchiveChecks): boolean {
   const { name, version } = was;
   if (!was.library || !name || !version) return false;
@@ -137,29 +145,59 @@ function libraryStillNamed(was: CveRead, host: string, now: ArchiveChecks): bool
     && reads.some(r => r.products.some(p => productKey(p.name) === productKey(name) && mayBeSameVersion(p.version, version))));
 }
 
-/** Whether a sweep's CVE data can hold everything the baseline's did: known on both sides, and neither older nor smaller. */
-function cveDataCovers(now: CveDataRead[], then: CveDataRead[]): boolean {
-  const covers = (n: CveDataRead, t: CveDataRead) =>
-    n.at !== null && t.at !== null && n.at >= t.at && n.entries !== null && t.entries !== null && n.entries >= t.entries;
-  return then.length > 0 && now.length > 0 && now.every(n => then.every(t => covers(n, t)));
+/**
+ * How much smaller than the other data set one may be and still hold what it
+ * did. The count alone cannot be asked to grow. An update asks NVD for every
+ * tracked product again and is kept only when every request was answered
+ * (`fetch_from_nvd`), so newer data is a whole answer, never a part of one. But
+ * the figure counts claims, not advisories: a download of 2026-12-20 held
+ * 34,770 for 3,161, and up to 284 for one, which NVD replacing its list of
+ * releases with a range turns into one. An old record that drops out of the
+ * newest 1,000 kept for a product lowers it too. And until v2.1.5 it left out
+ * the built-in list between an update and the next start, so one data set had
+ * two figures. Nor did growth ever show that nothing had dropped out: one
+ * product's new records hide another's loss.
+ *
+ * What it does tell is data of another kind: the built-in list, 22 entries,
+ * against a download of tens of thousands. That is far outside this.
+ */
+const CVE_ENTRIES_KEPT = 0.95;
+
+/** Whether one side's CVE data can hold everything the other's did: known on both sides, no older, and not a smaller kind of data. */
+export function cveDataCovers(ours: CveDataRead[], theirs: CveDataRead[]): boolean {
+  const covers = (o: CveDataRead, t: CveDataRead) =>
+    o.at !== null && t.at !== null && o.at >= t.at
+    && o.entries !== null && t.entries !== null && o.entries >= t.entries * CVE_ENTRIES_KEPT;
+  return theirs.length > 0 && ours.length > 0 && ours.every(o => theirs.every(t => covers(o, t)));
 }
 
 /**
- * Whether one retest sweep, which probed the port and found it open, read what
- * a baseline's CVE finding rests on, so that its absence is an observation.
+ * Whether a sweep that found the port open read what a CVE finding of the other
+ * visit (`found`) rests on, so that the finding's absence from it (`asked`) is
+ * an observation. Asked of a retest sweep for a baseline finding that is gone,
+ * and of the baseline for a finding only the retest has.
  *
  *   - Inferred from the Windows version (EternalBlue, BlueKeep): that sweep
  *     itself read the host's Windows version over SMB.
- *   - Matched from a version: the baseline's record says which products and
- *     versions, each was read again with another version, and the sweep's CVE
- *     data is at least the baseline's.
+ *   - Matched from a version: the records of `found` say which products and
+ *     versions, `asked` read each with another version, and its CVE data can
+ *     hold what the other's did (`cveDataCovers`).
  */
-export function cveEvidenceRead(key: CveKey, then: ArchiveChecks | null, now: ArchiveChecks): boolean {
-  if (key.fromWindows) return now.windowsRead.has(key.host);
-  const matches = matchesOf(key, then);
-  return !!then && matches.length > 0
-    && cveDataCovers(now.cveData, then.cveData)
-    && matches.every(c => versionMovedOn(c, key.host, key.port, now));
+export function cveEvidenceRead(key: CveKey, found: ArchiveChecks | null, asked: ArchiveChecks): boolean {
+  if (key.fromWindows) return asked.windowsRead.has(key.host);
+  const matches = matchesOf(key, found);
+  return !!found && matches.length > 0
+    && cveDataCovers(asked.cveData, found.cveData)
+    && matches.every(c => anotherVersionRead(c, key.host, key.port, asked));
+}
+
+/**
+ * Whether the baseline lists a new CVE finding's port open and did not read
+ * there what the finding rests on, so it may have been there all along. A port
+ * it does not list open was closed or not probed: the service is what is new.
+ */
+export function cveUnreadThen(key: CveKey, then: ArchiveChecks, now: ArchiveChecks | null): boolean {
+  return then.tcpOpen.has(`${key.host}|${key.port}`) && !cveEvidenceRead(key, now, then);
 }
 
 /**
@@ -186,6 +224,8 @@ export interface ApRead {
   /** The verdict raises a rogue finding. */
   flagged: boolean;
   indicators: { code: string; weight: number }[] | null;
+  /** Its WPS was read from the beacon. */
+  wps: boolean;
   /** First and last heard, epoch ms. */
   from: number | null;
   to: number | null;
@@ -218,6 +258,7 @@ export function apReads(raw: unknown): ApRead[] {
       indicators: Array.isArray(ap.rogue_indicators)
         ? ap.rogue_indicators.filter(isObj).map((i: any) => ({ code: String(i.code ?? ''), weight: Number(i.weight) || 0 }))
         : null,
+      wps: wpsMeasured(ap),
       from: parseDbTime(ap.first_seen)?.getTime() ?? null,
       to: parseDbTime(ap.last_seen)?.getTime() ?? null,
     }];
@@ -326,4 +367,111 @@ export function rogueComparisonRepeated(bssid: string, basis: RogueBasis | null,
     .map(a => a.bssid));
   if (!basis) return [...heard].some(b => !marked.has(b));
   return basis.peers.length > 0 && (basis.all ? basis.peers.every(p => heard.has(p)) : basis.peers.some(p => heard.has(p)));
+}
+
+// ── What a baseline survey left unread of an access point it heard (v2.1.5) ──
+
+/**
+ * What a survey could not have raised about each access point it heard, by
+ * BSSID; nothing for one it read in full. As letters, which is how a baseline
+ * keeps it, so that a survey of thousands of access points stays small:
+ *
+ *   m  its security mode was not read
+ *   c  nor the ciphers and key management a TKIP finding rests on
+ *   k  nor the key management alone (WPA3 transition mode)
+ *   w  its WPS was not read
+ *   *  its rogue score rests on no comparison: not scored, no name, no security read
+ *   :  it was compared with nothing under its name, whose hash follows. Only
+ *      a hash, so the baseline holds no network name, and an access point that
+ *      took another name since is not covered: copying that name is new.
+ */
+export function surveyGaps(aps: ApRead[]): Map<string, string> {
+  const byName = new Map<string, ApRead[]>();
+  for (const ap of aps) {
+    if (!ap.name || ap.encryption === null) continue;
+    const same = byName.get(ap.name);
+    if (same) same.push(ap); else byName.set(ap.name, [ap]);
+  }
+  const out = new Map<string, string>();
+  for (const ap of aps) {
+    const compared = ap.scored && ap.name !== '' && ap.encryption !== null;
+    const alone = compared && !(byName.get(ap.name) ?? []).some(o => o.bssid !== ap.bssid && heardTogether(ap, o));
+    const gaps = (encryptionRead('|||', ap) ? '' : 'm')
+      + (encryptionRead('|||WPA2TKIP', ap) ? '' : 'c')
+      + (encryptionRead('|||WPA3TRANSITION', ap) ? '' : 'k')
+      + (ap.wps ? '' : 'w')
+      + (compared ? '' : '*')
+      + (alone ? `:${nameMark(ap.name)}` : '');
+    if (gaps) out.set(ap.bssid, gaps);
+  }
+  return out;
+}
+
+const nameMark = (name: string): string => textHash(name).slice(-6);
+
+/**
+ * Whether the baseline's survey heard this new finding's access point without
+ * reading what the finding rests on. `gaps` is what `surveyGaps` says of it at
+ * the baseline, and `now` is how this export read it.
+ */
+export function apUnreadThen(finding: { category: string | null; fingerprint: string }, gaps: string, now: ApRead[]): boolean {
+  // The letters end where the hash starts: hex has a "c" of its own.
+  const [letters, name = null] = gaps.split(':');
+  if (finding.category === 'wps') return letters.includes('w');
+  if (finding.category === 'encryption') {
+    const rule = String(finding.fingerprint ?? '').split('|')[3] ?? '';
+    return letters.includes(rule === 'WPA' || rule === 'WPA2TKIP' ? 'c' : rule === 'WPA3TRANSITION' ? 'k' : 'm');
+  }
+  if (finding.category !== 'rogue_ap') return false;
+  const flagged = now.filter(ap => ap.flagged);
+  return letters.includes('*')
+    || flagged.some(ap => ap.name !== '' && nameMark(ap.name) === name)
+    || (letters.includes('k') && flagged.some(ap => ap.indicators?.some(i => i.code === 'key_management_mismatch')));
+}
+
+/** The most characters of `surveyGaps` a baseline keeps: over 10,000 access points with nothing read in full. */
+export const GAPS_LIMIT = 256 * 1024;
+
+/** `surveyGaps` as a baseline keeps it; `more` where some were left out, about which nothing is then known. */
+export interface PackedGaps { aps: Record<string, string>; more?: true }
+
+export function packGaps(gaps: ReadonlyMap<string, string>, limit = GAPS_LIMIT): PackedGaps {
+  const packed: PackedGaps = { aps: {} };
+  let size = 0;
+  for (const [bssid, letters] of gaps) {
+    size += bssid.length + letters.length + 6;
+    if (size > limit) { packed.more = true; break; }
+    packed.aps[bssid] = letters;
+  }
+  return packed;
+}
+
+/** What a baseline kept (`packGaps`), or null for anything else. */
+export function unpackGaps(value: unknown): { gaps: Map<string, string>; more: boolean } | null {
+  if (!isObj(value) || !isObj(value.aps)) return null;
+  return {
+    gaps: new Map(Object.entries(value.aps).filter((e): e is [string, string] => typeof e[1] === 'string')),
+    more: value.more === true,
+  };
+}
+
+/** How long a survey's Wi-Fi was known not to be scanning while the rest of it was recorded, and in how many stretches. */
+export interface WifiOutages { count: number; seconds: number }
+
+/**
+ * The Wi-Fi outages an archive's coverage records, or null for none known. They
+ * are an entry of `unrecorded_spans` (JSON) of the shape
+ * `{"wifi": {"outages": [{"seconds": n, …}]}}`, which an archive from before
+ * they were logged does not have.
+ */
+export function wifiOutagesOf(raw: unknown): WifiOutages | null {
+  let spans: unknown = isObj(raw) && isObj(raw.coverage) ? raw.coverage.unrecorded_spans : null;
+  if (typeof spans === 'string') {
+    try { spans = JSON.parse(spans); } catch { return null; }
+  }
+  const seconds = (Array.isArray(spans) ? spans : [])
+    .flatMap((s): unknown[] => (isObj(s) && isObj(s.wifi) && Array.isArray(s.wifi.outages) ? s.wifi.outages : []))
+    .map(o => (isObj(o) ? o.seconds : null))
+    .filter((s): s is number => typeof s === 'number' && Number.isFinite(s) && s > 0);
+  return seconds.length ? { count: seconds.length, seconds: seconds.reduce((a, b) => a + b, 0) } : null;
 }

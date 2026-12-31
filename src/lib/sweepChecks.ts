@@ -28,7 +28,8 @@
  * From v2.1.5 it also says what a CVE match rests on: the product and version
  * read on each port, the Windows version the SMB service reported, and the CVE
  * data the sweep matched against. A baseline keeps the part of all this a
- * retest reads (`packChecks`), so deleting its archive changes no answer.
+ * retest reads (`packChecks`), and a retest reads that, so deleting its archive
+ * changes no answer.
  */
 import { smbObservations, tlsObservations, type ServiceObservation } from './riskEngine';
 import { WEB_PORTS } from './constants';
@@ -455,6 +456,14 @@ interface PackedHost {
   h?: number[];
   /** Per port, each CVE matched: id, kind, product, version, the port that was read on, and 1 for a header's library. */
   c?: [number, [string, CveKind, string | null, string | null, number, 0 | 1][]][];
+  /**
+   * Per port where a version was read: the port, 1 where the first product is
+   * the service itself (0 where the Server header alone names them), then each
+   * product and its version. An open port with no entry gave no version.
+   */
+  v?: [number, 0 | 1, ...string[]][];
+  /** 1 where the sweep read the Windows version over SMB. */
+  q?: 1;
 }
 
 export interface PackedChecks {
@@ -466,7 +475,8 @@ export interface PackedChecks {
 
 /**
  * The most characters of host records a baseline keeps: some 1,500 hosts of an
- * ordinary office. Past it the hosts with no finding are left out first.
+ * ordinary office. Past it the hosts with no finding are left out first, and
+ * nothing is claimed about a host left out (`truncated`).
  */
 export const PACKED_HOSTS_LIMIT = 256 * 1024;
 
@@ -509,6 +519,16 @@ export function packChecks(checks: ArchiveChecks, subjects: ReadonlySet<string>,
     const [h, port] = split(k);
     (h.c ??= []).push([Number(port), cves.map(c => [c.id, c.kind, c.name, c.version, c.from, c.library ? 1 : 0])]);
   }
+  for (const [k, reads] of checks.services) {
+    for (const r of reads) {
+      // The service's own is first in `products`; its Server header often names it again.
+      const named = new Map(r.products.map(p => [`${p.name}/${p.version}`, p]));
+      if (!named.size) continue;
+      const [h, port] = split(k);
+      (h.v ??= []).push([Number(port), r.name && r.version ? 1 : 0, ...[...named.values()].flatMap(p => [p.name, p.version])]);
+    }
+  }
+  for (const host of checks.windowsRead) of(host).q = 1;
 
   const packed: PackedChecks = {
     hosts: {}, unprobed: [...checks.unprobed], cve: checks.cveData.map(d => [d.at, d.entries]),
@@ -565,13 +585,28 @@ export function unpackChecks(value: unknown): ArchiveChecks | null {
     else if (Array.isArray(h.i)) into.inspected.set(host, new Set(ports(h.i)));
     if (h.w === 1) into.webChecked.add(host);
     ports(h.h).forEach(p => into.sharesRead.add(`${host}|${p}`));
+    if (h.q === 1) into.windowsRead.add(host);
+    for (const entry of list(h.v)) {
+      const port = portNumber(Array.isArray(entry) ? entry[0] : null);
+      if (!port) continue;
+      const products: ServiceRead['products'] = [];
+      for (let i = 2; i + 1 < entry.length; i += 2) {
+        const [name, version] = [textOf(entry[i]), textOf(entry[i + 1])];
+        if (name && version) products.push({ name, version });
+      }
+      const own = entry[1] === 1 ? products[0] : undefined;
+      into.services.set(`${host}|${port}`, [...(into.services.get(`${host}|${port}`) ?? []),
+        { name: own?.name ?? null, version: own?.version ?? null, products, cves: [] }]);
+    }
     for (const entry of list(h.c)) {
       const port = portNumber(Array.isArray(entry) ? entry[0] : null);
       if (!port) continue;
       const cves = list(entry[1]).filter(c => Array.isArray(c) && textOf(c[0]) && CVE_KINDS.includes(c[1])).map((c): CveRead => ({
         id: c[0], kind: c[1], name: textOf(c[2]), version: textOf(c[3]), from: portNumber(c[4]) ?? port, library: c[5] === 1,
       }));
-      into.services.set(`${host}|${port}`, [{ name: null, version: null, products: [], cves }]);
+      // Beside the version read there, not as a second reading of the port.
+      const [read = { name: null, version: null, products: [], cves: [] }, ...rest] = into.services.get(`${host}|${port}`) ?? [];
+      into.services.set(`${host}|${port}`, [{ ...read, cves: [...read.cves, ...cves] }, ...rest]);
     }
   }
   return into;
