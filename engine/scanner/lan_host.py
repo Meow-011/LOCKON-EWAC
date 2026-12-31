@@ -12,99 +12,18 @@ import re
 import socket
 import subprocess
 
+from scanner import oui
 from winsys import system_tool
 
-OUI_DB = {
-    "00:10:83": "Hewlett-Packard",
-    "00:17:f2": "Apple",
-    "00:03:93": "Apple",
-    "d4:61:9d": "Apple",
-    "80:be:05": "Apple",
-    "f0:18:98": "Apple",
-    "c4:2c:03": "Apple",
-    "bc:d0:74": "Apple",
-    "18:fe:34": "Espressif",
-    "24:6f:28": "Espressif",
-    "c8:2b:96": "Espressif",
-    "c4:4f:33": "Tuya",
-    "50:04:b8": "Tuya",
-    "b8:27:eb": "Raspberry Pi",
-    "dc:a6:32": "Raspberry Pi",
-    "00:11:32": "Synology",
-    "00:24:e4": "Withings",
-    "00:1a:11": "Google",
-    "3c:5a:b4": "Google",
-    "f4:f5:e8": "Google",
-    "00:00:0c": "Cisco",
-    "00:01:42": "Cisco",
-    "00:0c:29": "VMware",
-    "00:50:56": "VMware",
-    "08:00:27": "VirtualBox",
-    "c8:14:79": "Samsung",
-    "fc:f1:36": "Samsung",
-    "00:15:b7": "HTC",
-    "f8:e6:1a": "Xiaomi",
-    "d0:22:be": "Oppo",
-    "60:ab:67": "Vivo",
-    "e0:b9:a5": "Huawei",
-    "a8:5b:78": "LG Electronics",
-    "00:04:19": "Sony Interactive",
-    "f8:d0:ac": "Sony Interactive",
-    "00:22:68": "Nintendo",
-    "98:b6:e9": "Nintendo",
-    "50:1a:c5": "Microsoft Xbox",
-    "d8:13:99": "Roku",
-    "8c:49:b5": "TCL",
-    "14:dd:a9": "ASUS",
-    "04:42:1a": "ASUS",
-    "ac:22:0b": "ASUS",
-    "fc:34:97": "ASUS",
-    "30:5a:3a": "ASUS",
-    "c0:25:e9": "TP-Link",
-    "e8:48:b8": "TP-Link",
-    "50:c7:bf": "TP-Link",
-    "28:10:7b": "D-Link",
-    "a0:c5:89": "Intel",
-    "00:15:17": "Intel",
-    "00:01:29": "Netgear",
-    "00:09:5b": "Netgear",
-    "00:14:bf": "Cisco Linksys",
-    # Extended Intel entries
-    "40:d1:33": "Intel",
-    "48:51:b7": "Intel",
-    "34:cf:f6": "Intel",
-    "80:86:f2": "Intel",
-    "b4:d5:bd": "Intel",
-    "7c:b2:7d": "Intel",
-    "cc:d9:ac": "Intel",
-    # Realtek
-    "00:e0:4c": "Realtek",
-    "52:54:00": "Realtek (QEMU)",
-    # Broadcom
-    "20:e5:2a": "Broadcom",
-    # MediaTek
-    "00:0c:e7": "MediaTek",
-    # Qualcomm
-    "00:03:7f": "Qualcomm",
-    # TP-Link Extended
-    "b0:be:76": "TP-Link",
-    "a0:f3:c1": "TP-Link",
-    # D-Link Extended
-    "1c:7e:e5": "D-Link",
-    # Xiaomi Extended
-    "64:cc:2e": "Xiaomi",
-    "28:6c:07": "Xiaomi",
-    # Huawei Extended
-    "48:46:fb": "Huawei",
-    "70:8c:b6": "Huawei",
-    # Microsoft
-    "00:15:5d": "Microsoft Hyper-V",
-    # Amazon
-    "f0:f0:a4": "Amazon Devices",
-    "74:c2:46": "Amazon Devices",
-    # Generic routers
-    "00:1e:58": "D-Link",
-    "1c:87:2c": "ASUS"
+#: Prefixes a hypervisor gives its virtual network cards, where `manufdb` names
+#: another company, names one that says nothing of a virtual machine, or has no
+#: entry because the prefix is locally administered (QEMU's, and VirtualBox's
+#: host-only adapter). VMware, Xen, Parallels and Proxmox are in it by name.
+HYPERVISOR_OUIS = {
+    "00:15:5d": "Microsoft Corporation (Hyper-V)",
+    "08:00:27": "PCS Systemtechnik GmbH (VirtualBox)",
+    "0a:00:27": "VirtualBox",
+    "52:54:00": "QEMU/KVM",
 }
 
 
@@ -375,6 +294,187 @@ def _os_from_text(text):
     # IPMI / iLO / iDRAC
     if _mentions(text, "ilo", "idrac", "ipmi", "supermicro"):
         return "Server Management (IPMI/iLO)"
+    return None
+
+
+#: Ports a printer takes jobs on: raw (JetDirect), IPP and LPD.
+_PRINTING_PORTS = frozenset({9100, 631, 515})
+#: Ports only Windows normally listens on: RPC endpoint mapper, Remote Desktop,
+#: WinRM. SMB (445) is not one of them, because Samba and macOS answer on it.
+_WINDOWS_PORTS = frozenset({135, 3389, 5985, 5986})
+#: Ports of a service that is there for what the device is, not for its maker:
+#: Docker, Kubernetes, Proxmox, IPMI/iLO, RTSP.
+_ROLE_PORTS = frozenset({2375, 2376, 6443, 10250, 8006, 623, 17988, 554})
+#: Ports a router's own pages and DNS answer on.
+_ROUTER_PORTS = frozenset({53, 80, 443, 8080, 8443})
+#: Ports a phone does not listen on. One of a phone maker's devices that does
+#: is something else it makes: a router, a television, a switch.
+_NOT_A_PHONE_PORTS = _ROUTER_PORTS | {21, 22, 23, 139, 445}
+#: Makers whose network card is a virtual machine's (`HYPERVISOR_OUIS` and `manufdb`).
+_VIRTUAL_MAKERS = ("vmware", "virtualbox", "hyper-v", "qemu", "xensource", "parallels", "proxmox")
+
+
+def _os_from_ports(ports):
+    """What a host's open TCP ports say it is, or None."""
+    # Domain Controller (very specific combo)
+    if 88 in ports and 389 in ports and 445 in ports:
+        return "Windows Server (Domain Controller)"
+
+    # Docker API
+    if 2375 in ports or 2376 in ports:
+        return "Docker Container"
+
+    # Kubernetes API / Kubelet
+    if 6443 in ports or 10250 in ports:
+        return "Kubernetes Node"
+
+    # Hypervisors
+    if 902 in ports and 443 in ports:
+        return "Hypervisor (ESXi)"
+    if 8006 in ports:
+        return "Hypervisor (Proxmox)"
+
+    # IPMI / Out-of-band management
+    if 623 in ports or 17988 in ports:
+        return "Server Management (IPMI/iLO)"
+
+    # FIX C1: RTSP check moved BEFORE web server check
+    if 554 in ports:
+        return "IP Camera / NVR"
+
+    # Printers
+    if _PRINTING_PORTS & set(ports) and not _WINDOWS_PORTS & set(ports):
+        return "Network Printer"
+
+    # Database Servers
+    if 3306 in ports or 5432 in ports or 27017 in ports or 6379 in ports:
+        if 22 in ports:
+            return "Linux Server (Database)"
+        return "Database Server"
+
+    # Web Servers
+    if (80 in ports or 443 in ports or 8080 in ports) and 22 in ports:
+        return "Linux Server (Web)"
+
+    if (80 in ports or 443 in ports) and 445 in ports:
+        return "Windows Server (Web / IIS)"
+
+    # Smart TV / Chromecast / Media Player
+    if 8008 in ports or 8009 in ports or 7000 in ports or 9080 in ports:
+        return "Smart TV / Media Player"
+
+    # Smart Speaker (Sonos)
+    if 1400 in ports or 1443 in ports:
+        return "Smart Speaker (Sonos)"
+
+    # Windows Remote Management
+    if 5985 in ports or 5986 in ports:
+        return "Windows Server (WinRM)"
+    # MSSQL
+    if 1433 in ports:
+        if 445 in ports or 3389 in ports:
+            return "Windows Server (MSSQL)"
+        return "Database Server (MSSQL)"
+    # Elasticsearch / Monitoring
+    if 9200 in ports:
+        return "Linux Server (Elasticsearch)"
+    if 9090 in ports and 22 in ports:
+        return "Linux Server (Monitoring)"
+    # Jupyter Notebook
+    if 8888 in ports:
+        return "Linux Server (Jupyter)"
+    # Memcached
+    if 11211 in ports:
+        return "Cache Server (Memcached)"
+
+    # General Windows
+    if 445 in ports or 3389 in ports or 135 in ports:
+        return "Windows"
+
+    # General Linux
+    if 22 in ports and 445 not in ports:
+        return "Linux/Unix"
+
+    # IoT fallback (few ports, only HTTP)
+    if 80 in ports and len(ports) <= 2:
+        return "IoT Device / Router"
+
+    # Apple Devices
+    if 5000 in ports or 62078 in ports:
+        return "Apple Device"
+    return None
+
+
+def _ports_outweigh_maker(ports, vendor, ttl_hint):
+    """Whether the open ports say more about a host than who made its network card.
+
+    The maker was asked first, so a Windows PC with 135, 445 and 3389 open was a
+    "Network Printer" when HP made it, a "Network Router" when ASUS did and an
+    "Android Device" when Samsung did.
+
+    445 alone counts as Windows unless something says otherwise: a TTL no
+    Windows sends (Samba on a NAS or a router), or a maker whose machines run
+    its own system. That exception holds for the printing ports too, since macOS
+    and Raspberry Pi OS share a printer on 631; and a virtual machine is no
+    printer (9100 is also where Prometheus reads a server).
+    """
+    ports = set(ports)
+    name = (vendor or "").lower()
+    own_system = _mentions(name, "apple", "raspberry pi")
+    if ports & _ROLE_PORTS or {902, 443} <= ports:
+        return True
+    if ports & _PRINTING_PORTS and not own_system and not _mentions(name, *_VIRTUAL_MAKERS):
+        return True
+    if ttl_hint in ("Linux", "Router"):
+        return False
+    return bool(ports & _WINDOWS_PORTS) or (445 in ports and not own_system)
+
+
+def _device_from_maker(vendor, ports, ttl_hint):
+    """What a host probably is, from who made its network card, or None.
+
+    `vendor` is `manufdb`'s full company name, so each rule asks for the words
+    of the company meant, as whole words. "LG" stood inside "ALGOSYSTEM", "HTC"
+    inside "BHTC" and "Amazon" inside "Amazonia", and "LG" alone is also LG
+    Innotek and Ericsson-LG. HP has no rule: it makes more PCs than printers, and
+    a printer is known by its printing ports.
+    """
+    name = (vendor or "").lower()
+    ports = set(ports)
+    if not name:
+        return None
+    if _mentions(name, "apple"):
+        return "macOS / iOS Device"
+    if _mentions(name, "samsung electronics", "samsung electro-mechanics", "samsung electro mechanics",
+                 "xiaomi", "oppo mobile", "vivo mobile", "htc corporation", "huawei device",
+                 "huawei technologies", "oneplus", "realme", "lg electronics (mobile"):
+        # A TTL of 128 is a laptop of theirs: Android sends 64.
+        return None if ports & _NOT_A_PHONE_PORTS or ttl_hint == "Windows" else "Android Device"
+    if _mentions(name, "sony interactive", "sony computer entertainment", "nintendo"):
+        return "Gaming Console"
+    if _mentions(name, "lg electronics", "tcl king", "tcl technoly", "tcl new technology", "tcl moka", "roku"):
+        return "Smart TV"
+    if _mentions(name, "tp-link", "d-link", "netgear", "linksys"):
+        # Their adapters are in PCs too.
+        return None if ttl_hint == "Windows" and not ports & _ROUTER_PORTS else "Network Router"
+    if _mentions(name, "asustek", "asus"):
+        # ASUS makes more PCs than routers, so a router has to answer like one.
+        return "Network Router" if ports & _ROUTER_PORTS else None
+    if _mentions(name, "espressif", "tuya"):
+        return "IoT Smart Device"
+    if _mentions(name, "raspberry pi"):
+        return "Linux (Raspberry Pi)"
+    if _mentions(name, "cisco"):
+        return "Cisco Network Device"
+    if _mentions(name, *_VIRTUAL_MAKERS):
+        return "Virtual Machine"
+    if _mentions(name, "amazon technologies", "amazon.com"):
+        return "Smart Speaker (Alexa)"
+    if _mentions(name, "sonos"):
+        return "Smart Speaker (Sonos)"
+    if _mentions(name, "google"):
+        # Google devices: Chromecast, Nest, Pixel
+        return "Smart TV / Chromecast" if ports & {8008, 8009, 9000} else "Android Device"
     return None
 
 
@@ -801,28 +901,22 @@ class HostIdentityMixin:
         return None
 
     def _lookup_vendor(self, mac):
-        """Lookup hardware vendor from MAC, handling locally-administered MACs."""
-        oui = mac[:8]
-        vendor = OUI_DB.get(oui, None)
-        if vendor:
-            return vendor
-        
-        # If not found, try stripping the locally-administered bit (bit 1 of first octet)
-        # e.g. 42:d1:33 -> 40:d1:33 (Intel), 4a:xx -> 48:xx
-        first_byte = int(mac[:2], 16)
-        is_local = (first_byte & 0x02) != 0  # Check LA bit
-        if is_local:
-            real_byte = first_byte & 0xFD  # Clear LA bit
-            real_oui = f"{real_byte:02x}" + mac[2:8]
-            vendor = OUI_DB.get(real_oui, None)
-            if vendor:
-                return vendor
-        
-        # Check for randomized mobile MACs (second hex char is 2, 6, A, E)
-        if len(mac) > 1 and mac[1].lower() in '26ae':
-            return "Randomized MAC (Mobile Device)"
-        
-        return None
+        """The maker of a host's network card, or None when nobody is named.
+
+        Read from the table the Wi-Fi survey uses (`scanner.oui`). This side had
+        78 prefixes of its own, typed by hand: most hosts had no maker, and 13
+        of the 78 named a company the IEEE list does not. A locally administered address was also
+        looked up with that bit cleared, which gave a phone's random address a
+        real company's name; it is reported as randomised now.
+        """
+        hypervisor = HYPERVISOR_OUIS.get(mac[:8].lower())
+        if hypervisor:
+            return hypervisor
+        try:
+            vendor = oui.lookup_vendor(mac)
+        except Exception:
+            return None     # the MAC was read; only its maker was not
+        return None if vendor == "Unknown" else vendor
 
     def get_mac_and_vendor(self, ip):
         try:
@@ -882,43 +976,7 @@ class HostIdentityMixin:
             return guess
 
         # ──────────────────────────────────────────────
-        # 1. Vendor Based Heuristics
-        # ──────────────────────────────────────────────
-        if vendor:
-            if "Apple" in vendor:
-                return "macOS / iOS Device"
-            if any(v in vendor for v in ["Samsung", "Xiaomi", "Oppo", "Vivo", "HTC", "Huawei", "OnePlus", "Realme"]):
-                return "Android Device"
-            if "Randomized" in vendor:
-                return "Mobile Phone (Random MAC)"
-            if any(v in vendor for v in ["Sony Interactive", "Nintendo", "Xbox"]):
-                return "Gaming Console"
-            if any(v in vendor for v in ["LG", "TCL", "Roku"]):
-                return "Smart TV"
-            if any(v in vendor for v in ["ASUS", "TP-Link", "D-Link", "Netgear", "Cisco Linksys"]):
-                return "Network Router"
-            if any(v in vendor for v in ["Espressif", "Tuya"]):
-                return "IoT Smart Device"
-            if "Raspberry Pi" in vendor:
-                return "Linux (Raspberry Pi)"
-            if any(v in vendor for v in ["Hewlett-Packard", "HP Inc"]):
-                return "Network Printer"
-            if "Cisco" in vendor and "Linksys" not in vendor:
-                return "Cisco Network Device"
-            if any(v in vendor for v in ["VMware", "VirtualBox", "Hyper-V"]):
-                return "Virtual Machine"
-            if "Amazon" in vendor:
-                return "Smart Speaker (Alexa)"
-            if "Sonos" in vendor:
-                return "Smart Speaker (Sonos)"
-            if "Google" in vendor:
-                # Google devices: Chromecast, Nest, Pixel
-                if 8008 in ports or 8009 in ports or 9000 in ports:
-                    return "Smart TV / Chromecast"
-                return "Android Device"
-
-        # ──────────────────────────────────────────────
-        # 1.5 Hostname-based OS hint (FIX D2)
+        # 1. Hostname-based OS hint (FIX D2)
         # ──────────────────────────────────────────────
         if hostname_lower:
             if hostname_lower.startswith("desktop-") or hostname_lower.startswith("win-") or hostname_lower.startswith("pc-"):
@@ -931,107 +989,23 @@ class HostIdentityMixin:
                 return "Storage / NAS"
 
         # ──────────────────────────────────────────────
-        # 2. Port Based Heuristics (reordered for accuracy)
+        # 2. Ports, then the maker, then the ports that say less
         # ──────────────────────────────────────────────
-
-        # Domain Controller (very specific combo)
-        if 88 in ports and 389 in ports and 445 in ports:
-            return "Windows Server (Domain Controller)"
-
-        # Docker API
-        if 2375 in ports or 2376 in ports:
-            return "Docker Container"
-
-        # Kubernetes API / Kubelet
-        if 6443 in ports or 10250 in ports:
-            return "Kubernetes Node"
-
-        # Hypervisors
-        if 902 in ports and 443 in ports:
-            return "Hypervisor (ESXi)"
-        if 8006 in ports:
-            return "Hypervisor (Proxmox)"
-
-        # IPMI / Out-of-band management
-        if 623 in ports or 17988 in ports:
-            return "Server Management (IPMI/iLO)"
-
-        # FIX C1: RTSP check moved BEFORE web server check
-        if 554 in ports:
-            return "IP Camera / NVR"
-
-        # Printers
-        if 9100 in ports or 631 in ports or 515 in ports:
-            return "Network Printer"
-
-        # Database Servers
-        if 3306 in ports or 5432 in ports or 27017 in ports or 6379 in ports:
-            if 22 in ports:
-                return "Linux Server (Database)"
-            return "Database Server"
-
-        # Web Servers
-        if (80 in ports or 443 in ports or 8080 in ports) and 22 in ports:
-            return "Linux Server (Web)"
-
-        if (80 in ports or 443 in ports) and 445 in ports:
-            return "Windows Server (Web / IIS)"
-
-        # Smart TV / Chromecast / Media Player
-        if 8008 in ports or 8009 in ports or 7000 in ports or 9080 in ports:
-            return "Smart TV / Media Player"
-
-        # Smart Speaker (Sonos)
-        if 1400 in ports or 1443 in ports:
-            return "Smart Speaker (Sonos)"
-
-        # Windows Remote Management
-        if 5985 in ports or 5986 in ports:
-            return "Windows Server (WinRM)"
-        # MSSQL
-        if 1433 in ports:
-            if 445 in ports or 3389 in ports:
-                return "Windows Server (MSSQL)"
-            return "Database Server (MSSQL)"
-        # Elasticsearch / Monitoring
-        if 9200 in ports:
-            return "Linux Server (Elasticsearch)"
-        if 9090 in ports and 22 in ports:
-            return "Linux Server (Monitoring)"
-        # Jupyter Notebook
-        if 8888 in ports:
-            return "Linux Server (Jupyter)"
-        # Memcached
-        if 11211 in ports:
-            return "Cache Server (Memcached)"
-
-        # General Windows
-        if 445 in ports or 3389 in ports:
-            return "Windows"
-
-        # General Linux
-        if 22 in ports and 445 not in ports:
-            return "Linux/Unix"
-
-        # IoT fallback (few ports, only HTTP)
-        if 80 in ports and len(ports) <= 2:
-            return "IoT Device / Router"
-
-        # Apple Devices
-        if 5000 in ports or 62078 in ports:
-            return "Apple Device"
+        from_ports = _os_from_ports(ports)
+        if from_ports and _ports_outweigh_maker(ports, vendor, ttl_hint):
+            return from_ports
+        guess = _device_from_maker(vendor, ports, ttl_hint) or from_ports
+        if guess:
+            return guess
+        # A random address says "a phone or tablet" only when no port says more:
+        # virtual machines and a router's extra interfaces use one too.
+        if vendor == oui.RANDOMIZED and ttl_hint in (None, "Linux"):
+            return "Mobile Phone (Random MAC)"
 
         # ──────────────────────────────────────────────
         # 3. TTL-based fallback (last resort)
         # ──────────────────────────────────────────────
         if ttl_hint:
-            # FIX A2: chipset vendors (Intel, Realtek, Broadcom) use TTL as co-signal
-            if vendor and any(v in vendor for v in ["Intel", "Realtek", "Broadcom", "Qualcomm", "MediaTek"]):
-                if ttl_hint == "Windows":
-                    return "Windows"
-                elif ttl_hint == "Linux":
-                    return "Linux/Unix"
-
             if ttl_hint == "Linux":
                 return "Linux/Unix"
             elif ttl_hint == "Windows":
