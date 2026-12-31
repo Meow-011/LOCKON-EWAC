@@ -45,7 +45,8 @@
 //! Nothing deletes a BACK UP NOW copy: not the uninstaller, not PURGE. Of the
 //! copies made before an update, the first and the newest made by each of the
 //! last three versions are kept; after an update fails, so is the copy from
-//! before it, with the copies that lead back to it. Each new copy deletes the
+//! before it, with the copies that lead back to it and the one another version
+//! made before them ([`copy_from_before`]). Each new copy deletes the
 //! others, and only files named exactly as those copies are named
 //! ([`prune_before_update`]). What such a copy left when it was cut short is
 //! deleted before the next one is made ([`remove_stale_partials`]).
@@ -873,6 +874,11 @@ struct FromBefore {
     /// The copies between this start's and `first` where the version that made
     /// them changes: the next start finds `first` again through them.
     links: Vec<PathBuf>,
+    /// The copy the walk stopped at because another version made it, at a
+    /// start that may have succeeded or failed: if it failed, its error named
+    /// this copy when it named its own, and neither this start nor the next can
+    /// tell. Kept, so going back to that version does not delete it.
+    stopped_at: Option<PathBuf>,
 }
 
 /// The copy that holds the database as it was before the update this start
@@ -903,6 +909,14 @@ struct FromBefore {
 /// started, and naming the earlier copy then would send the operator back past
 /// everything recorded since.
 ///
+/// The copy it stops at there is kept ([`FromBefore::stopped_at`]): if that
+/// start failed, its error named that copy when it named its own. It was not:
+/// a version that failed, then a newer one that failed too, then the first
+/// again, which made a newer copy of its own and failed the same way, left
+/// that copy between the first version's first and newest, and pruning deleted
+/// it after only one newer version had made a copy. It is at most one more
+/// copy: after an update that started, it is the previous version's newest.
+///
 /// Every copy walked holds the database at a start that failed. The oldest
 /// records what the database had before the update. If this start's database
 /// records the same, none of the update has been applied, and this start's copy
@@ -922,6 +936,7 @@ async fn copy_from_before(folder: &Path, version: &str, applied: &[i64]) -> From
     let mut next_version = running.clone();
     let mut next_held = Some(applied.to_vec());
     let mut walked: Vec<(Named, Option<Vec<i64>>)> = Vec::new();
+    let mut stopped_at = None;
     for copy in copies {
         let held = if copy.remote {
             None
@@ -939,6 +954,7 @@ async fn copy_from_before(folder: &Path, version: &str, applied: &[i64]) -> From
             _ => same_version,
         };
         if !failed {
+            stopped_at = Some(copy.path);
             break;
         }
         next_version.clone_from(&copy.version);
@@ -946,11 +962,11 @@ async fn copy_from_before(folder: &Path, version: &str, applied: &[i64]) -> From
         walked.push((copy, held));
     }
     let Some((_, oldest)) = walked.last() else {
-        return FromBefore::default();
+        return FromBefore { stopped_at, ..FromBefore::default() };
     };
     let at = match oldest {
         None => walked.len() - 1,
-        Some(oldest) if oldest.as_slice() == applied => return FromBefore::default(),
+        Some(oldest) if oldest.as_slice() == applied => return FromBefore { stopped_at, ..FromBefore::default() },
         Some(oldest) => walked
             .iter()
             .position(|(_, held)| held.as_ref() == Some(oldest))
@@ -969,6 +985,7 @@ async fn copy_from_before(folder: &Path, version: &str, applied: &[i64]) -> From
     FromBefore {
         first: Some(walked[at].0.path.clone()),
         links,
+        stopped_at,
     }
 }
 
@@ -1001,9 +1018,25 @@ async fn copy_from_before(folder: &Path, version: &str, applied: &[i64]) -> From
 /// updates that start keep three.
 ///
 /// When the next version cannot tell a start failed, the copy that start's
-/// error named is kept only while it is the first or the newest of one of the
-/// last three versions: always when that start made it, not always when it was
-/// an earlier copy, found by walking back.
+/// error named was kept only while it was the first or the newest of one of the
+/// last three versions. An update failed part-way, its copy was put back and
+/// used under the previous version, and the update, tried again, failed the
+/// same way; a newer version failed too, and the update, installed again, made
+/// a newer copy of its own and failed once more. The copy the second try's
+/// error named, the only one with the work in it and none of the update, was
+/// then neither that version's first nor its newest, and its start deleted it
+/// after only one newer version had made a copy. The copy [`copy_from_before`]
+/// stops at, made by another version, is kept as well: there, it is that copy.
+/// After an update that started it is the previous version's newest, kept
+/// anyway.
+///
+/// So when that start made the copy its error named, the copy is kept while it
+/// is the newest of one of the last three versions, and after the version goes
+/// back to it, while the walk from each start stops at it. A newer version that
+/// applies part of its update and fails moves the stop past it, and so does a
+/// restore of a copy that holds part of the update: then it can go before three
+/// newer versions have made a copy. When the error named an earlier copy, found
+/// by walking back, it is not always kept that long either.
 fn prune_before_update(folder: &Path, keep: &Path, from_before: &FromBefore) -> Vec<PathBuf> {
     let copies = before_update_copies(folder);
     // Each version's first copy and its newest.
@@ -1030,6 +1063,7 @@ fn prune_before_update(folder: &Path, keep: &Path, from_before: &FromBefore) -> 
         .chain([keep])
         .chain(from_before.first.as_deref())
         .chain(from_before.links.iter().map(PathBuf::as_path))
+        .chain(from_before.stopped_at.as_deref())
         .filter_map(Path::file_name)
         .collect();
     let mut deleted = Vec::new();
@@ -2697,6 +2731,92 @@ mod tests {
             pool.close().await;
         });
         assert_eq!(names(&downloads), listing(&[&fix, &next[0], &next[1]]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The v2.1.3 review's finding 1. The same history as above, until the
+    /// version that fixes it fails as well; then the operator installs the
+    /// update that failed again, and it fails once more. Its error names its
+    /// own copy, which holds 2, the limit. The copy the retry's error named,
+    /// the only one with the week in it and none of the update, was neither
+    /// that version's first copy nor its newest, so this start deleted it after
+    /// only one newer version had made a copy. It is the copy the walk back
+    /// from this start stops at, and is kept; it goes once three newer versions
+    /// have each made one.
+    #[test]
+    fn going_back_to_the_update_that_failed_keeps_the_copy_its_error_named() {
+        let dir = scratch("returned");
+        let downloads = dir.join("Downloads");
+        let db = dir.join("ewac.db");
+        let restored = made(&downloads, 10, 0, "2.1.6");
+        let retried = made(&downloads, 17, 0, "2.1.6");
+        let fix = made(&downloads, 24, 0, "2.1.7");
+        let again = made(&downloads, 25, 0, "2.1.6");
+        let next = [made(&downloads, 26, 0, "2.1.8"), made(&downloads, 27, 0, "2.1.9")];
+        tauri::async_runtime::block_on(async {
+            let pool = source(&dir).await;
+            migrate(&dir, &pool, &[1]).await;
+            // v2.1.6 brings 2 and 3: 2 is kept and 3 fails. Its copy is put back
+            // and a week's work follows under v2.1.5, which makes no copy.
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.6", on(10, 0)).await;
+            let BeforeUpdate::Saved { path, first: None, .. } = &outcome else { panic!("{outcome:?}") };
+            assert_eq!(path, &restored);
+            migrate(&dir, &pool, &[1, 2]).await;
+            pool.close().await;
+            for name in ["ewac.db", "ewac.db-wal", "ewac.db-shm"] {
+                let _ = std::fs::remove_file(dir.join(name));
+            }
+            std::fs::copy(&restored, &db).unwrap();
+            let pool = SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(SqliteConnectOptions::new().filename(&db))
+                .await
+                .unwrap();
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1], "2.1.5", on(10, 30)).await;
+            assert!(matches!(outcome, BeforeUpdate::NotNeeded), "{outcome:?}");
+            sqlx::query("INSERT INTO missions VALUES ('m3', 'Port Kestrel north')")
+                .execute(&pool)
+                .await
+                .unwrap();
+            // v2.1.6 a week later fails the same way, and v2.1.7 fails at 3 too.
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.6", on(17, 0)).await;
+            let BeforeUpdate::Saved { path, first: None, .. } = &outcome else { panic!("{outcome:?}") };
+            assert_eq!(path, &retried);
+            migrate(&dir, &pool, &[1, 2]).await;
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.7", on(24, 0)).await;
+            let BeforeUpdate::Saved { path, first: None, .. } = &outcome else { panic!("{outcome:?}") };
+            assert_eq!(path, &fix);
+            // Back to v2.1.6, which fails at 3 again and names its own copy.
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.6", on(25, 0)).await;
+            let BeforeUpdate::Saved { path, first: None, .. } = &outcome else { panic!("{outcome:?}") };
+            assert_eq!(path, &again);
+            assert_eq!(
+                names(&downloads),
+                listing(&[&restored, &retried, &fix, &again]),
+                "going back to v2.1.6 deleted the copy its retry's error named"
+            );
+            let mut conn = open(&retried).await;
+            let week: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM missions WHERE id = 'm3'")
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+            conn.close().await.unwrap();
+            assert_eq!(week, 1, "the copy kept lacks the week");
+            assert!(!tables(&retried).await.contains(&"step_2".to_string()));
+            for holds_2 in [&fix, &again] {
+                assert!(tables(holds_2).await.contains(&"step_2".to_string()));
+            }
+            // v2.1.8 fixes 3 and starts, and v2.1.9 brings 4: the copy goes once
+            // three versions newer than v2.1.6 have each made one.
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.8", on(26, 0)).await;
+            assert!(matches!(outcome, BeforeUpdate::Saved { first: None, .. }), "{outcome:?}");
+            migrate(&dir, &pool, &[1, 2, 3]).await;
+            assert_eq!(names(&downloads), listing(&[&restored, &retried, &fix, &again, &next[0]]));
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3, 4], "2.1.9", on(27, 0)).await;
+            assert!(matches!(outcome, BeforeUpdate::Saved { first: None, .. }), "{outcome:?}");
+            pool.close().await;
+        });
+        assert_eq!(names(&downloads), listing(&[&restored, &again, &next[0], &next[1]]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

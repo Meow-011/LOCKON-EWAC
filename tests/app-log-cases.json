@@ -145,6 +145,111 @@
       "why": "a lone double quote takes the rest of the message",
       "in": "say \"Port Kestrel Guest",
       "out": "say \"…"
+    },
+    {
+      "why": "an IPv6 address after a word and a colon",
+      "in": "connect failed host:2001:db8::1 refused",
+      "out": "connect failed host:<ip> refused"
+    },
+    {
+      "why": "a MAC address as twelve hex digits, a letter among them",
+      "in": "bssid 00005E005301 seen, node ap-00005e005302 missing",
+      "out": "bssid <mac> seen, node ap-<mac> missing"
+    },
+    {
+      "why": "a MAC address in short form",
+      "in": "neighbour 0:0:5e:0:53:1 seen",
+      "out": "neighbour <mac> seen"
+    },
+    {
+      "why": "a MAC address after a word that ends in two hex letters is the last six pairs, and none of it stays",
+      "in": "MAC:00:00:5E:00:53:01 and MAC-00-00-5E-00-53-02 seen",
+      "out": "MAC:<mac> and MAC-<mac> seen"
+    },
+    {
+      "why": "a coordinate pair with three decimals, about 110 m",
+      "in": "at 19.842, -141.237 (about 110 m)",
+      "out": "at <num>, -<num> (about 110 m)"
+    },
+    {
+      "why": "degrees, minutes and seconds, the hemisphere's letter kept",
+      "in": "at 19°50'31.6\"N 141°14'12.1\"W and 19° 50.5′ N",
+      "out": "at <num>N <num>W and <num> N"
+    },
+    {
+      "why": "a passphrase in single quotes with no : or = before it, and the rest",
+      "in": "wrong passphrase 'Kestrel2026' for this network",
+      "out": "wrong passphrase '…'"
+    },
+    {
+      "why": "a password with no : or = before it, and the rest",
+      "in": "password hunter2 rejected",
+      "out": "password <withheld>"
+    },
+    {
+      "why": "a passphrase with spaces in it, after a colon",
+      "in": "passphrase: correct horse battery staple",
+      "out": "passphrase: <withheld>"
+    },
+    {
+      "why": "a password in single quotes after =, an apostrophe in it",
+      "in": "password='it's Kestrel' rejected",
+      "out": "password='…'"
+    },
+    {
+      "why": "the other names a secret goes by",
+      "in": "PSK=Kestrel2026 pwd=x9 token=FAKEtoken0000 pass=abc",
+      "out": "PSK=<withheld> pwd=<withheld> token=<withheld> pass=<withheld>"
+    },
+    {
+      "why": "an Authorization header, its scheme and its credentials",
+      "in": "Authorization: Basic b3BlcmF0b3I6aHVudGVyMg==",
+      "out": "Authorization: <withheld>"
+    },
+    {
+      "why": "a Wi-Fi profile's key material",
+      "in": "<keyMaterial>Kestrel-2026</keyMaterial> in the profile",
+      "out": "<keyMaterial><withheld></keyMaterial> in the profile"
+    },
+    {
+      "why": "a profile folder whose user's name has a space in it",
+      "in": "cannot open C:\\Users\\Field Operator, and C:\\Users\\Field Operator is locked",
+      "out": "cannot open <path> and <path> is locked"
+    },
+    {
+      "why": "OneDrive for an organisation, whose name has spaces in it",
+      "in": "C:\\Users\\operator\\OneDrive - Kestrel Air Wing\\Downloads\\x.db: access denied; sync stopped in C:\\Users\\operator\\OneDrive - Kestrel Air Wing",
+      "out": "<path> access denied; sync stopped in <path>"
+    },
+    {
+      "why": "a profile folder whose user's name is not in ASCII",
+      "in": "open C:\\Users\\พอร์ต เคสเทรล failed",
+      "out": "open <path> failed"
+    },
+    {
+      "why": "versions, durations and sizes are not addresses or coordinates, twelve digits with no letter among them included",
+      "in": "LOCKON EWAC 2.1.4 took 1.5 s, then 12.25 s, for 123456789012 bytes",
+      "out": "LOCKON EWAC 2.1.4 took 1.5 s, then 12.25 s, for 123456789012 bytes"
+    },
+    {
+      "why": "ports and error numbers are kept",
+      "in": "port 8080 refused, error 0x80070005 (-2147024891), HRESULT 0x8007000E",
+      "out": "port 8080 refused, error 0x80070005 (-2147024891), HRESULT 0x8007000E"
+    },
+    {
+      "why": "two numbers with two decimals each are not a coordinate pair",
+      "in": "scale 0.25, 0.75 and Python 3.10, 3.11",
+      "out": "scale 0.25, 0.75 and Python 3.10, 3.11"
+    },
+    {
+      "why": "whole degrees alone, as a temperature is written, are kept",
+      "in": "the adapter is at 45°C",
+      "out": "the adapter is at 45°C"
+    },
+    {
+      "why": "a word that only starts with a secret's name, and one with no value after it, are kept",
+      "in": "Unexpected token 'P' in passwords; check the password.",
+      "out": "Unexpected token 'P' in passwords; check the password."
     }
   ]
 }

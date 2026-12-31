@@ -34,6 +34,7 @@ import { inFolderOrder, NO_FINDING } from './apFolders';
 import { issueOf } from '../findingGroups';
 import { positionCodeCell } from '../positionCodes';
 import type { Report as IntelReport } from '../../../stores/reportStore';
+import type { RetestDelta } from '../../findingsDB';
 
 /** The first letter capitalised: "moves with the rig" as a cell. */
 const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -266,4 +267,54 @@ export function buildCsv(report: IntelReport): string {
     }
 
   return csvContent;
+}
+
+/** The retest's groups, in the order the PDF's RETEST section lists them. */
+export const RETEST_GROUPS = [
+  ['STILL OPEN', 'still_open'],
+  ['NEWLY FOUND', 'newly_found'],
+  ['NOT CHECKED IN THE BASELINE', 'not_checked_then'],
+  ['NO LONGER SEEN', 'no_longer_seen'],
+  ['NOT RE-CHECKED', 'not_rechecked'],
+] as const;
+
+/**
+ * The retest as CSV, without the byte-order mark the caller prepends: one row
+ * for every finding of every group, in the PDF's group order and, within a
+ * group, in the order the PDF prints them.
+ *
+ * The PDF prints at most 60 rows a group and says how many it left out; in the
+ * review of v2.1.3 that was 60 of 318 STILL OPEN, and the other 258 appeared
+ * nowhere (idea 2). A file of its own rather than rows in the archive's CSV,
+ * which is one row per access point or host and stays so; and one file per
+ * click, because a second download from the same click would meet WebView2's
+ * prompt for multiple downloads.
+ *
+ * It is the delta the export's report data holds (`ReportData.retest`), so it
+ * lists what the PDF compared, sorted into groups as the PDF sorted them.
+ */
+export function buildRetestCsv(delta: RetestDelta): string {
+  let out = csvRow([
+    'RETEST', 'SEVERITY', 'SUBJECT', 'FINDING', 'RISK_SCORE',
+    'SUBJECT_TYPE', 'CATEGORY', 'FINGERPRINT', 'BASELINE', 'BASELINE_RECORDED',
+  ]);
+  // When the baseline was recorded, UTC with a Z, as the other CSVs write times.
+  const recorded = exportTime(delta.baseline_at) ?? '';
+  for (const [group, key] of RETEST_GROUPS) {
+    for (const f of delta[key]) {
+      out += csvRow([
+        group,
+        f.severity,
+        f.subject_id,
+        f.title,
+        f.risk_score,
+        f.subject_type ?? '',
+        f.category ?? '',
+        f.fingerprint,
+        delta.baseline_label ?? '',
+        recorded,
+      ]);
+    }
+  }
+  return out;
 }

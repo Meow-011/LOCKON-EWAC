@@ -118,6 +118,12 @@ export interface SurveyMapResult {
    */
   basemapNoNetwork?: boolean;
   /**
+   * With `offline-grid`: an offline basemap archive was read on this machine,
+   * and the map drawn from it would not load. The note says so, rather than
+   * that no archive could be read (review of v2.1.3).
+   */
+  basemapArchiveFailed?: boolean;
+  /**
    * With `offline-archive`: how many plotted marks and route fixes fall inside
    * the archive's bounds. An archive of one city is blank everywhere else, and
    * the caption has to say so rather than let a blank read as empty ground.
@@ -177,6 +183,7 @@ export function basemapNote(
   basemap: SurveyBasemap,
   cover?: { covered: number; total: number },
   noNetwork = false,
+  archiveFailed = false,
 ): { title: string; body: string; warn: boolean } | null {
   const unaffected = 'The route and the access point positions are unaffected: they come from the survey, not from the basemap.';
   // Why the online map is not the backdrop. With no connection it was not
@@ -186,10 +193,13 @@ export function basemapNote(
     : 'The online basemap could not be fetched when this document was generated';
   if (basemap === 'cartography') return null;
   if (basemap === 'offline-grid') {
+    // An archive that was read and then would not draw is not one that is absent.
+    const archive = archiveFailed
+      ? 'the offline basemap archive installed on this machine was read but would not load'
+      : 'no offline basemap archive could be read on this machine';
     return {
       title: 'BASEMAP UNAVAILABLE - THIS IS A GRID, NOT CARTOGRAPHY',
-      body: `${why} and no `
-        + 'offline basemap archive could be read on this machine, so the backdrop is the offline '
+      body: `${why} and ${archive}, so the backdrop is the offline `
         + 'grid. Street layout, buildings and landmarks are absent for that reason and not '
         + `because the area has none. ${unaffected}`,
       warn: true,
@@ -664,6 +674,9 @@ export async function captureSurveyMap(
       map!.setStyle(style as any);
     });
 
+    /** An archive was read, and the map drawn from it would not load: the grid's note says so. */
+    let archiveFailed = false;
+
     if (startedOffline) {
       // Built on the archive, or on the grid when none could be read.
       if (early && styleReady) {
@@ -671,7 +684,10 @@ export async function captureSurveyMap(
         basemapCover = coverOf(early.bounds);
       } else {
         basemap = 'offline-grid';
-        if (early) await swapTo(REPORT_MAP_OFFLINE_STYLE, 4000);
+        if (early) {
+          archiveFailed = true;
+          await swapTo(REPORT_MAP_OFFLINE_STYLE, 4000);
+        }
       }
     } else if (!styleReady) {
       /*
@@ -688,6 +704,7 @@ export async function captureSurveyMap(
         basemapCover = coverOf(archive.bounds);
       } else {
         basemap = 'offline-grid';
+        archiveFailed = archive !== null;
         await swapTo(REPORT_MAP_OFFLINE_STYLE, 4000);
       }
     }
@@ -796,22 +813,34 @@ export async function captureSurveyMap(
       map.fitBounds(bounds, { padding: 50, duration: 0, maxZoom: 18 });
     }
 
-    // `idle` means every tile and layer for the current view has finished.
-    const viewSettled = () => new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, TIMEOUT);
-      map!.once('idle', () => { clearTimeout(timer); resolve(); });
+    /**
+     * `idle` means every tile and layer for the current view has finished.
+     * True when it came, false when the wait ran out first.
+     */
+    const viewSettled = () => new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), TIMEOUT);
+      map!.once('idle', () => { clearTimeout(timer); resolve(true); });
     });
-    await viewSettled();
+    const settled = await viewSettled();
     map.off('error', tileFailed);
     map.off('sourcedata', tileLoaded);
 
     /*
-      Most of the view's basemap tiles failed: the backdrop is blank where the
-      survey is, so it is replaced as a style that would not load is, by the
-      archive or else the grid, and the note under the figure says so. A few
-      failed tiles among many that loaded change nothing.
+      Most of the view's basemap tiles failed, or some had neither loaded nor
+      failed when the wait ran out: the backdrop is blank where the survey is,
+      so it is replaced as a style that would not load is, by the archive or
+      else the grid, and the note under the figure says so. A few failed tiles
+      among many that loaded change nothing.
+
+      The wait's end counts as well as the failures (review of v2.1.3). A tile
+      request with no answer fails on Windows only after about 21 s, past the
+      20 s wait, and the failures that came after it were not counted: tiles
+      that hung, or one that loaded with the rest still pending, left the
+      online map with the survey's area blank and no note. An online figure
+      whose tiles arrive reaches `idle` well inside the wait, so nothing
+      changes for it.
     */
-    if (basemap === 'cartography' && tiles.failed > tiles.loaded) {
+    if (basemap === 'cartography' && (!settled || tiles.failed > tiles.loaded)) {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) noNetwork = true;
       const archive = await readArchive();
       if (archive && await swapTo(archive.style, 8000, 'style.load')) {
@@ -819,6 +848,7 @@ export async function captureSurveyMap(
         basemapCover = coverOf(archive.bounds);
       } else {
         basemap = 'offline-grid';
+        archiveFailed = archive !== null;
         await swapTo(REPORT_MAP_OFFLINE_STYLE, 4000, 'style.load');
       }
       drawData();
@@ -854,6 +884,7 @@ export async function captureSurveyMap(
       basemap,
       basemapCover,
       ...(noNetwork && basemap !== 'cartography' ? { basemapNoNetwork: true } : {}),
+      ...(archiveFailed && basemap === 'offline-grid' ? { basemapArchiveFailed: true } : {}),
       counts,
       shapes,
     };

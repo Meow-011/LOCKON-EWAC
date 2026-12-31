@@ -46,6 +46,10 @@ def main():
     handler = IPCHandler()
     logging_setup.install_excepthook(handler.emit)
 
+    # The file shows the path as `%LOCALAPPDATA%\LOCKON-EWAC\logs\…`, and the
+    # build's `bundle_dir` below the same way (logging_setup.shown_paths): the
+    # bug template asks for these lines in a public issue. `ready` still sends
+    # the real path, and so does the tail the Engine Log card shows.
     logger.info("Engine starting (log: %s)", _log_info.get("path"))
     if _stdio_failed:
         # Say so rather than let non-ASCII quietly corrupt later.

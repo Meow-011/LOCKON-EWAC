@@ -1279,3 +1279,26 @@ test('with no connection, the figure\'s note says so rather than that the online
   assert.match(basemapNote('offline-grid').body, /^The online basemap could not be fetched/);
   for (const n of [archive, grid]) assert.match(n.body, /positions are unaffected/);
 });
+
+test('a grid drawn because the installed archive would not load does not say no archive could be read', () => {
+  /*
+    Review of v2.1.3, retest-report LOW 1. The archive was read, the map drawn
+    from it failed on the swap, and the note said no archive could be read on
+    this machine: a reader would look for an archive that is there.
+  */
+  const online = basemapNote('offline-grid', undefined, false, true);
+  assert.match(online.body, /^The online basemap could not be fetched when this document was generated and the offline basemap archive installed on this machine was read but would not load, so the backdrop is the offline grid\./);
+  assert.doesNotMatch(online.body, /could be read/);
+  assert.equal(online.title, 'BASEMAP UNAVAILABLE - THIS IS A GRID, NOT CARTOGRAPHY');
+  assert.equal(online.warn, true);
+
+  const offline = basemapNote('offline-grid', undefined, true, true);
+  assert.match(offline.body, /^There was no network connection when this document was generated and the offline basemap archive installed on this machine was read but would not load/);
+  for (const n of [online, offline]) assert.match(n.body, /positions are unaffected/);
+
+  // It speaks only for the grid: the archive's own note is unchanged.
+  assert.equal(
+    basemapNote('offline-archive', { covered: 12, total: 12 }, false, true).body,
+    basemapNote('offline-archive', { covered: 12, total: 12 }).body,
+  );
+});

@@ -33,6 +33,7 @@ import {
   type Severity,
   type Confidence,
 } from '../../lib/riskEngine';
+import type { BaselineSource } from '../findingsDB';
 
 export function errText(err: unknown): string {
   if (err instanceof Error) return err.message;
@@ -597,6 +598,21 @@ export function sessionIdOf(report: IntelReport): string | null {
  */
 export function localSessionIdOf(report: IntelReport): string | null {
   return report.origin === 'IMPORTED' ? null : sessionIdOf(report);
+}
+
+/**
+ * The archive a baseline recorded from this one keeps as its source (v2.1.4):
+ * its id, when it was saved, and what it holds. EXPORT NODE REPORT names its
+ * archives `NODE-<ip>-<time>` (`nodeReport`), and an imported copy keeps the
+ * prefix.
+ */
+export function baselineSourceOf(report: IntelReport): BaselineSource {
+  const at = new Date(report.timestamp as number | string).getTime();
+  return {
+    kind: isWirelessReport(report) ? 'survey' : String(report.id).startsWith('NODE-') ? 'host' : 'sweep',
+    archive_id: String(report.id),
+    saved_at: Number.isFinite(at) && at > 0 ? at : null,
+  };
 }
 
 /** The engine's freshness threshold for CVE data (`cve_feed.STALE_AFTER_DAYS`), in days. */
