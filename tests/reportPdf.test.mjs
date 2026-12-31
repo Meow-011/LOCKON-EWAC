@@ -939,6 +939,26 @@ test('a figure on the grid because the installed archive would not load says so 
   assert.deepEqual(overrun(lines), []);
 });
 
+test('a figure whose online map had not finished loading says it may be incomplete, under it', () => {
+  // Review of v2.1.4, retest-report LOW 2.
+  const doc = new jsPDF();
+  const lines = record(doc);
+  doc.addImage = () => doc;
+  const layout = createLayout(doc);
+  const surveyMap = {
+    ...NO_FIGURE, reason: undefined, image: 'data:image/jpeg;base64,AAAA', width: 1600, height: 1100,
+    plotted: 1, counts: { HIGH: 1 }, shapes: { diamond: 0, triangle: 0, square: 0, circle: 1 },
+    basemap: 'cartography', basemapIncomplete: { missing: 1, total: 12 },
+  };
+  renderSurveyCoverage(layout, { coverageSections: [] }, { surveyMap });
+
+  const text = textOf(lines);
+  assert.match(text, /BASEMAP MAY BE INCOMPLETE/);
+  assert.match(text, /1 of the 12 map tiles asked for here had not arrived/);
+  assert.doesNotMatch(text, /THIS IS A GRID/);
+  assert.deepEqual(overrun(lines), []);
+});
+
 test('an export with nothing to draw prints no survey-map notice', async () => {
   const { lines } = await renderDocument([lan({ hosts: [] })]);
   assert.ok(!lines.some(l => l.text === 'SURVEY MAP'));
@@ -1649,6 +1669,13 @@ test('the limits say what R and F allowed for in the surveys that marked them, a
   const now = await limits([survey([moving(1), placed(1), placed(2, { location_two_groups: true })], 6)]);
   assert.doesNotMatch(now, /not checked for two groups/);
   assert.match(now, /Both rules assume a receiving antenna of up to 9 dBi/);
+  // Method 6's device pass could drop G (review of v2.1.4), so a network it
+  // placed with its device may have lost the mark; one that has it did not.
+  const withDevice = { location_pooled: true, location_notes: ['Placed with its device: pooled.'] };
+  const six = [placed(1, withDevice), placed(2, { ...withDevice, location_two_groups: true }), placed(3)];
+  assert.match(await limits([survey(six, 6)]), /1 network\(s\) placed with their device \(D\) are in surveys placed by position method 6, which could drop the mark for two groups of places \(G\) there: any of them may be two radios with one address \(appendix\)\./);
+  assert.doesNotMatch(await limits([survey(six, 7)]), /could drop the mark/);
+  assert.doesNotMatch(await limits([survey(six, 5)]), /could drop the mark/);
   // And a network marked G is counted with the others whose position is in doubt.
   assert.match(now, /of the networks, 1 have no position, 1 were heard at two groups of places and may be two radios \(G\)\./);
 });
