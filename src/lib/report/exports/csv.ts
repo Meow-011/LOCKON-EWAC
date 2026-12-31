@@ -293,14 +293,34 @@ export const RETEST_GROUPS = [
  *
  * It is the delta the export's report data holds (`ReportData.retest`), so it
  * lists what the PDF compared, sorted into groups as the PDF sorted them.
+ *
+ * From v2.1.5 it also says when the baseline's data was gathered, what that
+ * time is, and that its sweep was stopped, as the PDF does above its counts: a
+ * reader of the CSV alone took data four weeks old as gathered the day it was
+ * recorded, and a host the sweep never reached as new (the review of v2.1.4).
+ * And the date of the CVE data each side was matched against, as the PDF shows
+ * them side by side. The new columns come last, so the ones before them keep
+ * their places.
  */
 export function buildRetestCsv(delta: RetestDelta): string {
   let out = csvRow([
     'RETEST', 'SEVERITY', 'SUBJECT', 'FINDING', 'RISK_SCORE',
     'SUBJECT_TYPE', 'CATEGORY', 'FINGERPRINT', 'BASELINE', 'BASELINE_RECORDED',
+    'BASELINE_GATHERED', 'BASELINE_GATHERED_FROM', 'BASELINE_SWEEP_STOPPED',
+    'BASELINE_CVE_DATA', 'RETEST_CVE_DATA',
   ]);
   // When the baseline was recorded, UTC with a Z, as the other CSVs write times.
   const recorded = exportTime(delta.baseline_at) ?? '';
+  const gathered = exportTime(delta.baseline_gathered_at) ?? '';
+  const gatheredFrom = !gathered ? '' : delta.baseline_gathered_from === 'sweep' ? 'Sweep ended' : 'Archive saved';
+  const { reached = null, planned = null } = delta.baseline_stopped ?? {};
+  const stopped = !delta.baseline_stopped ? ''
+    : reached !== null && planned !== null ? `Stopped after ${reached} of ${planned} planned addresses`
+    : 'Stopped, addresses reached not recorded';
+  // One date an archive, each once. Blank for a side with no LAN archive.
+  const dataDates = (data: RetestDelta['baseline_cve_data']) =>
+    [...new Set(data.map(d => exportTime(d.at) ?? 'Not recorded'))].join('; ');
+  const [cveThen, cveNow] = [dataDates(delta.baseline_cve_data), dataDates(delta.retest_cve_data)];
   for (const [group, key] of RETEST_GROUPS) {
     for (const f of delta[key]) {
       out += csvRow([
@@ -314,6 +334,11 @@ export function buildRetestCsv(delta: RetestDelta): string {
         f.fingerprint,
         delta.baseline_label ?? '',
         recorded,
+        gathered,
+        gatheredFrom,
+        stopped,
+        cveThen,
+        cveNow,
       ]);
     }
   }

@@ -1522,6 +1522,36 @@ def test_an_adapter_plugged_in_after_start_is_scanned_with():
         survey.SurveyMixin._run_wait = saved_wait
     assert batches, "the adapter was never picked up"
     assert len(events(h, "error")) == 2, h.emitted
+    # The end of the outage, said by the adapter being there: the app used to
+    # take the first network heard for it, which an empty road never gives.
+    back = events(h, "scan_error")
+    assert len(back) == 1 and back[0]["recovered"] is True and "Wi-Fi 2" in back[0]["message"], back
+
+
+def test_a_new_run_says_again_what_is_still_wrong_and_drops_what_was_heard_before_it():
+    """A fault is said once per run, so one that outlasted a PAUSE was not said
+    after RESUME, and the report took the rest of the drive for surveyed."""
+    import threading
+    import time
+    h = make_handler()
+    h.wifi = _SurveyWifi()
+    h.wifi.reset_tracker = lambda: None
+    h.gps = Recorder()
+    h.gps.start = lambda **k: (True, "ok")
+    h._handle_get_net_context = lambda data: None
+    h._fixes = None
+    h._wifi_error_reported = "WlanGetNetworkBssList failed"
+    saved = threading.Thread.start
+    threading.Thread.start = lambda self: None   # no loops for this test
+    before = time.time()
+    try:
+        h._handle_start_scan({"mission_id": "m-resumed"})
+    finally:
+        threading.Thread.start = saved
+        h.scanning = False
+    assert h._wifi_error_reported is None
+    # A beacon heard a moment before START is let in; one from a minute before is not.
+    assert before - 60 < h.wifi.skip_heard_before < before, h.wifi.skip_heard_before
 
 
 def test_a_gps_loop_that_dies_is_logged_with_its_traceback():

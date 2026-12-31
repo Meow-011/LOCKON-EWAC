@@ -15,7 +15,7 @@ import {
   sweepScopesOf, tlsInspectionsOf, wpsMeasured,
 } from '../archive';
 import { WEB_PORTS } from '../../constants';
-import { formatSpan } from '../../coverageDB';
+import { describeUnsure, formatMetres, formatSpan, outageTimes, outageTotals, wifiOf } from '../../coverageDB';
 import { RECEIVE_ANTENNA_MAX_DBI } from '../../localization';
 import { untestedCipherFamilies } from '../../riskEngine';
 import { archiveChecks, tcpPortOpen } from '../../sweepChecks';
@@ -32,6 +32,8 @@ import { surveyedAps } from './positions';
 export const ANTENNA_ALLOWANCE_SINCE_METHOD = 5;
 /** The first position method that marks a placed network heard at two groups of places, G (v2.1.4). */
 export const TWO_GROUPS_SINCE_METHOD = 6;
+/** The first position method whose device pass keeps G (v2.1.5): method 6's could drop it. */
+export const TWO_GROUPS_KEPT_SINCE_METHOD = 7;
 
 /**
  * The position method that placed a survey's networks, as it recorded when it
@@ -164,9 +166,9 @@ export function unreadSmbHosts(report: Report): string[] {
   return out;
 }
 
-const listed = (items: string[], max = 6) => (items.length <= max
-  ? items.join(', ')
-  : `${items.slice(0, max).join(', ')} and ${items.length - max} more`);
+const listed = (items: string[], max = 6, separator = ', ') => (items.length <= max
+  ? items.join(separator)
+  : `${items.slice(0, max).join(separator)} and ${items.length - max} more`);
 
 export function limitLines(data: ReportData): string[] {
   const { reportsArray, coverageSections, allFindings, capabilities, cveData } = data;
@@ -186,6 +188,16 @@ export function limitLines(data: ReportData): string[] {
       lines.push(`${name}: ${unrecorded > 0 && s.row.duration_seconds
         ? `for ${formatSpan(unrecorded)} of ${formatSpan(s.row.duration_seconds)} nothing was recorded${gaps > 0 ? `, and the GPS dropped out ${gaps} time(s)` : ''}`
         : `the GPS dropped out ${gaps} time(s)`}. Nothing can be said about what was in range then (SURVEY COVERAGE).`);
+    }
+    const down = outageTotals(s.row);
+    if (down.seconds > 0) {
+      lines.push(`${name}: the Wi-Fi was not scanning from ${listed(down.outages.map(o => `${outageTimes(o)}, ${o.reason}`), 3, '; ')}. `
+        + `${down.metres > 0 ? `The ${formatMetres(down.metres)} driven then was` : 'What was passed then was'} not surveyed: networks there are not in this report (SURVEY COVERAGE).`);
+    }
+    const quiet = describeUnsure(s.row);
+    if (quiet) lines.push(`${name}: whether the Wi-Fi was scanning is ${quiet} (SURVEY COVERAGE).`);
+    if (!wifiOf(s.row)?.logged && !s.report.simulated) {
+      lines.push(`${name}: surveyed before v2.1.5, which did not log every time the Wi-Fi adapter stopped scanning, so part of the route may have been driven with nothing listening (SURVEY COVERAGE).`);
     }
   }
   if (kinds.wireless) {
@@ -269,6 +281,8 @@ export function limitLines(data: ReportData): string[] {
     // networks from surveys placed before G existed.
     let notFixedEarlier = 0;
     let placedUnchecked = 0;
+    // Placed with their device by the method whose device pass could drop G.
+    let mayHaveLostG = 0;
     for (const { report, ap } of surveyedAps(reportsArray)) {
       const codes = positionCodes(ap);
       const method = positionMethodOf(report);
@@ -277,6 +291,8 @@ export function limitLines(data: ReportData): string[] {
         notFixed++;
         if (method < ANTENNA_ALLOWANCE_SINCE_METHOD) notFixedEarlier++;
       } else if (method < TWO_GROUPS_SINCE_METHOD && !codes.some(c => c === 'U' || c === 'S')) placedUnchecked++;
+      else if (method >= TWO_GROUPS_SINCE_METHOD && method < TWO_GROUPS_KEPT_SINCE_METHOD
+        && codes.includes('D') && !codes.includes('G')) mayHaveLostG++;
       for (const c of codes) if (c in counts) counts[c as keyof typeof counts]++;
     }
     const parts = [
@@ -308,6 +324,9 @@ export function limitLines(data: ReportData): string[] {
     // its placed networks carry no G whatever they were.
     if (placedUnchecked > 0) {
       lines.push(`${placedUnchecked} placed network(s) are in surveys placed before position method ${TWO_GROUPS_SINCE_METHOD}, which were not checked for two groups of places (G): any of them may be two radios with one address, placed where neither is (appendix).`);
+    }
+    if (mayHaveLostG > 0) {
+      lines.push(`${mayHaveLostG} network(s) placed with their device (D) are in surveys placed by position method ${TWO_GROUPS_SINCE_METHOD}, which could drop the mark for two groups of places (G) there: any of them may be two radios with one address (appendix).`);
     }
 
     lines.push('Findings are not filtered by ownership: a neighbour\'s network in radio range is reported like yours. Confirm which networks are yours before acting.');

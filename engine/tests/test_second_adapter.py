@@ -740,6 +740,139 @@ def test_an_extra_adapter_whose_run_ends_while_it_waits_to_publish_publishes_not
     assert not extra.is_alive() and published == ["FIRST"], published
 
 
+# ── Whether the extra adapter covers for a first one that stopped ───────────
+
+class _Says(_NoNotices):
+    """Notices from a driver that sends them, unless `silent`."""
+    silent = False
+
+    def __init__(self, guid):
+        self.heard = self.failed = 0
+
+    def open(self):
+        return True
+
+    def arm(self):
+        pass
+
+    def wait(self, timeout, stop=None):
+        if _Says.silent:
+            return False
+        self.heard += 1
+        return True
+
+    def close(self):
+        pass
+
+
+def _cover(script, notices=True, on_cycle=None):
+    """(state, how long ago) of each `cover` told over `script`, one entry a
+    cycle: what WlanScan returns, whether the scan ends, what is heard."""
+    h = _survey([BUILT_IN])
+    if h is None:
+        return None
+    from ipc import survey
+    from scanner import wlan_api
+    clock, cal = Clock(), RssiCalibrator(clock=lambda: 0.0)
+    _calibrate(cal, 8, 0, band="2.4G", start=100.0)
+    h._publish_aps_locked = lambda *a: None
+    steps = iter(script)
+
+    class Radio(_FakeScanner):
+        def trigger_scan(self):
+            step = next(steps, None)
+            if step is None:
+                h.scanning, step = False, (0, True, 0)
+            if on_cycle:
+                on_cycle(h, cal, self)
+            rc, ends, self.hears = step
+            _Says.silent = not ends
+            return rc
+
+        def get_results(self):
+            clock.t += 3.0
+            return [{"bssid": "00:00:5E:00:53:01"}] * self.hears
+
+    h._run_wait = lambda stop, seconds: None
+    saved = survey.ScanHealth, survey.time, wlan_api.ScanNotifier
+    survey.ScanHealth = lambda: saved[0](clock=clock)
+    survey.time = types.SimpleNamespace(monotonic=clock, time=time.time)
+    try:
+        from scanner import wifi
+        scanner_class, wifi.WiFiScanner = wifi.WiFiScanner, Radio
+        wlan_api.ScanNotifier = _Says if notices else _NoNotices
+        try:
+            h._extra_adapter_loop("USB adapter", 1, threading.Event(), cal)
+        finally:
+            wifi.WiFiScanner = scanner_class
+    finally:
+        survey.ScanHealth, survey.time, wlan_api.ScanNotifier = saved
+    return [(d["scanning"], d["seconds"]) for e, d in h.emitted if d.get("state") == "cover"]
+
+
+HEARS, EMPTY, REFUSES, SILENT = (0, True, 1), (0, True, 0), (5023, False, 0), (0, False, 0)
+
+
+def test_an_extra_adapter_completing_scans_on_an_empty_road_covers_for_the_first():
+    told = _cover([HEARS] + [EMPTY] * 30)
+    if told is None:
+        return
+    assert told == [("yes", 0.0)], told
+
+
+def test_an_extra_adapter_that_stops_too_covers_no_longer_dated_from_its_last_scan():
+    told = _cover([HEARS] + [EMPTY] * 5 + [REFUSES] * 10)
+    if told is None:
+        return
+    assert told[0] == ("yes", 0.0) and told[1][0] == "no" and 15 <= told[1][1] <= 21, told
+    # A driver with no notices cannot say, on the same road.
+    told = _cover([HEARS] + [SILENT] * 10, notices=False)
+    assert [t[0] for t in told] == ["yes", "unsure"], told
+
+
+def test_an_extra_adapter_whose_readings_are_not_recorded_covers_nothing():
+    # Nothing it heard has gone in yet.
+    told = _cover([EMPTY] * 10)
+    if told is None:
+        return
+    assert told == [], told
+
+    # A band is being held back for calibration: what it hears there is dropped.
+    def holds(h, cal, scanner):
+        cal._waiting_since["5G"] = 0.0
+    assert _cover([HEARS] * 5, on_cycle=holds) == []
+
+    # The first adapter was pulled out: the survey records nothing until it is back.
+    ends = [0]
+
+    def on_cycle(h, cal, scanner):
+        ends[0] += 1
+        if ends[0] == 4:
+            h.wifi.adapter_missing = True
+            wait = [0]
+
+            def paused(stop, seconds):
+                wait[0] += 1
+                h.scanning = wait[0] < 3
+            h._run_wait = paused
+    told = _cover([HEARS] * 10, on_cycle=on_cycle)
+    assert [t[0] for t in told] == ["yes", "no"], told
+
+
+def test_the_first_adapters_stall_says_when_the_other_carries_on():
+    h = _survey([BUILT_IN])
+    if h is None:
+        return
+    from scanner.scan_health import CycleOutcome, ScanHealth
+    h._cover_said = "yes"
+    health = ScanHealth(1, 0.0)
+    h._note_scan_health(health, CycleOutcome(request_rc=5023))
+    h._note_scan_health(health, CycleOutcome(request_rc=0, fresh=1))
+    (_, stalled), (_, resumed) = h.emitted
+    assert "carries on" in stalled["message"] and "nothing is being heard" not in stalled["message"], stalled
+    assert resumed["message"] == "The first Wi-Fi adapter is scanning again.", resumed
+
+
 def _main():
     tests = [(n, f) for n, f in sorted(globals().items())
              if n.startswith("test_") and callable(f)]

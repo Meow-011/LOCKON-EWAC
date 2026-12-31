@@ -80,14 +80,15 @@ LOCKON-EWAC/
 │   │   ├── passiveSigintStore.ts # Passive LAN discovery session state
 │   │   ├── uiStore.ts            # UI preferences & visual settings (localStorage)
 │   │   └── sessionPersist.ts     # sessionStorage for persist, safe when storage fails
-│   ├── types/                    # TypeScript types (33 EngineCommands)
+│   ├── types/                    # TypeScript types (34 EngineCommands)
 │   └── lib/                      # IPC, engine routing, persistence, rules, report building
 │       ├── ipc.ts                # Engine IPC over the Rust host, with auto-reconnect
-│       ├── engineRouter.ts       # 56 engine events -> stores (no React, no DOM); connection events + poll
+│       ├── engineRouter.ts       # 57 engine events -> stores (no React, no DOM); connection events + poll
 │       ├── engineEvents/         #   the rest, one registrar per subject
 │       │   ├── context.ts        #   store aliases + the hooks routing cannot do itself
 │       │   ├── survey.ts         #   APs (WPS per row), GPS, survey stop/error/simulation
 │       │   ├── scanHealth.ts     #   scan_stalled / scan_resumed: a radio that stopped scanning
+│       │   ├── wifiFaults.ts     #   when the Wi-Fi stopped and came back, into the mission's record
 │       │   ├── intrusion.ts      #   sweep progress/scope/hosts/diff + inspection results
 │       │   ├── passive.ts        #   passive capture hosts/counts/state, whichever tab is shown
 │       │   └── network.ts        #   net context, join/forget, audit profiles
@@ -98,8 +99,11 @@ LOCKON-EWAC/
 │       ├── sweepScope.ts         # Per-subnet scope readings the live notices and the report share
 │       ├── reportDB.ts           # Intel report CRUD + export stamping
 │       ├── findingsDB.ts         # Findings and retest baselines
-│       ├── sweepChecks.ts        # What an archive's SMB and TLS records settled, host by host and port by port
+│       ├── sweepChecks.ts        # What an archive's checks settled and its CVE matches rest on, host by host; what a baseline keeps of it
+│       ├── retestEvidence.ts     # Whether one visit read what a finding of the other rests on
+│       ├── surveyControl.ts      # Start, pause, resume, end; and resume after an engine restart
 │       ├── coverageDB.ts         # Survey coverage, frozen into the archive
+│       ├── wifiOutages.ts        # Route driven with the Wi-Fi not scanning, or not known to be, from the logged faults
 │       ├── benchmarkDB.ts        # Antenna benchmark records
 │       ├── riskEngine.ts         # The one rule set behind every severity
 │       ├── localization.ts       # The AP position estimators
@@ -195,7 +199,7 @@ LOCKON-EWAC/
 │   │   ├── hardware.py           #   interfaces, hardware test, antenna benchmark
 │   │   ├── survey.py             #   wardriving survey, Wi-Fi loop
 │   │   └── gps_track.py          #   GPS loop + the check each fix passes
-│   ├── tests/                    # 46 files, 1318 tests; no third-party packages needed
+│   ├── tests/                    # 46 files, 1357 tests; no third-party packages needed
 │   ├── models/                   # Pydantic data models
 │   ├── main.py                   # Sidecar entry point: logging, stdio encoding, the IPC loop
 │   ├── rf.py                     # Frequency and channel maths, shared by the scanner and the benchmark
@@ -225,10 +229,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (34), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate; WebView2's browser arguments
-├── tests/                        # 33 frontend suites (1228 tests)
+├── tests/                        # 33 frontend suites (1304 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks; both refuse what the Tauri IPC refuses
-│   └── components/               # 41 files, 717 tests: vitest + jsdom against real components
+│   └── components/               # 41 files, 726 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

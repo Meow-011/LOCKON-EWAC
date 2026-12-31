@@ -8,7 +8,10 @@
  */
 export * from '../../src/lib/wardrivingDB';
 export * from '../../src/lib/coverageDB';
-export { getDb, reclaimFreePages, reclaimSoon, runPendingReclaim, closeInterruptedMissions } from '../../src/lib/database';
+export { wifiFaultWindows, silentStretches } from '../../src/lib/wifiOutages';
+// Start, pause, resume and end, as the top bar and Ctrl+S call them, and the resume after an engine restart.
+export * from '../../src/lib/surveyControl';
+export { getDb, reclaimFreePages, reclaimSoon, runPendingReclaim, closeInterruptedMissions, noteWifiFaultsLogged } from '../../src/lib/database';
 export {
   upsertFindings,
   createBaseline,
@@ -21,6 +24,9 @@ export {
   OS_INFERRED_PORTS,
 } from '../../src/lib/findingsDB';
 export * from '../../src/lib/intrusionDB';
+// What a retest reads from the archives on each side, and what a baseline keeps of its own.
+export { archiveChecks, packChecks, unpackChecks } from '../../src/lib/sweepChecks';
+export { apReads, packGaps } from '../../src/lib/retestEvidence';
 // What a new sweep records as probed, which the retest reads back.
 export { probedPortsRecord } from '../../src/lib/sweepCompare';
 export * from '../../src/lib/reportDB';

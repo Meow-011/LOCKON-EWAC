@@ -25,10 +25,12 @@ endpoint is never requested, and a request in flight is cut by STOP.
 No network: `web_exposure._open` is replaced by a scripted server, except where
 a test runs a real one on the loopback.
 """
+import gzip
 import io
 import os
 import sys
 import urllib.error
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -2061,6 +2063,148 @@ def test_digest_alone_or_basic_over_https_raises_nothing():
     assert _basic_auth_findings(_with_auth(200, 'Basic realm="x"')) == []
     # Over HTTPS the credentials are encrypted in transit.
     assert _basic_auth_findings(_with_auth(401, 'Basic realm="x"'), tls=True) == []
+
+
+# ── Compressed bodies ───────────────────────────────────────────────────────
+#
+# A server that compresses whatever it sends, though the request asks for none,
+# was judged by the compressed bytes. A login page answered to every path was
+# three HIGH "gzip archive is downloadable" findings, and an exposed `.env` was
+# missed in a run that said it was complete.
+
+def _packed(body, coding="gzip", **headers):
+    body = body if isinstance(body, bytes) else body.encode()
+    if coding in ("gzip", "x-gzip"):
+        body = gzip.compress(body)
+    elif coding == "deflate":
+        body = zlib.compress(body)
+    elif coding == "raw deflate":
+        packer = zlib.compressobj(wbits=-15)
+        coding, body = "deflate", packer.compress(body) + packer.flush()
+    return _Resp(body, headers={"Content-Encoding": coding, **headers})
+
+
+def _token_page(path):
+    """A login page with a token that changes, as an embedded server answers every path."""
+    import uuid
+    return (f"<html><head><title>Device login</title></head><body><form><input type=password>"
+            f"<input type=hidden name=csrf value={uuid.uuid4().hex}></form>"
+            + "<p>Welcome to the device console.</p>" * 12 + "</body></html>")
+
+
+def _paths(result):
+    return sorted((f["path"], f["code"]) for f in result["findings"])
+
+
+def test_a_compressed_catch_all_is_no_archive_and_its_login_page_is_found():
+    plain = _check(default=_token_page)
+    assert _paths(plain) == [("/", "web_cleartext_login")], plain["findings"]
+    for coding in ("gzip", "x-gzip", "deflate", "raw deflate"):
+        result = _check(default=lambda path: _packed(_token_page(path), coding))
+        assert _paths(result) == _paths(plain), (coding, result["findings"])
+        assert result["complete"] is True and result["catch_all"] is True, (coding, result)
+
+
+def test_an_exposed_file_sent_compressed_is_found_and_its_values_withheld():
+    for coding in ("gzip", "deflate", "raw deflate"):
+        result = _check({"/.env": _packed("DB_PASSWORD=made-up-value\nAPP_NAME=x\n", coding)})
+        assert _paths(result) == [("/.env", "web_exposure_critical")], (coding, result["findings"])
+        assert "made-up-value" not in str(result) and result["complete"] is True, result
+
+
+def test_a_real_archive_is_still_one():
+    # Unlabelled gzip is the file. Labelled, a .tar.gz arrives as its tar, whose
+    # stated length is the compressed one's and is not given as the file's.
+    result = _check({"/backup.tar.gz": _Resp(gzip.compress(b"x" * 500), headers={"Content-Length": "40"})})
+    assert _paths(result) == [("/backup.tar.gz", "web_exposure_high")], result["findings"]
+    tar = b"backup/db.sql".ljust(257, b"\0") + b"ustar\x0000" + b"\0" * 800
+    result = _check({"/backup.tar.gz": _packed(tar, "x-gzip", **{"Content-Length": "90"}),
+                     "/backup.zip": _packed(b"PK\x03\x04" + b"\0" * 60)})
+    assert _paths(result) == [("/backup.tar.gz", "web_exposure_high"), ("/backup.zip", "web_exposure_high")]
+    assert "tar archive" in str(result["findings"]) and "bytes" not in str(result["findings"]), result["findings"]
+
+
+def test_a_compression_bomb_is_read_to_the_limit_and_no_further():
+    import time
+    bomb = gzip.compress(b"\0" * 20_000_000)[:web_exposure.READ_LIMIT]
+    many = (gzip.compress(b"") * 500)[:web_exposure.READ_LIMIT]     # hundreds of empty streams
+    twice = gzip.compress(gzip.compress(b"\0" * 20_000_000))[:web_exposure.READ_LIMIT]
+    for body, coding in ((bomb, "gzip"), (many, "gzip"), (twice, "gzip, gzip")):
+        started = time.perf_counter()
+        out, _, _ = web_exposure._decoded(body, {"Content-Encoding": coding}, True)
+        took = time.perf_counter() - started
+        assert len(out) <= web_exposure.READ_LIMIT, len(out)
+        assert took < 0.5, f"{coding}: {took:.2f}s"
+    # More encodings than any server uses are not undone at all.
+    out, _, why = web_exposure._decoded(bomb, {"Content-Encoding": "gzip, " * 20 + "gzip"}, True)
+    assert out == bomb and why, why
+
+
+def test_a_body_longer_than_the_limit_is_cut_and_says_so():
+    text = "".join(f"KEY_{i}=value{i}\n" for i in range(2000))
+    body, ended, why = web_exposure._decoded(gzip.compress(text.encode()), {"Content-Encoding": "gzip"}, True)
+    assert body == text.encode()[:web_exposure.READ_LIMIT] and ended is False and why is None
+    # The part of the stream a Range answer holds: read as far as it goes.
+    body, ended, why = web_exposure._decoded(gzip.compress(os.urandom(9000))[:4000],
+                                             {"Content-Encoding": "gzip"}, True)
+    assert 3000 < len(body) <= 4000 and ended is False and why is None
+
+
+def test_a_broken_or_unknown_encoding_is_not_a_clean_answer():
+    import uuid
+    whole = gzip.compress(b"hello " * 400 + uuid.uuid4().bytes)
+    for coding, body in (("gzip", lambda: b"\x1f\x8b\x08\x00" + uuid.uuid4().bytes * 4),
+                         ("gzip", lambda: uuid.uuid4().bytes * 4),
+                         ("gzip", lambda: b"\x1f\x8b\x08"),
+                         ("gzip", lambda: whole[:-8] + uuid.uuid4().bytes[:8]),
+                         ("br", lambda: uuid.uuid4().bytes * 4),
+                         ("zstd", lambda: uuid.uuid4().bytes * 4)):
+        result = _check({"/.env": _Resp(body(), headers={"Content-Encoding": coding})})
+        assert result["findings"] == [], (coding, result["findings"])
+        assert result["complete"] is False, (coding, result)
+        assert result["paths_unread"] == 1 and result["paths_answered"] == result["paths_total"] - 1, result
+        assert "could not be read" in result["caveat"] and not result["halted"], result["caveat"]
+    # On every path: nothing raised, nothing called clean, nothing called a file.
+    result = _check(default=lambda path: _Resp(b"\x1f\x8b\x08\x00" + os.urandom(64),
+                                               headers={"Content-Encoding": "gzip"}))
+    assert result["findings"] == [] and result["complete"] is False, result
+    assert result["paths_unread"] == result["paths_total"] and result["paths_answered"] == 0, result
+
+
+def test_what_was_read_before_a_break_still_proves_a_file():
+    body = gzip.compress(b"DB_PASSWORD=made-up-value\nAPP_NAME=x\n")
+    result = _check({"/.env": _Resp(body[:-8] + b"\0" * 8, headers={"Content-Encoding": "gzip"})})   # wrong checksum
+    assert _paths(result) == [("/.env", "web_exposure_critical")], result
+    # A plain body wrongly labelled is read as it was sent.
+    for coding in ("gzip", "br", "utf-8"):
+        result = _check({"/.env": _Resp("DB_PASSWORD=made-up-value\n", headers={"Content-Encoding": coding})})
+        assert _paths(result) == [("/.env", "web_exposure_critical")], (coding, result)
+
+
+def test_a_root_page_that_could_not_be_read_is_not_called_free_of_a_login():
+    result = _check({"/": _Resp(os.urandom(80), headers={"Content-Encoding": "br"})})
+    assert result["complete"] is False, result
+    assert "login form" in result["caveat"] and "br encoding" in result["caveat"], result["caveat"]
+
+
+def test_a_real_server_that_always_compresses():
+    def device(h):
+        text = "DB_PASSWORD=made-up-value\nAPP_NAME=x\n" if h.path == "/.env" else _token_page(h.path)
+        body = gzip.compress(text.encode())
+        h.send_response(200)
+        h.send_header("Content-Encoding", "gzip")
+        h.send_header("Content-Length", str(len(body)))
+        h.end_headers()
+        h.wfile.write(body)
+
+    server = _http_server(device)
+    try:
+        result = web_exposure.check("127.0.0.1", server.server_address[1], is_https=False)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert _paths(result) == [("/", "web_cleartext_login"), ("/.env", "web_exposure_critical")], result["findings"]
+    assert result["complete"] is True, result
 
 
 def _main():

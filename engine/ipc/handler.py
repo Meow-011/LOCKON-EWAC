@@ -301,8 +301,11 @@ class IPCHandler(NetworkMixin, LanAuditMixin, HardwareMixin, SurveyMixin, GpsTra
             try:
                 import cve_feed
                 self.emit("cve_update_started", {"source": "NVD CVE API 2.0"})
-                info = cve_feed.fetch_from_nvd(emit=self.emit, api_key=api_key)
-                self.emit("cve_update_complete", info)
+                cve_feed.fetch_from_nvd(emit=self.emit, api_key=api_key)
+                # The data in force, as `cve_info` describes it: what the fetch
+                # returns counts the download without the seed under it, so one
+                # data set had two sizes, before and after the next start.
+                self.emit("cve_update_complete", describe_source())
             except Exception as e:
                 # The previous snapshot stays in force; say so rather than
                 # leaving the operator unsure what data they are now using.

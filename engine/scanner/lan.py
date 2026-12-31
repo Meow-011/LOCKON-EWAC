@@ -30,12 +30,12 @@ import IPy
 from scanner import net_context
 from scanner.cve_db import annotate_host_inferences, qualify_host_matches
 from scanner.lan_discovery import DiscoveryMixin, MAX_UDP_SWEEP_ADDRESSES
-from scanner.lan_host import HostIdentityMixin, MAX_SWEEP_PREFIX, OUI_DB
+from scanner.lan_host import HostIdentityMixin, MAX_SWEEP_PREFIX
 from scanner.lan_probe import ServiceProbeMixin, MAX_PORT_PROBE_THREADS, TARGET_PORTS, TLS_PORTS
 
 __all__ = [
     "LANScanner", "ARP_SETTLE_SECONDS", "MAX_PORT_PROBE_THREADS",
-    "MAX_UDP_SWEEP_ADDRESSES", "OUI_DB", "STEALTH_TIMEOUT", "TARGET_PORTS",
+    "MAX_UDP_SWEEP_ADDRESSES", "STEALTH_TIMEOUT", "TARGET_PORTS",
 ]
 
 logger = logging.getLogger("ewac.lan")
@@ -486,6 +486,12 @@ class LANScanner(DiscoveryMixin, HostIdentityMixin, ServiceProbeMixin):
                         smb = SMBEnumerator(lambda *a, **k: None)
                         info, signing_required = smb._ntlm_info_and_signing(ip, 445)
                         smb_os_version = info.get("os_version")
+                        # The service naming its own Windows version is the best
+                        # evidence there is; a guess that names a Windows role
+                        # (a domain controller, IIS) says more and is kept.
+                        if (str(smb_os_version or "").startswith("Windows")
+                                and not os_guess.startswith("Windows")):
+                            os_guess = "Windows"
                         smbv1_note = None
                         if not stopped():
                             smbv1_enabled, smbv1_note = smb._check_smbv1(ip, 445)

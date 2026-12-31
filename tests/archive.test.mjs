@@ -1306,3 +1306,13 @@ test('a grid drawn because the installed archive would not load does not say no 
     basemapNote('offline-archive', { covered: 12, total: 12 }).body,
   );
 });
+
+test('the online map is commented on only when it may be incomplete', () => {
+  assert.equal(basemapNote('cartography'), null);
+  const some = basemapNote('cartography', undefined, false, false, { missing: 2, total: 40 });
+  assert.equal(some.title, 'BASEMAP MAY BE INCOMPLETE');
+  assert.match(some.body, /: 2 of the 40 map tiles asked for here had not arrived\. Part of the backdrop may be blank/);
+  // Every tile in and still not drawn when the wait ended: no count to give.
+  const none = basemapNote('cartography', undefined, false, false, { missing: 0, total: 40 });
+  assert.match(none.body, /^The online basemap had not finished loading when this document was generated\. Part of/);
+});

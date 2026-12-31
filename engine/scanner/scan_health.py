@@ -34,12 +34,20 @@ A stall is evidence the scan did not happen, never "nothing new was heard":
   * the adapter said the scan failed (`scan_fail` notice)  -> bad cycle
   * no scan-complete notice in time, on an adapter that
     has been seen to send them                             -> bad cycle
-  * completion unknown (no notices from this driver), and
-    the OS listed access points but re-heard none of them  -> bad cycle
   * the scan completed and nothing new was heard            -> good cycle
     (a genuinely empty area: the radio is working)
-  * completion unknown and the OS listed nothing at all     -> no evidence
-    either way; the streak neither grows nor resets
+  * completion unknown (no notices from this driver) and
+    nothing newly heard, whether the OS still lists access
+    points from before or none at all                       -> unsure cycle
+
+An unsure cycle is what leaving town looks like on such a driver, and what a
+radio that died without an error looks like too. Leaving town used to be called
+a stall, which nothing ended until the next network was heard, so an empty road
+went into the report as driven with the Wi-Fi off; an empty list was called
+nothing at all, so a dead radio went in as surveyed. A run of unsure cycles, by
+the same threshold, is now said as what it is: not known. It neither grows nor
+resets a run of bad cycles shorter than the threshold; past it, whatever the
+bad cycles showed is over.
 
 Threshold: `STALL_CYCLES` consecutive bad cycles spanning at least
 `STALL_SECONDS`. Both, because each alone is wrong at one end of the interval
@@ -103,7 +111,7 @@ class CycleOutcome:
     stale: int = 0
 
     def verdict(self):
-        """('bad', reason) / ('good', None) / ('none', None). See the module docstring.
+        """('bad', reason) / ('good', None) / ('unsure', reason). See the module docstring.
 
         Fresh readings come first: the radio is hearing, whatever became of
         this cycle's own request. Windows runs scans of its own, and a request
@@ -119,17 +127,16 @@ class CycleOutcome:
             return "good", None          # completed; nothing new is a result
         if self.completed is False:
             return "bad", "scan_not_completed"
-        if self.stale > 0:
-            return "bad", "no_fresh_readings"
-        return "none", None
+        return "unsure", "no_fresh_readings" if self.stale > 0 else "nothing_listed"
 
 
 _REASON_TEXT = {
     "scan_request_refused": "Windows refused the scan request",
     "scan_failed": "the adapter reported each scan as failed",
     "scan_not_completed": "the adapter stopped reporting finished scans",
-    "no_fresh_readings": "the adapter has re-heard none of the access points it lists",
 }
+#: Said of an unsure run, whichever of its two reasons it has.
+_UNSURE_WHY = "nothing has been heard, and this adapter's driver does not say when a scan has finished"
 
 
 class ScanHealth:
@@ -137,7 +144,9 @@ class ScanHealth:
 
     `record()` returns ("stalled", payload), ("resumed", payload) or None, once
     per transition, so a radio that stays off is reported once rather than
-    every cycle.
+    every cycle. `state` is None, "stalled", or "unsure" when it cannot be told
+    whether the radio is scanning; the payload's `certain` says which of the
+    two a "stalled" is, and one can follow the other.
     """
 
     def __init__(self, cycles=STALL_CYCLES, seconds=STALL_SECONDS, clock=time.monotonic):
@@ -147,9 +156,19 @@ class ScanHealth:
         self.reset()
 
     def reset(self):
+        self.state = None
+        self.since = None
+        self._clear_streak()
+        self.unsure_streak = 0
+        self.unsure_started = None
+
+    @property
+    def stalled(self):
+        return self.state == "stalled"
+
+    def _clear_streak(self):
         self.streak = 0
         self.streak_started = None
-        self.stalled = False
         self.last_reason = None
         self.last_rc = None
         # Within the current streak of bad cycles; reported with the warning.
@@ -160,23 +179,36 @@ class ScanHealth:
     def record(self, outcome: CycleOutcome):
         now = self._clock()
         verdict, reason = outcome.verdict()
-        if verdict == "none":
-            return None
         if verdict == "good":
-            was, cycles, started = self.stalled, self.streak, self.streak_started
+            was, cycles, since = self.state, self.streak or self.unsure_streak, self.since
             self.reset()
             if was:
                 return "resumed", {
                     "message": ("The Wi-Fi adapter is scanning again and readings are being "
                                 "recorded. The stretch while it was not scanning has no Wi-Fi "
-                                "readings; an absence of networks there is not a result."),
+                                "readings; an absence of networks there is not a result."
+                                if was == "stalled" else
+                                "The Wi-Fi adapter is hearing networks again."),
                     "stalled_cycles": cycles,
-                    "stalled_seconds": round(now - started, 1) if started is not None else None,
+                    "stalled_seconds": round(now - since, 1),
                     "fresh": outcome.fresh,
                 }
             return None
+        if verdict == "unsure":
+            if self.unsure_streak == 0:
+                self.unsure_started = now
+            self.unsure_streak += 1
+            span = now - self.unsure_started
+            if (self.state != "unsure" and self.unsure_streak >= self.cycles_needed
+                    and span >= self.seconds_needed):
+                self._clear_streak()
+                self.state = "unsure"
+                self.since = self.unsure_started if self.since is None else self.since
+                return "stalled", self.unsure_payload(span, reason)
+            return None
 
         # A bad cycle.
+        self.unsure_streak = 0
         if self.streak == 0:
             self.streak_started = now
         self.streak += 1
@@ -191,9 +223,29 @@ class ScanHealth:
         span = now - self.streak_started
         if (not self.stalled and self.streak >= self.cycles_needed
                 and span >= self.seconds_needed):
-            self.stalled = True
+            self.state = "stalled"
+            self.since = self.streak_started if self.since is None else self.since
             return "stalled", self.payload(span)
         return None
+
+    def unsure_payload(self, span, reason):
+        return {
+            "reason": reason,
+            "certain": False,
+            "why": _UNSURE_WHY,
+            "message": (
+                f"It is not known whether the Wi-Fi adapter is scanning: for {round(span)} s "
+                f"{_UNSURE_WHY}. A road with no networks looks the same. If there should be "
+                "networks here, check airplane mode and that the adapter is switched on."
+            ),
+            "error_code": None,
+            "cycles": self.unsure_streak,
+            "seconds": round(span, 1),
+            "refused_requests": 0,
+            "notice_timeouts": 0,
+            "failed_scans": 0,
+            "recoverable": True,
+        }
 
     def payload(self, span):
         why = _REASON_TEXT.get(self.last_reason, "the adapter is not scanning")
@@ -201,6 +253,9 @@ class ScanHealth:
             why += f": {describe_scan_error(self.last_rc)}"
         return {
             "reason": self.last_reason,
+            "certain": True,
+            # The reason alone, for the mission's record and the report.
+            "why": why,
             "message": (
                 f"The Wi-Fi adapter has not been scanning for {round(span)} s "
                 f"({self.streak} cycles): {why}. Recording continues, but nothing is "

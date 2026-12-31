@@ -180,6 +180,8 @@ export interface ScanStall {
   error_code: string | null;
   cycles: number;
   seconds: number;
+  /** The engine cannot tell whether the radio is scanning; an empty road looks the same. */
+  unsure?: boolean;
 }
 
 /**

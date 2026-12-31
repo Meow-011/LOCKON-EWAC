@@ -24,9 +24,16 @@
  * each host answered with, and which hosts a sweep names as not probed: the
  * review of v2.1.3 found unchanged problems from a check run only at the retest
  * listed as NEWLY FOUND, and a host that moved address read as remediated.
+ *
+ * From v2.1.5 it also says what a CVE match rests on: the product and version
+ * read on each port, the Windows version the SMB service reported, and the CVE
+ * data the sweep matched against. A baseline keeps the part of all this a
+ * retest reads (`packChecks`), and a retest reads that, so deleting its archive
+ * changes no answer.
  */
 import { smbObservations, tlsObservations, type ServiceObservation } from './riskEngine';
 import { WEB_PORTS } from './constants';
+import { parseDbTime } from './time';
 
 const isObj = (v: unknown): v is Record<string, any> => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -108,6 +115,37 @@ function familiesOf(payload: Record<string, any>): { untested: string[]; settled
   };
 }
 
+/** The kinds of evidence `cveFindingsForPort` files a port's CVEs under, one finding each. */
+export type CveKind = 'banner' | 'backport' | 'inferred';
+
+/** One CVE match on a port, and the product and version it rests on; null where the archive does not say. */
+export interface CveRead {
+  id: string;
+  kind: CveKind;
+  name: string | null;
+  version: string | null;
+  /** The port the version was read on: another one for an OpenSSL a plain-HTTP header names. */
+  from: number;
+  /** A product the Server header names beside the service, not the service itself. */
+  library: boolean;
+}
+
+/** What one port's record says the service is. */
+export interface ServiceRead {
+  /** The service's own product and version (`service_name`, `service_version`). */
+  name: string | null;
+  version: string | null;
+  /** Every product read there with a version, the Server header's others included. */
+  products: { name: string; version: string }[];
+  cves: CveRead[];
+}
+
+/** Which CVE data a sweep matched against: when it was generated (epoch ms) and how many entries it held. */
+export interface CveDataRead {
+  at: number | null;
+  entries: number | null;
+}
+
 /** What one LAN archive's records establish. Hosts are keyed by their address, upper-cased as fingerprints are. */
 export interface ArchiveChecks {
   /** Hosts the archive lists with TCP 445 open: those a DEEP sweep asks about SMB. */
@@ -156,6 +194,18 @@ export interface ArchiveChecks {
    * addresses a stopped sweep never reached are counted, not named.
    */
   unprobed: Set<string>;
+  /** Per `<HOST>|<port>`, what each archive's record of that TCP port says the service is. */
+  services: Map<string, ServiceRead[]>;
+  /**
+   * Hosts whose Windows version the DEEP sweep itself read over SMB
+   * (`host.smb`), which the advisories inferred from it rest on. Not the
+   * drawer's SMB check: it raises none of them.
+   */
+  windowsRead: Set<string>;
+  /** The CVE data each archive with a host in it was matched against, one entry an archive. */
+  cveData: CveDataRead[];
+  /** Read from what a baseline kept, and hosts were left out of that to bound its size (`packChecks`). */
+  truncated: boolean;
 }
 
 export function emptyChecks(): ArchiveChecks {
@@ -163,6 +213,55 @@ export function emptyChecks(): ArchiveChecks {
     smbOpen: new Set(), tcpOpen: new Set(), sweepSettled: new Set(), sweepRan: new Set(), settled: new Set(),
     families: new Map(), weak: new Map(),
     inspected: new Map(), webChecked: new Set(), sharesRead: new Set(), macs: new Map(), hosts: new Set(), unprobed: new Set(),
+    services: new Map(), windowsRead: new Set(), cveData: [], truncated: false,
+  };
+}
+
+const textOf = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+
+/** "Name/1.2.3" as a Server header writes a product. */
+const HEADER_PRODUCT = /([A-Za-z][A-Za-z0-9-]*)\/(\d+\.\d[0-9A-Za-z.]*)/g;
+
+/** What one port's record says the service is, and the CVEs matched there with what each rests on. */
+function serviceRead(p: Record<string, any>, port: number): ServiceRead {
+  const name = textOf(p.service_name);
+  const version = textOf(p.service_version);
+  const products: ServiceRead['products'] = name && version ? [{ name, version }] : [];
+  for (const m of (textOf(p.server_header) ?? '').matchAll(HEADER_PRODUCT)) products.push({ name: m[1], version: m[2] });
+  const cves: CveRead[] = [];
+  for (const c of Array.isArray(p.cves) ? p.cves : []) {
+    const id = isObj(c) ? textOf(c.cve)?.toUpperCase() : null;
+    if (!id) continue;
+    // "OpenSSL 1.0.1e": a product the header names beside the service. Without it, the service's own.
+    const matched = /^(\S.*?)\s+(\S+)$/.exec(textOf(c.matched_product) ?? '');
+    const from = portNumber(c.matched_on_port) ?? port;
+    cves.push({
+      id, from,
+      kind: c.possibly_backported === true ? 'backport' : c.inferred === true ? 'inferred' : 'banner',
+      // Moved here from another port, it is not this port's service even where no product is named.
+      name: matched ? matched[1] : from === port ? name : null,
+      version: matched ? matched[2] : from === port ? version : null,
+      library: matched !== null || from !== port || name?.toLowerCase() === 'openssl',
+    });
+  }
+  return { name, version, products, cves };
+}
+
+/**
+ * Whether an SMB service's version names a Windows release, as the engine reads
+ * it (`_nt_version` in cve_db.py): "Windows 6.1 build 7601". Build 0 is what
+ * Samba answers, and says nothing about Windows.
+ */
+const namesWindowsVersion = (v: unknown): boolean => {
+  const m = /^\s*Windows \d+\.\d+(?: build (\d+))?\s*$/.exec(String(v ?? ''));
+  return m !== null && m[1] !== '0';
+};
+
+function cveDataRead(v: unknown): CveDataRead {
+  const data = isObj(v) ? v : {};
+  return {
+    at: parseDbTime(textOf(data.generated_at))?.getTime() ?? null,
+    entries: typeof data.entry_count === 'number' && Number.isFinite(data.entry_count) ? data.entry_count : null,
   };
 }
 
@@ -285,15 +384,22 @@ export function archiveChecks(raw: unknown, into: ArchiveChecks = emptyChecks())
     if (tcpPortOpen(h, 445)) into.smbOpen.add(host);
     for (const p of Array.isArray(h.open_ports) ? h.open_ports : []) {
       const port = isObj(p) ? Number(p.port) : NaN;
-      if (Number.isInteger(port) && port > 0 && String(p.protocol ?? '').toUpperCase() !== 'UDP') into.tcpOpen.add(`${host}|${port}`);
+      if (!Number.isInteger(port) || port <= 0 || String(p.protocol ?? '').toUpperCase() === 'UDP') continue;
+      const service = `${host}|${port}`;
+      into.tcpOpen.add(service);
+      into.services.set(service, [...(into.services.get(service) ?? []), serviceRead(p, port)]);
     }
     if (isObj(h.ssl_cert)) tls(host, h.ssl_cert, true);
-    if (isObj(h.smb)) smb(host, h.smb, true);
+    if (isObj(h.smb)) {
+      smb(host, h.smb, true);
+      if (namesWindowsVersion(h.smb.os_version)) into.windowsRead.add(host);
+    }
     // The engine's reading of the ARP table; none for a host it could not
     // find there (a routed subnet, an empty cache).
     const mac = macOf(h.mac);
     if (mac) into.macs.set(host, (into.macs.get(host) ?? new Set<string>()).add(mac));
   }
+  if (Array.isArray(raw.hosts) && raw.hosts.length > 0) into.cveData.push(cveDataRead(raw.cveData));
   for (const s of recordsOf(raw, 'smbEnums', 'smbEnum')) {
     if (!key(s.target)) continue;
     smb(key(s.target), s, false);
@@ -325,6 +431,183 @@ export function archiveChecks(raw: unknown, into: ArchiveChecks = emptyChecks())
   for (const s of Array.isArray(raw.sweepScopes) ? raw.sweepScopes : []) {
     const failed = isObj(s) ? (s.failedHosts ?? s.failed_hosts) : null;
     for (const f of Array.isArray(failed) ? failed : []) if (isObj(f) && key(f.ip)) into.unprobed.add(key(f.ip));
+  }
+  return into;
+}
+
+// ── What a baseline keeps of its archive (v2.1.5) ───────────────────────────
+
+/** What `packChecks` writes for one host. Each key is left out where there is nothing to say. */
+interface PackedHost {
+  /** 1 where a check is recorded for a host the archive holds no host record of. */
+  x?: 1;
+  /** TCP ports open. */
+  t?: number[];
+  /** MAC addresses. */
+  m?: string[];
+  /** The SMB readings any record settled, and the checks the sweep's own run settled or raised, as `<port>:<code>`. */
+  s?: string[];
+  r?: string[];
+  /** Per port: the weak cipher families left untested, and those settled. */
+  f?: [number, string[], string[]][];
+  /** The ports INSPECT looked at; whether the web exposure check ran; the ports whose shares were read. */
+  i?: number[] | 'all';
+  w?: 1;
+  h?: number[];
+  /** Per port, each CVE matched: id, kind, product, version, the port that was read on, and 1 for a header's library. */
+  c?: [number, [string, CveKind, string | null, string | null, number, 0 | 1][]][];
+  /**
+   * Per port where a version was read: the port, 1 where the first product is
+   * the service itself (0 where the Server header alone names them), then each
+   * product and its version. An open port with no entry gave no version.
+   */
+  v?: [number, 0 | 1, ...string[]][];
+  /** 1 where the sweep read the Windows version over SMB. */
+  q?: 1;
+}
+
+export interface PackedChecks {
+  hosts: Record<string, PackedHost>;
+  unprobed: string[];
+  cve: [number | null, number | null][];
+  truncated?: true;
+}
+
+/**
+ * The most characters of host records a baseline keeps: some 1,500 hosts of an
+ * ordinary office. Past it the hosts with no finding are left out first, and
+ * nothing is claimed about a host left out (`truncated`).
+ */
+export const PACKED_HOSTS_LIMIT = 256 * 1024;
+
+const CVE_KINDS: readonly CveKind[] = ['banner', 'backport', 'inferred'];
+
+/**
+ * The part of an archive's checks a retest reads from the baseline's side, in
+ * the shape a baseline keeps it: `unpackChecks` gives back checks that answer
+ * every such question alike.
+ *
+ * `subjects` are the hosts the baseline has a finding on, upper-cased. Only
+ * they have their MAC addresses kept, as only a baseline finding is compared by
+ * MAC address, and they are kept first when `limit` leaves hosts out.
+ */
+export function packChecks(checks: ArchiveChecks, subjects: ReadonlySet<string>, limit = PACKED_HOSTS_LIMIT): PackedChecks {
+  const hosts = new Map<string, PackedHost>();
+  const of = (host: string): PackedHost => {
+    const held = hosts.get(host);
+    if (held) return held;
+    const made: PackedHost = checks.hosts.has(host) ? {} : { x: 1 };
+    hosts.set(host, made);
+    return made;
+  };
+  const split = (key: string): [PackedHost, string] => {
+    const at = key.indexOf('|');
+    return [of(key.slice(0, at)), key.slice(at + 1)];
+  };
+  checks.hosts.forEach(of);
+  for (const k of checks.tcpOpen) { const [h, port] = split(k); (h.t ??= []).push(Number(port)); }
+  for (const [host, macs] of checks.macs) if (subjects.has(host)) of(host).m = [...macs];
+  for (const k of checks.settled) { const [h, code] = split(k); if (SMB_READINGS.has(code)) (h.s ??= []).push(code); }
+  for (const k of checks.sweepRan) { const [h, code] = split(k); (h.r ??= []).push(code); }
+  for (const [k, fam] of checks.families) { const [h, port] = split(k); (h.f ??= []).push([Number(port), [...fam.untested], [...fam.settled]]); }
+  for (const [host, ports] of checks.inspected) of(host).i = ports === 'all' ? 'all' : [...ports];
+  for (const host of checks.webChecked) of(host).w = 1;
+  for (const k of checks.sharesRead) { const [h, port] = split(k); (h.h ??= []).push(Number(port)); }
+  for (const [k, reads] of checks.services) {
+    const cves = reads.flatMap(r => r.cves);
+    if (!cves.length) continue;
+    const [h, port] = split(k);
+    (h.c ??= []).push([Number(port), cves.map(c => [c.id, c.kind, c.name, c.version, c.from, c.library ? 1 : 0])]);
+  }
+  for (const [k, reads] of checks.services) {
+    for (const r of reads) {
+      // The service's own is first in `products`; its Server header often names it again.
+      const named = new Map(r.products.map(p => [`${p.name}/${p.version}`, p]));
+      if (!named.size) continue;
+      const [h, port] = split(k);
+      (h.v ??= []).push([Number(port), r.name && r.version ? 1 : 0, ...[...named.values()].flatMap(p => [p.name, p.version])]);
+    }
+  }
+  for (const host of checks.windowsRead) of(host).q = 1;
+
+  const packed: PackedChecks = {
+    hosts: {}, unprobed: [...checks.unprobed], cve: checks.cveData.map(d => [d.at, d.entries]),
+    ...(checks.truncated ? { truncated: true as const } : {}),
+  };
+  let size = 0;
+  for (const wanted of [true, false]) {
+    for (const [host, record] of hosts) {
+      if (subjects.has(host) !== wanted) continue;
+      const cost = host.length + JSON.stringify(record).length + 4;
+      if (size + cost > limit) { packed.truncated = true; continue; }
+      size += cost;
+      packed.hosts[host] = record;
+    }
+  }
+  return packed;
+}
+
+/** The SMB readings `uncheckedInBaseline` asks of the baseline. */
+const SMB_READINGS = new Set(['445:smb_signing', '445:smb_v1_enabled']);
+
+/**
+ * The checks a baseline kept (`packChecks`), or null for anything that is not
+ * in that shape. A value of the wrong type inside it is dropped: it then
+ * establishes nothing, as in an archive.
+ */
+export function unpackChecks(value: unknown): ArchiveChecks | null {
+  if (!isObj(value) || !isObj(value.hosts) || !Array.isArray(value.unprobed) || !Array.isArray(value.cve)) return null;
+  const list = (v: unknown): any[] => (Array.isArray(v) ? v : []);
+  const strings = (v: unknown) => list(v).filter((s): s is string => typeof s === 'string' && s !== '');
+  const ports = (v: unknown) => list(v).map(portNumber).filter((p): p is number => p !== null);
+  const numberOrNull = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+  const into = emptyChecks();
+  into.truncated = value.truncated === true;
+  strings(value.unprobed).forEach(h => into.unprobed.add(h));
+  for (const d of value.cve) if (Array.isArray(d)) into.cveData.push({ at: numberOrNull(d[0]), entries: numberOrNull(d[1]) });
+  for (const [host, h] of Object.entries(value.hosts)) {
+    if (!isObj(h)) { into.truncated = true; continue; }
+    if (h.x !== 1) into.hosts.add(host);
+    for (const port of ports(h.t)) {
+      into.tcpOpen.add(`${host}|${port}`);
+      if (port === 445) into.smbOpen.add(host);
+    }
+    const macs = strings(h.m).map(macOf).filter((m): m is string => m !== null);
+    if (macs.length) into.macs.set(host, new Set(macs));
+    strings(h.s).forEach(k => into.settled.add(`${host}|${k}`));
+    strings(h.r).forEach(k => into.sweepRan.add(`${host}|${k}`));
+    for (const f of list(h.f)) {
+      const port = portNumber(Array.isArray(f) ? f[0] : null);
+      if (port) into.families.set(`${host}|${port}`, { untested: new Set(strings(f[1])), settled: new Set(strings(f[2])) });
+    }
+    if (h.i === 'all') into.inspected.set(host, 'all');
+    else if (Array.isArray(h.i)) into.inspected.set(host, new Set(ports(h.i)));
+    if (h.w === 1) into.webChecked.add(host);
+    ports(h.h).forEach(p => into.sharesRead.add(`${host}|${p}`));
+    if (h.q === 1) into.windowsRead.add(host);
+    for (const entry of list(h.v)) {
+      const port = portNumber(Array.isArray(entry) ? entry[0] : null);
+      if (!port) continue;
+      const products: ServiceRead['products'] = [];
+      for (let i = 2; i + 1 < entry.length; i += 2) {
+        const [name, version] = [textOf(entry[i]), textOf(entry[i + 1])];
+        if (name && version) products.push({ name, version });
+      }
+      const own = entry[1] === 1 ? products[0] : undefined;
+      into.services.set(`${host}|${port}`, [...(into.services.get(`${host}|${port}`) ?? []),
+        { name: own?.name ?? null, version: own?.version ?? null, products, cves: [] }]);
+    }
+    for (const entry of list(h.c)) {
+      const port = portNumber(Array.isArray(entry) ? entry[0] : null);
+      if (!port) continue;
+      const cves = list(entry[1]).filter(c => Array.isArray(c) && textOf(c[0]) && CVE_KINDS.includes(c[1])).map((c): CveRead => ({
+        id: c[0], kind: c[1], name: textOf(c[2]), version: textOf(c[3]), from: portNumber(c[4]) ?? port, library: c[5] === 1,
+      }));
+      // Beside the version read there, not as a second reading of the port.
+      const [read = { name: null, version: null, products: [], cves: [] }, ...rest] = into.services.get(`${host}|${port}`) ?? [];
+      into.services.set(`${host}|${port}`, [{ ...read, cves: [...read.cves, ...cves] }, ...rest]);
+    }
   }
   return into;
 }

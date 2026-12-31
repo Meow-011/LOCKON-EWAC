@@ -10,7 +10,7 @@ import autoTable from 'jspdf-autotable';
 
 import { apsOf, ascii } from '../archive';
 import { deviceCount, networksFromDevices } from '../../devices';
-import { formatCoverage, formatSpan, spansOf } from '../../coverageDB';
+import { describeUnsure, formatCoverage, formatMetres, formatSpan, outageTotals, spansOf } from '../../coverageDB';
 import { sixGhzSupportNote } from '../../bandSupport';
 import { SEVERITY_LEVELS, severityRgb } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
@@ -100,7 +100,8 @@ export function renderSurveyCoverage(
           }
 
           // The 6 GHz count carries whether the adapter could tune 6 GHz at all.
-          const lines = formatCoverage(section.row, sixGhzSupportNote(data.capabilities)).map(l => ascii(l));
+          const lines = formatCoverage(section.row, sixGhzSupportNote(data.capabilities), !!section.report.simulated).map(l => ascii(l));
+          const down = outageTotals(section.row);
           // What the per-band counts are counts of: networks, from fewer devices.
           const surveyed = apsOf(section.report);
           if (surveyed.length > 0) {
@@ -122,8 +123,8 @@ export function renderSurveyCoverage(
               if (data.section !== 'body') return;
               const label = data.row.cells[0]?.text?.join(' ') ?? '';
               if ((/dropout/i.test(label) && (section.row?.gap_count ?? 0) > 0)
-                  || /^unrecorded stretch$/i.test(label)
-                  || (/^time recorded$/i.test(label) && (section.row?.unrecorded_seconds ?? 0) > 0)) {
+                  || /^(unrecorded stretch|wi-fi outage|wi-fi scanning)$/i.test(label)
+                  || (/^time recorded$/i.test(label) && ((section.row?.unrecorded_seconds ?? 0) > 0 || down.seconds > 0))) {
                 data.cell.styles.textColor = [161, 98, 7];
                 data.cell.styles.fontStyle = 'bold';
               }
@@ -144,6 +145,29 @@ export function renderSurveyCoverage(
               covY,
               `${formatSpan(unrecordedS).toUpperCase()} OF THIS MISSION RECORDED NOTHING`,
               ascii(`For ${formatSpan(unrecordedS)} of the ${formatSpan(section.row.duration_seconds)} between the start and the end of this mission (${Math.round((100 * unrecordedS) / section.row.duration_seconds)}%), the survey recorded neither a GPS fix nor a reading, in ${spans.length} stretch(es) longer than ${section.row.gap_threshold_seconds}s, listed above${explained > 0 ? ` with the reason logged for ${explained} of them` : ''}. Nothing was surveyed during those stretches: the duration above is the length of the mission, not the time spent surveying, and no conclusion about networks present or absent can be drawn for them.`),
+              [254, 252, 232], [234, 179, 8], [161, 98, 7]
+            );
+          }
+
+          /*
+            And the time only the route was recorded. The map draws that route
+            like the rest, so this is what says nobody was listening on it.
+          */
+          if (down.seconds > 0 && section.row.duration_seconds) {
+            covY = callout(
+              covY,
+              `${formatSpan(down.seconds).toUpperCase()} OF THIS MISSION HAD NO WI-FI SCANNING`,
+              ascii(`For ${formatSpan(down.seconds)} of the ${formatSpan(section.row.duration_seconds)} (${Math.round((100 * down.seconds) / section.row.duration_seconds)}%), the GPS recorded the route while the Wi-Fi adapter was not scanning, in ${down.outages.length} outage(s), listed above with the reason logged. ${down.metres > 0 ? `The ${formatMetres(down.metres)} driven then is part of the route on the map, and is` : 'What was passed then is'} not surveyed: it is left out of the distance and the area above, and no conclusion about networks present or absent there can be drawn.`),
+              [254, 252, 232], [234, 179, 8], [161, 98, 7]
+            );
+          }
+
+          const quiet = describeUnsure(section.row);
+          if (quiet) {
+            covY = callout(
+              covY,
+              `${formatSpan(outageTotals(section.row, true).seconds).toUpperCase()} WHERE WI-FI SCANNING IS NOT KNOWN`,
+              ascii(`Whether the Wi-Fi adapter was scanning is ${quiet}. It is not counted as an outage either. No conclusion about networks present or absent there can be drawn.`),
               [254, 252, 232], [234, 179, 8], [161, 98, 7]
             );
           }
@@ -396,7 +420,7 @@ export function renderSurveyCoverage(
         // the grid whether an archive was read and would not load.
         const note = basemapNote(
           surveyMap.basemap, surveyMap.basemapCover,
-          !!surveyMap.basemapNoNetwork, !!surveyMap.basemapArchiveFailed,
+          !!surveyMap.basemapNoNetwork, !!surveyMap.basemapArchiveFailed, surveyMap.basemapIncomplete,
         );
         if (note) {
           mapY += 2;

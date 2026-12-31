@@ -170,6 +170,87 @@ def _recv_http_head(sock, deadline_s, limit=2048):
     return data
 
 
+#: The blank line that ends an HTTP message's headers. Some embedded servers end
+#: their lines with a bare LF.
+_HEAD_END = re.compile(r"\r?\n\r?\n")
+#: Up to its line end, so a version cut in two by the read limit is not one.
+_SERVER_HEADER = re.compile(r"^Server:[ \t]*([^\r\n]*)\r?\n", re.I | re.M)
+_TITLE = re.compile(r"(?i)<title>(.*?)</title>")
+
+
+def http_server_header(text):
+    """The Server header of an HTTP or SSDP message, or "".
+
+    Read from the headers alone, as a header of that name. "Server:" was looked
+    for anywhere in the answer, so `X-Backend-Server: Apache/2.4.49` in front of
+    `Server: nginx/1.28.0`, or a page that prints "Server: Apache/2.4.49", gave
+    the host that Apache and its CVEs; and an empty `Server:` took the next
+    header line for its value.
+    """
+    if not text.startswith(("HTTP/", "NOTIFY ")):
+        return ""       # no headers: the page itself, or not HTTP at all
+    end = _HEAD_END.search(text)
+    match = _SERVER_HEADER.search(text[:end.end()] if end else text)
+    return match.group(1).strip() if match else ""
+
+
+def _http_banner(text):
+    """A page's title, or the first line of the answer when it has none."""
+    parts = _HEAD_END.split(text, maxsplit=1)
+    title = _TITLE.search(parts[1] if len(parts) == 2 and text.startswith("HTTP/") else text)
+    return title.group(1).strip() if title else text.split("\r\n")[0]
+
+
+#: The longest a web port is read on for its page's title once its headers are
+#: in, in seconds, inside the read's own deadline.
+TITLE_READ_S = 1.0
+
+
+def _title_may_follow(data):
+    """Whether an HTTP answer read this far can still send its page's title."""
+    head, blank, body = data.partition(b"\r\n\r\n")
+    if not blank or not head.startswith(b"HTTP/"):
+        return False
+    if re.match(rb"HTTP/\d(?:\.\d)? (?:1\d\d|204|304)\b", head):
+        return False        # an answer that has no body
+    kind = re.search(rb"(?im)^Content-Type:[ \t]*([^\r\n;]*)", head)
+    if kind and kind.group(1).strip() and b"html" not in kind.group(1).lower():
+        return False        # not a page
+    if re.search(rb"(?im)^Content-Encoding:[ \t]*(?!identity)\S", head):
+        return False        # compressed: no title to be read in it
+    length = re.search(rb"(?im)^Content-Length:[ \t]*(\d{1,18})[ \t]*\r?$", head)
+    if length and len(body) >= int(length.group(1)):
+        return False        # the whole body is here
+    if re.search(rb"(?im)^Transfer-Encoding:[^\r\n]*chunked", head) and (
+            body.startswith(b"0\r\n") or b"\r\n0\r\n" in body):
+        return False        # the last chunk is here
+    # A title stands in the page's head, so nothing after that is waited for.
+    return re.search(rb"(?i)</title|</head|<body", body) is None
+
+
+def _recv_http_page(sock, deadline_s, limit=2048):
+    """An HTTP answer's headers, and its body as far as the page's title.
+
+    `_recv_http_head` stops at the blank line, so the title was read only when it
+    came in the same segment as the headers. A server that writes the two apart
+    -- many cameras and routers -- was shown as "HTTP/1.1 200 OK", and lost the
+    name its host and device guess are read from.
+
+    The limit and the deadline are the head's, and the body gets at most
+    TITLE_READ_S of it. The read ends as soon as no title can follow
+    (`_title_may_follow`), so an answer without a page costs nothing more.
+    """
+    deadline = time.monotonic() + deadline_s
+    data = _recv_http_head(sock, deadline_s, limit)
+    deadline = min(deadline, time.monotonic() + TITLE_READ_S)
+    while len(data) < limit and _title_may_follow(data):
+        chunk = _recv_before(sock, limit - len(data), deadline)
+        if not chunk:
+            break
+        data += chunk
+    return data
+
+
 def _redis_version_line(sock, deadline_s=RECV_DEADLINE_S):
     """`redis_version:x.y.z` from one `INFO server`, or "" if Redis would not say."""
     sock.sendall(b"INFO server\r\n")
@@ -247,17 +328,9 @@ class ServiceProbeMixin:
             try:
                 if port in HTTP_PORTS:
                     s.sendall(f"GET / HTTP/1.0\r\nHost: {ip}\r\n\r\n".encode())
-                    resp = _recv_http_head(s, read_s).decode('utf-8', errors='ignore')
-                    # Extract Server header
-                    srv_match = re.search(r'(?i)Server:\s*(.+?)\r?\n', resp)
-                    if srv_match:
-                        server_header = srv_match.group(1).strip()
-                    # Look for title tag
-                    title_match = re.search(r'(?i)<title>(.*?)</title>', resp)
-                    if title_match:
-                        banner = title_match.group(1).strip()
-                    else:
-                        banner = resp.split('\r\n')[0] # Fallback to HTTP status/server line
+                    resp = _recv_http_page(s, read_s).decode('utf-8', errors='ignore')
+                    server_header = http_server_header(resp)
+                    banner = _http_banner(resp)
                 elif port in TLS_PORTS:
                     # Permissive, so a legacy appliance's Server header -- and the
                     # CVEs it names -- is read rather than lost to a handshake
@@ -271,15 +344,9 @@ class ServiceProbeMixin:
                         s_ssl = context.wrap_socket(raw_ssl, server_hostname=ip)
                         s_ssl.connect((ip, port))
                         s_ssl.sendall(f"GET / HTTP/1.0\r\nHost: {ip}\r\n\r\n".encode())
-                        resp = _recv_http_head(s_ssl, read_s).decode('utf-8', errors='ignore')
-                        srv_match = re.search(r'(?i)Server:\s*(.+?)\r?\n', resp)
-                        if srv_match:
-                            server_header = srv_match.group(1).strip()
-                        title_match = re.search(r'(?i)<title>(.*?)</title>', resp)
-                        if title_match:
-                            banner = title_match.group(1).strip()
-                        else:
-                            banner = resp.split('\r\n')[0]
+                        resp = _recv_http_page(s_ssl, read_s).decode('utf-8', errors='ignore')
+                        server_header = http_server_header(resp)
+                        banner = _http_banner(resp)
                     finally:
                         # wrap_socket detaches raw_ssl, so close whichever owns the fd
                         try:

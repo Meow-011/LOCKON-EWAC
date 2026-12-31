@@ -44,7 +44,8 @@
 //!
 //! Nothing deletes a BACK UP NOW copy: not the uninstaller, not PURGE. Of the
 //! copies made before an update, the first and the newest made by each of the
-//! last three versions are kept; after an update fails, so is the copy from
+//! last three versions are kept, and up to two more of each that hold what those
+//! do not ([`copies_of_their_own`]); after an update fails, so is the copy from
 //! before it, with the copies that lead back to it and the one another version
 //! made before them ([`copy_from_before`]). Each new copy deletes the
 //! others, and only files named exactly as those copies are named
@@ -62,7 +63,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{Connection, SqliteConnection, SqlitePool};
+use sqlx::{AssertSqlSafe, Connection, SqliteConnection, SqlitePool};
 use tauri::plugin::{Builder as PluginBuilder, TauriPlugin};
 use tauri::{AppHandle, Manager, Runtime, State};
 use tauri_plugin_sql::{DbInstances, DbPool};
@@ -82,9 +83,10 @@ pub const PREFIX: &str = "LOCKON-EWAC-backup-";
 const BEFORE: &str = "-before-v";
 
 /// For how many versions the first and the newest copy made before an update
-/// are kept, the versions that made one most recently first. A version that
-/// started at once made one copy, its first and its newest, so after updates
-/// that start, this is how many are kept.
+/// are kept, with up to two more that hold what those do not
+/// ([`copies_of_their_own`]), the versions that made one most recently first. A
+/// version that started at once made one copy, its first and its newest, so
+/// after updates that start, this is how many are kept.
 pub const KEEP_BEFORE_UPDATE: usize = 3;
 
 /// How many backups one second may name before the next is refused.
@@ -750,7 +752,7 @@ pub async fn copy_before_migrations(
     }
     match copied {
         Ok(copy) => {
-            prune_before_update(folder, &copy.path, &from_before);
+            prune_before_update(folder, &copy.path, &from_before).await;
             BeforeUpdate::Saved {
                 path: copy.path,
                 size_bytes: copy.size_bytes,
@@ -858,11 +860,28 @@ fn only_in_the_cloud(_: &std::fs::Metadata) -> bool {
 /// another program holds it, or it is not a database. A copy with no record of
 /// migrations records none. Read-only, and closed before this returns.
 async fn recorded_in(path: &Path) -> Option<Vec<i64>> {
+    read_recorded(path).await.ok()
+}
+
+/// [`recorded_in`], with why it could not be read ([`holds_no_database`]).
+async fn read_recorded(path: &Path) -> Result<Vec<i64>, sqlx::Error> {
     let options = SqliteConnectOptions::new().filename(path).read_only(true);
-    let mut conn = SqliteConnection::connect_with(&options).await.ok()?;
+    let mut conn = SqliteConnection::connect_with(&options).await?;
     let recorded = recorded_migrations(&mut conn).await;
     let _ = conn.close().await;
-    Some(recorded.ok()?.unwrap_or_default())
+    Ok(recorded?.unwrap_or_default())
+}
+
+/// Whether reading a copy failed because of what is in it: SQLite says it is not
+/// a database (SQLITE_NOTADB, 26) or a damaged one (SQLITE_CORRUPT, 11). Any
+/// other failure, such as an antivirus or a sync client holding the file, says
+/// nothing about what it holds.
+fn holds_no_database(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|e| e.code())
+        .and_then(|code| code.parse::<i32>().ok())
+        .is_some_and(|code| matches!(code & 0xff, 11 | 26))
 }
 
 /// What [`copy_from_before`] found in Downloads.
@@ -989,11 +1008,191 @@ async fn copy_from_before(folder: &Path, version: &str, applied: &[i64]) -> From
     }
 }
 
+/// Whether the database copied to `newer` had been through everything the one
+/// copied to `older` had: the last row of each of `older`'s tables is in
+/// `newer`. False when either cannot be read.
+///
+/// The app only adds rows: a survey, a sweep and an archive are each new ones,
+/// with an id or a time no other history of the database gives them. So a copy
+/// that has a table's last row was made from a database that had been where the
+/// other was when it was written, and has the rows before it too. A row is told
+/// by its key; by all of it where the key is a number SQLite gives out, which
+/// two histories give to different rows. A row the operator deleted since, or
+/// one of those that changed, reads as missing, which keeps a copy more. A
+/// change to a row that adds none (a mission renamed) is not seen.
+///
+/// `_sqlx_migrations` is left out ([`stands_for`] compares it), and so is a
+/// table only `older` has: the update that made it had not run on `newer`.
+async fn has_the_work_of(newer: &Path, older: &Path) -> bool {
+    async fn compare(newer: &Path, older: &Path) -> Result<bool, sqlx::Error> {
+        let options = |path: &Path| SqliteConnectOptions::new().filename(path).read_only(true);
+        let mut newer = SqliteConnection::connect_with(&options(newer)).await?;
+        let mut older = SqliteConnection::connect_with(&options(older)).await?;
+        let has = has_last_rows(&mut newer, &mut older).await;
+        let _ = newer.close().await;
+        let _ = older.close().await;
+        has
+    }
+    compare(newer, older).await.unwrap_or(false)
+}
+
+/// [`has_the_work_of`], on two open copies.
+async fn has_last_rows(
+    newer: &mut SqliteConnection,
+    older: &mut SqliteConnection,
+) -> Result<bool, sqlx::Error> {
+    const COLUMNS: &str = "SELECT name, type, pk FROM pragma_table_info(?)";
+    let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name <> '_sqlx_migrations' \
+         AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+    )
+    .fetch_all(&mut *older)
+    .await?;
+    for table in tables {
+        let there: Vec<(String, String, i64)> =
+            sqlx::query_as(COLUMNS).bind(&table).fetch_all(&mut *newer).await?;
+        if there.is_empty() {
+            continue;
+        }
+        let columns: Vec<(String, String, i64)> =
+            sqlx::query_as(COLUMNS).bind(&table).fetch_all(&mut *older).await?;
+        let key: Vec<&(String, String, i64)> = columns.iter().filter(|(_, _, pk)| *pk > 0).collect();
+        let numbered = key.is_empty() || (key.len() == 1 && key[0].1.eq_ignore_ascii_case("INTEGER"));
+        let compared: Vec<String> = columns
+            .iter()
+            .filter(|(name, _, pk)| (numbered || *pk > 0) && there.iter().any(|(n, _, _)| n == name))
+            .map(|(name, _, _)| format!("quote({})", quoted(name)))
+            .collect();
+        if compared.is_empty() {
+            return Ok(false);
+        }
+        let row = compared.join(" || ',' || ");
+        let table = quoted(&table);
+        let last: Option<(i64, String)> = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT rowid, {row} FROM {table} ORDER BY rowid DESC LIMIT 1"
+        )))
+        .fetch_optional(&mut *older)
+        .await?;
+        let Some((id, last)) = last else { continue };
+        // A numbered row is at its number. Any other can be at another place:
+        // VACUUM numbers those again.
+        let at = if key.len() == 1 && numbered { "rowid = ?2 AND" } else { "?2 = ?2 AND" };
+        let found: bool = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM {table} WHERE {at} {row} = ?1)"
+        )))
+        .bind(&last)
+        .bind(id)
+        .fetch_one(&mut *newer)
+        .await?;
+        if !found {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// A copy that is read, and the migrations it records.
+struct Read<'a> {
+    copy: &'a Path,
+    applied: Vec<i64>,
+}
+
+/// Whether putting `kept` back loses nothing that putting `other` back would
+/// give: it holds no migration `other` lacks, which the previous version would
+/// refuse, and all of its work ([`has_the_work_of`]).
+async fn stands_for(kept: &Read<'_>, other: &Read<'_>) -> bool {
+    kept.applied.iter().all(|m| other.applied.contains(m)) && has_the_work_of(kept.copy, other.copy).await
+}
+
+/// Of the copies one version made between its first and its newest, those that
+/// hold what `kept` do not, at most two: the newest of those that record the
+/// fewest migrations, and the newest of what is left that the first does not
+/// stand for ([`stands_for`]), again from those with the fewest before any
+/// other.
+///
+/// A start that fails makes a copy, and a retry's holds no more than the one
+/// before it, so those between went. That is not so once an older copy was put
+/// back. An update failed; its copy was put back and used for a week; the
+/// update failed again, and its error named that start's own copy, the only one
+/// with the week. The operator put the first back by mistake, both being named
+/// for the same version, and the next start made a third: the one with the week
+/// was neither the first nor the newest, and was deleted (review of v2.1.4).
+/// Migrations cannot tell this from a retry, because all three record the same
+/// ones, so the copies are compared.
+///
+/// Those with the fewest come first both times because the others may hold
+/// nothing: an update can rewrite a table's last row and fail at a later
+/// migration, and the copy a retry then makes no longer matches the one before
+/// it. Such a copy took the second place from an earlier week's only copy
+/// (review of the v2.1.5 candidate).
+///
+/// Two, so mistakes do not collect copies the size of the database. Only after
+/// an older copy was put back is there any. A copy only in the cloud is not
+/// opened ([`only_in_the_cloud`]), and one another program holds cannot be, so
+/// neither can be told from these: they are kept, and take no room here. One
+/// that is not a database, or a damaged one, is not ([`holds_no_database`]).
+async fn copies_of_their_own<'a>(between: Vec<&'a Found>, kept: &[&Path]) -> Vec<&'a Path> {
+    let remote = |path: &Path| std::fs::metadata(path).is_ok_and(|m| only_in_the_cloud(&m));
+    if between.is_empty() {
+        return Vec::new();
+    }
+    let mut standing: Vec<Read<'_>> = Vec::new();
+    for &copy in kept {
+        if !remote(copy) {
+            if let Some(applied) = recorded_in(copy).await {
+                standing.push(Read { copy, applied });
+            }
+        }
+    }
+    let mut own = Vec::new();
+    let mut left: Vec<Read<'a>> = Vec::new();
+    for found in between {
+        let copy = found.path.as_path();
+        if remote(copy) {
+            own.push(copy);
+            continue;
+        }
+        let applied = match read_recorded(copy).await {
+            Ok(applied) => applied,
+            Err(error) => {
+                if !holds_no_database(&error) {
+                    own.push(copy);
+                }
+                continue;
+            }
+        };
+        let read = Read { copy, applied };
+        let mut covered = false;
+        for other in &standing {
+            covered = covered || stands_for(other, &read).await;
+        }
+        if !covered {
+            left.push(read);
+        }
+    }
+    // Newest first, and a stable sort: the newest first of those with the fewest,
+    // then of those with one more, and so on.
+    left.sort_by_key(|r| r.applied.len());
+    let Some((before, rest)) = left.split_first() else {
+        return own;
+    };
+    own.push(before.copy);
+    for read in rest {
+        if !stands_for(before, read).await {
+            own.push(read.copy);
+            break;
+        }
+    }
+    own
+}
+
 /// Delete the copies made before an update but these: the first and the newest
 /// made by each of the [`KEEP_BEFORE_UPDATE`] versions that made one most
-/// recently; `keep`, the copy this start made; and the copy from before the
-/// update this start continues, with the copies that lead back to it
-/// ([`copy_from_before`]). Only files whose names [`before_update_copy`] reads
+/// recently, and those of its others that hold what these do not
+/// ([`copies_of_their_own`]); `keep`, the copy this start made; and the copy
+/// from before the update this start continues, with the copies that lead back
+/// to it ([`copy_from_before`]). Only files whose names [`before_update_copy`] reads
 /// are considered: BACK UP NOW's copies and every other file are left alone.
 /// First, newest and most recently are by the time in the name.
 ///
@@ -1011,9 +1210,10 @@ async fn copy_from_before(folder: &Path, version: &str, applied: &[i64]) -> From
 /// one that succeeded ([`copy_from_before`]), so it names its own copy, and its
 /// first start deleted the one the last error named. A version's newest copy is
 /// the one its last start made. The copies between its first and its newest,
-/// made at starts that failed, hold no more than the newest; they are kept only
-/// where the version that made them changes, on the way back to the copy from
-/// before the update, because that is how the next start recognises it. A
+/// made at starts that failed, hold no more than the newest unless an older
+/// copy was put back; otherwise they are kept only where the version that made
+/// them changes, on the way back to the copy from before the update, because
+/// that is how the next start recognises it. A
 /// version that started at once made one copy, its first and its newest, so
 /// updates that start keep three.
 ///
@@ -1030,14 +1230,14 @@ async fn copy_from_before(folder: &Path, version: &str, applied: &[i64]) -> From
 /// After an update that started it is the previous version's newest, kept
 /// anyway.
 ///
-/// So when that start made the copy its error named, the copy is kept while it
-/// is the newest of one of the last three versions, and after the version goes
-/// back to it, while the walk from each start stops at it. A newer version that
-/// applies part of its update and fails moves the stop past it, and so does a
-/// restore of a copy that holds part of the update: then it can go before three
-/// newer versions have made a copy. When the error named an earlier copy, found
-/// by walking back, it is not always kept that long either.
-fn prune_before_update(folder: &Path, keep: &Path, from_before: &FromBefore) -> Vec<PathBuf> {
+/// That was so only while the walk from each start stopped at it. A newer
+/// version that applied part of its update and failed moved the stop past it,
+/// and so did a restore of a copy that held part of the update. Now a copy
+/// that no kept copy of its version stands for is kept for itself, two at most,
+/// until three other versions have made one since that version last did. In
+/// 3,000 modelled histories of 60 starts, 178 copies went sooner than that with
+/// no other copy standing for them, and now none does (docs/ENGINEERING_LOG.md).
+async fn prune_before_update(folder: &Path, keep: &Path, from_before: &FromBefore) -> Vec<PathBuf> {
     let copies = before_update_copies(folder);
     // Each version's first copy and its newest.
     let mut versions: Vec<(&Found, &Found)> = Vec::new();
@@ -1056,10 +1256,21 @@ fn prune_before_update(folder: &Path, keep: &Path, from_before: &FromBefore) -> 
     }
     // The versions that made a copy most recently first.
     versions.sort_by(|(_, a), (_, b)| (&b.stamp, b.n, &b.version).cmp(&(&a.stamp, a.n, &a.version)));
+    let mut own: Vec<&Path> = Vec::new();
+    for (first, newest) in versions.iter().take(KEEP_BEFORE_UPDATE) {
+        let kept = [first.path.as_path(), newest.path.as_path(), keep];
+        let mut between: Vec<&Found> = copies
+            .iter()
+            .filter(|c| c.version == first.version && !kept.contains(&c.path.as_path()))
+            .collect();
+        between.sort_by(|a, b| (&b.stamp, b.n).cmp(&(&a.stamp, a.n)));
+        own.extend(copies_of_their_own(between, &kept).await);
+    }
     let kept: Vec<&std::ffi::OsStr> = versions
         .iter()
         .take(KEEP_BEFORE_UPDATE)
         .flat_map(|(first, newest)| [first.path.as_path(), newest.path.as_path()])
+        .chain(own)
         .chain([keep])
         .chain(from_before.first.as_deref())
         .chain(from_before.links.iter().map(PathBuf::as_path))
@@ -1317,8 +1528,9 @@ pub(crate) fn local_now() -> Result<Stamp, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        back_up, before_update_copy, copy_before_migrations, copy_into, file_name, finish,
-        journal_of, named_before_update, plain, publish, remove_stale_partials, rename_wait,
+        back_up, before_update_copies, before_update_copy, copies_of_their_own, copy_before_migrations,
+        copy_into, file_name, finish,
+        has_the_work_of, journal_of, named_before_update, plain, publish, remove_stale_partials, rename_wait,
         startup_note, BeforeUpdate, Kind, Stamp, DB, PREFIX,
     };
     use crate::sql_guard::guard_every_connection;
@@ -2741,8 +2953,9 @@ mod tests {
     /// the only one with the week in it and none of the update, was neither
     /// that version's first copy nor its newest, so this start deleted it after
     /// only one newer version had made a copy. It is the copy the walk back
-    /// from this start stops at, and is kept; it goes once three newer versions
-    /// have each made one.
+    /// from this start stops at, and is kept; since v2.1.5 it is kept for what it
+    /// alone holds too, and goes with its version, once three others have made
+    /// one since that version last did.
     #[test]
     fn going_back_to_the_update_that_failed_keeps_the_copy_its_error_named() {
         let dir = scratch("returned");
@@ -2752,7 +2965,11 @@ mod tests {
         let retried = made(&downloads, 17, 0, "2.1.6");
         let fix = made(&downloads, 24, 0, "2.1.7");
         let again = made(&downloads, 25, 0, "2.1.6");
-        let next = [made(&downloads, 26, 0, "2.1.8"), made(&downloads, 27, 0, "2.1.9")];
+        let next = [
+            made(&downloads, 26, 0, "2.1.8"),
+            made(&downloads, 27, 0, "2.1.9"),
+            made(&downloads, 28, 0, "2.1.10"),
+        ];
         tauri::async_runtime::block_on(async {
             let pool = source(&dir).await;
             migrate(&dir, &pool, &[1]).await;
@@ -2806,17 +3023,291 @@ mod tests {
             for holds_2 in [&fix, &again] {
                 assert!(tables(holds_2).await.contains(&"step_2".to_string()));
             }
-            // v2.1.8 fixes 3 and starts, and v2.1.9 brings 4: the copy goes once
-            // three versions newer than v2.1.6 have each made one.
+            // v2.1.8 fixes 3 and starts, v2.1.9 brings 4 and v2.1.10 brings 5:
+            // the copy goes with v2.1.6's others. Two versions have made one
+            // since v2.1.6 last did, and v2.1.7 before it, when v2.1.9 has.
             let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.8", on(26, 0)).await;
             assert!(matches!(outcome, BeforeUpdate::Saved { first: None, .. }), "{outcome:?}");
             migrate(&dir, &pool, &[1, 2, 3]).await;
             assert_eq!(names(&downloads), listing(&[&restored, &retried, &fix, &again, &next[0]]));
             let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3, 4], "2.1.9", on(27, 0)).await;
             assert!(matches!(outcome, BeforeUpdate::Saved { first: None, .. }), "{outcome:?}");
+            migrate(&dir, &pool, &[1, 2, 3, 4]).await;
+            assert_eq!(names(&downloads), listing(&[&restored, &retried, &again, &next[0], &next[1]]));
+            let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3, 4, 5], "2.1.10", on(28, 0)).await;
+            assert!(matches!(outcome, BeforeUpdate::Saved { first: None, .. }), "{outcome:?}");
             pool.close().await;
         });
-        assert_eq!(names(&downloads), listing(&[&restored, &again, &next[0], &next[1]]));
+        assert_eq!(names(&downloads), listing(&[&next[0], &next[1], &next[2]]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `db` replaced by `copy`, as the restore steps say.
+    fn put_back(dir: &Path, copy: &Path) {
+        for name in ["ewac.db", "ewac.db-wal", "ewac.db-shm"] {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+        std::fs::copy(copy, dir.join("ewac.db")).unwrap();
+    }
+
+    async fn open_pool(path: &Path) -> SqlitePool {
+        SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(SqliteConnectOptions::new().filename(path))
+            .await
+            .unwrap()
+    }
+
+    /// Work under the previous version, which makes no copy: a mission and a
+    /// reading in it. `migrated` is what an update then applied before it failed.
+    async fn work_then(dir: &Path, mission: Option<&str>, migrated: &[i64]) {
+        let pool = open_pool(&dir.join("ewac.db")).await;
+        if let Some(id) = mission {
+            for sql in [
+                "INSERT INTO missions VALUES (?, 'Port Kestrel north')",
+                "INSERT INTO scan_logs (mission_id, rssi) VALUES (?, -61)",
+            ] {
+                sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+            }
+        }
+        if !migrated.is_empty() {
+            migrate(dir, &pool, migrated).await;
+        }
+        pool.close().await;
+    }
+
+    /// The v2.1.4 review's finding 4. An update fails, its copy is put back and
+    /// a week's work follows; the update fails again, and its copy is the only
+    /// one with the week. The operator puts back the older of the two copies,
+    /// both named for the same version. That start made a third, so the one with
+    /// the week was neither the first nor the newest, and was deleted. It is
+    /// kept through every retry, until it is put back and used, or three other
+    /// versions have made a copy.
+    #[test]
+    fn putting_the_older_copy_back_by_mistake_does_not_delete_the_newer_one() {
+        // Nothing of the update applied before it failed, then part of it.
+        for (case, partly) in [("mistake", vec![]), ("mistake-partly", vec![1, 2])] {
+            let dir = scratch(case);
+            let downloads = dir.join("Downloads");
+            let db = dir.join("ewac.db");
+            let at = |day, minute| made(&downloads, day, minute, "2.1.6");
+            let start = |day, minute| {
+                let (db, downloads) = (db.clone(), downloads.clone());
+                async move {
+                    let outcome =
+                        copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.6", on(day, minute)).await;
+                    assert!(matches!(outcome, BeforeUpdate::Saved { .. }), "{outcome:?}");
+                }
+            };
+            tauri::async_runtime::block_on(async {
+                let pool = source(&dir).await;
+                migrate(&dir, &pool, &[1]).await;
+                pool.close().await;
+                start(10, 0).await;
+                work_then(&dir, None, &partly).await;
+                put_back(&dir, &at(10, 0));
+                work_then(&dir, Some("m3"), &[]).await;
+                start(17, 0).await;
+                work_then(&dir, None, &partly).await;
+                // The mistake, with the update still the version installed.
+                put_back(&dir, &at(10, 0));
+                start(17, 15).await;
+                work_then(&dir, None, &partly).await;
+                assert_eq!(names(&downloads), listing(&[&at(10, 0), &at(17, 0), &at(17, 15)]), "{case}");
+                // Retried twice more, each with a newer copy of its own. The
+                // copies those leave behind hold nothing more, and go.
+                // Once part of the update is applied, the one it was before is
+                // the one the error names.
+                start(17, 16).await;
+                start(17, 17).await;
+                let (first, week, named, newest) = (at(10, 0), at(17, 0), at(17, 15), at(17, 17));
+                let mut kept = vec![&first, &week, &newest];
+                if !partly.is_empty() {
+                    kept.push(&named);
+                }
+                assert_eq!(names(&downloads), listing(&kept), "{case}");
+                assert!(has_the_work_of(&at(17, 0), &at(10, 0)).await);
+                assert!(!has_the_work_of(&at(17, 17), &at(17, 0)).await);
+                // The right one, and another week. The next copy has both.
+                put_back(&dir, &at(17, 0));
+                work_then(&dir, Some("m4"), &[]).await;
+                start(24, 0).await;
+                assert_eq!(names(&downloads), listing(&[&at(10, 0), &at(24, 0)]), "{case}");
+            });
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The same mistake over and over, with work after each: the copies kept for
+    /// what they alone hold are two at most, and they go with their version.
+    #[test]
+    fn the_copies_kept_for_what_they_alone_hold_are_two_at_most() {
+        let dir = scratch("mistakes");
+        let downloads = dir.join("Downloads");
+        let db = dir.join("ewac.db");
+        let at = |minute| made(&downloads, 10, minute, "2.1.6");
+        tauri::async_runtime::block_on(async {
+            let pool = source(&dir).await;
+            migrate(&dir, &pool, &[1]).await;
+            pool.close().await;
+            for i in 0..6 {
+                if i > 0 {
+                    put_back(&dir, &at(0));
+                    work_then(&dir, Some(&format!("week-{i}")), &[]).await;
+                }
+                let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2], "2.1.6", on(10, i)).await;
+                assert!(matches!(outcome, BeforeUpdate::Saved { .. }), "{outcome:?}");
+            }
+            // The first, the newest, and the two newest between them.
+            let kept = [at(0), at(3), at(4), at(5)];
+            assert_eq!(names(&downloads), listing(&[&kept[0], &kept[1], &kept[2], &kept[3]]));
+            // Kept until three other versions have each made one.
+            for (i, version) in ["2.1.7", "2.1.8", "2.1.9"].into_iter().enumerate() {
+                assert!(kept.iter().all(|c| c.exists()), "{:?} before v{version}", names(&downloads));
+                let upto: Vec<i64> = (1..=2 + i as i64).collect();
+                let outcome = copy_before_migrations(&db, Some(&downloads), &upto, version, on(11 + i as u16, 0)).await;
+                assert!(matches!(outcome, BeforeUpdate::Saved { .. }), "{outcome:?}");
+                work_then(&dir, None, &upto).await;
+            }
+        });
+        let left = [made(&downloads, 11, 0, "2.1.7"), made(&downloads, 12, 0, "2.1.8"), made(&downloads, 13, 0, "2.1.9")];
+        assert_eq!(names(&downloads), listing(&[&left[0], &left[1], &left[2]]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The update rewrites the last reading before it fails, so a retry's copy
+    /// no longer matches the one before it. It holds nothing of its own, and took
+    /// the place of the only copy with the first week (review of the v2.1.5
+    /// candidate).
+    #[test]
+    fn a_retry_of_an_update_that_rewrote_a_row_does_not_cost_an_earlier_week() {
+        let dir = scratch("rewritten");
+        let downloads = dir.join("Downloads");
+        let db = dir.join("ewac.db");
+        let at = |minute| made(&downloads, 10, minute, "2.1.6");
+        let start = |minute| {
+            let (db, downloads) = (db.clone(), downloads.clone());
+            async move {
+                let outcome = copy_before_migrations(&db, Some(&downloads), &[1, 2, 3], "2.1.6", on(10, minute)).await;
+                assert!(matches!(outcome, BeforeUpdate::Saved { .. }), "{outcome:?}");
+            }
+        };
+        let partly = || async {
+            work_then(&dir, None, &[1, 2]).await;
+            let pool = open_pool(&db).await;
+            sqlx::query("UPDATE scan_logs SET rssi = rssi - 1 WHERE id = (SELECT MAX(id) FROM scan_logs)")
+                .execute(&pool)
+                .await
+                .unwrap();
+            pool.close().await;
+        };
+        tauri::async_runtime::block_on(async {
+            let pool = source(&dir).await;
+            migrate(&dir, &pool, &[1]).await;
+            pool.close().await;
+            start(0).await;
+            partly().await;
+            for (minute, week) in [(1, "week-a"), (2, "week-b")] {
+                put_back(&dir, &at(0));
+                work_then(&dir, Some(week), &[]).await;
+                start(minute).await;
+                partly().await;
+            }
+            // The retry, and the first copy put back once more.
+            start(3).await;
+            assert!(!has_the_work_of(&at(3), &at(2)).await);
+            put_back(&dir, &at(0));
+            start(4).await;
+        });
+        assert_eq!(names(&downloads), listing(&[&at(0), &at(1), &at(2), &at(4)]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A copy another program holds for a moment is kept, as one only in the
+    /// cloud is: it was read as holding nothing, and deleted if the program let
+    /// go before the delete. One that is not a database holds nothing.
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_another_program_holds_is_not_taken_for_an_empty_one() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = scratch("held");
+        let downloads = dir.join("Downloads");
+        let at = |minute| made(&downloads, 10, minute, "2.1.6");
+        tauri::async_runtime::block_on(async {
+            let pool = source(&dir).await;
+            migrate(&dir, &pool, &[1]).await;
+            pool.close().await;
+            std::fs::create_dir_all(&downloads).unwrap();
+            for minute in [0, 1, 3] {
+                std::fs::copy(dir.join("ewac.db"), at(minute)).unwrap();
+            }
+            std::fs::write(at(2), "survey notes ".repeat(100)).unwrap();
+            let found = before_update_copies(&downloads);
+            let between = || found.iter().filter(|f| f.path == at(1) || f.path == at(2)).collect::<Vec<_>>();
+            let (first, newest) = (at(0), at(3));
+            let kept = [first.as_path(), newest.as_path()];
+            // Free, it holds nothing the first does not.
+            assert!(copies_of_their_own(between(), &kept).await.is_empty());
+            let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(at(1)).unwrap();
+            assert_eq!(copies_of_their_own(between(), &kept).await, [at(1).as_path()]);
+            drop(held);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two histories of one database number their readings alike, so a copy with
+    /// more of them does not have the other's work for that.
+    #[test]
+    fn a_copy_has_the_work_of_another_only_when_it_came_after_it() {
+        let dir = scratch("lineage");
+        let copy = |name: &str| dir.join(format!("{name}.db"));
+        tauri::async_runtime::block_on(async {
+            source(&dir).await.close().await;
+            let keep = |name: &'static str| {
+                let (from, to) = (dir.join("ewac.db"), dir.join(format!("{name}.db")));
+                async move {
+                    let mut conn = SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(&from))
+                        .await
+                        .unwrap();
+                    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(&mut conn).await.unwrap();
+                    conn.close().await.unwrap();
+                    std::fs::copy(&from, &to).unwrap();
+                }
+            };
+            keep("base").await;
+            work_then(&dir, Some("m3"), &[1]).await;
+            keep("week").await;
+            work_then(&dir, Some("m4"), &[1, 2]).await;
+            keep("later").await;
+            put_back(&dir, &copy("base"));
+            for id in ["n1", "n2", "n3"] {
+                work_then(&dir, Some(id), &[]).await;
+            }
+            keep("other").await;
+            for (newer, older, want) in [
+                ("base", "base", true),
+                ("week", "base", true),
+                ("later", "week", true),
+                ("later", "base", true),
+                ("other", "base", true),
+                ("base", "week", false),
+                ("week", "later", false),
+                ("other", "week", false),
+                ("later", "other", false),
+            ] {
+                assert_eq!(has_the_work_of(&copy(newer), &copy(older)).await, want, "{newer} against {older}");
+            }
+            // The same after VACUUM INTO, which writes every copy.
+            let pool = open_pool(&copy("later")).await;
+            let vacuumed = back_up(&pool, &dir.join("Downloads"), WHEN).await.unwrap();
+            pool.close().await;
+            assert!(has_the_work_of(&vacuumed.path, &copy("week")).await);
+            assert!(has_the_work_of(&copy("later"), &vacuumed.path).await);
+            // What is not a database has nothing, and nothing has its work.
+            std::fs::write(copy("notes"), "survey notes").unwrap();
+            assert!(!has_the_work_of(&copy("notes"), &copy("base")).await);
+            assert!(!has_the_work_of(&copy("base"), &copy("notes")).await);
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -6266,6 +6266,394 @@ placed network there was heard at -60 dBm or stronger in two groups of
 places, and all 6 that move with the rig and both heard too far apart are as
 they were.
 
+### v2.1.5: LAN hosts whose maker was guessed from 78 prefixes, a gzipped login page called an archive, and headers read from the page
+
+From the review of v2.1.4 (lan-survey: findings 2, 5, 6, 7 and 8). Each fix has
+a test that fails without it; no migration, no dependency and no new setting.
+
+- **A LAN host's maker came from a list of 78 prefixes typed by hand.** The
+  survey reads Scapy's `manufdb`. Of the 35,127 prefixes there, the LAN side
+  answered 274 (none of Dell's 166, none of Hikvision's 69), and 13 of its 78
+  named a company the IEEE list does not (`a8:5b:78`, Apple's, was "LG
+  Electronics"). It also cleared the locally administered bit and looked
+  again, so a phone's random address could be given a real company's name.
+  Both sides call `scanner.oui.lookup_vendor` now, and a locally administered
+  address is `Randomized (Local)` there before the table is asked: `manufdb`
+  lists 199 prefixes in that space itself. For the survey that changes a BSSID
+  only if it is under one of those 199, and the evil twin rules already said
+  such a BSSID names no vendor. Four prefixes are kept by hand, for virtual
+  machines the table hides: Hyper-V's (Microsoft), VirtualBox's (PCS
+  Systemtechnik), its host-only adapter's and QEMU's (both locally
+  administered).
+- **The device guess believed the maker before the ports.** A PC with 135, 139,
+  445 and 3389 open was a "Network Printer" by HP, a "Network Router" by ASUS
+  and an "Android Device" by Samsung. That was rare only because the maker was
+  rarely known. The order is now: a Windows version the SMB service
+  volunteered, the services' own words, the host's name, ports that name a
+  device or Windows, the maker, the other ports, the TTL. HP has no maker rule.
+  445 alone does not decide against a TTL of 64 or against Apple and Raspberry
+  Pi, whose machines share files over it too. A phone maker's device with a
+  web, SSH or DNS port open is not a phone (Huawei's and Xiaomi's routers), an
+  ASUS address is a router's only where a web or DNS port answers, and a
+  random address is a phone's only while no port says otherwise. For hosts with
+  no known maker, 60,000 made-up combinations of ports, name and TTL give the
+  answer they gave, but for two rules: 135 alone now says Windows, and a
+  printing port beside 135, 3389 or WinRM no longer says printer.
+- **445 still said Windows for a maker with no rule.** A Synology or a Brother
+  printer that shares files, with a TTL of 64, was passed over by the maker
+  rules and then given the Windows label the TTL had ruled out (review of the
+  v2.1.5 candidate). `_os_from_ports` reads the TTL too: with one Windows does
+  not send, 445 says Windows only beside 135, 3389 or WinRM. Without another
+  clue such a host is Linux/Unix or a router, by its TTL. Synology and QNAP have
+  a maker rule, "Storage / NAS". 5000 beside 445 no longer says Apple, since it
+  is a NAS's own page, and a random address with 445 open is not a phone.
+- **The maker rules matched parts of words.** "LG", "HTC" and "Amazon" were
+  looked for anywhere in the name, which was safe for 78 short names. In
+  `manufdb` they stand in ALGOSYSTEM, BHTC and Digitron da Amazonia. Each rule
+  names the company as whole words now.
+- **A compressed page was judged by its compressed bytes.** An embedded server
+  that gzips whatever it sends, and answers every path with a login page
+  holding a new token, gave three HIGH, CONFIRMED findings, "gzip archive is
+  downloadable"; its login form over plain HTTP went unreported, and an exposed
+  `.env` sent that way was missed by a run that read complete. gzip and deflate
+  are undone before the baseline comparison and the validators, to 8 KiB of
+  output from the 8 KiB read, so a bomb costs under a millisecond. A stream
+  that breaks, and `br` or `zstd`, for which the engine has no decoder, leave
+  the path not tested (`paths_unread`) and the run incomplete. What was read
+  before the break can still prove a file.
+- **The Server header was searched for in the whole answer.**
+  `X-Backend-Server: Apache/2.4.49` in front of `Server: nginx/1.28.0`, or a
+  page that prints "Server: Apache/2.4.49", gave the host CVE-2021-41773; an
+  empty `Server:` gave it the next header line. One reader now takes the header
+  of that name from the headers alone, for HTTP, HTTPS and SSDP. The other
+  places that read headers use the HTTP library's parsed ones.
+- **A page's title was read only when it came with the headers.** A camera that
+  writes the two apart was "HTTP/1.1 200 OK", and its host had no name. The
+  read goes on to the title inside the same 2,048 bytes and 3 s, for 1 s at
+  most, and stops when none can come: a stated length reached, the last chunk,
+  `</head>`, a type that is not HTML, a compressed body, or the server closing.
+  On the loopback, those answers cost what they did. One that sends an HTML
+  type, states no length and is left open costs 1.0 s on that port, where it
+  cost nothing; QUICK and DEEP probe a host's ports side by side, so there that
+  is once a host.
+
+What this does not do: a maker with a small IEEE block (a prefix shared by
+several companies) is still Unknown, on both sides. QUICK probes no printing
+port, so a printer there is told by its own words or not at all. And a sweep
+saved before v2.1.5 keeps the makers and guesses it was saved with. No finding,
+severity or retest fingerprint reads either field; but a false archive finding
+in a baseline will read NO LONGER SEEN once the check runs again, and an Apache
+CVE taken from another header line likewise.
+
+### v2.1.5: A mark the device pass dropped, a nearly loaded report map, elevation taken for the basemap, and the copy a mistaken restore cost
+
+From the review of v2.1.4: positions-host findings 1 to 4 (items 4, 18 and 19)
+and retest-report LOW 2 and LOW 5 (items 12 and 17).
+
+**Code G lost in the device pass (item 4).** A router's cloned network was
+marked heard at two groups of places, then pooled with the router's other
+networks. Pooled readings seldom read as two radios, so it took the device's
+position and lost the mark, live before an archive, on replay, and in every
+export (224 of 287 runs in the review). `resolveDevices` now leaves a marked
+network's readings out of the pool and gives it the position of the device's
+other networks wherever they resolve, with its mark and note first. Two other
+rules were tried. Keeping its own estimate keeps the mark on a position between
+the two radios: of 590 marked runs its radius covered the genuine radio in 80,
+at a median 227 m, against 578 at 9 m for the rule shipped, and v2.1.4's 471 at
+41 m with the mark lost in 470. Taking the device's only where the two agree and
+it is tighter, as other networks do, covered it about half as often as always
+taking it, because a marked network's own position is the one in doubt.
+
+The siblings were touched too: one with no position of its own was placed from
+readings that were partly the copy's. Where siblings were barely heard (480
+runs), v2.1.4 placed 447, with 125 of their transmitters inside the radius and
+58 siblings marked G for the copy; now 312 are placed, 105 inside, none marked,
+and the rest have no position. Position method version 7
+(`LOCALIZATION_VERSION`): only devices with a marked network change. On the
+development database (13 missions with fixes, 446,663 readings, 8,805 network
+histories) no network is marked, and no position, radius or code changed. The
+limits count the networks method 6 placed with their device, which may have
+lost the mark; the archive cannot say which did.
+
+**What G misses and marks wrongly (item 18).** The figures in the docs were for
+500 m past each radio, driven once, and did not say so. At 30 m from the road
+76% of clones are marked after 500 m, 42% after 400 m, 3% after 300 m and none
+after 200 m, with a scan every 25 m. Walked or repeated routes mark one fixed
+access point more often: places closer together than a shadow is long are not
+independent readings of it, and the F test takes them for such. With shadowing
+alike for 10 to 50 m, one was marked in none of 2,577
+runs driven once, but 4% walked once and 7% walked three times, up to 52 of 243
+in one setting. The appendix's limits, FEATURES and the location methods (§4e)
+say so. The figures for copies, shaded roads and walked routes were measured
+again on the shipped code; the two rows of settings with no false mark are
+v2.1.4's. The rule itself did not change: a correction for correlated places would need the length of the
+shadows, which the readings do not give.
+
+**A nearly loaded report map replaced by the grid (item 12).** v2.1.4 swapped
+any figure whose wait ran out, because tiles that hang never fail. With no
+archive installed, eleven tiles loaded and one on its way became a grid whose
+note said the map could not be fetched. The figure now follows each tile from
+its request to its answer. With no archive to swap to, a wait that ran out keeps
+the online map when more tiles loaded than failed or hang, and the note says
+BASEMAP MAY BE INCOMPLETE and how many of how many had not arrived. All tiles
+hanging, or one loaded and the rest hanging, still gives the grid; an installed
+archive is still used.
+
+**Elevation counted as the basemap (item 17).** `isBasemapSource` took every
+source but GeoJSON for the basemap, and the 3D ground's elevation comes from
+another host. With 3D on behind a filter that blocks the imagery, each elevation
+tile that loaded ended the run of failures and the map stayed blank online; with
+the elevation blocked, its failures could take a good basemap away. Elevation
+sources (`raster-dem`) no longer count, and their failure has its own words. The
+report figure shares the rule, though it draws no 3D ground.
+
+**A mistaken restore cost the newer copy (item 19).** An update failed, its copy
+was put back and used for a week, and the update failed again, naming that
+start's own copy. Put the first back by mistake, both being named for the same
+version, and the next start made a third copy: the one with the week was neither
+the version's first nor its newest, and was deleted. Migrations cannot tell this
+from a retry, since all three record the same ones, so the copies are compared:
+`src-tauri/src/backup.rs` keeps a copy when no kept one of its version both has
+the last row of each of its tables and records no migration it lacks, at most
+two a version, for each of the last three. The queries of one comparison took
+14 ms on a database of 148 MB. Without a restore there is never such a copy, so
+updates that start keep three as before. In a model of 3,000 random histories of 60 starts, v2.1.4
+deleted 178 copies before three other versions had made one with no other copy
+standing for them, and now none; with restores of any copy at random, 1,000
+histories of 200 starts still lose 7 (226 before) to the limit of two. The most
+copies held at once in any history went from 9 or 10 to 11 or 12. TROUBLESHOOTING's
+restore paragraph says what is kept and that limit.
+
+The review of the v2.1.5 candidate found two holes in it. An update that
+rewrites a table's last row and fails at a later migration makes the retry's
+copy differ from the one before it, so the retry's took the second place and an
+earlier week's only copy went: both places are now filled from the copies that
+record the fewest migrations first. And a copy an antivirus or a sync client
+held for the 1.4 s SQLite tries was read as holding nothing, and deleted if the
+program had let go by then: only one SQLite calls no database, or a damaged one,
+is passed over now, and any other that will not open is kept, as one only in
+the cloud is. The figures above were measured before this. In a second model, on
+the tables of the real migrations, where updates rewrite rows and any copy may be
+put back, 150 histories of 60 starts lost 26 copies instead of 36; where only the
+running version's first or newest copy is, 1 or none either way.
+
+**The tests.** Devices: the mark, its note and the position across 18 simulated
+copies, one sibling, and siblings that cannot be placed; the same drive through
+the store into an archive and through a replay from SQLite. The figure and the
+live map: a nearly loaded figure, two that did not load, one with an archive,
+and elevation tiles loading and failing. Five in Rust: the mistaken restore,
+the limit of two, the comparison itself, the rewritten row and the held copy. Each fix's tests fail without it.
+
+### v2.1.5: A retest that called an issue gone without reading what it rests on
+
+From the review of v2.1.4 (items 2, 3, 13, 14, 15 and 16, and idea B), then
+from the review of the v2.1.5 candidate (items 1, 10, 13 and 14, and idea A;
+the second list below). The rule throughout: when nothing shows a fix, the
+answer is NOT RE-CHECKED, and when the baseline did not read what a finding
+rests on, it is not called new. Each fix has
+a test that fails without it; no migration. No rule or score changes, so the
+rule set stays at 13. The five groups keep their names. The rules are in
+`src/lib/retestEvidence.ts`; the PDF and the RETEST CSV read one comparison.
+
+- **A service CVE was NO LONGER SEEN because its port had been probed.** A
+  retest whose SMB read timed out, an FTP greeting slower than the engine
+  waits, a version the service now hides, and CVE data older than the
+  baseline's each matched no CVE on an unchanged host, and read as remediation.
+  A CVE finding is now NO LONGER SEEN when a retest sweep found its port
+  closed, or read every product the finding rests on again with another
+  version, against CVE data known on both sides that covers the baseline's
+  (below). A version that only says less ("2.4" after "2.4.49")
+  is not another version. EternalBlue and BlueKeep need the sweep to have read
+  the Windows version over SMB. An OpenSSL a header names is not gone while
+  another port of the host names that version, as its advisories move between
+  ports.
+- **A rogue access point heard without the network it copies was NO LONGER
+  SEEN.** It is scored against its neighbours of the same name, so alone it
+  raises nothing. It is now NO LONGER SEEN only where one survey scored it
+  again, heard within 30 seconds of an access point it was compared with, under
+  one name, with the security of both read. Where every access point of the
+  name was marked, none is known to be the genuine one, so all have to be heard
+  again. A verdict that only uptime, signal or channel indicators lifted over
+  the threshold is never shown gone: those change by themselves.
+- **An access point whose security was not read was NO LONGER SEEN.** Its mode
+  has to be read, and for TKIP and WPA3 transition its ciphers and key
+  management.
+- **One unchanged CVE was under both NO LONGER SEEN and NEWLY FOUND** when
+  another port of the host named a distribution on one visit only (a DEEP
+  baseline and a QUICK retest), which files the match as possibly backported.
+  Two CVE findings on one host and port with a CVE in common are one issue,
+  STILL OPEN. Where one side does not name its CVEs, the port decides.
+- **The RETEST CSV did not say when the baseline was gathered or that its
+  sweep was stopped**, so its reader took old data as gathered the day it was
+  recorded. Three columns at the end say what the PDF says.
+- **The rule for another device at an address had two holes.** Deleting the
+  baseline's archive deleted its MAC addresses, and an export of several
+  archives pooled them, so with the baseline's device in one and another device
+  in the next, the other's closed ports settled the finding. Each archive is
+  asked by itself now.
+- **A baseline keeps what a retest reads of its archive** (idea B), as `kept`
+  beside `source` in `assessment_baselines.notes`, with a version of its own.
+  v2.1.4 still reads the source of such a baseline; a `kept` that is missing,
+  malformed or of a later version is read as none, and the baseline as an older
+  one. MAC addresses are kept only for hosts with a finding. Host records stop
+  at 256 KB, hosts with findings first, and a baseline finding on a host left
+  out is NOT RE-CHECKED. SECURITY.md says what stays when the archive is deleted.
+- **A host report did not name the CVE data its sweep used**, so no retest
+  could have shown a CVE of its baseline gone. EXPORT NODE REPORT records it.
+
+Not counted as a re-check: an INSPECT that ran again and found nothing. Each of
+its checks returns None for a service that passed and for one that did not
+answer, and the web check's `complete` can describe the server it was
+redirected to. The report's key said nothing had looked again; it now says the
+record does not tell the two apart, and to confirm the fix by hand.
+
+What the rules cost: a fix that keeps the version string, a service that stops
+stating one, and a network that is really gone beside its copy are NOT
+RE-CHECKED where they were NO LONGER SEEN. An access point copying a name with
+look-alike letters is compared by the engine but not paired by name here, so it
+is NOT RE-CHECKED too.
+
+The second review found the same error mirrored: what only the retest had read
+was called new.
+
+- **An unchanged CVE was NEWLY FOUND** when the baseline had the port open but
+  read no version there, or when its CVE data was older, which is every retest
+  after an UPDATE NOW. The rule for a CVE that is gone is now asked of the
+  baseline too (`cveUnreadThen`): on a port it lists open, it has to have read
+  another version of every product the finding rests on, against data that
+  covers the retest's, or for EternalBlue and BlueKeep the Windows version.
+  Otherwise the finding is NOT CHECKED IN THE BASELINE. A port or a host the
+  baseline did not have is still new. `kept` gained the products and versions
+  read on each open port, and whether the Windows version was. The evidence is
+  the baseline's own, so this also works for one recorded from a host report.
+- **Deleting the archive of a very large baseline changed its comparison.** Its
+  archive was read while it was there, and `kept`, cut at 256 KB, after that: a
+  TLS finding went from NOT CHECKED IN THE BASELINE to NEWLY FOUND. `kept` is
+  read first now, and the archive only for a baseline without one; and nothing
+  is called new on a host that `kept` left out. The cost is that a sweep of
+  more than some 1,500 hosts says less about the hosts with no finding, even
+  while its archive is there.
+- **A sweep recorded the CVE data in force at SAVE, not at the sweep.** UPDATE
+  NOW between the two gave it newer data than it was matched against, which the
+  rule above trusts. The store takes `cveInfo` when the sweep starts, so data
+  that changes during the sweep is recorded as the older. An update that
+  finished with Settings closed was not noticed until the next start, and is
+  now.
+- **"No smaller" was the wrong test for CVE data.** An update asks NVD for
+  every product again and fails whole, so newer data is never a part of an
+  answer. But the count is of claims: the download of 2026-12-20 held 34,770
+  for 3,161 advisories, 284 of them for one, which NVD can rewrite as a single
+  range; and MySQL was cut at the newest 1,000 of 1,328 records, so old ones
+  drop out as new ones come. The same data also had two counts, 34,770 right
+  after the update and 34,782 from the next start, as `cve_update_complete`
+  left out the built-in list; it no longer does. One entry fewer left every
+  upgraded service NOT RE-CHECKED. The data now has to be no older and hold at
+  least 95% as many entries, which still tells the 22 built-in entries from a
+  download. Growth was never evidence that nothing had dropped out, so nothing
+  that could be trusted is lost.
+- **Wi-Fi findings were NEWLY FOUND whatever the baseline had read.** `kept`
+  now holds, for each access point a survey did not read in full, which part it
+  did not: the mode, the ciphers, the key management, the WPS, or the
+  comparison a rogue verdict comes from, with a hash of the name it was heard
+  alone under. A new finding that rests on that part is NOT CHECKED IN THE
+  BASELINE. A radio that took the copied network's name since is still new,
+  which is what the hash is for. An access point the baseline never heard stays
+  NEWLY FOUND, and the key says that this does not mean it was absent. Where
+  the baseline's coverage records Wi-Fi outages, a box above the counts says
+  for how long, and apart from that for how long it is not known whether the
+  Wi-Fi was scanning.
+- **The section shows both sides' CVE data** (idea A), date and entries, with a
+  sentence where one does not cover the other. The RETEST CSV has the two dates
+  in two more columns at the end.
+
+### v2.1.5: Route driven with the Wi-Fi not scanning, and a survey that resumes by itself
+
+From the review of v2.1.4 (survey engine: findings 1, 3, 4 and 9 and the small
+items; items 1, 6, 7, 8 and 20, and the user's idea A).
+
+- **An outage of the Wi-Fi was reported as surveyed.** Coverage calls a
+  stretch unrecorded when it holds neither a fix nor a reading, so with the
+  GPS working, an adapter that was gone for 20 minutes of a 30-minute drive
+  left no trace: "Time recorded: all of it", and the 13 km driven meanwhile in
+  "Distance surveyed". `wifiOutages.ts` now takes the time from each logged
+  fault to its recovery, and never from readings being absent, since an empty
+  road has none either. Readings only take time out of an outage (a second
+  adapter went on hearing). What is left over 30 seconds is listed with its
+  reason and metres, and is out of the distance and the area. A pause, an
+  aborted scan and the mission's end close an outage, a sleep suspends it, and
+  no second is in both an outage and an unrecorded stretch.
+- **What was not being logged.** A radio that stopped scanning (`scan_stalled`)
+  was a toast and a badge; it is now a SCAN_ERROR dated from its first bad
+  scan. Faults overlap, so SCAN_RECOVERED is written when the last open one is
+  over (`wifiFaults.ts`). The engine says again, in each run, a fault that
+  outlasted a PAUSE, and says when it has found an adapter: the app used to
+  wait for the first network heard, which an empty road never gives.
+- **No migration.** The outages are the last entry of the JSON in
+  `unrecorded_spans`, with no `from`, which older versions skip. When this
+  database was first opened by a version that logs every stop is a row in
+  `maintenance_flags`; a survey from before it, and an archive with no such
+  entry, says that whether the Wi-Fi scanned throughout is not known.
+- **A working fallback adapter was a fault with no recovery**, and explained
+  the next stretch without data. It is a warning now and not an event, and
+  older missions' rows of it are recognised and left out.
+- **RESUME with the engine offline** showed SCANNING and wrote RESUMED. The
+  button and Ctrl+S had a copy each of start, pause and resume;
+  `surveyControl.ts` is the one now, and says SCANNING only once the engine has
+  the command. Ctrl+S held down counted every key repeat. Missions were named
+  for the UTC date, the day before until 07:00 in Bangkok.
+- **A survey resumes after the engine dies** (idea A), once the replacement has
+  said `ready`, with what it was started with; RESUMED is written when the
+  engine says the scan started. Only if the operator's last word was to scan,
+  and at most three times in ten minutes. A gap that short is under the
+  30-second threshold, so every scan that stopped by itself is in the notes.
+- **A clock set back mid-drive** left fixes in the history whose times came
+  round again: 167 m off for a 30 s step at 40 km/h. A fix more than 2 s older
+  than the newest one held empties the history.
+- **Leaving town became an outage** (this and the four below are from the
+  review of the v2.1.5 candidate). With a driver that sends no scan-complete
+  notices, a list of access points none of which is re-heard was a bad cycle,
+  so an empty road was a stall until the next network. An empty list was no
+  evidence at all, so a radio that died silently went in as surveyed. Both are
+  now `unsure`, by the same threshold: `scan_stalled` with `certain: false`, a
+  SCAN_ERROR whose text says it is not known, and a stretch counted neither as
+  surveyed nor as an outage, and said. A refused request is still certain, and
+  replaces an unsure run; accepted requests with nothing heard turn it back.
+- **A stalled first adapter was an outage while a second one was scanning.**
+  Only networks heard took time out of an outage. The engine now says when an
+  extra adapter is completing scans (`extra_adapter`, `state: cover`), dated
+  from its last good scan when it stops, and `wifiFaults.ts` writes a fault only
+  when nothing covers. It covers only once its readings are being recorded, not
+  while a band is held back for calibration.
+- **A clock set back hid an outage or invented one.** Events were sorted by
+  their stamps, so a RESUMED stamped before its PAUSED left the survey paused
+  for good. They are read by row id. The step is measured against
+  `performance.now()` on the 2 s poll and at each event, and written as a
+  SCAN_RECOVERED row with its own text, since the table's CHECK allows no new
+  kind without a migration. Where the step is known, an outage has its real
+  length and the mission too. Where it is not, the notes give the outage with
+  its length not known. Readings stamped in a repeated stretch take nothing out
+  of an outage.
+- **Automatic resume used the interval the survey began with.** Moving the
+  slider now changes what a restarted engine is sent, also while it is
+  restarting. RESUME already read the setting. The GPS port the engine finds is
+  the only other thing that changes in a running survey, and was already kept.
+- **PAUSE and RESUME before the engine had answered** showed PAUSED over a
+  running scan, and an engine that then died was neither resumed nor written
+  down. The engine answers in order, so `surveyControl.ts` keeps what it was
+  sent, and an answer to a stop is old news while a start sent after it is
+  still to come. The 2 s status is treated the same way.
+- **Beacons from before START.** With a scripted scan, a newly started engine
+  published every row it was given, however old. A row heard more than 3 s
+  before START is now left out of the first results. How long Windows itself
+  keeps such rows was not measured.
+
+Left as they are: the maps and the KMZ draw an outage's route like the rest,
+and until the first fix after a clock step a reading can still be misplaced or
+get no position. With a driver that sends no notices every long quiet road is
+listed as not known, since nothing on that computer can tell. Near a clock step
+the route and its distance are approximate. The new events have been run only
+against scripted adapters and a stub engine, not on a drive.
+
 ### v2.1.5: Wi-Fi texts that follow the ciphers read, a security not read left unknown, and control characters in names
 
 From the review of the v2.1.5 candidate (items 3, 4, 17, 20 and 21). Every
@@ -6393,9 +6781,11 @@ items 4 and 21 occur, and none of this was tried against a real access point.
   fixed transmitter only at about -43 dBm or stronger at both places 500 m
   apart (2.4 GHz). G compares the shapes of two groups of strong readings and
   keeps the position, marked in doubt; simulated, it caught 76% of clones 30 m
-  from each road and 18% at 60 m, and marked one fixed access point under
-  shadowing alike along each road in 17 of 1,237 runs that compared two
-  groups. A survey placed before v2.1.4 was not checked, and a radio read
+  from each road and 21% at 60 m after 500 m past each, but 3% and none after
+  300 m. It marked one fixed access point under shadowing alike along each road
+  in 40 of 2,251 runs that compared two groups, and in 4 to 7% on walked
+  routes. A survey placed before v2.1.4 was not checked, one placed by v2.1.4
+  may have lost the mark on a network placed with its device, and a radio read
   at -45 to -55 dBm is recognised as moving only over about 0.6 to 2.0 km of
   route.
 - **The LAN sweep probes what answers ARP**, capped at 1,024 addresses per
@@ -6406,8 +6796,30 @@ items 4 and 21 occur, and none of this was tried against a real access point.
   address since the baseline (a DHCP lease) is NEWLY FOUND at the new one. Its
   findings at the old one are NOT RE-CHECKED only where both visits recorded a
   MAC address there and the two differ, and the ARP table holds none for a
-  host on a routed subnet. A baseline recorded from a host report, or one whose
-  sweep's row is gone, moves nothing to NOT CHECKED IN THE BASELINE (v2.1.4).
+  host on a routed subnet. A baseline recorded before v2.1.5 whose archive is
+  gone has no MAC address to compare. A baseline recorded from a host report,
+  or one whose sweep's row is gone, moves nothing to NOT CHECKED IN THE
+  BASELINE (v2.1.4) but a CVE it shows it could not have matched (v2.1.5).
+- **NEWLY FOUND is not proof that an issue is new.** An access point the
+  baseline never heard may have been there; nothing records where it could have
+  been heard. A rogue one heard then with another access point of the copied
+  name, but not the genuine one, is called new too. And a baseline from before
+  v2.1.5 whose archive is gone does not say what it read (v2.1.5).
+- **A CVE that is new on a service that was already there is called new only
+  against comparable CVE data.** After an UPDATE NOW between the visits it is
+  NOT CHECKED IN THE BASELINE even where the service really changed to a
+  vulnerable version, as the older data cannot show that it had not been
+  vulnerable before (v2.1.5).
+- **A fix that only a check run by hand can show stays NOT RE-CHECKED while
+  its port is open** (anonymous FTP, a readable `.git/config`, an open share).
+  INSPECT's checks answer the same for a service that passed and one that did
+  not answer, so the archive cannot tell them apart (v2.1.5).
+- **A retest shows a service CVE gone only from a version or a closed port.** A
+  fix that keeps the version string (a distribution's backport), or a service
+  that no longer states one, is NOT RE-CHECKED (v2.1.5).
+- **Whether two access points were heard together is read from when each was
+  first and last heard.** That shows the engine could have compared them, not
+  that it did (v2.1.5).
 - **A host given up on keeps its socket until its probe returns.** A thread
   cannot be killed in Python, so an additional subnet that the sweep stopped
   waiting for finishes the host it is on before it stops. Nothing it finds is
