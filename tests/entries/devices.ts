@@ -20,6 +20,7 @@ export {
   describeLocalizationMethodology,
 } from '../../src/lib/localization';
 export { estimateFields } from '../../src/lib/estimateFields';
+export { positionCodes } from '../../src/lib/report/positionCodes';
 export { apPopupFacts, apPopupHtml } from '../../src/lib/map/popups';
 export { routeAdvice } from '../../src/lib/routeAdvice';
 export { groupUnresolved, mergeNearbyGroups, unresolvedGroupTitle } from '../../src/lib/map/unresolvedGroups';

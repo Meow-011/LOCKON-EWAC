@@ -32,6 +32,8 @@ import { surveyedAps } from './positions';
 export const ANTENNA_ALLOWANCE_SINCE_METHOD = 5;
 /** The first position method that marks a placed network heard at two groups of places, G (v2.1.4). */
 export const TWO_GROUPS_SINCE_METHOD = 6;
+/** The first position method whose device pass keeps G (v2.1.5): method 6's could drop it. */
+export const TWO_GROUPS_KEPT_SINCE_METHOD = 7;
 
 /**
  * The position method that placed a survey's networks, as it recorded when it
@@ -269,6 +271,8 @@ export function limitLines(data: ReportData): string[] {
     // networks from surveys placed before G existed.
     let notFixedEarlier = 0;
     let placedUnchecked = 0;
+    // Placed with their device by the method whose device pass could drop G.
+    let mayHaveLostG = 0;
     for (const { report, ap } of surveyedAps(reportsArray)) {
       const codes = positionCodes(ap);
       const method = positionMethodOf(report);
@@ -277,6 +281,8 @@ export function limitLines(data: ReportData): string[] {
         notFixed++;
         if (method < ANTENNA_ALLOWANCE_SINCE_METHOD) notFixedEarlier++;
       } else if (method < TWO_GROUPS_SINCE_METHOD && !codes.some(c => c === 'U' || c === 'S')) placedUnchecked++;
+      else if (method >= TWO_GROUPS_SINCE_METHOD && method < TWO_GROUPS_KEPT_SINCE_METHOD
+        && codes.includes('D') && !codes.includes('G')) mayHaveLostG++;
       for (const c of codes) if (c in counts) counts[c as keyof typeof counts]++;
     }
     const parts = [
@@ -308,6 +314,9 @@ export function limitLines(data: ReportData): string[] {
     // its placed networks carry no G whatever they were.
     if (placedUnchecked > 0) {
       lines.push(`${placedUnchecked} placed network(s) are in surveys placed before position method ${TWO_GROUPS_SINCE_METHOD}, which were not checked for two groups of places (G): any of them may be two radios with one address, placed where neither is (appendix).`);
+    }
+    if (mayHaveLostG > 0) {
+      lines.push(`${mayHaveLostG} network(s) placed with their device (D) are in surveys placed by position method ${TWO_GROUPS_SINCE_METHOD}, which could drop the mark for two groups of places (G) there: any of them may be two radios with one address (appendix).`);
     }
 
     lines.push('Findings are not filtered by ownership: a neighbour\'s network in radio range is reported like yours. Confirm which networks are yours before acting.');

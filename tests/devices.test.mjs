@@ -42,6 +42,8 @@ import {
   LOCALIZATION_VERSION,
   describeLocalizationMethodology,
   estimateFields,
+  historyFromReadings,
+  positionCodes,
   apPopupFacts,
   apPopupHtml,
   routeAdvice,
@@ -330,6 +332,120 @@ test('a network that moves with the rig is never pooled into a fixed device', as
   assert.equal(outcomes.get(moving.bssid).fields.device_networks, 1);
 });
 
+/*
+  Code G through the device pass (review of v2.1.4, finding 1). One BSSID of a
+  router is cloned across the site, and the router broadcasts another network.
+  The cloned one was marked heard at two groups of places, then took the
+  position pooled from both, which seldom reads as two radios, and lost the
+  mark: 224 of 287 simulated runs. Port Kestrel, free space with 3 dB of fading.
+*/
+const KESTREL = { lat: 19.8421, lon: -141.2367 };
+const kestrelAt = (east, north) => ({ lat: KESTREL.lat + north / M_PER_DEG_LAT, lon: KESTREL.lon + east / mPerDegLon(KESTREL.lat) });
+const kestrelM = (a, b) => Math.hypot((a.lon - b.lon) * mPerDegLon(KESTREL.lat), (a.lat - b.lat) * M_PER_DEG_LAT);
+
+/** Heard on two 500 m roads, 30 m beyond a radio at 0 and one `apart` m east, a scan every 25 m. */
+function twoRoads(rng, radios, apart, frequency, eirpDbm, heard = () => true) {
+  const out = [];
+  for (const east of [-30, apart + 30]) {
+    for (let north = -250; north <= 250; north += 25) {
+      const e = east + gauss(rng, 2), n = north + gauss(rng, 2);
+      const rssi = Math.round(Math.max(...radios.map(r => eirpDbm - 20 * Math.log10(Math.max(1, Math.hypot(e - r, n)))
+        - 20 * Math.log10(frequency) + 27.55 + gauss(rng, 3))));
+      if (rssi >= -91 && heard(east, north)) out.push({ ...kestrelAt(e, n), rssi, frequency, hdop: 0.8 });
+    }
+  }
+  return historyFromReadings(out);
+}
+const cloned = '00:00:5e:00:53:10';
+const guest = '00:00:5e:00:53:11';
+const fiveGhz = '00:00:5e:00:53:12';
+const G_NOTE = /^Heard at two groups of places \d+ m apart/;
+
+test('a network marked at two groups of places keeps the mark and its note on its device\'s position', async () => {
+  let marked = 0, genuine = 0, ownGenuine = 0;
+  for (const apart of [400, 500, 700]) {
+    for (let seed = 1; seed <= 6; seed++) {
+      const rng = mulberry32(seed * 7919 + apart);
+      const inputs = [
+        input(cloned, 'Office', twoRoads(rng, [0, apart], apart, 2437, 20)),
+        input(guest, 'Guest', twoRoads(rng, [0], apart, 2437, 20)),
+        input(fiveGhz, 'Office-5G', twoRoads(rng, [0], apart, 5180, 23)),
+      ];
+      const own = inputs[0].estimate;
+      if (!own.twoGroups) continue;
+      const { outcomes, summary } = await resolveDevices(inputs, 'bayesian_grid');
+      const o = outcomes.get(cloned);
+      if (o.fields.device_networks !== 3) continue;   // the gate split it: it keeps its own
+      marked++;
+      const what = `${apart} m, seed ${seed}`;
+      assert.equal(o.estimate.twoGroups, true, `${what}: the device pass dropped the mark`);
+      assert.equal(o.estimate.notes[0], own.notes[0], what);
+      assert.equal(o.estimate.notes.filter(n => G_NOTE.test(n)).length, 1, what);
+      assert.match(o.estimate.notes[1], /^Placed with its device: the position is that of the 2 other networks this device broadcasts, their readings pooled\. This network's own readings were left out, because part of them may be another radio's\./, what);
+      assert.equal(summary.markedTookDevice, 1);
+
+      // What an archive keeps, and what the report prints from it.
+      const fields = estimateFields(o.estimate);
+      assert.equal(fields.location_two_groups, true, what);
+      assert.equal(fields.location_pooled, true, what);
+      const codes = positionCodes({ latitude: o.estimate.lat, longitude: o.estimate.lon, ...fields });
+      assert.ok(codes.includes('G') && codes.includes('D'), `${what}: ${codes}`);
+
+      // The genuine radio's position, from the readings that are only its own.
+      const alone = estimateLocation(pooledHistory([inputs[1].history, inputs[2].history]), 'bayesian_grid');
+      assert.deepEqual([o.estimate.lat, o.estimate.lon, o.estimate.errorRadiusM], [alone.lat, alone.lon, alone.errorRadiusM], what);
+      if (kestrelM(o.estimate, KESTREL) <= o.estimate.errorRadiusM) genuine++;
+      if (kestrelM(own, KESTREL) <= own.errorRadiusM) ownGenuine++;
+
+      // Its siblings are not marked, and nothing of the clone is in their position.
+      for (const b of [guest, fiveGhz]) {
+        const sibling = outcomes.get(b).estimate;
+        if (!sibling) continue;
+        assert.notEqual(sibling.twoGroups, true, what);
+        assert.equal(sibling.pooledWith, 2, what);
+        assert.match(sibling.notes[0], /^Placed with its device: the readings of 2 of the 3 networks this device broadcasts were pooled into one position; the other was heard at two groups of places, and left out/, what);
+        assert.deepEqual([sibling.lat, sibling.lon], [alone.lat, alone.lon], what);
+      }
+    }
+  }
+  assert.ok(marked >= 10, `only ${marked} of 18 marked`);
+  assert.ok(genuine >= 0.9 * marked, `the radius covers the genuine radio in ${genuine} of ${marked}`);
+  assert.ok(ownGenuine < genuine, 'its own estimate would have done as well');
+});
+
+test('with one other network, a marked one takes that network\'s position and the other keeps its own', async () => {
+  const rng = mulberry32(3);
+  const inputs = [
+    input(cloned, 'Office', twoRoads(rng, [0, 500], 500, 2437, 20)),
+    input(guest, 'Guest', twoRoads(rng, [0], 500, 2437, 20)),
+  ];
+  assert.equal(inputs[0].estimate.twoGroups, true);
+  const { outcomes } = await resolveDevices(inputs, 'bayesian_grid');
+  const o = outcomes.get(cloned);
+  assert.equal(o.estimate.lat, inputs[1].estimate.lat);
+  assert.equal(o.estimate.twoGroups, true);
+  assert.match(o.estimate.notes[1], /^Placed with its device: the position is that of the other network this device broadcasts\. This network's own readings were left out/);
+  assert.equal(outcomes.get(guest).estimate, null);
+  assert.equal(inputs[1].estimate.twoGroups, undefined, 'the network it took the position of is not marked');
+});
+
+test('a marked network places no sibling, and keeps its own position when no other could be placed', async () => {
+  const rng = mulberry32(3);
+  const inputs = [
+    input(cloned, 'Office', twoRoads(rng, [0, 500], 500, 2437, 20)),
+    // Heard from one spot by the genuine radio: no position of its own.
+    input(guest, 'Guest', twoRoads(rng, [0], 500, 2437, 20, (east, north) => east < 0 && north === 0)),
+  ];
+  assert.equal(inputs[0].estimate.twoGroups, true);
+  assert.equal(inputs[1].estimate.resolved, false);
+  const { outcomes, summary } = await resolveDevices(inputs, 'bayesian_grid');
+  assert.equal(outcomes.get(cloned).fields.device_networks, 2);
+  assert.equal(outcomes.get(guest).estimate, null, 'a sibling was placed from readings that may be another radio\'s');
+  assert.equal(outcomes.get(cloned).estimate, null);
+  assert.equal(summary.placedWithDevice, 0);
+  assert.equal(summary.resolvedAfter, 1);
+});
+
 test('moving siblings form one device with no position', async () => {
   const tether = (f) => {
     const out = [];
@@ -436,13 +552,15 @@ test('the published method states the device rule and its version', () => {
   // decided by a physical bound, not the model's range. 5 since v2.1.3: the
   // bound makes room for a 9 dBi receiving antenna, and "moves with the rig"
   // is held to it too. 6 since v2.1.4: a placed network heard at two groups of
-  // places is marked G.
-  assert.equal(LOCALIZATION_VERSION, 6);
+  // places is marked G. 7 since v2.1.5: such a network is not pooled, and keeps
+  // its mark on its device's position.
+  assert.equal(LOCALIZATION_VERSION, 7);
   const m = describeLocalizationMethodology();
   assert.equal(m.version, LOCALIZATION_VERSION);
   assert.match(m.device_rule, /first 5 octets/);
   assert.match(m.device_rule, new RegExp(`${DEVICE_GATE_FLOOR_M} m`));
   assert.match(m.device_rule, /never pooled/);
+  assert.match(m.device_rule, /Nor are the readings of one marked heard at two groups of places \(G\).* takes the position of the device's other networks .* and keeps its mark\./);
   assert.match(m.device_rule, /Findings stay per network/);
   assert.ok(m.limitations.some(l => /A device is inferred/.test(l)));
 });

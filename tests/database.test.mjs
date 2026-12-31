@@ -1135,6 +1135,32 @@ test('a replay groups the networks of one device and places them together', asyn
   assert.equal(by['AA:BB:CC:DD:EE:77'].location_pooled, false);
 });
 
+test('a replay keeps the two-groups mark of a network placed with its device', async () => {
+  // Review of v2.1.4, positions finding 1: the same drive as the store's test,
+  // read back from the database. Port Kestrel, a copy 500 m away.
+  const id = await createMission('M');
+  const lat0 = 19.8421, lon0 = -141.2367, M = 111320, mLon = M * Math.cos(lat0 * Math.PI / 180);
+  const cloned = '00:00:5E:00:53:10', guest = '00:00:5E:00:53:11';
+  let k = 0;
+  for (const east of [-30, 530]) {
+    for (let north = -250; north <= 250; north += 25) {
+      const lat = lat0 + north / M, lon = lon0 + east / mLon;
+      const wobble = [2, -3, 1, 3, -2, -1][k++ % 6];
+      const rssi = radio => Math.round(20 - 20 * Math.log10(Math.hypot(east - radio, north)) - 20 * Math.log10(2437) + 27.55) + wobble;
+      await logAccessPoint(id, ap({ bssid: cloned, ssid: 'Office', frequency: 2437, rssi: Math.max(rssi(0), rssi(500)) }), lat, lon);
+      if (rssi(0) >= -91) await logAccessPoint(id, ap({ bssid: guest, ssid: 'Guest', frequency: 2437, rssi: rssi(0) }), lat, lon);
+    }
+  }
+  const { aps } = await getMissionData(id);
+  const by = Object.fromEntries(aps.map(a => [a.bssid, a]));
+  assert.equal(by[cloned].device_networks, 2);
+  assert.equal(by[cloned].location_pooled, true);
+  assert.equal(by[cloned].location_two_groups, true, 'the device pass dropped the mark');
+  assert.match(JSON.parse(by[cloned].location_notes)[0], /^Heard at two groups of places /);
+  assert.ok(!by[guest].location_two_groups);
+  assert.deepEqual([by[cloned].latitude, by[cloned].longitude], [by[guest].latitude, by[guest].longitude]);
+});
+
 // ── Deleting a mission ──────────────────────────────────────────────────────
 
 test('deleting a mission leaves nothing of it behind', async () => {

@@ -773,7 +773,8 @@ groups compared. Below `TWO_GROUPS_P_MAX` (1 in 100,000) the access point is
 marked. Its note gives the nearest distance between the two groups, the
 strongest reading of each and how far apart the two groups' own fits are.
 
-It keeps the estimator's position and radius. One fixed access point could
+It keeps the estimator's position and radius, or takes those of its device's
+other networks (§4f), and the mark with either. One fixed access point could
 still have been heard at both groups, so the rule cannot say there are two;
 the position is said to be in doubt, the way a mirror candidate is: code G in
 the report's POSITIONS table and on each network's row, "Placed, heard at two
@@ -781,19 +782,22 @@ groups of places" in the CSV's POSITION column, a TWO GROUPS pill and a count
 in the KMZ, `two_groups` in the GeoJSON, a line in the map popups, the archive
 table and the drawer, and none of the "well constrained" figures.
 
-60 runs a setting, 3 dB of fading, `TWO_GROUPS_P_MAX` 1 in 100,000:
+60 runs a setting, 3 dB of fading, `TWO_GROUPS_P_MAX` 1 in 100,000, each road
+driven once for 500 m with a scan every 25 m:
 
 | Simulated case | v2.1.3 | v2.1.4 |
 |---|---|---|
 | One fixed access point, the review's roads either side of it, 2.4 / 5 / 5.8 GHz, 0 / 5 / 9 dBi, with and without a ground reflection, 36 settings | not checked | marked in 0 runs in every setting |
 | One fixed access point, two roads within 300 m of it (parallel, offset, L-shaped, one through it; free space, and among walls), 2.4 to 5.8 GHz, 20 to 30 dBm, 0 to 9 dBi, 137 settings | not checked | marked in 0 of 8,220 runs (6,062 heard strongly from both roads) |
-| Two radios 300 m to 1.5 km apart, each 15 m from its road, placed by the bound | 0 marked | 579 of 589 (98%) |
-| The same, 30 m from each road | 0 marked | 778 of 1,018 (76%) |
-| The same, 60 m from each road | 0 marked | 290 of 1,643 (18%) |
-| One fixed access point under shadowing alike for 50 to 100 m along each road (6 to 8 dB), heard strongly from two roads, 72 settings | not checked | marked in 17 of 1,237 runs, up to 3 of 60 in one setting |
-| Two radios in that shade, 30 m from each road, placed by the bound | 0 marked | 101 of 790 (13%) |
+| Two radios 300 m to 1.5 km apart, each 15 m from its road, placed by the bound | 0 marked | 575 of 580 (99%) |
+| The same, 30 m from each road | 0 marked | 785 of 1,027 (76%) |
+| The same, 60 m from each road | 0 marked | 339 of 1,646 (21%) |
+| One fixed access point under shadowing alike for 50 to 100 m along each road (6 to 8 dB), heard strongly from two roads, 72 settings | not checked | marked in 40 of 2,251 runs that compared the two groups, up to 3 of 26 in one setting |
+| Two radios in that shade, 30 m from each road, placed by the bound | 0 marked | 101 of 1,575 (6%) |
 
-The two-radio rows are 2.4 GHz at 20 dBm, 5 GHz at 23 dBm and 5.8 GHz at
+The first two rows are v2.1.4's; the rest were measured again for v2.1.5 with
+the shipped code and seeds of their own (v2.1.4 gave 98%, 76% and 18%, 17 of
+1,237 and 101 of 790). The two-radio rows in free space are 2.4 GHz at 20 dBm, 5 GHz at 23 dBm and 5.8 GHz at
 27 dBm, each through 0, 5 and 9 dBi, at 300, 400, 500, 700, 1,000 and 1,500 m
 apart, counting the runs the bound left placed; the rest already had no
 position. At 60 m from each road the readings fall off too gently along it
@@ -803,6 +807,42 @@ marked G there keeps its position and costs the reader a look at both places.
 In a 30-run screen of thresholds, 1 in 10,000 marked such an access point in
 38 of 1,382 runs where 1 in 100,000 marked 10, and caught nine clones in ten
 at 30 m instead of three in four.
+
+**How long a pass it needs (v2.1.5).** With few places in a group the test has
+little freedom left, and no misfit reaches the threshold. The review of v2.1.4
+found this stated nowhere. The same two radios, by the length driven past each
+(runs marked of those the bound left placed):
+
+| Each road, and how often a scan reads | 200 m | 300 m | 400 m | 500 m | 800 m |
+|---|---|---|---|---|---|
+| 15 m away, every 25 m | 0 of 611 | 189 of 605 (31%) | 499 of 595 (84%) | 575 of 580 (99%) | 608 of 608 |
+| 30 m away, every 25 m | 0 of 1,019 | 29 of 1,029 (3%) | 432 of 1,024 (42%) | 785 of 1,027 (76%) | 972 of 1,034 (94%) |
+| 60 m away, every 25 m | 0 of 1,642 | 0 of 1,646 | 42 of 1,648 (3%) | 339 of 1,646 (21%) | 1,023 of 1,648 (62%) |
+| 30 m away, every 8 m | 256 of 618 (41%) | 590 of 595 (99%) | 589 of 589 | 596 of 596 | 612 of 612 |
+
+It is the number of places that counts, not the metres: a slower pass finds in
+200 to 300 m what one at 25 m a scan needs 400 to 800 m for. After passes of
+300 m or less, a network without G may still be two radios.
+
+**Walked and repeated routes (v2.1.5).** The test takes each place for an
+independent reading. Where buildings shade a stretch alike, places a few metres
+apart read one shadow, and a route walked, or driven again, adds places without
+adding evidence. One loud fixed access point (29 or 36 dBm), two roads 150 to
+250 m apart, 120 and 300 m long, shadowing of 4 or 6 dB alike for 10 to 50 m,
+40 runs a setting, of the runs that compared two groups:
+
+| Route | Marked, no shadowing | Marked, with shadowing | The worst shadowing and length |
+|---|---|---|---|
+| Driven once, a scan every 25 m | 0 of 505 | 0 of 2,577 | none |
+| Driven three times | 0 of 674 | 30 of 3,118 (1%) | 19 of 279 (7%) |
+| A scan every 8 m, once | 0 of 668 | 28 of 3,132 (0.9%) | 22 of 269 (8%) |
+| The same, three times | 0 of 705 | 124 of 2,884 (4%) | 34 of 230 (15%) |
+| Walked once, a scan every 4 m | 0 of 697 | 116 of 2,912 (4%) | 52 of 243 (21%) |
+| Walked three times | 0 of 718 | 204 of 2,764 (7%) | 62 of 314 (20%) |
+
+The mark says two places fit two radios better, not that there are two, so a
+false one costs a look at both places; on a walked route among buildings
+expect some.
 
 On the development database (13 missions, 446,663 readings, 8,805 network
 histories) version 6 marks no network G and changes no code, position or
@@ -844,7 +884,8 @@ physical bound instead of the model's range (§4e). Version 5 (v2.1.3) makes
 room in that bound for a receiving antenna of up to 9 dBi, and holds the
 moves-with-the-rig rule to it too (§4e). Version 6 (v2.1.4) marks a placed
 network heard at two groups of places (§4e); no position or other code
-changes.
+changes. Version 7 (v2.1.5) keeps that mark through this pass, and leaves the
+marked network's readings out of its device's position (below).
 
 **Structure.** Networks whose addresses share the first five octets
 (`DEVICE_PREFIX_OCTETS`) are candidates. A locally administered address (bit
@@ -875,6 +916,36 @@ two devices 150 m apart split in 75 or more. A group that fails stays split.
 **Motion.** A network that moves with the rig is never pooled into a fixed
 device. Moving siblings form a device of their own, with no position.
 
+**Heard at two groups of places (G).** One BSSID of a router can be copied
+across the site, and then part of its readings are another radio's. Such a
+network stays in its device, but its readings place none of the others, and it
+takes the position of the other networks wherever those resolve, whether or not
+its own agrees: its own position is the one in doubt. Its mark and note stay,
+with a note that its own readings were left out. When no other network of the
+device can be placed, it keeps its own position, and lends it to none.
+
+Up to v2.1.4 it was pooled like any other. The pooled readings seldom read as
+two radios, so the network took the device's position and lost the mark (224 of
+287 runs in the review of v2.1.4). Measured for v2.1.5 on a copy 300 to 700 m
+from a router whose other networks are only its own (one or three siblings,
+2.4 and 5 GHz; 720 runs, 590 of them marked G alone):
+
+| The marked network | Its own estimate | v2.1.4 | v2.1.5 |
+|---|---|---|---|
+| Mark kept | 590 | 120 | 590 |
+| Median distance from the genuine radio | 227 m | 41 m | 9 m |
+| Median radius | 176 m | 81 m | 46 m |
+| Radius covers the genuine radio | 80 | 471 | 578 |
+| Radius covers either radio | 151 | 498 | 580 |
+
+Keeping its own estimate would have kept the mark on a position between the two
+radios. Its siblings' radius covered the genuine radio in all 980 cases, before
+and after, and its median went from 48 to 42 m. Where the siblings were barely
+heard (480 runs), v2.1.4 placed 447 of them with the marked network's readings,
+58 marked G for it, and 125 of the 447 within their radius; v2.1.5 places 312,
+105 of them within it, and leaves the rest without a position. No position
+changed on a device with no network marked G.
+
 **Pooled readings.** `pooledHistory` merges each band's readings across the
 device into ~2 m cells, so one radio's virtual networks are not counted as
 independent measurements of one spot, and keeps bands apart. Each reading keeps
@@ -886,7 +957,8 @@ fit that `detectMovingWithRig` flags is not pooled at all.
 device's, flagged **placed with its device** (`location_pooled`). One placed
 alone keeps its own unless the device's radius is smaller and the two agree
 (within the sum of their radii): a network's own measured position is not
-replaced by a worse one or a suspect one. If the device does not resolve,
+replaced by a worse one or a suspect one. One marked G takes the others'
+regardless (above). If the device does not resolve,
 every network keeps its own.
 
 **What it changes on the 510-network field survey** (counts only):
@@ -913,7 +985,9 @@ consecutive addresses heard from one stretch of road can be taken as one, and
 a device heard only from places far apart is left as several. A pooled fit
 treats a device's 2.4 and 5 GHz shadowing as independent, which it is only in
 part, so a pooled radius may be slightly tight; simulated with that worst case,
-it covered the transmitter in every placed run of 60.
+it covered the transmitter in every placed run of 60. The position a network
+marked G takes is that of the radio its siblings are on: usually the genuine
+one, but a copy that broadcasts the siblings too would be placed as the device.
 
 ---
 

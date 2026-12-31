@@ -50,7 +50,7 @@ export const POSITION_CODES: { code: PositionCode; label: string; meaning: strin
   },
   {
     code: 'D', label: 'Placed with its device',
-    meaning: 'Its readings were pooled with the other networks the same device broadcasts, which share one position.',
+    meaning: 'Its readings were pooled with the other networks the same device broadcasts, which share one position. One that is also marked G was placed from the others\' readings alone.',
   },
   {
     code: 'E', label: 'Lower bound',
