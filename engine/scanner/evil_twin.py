@@ -91,6 +91,17 @@ U+0301 -- had already stopped NFKC from composing them, and was then removed:
 own. An open copy beside the secured network was CLEAR where, without the
 joiner, it is CONFIRMED. The name is now folded again once they are removed
 (`_ssid_key`); a name without one is folded exactly as before.
+
+Version 11, from a review of the v2.1.5 candidate. An open "KESTREL" plus the
+control character U+0001 beside the secured network was CLEAR: control
+characters were not among the invisible ones. They are now, and the ones that
+are white space (tab, line feed) are read as a space. WPA, WPA2 and WPA3 access
+points under one name are one estate being renewed, as any two of WPA and WPA2
+or WPA2 and WPA3 already were: the three together made each of the older ones
+an encryption anomaly, SUSPECTED where the BSSID is locally administered. The
+WPA one is still marked where its hardware is another vendor's. And an access
+point whose security was not read is no longer taken for the weakest of its
+group: unknown is not weak.
 """
 import re
 import unicodedata
@@ -105,6 +116,11 @@ _TRANSITION_FAMILIES = [
     {"WPA3", "WPA3SAE"},
     {"OPEN", "OWE"},           # Enhanced Open transition: an open BSS beside its OWE twin
 ]
+
+#: An estate being renewed: a WPA3, a WPA2 and an old WPA access point under one
+#: name. Only the three together. WPA beside WPA3 with no WPA2 is no stage of
+#: that, and stays a downgrade.
+_RENEWED_ESTATE = {"WPA", "WPA2", "WPA3"}
 
 # Signals and the weight each contributes. Kept explicit so the report can quote
 # the methodology rather than presenting a black-box verdict.
@@ -180,15 +196,17 @@ _IGNORABLE = re.compile(
     "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]")
 
 #: Characters drawn as an empty space that NFKC does not fold into one: the
-#: Braille blank (U+2800), a printable character that shows as nothing. Read
-#: as a space, so "CORP\u2800GUEST" displays as "CORP GUEST", and a name of
-#: nothing else is blank.
-_BLANK = {"\u2800": " "}
+#: Braille blank (U+2800), a printable character that shows as nothing, and the
+#: control characters that are white space (tab, line feed, vertical tab, form
+#: feed, carriage return). Read as a space, so "CORP\u2800GUEST" displays as
+#: "CORP GUEST", and a name of nothing else is blank.
+_BLANK = dict.fromkeys("\u2800\t\n\v\f\r", " ")
 
 
 def _invisible(c):
-    """Whether a character shows as nothing: category Cf, or `_IGNORABLE`."""
-    return unicodedata.category(c) == "Cf" or _IGNORABLE.match(c) is not None
+    """Whether a character shows as nothing: category Cf (format) or Cc
+    (control), or `_IGNORABLE`."""
+    return unicodedata.category(c) in ("Cf", "Cc") or _IGNORABLE.match(c) is not None
 
 
 def _ssid_key(ssid):
@@ -196,10 +214,11 @@ def _ssid_key(ssid):
 
     Invisible characters are removed: format characters (Unicode category Cf:
     zero-width spaces and joiners, the byte-order mark, and the bidirectional
-    controls that reorder what follows them) and the rest of Unicode's
-    default-ignorable code points (`_IGNORABLE`: variation selectors, the
-    combining grapheme joiner, Hangul fillers). The Braille blank is read as a
-    space (`_BLANK`), and NFKC folds compatibility forms such as full-width
+    controls that reorder what follows them), control characters (category Cc)
+    and the rest of Unicode's default-ignorable code points (`_IGNORABLE`:
+    variation selectors, the combining grapheme joiner, Hangul fillers). The
+    Braille blank and a tab or line break are read as a space (`_BLANK`), and
+    NFKC folds compatibility forms such as full-width
     letters into the ordinary ones. Case is kept: "corp" and "CORP" look
     different and are different networks. Two names share a key only when they
     differ by nothing but those characters and forms, so ordinary names, Thai
@@ -231,7 +250,7 @@ def _ssid_key(ssid):
             run.append(c)
     shown.extend(reversed(run) if reversing else run)
     folded = unicodedata.normalize("NFKC", "".join(shown))
-    kept = "".join(_BLANK.get(c, c) for c in folded if not _invisible(c))
+    kept = "".join(_BLANK.get(c, c) for c in folded if c in _BLANK or not _invisible(c))
     # Folded again once they are out: one between a letter and its accent
     # blocked the composition the first time.
     return unicodedata.normalize("NFKC", kept).strip()
@@ -499,10 +518,12 @@ def _baseline_vendors(group):
     if len(leaders) == 1:
         return set(leaders)
 
-    strengths = {_strength(ap.get("encryption")) for ap in group}
+    # Only the security that was read: an unknown one is not the weaker side.
+    read = [ap for ap in group if _norm_enc(ap.get("encryption")) in _STRENGTH]
+    strengths = {_strength(ap.get("encryption")) for ap in read}
     if len(strengths) > 1:
         best = max(strengths)
-        return {_vendor_key(ap.get("vendor")) for ap in group
+        return {_vendor_key(ap.get("vendor")) for ap in read
                 if _strength(ap.get("encryption")) == best} - {None}
 
     return set()
@@ -550,7 +571,7 @@ def _duration(seconds):
 def _encryption_split_is_expected(encryptions):
     """True when a set of encryption types is a known-legitimate coexistence."""
     distinct = {e for e in encryptions if e and e != "UNKNOWN"}
-    if len(distinct) <= 1:
+    if len(distinct) <= 1 or distinct == _RENEWED_ESTATE:
         return True
     for family in _TRANSITION_FAMILIES:
         if distinct <= family:
@@ -581,6 +602,7 @@ def _peer_view(members):
         has_open=any(e == "OPEN" for e in encryptions),
         has_secured=any(e not in ("OPEN", "OWE", "", "UNKNOWN") for e in encryptions),
         split_unexpected=not _encryption_split_is_expected(encryptions),
+        renewed_estate={e for e in encryptions if e and e != "UNKNOWN"} == _RENEWED_ESTATE,
         known_vendors=known_vendors,
         vendor_mismatch=len(known_vendors) > 1,
         names=names,
@@ -782,8 +804,15 @@ def analyze(access_points, now=None):
                 })
 
             # Only the weaker side of a split is the finding. An AP running the
-            # strongest encryption in its group is not the anomaly.
-            if view.split_unexpected and _strength(enc) < view.max_strength:
+            # strongest encryption in its group is not the anomaly, and one
+            # whose encryption was not read is on neither side. In an estate
+            # being renewed (`_RENEWED_ESTATE`) the old WPA access point is
+            # expected, unless it is another vendor's hardware: then a WPA copy
+            # and an old access point look the same, and it is marked as it is
+            # beside WPA3 alone.
+            foreign_wpa = (view.renewed_estate and enc == "WPA"
+                           and view.vendor_mismatch and view.multi_oui and deviates)
+            if (view.split_unexpected or foreign_wpa) and enc in _STRENGTH and _strength(enc) < view.max_strength:
                 if enc in ("WEP", "WPA") and any(e in ("WPA2", "WPA3") for e in encryptions):
                     entry["indicators"].append({
                         "code": "encryption_downgrade",
@@ -895,7 +924,7 @@ def describe_methodology() -> dict:
     """
     return {
         "name": "Rogue AP / Evil Twin indicator scoring",
-        "version": 10,
+        "version": 11,
         "weights": WEIGHTS,
         "capped_at_suspected_without": sorted(ENCRYPTION_INDICATORS),
         "peer_window_s": PEER_WINDOW_S,
@@ -908,10 +937,12 @@ def describe_methodology() -> dict:
             "CONFIRMED": CONFIRMED_AT,
         },
         "reported_as_evil_twin_at": "LIKELY",
-        "legitimate_encryption_pairs": [sorted(f) for f in _TRANSITION_FAMILIES],
+        "legitimate_encryption_pairs": [sorted(f) for f in [*_TRANSITION_FAMILIES, _RENEWED_ESTATE]],
         "limitations": [
             "Beacon-only analysis; no client-side or over-the-air authentication checks.",
-            "WPA2/WPA3 transition mode and legacy mixed mode are treated as legitimate and score nothing.",
+            "WPA2/WPA3 transition mode and legacy mixed mode are treated as legitimate and score nothing. "
+            "So are WPA, WPA2 and WPA3 access points under one name, an estate being renewed, unless the "
+            "WPA one is another vendor's hardware; WPA beside WPA3 with no WPA2 is a downgrade.",
             "Key management is compared as 802.1X (Enterprise) against a shared password (PSK or SAE) "
             "only; SAE beside PSK is how WPA3 is rolled out and is not flagged, so a PSK copy of a "
             "WPA3-Personal network is not caught by it.",
@@ -929,9 +960,9 @@ def describe_methodology() -> dict:
             "not counted as a different one.",
             "Hidden and blank SSIDs are excluded from twin grouping.",
             "SSIDs are grouped by what they display as: invisible characters (zero-width, "
-            "direction controls, variation selectors, Hangul fillers and Unicode's other "
-            "default-ignorable code points) are ignored, the Braille blank (U+2800) is read as a "
-            "space, and compatibility forms are folded (NFKC); case is kept.",
+            "direction controls, control characters, variation selectors, Hangul fillers and Unicode's "
+            "other default-ignorable code points) are ignored, the Braille blank (U+2800) and a tab or "
+            "line break are read as a space, and compatibility forms are folded (NFKC); case is kept.",
             "An SSID whose octets are not UTF-8 (an older code page such as TIS-620 or GBK) is "
             "compared only with APs broadcasting the same octets: how it displays depends on the "
             "device, so it is neither folded nor read for look-alike letters, and a UTF-8 name "
