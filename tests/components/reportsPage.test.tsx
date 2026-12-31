@@ -183,8 +183,12 @@ describe('the header', () => {
     await openExportMenu();
     await userEvent.click(screen.getByRole('menuitem', { name: /Record this as a baseline/ }));
     expect(await screen.findByText(/BASELINE RECORDED — "Branch Office LAN — /)).toBeTruthy();
-    const tx = invoked.find(c => c.cmd === 'db_transaction')!.args as { steps: { sql: string }[] };
+    const tx = invoked.find(c => c.cmd === 'db_transaction')!.args as { steps: { sql: string; values: unknown[] }[] };
     expect(tx.steps[0].sql).toContain('INSERT INTO assessment_baselines');
+    // With the archive it was recorded from, so a retest can date it and read its checks (v2.1.4).
+    expect(JSON.parse(String(tx.steps[0].values[5]))).toEqual({
+      v: 1, source: { kind: 'sweep', archive_id: 'LAN-1', saved_at: Date.parse('2026-09-20T09:00:00.000Z') },
+    });
     expect(tx.steps.slice(1).every(s => s.sql.includes('INSERT INTO baseline_findings'))).toBe(true);
     // 'No comparison' is still the choice.
     expect(screen.getByRole('menuitem', { name: /No comparison/ }).getAttribute('aria-checked') ?? 'true').not.toBe('false');
