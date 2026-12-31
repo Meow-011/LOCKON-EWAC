@@ -1509,6 +1509,31 @@ function longAudit() {
   }, { targetName: 'KESTREL OFFICE' });
 }
 
+test('a Wi-Fi outage is said in the summary, the limits and the coverage, and an older survey is not said to have none', async () => {
+  const aps = [{ bssid: '00:00:5E:00:53:01', ssid: 'kestrel', encryption: 'WPA2' }];
+  const coverage = {
+    distance_metres: 6660, duration_seconds: 1800, recorded_seconds: 1800, unrecorded_seconds: 0, point_count: 1800,
+    gap_count: 0, gap_threshold_seconds: 30, aps_2g: 1, aps_5g: 0, aps_6g: 0, computed_at: '2026-12-08 10:00:00',
+    unrecorded_spans: JSON.stringify([{ wifi: { logged: true, outages: [{
+      from: '2026-12-08 10:05:00', to: '2026-12-08 10:25:00', seconds: 1200, metres: 13340,
+      reason: 'the Wi-Fi adapter was disconnected', toEnd: false }] } }]),
+  };
+  const survey = cov => wifi(aps, { rawData: { accessPoints: aps, missionId: 'M-OUT', coverage: cov } });
+  const flat = lines => textOf(lines).replace(/\s+/g, ' ');
+
+  const text = flat((await renderDocument([survey(coverage)])).lines);
+  assert.match(text, /20m with the Wi-Fi not scanning/, 'the operations table');
+  assert.match(text, /the Wi-Fi was not scanning from \d\d:\d\d to \d\d:\d\d UTC[+-]\d\d:\d\d \(20m\), the Wi-Fi adapter was disconnected\. The 13\.34 km driven then was not surveyed/, 'the limits');
+  assert.match(text, /10m of 30m; 20m \(67%\) recorded the route only/, 'Time recorded');
+  assert.match(text, /20M OF THIS MISSION HAD NO WI-FI SCANNING/, 'the callout');
+  assert.doesNotMatch(text, /all of it/);
+
+  const old = flat((await renderDocument([survey({ ...coverage, unrecorded_spans: '[]' })])).lines);
+  assert.doesNotMatch(old, /all of it/);
+  assert.match(old, /surveyed before v2\.1\.5, which did not log every time the Wi-Fi adapter stopped scanning/);
+  assert.match(old, /not known throughout/);
+});
+
 /** A made-up survey of 48 networks at Port Kestrel, most of them with an issue, listed in NETWORKS. */
 function wideSurvey() {
   const security = ['OPEN', 'WEP', 'WPA', 'WPA2', 'WPA2'];

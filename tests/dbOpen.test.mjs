@@ -44,6 +44,8 @@ test('a caller arriving mid-open waits for the interrupted missions to be closed
   const closeAt = stub.statements.findIndex(isClose);
   const insertAt = stub.statements.findIndex(isInsert);
   assert.ok(closeAt >= 0, 'the open closed interrupted missions');
+  assert.ok(stub.statements.some(s => /INSERT OR IGNORE INTO maintenance_flags.*wifi_faults_logged_from/.test(s)),
+    'the open noted from when Wi-Fi faults are logged');
   assert.ok(insertAt > closeAt,
     'the new mission was written after the close, so the close cannot have ended it');
 });

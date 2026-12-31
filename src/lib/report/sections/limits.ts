@@ -15,7 +15,7 @@ import {
   sweepScopesOf, tlsInspectionsOf, wpsMeasured,
 } from '../archive';
 import { WEB_PORTS } from '../../constants';
-import { formatSpan } from '../../coverageDB';
+import { formatMetres, formatSpan, outageTimes, outageTotals, wifiOf } from '../../coverageDB';
 import { RECEIVE_ANTENNA_MAX_DBI } from '../../localization';
 import { untestedCipherFamilies } from '../../riskEngine';
 import { archiveChecks, tcpPortOpen } from '../../sweepChecks';
@@ -164,9 +164,9 @@ export function unreadSmbHosts(report: Report): string[] {
   return out;
 }
 
-const listed = (items: string[], max = 6) => (items.length <= max
-  ? items.join(', ')
-  : `${items.slice(0, max).join(', ')} and ${items.length - max} more`);
+const listed = (items: string[], max = 6, separator = ', ') => (items.length <= max
+  ? items.join(separator)
+  : `${items.slice(0, max).join(separator)} and ${items.length - max} more`);
 
 export function limitLines(data: ReportData): string[] {
   const { reportsArray, coverageSections, allFindings, capabilities, cveData } = data;
@@ -186,6 +186,14 @@ export function limitLines(data: ReportData): string[] {
       lines.push(`${name}: ${unrecorded > 0 && s.row.duration_seconds
         ? `for ${formatSpan(unrecorded)} of ${formatSpan(s.row.duration_seconds)} nothing was recorded${gaps > 0 ? `, and the GPS dropped out ${gaps} time(s)` : ''}`
         : `the GPS dropped out ${gaps} time(s)`}. Nothing can be said about what was in range then (SURVEY COVERAGE).`);
+    }
+    const down = outageTotals(s.row);
+    if (down.seconds > 0) {
+      lines.push(`${name}: the Wi-Fi was not scanning from ${listed(down.outages.map(o => `${outageTimes(o)}, ${o.reason}`), 3, '; ')}. `
+        + `${down.metres > 0 ? `The ${formatMetres(down.metres)} driven then was` : 'What was passed then was'} not surveyed: networks there are not in this report (SURVEY COVERAGE).`);
+    }
+    if (!wifiOf(s.row)?.logged && !s.report.simulated) {
+      lines.push(`${name}: surveyed before v2.1.5, which did not log every time the Wi-Fi adapter stopped scanning, so part of the route may have been driven with nothing listening (SURVEY COVERAGE).`);
     }
   }
   if (kinds.wireless) {

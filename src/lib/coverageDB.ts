@@ -21,11 +21,15 @@
  *    fault, a lost adapter: `mission_events`, migration 024). Gaps used to be
  *    counted only between rows, so a 64-minute drive whose last 36 minutes
  *    recorded nothing was reported as 64 minutes with no gaps.
+ *  - Time and route recorded by the GPS while the Wi-Fi was not scanning
+ *    (`wifiOutages.ts`, v2.1.5). Driven, not surveyed: it is in neither the
+ *    distance nor the area surveyed.
  */
 import { getDb } from './database';
 import { finiteNumber } from './numbers';
 import { parseDbTime, formatLocal, zoneLabel } from './time';
 import { bridgeBetween, spikeFlags, GAP_THRESHOLD_SECONDS, JUMP_KMH } from './track';
+import { isWifiFault, silentStretches, wifiFaultWindows, wifiScanningOf, type LoggedEvent, type WifiOutage, type WifiScanning } from './wifiOutages';
 
 /**
  * A stored stamp as milliseconds, NaN when unreadable. All of these are
@@ -45,6 +49,7 @@ export interface CoverageRow {
   mission_id: string;
   computed_at: string;
   duration_seconds: number | null;
+  /** Route surveyed: neither across a dropout nor, from v2.1.5, during a Wi-Fi outage. */
   distance_metres: number | null;
   point_count: number | null;
   bbox_min_lat: number | null;
@@ -69,7 +74,7 @@ export interface CoverageRow {
    */
   recorded_seconds?: number | null;
   unrecorded_seconds?: number | null;
-  /** JSON `UnrecordedSpan[]`. */
+  /** JSON `UnrecordedSpan[]`, and from v2.1.5 a last entry `{ wifi: WifiScanning }` (`wifiOf`). */
   unrecorded_spans?: string | null;
 }
 
@@ -147,6 +152,17 @@ export function sleepsOf(events: { at: string; kind: string }[]): { from: number
   return out;
 }
 
+/** Each SCAN_ABORTED with the RESUMED after it, ms; `to` is NaN when it was not resumed. */
+export function scanStopsOf(events: { at: string; kind: string }[]): { from: number; to: number }[] {
+  const timed = events
+    .map(e => ({ kind: e.kind, ms: dbMs(e.at) }))
+    .filter(e => Number.isFinite(e.ms))
+    .sort((a, b) => a.ms - b.ms);
+  return timed
+    .filter(e => e.kind === 'SCAN_ABORTED')
+    .map(e => ({ from: e.ms, to: timed.find(r => r.kind === 'RESUMED' && r.ms >= e.ms)?.ms ?? NaN }));
+}
+
 /** A database stamp from milliseconds, in SQLite's own UTC form. */
 const dbStamp = (ms: number) => new Date(ms).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, '');
 
@@ -156,14 +172,18 @@ const dbStamp = (ms: number) => new Date(ms).toISOString().replace('T', ' ').rep
  *
  * `records` are the times of every fix and reading, sorted. An event explains a
  * stretch when it was logged inside it or up to `thresholdS` before it began: a
- * pause is pressed, and the scan already in flight still writes its rows.
+ * pause is pressed, and the scan already in flight still writes its rows. So
+ * does a Wi-Fi fault logged earlier and not over when the stretch began, as
+ * when the GPS is lost as well partway through an outage. Not one that readings
+ * were heard after: `heard` are their times, every record's when not known.
  */
 export function unrecordedSpans(
   startMs: number,
   endMs: number,
   records: number[],
-  events: { at: string; kind: string }[],
+  events: LoggedEvent[],
   thresholdS = GAP_THRESHOLD_SECONDS,
+  heard: number[] = records,
 ): UnrecordedSpan[] {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) return [];
   const edges: [number, number, UnrecordedSpan['where']][] = [];
@@ -176,9 +196,11 @@ export function unrecordedSpans(
     edges.push([inside[inside.length - 1], endMs, 'end']);
   }
   const timed = events
+    .filter(e => e.kind !== 'SCAN_ERROR' || isWifiFault(e))
     .map(e => ({ ...e, ms: dbMs(e.at) }))
     .filter(e => Number.isFinite(e.ms))
     .sort((a, b) => a.ms - b.ms);
+  const faults = wifiFaultWindows(events, endMs);
   const out: UnrecordedSpan[] = [];
   for (const [a, b, where] of edges) {
     const seconds = (b - a) / 1000;
@@ -192,6 +214,17 @@ export function unrecordedSpans(
     const slept = (e: { ms: number }) => e.ms >= a - 1000 && e.ms < b;
     const stop = timed.find(e => e.kind === 'SUSPENDED' && slept(e))
       ?? timed.find(e => e.kind !== 'SUSPENDED' && STOP_EVENTS[e.kind] && within(e));
+    const fault = stop ? undefined : faults.find(w => w.from <= a && w.to > a
+      && !heard.some(t => t > w.from + thresholdS * 1000 && t <= a));
+    if (fault) {
+      const over = fault.until === 'recovered' && fault.to <= b + thresholdS * 1000;
+      out.push({
+        from: dbStamp(a), to: dbStamp(b), seconds: Math.round(seconds), where,
+        cause: fault.kind, causeAt: dbStamp(fault.from),
+        resumed: over, resumedAt: over ? dbStamp(fault.to) : null,
+      });
+      continue;
+    }
     const start = stop
       ? timed.find(e => START_EVENTS.has(e.kind) && e.ms >= stop.ms && e.ms <= b + thresholdS * 1000)
       : undefined;
@@ -204,6 +237,25 @@ export function unrecordedSpans(
     });
   }
   return out;
+}
+
+/**
+ * The key in `maintenance_flags` holding when this database was first opened by
+ * a version that logs every stop in Wi-Fi scanning (v2.1.5). See `database.ts`.
+ */
+const WIFI_FAULTS_LOGGED_FROM = 'wifi_faults_logged_from';
+
+/** Whether a mission started at `startMs` was recorded by such a version. */
+async function wifiFaultsLogged(startMs: number): Promise<boolean> {
+  try {
+    const db = await getDb();
+    const rows = await db.select<{ value: string }[]>(
+      'SELECT value FROM maintenance_flags WHERE key = $1', [WIFI_FAULTS_LOGGED_FROM]);
+    const from = dbMs(rows[0]?.value);
+    return Number.isFinite(from) && startMs >= from;
+  } catch {
+    return false;
+  }
 }
 
 /** Great-circle distance in metres. */
@@ -222,7 +274,8 @@ function haversine(lat1: number, lon1: number, lat2: number, lon2: number): numb
  *
  * Distance deliberately skips the leg across a dropout: a straight line drawn
  * over a 4-minute GPS outage is not distance that was surveyed, and counting it
- * would overstate coverage in the report.
+ * would overstate coverage in the report. Nor does it count what was driven
+ * while the Wi-Fi was not scanning, which is stated beside it.
  */
 export async function computeAndStoreCoverage(missionId: string): Promise<CoverageRow | null> {
   const db = await getDb();
@@ -235,8 +288,8 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
   );
   // Read here as well as below: a PAUSE between two fixes is not travel either,
   // however short (the maps draw it as a bridge, src/lib/track.ts), nor is a sleep.
-  const events = await db.select<{ at: string; kind: string }[]>(
-    'SELECT at, kind FROM mission_events WHERE mission_id = $1 ORDER BY at ASC, id ASC', [missionId]);
+  const events = await db.select<LoggedEvent[]>(
+    'SELECT at, kind, detail FROM mission_events WHERE mission_id = $1 ORDER BY at ASC, id ASC', [missionId]);
   const pauses = events
     .filter(e => (BRIDGE_EVENTS as readonly string[]).includes(e.kind))
     .map(e => dbMs(e.at))
@@ -254,6 +307,67 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
   const track = rows.filter((_, i) => !spike[i]);
   const spikes = rows.length - track.length;
 
+  // Duration from the mission record, falling back to the track's own span.
+  const mission = await db.select<{ start_time: string; end_time: string | null; end_reason: string | null; is_simulated: number | null }[]>(
+    `SELECT start_time, end_time, end_reason, is_simulated FROM missions WHERE id = $1`, [missionId]);
+  let duration: number | null = null;
+  let startMs = NaN, endMs = NaN;
+  if (mission.length) {
+    startMs = dbMs(mission[0].start_time);
+    endMs = mission[0].end_time
+      ? dbMs(mission[0].end_time)
+      : (rows.length ? dbMs(rows[rows.length - 1].timestamp) : NaN);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
+      duration = Math.round((endMs - startMs) / 1000);
+    }
+  }
+
+  /*
+    Recorded and unrecorded time: every fix and every reading, against the
+    mission's whole span, with the reason for each stretch that has neither
+    where one was logged (`mission_events`). Then the stretches the GPS did
+    record while a logged fault kept the Wi-Fi from scanning.
+  */
+  let spans: UnrecordedSpan[] = [];
+  let unrecorded: number | null = null;
+  let recorded: number | null = null;
+  let wifi: WifiScanning | null = null;
+  let silent: ReturnType<typeof silentStretches> = [];
+  if (duration !== null) {
+    // Each second once from `scan_logs`: every network heard in one scan shares
+    // its time, and a repeated time adds nothing to a gap. A 338,460-reading
+    // mission sent 338,460 rows here, and has 19,758 distinct times.
+    const times = await db.select<{ t: string; heard: number }[]>(
+      `SELECT timestamp AS t, 0 AS heard FROM gps_logs WHERE mission_id = $1
+       UNION ALL
+       SELECT DISTINCT timestamp AS t, 1 AS heard FROM scan_logs WHERE mission_id = $1`,
+      [missionId]
+    );
+    const timed = times
+      .map(r => ({ ms: dbMs(r.t), heard: Number(r.heard) === 1 }))
+      .filter(r => Number.isFinite(r.ms))
+      .sort((a, b) => a.ms - b.ms);
+    const heard = timed.filter(r => r.heard).map(r => r.ms);
+    spans = unrecordedSpans(startMs, endMs, timed.map(r => r.ms), events, GAP_THRESHOLD_SECONDS, heard);
+    unrecorded = spans.reduce((sum, sp) => sum + sp.seconds, 0);
+    recorded = Math.max(0, duration - unrecorded);
+
+    const windows = wifiFaultWindows(events, endMs)
+      .map(w => ({ ...w, from: Math.max(w.from, startMs), to: Math.min(w.to, endMs) }));
+    silent = silentStretches(windows, heard,
+      spans.map(sp => ({ from: dbMs(sp.from), to: dbMs(sp.to) })), GAP_THRESHOLD_SECONDS);
+    wifi = {
+      // The simulator has no adapter to lose.
+      logged: Number(mission[0].is_simulated) === 1 || await wifiFaultsLogged(startMs),
+      outages: silent.map(s => ({
+        from: dbStamp(s.from), to: dbStamp(s.to), seconds: Math.round((s.to - s.from) / 1000),
+        metres: 0, reason: s.reason, toEnd: s.toEnd,
+      })),
+    };
+  }
+  /** Which outage a moment lies in, or -1. */
+  const outageAt = (ms: number) => silent.findIndex(s => ms > s.from && (ms < s.to || (s.toEnd && ms === s.to)));
+
   let distance = 0;
   /** Metres of route recorded on a fix with HDOP over 2, and on any stated HDOP. */
   let poorFixM = 0;
@@ -265,10 +379,13 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
 
   for (let i = 0; i < track.length; i++) {
     const p = track[i];
-    minLat = minLat === null ? p.latitude : Math.min(minLat, p.latitude);
-    maxLat = maxLat === null ? p.latitude : Math.max(maxLat, p.latitude);
-    minLon = minLon === null ? p.longitude : Math.min(minLon, p.longitude);
-    maxLon = maxLon === null ? p.longitude : Math.max(maxLon, p.longitude);
+    // "An absence of findings inside the area is a result": not where nobody listened.
+    if (outageAt(dbMs(p.timestamp)) < 0) {
+      minLat = minLat === null ? p.latitude : Math.min(minLat, p.latitude);
+      maxLat = maxLat === null ? p.latitude : Math.max(maxLat, p.latitude);
+      minLon = minLon === null ? p.longitude : Math.min(minLon, p.longitude);
+      maxLon = maxLon === null ? p.longitude : Math.max(maxLon, p.longitude);
+    }
 
     if (i === 0) continue;
     const prev = track[i - 1];
@@ -281,7 +398,10 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
     }
     if (bridgeBetween(dbMs(prev.timestamp), dbMs(p.timestamp), pauses) === 'pause') continue;
     const leg = haversine(prev.latitude, prev.longitude, p.latitude, p.longitude);
-    distance += leg;
+    // A leg belongs to an outage when its middle does.
+    const outage = outageAt((dbMs(prev.timestamp) + dbMs(p.timestamp)) / 2);
+    if (outage >= 0) wifi!.outages[outage].metres += leg;
+    else distance += leg;
     // A leg is as good as the fix that ended it.
     if (typeof p.hdop === 'number' && p.hdop > 0) {
       hdopKnownM += leg;
@@ -289,20 +409,7 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
     }
   }
 
-  // Duration from the mission record, falling back to the track's own span.
-  const mission = await db.select<{ start_time: string; end_time: string | null; end_reason: string | null }[]>(
-    `SELECT start_time, end_time, end_reason FROM missions WHERE id = $1`, [missionId]);
-  let duration: number | null = null;
-  let startMs = NaN, endMs = NaN;
-  if (mission.length) {
-    startMs = dbMs(mission[0].start_time);
-    endMs = mission[0].end_time
-      ? dbMs(mission[0].end_time)
-      : (rows.length ? dbMs(rows[rows.length - 1].timestamp) : NaN);
-    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
-      duration = Math.round((endMs - startMs) / 1000);
-    }
-  }
+  for (const o of wifi?.outages ?? []) o.metres = Math.round(o.metres);
 
   /*
     The ends of the track are gaps too, by the same rule as the middle.
@@ -322,30 +429,6 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
         maxGap = Math.max(maxGap, Math.round(edge));
       }
     }
-  }
-
-  /*
-    Recorded and unrecorded time: every fix and every reading, against the
-    mission's whole span, with the reason for each stretch that has neither
-    where one was logged (`mission_events`).
-  */
-  let spans: UnrecordedSpan[] = [];
-  let unrecorded: number | null = null;
-  let recorded: number | null = null;
-  if (duration !== null) {
-    // Each second once from `scan_logs`: every network heard in one scan shares
-    // its time, and a repeated time adds nothing to a gap. A 338,460-reading
-    // mission sent 338,460 rows here, and has 19,758 distinct times.
-    const times = await db.select<{ t: string }[]>(
-      `SELECT timestamp AS t FROM gps_logs WHERE mission_id = $1
-       UNION ALL
-       SELECT DISTINCT timestamp AS t FROM scan_logs WHERE mission_id = $1`,
-      [missionId]
-    );
-    const records = times.map(r => dbMs(r.t)).filter(Number.isFinite).sort((a, b) => a - b);
-    spans = unrecordedSpans(startMs, endMs, records, events);
-    unrecorded = spans.reduce((sum, sp) => sum + sp.seconds, 0);
-    recorded = Math.max(0, duration - unrecorded);
   }
 
   // Fix quality, now that scan_logs actually stores it.
@@ -400,6 +483,17 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
     notes.push(Number.isFinite(s.to)
       ? asleepSentence(s.from, s.to)
       : `The computer went to sleep at ${formatLocal(new Date(s.from)).slice(11)} and the record does not say when it woke; nothing was recorded meanwhile.`);
+  }
+  /*
+    Each time the scan stopped by itself: the engine died, or its loop did. The
+    survey resumes within seconds of an engine restart (v2.1.5), which is less
+    than the shortest stretch listed as unrecorded, so it is said here.
+  */
+  for (const s of scanStopsOf(events)) {
+    const at = (ms: number) => formatLocal(new Date(ms)).slice(11);
+    notes.push(Number.isFinite(s.to)
+      ? `The scan stopped by itself at ${at(s.from)} and was resumed at ${at(s.to)} (${formatSleep((s.to - s.from) / 1000)}); nothing was recorded in between.`
+      : `The scan stopped by itself at ${at(s.from)} and was not resumed; nothing was recorded after that.`);
   }
   if (spikes > 0) {
     notes.push(`${spikes} isolated GPS position(s) implying over ${JUMP_KMH} km/h out and back were left out of the distance and the drawn route; the recorded rows are kept.`);
@@ -458,7 +552,7 @@ export async function computeAndStoreCoverage(missionId: string): Promise<Covera
       bandCount('2.4G'), bandCount('5G'), bandCount('6G'), unknownBand,
       JSON.stringify(channels.map(c => c.channel)),
       notes.join(' ') || null,
-      recorded, unrecorded, duration === null ? null : JSON.stringify(spans),
+      recorded, unrecorded, duration === null ? null : JSON.stringify([...spans, { wifi }]),
     ]
   );
 
@@ -491,6 +585,24 @@ export function spansOf(c: CoverageRow | null): UnrecordedSpan[] {
     return [];
   }
 }
+
+/** What the row says of the Wi-Fi's own scanning; null for a row from before v2.1.5. */
+export function wifiOf(c: CoverageRow | null): WifiScanning | null {
+  return wifiScanningOf(c?.unrecorded_spans);
+}
+
+/** Time and route recorded while the Wi-Fi was not scanning. */
+export function outageTotals(c: CoverageRow | null): { seconds: number; metres: number; outages: WifiOutage[] } {
+  const outages = wifiOf(c)?.outages ?? [];
+  return {
+    seconds: outages.reduce((n, o) => n + o.seconds, 0),
+    metres: outages.reduce((n, o) => n + o.metres, 0),
+    outages,
+  };
+}
+
+/** "13.34 km", "850 m". */
+export const formatMetres = (m: number) => (m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${Math.round(m)} m`);
 
 /** "18:47" in the machine's zone; the full date when the stamp is unreadable is not invented. */
 const clock = (stamp: string | null | undefined) => {
@@ -541,6 +653,23 @@ export function describeSpan(sp: UnrecordedSpan): string {
   }
 }
 
+/** "18:47 to 19:07 UTC+07:00 (20m)": when an outage was. */
+export function outageTimes(o: WifiOutage): string {
+  const from = parseDbTime(o.from);
+  return `${clock(o.from)} to ${clock(o.to)}${from ? ` ${zoneLabel(from)}` : ''} (${formatSpan(o.seconds)})`;
+}
+
+/**
+ * One Wi-Fi outage in words: when, why, and what was driven in it. No colon
+ * before the times, as in `describeSpan`.
+ */
+export function describeOutage(o: WifiOutage): string {
+  return `${outageTimes(o)}, ${o.reason}${o.toEnd ? ', and the mission ended before it was back' : ''}; `
+    + (o.metres > 0
+      ? `the ${formatMetres(o.metres)} of route recorded then was driven but not surveyed`
+      : 'nothing there was surveyed');
+}
+
 /** The numeric figures `formatCoverage` does arithmetic or `.toFixed` on. */
 const COVERAGE_FIGURES = [
   'duration_seconds', 'distance_metres', 'point_count', 'bbox_min_lat', 'bbox_min_lon',
@@ -548,8 +677,11 @@ const COVERAGE_FIGURES = [
   'max_gap_seconds', 'recorded_seconds', 'unrecorded_seconds',
 ] as const;
 
-/** Human-readable coverage lines for the report. Honest about what is missing. */
-export function formatCoverage(row: CoverageRow | null, sixGhzNote?: string | null): string[] {
+/**
+ * Human-readable coverage lines for the report. Honest about what is missing.
+ * `simulated`: the simulator has no adapter to stop, whatever version it ran in.
+ */
+export function formatCoverage(row: CoverageRow | null, sixGhzNote?: string | null, simulated = false): string[] {
   if (!row) return ['No coverage data was recorded for this operation.'];
   /*
     The figures as numbers, whatever the row holds.
@@ -566,9 +698,11 @@ export function formatCoverage(row: CoverageRow | null, sixGhzNote?: string | nu
   }
 
   const lines: string[] = [];
+  const logged = simulated || wifiOf(c)?.logged === true;
+  const down = outageTotals(c);
   if (c.distance_metres != null) {
-    const km = c.distance_metres / 1000;
-    lines.push(`Distance surveyed: ${km >= 1 ? `${km.toFixed(2)} km` : `${Math.round(c.distance_metres)} m`}`);
+    lines.push(`Distance surveyed: ${formatMetres(c.distance_metres)}${down.metres > 0
+      ? `; another ${formatMetres(down.metres)} was driven while the Wi-Fi was not scanning` : ''}`);
   }
   if (c.duration_seconds != null) {
     const h = Math.floor(c.duration_seconds / 3600);
@@ -581,11 +715,25 @@ export function formatCoverage(row: CoverageRow | null, sixGhzNote?: string | nu
     as they did.
   */
   if (c.duration_seconds != null && c.recorded_seconds != null && c.unrecorded_seconds != null) {
-    const pct = c.duration_seconds > 0 ? Math.round((100 * c.unrecorded_seconds) / c.duration_seconds) : 0;
-    lines.push(c.unrecorded_seconds > 0
-      ? `Time recorded: ${formatSpan(c.recorded_seconds)} of ${formatSpan(c.duration_seconds)}; ${formatSpan(c.unrecorded_seconds)} (${pct}%) recorded neither a fix nor a reading`
-      : `Time recorded: all of it (no stretch longer than ${c.gap_threshold_seconds}s without a fix or a reading)`);
+    const duration = c.duration_seconds;
+    const pct = (s: number) => (duration > 0 ? Math.round((100 * s) / duration) : 0);
+    const without = `no stretch longer than ${c.gap_threshold_seconds}s without a fix or a reading`;
+    if (c.unrecorded_seconds > 0 || down.seconds > 0) {
+      lines.push(`Time recorded: ${[
+        `${formatSpan(Math.max(0, c.recorded_seconds - down.seconds))} of ${formatSpan(duration)}`,
+        c.unrecorded_seconds > 0
+          ? `${formatSpan(c.unrecorded_seconds)} (${pct(c.unrecorded_seconds)}%) recorded neither a fix nor a reading` : '',
+        down.seconds > 0
+          ? `${formatSpan(down.seconds)} (${pct(down.seconds)}%) recorded the route only, with the Wi-Fi not scanning` : '',
+      ].filter(Boolean).join('; ')}`);
+    } else {
+      lines.push(logged ? `Time recorded: all of it (${without})` : `Time recorded: ${without}`);
+    }
     for (const sp of spansOf(c)) lines.push(`Unrecorded stretch: ${describeSpan(sp)}`);
+    for (const o of down.outages) lines.push(`Wi-Fi outage: ${describeOutage(o)}`);
+    if (!logged) {
+      lines.push(`Wi-Fi scanning: not known throughout. This survey is from before v2.1.5, the first version to log every time the adapter stopped scanning while the GPS carried on, so ground driven that way ${down.outages.length ? 'may be missing above' : 'would count here as surveyed'}`);
+    }
   }
   if (c.point_count != null) lines.push(`GPS fixes recorded: ${c.point_count}`);
   if (c.bbox_min_lat != null && c.bbox_max_lat != null) {

@@ -8,7 +8,8 @@
  */
 export * from '../../src/lib/wardrivingDB';
 export * from '../../src/lib/coverageDB';
-export { getDb, reclaimFreePages, reclaimSoon, runPendingReclaim, closeInterruptedMissions } from '../../src/lib/database';
+export { wifiFaultWindows, silentStretches } from '../../src/lib/wifiOutages';
+export { getDb, reclaimFreePages, reclaimSoon, runPendingReclaim, closeInterruptedMissions, noteWifiFaultsLogged } from '../../src/lib/database';
 export {
   upsertFindings,
   createBaseline,
