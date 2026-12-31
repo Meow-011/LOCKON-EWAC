@@ -46,7 +46,7 @@ export function registerNetworkEvents(ctx: RouterContext): () => void {
       showEngineToast(`Could not join ${visibleText(result.ssid)}: ${result.reason ?? 'unknown reason'}`, 'error', 9000);
     } else if (result.bssid_matches === false) {
       showEngineToast(
-        `Joined ${result.ssid} through ${result.bssid_joined}, not the radio that was selected. `
+        `Joined ${visibleText(result.ssid)} through ${result.bssid_joined}, not the radio that was selected. `
         + 'The audit covers the network; that specific access point was not the one joined.',
         'warning', 12000,
       );
