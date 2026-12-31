@@ -541,7 +541,12 @@ test('the map popup names the device and a pooled position', () => {
   };
   const html = apPopupHtml(apPopupFacts(ap, false));
   assert.match(html, /hidden network on the same device as Cafe &lt;WiFi&gt; \(2 of 3 networks on this device\)/);
-  assert.match(html, /placed with its device/);
+  assert.match(html, /placed with its device: pooled from its networks/);
+  // Marked G, its own readings were left out of that position.
+  const marked = apPopupHtml(apPopupFacts({ ...ap, location_two_groups: true }, false));
+  assert.match(marked, /placed with its device: the position of the device's other networks/);
+  assert.match(marked, /heard at two groups of places/);
+  assert.doesNotMatch(marked, /pooled/);
   const plain = apPopupHtml(apPopupFacts({ bssid: 'x', ssid: 'Y', rssi: -60 }, false));
   assert.doesNotMatch(plain, /on this device|placed with its device/);
 });

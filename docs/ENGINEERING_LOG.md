@@ -6345,12 +6345,25 @@ histories of 200 starts still lose 7 (226 before) to the limit of two. The most
 copies held at once in any history went from 9 or 10 to 11 or 12. TROUBLESHOOTING's
 restore paragraph says what is kept and that limit.
 
+The review of the v2.1.5 candidate found two holes in it. An update that
+rewrites a table's last row and fails at a later migration makes the retry's
+copy differ from the one before it, so the retry's took the second place and an
+earlier week's only copy went: both places are now filled from the copies that
+record the fewest migrations first. And a copy an antivirus or a sync client
+held for the 1.4 s SQLite tries was read as holding nothing, and deleted if the
+program had let go by then: only one SQLite calls no database, or a damaged one,
+is passed over now, and any other that will not open is kept, as one only in
+the cloud is. The figures above were measured before this. In a second model, on
+the tables of the real migrations, where updates rewrite rows and any copy may be
+put back, 150 histories of 60 starts lost 26 copies instead of 36; where only the
+running version's first or newest copy is, 1 or none either way.
+
 **The tests.** Devices: the mark, its note and the position across 18 simulated
 copies, one sibling, and siblings that cannot be placed; the same drive through
 the store into an archive and through a replay from SQLite. The figure and the
 live map: a nearly loaded figure, two that did not load, one with an archive,
-and elevation tiles loading and failing. Three in Rust: the mistaken restore,
-the limit of two, and the comparison itself. Each fix's tests fail without it.
+and elevation tiles loading and failing. Five in Rust: the mistaken restore,
+the limit of two, the comparison itself, the rewritten row and the held copy. Each fix's tests fail without it.
 
 ### Known gaps, stated plainly
 
