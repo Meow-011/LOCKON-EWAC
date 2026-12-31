@@ -82,6 +82,8 @@ import {
   highRiskCacheKey,
   reclaimSoon,
   runPendingReclaim,
+  purgeCollectedData,
+  rewritePending,
   portsProbedBy,
   recordedEnd,
   sweepEnd,
@@ -3485,6 +3487,57 @@ test('an immediate reclaim also settles one an earlier delete left pending', asy
   await raw().execute("INSERT INTO maintenance_flags (key, value) VALUES ('reclaim_pending', 'pending')");
   assert.equal(await reclaimSoon(), 'reclaimed');
   assert.equal(await flagValue('reclaim_pending'), 'done', 'the next start would rewrite the file again');
+});
+
+/*
+  A purge whose rewrite failed asked for nothing: the next start did not finish
+  it, and EXECUTE PURGE is refused with every table empty (the review of the
+  v2.1.5 candidate, item 16).
+*/
+test('a purge whose rewrite fails is finished by the next start, and only then', async () => {
+  await createSession('S-P1', '10.0.0.0/24', 'QUICK');
+  await saveHost('S-P1', host());
+  const db = raw();
+  const realExecute = db.execute;
+  const withVacuumFailing = async run => {
+    db.execute = async function (sql, values) {
+      if (/^\s*VACUUM/.test(sql)) throw new Error('database or disk is full');
+      return realExecute.call(this, sql, values);
+    };
+    try { return await run(); } finally { db.execute = realExecute; }
+  };
+  const results = await withVacuumFailing(() => purgeCollectedData());
+  assert.ok(results.some(r => r.rowsAffected === -1 && /VACUUM FAILED/.test(r.table)), 'the failure is reported');
+  assert.equal((await getSessions()).length, 0, 'the rows are gone');
+  assert.equal(await flagValue('reclaim_pending'), 'pending', 'nothing asks the next start to rewrite the file');
+  assert.equal(await rewritePending(), true);
+
+  // A start that cannot do it either leaves it for the one after.
+  await withVacuumFailing(() => runPendingReclaim(db));
+  assert.equal(await rewritePending(), true);
+
+  const before = vacuumsRun();
+  await runPendingReclaim(db);
+  assert.equal(vacuumsRun(), before + 1);
+  assert.equal(await rewritePending(), false);
+});
+
+test('a purge whose checkpoint is held up leaves the rewrite pending; one that finishes does not', async () => {
+  const db = raw();
+  const realSelect = db.select;
+  db.select = async function (sql, values) {
+    if (/wal_checkpoint/.test(sql)) return [{ busy: 1, log: 9, checkpointed: 4 }];
+    return realSelect.call(this, sql, values);
+  };
+  try {
+    const results = await purgeCollectedData();
+    assert.ok(results.some(r => r.rowsAffected === -1 && /VACUUM INCOMPLETE/.test(r.table)));
+  } finally { db.select = realSelect; }
+  assert.equal(await rewritePending(), true);
+
+  const results = await purgeCollectedData();
+  assert.ok(results.every(r => r.rowsAffected >= 0));
+  assert.equal(await rewritePending(), false);
 });
 
 test("migration 020's reclaim flag is still honoured at the next start", async () => {

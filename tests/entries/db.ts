@@ -9,7 +9,7 @@
 export * from '../../src/lib/wardrivingDB';
 export * from '../../src/lib/coverageDB';
 export {
-  getDb, reclaimFreePages, reclaimSoon, runPendingReclaim, closeInterruptedMissions,
+  getDb, reclaimFreePages, reclaimSoon, runPendingReclaim, closeInterruptedMissions, purgeCollectedData, rewritePending,
 } from '../../src/lib/database';
 export {
   upsertFindings,

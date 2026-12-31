@@ -132,9 +132,14 @@ export async function closeInterruptedMissions(database?: Database): Promise<num
 
   `reclaim_after_020` is the one migration 020 writes, and it is still honoured
   for a database that has not opened since. `reclaim_pending` is the general
-  one: `reclaimSoon` sets it when a delete happens while something is recording.
+  one: `reclaimSoon` sets it when a delete happens while something is recording,
+  and a purge sets it with its deletes. Either is cleared only by a rewrite that
+  finished.
 */
 const RECLAIM_KEYS = "('reclaim_after_020', 'reclaim_pending')";
+const ASK_FOR_RECLAIM = `INSERT INTO maintenance_flags (key, value) VALUES ('reclaim_pending', 'pending')
+       ON CONFLICT(key) DO UPDATE SET value = 'pending'`;
+const RECLAIM_DONE = `UPDATE maintenance_flags SET value = 'done' WHERE key IN ${RECLAIM_KEYS} AND value = 'pending'`;
 
 /**
  * A reclaim an earlier session asked for, run as the database opens.
@@ -155,9 +160,7 @@ export async function runPendingReclaim(database: Database): Promise<void> {
     if (!rows.some(r => r.value === 'pending')) return;
     const outcome = await vacuumAndCheckpoint(database);
     if (outcome.checkpointed) {
-      await database.execute(
-        `UPDATE maintenance_flags SET value = 'done' WHERE key IN ${RECLAIM_KEYS}`
-      );
+      await database.execute(RECLAIM_DONE);
     }
   } catch (err) {
     // No flags table means an older schema; anything else is retried next start.
@@ -207,9 +210,7 @@ export async function reclaimSoon(): Promise<'reclaimed' | 'deferred'> {
       if (outcome.checkpointed) {
         // This rewrite also covers any reclaim an earlier delete left for the
         // next start, so that one need not rewrite the file again.
-        await database.execute(
-          `UPDATE maintenance_flags SET value = 'done' WHERE key IN ${RECLAIM_KEYS} AND value = 'pending'`
-        );
+        await database.execute(RECLAIM_DONE);
         return 'reclaimed';
       }
       console.warn(`[DB] reclaim incomplete (${outcome.detail}); it will be finished at the next start`);
@@ -218,10 +219,7 @@ export async function reclaimSoon(): Promise<'reclaimed' | 'deferred'> {
     }
   }
   try {
-    await database.execute(
-      `INSERT INTO maintenance_flags (key, value) VALUES ('reclaim_pending', 'pending')
-       ON CONFLICT(key) DO UPDATE SET value = 'pending'`
-    );
+    await database.execute(ASK_FOR_RECLAIM);
   } catch (err) {
     console.warn('[DB] could not leave a reclaim for the next start:', err);
   }
@@ -359,11 +357,21 @@ export interface PurgeResult {
  */
 export async function purgeCollectedData(): Promise<PurgeResult[]> {
   const database = await getDb();
-  // All tables or none: a purge that stopped half way would leave the operator
-  // believing data was gone that is still there.
-  const affected = await executeTransaction(
-    PURGEABLE_TABLES.map(table => ({ sql: `DELETE FROM ${table}` }))
-  );
+  /*
+    All tables or none: a purge that stopped half way would leave the operator
+    believing data was gone that is still there.
+
+    The rewrite is asked for in the same transaction, and the request is cleared
+    below only once the rewrite is done. The card said to purge once more after a
+    rewrite that failed, which EXECUTE PURGE refuses with every table empty, and
+    nothing else asked for it, so the deleted rows could stay readable in the
+    file for good. Now the next start finishes it (`runPendingReclaim`), after a
+    failure or an app closed half way.
+  */
+  const affected = await executeTransaction([
+    ...PURGEABLE_TABLES.map(table => ({ sql: `DELETE FROM ${table}` })),
+    { sql: ASK_FOR_RECLAIM },
+  ]);
   const results: PurgeResult[] = PURGEABLE_TABLES.map((table, i) => ({
     table, rowsAffected: affected[i] ?? 0,
   }));
@@ -373,9 +381,14 @@ export async function purgeCollectedData(): Promise<PurgeResult[]> {
   // believe the data is gone. Reported as its own row so a failure is visible.
   try {
     const outcome = await vacuumAndCheckpoint(database);
+    if (outcome.checkpointed) {
+      // Left pending if this fails: the next start rewrites the file once more, to no harm.
+      await database.execute(RECLAIM_DONE)
+        .catch(err => console.warn('[DB] the finished rewrite could not be noted:', err));
+    }
     results.push(outcome.checkpointed
       ? { table: `VACUUM (file rewritten, freed pages overwritten; ${outcome.detail})`, rowsAffected: 0 }
-      : { table: `VACUUM INCOMPLETE — ${outcome.detail}. Close the app to finish the rewrite.`, rowsAffected: -1 });
+      : { table: `VACUUM INCOMPLETE — ${outcome.detail}.`, rowsAffected: -1 });
   } catch (err) {
     results.push({
       table: `VACUUM FAILED — deleted rows may still be readable in the file: ${String(err)}`,
@@ -383,6 +396,14 @@ export async function purgeCollectedData(): Promise<PurgeResult[]> {
     });
   }
   return results;
+}
+
+/** Whether a rewrite of the file is still waiting for the next start. */
+export async function rewritePending(): Promise<boolean> {
+  const database = await getDb();
+  const rows = await database.select<{ value: string }[]>(
+    `SELECT value FROM maintenance_flags WHERE key IN ${RECLAIM_KEYS}`);
+  return rows.some(r => r.value === 'pending');
 }
 
 /** Row counts per purgeable table, for the confirmation dialog. */

@@ -248,7 +248,23 @@ describe('the purge', () => {
     expect(await screen.findByText(/48 ROW\(S\) DELETED/)).toBeTruthy();
     expect(screen.queryByText(/PURGE COMPLETE/)).toBeNull();
     expect(screen.getByText(/deleted rows may still be readable in the file: Error: database is locked/)).toBeTruthy();
-    expect(screen.getByText(/still be read from ewac\.db/)).toBeTruthy();
+    const said = screen.getByText(/still be read from\s+ewac\.db/).textContent!;
+    // It said to purge once more, which EXECUTE PURGE refuses with nothing left to delete.
+    expect(said).not.toMatch(/purge once more/);
+    expect(said).toMatch(/open it again: it finishes the rewrite as it opens/);
+    // Asked for with the deletes, and not taken back.
+    const steps = (invoked.find(c => c.cmd === 'db_transaction')!.args as any).steps;
+    expect(steps.at(-1).sql).toMatch(/INSERT INTO maintenance_flags .*'reclaim_pending', 'pending'/s);
+    expect(sqlCalls.some(c => c.sql.includes("SET value = 'done'"))).toBe(false);
+  });
+
+  test('a rewrite still waiting is said at the next review, with every table empty', async () => {
+    whenSql({ match: 'COUNT(*)', rows: [{ n: 0 }] });
+    whenSql({ match: 'SELECT value FROM maintenance_flags', rows: [{ value: 'pending' }] });
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /REVIEW & PURGE/i }));
+    expect((await screen.findByTestId('rewrite-waiting')).textContent).toMatch(/The app does it the next time it opens/);
+    expect(screen.getByText(/already empty/)).toBeTruthy();
   });
 
   // Item 13 of the review of v2.1.3: a reason with a full stop of its own was given a second.
