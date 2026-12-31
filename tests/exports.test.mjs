@@ -207,6 +207,18 @@ test('a name padded with a control or blank character is marked in the CSV and t
   assert.ok(buildCsv(wirelessReport([AP({ ssid: '=1+1\u0001' })])).includes('"\'=1+1⟨U+0001⟩"'));
 });
 
+test('a WPA1 network that offers only AES is not said to offer TKIP, in the CSV or the KML', () => {
+  const at = { latitude: 19.8421, longitude: -141.2367 };
+  const report = wirelessReport([
+    AP({ bssid: '00:00:5E:00:53:01', ssid: 'Kestrel A', encryption: 'WPA2', auth_type: 'WPA/WPA2-Personal', cipher: 'CCMP', wps_enabled: false, ...at }),
+    AP({ bssid: '00:00:5E:00:53:02', ssid: 'Kestrel B', encryption: 'WPA', auth_type: 'WPA-Personal', cipher: 'CCMP', wps_enabled: false, ...at }),
+  ]);
+  for (const [text, name] of [[buildCsv(report), 'CSV'], [buildKml(report), 'KML']]) {
+    assert.ok(text.includes('WPA1 still accepted, with AES') && text.includes('WPA1 encryption, AES only (deprecated)'), name);
+    assert.ok(!/Legacy TKIP|WPA1\/TKIP enc/.test(text), name);
+  }
+});
+
 test('coordinates are written longitude first, as KML requires', () => {
   // The one ordering mistake that produces a plausible-looking map in the wrong
   // hemisphere, and the reason this is asserted rather than eyeballed.

@@ -1778,6 +1778,17 @@ test('an issue still present at the retest is STILL OPEN, even after a later mis
   assert.deepEqual(delta.not_rechecked, []);
 });
 
+test('a finding reworded since the baseline is the same issue, not a new one', async () => {
+  // v2.1.5 words the WPA1 and TKIP findings by the ciphers read; the baseline
+  // keeps the title it was recorded under.
+  const recorded = apFinding('AA:01', { title: 'Legacy TKIP / WPA still accepted — X (AA:01)', fingerprint: 'AP|AA:01|encryption|WPA2TKIP' });
+  const baseline = await createBaseline('A', { findings: [recorded] });
+  const now = { ...recorded, title: 'WPA1 still accepted, with AES — X (AA:01)' };
+  const delta = await compareToBaseline(baseline, { findings: [now], observedSubjects: ['AA:01'] });
+  assert.deepEqual(delta.still_open.map(f => f.title), [now.title]);
+  assert.deepEqual([delta.newly_found, delta.no_longer_seen, delta.not_rechecked], [[], [], []]);
+});
+
 test('a new issue is NEWLY FOUND', async () => {
   const baseline = await createBaseline('A', { findings: [apFinding('AA:01')] });
   const delta = await compareToBaseline(baseline, {

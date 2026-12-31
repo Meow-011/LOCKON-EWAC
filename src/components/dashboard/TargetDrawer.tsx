@@ -1,6 +1,6 @@
 import { motion, AnimatePresence } from 'framer-motion';
 import { encryptionBadgeTitle, encryptionTextClass } from '../../lib/severityStyle';
-import { encryptionRuleKey } from '../../lib/riskEngine';
+import { encryptionRuleKey, encryptionRuleText } from '../../lib/riskEngine';
 import { KEY_MANAGEMENT_EXPLANATION, KEY_MANAGEMENT_SHORT, keyManagementOf } from '../../lib/keyManagement';
 import { signalBarClass } from '../../lib/signalStyle';
 import { useState, useEffect, useRef } from 'react';
@@ -36,22 +36,23 @@ function getBearing(lat1: number, lon1: number, lat2: number, lon2: number) {
 export function securityExplanation(
   encryption: string | undefined, authType?: string, cipher?: string, oweTransitionBssid?: string,
 ): string {
-  switch (encryptionRuleKey(encryption, authType, cipher, oweTransitionBssid)) {
+  const key = encryptionRuleKey(encryption, authType, cipher, oweTransitionBssid);
+  switch (key) {
     case 'OPEN':
       return 'No Wi-Fi encryption. Anyone in range can read this network\'s traffic; '
         + 'anything sensitive on it depends entirely on HTTPS or a VPN.';
     case 'WEP':
       return 'WEP is broken: its key can be recovered from captured traffic in minutes. '
         + 'Treat traffic on this network as readable and replace WEP with WPA2/WPA3.';
+    // These follow the ciphers read, so the finding's own sentence is used.
     case 'WPA':
-      return 'WPA1 (TKIP) is deprecated and has known weaknesses. Move this network to '
-        + 'WPA2-AES or WPA3.';
+    case 'WPAPSK':
+      return `${encryptionRuleText(key, encryption, authType, cipher).rationale} Move this network to WPA2-AES or WPA3.`;
     case 'WPA2':
       return 'WPA2 protects traffic with a shared passphrase, so its strength is the '
         + 'passphrase\'s. WPS, if enabled, is a separate weakness.';
     case 'WPA2TKIP':
-      return 'The beacon still offers TKIP (or WPA1 beside WPA2), a deprecated path a '
-        + 'client can join through. Set the network to WPA2-AES only, or WPA3.';
+      return `${encryptionRuleText(key, encryption, authType, cipher).rationale} Set the network to WPA2-AES only, or WPA3.`;
     case 'WPA3TRANSITION':
       return 'WPA3 transition mode also accepts WPA2-PSK clients, so it is only as strong '
         + 'as its WPA2 side: a long random passphrase is what protects it.';
@@ -278,7 +279,7 @@ export function TargetDrawer() {
                   <span
                     title={encryptionBadgeTitle(ap.encryption, ap.auth_type, ap.cipher, ap.owe_transition_bssid)}
                     className={`text-sm font-mono font-bold ${encryptionTextClass(ap.encryption, ap.auth_type, ap.cipher, ap.owe_transition_bssid)}`}
-                  >{ap.encryption}</span>
+                  >{ap.encryption || 'UNKNOWN'}</span>
                 </div>
                 <p className="text-xs text-gray-400 leading-relaxed font-mono" data-testid="security-explanation">
                   {securityExplanation(ap.encryption, ap.auth_type, ap.cipher, ap.owe_transition_bssid)}
@@ -469,20 +470,20 @@ export function TargetDrawer() {
                   <p className="text-[10px] font-mono text-gray-500 leading-relaxed" data-testid="audit-hint">
                     A LAN audit sweeps the network this machine is joined to
                     {netContext?.connected && netContext.ssid
-                      ? <> — currently <span className="text-gray-300">{netContext.ssid}</span></>
+                      ? <> — currently <span className="text-gray-300">{visibleText(netContext.ssid)}</span></>
                       : ' — currently none'}
                     .{' '}
                     {plan?.refusal
                       ? <span className="text-risk-high">{plan.refusal}</span>
-                      : <>CONNECT &amp; AUDIT joins {ap.ssid ? <span className="text-gray-300">{ap.ssid}</span> : 'this network'} from here.</>}
+                      : <>CONNECT &amp; AUDIT joins {ap.ssid ? <span className="text-gray-300">{visibleText(ap.ssid)}</span> : 'this network'} from here.</>}
                   </p>
                 )}
                 {!joinedHere && connectOpen && plan && !plan.refusal && (
                   <div data-testid="join-panel" className="rounded border border-neon-500/30 bg-space-900/70 p-3 space-y-2 text-[10px] font-mono">
                     <p className="text-gray-400 leading-relaxed">
                       {netContext?.connected && netContext.ssid
-                        ? <>This machine will leave <span className="text-gray-200">{netContext.ssid}</span> and join <span className="text-gray-200">{ap.ssid}</span>.</>
-                        : <>This machine will join <span className="text-gray-200">{ap.ssid}</span>.</>}
+                        ? <>This machine will leave <span className="text-gray-200">{visibleText(netContext.ssid)}</span> and join <span className="text-gray-200">{visibleText(ap.ssid)}</span>.</>
+                        : <>This machine will join <span className="text-gray-200">{visibleText(ap.ssid)}</span>.</>}
                       {' '}
                       {usesSavedProfile
                         ? <>Windows already has a saved profile for this network and connects with it. Nothing is added, and LOCKON never reads the stored passphrase.</>
@@ -540,8 +541,8 @@ export function TargetDrawer() {
                 {joinNotice && (
                   <p data-testid="join-notice" className="text-[10px] font-mono text-risk-high leading-relaxed">
                     {joinNotice.bssid_matches === false
-                      ? <>Windows joined {joinNotice.ssid} through {joinNotice.bssid_joined}, not this radio ({ap.bssid}). A LAN audit covers the network; it says nothing about this access point in particular.</>
-                      : <>Joined {joinNotice.ssid}, but no IPv4 address has been assigned yet. There is nothing to sweep until DHCP answers.</>}
+                      ? <>Windows joined {visibleText(joinNotice.ssid)} through {joinNotice.bssid_joined}, not this radio ({ap.bssid}). A LAN audit covers the network; it says nothing about this access point in particular.</>
+                      : <>Joined {visibleText(joinNotice.ssid)}, but no IPv4 address has been assigned yet. There is nothing to sweep until DHCP answers.</>}
                   </p>
                 )}
               </div>

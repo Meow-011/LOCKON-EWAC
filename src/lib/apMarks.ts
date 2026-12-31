@@ -69,7 +69,7 @@ export const AP_SHAPES: readonly ApShapeRow[] = [
   },
   {
     shape: 'circle', glyph: '●', label: 'Other',
-    meaning: 'any other finding (WEP, WPA1/TKIP, ...), or none',
+    meaning: 'any other finding (WEP, WPA1, TKIP, ...), or none',
   },
 ];
 
