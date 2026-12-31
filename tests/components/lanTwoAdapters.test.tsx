@@ -150,10 +150,12 @@ describe('the radio CONNECT & AUDIT joins on', () => {
 
 describe('comparing two sweeps subnet by subnet', () => {
   const h = (ip: string, ...ports: number[]) => ({ ip, ports: ports.map(port => ({ port, service: 'x' })) });
+  // One that lists its subnets is known to have run to its end; how an older one ended is not known (v2.1.5).
   const sweep = (subnets: string[] | null, hosts: ReturnType<typeof h>[]) => ({
     subnet: `${(subnets ?? ['10.0.0.0/24'])[0]} [Office]`,
     subnets: subnets ? JSON.stringify(subnets.map(cidr => ({ cidr, ssid: null }))) : null,
     scan_mode: 'QUICK', completed_at: '2026-12-15 08:00:00', hosts,
+    archived_end: subnets ? { stopped: false, finished: subnets, unfinished: [] } : null,
   });
 
   test('only the subnets both covered are compared, and the rest is said', () => {
@@ -165,15 +167,15 @@ describe('comparing two sweeps subnet by subnet', () => {
     expect(d.gone).toEqual([]);
     expect(d.added.map(x => x.ip)).toEqual(['10.0.0.9']);
     expect(d.caveats.join(' ')).toMatch(/10\.1\.0\.0\/24 only in the earlier.*only 10\.0\.0\.0\/24 is compared/);
-    expect(d.subnets).toEqual([{ cidr: '10.0.0.0/24', added: 1, gone: 0, opened: 1, closed: 0 }]);
+    expect(d.subnets).toEqual([{ cidr: '10.0.0.0/24', added: 1, gone: 0, unseen: 0, opened: 1, closed: 0 }]);
   });
 
   test('each common subnet has its own count', () => {
     const both = ['10.0.0.0/24', '10.1.0.0/24'];
     const d = compareSweeps(sweep(both, [h('10.0.0.5'), h('10.1.0.5')]), sweep(both, [h('10.0.0.5'), h('10.1.0.8')]));
     expect(d.subnets).toEqual([
-      { cidr: '10.0.0.0/24', added: 0, gone: 0, opened: 0, closed: 0 },
-      { cidr: '10.1.0.0/24', added: 1, gone: 1, opened: 0, closed: 0 },
+      { cidr: '10.0.0.0/24', added: 0, gone: 0, unseen: 0, opened: 0, closed: 0 },
+      { cidr: '10.1.0.0/24', added: 1, gone: 1, unseen: 0, opened: 0, closed: 0 },
     ]);
     expect(d.caveats).toEqual([]);
   });
@@ -200,7 +202,7 @@ describe('comparing two sweeps subnet by subnet', () => {
     const d = compareSweeps(sweep(null, [h('10.0.0.5')]),
                             sweep(['10.0.0.0/24', '10.1.0.0/24'], [h('10.0.0.5'), h('10.1.0.5'), h('10.1.0.6')]));
     expect(d.added).toEqual([]);
-    expect(d.subnets).toEqual([{ cidr: '10.0.0.0/24', added: 0, gone: 0, opened: 0, closed: 0 }]);
+    expect(d.subnets).toEqual([{ cidr: '10.0.0.0/24', added: 0, gone: 0, unseen: 0, opened: 0, closed: 0 }]);
     const said = d.caveats.join(' ');
     expect(said).toMatch(/earlier sweep was recorded before each sweep listed its subnets: it is taken to have covered 10\.0\.0\.0\/24/);
     expect(said).toMatch(/10\.1\.0\.0\/24 only in the later/);
