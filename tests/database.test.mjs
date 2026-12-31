@@ -42,6 +42,11 @@ import {
   getCoverage,
   GAP_THRESHOLD_SECONDS,
   formatCoverage,
+  noteWifiFaultsLogged,
+  spansOf,
+  outageTotals,
+  wifiOf,
+  wifiFaultWindows,
   unrecordedSpans,
   describeSpan,
   SILENCE_HINT_SECONDS,
@@ -1593,14 +1598,14 @@ test('both ends unrecorded are two gaps; a mission recorded throughout has none'
   assert.equal(c.gap_count, 2);
   assert.equal(c.max_gap_seconds, 600);
   assert.equal(c.unrecorded_seconds, 720);
-  assert.deepEqual(JSON.parse(c.unrecorded_spans).map(s => s.where), ['start', 'end']);
+  assert.deepEqual(spansOf(c).map(s => s.where), ['start', 'end']);
 
   const none = await missionWithTrack(0, 3600);
   const n = await computeAndStoreCoverage(none.id);
   assert.equal(n.gap_count, 0);
   assert.equal(n.unrecorded_seconds, 0);
   assert.equal(n.recorded_seconds, 3600);
-  assert.deepEqual(JSON.parse(n.unrecorded_spans), []);
+  assert.deepEqual(spansOf(n), []);
 });
 
 test('an end within the threshold is not a gap', async () => {
@@ -1742,6 +1747,296 @@ test('a coverage row from before migration 024 prints as it did', () => {
   const lines = formatCoverage(old);
   assert.ok(!lines.some(l => /Time recorded|Unrecorded/.test(l)));
   assert.ok(lines.includes('GPS dropouts: none'));
+});
+
+// ── The Wi-Fi not scanning while the GPS recorded (v2.1.5) ──────────────────
+
+const AP_X = 'AA:00:00:00:00:07';
+
+/**
+ * A mission of an hour with a fix every 10 s and a reading every 10 s except
+ * within `silences`, and the events given as `[seconds, kind, detail]`.
+ */
+const outageMission = async (silences, events, over = {}) => {
+  const { id, stamp } = await missionWithTrack(0, over.trackTo ?? 3600, over);
+  await raw().execute("INSERT OR IGNORE INTO access_points (bssid, ssid, encryption) VALUES ($1, 'X', 'WPA2')", [AP_X]);
+  for (let s = 5; s < (over.durationS ?? 3600); s += 10) {
+    if (silences.some(([a, b]) => s > a && s < b)) continue;
+    await raw().execute('INSERT INTO scan_logs (mission_id, bssid, rssi, timestamp) VALUES ($1, $2, -60, $3)', [id, AP_X, stamp(s)]);
+  }
+  for (const [s, kind, detail] of events) await recordMissionEvent(id, kind, detail ?? null, stamp(s));
+  // Recorded by this version unless the test says otherwise.
+  await raw().execute("INSERT OR REPLACE INTO maintenance_flags (key, value) VALUES ('wifi_faults_logged_from', $1)",
+    [over.loggedFrom ?? '2026-12-01 00:00:00']);
+  return { id, stamp };
+};
+const PULLED = 'The wireless interface returned no scan results: the adapter this survey runs on is no longer connected. This is a fault.';
+const lineOf = (c, label) => formatCoverage(c).find(l => l.startsWith(`${label}:`));
+
+test('a Wi-Fi outage while the GPS worked is route driven, not surveyed', async () => {
+  /*
+    Finding 1 of the review of v2.1.4: the adapter was gone for 20 minutes of
+    the drive, a fix every second filled the hole, and the report said "Time
+    recorded: all of it" and counted the kilometres.
+  */
+  const whole = await computeAndStoreCoverage((await outageMission([], [])).id);
+  const { id } = await outageMission([[600, 1800]],
+    [[600, 'SCAN_ERROR', PULLED], [1800, 'SCAN_RECOVERED', 'back']]);
+  const c = await computeAndStoreCoverage(id);
+  const down = outageTotals(c);
+  assert.equal(c.unrecorded_seconds, 0, 'the GPS recorded throughout');
+  assert.equal(down.seconds, 1200);
+  assert.ok(Math.abs(down.metres - whole.distance_metres / 3) < 3, `${down.metres} of ${whole.distance_metres}`);
+  assert.ok(Math.abs(c.distance_metres + down.metres - whole.distance_metres) < 3, 'surveyed and driven add up to the route');
+  assert.match(lineOf(c, 'Time recorded'), /^Time recorded: 40m of 1h 0m; 20m \(33%\) recorded the route only, with the Wi-Fi not scanning$/);
+  assert.match(lineOf(c, 'Distance surveyed'), /another \d+ m was driven while the Wi-Fi was not scanning$/);
+  const outage = lineOf(c, 'Wi-Fi outage');
+  assert.match(outage, /\d\d:\d\d to \d\d:\d\d UTC[+-]\d\d:\d\d \(20m\), the Wi-Fi adapter was disconnected; the \d+ m of route recorded then was driven but not surveyed$/);
+  assert.equal(outage.indexOf(':'), 'Wi-Fi outage'.length);
+  assert.ok(!formatCoverage(c).some(l => /all of it/.test(l)));
+});
+
+test('an empty road is not an outage: silence with no fault logged stays surveyed', async () => {
+  const { id } = await outageMission([[600, 1800]], []);
+  const c = await computeAndStoreCoverage(id);
+  assert.equal(outageTotals(c).seconds, 0);
+  assert.match(lineOf(c, 'Time recorded'), /all of it/);
+});
+
+test('the area surveyed leaves out what was passed with nothing listening', async () => {
+  // North all the way: the last 20 minutes are the outage, and the northern edge stops before it.
+  const { id } = await outageMission([[2400, 3600]], [[2400, 'NO_ADAPTER', 'No Wi-Fi interface found.']]);
+  const c = await computeAndStoreCoverage(id);
+  assert.ok(Math.abs(c.bbox_max_lat - (13.7 + 2400e-6)) < 1e-9, String(c.bbox_max_lat));
+  const [o] = outageTotals(c).outages;
+  assert.equal(o.toEnd, true, 'still open when the mission ended');
+  assert.match(lineOf(c, 'Wi-Fi outage'), /no Wi-Fi adapter was found, and the mission ended before it was back;/);
+});
+
+test('time a second adapter heard networks is surveyed, fault or no fault', async () => {
+  const { id } = await outageMission([[600, 900]],
+    [[600, 'SCAN_ERROR', PULLED], [1800, 'SCAN_RECOVERED', 'back']]);
+  const down = outageTotals(await computeAndStoreCoverage(id));
+  assert.deepEqual(down.outages.map(o => o.seconds), [305], 'only until readings came in again');
+});
+
+test('a pause, a sleep and an engine stop during an outage are each counted once', async () => {
+  // Fault at 600; paused 900-1200 (nothing recorded); still wrong on resume, logged again; back at 1500.
+  const { id, stamp } = await outageMission([[600, 1500]], [
+    [600, 'SCAN_ERROR', PULLED], [900, 'PAUSED'], [1200, 'RESUMED'], [1203, 'SCAN_ERROR', PULLED], [1500, 'SCAN_RECOVERED'],
+  ]);
+  await raw().execute('DELETE FROM gps_logs WHERE mission_id = $1 AND timestamp > $2 AND timestamp < $3', [id, stamp(900), stamp(1200)]);
+  const c = await computeAndStoreCoverage(id);
+  assert.equal(c.unrecorded_seconds, 300);
+  assert.equal(spansOf(c)[0].cause, 'PAUSED');
+  assert.deepEqual(outageTotals(c).outages.map(o => o.seconds), [300, 297]);
+
+  // Asleep 900-1200 in the middle of it: the same fault goes on after waking.
+  const slept = await outageMission([[600, 1500]], [
+    [600, 'SCAN_ERROR', PULLED], [900, 'SUSPENDED'], [1200, 'WOKE'], [1500, 'SCAN_RECOVERED'],
+  ]);
+  await raw().execute('DELETE FROM gps_logs WHERE mission_id = $1 AND timestamp > $2 AND timestamp < $3', [slept.id, slept.stamp(900), slept.stamp(1200)]);
+  const s = await computeAndStoreCoverage(slept.id);
+  assert.equal(spansOf(s)[0].cause, 'ASLEEP');
+  assert.deepEqual(outageTotals(s).outages.map(o => o.seconds), [300, 300]);
+
+  // The engine died during it and the survey resumed with the adapter back: over at the stop.
+  const died = await outageMission([[600, 900]], [
+    [600, 'SCAN_ERROR', PULLED], [900, 'SCAN_ABORTED'], [906, 'RESUMED'],
+  ]);
+  const d = await computeAndStoreCoverage(died.id);
+  assert.deepEqual(outageTotals(d).outages.map(o => o.seconds), [300]);
+  assert.match(d.notes, /The scan stopped by itself at \d\d:\d\d and was resumed at \d\d:\d\d \(6 s\); nothing was recorded in between\./);
+});
+
+test('a fault from before a pause that only a later recovery ends was open since RESUME', () => {
+  // As recorded before v2.1.5: a fault that outlasted a pause was not logged again.
+  const at = (s) => new Date(s * 1000).toISOString().slice(0, 19).replace('T', ' ');
+  const windows = (list) => wifiFaultWindows(list.map(([s, kind, detail]) => ({ at: at(s), kind, detail })), 4_000_000)
+    .map(w => [w.from / 1000, w.to / 1000, w.until]);
+  assert.deepEqual(windows([[100, 'SCAN_ERROR'], [200, 'PAUSED'], [300, 'RESUMED'], [500, 'SCAN_RECOVERED']]),
+    [[100, 200, 'stopped'], [300, 500, 'recovered']]);
+  // Repaired during the pause: nothing more is claimed.
+  assert.deepEqual(windows([[100, 'SCAN_ERROR'], [200, 'PAUSED'], [300, 'RESUMED']]), [[100, 200, 'stopped']]);
+  // Logged by the new run in the second before RESUMED was written.
+  assert.deepEqual(windows([[200, 'PAUSED'], [299, 'NO_ADAPTER'], [300, 'RESUMED'], [500, 'SCAN_RECOVERED']]),
+    [[300, 500, 'recovered']]);
+});
+
+test('a fallback adapter that worked is no outage and explains no gap, in missions already saved', async () => {
+  const FALLBACK = 'The adapter chosen in Settings (USB) was not found, so this survey is scanning with Built-in instead.';
+  const { id, stamp } = await outageMission([[600, 1800]], [[595, 'SCAN_ERROR', FALLBACK]]);
+  await raw().execute('DELETE FROM gps_logs WHERE mission_id = $1 AND timestamp > $2 AND timestamp < $3', [id, stamp(610), stamp(900)]);
+  const c = await computeAndStoreCoverage(id);
+  assert.equal(outageTotals(c).seconds, 0);
+  assert.equal(spansOf(c)[0].cause, 'UNEXPLAINED');
+});
+
+test('the GPS lost partway through an outage is explained by the fault still open', async () => {
+  const { id, stamp } = await outageMission([[600, 1800]],
+    [[600, 'SCAN_ERROR', PULLED], [1800, 'SCAN_RECOVERED']]);
+  await raw().execute('DELETE FROM gps_logs WHERE mission_id = $1 AND timestamp > $2 AND timestamp < $3', [id, stamp(1000), stamp(1200)]);
+  const c = await computeAndStoreCoverage(id);
+  assert.equal(c.unrecorded_seconds, 200);
+  assert.equal(spansOf(c)[0].cause, 'SCAN_ERROR');
+  assert.deepEqual(outageTotals(c).outages.map(o => o.seconds), [400, 600], 'and is not counted twice');
+});
+
+// ── A clock set back mid-survey, and time nobody can tell (v2.1.5 candidate) ──
+
+const CLOCK = (s) => `The computer's clock was set back by ${s} s.`;
+const UNSURE = "It is not known whether the Wi-Fi adapter was scanning: nothing has been heard, and this adapter's driver does not say when a scan has finished.";
+const secondsOf = (c, unsure) => outageTotals(c, unsure).outages.map(o => o.seconds);
+
+test('a RESUMED stamped before its PAUSED does not hide the outage after it', async () => {
+  const { id } = await outageMission([[1500, 2700]], [
+    [600, 'PAUSED'], [540, 'RESUMED'], [1500, 'SCAN_ERROR', PULLED], [2700, 'SCAN_RECOVERED'],
+  ]);
+  const c = await computeAndStoreCoverage(id);
+  assert.deepEqual(secondsOf(c), [1200]);
+  // Far enough back that everything after it is stamped before the pause.
+  const far = await outageMission([[500, 1700]], [
+    [3000, 'PAUSED'], [100, 'RESUMED'], [500, 'SCAN_ERROR', PULLED], [1700, 'SCAN_RECOVERED'],
+  ]);
+  assert.deepEqual(secondsOf(await computeAndStoreCoverage(far.id)), [1200]);
+});
+
+test('a recovery stamped before its fault ends it, and is said without a length', async () => {
+  const { id } = await outageMission([[600, 640], [2000, 2600]], [[640, 'SCAN_ERROR', PULLED], [600, 'SCAN_RECOVERED']]);
+  const c = await computeAndStoreCoverage(id);
+  assert.deepEqual(secondsOf(c), [], 'the quiet road half an hour later is no outage');
+  assert.match(c.notes, /the Wi-Fi was not scanning \(the Wi-Fi adapter was disconnected\), and the computer's clock was set back before that was over, so how long it lasted is not known/);
+  // Stamps a second out of order are not a clock set back.
+  const close = await outageMission([], [[640, 'SCAN_ERROR', PULLED], [639, 'SCAN_RECOVERED']]);
+  assert.doesNotMatch((await computeAndStoreCoverage(close.id)).notes ?? '', /clock was set back/);
+});
+
+test('an outage the clock was set back in keeps its real length', async () => {
+  // 20 minutes; the clock went back 19:30 before it was over, so its stamps are 30 s apart.
+  const { id } = await outageMission([], [
+    [1500, 'SCAN_ERROR', PULLED], [1530, 'SCAN_RECOVERED', CLOCK(1170)], [1530, 'SCAN_RECOVERED', 'back'],
+  ]);
+  const c = await computeAndStoreCoverage(id);
+  assert.deepEqual(secondsOf(c), [1200]);
+  assert.equal(c.duration_seconds, 3600 + 1170, 'and so does the mission');
+  assert.match(lineOf(c, 'Wi-Fi outage'), /\(20m\).*clock was set back during it, so the times do not show how long it was/);
+  assert.match(c.notes, /clock was set back during this mission, by 20 min in all/);
+  // Set back past the mission's own start: still measured, still listed.
+  const far = await outageMission([], [
+    [600, 'SCAN_ERROR', PULLED], [-6000, 'SCAN_RECOVERED', CLOCK(7200)], [-5400, 'SCAN_RECOVERED', 'back'],
+  ]);
+  await raw().execute('UPDATE missions SET end_time = $1 WHERE id = $2', [far.stamp(-3600), far.id]);
+  const f = await computeAndStoreCoverage(far.id);
+  assert.equal(f.duration_seconds, 3600);
+  assert.deepEqual(secondsOf(f), [1200]);
+});
+
+test('readings from the other time round do not fill an outage beside a clock set back', async () => {
+  // Out from 1200 to 1500, then the clock goes back 400 s: the readings of the next minutes carry the outage's own times.
+  const events = [[1200, 'SCAN_ERROR', PULLED], [1500, 'SCAN_RECOVERED', 'back'], [1110, 'SCAN_RECOVERED', CLOCK(400)]];
+  const { id } = await outageMission([], events);
+  assert.deepEqual(secondsOf(await computeAndStoreCoverage(id)), [300]);
+  // No fault logged: the step alone is no outage, and "all of it" is not claimed either.
+  const none = await computeAndStoreCoverage((await outageMission([], events.slice(2))).id);
+  assert.deepEqual(secondsOf(none), []);
+  assert.doesNotMatch(lineOf(none, 'Time recorded'), /all of it/);
+});
+
+test('a scan stop and its resume are paired as recorded, whatever the clock did', async () => {
+  const { id } = await outageMission([], [[900, 'SCAN_ABORTED'], [500, 'SCAN_RECOVERED', CLOCK(406)], [500, 'RESUMED']]);
+  assert.match((await computeAndStoreCoverage(id)).notes, /was resumed at \d\d:\d\d \(6 s\)/);
+  const old = await outageMission([], [[900, 'SCAN_ABORTED'], [500, 'RESUMED']]);
+  const { notes } = await computeAndStoreCoverage(old.id);
+  assert.match(notes, /was resumed at .*how long that was is not known/);
+  assert.doesNotMatch(notes, /was not resumed/);
+});
+
+test('a clock set back is written down before the event that follows it, and only then', async () => {
+  const id = await createMission('CLOCK');
+  await recordMissionEvent(id, 'PAUSED', 'p');
+  const now = Date.now;
+  try {
+    Date.now = () => now() - 90_000;
+    await recordMissionEvent(id, 'RESUMED', 'r');
+    await recordMissionEvent(id, 'PAUSED', 'p');
+    Date.now = () => now() + 60_000;               // forward
+    await recordMissionEvent(id, 'RESUMED', 'r');
+    Date.now = now;                                // and back a minute, found at the end
+    await completeMission(id);
+  } finally {
+    Date.now = now;
+  }
+  const rows = await getMissionEvents(id);
+  assert.deepEqual(rows.map(r => r.detail), ['p', CLOCK(90), 'r', 'p', 'r', CLOCK(60)]);
+  // Not carried into the next mission.
+  Date.now = () => now() - 90_000;
+  try {
+    const next = await createMission('CLOCK-2');
+    await recordMissionEvent(next, 'PAUSED', 'p');
+    assert.equal((await getMissionEvents(next)).length, 1);
+  } finally {
+    Date.now = now;
+  }
+});
+
+test('time in which nobody can tell whether the Wi-Fi scanned is neither surveyed nor an outage', async () => {
+  const whole = await computeAndStoreCoverage((await outageMission([], [])).id);
+  const { id } = await outageMission([[600, 1800]], [[600, 'SCAN_ERROR', UNSURE], [1800, 'SCAN_RECOVERED', 'back']]);
+  const c = await computeAndStoreCoverage(id);
+  assert.deepEqual([secondsOf(c), secondsOf(c, true)], [[], [1200]]);
+  const { metres } = outageTotals(c, true);
+  assert.ok(Math.abs(metres - whole.distance_metres / 3) < 3 && Math.abs(c.distance_metres + metres - whole.distance_metres) < 3);
+  assert.match(lineOf(c, 'Distance surveyed'), /another \d+ m was driven while it is not known whether the Wi-Fi was scanning$/);
+  assert.match(lineOf(c, 'Time recorded'), /^Time recorded: 40m of 1h 0m; 20m \(33%\) recorded the route only, and it is not known whether the Wi-Fi was scanning$/);
+  assert.match(lineOf(c, 'Wi-Fi scanning'), /not known for 20m, .*does not say when a scan has finished\. Either there were no networks in range or the adapter had stopped\. The \d+ m of route recorded then is not counted as surveyed$/);
+  assert.equal(lineOf(c, 'Wi-Fi outage'), undefined);
+});
+
+test('a stretch not known to be an outage gives way to one that is, and the other way round', async () => {
+  const { id, stamp } = await outageMission([[600, 2400]], [
+    [600, 'SCAN_ERROR', UNSURE], [1200, 'SCAN_ERROR', PULLED], [1800, 'SCAN_ERROR', UNSURE], [2400, 'SCAN_RECOVERED', 'back'],
+  ]);
+  const c = await computeAndStoreCoverage(id);
+  assert.deepEqual([secondsOf(c), secondsOf(c, true)], [[600], [600, 600]]);
+  // The GPS lost in it as well: "the adapter returned no scan results" is not known, so not given as the reason.
+  await raw().execute('DELETE FROM gps_logs WHERE mission_id = $1 AND timestamp > $2 AND timestamp < $3', [id, stamp(700), stamp(900)]);
+  const s = await computeAndStoreCoverage(id);
+  assert.equal(spansOf(s)[0].cause, 'UNEXPLAINED');
+  assert.deepEqual(secondsOf(s, true), [100, 300, 600], 'and is not counted twice');
+});
+
+test('a survey from before v2.1.5 is not said to be recorded throughout', async () => {
+  const { id } = await outageMission([], [], { loggedFrom: '2026-12-31 00:00:00' });
+  const c = await computeAndStoreCoverage(id);
+  assert.equal(lineOf(c, 'Time recorded'), 'Time recorded: no stretch longer than 30s without a fix or a reading');
+  assert.match(lineOf(c, 'Wi-Fi scanning'), /not known throughout.*before v2\.1\.5/);
+  // As an archive froze it before: the list with nothing said of the Wi-Fi.
+  assert.match(lineOf({ ...c, unrecorded_spans: '[]' }, 'Wi-Fi scanning'), /not known throughout/);
+  // What an older survey did log is still used.
+  const logged = await outageMission([[600, 1800]],
+    [[600, 'SCAN_ERROR', PULLED], [1800, 'SCAN_RECOVERED']], { loggedFrom: '2026-12-31 00:00:00' });
+  assert.equal(outageTotals(await computeAndStoreCoverage(logged.id)).seconds, 1200);
+  // The simulator has no adapter to stop.
+  const sim = await outageMission([], [], { loggedFrom: '2026-12-31 00:00:00' });
+  await raw().execute('UPDATE missions SET is_simulated = 1 WHERE id = $1', [sim.id]);
+  assert.match(lineOf(await computeAndStoreCoverage(sim.id), 'Time recorded'), /all of it/);
+  assert.ok(!formatCoverage({ ...c, unrecorded_spans: '[]' }, null, true).some(l => /not known throughout/.test(l)));
+});
+
+test('the first open by this version is noted once, so its own surveys count as logged', async () => {
+  const flag = async () => (await raw().select("SELECT value FROM maintenance_flags WHERE key = 'wifi_faults_logged_from'"))[0]?.value;
+  await noteWifiFaultsLogged(raw());
+  assert.match(await flag(), /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/);
+  await raw().execute("UPDATE maintenance_flags SET value = '2026-12-31 08:00:00' WHERE key = 'wifi_faults_logged_from'");
+  await noteWifiFaultsLogged(raw());
+  assert.equal(await flag(), '2026-12-31 08:00:00', 'a later open does not move it');
+});
+
+test('a hand-edited or damaged Wi-Fi record is read as none', () => {
+  for (const spans of [null, 'x', '{}', '[{"wifi":1}]', '[null]']) assert.equal(wifiOf({ unrecorded_spans: spans }), null);
+  const kept = wifiOf({ unrecorded_spans: JSON.stringify([{ wifi: { logged: 'yes', outages: [{ from: 1 }, null, { from: 'a', to: 'b', seconds: 60, metres: 'x' }] } }]) });
+  assert.equal(kept.logged, false);
+  assert.deepEqual(kept.outages.map(o => [o.seconds, o.metres, o.reason]), [[60, 0, 'the reason was not recorded']]);
 });
 
 // ── Findings and the retest delta ───────────────────────────────────────────

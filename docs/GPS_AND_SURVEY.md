@@ -390,6 +390,54 @@ is listed as unrecorded. Where the app knows why (a PAUSE, a scan fault, a lost
 adapter, an aborted scan), the report says so and says whether recording
 resumed. Those events are written to `mission_events` as they happen.
 
+Since v2.1.5 it also states the time and the route driven while the GPS worked
+and the Wi-Fi did not: the adapter pulled out, the radio off, or its driver
+returning nothing. That route was driven but not surveyed. It is left out of
+the distance and the area surveyed, and each outage is listed as **Wi-Fi
+outage** with its times, its reason and its length, in SURVEY COVERAGE and in
+WHAT THIS REPORT CANNOT TELL YOU. The map still draws the route there like the
+rest. An outage is counted only from a fault the engine reported to the end of
+it, and only where nothing was heard for more than 30 seconds: a quiet road is
+not an outage, a second adapter that goes on completing scans has surveyed that
+time whether or not it heard anything, and another adapter used in place of the
+one in Settings is not a fault. A second adapter counts from its first readings
+that were recorded, not while they are held back to be put on the first one's
+scale. With the first one unplugged or disabled nothing is recorded from either,
+so that is an outage. A radio that stops without an error is noticed after at
+least five bad scans, and the outage is dated from the first of them. A survey
+from before v2.1.5 did not log a stopped radio, so its report does not say it
+was recorded throughout; it says that is not known.
+
+Some Wi-Fi drivers never say when a scan has finished. With one of those, a road
+with no networks and a radio that died without an error look the same: nothing
+is heard. After five such scans over at least 15 seconds the top bar shows **NO
+WI-FI HEARD**, and the report lists the stretch as **Wi-Fi scanning: not known**,
+with its length and its route. It is not counted as surveyed, and it is not
+counted as an outage either. With such a driver a long quiet road is listed this
+way every time. If Windows refuses the scans, that is known, and is an outage.
+
+If the computer's clock is set back during a survey, the app writes down by how
+much, and the report says so. The length of the mission and of an outage then
+include that time. The clock times printed beside them are as the computer
+showed them, so they can repeat, and the route and distance close to the change
+are approximate. A change made while the computer slept may not be noticed, and
+one made while the app was closed is not. In a survey from before v2.1.5, an
+outage whose end is stamped before its start is listed in the notes, with its
+length not known.
+
+### If the engine stops during a survey
+
+The app starts the engine again within seconds. Since v2.1.5 a survey that was
+scanning then resumes by itself: the same mission, in the same mode, with the
+same adapter and GPS settings and the scan interval now set, and a message says
+for how long nothing was recorded. The coverage notes give the times. The route
+is broken there as at a PAUSE, and the GPS settles again. An adapter, GPS port
+or speed chosen in Settings during the survey is used from the next START or
+RESUME you press. It does not resume a survey you had paused or ended, and it
+does so at most three times in ten minutes; after that, or if the engine does
+not start the scan within 30 seconds, the message says the survey is PAUSED and
+to press **RESUME**.
+
 For the mathematics behind all of this — why a straight route is ambiguous, what
 the error radius means, and what each estimator can and cannot do — see
 [AP location methods](AP_LOCATION_METHODS.md).

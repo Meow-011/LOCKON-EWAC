@@ -4,9 +4,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { useUIStore } from '../stores/uiStore';
 import { useEngineStore } from '../stores/engineStore';
 import { useMissionStore } from '../stores/missionStore';
-import { engineIPC } from '../lib/ipc';
-import { createMission, recordMissionEvent } from '../lib/wardrivingDB';
-import type { Mission } from '../types/models';
+import { pauseSurvey, resumeSurvey, startSurvey } from '../lib/surveyControl';
 
 const NAV_KEYS: Record<string, string> = {
   '1': '/',
@@ -51,68 +49,13 @@ export function useKeyboardShortcuts() {
       // ── Ctrl+S — Toggle wardriving scan ──
       if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key === 's') {
         e.preventDefault();
-        const { connected, scanning, config } = useEngineStore.getState();
-        if (!connected) return;
-
-        if (scanning) {
-          // Stop scan
-          engineIPC.send('stop_scan').catch(console.error);
-          useEngineStore.getState().setScanning(false);
-          // As the PAUSE button does: the report explains the stretch.
-          const paused = useMissionStore.getState().activeMission;
-          if (paused) {
-            recordMissionEvent(paused.id, 'PAUSED', 'Paused by the operator (Ctrl+S).').catch(console.error);
-            useMissionStore.getState().notePathPause();
-          }
-        } else {
-          // Start scan — create mission if needed
-          const { activeMission, startMission } = useMissionStore.getState();
-          if (activeMission) {
-            // Resume existing mission, in the mode it was recorded in; the
-            // override switch only decides how a new mission starts.
-            engineIPC.send('start_scan', {
-              mission_id: activeMission.id,
-              simulate: Number(activeMission.is_simulated) === 1,
-              com_port: config.comPort,
-              baud_rate: config.baudRate,
-              interface_name: config.interfaceName,
-              scan_interval: config.scanInterval,
-            }).catch(console.error);
-            useEngineStore.getState().setScanning(true);
-            recordMissionEvent(activeMission.id, 'RESUMED', 'Resumed by the operator (Ctrl+S).').catch(console.error);
-            useMissionStore.getState().notePathPause();
-          } else {
-            // Create new mission
-            const missionName = `WARDESK-${new Date().toISOString().split('T')[0]}`;
-            createMission(missionName, config.emulateHardware).then((missionId) => {
-              const mission: Mission = {
-                id: missionId,
-                name: missionName,
-                status: 'ACTIVE',
-                start_time: new Date().toISOString(),
-                created_at: new Date().toISOString(),
-                is_simulated: config.emulateHardware ? 1 : 0,
-              };
-              startMission(mission);
-              return engineIPC.send('start_scan', {
-                mission_id: missionId,
-                simulate: config.emulateHardware,
-                com_port: config.comPort,
-                baud_rate: config.baudRate,
-                interface_name: config.interfaceName,
-                scan_interval: config.scanInterval,
-              }).then(() => {
-                useEngineStore.getState().setScanning(true);
-              });
-            }).catch((err) => {
-              // Ctrl+S used to fail completely silently here.
-              console.error('[Scan] start failed:', err);
-              window.dispatchEvent(new CustomEvent('lockon:toast', {
-                detail: { message: `Could not start scan: ${err}`, type: 'error' },
-              }));
-            });
-          }
-        }
+        // Held down, the key repeats some thirty times a second, and each
+        // repeat was a press: a PAUSE and a RESUME written for every one.
+        if (e.repeat) return;
+        // The buttons' own functions, so an offline engine is said here too.
+        if (useEngineStore.getState().scanning) pauseSurvey(' (Ctrl+S)');
+        else if (useMissionStore.getState().activeMission) void resumeSurvey(' (Ctrl+S)');
+        else void startSurvey();
         return;
       }
 

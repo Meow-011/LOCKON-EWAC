@@ -103,6 +103,27 @@ def test_a_reading_the_os_has_not_heard_again_is_not_published_again():
     assert [r["bssid"].rstrip(":") for r in third] == [A]
 
 
+def test_a_beacon_heard_before_start_is_not_a_reading_of_the_survey():
+    """Windows lists the last beacon of every access point it heard lately, and
+    a newly started engine knew none of them: the first scan published them all,
+    minutes old, as heard by the survey (review of v2.1.4)."""
+    A, B = "00:00:5E:00:53:01", "00:00:5E:00:53:02"
+    s, ctx = _scanner([
+        {A: _row(900.0), B: _row(1000.5)},   # START at 1000: A was heard 100 s before
+        {A: _row(900.0), B: _row(1000.5)},
+        {A: _row(700.0), B: _row(701.0)},    # both re-heard, after the clock went back 5 min
+    ])
+    if s is None:
+        return
+    s.reset_tracker()
+    s.skip_heard_before = 1000.0
+    profiles = [_Profile(A, -60), _Profile(B, -70)]
+    first = _run(s, ctx, profiles)
+    assert [r["bssid"] for r in first] == [B] and s.stale_skipped == 1
+    assert _run(s, ctx, profiles) == [], "still the beacon from before START"
+    assert len(_run(s, ctx, profiles)) == 2, "a clock set back must not silence the survey"
+
+
 def test_without_a_receive_time_every_reading_is_published_as_before():
     A = "00:00:5E:00:53:01"
     row = {"encryption": "WPA2", "is_vulnerable": False}
@@ -213,6 +234,37 @@ def test_a_reading_is_placed_between_the_fixes_either_side_of_when_it_was_heard(
     h._record_fix(13.001, 100.0, when=11.0)
     lat, lon = h._position_at(10.25)
     assert abs(lat - 13.00025) < 1e-9 and lon == 100.0
+
+
+def _drive_with_clock_step(step, speed=11.0, stepped_at=100):
+    """Metres each reading is placed from where it was heard, driving north with
+    a fix a second and the clock set back `step` seconds partway; None: no position."""
+    h, per_m, off = _handler(), 1 / 111320.0, []
+    for t in range(240):
+        wall = 1_800_000_000.0 + t - (step if t >= stepped_at else 0)
+        h._record_fix(19.8421 + speed * t * per_m, -141.2367, when=wall)
+        if t >= stepped_at + 4 and t % 3 == 0:          # heard a second and a half ago
+            placed = h._position_at(wall - 1.5)
+            off.append(placed and (placed[0] - 19.8421) / per_m - speed * (t - 1.5))
+    return off
+
+
+def test_a_clock_set_back_does_not_place_readings_where_the_car_was_then():
+    """Finding 9 of the review of v2.1.4: the fixes held from before the step
+    carry times that come round again, and readings were placed at them: 167 m
+    back for a 30 s step at 40 km/h."""
+    for step in (0, 3.4, 10.4, 30.4, 60.4):
+        off = _drive_with_clock_step(step)
+        assert off and all(m is not None and abs(m) < 1 for m in off), (step, off[:5])
+
+
+def test_a_fix_recorded_one_behind_the_newest_does_not_empty_the_history():
+    # The Wi-Fi loop records the receiver's latest fix beside the GPS loop.
+    h = _handler()
+    for t, lat in ((10.0, 13.0), (11.0, 13.001), (10.0, 13.0), (12.0, 13.002)):
+        h._record_fix(lat, 100.0, when=t)
+    assert len(h._fix_history()) == 4
+    assert abs(h._position_at(11.5)[0] - 13.0015) < 1e-9
 
 
 def test_a_reading_with_no_fix_near_it_gets_no_position_rather_than_a_wrong_one():

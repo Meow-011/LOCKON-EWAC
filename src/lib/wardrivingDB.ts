@@ -6,6 +6,7 @@ import { isHighRiskAp, HIGH_RISK_RULES_VERSION } from './apRisk';
 import { estimateFields } from './estimateFields';
 import { coordinatePair } from './numbers';
 import { parseDbTime } from './time';
+import { CLOCK_DETAIL } from './wifiOutages';
 
 /**
  * Create a mission.
@@ -18,6 +19,7 @@ import { parseDbTime } from './time';
 export async function createMission(name: string, simulated = false): Promise<string> {
   const db = await getDb();
   const id = crypto.randomUUID();
+  clockSetBackS();
   await db.execute(
     "INSERT INTO missions (id, name, status, start_time, is_simulated) VALUES ($1, $2, $3, datetime('now'), $4)",
     [id, name, 'ACTIVE', simulated ? 1 : 0]
@@ -26,6 +28,8 @@ export async function createMission(name: string, simulated = false): Promise<st
 }
 
 export async function completeMission(missionId: string): Promise<void> {
+  await noteClock(missionId);
+  await writing;
   const db = await getDb();
   await db.execute(
     "UPDATE missions SET status = $1, end_time = datetime('now'), end_reason = 'OPERATOR' WHERE id = $2",
@@ -134,6 +138,46 @@ export interface MissionEvent {
   detail: string | null;
 }
 
+/** The computer's clock against one nobody can set, ms, when last looked at. */
+let clockOffset: number | null = null;
+
+/** Whole seconds the computer's clock was set back since this was last asked, or 0. */
+function clockSetBackS(): number {
+  const offset = Date.now() - performance.now();
+  const back = clockOffset === null ? 0 : clockOffset - offset;
+  clockOffset = offset;
+  return back >= 2000 ? Math.round(back / 1000) : 0;
+}
+
+/** The last event being written. One at a time: the order of the rows is the order things happened in. */
+let writing: Promise<void> = Promise.resolve();
+
+function writeEvent(missionId: string, kind: MissionEventKind, detail: string | null, at: string | null): Promise<void> {
+  const mine = writing.then(async () => {
+    const db = await getDb();
+    // Cut by code point: the detail can be the engine's own message, and a cut
+    // through a surrogate pair would make the write fail at the Tauri IPC.
+    await db.execute(
+      "INSERT INTO mission_events (mission_id, at, kind, detail) VALUES ($1, COALESCE($4, datetime('now')), $2, $3)",
+      [missionId, kind, detail ? Array.from(String(detail)).slice(0, 500).join('') : null, at]
+    );
+  });
+  writing = mine.catch(() => {});
+  return mine;
+}
+
+/**
+ * Write down that the computer's clock was set back during the survey, if it
+ * was since this was last asked. Every stamp after it repeats earlier ones, and
+ * without this a fault that spans it reads as shorter than it was, or as none.
+ */
+export async function noteClock(missionId: string): Promise<void> {
+  const back = clockSetBackS();
+  if (back === 0) return;
+  await writeEvent(missionId, 'SCAN_RECOVERED', `${CLOCK_DETAIL} ${back} s.`, null)
+    .catch(err => console.error('[DB] could not record that the clock was set back:', err));
+}
+
 /**
  * Write down that a survey paused, resumed, or stopped recording for a reason
  * of its own. Coverage reads these back to say why a stretch has no data.
@@ -145,19 +189,14 @@ export interface MissionEvent {
 export async function recordMissionEvent(
   missionId: string, kind: MissionEventKind, detail: string | null = null, at: string | null = null,
 ): Promise<void> {
-  const db = await getDb();
-  // Cut by code point: the detail can be the engine's own message, and a cut
-  // through a surrogate pair would make the write fail at the Tauri IPC.
-  await db.execute(
-    "INSERT INTO mission_events (mission_id, at, kind, detail) VALUES ($1, COALESCE($4, datetime('now')), $2, $3)",
-    [missionId, kind, detail ? Array.from(String(detail)).slice(0, 500).join('') : null, at]
-  );
+  void noteClock(missionId);
+  await writeEvent(missionId, kind, detail, at);
 }
 
 export async function getMissionEvents(missionId: string): Promise<MissionEvent[]> {
   const db = await getDb();
   return db.select<MissionEvent[]>(
-    'SELECT at, kind, detail FROM mission_events WHERE mission_id = $1 ORDER BY at ASC, id ASC',
+    'SELECT at, kind, detail FROM mission_events WHERE mission_id = $1 ORDER BY id ASC',
     [missionId]
   );
 }
