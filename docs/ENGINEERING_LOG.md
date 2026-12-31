@@ -6266,6 +6266,85 @@ placed network there was heard at -60 dBm or stronger in two groups of
 places, and all 6 that move with the rig and both heard too far apart are as
 they were.
 
+### v2.1.5: LAN hosts whose maker was guessed from 78 prefixes, a gzipped login page called an archive, and headers read from the page
+
+From the review of v2.1.4 (lan-survey: findings 2, 5, 6, 7 and 8). Each fix has
+a test that fails without it; no migration, no dependency and no new setting.
+
+- **A LAN host's maker came from a list of 78 prefixes typed by hand.** The
+  survey reads Scapy's `manufdb`. Of the 35,127 prefixes there, the LAN side
+  answered 274 (none of Dell's 166, none of Hikvision's 69), and 13 of its 78
+  named a company the IEEE list does not (`a8:5b:78`, Apple's, was "LG
+  Electronics"). It also cleared the locally administered bit and looked
+  again, so a phone's random address could be given a real company's name.
+  Both sides call `scanner.oui.lookup_vendor` now, and a locally administered
+  address is `Randomized (Local)` there before the table is asked: `manufdb`
+  lists 199 prefixes in that space itself. For the survey that changes a BSSID
+  only if it is under one of those 199, and the evil twin rules already said
+  such a BSSID names no vendor. Four prefixes are kept by hand, for virtual
+  machines the table hides: Hyper-V's (Microsoft), VirtualBox's (PCS
+  Systemtechnik), its host-only adapter's and QEMU's (both locally
+  administered).
+- **The device guess believed the maker before the ports.** A PC with 135, 139,
+  445 and 3389 open was a "Network Printer" by HP, a "Network Router" by ASUS
+  and an "Android Device" by Samsung. That was rare only because the maker was
+  rarely known. The order is now: a Windows version the SMB service
+  volunteered, the services' own words, the host's name, ports that name a
+  device or Windows, the maker, the other ports, the TTL. HP has no maker rule.
+  445 alone does not decide against a TTL of 64 or against Apple and Raspberry
+  Pi, whose machines share files over it too. A phone maker's device with a
+  web, SSH or DNS port open is not a phone (Huawei's and Xiaomi's routers), an
+  ASUS address is a router's only where a web or DNS port answers, and a
+  random address is a phone's only while no port says otherwise. For hosts with
+  no known maker, 60,000 made-up combinations of ports, name and TTL give the
+  answer they gave, but for two rules: 135 alone now says Windows, and a
+  printing port beside 135, 3389 or WinRM no longer says printer.
+- **445 still said Windows for a maker with no rule.** A Synology or a Brother
+  printer that shares files, with a TTL of 64, was passed over by the maker
+  rules and then given the Windows label the TTL had ruled out (review of the
+  v2.1.5 candidate). `_os_from_ports` reads the TTL too: with one Windows does
+  not send, 445 says Windows only beside 135, 3389 or WinRM. Without another
+  clue such a host is Linux/Unix or a router, by its TTL. Synology and QNAP have
+  a maker rule, "Storage / NAS". 5000 beside 445 no longer says Apple, since it
+  is a NAS's own page, and a random address with 445 open is not a phone.
+- **The maker rules matched parts of words.** "LG", "HTC" and "Amazon" were
+  looked for anywhere in the name, which was safe for 78 short names. In
+  `manufdb` they stand in ALGOSYSTEM, BHTC and Digitron da Amazonia. Each rule
+  names the company as whole words now.
+- **A compressed page was judged by its compressed bytes.** An embedded server
+  that gzips whatever it sends, and answers every path with a login page
+  holding a new token, gave three HIGH, CONFIRMED findings, "gzip archive is
+  downloadable"; its login form over plain HTTP went unreported, and an exposed
+  `.env` sent that way was missed by a run that read complete. gzip and deflate
+  are undone before the baseline comparison and the validators, to 8 KiB of
+  output from the 8 KiB read, so a bomb costs under a millisecond. A stream
+  that breaks, and `br` or `zstd`, for which the engine has no decoder, leave
+  the path not tested (`paths_unread`) and the run incomplete. What was read
+  before the break can still prove a file.
+- **The Server header was searched for in the whole answer.**
+  `X-Backend-Server: Apache/2.4.49` in front of `Server: nginx/1.28.0`, or a
+  page that prints "Server: Apache/2.4.49", gave the host CVE-2021-41773; an
+  empty `Server:` gave it the next header line. One reader now takes the header
+  of that name from the headers alone, for HTTP, HTTPS and SSDP. The other
+  places that read headers use the HTTP library's parsed ones.
+- **A page's title was read only when it came with the headers.** A camera that
+  writes the two apart was "HTTP/1.1 200 OK", and its host had no name. The
+  read goes on to the title inside the same 2,048 bytes and 3 s, for 1 s at
+  most, and stops when none can come: a stated length reached, the last chunk,
+  `</head>`, a type that is not HTML, a compressed body, or the server closing.
+  On the loopback, those answers cost what they did. One that sends an HTML
+  type, states no length and is left open costs 1.0 s on that port, where it
+  cost nothing; QUICK and DEEP probe a host's ports side by side, so there that
+  is once a host.
+
+What this does not do: a maker with a small IEEE block (a prefix shared by
+several companies) is still Unknown, on both sides. QUICK probes no printing
+port, so a printer there is told by its own words or not at all. And a sweep
+saved before v2.1.5 keeps the makers and guesses it was saved with. No finding,
+severity or retest fingerprint reads either field; but a false archive finding
+in a baseline will read NO LONGER SEEN once the check runs again, and an Apache
+CVE taken from another header line likewise.
+
 ### v2.1.5: A mark the device pass dropped, a nearly loaded report map, elevation taken for the basemap, and the copy a mistaken restore cost
 
 From the review of v2.1.4: positions-host findings 1 to 4 (items 4, 18 and 19)

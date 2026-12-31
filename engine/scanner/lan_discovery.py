@@ -15,6 +15,7 @@ import threading
 import IPy
 
 from runctl import RunControl
+from scanner.lan_probe import http_server_header
 from winsys import system_tool
 
 #: `_read_arp_cache`'s `except Exception` handler called `logger.debug` with no
@@ -303,10 +304,9 @@ class DiscoveryMixin:
                     try:
                         data, addr = s.recvfrom(1024)
                         ip = addr[0]
-                        text = data.decode('utf-8', errors='ignore')
-                        server_match = re.search(r'(?i)Server:\s*(.+)', text)
-                        if server_match:
-                            record(ip, "ssdp", server_match.group(1).strip())
+                        server = http_server_header(data.decode('utf-8', errors='ignore'))
+                        if server:
+                            record(ip, "ssdp", server)
                     except socket.timeout:
                         pass
             except Exception:
