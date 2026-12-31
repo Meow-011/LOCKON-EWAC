@@ -6266,6 +6266,58 @@ placed network there was heard at -60 dBm or stronger in two groups of
 places, and all 6 that move with the rig and both heard too far apart are as
 they were.
 
+### v2.1.5: Route driven with the Wi-Fi not scanning, and a survey that resumes by itself
+
+From the review of v2.1.4 (survey engine: findings 1, 3, 4 and 9 and the small
+items; items 1, 6, 7, 8 and 20, and the user's idea A).
+
+- **An outage of the Wi-Fi was reported as surveyed.** Coverage calls a
+  stretch unrecorded when it holds neither a fix nor a reading, so with the
+  GPS working, an adapter that was gone for 20 minutes of a 30-minute drive
+  left no trace: "Time recorded: all of it", and the 13 km driven meanwhile in
+  "Distance surveyed". `wifiOutages.ts` now takes the time from each logged
+  fault to its recovery, and never from readings being absent, since an empty
+  road has none either. Readings only take time out of an outage (a second
+  adapter went on hearing). What is left over 30 seconds is listed with its
+  reason and metres, and is out of the distance and the area. A pause, an
+  aborted scan and the mission's end close an outage, a sleep suspends it, and
+  no second is in both an outage and an unrecorded stretch.
+- **What was not being logged.** A radio that stopped scanning (`scan_stalled`)
+  was a toast and a badge; it is now a SCAN_ERROR dated from its first bad
+  scan. Faults overlap, so SCAN_RECOVERED is written when the last open one is
+  over (`wifiFaults.ts`). The engine says again, in each run, a fault that
+  outlasted a PAUSE, and says when it has found an adapter: the app used to
+  wait for the first network heard, which an empty road never gives.
+- **No migration.** The outages are the last entry of the JSON in
+  `unrecorded_spans`, with no `from`, which older versions skip. When this
+  database was first opened by a version that logs every stop is a row in
+  `maintenance_flags`; a survey from before it, and an archive with no such
+  entry, says that whether the Wi-Fi scanned throughout is not known.
+- **A working fallback adapter was a fault with no recovery**, and explained
+  the next stretch without data. It is a warning now and not an event, and
+  older missions' rows of it are recognised and left out.
+- **RESUME with the engine offline** showed SCANNING and wrote RESUMED. The
+  button and Ctrl+S had a copy each of start, pause and resume;
+  `surveyControl.ts` is the one now, and says SCANNING only once the engine has
+  the command. Ctrl+S held down counted every key repeat. Missions were named
+  for the UTC date, the day before until 07:00 in Bangkok.
+- **A survey resumes after the engine dies** (idea A), once the replacement has
+  said `ready`, with what it was started with; RESUMED is written when the
+  engine says the scan started. Only if the operator's last word was to scan,
+  and at most three times in ten minutes. A gap that short is under the
+  30-second threshold, so every scan that stopped by itself is in the notes.
+- **A clock set back mid-drive** left fixes in the history whose times came
+  round again: 167 m off for a 30 s step at 40 km/h. A fix more than 2 s older
+  than the newest one held empties the history.
+- **Beacons from before START.** With a scripted scan, a newly started engine
+  published every row it was given, however old. A row heard more than 3 s
+  before START is now left out of the first results. How long Windows itself
+  keeps such rows was not measured.
+
+Left as they are: the maps and the KMZ draw an outage's route like the rest,
+and until the first fix after a clock step a reading can still be misplaced or
+get no position.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
