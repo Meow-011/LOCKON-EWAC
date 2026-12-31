@@ -9,7 +9,7 @@
 import { engineIPC } from '../ipc';
 import { logGps, logAccessPoint, markMissionSimulated, recordMissionEvent, unixToDbTime, type FixQuality } from '../wardrivingDB';
 import { forgetWifiFaults, noteEvent, wifiFaultOver, wifiFaultStarted } from './wifiFaults';
-import { gpsPortMoved, scanStarted } from '../surveyControl';
+import { engineAnswered, gpsPortMoved, scanStarted } from '../surveyControl';
 import { asleepSentence, formatSleep } from '../coverageDB';
 import { metresBetween, gpsStepFloorM } from '../localization';
 import { settleStep, unsettled, jumpStep, noJump, type SettleState, type JumpState } from '../gpsSettling';
@@ -399,8 +399,16 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     if (text) showEngineToast(`SCAN: ${text}`, 'info', 10000);
   });
 
+  /*
+    PAUSE and then RESUME sends a stop and a start, and the engine answers the
+    first some time after the second was pressed. Taken as the last word, it
+    showed PAUSED over a survey that was running, and one whose engine then died
+    was neither resumed nor written down. `engineAnswered` says when a start
+    sent since makes the stop old news: the run it ended is not this one.
+  */
   const unsubScanStopped = engineIPC.on('scan_stopped', (msg: EngineMessage) => {
     const data = msg.data as { total_aps?: number; aborted?: boolean };
+    if (engineAnswered(data.aborted ? 'aborted' : 'stop') === 'start') return;
     useEngineStore.getState().setScanning(false);
     forgetWifiFaults();
     // The scenario belongs to the survey that just ended; keeping it would

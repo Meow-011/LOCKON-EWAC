@@ -40,7 +40,7 @@ import {
   useAuditResultsStore,
   registerEngineHandlers as register,
   SETTLE_FIXES,
-  startSurvey, pauseSurvey, resumeSurvey, endSurvey,
+  startSurvey, pauseSurvey, resumeSurvey, endSurvey, scanIntervalMoved, askStatus,
   AUTO_RESUME_LIMIT, AUTO_RESUME_WINDOW_MS,
 } from '../.test-build/db.mjs';
 
@@ -758,6 +758,143 @@ test('an engine that keeps dying is resumed three times in ten minutes, then lef
     Date.now = realNow;
     await endSurvey();
   }
+});
+
+/** Run `fn` `n` windows from now, so the resumes other tests used up do not count. */
+async function laterOn(n, fn) {
+  const realNow = Date.now;
+  Date.now = () => realNow() + AUTO_RESUME_WINDOW_MS * n;
+  try { await fn(); } finally { Date.now = realNow; }
+}
+
+test('a survey resumed by itself scans at the interval now set, with the adapter it was running', async () => {
+  const id = await surveying({ scanInterval: 3 });
+  // As the slider in Settings does, during the survey and again while the engine is away.
+  const slide = (scanInterval) => { useEngineStore.getState().setConfig({ scanInterval }); scanIntervalMoved(scanInterval); };
+  slide(1);
+  const sent = () => engineNow().written.map(l => JSON.parse(l)).filter(c => c.cmd === 'set_scan_interval').map(c => c.data.scan_interval);
+  await until(() => sent().length === 1);
+  useEngineStore.getState().setConfig({ interfaceName: 'Built-in' });  // for the next START or RESUME
+  await laterOn(3, async () => {
+    await crash();
+    slide(2);
+    assert.deepEqual(sent(), [], 'no engine to tell');
+    emit('ready');
+    await until(() => commands().length === 1);
+  });
+  assert.deepEqual([commands()[0].data.scan_interval, commands()[0].data.interface_name], [2, 'USB adapter']);
+  // Asked to start and not yet started: the change follows the command.
+  slide(4);
+  await until(() => sent().length === 1);
+  emit('scan_started', { mission_id: id });
+  pauseSurvey();
+  slide(5);
+  await resumeSurvey();
+  assert.deepEqual([commands().at(-1).data.scan_interval, commands().at(-1).data.interface_name], [5, 'Built-in']);
+  await endSurvey();
+});
+
+// ── PAUSE and RESUME before the engine has answered (v2.1.5 candidate) ──────
+
+const scanning = () => useEngineStore.getState().scanning;
+/** A survey the engine has started. */
+async function started() {
+  const id = await surveying();
+  emit('scan_started', { mission_id: id });
+  return id;
+}
+
+test('the answer to an earlier PAUSE does not pause the survey resumed since', async () => {
+  const id = await started();
+  pauseSurvey();
+  askStatus();
+  await resumeSurvey();
+  emit('scan_stopped', { total_aps: 1 });
+  assert.equal(scanning(), true);
+  emit('status', { scanning: false, wifi_ready: true });
+  assert.equal(scanning(), true, 'a status asked for before RESUME is about the run before');
+  emit('scan_started', { mission_id: id });
+  assert.equal(scanning(), true);
+  askStatus();
+  emit('status', { scanning: false });
+  assert.equal(scanning(), false, 'one asked for since is the truth');
+  await endSurvey();
+});
+
+test('an engine that dies before it has answered the stop is resumed, and the stop written down', async () => {
+  for (const answered of [false, true]) {
+    const id = await started();
+    pauseSurvey();
+    await resumeSurvey();
+    if (answered) emit('scan_stopped', { total_aps: 1 });
+    await laterOn(answered ? 7 : 5, async () => {
+      await crash();
+      emit('ready');
+      await until(() => commands().length === 1);
+      emit('scan_started', { mission_id: id });
+    });
+    assert.deepEqual((await eventsOf(id)).map(e => e.kind),
+      ['PAUSED', 'RESUMED', 'SCAN_ABORTED', 'RESUMED']);
+    await endSurvey();
+  }
+});
+
+test('a stop that was the last word stops: PAUSE alone, PAUSE again, and a scan that ended by itself', async () => {
+  const id = await started();
+  pauseSurvey();
+  await resumeSurvey();
+  pauseSurvey();
+  emit('scan_stopped', {});
+  emit('scan_started', { mission_id: id });
+  assert.equal(scanning(), false, 'a second PAUSE is still to be answered');
+  emit('scan_stopped', {});
+  assert.equal(scanning(), false);
+
+  // The run resumed is up, and dies: its own end, written down.
+  await resumeSurvey();
+  emit('scan_started', { mission_id: id });
+  emit('scan_stopped', { aborted: true });
+  assert.equal(scanning(), false);
+  assert.equal((await eventsOf(id)).at(-1).kind, 'SCAN_ABORTED');
+
+  // The run before dies as PAUSE is pressed: RESUME has started another since.
+  await resumeSurvey();
+  emit('scan_started', { mission_id: id });
+  pauseSurvey();
+  await resumeSurvey();
+  emit('scan_stopped', { aborted: true });
+  emit('scan_stopped', {});
+  emit('scan_started', { mission_id: id });
+  assert.equal(scanning(), true);
+  assert.equal((await eventsOf(id)).at(-1).kind, 'RESUMED', 'not "stopped by itself and was not resumed"');
+  // Nobody asked for this one.
+  emit('scan_stopped', {});
+  assert.equal(scanning(), false);
+  await endSurvey();
+});
+
+test('an engine that dies as RESUME is sent leaves the survey PAUSED, not SCANNING', async () => {
+  const id = await started();
+  pauseSurvey();
+  const old = engineNow();
+  const said = [];
+  globalThis.window = { dispatchEvent: e => said.push(e.detail.message) };
+  try {
+    // The host takes the command, and the engine is gone before the app hears that it did.
+    engineIPC.send = async function (...a) {
+      await Object.getPrototypeOf(this).send.apply(this, a);
+      old.command.handlers.close();
+    };
+    await resumeSurvey();
+  } finally {
+    delete engineIPC.send;
+    delete globalThis.window;
+  }
+  assert.equal(scanning(), false);
+  assert.match(said.join(), /^Could not resume, so the survey stays PAUSED/);
+  assert.ok(!(await eventsOf(id)).some(e => e.kind === 'RESUMED'));
+  await until(() => engineNow() && engineNow() !== old && engineIPC.connected);
+  await endSurvey();
 });
 
 test('END MISSION stops a survey that resumed while the panel was open', async () => {

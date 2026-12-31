@@ -51,7 +51,7 @@ import { mapEngineStatus } from '../types/engine';
 import { routerContext, type EngineRouterHooks } from './engineEvents/context';
 import { registerSurveyEvents, noteEngineError } from './engineEvents/survey';
 import { forgetWifiFaults } from './engineEvents/wifiFaults';
-import { engineIsReady, engineLost, engineStopped, resumeIfPending, resumePending } from './surveyControl';
+import { askStatus, engineAnswered, engineIsReady, engineLost, engineStopped, resumeIfPending, resumePending } from './surveyControl';
 import { registerScanHealthEvents } from './engineEvents/scanHealth';
 import { registerIntrusionEvents } from './engineEvents/intrusion';
 import { registerNetworkEvents } from './engineEvents/network';
@@ -89,7 +89,10 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     // straight into the camelCase store meant `wifiReady` was never set by
     // anything, so the adapter readout said "SEARCHING" forever, while the
     // unmapped keys were written as junk state on every 2s poll.
-    updateStatus(mapEngineStatus(msg.data));
+    const status = mapEngineStatus(msg.data);
+    // Asked before a start or stop the engine has still to take, it is about the run before.
+    if (engineAnswered('status') !== null) delete status.scanning;
+    updateStatus(status);
   });
 
   const unsubInterfaces = engineIPC.on('interfaces_list', (msg: EngineMessage) => {
@@ -364,7 +367,7 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
   const interval = setInterval(() => {
     if (engineIPC.connected) {
       engineIPC.send('ping').catch(() => {});
-      engineIPC.send('get_status').catch(() => {});
+      askStatus().catch(() => {});
     }
   }, 2000);
 

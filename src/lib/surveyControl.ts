@@ -27,6 +27,9 @@ export const AUTO_RESUME_WINDOW_MS = 10 * 60_000;
 /** How long the engine has to say the survey started. A Bluetooth receiver's port takes seconds to open. */
 export const AUTO_RESUME_WAIT_MS = 30_000;
 
+type Command = 'start' | 'stop' | 'status';
+const COMMANDS = { start: 'start_scan', stop: 'stop_scan', status: 'get_status' } as const;
+
 /** What the running survey was started with: what a restarted engine is given. */
 interface StartedWith extends Record<string, unknown> {
   mission_id: string;
@@ -45,6 +48,11 @@ let pending: { missionId: string; stoppedAt: number; sent: boolean; timer?: Retu
 let attempts: number[] = [];
 /** Whether the engine now running has said `ready`. */
 let engineReady = false;
+/**
+ * What the engine has been sent and not yet answered, in order. It takes one
+ * command at a time, so an answer also accounts for everything sent before it.
+ */
+let asked: { cmd: Command }[] = [];
 /** A start or a resume in flight: a double click is one press. */
 let busy = false;
 
@@ -54,6 +62,34 @@ const appToast = (message: string, type: 'error' | 'info') =>
 const logEvent = (missionId: string, kind: 'PAUSED' | 'RESUMED', detail: string) =>
   recordMissionEvent(missionId, kind, detail)
     .catch(err => console.error('[DB] recordMissionEvent error:', err));
+
+/** Send one of the three commands whose answers can cross. Rejects as `engineIPC.send` does. */
+async function ask(cmd: Command, data?: Record<string, unknown>): Promise<void> {
+  const mine = { cmd };
+  asked.push(mine);
+  try {
+    await engineIPC.send(COMMANDS[cmd], data);
+  } catch (err) {
+    asked = asked.filter(a => a !== mine);
+    throw err;
+  }
+  // Taken by a host whose engine has just gone: nothing will come of it.
+  if (cmd === 'start' && !engineIPC.connected) throw new Error('the engine stopped');
+}
+
+/** The status poll. */
+export const askStatus = (): Promise<void> => ask('status');
+
+/**
+ * The engine answered a command. Returns the last start or stop sent after it
+ * and still to be answered, or null when the answer is the engine's last word.
+ * A scan that `aborted` was not asked for, and answers nothing.
+ */
+export function engineAnswered(cmd: Command | 'aborted'): 'start' | 'stop' | null {
+  asked = asked.slice(asked.findIndex(a => a.cmd === cmd) + 1);
+  const last = asked.filter(a => a.cmd !== 'status').pop();
+  return last ? last.cmd as 'start' | 'stop' : null;
+}
 
 function startWith(missionId: string, simulate: boolean): StartedWith {
   const { config } = useEngineStore.getState();
@@ -96,7 +132,7 @@ export async function startSurvey(): Promise<void> {
     dropPending();
     useMissionStore.getState().startMission(mission);
     const start = startWith(id, simulate);
-    await engineIPC.send('start_scan', start);
+    await ask('start', start);
     running = start;
     // Not left to the 2 s status poll, or the button showed the wrong label until then.
     useEngineStore.getState().setScanning(true);
@@ -112,7 +148,7 @@ export async function startSurvey(): Promise<void> {
 export function pauseSurvey(via = ''): void {
   running = null;
   dropPending();
-  engineIPC.send('stop_scan').catch(console.error);
+  ask('stop').catch(console.error);
   // Not left to the status poll, to avoid jitter.
   useEngineStore.getState().setScanning(false);
   const mission = useMissionStore.getState().activeMission;
@@ -143,10 +179,10 @@ export async function resumeSurvey(via = ''): Promise<void> {
   busy = true;
   try {
     const start = startWith(mission.id, Number(mission.is_simulated) === 1);
-    await engineIPC.send('start_scan', start);
+    await ask('start', start);
     if (useMissionStore.getState().activeMission?.id !== mission.id) {
       // Ended while the command was on its way.
-      engineIPC.send('stop_scan').catch(console.error);
+      ask('stop').catch(console.error);
       return;
     }
     dropPending();
@@ -172,7 +208,7 @@ export async function endSurvey(): Promise<void> {
   const { activeMission, stopMission } = useMissionStore.getState();
   // The survey can have resumed by itself while the panel asked.
   if (useEngineStore.getState().scanning || pending?.sent) {
-    engineIPC.send('stop_scan').catch(console.error);
+    ask('stop').catch(console.error);
     useEngineStore.getState().setScanning(false);
   }
   running = null;
@@ -183,7 +219,21 @@ export async function endSurvey(): Promise<void> {
   stopMission();
 }
 
-/** The receiver was found on another port: a restarted engine is given that one. */
+/** The scan interval was changed in Settings: the survey running, or being resumed, takes it now. */
+export function scanIntervalMoved(seconds: number): void {
+  if (running) running.scan_interval = seconds;
+  if (useEngineStore.getState().scanning || pending?.sent) {
+    engineIPC.send('set_scan_interval', { scan_interval: seconds }).catch(console.error);
+  }
+}
+
+/**
+ * The receiver was found on another port: a restarted engine is given that one.
+ *
+ * This and the interval are all that changes in a running survey. An adapter,
+ * a port or a speed chosen in Settings meanwhile is for the next START or
+ * RESUME, so a survey resumed by itself keeps the ones it was running with.
+ */
 export function gpsPortMoved(port: string): void {
   if (running) running.com_port = port;
 }
@@ -203,6 +253,7 @@ export function gpsPortMoved(port: string): void {
  */
 export function engineStopped(cutShort: boolean): string | null {
   engineReady = false;
+  asked = [];
   const mission = useMissionStore.getState().activeMission;
   // Not from `scanning` alone: a status answered just before a PAUSE took
   // effect can still say it for a moment.
@@ -218,7 +269,8 @@ export function engineStopped(cutShort: boolean): string | null {
     return cutShort && mission ? 'The survey is PAUSED: press RESUME once the engine is back.' : null;
   }
   const now = Date.now();
-  attempts = attempts.filter(at => now - at < AUTO_RESUME_WINDOW_MS);
+  // Either way: the clock can have been set back since.
+  attempts = attempts.filter(at => Math.abs(now - at) < AUTO_RESUME_WINDOW_MS);
   if (attempts.length >= AUTO_RESUME_LIMIT) {
     dropPending();
     return `The engine keeps stopping: the survey was resumed ${AUTO_RESUME_LIMIT} times in ten minutes and will not be again. `
@@ -252,10 +304,10 @@ export function resumeIfPending(say: Say): boolean {
   };
   mine.timer = setTimeout(() => {
     // So a start that is only late does not leave the engine scanning a survey shown as PAUSED.
-    if (pending === mine) engineIPC.send('stop_scan').catch(() => {});
+    if (pending === mine) ask('stop').catch(() => {});
     giveUp('the engine did not say it had started');
   }, AUTO_RESUME_WAIT_MS);
-  engineIPC.send('start_scan', { ...running }).catch(err => giveUp(err instanceof Error ? err.message : String(err)));
+  ask('start', { ...running }).catch(err => giveUp(err instanceof Error ? err.message : String(err)));
   return true;
 }
 
@@ -264,11 +316,18 @@ export const resumePending = (): boolean => pending !== null;
 
 /** The engine says a scan started: the resumed survey's, when one was asked for. */
 export function scanStarted(missionId: unknown, say: Say): void {
-  if (!pending?.sent || missionId !== pending.missionId) return;
+  const stopping = engineAnswered('start') === 'stop';
+  if (!pending?.sent || missionId !== pending.missionId) {
+    // The operator's own: scanning, whatever was said while it was starting.
+    if (!stopping && running && running.mission_id === missionId && !useEngineStore.getState().scanning) {
+      useEngineStore.getState().setScanning(true);
+    }
+    return;
+  }
   const { missionId: id, stoppedAt } = pending;
   dropPending();
   if (useMissionStore.getState().activeMission?.id !== id) {
-    engineIPC.send('stop_scan').catch(console.error);
+    ask('stop').catch(console.error);
     return;
   }
   useEngineStore.getState().setScanning(true);
