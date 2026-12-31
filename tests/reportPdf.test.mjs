@@ -883,6 +883,26 @@ test('the survey map key draws the four shapes with their counts, and the captio
   assert.deepEqual(overrun(lines), [], 'a key or caption line runs past the margin');
 });
 
+test('a figure on the grid because the installed archive would not load says so under it', () => {
+  // Review of v2.1.3, retest-report LOW 1: it said no archive could be read.
+  const doc = new jsPDF();
+  const lines = record(doc);
+  doc.addImage = () => doc;
+  const layout = createLayout(doc);
+  const surveyMap = {
+    ...NO_FIGURE, reason: undefined, image: 'data:image/jpeg;base64,AAAA', width: 1600, height: 1100,
+    plotted: 1, counts: { HIGH: 1 }, shapes: { diamond: 0, triangle: 0, square: 0, circle: 1 },
+    basemap: 'offline-grid', basemapArchiveFailed: true,
+  };
+  renderSurveyCoverage(layout, { coverageSections: [] }, { surveyMap });
+
+  const text = textOf(lines);
+  assert.match(text, /BASEMAP UNAVAILABLE - THIS IS A GRID, NOT CARTOGRAPHY/);
+  assert.match(text, /the offline basemap archive installed on this machine was read but would not load, so the backdrop is the offline grid/);
+  assert.doesNotMatch(text, /no offline basemap archive could be read/);
+  assert.deepEqual(overrun(lines), []);
+});
+
 test('an export with nothing to draw prints no survey-map notice', async () => {
   const { lines } = await renderDocument([lan({ hosts: [] })]);
   assert.ok(!lines.some(l => l.text === 'SURVEY MAP'));
@@ -956,6 +976,49 @@ test('a passive capture is printed as heard, not probed, and a station also prob
 test('an archive with no passive capture prints no passive section', async () => {
   const { lines } = await renderDocument([lan({ hosts: [{ ip: '10.0.0.5', open_ports: [] }] })]);
   assert.doesNotMatch(textOf(lines), /HEARD PASSIVELY/);
+});
+
+test('an archive with nothing in it prints a sentence, not a table with only its header row', async () => {
+  /*
+    Review of v2.1.3, retest-report LOW 5: a sweep saved after STOP with no
+    host printed a HOSTS page holding the column headings and nothing else.
+    Addresses from RFC 5737; the station is made up.
+  */
+  const onPageOf = (lines, heading) => {
+    const page = lines.find(l => l.text === heading)?.page;
+    assert.ok(page, `no "${heading}" page`);
+    return lines.filter(l => l.page === page).map(l => l.text);
+  };
+
+  const sweep = await renderDocument([lan({ subnet: '192.0.2.0/24' }, { targetName: 'STOPPED SWEEP' })]);
+  const hosts = onPageOf(sweep.lines, 'HOSTS: STOPPED SWEEP');
+  assert.ok(hosts.includes('No host answered in this sweep (see SUBNET SWEEP COVERAGE).'), JSON.stringify(hosts));
+  assert.ok(!hosts.includes('IP Address'), 'the empty table is still drawn');
+  assert.ok(sweep.lines.some(l => l.text === 'SUBNET SWEEP COVERAGE'), 'the sentence points at a section that is not there');
+
+  // What a passive capture heard still follows, on the same page.
+  const heard = await renderDocument([lan({
+    subnet: '192.0.2.0/24',
+    passiveCapture: {
+      startedAt: Date.UTC(2026, 11, 8, 9, 0, 0), interface: 'Wi-Fi', dropped: 0,
+      hosts: [{ ip: '192.0.2.77', mac: '00:00:5e:00:53:77', hostname: 'printer', source: 'MDNS', timestamp: '2026-12-08T09:02:00Z' }],
+    },
+  }, { targetName: 'QUIET LAN' })]);
+  const quiet = onPageOf(heard.lines, 'HOSTS: QUIET LAN');
+  assert.ok(quiet.includes('No host answered in this sweep (see SUBNET SWEEP COVERAGE).'));
+  assert.ok(quiet.includes('HEARD PASSIVELY, NOT PROBED'), JSON.stringify(quiet));
+  assert.ok(quiet.includes('00:00:5E:00:53:77'));
+  const at = text => heard.lines.find(l => l.text === text);
+  assert.ok(at('HEARD PASSIVELY, NOT PROBED').y > at('No host answered in this sweep (see SUBNET SWEEP COVERAGE).').y,
+    'the passive section is not below the sentence');
+
+  // A survey that heard nothing, likewise, and no line about position codes it does not have.
+  const survey = await renderDocument([wifi([], { targetName: 'QUIET ROAD' })]);
+  const networks = onPageOf(survey.lines, 'NETWORKS: QUIET ROAD');
+  assert.ok(networks.includes('No network was heard in this survey.'), JSON.stringify(networks));
+  assert.ok(!networks.includes('BSSID'));
+  assert.doesNotMatch(networks.join(' '), /Pos\. codes are explained/);
+  for (const doc of [sweep, heard, survey]) assert.deepEqual(overrun(doc.lines), []);
 });
 
 test('the table of archives in a consolidated summary keeps to the document margins', async () => {
@@ -2104,6 +2167,31 @@ test('the retest key names the checks run by hand, a host not probed, and that h
   assert.match(text, /or the address answered with another MAC address than at the baseline, so it may be another device\./);
   assert.match(text, /Hosts are matched by address, not by device: a host given another address since the baseline \(a new DHCP lease\) appears at its new address as NEWLY FOUND/);
   assert.deepEqual(overrun(lines), []);
+});
+
+test('a retest group past 60 rows says where the rest are', async () => {
+  /*
+    Review of v2.1.3, retest-report idea 2. "N further row(s) in this group
+    are not printed", and they were printed nowhere: 258 of 318 STILL OPEN.
+  */
+  const many = Array.from({ length: 65 }, (_, i) =>
+    portIssue('exposed_service', String(2000 + i), `Service on port ${2000 + i} reachable`));
+  const one = await retestSection(retestDelta({ still_open: many }));
+  assert.match(textOf(one), /5 further row\(s\) in this group are not printed\. Every row of every group is in the RETEST CSV \(EXPORT menu, under DATA, with this baseline selected\)\./);
+  assert.ok(one.some(l => l.text.includes('Service on port 2059 reachable')), 'the 60th row is not printed');
+  assert.ok(!one.some(l => l.text.includes('Service on port 2060 reachable')), 'the 61st row is printed');
+  assert.deepEqual(overrun(one), []);
+
+  // A document of several archives: the CSV is made from one, and says so.
+  const data = await assembleReportData([lan({ hosts: [] }), lan({ hosts: [] })], { baselineId: 1, baselineDelta: retestDelta({ still_open: many }) });
+  const doc = new jsPDF();
+  const several = record(doc);
+  renderRetestDelta(createLayout(doc), data, { baselineId: 1 });
+  assert.match(textOf(several), /5 further row\(s\) in this group are not printed\. The RETEST CSV \(EXPORT menu, under DATA, with this baseline selected\) lists every row for one archive at a time, comparing that archive alone with the baseline\./);
+  assert.deepEqual(overrun(several), []);
+
+  // Under the cap, nothing is said.
+  assert.doesNotMatch(textOf(await retestSection(retestDelta({ still_open: many.slice(0, 60) }))), /further row|RETEST CSV/);
 });
 
 // ── A document says nothing about a kind of survey it does not contain ───────

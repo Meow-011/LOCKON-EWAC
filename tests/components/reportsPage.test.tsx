@@ -168,6 +168,75 @@ describe('the header', () => {
     expect(objectUrls.created.length).toBeGreaterThan(0);
   });
 
+  test('the retest CSV waits for a baseline, then holds every row of the comparison', async () => {
+    /*
+      Review of v2.1.3, retest-report idea 2: the PDF prints at most 60 rows a
+      retest group, and the rest appeared nowhere. The baseline names a host
+      this sweep did not reach, so its finding is NOT RE-CHECKED, and every
+      finding of the sweep is one the baseline does not hold.
+    */
+    resetSqlStub();
+    whenSql({ match: 'FROM assessment_baselines ORDER BY', rows: [{ id: 7, label: 'BEFORE THE FIX', created_at: '2026-09-01 08:00:00', finding_count: 1 }] });
+    whenSql({ match: 'FROM assessment_baselines WHERE id', rows: [{ label: 'BEFORE THE FIX', created_at: '2026-09-01 08:00:00', finding_count: 1, session_id: null, mission_id: null }] });
+    whenSql({
+      match: 'FROM baseline_findings',
+      rows: [{
+        fingerprint: 'HOST|10.0.0.77|default_creds|22', subject_type: 'HOST', subject_id: '10.0.0.77',
+        category: 'default_creds', title: 'Default login accepted on 10.0.0.77', severity: 'HIGH', risk_score: 75,
+      }],
+    });
+    scriptSql();
+    const made = vi.spyOn(URL, 'createObjectURL');
+    try {
+      render(<ReportsPage />);
+      await openExportMenu();
+      const item = screen.getByRole('menuitem', { name: /RETEST CSV/ }) as HTMLButtonElement;
+      expect(item.disabled).toBe(true);
+      expect(item.title).toBe('Choose a baseline under COMPARE AGAINST first.');
+
+      await userEvent.click(screen.getByRole('menuitem', { name: /BEFORE THE FIX/ }));
+      await waitFor(() => expect((screen.getByRole('menuitem', { name: /RETEST CSV/ }) as HTMLButtonElement).disabled).toBe(false));
+      await userEvent.click(screen.getByRole('menuitem', { name: /RETEST CSV/ }));
+      expect(await screen.findByText(/RETEST CSV HANDED TO DOWNLOAD HANDLER: Branch_Office_LAN_LAN-1-retest\.csv, \d+ row\(s\)/)).toBeTruthy();
+
+      // `Blob.text()` decodes as UTF-8 and so drops the byte-order mark: read the bytes.
+      const lastBlob = () => made.mock.calls[made.mock.calls.length - 1][0] as Blob;
+      const bytes = new Uint8Array(await lastBlob().arrayBuffer());
+      expect([...bytes.slice(0, 3)]).toEqual([0xEF, 0xBB, 0xBF]);
+      const text = new TextDecoder().decode(bytes);
+      expect(text.startsWith('"RETEST","SEVERITY","SUBJECT","FINDING","RISK_SCORE",')).toBe(true);
+      const rows = text.trim().split('\r\n').slice(1);
+      expect(rows).toContain('"NOT RE-CHECKED","HIGH","10.0.0.77","Default login accepted on 10.0.0.77","75","HOST","default_creds","HOST|10.0.0.77|default_creds|22","BEFORE THE FIX","2026-09-01T08:00:00Z"');
+      expect(rows.some(r => r.startsWith('"NEWLY FOUND",') && r.includes('"10.0.0.9"'))).toBe(true);
+      // The archive's own CSV is untouched by the choice: one row per host.
+      await openExportMenu();
+      await userEvent.click(screen.getByRole('menuitem', { name: /^CSV/ }));
+      await screen.findByText(/^CSV HANDED TO DOWNLOAD HANDLER/);
+      const csv = await lastBlob().text();
+      expect(csv).not.toMatch(/RETEST|NOT RE-CHECKED|10\.0\.0\.77/);
+      expect(csv.trim().split('\r\n')).toHaveLength(1 + LAN.rawData.hosts.length);
+    } finally {
+      made.mockRestore();
+    }
+  });
+
+  test('a baseline that holds only a count gives no retest CSV, and says why', async () => {
+    // As the PDF says in its place: an earlier version kept the count and not the findings.
+    resetSqlStub();
+    whenSql({ match: 'FROM assessment_baselines ORDER BY', rows: [{ id: 3, label: 'OLD COUNT', created_at: '2026-08-01 08:00:00', finding_count: 4 }] });
+    whenSql({ match: 'FROM assessment_baselines WHERE id', rows: [{ label: 'OLD COUNT', created_at: '2026-08-01 08:00:00', finding_count: 4, session_id: null, mission_id: null }] });
+    whenSql({ match: 'FROM baseline_findings', rows: [] });
+    scriptSql();
+    render(<ReportsPage />);
+    await openExportMenu();
+    await userEvent.click(screen.getByRole('menuitem', { name: /OLD COUNT/ }));
+    await waitFor(() => expect((screen.getByRole('menuitem', { name: /RETEST CSV/ }) as HTMLButtonElement).disabled).toBe(false));
+    const before = objectUrls.created.length;
+    await userEvent.click(screen.getByRole('menuitem', { name: /RETEST CSV/ }));
+    expect(await screen.findByText(/RETEST CSV EXPORT FAILED: baseline "OLD COUNT" was recorded by an earlier version, which kept only a count of its findings; record a new baseline from the archive it should describe — no file was written\./)).toBeTruthy();
+    expect(objectUrls.created.length).toBe(before);
+  });
+
   test('JSON goes to the clipboard, unmodified', async () => {
     render(<ReportsPage />);
     await openExportMenu();

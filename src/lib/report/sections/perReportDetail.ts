@@ -31,8 +31,10 @@ import { positionLine } from './findings';
  * here establishes that a station was on the link; with no probe, nothing is
  * known about its services, and it carries no severity because nothing was
  * assessed. Stations the sweep also probed are counted, not repeated.
+ *
+ * `startY`: where it starts when no host table was drawn above it.
  */
-export function renderPassiveCapture(layout: PdfLayout, r: any): void {
+export function renderPassiveCapture(layout: PdfLayout, r: any, startY?: number): void {
   const { doc, paragraph } = layout;
   const cap = r?.rawData?.passiveCapture;
   const heard: any[] = Array.isArray(cap?.hosts) ? cap.hosts : [];
@@ -48,7 +50,7 @@ export function renderPassiveCapture(layout: PdfLayout, r: any): void {
     return isNaN(d.getTime()) ? ascii(String(ts ?? '-')) : formatLocal(d);
   };
 
-  let y = (doc as any).lastAutoTable.finalY + 8;
+  let y = startY ?? (doc as any).lastAutoTable.finalY + 8;
   y = paragraph('HEARD PASSIVELY, NOT PROBED', y, { size: 11, bold: true, color: [0, 0, 0] });
   y = paragraph(ascii(
     `Passive listening ran on ${cap.interface ? `adapter ${cap.interface}` : "the engine's default adapter"} from ${started}, `
@@ -176,6 +178,24 @@ export function renderPerReportDetail(layout: PdfLayout, data: ReportData): void
         ];
       });
       columnStyles = { 0: { font: 'courier', fontSize: 7 }, 4: { cellWidth: 44 }, 5: { cellWidth: 18, halign: 'center', fontStyle: 'bold' } };
+    }
+
+    /*
+      An archive with nothing in it gets a sentence, not a table with only its
+      header row (review of v2.1.3, retest-report LOW 5: a sweep saved after
+      STOP with no host printed a HOSTS page holding nothing else). How much
+      of the range was probed is SUBNET SWEEP COVERAGE's to say, and that
+      section is printed for every LAN archive.
+    */
+    if (body.length === 0) {
+      y = paragraph(
+        isWifi
+          ? 'No network was heard in this survey.'
+          : 'No host answered in this sweep (see SUBNET SWEEP COVERAGE).',
+        y + 2, { size: 9.5, color: [90, 90, 90] },
+      );
+      if (!isWifi) renderPassiveCapture(layout, r, y + 6);
+      continue;
     }
 
     autoTable(doc, {

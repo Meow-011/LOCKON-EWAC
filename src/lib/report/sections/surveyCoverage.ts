@@ -392,8 +392,12 @@ export function renderSurveyCoverage(
 
         // Which backdrop the reader is looking at: the online cartography needs
         // no comment; the installed archive and the grid each say what they are,
-        // and whether there was a connection to fetch the online map at all.
-        const note = basemapNote(surveyMap.basemap, surveyMap.basemapCover, !!surveyMap.basemapNoNetwork);
+        // whether there was a connection to fetch the online map at all, and for
+        // the grid whether an archive was read and would not load.
+        const note = basemapNote(
+          surveyMap.basemap, surveyMap.basemapCover,
+          !!surveyMap.basemapNoNetwork, !!surveyMap.basemapArchiveFailed,
+        );
         if (note) {
           mapY += 2;
           if (note.warn) {
