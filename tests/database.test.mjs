@@ -3272,6 +3272,11 @@ test('an access point finding is NOT CHECKED IN THE BASELINE where the survey he
 });
 
 test('a rogue access point is NEWLY FOUND unless the baseline heard it without the network it copies', async () => {
+  // A name is compared as the scorer reads it: a control character shows as nothing, a tab or a Braille blank as a space.
+  assert.deepEqual(
+    apReads({ accessPoints: ['KESTREL\u0001', 'KESTREL\u007F', 'PORT\tKESTREL', 'PORT\u2800KESTREL'].map((ssid, i) => ({ bssid: `AA:0${i}`, ssid })) }).map(ap => ap.name),
+    ['KESTREL', 'KESTREL', 'PORT KESTREL', 'PORT KESTREL'],
+  );
   const since = async (before, ...now) =>
     eachWayRead(await surveyed(...before), await surveyed(...(now.length ? now : [heard(LEGIT), rogue()])), apGroup('rogue_ap'));
   const isNew = [`newly_found:${COPY}`];

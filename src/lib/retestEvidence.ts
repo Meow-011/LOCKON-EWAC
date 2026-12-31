@@ -237,7 +237,11 @@ const readText = (v: unknown): string | null =>
 /** A name as it displays, near enough to group access points: the engine's own rule is `_ssid_key`. */
 function shownName(ssid: unknown): string {
   if (typeof ssid !== 'string' || ssid.includes('<Hidden>')) return '';
-  return ssid.normalize('NFKC').replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').trim();
+  // As the scorer does: the Braille blank and white-space controls are a space, other controls nothing.
+  return ssid.normalize('NFKC')
+    .replace(/[\u2800\t\n\v\f\r]/g, ' ')
+    .replace(/[\p{Cf}\p{Cc}\p{Default_Ignorable_Code_Point}]/gu, '')
+    .normalize('NFKC').trim();
 }
 
 const RAISED = new Set(['SUSPECTED', 'LIKELY', 'CONFIRMED']);
