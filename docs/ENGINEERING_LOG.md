@@ -6266,6 +6266,82 @@ placed network there was heard at -60 dBm or stronger in two groups of
 places, and all 6 that move with the rig and both heard too far apart are as
 they were.
 
+### v2.1.5: Wi-Fi texts that follow the ciphers read, a security not read left unknown, and control characters in names
+
+From the review of the v2.1.5 candidate (items 3, 4, 17, 20 and 21). Every
+wrong text and label below came out of the released code when it was given the
+case; the counts are of the development database, 5,641 access points.
+
+**A finding named TKIP where there was none (item 3).** The rule for a network
+that still accepts WPA1 beside WPA2 said its clients could join "with the
+deprecated cipher", and the WPA1 rule was titled "WPA1/TKIP" and told of the
+attacks on TKIP. 498 access points of the first kind offer only AES, and 10 of
+the second. `encryptionRuleText` now adds to the rule's own text what the beacon
+showed: TKIP offered, WPA1 accepted with AES and no TKIP, or a cipher that was
+not read. The sentence on group traffic is gone, since the group cipher is not
+read. The score, the severity, the remedy and the fingerprint are the rule's,
+as they were, so a baseline or an older archive matches the reworded finding.
+A report gathers findings by their title, so the two kinds are now two groups,
+each with a reason that is true of all in it. `METHODOLOGY_VERSION` stays 13:
+only the words changed.
+
+**WEP read into a beacon that was not read (item 4).** With no RSN or WPA
+element the privacy bit was taken to mean WEP, and its absence to mean open. A
+WPA2 network whose elements Windows returned empty or cut came out as WEP,
+CRITICAL. The security is now unknown (`security_from_ies` returns nothing) when
+the elements are empty or end in the middle of one, when WAPI, OSEN or an RSN
+Override element stands alone, and when the privacy bit is set beside an
+802.11n, ac, ax or be element, none of which the standard allows with WEP.
+Unknown raises no finding and replaces no stored value; the rogue-AP scorer's
+cache now keeps the reading before it as well, and the scorer no longer counts
+an unread security as the weaker side of a split.
+
+What that costs: a WEP access point sold with 802.11n, against the standard,
+now reads unknown, and so does one whose every beacon ends in a broken element.
+A set of elements cut exactly between two of them looks whole and is still read
+as WEP or open. The absence of the mandatory rates element was considered as a
+sign of a cut and left out: a driver that omits it would lose every true WEP
+and open network. The one WEP access point in the database is 802.11a and is
+reported as before.
+
+**Control characters in names (item 17).** An open "KESTREL" plus U+0001 beside
+the secured one was CLEAR, and the popup, the CSV and the KMZ dropped the
+character, so the copy also read as the network it copied. The scorer now
+ignores control characters as it does the other invisible ones, and reads a tab
+or a line break as a space. `visibleText` marks every character the scorer
+ignores (`⟨U+0001⟩`, `⟨U+3164⟩`), on the screens, in the CSV and in the KMZ; the
+test reads the scorer's list from its source and compares the two over all of
+Unicode. A joiner or selector is left where the name is spelled with it: in an
+emoji, a keycap, and between letters of Arabic, the Indic scripts, Khmer and
+Mongolian. A variation selector after a Chinese character, which picks a form of
+it, is marked. The GeoJSON keeps the names as they were heard.
+
+**An estate being renewed (item 20).** WPA beside WPA2, and WPA2 beside WPA3,
+were accepted; the three together gave the WPA2 access points 15 points and the
+WPA ones 20, and with the 10 of a locally administered address each was
+SUSPECTED. The three together are now accepted. A WPA access point there on
+another vendor's hardware is still marked `encryption_downgrade`, and WPA beside
+WPA3 with no WPA2 is a downgrade as before. A WPA copy on the same vendor's
+address, or on one that names no vendor, is no longer marked by its encryption
+alone in such an estate; a fresh radio, a stronger signal and the rest still
+count. The evil twin methodology is version 11.
+
+**Labels (item 21).** 802.1X with SHA-256 alone was called WPA3-Enterprise
+whatever it said of management frame protection, and with SHA-384 alone
+WPA2-Enterprise; both are WPA3-Enterprise when protection is required and
+WPA2-Enterprise when it is not. A pre-shared key with SHA-384 (AKM 19 and 20) is
+Personal. WPA3 compatibility mode, where the RSN element says WPA2-PSK and an
+RSN Override element offers SAE, reads as WPA3 transition; it read as WPA2. A
+transition network that also has a WPA1 element is "WPA/WPA2/WPA3-Personal
+(transition)": the rule for WPA1 still accepted knows it by that, so a new scan
+of one offering only AES raises that MEDIUM finding, which it did not before.
+
+**Checked.** On a copy of the database, version 11 gives every access point the
+verdict and score version 10 does, in each of 15 surveys and over all together,
+and no finding changed its score, severity or fingerprint. The database stores
+what was read and not the elements, so it cannot say how often the cases of
+items 4 and 21 occur, and none of this was tried against a real access point.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
