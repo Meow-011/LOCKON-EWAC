@@ -217,11 +217,21 @@ async function answers(url: string, timeoutMs: number): Promise<boolean> {
   }
 }
 
+/** A tile of the 3D ground (`addTerrain`). It comes from another host than the basemap's. */
+const isTerrainSource = (e: any) => e?.source?.type === 'raster-dem';
+
 /**
  * A basemap tile, by the source it came from: the application's own sources are
- * GeoJSON. The report figure counts its tiles by the same rule.
+ * GeoJSON, and the 3D ground's is elevation. The report figure counts its tiles
+ * by the same rule.
+ *
+ * Elevation counted as the basemap until v2.1.5. With 3D on behind a filter
+ * that blocks the imagery, every elevation tile that loaded ended the run of
+ * failures, and the map stayed blank online over an installed archive (review
+ * of v2.1.4); and with only the elevation blocked, its failures could take a
+ * good basemap away.
  */
-export const isBasemapSource = (e: any) => !!e?.sourceId && e?.source?.type !== 'geojson';
+export const isBasemapSource = (e: any) => !!e?.sourceId && e?.source?.type !== 'geojson' && !isTerrainSource(e);
 
 const onlineNow = () => typeof navigator === 'undefined' || navigator.onLine !== false;
 
@@ -467,7 +477,10 @@ export function attachBasemapFallback(map: FallbackMap, opts: BasemapFallbackOpt
           }
         }
       }
-      onFault('Basemap tiles unavailable — imagery may be incomplete.');
+      // Its own words: the basemap may be whole.
+      onFault(isTerrainSource(e)
+        ? '3D terrain tiles unavailable — the ground may be flat in places.'
+        : 'Basemap tiles unavailable — imagery may be incomplete.');
       return;
     }
 

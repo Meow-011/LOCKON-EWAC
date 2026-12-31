@@ -35,6 +35,10 @@ The rules that make a finding trustworthy:
   served itself is kept.
 * **Every request has one deadline**, from connecting to the last byte read,
   and STOP cuts requests in flight.
+* **A compressed body is read as what it holds.** gzip and deflate are undone,
+  up to READ_LIMIT bytes, before anything compares or judges the body. One in
+  another encoding, or broken off part way, was not read, so its path was not
+  tested.
 """
 from __future__ import annotations
 
@@ -53,6 +57,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 
 logger = logging.getLogger("WebExposure")
@@ -647,6 +652,9 @@ def _archive(raw, text):
         return {"evidence": "ZIP archive is downloadable"}
     if raw.startswith(b"\x1f\x8b"):
         return {"evidence": "gzip archive is downloadable"}
+    # A .tar.gz that the server labels as a gzip-encoded tar arrives here as the tar.
+    if raw[257:262] == b"ustar":
+        return {"evidence": "tar archive is downloadable"}
     return None
 
 
@@ -1115,9 +1123,85 @@ def _read_body(response, limit=READ_LIMIT, deadline_s=READ_DEADLINE_S):
 _CONTENT_RANGE = re.compile(r"^\s*bytes\s+\d+-\d+/(\d+)\s*$", re.I)
 
 
+#: Body encodings undone here, and the ones known but not read: the engine has
+#: no decoder for them. Any other word in Content-Encoding ("utf-8", "none") is
+#: a mistake for no encoding.
+_GZIP_CODINGS = frozenset({"gzip", "x-gzip"})
+_OTHER_CODINGS = frozenset({"br", "zstd", "compress", "x-compress", "dcb", "dcz"})
+#: Encodings undone one after another in one body. A server uses one.
+_MAX_CODINGS = 3
+
+
+def _codings(headers):
+    """The encodings a body was sent in, the last applied first."""
+    named = [c.strip().lower() for value in _header_values(headers, "Content-Encoding")
+             for c in value.split(",")]
+    return [c for c in reversed(named) if c in _GZIP_CODINGS or c in _OTHER_CODINGS or c == "deflate"]
+
+
+def _inflate(data, wbits, limit=READ_LIMIT):
+    """(up to `limit` bytes `data` holds, how it ended).
+
+    How: "whole" at the stream's own end, "cut" at `limit` or where `data` ran
+    out, "broken" at a byte that is not of the stream. What was read before that
+    byte is kept, which is why the input goes in one byte at a time: zlib gives
+    nothing back from the call that fails. The work is bounded by `data`, 8 KiB
+    at most, and by `limit`, whatever the stream says it holds.
+    """
+    out, at = bytearray(), 0
+    while True:
+        stream = zlib.decompressobj(wbits)
+        try:
+            while at < len(data) and not stream.eof:
+                out += stream.decompress(data[at:at + 1], limit - len(out))
+                at += 1
+                if len(out) >= limit:
+                    return bytes(out), "cut"
+        except zlib.error:
+            return bytes(out), "broken"
+        if not stream.eof:
+            return bytes(out), "cut"
+        # A gzip body may be several streams, one after another.
+        if wbits <= zlib.MAX_WBITS or data[at:at + 2] != b"\x1f\x8b":
+            return bytes(out), "whole"
+
+
+def _decoded(body, headers, ended):
+    """(the body with its Content-Encoding undone, whether it is all there,
+    why it could not be read or None).
+
+    A body that could not be read keeps what was: the bytes up to the break,
+    or, when nothing came out, the bytes as they were sent. A finding they
+    prove still stands; without one the path was not tested.
+    """
+    codings = _codings(headers)
+    if not body or not codings:
+        return body, ended, None
+    if len(codings) > _MAX_CODINGS:
+        return body, False, f"{len(codings)} encodings on one body"
+    for coding in codings:
+        if coding in _OTHER_CODINGS:
+            return body, False, f"{coding} encoding"
+        if coding in _GZIP_CODINGS:
+            out, how = _inflate(body, zlib.MAX_WBITS | 16)
+        else:
+            out, how = _inflate(body, zlib.MAX_WBITS)
+            if how == "broken" and not out:
+                out, how = _inflate(body, -zlib.MAX_WBITS)   # sent without zlib's wrapper
+        if how == "broken" or (how == "cut" and not out):
+            return out or body, False, f"a broken {coding} body"
+        body, ended = out, ended and how == "whole"
+        if not body:
+            break
+    return body, ended, None
+
+
 def _declared_size(headers, status):
     """The whole file's size as the server states it: Content-Range on a 206,
-    Content-Length on a 200. None when it does not say."""
+    Content-Length on a 200. None when it does not say, and for a compressed
+    body, whose stated size is not the file's."""
+    if _codings(headers):
+        return None
     rng = _CONTENT_RANGE.match(headers.get("Content-Range") or "")
     if rng:
         return int(rng.group(1))
@@ -1133,9 +1217,10 @@ def _status_of(response):
     return status if isinstance(status, int) else response.getcode()
 
 
-#: What came back for one request: the status, up to READ_LIMIT bytes of body,
-#: the headers, and whether the body was cut short of the whole file.
-_Answer = collections.namedtuple("_Answer", "status body headers truncated")
+#: What came back for one request: the status, up to READ_LIMIT bytes of body
+#: with any compression undone, the headers, whether the body was cut short of
+#: the whole file, and why its compression could not be undone, or None.
+_Answer = collections.namedtuple("_Answer", "status body headers truncated unread", defaults=(None,))
 
 #: Asked of every request, so a server that honours it sends no more than is read.
 _RANGE = {"Range": f"bytes=0-{READ_LIMIT - 1}"}
@@ -1175,9 +1260,10 @@ def _fetch(url, context, stop_event=None, error_body=False):
     finally:
         watch.finish()
         _WATCHDOG.discard(watch)
+    body, ended, unread = _decoded(body, headers, ended)
     size = _declared_size(headers, status)
     truncated = size > len(body) if size is not None else not ended
-    return _Answer(status, body, headers, truncated)
+    return _Answer(status, body, headers, truncated, unread)
 
 
 def _download_facts(answer):
@@ -1291,7 +1377,7 @@ def _offers_basic(headers):
                for match in map(_AUTH_SCHEME.match, _comma_parts(value)) if match)
 
 
-def _cleartext_checks(base, ip, port, context, https_available, stop_event=None):
+def _cleartext_checks(base, ip, port, context, https_available, stop_event=None, unread=None):
     """What the root of a plain-HTTP service says about credentials in transit.
 
     Reads one page, and at most the one page it redirects to on the same plain
@@ -1304,6 +1390,9 @@ def _cleartext_checks(base, ip, port, context, https_available, stop_event=None)
     also serves HTTPS. On a device with no HTTPS at all -- most printers -- the
     finding is that the service is unencrypted, which a missing redirect does
     not add to.
+
+    `unread` is a list that a page whose encoding could not be undone is added
+    to: no password field was found in it because it was not read.
     """
     findings = []
     if _stopped(stop_event):
@@ -1314,7 +1403,7 @@ def _cleartext_checks(base, ip, port, context, https_available, stop_event=None)
         return findings  # unanswered: the path checks below record it
 
     status, location = root.status, root.headers.get("Location")
-    page_path, page_body = "/", root.body if status in (200, 206) else b""
+    page, page_path, page_body = root, "/", root.body if status in (200, 206) else b""
     basic_path = "/" if status == 401 and _offers_basic(root.headers) else None
     # A meta refresh to HTTPS is a redirect too, from a page that answered 200.
     redirects_to_https = bool(page_body) and _refreshes_to_https(_decode(page_body))
@@ -1341,10 +1430,10 @@ def _cleartext_checks(base, ip, port, context, https_available, stop_event=None)
             # /login is still a login page served in cleartext.
             target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
             try:
-                page = _fetch(base + target, context, stop_event)
-                if page.status in (200, 206):
-                    page_path, page_body = target, page.body
-                elif page.status == 401 and _offers_basic(page.headers):
+                hop = _fetch(base + target, context, stop_event)
+                if hop.status in (200, 206):
+                    page, page_path, page_body = hop, target, hop.body
+                elif hop.status == 401 and _offers_basic(hop.headers):
                     basic_path = target
             except Exception:
                 pass
@@ -1365,6 +1454,9 @@ def _cleartext_checks(base, ip, port, context, https_available, stop_event=None)
             "remediation": "Serve the login over HTTPS only, and redirect plain HTTP to it.",
             "cve": "CWE-319",
         })
+    elif page_body and page.unread and unread is not None:
+        unread.append(f"The page at {page_path} was not checked for a login form: it came in an encoding "
+                      f"that could not be read ({page.unread}).")
 
     if basic_path is not None:
         # One per port, so no detail: the fingerprint stays port:code. The
@@ -1690,7 +1782,7 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
     result = {
         "target": ip, "port": int(port), "url": base, "scheme": scheme, "findings": [],
         "paths_total": len(CHECKS), "paths_attempted": 0, "paths_answered": 0, "paths_no_response": 0,
-        "paths_refused": 0, "last_error": None, "catch_all": False, "halted": False, "_bulk": None,
+        "paths_refused": 0, "paths_unread": 0, "last_error": None, "catch_all": False, "halted": False, "_bulk": None,
     }
     if failure is not None:
         result["last_error"] = f"{type(failure).__name__}: {failure}"
@@ -1709,6 +1801,8 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
     probes = [(path, a.status, a.headers.get("Location")) for path, a in baseline]
     answers = []
     refusals = set()
+    encodings = set()       # why bodies of paths could not be read
+    unread_pages = []       # the same for a page that is not one of the paths
     lock = threading.Lock()
 
     def report(finding):
@@ -1725,13 +1819,18 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
                                 description=f"{base}{path}, a path that does not exist, was answered with "
                                             f"this page. {evidence}."))
                 break
+    garbled = next((a.unread for _, a in baseline if a.body and a.unread), None)
+    if garbled:
+        unread_pages.append("The answer to a path that does not exist was not checked for a debug page: it came "
+                            f"in an encoding that could not be read ({garbled}).")
 
     if scheme == "http":
-        for finding in _cleartext_checks(base, ip, port, context, https_available, stop_event):
+        for finding in _cleartext_checks(base, ip, port, context, https_available, stop_event, unread_pages):
             report(finding)
 
     def judged(entry, answer):
-        """Judge one answer; False when STOP cut the judging short."""
+        """Judge one answer. True when it was, False when STOP cut the judging
+        short, and None when its body could not be read and proves nothing."""
         path, severity, title, cwe, validator, remediation = entry
         if answer.status not in (200, 206) or not answer.body:
             return True
@@ -1742,13 +1841,16 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
                     return False
                 if _resembles(body, b):
                     return True
+        judged_as = None if answer.unread else True
+        if judged_as is None and answer.body.startswith(b"\x1f\x8b") and _codings(answer.headers):
+            return None     # the compressed bytes themselves: gzip's magic here is the encoding's
         try:
             verdict = validator(answer.body, _whole_lines(_decode(answer.body), answer.truncated))
         except Exception:
             logger.debug("validator failed for %s", base + path, exc_info=True)
-            return True
+            return judged_as
         if not verdict:
-            return True
+            return judged_as
         evidence = verdict["evidence"]
         facts = _download_facts(answer) if validator in _DOWNLOADS else []
         if facts:
@@ -1778,18 +1880,23 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
                 result["paths_refused"] += 1
                 refusals.add(answer.status)
                 return
-        if judged(entry, answer):
-            with lock:
+        verdict = judged(entry, answer)
+        with lock:
+            if verdict:
                 result["paths_answered"] += 1
+            elif verdict is None:
+                result["paths_unread"] += 1
+                encodings.add(answer.unread)
 
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         list(pool.map(run_one, CHECKS))
 
     answered, missing, refused = result["paths_answered"], result["paths_no_response"], result["paths_refused"]
+    unread = result["paths_unread"]
     # Halted when STOP left a path untested. One pressed after the last path
     # was judged changed nothing, and the run said it was stopped "before every
     # path was requested" beside 58 of 58 answered.
-    halted = _stopped(stop_event) and answered + missing + refused < len(CHECKS)
+    halted = _stopped(stop_event) and answered + missing + refused + unread < len(CHECKS)
     result["halted"] = halted
     bulk = None if halted else _in_bulk(ip, probes, answers, result["paths_attempted"])
     if bulk is not None:
@@ -1801,7 +1908,7 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
     # Any path without an answer that says something was not tested, so a run
     # with one is not complete: a partly answered run used to be, and absence
     # then read as clean.
-    result["complete"] = answered == len(CHECKS)
+    result["complete"] = answered == len(CHECKS) and not unread_pages
     caveats = []
     if halted:
         caveats.append("The check was stopped before every path was tested.")
@@ -1814,6 +1921,10 @@ def _run(ip, port, scheme, context, baseline, failure, stop_event, on_finding, h
         caveats.append(f"{refused} of {result['paths_attempted']} request(s) got no usable answer (the server "
                        f"refused or failed: {', '.join(f'HTTP {s}' for s in sorted(refusals))}); "
                        "those paths were not tested.")
+    if unread:
+        caveats.append(f"{unread} of {result['paths_attempted']} answer(s) came in an encoding that could not be "
+                       f"read ({', '.join(sorted(encodings))}); those paths were not tested.")
+    caveats += unread_pages
     if result["catch_all"]:
         caveats.append("The server answers 200 for paths that do not exist; findings were "
                        "kept only where the body proved the file.")

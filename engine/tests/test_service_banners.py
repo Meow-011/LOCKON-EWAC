@@ -241,6 +241,160 @@ def test_a_status_line_sent_before_the_headers_still_yields_the_server():
     assert "CVE-2021-41773" in [c["cve"] for c in entry.get("cves", [])], entry
 
 
+def _answering(*parts, pause=0.15, hold=0.0):
+    """A handler that reads the request, then writes `parts` one segment at a time."""
+    def handler(c, r):
+        _read_request(c, r, until=b"\r\n\r\n")
+        for i, part in enumerate(parts):
+            if i:
+                threading.Event().wait(pause)
+            c.sendall(part)
+        if hold:
+            c.settimeout(hold)
+            try:
+                c.recv(1)       # until the client leaves, or `hold` passes
+            except OSError:
+                pass
+    return handler
+
+
+def _cves(entry):
+    return [c["cve"] for c in entry.get("cves", [])]
+
+
+def test_the_server_header_is_the_header_of_that_name():
+    """"Server:" was looked for anywhere in the answer, so a proxy's
+    X-Backend-Server, or a page that prints the words, gave the host an Apache
+    it does not run and that Apache's CVEs."""
+    entry, _ = _probe(80, _answering(
+        b"HTTP/1.1 200 OK\r\nX-Backend-Server: Apache/2.4.49\r\nServer: nginx/1.28.0\r\n\r\n<title>x</title>"))
+    assert entry["server_header"] == "nginx/1.28.0", entry
+    assert (entry["service_name"], entry["service_version"]) == ("nginx", "1.28.0"), entry
+    assert "CVE-2021-41773" not in _cves(entry), entry
+
+    entry, _ = _probe(80, _answering(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<title>Status</title><pre>\r\n"
+        b"Server: Apache/2.4.49\r\n</pre>"))
+    assert "server_header" not in entry and not _cves(entry) and entry["banner"] == "Status", entry
+
+    # An empty one is empty, not the next header.
+    entry, _ = _probe(80, _answering(
+        b"HTTP/1.1 200 OK\r\nServer: \r\nContent-Type: text/html\r\n\r\n<title>Printer</title>"))
+    assert "server_header" not in entry and entry["banner"] == "Printer", entry
+
+
+def test_a_server_header_in_any_case_or_with_bare_line_feeds_is_read():
+    from scanner.lan_probe import http_server_header as header
+    assert header("HTTP/1.1 200 OK\r\nserver:Apache/2.4.49\r\n\r\n") == "Apache/2.4.49"
+    assert header("HTTP/1.0 200 OK\nServer: Boa/0.94\n\n<p>\nServer: x/1\n") == "Boa/0.94"
+    # A version cut in two by the read limit is not a version.
+    assert header("HTTP/1.1 200 OK\r\nServer: Apache/2.4.4") == ""
+    # An answer with no headers is a page.
+    assert header("<html>\r\nServer: Apache/2.4.49\r\n") == ""
+    # SSDP answers and announces in the same form.
+    assert header("HTTP/1.1 200 OK\r\nX-Server: a/1\r\nSERVER: Linux UPnP/1.0\r\n\r\n") == "Linux UPnP/1.0"
+    assert header("NOTIFY * HTTP/1.1\r\nSERVER: Linux UPnP/1.0\r\n\r\n") == "Linux UPnP/1.0"
+
+
+def test_an_ssdp_answer_gives_its_own_server_header():
+    """The SSDP listener had the same pattern. Its sockets are replaced: nothing is sent."""
+    from scanner import lan_discovery
+    done = threading.Event()
+
+    class _Sock:
+        def __init__(self, *a):
+            self.asked = None
+
+        def settimeout(self, s):
+            pass
+
+        def setsockopt(self, *a):
+            pass
+
+        def sendto(self, data, addr):
+            self.asked = addr
+
+        def recvfrom(self, n):
+            if self.asked and self.asked[1] == 1900 and not done.is_set():
+                done.set()
+                return (b"HTTP/1.1 200 OK\r\nX-User-Server: Roku/9\r\nST: ssdp:all\r\n"
+                        b"Server: Linux/5.4 UPnP/1.0 Made-Up/1.0\r\n\r\n"), ("192.0.2.7", 1900)
+            threading.Event().wait(0.02)
+            raise socket.timeout()
+
+        def close(self):
+            pass
+
+    original = lan_discovery.socket
+    shim = types.SimpleNamespace(**{k: getattr(socket, k) for k in dir(socket) if not k.startswith("__")})
+    shim.socket = _Sock
+    lan_discovery.socket = shim
+    scanner = LANScanner(None)
+    scanner.scanning = True
+    try:
+        scanner.start_advanced_intel("192.0.2")
+        assert done.wait(3), "the SSDP listener never asked"
+        for _ in range(100):
+            if scanner.advanced_intel:
+                break
+            threading.Event().wait(0.02)
+    finally:
+        scanner.scanning = False
+        scanner.stop_advanced_intel()
+        threading.Event().wait(0.1)
+        lan_discovery.socket = original
+    assert scanner.advanced_intel == {"192.0.2.7": {"ssdp": "Linux/5.4 UPnP/1.0 Made-Up/1.0"}}, scanner.advanced_intel
+
+
+def test_a_title_sent_after_the_headers_is_read():
+    """The read stopped at the blank line, so a camera that writes its headers
+    and its page apart was "HTTP/1.1 200 OK", and its host had no name."""
+    entry, _ = _probe(80, _answering(b"HTTP/1.1 200 OK\r\nServer: a\r\n\r\n",
+                                     b"<html><head>", b"<title>Cam 01</title></head>", hold=4))
+    assert entry["banner"] == "Cam 01" and entry["server_header"] == "a", entry
+
+
+def test_no_title_is_waited_for_once_none_can_come():
+    """What a sweep pays for the title: nothing on an answer that has none to
+    send, and at most TITLE_READ_S on one that is left hanging."""
+    import time
+    html = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"
+    page = b"<html><body>no title</body></html>"
+    finished = {
+        "length 0": [html + b"Content-Length: 0\r\n\r\n"],
+        "the whole body": [html + b"Content-Length: %d\r\n\r\n" % len(page) + page],
+        "past the head": [html + b"\r\n<html><head></head>"],
+        "last chunk": [html + b"Transfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"],
+        "not a page": [b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"],
+        "compressed": [html + b"Content-Encoding: gzip\r\n\r\n"],
+        "no body": [b"HTTP/1.1 304 Not Modified\r\n\r\n"],
+    }
+    for name, parts in finished.items():
+        started = time.monotonic()
+        entry, _ = _probe(80, _answering(*parts, hold=4))
+        took = time.monotonic() - started
+        assert took < 0.7, f"{name}: waited {took:.2f}s"
+        assert entry["banner"].startswith("HTTP/1.1 "), (name, entry)
+    # Left hanging, and trickled: the bound holds.
+    for parts in ([html + b"\r\n"], [html + b"\r\n"] + [b"x"] * 30):
+        started = time.monotonic()
+        _probe(80, _answering(*parts, hold=4))
+        took = time.monotonic() - started
+        assert took < lan_probe.TITLE_READ_S + 0.7, f"waited {took:.2f}s"
+    # And the byte limit is the head's.
+    assert len(_page_read(html + b"\r\n" + b"y" * 9000)) == 2048
+
+
+def _page_read(answer):
+    a, b = socket.socketpair()
+    try:
+        a.sendall(answer)
+        return lan_probe._recv_http_page(b, 2.0)
+    finally:
+        a.close()
+        b.close()
+
+
 # -- FTP release letters --------------------------------------------------------------
 
 def test_a_proftpd_release_letter_is_kept_and_the_advisory_it_fixed_is_not_reported():

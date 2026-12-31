@@ -47,7 +47,7 @@ def test_the_os_guess_reads_banners_ports_vendor_and_ttl():
         ((_ports(631, 9100),), "Network Printer"),
         ((_ports(554), None, None, "cam-front"), "IP Camera / NVR"),
         ((_ports(2375, banner="docker"),), "Docker Container"),
-        (([], "Hewlett-Packard"), "Network Printer"),
+        (([], "Hewlett Packard"), "Unknown"),
         (([],), "Unknown"),
     ]
     for args, expected in cases:
@@ -178,11 +178,229 @@ def test_a_page_title_does_not_hide_the_server_version():
     assert s._parse_service_version(80, "Apache2 Ubuntu Default Page", "")[1] != "2"
 
 
-def test_the_vendor_lookup_ignores_the_locally_administered_bit():
+def test_a_lan_host_has_the_maker_the_survey_gives_the_same_address():
+    """The LAN side had 78 prefixes of its own: it knew 274 of the 35,127 the
+    survey knows, and 13 of the 78 named a company the IEEE list does not."""
+    from scanner import oui
+    from scanner.lan_host import HYPERVISOR_OUIS
     s = _scanner()
-    assert s._lookup_vendor("00:10:83:aa:bb:cc") == "Hewlett-Packard"
-    assert s._lookup_vendor("02:10:83:aa:bb:cc") == "Hewlett-Packard"
-    assert s._lookup_vendor("ff:ff:ff:00:00:00") is None
+    assert s._lookup_vendor("00:10:83:00:53:01") == "Hewlett Packard"
+    assert s._lookup_vendor("a8:5b:78:00:53:01") == "Apple, Inc."      # was "LG Electronics"
+    assert s._lookup_vendor("ff:ff:ff:00:53:01") is None
+    prefixes = [k for k in oui.conf.manufdb.d if len(k) == 8 and k.lower() not in HYPERVISOR_OUIS]
+    assert len(prefixes) > 30000, len(prefixes)
+    differ = [k for k in prefixes
+              if s._lookup_vendor(k.lower() + ":00:53:01") != oui.lookup_vendor(k + ":00:53:01")]
+    assert differ == [], differ[:5]
+
+
+def test_a_locally_administered_address_is_nobodys():
+    """The bit was cleared and the result looked up, so a phone's random address
+    could be given a real company's name; and `manufdb` lists some 200 prefixes
+    in that space itself."""
+    from scanner import oui
+    s = _scanner()
+    for mac in ("02:10:83:00:53:01",     # Hewlett Packard with the bit set
+                "02:60:8c:00:53:01",     # listed in manufdb as 3Com
+                "3a:72:c2:00:53:01",     # listed in manufdb as Huawei
+                "de:ad:be:00:53:01"):
+        assert s._lookup_vendor(mac) == "Randomized (Local)", mac
+        assert oui.lookup_vendor(mac.upper()) == "Randomized (Local)", mac
+
+
+def test_a_virtual_machine_is_named_by_its_hypervisors_prefix():
+    # manufdb: PCS Systemtechnik for VirtualBox, Microsoft for Hyper-V, nothing for QEMU.
+    s = _scanner()
+    for mac in ("08:00:27:00:53:01", "00:15:5d:00:53:01", "52:54:00:00:53:01", "00:0c:29:00:53:01",
+                "00:16:3e:00:53:01", "00:1c:42:00:53:01", "bc:24:11:00:53:01"):
+        vendor = s._lookup_vendor(mac)
+        assert s.determine_os([], vendor) == "Virtual Machine", (mac, vendor)
+    assert s._lookup_vendor("08:00:27:00:53:01") == "PCS Systemtechnik GmbH (VirtualBox)"
+    assert s._lookup_vendor("00:15:5d:00:53:01") == "Microsoft Corporation (Hyper-V)"
+    # Microsoft's own machines are not virtual ones.
+    assert s.determine_os([], "Microsoft Corporation") == "Unknown"
+
+
+def test_the_mac_is_kept_when_the_vendor_table_fails():
+    from scanner import oui
+    s = _scanner()
+    s._local_ips_cache = set()
+    s.arp_cache = {"192.0.2.9": "00:10:83:00:53:01"}
+    saved = oui.lookup_vendor
+
+    def broken(mac):
+        raise RuntimeError("no table")
+    oui.lookup_vendor = broken
+    try:
+        assert s.get_mac_and_vendor("192.0.2.9") == ("00:10:83:00:53:01", None)
+    finally:
+        oui.lookup_vendor = saved
+
+
+def test_open_ports_say_more_than_the_maker():
+    """A Windows PC made by HP was a "Network Printer", by ASUS a "Network
+    Router", by Samsung an "Android Device": the maker was asked first."""
+    s = _scanner()
+    pc = _ports(135, 139, 445, 3389)
+    for maker in ("HP Inc.", "Hewlett Packard", "ASUSTek COMPUTER INC.", "Samsung Electronics Co.,Ltd",
+                  "Dell Inc.", "TP-Link Corporation Limited", "Randomized (Local)",
+                  "Microsoft Corporation (Hyper-V)", "Apple, Inc.", None):
+        assert s.determine_os(pc, maker, "Windows") == "Windows", maker
+        assert s.determine_os(pc, maker) == "Windows", maker
+    # Windows Firewall leaves only SMB open on many of them, and drops the ping.
+    for maker in ("HP Inc.", "ASUSTek COMPUTER INC.", "Samsung Electronics Co.,Ltd"):
+        assert s.determine_os(_ports(139, 445), maker) == "Windows", maker
+    # HP is a printer when it takes print jobs, and so is any other maker.
+    assert s.determine_os(_ports(80, 443), "HP Inc.") != "Network Printer"
+    assert s.determine_os(_ports(80, 443, 9100), "HP Inc.") == "Network Printer"
+    assert s.determine_os(_ports(80, 515, 631), "Samsung Electronics Co.,Ltd") == "Network Printer"
+    # A Windows print server is Windows.
+    assert s.determine_os(_ports(135, 445, 515), "HP Inc.") == "Windows"
+    assert s.determine_os(_ports(80, 554), "D-Link International") == "IP Camera / NVR"
+
+
+def test_samba_and_a_shared_printer_do_not_make_a_mac_or_a_router_windows():
+    s = _scanner()
+    assert s.determine_os(_ports(445), "Apple, Inc.") == "macOS / iOS Device"
+    assert s.determine_os(_ports(445, 631), "Apple, Inc.") == "macOS / iOS Device"
+    assert s.determine_os(_ports(22, 445, 631), "Raspberry Pi Trading Ltd") == "Linux (Raspberry Pi)"
+    # A TTL of 64 is not one Windows sends.
+    assert s.determine_os(_ports(53, 80, 445), "ASUSTek COMPUTER INC.", "Linux") == "Network Router"
+    # 9100 is also where Prometheus reads a server.
+    assert s.determine_os(_ports(22, 9100), "VMware, Inc.") == "Virtual Machine"
+
+
+def test_a_nas_or_a_printer_that_shares_files_is_not_windows():
+    """445 beside a web page was "Windows Server (Web / IIS)" whatever the TTL
+    said, unless the maker had a rule of its own (review of the v2.1.5
+    candidate)."""
+    s = _scanner()
+    for maker in ("Synology Incorporated", "QNAP Systems, Inc."):
+        for ttl in ("Linux", None):
+            for ports in ((445,), (80, 443, 445), (22, 80, 443, 445, 5000, 5432)):
+                assert s.determine_os(_ports(*ports), maker, ttl) == "Storage / NAS", (maker, ttl, ports)
+    # No maker rule: the TTL is what is left to say.
+    for maker in ("Brother Industries, LTD.", "HP Inc.", "Buffalo.inc", None):
+        for ports in ((445,), (80, 445), (80, 443, 445), (80, 443, 445, 5000)):
+            assert s.determine_os(_ports(*ports), maker, "Linux") == "Linux/Unix", (maker, ports)
+    assert s.determine_os(_ports(445), "Ubiquiti Inc", "Router") == "Network Router"
+    assert s.determine_os(_ports(445, 1433), None, "Linux") == "Database Server (MSSQL)"
+    # No phone shares files.
+    assert s.determine_os(_ports(445), "Randomized (Local)", "Linux") == "Linux/Unix"
+    # A printer that says so by its ports still is one, and so is Windows.
+    assert s.determine_os(_ports(80, 443, 445, 9100), "Brother Industries, LTD.", "Linux") == "Network Printer"
+    for ttl in ("Windows", None):
+        assert s.determine_os(_ports(80, 443, 445), "HP Inc.", ttl) == "Windows Server (Web / IIS)"
+        assert s.determine_os(_ports(445, 1433), None, ttl) == "Windows Server (MSSQL)"
+        assert s.determine_os(_ports(445), None, ttl) == "Windows"
+    # RPC or Remote Desktop beside it: Windows, whatever became of the TTL.
+    assert s.determine_os(_ports(80, 135, 445), None, "Linux") == "Windows Server (Web / IIS)"
+
+
+def test_a_maker_rule_matches_the_company_meant_and_no_other():
+    """The rules looked for "LG", "HTC" or "Amazon" anywhere in the name, which
+    was safe for 78 short names and is not for `manufdb`'s full ones."""
+    s = _scanner()
+    meant = {
+        "Apple, Inc.": "macOS / iOS Device",
+        "Samsung Electronics Co.,Ltd": "Android Device",
+        "Guangdong Oppo Mobile Telecommunications Corp.,Ltd": "Android Device",
+        "vivo Mobile Communication Co., Ltd.": "Android Device",
+        "Beijing Xiaomi Mobile Software Co., Ltd": "Android Device",
+        "XIAOMI Electronics,CO.,LTD": "Android Device",
+        "Huawei Device Co., Ltd.": "Android Device",
+        "HTC Corporation": "Android Device",
+        "LG Electronics (Mobile Communications)": "Android Device",
+        "Sony Interactive Entertainment Inc.": "Gaming Console",
+        "Nintendo Co.,Ltd": "Gaming Console",
+        "LG Electronics": "Smart TV",
+        "Shenzhen TCL New Technology Co., Ltd": "Smart TV",
+        "Roku, Inc.": "Smart TV",
+        "Tp-Link Technologies Co.,Ltd.": "Network Router",
+        "D-Link International": "Network Router",
+        "Netgear": "Network Router",
+        "Cisco-Linksys, LLC": "Network Router",
+        "Cisco Systems, Inc": "Cisco Network Device",
+        "Espressif Inc.": "IoT Smart Device",
+        "Raspberry Pi (Trading) Ltd": "Linux (Raspberry Pi)",
+        "Amazon Technologies Inc.": "Smart Speaker (Alexa)",
+        "Sonos, Inc.": "Smart Speaker (Sonos)",
+    }
+    for maker, device in meant.items():
+        assert s.determine_os([], maker) == device, (maker, s.determine_os([], maker))
+    for maker in ("ALGOSYSTEM Co., Ltd.", "NSSLGlobal Technologies AS", "JLG Industries, Inc.", "LG Innotek",
+                  "Ericsson-LG Enterprise", "BHTC GmbH", "Vivotek, Inc.", "NETCLEUS Systems Corporation",
+                  "Toshiba Samsung Storage Technolgoy Korea Corporation", "Digitron da Amazonia S/A",
+                  "Schunk Sonosystems GmbH", "HP Inc.", "Sony Corporation"):
+        assert s.determine_os([], maker) == "Unknown", (maker, s.determine_os([], maker))
+
+
+def test_a_phone_or_router_maker_is_not_believed_against_the_host():
+    s = _scanner()
+    # Huawei's and Xiaomi's routers answer on ports no phone does.
+    assert s.determine_os(_ports(23, 53, 80, 443), "Huawei Technologies Co.,Ltd", "Router") == "Network Router"
+    assert s.determine_os(_ports(80, 443), "Xiaomi Communications Co Ltd") == "IoT Device / Router"
+    # ASUS makes more PCs than routers.
+    assert s.determine_os([], "ASUSTek COMPUTER INC.") == "Unknown"
+    assert s.determine_os(_ports(80), "ASUSTek COMPUTER INC.") == "Network Router"
+    # A laptop, and a PC with a TP-Link adapter: a TTL of 128.
+    assert s.determine_os([], "Samsung Electronics Co.,Ltd", "Windows") == "Windows"
+    assert s.determine_os([], "TP-Link Corporation Limited", "Windows") == "Windows"
+    # A random address is a phone's only while nothing says more.
+    assert s.determine_os([], "Randomized (Local)") == "Mobile Phone (Random MAC)"
+    assert s.determine_os([], "Randomized (Local)", "Linux") == "Mobile Phone (Random MAC)"
+    assert s.determine_os([], "Randomized (Local)", "Windows") == "Windows"
+    assert s.determine_os(_ports(22, 80), "Randomized (Local)", "Linux") == "Linux Server (Web)"
+
+
+def _deep_guess(os_version, vendor="Apple, Inc.", banner=""):
+    """The `os` of a host a DEEP sweep read `os_version` from over SMB. Nothing is sent."""
+    from scanner import smb_enum
+
+    class _IPC:
+        found = None
+
+        def emit(self, event, data=None, **k):
+            if event == "intrusion_host_found":
+                self.found = data
+
+    ipc = _IPC()
+    s = LANScanner(ipc)
+
+    def scan_port(ip, port, open_ports, lock, timeout=None):
+        if port in (80, 445):
+            with lock:
+                open_ports.append({"port": port, "banner": banner if port == 80 else ""})
+
+    s.scan_port = scan_port
+    s.get_mac_and_vendor = lambda ip: ("00:00:5e:00:53:01", vendor)
+    s.probe_ttl = lambda ip: None
+    s._reverse_dns = lambda ip: None
+    s._scan_udp_port = lambda *a, **k: None
+    s._is_this_machine = lambda ip: False
+    s._gateways = set()
+    cls = smb_enum.SMBEnumerator
+    saved = cls._ntlm_info_and_signing, cls._check_smbv1
+    cls._ntlm_info_and_signing = lambda self, ip, port: ({"os_version": os_version} if os_version else {}, True)
+    cls._check_smbv1 = lambda self, ip, port: (False, None)
+    try:
+        s.scan_host("192.0.2.50", "DEEP")
+    finally:
+        cls._ntlm_info_and_signing, cls._check_smbv1 = saved
+        if s._port_pool is not None:
+            s._port_pool.shutdown(wait=False)
+    return ipc.found["os"]
+
+
+def test_a_windows_version_read_over_smb_decides():
+    """A DEEP sweep that had just read "Windows 10.0 build 19045" left the guess
+    from the maker standing beside it."""
+    assert _deep_guess("Windows 10.0 build 19045") == "Windows"
+    assert _deep_guess("Windows 10.0 build 19045", banner="Home router") == "Windows"
+    # A guess that already names a Windows role says more.
+    assert _deep_guess("Windows 10.0 build 20348", vendor="Dell Inc.") == "Windows Server (Web / IIS)"
+    # Samba gives no version, and changes nothing.
+    assert _deep_guess(None) == "macOS / iOS Device"
 
 
 def test_the_snmp_probe_is_one_credential_free_v3_discovery():
@@ -273,7 +491,7 @@ def test_every_name_the_scanner_is_reached_by_is_still_on_it():
 
 def test_the_constants_are_still_importable_from_scanner_lan():
     for name in ("ARP_SETTLE_SECONDS", "MAX_PORT_PROBE_THREADS", "MAX_UDP_SWEEP_ADDRESSES",
-                 "OUI_DB", "STEALTH_TIMEOUT", "TARGET_PORTS"):
+                 "STEALTH_TIMEOUT", "TARGET_PORTS"):
         assert hasattr(lan, name), name
     assert lan.MAX_UDP_SWEEP_ADDRESSES == 1024
     assert lan.MAX_PORT_PROBE_THREADS == 128

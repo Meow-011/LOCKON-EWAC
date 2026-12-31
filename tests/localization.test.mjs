@@ -1938,9 +1938,17 @@ test('the method appendix states the two-groups rule and what it costs', () => {
   assert.match(m.two_groups_rule, /places 100 m apart or less always one group/);
   assert.match(m.two_groups_rule, /path loss exponent \(2 to 4\) of their own/);
   assert.match(m.two_groups_rule, new RegExp(`less than once in ${Math.round(1 / TWO_GROUPS_P_MAX).toLocaleString('en-US')} `));
-  assert.match(m.two_groups_rule, /keeps its position and radius and is marked heard at two groups of places/);
-  const cost = m.limitations.find(l => /^Code G /.test(l));
-  assert.ok(cost, 'the limits say what G misses and what it marks wrongly');
-  assert.match(cost, /one fixed access point in none/);
-  assert.match(cost, /A survey placed before position method version 6 was not checked\.$/);
+  assert.match(m.two_groups_rule, /keeps its position and radius \(or takes its device's, by the device rule\) and is marked heard at two groups of places/);
+  // What it misses, by length of pass, and what it marks wrongly: the review of
+  // v2.1.4 found neither stated for short passes or for walked routes.
+  const misses = m.limitations.find(l => /^Code G /.test(l));
+  assert.ok(misses, 'the limits say what G misses');
+  assert.match(misses, /76% of runs with 500 m driven past each, 30 m away, but in 42% with 400 m, 3% with 300 m and none with 200 m/);
+  assert.match(misses, /After passes of 300 m or less, a network without G may still be two radios\./);
+  const wrong = m.limitations.find(l => /^Buildings can earn one fixed access point code G\./.test(l));
+  assert.ok(wrong, 'the limits say what G marks wrongly');
+  assert.match(wrong, /In free space none was marked\./);
+  assert.match(wrong, /in none of 2,577 runs driven once and 1% driven three times, but in 4% walked once .* and 7% walked three times/);
+  const position = m.limitations.find(l => /^The position and radius of a network marked G /.test(l));
+  assert.match(position, /A survey placed before position method version 6 was not checked for G, and version 6 pooled a marked network with the rest of its device, which could drop the mark\.$/);
 });
