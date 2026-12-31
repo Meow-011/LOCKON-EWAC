@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { useEngineStore } from './engineStore';
 import { safeSessionStorage } from './sessionPersist';
-import type { SweepTarget } from '../types/engine';
+import type { CveInfo, SweepTarget } from '../types/engine';
 
 export interface DiscoveredHost {
   ip: string;
@@ -218,6 +219,13 @@ interface IntrusionState {
    * mean the hosts shown are partial.
    */
   sweepAborted: boolean;
+  /**
+   * The CVE data in force when the current sweep started, which its archive
+   * records. An update during the sweep changes the data for the hosts still to
+   * come, so this is the older of the two: what every host was matched against
+   * at least. Null when the engine had not said (`cve_info` fills it then).
+   */
+  sweepCveData: CveInfo | null;
 
   // Actions
   startIntrusion: (subnet?: string, scanMode?: string, subnetSsids?: Record<string, string | null>) => void;
@@ -244,6 +252,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
   isActive: false,
   interrupted: false,
   sweepAborted: false,
+  sweepCveData: null,
   progress: 0,
   scannedCount: 0,
   totalCount: 0,
@@ -292,6 +301,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
       hasScanned: true,
       interrupted: false,
       sweepAborted: false,
+      sweepCveData: useEngineStore.getState().cveInfo,
     };
   }),
   stopIntrusion: () => set({ isActive: false }),
@@ -379,6 +389,7 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
     hasScanned: false,
     interrupted: false,
     sweepAborted: false,
+    sweepCveData: null,
   })
 }), {
   name: 'lockon-lan-audit',
@@ -392,6 +403,8 @@ export const useIntrusionStore = create<IntrusionState>()(persist((set) => ({
     isActive: s.isActive, interrupted: s.interrupted,
     // So a stopped sweep still reads as stopped after a reload.
     sweepAborted: s.sweepAborted,
+    // A sweep saved after a reload was matched against the same data as before it.
+    sweepCveData: s.sweepCveData,
   }),
   merge: (persisted, current) => {
     const p = (persisted ?? {}) as Partial<IntrusionState>;
