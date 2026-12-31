@@ -10,7 +10,7 @@ import autoTable from 'jspdf-autotable';
 
 import { apsOf, ascii } from '../archive';
 import { deviceCount, networksFromDevices } from '../../devices';
-import { formatCoverage, formatMetres, formatSpan, outageTotals, spansOf } from '../../coverageDB';
+import { describeUnsure, formatCoverage, formatMetres, formatSpan, outageTotals, spansOf } from '../../coverageDB';
 import { sixGhzSupportNote } from '../../bandSupport';
 import { SEVERITY_LEVELS, severityRgb } from '../../severityStyle';
 import { geometry, TABLE_MARGIN } from '../geometry';
@@ -158,6 +158,16 @@ export function renderSurveyCoverage(
               covY,
               `${formatSpan(down.seconds).toUpperCase()} OF THIS MISSION HAD NO WI-FI SCANNING`,
               ascii(`For ${formatSpan(down.seconds)} of the ${formatSpan(section.row.duration_seconds)} (${Math.round((100 * down.seconds) / section.row.duration_seconds)}%), the GPS recorded the route while the Wi-Fi adapter was not scanning, in ${down.outages.length} outage(s), listed above with the reason logged. ${down.metres > 0 ? `The ${formatMetres(down.metres)} driven then is part of the route on the map, and is` : 'What was passed then is'} not surveyed: it is left out of the distance and the area above, and no conclusion about networks present or absent there can be drawn.`),
+              [254, 252, 232], [234, 179, 8], [161, 98, 7]
+            );
+          }
+
+          const quiet = describeUnsure(section.row);
+          if (quiet) {
+            covY = callout(
+              covY,
+              `${formatSpan(outageTotals(section.row, true).seconds).toUpperCase()} WHERE WI-FI SCANNING IS NOT KNOWN`,
+              ascii(`Whether the Wi-Fi adapter was scanning is ${quiet}. It is not counted as an outage either. No conclusion about networks present or absent there can be drawn.`),
               [254, 252, 232], [234, 179, 8], [161, 98, 7]
             );
           }

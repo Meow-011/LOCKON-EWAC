@@ -154,9 +154,11 @@ export function TopBar() {
           <span
             data-testid="scan-stall-badge"
             title={scanStall.message}
-            className="px-2 py-0.5 rounded border border-risk-high/50 bg-risk-high/15 text-risk-high text-[10px] font-tactical tracking-widest"
+            className={`px-2 py-0.5 rounded border text-[10px] font-tactical tracking-widest ${scanStall.unsure
+              ? 'border-risk-medium/50 bg-risk-medium/15 text-risk-medium'
+              : 'border-risk-high/50 bg-risk-high/15 text-risk-high'}`}
           >
-            WI-FI NOT SCANNING
+            {scanStall.unsure ? 'NO WI-FI HEARD' : 'WI-FI NOT SCANNING'}
           </span>
         )}
         {activeMission ? (

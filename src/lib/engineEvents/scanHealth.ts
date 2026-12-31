@@ -5,7 +5,9 @@
  * street and exactly what airplane mode, a radio that did not come back after
  * resume, or a driver refusing every scan request also look like. The engine
  * tells them apart (`engine/scanner/scan_health.py`) and says so with
- * `scan_stalled`; `scan_resumed` when the radio is heard again. The survey is
+ * `scan_stalled`; `scan_resumed` when the radio is heard again. With a driver
+ * that does not say when a scan has finished it sometimes cannot tell, and says
+ * that instead (`certain: false`). The survey is
  * never stopped for it: losing the adapter outright is `scan_error`'s.
  *
  * Both are written into the mission's record, so the report says which part of
@@ -23,7 +25,7 @@ import { useEngineStore } from '../../stores/engineStore';
 import type { EngineMessage, ScanStall } from '../../types/engine';
 import type { RouterContext } from './context';
 import { STALL_DETAIL } from '../wifiOutages';
-import { wifiFaultOver, wifiFaultStarted } from './wifiFaults';
+import { firstUnsureOfRun, wifiFaultOver, wifiFaultStarted } from './wifiFaults';
 
 /** The payload as a `ScanStall`, or null when it is not one. */
 export function toScanStall(data: unknown): ScanStall | null {
@@ -36,6 +38,7 @@ export function toScanStall(data: unknown): ScanStall | null {
     error_code: typeof d.error_code === 'string' ? d.error_code : null,
     cycles: num(d.cycles),
     seconds: num(d.seconds),
+    unsure: d.certain === false,
   };
 }
 
@@ -47,9 +50,15 @@ export function registerScanHealthEvents(ctx: RouterContext): () => void {
     if (!stall) return;
     useEngineStore.setState({ scanStall: stall });
     const why = (msg.data as { why?: unknown }).why;
+    const reason = typeof why === 'string' && why ? why : '';
     // Dated from the first bad scan: the engine waits for several before it says so.
-    wifiFaultStarted('stall', 'SCAN_ERROR',
-      `${STALL_DETAIL}${typeof why === 'string' && why ? `: ${why}` : ''}.`, stall.seconds);
+    if (stall.unsure) {
+      wifiFaultStarted('stall', 'SCAN_ERROR', reason || 'nothing was heard', stall.seconds, false);
+      // With such a driver every quiet road is one; the badge shows each.
+      if (!firstUnsureOfRun()) return;
+    } else {
+      wifiFaultStarted('stall', 'SCAN_ERROR', `${STALL_DETAIL}${reason ? `: ${reason}` : ''}.`, stall.seconds);
+    }
     showEngineToast(`WI-FI: ${stall.message}`, 'warning', 12000);
   });
 
@@ -57,7 +66,7 @@ export function registerScanHealthEvents(ctx: RouterContext): () => void {
     wifiFaultOver(['stall'], 'The Wi-Fi adapter is scanning again.');
     const had = useEngineStore.getState().scanStall;
     useEngineStore.setState({ scanStall: null });
-    if (!had) return;
+    if (!had || had.unsure) return;
     const data = (msg.data ?? {}) as { message?: unknown };
     showEngineToast(
       `WI-FI: ${typeof data.message === 'string' && data.message

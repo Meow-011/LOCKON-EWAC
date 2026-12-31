@@ -15,7 +15,7 @@ import {
   sweepScopesOf, tlsInspectionsOf, wpsMeasured,
 } from '../archive';
 import { WEB_PORTS } from '../../constants';
-import { formatMetres, formatSpan, outageTimes, outageTotals, wifiOf } from '../../coverageDB';
+import { describeUnsure, formatMetres, formatSpan, outageTimes, outageTotals, wifiOf } from '../../coverageDB';
 import { RECEIVE_ANTENNA_MAX_DBI } from '../../localization';
 import { untestedCipherFamilies } from '../../riskEngine';
 import { archiveChecks, tcpPortOpen } from '../../sweepChecks';
@@ -192,6 +192,8 @@ export function limitLines(data: ReportData): string[] {
       lines.push(`${name}: the Wi-Fi was not scanning from ${listed(down.outages.map(o => `${outageTimes(o)}, ${o.reason}`), 3, '; ')}. `
         + `${down.metres > 0 ? `The ${formatMetres(down.metres)} driven then was` : 'What was passed then was'} not surveyed: networks there are not in this report (SURVEY COVERAGE).`);
     }
+    const quiet = describeUnsure(s.row);
+    if (quiet) lines.push(`${name}: whether the Wi-Fi was scanning is ${quiet} (SURVEY COVERAGE).`);
     if (!wifiOf(s.row)?.logged && !s.report.simulated) {
       lines.push(`${name}: surveyed before v2.1.5, which did not log every time the Wi-Fi adapter stopped scanning, so part of the route may have been driven with nothing listening (SURVEY COVERAGE).`);
     }

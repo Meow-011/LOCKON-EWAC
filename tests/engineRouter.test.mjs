@@ -274,6 +274,56 @@ test('two faults at once are over when both are', async () => {
   useMissionStore.getState().stopMission();
 });
 
+test('a radio the engine cannot judge is written as not known, and said once a run', async () => {
+  const id = await recording();
+  emit('scan_started', { mission_id: id });
+  toasts = [];
+  const quiet = { message: 'It is not known whether the Wi-Fi adapter is scanning.', why: 'nothing has been heard', certain: false, seconds: 0 };
+  emit('scan_stalled', quiet);
+  assert.equal(useEngineStore.getState().scanStall.unsure, true);
+  emit('scan_resumed', { message: 'hearing again' });
+  emit('scan_stalled', quiet);
+  assert.equal(toasts.length, 1, toasts.map(t => t.message).join(' | '));
+  // Then Windows refuses the requests: known now. And accepts them again: not known again.
+  emit('scan_stalled', { message: 'off', why: 'the radio is off', certain: true, seconds: 0 });
+  emit('scan_stalled', quiet);
+  emit('scan_resumed', {});
+  assert.deepEqual((await eventsOf(id)).map(r => [r.kind, r.detail.slice(0, 40)]), [
+    ['SCAN_ERROR', 'It is not known whether the Wi-Fi adapte'], ['SCAN_RECOVERED', 'The Wi-Fi adapter is scanning again.'],
+    ['SCAN_ERROR', 'It is not known whether the Wi-Fi adapte'], ['SCAN_ERROR', 'The Wi-Fi adapter stopped scanning: the '],
+    ['SCAN_ERROR', 'It is not known whether the Wi-Fi adapte'], ['SCAN_RECOVERED', 'The Wi-Fi adapter is scanning again.']]);
+  useMissionStore.getState().stopMission();
+});
+
+test('a stall is no outage while another adapter is completing scans, and is one once that stops too', async () => {
+  const id = await createMission('ROUTER-REC');
+  useMissionStore.getState().startMission({ id, name: 'ROUTER-REC', start_time: new Date(Date.now() - 600_000).toISOString() });
+  const cover = (scanning, seconds = 0) => emit('extra_adapter', { name: 'USB adapter', state: 'cover', scanning, seconds });
+  const stall = { message: 'stalled', why: 'the radio is off', certain: true, seconds: 200 };
+  const kinds = async () => (await eventsOf(id)).map(r => r.kind);
+  cover('yes');
+  emit('scan_stalled', stall);
+  assert.deepEqual(await kinds(), [], 'the survey is still listening');
+  toasts = [];
+  cover('no', 20);
+  assert.match(toasts.at(-1).message, /Nothing is being recorded from any Wi-Fi adapter now/);
+  cover('yes');
+  cover('unsure', 0);
+  emit('scan_resumed', {});
+  const rows = await eventsOf(id);
+  assert.deepEqual(rows.map(r => r.kind), ['SCAN_ERROR', 'SCAN_RECOVERED', 'SCAN_ERROR', 'SCAN_RECOVERED']);
+  const ms = (s) => Date.parse(`${s.slice(0, 19).replace(' ', 'T')}Z`);
+  assert.ok(Math.abs(ms(rows[1].at) - ms(rows[0].at) - 20_000) <= 2000, 'from when the other one stopped, not the first');
+  assert.match(rows[2].detail, /^It is not known whether .*the other one heard nothing/);
+  // A stall first, then an adapter plugged in; and the next run starts with none.
+  emit('scan_stalled', stall);
+  cover('yes');
+  emit('scan_started', { mission_id: id });
+  emit('scan_stalled', { ...stall, seconds: 0 });
+  assert.deepEqual((await kinds()).slice(4), ['SCAN_ERROR', 'SCAN_RECOVERED', 'SCAN_ERROR']);
+  useMissionStore.getState().stopMission();
+});
+
 test('a fallback adapter that works, and a refused second START, are said and not recorded as faults', async () => {
   const id = await recording();
   emit('scan_error', { message: 'The adapter chosen in Settings (USB) was not found, so this survey is scanning with Built-in instead.',
@@ -833,7 +883,7 @@ test('an engine that dies before it has answered the stop is resumed, and the st
       await until(() => commands().length === 1);
       emit('scan_started', { mission_id: id });
     });
-    assert.deepEqual((await eventsOf(id)).map(e => e.kind),
+    assert.deepEqual((await eventsOf(id)).filter(e => !/clock was set back/.test(e.detail)).map(e => e.kind),
       ['PAUSED', 'RESUMED', 'SCAN_ABORTED', 'RESUMED']);
     await endSurvey();
   }

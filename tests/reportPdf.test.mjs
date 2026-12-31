@@ -1534,6 +1534,26 @@ test('a Wi-Fi outage is said in the summary, the limits and the coverage, and an
   assert.match(old, /not known throughout/);
 });
 
+test('time in which Wi-Fi scanning is not known is said in the summary, the limits and the coverage, not as an outage', async () => {
+  const aps = [{ bssid: '00:00:5E:00:53:01', ssid: 'kestrel', encryption: 'WPA2' }];
+  const quiet = (from, to, seconds) => ({ from: `2026-12-08 ${from}`, to: `2026-12-08 ${to}`, seconds, metres: 1000, toEnd: false,
+    unsure: true, reason: "nothing has been heard, and this adapter's driver does not say when a scan has finished" });
+  const coverage = {
+    distance_metres: 6660, duration_seconds: 1800, recorded_seconds: 1800, unrecorded_seconds: 0, point_count: 1800,
+    gap_count: 0, gap_threshold_seconds: 30, aps_2g: 1, aps_5g: 0, aps_6g: 0, computed_at: '2026-12-08 10:00:00',
+    unrecorded_spans: JSON.stringify([{ wifi: { logged: true, outages: [
+      quiet('10:05:00', '10:10:00', 300), quiet('10:20:00', '10:25:00', 300)] } }]),
+  };
+  const { lines } = await renderDocument([wifi(aps, { rawData: { accessPoints: aps, missionId: 'M-QUIET', coverage } })]);
+  const text = textOf(lines).replace(/\s+/g, ' ');
+  assert.match(text, /10m with Wi-Fi scanning not known/, 'the operations table');
+  assert.match(text, /whether the Wi-Fi was scanning is not known for 10m, .{10,90}: nothing has been heard/, 'the limits');
+  assert.match(text, /10M WHERE WI-FI SCANNING IS NOT KNOWN/, 'the callout');
+  assert.match(text, /The 2\.00 km of route recorded then is not counted as surveyed\. It is not counted as an outage either\./);
+  assert.match(text, /20m of 30m; 10m \(33%\) recorded the route only, and it is not known/, 'Time recorded');
+  assert.doesNotMatch(text, /HAD NO WI-FI SCANNING|all of it/);
+});
+
 /** A made-up survey of 48 networks at Port Kestrel, most of them with an issue, listed in NETWORKS. */
 function wideSurvey() {
   const security = ['OPEN', 'WEP', 'WPA', 'WPA2', 'WPA2'];

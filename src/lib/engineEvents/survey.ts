@@ -8,7 +8,7 @@
  */
 import { engineIPC } from '../ipc';
 import { logGps, logAccessPoint, markMissionSimulated, recordMissionEvent, unixToDbTime, type FixQuality } from '../wardrivingDB';
-import { forgetWifiFaults, noteEvent, wifiFaultOver, wifiFaultStarted } from './wifiFaults';
+import { forgetWifiFaults, noteEvent, wifiCover, wifiFaultOver, wifiFaultStarted, wokeSince } from './wifiFaults';
 import { engineAnswered, gpsPortMoved, scanStarted } from '../surveyControl';
 import { asleepSentence, formatSleep } from '../coverageDB';
 import { metresBetween, gpsStepFloorM } from '../localization';
@@ -372,6 +372,7 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
     const to = typeof data.to === 'number' && Number.isFinite(data.to) ? data.to : null;
     if (from === null || to === null || to <= from) return;
     showEngineToast(sleptToast(to - from), 'warning', 12000);
+    wokeSince(Date.now() - to * 1000);
     const mState = useMissionStore.getState();
     const mission = mState.activeMission;
     if (!mission) return;
@@ -392,10 +393,20 @@ export function registerSurveyEvents(ctx: RouterContext): () => void {
   /*
     A second Wi-Fi adapter joined the survey, or was pulled out
     (engine/ipc/survey.py, `_extra_adapter_loop`). Told, not recorded: neither
-    leaves a gap in the survey, since the first adapter scans throughout.
+    leaves a gap in the survey while the first adapter scans. `cover` says
+    whether an extra adapter is scanning, for when the first is not.
   */
   const unsubExtraAdapter = engineIPC.on('extra_adapter', (msg: EngineMessage) => {
-    const text = (msg.data as { message?: string } | undefined)?.message;
+    const data = (msg.data ?? {}) as { message?: string; state?: string; scanning?: unknown; seconds?: unknown };
+    if (data.state === 'cover') {
+      const scanning = data.scanning === 'yes' || data.scanning === 'unsure' ? data.scanning : 'no';
+      if (wifiCover(scanning, typeof data.seconds === 'number' && Number.isFinite(data.seconds) ? data.seconds : 0)) {
+        showEngineToast('WI-FI: Nothing is being recorded from any Wi-Fi adapter now. '
+          + 'Check airplane mode and that the adapters are connected.', 'warning', 12000);
+      }
+      return;
+    }
+    const text = data.message;
     if (text) showEngineToast(`SCAN: ${text}`, 'info', 10000);
   });
 

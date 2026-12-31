@@ -343,6 +343,12 @@ describe('the scan stall badge', () => {
     useEngineStore.setState({ scanStall: null } as any);
   });
 
+  test('when the engine cannot tell, it does not say the radio is not scanning', () => {
+    mount({ scanning: true, scanStall: { ...STALL, unsure: true, message: 'It is not known whether it is scanning.' } }, { ...MISSION, is_simulated: 0 });
+    expect(screen.getByTestId('scan-stall-badge').textContent).toBe('NO WI-FI HEARD');
+    useEngineStore.setState({ scanStall: null } as any);
+  });
+
   test('absent once it is back, and cleared when the survey is stopped', () => {
     const { unmount } = mount({ scanning: true, scanStall: null }, { ...MISSION, is_simulated: 0 });
     expect(screen.queryByTestId('scan-stall-badge')).toBeNull();

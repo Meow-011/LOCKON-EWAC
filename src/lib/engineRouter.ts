@@ -45,7 +45,7 @@ import { useAuditResultsStore } from '../stores/auditResultsStore';
 import { useReportStore } from '../stores/reportStore';
 import { usePassiveSigintStore } from '../stores/passiveSigintStore';
 import { completeSession } from './intrusionDB';
-import { recordMissionEvent } from './wardrivingDB';
+import { noteClock, recordMissionEvent } from './wardrivingDB';
 import type { EngineMessage } from '../types/engine';
 import { mapEngineStatus } from '../types/engine';
 import { routerContext, type EngineRouterHooks } from './engineEvents/context';
@@ -369,6 +369,9 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
       engineIPC.send('ping').catch(() => {});
       askStatus().catch(() => {});
     }
+    // A clock set back is dated to within a poll or so of when it was.
+    const surveyed = useMissionStore.getState().activeMission;
+    if (surveyed) void noteClock(surveyed.id);
   }, 2000);
 
   return () => {
