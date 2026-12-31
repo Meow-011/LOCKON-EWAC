@@ -56,7 +56,7 @@ Everything the application does, and why each part works the way it does. The [R
 - **Exports are one grouped menu.** PDF, CSV, the retest CSV, JSON, KMZ and GeoJSON live under a single `EXPORT` menu grouped by what the reader of the file will do with it. The map export is a KMZ rather than a KML because the two placemark icons travel inside it: as hrefs they were fetched from Google over plain HTTP, which meant a cleartext request leaving the client's machine at the moment they opened the assessment. A survey's CSV is filed the way the KMZ's folders are: worst severity first, then by issue, then by name, and its first columns are SEVERITY, ISSUE, SSID, BSSID, ENCRYPTION and POSITION, with what to do about the finding in WHAT_TO_DO. SEVERITY says "No finding" where nothing was raised, and "not assessed" for the computer that ran a LAN sweep. An access point with a likely or confirmed rogue verdict is filed under that verdict in both, even when another of its findings is worse, because the first thing to find out is whose radio it is; its colour and shape stay those of its worst finding. The KMZ draws only access points with a position, but its summary counts every one in the survey and says how many it left off the map, why (moved with the receiver, heard too far apart, or no GPS fix), and how many of those are CRITICAL or HIGH. **RETEST CSV**, under DATA once a baseline is chosen under COMPARE AGAINST, writes every finding of that comparison, one row each with its group (STILL OPEN, NEWLY FOUND, NOT CHECKED IN THE BASELINE, NO LONGER SEEN, NOT RE-CHECKED), in the PDF's order: the PDF prints at most 60 rows a group and says where the rest are. It is a file of its own, so the archive's CSV stays one row per access point or host, and each click writes one file. `PURGE` sits outside the menu, behind a divider, because it is irreversible. Spatial exports are disabled with the reason shown for a LAN sweep, which has no coordinates in it, rather than accepting the click and answering with a toast.
 - **Persistent Asset Database:** Native SQLite persistence layer (`ewac.db`) for all intel reports, findings, and host discovery state. Prevents `QuotaExceededError` from local storage limitations and ensures enterprise-scale data integrity.
 - **Database backup in one click:** BACK UP NOW in Settings → Local Data saves a copy of `ewac.db` in your Downloads folder, named for the date and time. It is safe during a survey, never overwrites a file, and neither PURGE nor the uninstaller deletes it. Restoring is by hand, with the steps on the card and in docs/TROUBLESHOOTING.md.
-- **A copy before every update that changes the database:** a new version that is about to change the database saves a copy in Downloads first, named `…-before-v` plus the version, and keeps the first and the newest one made by each of the last three versions. After a failed update it also keeps the copy from before it, and a few made since, whether you start the same version again or a newer one that fixes the update. Nothing to set up; Settings → Local Data names the last one. If it could not be made, a warning says why when the window opens. A failed copy never stops the app from starting.
+- **A copy before every update that changes the database:** a new version that is about to change the database saves a copy in Downloads first, named `…-before-v` plus the version, and keeps the first and the newest one made by each of the last three versions, with up to two more of each that hold work those do not (an older copy put back by mistake used to cost the newer one). After a failed update it also keeps the copy from before it, and a few made since, whether you start the same version again or a newer one that fixes the update. Nothing to set up; Settings → Local Data names the last one. If it could not be made, a warning says why when the window opens. A failed copy never stops the app from starting.
 - **Comprehensive Intelligence Reports:** Select multiple archives across both wardriving surveys and LAN audits to combine them into a single PDF, complete with an **Interactive Clickable Table of Contents**. The PDF is written for the people who own the networks: a two-page executive summary with the top actions and what the report cannot tell you, then findings grouped by issue with one row per affected network or host. Its length follows the findings, not the number of networks heard; the per-network detail is in the CSV and KMZ.
 - **Archive import:** IMPORT on the Archive page loads an archive from a JSON file. It is marked as imported on screen ("IMPORTED — NOT FROM THIS TOOL") and in the PDF, because this installation cannot vouch for where it came from.
 - **An archive says what saved it.** From v2.1.1 every archive records the application version that saved it, and a survey the version of the position method that placed its access points. The PDF's appendix prints what each archive recorded, or "not recorded (saved before v2.1.1)", rather than this build's version for all of them, and an imported archive keeps the stamp it came with. What a DEEP sweep read on port 445 is counted from its hosts: the appendix says how many had 445 open and on how many SMB signing and SMBv1 were read, and a sweep that read neither (one from before v2.1.0) says so.
@@ -389,21 +389,35 @@ less than once in 100,000 (an F test, times the pairs of groups compared), the
 network is marked G. Its note gives how far apart the two groups were, the
 strongest reading of each, and how far apart their own fits put a transmitter.
 It keeps the estimator's position and radius, which may be neither radio's,
-because one fixed access point could still have been heard at both.
+because one fixed access point could still have been heard at both. If other
+networks of the same device can be placed, it takes their position instead, and
+from v2.1.5 its own readings are left out of that position and the mark stays;
+in v2.1.4 it was pooled with them and usually lost the mark (470 of 590
+simulated runs).
 
 Simulated with 3 dB of fading, one fixed access point heard from roads either
 side of it was marked in none of 60 runs in any of the 36 settings the v2.1.3
 review tried (2.4, 5 and 5.8 GHz, 0, 5 or 9 dBi, with or without a ground
 reflection), nor in any of 8,220 runs on two roads within 300 m of it. Two
-radios 300 m to 1.5 km apart that the bound left placed were marked in 1,647
-of 3,250 runs: 98% with each radio 15 m from its road, 76% at 30 m, and 18% at
+radios 300 m to 1.5 km apart that the bound left placed were marked in 1,699
+of 3,253 runs: 99% with each radio 15 m from its road, 76% at 30 m, and 21% at
 60 m, where the readings fall off too gently along a road to show where they
-point. Buildings shape the readings too. Where they shade a road alike for 50
+point. Those are 500 m drives past each radio with a scan every 25 m. A shorter
+pass gives the test too few places: at 30 m, 42% were marked after 400 m past
+each, 3% after 300 m and none after 200 m, so after passes of 300 m or less a
+network without G may still be two radios. A slower pass finds more: with a
+scan every 8 m, 41% after 200 m and 99% after 300 m. Buildings shape the
+readings too. Where they shade a road alike for 50
 to 100 m (6 to 8 dB), one fixed access point heard strongly from two roads was
-marked in 17 of 1,237 simulated runs that compared the two (up to 3 of 60 in
-one setting), and two radios in that shade in 101 of 790. On the development
-database version 6 marks no network and changes no other code or position: no
-placed network there was heard at -60 dBm or stronger in two groups of places.
+marked in 40 of 2,251 simulated runs that compared the two (up to 3 of 26 in
+one setting), and two radios in that shade in only 101 of 1,575. Walking a
+route, or driving it again, marks a fixed one more often, because places close
+together share one shadow: with shadowing alike for 10 to 50 m (4 to 6 dB), in
+none of 2,577 runs driven once and 1% driven three times, but 4% walked once
+and 7% walked three times, up to 52 of 243 in one setting. On the development
+database version 6 marks no network and changes no other code or position, and
+neither does version 7 (v2.1.5): no placed network there was heard at -60 dBm
+or stronger in two groups of places.
 A survey placed before v2.1.4 was not checked, and the report's limits say how
 many of its placed networks that leaves.
 
@@ -460,7 +474,8 @@ Previously every source and layer was registered inside MapLibre's `load` event,
 - The same holds for a basemap whose style loads while its tiles do not: SATELLITE, whose style is built in, or DARK with its style read from the WebView's cache. A return that draws no tile before its tiles fail asks the server once more, at once. An answer keeps the offline map, as above. No answer is taken for a dead spot, so the map tries again later. Until v2.1.4 these two went back and forth behind a block page.
 - Once the connection changes, the message stops saying the map is waiting for it.
 - A map that has drawn no online tile, such as on a rig parked where the tiles cannot load, moves to the offline one once its tiles have kept failing for 4 seconds. Until v2.1.4 it waited for more failures, which a map that does not move never makes, and stayed blank.
-- The report's survey figure counts its tiles once the survey is framed. When more failed than loaded, or tiles were still loading when its wait ran out, the figure is drawn on the offline archive, or on the grid, with the BASEMAP note under it. Before, it could be an online map with the survey area blank. Under a grid, the note says whether no archive could be read or the installed one was read but would not load.
+- With 3D on, the ground's elevation tiles come from another server and say nothing about the basemap. Until v2.1.5 each one that loaded kept a map whose imagery was blocked online and blank, and a blocked elevation server could take a good basemap away.
+- The report's survey figure counts its tiles once the survey is framed. When more failed than loaded, or tiles were still loading when its wait ran out, the figure is drawn on the offline archive, or on the grid, with the BASEMAP note under it. From v2.1.5, with no archive installed, a wait that ran out with most of the tiles loaded keeps the online map, and the note says it may be incomplete and how many tiles had not arrived. Before, it could be an online map with the survey area blank. Under a grid, the note says whether no archive could be read or the installed one was read but would not load.
 
 **Nothing is fetched at startup any more.** The four interface typefaces are carried in the build rather than requested from Google: a security tool that opens a connection to a third party every time it starts is making a request somebody eventually has to explain, and the tool used to look like one application on a desk and a different one in the field. The shipped policy now names no font host at all.
 
