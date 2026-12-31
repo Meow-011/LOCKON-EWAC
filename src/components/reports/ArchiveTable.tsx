@@ -125,9 +125,15 @@ export function ArchiveTable({ selectedReport, tableData, sortConfig, handleSort
               return (
                 <tr key={i} className="hover:bg-space-800/30 transition-colors cursor-pointer" onClick={() => { setFocusBssid(ap.bssid); setViewMode('MAP'); }}>
                   <td className="p-3 max-w-[240px]">
-                    <div className={`font-bold truncate ${SEVERITY_ORDER[sev.severity] >= SEVERITY_ORDER.HIGH ? 'text-risk-critical' : 'text-white'}`}>
+                    {/* The row's click, for the keyboard: a table row takes no focus. */}
+                    <button
+                      type="button"
+                      onClick={e => { e.stopPropagation(); setFocusBssid(ap.bssid); setViewMode('MAP'); }}
+                      aria-label={`${ap.ssid ? visibleText(ap.ssid) : '<Hidden>'} (${ap.bssid}): show on the map`}
+                      className={`block max-w-full text-left font-bold truncate rounded focus:outline-none focus-visible:ring-1 focus-visible:ring-neon-400 ${SEVERITY_ORDER[sev.severity] >= SEVERITY_ORDER.HIGH ? 'text-risk-critical' : 'text-white'}`}
+                    >
                       {ap.ssid ? visibleText(ap.ssid) : '<Hidden>'}
-                    </div>
+                    </button>
                     {/* Never truncated: a partial MAC address
                         identifies nothing, and this is the
                         field a reader uses to match a row

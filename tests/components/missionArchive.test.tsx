@@ -28,10 +28,12 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 const getMissionData = vi.fn(async (_id: string, _method?: string) => ({ aps: [], gpsPath: [] }));
 const deleteMission = vi.fn(async (_id: string) => {});
 let missionRows: any[] = [];
+/** The error `getMissions` fails with, when set. */
+let listFails: string | null = null;
 
 vi.mock('../../src/lib/wardrivingDB', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/lib/wardrivingDB')>()),
-  getMissions: async () => missionRows,
+  getMissions: async () => { if (listFails) throw new Error(listFails); return missionRows; },
   getMissionData: (id: string, method?: string) => getMissionData(id, method),
   deleteMission: (id: string) => deleteMission(id),
 }));
@@ -55,6 +57,7 @@ beforeEach(() => {
   getMissionData.mockClear();
   deleteMission.mockClear();
   missionRows = [FIELD, RUNNING];
+  listFails = null;
   useMissionStore.getState().reset();
 });
 
@@ -73,6 +76,79 @@ describe('replay', () => {
     await waitFor(() => expect(getMissionData).toHaveBeenCalled());
     expect(getMissionData).toHaveBeenCalledWith('M-FIELD', 'weighted_centroid');
     expect(useMissionStore.getState().viewingMissionId).toBe('M-FIELD');
+  });
+});
+
+describe('deleting', () => {
+  const del = async (name: string) => {
+    fireEvent.click(await screen.findByRole('button', { name: `Delete mission ${name}` }));
+    fireEvent.click(screen.getByRole('button', { name: `Confirm delete mission ${name}` }));
+  };
+
+  test('the survey on replay ends the replay: EXIT PLAYBACK went with its row', async () => {
+    missionRows = [FIELD];
+    useMissionStore.getState().loadArchive('M-FIELD', [{ bssid: '00:00:5E:00:53:01', ssid: 'KESTREL' } as any], [[1, 1], [2, 2]]);
+    expect(useMissionStore.getState().viewingMissionId).toBe('M-FIELD');
+    open();
+    deleteMission.mockImplementationOnce(async () => { missionRows = []; });
+    await del('NORTH SWEEP');
+    await waitFor(() => expect(useMissionStore.getState().viewingMissionId).toBeNull());
+    expect(useMissionStore.getState().accessPoints.size).toBe(0);
+    expect(useMissionStore.getState().pathCoords).toEqual([]);
+  });
+
+  test('another survey leaves the replay alone', async () => {
+    missionRows = [FIELD, { ...RUNNING, status: 'COMPLETED' }];
+    useMissionStore.getState().loadArchive('M-FIELD', [], []);
+    open();
+    await del('SOUTH SWEEP');
+    await waitFor(() => expect(deleteMission).toHaveBeenCalledWith('M-RUN'));
+    await waitFor(() => expect(screen.queryByText('SOUTH SWEEP')).toBeTruthy());
+    expect(useMissionStore.getState().viewingMissionId).toBe('M-FIELD');
+  });
+
+  test('one that fails says so, and keeps the survey and its replay', async () => {
+    const said: string[] = [];
+    const onToast = (e: Event) => said.push((e as CustomEvent).detail.message);
+    window.addEventListener('lockon:toast', onToast);
+    try {
+      missionRows = [FIELD];
+      useMissionStore.getState().loadArchive('M-FIELD', [], []);
+      open();
+      deleteMission.mockRejectedValueOnce(new Error('database is locked'));
+      await del('NORTH SWEEP');
+      await waitFor(() => expect(said).toEqual(['The survey was not deleted: database is locked']));
+      expect(screen.getByText('NORTH SWEEP')).toBeTruthy();
+      expect(useMissionStore.getState().viewingMissionId).toBe('M-FIELD');
+    } finally { window.removeEventListener('lockon:toast', onToast); }
+  });
+});
+
+describe('a read that fails', () => {
+  test('is not an empty archive, and can be tried again', async () => {
+    listFails = 'database is locked';
+    missionRows = [FIELD];
+    open();
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Could not read the surveys: database is locked/);
+    expect(screen.queryByText(/Archive Empty/i)).toBeNull();
+    listFails = null;
+    fireEvent.click(screen.getByRole('button', { name: 'TRY AGAIN' }));
+    expect(await screen.findByText('NORTH SWEEP')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test('a replay that cannot be read says so', async () => {
+    const said: string[] = [];
+    const onToast = (e: Event) => said.push((e as CustomEvent).detail.message);
+    window.addEventListener('lockon:toast', onToast);
+    try {
+      missionRows = [FIELD];
+      getMissionData.mockRejectedValueOnce(new Error('disk I/O error'));
+      open();
+      fireEvent.click(await screen.findByRole('button', { name: /REPLAY MISSION/i }));
+      await waitFor(() => expect(said).toEqual(['The survey could not be replayed: disk I/O error']));
+      expect(useMissionStore.getState().viewingMissionId).toBeNull();
+    } finally { window.removeEventListener('lockon:toast', onToast); }
   });
 });
 

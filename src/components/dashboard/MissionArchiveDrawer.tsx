@@ -21,6 +21,13 @@ function formatTacticalDate(stamp: string): string {
   return `${pad(d.getDate())} ${mon} ${d.getFullYear()} // ${pad(d.getHours())}:${pad(d.getMinutes())} HRS`;
 }
 
+const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/** Said in the app's toast: these went to the console alone, and the click seemed to do nothing. */
+function sayFailed(message: string) {
+  window.dispatchEvent(new CustomEvent('lockon:toast', { detail: { message, type: 'error' } }));
+}
+
 export function MissionArchiveDrawer() {
   const showMissionArchive = useUIStore(s => s.showMissionArchive);
   const setShowMissionArchive = useUIStore(s => s.setShowMissionArchive);
@@ -32,6 +39,8 @@ export function MissionArchiveDrawer() {
   const runningMissionId = useMissionStore(s => s.activeMission?.id ?? null);
   const [missions, setMissions] = useState<Mission[]>([]);
   const [loading, setLoading] = useState(false);
+  /** Why the list could not be read: it is then unknown, not empty. */
+  const [listError, setListError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -45,8 +54,11 @@ export function MissionArchiveDrawer() {
   const refreshMissions = () => {
     setLoading(true);
     getMissions()
-      .then(setMissions)
-      .catch(console.error)
+      .then(rows => { setMissions(rows); setListError(null); })
+      .catch(err => {
+        console.error('Failed to read the missions', err);
+        setListError(errText(err));
+      })
       .finally(() => setLoading(false));
   };
 
@@ -78,6 +90,7 @@ export function MissionArchiveDrawer() {
       setShowMissionArchive(false);
     } catch (err) {
       console.error('Failed to load mission', err);
+      sayFailed(`The survey could not be replayed: ${errText(err)}`);
     } finally {
       setLoading(false);
     }
@@ -91,9 +104,19 @@ export function MissionArchiveDrawer() {
         setLoading(true);
         await deleteMission(missionId);
         setConfirmDeleteId(null);
+        // Off the list now, whether or not the list can be read again below.
+        setMissions(rows => rows.filter(m => m.id !== missionId));
+        /*
+          The survey on replay is the one deleted: end the replay, as EXIT
+          PLAYBACK does. That button was on the deleted row and is the only way
+          out, so the deleted survey stayed on the map and could still be saved
+          to the archive.
+        */
+        if (useMissionStore.getState().viewingMissionId === missionId) clearArchive();
         refreshMissions();
       } catch (err) {
         console.error('Failed to delete mission', err);
+        sayFailed(`The survey was not deleted: ${errText(err)}`);
         setLoading(false);
       }
     } else {
@@ -134,7 +157,20 @@ export function MissionArchiveDrawer() {
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
-              {loading && missions.length === 0 ? (
+              {listError && (
+                <div role="alert" className="rounded border border-risk-critical/40 bg-risk-critical/10 p-3 text-xs font-mono text-risk-critical">
+                  Could not read the surveys: {listError}
+                  <button
+                    type="button"
+                    onClick={refreshMissions}
+                    disabled={loading}
+                    className="block mt-2 px-3 py-1 rounded border border-space-500/30 text-[10px] font-tactical tracking-widest text-gray-300 hover:text-white hover:bg-space-800 disabled:opacity-40"
+                  >
+                    TRY AGAIN
+                  </button>
+                </div>
+              )}
+              {listError && missions.length === 0 ? null : loading && missions.length === 0 ? (
                 <div className="text-center py-8 text-gray-400 font-mono text-sm">LOADING SECURE ARCHIVES...</div>
               ) : missions.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-full py-16 text-center opacity-50 hover:opacity-100 transition-opacity">
