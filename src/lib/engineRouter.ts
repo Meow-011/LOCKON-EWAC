@@ -36,6 +36,7 @@
  */
 import { engineIPC } from './ipc';
 import { ENGINE_LOG_PATH } from './constants';
+import { withFullStop } from './sentence';
 import { ipInCidr } from './cidr';
 import { useEngineStore } from '../stores/engineStore';
 import { useMissionStore } from '../stores/missionStore';
@@ -269,7 +270,7 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
 
   const unsubSpawnFailed = engineIPC.on('spawn_failed', (msg: EngineMessage) => {
     const data = msg.data as { message: string };
-    setConnError(`Engine failed to start: ${data.message}. Restart LOCKON EWAC; log: ${ENGINE_LOG_PATH}`);
+    setConnError(`Engine failed to start: ${withFullStop(data.message)} Restart LOCKON EWAC; log: ${ENGINE_LOG_PATH}`);
   });
 
   /**

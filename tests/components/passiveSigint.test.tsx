@@ -96,6 +96,17 @@ describe('the SIGINT control', () => {
     expect(message.textContent).toMatch(/Nothing is being recorded/i);
   });
 
+  // Item 13 of the review of v2.1.3: a reason with a full stop of its own was given a second.
+  test('a reason that ends with a full stop is not given a second', async () => {
+    engineRefuses('The engine is not running.');
+    render(<PassiveSigintView />);
+    await userEvent.click(screen.getByRole('button', { name: /INITIATE SIGINT/i }));
+
+    const message = await screen.findByText(/Could not start passive capture/i);
+    expect(message.textContent)
+      .toBe('Could not start passive capture: The engine is not running. Nothing is being recorded.');
+  });
+
   test('the start command is sent with the selected interface', async () => {
     engineRecords();
     render(<PassiveSigintView />);

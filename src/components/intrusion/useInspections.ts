@@ -10,6 +10,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { engineIPC } from '../../lib/ipc';
+import { withFullStop } from '../../lib/sentence';
 import type { DiscoveredHost } from '../../stores/intrusionStore';
 import { useAuditResultsStore, type VulnByTarget, type TracePath } from '../../stores/auditResultsStore';
 
@@ -417,7 +418,7 @@ export function useInspections(notify: Notify) {
       await engineIPC.send('start_vlan_detect', {});
       setVlanState('SCANNING');
     } catch (e) {
-      setVlanError(`The segmentation check could not be started — ${e instanceof Error ? e.message : String(e)}. Nothing was analysed.`);
+      setVlanError(`The segmentation check could not be started — ${withFullStop(e instanceof Error ? e.message : String(e))} Nothing was analysed.`);
       setVlanState('DONE');
     }
   };
@@ -503,7 +504,7 @@ export function useInspections(notify: Notify) {
       // not attached.
       setSslScanState('SCANNING');
     } catch (e) {
-      setSslScanError(`The scan could not be started — ${e instanceof Error ? e.message : String(e)}. Nothing was inspected.`);
+      setSslScanError(`The scan could not be started — ${withFullStop(e instanceof Error ? e.message : String(e))} Nothing was inspected.`);
       setSslScanState('SUCCESS');
     }
   };

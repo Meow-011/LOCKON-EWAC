@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Report as IntelReport } from '../../stores/reportStore';
 import { createBaseline, listBaselines, type RetestDelta } from '../../lib/findingsDB';
 import { assessReport, baselineSourceOf, missionIdOf, sessionIdOf } from '../../lib/report/archive';
+import { withFullStop } from '../../lib/sentence';
 import type { ShowNotification } from './useReportNotice';
 
 export function useBaselines(showNotification: ShowNotification) {
@@ -46,7 +47,7 @@ export function useBaselines(showNotification: ShowNotification) {
       setBaselineError(null);
     } catch (e) {
       setBaselines([]);
-      setBaselineError(`The stored baselines could not be read — ${e instanceof Error ? e.message : String(e)}.`);
+      setBaselineError(`The stored baselines could not be read — ${withFullStop(e instanceof Error ? e.message : String(e))}`);
     }
   }, []);
 

@@ -411,9 +411,13 @@ class GPSReader:
     Supports dynamic port configuration via UI.
     """
 
-    #: Held by `start()`, `stop()` and a search taking the port it found
-    #: (`_settle`), so that a stopped survey never ends up holding a port. Each
-    #: reader makes its own in `__init__`; this one is for a reader made
+    #: Held by `start()`, `stop()`, a search taking the port it found
+    #: (`_settle`) and the GPS thread dropping a port whose reads keep failing
+    #: (`_read_failed`). `serial` is set only under it, so a stopped survey
+    #: never ends up holding a port, and a thread without it reads `serial`
+    #: once. Nothing that holds it takes it again, and the flush of a port a
+    #: search found, which can block, is done before it is taken (`_settle`).
+    #: Each reader makes its own in `__init__`; this one is for a reader made
     #: without it.
     _port_lock = threading.Lock()
 
@@ -589,15 +593,26 @@ class GPSReader:
         the silent port, and assigned the handle afterwards: a STOP in between
         found the silent port already closed, or no port at all, and the port
         taken stayed open after Stop, so RESUME could not open it.
+
+        The handle is taken out of `serial`, then closed. STOP looked at
+        `serial` twice, whether it was open and then to close it, and the GPS
+        thread dropping a port whose third read in a row had failed set it to
+        None in between, without the lock: STOP failed with "'NoneType' object
+        has no attribute 'close'" before the app heard the survey had stopped.
+        The drop takes the lock now too (`_read_failed`).
         """
         with self._port_lock:
             self.running = False
-            if self.serial and self.serial.is_open:
-                self.serial.close()
-                self.serial = None
+            handle, self.serial = self.serial, None
+            if handle is not None:
+                _close(handle)
 
     def is_connected(self) -> bool:
-        return self.serial is not None and self.serial.is_open
+        # `serial` read once: STOP, or a port dropped on the GPS thread, can set
+        # it to None between two reads, and the hardware test asks this from a
+        # thread of its own.
+        handle = self.serial
+        return handle is not None and handle.is_open
 
     def _read_failed(self, error):
         """Count a failed read; past a few in a row, close the port as gone.
@@ -642,11 +657,14 @@ class GPSReader:
         self._reopen_wait = wait
         self._next_reopen_at = now + wait
         self._retry_wait = 0.0
-        try:
-            self.serial.close()
-        except Exception:
-            pass
-        self.serial = None
+        # Out of `serial` and closed under the lock STOP closes it under (see
+        # stop()): done without it, a drop could land between STOP's two looks
+        # at the port, and the two could close the one handle at once. The port
+        # listing below stays outside, so STOP does not wait for it.
+        with self._port_lock:
+            handle, self.serial = self.serial, None
+            if handle is not None:
+                _close(handle)
         self._lost = True
         # What is plugged in as the receiver goes: a port that appears after
         # this is a candidate for it, and so, once, is one listed now. A
@@ -1032,7 +1050,10 @@ class GPSReader:
         whose handle stays open and whose every read raises, had the loop
         calling readline() flat out at 100% of a core.
         """
-        if not self.is_connected() or not self.running:
+        # `serial` read once, as in is_connected(): STOP can take it out at any
+        # moment.
+        handle = self.serial
+        if handle is None or not handle.is_open or not self.running:
             return None
 
         # Not running for a while (asleep, frozen): what the port holds now was
@@ -1042,7 +1063,7 @@ class GPSReader:
         if last_end is not None and _gap(last_end, started) > READ_GAP_FLUSH_SECONDS:
             self._flush_input(_gap(last_end, started))
         try:
-            raw = self.serial.readline()
+            raw = handle.readline()
         except Exception as e:
             self._last_read_end = None
             self._read_failed(e)

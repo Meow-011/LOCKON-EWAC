@@ -37,6 +37,12 @@ modem's GNSS, because the port being looked past was not read while the search
 ran; and a STOP at the moment a search took the receiver left that port open
 after Stop.
 
+v2.1.4, from the review of v2.1.3: a failing receiver's third read in a row,
+dropping its port while STOP closed it, made STOP fail with "'NoneType' object
+has no attribute 'close'"; the drop and STOP could close the one handle at
+once; and the port, read twice by `is_connected()`, could be gone by the
+second read.
+
 Every test here runs against a fake port listing and fake ports on a fake
 clock: no serial port is opened.
 """
@@ -958,6 +964,165 @@ def test_a_stop_sent_while_the_search_takes_the_receiver_waits_and_then_closes_i
     assert r.running is False and not r.is_connected()
     assert not any(h.is_open for h in world.handles), \
         f"open after STOP: {[h.name for h in world.handles if h.is_open]}"
+
+
+def test_a_failing_receivers_third_read_during_stop_does_not_fail_stop():
+    """
+    Finding 5 of the review of v2.1.3. STOP checked that the port was open,
+    then closed it; the GPS thread drops a port whose third read in a row has
+    failed (an unplugged receiver), and took no lock to do it. A drop between
+    STOP's check and its close left STOP closing None: "Command 'stop_scan'
+    failed: 'NoneType' object has no attribute 'close'", raised before the GPS
+    thread was joined and before the app heard that the survey had stopped.
+    The third read is let fail here from the port's own `is_open`, read by
+    STOP, as the review forced it.
+    """
+    world = _World()
+    world.plug("COM4", GPS_STREAM, **UBLOX)
+    with _Patched(world):
+        r = GPSReader()
+        assert r.start("COM4")[0] is True
+        assert r.update() is True
+        world.unplug("COM4")
+        for _ in range(reader_module.READ_FAILURES_BEFORE_DROP - 1):
+            assert r.update() is None
+        assert r.is_connected(), "dropped before its third failed read"
+
+        port = r.serial
+        reading, go, stopping, errors = threading.Event(), threading.Event(), [], []
+
+        class _Racing(type(port)):
+            @property
+            def is_open(self):
+                value = self.__dict__["_open"]
+                if stopping and threading.current_thread() is stopping[0] and value:
+                    stopping.clear()
+                    go.set()                    # the third read fails now ...
+                    gps.join(0.5)               # ... and drops the port, unless held off
+                return value
+
+            @is_open.setter
+            def is_open(self, value):
+                self.__dict__["_open"] = value
+
+        port.__dict__["_open"] = port.__dict__.pop("is_open")
+        port.__class__ = _Racing
+
+        def third_read(name):
+            reading.set()
+            go.wait(5)
+
+        def gps_thread():
+            try:
+                r.update()
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"GPS thread: {type(e).__name__}: {e}")
+
+        world.on_read = third_read
+        gps = threading.Thread(target=gps_thread, daemon=True)
+        gps.start()
+        assert reading.wait(5), "the GPS thread never read"
+        stopping.append(threading.current_thread())
+        try:
+            r.stop()                            # what _halt_survey does
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"STOP: {type(e).__name__}: {e}")
+        go.set()
+        gps.join(5)
+        world.on_read = None
+        assert not gps.is_alive(), "the GPS thread never finished"
+        assert errors == [], errors
+        assert r.running is False and r.serial is None
+        assert not any(h.is_open for h in world.handles), \
+            f"open after STOP: {[h.name for h in world.handles if h.is_open]}"
+        world.plug("COM4", GPS_STREAM, **UBLOX)
+        assert r.start("COM4")[0] is True       # RESUME
+        r.stop()
+
+
+def test_a_stop_while_a_failing_port_is_dropped_waits_and_finds_nothing_left():
+    """
+    The other order: the GPS thread is closing the port whose third read in a
+    row failed when STOP comes from the IPC thread. Nothing kept the two apart,
+    so both closed the one handle at once. The drop closes and clears the port
+    under `_port_lock` now, as STOP does: STOP waits the moment the close
+    lasts, then finds no port, and the port is closed once.
+    """
+    world = _World()
+    world.plug("COM4", GPS_STREAM, **UBLOX)
+    stoppers, held_off, closes, errors = [], [], [], []
+    with _Patched(world):
+        r = GPSReader()
+        assert r.start("COM4")[0] is True
+        assert r.update() is True
+        world.unplug("COM4")
+
+        def stop():
+            try:
+                r.stop()
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{type(e).__name__}: {e}")
+
+        def stop_from_the_ipc_thread(name):
+            closes.append(name)
+            if not stoppers:
+                stopper = threading.Thread(target=stop, daemon=True)
+                stoppers.append(stopper)
+                stopper.start()
+                stopper.join(0.5)
+                held_off.append(stopper.is_alive())
+        world.on_close = stop_from_the_ipc_thread
+        for _ in range(reader_module.READ_FAILURES_BEFORE_DROP):
+            assert r.update() is None
+        world.on_close = None
+        assert stoppers, "the failing port was never closed"
+        stoppers[0].join(5)
+        assert not stoppers[0].is_alive(), "STOP never returned"
+    assert errors == [], errors
+    assert held_off == [True], "STOP closed the port while the drop was closing it"
+    assert closes == ["COM4"], f"the port was closed {len(closes)} times"
+    assert r.running is False and r.serial is None
+    assert not any(h.is_open for h in world.handles)
+
+
+def test_a_stop_between_two_reads_of_the_port_raises_nothing():
+    """
+    `is_connected()` read the port twice (`serial is not None and
+    serial.is_open`), and `update()` read it once more for the line. STOP on
+    the IPC thread, or the GPS thread dropping a failing port, can set it to
+    None between two reads: the hardware test, which asks from a thread of its
+    own whether the survey holds the port, could fail with "'NoneType' object
+    has no attribute 'is_open'". Each reads the port once now. STOP is forced
+    here right after one read.
+    """
+    world = _World()
+    world.plug("COM4", GPS_STREAM, **UBLOX)
+
+    class _Reader(GPSReader):
+        stop_after_read = False
+
+        @property
+        def serial(self):
+            handle = self.__dict__.get("_serial")
+            if self.stop_after_read:
+                self.stop_after_read = False
+                self.stop()                     # as from the IPC thread, just after this read
+            return handle
+
+        @serial.setter
+        def serial(self, value):
+            self.__dict__["_serial"] = value
+
+    with _Patched(world):
+        r = _Reader()
+        assert r.start("COM4")[0] is True and r.is_connected()
+        r.stop_after_read = True
+        assert r.is_connected() is False
+        assert r.start("COM4")[0] is True
+        r.stop_after_read = True
+        assert r.update() is None
+    assert r.running is False and r.serial is None
+    assert not any(h.is_open for h in world.handles)
 
 
 # ── A port that opens and sends no NMEA ────────────────────────────────────

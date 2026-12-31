@@ -6003,6 +6003,82 @@ without it; no migration, no dependency and no new setting.
 - The second check and the tile rules are tested on the recording stub. A real
   block page has not been met in WebView2.
 
+### v2.1.4: STOP as a failing receiver's port is dropped, and one full stop after a reason
+
+Items 12 and 13 of the review of v2.1.3 (positions, map and engine: findings 5
+and 6), both LOW, and both from before v2.1.3. Each change has a test that
+fails without it. The GPS tests run against fake ports on a fake clock, under a
+guard that blocks and records any real serial open or port listing: it
+recorded none.
+
+- **STOP could fail as the port of an unplugged receiver was dropped.** STOP
+  looked at `serial` twice under `_port_lock`, to see that it was open and then
+  to close it. The GPS thread closes a port whose third read in a row has
+  failed, and it set `serial` to None without that lock. A drop between STOP's
+  two looks left STOP closing None, and the engine answered "Command
+  'stop_scan' failed: 'NoneType' object has no attribute 'close'", shown as an
+  engine error. That came before the GPS thread was joined, before the engine
+  log recorded the stop and before `scan_stopped` was sent; the port was
+  closed anyway, by the drop. STOP now takes the handle out of `serial`, then
+  closes it, and the drop takes it out and closes it under the same lock, so
+  the two can no longer close one handle at once either. No code that holds
+  the lock takes it again or waits for another thread while it does (pyserial's
+  close cancels a pending read and does not wait for it), and the drop lists
+  the ports after it lets go.
+- **The port read twice where once would do.** `is_connected()` read `serial`
+  twice (`serial is not None and serial.is_open`), and `update()` once more for
+  the line. A STOP or a drop between two reads raised "'NoneType' object has no
+  attribute 'is_open'": on the GPS thread at STOP, ending a loop that was ending
+  anyway, and in the hardware test, which asks from a thread of its own whether
+  the survey holds the port, and went no further. Each reads it once now. Once
+  the reader is made, `serial` is set only under `_port_lock`.
+- **"…keeping the existing snapshot.. Still using data…"** Settings says a
+  failed UPDATE NOW as "Update failed: <reason>. Still using data generated …",
+  and the reason the engine gives when NVD sends nothing it can use ends with a
+  full stop of its own. Of the engine's own reasons only that one does, but the
+  Windows and library text the others carry can. Four more Settings messages
+  put a full stop after the host's reason the same way: an offline basemap that
+  could not be checked, an OPEN FOLDER or a SHOW IN FOLDER that fails, and a
+  purge that fails ("Purge failed: <reason>. Nothing is guaranteed…"). The
+  host's "Opening the folder is only supported on Windows." is one such
+  reason. Five messages outside Settings did the same: passive capture, and the
+  LAN audit's segmentation check and TLS scan, when they cannot start; Reports'
+  stored baselines when they cannot be read; and the banner when the engine
+  fails to start. All ten now end the reason with one full stop, whoever wrote
+  it, through one helper, `withFullStop` in `src/lib/sentence.ts`; the
+  engine's and the host's words are unchanged.
+
+**The tests.** Three in `test_gps_recovery.py`. The review's interleaving, with
+the third failed read let fail from the port's `is_open` as STOP reads it:
+STOP returns, no port is open, and RESUME opens the port; before, STOP failed
+with the review's error. The other order, STOP sent while the drop closes the
+port: STOP waits for the close, finds no port, and the port is closed once;
+before, STOP closed it inside the drop's close. STOP right after one read of
+`serial`: neither `is_connected()` nor `update()` raises. Six component tests
+and one router test, each failing before: a failed CVE update, with the
+engine's own reason and with one that has no data left to name; the basemap
+check, whose host reason has no full stop, then OPEN FOLDER, whose reason has
+one; SHOW IN FOLDER; a purge that fails, which goes no further; passive capture
+and the TLS scan refused by the engine; and an engine that fails to start.
+Each reason ends with a single full stop.
+The review's threaded race, 150 runs each of STOP and of STOP then RESUME at
+random moments around a search, still leaves no port open, no loop exception
+and no RESUME refused.
+
+Left out: the window is a few bytecodes. 3,000 runs of STOP at random moments
+around a drop, on real threads, found no failure on the old code either, so
+only the forced tests show it. The drop closes the port the reader holds when
+it gets the lock, and does not check that it is the one whose reads failed: a
+RESUME that opened a port in between would see that port closed as lost. The
+engine runs one command at a time, STOP waits up to 2 s for the GPS thread,
+and a read in progress ends when STOP closes the port, so that needs the GPS
+thread held up past STOP's wait; nothing guards against it. The segmentation
+check's message and the stored baselines' have no test that reaches them, and
+none was built for a line each. After a purge, an engine whose memory could
+not be cleared gives its reason in brackets, "(<reason>). Restart the
+engine…": no full stop is put straight after the reason, so that message is
+left as it is.
+
 ### Known gaps, stated plainly
 
 - **Most of the interactive install and uninstall has not been clicked through.**
