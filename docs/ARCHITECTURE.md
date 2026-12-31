@@ -229,10 +229,10 @@ LOCKON-EWAC/
 │   │   └── basemap.rs            # Byte ranges from one fixed path; no fs permission
 │   ├── migrations/               # SQLite database schemas (34), pinned to LF by .gitattributes
 │   └── tauri.conf.json           # Tauri config; csp (build) and devCsp (dev) are separate; WebView2's browser arguments
-├── tests/                        # 33 frontend suites (1304 tests)
+├── tests/                        # 33 frontend suites (1313 tests)
 │   ├── entries/                  # esbuild entry points, so a module can be bundled for Node
 │   ├── stubs/                    # Real SQLite and a fake engine host, not mocks; both refuse what the Tauri IPC refuses
-│   └── components/               # 41 files, 726 tests: vitest + jsdom against real components
+│   └── components/               # 41 files, 749 tests: vitest + jsdom against real components
 │       └── stubs/maplibre-gl.ts  # Records what the map was told; draws nothing (jsdom has no WebGL)
 ├── scripts/
 │   ├── cdp.mjs                   # Shared CDP plumbing for both app harnesses

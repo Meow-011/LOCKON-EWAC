@@ -10,11 +10,14 @@ import { archiveFacts, archiveKind } from '../../lib/report/archiveLabels';
 import { visibleText } from '../../lib/html';
 
 export function ArchiveList({
-  reports, selectedReportId, setSelectedReportId,
+  reports, loadError, onRetryLoad, selectedReportId, setSelectedReportId,
   fileInputRef, handleFileChange, handleImportClick,
   handleExportPDF, exportState, initialMultiIds,
 }: {
   reports: IntelReport[];
+  /** Why the archives could not be read, when they could not: an empty list is then not an empty archive. */
+  loadError: string | null;
+  onRetryLoad: () => void;
   selectedReportId: string | null;
   setSelectedReportId: (id: string) => void;
   fileInputRef: RefObject<HTMLInputElement | null>;
@@ -62,7 +65,19 @@ export function ArchiveList({
       </div>
 
       <div className="flex-1 overflow-y-auto no-scrollbar p-2 space-y-2">
-        {reports.length === 0 ? (
+        {loadError && (
+          <div role="alert" className="rounded border border-risk-critical/40 bg-risk-critical/10 p-3 text-xs font-mono text-risk-critical">
+            Could not read the saved archives: {loadError}
+            <button
+              type="button"
+              onClick={onRetryLoad}
+              className="block mt-2 px-3 py-1 rounded border border-space-500/30 text-[10px] font-tactical tracking-widest text-gray-300 hover:text-white hover:bg-space-800"
+            >
+              TRY AGAIN
+            </button>
+          </div>
+        )}
+        {loadError && reports.length === 0 ? null : reports.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center p-6 text-center">
             <svg xmlns="http://www.w3.org/2000/svg" className="w-12 h-12 text-space-600 mb-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />

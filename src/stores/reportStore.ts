@@ -129,7 +129,9 @@ export function useArchiveData(report: Report | null): { report: Report | null; 
 
 interface ReportState {
   reports: Report[];
-  
+  /** Why the archives could not be read, until they are: the list is then not known to be empty. */
+  loadError: string | null;
+
   // Actions
   loadReports: () => Promise<void>;
   addReport: (report: Report) => Promise<void>;
@@ -140,14 +142,16 @@ interface ReportState {
 
 export const useReportStore = create<ReportState>((set) => ({
   reports: [],
-  
+  loadError: null,
+
   loadReports: async () => {
     try {
       const data = await listReports();
       rawCache.clear();
-      set({ reports: data });
+      set({ reports: data, loadError: null });
     } catch (e) {
       console.error("Failed to load reports from DB", e);
+      set({ loadError: e instanceof Error ? e.message : String(e) });
     }
   },
 
@@ -161,16 +165,13 @@ export const useReportStore = create<ReportState>((set) => ({
     }));
   },
   
+  // Rejects too, so the page can say the archive is still there.
   deleteReport: async (id) => {
-    try {
-      await removeReport(id);
-      rawCache.delete(id);
-      set((state) => ({ 
-        reports: state.reports.filter(r => r.id !== id) 
-      }));
-    } catch (e) {
-      console.error("Failed to delete report", e);
-    }
+    await removeReport(id);
+    rawCache.delete(id);
+    set((state) => ({
+      reports: state.reports.filter(r => r.id !== id)
+    }));
   },
 
   renameReport: async (id, newName) => {

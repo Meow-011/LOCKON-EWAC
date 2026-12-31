@@ -14,6 +14,7 @@ import { useEngineStore } from '../stores/engineStore';
 import { usePassiveSigintStore } from '../stores/passiveSigintStore';
 import { engineIPC } from '../lib/ipc';
 import { ipInCidr } from '../lib/cidr';
+import { sweepEndOf } from '../lib/sweepCompare';
 import { sweepReport, nodeReport, sameSweepArchive } from '../lib/report/sweepArchive';
 import { getSessions, createSession, completeSession, updateSessionSubnet, updateSessionSubnets, type ScanSession } from '../lib/intrusionDB';
 import { PassiveSigintView } from '../components/intrusion/PassiveSigintView';
@@ -385,7 +386,8 @@ export function IntrusionPage() {
       */
       const halted = useIntrusionStore.getState();
       if (halted.currentSessionId) {
-        completeSession(halted.currentSessionId, Object.keys(halted.hosts).length)
+        completeSession(halted.currentSessionId, Object.keys(halted.hosts).length,
+                        sweepEndOf(Object.values(halted.sweepScopes), true))
           .catch(err => console.error('[DB] completeSession error:', err));
       }
       stopIntrusion();
@@ -587,6 +589,7 @@ export function IntrusionPage() {
             setShowHistory(true);
           } catch (e) {
             console.error("Failed to load sessions", e);
+            showToast(`Could not read the scan history: ${e instanceof Error ? e.message : String(e)}`, 'error');
           }
         }}
         onArchive={handleArchive}

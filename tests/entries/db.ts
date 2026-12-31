@@ -11,7 +11,10 @@ export * from '../../src/lib/coverageDB';
 export { wifiFaultWindows, silentStretches } from '../../src/lib/wifiOutages';
 // Start, pause, resume and end, as the top bar and Ctrl+S call them, and the resume after an engine restart.
 export * from '../../src/lib/surveyControl';
-export { getDb, reclaimFreePages, reclaimSoon, runPendingReclaim, closeInterruptedMissions, noteWifiFaultsLogged } from '../../src/lib/database';
+export {
+  getDb, reclaimFreePages, reclaimSoon, runPendingReclaim, closeInterruptedMissions, purgeCollectedData, rewritePending,
+  noteWifiFaultsLogged,
+} from '../../src/lib/database';
 export {
   upsertFindings,
   createBaseline,
@@ -28,7 +31,7 @@ export * from '../../src/lib/intrusionDB';
 export { archiveChecks, packChecks, unpackChecks } from '../../src/lib/sweepChecks';
 export { apReads, packGaps } from '../../src/lib/retestEvidence';
 // What a new sweep records as probed, which the retest reads back.
-export { probedPortsRecord } from '../../src/lib/sweepCompare';
+export { probedPortsRecord, portsProbedBy, recordedEnd, sweepEnd } from '../../src/lib/sweepCompare';
 export * from '../../src/lib/reportDB';
 export { engineIPC } from '../../src/lib/ipc';
 

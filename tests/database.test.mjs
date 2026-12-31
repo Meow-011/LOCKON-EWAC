@@ -87,6 +87,11 @@ import {
   highRiskCacheKey,
   reclaimSoon,
   runPendingReclaim,
+  purgeCollectedData,
+  rewritePending,
+  portsProbedBy,
+  recordedEnd,
+  sweepEnd,
   useMissionStore,
   useIntrusionStore,
   usePassiveSigintStore,
@@ -3844,6 +3849,63 @@ test('a sweep that found nothing records zero, not an absent count', async () =>
   assert.equal(row.host_count, 0);
 });
 
+test('how a sweep ended is kept beside its ports, and the ports read back unchanged', async () => {
+  const end = { stopped: true, finished: ['10.1.0.0/24'], unfinished: ['10.0.0.0/24'] };
+  await createSession('s-deep', '10.0.0.0/24', 'DEEP');
+  await createSession('s-plain', '10.0.0.0/24', 'DEEP');
+  await createSession('s-noports', '10.0.0.0/24', 'NORMAL');
+  await createSession('s-broken', '10.0.0.0/24', 'DEEP');
+  await raw().execute("UPDATE scan_sessions SET probed_ports = '{not json' WHERE id = 's-broken'");
+  for (const id of ['s-deep', 's-noports', 's-broken']) await completeSession(id, 3, end);
+  await completeSession('s-plain', 3);
+
+  const rows = Object.fromEntries((await getSessions()).map(s => [s.id, s]));
+  assert.deepEqual(recordedEnd(rows['s-deep']), end);
+  assert.deepEqual(recordedEnd(rows['s-noports']), end);
+  assert.deepEqual(recordedEnd(rows['s-broken']), end);
+  assert.equal(recordedEnd(rows['s-plain']), null);
+  // The retest reads the ports through this, and must read them as it did.
+  assert.deepEqual(portsProbedBy(rows['s-deep']), portsProbedBy(rows['s-plain']));
+  assert.equal(portsProbedBy(rows['s-noports']), null);
+  for (const probed_ports of ['{"end": 5}', '{"end": {"stopped": "yes"}}', '[]', 'null', '{']) {
+    assert.equal(recordedEnd({ probed_ports }), null, probed_ports);
+  }
+});
+
+test('how an older sweep ended is read from its archive, when one tells', async () => {
+  /*
+    A row from before v2.1.5 has an end time and nothing about how it ended. An
+    archive of it may say; where none does, nothing is claimed.
+  */
+  const NET = '10.0.0.0/24';
+  const sweep = (id, rawData, over = {}) => saveReport({
+    id, type: 'INTRUSION', targetName: NET, timestamp: 1, summary: {}, rawData, ...over,
+  });
+  for (const id of ['stopped', 'finished', 'silent', 'none', 'imported']) {
+    await createSession(id, NET, 'QUICK');
+    await completeSession(id, 1);
+  }
+  await createSession('open', NET, 'QUICK');
+  await sweep('A1', { sessionId: 'stopped', aborted: true, sweepScopes: [
+    { subnet: NET, aborted: true }, { subnet: '10.1.0.0/24', finished: true }] });
+  // Saved again, by a version that did not record it: the one that tells wins.
+  await sweep('A2', { sessionId: 'stopped', sweepScopes: [{ subnet: NET, finished: true }] });
+  await sweep('A3', { sessionId: 'finished', sweepScopes: [{ subnet: NET, finished: true }] });
+  await sweep('A4', { sessionId: 'silent', sweepScopes: [{ subnet: NET, addressesProbed: 40 }] });
+  await sweep('A5', { sessionId: 'imported', aborted: true });
+  await markImported('A5');
+  await raw().execute(`INSERT INTO intel_reports (id, type, target_name, timestamp, raw_data)
+                       VALUES ('BAD', 'INTRUSION', 'x', 1, '{"sessionId": "none"')`);
+
+  const ends = Object.fromEntries((await getSessions()).map(s => [s.id, sweepEnd(s)]));
+  assert.deepEqual(ends.stopped, { stopped: true, finished: ['10.1.0.0/24'], unfinished: [NET] });
+  assert.deepEqual(ends.finished, { stopped: false, finished: [NET], unfinished: [] });
+  assert.equal(ends.silent, null);
+  assert.equal(ends.none, null);
+  assert.equal(ends.imported, null, 'another computer\'s archive says nothing about this one\'s sweep');
+  assert.equal(ends.open, null);
+});
+
 test('a sweep that never completed has no completion time', async () => {
   await createSession('s1', '10.0.0.0/24', 'NORMAL');
   const [row] = await raw().select('SELECT completed_at FROM scan_sessions WHERE id = $1', ['s1']);
@@ -4392,6 +4454,57 @@ test('an immediate reclaim also settles one an earlier delete left pending', asy
   await raw().execute("INSERT INTO maintenance_flags (key, value) VALUES ('reclaim_pending', 'pending')");
   assert.equal(await reclaimSoon(), 'reclaimed');
   assert.equal(await flagValue('reclaim_pending'), 'done', 'the next start would rewrite the file again');
+});
+
+/*
+  A purge whose rewrite failed asked for nothing: the next start did not finish
+  it, and EXECUTE PURGE is refused with every table empty (the review of the
+  v2.1.5 candidate, item 16).
+*/
+test('a purge whose rewrite fails is finished by the next start, and only then', async () => {
+  await createSession('S-P1', '10.0.0.0/24', 'QUICK');
+  await saveHost('S-P1', host());
+  const db = raw();
+  const realExecute = db.execute;
+  const withVacuumFailing = async run => {
+    db.execute = async function (sql, values) {
+      if (/^\s*VACUUM/.test(sql)) throw new Error('database or disk is full');
+      return realExecute.call(this, sql, values);
+    };
+    try { return await run(); } finally { db.execute = realExecute; }
+  };
+  const results = await withVacuumFailing(() => purgeCollectedData());
+  assert.ok(results.some(r => r.rowsAffected === -1 && /VACUUM FAILED/.test(r.table)), 'the failure is reported');
+  assert.equal((await getSessions()).length, 0, 'the rows are gone');
+  assert.equal(await flagValue('reclaim_pending'), 'pending', 'nothing asks the next start to rewrite the file');
+  assert.equal(await rewritePending(), true);
+
+  // A start that cannot do it either leaves it for the one after.
+  await withVacuumFailing(() => runPendingReclaim(db));
+  assert.equal(await rewritePending(), true);
+
+  const before = vacuumsRun();
+  await runPendingReclaim(db);
+  assert.equal(vacuumsRun(), before + 1);
+  assert.equal(await rewritePending(), false);
+});
+
+test('a purge whose checkpoint is held up leaves the rewrite pending; one that finishes does not', async () => {
+  const db = raw();
+  const realSelect = db.select;
+  db.select = async function (sql, values) {
+    if (/wal_checkpoint/.test(sql)) return [{ busy: 1, log: 9, checkpointed: 4 }];
+    return realSelect.call(this, sql, values);
+  };
+  try {
+    const results = await purgeCollectedData();
+    assert.ok(results.some(r => r.rowsAffected === -1 && /VACUUM INCOMPLETE/.test(r.table)));
+  } finally { db.select = realSelect; }
+  assert.equal(await rewritePending(), true);
+
+  const results = await purgeCollectedData();
+  assert.ok(results.every(r => r.rowsAffected >= 0));
+  assert.equal(await rewritePending(), false);
 });
 
 test("migration 020's reclaim flag is still honoured at the next start", async () => {

@@ -13,10 +13,14 @@ export function SightingHistory({ mac }: { mac: string }) {
   const [deviceHistory, setDeviceHistory] = useState<DeviceHistoryEntry[]>([]);
   const [addressChanges, setAddressChanges] = useState<{ ip: string; first: string; last: string; sightings: number }[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  /** Why the history could not be read: "first time recorded" would then be a guess. */
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     setHistoryLoading(true);
+    setError(null);
     Promise.all([getDeviceHistory(mac), getDeviceAddressChanges(mac)])
       .then(([history, changes]) => {
         if (cancelled) return;
@@ -24,23 +28,32 @@ export function SightingHistory({ mac }: { mac: string }) {
         setAddressChanges(changes);
       })
       .catch(err => {
-        if (!cancelled) console.error('[DB] device history error:', err);
+        if (cancelled) return;
+        console.error('[DB] device history error:', err);
+        setError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => { if (!cancelled) setHistoryLoading(false); });
     // Guards against a stale response landing after the operator picked another host.
     return () => { cancelled = true; };
-  }, [mac]);
+  }, [mac, attempt]);
 
   return (
     <div>
       <h3 className="text-[10px] font-mono text-gray-500 mb-3 uppercase tracking-wider flex items-center justify-between">
         <span>Sighting History</span>
-        <span className="text-gray-600 border border-gray-600/30 px-1.5 py-0.5 rounded text-[8px]">
-          {deviceHistory.length} RECORD{deviceHistory.length === 1 ? '' : 'S'}
-        </span>
+        {!error && (
+          <span className="text-gray-600 border border-gray-600/30 px-1.5 py-0.5 rounded text-[8px]">
+            {deviceHistory.length} RECORD{deviceHistory.length === 1 ? '' : 'S'}
+          </span>
+        )}
       </h3>
       {historyLoading ? (
         <div className="text-xs font-mono text-gray-600">Loading history…</div>
+      ) : error ? (
+        <div role="alert" className="text-xs font-mono text-risk-critical">
+          Could not read the sighting history: {error}
+          <button type="button" onClick={() => setAttempt(n => n + 1)} className="ml-2 underline text-neon-400 hover:text-neon-300">TRY AGAIN</button>
+        </div>
       ) : deviceHistory.length === 0 ? (
         <div className="text-xs font-mono text-gray-600">
           First time this MAC has been recorded. Nothing to compare against yet.

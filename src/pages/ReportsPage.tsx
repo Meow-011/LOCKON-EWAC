@@ -26,7 +26,7 @@ import { useArchiveExports } from '../components/reports/useArchiveExports';
 import { useArchiveImport } from '../components/reports/useArchiveImport';
 
 export function ReportsPage() {
-  const { reports, deleteReport } = useReportStore();
+  const { reports, deleteReport, loadReports, loadError } = useReportStore();
 
   /*
     Where a panel that saved something sent the operator: the archive it saved,
@@ -92,9 +92,15 @@ export function ReportsPage() {
   const listedReport = reports.find(r => r.id === selectedReportId) || null;
   const { report: selectedReport, error: selectedError } = useArchiveData(listedReport);
 
-  const handleDelete = (id: string) => {
+  const handleDelete = async (id: string) => {
     const isCurrentlySelected = id === selectedReportId;
-    deleteReport(id);
+    try {
+      await deleteReport(id);
+    } catch (err) {
+      console.error('Failed to delete report', err);
+      showNotification(`The archive was not deleted: ${err instanceof Error ? err.message : String(err)}`, 'error');
+      return;
+    }
 
     // If we deleted the active one, pick the next available
     if (isCurrentlySelected) {
@@ -120,6 +126,8 @@ export function ReportsPage() {
 
         <ArchiveList
           reports={reports}
+          loadError={loadError}
+          onRetryLoad={loadReports}
           selectedReportId={selectedReportId}
           setSelectedReportId={setSelectedReportId}
           fileInputRef={fileInputRef}

@@ -1,6 +1,7 @@
 /** LOCKON EWAC — Intrusion Database Access Layer */
 import { getDb, reclaimSoon, executeTransaction } from './database';
-import { probedPortsRecord } from './sweepCompare';
+import { probedPortsRecord, recordedEnd, sweepEndOf, type SweepEnd } from './sweepCompare';
+import { sweepStopped } from './sweepChecks';
 
 /*
   One connection layer for the whole app.
@@ -59,11 +60,24 @@ export async function updateSessionSubnets(id: string, subnets: SessionSubnet[])
   );
 }
 
-export async function completeSession(id: string, hostCount: number) {
+/**
+ * Record that a sweep ended, when, with how many hosts, and how.
+ *
+ * `completed_at` is when it ended, however it did: a stopped sweep has one too,
+ * and the retest dates its baseline by it. That a sweep was stopped was written
+ * nowhere, so SCAN HISTORY called it COMPLETE and COMPARE listed every host it
+ * never reached as gone. `end` keeps it in the JSON of `probed_ports`, which
+ * says what the sweep looked at (`recordedEnd` reads it back).
+ */
+export async function completeSession(id: string, hostCount: number, end: SweepEnd | null = null) {
   const conn = await getDB();
   await conn.execute(
-    "UPDATE scan_sessions SET completed_at = datetime('now'), host_count = $1 WHERE id = $2",
-    [hostCount, id]
+    `UPDATE scan_sessions
+        SET completed_at = datetime('now'), host_count = $1,
+            probed_ports = CASE WHEN $3 IS NULL THEN probed_ports
+              ELSE json_set(CASE WHEN json_valid(probed_ports) THEN probed_ports ELSE '{}' END, '$.end', json($3)) END
+      WHERE id = $2`,
+    [hostCount, id, end ? JSON.stringify(end) : null]
   );
 }
 
@@ -165,6 +179,8 @@ export interface ScanSession {
   scan_mode: string;
   /** JSON `{tcp, udp}` of the port numbers the sweep probed; null before migration 034. */
   probed_ports?: string | null;
+  /** How the sweep ended, from a saved archive of it; set by `getSessions` when the row does not say. */
+  archived_end?: SweepEnd | null;
   host_count: number;
   started_at: string;
   completed_at: string | null;
@@ -186,10 +202,54 @@ export interface HistoryHost {
 
 export async function getSessions(limit = 50): Promise<ScanSession[]> {
   const conn = await getDB();
-  return await conn.select<ScanSession[]>(
+  const sessions = await conn.select<ScanSession[]>(
     'SELECT * FROM scan_sessions ORDER BY started_at DESC LIMIT $1',
     [limit]
   );
+  const untold = sessions.filter(s => s.completed_at && !recordedEnd(s));
+  if (untold.length === 0) return sessions;
+  try {
+    const ends = await archivedEnds();
+    for (const s of untold) s.archived_end = ends.get(s.id) ?? null;
+  } catch (err) {
+    // The sweeps are still listed, as ones whose end is not known.
+    console.warn('[DB] could not read how older sweeps ended from their archives:', err);
+  }
+  return sessions;
+}
+
+/**
+ * How each sweep with an archive on this computer ended, by session id.
+ *
+ * For rows from before v2.1.5, which do not say. An archive records that its
+ * sweep was stopped, and one whose every subnet had finished that it ran to its
+ * end; one that says neither (an older version's, or one saved while the sweep
+ * was still going) tells nothing and is left out.
+ */
+async function archivedEnds(): Promise<Map<string, SweepEnd>> {
+  const conn = await getDB();
+  const rows = await conn.select<{ session_id: unknown; aborted: unknown; scopes: unknown }[]>(
+    `SELECT json_extract(raw_data, '$.sessionId') AS session_id,
+            json_extract(raw_data, '$.aborted') AS aborted,
+            json_extract(raw_data, '$.sweepScopes') AS scopes
+       FROM intel_reports
+      WHERE type = 'INTRUSION' AND origin IS NOT 'IMPORTED' AND json_valid(raw_data)`);
+  const ends = new Map<string, SweepEnd>();
+  for (const row of rows) {
+    if (typeof row.session_id !== 'string') continue;
+    let scopes: any[] = [];
+    try {
+      const list = typeof row.scopes === 'string' ? JSON.parse(row.scopes) : null;
+      if (Array.isArray(list)) scopes = list.filter(s => s && typeof s.subnet === 'string');
+    } catch { /* unreadable: no subnet is known to have finished */ }
+    // `true` in JSON comes out of SQLite as 1.
+    if (sweepStopped({ aborted: Number(row.aborted) === 1, sweepScopes: scopes })) {
+      ends.set(row.session_id, sweepEndOf(scopes, true));
+    } else if (scopes.length > 0 && scopes.every(s => s.finished === true) && !ends.has(row.session_id)) {
+      ends.set(row.session_id, sweepEndOf(scopes, false));
+    }
+  }
+  return ends;
 }
 
 export async function getSessionHosts(sessionId: string): Promise<HistoryHost[]> {

@@ -7,7 +7,7 @@ import { useAuditResultsStore } from '../../stores/auditResultsStore';
 import { usePassiveSigintStore } from '../../stores/passiveSigintStore';
 import { useReportStore, forgetArchiveData } from '../../stores/reportStore';
 import { engineIPC } from '../../lib/ipc';
-import { getDataFootprint, purgeCollectedData, type PurgeResult } from '../../lib/database';
+import { getDataFootprint, purgeCollectedData, rewritePending, type PurgeResult } from '../../lib/database';
 import { errText } from './format';
 import { withFullStop } from '../../lib/sentence';
 import { workAtRisk } from '../../lib/workGuard';
@@ -23,6 +23,8 @@ export function DangerZoneCard() {
   const [purgeConfirmText, setPurgeConfirmText] = useState('');
   const [purgeResult, setPurgeResult] = useState<PurgeResult[] | null>(null);
   const [purgeError, setPurgeError] = useState<string | null>(null);
+  /** The file rewrite an earlier delete or purge asked for has not been done yet. */
+  const [rewriteWaiting, setRewriteWaiting] = useState(false);
   /** The map tile cache: null untried, '' emptied, otherwise why it was not. */
   const [cacheError, setCacheError] = useState<string | null>(null);
   /*
@@ -45,9 +47,11 @@ export function DangerZoneCard() {
     setCacheError(null);
     setPurgeConfirmText('');
     setFootprint(null);
+    setRewriteWaiting(false);
     setPurgeStage('REVIEW');
     try {
       setFootprint(await getDataFootprint());
+      setRewriteWaiting(await rewritePending());
     } catch (err) {
       setPurgeError(`Could not read the current data footprint: ${errText(err)}`);
     }
@@ -87,7 +91,7 @@ export function DangerZoneCard() {
       useIntrusionStore.getState().reset();
       useAuditResultsStore.getState().clear();
       usePassiveSigintStore.getState().reset();
-      useReportStore.setState({ reports: [] });
+      useReportStore.setState({ reports: [], loadError: null });
       forgetArchiveData();
       /*
         And their copies in sessionStorage. A reset rewrites the stored state
@@ -219,6 +223,14 @@ export function DangerZoneCard() {
                 </div>
               )}
 
+              {rewriteWaiting && (
+                <div data-testid="rewrite-waiting" className="mt-3 text-[11px] font-mono text-risk-high">
+                  Rows deleted earlier can still be read from ewac.db with a hex viewer: the rewrite of the file that
+                  overwrites them has not finished. The app does it the next time it opens, and tries again at each start
+                  until it succeeds.
+                </div>
+              )}
+
               {/* Step 2 — explicit confirmation */}
               <div className="mt-4 pt-4 border-t border-space-500/20">
                 <div className="text-[10px] font-tactical tracking-widest text-risk-critical mb-2">STEP 2 — CONFIRM</div>
@@ -282,8 +294,9 @@ export function DangerZoneCard() {
                 <div className="mt-3 rounded border border-risk-critical/50 bg-risk-critical/10 p-3 text-[11px] font-mono text-risk-critical space-y-1">
                   {rewriteFailures.map(r => <div key={r.table}>{r.table}</div>)}
                   <div className="text-gray-300">
-                    The rows are gone from every table, but the file was not rewritten, so they can still be read from ewac.db
-                    with a hex viewer. Close the app and open it again, then purge once more to finish the rewrite.
+                    The rows are gone from every table, but the file was not fully rewritten, so they can still be read from
+                    ewac.db with a hex viewer. Close the app and open it again: it finishes the rewrite as it opens, and tries
+                    again at each start until it succeeds. REVIEW &amp; PURGE says so while the rewrite is still waiting.
                   </div>
                 </div>
               ) : rewriteNotes.map(r => (

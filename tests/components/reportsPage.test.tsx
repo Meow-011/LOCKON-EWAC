@@ -82,7 +82,7 @@ beforeEach(() => {
     configurable: true,
     value: { writeText: async (t: string) => { clipboard.push(t); } },
   });
-  useReportStore.setState({ reports: [LAN as never, WIFI as never] });
+  useReportStore.setState({ reports: [LAN as never, WIFI as never], loadError: null });
 });
 
 async function openExportMenu() {
@@ -150,6 +150,45 @@ describe('the header', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'PURGE' }));
     await waitFor(() => expect(useReportStore.getState().reports.map(r => r.id)).toEqual(['WIFI-1']));
     expect(await screen.findByText('SOURCE: IMPORTED SIMULATOR ARCHIVE')).toBeTruthy();
+  });
+
+  test('a purge that fails says so and leaves the archive listed and open', async () => {
+    resetSqlStub();
+    whenSql({ match: 'DELETE FROM intel_reports', throws: 'database is locked' });
+    scriptSql();
+    render(<ReportsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: 'PURGE' }));
+    expect(await screen.findByText(/The archive was not deleted: database is locked/)).toBeTruthy();
+    expect(useReportStore.getState().reports.map(r => r.id)).toEqual(['LAN-1', 'WIFI-1']);
+    expect(screen.getByText('SOURCE: LIVE HARDWARE')).toBeTruthy();
+  });
+
+  test('archives that cannot be read are not "no reports", and can be tried again', async () => {
+    resetSqlStub();
+    let locked = true;
+    whenSql({ match: 'FROM intel_reports ORDER BY timestamp', rows: () => {
+      if (locked) throw new Error('database is locked');
+      return [{ id: 'LAN-1', type: 'INTRUSION', target_name: 'Branch Office LAN', timestamp: 1, origin: 'LOCAL', digest: null }];
+    } });
+    scriptSql();
+    useReportStore.setState({ reports: [] });
+    await useReportStore.getState().loadReports();
+    render(<ReportsPage />);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Could not read the saved archives: database is locked/);
+    expect(screen.queryByText('No reports generated yet.')).toBeNull();
+    locked = false;
+    await userEvent.click(screen.getByRole('button', { name: 'TRY AGAIN' }));
+    expect(await screen.findByText('SAVED ARCHIVES (1)')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  test('the table\'s map focus works from the keyboard', async () => {
+    render(<ReportsPage />);
+    await userEvent.click(document.querySelector('[data-report-row="WIFI-1"]')!);
+    const name = await screen.findByRole('button', { name: 'HomeNet (aa:bb:cc:00:00:02): show on the map' });
+    name.focus();
+    await userEvent.keyboard('{Enter}');
+    expect((await screen.findByTestId('report-map')).textContent).toBe('map:WIFI-1:aa:bb:cc:00:00:02');
   });
 
   test('the spatial exports are disabled for a LAN sweep, with the reason', async () => {

@@ -45,6 +45,7 @@ import { useAuditResultsStore } from '../stores/auditResultsStore';
 import { useReportStore } from '../stores/reportStore';
 import { usePassiveSigintStore } from '../stores/passiveSigintStore';
 import { completeSession } from './intrusionDB';
+import { sweepEndOf } from './sweepCompare';
 import { noteClock, recordMissionEvent } from './wardrivingDB';
 import type { EngineMessage } from '../types/engine';
 import { mapEngineStatus } from '../types/engine';
@@ -169,7 +170,8 @@ export function registerEngineHandlers(hooks: EngineRouterHooks): () => void {
     const sweepCut = lan.isActive;
     if (sweepCut) {
       if (lan.currentSessionId) {
-        completeSession(lan.currentSessionId, Object.keys(lan.hosts).length)
+        completeSession(lan.currentSessionId, Object.keys(lan.hosts).length,
+                        sweepEndOf(Object.values(lan.sweepScopes), true))
           .catch(err => console.error('[DB] completeSession error:', err));
       }
       useIntrusionStore.setState({ isActive: false, interrupted: true });
